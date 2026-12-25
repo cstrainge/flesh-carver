@@ -233,6 +233,12 @@ impl Edit {
         insert(block, last.map(Assignment::node), &[(0, line)])
     }
 
+    /// Adds a line at the end of a block, such as `radius *= 1.2`.
+    pub fn add_line(block: Node<'_>, line: &str) -> Option<Edit> {
+        let last = block.children().filter_map(Assignment::cast).last();
+        insert(block, last.map(Assignment::node), &[(0, line.to_owned())])
+    }
+
     /// Adds a primitive at the end of a creature's `anatomy`, creating the
     /// section if there is none.
     pub fn add_primitive(

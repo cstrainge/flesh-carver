@@ -104,14 +104,14 @@ pub(crate) enum Child {
     Token(usize),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct NodeData {
     kind: Kind,
     children: Vec<Child>,
 }
 
 /// A parsed file: its text, and the nodes and tokens that cover it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Tree {
     source: String,
     tokens: Vec<TokenData>,

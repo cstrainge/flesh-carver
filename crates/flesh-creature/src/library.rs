@@ -8,7 +8,7 @@ use std::{error::Error, fmt, fs, io};
 /// Parsed files, and the creatures and traits in them.
 #[derive(Debug, Default)]
 pub struct Library {
-    files: Vec<(String, Tree)>,
+    pub(crate) files: Vec<(String, Tree)>,
 }
 
 /// Why a creature could not be loaded at all.
@@ -186,7 +186,7 @@ impl Library {
 }
 
 /// Every creature and trait in a file.
-fn creatures(tree: &Tree) -> impl Iterator<Item = ast::Creature<'_>> {
+pub(crate) fn creatures(tree: &Tree) -> impl Iterator<Item = ast::Creature<'_>> {
     File::new(tree).items().filter_map(|item| match item {
         Item::Creature(c) | Item::Trait(c) => Some(c),
         Item::Scatter(_) => None,

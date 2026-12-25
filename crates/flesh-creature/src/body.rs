@@ -16,11 +16,30 @@ const MIN_RADIUS: f64 = 0.0005;
 pub struct Body {
     /// `None` if the creature has nothing that can be drawn.
     pub armature: Option<Armature>,
+    /// The points the artist placed, which are the joints they can drag. The
+    /// joints between them only shape the curve.
+    pub points: Vec<Handle>,
     /// What was left out, and why.
     pub notices: Vec<Notice>,
 }
 
+/// A point of a spline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Handle {
+    /// The name of its joint in the armature.
+    pub joint: String,
+    /// Where it is at rest.
+    pub position: Vec3,
+    pub(crate) spline: String,
+    /// Its place in the spline's `points`.
+    pub(crate) index: usize,
+    /// The joint that its spline grows from.
+    pub(crate) parent: Option<String>,
+}
+
 type Properties<'a> = HashMap<&'a str, Value>;
+/// Joints that are in the armature, and where they are.
+type Placed = HashMap<String, (JointId, Vec3)>;
 
 /// A spline with every formula worked out.
 struct Spline<'a> {
@@ -69,8 +88,10 @@ impl Creature<'_> {
                 .ok()
         });
         let splines = splines.collect();
+        let mut points = Vec::new();
         Body {
-            armature: grow(splines, &mut notices),
+            armature: grow(splines, &mut points, &mut notices),
+            points,
             notices,
         }
     }
@@ -244,6 +265,20 @@ impl<'a> Spline<'a> {
         })
     }
 
+    /// The spline's own points. `offset` is where its parent is.
+    fn handles(&self, offset: Vec3, parent: Option<&str>) -> impl Iterator<Item = Handle> {
+        self.points
+            .iter()
+            .enumerate()
+            .map(move |(index, point)| Handle {
+                joint: format!("{}.{index}", self.name),
+                position: offset + point.position,
+                spline: self.name.to_owned(),
+                index,
+                parent: parent.map(str::to_owned),
+            })
+    }
+
     /// Joints along the curve, each with its name.
     fn joints(&self) -> Vec<(String, Point)> {
         let name = self.name;
@@ -336,7 +371,11 @@ fn curve(points: &[Point], span: usize, t: f32) -> Point {
 }
 
 /// Joins the splines into one body, starting from the first with no parent.
-fn grow(mut waiting: Vec<Spline<'_>>, notices: &mut Vec<Notice>) -> Option<Armature> {
+fn grow(
+    mut waiting: Vec<Spline<'_>>,
+    handles: &mut Vec<Handle>,
+    notices: &mut Vec<Notice>,
+) -> Option<Armature> {
     let root = waiting.iter().position(|s| s.parent.is_none());
     let Some(root) = root else {
         for spline in waiting {
@@ -365,14 +404,17 @@ fn grow(mut waiting: Vec<Spline<'_>>, notices: &mut Vec<Notice>) -> Option<Armat
         joints,
     );
 
+    handles.extend(root.handles(Vec3::ZERO, None));
+
     // A spline may come before its parent in the file, so go round until no
     // more can be placed.
     loop {
         let ready = waiting.iter().enumerate().find_map(|(i, spline)| {
             let joint = parent_joint(spline.parent.as_deref()?, &lengths)?;
-            Some((i, *placed.get(&joint)?))
+            let at = *placed.get(&joint)?;
+            Some((i, joint, at))
         });
-        let Some((i, (parent, offset))) = ready else {
+        let Some((i, from, (parent, offset))) = ready else {
             break;
         };
         let spline = waiting.remove(i);
@@ -388,6 +430,7 @@ fn grow(mut waiting: Vec<Spline<'_>>, notices: &mut Vec<Notice>) -> Option<Armat
         let id = armature.grow(parent, name.clone(), joint(&first, at, &spline), bone);
         placed.insert(name, (id, at));
         lengths.insert(spline.name, spline.points.len());
+        handles.extend(spline.handles(offset, Some(&from)));
         extend(
             &mut armature,
             &mut placed,
@@ -415,7 +458,7 @@ fn grow(mut waiting: Vec<Spline<'_>>, notices: &mut Vec<Notice>) -> Option<Armat
 /// Grows the rest of a spline from its first joint.
 fn extend(
     armature: &mut Armature,
-    placed: &mut HashMap<String, (JointId, Vec3)>,
+    placed: &mut Placed,
     spline: &Spline<'_>,
     (mut parent, mut previous): (JointId, Point),
     offset: Vec3,

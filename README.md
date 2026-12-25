@@ -53,8 +53,8 @@ On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
 - `flesh-syntax`: reads `.flesh` files and saves edits back. `GRAMMAR.md` describes
   the format.
-- `flesh-creature`: layers bases and traits, works out sliders, and grows the result
-  into an armature.
+- `flesh-creature`: layers bases and traits, works out sliders, grows the result
+  into an armature, and saves dragged points back to the file.
 - `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
 - `flesh-viewport`: the wgpu window and its sphere-tracing shader.
 

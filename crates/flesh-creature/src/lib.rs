@@ -5,6 +5,9 @@
 //! 3. [`Creature::build`] works out every slider and formula, applies the
 //!    `react` section, and grows the result into an armature.
 //!
+//! A [`Document`] is a creature that is open for editing. It turns a dragged
+//! joint into an edit to the file, with undo.
+//!
 //! Loading is forgiving. Anything that makes no sense, or that FleshCarver
 //! cannot draw yet, is left out and explained in a [`Notice`], and the rest of
 //! the creature still appears. Only splines are drawn so far.
@@ -32,11 +35,13 @@
 //! ```
 
 mod body;
+mod document;
 mod layers;
 mod library;
 mod value;
 
-pub use body::Body;
+pub use body::{Body, Handle};
+pub use document::{Document, SaveError};
 pub use layers::{Creature, Slider};
 pub use library::{Library, LoadError};
 
