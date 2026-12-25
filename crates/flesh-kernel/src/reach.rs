@@ -26,9 +26,6 @@ impl Hinge {
 #[derive(Clone, Debug, Default)]
 pub struct Joints {
     pub hinges: Vec<Hinge>,
-    /// Points that shape a limb partway along and never bend, such as the belly
-    /// of a muscle.
-    pub stiff: Vec<JointId>,
 }
 
 /// A joint on the way to the one being pulled.
@@ -95,7 +92,7 @@ impl Armature {
             if self.children(parent) > 1 && !pivots.is_empty() {
                 break;
             }
-            if !joints.stiff.contains(&JointId(parent)) {
+            if !self.is_belly(JointId(parent)) {
                 pivots.push(Pivot {
                     index: parent,
                     hinge: joints.hinges.iter().copied().find(|h| h.joint.0 == parent),
@@ -116,7 +113,7 @@ impl Armature {
         let mut best = (pose.clone(), f32::INFINITY);
         for _ in 0..=STEPS {
             let frames = self.frames(&pose);
-            let at = frames[joint.0].0;
+            let (at, _) = self.flex(&frames)[joint.0];
             let missed = at.distance(to);
             if missed < best.1 {
                 best = (pose.clone(), missed);

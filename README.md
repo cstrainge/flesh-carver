@@ -21,6 +21,12 @@ is on:
 - **Move** (round markers) poses it. Pull the wrist and the elbow and shoulder turn to
   follow. Pull a fingertip and only that finger does.
 
+Muscles follow either way. Stretch to a new elbow and the middle of the muscle comes
+along partway. Close the elbow and the biceps slides up the arm and bunches; open it
+and the biceps pulls long and thin.
+
+![The arm at rest, with its elbow stretched down, opened, and closed with a bulging biceps](docs/muscle.png)
+
 ![Two crossed scars on an elbow, still whole with the arm opened, at rest and closed](docs/scar.png)
 
 | Input | Does |

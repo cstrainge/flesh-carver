@@ -433,6 +433,8 @@ fn limb() -> (Armature, Vec<JointId>, Joints) {
         let name = (i + 1).to_string();
         ids.push(arm.grow(ids[parent], name, joint(x, y), Bone::default()));
     }
+    arm.add_muscle(ids[1], ids[3], 1.0);
+    arm.add_muscle(ids[3], ids[4], 1.0);
     let hinge = Hinge {
         joint: ids[2],
         axis: Vec3::Z,
@@ -440,25 +442,14 @@ fn limb() -> (Armature, Vec<JointId>, Joints) {
     };
     let joints = Joints {
         hinges: vec![hinge],
-        stiff: vec![ids[1], ids[3]],
     };
     (arm, ids, joints)
 }
 
 fn lengths(at: &[(JointId, Vec3)]) -> Vec<f32> {
-    [
-        (0, 1),
-        (1, 2),
-        (2, 3),
-        (3, 4),
-        (4, 5),
-        (5, 6),
-        (4, 7),
-        (0, 2),
-        (2, 4),
-    ]
-    .map(|(a, b)| at[a].1.distance(at[b].1))
-    .to_vec()
+    [(4, 5), (5, 6), (4, 7), (0, 2), (2, 4)]
+        .map(|(a, b)| at[a].1.distance(at[b].1))
+        .to_vec()
 }
 
 #[test]
@@ -475,7 +466,7 @@ fn a_pulled_wrist_swings_the_arm_without_stretching_it() {
         let pose = arm.reach(&Pose::default(), ids[4], to, &joints, -Vec3::Z);
         let at = arm.joints(&pose);
         assert!(at[4].1.distance(to) < 2e-3, "{} is not {to}", at[4].1);
-        // Neither the bones nor the straight lines through the muscles change.
+        // Muscles shift between the joints, but the joints stay as far apart.
         for (now, before) in lengths(&at).into_iter().zip(lengths(&rest)) {
             assert_near(now, before, 1e-4);
         }
@@ -544,4 +535,140 @@ fn a_smooth_pull_never_makes_the_limb_jump() {
         }
         last = Some(at);
     }
+}
+
+/// An arm bent square at the elbow, with a biceps that pulls on the forearm.
+fn muscled() -> (Armature, [JointId; 4]) {
+    let joint = |x, y, radius| Joint::new(Vec3::new(x, y, 0.0), radius, 0.03);
+    let mut arm = Armature::new("shoulder", joint(-0.4, 0.0, 0.06));
+    let biceps = arm.grow(Armature::ROOT, "biceps", joint(-0.2, 0.0, 0.05), shaped());
+    let elbow = arm.grow(biceps, "elbow", joint(0.0, 0.0, 0.04), shaped());
+    let forearm = arm.grow(elbow, "forearm", joint(0.0, 0.12, 0.045), shaped());
+    let wrist = arm.grow(forearm, "wrist", joint(0.0, 0.3, 0.03), shaped());
+    arm.add_muscle(biceps, forearm, 1.0);
+    arm.add_muscle(forearm, wrist, 1.0);
+    (arm, [biceps, elbow, forearm, wrist])
+}
+
+fn elbow_at(elbow: JointId, angle: f32) -> Pose {
+    let mut pose = Pose::default();
+    pose.bend(elbow, Quat::from_rotation_z(angle));
+    pose
+}
+
+#[test]
+fn a_moved_elbow_brings_the_muscles_beside_it() {
+    let (start, [biceps, elbow, forearm, wrist]) = muscled();
+    for pose in [Pose::default(), elbow_at(elbow, 0.6)] {
+        let before = start.joints(&pose);
+        let shift = Vec3::new(0.0, -0.1, 0.04);
+        let moved = |follow| {
+            let mut arm = start.clone();
+            arm.move_joint(&pose, elbow, before[2].1 + shift, follow);
+            (arm.joints(&Pose::default()), arm.joints(&pose))
+        };
+        let rest = start.joints(&Pose::default());
+        let place = |joints: &[(JointId, Vec3)], id| {
+            joints.iter().find(|(joint, _)| *joint == id).unwrap().1
+        };
+
+        // The belly stays halfway along the upper arm, so it goes half as far.
+        for follow in [Follow::Limb, Follow::Nothing] {
+            let (now, posed) = moved(follow);
+            assert!(place(&now, biceps).distance(place(&rest, biceps) + shift * 0.5) < 1e-5);
+            assert!(place(&posed, elbow).distance(place(&before, elbow) + shift) < 1e-5);
+        }
+        let (_, limb) = moved(Follow::Limb);
+        let (_, alone) = moved(Follow::Nothing);
+        for joint in [forearm, wrist] {
+            let from = place(&before, joint);
+            assert!(place(&limb, joint).distance(from + shift) < 1e-5);
+        }
+        assert!(place(&alone, wrist).distance(place(&before, wrist)) < 1e-5);
+        let dragged = place(&alone, forearm).distance(place(&before, forearm));
+        assert!(dragged > 0.03, "the forearm muscle moved {dragged}");
+    }
+}
+
+#[test]
+fn closing_the_elbow_bunches_the_muscle_up() {
+    let (arm, [biceps, elbow, ..]) = muscled();
+    let look = |angle: f32| {
+        let pose = elbow_at(elbow, angle);
+        let field = arm.compile_posed(&pose).unwrap();
+        let bone = field.part("biceps").unwrap().posed;
+        let at = arm.joints(&pose)[1];
+        assert_eq!(at.0, biceps);
+        assert!(at.1.distance(bone.end()) < 1e-6);
+        let next = field.part("elbow").unwrap().posed.start();
+        assert!(next.distance(bone.end()) < 1e-6);
+        (at.1, bone.radii()[1])
+    };
+    let (rest, rest_radius) = look(0.0);
+    assert!(rest.distance(Vec3::new(-0.2, 0.0, 0.0)) < 1e-6);
+    assert_near(rest_radius, 0.05, 1e-6);
+    let (closed, thick) = look(0.9);
+    let (open, thin) = look(-1.0);
+    assert!(closed.x < rest.x - 0.01 && closed.y > 0.0 && thick > 0.052);
+    assert!(open.x > rest.x + 0.005 && open.y < 0.0 && thin < 0.049);
+    // The back of the arm stays where it is.
+    assert_near(closed.y - thick, -0.05, 1e-5);
+
+    // It never jumps, not even where the arm is straight or folded flat.
+    let mut last = look(-3.0);
+    for i in -299..=300 {
+        let next = look(i as f32 * 0.01);
+        assert!(next.0.distance(last.0) < 2.5e-3 && (next.1 - last.1).abs() < 1e-3);
+        last = next;
+    }
+}
+
+#[test]
+fn a_flexed_muscle_goes_where_it_is_put() {
+    let (start, [biceps, elbow, ..]) = muscled();
+    for angle in [-1.0, 0.0, 0.9] {
+        let pose = elbow_at(elbow, angle);
+        let before = start.joints(&pose);
+        let to = before[1].1 + Vec3::new(0.03, 0.05, -0.04);
+        for follow in [Follow::Limb, Follow::Nothing] {
+            let mut arm = start.clone();
+            arm.move_joint(&pose, biceps, to, follow);
+            let after = arm.joints(&pose);
+            assert!(after[1].1.distance(to) < 1e-5);
+            if follow == Follow::Nothing {
+                assert!(after[2].1.distance(before[2].1) < 1e-5);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_muscles_belly_is_not_a_joint_to_pose() {
+    let (arm, [biceps, elbow, ..]) = muscled();
+    assert!(arm.is_belly(biceps) && !arm.is_belly(elbow));
+    let turn = Quat::from_rotation_z(0.5);
+    assert!(
+        arm.compile_posed(Pose::default().bend(biceps, turn))
+            .is_err()
+    );
+    assert!(
+        arm.compile_posed(Pose::default().stretch(elbow, 1.2))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_bunched_up_muscle_can_swing_the_arm() {
+    let (arm, ids, joints) = limb();
+    let mut bent = Pose::default();
+    bent.bend(ids[2], Quat::from_rotation_z(1.2));
+    let at = arm.joints(&bent)[1].1;
+    // Taking hold of it moves nothing.
+    let held = arm.joints(&arm.reach(&bent, ids[1], at, &joints, -Vec3::Z));
+    for (now, before) in held.iter().zip(arm.joints(&bent)) {
+        assert!(now.1.distance(before.1) < 1e-4);
+    }
+    let to = Quat::from_rotation_z(0.5) * at;
+    let pose = arm.reach(&bent, ids[1], to, &joints, -Vec3::Z);
+    assert!(arm.joints(&pose)[1].1.distance(to) < 1e-3);
 }

@@ -50,6 +50,16 @@ impl Default for Bone {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JointId(pub(crate) usize);
 
+/// Turns a joint partway along a limb into the belly of a muscle.
+#[derive(Clone, Copy)]
+struct Muscle {
+    /// The joint after the belly. The belly rides the line from its parent to here.
+    next: usize,
+    /// Where the muscle pulls: `next`, or a joint beyond it.
+    insertion: usize,
+    bulge: f32,
+}
+
 #[derive(Clone)]
 struct Limb {
     name: Arc<str>,
@@ -57,6 +67,7 @@ struct Limb {
     depth: usize,
     joint: Joint,
     bone: Bone,
+    muscle: Option<Muscle>,
 }
 
 /// A tree of named joints. It starts as a single ball of clay at the root.
@@ -153,8 +164,45 @@ impl Armature {
             depth,
             joint,
             bone,
+            muscle: None,
         });
         JointId(self.limbs.len())
+    }
+
+    /// Makes `belly` the middle of a muscle that runs from its parent to
+    /// `insertion`.
+    ///
+    /// The belly keeps its place between the joints on either side when one of
+    /// them moves. When a pose brings the ends of the muscle closer, the belly
+    /// slides toward its parent, thickens, and rises toward the insertion.
+    /// `bulge` sets how much it thickens: 0 is not at all, 1 keeps its volume,
+    /// more exaggerates.
+    ///
+    /// A pose cannot turn the belly itself, or stretch the bones on either side.
+    ///
+    /// # Panics
+    ///
+    /// If `insertion` is not beyond `belly`.
+    pub fn add_muscle(&mut self, belly: JointId, insertion: JointId, bulge: f32) {
+        let mut next = insertion.0;
+        while next > belly.0 && self.limbs[next - 1].parent != belly.0 {
+            next = self.limbs[next - 1].parent;
+        }
+        assert!(
+            belly.0 > 0 && next > belly.0,
+            "a muscle must end beyond its belly"
+        );
+        self.limbs[belly.0 - 1].muscle = Some(Muscle {
+            next,
+            insertion: insertion.0,
+            bulge,
+        });
+    }
+
+    /// Whether a joint is the belly of a muscle, which goes where the muscle pulls
+    /// it and never bends.
+    pub fn is_belly(&self, joint: JointId) -> bool {
+        joint.0 > 0 && self.limbs[joint.0 - 1].muscle.is_some()
     }
 
     pub fn find(&self, name: &str) -> Option<JointId> {
@@ -177,12 +225,14 @@ impl Armature {
     pub fn joints(&self, pose: &Pose) -> Vec<(JointId, Vec3)> {
         (0..)
             .map(JointId)
-            .zip(self.frames(pose).into_iter().map(|(position, _)| position))
+            .zip(self.flex(&self.frames(pose)).into_iter().map(|(at, _)| at))
             .collect()
     }
 
     /// Reshapes the body at rest so that `joint` ends up at `to` in the given
     /// pose.
+    ///
+    /// The bellies of muscles on either side come along partway.
     ///
     /// Bones that change direction carry their sections along by the shortest
     /// turn. A long drag should therefore start over from the same armature each
@@ -192,6 +242,26 @@ impl Armature {
     ///
     /// If `joint` belongs to another armature and does not exist here.
     pub fn move_joint(&mut self, pose: &Pose, joint: JointId, to: Vec3, follow: Follow) {
+        let start = self.clone();
+        let frames = self.frames(pose);
+        let mut goal = to + frames[joint.0].0 - self.flex(&frames)[joint.0].0;
+        // A flexed belly does not travel as far as its place at rest does. See
+        // where it lands, and correct. Every other joint lands the first time.
+        for _ in 0..24 {
+            *self = start.clone();
+            self.shift_joint(pose, joint, goal, follow);
+            if joint.0 == 0 || self.limbs[joint.0 - 1].muscle.is_none() {
+                break;
+            }
+            let missed = to - self.flex(&self.frames(pose))[joint.0].0;
+            if missed.length() < 1e-6 {
+                break;
+            }
+            goal += missed;
+        }
+    }
+
+    fn shift_joint(&mut self, pose: &Pose, joint: JointId, to: Vec3, follow: Follow) {
         let frames = self.frames(pose);
         let (from, turn) = frames[joint.0];
         let to_rest = |turn: Quat, index: usize| turn.inverse() * (to - from) / pose.at(index).1;
@@ -212,11 +282,19 @@ impl Armature {
         let before: Vec<Vec3> = (0..frames.len())
             .map(|i| self.joint(i).1.position)
             .collect();
-        let after: Vec<Vec3> = before
+        let mut after: Vec<Vec3> = before
             .iter()
             .zip(shifts)
             .map(|(position, shift)| position + shift.unwrap_or(Vec3::ZERO))
             .collect();
+        for (index, limb) in (1..).zip(&self.limbs) {
+            if let Some(muscle) = limb.muscle
+                && index != joint.0
+            {
+                let ends = |at: &[Vec3]| [at[limb.parent], at[muscle.next]];
+                after[index] = carry(before[index], ends(&before), ends(&after));
+            }
+        }
         self.root.position = after[0];
         for (index, limb) in (1..).zip(&mut self.limbs) {
             limb.joint.position = after[index];
@@ -274,6 +352,43 @@ impl Armature {
         frames
     }
 
+    /// Where each joint ends up once the muscles have pulled, and how much thicker
+    /// that makes it.
+    pub(crate) fn flex(&self, frames: &[(Vec3, Quat)]) -> Vec<(Vec3, f32)> {
+        let mut flexed: Vec<_> = frames.iter().map(|(at, _)| (*at, 1.0)).collect();
+        for (index, limb) in (1..).zip(&self.limbs) {
+            let Some(muscle) = limb.muscle else {
+                continue;
+            };
+            let at_rest = |i| self.joint(i).1.position;
+            let rest = at_rest(muscle.insertion).distance(at_rest(limb.parent));
+            let [origin, belly, next, insertion] =
+                [limb.parent, index, muscle.next, muscle.insertion].map(|i| frames[i].0);
+            let bone = next - origin;
+            let pull = insertion - origin;
+            let (Some(axis), true) = (bone.try_normalize(), rest > 0.0) else {
+                continue;
+            };
+            let length = (pull.length() / rest).clamp(0.5, 2.0);
+            let swell = length.powf(-0.5 * muscle.bulge);
+
+            let t = (belly - origin).dot(bone) / bone.length_squared();
+            let slide = (t * length).min(t.max(0.9)) - t;
+            // The belly rises by as much as it thickens, so all of the bulge shows
+            // on the side that the insertion is on. That side is undefined on a
+            // straight limb, so fade out on the way there.
+            let side = pull.reject_from_normalized(axis);
+            let lever = insertion.distance(next);
+            let rise = side.normalize_or_zero() * (side.length() / (0.25 * lever)).min(1.0);
+            let lift = if lever > 0.0 { rise } else { Vec3::ZERO };
+            flexed[index] = (
+                belly + bone * slide + lift * limb.joint.radius * (swell - 1.0),
+                swell,
+            );
+        }
+        flexed
+    }
+
     fn joint(&self, index: usize) -> (&Arc<str>, &Joint) {
         match index {
             0 => (&self.root_name, &self.root),
@@ -322,6 +437,16 @@ impl Armature {
                     return fail("elasticity must be zero or more");
                 }
             }
+            if index > 0
+                && let Some(muscle) = self.limbs[index - 1].muscle
+            {
+                if !(muscle.bulge.is_finite() && muscle.bulge >= 0.0) {
+                    return fail("bulge must be zero or more");
+                }
+                if pose.at(index) != (Quat::IDENTITY, 1.0) || pose.at(muscle.next).1 != 1.0 {
+                    return fail("a pose cannot turn a muscle's belly or stretch its bones");
+                }
+            }
         }
         Ok(())
     }
@@ -350,32 +475,46 @@ impl Armature {
         }
 
         let frames = self.frames(pose);
+        let flexed = self.flex(&frames);
         let mut parts = Vec::with_capacity(self.limbs.len());
         for (index, limb) in (1..).zip(&self.limbs) {
             let (_, stretch) = pose.at(index);
             let (_, parent) = self.joint(limb.parent);
-            let (from, turn) = frames[limb.parent];
-            let (to, _) = frames[index];
+            let (_, turn) = frames[limb.parent];
+            let ((from, swell0), (to, swell1)) = (flexed[limb.parent], flexed[index]);
 
             let thickness = stretch.powf(-0.5 * limb.bone.elasticity);
-            let capsule = |from, to, thickness, front| {
+            let capsule = |from, to, [thick0, thick1]: [f32; 2], front| {
                 TaperedCapsule::new(
                     from,
                     to,
-                    parent.radius * thickness,
-                    limb.joint.radius * thickness,
+                    parent.radius * thick0,
+                    limb.joint.radius * thick1,
                     front,
                     limb.bone.sections,
                 )
             };
             // Settled at rest: a front that runs along the bone picks an arbitrary
             // side, and the pose has to turn that same choice.
-            let rest = capsule(parent.position, limb.joint.position, 1.0, limb.bone.front);
-            let [_, _, front] = rest.frame();
-            let posed = if stretch == 1.0 {
+            let rest = capsule(
+                parent.position,
+                limb.joint.position,
+                [1.0; 2],
+                limb.bone.front,
+            );
+            let [_, along, front] = rest.frame();
+            let pulled = from != frames[limb.parent].0 || to != frames[index].0;
+            let posed = if stretch == 1.0 && !pulled {
                 rest.carried(parent.position, turn, from)
             } else {
-                capsule(from, to, thickness, turn * front)
+                // A muscle can swing its bones a little. Bring the front along.
+                let along = turn * along;
+                let swing = match (to - from).try_normalize() {
+                    Some(now) if pulled => Quat::from_rotation_arc(along, now),
+                    _ => Quat::IDENTITY,
+                };
+                let thick = [thickness * swell0, thickness * swell1];
+                capsule(from, to, thick, swing * (turn * front))
             };
             let part = Part {
                 name: limb.name.clone(),
@@ -391,6 +530,19 @@ impl Armature {
             parts.into_iter().map(|(_, part)| part).collect(),
         ))
     }
+}
+
+/// Keeps a point's place beside the line between two ends when the ends move.
+fn carry(p: Vec3, [a, b]: [Vec3; 2], [to_a, to_b]: [Vec3; 2]) -> Vec3 {
+    let (old, new) = (b - a, to_b - to_a);
+    if old == new {
+        return p + (to_a - a);
+    }
+    let (Some(from), Some(to)) = (old.try_normalize(), new.try_normalize()) else {
+        return p + (to_a - a).lerp(to_b - b, 0.5);
+    };
+    let t = (p - a).dot(old) / old.length_squared();
+    to_a + new * t + Quat::from_rotation_arc(from, to) * (p - a - old * t)
 }
 
 /// An armature that cannot be turned into flesh.

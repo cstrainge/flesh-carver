@@ -42,6 +42,10 @@ pub fn clawed_arm() -> (Armature, Joints) {
         bone(Vec3::Z, shaped(1.15, 0.9, 0.0), shaped(1.4, 0.0, 0.1)),
     );
 
+    // The biceps pulls on the forearm, so closing the elbow bunches it up.
+    arm.add_muscle(biceps, forearm, 2.0);
+    arm.add_muscle(forearm, wrist, 1.0);
+
     let wrist_at = Vec3::new(0.24, 0.22, 0.08);
     let ahead = Vec3::new(0.78, 0.60, 0.16).normalize();
     let back_of_hand = Vec3::new(-0.20, 0.0, 1.0)
@@ -123,7 +127,6 @@ pub fn clawed_arm() -> (Armature, Joints) {
     };
     let joints = Joints {
         hinges: vec![hinge],
-        stiff: vec![biceps, forearm],
     };
     (arm, joints)
 }
