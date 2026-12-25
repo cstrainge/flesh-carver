@@ -2,7 +2,7 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 
 use glam::{Quat, Vec3};
 
-use crate::{CrossSection, Field, Part, TaperedCapsule};
+use crate::{CrossSection, Field, Part, TaperedCapsule, capsule::square_front};
 
 /// A control point: a ball of clay that bones grow out of.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,6 +50,7 @@ impl Default for Bone {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JointId(usize);
 
+#[derive(Clone)]
 struct Limb {
     name: Arc<str>,
     parent: usize,
@@ -61,11 +62,21 @@ struct Limb {
 /// A tree of named joints. It starts as a single ball of clay at the root.
 ///
 /// A bone goes by the name of the joint it leads to.
+#[derive(Clone)]
 pub struct Armature {
     root_name: Arc<str>,
     root: Joint,
     /// `limbs[i]` holds joint `i + 1`; joint 0 is the root.
     limbs: Vec<Limb>,
+}
+
+/// What happens to the joints beyond one that moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follow {
+    /// They come along, so moving a wrist brings the hand.
+    Limb,
+    /// They stay put, and only the bones that touch the joint change.
+    Nothing,
 }
 
 /// How an armature's joints are turned and its bones stretched. Starts at rest.
@@ -149,6 +160,89 @@ impl Armature {
         Some(JointId(index + 1))
     }
 
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn name(&self, joint: JointId) -> &str {
+        self.joint(joint.0).0
+    }
+
+    /// Every joint and where it ends up in a pose. Parents come before the joints
+    /// grown from them.
+    pub fn joints(&self, pose: &Pose) -> Vec<(JointId, Vec3)> {
+        (0..)
+            .map(JointId)
+            .zip(self.frames(pose).into_iter().map(|(position, _)| position))
+            .collect()
+    }
+
+    /// Reshapes the body at rest so that `joint` ends up at `to` in the given
+    /// pose.
+    ///
+    /// Bones that change direction carry their sections along by the shortest
+    /// turn. A long drag should therefore start over from the same armature each
+    /// time, or a joint led around in a circle comes back twisted.
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn move_joint(&mut self, pose: &Pose, joint: JointId, to: Vec3, follow: Follow) {
+        let frames = self.frames(pose);
+        let (from, turn) = frames[joint.0];
+        let to_rest = |turn: Quat, index: usize| turn.inverse() * (to - from) / pose.at(index).1;
+        // How far each joint moves at rest, for those that hang off this one.
+        let mut shifts: Vec<Option<Vec3>> = vec![None; frames.len()];
+        let shift = match joint.0 {
+            0 => to - from,
+            i => to_rest(frames[self.limbs[i - 1].parent].1, i),
+        };
+        shifts[joint.0] = Some(shift);
+        for (index, limb) in (1..).zip(&self.limbs) {
+            if let Some(parent) = shifts[limb.parent] {
+                shifts[index] = Some(match follow {
+                    // Staying put in a pose can take a move at rest.
+                    Follow::Nothing if limb.parent == joint.0 => shift - to_rest(turn, index),
+                    _ => parent,
+                });
+            }
+        }
+
+        let before: Vec<Vec3> = (0..frames.len())
+            .map(|i| self.joint(i).1.position)
+            .collect();
+        let after: Vec<Vec3> = before
+            .iter()
+            .zip(shifts)
+            .map(|(position, shift)| position + shift.unwrap_or(Vec3::ZERO))
+            .collect();
+        self.root.position = after[0];
+        for (index, limb) in (1..).zip(&mut self.limbs) {
+            limb.joint.position = after[index];
+            let old = before[index] - before[limb.parent];
+            let new = after[index] - after[limb.parent];
+            if old != new
+                && let (Some(old), Some(new)) = (old.try_normalize(), new.try_normalize())
+            {
+                let front = square_front(limb.bone.front, old);
+                limb.bone.front = Quat::from_rotation_arc(old, new) * front;
+            }
+        }
+    }
+
+    /// Where each joint ends up, and how everything beyond it is turned.
+    fn frames(&self, pose: &Pose) -> Vec<(Vec3, Quat)> {
+        // A parent always comes before the joints grown from it.
+        let mut frames = vec![(self.root.position, pose.at(0).0)];
+        for (index, limb) in (1..).zip(&self.limbs) {
+            let (bend, stretch) = pose.at(index);
+            let (_, parent) = self.joint(limb.parent);
+            let (from, turn) = frames[limb.parent];
+            let bone = limb.joint.position - parent.position;
+            frames.push((from + turn * bone * stretch, turn * bend));
+        }
+        frames
+    }
+
     fn joint(&self, index: usize) -> (&Arc<str>, &Joint) {
         match index {
             0 => (&self.root_name, &self.root),
@@ -224,16 +318,13 @@ impl Armature {
             }]));
         }
 
-        // Where each joint ends up, and how everything beyond it is turned. A
-        // parent always comes before the joints grown from it.
-        let mut frames = vec![(self.root.position, pose.at(0).0)];
+        let frames = self.frames(pose);
         let mut parts = Vec::with_capacity(self.limbs.len());
         for (index, limb) in (1..).zip(&self.limbs) {
-            let (bend, stretch) = pose.at(index);
+            let (_, stretch) = pose.at(index);
             let (_, parent) = self.joint(limb.parent);
             let (from, turn) = frames[limb.parent];
-            let to = from + turn * (limb.joint.position - parent.position) * stretch;
-            frames.push((to, turn * bend));
+            let (to, _) = frames[index];
 
             let thickness = stretch.powf(-0.5 * limb.bone.elasticity);
             let capsule = |from, to, thickness, front| {
@@ -250,7 +341,11 @@ impl Armature {
             // side, and the pose has to turn that same choice.
             let rest = capsule(parent.position, limb.joint.position, 1.0, limb.bone.front);
             let [_, _, front] = rest.frame();
-            let posed = capsule(from, to, thickness, turn * front);
+            let posed = if stretch == 1.0 {
+                rest.carried(parent.position, turn, from)
+            } else {
+                capsule(from, to, thickness, turn * front)
+            };
             let part = Part {
                 name: limb.name.clone(),
                 rest,

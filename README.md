@@ -11,29 +11,33 @@ surface is a signed distance field, and no vertices exist until export.
 cargo run --release -p flesh-viewport
 ```
 
-Drag on the flesh to scar it. Drag beside it to orbit.
+Drag a joint's ring to move it, and the limb beyond it comes along. Drag on the
+flesh to scar it. Drag beside it to orbit.
 
 ![Two crossed scars on an elbow, still whole with the arm opened, at rest and closed](docs/scar.png)
 
 | Input | Does |
 | --- | --- |
+| Ctrl-drag or Cmd-drag a joint | Move it alone, leaving the rest of the limb where it is |
 | Up, Down | Bend the elbow |
 | Space | Flex the elbow until you press it again |
-| Ctrl+Z or Cmd+Z | Undo a scar, or with Shift, bring it back |
+| Ctrl+Z or Cmd+Z | Undo a scar or a move, or with Shift, redo it |
 | `[` and `]` | Narrower or wider scars |
 | Alt-drag | Orbit, even on the flesh |
 | Shift-drag or right-drag | Pan |
 | Scroll | Zoom |
-| `B`, `R`, `Esc` | Toggle the bones, reset the camera, quit |
+| `B` | Hide the bones, so every drag on the flesh scars it |
+| `R`, `Esc` | Reset the camera, quit |
 
 Scars are not saved yet. The arm is a demo, hardcoded in
 `crates/flesh-viewport/src/demo.rs`.
 
-To open a creature, name its file. `--set` moves one of its sliders:
+To open a creature, name its file. Moving a joint saves the file as soon as you let
+go, so take a copy of the example. `--set` moves one of its sliders:
 
 ```sh
-cargo run --release -p flesh-viewport -- \
-    crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh --set starvation=1
+cp crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh stalker.flesh
+cargo run --release -p flesh-viewport -- stalker.flesh --set starvation=1
 ```
 
 Only splines are drawn so far, so the stalker is a spine. The terminal lists

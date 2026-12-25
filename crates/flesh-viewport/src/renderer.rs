@@ -1,12 +1,12 @@
 use std::error::Error;
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{CrossSection, Detail, Field, Part, ScarRelief, Vec3};
+use flesh_kernel::{CrossSection, Detail, Part, ScarRelief, Vec3};
 use wgpu::util::DeviceExt;
 
-use crate::OrbitCamera;
+use crate::{OrbitCamera, Studio};
 
-/// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
+/// WGSL that evaluates a [`Field`](flesh_kernel::Field) and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, and the two halves of [`ScarBuffers`] at bindings 2 and 3.
 pub const FIELD_SHADER: &str = include_str!("shaders/field.wgsl");
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
@@ -166,9 +166,11 @@ struct View {
     size: [f32; 2],
     flesh_slope: f32,
     scar_height: f32,
+    hot_handle: u32,
+    pad: [u32; 3],
 }
 
-/// Everything that can change between two images of the same field.
+/// Everything that can change between two images of the same creature.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
     pub camera: OrbitCamera,
@@ -176,9 +178,11 @@ pub struct Frame {
     /// Samples along each side of a pixel, so cost grows with its square.
     pub samples: u32,
     pub show_bones: bool,
+    /// Index of the [`Handle`](crate::Handle) to light up.
+    pub hot_handle: Option<usize>,
 }
 
-/// Draws a scarred [`Field`] by sphere tracing it in a fragment shader.
+/// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
 pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
@@ -191,12 +195,7 @@ pub struct Renderer {
 
 impl Renderer {
     /// `format` must be an sRGB format, because the shader outputs linear color.
-    pub fn new(
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        flesh: &Field,
-        scars: &ScarRelief,
-    ) -> Self {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, studio: &Studio) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("viewport"),
             source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
@@ -230,7 +229,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut renderer = Self {
-            bind_group: bind(device, &pipeline, &view_buffer, flesh, scars),
+            bind_group: bind(device, &pipeline, &view_buffer, studio),
             pipeline,
             view_buffer,
             flesh_slope: 1.0,
@@ -238,17 +237,18 @@ impl Renderer {
             scar_height: 0.0,
             bounds: (Vec3::ZERO, 0.0),
         };
-        renderer.measure(flesh, scars);
+        renderer.measure(studio);
         renderer
     }
 
-    /// Switches to another shape, such as the same creature in a new pose.
-    pub fn load(&mut self, device: &wgpu::Device, flesh: &Field, scars: &ScarRelief) {
-        self.bind_group = bind(device, &self.pipeline, &self.view_buffer, flesh, scars);
-        self.measure(flesh, scars);
+    /// Catches up with a creature that has changed.
+    pub fn load(&mut self, device: &wgpu::Device, studio: &Studio) {
+        self.bind_group = bind(device, &self.pipeline, &self.view_buffer, studio);
+        self.measure(studio);
     }
 
-    fn measure(&mut self, flesh: &Field, scars: &ScarRelief) {
+    fn measure(&mut self, studio: &Studio) {
+        let (flesh, scars) = (studio.flesh(), studio.scars());
         self.flesh_slope = flesh.slope_bound();
         self.scar_slope = scars.slope();
         self.scar_height = scars.max_relief();
@@ -275,6 +275,8 @@ impl Renderer {
             size: [width, height],
             flesh_slope: self.flesh_slope,
             scar_height: self.scar_height,
+            hot_handle: frame.hot_handle.map_or(u32::MAX, |i| i as u32),
+            pad: [0; 3],
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
@@ -306,17 +308,23 @@ fn bind(
     device: &wgpu::Device,
     pipeline: &wgpu::RenderPipeline,
     view: &wgpu::Buffer,
-    flesh: &Field,
-    scars: &ScarRelief,
+    studio: &Studio,
 ) -> wgpu::BindGroup {
-    let segments: Vec<Segment> = flesh.parts().iter().map(Segment::from).collect();
+    let segments: Vec<Segment> = studio.flesh().parts().iter().map(Segment::from).collect();
     let segments = storage(device, "segments", bytemuck::cast_slice(&segments));
-    let scars = ScarBuffers::new(device, scars);
+    let scars = ScarBuffers::new(device, studio.scars());
+    let handles: Vec<[f32; 4]> = studio
+        .handles()
+        .iter()
+        .map(|handle| handle.position.extend(0.0).into())
+        .collect();
+    let handles = storage(device, "handles", bytemuck::cast_slice(&handles));
     let entries = [
         (0, &segments),
         (1, view),
         (2, &scars.chunks),
         (3, &scars.points),
+        (4, &handles),
     ]
     .map(|(binding, buffer)| wgpu::BindGroupEntry {
         binding,

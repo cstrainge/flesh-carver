@@ -3,7 +3,7 @@
 use std::{f32::consts::FRAC_PI_2, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Coords, CrossSection, Detail, Field, Joint, JointId, Part, Pose, Quat,
+    Armature, Bone, Coords, CrossSection, Detail, Field, Follow, Joint, JointId, Part, Pose, Quat,
     TaperedCapsule, Vec3, smooth_min,
 };
 
@@ -365,4 +365,52 @@ fn names_find_bones_and_must_be_unique() {
     );
     let error = arm.compile().unwrap_err().to_string();
     assert_eq!(error, "joint \"wrist\": name is used twice");
+}
+
+#[test]
+fn a_moved_joint_lands_where_it_is_put_in_any_pose() {
+    let (start, elbow, wrist) = arm(0.04, shaped());
+    let mut bent = Pose::default();
+    bent.bend(Armature::ROOT, Quat::from_rotation_x(0.4))
+        .bend(elbow, Quat::from_rotation_z(1.2))
+        .stretch(elbow, 1.3)
+        .stretch(wrist, 0.8);
+    for pose in [Pose::default(), bent] {
+        let before = start.joints(&pose);
+        for (moved, &(joint, from)) in before.iter().enumerate() {
+            let shift = Vec3::new(0.05, -0.12, 0.07);
+            for follow in [Follow::Limb, Follow::Nothing] {
+                let mut arm = start.clone();
+                arm.move_joint(&pose, joint, from + shift, follow);
+                for (i, (_, at)) in arm.joints(&pose).into_iter().enumerate() {
+                    let along = i == moved || (i > moved && follow == Follow::Limb);
+                    let expected = before[i].1 + if along { shift } else { Vec3::ZERO };
+                    assert!(at.distance(expected) < 1e-5, "joint {i}, moved {moved}");
+                }
+                arm.compile_posed(&pose).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_a_joint_never_flips_a_bones_front() {
+    // The wrist passes straight through the way the forearm's front faces.
+    let (start, elbow, wrist) = arm(0.0, shaped());
+    let pose = Pose::default();
+    let center = start.joints(&pose)[1].1;
+    let front = |angle: f32| {
+        let mut arm = start.clone();
+        let to = center + Quat::from_rotation_y(-angle) * Vec3::X * 0.3;
+        arm.move_joint(&pose, wrist, to, Follow::Limb);
+        arm.compile().unwrap().parts()[1].rest.frame()[2]
+    };
+    for i in 0..100 {
+        let step = front(i as f32 * 0.03).distance(front((i + 1) as f32 * 0.03));
+        assert!(step < 0.04, "front jumped by {step} at step {i}");
+    }
+    // A joint dropped onto its parent is still a body.
+    let mut arm = start.clone();
+    arm.move_joint(&pose, elbow, start.joints(&pose)[0].1, Follow::Limb);
+    arm.compile().unwrap();
 }

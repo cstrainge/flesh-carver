@@ -19,7 +19,7 @@ mod field;
 mod scar;
 mod section;
 
-pub use armature::{Armature, ArmatureError, Bone, Joint, JointId, Pose};
+pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use capsule::{Coords, TaperedCapsule};
 pub use distance::{Blend, Distance, smooth_min};
 pub use field::{Detail, Field, Part};

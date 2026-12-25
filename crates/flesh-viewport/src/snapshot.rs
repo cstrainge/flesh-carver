@@ -31,7 +31,7 @@ pub fn snapshot(
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    Renderer::new(&gpu.device, FORMAT, studio.flesh(), studio.scars()).draw(
+    Renderer::new(&gpu.device, FORMAT, studio).draw(
         gpu,
         &texture.create_view(&Default::default()),
         frame,

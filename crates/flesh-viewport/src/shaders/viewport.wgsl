@@ -15,9 +15,13 @@ struct View {
     // Slope of the flesh alone, and the most that scars raise it.
     flesh_slope: f32,
     scar_height: f32,
+    // Index of the handle to light up. Any other number for none.
+    hot_handle: u32,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
+// Joints that can be grabbed.
+@group(0) @binding(4) var<storage, read> handles: array<vec4f>;
 
 // Palette from the design specification, converted from sRGB to linear.
 const OXBLOOD = vec3f(0.0685, 0.0075, 0.0110); // #4A151B
@@ -148,9 +152,13 @@ fn bone_cover(ray: vec3f) -> f32 {
         let spread = dot(bone, bone) - along * along;
         let u = clamp((dot(start, ray) * along - dot(start, bone)) / max(spread, 1e-9), 0.0, 1.0);
         cover = max(cover, 0.7 * (1.0 - smoothstep(0.5, 1.5, pixels_away(start + bone * u, ray))));
-        for (var end = 0; end < 2; end++) {
-            let ring = abs(pixels_away(start + bone * f32(end), ray) - 5.0);
-            cover = max(cover, 1.0 - smoothstep(0.6, 1.6, ring));
+    }
+    for (var i = 0u; i < arrayLength(&handles); i++) {
+        let away = pixels_away(handles[i].xyz - view.eye, ray);
+        if i == view.hot_handle {
+            cover = max(cover, 1.0 - smoothstep(7.5, 8.5, away));
+        } else {
+            cover = max(cover, 1.0 - smoothstep(0.6, 1.6, abs(away - 5.0)));
         }
     }
     return cover;

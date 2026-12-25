@@ -1,6 +1,6 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 use crate::{CrossSection, Distance};
 
@@ -48,6 +48,15 @@ pub struct TaperedCapsule {
     slope_bound: f32,
 }
 
+/// The part of `front` square to a bone, or an arbitrary side if it runs along
+/// the bone.
+pub(crate) fn square_front(front: Vec3, axis: Vec3) -> Vec3 {
+    front
+        .reject_from_normalized(axis)
+        .try_normalize()
+        .unwrap_or_else(|| axis.any_orthonormal_vector())
+}
+
 impl TaperedCapsule {
     /// `front` picks which way the section's front faces. Only the part of it
     /// perpendicular to the bone counts.
@@ -64,10 +73,7 @@ impl TaperedCapsule {
         let bone = end - start;
         let length = bone.length();
         let axis = bone.try_normalize().unwrap_or(Vec3::Y);
-        let front = front
-            .reject_from_normalized(axis)
-            .try_normalize()
-            .unwrap_or_else(|| axis.any_orthonormal_vector());
+        let front = square_front(front, axis);
         let side = axis.cross(front);
 
         let taper = (r1 - r0) / length;
@@ -112,6 +118,18 @@ impl TaperedCapsule {
     pub fn sphere(center: Vec3, radius: f32) -> Self {
         let round = [CrossSection::ROUND; 2];
         Self::new(center, center, radius, radius, Vec3::Z, round)
+    }
+
+    /// The same capsule after turning about `pivot` and moving that to `to`. Much
+    /// cheaper than making a new one, which has to measure its slope.
+    pub(crate) fn carried(&self, pivot: Vec3, turn: Quat, to: Vec3) -> Self {
+        Self {
+            start: to + turn * (self.start - pivot),
+            side: turn * self.side,
+            axis: turn * self.axis,
+            front: turn * self.front,
+            ..*self
+        }
     }
 
     pub fn distance(&self, p: Vec3) -> Distance {
@@ -266,7 +284,9 @@ impl TaperedCapsule {
 
         let mut steepest = 1.0f32;
         let mut visit = |t: f32, tilt: f32| {
-            for spoke in 0..SPOKES {
+            // Half way around is enough. Sections mirror themselves across their
+            // front.
+            for spoke in 0..=SPOKES / 2 {
                 let angle = TAU * spoke as f32 / SPOKES as f32;
                 let n = Vec3::new(
                     angle.sin() * tilt.cos(),
