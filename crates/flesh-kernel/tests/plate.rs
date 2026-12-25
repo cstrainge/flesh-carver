@@ -1,0 +1,207 @@
+//! Plates go under the skin and come out through it, and both sides carry scars.
+
+use flesh_kernel::{
+    Armature, Bone, Detail, Field, Joint, JointId, Plate, Pose, Quat, Scar, ScarRelief, Vec3,
+};
+
+/// Two 30 cm bones in a line.
+fn arm() -> (Armature, JointId) {
+    let joint = |x, radius| Joint::new(Vec3::new(x, 0.0, 0.0), radius, 0.04);
+    let mut arm = Armature::new("shoulder", joint(-0.3, 0.055));
+    let elbow = arm.grow(Armature::ROOT, "elbow", joint(0.0, 0.045), Bone::default());
+    arm.grow(elbow, "wrist", joint(0.3, 0.035), Bone::default());
+    (arm, elbow)
+}
+
+/// The point of the surface in front of `x`, `y`.
+fn hit(flesh: &Field, x: f32, y: f32) -> Vec3 {
+    let from = Vec3::new(x, y, 1.0);
+    flesh.raycast(from, -Vec3::Z).expect("it is in front")
+}
+
+/// An oval in the middle of the upper arm, seen from the front.
+fn oval(flesh: &Field) -> Plate {
+    let stroke: Vec<Vec3> = (0..60)
+        .map(|i| {
+            let (sin, cos) = (i as f32 * 0.105).sin_cos();
+            hit(flesh, -0.15 + 0.05 * cos, 0.025 * sin)
+        })
+        .collect();
+    Plate::drawn("plate1", flesh, &stroke).unwrap()
+}
+
+fn plated(depth: f32) -> (Armature, JointId) {
+    let (mut arm, elbow) = arm();
+    let mut plate = oval(&arm.compile().unwrap());
+    plate.depth = depth;
+    arm.add_plate(plate);
+    (arm, elbow)
+}
+
+#[test]
+fn a_loop_is_a_plate_and_a_line_is_a_rod() {
+    let flesh = arm().0.compile().unwrap();
+    let plate = oval(&flesh);
+    assert!(!plate.is_rod);
+    assert_eq!(&*plate.home, "elbow");
+    let line: Vec<Vec3> = (0..40)
+        .map(|i| hit(&flesh, 0.1 + i as f32 * 0.002, 0.0))
+        .collect();
+    let rod = Plate::drawn("rod1", &flesh, &line).unwrap();
+    assert!(rod.is_rod);
+    assert_eq!(&*rod.home, "wrist");
+    assert_eq!(Plate::drawn("dot", &flesh, &line[..3]), None);
+}
+
+#[test]
+fn it_shows_when_it_is_out_and_bulges_when_it_is_under() {
+    let bare = hit(&arm().0.compile().unwrap(), -0.15, 0.0).z;
+    let mut last = f32::INFINITY;
+    for (depth, shows) in [(1.5, true), (1.0, true), (-0.3, false), (-1.3, false)] {
+        let flesh = plated(depth).0.compile().unwrap();
+        let top = hit(&flesh, -0.15, 0.0);
+        assert_eq!(flesh.plate_at(top).is_some(), shows, "at depth {depth}");
+        assert!(top.z < last, "deeper is lower");
+        assert!(top.z > bare + 5e-4, "it still lifts the skin at {depth}");
+        last = top.z;
+    }
+    let deepest = plated(Plate::DEPTHS[0]).0.compile().unwrap();
+    assert!((hit(&deepest, -0.15, 0.0).z - bare).abs() < 5e-4);
+}
+
+#[test]
+fn a_step_never_crosses_the_surface() {
+    for depth in [1.5, 0.8, 0.0, -1.0] {
+        let flesh = plated(depth).0.compile().unwrap();
+        let bound = flesh.slope_bound();
+        let mut steepest = 0.0f32;
+        for i in 0..40_000u32 {
+            let f = |k: u32| ((i.wrapping_mul(k) >> 8) % 10_007) as f32 / 10_007.0 - 0.5;
+            let p = Vec3::new(
+                -0.15 + 0.16 * f(2_654_435_761),
+                0.12 * f(805_459_861),
+                0.045 + 0.05 * f(3_266_489_917),
+            );
+            let way = Vec3::new(f(668_265_263), f(374_761_393), f(2_246_822_519));
+            let q = p + way.normalize_or(Vec3::X) * 2e-4;
+            let change = flesh.distance(p).value - flesh.distance(q).value;
+            steepest = steepest.max(change.abs() / p.distance(q));
+        }
+        assert!(
+            steepest <= bound,
+            "{steepest} beats {bound} at depth {depth}"
+        );
+    }
+}
+
+#[test]
+fn it_moves_with_its_bone_and_with_a_limb_that_gets_thicker() {
+    let (arm, _) = plated(1.5);
+    let (rest, plate) = (arm.compile().unwrap(), &arm.plates()[0]);
+    assert_eq!(&*plate.home, "elbow");
+    let turn = Quat::from_rotation_y(0.7);
+    let flesh = arm
+        .compile_posed(Pose::default().bend(Armature::ROOT, turn))
+        .unwrap();
+    let pivot = Vec3::new(-0.3, 0.0, 0.0);
+    let there = pivot + turn * (rest.plates()[0].origin - pivot);
+    assert!(there.distance(flesh.plates()[0].origin) < 1e-4);
+
+    let (mut thick, elbow) = plated(1.5);
+    let above = |arm: &Armature| {
+        let mut bald = arm.clone();
+        bald.remove_plate("plate1");
+        let [with, without] = [arm, &bald].map(|a| hit(&a.compile().unwrap(), -0.15, 0.0).z);
+        with - without
+    };
+    let before = above(&thick);
+    thick.set_radius(Armature::ROOT, 0.08);
+    thick.set_radius(elbow, 0.07);
+    assert!((above(&thick) - before).abs() < 2e-3);
+}
+
+/// Paints straight across the plate, as a new scar wherever the old one stops.
+fn paint(flesh: &Field) -> Vec<Scar> {
+    let mut scars = vec![Scar::new(0.004)];
+    for i in 0..=70 {
+        let p = hit(flesh, -0.22 + i as f32 * 0.002, 0.0);
+        if !scars.last_mut().unwrap().push(flesh, p) {
+            let mut next = Scar::new(0.004);
+            next.push(flesh, p);
+            scars.push(next);
+        }
+    }
+    scars
+}
+
+#[test]
+fn a_scar_in_the_skin_stays_while_the_plate_goes_under_it() {
+    let (mut arm, _) = plated(-0.6);
+    let scars = paint(&arm.compile().unwrap());
+    assert_eq!(scars.len(), 1);
+    for depth in [-0.6, -1.3, -3.0] {
+        arm.plate_mut("plate1").unwrap().depth = depth;
+        // Slides it along the arm too.
+        arm.plate_mut("plate1").unwrap().along += 0.05;
+        let flesh = arm.compile().unwrap();
+        let strand = scars[0].strand(&flesh);
+        assert!(!strand.on_plate());
+        for (i, link) in strand.points().windows(2).enumerate() {
+            let [a, b] = [link[0].position, link[1].position];
+            assert!(a.distance(b) < 0.0045, "{} at {i}", a.distance(b));
+            assert!(flesh.distance(a).value.abs() < 1e-4, "off the skin at {i}");
+        }
+        let first = strand.points()[0].position;
+        assert!((first.x + 0.22).abs() < 2e-3, "it slid along to {first}");
+    }
+}
+
+#[test]
+fn a_gouge_rides_the_plate() {
+    let (mut arm, _) = plated(1.5);
+    let flesh = arm.compile().unwrap();
+    let scars = paint(&flesh);
+    assert_eq!(scars.len(), 3, "skin, plate, skin");
+    let gouge = &scars[1];
+    let strand = gouge.strand(&flesh);
+    assert!(strand.on_plate());
+    let relief = ScarRelief::new([&strand]);
+    let middle = strand.points()[strand.points().len() / 2].position;
+    assert_eq!(relief.relief(middle), 0.0);
+    assert!(relief.plate_relief(middle) < -5e-4);
+
+    let from = flesh.plates()[0].inside(middle);
+    arm.plate_mut("plate1").unwrap().depth = 0.9;
+    let turned = Quat::from_rotation_z(0.6);
+    let flesh = arm
+        .compile_posed(Pose::default().bend(Armature::ROOT, turned))
+        .unwrap();
+    let strand = gouge.strand(&flesh);
+    let middle = strand.points()[strand.points().len() / 2].position;
+    assert!(flesh.plates()[0].inside(middle).distance(from) < 1e-4);
+
+    let mut gouge = gouge.clone();
+    arm.remove_plate("plate1");
+    gouge.prune(&arm.compile().unwrap());
+    assert!(!gouge.is_visible());
+}
+
+#[test]
+fn a_ball_keeps_its_plate_when_a_limb_grows_from_it() {
+    let mut ball = Armature::new("body", Joint::new(Vec3::ZERO, 0.1, 0.03));
+    let flesh = ball.compile().unwrap();
+    let stroke: Vec<Vec3> = (0..60)
+        .map(|i| {
+            let (sin, cos) = (i as f32 * 0.105).sin_cos();
+            hit(&flesh, 0.04 * cos, 0.04 * sin)
+        })
+        .collect();
+    ball.add_plate(Plate::drawn("plate1", &flesh, &stroke).unwrap());
+    let before = ball.compile().unwrap().plates()[0].origin;
+    let end = Joint::new(Vec3::new(0.3, 0.0, 0.0), 0.05, 0.02);
+    let limb = ball.grow(Armature::ROOT, "limb", end, Bone::default());
+    let after = ball.compile().unwrap().plates()[0].origin;
+    assert!(before.distance(after) < 5e-3, "{before} to {after}");
+    ball.remove(limb);
+    assert_eq!(ball.plates().len(), 1);
+}

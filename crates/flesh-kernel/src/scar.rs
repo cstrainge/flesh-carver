@@ -2,13 +2,15 @@ use std::sync::Arc;
 
 use glam::Vec3;
 
-use crate::{Coords, Detail, Field, Part, TaperedCapsule};
+use crate::{Coords, Detail, Field, Part, PosedPlate, TaperedCapsule};
 
 /// How far a scar's relief reaches from its center line, in widths.
 const REACH: f32 = 2.0;
 /// Height of the swollen lips and depth of the wound between them, in widths.
 const LIP: f32 = 0.2;
 const DEPTH: f32 = 0.42;
+/// How deep a gouge in a plate is, next to a wound in the skin.
+const GOUGE: f32 = 0.5;
 /// Points at each end over which a scar thins out.
 const TAPER: f32 = 6.0;
 /// Links that share one bounding sphere.
@@ -64,8 +66,24 @@ impl Scar {
 
     /// Continues the scar to a point on or near the surface. `flesh` can be in
     /// any pose, but must not carry the scars themselves.
-    pub fn push(&mut self, flesh: &Field, p: Vec3) {
-        self.points.push(bind(flesh, settle(flesh, p)));
+    ///
+    /// A scar is either in the skin or in one plate. Returns false, and leaves the
+    /// point out, if it is somewhere else than the points before it.
+    pub fn push(&mut self, flesh: &Field, p: Vec3) -> bool {
+        let anchors = match flesh.plate_at(p) {
+            Some(plate) => vec![bind_to_plate(plate, p)],
+            None => bind(flesh, flesh.settle(p)),
+        };
+        let plate = |anchors: &[Anchor]| {
+            let plate = flesh.plate(&anchors.first()?.bone);
+            plate.map(|plate| plate.name.clone())
+        };
+        let first = self.points.first();
+        let fits = first.is_none_or(|first| plate(first) == plate(&anchors));
+        if fits {
+            self.points.push(anchors);
+        }
+        fits
     }
 
     /// A scar needs two points before there is anything to see.
@@ -73,11 +91,13 @@ impl Scar {
         self.points.len() > 1
     }
 
-    /// Forgets bones that no longer exist, and points that were mostly on those. A
+    /// Forgets bones and plates that no longer exist, and points that were mostly on those. A
     /// new bone with an old name then does not bring back old scars.
     pub fn prune(&mut self, flesh: &Field) {
         self.points.retain_mut(|anchors| {
-            anchors.retain(|anchor| flesh.part(&anchor.bone).is_some());
+            anchors.retain(|anchor| {
+                flesh.part(&anchor.bone).is_some() || flesh.plate(&anchor.bone).is_some()
+            });
             anchors.iter().map(|anchor| anchor.weight).sum::<f32>() > 0.5
         });
     }
@@ -89,6 +109,8 @@ impl Scar {
     pub fn strand(&self, flesh: &Field) -> Strand {
         let mut points: Vec<ScarPoint> = Vec::with_capacity(self.points.len());
         let last = self.points.len().saturating_sub(1);
+        let holder = self.points.first().and_then(|anchors| anchors.first());
+        let on_plate = holder.is_some_and(|anchor| flesh.plate(&anchor.bone).is_some());
         for (i, anchors) in self.points.iter().enumerate() {
             let Some(position) = place(flesh, anchors) else {
                 continue;
@@ -110,12 +132,12 @@ impl Scar {
                 position,
                 width: self.width * taper * ragged,
             };
-            if let Some(previous) = points.last().copied() {
+            if let Some(previous) = points.last().copied().filter(|_| !on_plate) {
                 self.bridge(flesh, previous, point, &mut points);
             }
             points.push(point);
         }
-        Strand(points)
+        Strand { points, on_plate }
     }
 
     /// Fills in where bulging flesh has pulled two points apart, so that the scar
@@ -131,7 +153,7 @@ impl Scar {
         }
         for i in 1..gaps as usize {
             let t = i as f32 / gaps;
-            let position = settle(flesh, from.position.lerp(to.position, t));
+            let position = flesh.lay_down(flesh.settle(from.position.lerp(to.position, t)));
             let crowds = |other: Vec3| other.distance(position) < 0.4 * self.width;
             let last = points.last().map_or(from.position, |point| point.position);
             if !crowds(last) && !crowds(to.position) {
@@ -140,22 +162,6 @@ impl Scar {
             }
         }
     }
-}
-
-/// Moves `p` onto the surface along the steepest way there.
-fn settle(flesh: &Field, mut p: Vec3) -> Vec3 {
-    const H: f32 = 5e-4;
-    for _ in 0..16 {
-        let value = flesh.distance(p).value;
-        if value.abs() < 2e-5 {
-            break;
-        }
-        let along = |e: Vec3| flesh.distance(p + e * H).value - flesh.distance(p - e * H).value;
-        let slope = Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z)) / (2.0 * H);
-        // Deep inside, between two bones, the slope can vanish.
-        p -= slope * (value / slope.length_squared().max(0.25));
-    }
-    p
 }
 
 fn bind(flesh: &Field, p: Vec3) -> Vec<Anchor> {
@@ -193,7 +199,27 @@ fn touches(a: &TaperedCapsule, b: &TaperedCapsule) -> bool {
         .any(|p| [b.start(), b.end()].iter().any(|q| p.distance(*q) < 1e-5))
 }
 
+/// Remembers a point of a plate in the plate's own frame.
+fn bind_to_plate(plate: &PosedPlate, p: Vec3) -> Anchor {
+    let from = plate.inside(p);
+    Anchor {
+        bone: plate.name.clone(),
+        coords: Coords {
+            t: 0.0,
+            direction: from.normalize_or(Vec3::Z),
+            height: from.length(),
+        },
+        weight: 1.0,
+    }
+}
+
 fn place(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
+    if let Some(Anchor { bone, coords, .. }) = anchors.first()
+        && let Some(plate) = flesh.plate(bone)
+    {
+        // It may have been made thicker since.
+        return Some(plate.settle(plate.outside(coords.direction * coords.height)));
+    }
     let mut sum = Vec3::ZERO;
     let mut total = 0.0;
     for anchor in anchors {
@@ -203,16 +229,24 @@ fn place(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
         }
     }
     // The average cuts the corner of a bent joint, so bring it back to the skin.
-    (total > 0.0).then(|| settle(flesh, sum / total))
+    (total > 0.0).then(|| flesh.lay_down(flesh.settle(sum / total)))
 }
 
 /// The path of one scar in one pose.
 #[derive(Clone, Debug)]
-pub struct Strand(Vec<ScarPoint>);
+pub struct Strand {
+    points: Vec<ScarPoint>,
+    on_plate: bool,
+}
 
 impl Strand {
     pub fn points(&self) -> &[ScarPoint] {
-        &self.0
+        &self.points
+    }
+
+    /// Whether it is cut into a plate and not into the skin.
+    pub fn on_plate(&self) -> bool {
+        self.on_plate
     }
 }
 
@@ -230,6 +264,8 @@ pub struct ScarChunk {
     /// Index of the first point. The chunk ends at point `first + links`.
     pub first: u32,
     pub links: u32,
+    /// Whether these are cut into a plate and not into the skin.
+    pub on_plate: bool,
 }
 
 /// What a set of scars does to the surface in one pose.
@@ -250,7 +286,11 @@ impl ScarRelief {
     pub fn new<'a>(strands: impl IntoIterator<Item = &'a Strand>) -> Self {
         let mut relief = Self::default();
         let mut widening = 0.0f32;
-        for Strand(strand) in strands {
+        for Strand {
+            points: strand,
+            on_plate,
+        } in strands
+        {
             if strand.len() < 2 {
                 continue;
             }
@@ -276,6 +316,7 @@ impl ScarRelief {
                     radius,
                     first: (relief.points.len() + first) as u32,
                     links: count as u32,
+                    on_plate: *on_plate,
                 });
             }
             relief.points.extend(strand);
@@ -297,10 +338,13 @@ impl ScarRelief {
     }
 }
 
-impl Detail for ScarRelief {
-    fn relief(&self, p: Vec3) -> f32 {
+impl ScarRelief {
+    /// The highest swelling and the deepest wound at `p`, of the scars in the skin or
+    /// of those in plates.
+    fn relief_on(&self, p: Vec3, plates: bool) -> [f32; 2] {
         let (mut raised, mut carved) = (0.0f32, 0.0f32);
-        for chunk in &self.chunks {
+        let chunks = self.chunks.iter().filter(|chunk| chunk.on_plate == plates);
+        for chunk in chunks {
             if p.distance(chunk.center) >= chunk.radius {
                 continue;
             }
@@ -318,7 +362,20 @@ impl Detail for ScarRelief {
                 }
             }
         }
+        [raised, carved]
+    }
+}
+
+impl Detail for ScarRelief {
+    fn relief(&self, p: Vec3) -> f32 {
+        let [raised, carved] = self.relief_on(p, false);
         raised - carved
+    }
+
+    /// Plates do not swell. A gouge is all that is left of a scar there.
+    fn plate_relief(&self, p: Vec3) -> f32 {
+        let [_, carved] = self.relief_on(p, true);
+        -GOUGE * carved
     }
 
     fn slope(&self) -> f32 {

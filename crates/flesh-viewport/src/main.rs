@@ -227,6 +227,8 @@ fn run(studio: Studio, options: Options) -> Result<(), Box<dyn Error>> {
             size: options.size,
             samples: 3,
             show_bones: options.show_bones,
+
+            show_plates: false,
             hot_handle: None,
             mode: Mode::default(),
         };
@@ -410,6 +412,8 @@ impl App {
             size: [0, 0],
             samples: if still && coarse { 2 } else { 1 },
             show_bones: self.show_bones,
+
+            show_plates: false,
             hot_handle: self.hot_handle,
             mode: self.mode,
         };

@@ -1,7 +1,7 @@
 use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source};
-use flesh_kernel::{Armature, Bone, CrossSection, Joint, JointId, Vec3};
+use flesh_kernel::{Armature, Bone, CrossSection, Joint, JointId, Plate, Vec3};
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
 
@@ -14,6 +14,12 @@ const STEPS: usize = 6;
 /// curves through its points, and a `bone` is straight between them.
 pub(crate) fn is_limb(kind: &str) -> bool {
     matches!(kind, "spline" | "bone")
+}
+
+/// Whether a part is a plate or a rod with a shape of its own. Those without an
+/// outline cannot be drawn yet.
+pub(crate) fn has_outline(part: &Part<'_>) -> bool {
+    matches!(part.kind, "plate" | "rod") && part.properties.iter().any(|p| p.name == "outline")
 }
 
 /// How many bones run from one point to the next.
@@ -75,6 +81,8 @@ pub struct Handle {
 type Properties<'a> = HashMap<&'a str, Value>;
 /// Joints that are in the armature, and where they are.
 type Placed = HashMap<String, (JointId, Vec3)>;
+/// How many points each limb has, and how many bones there are to a point.
+type Lengths<'a> = HashMap<&'a str, (usize, usize)>;
 
 /// A limb with every formula worked out.
 struct Spline<'a> {
@@ -103,7 +111,7 @@ impl Creature<'_> {
         let sliders = self.slider_values(&mut notices);
         let mut splines = Vec::new();
         for part in &self.parts {
-            if is_limb(part.kind) {
+            if is_limb(part.kind) || has_outline(part) {
                 splines.push((part, properties(part, &sliders, &mut notices)));
             } else {
                 let message = format!(
@@ -118,15 +126,27 @@ impl Creature<'_> {
                 notices.push(notice);
             }
         }
-        let splines = splines.iter().filter_map(|(part, properties)| {
+        let (limbs, plates): (Vec<_>, Vec<_>) =
+            splines.iter().partition(|(part, _)| is_limb(part.kind));
+        let limbs = limbs.into_iter().filter_map(|(part, properties)| {
             Spline::new(part, properties)
                 .map_err(|notice| notices.push(notice))
                 .ok()
         });
-        let splines = splines.collect();
+        let limbs = limbs.collect();
         let mut points = Vec::new();
+        let grown = grow(limbs, &mut points, &mut notices);
+        let armature = grown.map(|(mut armature, lengths)| {
+            for (part, properties) in plates {
+                match plate(part, properties, &armature, &lengths) {
+                    Ok(plate) => armature.add_plate(plate),
+                    Err(notice) => notices.push(notice),
+                }
+            }
+            armature
+        });
         Body {
-            armature: grow(splines, &mut points, &mut notices),
+            armature,
             points,
             notices,
         }
@@ -185,6 +205,56 @@ impl Creature<'_> {
         *slot = assign(op, slot, value).map_err(|message| source.notice(message))?;
         Ok(())
     }
+}
+
+/// Works out a plate or a rod, and the bone it is on.
+fn plate(
+    part: &Part<'_>,
+    properties: &Properties<'_>,
+    armature: &Armature,
+    lengths: &Lengths<'_>,
+) -> Result<Plate, Notice> {
+    let name = part.name;
+    let fail = |problem: &str| {
+        let message = format!("`{name}` {problem}, so it is not drawn");
+        part.source.notice(message)
+    };
+    let number = |property: &str, default: f32| match properties.get(property) {
+        None => Ok(default),
+        Some(value) => match value.number() {
+            Some(number) => Ok(number as f32),
+            None => Err(fail(&format!("needs a number for `{property}`"))),
+        },
+    };
+    let is_rod = part.kind == "rod";
+    let outline = match properties.get("outline") {
+        Some(Value::List(points)) => points.iter().map(position).collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    let fewest = if is_rod { 2 } else { 3 };
+    let outline = outline.filter(|points| points.len() >= fewest);
+    let outline = outline
+        .ok_or_else(|| fail("needs an outline written like `[(0, 0, 0), (0, 1, 0), (1, 1, 0)]`"))?;
+    let Some(Value::Path(parent)) = properties.get("parent") else {
+        return Err(fail("needs the name of a part for `parent`"));
+    };
+    let seat = Seat::find(parent, lengths)
+        .ok_or_else(|| fail(&format!("cannot find its parent `{parent}`")))?;
+    let (home, along) = seat.next.unwrap_or((seat.joint, 1.0));
+    if armature.find(&home).is_none() {
+        return Err(fail(&format!("cannot find its parent `{parent}`")));
+    }
+    let [deepest, highest] = Plate::DEPTHS;
+    Ok(Plate {
+        name: name.into(),
+        home: home.into(),
+        along,
+        outline,
+        is_rod,
+        thickness: number("thickness", 0.008)?.max(MIN_RADIUS as f32),
+        depth: number("depth", highest)?.clamp(deepest, highest),
+        raw: number("raw", 1.0)?.clamp(0.0, 1.0),
+    })
 }
 
 /// Works out a part's properties. One that fails is left out.
@@ -412,11 +482,11 @@ fn curve(points: &[Point], span: usize, t: f32) -> Point {
 }
 
 /// Joins the splines into one body, starting from the first with no parent.
-fn grow(
-    mut waiting: Vec<Spline<'_>>,
+fn grow<'a>(
+    mut waiting: Vec<Spline<'a>>,
     handles: &mut Vec<Handle>,
     notices: &mut Vec<Notice>,
-) -> Option<Armature> {
+) -> Option<(Armature, Lengths<'a>)> {
     let root = waiting.iter().position(|s| s.parent.is_none());
     let Some(root) = root else {
         for spline in waiting {
@@ -506,7 +576,7 @@ fn grow(
                 .notice(format!("{problem}, so it is not drawn")),
         );
     }
-    Some(armature)
+    Some((armature, lengths))
 }
 
 /// Grows the rest of a spline from its first joint.
@@ -554,7 +624,7 @@ impl Seat {
     /// Finds what a `parent` refers to: `spine` is where the spline starts,
     /// `spine.tip` is its end, `spine.points[1]` is a point along it, and
     /// `spine.points[1.5]` is halfway from there to the next.
-    fn find(parent: &str, lengths: &HashMap<&str, (usize, usize)>) -> Option<Self> {
+    fn find(parent: &str, lengths: &Lengths<'_>) -> Option<Self> {
         let name = parent.split_once('.').map_or(parent, |(name, _)| name);
         let &(points, steps) = lengths.get(name)?;
         let at = parent_place(parent, points)?;

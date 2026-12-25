@@ -1,0 +1,448 @@
+use std::sync::Arc;
+
+use glam::{Mat3, Quat, Vec3};
+
+use crate::{Field, Part, TaperedCapsule, capsule::square_front, field::descend};
+
+/// The most corners that a drawn plate or rod keeps.
+const PLATE_CORNERS: usize = 9;
+const ROD_CORNERS: usize = 6;
+/// How deep a plate lies where it was drawn, in thicknesses. Only its face shows.
+const BED: f32 = 0.55;
+/// The depth at which nothing holds the skin on any more, in thicknesses.
+const BARE: f32 = 1.45;
+/// How far the torn edge of the skin strays, in thicknesses.
+const TATTER: f32 = 0.6;
+/// The most that [`tatter`] changes per unit travelled.
+const TATTER_SLOPE: f32 = 1.12;
+/// Points on the curve from one corner to the next.
+const ROUNDING: usize = 4;
+/// The steepest that a plate gets where it curves around a limb.
+const STEEPEST: f32 = 1.4;
+
+/// A hard piece in a creature's body: a plate of bone or a rod.
+///
+/// It is drawn on the skin, and can then be pushed under it or pulled out through
+/// it. It moves with the bone it was drawn on and keeps its shape in any pose.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plate {
+    /// Unique among the plates and joints of a creature, because scars on it refer
+    /// to it.
+    pub name: Arc<str>,
+    /// The bone it moves with.
+    pub home: Arc<str>,
+    /// How far along that bone its seat is, from 0 to 1.
+    pub along: f32,
+    /// The corners as they were drawn on the skin at rest, from the seat, in the
+    /// bone's frame: side, along, front.
+    pub outline: Vec<Vec3>,
+    /// Whether the outline is a rod's path and not the edge of a plate.
+    pub is_rod: bool,
+    /// Half of how thick it is, in meters.
+    pub thickness: f32,
+    /// How far it stands out from where it was drawn, in thicknesses. Below zero it
+    /// is under the skin.
+    pub depth: f32,
+    /// How torn the skin is where the plate breaks through. 0 is a clean, tight
+    /// edge and 1 is raw.
+    pub raw: f32,
+}
+
+impl Plate {
+    /// As deep as a plate goes, and as far out.
+    pub const DEPTHS: [f32; 2] = [-3.5, 1.5];
+
+    /// A plate from a stroke on the surface of `flesh`, in any pose. A stroke that
+    /// ends near its start is the edge of a plate, and any other the path of a rod.
+    /// Returns `None` if it is too small to make anything of.
+    pub fn drawn(name: impl Into<Arc<str>>, flesh: &Field, stroke: &[Vec3]) -> Option<Self> {
+        let (first, last) = (*stroke.first()?, *stroke.last()?);
+        let length: f32 = stroke.windows(2).map(|s| s[0].distance(s[1])).sum();
+        let is_rod = first.distance(last) > 0.25 * length;
+        let middle = stroke.iter().sum::<Vec3>() / stroke.len() as f32;
+        let weights = flesh.weights(flesh.settle(middle), 0.0);
+        let (home, _) = weights.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let bone = home.posed;
+        // Right at the start it would be hard to tell from the bone before.
+        let along = match bone.coords(middle).t {
+            along if bone.length() > 0.0 => along.max(0.01),
+            along => along,
+        };
+        let limb = flesh
+            .settle(middle)
+            .distance(bone.start().lerp(bone.end(), along));
+        if length < 0.15 * limb {
+            return None;
+        }
+        // Small ones are as thick as they can be without turning into a pebble.
+        let thickness = if is_rod {
+            (0.13 * limb).min(0.12 * length)
+        } else {
+            (0.08 * limb).min(0.05 * length)
+        };
+        let corners = if is_rod { ROD_CORNERS } else { PLATE_CORNERS };
+        let seat = Seat::on(&bone, along);
+        let rest = Seat::on(&home.rest, along);
+        let outline = simplified(stroke, corners, !is_rod)
+            .into_iter()
+            // Drawn on flesh that bulges, it still belongs on the skin at rest.
+            .map(|p| rest.inside(flesh.settle_at_rest(rest.outside(seat.inside(p)))))
+            .collect();
+        Some(Self {
+            name: name.into(),
+            home: home.name.clone(),
+            along,
+            outline,
+            is_rod,
+            thickness,
+            depth: Self::DEPTHS[1],
+            raw: 1.0,
+        })
+    }
+
+    /// The same plate with its seat elsewhere on its bone, which is `length` long.
+    pub fn reseated(mut self, along: f32, length: f32) -> Self {
+        for corner in &mut self.outline {
+            corner.y += (self.along - along) * length;
+        }
+        self.along = along;
+        self
+    }
+
+    /// Puts it in the body. `near` are the parts whose flesh carries it.
+    pub(crate) fn placed(
+        &self,
+        flesh: &Field,
+        near: &[&Part],
+        rest: Seat,
+        posed: Seat,
+    ) -> PosedPlate {
+        let r = self.thickness;
+        let shown = (self.depth / BARE).clamp(0.0, 1.0);
+        // Where flesh swells or thins in this pose, what lies on it comes along.
+        let height = |p: Vec3, place: &dyn Fn(&Part) -> TaperedCapsule| {
+            let heights = near.iter().map(|part| place(part).distance(p).value);
+            heights.fold(f32::INFINITY, f32::min)
+        };
+        let swell = |p: Vec3| match near {
+            [] => 0.0,
+            _ => {
+                height(rest.outside(p), &|part| part.rest)
+                    - height(posed.outside(p), &|part| part.posed)
+            }
+        };
+        let rise = |swell: f32| swell * shown + r * (self.depth - BED);
+        let normal = |p: Vec3| rest.turn.inverse() * flesh.normal_at_rest(rest.outside(p));
+
+        // The middle, by the length of the edges, however unevenly the corners lie.
+        let edges = self.edges();
+        let weights = edges.iter().map(|[a, b]| (*a + *b, a.distance(*b)));
+        let (sum, total) = weights.fold((Vec3::ZERO, 0.0), |(sum, total), (ends, long)| {
+            (sum + ends * 0.5 * long, total + long)
+        });
+        let middle = flesh.settle_at_rest(rest.outside(sum / total.max(1e-9)));
+        let middle = rest.inside(middle);
+        let out = normal(middle);
+        let along = square_front(Vec3::Y, out);
+        let frame = Quat::from_mat3(&Mat3::from_cols(along.cross(out), along, out)).normalize();
+        let count = self.outline.len() as f32;
+
+        let (origin, mut path, dome);
+        if self.is_rod {
+            // It bends with the skin that it is pushed through, like a rib.
+            origin = middle;
+            let laid = self.outline.iter().map(|corner| {
+                let p = rest.inside(flesh.settle_at_rest(rest.outside(*corner)));
+                p + normal(p) * rise(swell(p))
+            });
+            path = laid.collect::<Vec<_>>();
+            dome = [0.0; 3];
+        } else {
+            // The limb may have been made thicker or thinner since.
+            let mut lift = 0.0;
+            for _ in 0..3 {
+                let away = |p: &Vec3| flesh.body_at_rest(rest.outside(*p + out * lift));
+                lift -= self.outline.iter().map(away).sum::<f32>() / count;
+            }
+            path = self.outline.iter().map(|p| *p + out * lift).collect();
+            let swell = path.iter().map(|p| swell(*p)).sum::<f32>() / count;
+            origin = middle + out * rise(swell);
+            let from_middle = path.iter().map(|p| frame.inverse() * (*p - middle));
+            dome = curvature(&from_middle.collect::<Vec<_>>());
+            path.iter_mut().for_each(|p| *p += origin - middle);
+        }
+        for p in &mut path {
+            *p = frame.inverse() * (*p - origin);
+            if !self.is_rod {
+                p.z = 0.0;
+            }
+        }
+        let path = rounded(&path, !self.is_rod);
+
+        let on_it = |p: &Vec3| *p + Vec3::Z * domed(dome, *p);
+        let points = || path.iter().map(on_it).chain([Vec3::ZERO]);
+        let low = points().fold(Vec3::INFINITY, Vec3::min);
+        let high = points().fold(Vec3::NEG_INFINITY, Vec3::max);
+        let bounds = (low + high) * 0.5;
+        let radius = points().map(|p| p.distance(bounds)).fold(0.0, f32::max) * 1.02 + r;
+        let steepest = path.iter().map(|p| tilt(dome, *p)).fold(0.0, f32::max);
+
+        // It appears as the skin starts to give, and calms down once all is out.
+        let give = ((shown - 0.25) / 0.35).clamp(0.0, 1.0);
+        let torn = self.raw * give * give * (3.0 - 2.0 * give) * (1.0 - 0.35 * shown);
+        let turn = posed.turn * frame;
+        let origin = posed.outside(origin);
+        PosedPlate {
+            name: self.name.clone(),
+            origin,
+            turn,
+            path,
+            is_rod: self.is_rod,
+            dome,
+            steepness: steepest.hypot(1.0) * 1.05,
+            center: origin + turn * bounds,
+            radius,
+            thickness: r,
+            peel: r * (1.27 * shown - 0.36),
+            softness: r * (2.9 - 1.8 * shown),
+            torn,
+        }
+    }
+
+    fn edges(&self) -> Vec<[Vec3; 2]> {
+        let mut edges: Vec<_> = self.outline.windows(2).map(|e| [e[0], e[1]]).collect();
+        if let (false, Some(first), Some(last)) =
+            (self.is_rod, self.outline.first(), self.outline.last())
+        {
+            edges.push([*last, *first]);
+        }
+        edges
+    }
+
+    pub(crate) fn problem(&self) -> Option<&'static str> {
+        let fewest = if self.is_rod { 2 } else { 3 };
+        let numbers = [self.along, self.depth, self.raw];
+        if self.outline.len() < fewest || !self.outline.iter().all(|p| p.is_finite()) {
+            Some("needs an outline")
+        } else if !(self.thickness.is_finite() && self.thickness > 0.0) {
+            Some("thickness must be positive")
+        } else if !numbers.iter().all(|n| n.is_finite()) {
+            Some("depth, raw and place must be finite")
+        } else {
+            None
+        }
+    }
+}
+
+/// Drops corners that matter least until few enough are left.
+fn simplified(stroke: &[Vec3], most: usize, closed: bool) -> Vec<Vec3> {
+    let mut corners = stroke.to_vec();
+    while corners.len() > most {
+        let n = corners.len();
+        let ends = if closed { 0 } else { 1 };
+        let matters = |i: usize| {
+            let (before, p, after) = (corners[(i + n - 1) % n], corners[i], corners[(i + 1) % n]);
+            (before - p).cross(after - p).length_squared()
+        };
+        let least = (ends..n - ends).min_by(|a, b| matters(*a).total_cmp(&matters(*b)));
+        corners.remove(least.expect("more corners than ends"));
+    }
+    corners
+}
+
+/// A smooth curve through corners, closed or not.
+fn rounded(corners: &[Vec3], closed: bool) -> Vec<Vec3> {
+    let n = corners.len();
+    let at = |i: isize| match closed {
+        true => corners[i.rem_euclid(n as isize) as usize],
+        false => corners[i.clamp(0, n as isize - 1) as usize],
+    };
+    let spans = if closed { n } else { n - 1 };
+    let mut curve = Vec::with_capacity(spans * ROUNDING + 1);
+    for span in 0..spans as isize {
+        let [a, b, c, d] = [-1, 0, 1, 2].map(|i| at(span + i));
+        for step in 0..ROUNDING {
+            let t = step as f32 / ROUNDING as f32;
+            let (leaving, arriving) = ((c - a) * 0.4, (d - b) * 0.4);
+            curve.push(
+                b.lerp(c, t * t * (3.0 - 2.0 * t)) + leaving * (t * (1.0 - t) * (1.0 - t))
+                    - arriving * (t * t * (1.0 - t)),
+            );
+        }
+    }
+    if !closed {
+        curve.extend(corners.last());
+    }
+    curve
+}
+
+/// How a plate through its middle curves, to come as close to its corners as it can.
+/// See [`domed`].
+fn curvature(corners: &[Vec3]) -> [f32; 3] {
+    let far = corners
+        .iter()
+        .map(|p| p.truncate().length())
+        .fold(0.0, f32::max);
+    let far = far.max(1e-6);
+    // Least squares. The bit on the diagonal keeps a thin sliver from curling.
+    let mut squares = Mat3::from_diagonal(Vec3::splat(1e-3 * corners.len() as f32));
+    let mut heights = Vec3::ZERO;
+    for p in corners {
+        let q = *p / far;
+        let terms = Vec3::new(0.5 * q.x * q.x, q.x * q.y, 0.5 * q.y * q.y);
+        squares += Mat3::from_cols(terms * terms.x, terms * terms.y, terms * terms.z);
+        heights += terms * q.z;
+    }
+    let dome = (squares.inverse() * heights / far).to_array();
+    let steepest = corners.iter().map(|p| tilt(dome, *p)).fold(0.0, f32::max);
+    dome.map(|bend| bend * (STEEPEST / steepest.max(STEEPEST)))
+}
+
+/// How high a curved plate is over the plane through its middle.
+fn domed([a, b, c]: [f32; 3], p: Vec3) -> f32 {
+    0.5 * (a * p.x * p.x + c * p.y * p.y) + b * p.x * p.y
+}
+
+/// How steep it is there.
+fn tilt([a, b, c]: [f32; 3], p: Vec3) -> f32 {
+    (a * p.x + b * p.y).hypot(b * p.x + c * p.y)
+}
+
+/// The place on a bone that a plate is drawn from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seat {
+    pub at: Vec3,
+    /// From the bone's frame to the world.
+    pub turn: Quat,
+}
+
+impl Seat {
+    pub fn on(bone: &TaperedCapsule, along: f32) -> Self {
+        let [side, axis, front] = bone.frame();
+        Self {
+            at: bone.start().lerp(bone.end(), along),
+            turn: Quat::from_mat3(&Mat3::from_cols(side, axis, front)).normalize(),
+        }
+    }
+
+    fn inside(self, p: Vec3) -> Vec3 {
+        self.turn.inverse() * (p - self.at)
+    }
+
+    fn outside(self, p: Vec3) -> Vec3 {
+        self.at + self.turn * p
+    }
+}
+
+/// A [`Plate`] where it is now, with the skin around it.
+///
+/// A plate is a sheet that curves around the limb, cut to an outline. A rod is a tube.
+#[derive(Clone, Debug)]
+pub struct PosedPlate {
+    pub name: Arc<str>,
+    /// A point that stays put in the plate, near its middle.
+    pub origin: Vec3,
+    /// From the plate's frame to the world. There, z is the way it goes when it is
+    /// pulled out.
+    pub turn: Quat,
+    /// The outline in the plate's own frame, seen from outside, or a rod's path.
+    pub path: Vec<Vec3>,
+    pub is_rod: bool,
+    /// How the sheet curves: its height is half of `x * x`, `x * y` and half of
+    /// `y * y`, times these.
+    pub dome: [f32; 3],
+    /// The most that the distance to it changes per unit travelled.
+    steepness: f32,
+    /// A sphere around all of it.
+    pub center: Vec3,
+    pub radius: f32,
+    pub thickness: f32,
+    /// How far the skin stays away from it. Below zero it closes over it.
+    pub peel: f32,
+    /// How broadly the skin drapes over its edge.
+    pub softness: f32,
+    /// How ragged and raw the skin's edge is, from 0 to 1.
+    pub torn: f32,
+}
+
+impl PosedPlate {
+    /// Distance to the hard surface, without the skin.
+    pub fn distance(&self, p: Vec3) -> f32 {
+        let q = self.inside(p);
+        let mut nearest = Vec3::INFINITY;
+        let mut within = false;
+        let n = self.path.len();
+        let edges = if self.is_rod { n - 1 } else { n };
+        for i in 0..edges {
+            let (a, b) = (self.path[i], self.path[(i + 1) % n]);
+            let (along, mut from) = (b - a, q - a);
+            if !self.is_rod {
+                from.z = 0.0;
+                if (a.y > q.y) != (b.y > q.y) && from.x < along.x * from.y / along.y {
+                    within = !within;
+                }
+            }
+            let t = from.dot(along) / along.length_squared().max(1e-12);
+            let from = from - along * t.clamp(0.0, 1.0);
+            if from.length_squared() < nearest.length_squared() {
+                nearest = from;
+            }
+        }
+        if !self.is_rod {
+            if within {
+                nearest = Vec3::ZERO;
+            }
+            nearest.z = q.z - domed(self.dome, q - nearest);
+        }
+        nearest.length() - self.thickness
+    }
+
+    /// A lower bound on [`distance`](Self::distance) that costs next to nothing.
+    pub(crate) fn at_least(&self, p: Vec3) -> f32 {
+        p.distance(self.center) - self.radius
+    }
+
+    /// How far the skin's edge can stray.
+    pub fn stray(&self) -> f32 {
+        TATTER * self.torn * self.thickness
+    }
+
+    /// How far around its [`center`](Self::center) it can move the skin.
+    pub fn reach(&self) -> f32 {
+        self.radius + (0.25 * self.softness - self.peel + self.stray()).max(0.0)
+    }
+
+    pub fn slope(&self) -> f32 {
+        self.steepness + TATTER * TATTER_SLOPE * self.torn
+    }
+
+    /// Drapes the skin, `skin` away from `p`, over the plate that is `hard` away.
+    pub(crate) fn drape(&self, p: Vec3, skin: f32, hard: f32) -> f32 {
+        let mut held = hard + self.peel;
+        if self.torn > 0.0 {
+            held += self.stray() * tatter(self.inside(p) / self.thickness);
+        }
+        let near = (self.softness - (skin - held).abs()).max(0.0);
+        skin.min(held) - near * near / (4.0 * self.softness)
+    }
+
+    /// Where a point is in the plate's own frame.
+    pub fn inside(&self, p: Vec3) -> Vec3 {
+        self.turn.inverse() * (p - self.origin)
+    }
+
+    pub fn outside(&self, p: Vec3) -> Vec3 {
+        self.origin + self.turn * p
+    }
+
+    /// The closest point of its hard surface.
+    pub(crate) fn settle(&self, p: Vec3) -> Vec3 {
+        descend(p, |p| self.distance(p))
+    }
+}
+
+/// Uneven waves from -1 to 1, fixed in the plate so that they never shimmer.
+fn tatter(q: Vec3) -> f32 {
+    0.6 * (0.5 * q.x + 1.7 * (0.34 * q.y + 1.1).sin() + 0.2 * q.z).sin()
+        + 0.4 * (1.05 * q.y + 1.9 * (0.55 * q.x + 0.25 * q.z).sin()).sin()
+}

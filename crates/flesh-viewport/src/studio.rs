@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use flesh_creature::{Carving, Document, SaveError, Shoot};
 use flesh_kernel::{
     Armature, Bone, CrossSection, Field, Follow, Hinge, Joint, JointId, Joints, Pose, Quat, Scar,
@@ -5,6 +7,10 @@ use flesh_kernel::{
 };
 
 use crate::OrbitCamera;
+
+mod plates;
+
+use plates::PlateGrab;
 
 /// What pulling a joint does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -139,6 +145,11 @@ pub struct Studio {
     brush: f32,
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
     touch: Option<(Vec3, Vec3)>,
+    plate_grab: Option<PlateGrab>,
+    /// Where a plate is being drawn.
+    sketch: Option<Strand>,
+    /// The plate that was in hand last.
+    picked: Option<Arc<str>>,
 }
 
 impl Studio {
@@ -171,6 +182,9 @@ impl Studio {
             scars: ScarRelief::default(),
             brush: Self::BRUSH,
             touch: None,
+            plate_grab: None,
+            sketch: None,
+            picked: None,
         };
         studio.handles = studio.find_handles(&Pose::default());
         studio
@@ -755,6 +769,11 @@ impl Studio {
 
     fn land(&mut self, hit: Vec3) {
         self.touch = Some((hit, hit));
+        self.begin(hit);
+    }
+
+    /// Starts another scar in the same stroke.
+    fn begin(&mut self, hit: Vec3) {
         let mut scar = Scar::new(self.brush);
         scar.push(&self.flesh, hit);
         if let Some(stroke) = self.strokes.last_mut() {
@@ -786,8 +805,12 @@ impl Studio {
         if let (Some(scar), Some(end)) = (stroke.last_mut(), end)
             && end.distance(p) >= spacing
         {
-            scar.push(&self.flesh, p);
-            self.retrace();
+            if scar.push(&self.flesh, p) {
+                self.retrace();
+            } else {
+                // From the skin onto a plate, or back.
+                self.begin(p);
+            }
         }
     }
 
@@ -830,7 +853,7 @@ impl Studio {
     }
 
     fn settle(&mut self) {
-        self.scars = ScarRelief::new(self.strands.iter().flatten());
+        self.scars = ScarRelief::new(self.strands.iter().flatten().chain(self.sketch()));
     }
 }
 

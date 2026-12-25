@@ -2,12 +2,16 @@ use std::{fmt::Debug, sync::Arc};
 
 use glam::Vec3;
 
-use crate::{Blend, Distance, Fold, TaperedCapsule, distance::BLEND_SLOPE, smooth_min};
+use crate::{Blend, Distance, Fold, PosedPlate, TaperedCapsule, distance::BLEND_SLOPE, smooth_min};
 
 /// Sculpted relief that sits on top of the smooth flesh.
 pub trait Detail: Debug + Send + Sync {
     /// How far the surface is raised at `p`. Negative values carve.
     fn relief(&self, p: Vec3) -> f32;
+    /// The same for the hard surface of plates, which ignores what marks the skin.
+    fn plate_relief(&self, _p: Vec3) -> f32 {
+        0.0
+    }
     /// The most that relief changes per unit travelled.
     fn slope(&self) -> f32;
     /// The highest that relief gets, or zero if it only carves.
@@ -99,6 +103,7 @@ pub struct Field {
     parts: Vec<Part>,
     /// One for each part, of the bones that fold against the one before them.
     folds: Vec<Option<Fold>>,
+    plates: Vec<PosedPlate>,
     joint_detail: Option<Arc<dyn Detail>>,
     flesh_slope: f32,
     slope_bound: f32,
@@ -118,6 +123,7 @@ impl Field {
         let mut field = Self {
             folds: vec![None; parts.len()],
             parts,
+            plates: Vec::new(),
             joint_detail: None,
             flesh_slope: 1.0,
             slope_bound: 1.0,
@@ -139,6 +145,20 @@ impl Field {
     /// Where flesh is squeezed out, for each of the [`parts`](Self::parts).
     pub fn folds(&self) -> &[Option<Fold>] {
         &self.folds
+    }
+
+    /// Replaces the plates in the body, in posed space.
+    pub(crate) fn set_plates(&mut self, plates: Vec<PosedPlate>) {
+        self.plates = plates;
+        self.measure();
+    }
+
+    pub fn plates(&self) -> &[PosedPlate] {
+        &self.plates
+    }
+
+    pub fn plate(&self, name: &str) -> Option<&PosedPlate> {
+        self.plates.iter().find(|plate| &*plate.name == name)
     }
 
     /// Replaces the sculpting that spans joints. It works in posed space, after
@@ -173,11 +193,15 @@ impl Field {
         let joint_detail = self.joint_detail.as_ref();
         self.center = center;
         let rolls = self.fold_height();
-        self.radius = reach + swell + rolls + max_relief(joint_detail);
+        let body = reach + swell + rolls;
+        let plates = self.plates.iter();
+        let plates = plates.map(|plate| plate.center.distance(center) + plate.reach());
+        self.radius = plates.fold(body, f32::max) + max_relief(joint_detail);
         self.flesh_slope = steepest;
-        self.slope_bound = steepest
-            + self.most_from_folds(Fold::slope)
-            + joint_detail.map_or(0.0, |detail| detail.slope());
+        let body = steepest + self.most_from_folds(Fold::slope);
+        let plates = self.plates.iter().map(PosedPlate::slope);
+        self.slope_bound =
+            plates.fold(body, f32::max) + joint_detail.map_or(0.0, |detail| detail.slope());
     }
 
     /// The largest sum of `value` that folds can add up to in one place.
@@ -194,19 +218,102 @@ impl Field {
     }
 
     pub fn distance(&self, p: Vec3) -> Distance {
-        let mut total = self.blend(self.parts.iter(), p, 0.0, |_, _| {});
-        total.value -= self
-            .folds
-            .iter()
-            .flatten()
-            .map(|fold| fold.relief(p))
-            .sum::<f32>();
+        let (mut skin, mut hard) = (self.skin(p), self.hard(p));
         if let Some(detail) = &self.joint_detail {
-            total.value -= detail.relief(p);
+            skin -= detail.relief(p);
+            hard -= detail.plate_relief(p);
         }
-        // Skipped bones count too: a step from here may end up next to one.
-        total.slope = self.slope_bound;
-        total
+        Distance {
+            value: skin.min(hard),
+            // Skipped bones count too: a step from here may end up next to one.
+            slope: self.slope_bound,
+        }
+    }
+
+    /// Distance to the body as it is without plates and detail.
+    pub(crate) fn body(&self, p: Vec3) -> f32 {
+        let folds = self.folds.iter().flatten();
+        let rolls: f32 = folds.map(|fold| fold.relief(p)).sum();
+        self.blend(self.parts.iter(), p, 0.0, |_, _| {}).value - rolls
+    }
+
+    /// Distance to the skin, draped over the plates or torn open around them.
+    pub(crate) fn skin(&self, p: Vec3) -> f32 {
+        let mut skin = self.body(p);
+        for plate in &self.plates {
+            // Further away than this it neither lifts the skin nor shows through.
+            let margin = plate.softness + plate.stray() - plate.peel;
+            if plate.at_least(p) < skin + margin {
+                skin = plate.drape(p, skin, plate.distance(p));
+            }
+        }
+        skin
+    }
+
+    /// Distance to the nearest plate itself.
+    fn hard(&self, p: Vec3) -> f32 {
+        let mut hard = f32::INFINITY;
+        for plate in &self.plates {
+            if plate.at_least(p) < hard {
+                hard = hard.min(plate.distance(p));
+            }
+        }
+        hard
+    }
+
+    /// The plate that shows at a point of the surface, if it is not skin.
+    pub fn plate_at(&self, p: Vec3) -> Option<&PosedPlate> {
+        let nearest = self.plates.iter().map(|plate| (plate, plate.distance(p)));
+        let (plate, hard) = nearest.min_by(|a, b| a.1.total_cmp(&b.1))?;
+        (hard < self.skin(p)).then_some(plate)
+    }
+
+    /// Distance to the resting body, without plates and detail.
+    pub(crate) fn body_at_rest(&self, p: Vec3) -> f32 {
+        let mut parts = self.parts.iter();
+        let first = parts.next().expect("a field has parts");
+        let mut total = first.rest.distance(p);
+        for part in parts {
+            let ball = part.rest.start_ball(p);
+            total = smooth_min(total, part.rest.distance(p), part.softness, ball).distance;
+        }
+        total.value
+    }
+
+    /// Moves `p` onto the body, below any plates.
+    pub(crate) fn settle(&self, p: Vec3) -> Vec3 {
+        descend(p, |p| self.body(p))
+    }
+
+    pub(crate) fn settle_at_rest(&self, p: Vec3) -> Vec3 {
+        descend(p, |p| self.body_at_rest(p))
+    }
+
+    pub(crate) fn normal_at_rest(&self, p: Vec3) -> Vec3 {
+        gradient(p, |p| self.body_at_rest(p)).normalize_or(Vec3::Y)
+    }
+
+    /// Moves a point of the body straight out onto the skin that lies on it there.
+    pub(crate) fn lay_down(&self, p: Vec3) -> Vec3 {
+        let near = self.plates.iter().filter(|plate| {
+            let away = p.distance(plate.center);
+            away < plate.reach() + plate.softness
+        });
+        let high = near.map(|plate| 4.0 * plate.thickness).fold(0.0, f32::max);
+        if high == 0.0 {
+            return p;
+        }
+        let out = gradient(p, |p| self.body(p)).normalize_or_zero();
+        // From outside in, so that it lands on the top of a bump.
+        let mut above = high;
+        for _ in 0..48 {
+            let gap = self.skin(p + out * above);
+            if gap < 2e-5 || above < -high {
+                break;
+            }
+            above -= gap / self.slope_bound;
+        }
+        p + out * above
     }
 
     /// Each bone's share of the flesh at `p`, in blend order. Bones without a
@@ -322,6 +429,26 @@ impl Field {
     pub fn bounding_sphere(&self) -> (Vec3, f32) {
         (self.center, self.radius)
     }
+}
+
+/// Moves `p` onto the surface where `distance` is zero, along the steepest way.
+pub(crate) fn descend(mut p: Vec3, distance: impl Fn(Vec3) -> f32) -> Vec3 {
+    for _ in 0..16 {
+        let value = distance(p);
+        if value.abs() < 2e-5 {
+            break;
+        }
+        let slope = gradient(p, &distance);
+        // Deep inside, between two bones, the slope can vanish.
+        p -= slope * (value / slope.length_squared().max(0.25));
+    }
+    p
+}
+
+fn gradient(p: Vec3, distance: impl Fn(Vec3) -> f32) -> Vec3 {
+    const H: f32 = 5e-4;
+    let along = |e: Vec3| distance(p + e * H) - distance(p - e * H);
+    Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z)) / (2.0 * H)
 }
 
 fn max_relief(detail: Option<&Arc<dyn Detail>>) -> f32 {

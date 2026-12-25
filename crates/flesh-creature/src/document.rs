@@ -1,8 +1,8 @@
-use crate::body::{is_limb, parent_place, place};
+use crate::body::{has_outline, is_limb, parent_place, place, steps};
 use crate::carving::CarveFile;
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice};
-use flesh_kernel::Vec3;
+use flesh_kernel::{Plate, Vec3};
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
 use std::collections::HashMap;
@@ -523,7 +523,7 @@ impl Document {
                     // Something on the tip of a limb, such as a skull, moves to the
                     // new tip unless it is a limb itself.
                     Some(&keep) => {
-                        is_limb(part.kind)
+                        (is_limb(part.kind) || has_outline(part))
                             && parent_place(&parent, count(host))
                                 .is_some_and(|at| at > (keep - 1) as f64)
                     }
@@ -562,6 +562,133 @@ impl Document {
         let tree = drag.before.apply(edits).ok()?;
         let stays = |h: &&Handle| cut.get(&*h.spline).is_none_or(|keep| h.index < *keep);
         Some((tree, drag.points.iter().filter(stays).collect()))
+    }
+
+    /// Adds a plate or a rod, and returns its name. The one that it comes with only
+    /// matters for how it starts. Finish with [`release`](Self::release) or
+    /// [`cancel`](Self::cancel).
+    ///
+    /// Returns `None`, and leaves the creature as it was, if it cannot be there.
+    pub fn add_plate(&mut self, plate: &Plate) -> Option<String> {
+        self.cancel();
+        let drag = self.start("");
+        let mut added = None;
+        if let Some((tree, name)) = self.with_plate(&drag, plate) {
+            self.set_tree(tree);
+            if self.plate(&name).is_some() {
+                added = Some(name);
+            } else {
+                self.set_tree(drag.before.clone());
+            }
+        }
+        self.drag = Some(drag);
+        added
+    }
+
+    fn with_plate(&self, drag: &Drag, plate: &Plate) -> Option<(Tree, String)> {
+        let (limb, end) = place(&plate.home)?;
+        let (parent, plate) = if end == 0.0 {
+            // This bone joins its limb to the body, and only its end has a number.
+            let armature = self.build().armature?;
+            let field = armature.compile().ok()?;
+            let length = field
+                .part(&plate.home)
+                .map_or(0.0, |part| part.rest.length());
+            (0.0, plate.clone().reseated(1.0, length))
+        } else {
+            let creature = self.creature();
+            let host = creature.parts.iter().find(|part| part.name == limb)?;
+            let start = end - 1.0 / steps(host.kind) as f64;
+            (
+                start + (end - start) * f64::from(plate.along),
+                plate.clone(),
+            )
+        };
+        let creature = self.creature();
+        // A gouge from a plate that is gone must not turn up on a new one.
+        let taken = |name: &str| {
+            creature.parts.iter().any(|p| p.name == name) || self.carve.is_missing(name)
+        };
+        let kind = if plate.is_rod { "rod" } else { "plate" };
+        let name = (1..)
+            .map(|i| format!("{kind}{i}"))
+            .find(|name| !taken(name))?;
+        let parent = (parent * 1e5).round() / 1e5;
+        let corners: Vec<_> = plate.outline.iter().map(|corner| tuple(*corner)).collect();
+        let [thickness, depth, raw] = plate_numbers(&plate).map(|n| n.to_string());
+        let lines = [
+            ("parent", &*format!("{limb}.points[{}]", Num::from(parent))),
+            ("outline", &*format!("[{}]", corners.join(", "))),
+            ("thickness", &*thickness),
+            ("depth", &*depth),
+            ("raw", &*raw),
+        ];
+        let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
+        let edit = Edit::add_primitive(view, kind, &name, &lines)?;
+        Some((drag.before.apply(vec![edit]).ok()?, name))
+    }
+
+    fn plate(&self, name: &str) -> Option<Plate> {
+        let armature = self.build().armature?;
+        let plates = armature.plates();
+        plates.iter().find(|plate| &*plate.name == name).cloned()
+    }
+
+    /// Changes the thickness, depth and rawness of a plate to those of `plate`, which
+    /// has the same name. Call this for every move of the pointer, as with
+    /// [`drag`](Self::drag). Returns false if there is no such plate.
+    pub fn set_plate(&mut self, plate: &Plate) -> bool {
+        let drag = self.start(&plate.name);
+        let tree = self.plate(&plate.name).and_then(|old| {
+            let kind = if old.is_rod { "rod" } else { "plate" };
+            let numbers = plate_numbers(plate).into_iter().zip(plate_numbers(&old));
+            let changed = ["thickness", "depth", "raw"].into_iter().zip(numbers);
+            let mut tree = self.tree().clone();
+            for (property, (new, old)) in changed {
+                if new.value == old.value {
+                    continue;
+                }
+                let edit = match own_block(&tree, &self.name, kind, &plate.name) {
+                    Some(block) => Edit::set_property(block.node(), property, new)?,
+                    // It comes from a base. Only what is different goes in this file.
+                    None => {
+                        let view = creatures(&tree).find(|c| c.name() == Some(&self.name))?;
+                        let line = [(property, &*new.to_string())];
+                        Edit::add_primitive(view, kind, &plate.name, &line)?
+                    }
+                };
+                tree = tree.apply(vec![edit]).ok()?;
+            }
+            Some(tree)
+        });
+        self.drag = Some(drag);
+        tree.map(|tree| self.set_tree(tree)).is_some()
+    }
+
+    /// Takes a plate out of the creature. Finish with [`release`](Self::release) or
+    /// [`cancel`](Self::cancel). Returns false for one that it inherits.
+    pub fn delete_plate(&mut self, name: &str) -> bool {
+        self.cancel();
+        let drag = self.start("");
+        let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name));
+        let blocks = view
+            .into_iter()
+            .flat_map(|view| view.primitives().collect::<Vec<_>>());
+        let edits = blocks
+            .filter(|block| block.name() == Some(name))
+            .map(|block| Edit::remove(block.node()))
+            .collect();
+        let tree = drag.before.apply(edits).ok();
+        let mut deleted = false;
+        if let Some(tree) = tree {
+            self.set_tree(tree);
+            deleted = self.plate(name).is_none();
+            if !deleted {
+                self.set_tree(drag.before.clone());
+            }
+        }
+        self.drag = Some(drag);
+        deleted
     }
 
     /// Ends a drag as one step to undo, and saves the file.
@@ -614,6 +741,12 @@ impl Document {
         let text = self.text();
         save_text(&self.path, &mut self.saved, text)
     }
+}
+
+/// The thickness, depth and rawness of a plate as they are written down.
+fn plate_numbers(plate: &Plate) -> [Num; 3] {
+    [(plate.thickness, 1e5), (plate.depth, 1e2), (plate.raw, 1e2)]
+        .map(|(x, per_unit): (f32, f64)| Num::from((f64::from(x) * per_unit).round() / per_unit))
 }
 
 /// Writes a file, unless it no longer holds what was last `saved` there.
