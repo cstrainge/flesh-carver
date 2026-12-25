@@ -1,12 +1,14 @@
 //! Runs the shader's distance function next to the kernel's.
 
-use flesh_kernel::{CrossSection, Field, Part, TaperedCapsule, Vec3};
-use flesh_viewport::{FIELD_SHADER, Gpu, Segment, clawed_arm};
+use std::sync::Arc;
+
+use flesh_kernel::{CrossSection, Field, Part, Scar, ScarRelief, TaperedCapsule, Vec3};
+use flesh_viewport::{FIELD_SHADER, Gpu, ScarBuffers, Segment, clawed_arm};
 use wgpu::util::DeviceExt;
 
 const PROBE_SHADER: &str = "
-@group(0) @binding(1) var<storage, read> points: array<vec4f>;
-@group(0) @binding(2) var<storage, read_write> distances: array<f32>;
+@group(1) @binding(0) var<storage, read> points: array<vec4f>;
+@group(1) @binding(1) var<storage, read_write> distances: array<f32>;
 
 @compute @workgroup_size(64)
 fn probe(@builtin(global_invocation_id) id: vec3u) {
@@ -16,7 +18,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
 }
 ";
 
-fn shader_distances(gpu: &Gpu, field: &Field, points: &[[f32; 4]]) -> Vec<f32> {
+fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32; 4]]) -> Vec<f32> {
     let device = &gpu.device;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
@@ -48,28 +50,31 @@ fn shader_distances(gpu: &Gpu, field: &Field, points: &[[f32; 4]]) -> Vec<f32> {
     };
     let result = output(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
     let readback = output(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
-    let buffers = [
-        &input(bytemuck::cast_slice(&segments)),
-        &input(bytemuck::cast_slice(points)),
-        &result,
-    ];
-    let entries: Vec<_> = (0..)
-        .zip(buffers)
-        .map(|(binding, buffer)| wgpu::BindGroupEntry {
-            binding,
-            resource: buffer.as_entire_binding(),
+    let scars = ScarBuffers::new(device, scars);
+    let segments = input(bytemuck::cast_slice(&segments));
+    let points_in = input(bytemuck::cast_slice(points));
+    let group = |index, buffers: &[(u32, &wgpu::Buffer)]| {
+        let entries: Vec<_> = buffers
+            .iter()
+            .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                binding: *binding,
+                resource: buffer.as_entire_binding(),
+            })
+            .collect();
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(index),
+            entries: &entries,
         })
-        .collect();
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &entries,
-    });
+    };
+    let shape = group(0, &[(0, &segments), (2, &scars.chunks), (3, &scars.points)]);
+    let probe = group(1, &[(0, &points_in), (1, &result)]);
     let mut encoder = device.create_command_encoder(&Default::default());
     {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_bind_group(0, &shape, &[]);
+        pass.set_bind_group(1, &probe, &[]);
         pass.dispatch_workgroups(points.len().div_ceil(64) as u32, 1, 1);
     }
     encoder.copy_buffer_to_buffer(&result, 0, &readback, 0, result.size());
@@ -111,17 +116,44 @@ fn shader_and_kernel_agree() {
             return;
         }
     };
-    for field in [clawed_arm(), tortured()] {
+    let arm = clawed_arm().0.compile().unwrap();
+    let mut scars = [Scar::new(0.02), Scar::new(0.012)];
+    for i in 0..40 {
+        let t = i as f32 / 40.0;
+        scars[0].push(
+            &arm,
+            Vec3::new(-0.2, 0.0, 0.05).lerp(Vec3::new(0.2, 0.2, 0.12), t),
+        );
+        scars[1].push(
+            &arm,
+            Vec3::new(-0.06, -0.2, 0.05).lerp(Vec3::new(-0.02, 0.0, 0.08), t),
+        );
+    }
+    let strands = scars.each_ref().map(|scar| scar.strand(&arm));
+    let scarred = ScarRelief::new(&strands);
+    let smooth = ScarRelief::default;
+    for (mut field, scars) in [
+        (arm.clone(), smooth()),
+        (tortured(), smooth()),
+        (arm, scarred),
+    ] {
         let (center, radius) = field.bounding_sphere();
         let steps = 20;
         let at = |i: usize| (i as f32 / (steps - 1) as f32 * 2.0 - 1.0) * radius;
+        let on_scars = scars.points().iter().enumerate().map(|(i, point)| {
+            let turn = i as f32;
+            let out = Vec3::new(turn.sin(), turn.cos(), (turn * 0.7).sin());
+            (point.position + out * 0.01).extend(0.0).into()
+        });
         let points: Vec<[f32; 4]> = (0..steps * steps * steps)
             .map(|i| {
                 let offset = Vec3::new(at(i % steps), at(i / steps % steps), at(i / steps / steps));
                 (center + offset).extend(0.0).into()
             })
+            .chain(on_scars)
             .collect();
-        let distances = shader_distances(&gpu, &field, &points);
+        let distances = shader_distances(&gpu, &field, &scars, &points);
+        field.set_joint_detail(Some(Arc::new(scars)));
         assert_eq!(distances.len(), points.len());
         for (point, shader) in points.iter().zip(distances) {
             let kernel = field

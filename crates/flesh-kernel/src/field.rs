@@ -205,6 +205,30 @@ impl Field {
         total
     }
 
+    /// Where a ray first meets the surface. `ray` must have unit length.
+    pub fn raycast(&self, origin: Vec3, ray: Vec3) -> Option<Vec3> {
+        let from_center = origin - self.center;
+        let middle = -from_center.dot(ray);
+        let half = middle * middle - from_center.length_squared() + self.radius * self.radius;
+        if half <= 0.0 {
+            return None;
+        }
+        let end = middle + half.sqrt();
+        let mut t = (middle - half.sqrt()).max(0.0);
+        for _ in 0..512 {
+            if t >= end {
+                return None;
+            }
+            let p = origin + ray * t;
+            let distance = self.distance(p);
+            if distance.value < 5e-5 {
+                return Some(p);
+            }
+            t += distance.step();
+        }
+        None
+    }
+
     pub fn parts(&self) -> &[Part] {
         &self.parts
     }

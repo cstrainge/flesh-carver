@@ -12,6 +12,9 @@ struct View {
     bounds_center: vec3f,
     show_bones: u32,
     size: vec2f,
+    // Slope of the flesh alone, and the most that scars raise it.
+    flesh_slope: f32,
+    scar_height: f32,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -20,6 +23,10 @@ struct View {
 const OXBLOOD = vec3f(0.0685, 0.0075, 0.0110); // #4A151B
 const SLATE = vec3f(0.0130, 0.0160, 0.0222); // #1E2229
 const BONE = vec3f(0.9301, 0.9131, 0.8714); // #F7F5F0
+
+// Shiny healed tissue, and the wet flesh showing through it.
+const SCAR = vec3f(0.19, 0.045, 0.040);
+const WOUND = vec3f(0.10, 0.002, 0.004);
 
 const KEY_LIGHT = vec3f(-0.42, 0.74, 0.52);
 const MAX_STEPS = 256;
@@ -55,7 +62,17 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     let span = bounds_span(origin, ray);
     var t = span.x;
     for (var i = 0; i < MAX_STEPS && t < span.y; i++) {
-        let step = field_distance(origin + ray * t) / view.slope_bound;
+        let p = origin + ray * t;
+        let flesh = flesh_distance(p);
+        // Until the flesh is close, scars cannot matter. This keeps their steeper
+        // slope from slowing down the whole ray.
+        let clear = (flesh - view.scar_height) / view.flesh_slope;
+        if clear > 0.002 {
+            t += clear;
+            continue;
+        }
+        let scar = scarring(p);
+        let step = (flesh - scar.raised + scar.carved) / view.slope_bound;
         if step < 0.25 * view.pixel * t {
             return t;
         }
@@ -64,17 +81,18 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     return -1.0;
 }
 
+// Shadows and occlusion ignore scars, which are too shallow to cast any.
 fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
     let end = bounds_span(origin, ray).y;
     var light = 1.0;
     var t = 0.01;
     for (var i = 0; i < 64 && t < end; i++) {
-        let d = field_distance(origin + ray * t);
+        let d = flesh_distance(origin + ray * t);
         light = min(light, 0.5 + 6.0 * d / t);
         if light <= 0.0 {
             return 0.0;
         }
-        t += max(d / view.slope_bound, 0.004);
+        t += max(d / view.flesh_slope, 0.004);
     }
     return smoothstep(0.0, 1.0, light);
 }
@@ -84,7 +102,7 @@ fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
     var weight = 1.0;
     for (var i = 1; i <= 5; i++) {
         let reach = 0.018 * f32(i);
-        hidden += weight * max(reach - field_distance(p + n * reach), 0.0);
+        hidden += weight * max(reach - flesh_distance(p + n * reach), 0.0);
         weight *= 0.7;
     }
     return clamp(1.0 - 7.0 * hidden, 0.0, 1.0);
@@ -100,10 +118,14 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     let wrapped = pow(max((facing + 0.35) / 1.35, 0.0), 1.5);
     let direct = wrapped * mix(0.12, 1.0, shadow) * vec3f(1.0, 0.94, 0.86) * 3.4;
     let sky = mix(0.35, 1.1, 0.5 + 0.5 * n.y) * vec3f(0.80, 0.90, 1.1) * occlusion;
-    var color = OXBLOOD * (direct + sky);
+    let scar = scarring(p);
+    let healed = smoothstep(0.05, 1.0, scar.swelling);
+    let raw = smoothstep(0.25, 0.75, scar.wound);
+    let tissue = mix(mix(OXBLOOD, SCAR, healed), WOUND, raw);
+    var color = tissue * (direct + sky) * mix(1.0, 0.6, raw);
 
     let halfway = normalize(key - ray);
-    let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * 0.16;
+    let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * mix(0.16, 0.5, max(healed * 0.6, raw));
     color += BONE * gloss * shadow * max(facing, 0.0);
 
     let rim = pow(1.0 - max(dot(n, -ray), 0.0), 3.5);

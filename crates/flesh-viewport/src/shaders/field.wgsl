@@ -19,7 +19,18 @@ struct Segment {
     reach: f32,
 }
 
+struct ScarChunk {
+    center: vec3f,
+    radius: f32,
+    first: u32,
+    links: u32,
+}
+
 @group(0) @binding(0) var<storage, read> segments: array<Segment>;
+@group(0) @binding(2) var<storage, read> scar_chunks: array<ScarChunk>;
+// Position and width. Without scars there is one unused point, since buffers
+// cannot be empty.
+@group(0) @binding(3) var<storage, read> scar_points: array<vec4f>;
 
 fn section_reach(section: vec3f, n: vec3f) -> f32 {
     let w = sqrt(section.x);
@@ -68,7 +79,8 @@ fn smooth_min(a: f32, b: f32, softness: f32, ball: f32) -> f32 {
     return min(a, b) - overlap * overlap / (4.0 * max(reach, 1e-20));
 }
 
-fn field_distance(p: vec3f) -> f32 {
+// The blended bones, without scars.
+fn flesh_distance(p: vec3f) -> f32 {
     var d = segment_distance(0u, p);
     for (var i = 1u; i < arrayLength(&segments); i++) {
         let softness = segments[i].softness;
@@ -79,4 +91,50 @@ fn field_distance(p: vec3f) -> f32 {
         d = smooth_min(d, segment_distance(i, p), softness, start_ball(i, p));
     }
     return d;
+}
+
+struct Scarring {
+    raised: f32,
+    carved: f32,
+    // The same as shares of a full scar, for color.
+    swelling: f32,
+    wound: f32,
+}
+
+fn scarring(p: vec3f) -> Scarring {
+    var most = Scarring(0.0, 0.0, 0.0, 0.0);
+    if arrayLength(&scar_points) < 2u {
+        return most;
+    }
+    for (var i = 0u; i < arrayLength(&scar_chunks); i++) {
+        let chunk = scar_chunks[i];
+        if distance(p, chunk.center) >= chunk.radius {
+            continue;
+        }
+        for (var j = chunk.first; j < chunk.first + chunk.links; j++) {
+            let a = scar_points[j];
+            let b = scar_points[j + 1u];
+            let along = b.xyz - a.xyz;
+            let from_a = p - a.xyz;
+            let t = clamp(dot(from_a, along) / dot(along, along), 0.0, 1.0);
+            let width = mix(a.w, b.w, t);
+            let away = length(from_a - along * t) / width;
+            if away < 2.0 {
+                let ring = away / 1.25;
+                let ring2 = ring * ring;
+                let swelling = exp(-ring2 * ring2 * ring2);
+                let wound = exp(-away * away * 4.0);
+                most.raised = max(most.raised, width * 0.2 * swelling);
+                most.carved = max(most.carved, width * 0.62 * wound);
+                most.swelling = max(most.swelling, swelling);
+                most.wound = max(most.wound, wound);
+            }
+        }
+    }
+    return most;
+}
+
+fn field_distance(p: vec3f) -> f32 {
+    let scar = scarring(p);
+    return flesh_distance(p) - (scar.raised - scar.carved);
 }

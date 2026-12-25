@@ -1,13 +1,11 @@
 use std::{error::Error, fs::File, io::BufWriter, path::Path};
 
-use flesh_kernel::Field;
-
-use crate::{Frame, Gpu, Renderer};
+use crate::{Frame, Gpu, Renderer, Studio};
 
 /// Renders one image to a PNG without opening a window.
 pub fn snapshot(
     gpu: &Gpu,
-    field: &Field,
+    studio: &Studio,
     frame: &Frame,
     path: &Path,
 ) -> Result<(), Box<dyn Error>> {
@@ -33,7 +31,7 @@ pub fn snapshot(
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    Renderer::new(&gpu.device, FORMAT, field).draw(
+    Renderer::new(&gpu.device, FORMAT, studio.flesh(), studio.scars()).draw(
         gpu,
         &texture.create_view(&Default::default()),
         frame,

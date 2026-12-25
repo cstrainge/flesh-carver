@@ -1,12 +1,13 @@
 use std::error::Error;
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{CrossSection, Field, Part};
+use flesh_kernel::{CrossSection, Detail, Field, Part, ScarRelief, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::OrbitCamera;
 
-/// WGSL that evaluates a [`Field`]. Expects [`Segment`]s at group 0, binding 0.
+/// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
+/// binding 0, and the two halves of [`ScarBuffers`] at bindings 2 and 3.
 pub const FIELD_SHADER: &str = include_str!("shaders/field.wgsl");
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
@@ -41,8 +42,8 @@ impl Gpu {
     }
 }
 
-/// One [`Part`], laid out for `Segment` in `field.wgsl`. Sculpted detail is not
-/// drawn yet, so it is left behind here.
+/// One [`Part`], laid out for `Segment` in `field.wgsl`. A bone's own detail is
+/// not drawn yet, so it is left behind here.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Segment {
@@ -93,6 +94,61 @@ impl From<&Part> for Segment {
     }
 }
 
+/// `ScarChunk` in `field.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Chunk {
+    center: [f32; 3],
+    radius: f32,
+    first: u32,
+    links: u32,
+    pad: [u32; 2],
+}
+
+/// A [`ScarRelief`], laid out for the shader.
+pub struct ScarBuffers {
+    pub chunks: wgpu::Buffer,
+    pub points: wgpu::Buffer,
+}
+
+impl ScarBuffers {
+    pub fn new(device: &wgpu::Device, relief: &ScarRelief) -> Self {
+        let mut chunks: Vec<Chunk> = relief
+            .chunks()
+            .iter()
+            .map(|chunk| Chunk {
+                center: chunk.center.into(),
+                radius: chunk.radius,
+                first: chunk.first,
+                links: chunk.links,
+                pad: [0; 2],
+            })
+            .collect();
+        let mut points: Vec<[f32; 4]> = relief
+            .points()
+            .iter()
+            .map(|point| point.position.extend(point.width).into())
+            .collect();
+        // Buffers cannot be empty. The shader takes a single point for no scars.
+        if chunks.is_empty() {
+            chunks.push(Chunk::zeroed());
+            points.push([0.0; 4]);
+        }
+        Self {
+            chunks: storage(device, "scar chunks", bytemuck::cast_slice(&chunks)),
+            points: storage(device, "scar points", bytemuck::cast_slice(&points)),
+        }
+    }
+}
+
+fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents,
+        usage: wgpu::BufferUsages::STORAGE,
+    })
+}
+
 /// `View` in `viewport.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -108,7 +164,8 @@ struct View {
     bounds_center: [f32; 3],
     show_bones: u32,
     size: [f32; 2],
-    pad: [f32; 2],
+    flesh_slope: f32,
+    scar_height: f32,
 }
 
 /// Everything that can change between two images of the same field.
@@ -121,18 +178,25 @@ pub struct Frame {
     pub show_bones: bool,
 }
 
-/// Draws one [`Field`] by sphere tracing it in a fragment shader.
+/// Draws a scarred [`Field`] by sphere tracing it in a fragment shader.
 pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     view_buffer: wgpu::Buffer,
-    slope_bound: f32,
-    bounds: (flesh_kernel::Vec3, f32),
+    flesh_slope: f32,
+    scar_slope: f32,
+    scar_height: f32,
+    bounds: (Vec3, f32),
 }
 
 impl Renderer {
     /// `format` must be an sRGB format, because the shader outputs linear color.
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, field: &Field) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        flesh: &Field,
+        scars: &ScarRelief,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("viewport"),
             source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
@@ -159,39 +223,37 @@ impl Renderer {
             cache: None,
         });
 
-        let segments: Vec<Segment> = field.parts().iter().map(Segment::from).collect();
-        let segment_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("segments"),
-            contents: bytemuck::cast_slice(&segments),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
             size: size_of::<View>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("viewport"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: segment_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: view_buffer.as_entire_binding(),
-                },
-            ],
-        });
-        Self {
+        let mut renderer = Self {
+            bind_group: bind(device, &pipeline, &view_buffer, flesh, scars),
             pipeline,
-            bind_group,
             view_buffer,
-            slope_bound: field.slope_bound(),
-            bounds: field.bounding_sphere(),
-        }
+            flesh_slope: 1.0,
+            scar_slope: 0.0,
+            scar_height: 0.0,
+            bounds: (Vec3::ZERO, 0.0),
+        };
+        renderer.measure(flesh, scars);
+        renderer
+    }
+
+    /// Switches to another shape, such as the same creature in a new pose.
+    pub fn load(&mut self, device: &wgpu::Device, flesh: &Field, scars: &ScarRelief) {
+        self.bind_group = bind(device, &self.pipeline, &self.view_buffer, flesh, scars);
+        self.measure(flesh, scars);
+    }
+
+    fn measure(&mut self, flesh: &Field, scars: &ScarRelief) {
+        self.flesh_slope = flesh.slope_bound();
+        self.scar_slope = scars.slope();
+        self.scar_height = scars.max_relief();
+        let (center, radius) = flesh.bounding_sphere();
+        self.bounds = (center, radius + self.scar_height);
     }
 
     pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, frame: &Frame) {
@@ -201,7 +263,7 @@ impl Renderer {
         let (center, radius) = self.bounds;
         let view = View {
             eye: frame.camera.eye().into(),
-            slope_bound: self.slope_bound,
+            slope_bound: self.flesh_slope + self.scar_slope,
             right: (right * half_height * width / height).into(),
             bounds_radius: radius,
             up: (up * half_height).into(),
@@ -211,7 +273,8 @@ impl Renderer {
             bounds_center: center.into(),
             show_bones: frame.show_bones.into(),
             size: [width, height],
-            pad: [0.0; 2],
+            flesh_slope: self.flesh_slope,
+            scar_height: self.scar_height,
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
@@ -237,4 +300,31 @@ impl Renderer {
         }
         gpu.queue.submit([encoder.finish()]);
     }
+}
+
+fn bind(
+    device: &wgpu::Device,
+    pipeline: &wgpu::RenderPipeline,
+    view: &wgpu::Buffer,
+    flesh: &Field,
+    scars: &ScarRelief,
+) -> wgpu::BindGroup {
+    let segments: Vec<Segment> = flesh.parts().iter().map(Segment::from).collect();
+    let segments = storage(device, "segments", bytemuck::cast_slice(&segments));
+    let scars = ScarBuffers::new(device, scars);
+    let entries = [
+        (0, &segments),
+        (1, view),
+        (2, &scars.chunks),
+        (3, &scars.points),
+    ]
+    .map(|(binding, buffer)| wgpu::BindGroupEntry {
+        binding,
+        resource: buffer.as_entire_binding(),
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("viewport"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &entries,
+    })
 }

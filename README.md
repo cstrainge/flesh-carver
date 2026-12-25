@@ -11,8 +11,22 @@ surface is a signed distance field, and no vertices exist until export.
 cargo run --release -p flesh-viewport
 ```
 
-Drag to orbit, shift-drag or right-drag to pan, scroll to zoom. `B` toggles the
-bones, `R` resets the camera, `Esc` quits. The armature is hardcoded in
+Drag on the flesh to scar it. Drag beside it to orbit.
+
+![One scar across an elbow, still whole with the arm opened, at rest and closed](docs/scar.png)
+
+| Input | Does |
+| --- | --- |
+| Up, Down | Bend the elbow |
+| Space | Flex the elbow until you press it again |
+| Ctrl+Z or Cmd+Z | Undo a scar, or with Shift, bring it back |
+| `[` and `]` | Narrower or wider scars |
+| Alt-drag | Orbit, even on the flesh |
+| Shift-drag or right-drag | Pan |
+| Scroll | Zoom |
+| `B`, `R`, `Esc` | Toggle the bones, reset the camera, quit |
+
+Scars are not saved yet. The armature is hardcoded in
 `crates/flesh-viewport/src/demo.rs` for now.
 
 To render an image without a window:
@@ -25,7 +39,7 @@ On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
 ## Crates
 
-- `flesh-kernel`: armatures and signed distance functions, with no GPU dependency.
+- `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
 - `flesh-viewport`: the wgpu window and its sphere-tracing shader.
 
 ## License

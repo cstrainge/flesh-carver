@@ -44,6 +44,22 @@ impl OrbitCamera {
         self.target - forward * self.distance
     }
 
+    /// Unit direction through a point of the image, in window heights right and up
+    /// from its middle.
+    pub fn ray(&self, x: f32, y: f32) -> Vec3 {
+        let [right, up, forward] = self.axes();
+        (forward + (right * x + up * y) * 2.0 * Self::HALF_HEIGHT).normalize()
+    }
+
+    /// Where a point in front of the camera shows up in the image. The inverse of
+    /// [`ray`](Self::ray).
+    pub fn locate(&self, p: Vec3) -> [f32; 2] {
+        let [right, up, forward] = self.axes();
+        let from_eye = p - self.eye();
+        let height = 2.0 * Self::HALF_HEIGHT * from_eye.dot(forward);
+        [from_eye.dot(right) / height, from_eye.dot(up) / height]
+    }
+
     /// Drags are in window heights, so they feel the same at any size.
     pub fn orbit(&mut self, dx: f32, dy: f32) {
         self.yaw = (self.yaw - dx * 4.0) % TAU;

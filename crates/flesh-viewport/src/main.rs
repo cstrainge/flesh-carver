@@ -1,7 +1,9 @@
-use std::{error::Error, path::PathBuf, process::ExitCode, sync::Arc};
+use std::{
+    error::Error, f32::consts::TAU, path::PathBuf, process::ExitCode, sync::Arc, time::Instant,
+};
 
-use flesh_kernel::Field;
-use flesh_viewport::{Frame, Gpu, OrbitCamera, Renderer, clawed_arm, snapshot};
+use flesh_kernel::Vec3;
+use flesh_viewport::{Frame, Gpu, OrbitCamera, Renderer, Studio, clawed_arm, snapshot};
 use wgpu::CurrentSurfaceTexture;
 use winit::{
     application::ApplicationHandler,
@@ -9,7 +11,7 @@ use winit::{
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{Key, ModifiersState, NamedKey},
-    window::{Window, WindowId},
+    window::{CursorIcon, Window, WindowId},
 };
 
 const USAGE: &str = "\
@@ -22,15 +24,26 @@ Opens the viewport, or renders one PNG with --shot.
   --yaw DEGREES    Camera angle around the creature
   --pitch DEGREES  Camera angle above it
   --zoom FACTOR    2 is twice as close
+  --bend DEGREES   Close the elbow from rest, or open it if negative
   --no-bones       Hide the armature lines
 
-In the window: drag to orbit, shift-drag or right-drag to pan, scroll to zoom,
-B toggles the bones, R resets the camera, Esc quits.";
+In the window: drag on the flesh to scar it, and drag beside it to orbit.
+  Up, Down          Bend the elbow
+  Space             Flex the elbow until you press it again
+  Ctrl or Cmd+Z     Undo a scar, or with Shift, bring it back
+  [ and ]           Narrower or wider scars
+  Alt-drag          Orbit, even on the flesh
+  Shift- or right-drag, scroll   Pan, zoom
+  B, R, Esc         Toggle the bones, reset the camera, quit";
+
+/// How long one flex of the elbow takes, there and back.
+const FLEX_SECONDS: f32 = 4.0;
 
 struct Options {
     shot: Option<PathBuf>,
     size: [u32; 2],
     camera: OrbitCamera,
+    bend: f32,
     show_bones: bool,
 }
 
@@ -44,6 +57,7 @@ impl Options {
             shot: None,
             size: [1600, 1000],
             camera,
+            bend: 0.0,
             show_bones: true,
         };
         while let Some(flag) = args.next() {
@@ -71,6 +85,7 @@ impl Options {
                     }
                     camera.zoom(factor.ln());
                 }
+                "--bend" => options.bend = number(value()?)?.to_radians(),
                 "--no-bones" => options.show_bones = false,
                 _ => return Err(format!("unknown option {flag:?}")),
             }
@@ -81,8 +96,9 @@ impl Options {
 }
 
 fn main() -> ExitCode {
-    let field = clawed_arm();
-    let camera = OrbitCamera::framing(field.bounding_sphere());
+    let (arm, hinge) = clawed_arm();
+    let mut studio = Studio::new(arm, Some(hinge));
+    let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
     let options = match Options::parse(std::env::args().skip(1), camera) {
         Ok(Some(options)) => options,
         Ok(None) => {
@@ -94,7 +110,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(field, options) {
+    studio.set_bend(options.bend);
+    match run(studio, options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("flesh-viewport: {error}");
@@ -103,7 +120,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(field: Field, options: Options) -> Result<(), Box<dyn Error>> {
+fn run(studio: Studio, options: Options) -> Result<(), Box<dyn Error>> {
     if let Some(path) = &options.shot {
         let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
         let frame = Frame {
@@ -112,17 +129,19 @@ fn run(field: Field, options: Options) -> Result<(), Box<dyn Error>> {
             samples: 3,
             show_bones: options.show_bones,
         };
-        return snapshot(&gpu, &field, &frame, path);
+        return snapshot(&gpu, &studio, &frame, path);
     }
     let events = EventLoop::new()?;
     let mut app = App {
-        field,
+        studio,
         home: options.camera,
         camera: options.camera,
         show_bones: options.show_bones,
         modifiers: ModifiersState::empty(),
         cursor: PhysicalPosition::default(),
         drag: None,
+        flexing: None,
+        changed: false,
         screen: None,
         failure: None,
     };
@@ -132,12 +151,13 @@ fn run(field: Field, options: Options) -> Result<(), Box<dyn Error>> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
+    Paint,
     Orbit,
     Pan,
 }
 
 struct App {
-    field: Field,
+    studio: Studio,
     home: OrbitCamera,
     camera: OrbitCamera,
     show_bones: bool,
@@ -145,6 +165,10 @@ struct App {
     cursor: PhysicalPosition<f64>,
     /// The button that started the drag, and what it does.
     drag: Option<(MouseButton, Drag)>,
+    /// When the elbow started flexing, counted as if from fully open.
+    flexing: Option<Instant>,
+    /// Whether the creature differs from what the renderer has.
+    changed: bool,
     screen: Option<Screen>,
     failure: Option<Box<dyn Error>>,
 }
@@ -160,9 +184,9 @@ struct Screen {
 }
 
 impl Screen {
-    fn open(events: &ActiveEventLoop, field: &Field) -> Result<Self, Box<dyn Error>> {
+    fn open(events: &ActiveEventLoop, studio: &Studio) -> Result<Self, Box<dyn Error>> {
         let attributes = Window::default_attributes()
-            .with_title("FleshCarver")
+            .with_title("FleshCarver: drag on the flesh to scar it, Space to flex")
             .with_inner_size(LogicalSize::new(1280, 800));
         let window = Arc::new(events.create_window(attributes)?);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
@@ -179,7 +203,7 @@ impl Screen {
             config.view_formats.push(format);
         }
         surface.configure(&gpu.device, &config);
-        let renderer = Renderer::new(&gpu.device, format, field);
+        let renderer = Renderer::new(&gpu.device, format, studio.flesh(), studio.scars());
         Ok(Self {
             window,
             instance,
@@ -250,12 +274,21 @@ impl App {
     }
 
     fn draw(&mut self, events: &ActiveEventLoop) {
+        if let Some(start) = self.flexing {
+            let phase = start.elapsed().as_secs_f32() / FLEX_SECONDS * TAU;
+            self.studio.set_flex(0.5 - 0.5 * phase.cos());
+            self.changed = true;
+        }
         let Some(screen) = &mut self.screen else {
             return;
         };
+        if std::mem::take(&mut self.changed) {
+            let (flesh, scars) = (self.studio.flesh(), self.studio.scars());
+            screen.renderer.load(&screen.gpu.device, flesh, scars);
+        }
         // Smooth edges cost four times as much. Skip them while things move, and
         // on dense displays where the pixels are too small to need it.
-        let still = self.drag.is_none();
+        let still = self.drag.is_none() && self.flexing.is_none();
         let coarse = screen.window.scale_factor() < 1.5;
         let frame = Frame {
             camera: self.camera,
@@ -266,39 +299,119 @@ impl App {
         if let Err(error) = screen.draw(frame) {
             self.fail(events, error);
         }
+        if self.flexing.is_some() {
+            self.redraw();
+        }
+    }
+
+    /// The ray under a point of the window.
+    fn ray(&self, screen: &Screen, at: PhysicalPosition<f64>) -> Vec3 {
+        let [width, height] = [screen.config.width, screen.config.height].map(f64::from);
+        let x = (at.x - 0.5 * width) / height;
+        let y = (0.5 * height - at.y) / height;
+        self.camera.ray(x as f32, y as f32)
     }
 
     fn moved(&mut self, to: PhysicalPosition<f64>) {
         let from = std::mem::replace(&mut self.cursor, to);
-        let (Some((_, drag)), Some(screen)) = (self.drag, &self.screen) else {
+        let Some(screen) = &self.screen else {
+            return;
+        };
+        let Some((_, drag)) = self.drag else {
+            self.point();
             return;
         };
         let height = f64::from(screen.config.height);
-        let dx = ((to.x - from.x) / height) as f32;
-        let dy = ((to.y - from.y) / height) as f32;
+        let (dx, dy) = (to.x - from.x, to.y - from.y);
+        let turn = [(dx / height) as f32, (dy / height) as f32];
         match drag {
-            Drag::Orbit => self.camera.orbit(dx, dy),
-            Drag::Pan => self.camera.pan(dx, dy),
+            Drag::Orbit => self.camera.orbit(turn[0], turn[1]),
+            Drag::Pan => self.camera.pan(turn[0], turn[1]),
+            Drag::Paint => {
+                // A fast hand skips pixels. Fill in the path it took.
+                let steps = (dx.hypot(dy) / height * 250.0).ceil().max(1.0);
+                let rays: Vec<Vec3> = (1..=steps as usize)
+                    .map(|i| {
+                        let t = i as f64 / steps;
+                        self.ray(
+                            screen,
+                            PhysicalPosition::new(from.x + dx * t, from.y + dy * t),
+                        )
+                    })
+                    .collect();
+                for ray in rays {
+                    self.studio.drag(self.camera.eye(), ray);
+                }
+                self.changed = true;
+            }
         }
         self.redraw();
+    }
+
+    /// Shows what a drag from here would do.
+    fn point(&self) {
+        if let Some(screen) = &self.screen {
+            let ray = self.ray(screen, self.cursor);
+            let hit = self.studio.flesh().raycast(self.camera.eye(), ray);
+            screen.window.set_cursor(match hit {
+                Some(_) if !self.modifiers.alt_key() && !self.modifiers.shift_key() => {
+                    CursorIcon::Crosshair
+                }
+                _ => CursorIcon::Grab,
+            });
+        }
     }
 
     fn button(&mut self, button: MouseButton, state: ElementState) {
         match (state, self.drag) {
             (ElementState::Pressed, None) => {
                 let drag = match button {
-                    MouseButton::Left if !self.modifiers.shift_key() => Drag::Orbit,
-                    MouseButton::Left | MouseButton::Right | MouseButton::Middle => Drag::Pan,
+                    MouseButton::Left if self.modifiers.shift_key() => Drag::Pan,
+                    MouseButton::Left if self.modifiers.alt_key() => Drag::Orbit,
+                    MouseButton::Left if self.press() => Drag::Paint,
+                    MouseButton::Left => Drag::Orbit,
+                    MouseButton::Right | MouseButton::Middle => Drag::Pan,
                     _ => return,
                 };
                 self.drag = Some((button, drag));
             }
-            (ElementState::Released, Some((held, _))) if held == button => {
+            (ElementState::Released, Some((held, drag))) if held == button => {
                 self.drag = None;
+                if drag == Drag::Paint {
+                    self.studio.release();
+                    self.changed = true;
+                }
                 self.redraw();
             }
             _ => {}
         }
+    }
+
+    /// Puts the brush down, if there is flesh under the cursor.
+    fn press(&mut self) -> bool {
+        let Some(screen) = &self.screen else {
+            return false;
+        };
+        let ray = self.ray(screen, self.cursor);
+        self.studio.press(self.camera.eye(), ray)
+    }
+
+    fn toggle_flexing(&mut self) {
+        self.flexing = match self.flexing {
+            Some(_) => None,
+            // Picks up from the current angle instead of jumping.
+            None => {
+                let phase = (1.0 - 2.0 * self.studio.flex()).clamp(-1.0, 1.0).acos();
+                let elapsed = std::time::Duration::from_secs_f32(phase / TAU * FLEX_SECONDS);
+                Instant::now().checked_sub(elapsed)
+            }
+        };
+    }
+
+    fn nudge(&mut self, degrees: f32) {
+        self.flexing = None;
+        self.studio
+            .set_bend(self.studio.bend() + degrees.to_radians());
     }
 
     fn zoom(&mut self, amount: f32) {
@@ -307,12 +420,28 @@ impl App {
     }
 
     fn key(&mut self, events: &ActiveEventLoop, key: Key) {
+        let command = self.modifiers.control_key() || self.modifiers.super_key();
+        // Undoing half a stroke would leave the brush with nothing to draw on.
+        let painting = matches!(self.drag, Some((_, Drag::Paint)));
         match key.as_ref() {
             Key::Named(NamedKey::Escape) => events.exit(),
+            Key::Named(NamedKey::Space) => self.toggle_flexing(),
+            Key::Named(NamedKey::ArrowUp) => self.nudge(4.0),
+            Key::Named(NamedKey::ArrowDown) => self.nudge(-4.0),
+            Key::Character("z" | "Z") if command && !painting => {
+                if self.modifiers.shift_key() {
+                    self.studio.redo();
+                } else {
+                    self.studio.undo();
+                }
+            }
+            Key::Character("[") => self.studio.resize_brush(0.8),
+            Key::Character("]") => self.studio.resize_brush(1.25),
             Key::Character("b" | "B") => self.show_bones = !self.show_bones,
             Key::Character("r" | "R") => self.camera = self.home,
             _ => return,
         }
+        self.changed = true;
         self.redraw();
     }
 }
@@ -322,7 +451,7 @@ impl ApplicationHandler for App {
         if self.screen.is_some() {
             return;
         }
-        match Screen::open(events, &self.field) {
+        match Screen::open(events, &self.studio) {
             Ok(screen) => self.screen = Some(screen),
             Err(error) => self.fail(events, error),
         }

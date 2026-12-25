@@ -7,8 +7,10 @@ mod camera;
 mod demo;
 mod renderer;
 mod snapshot;
+mod studio;
 
 pub use camera::OrbitCamera;
-pub use demo::clawed_arm;
-pub use renderer::{FIELD_SHADER, Frame, Gpu, Renderer, Segment};
+pub use demo::{Hinge, clawed_arm};
+pub use renderer::{FIELD_SHADER, Frame, Gpu, Renderer, ScarBuffers, Segment};
 pub use snapshot::snapshot;
+pub use studio::Studio;
