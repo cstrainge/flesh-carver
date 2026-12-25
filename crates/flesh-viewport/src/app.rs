@@ -1,0 +1,919 @@
+//! The hand on the table: what every press, drag and key does.
+
+use std::{
+    error::Error,
+    f32::consts::TAU,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use egui::CursorIcon;
+use flesh_creature::SaveError;
+use flesh_kernel::{Follow, Vec3};
+use flesh_viewport::{Frame, OrbitCamera, Studio, Tool};
+use winit::{
+    application::ApplicationHandler,
+    dpi::PhysicalPosition,
+    event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    keyboard::{Key, ModifiersState, NamedKey},
+    window::WindowId,
+};
+
+use crate::{
+    screen::Screen,
+    shelf::{self, Creature},
+    ui::{self, Action, Desk, Saved},
+};
+
+/// How close to a joint counts as on it, in pixels of a window 900 high. The
+/// markers are drawn at the same scale.
+const HANDLE_REACH: f32 = 12.0;
+
+/// How long it takes to play a movement, there and back.
+const PLAY_SECONDS: f32 = 4.0;
+
+/// How long a message stays.
+const MESSAGE_SECONDS: u64 = 6;
+
+/// A file that was picked in one of the system's dialogs.
+#[derive(Debug)]
+pub enum Picked {
+    Open(PathBuf),
+    SaveCopy(PathBuf),
+}
+
+/// Opens the window. Without a file for the creature, it first asks which one to
+/// work on.
+pub fn run(
+    creature: Creature,
+    camera: OrbitCamera,
+    show_bones: bool,
+) -> Result<(), Box<dyn Error>> {
+    let events = EventLoop::with_user_event().build()?;
+    let context = egui::Context::default();
+    ui::set_look(&context);
+    let is_asking = creature.path.is_none();
+    let camera = between_panels(camera);
+    let mut app = App {
+        dialogs: events.create_proxy(),
+        context,
+        choices: is_asking.then(shelf::creatures),
+        has_begun: !is_asking,
+        tool: first_tool(&creature.studio),
+        studio: creature.studio,
+        path: creature.path,
+        notices: creature.notices,
+        home: camera,
+        camera,
+        show_bones,
+        limb_follows: true,
+        modifiers: ModifiersState::empty(),
+        cursor: PhysicalPosition::default(),
+        grabbed_at: PhysicalPosition::default(),
+        drag: None,
+        hovered: None,
+        doomed: Vec::new(),
+        pointer: CursorIcon::Default,
+        selected: None,
+        tuning: None,
+        playing: None,
+        unsaved: None,
+        message: None,
+        changed: false,
+        screen: None,
+        failure: None,
+    };
+    events.run_app(&mut app)?;
+    app.failure.map_or(Ok(()), Err)
+}
+
+/// Where to look at a creature from at first.
+pub fn first_view(studio: &Studio) -> OrbitCamera {
+    let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+    if is_ball(studio) {
+        // Leave room to pull limbs into, and look straight on, so that they come out
+        // upright and level.
+        camera.zoom(-1.3);
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+    }
+    camera
+}
+
+/// The same view, drawn back and up so that the panels do not cover the creature.
+fn between_panels(mut camera: OrbitCamera) -> OrbitCamera {
+    camera.zoom(-0.25);
+    camera.pan(0.0, -0.05);
+    camera
+}
+
+fn first_tool(studio: &Studio) -> Tool {
+    // There is nothing else to do with a ball yet.
+    if is_ball(studio) {
+        Tool::Grow
+    } else {
+        Tool::default()
+    }
+}
+
+fn is_ball(studio: &Studio) -> bool {
+    studio.handles().len() == 1
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    Joint,
+    Paint,
+    Plate,
+    Orbit,
+    Pan,
+    /// The press did it all.
+    Done,
+}
+
+/// A slider in hand. What it does is saved when it is let go.
+#[derive(Clone, Copy, PartialEq)]
+enum Tuning {
+    Thickness,
+    Dial,
+}
+
+struct App {
+    dialogs: EventLoopProxy<Picked>,
+    context: egui::Context,
+    studio: Studio,
+    path: Option<PathBuf>,
+    notices: Vec<String>,
+    /// The creatures to choose from, while choosing one.
+    choices: Option<Vec<PathBuf>>,
+    /// Whether one has been chosen before.
+    has_begun: bool,
+    home: OrbitCamera,
+    camera: OrbitCamera,
+    tool: Tool,
+    show_bones: bool,
+    limb_follows: bool,
+    modifiers: ModifiersState,
+    cursor: PhysicalPosition<f64>,
+    /// Where the cursor was when it last took hold of a joint.
+    grabbed_at: PhysicalPosition<f64>,
+    /// The button that started the drag, and what it does.
+    drag: Option<(MouseButton, Drag)>,
+    /// The joint in hand, or the one a click would grab.
+    hovered: Option<usize>,
+    /// What a click would cut off.
+    doomed: Vec<Vec3>,
+    pointer: CursorIcon,
+    /// The name of the joint that was last taken hold of.
+    selected: Option<String>,
+    tuning: Option<Tuning>,
+    /// When it started playing, counted as if from rest.
+    playing: Option<Instant>,
+    /// Why the last change is not on disk.
+    unsaved: Option<String>,
+    /// Something to tell the artist, and until when.
+    message: Option<(String, Instant)>,
+    /// Whether the creature differs from what the screen has.
+    changed: bool,
+    screen: Option<Screen>,
+    failure: Option<Box<dyn Error>>,
+}
+
+impl App {
+    fn redraw(&self) {
+        if let Some(screen) = &self.screen {
+            screen.window.request_redraw();
+        }
+    }
+
+    fn fail(&mut self, events: &ActiveEventLoop, error: Box<dyn Error>) {
+        self.failure = Some(error);
+        events.exit();
+    }
+
+    fn say(&mut self, message: impl Into<String>) {
+        let until = Instant::now() + Duration::from_secs(MESSAGE_SECONDS);
+        self.message = Some((message.into(), until));
+        self.redraw();
+    }
+
+    /// Keeps track of whether the work is on disk. If not, it is still on the table.
+    fn report(&mut self, saved: Result<(), SaveError>) {
+        self.unsaved = saved.err().map(|error| {
+            eprintln!("{error}");
+            error.to_string()
+        });
+    }
+
+    fn draw(&mut self, events: &ActiveEventLoop) {
+        let now = Instant::now();
+        if self
+            .message
+            .as_ref()
+            .is_some_and(|(_, until)| *until <= now)
+        {
+            self.message = None;
+        }
+        if let Some(start) = self.playing {
+            let phase = start.elapsed().as_secs_f32() / PLAY_SECONDS * TAU;
+            self.studio.play(0.5 - 0.5 * phase.cos());
+            self.changed = true;
+        }
+        match self.drag {
+            Some((_, Drag::Joint)) => self.pull(),
+            Some(_) => {}
+            None => self.point(),
+        }
+
+        let Some(mut screen) = self.screen.take() else {
+            return;
+        };
+        let mut actions = Vec::new();
+        let desk = self.desk(&screen);
+        let output = screen.lay_out(|ui| ui::show(ui, &desk, &mut actions));
+        drop(desk);
+        self.screen = Some(screen);
+        let acted = !actions.is_empty();
+        for action in actions {
+            self.act(action);
+        }
+        if self.tuning.is_some() && !self.context.input(|input| input.pointer.any_down()) {
+            self.finish_tuning();
+        }
+
+        let selected = self.selected();
+        let is_still = self.drag.is_none() && self.playing.is_none() && self.tuning.is_none();
+        let Some(screen) = &mut self.screen else {
+            return;
+        };
+        if std::mem::take(&mut self.changed) {
+            screen.load(&self.studio);
+        }
+        // Smooth edges cost four times as much. Skip them while things move, and
+        // on dense displays where the pixels are too small to need it.
+        let is_coarse = screen.window.scale_factor() < 1.5;
+        let frame = Frame {
+            camera: self.camera,
+            size: screen.size(),
+            samples: if is_still && is_coarse { 2 } else { 1 },
+            show_bones: self.show_bones,
+            hot_handle: self.hovered.or(selected),
+            tool: self.tool,
+        };
+        let again = match screen.draw(frame, output) {
+            Ok(again) => again,
+            Err(error) => return self.fail(events, error),
+        };
+        // The panels show what was there before the actions.
+        if self.playing.is_some() || acted || again.is_some_and(|at| at <= Instant::now()) {
+            self.redraw();
+        }
+        let message_ends = self.message.as_ref().map(|(_, until)| *until);
+        events.set_control_flow(match again.into_iter().chain(message_ends).min() {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
+    }
+
+    fn desk(&self, screen: &Screen) -> Desk<'_> {
+        let [width, height] = screen.size().map(|side| side as f32);
+        let selected = self.selected().map(|handle| self.studio.thickness(handle));
+        let doomed = self.doomed.iter().map(|at| {
+            let [x, y] = self.camera.locate(*at);
+            [0.5 * width + x * height, (0.5 - y) * height]
+        });
+        Desk {
+            tool: self.tool,
+            name: self.name(),
+            saved: match (&self.unsaved, &self.path) {
+                (Some(why), _) => Saved::Failed(why),
+                (None, Some(_)) => Saved::Yes,
+                (None, None) => Saved::Never,
+            },
+            can_undo: self.studio.can_undo(),
+            can_redo: self.studio.can_redo(),
+            show_bones: self.show_bones,
+            can_play: self.studio.can_play(),
+            is_playing: self.playing.is_some(),
+            is_posed: self.studio.is_posed(),
+            thickness: selected,
+            limb_follows: self.limb_follows,
+            brush: self.studio.brush(),
+            dials: match self.tool {
+                Tool::Plate => self.studio.dials(),
+                _ => Vec::new(),
+            },
+            sliders: self.studio.sliders(),
+            notices: &self.notices,
+            message: self.message.as_ref().map(|(text, _)| &**text),
+            doomed: doomed.collect(),
+            cursor: self.pointer,
+            choices: self.choices.as_deref(),
+            can_go_back: self.has_begun,
+        }
+    }
+
+    fn name(&self) -> &str {
+        let stem = self.path.as_ref().and_then(|path| path.file_stem());
+        stem.map_or("Demo arm", |stem| stem.to_str().unwrap_or("?"))
+    }
+
+    fn act(&mut self, action: Action) {
+        match action {
+            Action::Pick(tool) => self.pick(tool),
+            Action::Choose => self.choices = Some(shelf::creatures()),
+            Action::GoBack => self.choices = None,
+            Action::New => self.show(Creature::start()),
+            Action::Demo => self.show(Ok(Creature::demo())),
+            Action::Open(path) => self.show(Creature::open(&path, &[])),
+            Action::Browse => self.browse(),
+            Action::SaveCopy => self.ask_where_to_copy(),
+            Action::Undo => self.undo(false),
+            Action::Redo => self.undo(true),
+            Action::ShowBones(show) => self.show_bones = show,
+            Action::ResetView => self.reset_view(),
+            Action::Play => self.toggle_playing(),
+            Action::Relax => {
+                self.stop_playing();
+                let saved = self.studio.relax();
+                self.report(saved);
+            }
+            Action::Thickness(thickness) => {
+                if let Some(handle) = self.selected() {
+                    self.studio.set_thickness(handle, thickness);
+                    self.tuning = Some(Tuning::Thickness);
+                }
+            }
+            Action::LimbFollows(follows) => self.limb_follows = follows,
+            Action::Brush(width) => self.studio.set_brush(width),
+            Action::Dial(index, value) => {
+                self.studio.set_dial(index, value);
+                self.tuning = Some(Tuning::Dial);
+            }
+            Action::Slider(name, value) => {
+                self.stop_playing();
+                self.studio.set_slider(&name, value);
+            }
+        }
+        self.changed = true;
+    }
+
+    fn pick(&mut self, tool: Tool) {
+        self.tool = tool;
+        self.message = None;
+        self.stop_playing();
+    }
+
+    fn finish_tuning(&mut self) {
+        let saved = match self.tuning.take() {
+            Some(Tuning::Thickness) => self.studio.drop_joint(),
+            Some(Tuning::Dial) => self.studio.finish_dial(),
+            None => return,
+        };
+        self.report(saved);
+        self.changed = true;
+        self.redraw();
+    }
+
+    /// Puts another creature on the table. The last one is on disk already.
+    fn show(&mut self, creature: Result<Creature, Box<dyn Error>>) {
+        let creature = match creature {
+            Ok(creature) => creature,
+            Err(error) => return self.say(error.to_string()),
+        };
+        self.stop_playing();
+        self.studio = creature.studio;
+        self.path = creature.path;
+        self.notices = creature.notices;
+        self.home = between_panels(first_view(&self.studio));
+        self.camera = self.home;
+        self.tool = first_tool(&self.studio);
+        self.choices = None;
+        self.has_begun = true;
+        self.hovered = None;
+        self.selected = None;
+        self.unsaved = None;
+        self.message = None;
+        self.changed = true;
+        self.redraw();
+    }
+
+    fn dialog(&self) -> rfd::AsyncFileDialog {
+        let folder = self.path.as_ref().and_then(|path| path.parent());
+        let folder = folder.map_or_else(shelf::shelf, |folder| folder.to_owned());
+        let mut dialog = rfd::AsyncFileDialog::new().add_filter("Creatures", &["flesh"]);
+        if folder.is_dir() {
+            dialog = dialog.set_directory(folder);
+        }
+        match &self.screen {
+            Some(screen) => dialog.set_parent(&*screen.window),
+            None => dialog,
+        }
+    }
+
+    /// Waits for a dialog without holding up the window.
+    fn wait_for(
+        &self,
+        file: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
+        picked: fn(PathBuf) -> Picked,
+    ) {
+        let dialogs = self.dialogs.clone();
+        std::thread::spawn(move || {
+            if let Some(file) = pollster::block_on(file) {
+                // It fails if the window is gone, and then nobody needs the answer.
+                let _ = dialogs.send_event(picked(file.path().to_owned()));
+            }
+        });
+    }
+
+    fn browse(&self) {
+        self.wait_for(self.dialog().pick_file(), Picked::Open);
+    }
+
+    fn ask_where_to_copy(&self) {
+        if self.path.is_some() {
+            let name = format!("{} copy.flesh", self.name());
+            self.wait_for(
+                self.dialog().set_file_name(name).save_file(),
+                Picked::SaveCopy,
+            );
+        }
+    }
+
+    fn save_copy(&mut self, path: PathBuf) {
+        let path = path.with_extension("flesh");
+        self.stop_playing();
+        let saved = self.studio.save_as(&path);
+        if saved.is_ok() {
+            self.path = Some(path);
+        }
+        self.report(saved);
+    }
+
+    fn selected(&self) -> Option<usize> {
+        let has_thickness = matches!(self.tool, Tool::Stretch | Tool::Grow);
+        let name = self.selected.as_ref().filter(|_| has_thickness)?;
+        self.studio.handle_named(name)
+    }
+
+    fn select(&mut self, handle: Option<usize>) {
+        self.selected = handle.map(|handle| self.studio.handle_name(handle).to_owned());
+    }
+
+    /// A point of the window, in window heights right and up from its middle.
+    fn place(screen: &Screen, at: PhysicalPosition<f64>) -> [f32; 2] {
+        let [width, height] = screen.size().map(f64::from);
+        let x = (at.x - 0.5 * width) / height;
+        let y = (0.5 * height - at.y) / height;
+        [x as f32, y as f32]
+    }
+
+    /// The ray under a point of the window.
+    fn ray(&self, at: PhysicalPosition<f64>) -> Vec3 {
+        let [x, y] = self
+            .screen
+            .as_ref()
+            .map_or([0.0; 2], |s| Self::place(s, at));
+        self.camera.ray(x, y)
+    }
+
+    /// Whether the cursor is over a panel.
+    fn is_over_panel(&self) -> bool {
+        let scale = f64::from(self.context.pixels_per_point());
+        let at = egui::pos2(
+            (self.cursor.x / scale) as f32,
+            (self.cursor.y / scale) as f32,
+        );
+        self.choices.is_some() || ui::covers(&self.context, at)
+    }
+
+    /// Whether a drag from here turns or slides the view, whatever is under it.
+    fn is_steering(&self) -> bool {
+        self.modifiers.shift_key() || self.modifiers.alt_key()
+    }
+
+    /// The joint whose marker is under the cursor.
+    fn marker_under_cursor(&self) -> Option<usize> {
+        let screen = self.screen.as_ref().filter(|_| self.show_bones)?;
+        let height = screen.size()[1] as f32;
+        let reach = HANDLE_REACH * (height / 900.0).max(1.0) / height;
+        let at = Self::place(screen, self.cursor);
+        self.studio.handle_near(&self.camera, at, reach)
+    }
+
+    /// The joint that the tool would take hold of here. Any flesh will do.
+    fn joint_under_cursor(&self) -> Option<usize> {
+        match self.tool {
+            Tool::Scar | Tool::Plate => None,
+            // New limbs come out of the flesh itself.
+            Tool::Grow => self.marker_under_cursor(),
+            Tool::Pose | Tool::Stretch | Tool::Cut => self.marker_under_cursor().or_else(|| {
+                let ray = self.ray(self.cursor);
+                let is_cutting = self.tool == Tool::Cut;
+                self.studio.handle_under(self.camera.eye(), ray, is_cutting)
+            }),
+        }
+    }
+
+    /// The scar that a cut here would wipe off. A joint's marker comes first.
+    fn scar_under_cursor(&self) -> Option<Vec<Vec3>> {
+        if self.tool != Tool::Cut || self.marker_under_cursor().is_some() {
+            return None;
+        }
+        let ray = self.ray(self.cursor);
+        let scar = self.studio.scar_at(self.camera.eye(), ray);
+        (!scar.is_empty()).then_some(scar)
+    }
+
+    /// The plate that a cut here would take out. A scar in it comes first.
+    fn plate_under_cursor(&self) -> Option<Arc<str>> {
+        let screen = self.screen.as_ref()?;
+        let at = Self::place(screen, self.cursor);
+        self.studio.plate_near(&self.camera, at)
+    }
+
+    /// Works out what a drag from here would do, to show it.
+    fn point(&mut self) {
+        self.hovered = None;
+        self.doomed.clear();
+        self.pointer = CursorIcon::Grab;
+        if self.is_steering() || self.playing.is_some() || self.is_over_panel() {
+            return;
+        }
+        if let Some(scar) = self.scar_under_cursor() {
+            self.doomed = scar;
+            self.pointer = CursorIcon::Crosshair;
+            return;
+        }
+        if self.tool == Tool::Cut
+            && self.marker_under_cursor().is_none()
+            && let Some(plate) = self.plate_under_cursor()
+        {
+            self.doomed = self.studio.plate_outline(&plate);
+            self.pointer = CursorIcon::Crosshair;
+            return;
+        }
+        if self.tool == Tool::Plate && self.plate_under_cursor().is_some() {
+            self.pointer = CursorIcon::ResizeVertical;
+            return;
+        }
+        self.hovered = self.joint_under_cursor();
+        if let (Tool::Cut, Some(handle)) = (self.tool, self.hovered) {
+            self.doomed = self.studio.beyond(handle);
+        }
+        let ray = self.ray(self.cursor);
+        let is_on_flesh = || {
+            self.studio
+                .flesh()
+                .raycast(self.camera.eye(), ray)
+                .is_some()
+        };
+        if self.hovered.is_some() || is_on_flesh() {
+            self.pointer = match self.tool {
+                Tool::Pose | Tool::Stretch => CursorIcon::Move,
+                Tool::Grow => CursorIcon::Copy,
+                Tool::Plate | Tool::Scar | Tool::Cut => CursorIcon::Crosshair,
+            };
+        }
+    }
+
+    /// Uses the tool on what is under the cursor. Returns `None` if there is nothing.
+    fn press(&mut self) -> Option<Drag> {
+        // A limb that swings on its own is hard to work on.
+        self.stop_playing();
+        let (eye, ray) = (self.camera.eye(), self.ray(self.cursor));
+        match self.tool {
+            Tool::Pose | Tool::Stretch | Tool::Grow => {
+                let handle = self.joint_under_cursor();
+                if let Some(handle) = handle {
+                    self.studio.grab(handle, &self.camera, ray, self.tool);
+                } else if self.tool != Tool::Grow || !self.studio.grab_flesh(&self.camera, ray) {
+                    return None;
+                }
+                self.select(handle);
+                self.hovered = handle;
+                self.grabbed_at = self.cursor;
+                Some(Drag::Joint)
+            }
+            Tool::Plate => {
+                let screen = self.screen.as_ref()?;
+                let at = Self::place(screen, self.cursor);
+                let has_hold = self.studio.plate_press(&self.camera, at);
+                self.changed |= has_hold;
+                has_hold.then_some(Drag::Plate)
+            }
+            Tool::Scar => self.studio.press(eye, ray).then_some(Drag::Paint),
+            Tool::Cut => {
+                if self.scar_under_cursor().is_some() {
+                    let erased = self.studio.erase(eye, ray);
+                    self.report(erased.map(|_| ()));
+                } else if self.marker_under_cursor().is_none()
+                    && let Some(plate) = self.plate_under_cursor()
+                {
+                    match self.studio.plate_delete(&plate) {
+                        Ok(false) => self.say("This plate comes from another creature."),
+                        cut => self.report(cut.map(|_| ())),
+                    }
+                } else {
+                    let handle = self.joint_under_cursor()?;
+                    match self.studio.delete(handle) {
+                        Ok(false) => self.say(
+                            "This part has to stay. The body starts there, or it comes from \
+                             another creature.",
+                        ),
+                        cut => self.report(cut.map(|_| ())),
+                    }
+                }
+                self.doomed.clear();
+                self.hovered = None;
+                self.changed = true;
+                Some(Drag::Done)
+            }
+        }
+    }
+
+    /// Brings the joint in hand to the cursor.
+    fn pull(&mut self) {
+        if self.cursor == self.grabbed_at {
+            return;
+        }
+        let is_switched = self.modifiers.control_key() || self.modifiers.super_key();
+        let follow = if self.limb_follows != is_switched {
+            Follow::Limb
+        } else {
+            Follow::Nothing
+        };
+        let ray = self.ray(self.cursor);
+        self.studio.pull(self.camera.eye(), ray, follow);
+        self.hovered = self.studio.held();
+        self.changed = true;
+    }
+
+    fn moved(&mut self, to: PhysicalPosition<f64>) {
+        let from = std::mem::replace(&mut self.cursor, to);
+        let (Some(screen), Some((_, drag))) = (&self.screen, self.drag) else {
+            return;
+        };
+        let height = f64::from(screen.size()[1]);
+        let (dx, dy) = (to.x - from.x, to.y - from.y);
+        let turn = [(dx / height) as f32, (dy / height) as f32];
+        match drag {
+            Drag::Orbit => self.camera.orbit(turn[0], turn[1]),
+            Drag::Pan => self.camera.pan(turn[0], turn[1]),
+            // Drawing moves the joint, so a fast mouse costs nothing extra.
+            Drag::Joint | Drag::Done => {}
+            Drag::Paint | Drag::Plate => {
+                // A fast hand skips pixels. Fill in the path it took.
+                let steps = (dx.hypot(dy) / height * 250.0).ceil().max(1.0);
+                for i in 1..=steps as usize {
+                    let t = i as f64 / steps;
+                    let at = PhysicalPosition::new(from.x + dx * t, from.y + dy * t);
+                    if drag == Drag::Paint {
+                        self.studio.drag(self.camera.eye(), self.ray(at));
+                    } else if self.studio.is_drawing_plate() || i == steps as usize {
+                        // Only drawing needs all of the path. Pushing goes straight there.
+                        let place = Self::place(screen, at);
+                        self.studio.plate_drag(&self.camera, place);
+                    }
+                }
+                self.changed = true;
+            }
+        }
+    }
+
+    fn button(&mut self, button: MouseButton, state: ElementState) {
+        match (state, self.drag) {
+            (ElementState::Pressed, None) if !self.is_over_panel() => {
+                let drag = match button {
+                    _ if self.modifiers.shift_key() => Drag::Pan,
+                    MouseButton::Left if self.modifiers.alt_key() => Drag::Orbit,
+                    MouseButton::Left => self.press().unwrap_or(Drag::Orbit),
+                    MouseButton::Right => Drag::Orbit,
+                    MouseButton::Middle => Drag::Pan,
+                    _ => return,
+                };
+                if matches!(drag, Drag::Orbit | Drag::Pan) {
+                    self.pointer = CursorIcon::Grabbing;
+                    self.hovered = None;
+                    self.doomed.clear();
+                }
+                self.drag = Some((button, drag));
+            }
+            (ElementState::Released, Some((held, _))) if held == button => self.let_go(),
+            _ => {}
+        }
+    }
+
+    /// Finishes the drag that is going on, if any, and saves what it did.
+    fn let_go(&mut self) {
+        let saved = match self.drag.take() {
+            Some((_, Drag::Joint)) => {
+                self.pull();
+                // The end of a new limb is what to work on next.
+                if let Some(held) = self.studio.held() {
+                    self.select(Some(held));
+                }
+                self.studio.drop_joint()
+            }
+            Some((_, Drag::Paint)) => self.studio.release(),
+            Some((_, Drag::Plate)) => self.studio.plate_release(),
+            _ => return,
+        };
+        self.report(saved);
+        self.changed = true;
+    }
+
+    /// Closes the window, without losing what is still in hand.
+    fn quit(&mut self, events: &ActiveEventLoop) {
+        self.let_go();
+        self.finish_tuning();
+        events.exit();
+    }
+
+    fn toggle_playing(&mut self) {
+        if self.playing.is_some() {
+            self.stop_playing();
+        } else if self.studio.can_play() {
+            self.playing = Some(Instant::now());
+        } else {
+            self.say("Move a limb with Pose first, then watch it go.");
+        }
+    }
+
+    fn stop_playing(&mut self) {
+        if self.playing.take().is_some() {
+            self.studio.stop_playing();
+            self.changed = true;
+        }
+    }
+
+    fn undo(&mut self, redo: bool) {
+        self.stop_playing();
+        let saved = if redo {
+            self.studio.redo()
+        } else {
+            self.studio.undo()
+        };
+        self.report(saved);
+    }
+
+    /// Scrolling brings the creature closer, or thickens what is in hand.
+    fn scroll(&mut self, amount: f32) {
+        if matches!(self.drag, Some((_, Drag::Joint))) {
+            self.studio.thicken(amount.exp());
+            self.changed = true;
+        } else {
+            self.camera.zoom(amount);
+        }
+    }
+
+    /// Makes what the tool works with bigger or smaller.
+    fn resize(&mut self, factor: f32) {
+        if matches!(self.drag, Some((_, Drag::Joint))) {
+            self.studio.thicken(factor);
+        } else if self.tool == Tool::Scar {
+            self.studio.set_brush(self.studio.brush() * factor);
+        } else if let Some(handle) = self.selected() {
+            let thickness = self.studio.thickness(handle) * factor;
+            self.studio.set_thickness(handle, thickness);
+            let saved = self.studio.drop_joint();
+            self.report(saved);
+        }
+    }
+
+    fn reset_view(&mut self) {
+        // The creature may have outgrown its first view.
+        let fit = OrbitCamera::framing(self.studio.flesh().bounding_sphere());
+        let fit = between_panels(OrbitCamera {
+            yaw: self.home.yaw,
+            pitch: self.home.pitch,
+            ..fit
+        });
+        self.camera = if fit.distance > self.home.distance {
+            fit
+        } else {
+            self.home
+        };
+    }
+
+    fn key(&mut self, key: Key) {
+        let is_command = self.modifiers.control_key() || self.modifiers.super_key();
+        let is_growing = self.tool == Tool::Grow && matches!(self.drag, Some((_, Drag::Joint)));
+        if self.choices.is_some() {
+            if key == Key::Named(NamedKey::Escape) && self.has_begun {
+                self.act(Action::GoBack);
+            }
+            return self.redraw();
+        }
+        match key.as_ref() {
+            Key::Character("[") => self.resize(0.9),
+            Key::Character("]") => self.resize(1.0 / 0.9),
+            Key::Named(NamedKey::Space) if is_growing => {
+                self.pull();
+                let saved = self.studio.plant();
+                self.grabbed_at = self.cursor;
+                self.report(saved);
+            }
+            // The rest would pull the creature out from under the hand.
+            _ if self.drag.is_some() || self.tuning.is_some() => return,
+            Key::Character("z" | "Z") if is_command => self.undo(self.modifiers.shift_key()),
+            Key::Character("y") if is_command => self.undo(true),
+            Key::Character("n") if is_command => self.act(Action::New),
+            Key::Character("o") if is_command => self.act(Action::Choose),
+            Key::Character("s" | "S") if is_command && self.modifiers.shift_key() => {
+                self.act(Action::SaveCopy);
+            }
+            Key::Character("s") if is_command => self.say(match self.path {
+                Some(_) => "Already saved. It saves itself after everything you do.",
+                None => "The demo arm cannot be saved. Start a new monster to keep your work.",
+            }),
+            _ if is_command => return,
+            Key::Character("b" | "B") => self.show_bones = !self.show_bones,
+            Key::Character("r" | "R") => self.reset_view(),
+            Key::Character("p" | "P") => self.toggle_playing(),
+            Key::Character(digit) => {
+                let place = digit.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+                let Some(tool) = place.and_then(|i| Tool::ALL.get(i)) else {
+                    return;
+                };
+                self.pick(*tool);
+            }
+            Key::Named(NamedKey::Escape) => {
+                self.stop_playing();
+                self.selected = None;
+            }
+            _ => return,
+        }
+        self.changed = true;
+        self.redraw();
+    }
+}
+
+impl ApplicationHandler<Picked> for App {
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            self.redraw();
+        }
+    }
+
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        if self.screen.is_some() {
+            return;
+        }
+        match Screen::open(events, &self.studio, &self.context) {
+            Ok(screen) => self.screen = Some(screen),
+            Err(error) => self.fail(events, error),
+        }
+        self.redraw();
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, picked: Picked) {
+        match picked {
+            Picked::Open(path) => self.show(Creature::open(&path, &[])),
+            Picked::SaveCopy(path) => self.save_copy(path),
+        }
+        self.redraw();
+    }
+
+    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        // The panels have no text to type in, so every key is for the table.
+        if !matches!(event, WindowEvent::KeyboardInput { .. })
+            && let Some(screen) = &mut self.screen
+        {
+            screen.tell_panels(&event);
+        }
+        match event {
+            WindowEvent::CloseRequested => return self.quit(events),
+            WindowEvent::RedrawRequested => return self.draw(events),
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state.is_pressed() {
+                    self.key(event.logical_key);
+                }
+                return;
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(screen) = &mut self.screen {
+                    screen.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::CursorMoved { position, .. } => self.moved(position),
+            WindowEvent::MouseInput { state, button, .. } => self.button(button, state),
+            WindowEvent::MouseWheel { delta, .. } if !self.is_over_panel() => {
+                self.scroll(match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y * 0.12,
+                    MouseScrollDelta::PixelDelta(by) => by.y as f32 * 0.003,
+                });
+            }
+            WindowEvent::PinchGesture { delta, .. } if !self.is_over_panel() => {
+                self.camera.zoom(delta as f32);
+            }
+            WindowEvent::DroppedFile(path) if self.drag.is_none() => {
+                self.show(Creature::open(&path, &[]));
+            }
+            _ => {}
+        }
+        self.redraw();
+    }
+}

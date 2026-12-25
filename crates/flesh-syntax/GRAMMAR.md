@@ -193,3 +193,18 @@ The specification's example leaves these open:
 4. One limb without a parent is the root, and every other needs a parent.
 5. A `bone` with a parent has its own thickness from the first point on. A
    `spline` tapers from its parent's thickness to its own first point.
+
+## Plates and rods
+
+The viewport writes these when one is drawn. A `plate` of the specification's kind,
+without an `outline`, cannot be drawn yet.
+
+1. `parent` is the place on a limb that it is seated on, such as
+   `spine.points[0.44]`. It moves with the bone there.
+2. `outline` holds the corners of a `plate` or the path of a `rod`, on the resting
+   skin. They are offsets from the seat in the bone's own directions: sideways, along
+   it, and out of its front.
+3. `thickness` is half of how thick it is, in meters.
+4. `depth` counts in thicknesses. At 1.5 it lies on top, at 0 its face is just under
+   the skin, and at -3.5 it is out of sight.
+5. `raw` is how torn the skin is where it breaks through, from 0 to 1.

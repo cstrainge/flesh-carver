@@ -1,0 +1,163 @@
+/// What the hand on the table does.
+///
+/// One tool is picked at a time, and a drag on the creature always does what that
+/// tool says. To add a tool, add it here with its [`Card`] and say in the
+/// window's `App::press` what a drag with it does. The bar draws itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool {
+    /// Poses the creature: the limb turns at its joints, like a real one.
+    #[default]
+    Pose,
+    /// Reshapes the body: the bones at the joint grow and shrink.
+    Stretch,
+    /// Pulls new limbs out of the body.
+    Grow,
+    /// Carves scars into the skin.
+    Scar,
+    /// Puts hard pieces in the body: plates of bone, and ribs.
+    Plate,
+    /// Takes limbs, plates and scars off.
+    Cut,
+}
+
+/// How a tool looks on the bar.
+pub struct Card {
+    pub label: &'static str,
+    /// What to do with it, in a sentence or two.
+    pub hint: &'static str,
+    pub icon: Icon,
+}
+
+/// Lines and dots on a square of 24 by 24, with y down.
+pub struct Icon {
+    pub lines: &'static [&'static [[f32; 2]]],
+    pub dots: &'static [[f32; 2]],
+}
+
+/// The marks that show where the joints are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Markers {
+    Rings,
+    Squares,
+    Pluses,
+    None,
+}
+
+impl Tool {
+    /// In the order of the bar. The number keys go by this too.
+    pub const ALL: [Self; 6] = [
+        Self::Pose,
+        Self::Stretch,
+        Self::Grow,
+        Self::Plate,
+        Self::Scar,
+        Self::Cut,
+    ];
+
+    pub fn card(self) -> Card {
+        match self {
+            Self::Pose => Card {
+                label: "Pose",
+                hint: "Drag any part of a limb to move it. Bones keep their length.",
+                icon: Icon {
+                    lines: &[
+                        &[[4.0, 21.0], [8.0, 10.0], [19.0, 14.0]],
+                        &[[13.0, 4.0], [18.0, 5.0], [21.0, 9.0]],
+                    ],
+                    dots: &[[8.0, 10.0]],
+                },
+            },
+            Self::Stretch => Card {
+                label: "Stretch",
+                hint: "Drag any part of the body to pull it into shape.",
+                icon: Icon {
+                    lines: &[
+                        &[[3.0, 12.0], [21.0, 12.0]],
+                        &[[7.0, 7.0], [3.0, 12.0], [7.0, 17.0]],
+                        &[[17.0, 7.0], [21.0, 12.0], [17.0, 17.0]],
+                    ],
+                    dots: &[[12.0, 12.0]],
+                },
+            },
+            Self::Grow => Card {
+                label: "Grow",
+                hint: "Drag out of the body to pull a new limb from it. Drag the end of a \
+                       limb to make it longer. Space leaves a joint on the way.",
+                icon: Icon {
+                    lines: &[
+                        &[
+                            [2.0, 21.0],
+                            [6.0, 17.0],
+                            [12.0, 15.0],
+                            [18.0, 17.0],
+                            [22.0, 21.0],
+                        ],
+                        &[[12.0, 15.0], [12.0, 3.0]],
+                        &[[8.0, 7.0], [12.0, 3.0], [16.0, 7.0]],
+                    ],
+                    dots: &[],
+                },
+            },
+            Self::Plate => Card {
+                label: "Plate",
+                hint: "Draw a loop on the skin for a plate of bone, or a line for a rib. Then \
+                       drag it down to push it under the skin, or up to pull it out.",
+                icon: Icon {
+                    lines: &[
+                        &[
+                            [5.0, 6.0],
+                            [13.0, 3.0],
+                            [20.0, 7.0],
+                            [18.0, 15.0],
+                            [11.0, 21.0],
+                            [6.0, 15.0],
+                            [5.0, 6.0],
+                        ],
+                        &[[8.0, 9.0], [16.0, 8.0]],
+                    ],
+                    dots: &[],
+                },
+            },
+            Self::Scar => Card {
+                label: "Scar",
+                hint: "Drag across the skin to carve it.",
+                icon: Icon {
+                    lines: &[
+                        &[[4.0, 20.0], [20.0, 4.0]],
+                        &[[5.0, 13.0], [11.0, 19.0]],
+                        &[[9.0, 9.0], [15.0, 15.0]],
+                        &[[13.0, 5.0], [19.0, 11.0]],
+                    ],
+                    dots: &[],
+                },
+            },
+            Self::Cut => Card {
+                label: "Cut",
+                hint: "Click a limb to chop it off, a plate to pull it, or a scar to wipe it \
+                       away. Whatever is crossed out will go.",
+                icon: Icon {
+                    lines: &[&[[6.0, 6.0], [21.0, 17.0]], &[[6.0, 18.0], [21.0, 7.0]]],
+                    dots: &[[5.0, 5.0], [5.0, 19.0]],
+                },
+            },
+        }
+    }
+
+    /// The marks on the joints while this tool is in hand.
+    pub fn markers(self) -> Markers {
+        match self {
+            Self::Pose => Markers::Rings,
+            Self::Stretch | Self::Cut => Markers::Squares,
+            Self::Grow => Markers::Pluses,
+            Self::Plate | Self::Scar => Markers::None,
+        }
+    }
+}
+
+/// Something about the selected part that can be tuned with a slider.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dial {
+    pub label: String,
+    pub value: f32,
+    pub range: [f32; 2],
+}

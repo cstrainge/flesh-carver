@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use flesh_creature::{Carving, Document, SaveError, Shoot};
 use flesh_kernel::{
@@ -6,23 +6,11 @@ use flesh_kernel::{
     ScarRelief, Strand, Vec3,
 };
 
-use crate::OrbitCamera;
+use crate::{Dial, OrbitCamera, Tool};
 
 mod plates;
 
 use plates::PlateGrab;
-
-/// What pulling a joint does.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Mode {
-    /// Poses the creature: the limb turns at its joints, like a real one.
-    Move,
-    /// Reshapes the body: the bones at the joint grow and shrink.
-    #[default]
-    Stretch,
-    /// Pulls new limbs out of the body.
-    Grow,
-}
 
 /// A joint that can be grabbed, and where it is in the current pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,7 +78,7 @@ const THICKNESS: [f32; 2] = [0.001, 2.0];
 /// A joint in the hand.
 struct Grab {
     joint: JointId,
-    mode: Mode,
+    tool: Tool,
     /// The body and pose when it was grabbed. Every pull starts over from here, so the
     /// result depends on where the joint is and not on the way there.
     before: Body,
@@ -143,6 +131,8 @@ pub struct Studio {
     strands: Vec<Vec<Strand>>,
     scars: ScarRelief,
     brush: f32,
+    /// The pose to go back to after playing.
+    resting: Option<Pose>,
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
     touch: Option<(Vec3, Vec3)>,
     plate_grab: Option<PlateGrab>,
@@ -154,6 +144,8 @@ pub struct Studio {
 
 impl Studio {
     const BRUSH: f32 = 0.0065;
+    /// The narrowest and widest strokes.
+    pub const BRUSHES: [f32; 2] = [0.002, 0.02];
 
     /// # Panics
     ///
@@ -181,6 +173,7 @@ impl Studio {
             strands: Vec::new(),
             scars: ScarRelief::default(),
             brush: Self::BRUSH,
+            resting: None,
             touch: None,
             plate_grab: None,
             sketch: None,
@@ -257,22 +250,82 @@ impl Studio {
             .map(|(i, _)| i)
     }
 
+    /// The handle that a hand on the flesh under a ray would take hold of: the nearest
+    /// on that limb, or with `outward`, the next one toward its end.
+    pub fn handle_under(&self, origin: Vec3, ray: Vec3, outward: bool) -> Option<usize> {
+        let hit = self.flesh.raycast(origin, ray)?;
+        let weights = self.flesh.weights(hit, 0.0);
+        let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let end = self.armature.find(&part.name)?;
+        // The nearest in the image, because that is where the artist sees the joints.
+        let away = |handle: &Handle| (handle.position - origin).normalize().distance(ray);
+        let nearest = |outward: bool| {
+            let along = |handle: &Handle| {
+                self.leads_to(end, handle.joint) || !outward && self.leads_to(handle.joint, end)
+            };
+            let handles = self.handles.iter().enumerate();
+            handles
+                .filter(|(_, handle)| along(handle))
+                .map(|(i, handle)| (i, away(handle)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(i, _)| i)
+        };
+        nearest(outward).or_else(|| nearest(false))
+    }
+
+    /// Whether `joint` is `from` or somewhere beyond it.
+    fn leads_to(&self, from: JointId, joint: JointId) -> bool {
+        let mut at = Some(joint);
+        while let Some(joint) = at {
+            if joint == from {
+                return true;
+            }
+            at = self.armature.parent_of(joint);
+        }
+        false
+    }
+
+    /// The joints that would go if a handle was cut off. Empty for the one that the
+    /// body starts from.
+    pub fn beyond(&self, handle: usize) -> Vec<Vec3> {
+        let from = self.handles[handle].joint;
+        if from == Armature::ROOT {
+            return Vec::new();
+        }
+        let gone = |h: &&Handle| self.leads_to(from, h.joint);
+        self.handles
+            .iter()
+            .filter(gone)
+            .map(|h| h.position)
+            .collect()
+    }
+
+    /// The name of a handle's joint. It stays the same when other joints come and go.
+    pub fn handle_name(&self, handle: usize) -> &str {
+        self.armature.name(self.handles[handle].joint)
+    }
+
+    pub fn handle_named(&self, name: &str) -> Option<usize> {
+        let joint = self.armature.find(name)?;
+        self.handles.iter().position(|h| h.joint == joint)
+    }
+
     /// Takes hold of a handle with the pointer at `ray`.
-    pub fn grab(&mut self, handle: usize, camera: &OrbitCamera, ray: Vec3, mode: Mode) {
+    pub fn grab(&mut self, handle: usize, camera: &OrbitCamera, ray: Vec3, tool: Tool) {
         let Handle { joint, position } = self.handles[handle];
         let [_, _, facing] = camera.axes();
-        let mut grab = self.hold(joint, mode, position, facing);
+        let mut grab = self.hold(joint, tool, position, facing);
         grab.offset = position - grab.under(camera.eye(), ray).unwrap_or(position);
-        if mode == Mode::Grow {
+        if tool == Tool::Grow {
             grab.bud = Some(self.bud_at(joint));
         }
         self.grab = Some(grab);
     }
 
-    fn hold(&self, joint: JointId, mode: Mode, from: Vec3, facing: Vec3) -> Grab {
+    fn hold(&self, joint: JointId, tool: Tool, from: Vec3, facing: Vec3) -> Grab {
         Grab {
             joint,
-            mode,
+            tool,
             before: self.body(),
             pose: self.pose.clone(),
             flesh: self.flesh.clone(),
@@ -332,7 +385,7 @@ impl Studio {
         };
         let [_, _, facing] = camera.axes();
         // It comes out level with the bone, so the limb is as long as it looks.
-        let mut grab = self.hold(bud.from, Mode::Grow, from, facing);
+        let mut grab = self.hold(bud.from, Tool::Grow, from, facing);
         // A hip belongs at the side of a wide body and not in its middle.
         let [a, b] = bone.radii();
         let thick = a + (b - a) * t;
@@ -389,7 +442,7 @@ impl Studio {
     /// Makes the joint in hand thicker or thinner, or all of a limb that is just
     /// starting to grow. Does nothing to a pose.
     pub fn thicken(&mut self, factor: f32) {
-        let Some(grab) = self.grab.as_mut().filter(|g| g.mode != Mode::Move) else {
+        let Some(grab) = self.grab.as_mut().filter(|g| g.tool != Tool::Pose) else {
             return;
         };
         let radius = match grab.bud {
@@ -401,15 +454,32 @@ impl Studio {
         self.carry_on();
     }
 
+    /// How thick the flesh is at a handle.
+    pub fn thickness(&self, handle: usize) -> f32 {
+        self.armature
+            .joint_at_rest(self.handles[handle].joint)
+            .radius
+    }
+
+    /// Makes the flesh at a handle this thick. Finish with
+    /// [`drop_joint`](Self::drop_joint).
+    pub fn set_thickness(&mut self, handle: usize, radius: f32) {
+        let Handle { joint, position } = self.handles[handle];
+        if self.grab.is_none() {
+            self.grab = Some(self.hold(joint, Tool::Stretch, position, Vec3::Z));
+        }
+        self.thicken(radius / self.armature.joint_at_rest(joint).radius);
+    }
+
     /// Brings the body up to date with the joint in hand.
     fn carry_on(&mut self) {
         let Some(mut grab) = self.grab.take() else {
             return;
         };
         // Nothing holds the root, so moving it moves the whole creature.
-        let (mode, follow) = match grab.mode {
-            Mode::Move if grab.joint == Armature::ROOT => (Mode::Stretch, Follow::Limb),
-            mode => (mode, grab.follow),
+        let (tool, follow) = match grab.tool {
+            Tool::Pose if grab.joint == Armature::ROOT => (Tool::Stretch, Follow::Limb),
+            tool => (tool, grab.follow),
         };
         let before = &grab.before;
         if let Some(bud) = grab.bud {
@@ -419,7 +489,7 @@ impl Studio {
             let body = shape.map_or_else(|| before.clone(), |(body, _)| body);
             self.pose = grab.pose.carried(&before.armature, &body.armature);
             self.set_body(body);
-        } else if mode == Mode::Move {
+        } else if tool == Tool::Pose {
             self.pose =
                 before
                     .armature
@@ -462,7 +532,7 @@ impl Studio {
             Some(_) => grab.grown.is_some(),
             None => grab.moved,
         };
-        let posed = grab.mode == Mode::Move && grab.joint != Armature::ROOT;
+        let posed = grab.tool == Tool::Pose && grab.joint != Armature::ROOT;
         if let Some(document) = &mut self.document
             && !posed
         {
@@ -498,7 +568,7 @@ impl Studio {
         let saved = self.drop_joint();
         let at = self.armature.joints(&self.pose);
         if let Some((_, from)) = at.into_iter().find(|(joint, _)| *joint == tip) {
-            let mut grab = self.hold(tip, Mode::Grow, from, facing);
+            let mut grab = self.hold(tip, Tool::Grow, from, facing);
             grab.bud = Some(self.bud_at(tip));
             self.grab = Some(grab);
         }
@@ -555,11 +625,9 @@ impl Studio {
         saved.and(self.save_carving()).map(|()| true)
     }
 
-    /// Wipes off the scar under a ray. Returns false if there is none.
-    pub fn erase(&mut self, origin: Vec3, ray: Vec3) -> Result<bool, SaveError> {
-        let Some(hit) = self.flesh.raycast(origin, ray) else {
-            return Ok(false);
-        };
+    /// The stroke under a ray.
+    fn scar_under(&self, origin: Vec3, ray: Vec3) -> Option<usize> {
+        let hit = self.flesh.raycast(origin, ray)?;
         let away = |strands: &Vec<Strand>| {
             let points = strands.iter().flat_map(Strand::points);
             points
@@ -567,10 +635,24 @@ impl Studio {
                 .fold(f32::INFINITY, f32::min)
         };
         let nearest = self.strands.iter().map(away).enumerate();
-        let Some((stroke, _)) = nearest
+        let (stroke, _) = nearest
             .filter(|(_, away)| *away < 2.0)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-        else {
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        Some(stroke)
+    }
+
+    /// Where the scar under a ray runs. Empty if there is none.
+    pub fn scar_at(&self, origin: Vec3, ray: Vec3) -> Vec<Vec3> {
+        let Some(stroke) = self.scar_under(origin, ray) else {
+            return Vec::new();
+        };
+        let points = self.strands[stroke].iter().flat_map(Strand::points);
+        points.map(|point| point.position).collect()
+    }
+
+    /// Wipes off the scar under a ray. Returns false if there is none.
+    pub fn erase(&mut self, origin: Vec3, ray: Vec3) -> Result<bool, SaveError> {
+        let Some(stroke) = self.scar_under(origin, ray) else {
             return Ok(false);
         };
         let change = Change::Scars(self.strokes.clone());
@@ -581,6 +663,58 @@ impl Studio {
         self.strands[stroke].clear();
         self.settle();
         self.save_carving().map(|()| true)
+    }
+
+    /// Whether any joint is turned from rest.
+    pub fn is_posed(&self) -> bool {
+        let pose = self.resting.as_ref().unwrap_or(&self.pose);
+        let joints = self.armature.joints(pose);
+        joints
+            .iter()
+            .any(|(joint, _)| pose.rotation(*joint) != Quat::IDENTITY)
+    }
+
+    /// Turns every joint back to rest.
+    pub fn relax(&mut self) -> Result<(), SaveError> {
+        self.stop_playing();
+        if !self.is_posed() {
+            return Ok(());
+        }
+        let pose = std::mem::take(&mut self.pose);
+        self.changes.push((self.strokes.len(), Change::Pose(pose)));
+        self.undone.clear();
+        self.repose();
+        self.save_carving()
+    }
+
+    /// Whether there is a movement to [`play`](Self::play).
+    pub fn can_play(&self) -> bool {
+        self.is_posed() || self.hinge().is_some()
+    }
+
+    /// Shows the creature on its way from rest, at 0, to its pose, at 1. One that is
+    /// at rest and has a hinge bends that. Nothing of this is saved.
+    pub fn play(&mut self, amount: f32) {
+        let posed = self.is_posed();
+        let goal = self.resting.get_or_insert_with(|| self.pose.clone());
+        if posed {
+            let mut pose = goal.clone();
+            for (joint, _) in self.armature.joints(goal) {
+                pose.bend(joint, Quat::IDENTITY.slerp(goal.rotation(joint), amount));
+            }
+            self.pose = pose;
+            self.repose();
+        } else {
+            self.set_flex(amount);
+        }
+    }
+
+    /// Goes back to the pose from before [`play`](Self::play).
+    pub fn stop_playing(&mut self) {
+        if let Some(pose) = self.resting.take() {
+            self.pose = pose;
+            self.repose();
+        }
     }
 
     fn hinge(&self) -> Option<Hinge> {
@@ -632,9 +766,73 @@ impl Studio {
         })
     }
 
-    /// Makes the next stroke wider or narrower.
-    pub fn resize_brush(&mut self, factor: f32) {
-        self.brush = (self.brush * factor).clamp(0.002, 0.02);
+    /// How wide the next stroke is.
+    pub fn brush(&self) -> f32 {
+        self.brush
+    }
+
+    pub fn set_brush(&mut self, width: f32) {
+        let [narrow, wide] = Self::BRUSHES;
+        self.brush = width.clamp(narrow, wide);
+    }
+
+    /// The creature's sliders and where they stand.
+    pub fn sliders(&self) -> Vec<Dial> {
+        let sliders = self.document.iter().flat_map(Document::slider_settings);
+        sliders
+            .map(|slider| Dial {
+                label: slider.name,
+                value: slider.value as f32,
+                range: slider.range.map(|end| end as f32),
+            })
+            .collect()
+    }
+
+    /// Moves one of the creature's sliders. That only lasts until it is closed.
+    pub fn set_slider(&mut self, name: &str, value: f32) {
+        self.stop_playing();
+        if let Some(document) = &mut self.document
+            && document.set_slider(name, f64::from(value))
+        {
+            self.rebuild();
+        }
+    }
+
+    /// Works the body out again from the creature's file and its sliders.
+    fn rebuild(&mut self) {
+        let Some(built) = self.document.as_ref().map(Document::build) else {
+            return;
+        };
+        let points = own_points(&built);
+        if let Some(armature) = built.armature {
+            self.pose = self.pose.carried(&self.armature, &armature);
+            self.set_body(Body {
+                armature,
+                points,
+                joints: Joints::default(),
+            });
+            self.repose();
+        }
+    }
+
+    /// Writes the creature to another file and carries on in that one.
+    pub fn save_as(&mut self, path: &Path) -> Result<(), SaveError> {
+        self.stop_playing();
+        let Some(document) = &mut self.document else {
+            return Ok(());
+        };
+        document.save_as(path)?;
+        self.save_carving()
+    }
+
+    /// Whether [`undo`](Self::undo) would do anything.
+    pub fn can_undo(&self) -> bool {
+        !self.changes.is_empty() || self.strokes.len() > self.opened
+    }
+
+    /// Whether [`redo`](Self::redo) would do anything.
+    pub fn can_redo(&self) -> bool {
+        !self.undone.is_empty()
     }
 
     /// Puts the brush down. Returns false if the ray misses the flesh.
@@ -705,6 +903,8 @@ impl Studio {
                 && reshaped
             {
                 saved = document.undo().map(|_| ());
+                // A slider may have moved since that body was built.
+                self.rebuild();
             }
         } else if strokes > self.opened
             && let Some(stroke) = self.strokes.pop()
@@ -735,6 +935,7 @@ impl Studio {
                     && reshaped
                 {
                     saved = document.redo().map(|_| ());
+                    self.rebuild();
                 }
             }
             None => return Ok(()),
@@ -1019,7 +1220,7 @@ fn stretch_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{OrbitCamera, clawed_arm};
+    use crate::clawed_arm;
 
     /// Drags in a straight line across the image, in window heights from its
     /// center.
@@ -1107,22 +1308,22 @@ mod tests {
 
     /// Drags a joint across the image, in window heights.
     fn haul(studio: &mut Studio, name: &str, by: [f32; 2], follow: Follow) {
-        haul_in(studio, name, by, follow, Mode::Stretch);
+        haul_in(studio, name, by, follow, Tool::Stretch);
     }
 
     /// Pulls a joint without stretching anything.
     fn swing(studio: &mut Studio, name: &str, by: [f32; 2]) {
-        haul_in(studio, name, by, Follow::Limb, Mode::Move);
+        haul_in(studio, name, by, Follow::Limb, Tool::Pose);
     }
 
-    fn haul_in(studio: &mut Studio, name: &str, by: [f32; 2], follow: Follow, mode: Mode) {
+    fn haul_in(studio: &mut Studio, name: &str, by: [f32; 2], follow: Follow, tool: Tool) {
         let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         let grabbed = handle(studio, name);
         let [x, y] = camera.locate(studio.handles()[grabbed].position);
         // Nobody hits the exact middle.
         let [x, y] = [x + 0.004, y - 0.003];
         assert_eq!(studio.handle_near(&camera, [x, y], 0.013), Some(grabbed));
-        studio.grab(grabbed, &camera, camera.ray(x, y), mode);
+        studio.grab(grabbed, &camera, camera.ray(x, y), tool);
         for i in 1..=10 {
             let t = i as f32 / 10.0;
             let ray = camera.ray(x + by[0] * t, y + by[1] * t);
@@ -1192,7 +1393,7 @@ mod tests {
     fn a_click_on_a_joint_changes_nothing() {
         let mut studio = studio();
         let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
-        studio.grab(3, &camera, camera.ray(0.0, 0.0), Mode::Stretch);
+        studio.grab(3, &camera, camera.ray(0.0, 0.0), Tool::Stretch);
         studio.drop_joint().unwrap();
         assert!(studio.changes.is_empty());
     }
@@ -1331,7 +1532,7 @@ mod tests {
         // A new limb in the same place does not get the old scars.
         let tip = handle(&studio, "limb1.1");
         let at = camera.locate(studio.handles()[tip].position);
-        studio.grab(tip, &camera, camera.ray(at[0], at[1]), Mode::Grow);
+        studio.grab(tip, &camera, camera.ray(at[0], at[1]), Tool::Grow);
         tow(&mut studio, at, [0.0, 0.15], &camera);
         studio.drop_joint().unwrap();
         assert!(studio.armature.find("limb1.2").is_some());
@@ -1413,7 +1614,7 @@ mod tests {
         let before = look(&studio);
         let head = handle(&studio, "limb.2");
         let at = camera.locate(studio.handles()[head].position);
-        studio.grab(head, &camera, camera.ray(at[0], at[1]), Mode::Grow);
+        studio.grab(head, &camera, camera.ray(at[0], at[1]), Tool::Grow);
         tow(&mut studio, at, [0.1, 0.0], &camera);
         studio.drop_joint().unwrap();
         assert!(studio.armature.find("limb.3").is_some());
@@ -1561,6 +1762,107 @@ mod tests {
         assert!(stroke(&mut studio, [-0.1, 0.0], [0.1, 0.05]));
         assert!(studio.scars().points().len() > 5);
         assert_same(&studio, &reopen(&path));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn any_flesh_of_a_limb_leads_to_its_joints() {
+        let studio = studio();
+        let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        let place = |name: &str| studio.handles()[handle(&studio, name)].position;
+        let near_elbow = place("elbow").lerp(place("forearm"), 0.3);
+        let [x, y] = camera.locate(near_elbow);
+        let under = |outward| studio.handle_under(camera.eye(), camera.ray(x, y), outward);
+        assert_eq!(under(false), Some(handle(&studio, "elbow")));
+        // A cut there leaves the elbow.
+        assert_eq!(under(true), Some(handle(&studio, "forearm")));
+        assert_eq!(studio.beyond(handle(&studio, "ring.middle")).len(), 3);
+        assert!(studio.beyond(handle(&studio, "shoulder")).is_empty());
+        let miss = camera.ray(-0.49, 0.49);
+        assert_eq!(studio.handle_under(camera.eye(), miss, false), None);
+    }
+
+    #[test]
+    fn thickness_is_one_step_to_undo() {
+        let path = file("thickness", STALKER);
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        let before = everything(&studio);
+        let thickness = studio.thickness(1);
+        for factor in [1.1, 1.4, 1.3] {
+            studio.set_thickness(1, thickness * factor);
+        }
+        studio.drop_joint().unwrap();
+        assert!((studio.thickness(1) / thickness - 1.3).abs() < 0.01);
+        assert!((reopen(&path).thickness(1) / thickness - 1.3).abs() < 0.01);
+        studio.undo().unwrap();
+        assert!(everything(&studio) == before && !studio.can_undo());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn playing_changes_nothing() {
+        let path = file("playing", STALKER);
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert!(!studio.can_play());
+        let rest = everything(&studio);
+        let top = studio.handle_name(studio.handles().len() - 1).to_owned();
+        swing(&mut studio, &top, [0.12, -0.05]);
+        let posed = everything(&studio);
+        studio.play(0.0);
+        assert_eq!(studio.handles().len(), rest.0.len());
+        for (a, b) in studio.handles().iter().zip(&rest.0) {
+            assert!(a.position.distance(b.position) < 1e-5);
+        }
+        studio.play(0.5);
+        assert!(everything(&studio) != posed);
+        studio.stop_playing();
+        assert!(everything(&studio) == posed);
+        studio.relax().unwrap();
+        assert!(everything(&studio) == rest && !studio.is_posed());
+        studio.undo().unwrap();
+        assert!(everything(&studio) == posed);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_copy_leaves_the_first_one_alone() {
+        let path = file("copy", STALKER);
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert!(over_the_middle(&mut studio));
+        let first = everything(&reopen(&path));
+        let copy = path.with_file_name("copy.flesh");
+        // Whatever was there gives way.
+        std::fs::write(&copy, "junk").unwrap();
+        std::fs::write(copy.with_extension("carve"), "junk").unwrap();
+        studio.save_as(&copy).unwrap();
+        assert_same(&studio, &reopen(&copy));
+        let middle = studio.handle_name(1).to_owned();
+        haul(&mut studio, &middle, [0.06, 0.02], Follow::Limb);
+        assert_same(&studio, &reopen(&copy));
+        assert!(everything(&reopen(&path)) == first);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn undo_keeps_the_sliders_where_they_are() {
+        let path = file("sliders", STALKER);
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        let slider = |studio: &Studio| {
+            let all = studio.sliders();
+            all.into_iter().find(|s| s.label == "starvation").unwrap()
+        };
+        let [low, high] = slider(&studio).range;
+        studio.set_slider("starvation", low);
+        let fed = everything(&studio);
+        studio.set_slider("starvation", high);
+        let starved = everything(&studio);
+        assert!(fed != starved);
+        let middle = studio.handle_name(1).to_owned();
+        haul(&mut studio, &middle, [0.06, 0.02], Follow::Limb);
+        studio.set_slider("starvation", low);
+        studio.undo().unwrap();
+        assert_eq!(slider(&studio).value, low);
+        assert!(everything(&studio) == fed);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

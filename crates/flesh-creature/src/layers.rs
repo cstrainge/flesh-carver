@@ -27,6 +27,14 @@ impl<'a> Slider<'a> {
     }
 }
 
+/// Where a slider stands and how far it goes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SliderSetting {
+    pub name: String,
+    pub value: f64,
+    pub range: [f64; 2],
+}
+
 /// A primitive, and what each layer did to its properties.
 #[derive(Debug)]
 pub(crate) struct Part<'a> {
@@ -166,7 +174,30 @@ impl<'a> Creature<'a> {
 
     /// Where every slider stands. A default may use the sliders before it.
     pub(crate) fn slider_values(&self, notices: &mut Vec<Notice>) -> Sliders<'a> {
+        let settings = self.work_out_sliders(notices).into_iter();
+        settings.map(|(name, value, _)| (name, value)).collect()
+    }
+
+    /// Every slider's value and limits. One without limits goes from nothing to
+    /// twice its value.
+    pub fn slider_settings(&self) -> Vec<SliderSetting> {
+        let settings = self.work_out_sliders(&mut Vec::new()).into_iter();
+        settings
+            .map(|(name, value, limits)| SliderSetting {
+                name: name.to_owned(),
+                value,
+                range: limits.unwrap_or(if value == 0.0 {
+                    [0.0, 1.0]
+                } else {
+                    [value.min(0.0) * 2.0, value.max(0.0) * 2.0]
+                }),
+            })
+            .collect()
+    }
+
+    fn work_out_sliders(&self, notices: &mut Vec<Notice>) -> Vec<(&'a str, f64, Option<[f64; 2]>)> {
         let mut values = Sliders::new();
+        let mut settings = Vec::new();
         for slider in &self.sliders {
             let mut number = |source: Source<'a>| {
                 let result = evaluate(source, &values).and_then(|v| {
@@ -178,14 +209,18 @@ impl<'a> Creature<'a> {
             let Some(mut value) = slider.set.or_else(|| number(slider.default)) else {
                 continue;
             };
+            let mut limits = None;
             if let Some((low, high)) = slider.bounds
                 && let (Some(low), Some(high)) = (number(low), number(high))
             {
-                value = value.max(low.min(high)).min(high.max(low));
+                let [low, high] = [low.min(high), high.max(low)];
+                value = value.max(low).min(high);
+                limits = Some([low, high]);
             }
             values.insert(slider.name, value);
+            settings.push((slider.name, value, limits));
         }
-        values
+        settings
     }
 }
 

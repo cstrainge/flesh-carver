@@ -18,7 +18,7 @@ struct View {
     scar_height: f32,
     // Index of the handle to light up. Any other number for none.
     hot_handle: u32,
-    // 0 is a ring, 1 a square and 2 a plus sign.
+    // 0 is a ring, 1 a square, 2 a plus sign and 3 nothing at all.
     handle_shape: u32,
     // The most that folds push the flesh out.
     fold_height: f32,
@@ -232,7 +232,7 @@ fn bone_cover(ray: vec3f) -> f32 {
         let u = clamp((dot(start, ray) * along - dot(start, bone)) / max(spread, 1e-9), 0.0, 1.0);
         cover = max(cover, 0.7 * (1.0 - smoothstep(0.5, 1.5, pixels_away(start + bone * u, ray))));
     }
-    for (var i = 0u; i < arrayLength(&handles); i++) {
+    for (var i = 0u; i < arrayLength(&handles) && view.handle_shape != 3u; i++) {
         let away = handle_away(handles[i].xyz - view.eye, ray);
         if view.handle_shape == 2u {
             let edge = select(0.0, 1.5, i == view.hot_handle);
@@ -273,6 +273,10 @@ fn buried_cover(ray: vec3f, skin: f32) -> f32 {
     var cover = 0.0;
     for (var i = 0u; i < arrayLength(&plates); i++) {
         if i < PLATE_WORDS * 32u && (plates_nearby[i / 32u] & (1u << (i % 32u))) == 0u {
+            continue;
+        }
+        // One that has broken through shows well enough on its own.
+        if plates[i].peel > 0.0 {
             continue;
         }
         let deepest = skin + 7.0 * plates[i].thickness;

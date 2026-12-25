@@ -4,12 +4,14 @@ use flesh_creature::{Document, SaveError};
 use flesh_kernel::{Plate, PosedPlate, Scar, Strand, Vec3};
 
 use super::{Body, Change, Studio};
-use crate::OrbitCamera;
+use crate::{Dial, OrbitCamera};
 
 /// How far a plate goes for a drag as long as the window is high, in thicknesses.
 const PUSH: f32 = 14.0;
 /// How far under the skin a plate can still be grabbed, in thicknesses.
 const FEEL: f32 = 7.0;
+/// As thick as the slider makes a plate, in meters. Half of it, to be exact.
+const THICKEST: f32 = 0.03;
 /// Width of the line that shows where a plate is being drawn, in meters.
 const LINE: f32 = 0.0022;
 
@@ -66,6 +68,12 @@ impl Studio {
             work,
         });
         true
+    }
+
+    /// Whether a new plate is being drawn. Its line needs every point of the way.
+    pub fn is_drawing_plate(&self) -> bool {
+        let grab = self.plate_grab.as_ref();
+        grab.is_some_and(|grab| matches!(grab.work, Work::Draw { .. }))
     }
 
     /// Goes on drawing, or pushes the plate in hand: up is out of the body and down is
@@ -130,22 +138,22 @@ impl Studio {
         saved.and(self.save_carving())
     }
 
-    /// Takes the plate under the pointer out of the creature, with what is cut into
-    /// it. Returns false if there is none, or if the creature's file inherits it.
-    pub fn plate_delete(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> Result<bool, SaveError> {
-        let Some(name) = self.plate_near(camera, at) else {
+    /// Takes a plate out of the creature, with what is cut into it. Returns false if
+    /// there is none by that name, or if the creature's file inherits it.
+    pub fn plate_delete(&mut self, name: &str) -> Result<bool, SaveError> {
+        if self.plate_named(name).is_none() {
             return Ok(false);
-        };
+        }
         let before = self.body();
         let mut saved = Ok(());
         if let Some(document) = &mut self.document {
-            if !document.delete_plate(&name) {
+            if !document.delete_plate(name) {
                 document.cancel();
                 return Ok(false);
             }
             saved = document.release();
         }
-        self.armature.remove_plate(&name);
+        self.armature.remove_plate(name);
         let change = Change::Cut(before, self.pose.clone(), self.strokes.clone());
         self.changes.push((self.strokes.len(), change));
         self.undone.clear();
@@ -184,27 +192,48 @@ impl Studio {
         nearest.map(|(_, name)| name.clone())
     }
 
-    /// Where each plate is, to mark those that are out of sight.
-    pub fn plate_markers(&self) -> Vec<Vec3> {
-        let plates = self.flesh.plates().iter();
-        plates.map(|plate| plate.origin).collect()
+    /// A few points along the edge of a plate.
+    pub fn plate_outline(&self, name: &str) -> Vec<Vec3> {
+        let Some(plate) = self.flesh.plate(name) else {
+            return Vec::new();
+        };
+        let few = plate.path.len().div_ceil(6);
+        let points = plate.path.iter().step_by(few);
+        points.map(|p| plate.outside(plate.on_sheet(*p))).collect()
     }
 
-    /// The plate that was drawn or pushed last.
-    pub fn picked_plate(&self) -> Option<&Plate> {
+    fn picked_plate(&self) -> Option<&Plate> {
         self.plate_named(self.picked.as_deref()?)
     }
 
-    /// Makes the picked plate thicker or thinner. `thickness` is half of how thick it is,
-    /// in meters. Call [`plate_release`](Self::plate_release) at the end of the change.
-    pub fn set_plate_thickness(&mut self, thickness: f32) {
-        self.tune(|plate| plate.thickness = thickness.clamp(0.001, 0.2));
+    /// What can be tuned about the plate that was drawn or pushed last.
+    pub fn dials(&self) -> Vec<Dial> {
+        let Some(plate) = self.picked_plate() else {
+            return Vec::new();
+        };
+        let dial = |label: &str, value, range| Dial {
+            label: label.to_owned(),
+            value,
+            range,
+        };
+        let thickest = plate.thickness.max(THICKEST);
+        vec![
+            dial("Thickness", plate.thickness, [0.001, thickest]),
+            dial("Torn skin", plate.raw, [0.0, 1.0]),
+        ]
     }
 
-    /// Sets how torn the skin is around the picked plate, from 0, clean, to 1, raw.
-    /// Call [`plate_release`](Self::plate_release) at the end of the change.
-    pub fn set_plate_raw(&mut self, raw: f32) {
-        self.tune(|plate| plate.raw = raw.clamp(0.0, 1.0));
+    /// Turns a dial. Finish with [`finish_dial`](Self::finish_dial).
+    pub fn set_dial(&mut self, index: usize, value: f32) {
+        self.tune(|plate| match index {
+            0 => plate.thickness = value.max(0.001),
+            _ => plate.raw = value.clamp(0.0, 1.0),
+        });
+    }
+
+    /// Makes what a dial did one step to undo, and saves it.
+    pub fn finish_dial(&mut self) -> Result<(), SaveError> {
+        self.plate_release()
     }
 
     fn tune(&mut self, change: impl FnOnce(&mut Plate)) {
@@ -328,16 +357,17 @@ mod tests {
         studio.undo().unwrap();
         assert!(studio.armature.plates().is_empty());
         studio.redo().unwrap();
-        studio.set_plate_raw(0.5);
-        studio.set_plate_raw(0.0);
-        studio.plate_release().unwrap();
+        studio.set_dial(1, 0.5);
+        studio.set_dial(1, 0.0);
+        studio.finish_dial().unwrap();
         assert_eq!(studio.picked_plate().unwrap().raw, 0.0);
         studio.undo().unwrap();
         assert_eq!(studio.armature.plates()[0].raw, 1.0);
 
         let camera = camera(&studio);
-        assert!(studio.plate_delete(&camera, at).unwrap());
-        assert!(!studio.plate_delete(&camera, at).unwrap());
+        let plate = studio.plate_near(&camera, at).unwrap();
+        assert!(studio.plate_delete(&plate).unwrap());
+        assert!(!studio.plate_delete(&plate).unwrap());
         assert!(studio.armature.plates().is_empty());
         studio.undo().unwrap();
         assert_eq!(studio.armature.plates().len(), 1);
@@ -371,7 +401,7 @@ mod tests {
             studio.strands[0].iter().map(Strand::on_plate).collect()
         };
         assert_eq!(marks(&studio), [false, true, false]);
-        assert!(studio.plate_delete(&camera, at).unwrap());
+        assert!(studio.plate_delete("plate1").unwrap());
         assert_eq!(
             studio
                 .scars()

@@ -426,6 +426,12 @@ impl PosedPlate {
         skin.min(held) - near * near / (4.0 * self.softness)
     }
 
+    /// The point of a sheet above or below `p`, in the plate's frame. A rod's points are
+    /// on it already.
+    pub fn on_sheet(&self, p: Vec3) -> Vec3 {
+        p.with_z(p.z + domed(self.dome, p))
+    }
+
     /// Where a point is in the plate's own frame.
     pub fn inside(&self, p: Vec3) -> Vec3 {
         self.turn.inverse() * (p - self.origin)

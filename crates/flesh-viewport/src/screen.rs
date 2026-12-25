@@ -1,0 +1,275 @@
+//! The window and everything needed to draw into it.
+
+use std::{
+    error::Error,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use flesh_viewport::{Frame, Gpu, Renderer, Studio};
+use wgpu::CurrentSurfaceTexture;
+use winit::{
+    dpi::LogicalSize,
+    event::WindowEvent,
+    event_loop::ActiveEventLoop,
+    window::{Window, WindowAttributes},
+};
+
+/// The creature is drawn here, and only when it looks different from last time, so
+/// that moving the pointer over a button does not draw it again.
+const SCENE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+pub struct Screen {
+    pub window: Arc<Window>,
+    instance: wgpu::Instance,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    gpu: Gpu,
+    creature: Renderer,
+    scene: Scene,
+    input: egui_winit::State,
+    panels: egui_wgpu::Renderer,
+}
+
+struct Scene {
+    view: wgpu::TextureView,
+    image: egui::TextureId,
+    /// What is on it now.
+    shown: Option<Frame>,
+}
+
+impl Screen {
+    pub fn open(
+        events: &ActiveEventLoop,
+        studio: &Studio,
+        context: &egui::Context,
+    ) -> Result<Self, Box<dyn Error>> {
+        let attributes = WindowAttributes::default()
+            .with_title("FleshCarver")
+            .with_min_inner_size(LogicalSize::new(820, 600))
+            .with_inner_size(LogicalSize::new(1280, 800));
+        let window = Arc::new(events.create_window(attributes)?);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
+            Box::new(events.owned_display_handle()),
+        ));
+        let surface = instance.create_surface(window.clone())?;
+        let gpu = Gpu::open(&instance, Some(&surface))?;
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
+            .ok_or("this graphics device cannot draw to the window")?;
+        // The panels blend their colors the way screens store them.
+        let format = config.format.remove_srgb_suffix();
+        if format != config.format {
+            config.view_formats.push(format);
+        }
+        surface.configure(&gpu.device, &config);
+        let creature = Renderer::new(&gpu.device, SCENE, studio);
+        let mut panels = egui_wgpu::Renderer::new(&gpu.device, format, Default::default());
+        let view = scene_view(&gpu, &config);
+        let image =
+            panels.register_native_texture(&gpu.device, &stored(&view), wgpu::FilterMode::Nearest);
+        let input = egui_winit::State::new(
+            context.clone(),
+            egui::ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            None,
+            Some(gpu.device.limits().max_texture_dimension_2d as usize),
+        );
+        Ok(Self {
+            window,
+            instance,
+            surface,
+            config,
+            gpu,
+            creature,
+            scene: Scene {
+                view,
+                image,
+                shown: None,
+            },
+            input,
+            panels,
+        })
+    }
+
+    /// Width and height in pixels.
+    pub fn size(&self) -> [u32; 2] {
+        [self.config.width, self.config.height]
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        // Minimized windows report zero, which a surface cannot have.
+        if width == 0 || height == 0 || self.size() == [width, height] {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.gpu.device, &self.config);
+        self.scene.view = scene_view(&self.gpu, &self.config);
+        self.scene.shown = None;
+        self.panels.update_egui_texture_from_wgpu_texture(
+            &self.gpu.device,
+            &stored(&self.scene.view),
+            wgpu::FilterMode::Nearest,
+            self.scene.image,
+        );
+    }
+
+    /// Catches up with a creature that has changed.
+    pub fn load(&mut self, studio: &Studio) {
+        self.creature.load(&self.gpu.device, studio);
+        self.scene.shown = None;
+    }
+
+    /// Lets the panels know what happened.
+    pub fn tell_panels(&mut self, event: &WindowEvent) {
+        let _ = self.input.on_window_event(&self.window, event);
+    }
+
+    /// Lays out the panels. Draw what comes out with [`draw`](Self::draw).
+    pub fn lay_out(&mut self, show: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+        let input = self.input.take_egui_input(&self.window);
+        self.input.egui_ctx().clone().run_ui(input, show)
+    }
+
+    /// Draws the creature with the panels over it. Returns when to draw again, if the
+    /// panels are in the middle of something.
+    pub fn draw(
+        &mut self,
+        mut frame: Frame,
+        output: egui::FullOutput,
+    ) -> Result<Option<Instant>, Box<dyn Error>> {
+        self.input
+            .handle_platform_output(&self.window, output.platform_output);
+        let gpu = &self.gpu;
+        // These only come once, so they cannot wait for a surface.
+        for (id, deltas) in &output.textures_delta.set {
+            for delta in deltas {
+                self.panels
+                    .update_texture(&gpu.device, &gpu.queue, *id, delta);
+            }
+        }
+        let delays = output.viewport_output.values().map(|v| v.repaint_delay);
+        let again = delays
+            .min()
+            .and_then(|delay| Instant::now().checked_add(delay));
+        let again = again.filter(|at| *at < Instant::now() + Duration::from_secs(3600));
+
+        let image = match self.surface.get_current_texture() {
+            CurrentSurfaceTexture::Success(image) | CurrentSurfaceTexture::Suboptimal(image) => {
+                image
+            }
+            CurrentSurfaceTexture::Outdated => {
+                self.surface.configure(&self.gpu.device, &self.config);
+                self.window.request_redraw();
+                return Ok(again);
+            }
+            CurrentSurfaceTexture::Lost => {
+                self.surface = self.instance.create_surface(self.window.clone())?;
+                self.surface.configure(&self.gpu.device, &self.config);
+                self.window.request_redraw();
+                return Ok(again);
+            }
+            CurrentSurfaceTexture::Timeout => {
+                self.window.request_redraw();
+                return Ok(again);
+            }
+            // The system asks for a redraw when the window shows again.
+            CurrentSurfaceTexture::Occluded => return Ok(None),
+            CurrentSurfaceTexture::Validation => {
+                return Err("the window surface was rejected".into());
+            }
+        };
+
+        frame.size = self.size();
+        if self.scene.shown != Some(frame) {
+            self.creature.draw(gpu, &self.scene.view, &frame);
+            self.scene.shown = Some(frame);
+        }
+
+        let scale = output.pixels_per_point;
+        let size = egui::vec2(frame.size[0] as f32, frame.size[1] as f32) / scale;
+        let mut scene = egui::Mesh::with_texture(self.scene.image);
+        scene.add_rect_with_uv(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, size),
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+        let mut shapes = output.shapes;
+        shapes.insert(
+            0,
+            egui::epaint::ClippedShape {
+                clip_rect: egui::Rect::EVERYTHING,
+                shape: scene.into(),
+                transform_after_tessellation: Default::default(),
+            },
+        );
+        let pieces = self.input.egui_ctx().tessellate(shapes, scale);
+        let area = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: frame.size,
+            pixels_per_point: scale,
+        };
+        let view = image.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.config.format.remove_srgb_suffix()),
+            ..Default::default()
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let extra =
+            self.panels
+                .update_buffers(&gpu.device, &gpu.queue, &mut encoder, &pieces, &area);
+        {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("panels"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            self.panels
+                .render(&mut pass.forget_lifetime(), &pieces, &area);
+        }
+        gpu.queue
+            .submit(extra.into_iter().chain([encoder.finish()]));
+        for id in &output.textures_delta.free {
+            self.panels.free_texture(id);
+        }
+        self.window.pre_present_notify();
+        gpu.queue.present(image);
+        Ok(again)
+    }
+}
+
+fn scene_view(gpu: &Gpu, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("scene"),
+        size: wgpu::Extent3d {
+            width: config.width,
+            height: config.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: SCENE,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[SCENE.remove_srgb_suffix()],
+    });
+    texture.create_view(&Default::default())
+}
+
+/// The same image with its colors as they are stored, which is what the panels take.
+fn stored(view: &wgpu::TextureView) -> wgpu::TextureView {
+    view.texture().create_view(&wgpu::TextureViewDescriptor {
+        format: Some(SCENE.remove_srgb_suffix()),
+        usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+        ..Default::default()
+    })
+}
