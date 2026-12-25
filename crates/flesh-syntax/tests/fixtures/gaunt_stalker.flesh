@@ -1,0 +1,76 @@
+creature gaunt_stalker : base_biped + trait_emaciated + trait_exposed_skull {
+
+  params {
+    starvation    = 0.72  [0.0 .. 1.0]   rand(0.4 .. 0.95)
+    mutation      = 0.35  [0.0 .. 1.0]   rand(0.0 .. 0.8)
+    jaw_gape      = 0.15  [0.0 .. 1.0]
+    spine_hunch   = 0.60  [0.1 .. 1.0]   rand(0.3 .. 0.85)
+    snarl_left    = 0.40  [0.0 .. 1.0]   rand(0.0 .. 0.7)
+  }
+
+  materials {
+    pale_skin {
+      base_color      = #C9B7A8
+      roughness       = 0.65 - (tension * 0.35)
+      subsurface      = 0.45 + (tension * 0.40)
+      tear_threshold  = 0.88
+    }
+    wet_fascia {
+      base_color      = #5E191E
+      roughness       = 0.18
+      subsurface      = 0.60
+      tear_threshold  = 0.95
+    }
+    aged_bone {
+      base_color      = #EAE2D3
+      roughness       = 0.48
+      subsurface      = 0.12
+      tear_threshold  = 99.0
+    }
+  }
+
+  anatomy {
+    spline spine {
+      points          = [(0, 0.95, 0), (0, 1.35, -0.08 * spine_hunch), (0, 1.72, 0.14 * spine_hunch)]
+      radius          = [0.14, 0.16 - (0.04 * starvation), 0.11]
+      aspect          = [1.2, 1.35, 1.1]
+      softness        = 0.08
+      material        = pale_skin
+    }
+
+    pin_line spinal_ridge {
+      target          = spine
+      offset          = (0, 0, -1)
+      tightness       = 0.65 + (0.35 * starvation)
+    }
+
+    plate cranium {
+      parent          = spine.tip
+      shape           = dome_skull(length: 0.24, width: 0.16)
+      material        = aged_bone
+    }
+
+    void cheek_necrosis {
+      parent          = cranium
+      shape           = ellipsoid(0.06, 0.04, 0.05)
+      offset          = (0.07, -0.03, 0.04)
+      mask            = [pale_skin]
+      inner_material  = wet_fascia
+    }
+
+    tarp jaw_membrane {
+      anchors         = [cranium.zygomatic_l, cranium.mandible_l]
+      thickness       = 0.008
+      elasticity      = 1.1
+      material        = wet_fascia
+    }
+  }
+
+  react {
+    spine.radius[1]         -= starvation * 0.045
+    cranium.mandible.pitch   = jaw_gape * 42deg
+    layer("rib_prominence")  = clamp(starvation * 1.2, 0.0, 1.0)
+    layer("mutated_growths") = mutation
+    layer("brow_furrow")     = smoothstep(0.2, 0.9, snarl_left)
+  }
+}
