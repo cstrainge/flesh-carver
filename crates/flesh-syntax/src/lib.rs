@@ -3,7 +3,8 @@
 //! [`parse`] always returns a [`Tree`] that holds every byte of the input,
 //! comments and spacing included, so [`Tree::text`] writes an unedited file
 //! back exactly. Syntax errors are collected alongside it with a line and
-//! column each. [`ast`] offers typed views over the tree.
+//! column each. [`ast`] offers typed views over the tree, and [`edit`] changes a
+//! file without disturbing the rest of it.
 //!
 //! This crate checks syntax only. It does not resolve names, evaluate
 //! expressions or know which properties a primitive accepts. `GRAMMAR.md`
@@ -24,11 +25,13 @@
 //! ```
 
 pub mod ast;
+pub mod edit;
 mod error;
 mod lexer;
 mod parser;
 mod tree;
 
+pub use edit::{Edit, EditError, Num};
 pub use error::{LineCol, ParseError};
 pub use tree::{Element, Kind, Node, Token, Tree};
 

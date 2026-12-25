@@ -126,6 +126,10 @@ impl Tree {
         }
     }
 
+    pub(crate) fn source(&self) -> &str {
+        &self.source
+    }
+
     /// Writes the file back out.
     pub fn text(&self) -> String {
         self.root().text()
@@ -167,6 +171,15 @@ pub struct Node<'t> {
     id: usize,
 }
 
+/// Nodes are equal when they are the same node of the same tree.
+impl PartialEq for Node<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.tree, other.tree) && self.id == other.id
+    }
+}
+
+impl Eq for Node<'_> {}
+
 impl std::fmt::Debug for Node<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:?}({:?})", self.kind(), self.text())
@@ -176,6 +189,26 @@ impl std::fmt::Debug for Node<'_> {
 impl<'t> Node<'t> {
     pub fn kind(self) -> Kind {
         self.tree.nodes[self.id].kind
+    }
+
+    pub(crate) fn tree(self) -> &'t Tree {
+        self.tree
+    }
+
+    /// The node this one sits in. Takes time in proportion to the file's size.
+    pub fn parent(self) -> Option<Node<'t>> {
+        // A node is stored after everything inside it.
+        let holds = |id: &usize| {
+            let children = &self.tree.nodes[*id].children;
+            children
+                .iter()
+                .any(|c| matches!(c, Child::Node(child) if *child == self.id))
+        };
+        let id = (self.id + 1..self.tree.nodes.len()).find(holds)?;
+        Some(Node {
+            tree: self.tree,
+            id,
+        })
     }
 
     /// Everything directly inside this node, trivia included.

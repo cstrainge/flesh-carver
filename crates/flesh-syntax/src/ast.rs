@@ -19,7 +19,7 @@ macro_rules! views {
             }
 
             #[allow(dead_code)]
-            fn cast(node: Node<'t>) -> Option<Self> {
+            pub(crate) fn cast(node: Node<'t>) -> Option<Self> {
                 (node.kind() == Kind::$name).then_some(Self(node))
             }
         }
@@ -234,21 +234,29 @@ pub enum AssignOp {
     Div,
 }
 
+fn assign_op(kind: Kind) -> Option<AssignOp> {
+    match kind {
+        Kind::Eq => Some(AssignOp::Set),
+        Kind::PlusEq => Some(AssignOp::Add),
+        Kind::MinusEq => Some(AssignOp::Sub),
+        Kind::StarEq => Some(AssignOp::Mul),
+        Kind::SlashEq => Some(AssignOp::Div),
+        _ => None,
+    }
+}
+
 impl<'t> Assignment<'t> {
     /// A plain name, or in `react` a path or call such as `layer("scar")`.
     pub fn target(self) -> Option<Node<'t>> {
         exprs(self.0).next()
     }
 
+    pub(crate) fn op_token(self) -> Option<Token<'t>> {
+        self.0.tokens().find(|t| assign_op(t.kind()).is_some())
+    }
+
     pub fn op(self) -> Option<AssignOp> {
-        self.0.tokens().find_map(|t| match t.kind() {
-            Kind::Eq => Some(AssignOp::Set),
-            Kind::PlusEq => Some(AssignOp::Add),
-            Kind::MinusEq => Some(AssignOp::Sub),
-            Kind::StarEq => Some(AssignOp::Mul),
-            Kind::SlashEq => Some(AssignOp::Div),
-            _ => None,
-        })
+        assign_op(self.op_token()?.kind())
     }
 
     pub fn value(self) -> Option<Node<'t>> {
