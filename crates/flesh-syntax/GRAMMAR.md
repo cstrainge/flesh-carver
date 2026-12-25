@@ -78,7 +78,7 @@ nest at most 128 deep.
 8. **Prototype or trait.** `base_biped + trait_emaciated` gives both the same
    syntax, and only the prefixes tell them apart. The tree keeps one ordered
    list, and name resolution finds out which is which. See
-   [Inheritance](#inheritance-proposed) for how they combine.
+   [Inheritance](#inheritance) for how they combine.
 9. **Declaring a trait.** No example shows one. The parser reads
    `trait name { ... }`, with the same sections as a creature and no bases of
    its own.
@@ -131,10 +131,10 @@ nest at most 128 deep.
     all look like plain names. The tree calls each a name, and telling them
     apart is left to name resolution.
 
-## Inheritance (proposed)
+## Inheritance
 
-The parser does not combine creatures. These are the proposed rules for the
-stage that will.
+`flesh-creature` follows these rules. They are its choices, not the
+specification's.
 
 A trait is a partial creature, layered on top of a base:
 
@@ -157,18 +157,33 @@ creature ghoul : base_biped + trait_emaciated {
 
 1. Layers apply from left to right, and the creature's own body goes last. Here
    that is `base_biped`, then `trait_emaciated`, then `ghoul`.
-2. A block with the same name as an inherited one changes it. Properties it does
+2. A block with the same name as an earlier one changes it. Properties it does
    not mention stay as they were. A new name adds a new block.
-3. `=` replaces the value so far, so the last layer to set a property wins. A
-   compound operator adjusts the value so far, so several traits can each
-   shrink the same radius. On a list, it applies to every element.
-4. A compound operator on something the creature does not have is skipped with a
-   warning. Any trait can go on any monster, even one without the parts it
+3. `=` replaces the value so far, so the last layer to set a property wins, and
+   what a creature sets for itself always wins.
+4. A trait's `*=`, `+=`, `-=` and `/=` wait until the creature that lists it has
+   its own body, so the trait changes that body too. Several traits can each
+   shrink the same radius. On a list, they apply to every element.
+5. A compound operator on something the creature does not have is skipped with a
+   notice. Any trait can go on any monster, even one without the parts it
    changes.
-5. Reusing a name for a different type of primitive is an error, since there is
-   no sensible way to merge a `plate` into a `spline`.
-6. A parameter replaces the inherited one of the same name. Bounds or `rand`
+6. A primitive replaces an earlier one that has its name and a different type.
+7. A parameter replaces the inherited one of the same name. Bounds or `rand`
    that it leaves out are kept.
-7. Reactions from every layer run, in layer order.
-8. The list can mix creatures and traits freely. A creature in the list brings
-   everything it inherits.
+8. Reactions from every layer run, in layer order.
+9. The list can mix creatures and traits freely. A creature in the list brings
+   everything it inherits. One that is inherited twice counts once.
+10. A base that no loaded file declares is looked for in the same folder, in a
+    file with its name. If it is not there, the creature loads without it.
+
+## Splines
+
+The specification's example leaves these open:
+
+1. A spline passes through every point in `points`, in meters, with y up.
+2. `radius`, `aspect`, `pinch` and `flatten` take one number for the whole spline
+   or a list spread evenly along it. The list need not match the points.
+3. Without a `parent`, the points are positions in the world. With one, they are
+   offsets from it. `spine` is where the parent starts, `spine.tip` is its end,
+   and `spine.points[1]` is a point along it.
+4. One spline without a parent is the root, and every other needs a parent.

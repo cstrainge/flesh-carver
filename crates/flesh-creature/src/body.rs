@@ -1,0 +1,462 @@
+use crate::layers::{Creature, Part};
+use crate::value::{Sliders, Value, assign, evaluate};
+use crate::{Notice, Source};
+use flesh_kernel::{Armature, Bone, CrossSection, Joint, JointId, Vec3};
+use flesh_syntax::ast::{AssignOp, Assignment, Expr};
+use std::collections::HashMap;
+
+/// How many straight bones stand in for the curve between two points.
+///
+/// Bone names count these, so sculpting would lose its place if this changed.
+const STEPS: usize = 6;
+/// The thinnest that flesh gets, in meters, however far a slider goes.
+const MIN_RADIUS: f64 = 0.0005;
+
+/// The creature as the kernel sees it.
+pub struct Body {
+    /// `None` if the creature has nothing that can be drawn.
+    pub armature: Option<Armature>,
+    /// What was left out, and why.
+    pub notices: Vec<Notice>,
+}
+
+type Properties<'a> = HashMap<&'a str, Value>;
+
+/// A spline with every formula worked out.
+struct Spline<'a> {
+    name: &'a str,
+    source: Source<'a>,
+    parent: Option<String>,
+    points: Vec<Point>,
+    softness: f64,
+    elasticity: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Point {
+    position: Vec3,
+    radius: f64,
+    aspect: f64,
+    pinch: f64,
+    flatten: f64,
+}
+
+impl Creature<'_> {
+    /// Works out the creature with its sliders where they are now.
+    pub fn build(&self) -> Body {
+        let mut notices = self.notices.clone();
+        let sliders = self.slider_values(&mut notices);
+        let mut splines = Vec::new();
+        for part in &self.parts {
+            if part.kind == "spline" {
+                splines.push((part, properties(part, &sliders, &mut notices)));
+            } else {
+                let message = format!(
+                    "`{}` is a {}, which cannot be drawn yet",
+                    part.name, part.kind
+                );
+                notices.push(part.source.notice(message));
+            }
+        }
+        for &(source, reaction) in &self.reactions {
+            if let Err(notice) = self.react(source, reaction, &sliders, &mut splines) {
+                notices.push(notice);
+            }
+        }
+        let splines = splines.iter().filter_map(|(part, properties)| {
+            Spline::new(part, properties)
+                .map_err(|notice| notices.push(notice))
+                .ok()
+        });
+        let splines = splines.collect();
+        Body {
+            armature: grow(splines, &mut notices),
+            notices,
+        }
+    }
+
+    /// Applies one line of `react` to a property such as `spine.radius[1]`.
+    fn react<'a>(
+        &self,
+        source: Source<'_>,
+        reaction: Assignment<'_>,
+        sliders: &Sliders<'_>,
+        splines: &mut [(&Part<'a>, Properties<'a>)],
+    ) -> Result<(), Notice> {
+        let (Some(target), Some(op), Some(value)) =
+            (reaction.target(), reaction.op(), reaction.value())
+        else {
+            return Ok(());
+        };
+        let (path, index) = match target.expr() {
+            Some(Expr::Index { base, index }) => (base, Some(index)),
+            _ => (target, None),
+        };
+        let not_yet = || Err(source.notice(format!("`{}` cannot react yet", target.text())));
+        let Some(Expr::Field {
+            base,
+            name: property,
+        }) = path.expr()
+        else {
+            return not_yet();
+        };
+        let Some(Expr::Name(part)) = base.expr() else {
+            return not_yet();
+        };
+        let Some((_, properties)) = splines.iter_mut().find(|(p, _)| p.name == part) else {
+            // A part that cannot be drawn already has a notice of its own.
+            return match self.parts.iter().any(|p| p.name == part) {
+                true => Ok(()),
+                false => Err(source.notice(format!("there is no part called `{part}`"))),
+            };
+        };
+        let Some(mut slot) = properties.get_mut(property) else {
+            return Err(source.notice(format!("`{part}` has no `{property}`")));
+        };
+        if let Some(index) = index {
+            let at = evaluate(source.with(index), sliders)?.number();
+            let item = match (slot, at) {
+                (Value::List(items), Some(at)) if at >= 0.0 && at.fract() == 0.0 => {
+                    items.get_mut(at as usize)
+                }
+                _ => None,
+            };
+            let missing = || source.notice(format!("there is no `{}`", target.text()));
+            slot = item.ok_or_else(missing)?;
+        }
+        let value = evaluate(source.with(value), sliders)?;
+        *slot = assign(op, slot, value).map_err(|message| source.notice(message))?;
+        Ok(())
+    }
+}
+
+/// Works out a part's properties. One that fails is left out.
+fn properties<'a>(
+    part: &Part<'a>,
+    sliders: &Sliders<'_>,
+    notices: &mut Vec<Notice>,
+) -> Properties<'a> {
+    let mut properties = Properties::new();
+    for property in &part.properties {
+        for &(op, source) in &property.steps {
+            let result =
+                evaluate(source, sliders).and_then(|new| match properties.get(property.name) {
+                    _ if op == AssignOp::Set => Ok(new),
+                    Some(old) => assign(op, old, new).map_err(|message| source.notice(message)),
+                    // The value to adjust failed, and that has been reported.
+                    None => Ok(Value::Other),
+                });
+            match result {
+                Ok(Value::Other) => {}
+                Ok(value) => {
+                    properties.insert(property.name, value);
+                }
+                Err(notice) => notices.push(notice),
+            }
+        }
+    }
+    properties
+}
+
+impl<'a> Spline<'a> {
+    fn new(part: &Part<'a>, properties: &Properties<'_>) -> Result<Self, Notice> {
+        let name = part.name;
+        let fail = |problem: &str| {
+            Err(part
+                .source
+                .notice(format!("`{name}` {problem}, so it is not drawn")))
+        };
+
+        let Some(points) = properties.get("points") else {
+            return fail("has no points");
+        };
+        let positions = match points {
+            Value::List(points) => points.iter().map(position).collect::<Option<Vec<_>>>(),
+            _ => None,
+        };
+        let Some(positions) = positions else {
+            return fail("needs points written like `[(0, 0, 0), (0, 1, 0)]`");
+        };
+        if positions.is_empty() {
+            return fail("has no points");
+        }
+
+        // One number goes for the whole spline. A list is spread along it, so
+        // adding a point does not mean adding to every list.
+        let spread = |property: &str, default: f64| match properties.get(property) {
+            None => Some(vec![default]),
+            Some(Value::Number(n)) => Some(vec![*n]),
+            Some(Value::List(items)) if !items.is_empty() => {
+                items.iter().map(Value::number).collect()
+            }
+            _ => None,
+        };
+        let number = |property: &str, default: f64| match properties.get(property) {
+            None => Some(default),
+            Some(value) => value.number(),
+        };
+        if !properties.contains_key("radius") {
+            return fail("has no radius");
+        }
+        let Some(radius) = spread("radius", 0.0) else {
+            return fail("needs numbers for `radius`");
+        };
+        let Some(aspect) = spread("aspect", 1.0) else {
+            return fail("needs numbers for `aspect`");
+        };
+        let Some(pinch) = spread("pinch", 0.0) else {
+            return fail("needs numbers for `pinch`");
+        };
+        let Some(flatten) = spread("flatten", 0.0) else {
+            return fail("needs numbers for `flatten`");
+        };
+        let Some(softness) = number("softness", 0.0) else {
+            return fail("needs a number for `softness`");
+        };
+        let Some(elasticity) = number("elasticity", 0.0) else {
+            return fail("needs a number for `elasticity`");
+        };
+        let parent = match properties.get("parent") {
+            None => None,
+            Some(Value::Path(path)) => Some(path.clone()),
+            Some(_) => return fail("needs the name of a part for `parent`"),
+        };
+
+        let last = (positions.len() - 1).max(1) as f64;
+        let points = positions.into_iter().enumerate().map(|(i, position)| {
+            let t = i as f64 / last;
+            // Sliders can push a shape past what flesh can do. Stop at the edge.
+            Point {
+                position,
+                radius: along(&radius, t).max(MIN_RADIUS),
+                aspect: along(&aspect, t).max(0.05),
+                pinch: along(&pinch, t).clamp(0.0, 1.0),
+                flatten: along(&flatten, t).clamp(0.0, 1.0),
+            }
+        });
+        Ok(Spline {
+            name,
+            source: part.source,
+            parent,
+            points: points.collect(),
+            softness: softness.max(0.0),
+            elasticity: elasticity.max(0.0),
+        })
+    }
+
+    /// Joints along the curve, each with its name.
+    fn joints(&self) -> Vec<(String, Point)> {
+        let name = self.name;
+        let mut joints = vec![(format!("{name}.0"), self.points[0])];
+        for span in 0..self.points.len() - 1 {
+            for step in 1..STEPS {
+                let point = curve(&self.points, span, step as f32 / STEPS as f32);
+                joints.push((format!("{name}.{span}.{step}"), point));
+            }
+            joints.push((format!("{name}.{}", span + 1), self.points[span + 1]));
+        }
+        joints
+    }
+}
+
+fn position(value: &Value) -> Option<Vec3> {
+    let Value::List(items) = value else {
+        return None;
+    };
+    let [x, y, z] = &items[..] else { return None };
+    Some(Vec3::new(
+        x.number()? as f32,
+        y.number()? as f32,
+        z.number()? as f32,
+    ))
+}
+
+/// Reads evenly spaced `values` at `t` from 0 to 1, in straight lines between.
+fn along(values: &[f64], t: f64) -> f64 {
+    let at = t * (values.len() - 1) as f64;
+    let low = at.floor() as usize;
+    let high = (low + 1).min(values.len() - 1);
+    values[low] + (values[high] - values[low]) * at.fract()
+}
+
+/// A point on the curve through `points`, `t` of the way along a span.
+///
+/// This is a centripetal Catmull-Rom curve, which passes through every point and
+/// never loops back on itself when they are unevenly spaced.
+fn curve(points: &[Point], span: usize, t: f32) -> Point {
+    let (b, c) = (points[span], points[span + 1]);
+    // Past the ends, carry on in a straight line.
+    let a = match span {
+        0 => b.position * 2.0 - c.position,
+        _ => points[span - 1].position,
+    };
+    let d = match points.get(span + 2) {
+        Some(d) => d.position,
+        None => c.position * 2.0 - b.position,
+    };
+    let gap = |p: Vec3, q: Vec3| p.distance(q).sqrt().max(1e-3);
+    let (ab, bc, cd) = (
+        gap(a, b.position),
+        gap(b.position, c.position),
+        gap(c.position, d),
+    );
+    let step = c.position - b.position;
+    let leaving = ((b.position - a) / ab - (c.position - a) / (ab + bc)) * bc + step;
+    let arriving = ((d - c.position) / cd - (d - b.position) / (bc + cd)) * bc + step;
+    let (t2, t3) = (t * t, t * t * t);
+    let position = b.position * (2.0 * t3 - 3.0 * t2 + 1.0)
+        + leaving * (t3 - 2.0 * t2 + t)
+        + c.position * (3.0 * t2 - 2.0 * t3)
+        + arriving * (t3 - t2);
+
+    let value = |of: fn(&Point) -> f64| {
+        let at = |i: usize| of(&points[i.min(points.len() - 1)]);
+        let [a, b, c, d] = [
+            at(span.saturating_sub(1)),
+            at(span),
+            at(span + 1),
+            at(span + 2),
+        ];
+        let t = f64::from(t);
+        let (leaving, arriving) = ((c - a) / 2.0, (d - b) / 2.0);
+        let smooth = b * (2.0 * t * t * t - 3.0 * t * t + 1.0)
+            + leaving * (t * t * t - 2.0 * t * t + t)
+            + c * (3.0 * t * t - 2.0 * t * t * t)
+            + arriving * (t * t * t - t * t);
+        // Never thinner or thicker than the points on either side.
+        smooth.clamp(b.min(c), b.max(c))
+    };
+    Point {
+        position,
+        radius: value(|p| p.radius),
+        aspect: value(|p| p.aspect),
+        pinch: value(|p| p.pinch),
+        flatten: value(|p| p.flatten),
+    }
+}
+
+/// Joins the splines into one body, starting from the first with no parent.
+fn grow(mut waiting: Vec<Spline<'_>>, notices: &mut Vec<Notice>) -> Option<Armature> {
+    let root = waiting.iter().position(|s| s.parent.is_none());
+    let Some(root) = root else {
+        for spline in waiting {
+            let message = format!(
+                "`{}` has nothing to grow from, so it is not drawn",
+                spline.name
+            );
+            notices.push(spline.source.notice(message));
+        }
+        return None;
+    };
+    let root = waiting.remove(root);
+    let mut joints = root.joints().into_iter();
+    let (name, first) = joints.next()?;
+    let mut armature = Armature::new(name, joint(&first, first.position, &root));
+    // Where each joint sits, so children can be placed relative to it.
+    let mut placed =
+        HashMap::from([(format!("{}.0", root.name), (Armature::ROOT, first.position))]);
+    let mut lengths = HashMap::from([(root.name, root.points.len())]);
+    extend(
+        &mut armature,
+        &mut placed,
+        &root,
+        (Armature::ROOT, first),
+        Vec3::ZERO,
+        joints,
+    );
+
+    // A spline may come before its parent in the file, so go round until no
+    // more can be placed.
+    loop {
+        let ready = waiting.iter().enumerate().find_map(|(i, spline)| {
+            let joint = parent_joint(spline.parent.as_deref()?, &lengths)?;
+            Some((i, *placed.get(&joint)?))
+        });
+        let Some((i, (parent, offset))) = ready else {
+            break;
+        };
+        let spline = waiting.remove(i);
+        let mut joints = spline.joints().into_iter();
+        let (name, first) = joints.next()?;
+        let at = offset + first.position;
+        let section = section(&first);
+        let bone = Bone {
+            sections: [section; 2],
+            elasticity: spline.elasticity as f32,
+            ..Bone::default()
+        };
+        let id = armature.grow(parent, name.clone(), joint(&first, at, &spline), bone);
+        placed.insert(name, (id, at));
+        lengths.insert(spline.name, spline.points.len());
+        extend(
+            &mut armature,
+            &mut placed,
+            &spline,
+            (id, first),
+            offset,
+            joints,
+        );
+    }
+    for spline in waiting {
+        let name = spline.name;
+        let problem = match &spline.parent {
+            Some(parent) => format!("`{name}` cannot find its parent `{parent}`"),
+            None => format!("`{name}` has no parent to join it to the body"),
+        };
+        notices.push(
+            spline
+                .source
+                .notice(format!("{problem}, so it is not drawn")),
+        );
+    }
+    Some(armature)
+}
+
+/// Grows the rest of a spline from its first joint.
+fn extend(
+    armature: &mut Armature,
+    placed: &mut HashMap<String, (JointId, Vec3)>,
+    spline: &Spline<'_>,
+    (mut parent, mut previous): (JointId, Point),
+    offset: Vec3,
+    joints: impl Iterator<Item = (String, Point)>,
+) {
+    for (name, point) in joints {
+        let bone = Bone {
+            sections: [section(&previous), section(&point)],
+            elasticity: spline.elasticity as f32,
+            ..Bone::default()
+        };
+        let at = offset + point.position;
+        parent = armature.grow(parent, name.clone(), joint(&point, at, spline), bone);
+        placed.insert(name, (parent, at));
+        previous = point;
+    }
+}
+
+fn joint(point: &Point, position: Vec3, spline: &Spline<'_>) -> Joint {
+    Joint::new(position, point.radius as f32, spline.softness as f32)
+}
+
+fn section(point: &Point) -> CrossSection {
+    CrossSection::new(
+        point.aspect as f32,
+        point.pinch as f32,
+        point.flatten as f32,
+    )
+}
+
+/// The joint that a `parent` refers to: `spine` is where the spline starts,
+/// `spine.tip` is its end, and `spine.points[1]` is a point along it.
+fn parent_joint(parent: &str, lengths: &HashMap<&str, usize>) -> Option<String> {
+    let (name, place) = parent.split_once('.').unwrap_or((parent, "points[0]"));
+    let point = match place {
+        "tip" => lengths.get(name)? - 1,
+        _ => place
+            .strip_prefix("points[")?
+            .strip_suffix(']')?
+            .parse()
+            .ok()?,
+    };
+    Some(format!("{name}.{point}"))
+}

@@ -408,6 +408,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "flesh-creature"
+version = "0.1.0"
+dependencies = [
+ "flesh-kernel",
+ "flesh-syntax",
+]
+
+[[package]]
 name = "flesh-kernel"
 version = "0.1.0"
 dependencies = [
@@ -423,6 +431,7 @@ name = "flesh-viewport"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "flesh-creature",
  "flesh-kernel",
  "glam",
  "png",

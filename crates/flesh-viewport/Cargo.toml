@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 bytemuck = { version = "1.25", features = ["derive"] }
+flesh-creature = { path = "../flesh-creature" }
 flesh-kernel = { path = "../flesh-kernel" }
 glam = "0.34"
 png = "0.18"

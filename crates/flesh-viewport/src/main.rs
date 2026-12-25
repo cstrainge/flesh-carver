@@ -2,6 +2,7 @@ use std::{
     error::Error, f32::consts::TAU, path::PathBuf, process::ExitCode, sync::Arc, time::Instant,
 };
 
+use flesh_creature::Library;
 use flesh_kernel::Vec3;
 use flesh_viewport::{Frame, Gpu, OrbitCamera, Renderer, Studio, clawed_arm, snapshot};
 use wgpu::CurrentSurfaceTexture;
@@ -15,16 +16,17 @@ use winit::{
 };
 
 const USAGE: &str = "\
-Usage: flesh-viewport [--shot FILE.png] [options]
+Usage: flesh-viewport [CREATURE.flesh] [options]
 
-Opens the viewport, or renders one PNG with --shot.
+Opens a creature in the viewport, or a demo arm if no file is given.
 
-  --shot FILE      Write an image instead of opening a window
+  --set NAME=VALUE Move one of the creature's sliders. Can be repeated
+  --shot FILE.png  Write an image instead of opening a window
   --size WxH       Image size (default 1600x1000)
   --yaw DEGREES    Camera angle around the creature
   --pitch DEGREES  Camera angle above it
   --zoom FACTOR    2 is twice as close
-  --bend DEGREES   Close the elbow from rest, or open it if negative
+  --bend DEGREES   Close the demo arm's elbow, or open it if negative
   --no-bones       Hide the armature lines
 
 In the window: drag on the flesh to scar it, and drag beside it to orbit.
@@ -40,23 +42,32 @@ In the window: drag on the flesh to scar it, and drag beside it to orbit.
 const FLEX_SECONDS: f32 = 4.0;
 
 struct Options {
+    creature: Option<PathBuf>,
+    sliders: Vec<(String, f64)>,
     shot: Option<PathBuf>,
     size: [u32; 2],
-    camera: OrbitCamera,
+    view: View,
     bend: f32,
     show_bones: bool,
 }
 
+/// Changes to the camera's starting view.
+#[derive(Default)]
+struct View {
+    yaw: Option<f32>,
+    pitch: Option<f32>,
+    zoom: f32,
+}
+
 impl Options {
     /// Returns `None` when the user asked for help.
-    fn parse(
-        mut args: impl Iterator<Item = String>,
-        mut camera: OrbitCamera,
-    ) -> Result<Option<Self>, String> {
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Self>, String> {
         let mut options = Self {
+            creature: None,
+            sliders: Vec::new(),
             shot: None,
             size: [1600, 1000],
-            camera,
+            view: View::default(),
             bend: 0.0,
             show_bones: true,
         };
@@ -76,30 +87,41 @@ impl Options {
                         .and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?]))
                         .ok_or(format!("--size needs WIDTHxHEIGHT, not {text:?}"))?;
                 }
-                "--yaw" => camera.yaw = number(value()?)?.to_radians(),
-                "--pitch" => camera.pitch = number(value()?)?.clamp(-89.0, 89.0).to_radians(),
+                "--yaw" => options.view.yaw = Some(number(value()?)?.to_radians()),
+                "--pitch" => {
+                    let pitch = number(value()?)?.clamp(-89.0, 89.0);
+                    options.view.pitch = Some(pitch.to_radians());
+                }
                 "--zoom" => {
                     let factor = number(value()?)?;
                     if factor <= 0.0 {
                         return Err("--zoom must be above 0".into());
                     }
-                    camera.zoom(factor.ln());
+                    options.view.zoom += factor.ln();
                 }
                 "--bend" => options.bend = number(value()?)?.to_radians(),
                 "--no-bones" => options.show_bones = false,
-                _ => return Err(format!("unknown option {flag:?}")),
+                "--set" => {
+                    let text = value()?;
+                    let slider = text
+                        .split_once('=')
+                        .and_then(|(name, at)| Some((name.to_owned(), at.parse().ok()?)))
+                        .filter(|(_, at): &(_, f64)| at.is_finite())
+                        .ok_or(format!("--set needs NAME=VALUE, not {text:?}"))?;
+                    options.sliders.push(slider);
+                }
+                _ if flag.starts_with('-') || options.creature.is_some() => {
+                    return Err(format!("unknown option {flag:?}"));
+                }
+                _ => options.creature = Some(flag.into()),
             }
         }
-        options.camera = camera;
         Ok(Some(options))
     }
 }
 
 fn main() -> ExitCode {
-    let (arm, hinge) = clawed_arm();
-    let mut studio = Studio::new(arm, Some(hinge));
-    let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
-    let options = match Options::parse(std::env::args().skip(1), camera) {
+    let options = match Options::parse(std::env::args().skip(1)) {
         Ok(Some(options)) => options,
         Ok(None) => {
             println!("{USAGE}");
@@ -110,8 +132,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    studio.set_bend(options.bend);
-    match run(studio, options) {
+    match load(&options).and_then(|studio| run(studio, options)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("flesh-viewport: {error}");
@@ -120,11 +141,46 @@ fn main() -> ExitCode {
     }
 }
 
+/// Builds the creature the options name, and prints what had to be left out.
+fn load(options: &Options) -> Result<Studio, Box<dyn Error>> {
+    let Some(path) = &options.creature else {
+        if !options.sliders.is_empty() {
+            return Err("--set needs a creature file".into());
+        }
+        let (arm, hinge) = clawed_arm();
+        let mut studio = Studio::new(arm, Some(hinge));
+        studio.set_bend(options.bend);
+        return Ok(studio);
+    };
+    let mut library = Library::default();
+    let name = library.open(path)?;
+    let mut creature = library.creature(&name)?;
+    for (slider, value) in &options.sliders {
+        if !creature.set_slider(slider, *value) {
+            let names: Vec<_> = creature.sliders().iter().map(|s| s.name()).collect();
+            return Err(format!("no slider {slider:?}. {name} has: {}", names.join(", ")).into());
+        }
+    }
+    let body = creature.build();
+    for notice in &body.notices {
+        eprintln!("{notice}");
+    }
+    let armature = body
+        .armature
+        .ok_or_else(|| format!("{name} has nothing to draw yet"))?;
+    armature.compile()?;
+    Ok(Studio::new(armature, None))
+}
+
 fn run(studio: Studio, options: Options) -> Result<(), Box<dyn Error>> {
+    let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+    camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
+    camera.pitch = options.view.pitch.unwrap_or(camera.pitch);
+    camera.zoom(options.view.zoom);
     if let Some(path) = &options.shot {
         let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
         let frame = Frame {
-            camera: options.camera,
+            camera,
             size: options.size,
             samples: 3,
             show_bones: options.show_bones,
@@ -134,8 +190,8 @@ fn run(studio: Studio, options: Options) -> Result<(), Box<dyn Error>> {
     let events = EventLoop::new()?;
     let mut app = App {
         studio,
-        home: options.camera,
-        camera: options.camera,
+        home: camera,
+        camera,
         show_bones: options.show_bones,
         modifiers: ModifiersState::empty(),
         cursor: PhysicalPosition::default(),

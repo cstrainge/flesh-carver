@@ -1,0 +1,12 @@
+[package]
+name = "flesh-creature"
+description = "Turns FleshCarver .flesh files into armatures"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+flesh-kernel = { path = "../flesh-kernel" }
+flesh-syntax = { path = "../flesh-syntax" }

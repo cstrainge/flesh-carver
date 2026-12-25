@@ -1,6 +1,7 @@
 //! The syntax tree. Nodes live in one arena and refer to each other by index,
 //! so walking or dropping a very long expression cannot overflow the stack.
 
+use crate::error::LineCol;
 use std::ops::Range;
 
 /// What a token or node is.
@@ -260,6 +261,11 @@ impl<'t> Node<'t> {
         };
         let end = tokens.last().unwrap_or(first).span().end;
         first.span().start..end
+    }
+
+    /// Line and column where this node starts.
+    pub fn position(self) -> LineCol {
+        LineCol::of(&self.tree.source, self.span().start)
     }
 
     pub fn text(self) -> String {

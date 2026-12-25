@@ -26,8 +26,20 @@ Drag on the flesh to scar it. Drag beside it to orbit.
 | Scroll | Zoom |
 | `B`, `R`, `Esc` | Toggle the bones, reset the camera, quit |
 
-Scars are not saved yet. The armature is hardcoded in
-`crates/flesh-viewport/src/demo.rs` for now.
+Scars are not saved yet. The arm is a demo, hardcoded in
+`crates/flesh-viewport/src/demo.rs`.
+
+To open a creature, name its file. `--set` moves one of its sliders:
+
+```sh
+cargo run --release -p flesh-viewport -- \
+    crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh --set starvation=1
+```
+
+Only splines are drawn so far, so the stalker is a spine. The terminal lists
+what was left out.
+
+![The stalker's spine well fed, as written, and starved](docs/stalker-spine.png)
 
 To render an image without a window:
 
@@ -39,6 +51,10 @@ On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
 ## Crates
 
+- `flesh-syntax`: reads `.flesh` files and saves edits back. `GRAMMAR.md` describes
+  the format.
+- `flesh-creature`: layers bases and traits, works out sliders, and grows the result
+  into an armature.
 - `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
 - `flesh-viewport`: the wgpu window and its sphere-tracing shader.
 
