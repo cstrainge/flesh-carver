@@ -4,7 +4,7 @@ use std::{
 
 use flesh_creature::{Document, SaveError};
 use flesh_kernel::{Follow, Vec3};
-use flesh_viewport::{Frame, Gpu, OrbitCamera, Renderer, Studio, clawed_arm, snapshot};
+use flesh_viewport::{Frame, Gpu, Mode, OrbitCamera, Renderer, Studio, clawed_arm, snapshot};
 use wgpu::CurrentSurfaceTexture;
 use winit::{
     application::ApplicationHandler,
@@ -29,12 +29,14 @@ Opens a creature in the viewport, or a demo arm if no file is given.
   --bend DEGREES   Close the demo arm's elbow, or open it if negative
   --no-bones       Hide the armature lines
 
-In the window: drag a joint's ring to move it, drag on the flesh to scar it,
-and drag beside it to orbit.
-  Ctrl- or Cmd-drag a joint      Move it alone, without the limb beyond it
+In the window: drag a joint by its marker, drag on the flesh to scar it, and
+drag beside it to orbit.
+  Tab               Switch between stretching the body (square markers) and
+                    moving its limbs (round ones)
+  Ctrl- or Cmd-drag a square     Stretch to it alone, without the limb beyond it
   Up, Down          Bend the elbow
   Space             Flex the elbow until you press it again
-  Ctrl or Cmd+Z     Undo a scar or a move, or with Shift, redo it
+  Ctrl or Cmd+Z     Undo a scar or a pull, or with Shift, redo it
   [ and ]           Narrower or wider scars
   Alt-drag          Orbit, even on the flesh
   Shift- or right-drag, scroll   Pan, zoom
@@ -42,10 +44,15 @@ and drag beside it to orbit.
   R, Esc            Reset the camera, quit";
 
 /// How close to a joint counts as on it, in pixels of a window 900 high. The
-/// rings are drawn at the same scale.
+/// markers are drawn at the same scale.
 const HANDLE_REACH: f32 = 12.0;
 
-const TITLE: &str = "FleshCarver: drag a joint to move it, or the flesh to scar it";
+fn title(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Move => "FleshCarver: MOVE limbs by their joints (Tab to stretch instead)",
+        Mode::Stretch => "FleshCarver: STRETCH the body by its joints (Tab to move instead)",
+    }
+}
 
 /// How long one flex of the elbow takes, there and back.
 const FLEX_SECONDS: f32 = 4.0;
@@ -156,8 +163,8 @@ fn load(options: &Options) -> Result<Studio, Box<dyn Error>> {
         if !options.sliders.is_empty() {
             return Err("--set needs a creature file".into());
         }
-        let (arm, hinge) = clawed_arm();
-        let mut studio = Studio::new(arm, Some(hinge));
+        let (arm, joints) = clawed_arm();
+        let mut studio = Studio::new(arm, joints);
         studio.set_bend(options.bend);
         return Ok(studio);
     };
@@ -192,6 +199,7 @@ fn run(studio: Studio, options: Options) -> Result<(), Box<dyn Error>> {
             samples: 3,
             show_bones: options.show_bones,
             hot_handle: None,
+            mode: Mode::default(),
         };
         return snapshot(&gpu, &studio, &frame, path);
     }
@@ -200,6 +208,7 @@ fn run(studio: Studio, options: Options) -> Result<(), Box<dyn Error>> {
         studio,
         home: camera,
         camera,
+        mode: Mode::default(),
         show_bones: options.show_bones,
         modifiers: ModifiersState::empty(),
         cursor: PhysicalPosition::default(),
@@ -227,6 +236,7 @@ struct App {
     studio: Studio,
     home: OrbitCamera,
     camera: OrbitCamera,
+    mode: Mode,
     show_bones: bool,
     modifiers: ModifiersState,
     cursor: PhysicalPosition<f64>,
@@ -257,7 +267,7 @@ struct Screen {
 impl Screen {
     fn open(events: &ActiveEventLoop, studio: &Studio) -> Result<Self, Box<dyn Error>> {
         let attributes = Window::default_attributes()
-            .with_title(TITLE)
+            .with_title(title(Mode::default()))
             .with_inner_size(LogicalSize::new(1280, 800));
         let window = Arc::new(events.create_window(attributes)?);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
@@ -371,6 +381,7 @@ impl App {
             samples: if still && coarse { 2 } else { 1 },
             show_bones: self.show_bones,
             hot_handle: self.hot_handle,
+            mode: self.mode,
         };
         if let Err(error) = screen.draw(frame) {
             self.fail(events, error);
@@ -412,7 +423,7 @@ impl App {
             return false;
         };
         let ray = self.ray(screen, self.cursor);
-        self.studio.grab(handle, &self.camera, ray);
+        self.studio.grab(handle, &self.camera, ray, self.mode);
         self.hot_handle = Some(handle);
         self.grabbed_at = self.cursor;
         // A limb that swings on its own is hard to shape.
@@ -479,7 +490,7 @@ impl App {
     /// Tells the artist if their work is not on disk. It is still on the table.
     fn report(&self, saved: Result<(), SaveError>) {
         let title = match saved {
-            Ok(()) => TITLE.to_owned(),
+            Ok(()) => title(self.mode).to_owned(),
             Err(error) => {
                 eprintln!("{error}");
                 format!("NOT SAVED: {error}")
@@ -589,6 +600,13 @@ impl App {
         let painting = matches!(self.drag, Some((_, Drag::Paint)));
         match key.as_ref() {
             Key::Named(NamedKey::Escape) => events.exit(),
+            Key::Named(NamedKey::Tab) if !pulling => {
+                self.mode = match self.mode {
+                    Mode::Move => Mode::Stretch,
+                    Mode::Stretch => Mode::Move,
+                };
+                self.report(Ok(()));
+            }
             Key::Named(NamedKey::Space) if !pulling => self.toggle_flexing(),
             Key::Named(NamedKey::ArrowUp) if !pulling => self.nudge(4.0),
             Key::Named(NamedKey::ArrowDown) if !pulling => self.nudge(-4.0),

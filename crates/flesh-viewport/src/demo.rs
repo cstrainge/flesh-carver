@@ -1,20 +1,10 @@
-use flesh_kernel::{Armature, Bone, CrossSection, Joint, JointId, Vec3};
-
-/// A joint that bends one way, like an elbow.
-#[derive(Clone, Copy, Debug)]
-pub struct Hinge {
-    pub joint: JointId,
-    /// Unit axis at rest. Positive angles close the joint.
-    pub axis: Vec3,
-    /// How far it opens and closes from rest, in radians.
-    pub range: [f32; 2],
-}
+use flesh_kernel::{Armature, Bone, CrossSection, Hinge, Joint, Joints, Vec3};
 
 /// A gaunt arm that ends in a clawed hand, in meters.
 ///
 /// It stands in until armatures can be edited, and uses every control the
 /// kernel has: taper, softness, aspect, pinch and flatten.
-pub fn clawed_arm() -> (Armature, Hinge) {
+pub fn clawed_arm() -> (Armature, Joints) {
     let round = CrossSection::ROUND;
     let shaped = CrossSection::new;
     let bone = |front, start, end| Bone {
@@ -131,5 +121,9 @@ pub fn clawed_arm() -> (Armature, Hinge) {
         axis: upper.cross(lower).normalize(),
         range: [-1.15, 0.75],
     };
-    (arm, hinge)
+    let joints = Joints {
+        hinges: vec![hinge],
+        stiff: vec![biceps, forearm],
+    };
+    (arm, joints)
 }

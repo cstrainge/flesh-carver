@@ -16,6 +16,7 @@ mod armature;
 mod capsule;
 mod distance;
 mod field;
+mod reach;
 mod scar;
 mod section;
 
@@ -24,5 +25,6 @@ pub use capsule::{Coords, TaperedCapsule};
 pub use distance::{Blend, Distance, smooth_min};
 pub use field::{Detail, Field, Part};
 pub use glam::{Quat, Vec3};
+pub use reach::{Hinge, Joints};
 pub use scar::{Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;

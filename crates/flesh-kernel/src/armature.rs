@@ -48,7 +48,7 @@ impl Default for Bone {
 
 /// Handle to a joint. Only meaningful for the armature that returned it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct JointId(usize);
+pub struct JointId(pub(crate) usize);
 
 #[derive(Clone)]
 struct Limb {
@@ -105,6 +105,11 @@ impl Pose {
             self.joints.resize(joint.0 + 1, (Quat::IDENTITY, 1.0));
         }
         &mut self.joints[joint.0]
+    }
+
+    /// How a joint is turned, relative to rest.
+    pub fn rotation(&self, joint: JointId) -> Quat {
+        self.at(joint.0).0
     }
 
     fn at(&self, index: usize) -> (Quat, f32) {
@@ -192,10 +197,7 @@ impl Armature {
         let to_rest = |turn: Quat, index: usize| turn.inverse() * (to - from) / pose.at(index).1;
         // How far each joint moves at rest, for those that hang off this one.
         let mut shifts: Vec<Option<Vec3>> = vec![None; frames.len()];
-        let shift = match joint.0 {
-            0 => to - from,
-            i => to_rest(frames[self.limbs[i - 1].parent].1, i),
-        };
+        let shift = self.rest_position(pose, joint, to) - self.joint(joint.0).1.position;
         shifts[joint.0] = Some(shift);
         for (index, limb) in (1..).zip(&self.limbs) {
             if let Some(parent) = shifts[limb.parent] {
@@ -229,8 +231,37 @@ impl Armature {
         }
     }
 
+    /// Where `joint` has to be at rest to end up at `to` in the given pose.
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn rest_position(&self, pose: &Pose, joint: JointId, to: Vec3) -> Vec3 {
+        let frames = self.frames(pose);
+        let turn = self.parent(joint.0).map_or(Quat::IDENTITY, |i| frames[i].1);
+        let stretch = if joint.0 == 0 {
+            1.0
+        } else {
+            pose.at(joint.0).1
+        };
+        let shift = turn.inverse() * (to - frames[joint.0].0) / stretch;
+        self.joint(joint.0).1.position + shift
+    }
+
+    pub(crate) fn parent(&self, index: usize) -> Option<usize> {
+        Some(self.limbs[index.checked_sub(1)?].parent)
+    }
+
+    /// How many bones grow from a joint.
+    pub(crate) fn children(&self, index: usize) -> usize {
+        self.limbs
+            .iter()
+            .filter(|limb| limb.parent == index)
+            .count()
+    }
+
     /// Where each joint ends up, and how everything beyond it is turned.
-    fn frames(&self, pose: &Pose) -> Vec<(Vec3, Quat)> {
+    pub(crate) fn frames(&self, pose: &Pose) -> Vec<(Vec3, Quat)> {
         // A parent always comes before the joints grown from it.
         let mut frames = vec![(self.root.position, pose.at(0).0)];
         for (index, limb) in (1..).zip(&self.limbs) {

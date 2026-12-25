@@ -3,8 +3,8 @@
 use std::{f32::consts::FRAC_PI_2, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Coords, CrossSection, Detail, Field, Follow, Joint, JointId, Part, Pose, Quat,
-    TaperedCapsule, Vec3, smooth_min,
+    Armature, Bone, Coords, CrossSection, Detail, Field, Follow, Hinge, Joint, JointId, Joints,
+    Part, Pose, Quat, TaperedCapsule, Vec3, smooth_min,
 };
 
 #[track_caller]
@@ -413,4 +413,135 @@ fn moving_a_joint_never_flips_a_bones_front() {
     let mut arm = start.clone();
     arm.move_joint(&pose, elbow, start.joints(&pose)[0].1, Follow::Limb);
     arm.compile().unwrap();
+}
+
+/// Shoulder, belly, elbow, belly, wrist and two fingers.
+fn limb() -> (Armature, Vec<JointId>, Joints) {
+    let joint = |x, y| Joint::new(Vec3::new(x, y, 0.0), 0.03, 0.02);
+    let mut arm = Armature::new("0", joint(0.0, 0.0));
+    let mut ids = vec![Armature::ROOT];
+    let grown = [
+        (0, 0.15, -0.02),
+        (1, 0.3, 0.0),
+        (2, 0.45, 0.06),
+        (3, 0.6, 0.1),
+        (4, 0.68, 0.14),
+        (5, 0.74, 0.17),
+        (4, 0.69, 0.06),
+    ];
+    for (i, (parent, x, y)) in grown.into_iter().enumerate() {
+        let name = (i + 1).to_string();
+        ids.push(arm.grow(ids[parent], name, joint(x, y), Bone::default()));
+    }
+    let hinge = Hinge {
+        joint: ids[2],
+        axis: Vec3::Z,
+        range: [-0.3, 2.4],
+    };
+    let joints = Joints {
+        hinges: vec![hinge],
+        stiff: vec![ids[1], ids[3]],
+    };
+    (arm, ids, joints)
+}
+
+fn lengths(at: &[(JointId, Vec3)]) -> Vec<f32> {
+    [
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 4),
+        (4, 5),
+        (5, 6),
+        (4, 7),
+        (0, 2),
+        (2, 4),
+    ]
+    .map(|(a, b)| at[a].1.distance(at[b].1))
+    .to_vec()
+}
+
+#[test]
+fn a_pulled_wrist_swings_the_arm_without_stretching_it() {
+    let (arm, ids, joints) = limb();
+    let rest = arm.joints(&Pose::default());
+    for to in [
+        Vec3::new(0.3, 0.3, 0.0),
+        Vec3::new(-0.2, 0.4, 0.1),
+        Vec3::new(0.1, -0.3, 0.35),
+        Vec3::new(0.2, 0.05, -0.1),
+        Vec3::new(-0.4, -0.3, 0.0),
+    ] {
+        let pose = arm.reach(&Pose::default(), ids[4], to, &joints, -Vec3::Z);
+        let at = arm.joints(&pose);
+        assert!(at[4].1.distance(to) < 2e-3, "{} is not {to}", at[4].1);
+        // Neither the bones nor the straight lines through the muscles change.
+        for (now, before) in lengths(&at).into_iter().zip(lengths(&rest)) {
+            assert_near(now, before, 1e-4);
+        }
+        let angle = joints.hinges[0].angle(pose.rotation(ids[2]));
+        assert!((-0.301..=2.401).contains(&angle), "elbow at {angle}");
+    }
+}
+
+#[test]
+fn a_limb_points_at_what_it_cannot_reach() {
+    let (arm, ids, joints) = limb();
+    let to = Vec3::new(0.0, 2.0, 0.0);
+    let pose = arm.reach(&Pose::default(), ids[4], to, &joints, -Vec3::Z);
+    let wrist = arm.joints(&pose)[4].1;
+    assert!(wrist.normalize().dot(Vec3::Y) > 0.99, "{wrist}");
+    assert!(wrist.length() > 0.58, "{wrist}");
+}
+
+#[test]
+fn pulling_a_finger_leaves_the_arm_alone() {
+    let (arm, ids, joints) = limb();
+    let rest = arm.joints(&Pose::default());
+    let moved = |joint: usize, by: Vec3| -> Vec<usize> {
+        let to = rest[joint].1 + by;
+        let pose = arm.reach(&Pose::default(), ids[joint], to, &joints, -Vec3::Z);
+        let at = arm.joints(&pose);
+        (0..rest.len())
+            .filter(|&i| at[i].1.distance(rest[i].1) > 1e-4)
+            .collect()
+    };
+    let by = Vec3::new(-0.02, 0.03, 0.0);
+    assert_eq!(moved(6, by), [6]);
+    // A knuckle takes the whole hand along.
+    assert_eq!(moved(5, by), [5, 6, 7]);
+}
+
+#[test]
+fn a_straight_limb_folds_when_pushed() {
+    let mut arm = Armature::new("0", Joint::new(Vec3::ZERO, 0.05, 0.02));
+    let mut last = Armature::ROOT;
+    for i in 1..5 {
+        let joint = Joint::new(Vec3::Y * i as f32 * 0.1, 0.05, 0.02);
+        last = arm.grow(last, i.to_string(), joint, Bone::default());
+    }
+    let to = Vec3::Y * 0.3;
+    let free = Joints::default();
+    let pose = arm.reach(&Pose::default(), last, to, &free, -Vec3::Z);
+    let at = arm.joints(&pose);
+    assert!(at[4].1.distance(to) < 2e-3, "{}", at[4].1);
+    assert!(at.iter().all(|(_, p)| p.z.abs() < 1e-3));
+}
+
+#[test]
+fn a_smooth_pull_never_makes_the_limb_jump() {
+    let (arm, ids, joints) = limb();
+    let mut last: Option<Vec<Vec3>> = None;
+    for i in 0..=200 {
+        let t = i as f32 / 200.0;
+        let to = Vec3::new(0.6 - 0.9 * t, 0.1 + 0.6 * t, 0.0);
+        let pose = arm.reach(&Pose::default(), ids[4], to, &joints, -Vec3::Z);
+        let at: Vec<Vec3> = arm.joints(&pose).into_iter().map(|(_, p)| p).collect();
+        if let Some(last) = &last {
+            for (a, b) in last.iter().zip(&at) {
+                assert!(a.distance(*b) < 0.04, "jumped {} at {t}", a.distance(*b));
+            }
+        }
+        last = Some(at);
+    }
 }

@@ -4,7 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{CrossSection, Detail, Part, ScarRelief, Vec3};
 use wgpu::util::DeviceExt;
 
-use crate::{OrbitCamera, Studio};
+use crate::{Mode, OrbitCamera, Studio};
 
 /// WGSL that evaluates a [`Field`](flesh_kernel::Field) and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, and the two halves of [`ScarBuffers`] at bindings 2 and 3.
@@ -167,7 +167,8 @@ struct View {
     flesh_slope: f32,
     scar_height: f32,
     hot_handle: u32,
-    pad: [u32; 3],
+    square_handles: u32,
+    pad: [u32; 2],
 }
 
 /// Everything that can change between two images of the same creature.
@@ -180,6 +181,8 @@ pub struct Frame {
     pub show_bones: bool,
     /// Index of the [`Handle`](crate::Handle) to light up.
     pub hot_handle: Option<usize>,
+    /// Picks the shape of the handles.
+    pub mode: Mode,
 }
 
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
@@ -276,7 +279,8 @@ impl Renderer {
             flesh_slope: self.flesh_slope,
             scar_height: self.scar_height,
             hot_handle: frame.hot_handle.map_or(u32::MAX, |i| i as u32),
-            pad: [0; 3],
+            square_handles: (frame.mode == Mode::Stretch).into(),
+            pad: [0; 2],
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));

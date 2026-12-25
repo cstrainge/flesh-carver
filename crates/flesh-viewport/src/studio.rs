@@ -1,7 +1,19 @@
 use flesh_creature::{Document, SaveError};
-use flesh_kernel::{Armature, Field, Follow, JointId, Pose, Quat, Scar, ScarRelief, Strand, Vec3};
+use flesh_kernel::{
+    Armature, Field, Follow, Hinge, JointId, Joints, Pose, Quat, Scar, ScarRelief, Strand, Vec3,
+};
 
-use crate::{Hinge, OrbitCamera};
+use crate::OrbitCamera;
+
+/// What pulling a joint does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Poses the creature: the limb turns at its joints, like a real one.
+    Move,
+    /// Reshapes the body: the bones at the joint grow and shrink.
+    #[default]
+    Stretch,
+}
 
 /// A joint that can be grabbed, and where it is in the current pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -13,16 +25,23 @@ pub struct Handle {
 /// Something that was undone.
 enum Edit {
     Stroke(Vec<Scar>),
-    /// The body from before the undo.
+    Change(Change),
+}
+
+/// What to put back to undo or redo a pull on a joint.
+enum Change {
     Shape(Armature),
+    Pose(Pose),
 }
 
 /// A joint in the hand.
 struct Grab {
     joint: JointId,
-    /// The body when it was grabbed. Every pull starts over from here, so the
+    mode: Mode,
+    /// The body and pose when it was grabbed. Every pull starts over from here, so the
     /// result depends on where the joint is and not on the way there.
     before: Armature,
+    pose: Pose,
     /// Where the joint was, and the way the camera faced. The joint slides in the
     /// plane these make.
     from: Vec3,
@@ -42,15 +61,15 @@ pub struct Studio {
     document: Option<Document>,
     /// The joints that can be grabbed.
     points: Vec<JointId>,
-    hinge: Option<Hinge>,
-    bend: f32,
+    joints: Joints,
+    pose: Pose,
     flesh: Field,
     /// One entry per stroke. A stroke that slips off the flesh and lands
     /// elsewhere leaves several scars.
     strokes: Vec<Vec<Scar>>,
-    /// The body before each time it was reshaped, with the number of strokes there
-    /// were by then.
-    shapes: Vec<(usize, Armature)>,
+    /// What each pull on a joint replaced, with the number of strokes there were by
+    /// then.
+    changes: Vec<(usize, Change)>,
     undone: Vec<Edit>,
     handles: Vec<Handle>,
     grab: Option<Grab>,
@@ -68,19 +87,22 @@ impl Studio {
     /// # Panics
     ///
     /// If the armature is not valid.
-    pub fn new(armature: Armature, hinge: Option<Hinge>) -> Self {
+    pub fn new(armature: Armature, joints: Joints) -> Self {
         let flesh = armature.compile().expect("the armature is valid");
-        let joints = armature.joints(&Pose::default());
-        let points = joints.into_iter().map(|(joint, _)| joint).collect();
+        let points = armature
+            .joints(&Pose::default())
+            .into_iter()
+            .map(|(joint, _)| joint)
+            .collect();
         let mut studio = Self {
             armature,
             document: None,
             points,
-            hinge,
-            bend: 0.0,
+            joints,
+            pose: Pose::default(),
             flesh,
             strokes: Vec::new(),
-            shapes: Vec::new(),
+            changes: Vec::new(),
             undone: Vec::new(),
             handles: Vec::new(),
             grab: None,
@@ -97,7 +119,7 @@ impl Studio {
     /// file. Returns `None` if it has nothing to draw.
     pub fn open(document: Document) -> Option<Self> {
         let body = document.build();
-        let mut studio = Self::new(body.armature?, None);
+        let mut studio = Self::new(body.armature?, Joints::default());
         // Only the artist's own points, not the bones that fill in the curves.
         let names = body.points.iter().map(|point| &point.joint);
         studio.points = names
@@ -140,12 +162,14 @@ impl Studio {
     }
 
     /// Takes hold of a handle with the pointer at `ray`.
-    pub fn grab(&mut self, handle: usize, camera: &OrbitCamera, ray: Vec3) {
+    pub fn grab(&mut self, handle: usize, camera: &OrbitCamera, ray: Vec3, mode: Mode) {
         let Handle { joint, position } = self.handles[handle];
         let [_, _, facing] = camera.axes();
         let mut grab = Grab {
             joint,
+            mode,
             before: self.armature.clone(),
+            pose: self.pose.clone(),
             from: position,
             facing,
             offset: Vec3::ZERO,
@@ -157,9 +181,8 @@ impl Studio {
     }
 
     /// Moves the joint in hand to follow the pointer. The flesh and its scars come
-    /// along.
+    /// along. `follow` only matters when stretching.
     pub fn pull(&mut self, origin: Vec3, ray: Vec3, follow: Follow) {
-        let pose = self.pose();
         let Some(grab) = &mut self.grab else {
             return;
         };
@@ -167,20 +190,24 @@ impl Studio {
             return;
         };
         let to = under + grab.offset;
-        self.armature = if let Some(document) = &mut self.document {
-            let name = grab.before.name(grab.joint);
-            if !document.drag(name, to, follow == Follow::Limb) {
-                return;
-            }
-            let Some(armature) = document.build().armature else {
+        // Nothing holds the root, so moving it moves the whole creature.
+        let (mode, follow) = match grab.mode {
+            Mode::Move if grab.joint == Armature::ROOT => (Mode::Stretch, Follow::Limb),
+            mode => (mode, follow),
+        };
+        if mode == Mode::Move {
+            self.pose = grab
+                .before
+                .reach(&grab.pose, grab.joint, to, &self.joints, grab.facing);
+        } else if let Some(document) = &mut self.document {
+            let Some(armature) = stretch_file(document, grab, to, follow) else {
                 return;
             };
-            armature
+            self.armature = armature;
         } else {
-            let mut armature = grab.before.clone();
-            armature.move_joint(&pose, grab.joint, to, follow);
-            armature
-        };
+            self.armature = grab.before.clone();
+            self.armature.move_joint(&grab.pose, grab.joint, to, follow);
+        }
         grab.moved = true;
         self.repose();
     }
@@ -194,12 +221,20 @@ impl Studio {
         };
         let mut saved = Ok(());
         let mut changed = grab.moved;
-        if let Some(document) = &mut self.document {
+        let posed = grab.mode == Mode::Move && grab.joint != Armature::ROOT;
+        if let Some(document) = &mut self.document
+            && !posed
+        {
             changed = grab.text != Some(document.text());
             saved = document.release();
         }
         if changed {
-            self.shapes.push((self.strokes.len(), grab.before));
+            let change = if posed {
+                Change::Pose(grab.pose)
+            } else {
+                Change::Shape(grab.before)
+            };
+            self.changes.push((self.strokes.len(), change));
             self.undone.clear();
         } else if grab.moved {
             // It ended up back where it was.
@@ -209,45 +244,42 @@ impl Studio {
         saved
     }
 
+    fn hinge(&self) -> Option<Hinge> {
+        self.joints.hinges.first().copied()
+    }
+
+    /// The angle of the hinge from rest.
     pub fn bend(&self) -> f32 {
-        self.bend
+        self.hinge()
+            .map_or(0.0, |hinge| hinge.angle(self.pose.rotation(hinge.joint)))
     }
 
     /// Bends the hinge to an angle from rest, as far as it goes. Does nothing to
     /// a creature without one.
     pub fn set_bend(&mut self, angle: f32) {
-        let Some(hinge) = self.hinge else {
+        let Some(hinge) = self.hinge() else {
             return;
         };
         let [open, closed] = hinge.range;
-        self.bend = angle.clamp(open, closed);
+        let turn = Quat::from_axis_angle(hinge.axis, angle.clamp(open, closed));
+        self.pose.bend(hinge.joint, turn);
         self.repose();
-    }
-
-    fn pose(&self) -> Pose {
-        let mut pose = Pose::default();
-        if let Some(hinge) = self.hinge {
-            let turn = Quat::from_axis_angle(hinge.axis, self.bend);
-            pose.bend(hinge.joint, turn);
-        }
-        pose
     }
 
     /// Brings everything up to date with the body and its pose.
     fn repose(&mut self) {
-        let pose = self.pose();
         self.flesh = self
             .armature
-            .compile_posed(&pose)
+            .compile_posed(&self.pose)
             .expect("moving joints keeps an armature valid");
-        self.handles = self.find_handles(&pose);
+        self.handles = self.find_handles(&self.pose);
         self.strands = self.strokes.iter().map(|s| self.trace(s)).collect();
         self.settle();
     }
 
     /// Bends the hinge to a point in its range: 0 is open and 1 is closed.
     pub fn set_flex(&mut self, amount: f32) {
-        if let Some(hinge) = self.hinge {
+        if let Some(hinge) = self.hinge() {
             let [open, closed] = hinge.range;
             self.set_bend(open + (closed - open) * amount);
         }
@@ -255,9 +287,9 @@ impl Studio {
 
     /// Where the hinge is in its range: 0 is open and 1 is closed.
     pub fn flex(&self) -> f32 {
-        self.hinge.map_or(0.0, |hinge| {
+        self.hinge().map_or(0.0, |hinge| {
             let [open, closed] = hinge.range;
-            (self.bend - open) / (closed - open)
+            (self.bend() - open) / (closed - open)
         })
     }
 
@@ -318,16 +350,18 @@ impl Studio {
         self.settle();
     }
 
-    /// Takes back the latest scar or moved joint. A move also goes back in the
-    /// creature's file, and stands even if saving that fails.
+    /// Takes back the latest scar or pull on a joint. A stretch also goes back in
+    /// the creature's file, and stands even if saving that fails.
     pub fn undo(&mut self) -> Result<(), SaveError> {
-        // A move with as many strokes before it as there are now came last.
+        // A pull with as many strokes before it as there are now came last.
         let strokes = self.strokes.len();
-        if let Some((_, before)) = self.shapes.pop_if(|(then, _)| *then == strokes) {
-            let after = std::mem::replace(&mut self.armature, before);
-            self.undone.push(Edit::Shape(after));
-            self.repose();
-            if let Some(document) = &mut self.document {
+        if let Some((_, before)) = self.changes.pop_if(|(then, _)| *then == strokes) {
+            let reshaped = matches!(before, Change::Shape(_));
+            let after = self.swap(before);
+            self.undone.push(Edit::Change(after));
+            if let Some(document) = &mut self.document
+                && reshaped
+            {
                 document.undo()?;
             }
         } else if let Some(stroke) = self.strokes.pop() {
@@ -346,17 +380,31 @@ impl Studio {
                 self.strokes.push(stroke);
                 self.settle();
             }
-            Some(Edit::Shape(after)) => {
-                let before = std::mem::replace(&mut self.armature, after);
-                self.shapes.push((self.strokes.len(), before));
-                self.repose();
-                if let Some(document) = &mut self.document {
+            Some(Edit::Change(after)) => {
+                let reshaped = matches!(after, Change::Shape(_));
+                let before = self.swap(after);
+                self.changes.push((self.strokes.len(), before));
+                if let Some(document) = &mut self.document
+                    && reshaped
+                {
                     document.redo()?;
                 }
             }
             None => {}
         }
         Ok(())
+    }
+
+    /// Puts back an earlier or later body or pose, and returns the current one.
+    fn swap(&mut self, change: Change) -> Change {
+        let replaced = match change {
+            Change::Shape(armature) => {
+                Change::Shape(std::mem::replace(&mut self.armature, armature))
+            }
+            Change::Pose(pose) => Change::Pose(std::mem::replace(&mut self.pose, pose)),
+        };
+        self.repose();
+        replaced
     }
 
     fn land(&mut self, hit: Vec3) {
@@ -435,6 +483,36 @@ impl Grab {
     }
 }
 
+/// Pulls a point in the creature's file so that it gets to `to` in the pose.
+fn stretch_file(
+    document: &mut Document,
+    grab: &Grab,
+    to: Vec3,
+    follow: Follow,
+) -> Option<Armature> {
+    let name = grab.before.name(grab.joint);
+    let mut goal = grab.before.rest_position(&grab.pose, grab.joint, to);
+    let mut armature = None;
+    // Bent curves change shape along the way, so see where the point lands and
+    // correct. At rest the first try is right.
+    for _ in 0..4 {
+        if !document.drag(name, goal, follow == Follow::Limb) {
+            break;
+        }
+        let built = document.build().armature?;
+        let mut joints = built.joints(&grab.pose).into_iter();
+        let (_, landed) = joints.find(|(joint, _)| *joint == grab.joint)?;
+        let missed = to - landed;
+        goal += built.rest_position(&grab.pose, grab.joint, to)
+            - built.rest_position(&grab.pose, grab.joint, landed);
+        armature = Some(built);
+        if missed.length() < 3e-4 {
+            break;
+        }
+    }
+    armature
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,8 +539,8 @@ mod tests {
     }
 
     fn studio() -> Studio {
-        let (arm, hinge) = clawed_arm();
-        Studio::new(arm, Some(hinge))
+        let (arm, joints) = clawed_arm();
+        Studio::new(arm, joints)
     }
 
     /// A stroke that runs through the elbow in the opening view.
@@ -526,13 +604,22 @@ mod tests {
 
     /// Drags a joint across the image, in window heights.
     fn haul(studio: &mut Studio, name: &str, by: [f32; 2], follow: Follow) {
+        haul_in(studio, name, by, follow, Mode::Stretch);
+    }
+
+    /// Pulls a joint without stretching anything.
+    fn swing(studio: &mut Studio, name: &str, by: [f32; 2]) {
+        haul_in(studio, name, by, Follow::Limb, Mode::Move);
+    }
+
+    fn haul_in(studio: &mut Studio, name: &str, by: [f32; 2], follow: Follow, mode: Mode) {
         let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         let grabbed = handle(studio, name);
         let [x, y] = camera.locate(studio.handles()[grabbed].position);
         // Nobody hits the exact middle.
         let [x, y] = [x + 0.004, y - 0.003];
         assert_eq!(studio.handle_near(&camera, [x, y], 0.013), Some(grabbed));
-        studio.grab(grabbed, &camera, camera.ray(x, y));
+        studio.grab(grabbed, &camera, camera.ray(x, y), mode);
         for i in 1..=10 {
             let t = i as f32 / 10.0;
             let ray = camera.ray(x + by[0] * t, y + by[1] * t);
@@ -584,6 +671,10 @@ mod tests {
         history.push(look(&studio));
         haul(&mut studio, "index.tip", [0.05, 0.05], Follow::Limb);
         history.push(look(&studio));
+        swing(&mut studio, "wrist", [0.0, 0.1]);
+        history.push(look(&studio));
+        haul(&mut studio, "wrist", [0.0, 0.1], Follow::Nothing);
+        history.push(look(&studio));
         for past in history.iter().rev().skip(1) {
             studio.undo().unwrap();
             assert!(look(&studio) == *past);
@@ -598,9 +689,9 @@ mod tests {
     fn a_click_on_a_joint_changes_nothing() {
         let mut studio = studio();
         let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
-        studio.grab(3, &camera, camera.ray(0.0, 0.0));
+        studio.grab(3, &camera, camera.ray(0.0, 0.0), Mode::Stretch);
         studio.drop_joint().unwrap();
-        assert!(studio.shapes.is_empty());
+        assert!(studio.changes.is_empty());
     }
 
     #[test]
@@ -624,6 +715,26 @@ mod tests {
         for (a, b) in reopened.handles().iter().zip(studio.handles()) {
             assert!(a.position.distance(b.position) < 1e-5);
         }
+
+        // A pose is not part of the body, so the file stays as it is.
+        let top = studio
+            .armature
+            .name(*studio.points.last().unwrap())
+            .to_owned();
+        swing(&mut studio, &top, [0.12, -0.05]);
+        let posed = look(&studio);
+        assert!(posed != after && read() == edited);
+        // A bent creature still stretches to where the pointer is.
+        let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        let from = camera.locate(studio.handles()[1].position);
+        haul(&mut studio, &name, [0.04, 0.03], Follow::Limb);
+        let to = camera.locate(studio.handles()[1].position);
+        assert!((to[0] - from[0] - 0.04).hypot(to[1] - from[1] - 0.03) < 1e-3);
+        assert!(read() != edited);
+        studio.undo().unwrap();
+        assert!(look(&studio) == posed && read() == edited);
+        studio.undo().unwrap();
+        assert!(look(&studio) == after && read() == edited);
 
         studio.undo().unwrap();
         assert!(look(&studio) == before && read() == source);
