@@ -21,6 +21,14 @@ struct Segment {
     // Sphere around the whole segment.
     center: vec3f,
     reach: f32,
+    // Flesh pushed out where this bone folds against the one before it. The height
+    // is 0 if it does not.
+    fold_center: vec3f,
+    fold_radius: f32,
+    fold_normal: vec3f,
+    fold_height: f32,
+    fold_width: f32,
+    fold_slope: f32,
 }
 
 struct ScarChunk {
@@ -35,6 +43,12 @@ struct ScarChunk {
 // Position and width. Without scars there is one unused point, since buffers
 // cannot be empty.
 @group(0) @binding(3) var<storage, read> scar_points: array<vec4f>;
+
+// Segments to look at, one bit each. Any past the last bit always count. A ray
+// only has to look at those that it passes close to.
+const MASK_WORDS = 4u;
+var<private> nearby: array<u32, MASK_WORDS> =
+    array<u32, MASK_WORDS>(0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
 
 fn section_reach(section: vec3f, n: vec3f) -> f32 {
     let w = sqrt(section.x);
@@ -84,10 +98,58 @@ fn smooth_min(a: f32, b: f32, softness: f32, ball: f32) -> f32 {
     return min(a, b) - overlap * overlap / (4.0 * max(reach, 1e-20));
 }
 
-// The blended bones, without scars.
-fn flesh_distance(p: vec3f) -> f32 {
-    var d = segment_distance(0u, p);
-    for (var i = 1u; i < arrayLength(&segments); i++) {
+struct Flesh {
+    distance: f32,
+    // The most that the distance changes per unit travelled around here, and how
+    // far away that still holds.
+    slope: f32,
+    horizon: f32,
+}
+
+// The blended bones and what their folds push out, without scars. `slope` is that
+// of the bones. Folds are steeper, but only slow a ray that is inside one.
+fn flesh_near(p: vec3f, slope: f32) -> Flesh {
+    var d = 1e6;
+    var steepest = slope;
+    var relief = 0.0;
+    var height = 0.0;
+    var horizon = 1e6;
+    let count = arrayLength(&segments);
+    var word = 0u;
+    var bits = nearby[0];
+    var past = MASK_WORDS * 32u;
+    loop {
+        // The next segment that is marked, and then all that have no mark.
+        while bits == 0u && word + 1u < MASK_WORDS {
+            word++;
+            bits = nearby[word];
+        }
+        var i = past;
+        if bits != 0u {
+            i = word * 32u + countTrailingZeros(bits);
+            bits &= bits - 1u;
+        } else {
+            past++;
+        }
+        if i >= count {
+            break;
+        }
+        if segments[i].fold_height > 0.0 {
+            let from_fold = p - segments[i].fold_center;
+            let radius = segments[i].fold_radius;
+            let away = length(from_fold);
+            if away < radius {
+                let near = 1.0 - away * away / (radius * radius);
+                let across = dot(from_fold, segments[i].fold_normal) / segments[i].fold_width;
+                let q = across * across;
+                let profile = 2.0137 * (0.3 + q) * exp(-q);
+                relief += segments[i].fold_height * profile * near * near;
+                steepest += segments[i].fold_slope;
+            } else {
+                horizon = min(horizon, away - radius);
+                height += segments[i].fold_height;
+            }
+        }
         let softness = segments[i].softness;
         // Too far beyond the flesh so far to change the blend.
         if length(p - segments[i].center) - segments[i].reach >= d + softness {
@@ -95,7 +157,13 @@ fn flesh_distance(p: vec3f) -> f32 {
         }
         d = smooth_min(d, segment_distance(i, p), softness, start_ball(i, p));
     }
-    return d;
+    d -= relief;
+    // A fold cannot matter before the bones are closer than it is high.
+    return Flesh(d, steepest, max(horizon + 1e-4, (d - height) / steepest));
+}
+
+fn flesh_distance(p: vec3f) -> f32 {
+    return flesh_near(p, 1.0).distance;
 }
 
 struct Scarring {

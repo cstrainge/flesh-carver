@@ -1,13 +1,13 @@
 use std::error::Error;
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{CrossSection, Detail, Part, ScarRelief, Vec3};
+use flesh_kernel::{CrossSection, Detail, Field, Fold, Part, ScarRelief, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::{Mode, OrbitCamera, Studio};
 
-/// WGSL that evaluates a [`Field`](flesh_kernel::Field) and its scars. Expects [`Segment`]s at group 0,
-/// binding 0, and the two halves of [`ScarBuffers`] at bindings 2 and 3.
+/// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
+/// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3.
 pub const FIELD_SHADER: &str = include_str!("shaders/field.wgsl");
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
@@ -63,10 +63,31 @@ pub struct Segment {
     pad2: f32,
     center: [f32; 3],
     reach: f32,
+    fold_center: [f32; 3],
+    fold_radius: f32,
+    fold_normal: [f32; 3],
+    fold_height: f32,
+    fold_width: f32,
+    fold_slope: f32,
+    pad3: [f32; 2],
 }
 
-impl From<&Part> for Segment {
-    fn from(part: &Part) -> Self {
+impl Segment {
+    /// Every part of a field, in blend order.
+    pub fn all(field: &Field) -> Vec<Self> {
+        let parts = field.parts().iter().zip(field.folds());
+        parts.map(|(part, fold)| Self::new(part, *fold)).collect()
+    }
+
+    fn new(part: &Part, fold: Option<Fold>) -> Self {
+        let slope = fold.map_or(0.0, |fold| fold.slope());
+        let fold = fold.unwrap_or(Fold {
+            center: Vec3::ZERO,
+            radius: 0.0,
+            normal: Vec3::ZERO,
+            height: 0.0,
+            width: 1.0,
+        });
         let capsule = &part.posed;
         let (center, reach) = capsule.bounding_sphere();
         let [side, axis, front] = capsule.frame();
@@ -90,6 +111,13 @@ impl From<&Part> for Segment {
             pad2: 0.0,
             center: center.into(),
             reach,
+            fold_center: fold.center.into(),
+            fold_radius: fold.radius,
+            fold_normal: fold.normal.into(),
+            fold_height: fold.height,
+            fold_width: fold.width,
+            fold_slope: slope,
+            pad3: [0.0; 2],
         }
     }
 }
@@ -154,7 +182,7 @@ fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer 
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct View {
     eye: [f32; 3],
-    slope_bound: f32,
+    scar_slope: f32,
     right: [f32; 3],
     bounds_radius: f32,
     up: [f32; 3],
@@ -168,7 +196,8 @@ struct View {
     scar_height: f32,
     hot_handle: u32,
     handle_shape: u32,
-    pad: [u32; 2],
+    fold_height: f32,
+    pad: u32,
 }
 
 /// Everything that can change between two images of the same creature.
@@ -193,6 +222,7 @@ pub struct Renderer {
     flesh_slope: f32,
     scar_slope: f32,
     scar_height: f32,
+    fold_height: f32,
     bounds: (Vec3, f32),
 }
 
@@ -238,6 +268,7 @@ impl Renderer {
             flesh_slope: 1.0,
             scar_slope: 0.0,
             scar_height: 0.0,
+            fold_height: 0.0,
             bounds: (Vec3::ZERO, 0.0),
         };
         renderer.measure(studio);
@@ -252,7 +283,8 @@ impl Renderer {
 
     fn measure(&mut self, studio: &Studio) {
         let (flesh, scars) = (studio.flesh(), studio.scars());
-        self.flesh_slope = flesh.slope_bound();
+        self.flesh_slope = flesh.flesh_slope();
+        self.fold_height = flesh.fold_height();
         self.scar_slope = scars.slope();
         self.scar_height = scars.max_relief();
         let (center, radius) = flesh.bounding_sphere();
@@ -266,7 +298,7 @@ impl Renderer {
         let (center, radius) = self.bounds;
         let view = View {
             eye: frame.camera.eye().into(),
-            slope_bound: self.flesh_slope + self.scar_slope,
+            scar_slope: self.scar_slope,
             right: (right * half_height * width / height).into(),
             bounds_radius: radius,
             up: (up * half_height).into(),
@@ -284,7 +316,8 @@ impl Renderer {
                 Mode::Stretch => 1,
                 Mode::Grow => 2,
             },
-            pad: [0; 2],
+            fold_height: self.fold_height,
+            pad: 0,
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
@@ -318,7 +351,7 @@ fn bind(
     view: &wgpu::Buffer,
     studio: &Studio,
 ) -> wgpu::BindGroup {
-    let segments: Vec<Segment> = studio.flesh().parts().iter().map(Segment::from).collect();
+    let segments = Segment::all(studio.flesh());
     let segments = storage(device, "segments", bytemuck::cast_slice(&segments));
     let scars = ScarBuffers::new(device, studio.scars());
     let handles: Vec<[f32; 4]> = studio

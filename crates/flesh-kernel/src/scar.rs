@@ -106,12 +106,39 @@ impl Scar {
             // depends only on the position in the scar, so it never shimmers.
             let i = i as f32;
             let ragged = 1.0 + 0.16 * (i * 1.31).sin() + 0.1 * (i * 0.57 + 1.0).sin();
-            points.push(ScarPoint {
+            let point = ScarPoint {
                 position,
                 width: self.width * taper * ragged,
-            });
+            };
+            if let Some(previous) = points.last().copied() {
+                self.bridge(flesh, previous, point, &mut points);
+            }
+            points.push(point);
         }
         Strand(points)
+    }
+
+    /// Fills in where bulging flesh has pulled two points apart, so that the scar
+    /// lies on the skin between them instead of cutting through it.
+    fn bridge(&self, flesh: &Field, from: ScarPoint, to: ScarPoint, points: &mut Vec<ScarPoint>) {
+        let gaps = (from.position.distance(to.position) / (1.2 * self.width)).ceil();
+        let middle = from.position.midpoint(to.position);
+        let mut folds = flesh.folds().iter().flatten();
+        let bulging = folds.any(|fold| fold.relief(middle) > 0.0);
+        // Points further apart have lost what was between them.
+        if !bulging || gaps > 6.0 {
+            return;
+        }
+        for i in 1..gaps as usize {
+            let t = i as f32 / gaps;
+            let position = settle(flesh, from.position.lerp(to.position, t));
+            let crowds = |other: Vec3| other.distance(position) < 0.4 * self.width;
+            let last = points.last().map_or(from.position, |point| point.position);
+            if !crowds(last) && !crowds(to.position) {
+                let width = from.width + (to.width - from.width) * t;
+                points.push(ScarPoint { position, width });
+            }
+        }
     }
 }
 

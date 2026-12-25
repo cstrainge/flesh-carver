@@ -40,7 +40,10 @@ under the cursor and everything beyond it.
 Muscles follow either way. Stretch to a new elbow and the middle of the biceps comes
 along partway. Close the elbow and it slides up the arm and bunches while the triceps
 behind it pulls long; open it and they trade places. The more a joint folds, the more
-its flesh creases instead of melting together.
+its flesh creases instead of melting together. Folded past a right angle, any joint
+squeezes its flesh out in rolls on both sides of the crease.
+
+![A plain limb bending further and further, until its flesh bulges out of the crease](docs/folding.png)
 
 ![The arm at rest, with its elbow stretched down, opened, and closed with a bulging biceps](docs/muscle.png)
 

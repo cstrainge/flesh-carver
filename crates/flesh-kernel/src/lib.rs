@@ -6,16 +6,18 @@
 //! 1. Measure each bone live, as a shaped tapered capsule.
 //! 2. Subtract that bone's own [`Detail`], looked up in its rest shape.
 //! 3. Blend the bones with a polynomial smooth minimum, parents first.
-//! 4. Subtract detail that spans joints, such as [`Scar`]s.
+//! 4. Push the flesh out where joints [`Fold`] shut.
+//! 5. Subtract detail that spans joints, such as [`Scar`]s.
 //!
-//! Contact between unconnected limbs and then voids will follow as steps 5 and
-//! 6. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
+//! Contact between unconnected limbs and then voids will follow as steps 6 and
+//! 7. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
 //! into a shader, and its tests check that both sides agree.
 
 mod armature;
 mod capsule;
 mod distance;
 mod field;
+mod fold;
 mod reach;
 mod scar;
 mod section;
@@ -24,6 +26,7 @@ pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use capsule::{Coords, TaperedCapsule};
 pub use distance::{Blend, Distance, smooth_min};
 pub use field::{Detail, Field, Part};
+pub use fold::Fold;
 pub use glam::{Quat, Vec3};
 pub use reach::{Hinge, Joints};
 pub use scar::{Anchor, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};

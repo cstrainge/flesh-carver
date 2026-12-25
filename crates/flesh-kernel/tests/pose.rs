@@ -113,7 +113,8 @@ fn skipping_far_bones_changes_nothing() {
                     )
                     .distance
                 });
-        assert_eq!(field.distance(p).value, every_bone.value);
+        let folds: f32 = field.folds().iter().flatten().map(|f| f.relief(p)).sum();
+        assert_eq!(field.distance(p).value, every_bone.value - folds);
     }
 }
 
@@ -860,4 +861,67 @@ fn removing_a_joint_takes_what_grows_from_it() {
     assert_eq!(pose.rotation(horn), Quat::from_rotation_z(0.4));
     assert!(!arm.is_belly(arm.find("elbow").unwrap()));
     assert!(arm.compile_posed(&pose).is_ok());
+}
+
+/// A plain limb with its middle joint bent, and what that squeezes out.
+fn squeezed(angle: f32) -> (Field, Option<flesh_kernel::Fold>) {
+    let (arm, elbow, _) = arm(0.04, Bone::default());
+    let pose = elbow_at(elbow, angle);
+    let field = arm.compile_posed(&pose).unwrap();
+    let fold = field.folds().iter().flatten().next().copied();
+    (field, fold)
+}
+
+#[test]
+fn folding_a_limb_squeezes_its_flesh_out() {
+    // Straight, and up to a right angle, nothing touches.
+    for angle in [0.0, 0.8, 1.5] {
+        assert_eq!(squeezed(angle).1, None);
+    }
+    let (field, fold) = squeezed(2.5);
+    let fold = fold.unwrap();
+    // It rises on both sides of the crease, less in it, and not outside the bend.
+    let beside = Vec3::Z * 0.05 + fold.center;
+    let [left, right] = [-1.0, 1.0].map(|s| fold.relief(beside + fold.normal * s * fold.width));
+    assert!(left > 0.01 && right > 0.01, "{left} {right}");
+    assert!(fold.relief(beside) < left.min(right));
+    let outside = Vec3::new(0.045, 0.0, 0.0);
+    assert_near(fold.relief(outside), 0.0, 1e-6);
+    assert!(field.fold_height() > 0.0);
+
+    // It grows smoothly while the joint closes, and fades where one side
+    // disappears into the other.
+    let probe = |angle: f32| {
+        let (_, fold) = squeezed(angle);
+        fold.map_or((0.0, 0.0), |f| {
+            (f.height, f.relief(Vec3::new(-0.06, 0.06, 0.05)))
+        })
+    };
+    let mut last = probe(1.5);
+    for i in 1..=163 {
+        let next = probe(1.5 + i as f32 * 0.01);
+        assert!((next.0 - last.0).abs() < 5e-3 && (next.1 - last.1).abs() < 5e-3);
+        last = next;
+    }
+    assert!(last.0 < 1e-3);
+}
+
+#[test]
+fn steps_stay_safe_in_folds() {
+    for angle in [1.8, 2.3, 2.7] {
+        let (field, _) = squeezed(angle);
+        for p in grid(&field, 30) {
+            let distance = field.distance(p);
+            for i in 0..60 {
+                let y = 1.0 - 2.0 * (i as f32 + 0.5) / 60.0;
+                let (sin, cos) = (i as f32 * 2.399_963).sin_cos();
+                let around = (1.0 - y * y).sqrt();
+                let direction = Vec3::new(cos * around, y, sin * around);
+                if distance.value > 0.0 {
+                    let landing = field.distance(p + direction * distance.step()).value;
+                    assert!(landing > -1e-4, "stepped {landing} past the surface");
+                }
+            }
+        }
+    }
 }

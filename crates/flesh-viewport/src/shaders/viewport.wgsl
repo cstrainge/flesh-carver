@@ -1,6 +1,7 @@
 struct View {
     eye: vec3f,
-    slope_bound: f32,
+    // The most that scars add to the slope of the flesh.
+    scar_slope: f32,
     // Right and up reach from the middle of the image to its edges, one unit ahead.
     right: vec3f,
     bounds_radius: f32,
@@ -12,13 +13,15 @@ struct View {
     bounds_center: vec3f,
     show_bones: u32,
     size: vec2f,
-    // Slope of the flesh alone, and the most that scars raise it.
+    // Slope of the bones alone, and the most that scars raise it.
     flesh_slope: f32,
     scar_height: f32,
     // Index of the handle to light up. Any other number for none.
     hot_handle: u32,
     // 0 is a ring, 1 a square and 2 a plus sign.
     handle_shape: u32,
+    // The most that folds push the flesh out.
+    fold_height: f32,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -63,26 +66,58 @@ fn bounds_span(origin: vec3f, ray: vec3f) -> vec2f {
     return vec2f(max(-b - sqrt(inside), 0.0), -b + sqrt(inside));
 }
 
+// Picks the segments that can matter within `reach` of a ray up to `end`,
+// or `spread` further out per unit along it. Leaving out the rest does not move the
+// surface where the ray meets it.
+fn look_along(origin: vec3f, ray: vec3f, end: f32, reach: f32, spread: f32) {
+    let count = arrayLength(&segments);
+    for (var word = 0u; word < MASK_WORDS; word++) {
+        var bits = 0u;
+        for (var i = word * 32u; i < min(count, word * 32u + 32u); i++) {
+            let toward = segments[i].center - origin;
+            let t = clamp(dot(toward, ray), 0.0, end);
+            let around = segments[i].reach + segments[i].softness;
+            let near = around + reach + spread * (t + around);
+            let away = toward - ray * t;
+            // Outside its fold's sphere, a segment has nothing to push out.
+            let to_fold = segments[i].fold_center - origin;
+            let fold_t = clamp(dot(to_fold, ray), 0.0, end);
+            let fold_away = to_fold - ray * fold_t;
+            let fold_near = segments[i].fold_radius + reach + spread * fold_t;
+            let in_fold = segments[i].fold_height > 0.0
+                && dot(fold_away, fold_away) < fold_near * fold_near;
+            if in_fold || dot(away, away) < near * near {
+                bits |= 1u << (i % 32u);
+            }
+        }
+        nearby[word] = bits;
+    }
+}
+
 // Distance to the surface along the ray, or -1 for a miss.
 fn march(origin: vec3f, ray: vec3f) -> f32 {
     let span = bounds_span(origin, ray);
+    if span.y < span.x {
+        return -1.0;
+    }
+    look_along(origin, ray, span.y, view.scar_height + view.fold_height + 0.001, 0.0);
     var t = span.x;
     for (var i = 0; i < MAX_STEPS && t < span.y; i++) {
         let p = origin + ray * t;
-        let flesh = flesh_distance(p);
+        let flesh = flesh_near(p, view.flesh_slope);
         // Until the flesh is close, scars cannot matter. This keeps their steeper
         // slope from slowing down the whole ray.
-        let clear = (flesh - view.scar_height) / view.flesh_slope;
+        let clear = (flesh.distance - view.scar_height) / flesh.slope;
         if clear > 0.002 {
-            t += clear;
+            t += min(clear, flesh.horizon);
             continue;
         }
         let scar = scarring(p);
-        let step = (flesh - scar.raised + scar.carved) / view.slope_bound;
+        let step = (flesh.distance - scar.raised + scar.carved) / (flesh.slope + view.scar_slope);
         if step < 0.25 * view.pixel * t {
             return t;
         }
-        t += step;
+        t += min(step, flesh.horizon);
     }
     return -1.0;
 }
@@ -90,20 +125,23 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
 // Shadows and occlusion ignore scars, which are too shallow to cast any.
 fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
     let end = bounds_span(origin, ray).y;
+    // Flesh further out than this does not dim the light.
+    look_along(origin, ray, end, view.fold_height + 0.001, 1.0 / 12.0);
     var light = 1.0;
     var t = 0.01;
     for (var i = 0; i < 64 && t < end; i++) {
-        let d = flesh_distance(origin + ray * t);
-        light = min(light, 0.5 + 6.0 * d / t);
+        let flesh = flesh_near(origin + ray * t, view.flesh_slope);
+        light = min(light, 0.5 + 6.0 * flesh.distance / t);
         if light <= 0.0 {
             return 0.0;
         }
-        t += max(d / view.flesh_slope, 0.004);
+        t += max(min(flesh.distance / flesh.slope, flesh.horizon), 0.004);
     }
     return smoothstep(0.0, 1.0, light);
 }
 
 fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
+    look_along(p, n, 0.09, 0.09 + view.fold_height, 0.0);
     var hidden = 0.0;
     var weight = 1.0;
     for (var i = 1; i <= 5; i++) {

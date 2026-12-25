@@ -2,7 +2,7 @@ use std::{fmt::Debug, sync::Arc};
 
 use glam::Vec3;
 
-use crate::{Blend, Distance, TaperedCapsule, distance::BLEND_SLOPE, smooth_min};
+use crate::{Blend, Distance, Fold, TaperedCapsule, distance::BLEND_SLOPE, smooth_min};
 
 /// Sculpted relief that sits on top of the smooth flesh.
 pub trait Detail: Debug + Send + Sync {
@@ -97,7 +97,10 @@ impl Part {
 #[derive(Clone, Debug)]
 pub struct Field {
     parts: Vec<Part>,
+    /// One for each part, of the bones that fold against the one before them.
+    folds: Vec<Option<Fold>>,
     joint_detail: Option<Arc<dyn Detail>>,
+    flesh_slope: f32,
     slope_bound: f32,
     center: Vec3,
     radius: f32,
@@ -113,14 +116,29 @@ impl Field {
     pub fn new(parts: Vec<Part>) -> Self {
         assert!(!parts.is_empty(), "a field needs at least one part");
         let mut field = Self {
+            folds: vec![None; parts.len()],
             parts,
             joint_detail: None,
+            flesh_slope: 1.0,
             slope_bound: 1.0,
             center: Vec3::ZERO,
             radius: 0.0,
         };
         field.measure();
         field
+    }
+
+    /// Replaces the places where bones squeeze flesh against the one before them, in
+    /// posed space. There is one for each part.
+    pub(crate) fn set_folds(&mut self, folds: Vec<Option<Fold>>) {
+        debug_assert_eq!(folds.len(), self.parts.len());
+        self.folds = folds;
+        self.measure();
+    }
+
+    /// Where flesh is squeezed out, for each of the [`parts`](Self::parts).
+    pub fn folds(&self) -> &[Option<Fold>] {
+        &self.folds
     }
 
     /// Replaces the sculpting that spans joints. It works in posed space, after
@@ -154,12 +172,35 @@ impl Field {
 
         let joint_detail = self.joint_detail.as_ref();
         self.center = center;
-        self.radius = reach + swell + max_relief(joint_detail);
-        self.slope_bound = steepest + joint_detail.map_or(0.0, |detail| detail.slope());
+        let rolls = self.fold_height();
+        self.radius = reach + swell + rolls + max_relief(joint_detail);
+        self.flesh_slope = steepest;
+        self.slope_bound = steepest
+            + self.most_from_folds(Fold::slope)
+            + joint_detail.map_or(0.0, |detail| detail.slope());
+    }
+
+    /// The largest sum of `value` that folds can add up to in one place.
+    fn most_from_folds(&self, value: impl Fn(&Fold) -> f32) -> f32 {
+        let around = |fold: &Fold| {
+            let near = self
+                .folds
+                .iter()
+                .flatten()
+                .filter(|other| fold.touches(other));
+            near.map(&value).sum()
+        };
+        self.folds.iter().flatten().map(around).fold(0.0, f32::max)
     }
 
     pub fn distance(&self, p: Vec3) -> Distance {
         let mut total = self.blend(self.parts.iter(), p, 0.0, |_, _| {});
+        total.value -= self
+            .folds
+            .iter()
+            .flatten()
+            .map(|fold| fold.relief(p))
+            .sum::<f32>();
         if let Some(detail) = &self.joint_detail {
             total.value -= detail.relief(p);
         }
@@ -260,6 +301,16 @@ impl Field {
         part.detail = detail;
         self.measure();
         true
+    }
+
+    /// The most that folds push the flesh out in one place.
+    pub fn fold_height(&self) -> f32 {
+        self.most_from_folds(|fold| fold.height)
+    }
+
+    /// The slope away from any [`Fold`], without detail that spans joints.
+    pub fn flesh_slope(&self) -> f32 {
+        self.flesh_slope
     }
 
     /// The slope that [`distance`](Self::distance) reports everywhere.

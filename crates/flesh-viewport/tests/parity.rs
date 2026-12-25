@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flesh_kernel::{CrossSection, Field, Part, Scar, ScarRelief, TaperedCapsule, Vec3};
+use flesh_kernel::{CrossSection, Field, Part, Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3};
 use flesh_viewport::{FIELD_SHADER, Gpu, ScarBuffers, Segment, clawed_arm};
 use wgpu::util::DeviceExt;
 
@@ -32,7 +32,7 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
         compilation_options: Default::default(),
         cache: None,
     });
-    let segments: Vec<Segment> = field.parts().iter().map(Segment::from).collect();
+    let segments = Segment::all(field);
     let input = |contents: &[u8]| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
@@ -117,7 +117,16 @@ fn shader_and_kernel_agree() {
             return;
         }
     };
-    let arm = clawed_arm().0.compile().unwrap();
+    let (armature, joints) = clawed_arm();
+    let arm = armature.compile().unwrap();
+    let elbow = joints.hinges[0];
+    let mut shut = Pose::default();
+    shut.bend(
+        elbow.joint,
+        Quat::from_axis_angle(elbow.axis, elbow.range[1]),
+    );
+    let folded = armature.compile_posed(&shut).unwrap();
+    assert!(folded.folds().iter().any(Option::is_some));
     let mut scars = [Scar::new(0.02), Scar::new(0.012)];
     for i in 0..40 {
         let t = i as f32 / 40.0;
@@ -136,6 +145,7 @@ fn shader_and_kernel_agree() {
     for (mut field, scars) in [
         (arm.clone(), smooth()),
         (tortured(), smooth()),
+        (folded, smooth()),
         (arm, scarred),
     ] {
         let (center, radius) = field.bounding_sphere();

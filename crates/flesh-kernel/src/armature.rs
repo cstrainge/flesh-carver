@@ -2,7 +2,7 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 
 use glam::{Quat, Vec3};
 
-use crate::{CrossSection, Field, Part, TaperedCapsule, capsule::square_front};
+use crate::{CrossSection, Field, Fold, Part, TaperedCapsule, capsule::square_front};
 
 /// A control point: a ball of clay that bones grow out of.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,6 +63,11 @@ const MUSCLE_RISE: f32 = 0.35;
 const MUSCLE_SOFTNESS: f32 = 0.15;
 /// Softness left in a joint that is folded flat, as a fraction.
 const FOLDED_SOFTNESS: f32 = 0.1;
+
+/// How far flesh rises beside the crease of a joint that is folded shut, and how
+/// far from the crease, relative to the thickness of the flesh that meets there.
+const ROLL_HEIGHT: f32 = 0.95;
+const ROLL_WIDTH: f32 = 0.62;
 
 /// Turns a joint partway along a limb into the belly of a muscle.
 #[derive(Clone, Copy)]
@@ -624,8 +629,9 @@ impl Armature {
                 |a: f32, b: f32, length: f32| if length > 0.0 { (b - a) / length } else { 0.0 };
             let before = slope(from.radius, thin, from.position.distance(at.position));
             let after = slope(thin, to.radius, at.position.distance(to.position));
-            // Level at the far ends, to meet the round caps. Level too where the core is thinnest or thickest. Otherwise the harmonic
-            // mean, which never overshoots.
+            // Level at the far ends, to meet the round caps. Level too where the core
+            // is thinnest or thickest. Otherwise the harmonic mean, which never
+            // overshoots.
             let middle = if before * after > 0.0 {
                 2.0 * before * after / (before + after)
             } else {
@@ -778,7 +784,7 @@ impl Armature {
                 detail: None,
                 is_muscle: false,
             };
-            parts.push((0, part));
+            parts.push((0, 0, part));
         }
         for (index, limb) in (1..).zip(&self.limbs) {
             let (_, stretch) = pose.at(index);
@@ -842,7 +848,7 @@ impl Armature {
                 detail: None,
                 is_muscle: false,
             };
-            parts.push((limb.depth, part));
+            parts.push((limb.depth, index, part));
         }
         let at_rest = self.frames(&Pose::default());
         let (relaxed, flexed) = (self.flex(&at_rest), self.flex(&frames));
@@ -863,13 +869,108 @@ impl Armature {
                     is_muscle: true,
                 };
                 // After the limb it lies on, and before whatever comes next.
-                parts.push((limb.depth + 1, part));
+                parts.push((limb.depth + 1, index, part));
             }
         }
-        parts.sort_by_key(|(depth, _)| *depth);
-        Ok(Field::new(
-            parts.into_iter().map(|(_, part)| part).collect(),
-        ))
+        parts.sort_by_key(|(depth, ..)| *depth);
+        let owners: Vec<usize> = parts.iter().map(|(_, owner, _)| *owner).collect();
+        let mut field = Field::new(parts.into_iter().map(|(.., part)| part).collect());
+        let folds = owners.iter().zip(field.parts()).map(|(owner, part)| {
+            let index = Some(*owner).filter(|owner| *owner > 0 && !part.is_muscle)?;
+            self.fold(index, &frames, &owners, field.parts())
+        });
+        let folds = folds.collect();
+        field.set_folds(folds);
+        Ok(field)
+    }
+
+    /// The flesh that is squeezed out where the bone leading to a joint folds
+    /// against the one before it. `owners` tells which joint each part belongs to.
+    fn fold(
+        &self,
+        index: usize,
+        frames: &[(Vec3, Quat)],
+        owners: &[usize],
+        parts: &[Part],
+    ) -> Option<Fold> {
+        let joint = self.limbs[index - 1].parent;
+        // A limb on the side of the body has no fold, whichever way it points.
+        if self.limbs[index - 1].sprout.is_some() || self.sprout_at(joint).is_some() {
+            return None;
+        }
+        let before = self.parent(joint)?;
+        let at = frames[joint].0;
+        let (back, ahead) = (frames[before].0 - at, frames[index].0 - at);
+        let (from, to) = (back.try_normalize()?, ahead.try_normalize()?);
+        // From nothing at a right angle to all of it when the sides lie together.
+        // Folded flat, one side is inside the other and nothing is squeezed.
+        let ease = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let shut = from.dot(to);
+        let squeeze = ease(0.0, 0.75, shut) * (1.0 - ease(0.96, 1.0, shut));
+        if squeeze <= 0.0 {
+            return None;
+        }
+
+        // The bones on each side of the joint, with the muscles that lie on them.
+        let side = |bone: usize| -> Vec<&TaperedCapsule> {
+            let lies_on = |owner: usize| {
+                owner == bone
+                    || owner > 0
+                        && self.limbs[owner - 1]
+                            .muscle
+                            .is_some_and(|muscle| muscle.next == bone)
+            };
+            let near = owners.iter().zip(parts).filter(|(o, _)| lies_on(**o));
+            near.map(|(_, part)| &part.posed).collect()
+        };
+        let (upper, lower) = (side(joint), side(index));
+        let height = |side: &[&TaperedCapsule], p: Vec3| {
+            let heights = side.iter().map(|capsule| capsule.distance(p).value);
+            heights.fold(f32::INFINITY, f32::min)
+        };
+
+        // The crease runs out from the joint to where the two sides stop touching.
+        // It leans toward the thinner one.
+        let axis = from.cross(to).try_normalize()?;
+        let angle = shut.clamp(-1.0, 1.0).acos();
+        let end = back.length().min(ahead.length());
+        let mut way = (from + to).try_normalize()?;
+        let mut reach = 0.0;
+        for _ in 0..3 {
+            reach = 0.0;
+            for _ in 0..24 {
+                let p = at + way * reach;
+                let deep = -height(&upper, p).min(height(&lower, p));
+                if deep < 1e-4 * end || reach >= end {
+                    break;
+                }
+                reach = (reach + deep).min(end);
+            }
+            let (mut low, mut high) = (0.0, angle);
+            for _ in 0..12 {
+                let turn = 0.5 * (low + high);
+                let p = at + Quat::from_axis_angle(axis, turn) * from * reach;
+                if height(&upper, p) < height(&lower, p) {
+                    low = turn;
+                } else {
+                    high = turn;
+                }
+            }
+            way = Quat::from_axis_angle(axis, 0.5 * (low + high)) * from;
+        }
+        let thick = (reach * (0.5 * angle).sin()).min(self.joint(joint).1.radius * 1.6);
+        (reach > 0.0).then(|| Fold {
+            center: at + way * reach * 0.85,
+            // Fades out by the middle of the joint. The outside of the bend is pulled
+            // tight, not squeezed.
+            radius: 0.85 * reach + 0.3 * self.joint(joint).1.radius,
+            normal: axis.cross(way),
+            height: thick * ROLL_HEIGHT * squeeze,
+            width: thick * ROLL_WIDTH,
+        })
     }
 }
 
