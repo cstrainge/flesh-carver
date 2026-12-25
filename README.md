@@ -13,7 +13,7 @@ cargo run --release -p flesh-viewport
 
 Drag on the flesh to scar it. Drag beside it to orbit.
 
-![One scar across an elbow, still whole with the arm opened, at rest and closed](docs/scar.png)
+![Two crossed scars on an elbow, still whole with the arm opened, at rest and closed](docs/scar.png)
 
 | Input | Does |
 | --- | --- |
