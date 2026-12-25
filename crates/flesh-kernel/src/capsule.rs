@@ -121,6 +121,14 @@ impl TaperedCapsule {
         }
     }
 
+    /// Distance to the ball of flesh that the bone starts from.
+    pub fn start_ball(&self, p: Vec3) -> f32 {
+        let q = self.in_frame(p);
+        let away = q.length();
+        let n = if away > 0.0 { q / away } else { Vec3::Z };
+        away - self.surface(0.0, n)
+    }
+
     pub fn coords(&self, p: Vec3) -> Coords {
         let (t, _, n) = self.project(p);
         let tilt = n.y.atan2(n.x.hypot(n.z));
@@ -221,13 +229,18 @@ impl TaperedCapsule {
     /// Position along the bone of the sphere closest to `p`, the distance from
     /// that sphere's center to `p`, and the direction in the bone's frame.
     fn project(&self, p: Vec3) -> (f32, f32, Vec3) {
-        let d = p - self.start;
-        let (x, y, z) = (d.dot(self.side), d.dot(self.axis), d.dot(self.front));
+        let Vec3 { x, y, z } = self.in_frame(p);
         let off_axis = (x * x + z * z).sqrt();
         let t = ((y + off_axis * self.lean) * self.inv_length).clamp(0.0, 1.0);
         let q = Vec3::new(x, y - t * self.length(), z);
         let away = q.length();
         (t, away, if away > 0.0 { q / away } else { Vec3::Z })
+    }
+
+    /// `p` relative to the start of the bone, in the bone's frame.
+    fn in_frame(&self, p: Vec3) -> Vec3 {
+        let d = p - self.start;
+        Vec3::new(d.dot(self.side), d.dot(self.axis), d.dot(self.front))
     }
 
     fn height(&self, p: Vec3) -> f32 {

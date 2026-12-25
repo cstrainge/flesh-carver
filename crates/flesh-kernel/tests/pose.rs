@@ -101,11 +101,18 @@ fn skipping_far_bones_changes_nothing() {
     }
     let field = armature.compile().unwrap();
     for p in grid(&field, 24) {
-        let every_bone = field.parts()[1..]
-            .iter()
-            .fold(field.parts()[0].distance(p), |total, part| {
-                smooth_min(total, part.distance(p), part.softness).distance
-            });
+        let every_bone =
+            field.parts()[1..]
+                .iter()
+                .fold(field.parts()[0].distance(p), |total, part| {
+                    smooth_min(
+                        total,
+                        part.distance(p),
+                        part.softness,
+                        part.posed.start_ball(p),
+                    )
+                    .distance
+                });
         assert_eq!(field.distance(p).value, every_bone.value);
     }
 }

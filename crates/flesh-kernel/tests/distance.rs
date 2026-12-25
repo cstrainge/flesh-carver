@@ -144,22 +144,41 @@ fn section_changes_along_the_bone() {
 }
 
 #[test]
-fn smooth_min_dips_by_a_quarter_of_softness() {
-    let blend = |a, b, softness| {
+fn blend_fills_crooks_and_shares_the_rest() {
+    let blend = |a, b, softness, ball| {
         let distance = |value| Distance { value, slope: 1.0 };
-        smooth_min(distance(a), distance(b), softness)
+        smooth_min(distance(a), distance(b), softness, ball)
     };
-    assert_near(blend(1.0, 1.0, 0.4).distance.value, 0.9, 1e-6);
-    assert_eq!(blend(1.0, 1.4, 0.4).distance.value, 1.0);
-    assert_eq!(blend(3.0, 2.0, 0.0).distance.value, 2.0);
-    assert_eq!(blend(0.3, 0.5, 0.4).distance, blend(0.5, 0.3, 0.4).distance);
+    // Deep in a crook the blend approaches a quarter of the softness.
+    assert_near(blend(1.0, 1.0, 0.4, 1e4).distance.value, 0.9, 1e-4);
+    assert_eq!(blend(1.0, 1.4, 0.4, 9.0).distance.value, 1.0);
+    assert_eq!(blend(3.0, 2.0, 0.0, 9.0).distance.value, 2.0);
+    // On the joint's own ball it adds a fifth of that, to hide seams.
+    assert_near(blend(1.0, 1.0, 0.4, 1.0).distance.value, 0.98, 1e-6);
+    assert_eq!(blend(1.0, 0.9, 0.4, 1.0).distance.value, 0.9);
 
-    assert_eq!(blend(1.0, 1.0, 0.4).share, 0.5);
-    assert_eq!(blend(1.0, 2.0, 0.4).share, 0.0);
-    assert_eq!(blend(2.0, 1.0, 0.4).share, 1.0);
-    // A share is how much the result follows that input.
-    let nudge = blend(0.3, 0.401, 0.4).distance.value - blend(0.3, 0.399, 0.4).distance.value;
-    assert_near(blend(0.3, 0.4, 0.4).share, nudge / 0.002, 1e-3);
+    assert_eq!(blend(1.0, 1.0, 0.4, 1.0).share, 0.5);
+    assert_eq!(blend(1.0, 2.0, 0.4, 1.0).share, 0.0);
+    assert_eq!(blend(2.0, 1.0, 0.4, 1.0).share, 1.0);
+}
+
+#[test]
+fn straight_limb_barely_swells_at_its_joints() {
+    let mut limb = Armature::new("0", Joint::new(Vec3::ZERO, 0.2, 0.3));
+    let mut last = Armature::ROOT;
+    for i in 1..4 {
+        let joint = Joint::new(Vec3::Y * i as f32, 0.2, 0.3);
+        last = limb.grow(last, i.to_string(), joint, Bone::default());
+    }
+    let field = limb.compile().unwrap();
+    for i in 0..=300 {
+        let y = i as f32 / 100.0;
+        let swell = -field.distance(Vec3::new(0.2, y, 0.0)).value;
+        assert!(
+            (-1e-6..=0.3 / 20.0 + 1e-6).contains(&swell),
+            "{swell} at {y}"
+        );
+    }
 }
 
 #[test]

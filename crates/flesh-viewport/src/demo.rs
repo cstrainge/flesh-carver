@@ -52,7 +52,8 @@ pub fn clawed_arm() -> Field {
     let towards = |spread: f32, curl: f32| {
         (ahead * curl.cos() - back_of_hand * curl.sin() + across * spread).normalize()
     };
-    let palm = shaped(1.3, 0.0, 0.25);
+    // Starts out like the end of the forearm, so the wrist has no step.
+    let palm = [shaped(1.4, 0.0, 0.1), shaped(1.2, 0.0, 0.15)];
 
     for (finger, place, length) in [
         ("pinky", -1.5, 0.88),
@@ -66,14 +67,14 @@ pub fn clawed_arm() -> Field {
             wrist,
             name("knuckle"),
             Joint::new(at, 0.020, 0.010),
-            bone(back_of_hand, palm, round),
+            bone(back_of_hand, palm[0], palm[1]),
         );
         at += towards(place * 0.20, 0.25) * 0.085 * length;
         let middle = arm.grow(
             knuckle,
             name("middle"),
             Joint::new(at, 0.0145, 0.008),
-            Bone::default(),
+            bone(back_of_hand, palm[1], round),
         );
         at += towards(place * 0.12, 0.85) * 0.062 * length;
         let last = arm.grow(

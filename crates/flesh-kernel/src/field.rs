@@ -2,7 +2,7 @@ use std::{fmt::Debug, sync::Arc};
 
 use glam::Vec3;
 
-use crate::{Distance, TaperedCapsule, smooth_min};
+use crate::{Blend, Distance, TaperedCapsule, distance::BLEND_SLOPE, smooth_min};
 
 /// Sculpted relief that sits on top of the smooth flesh.
 pub trait Detail: Debug + Send + Sync {
@@ -24,7 +24,8 @@ pub struct Part {
     pub rest: TaperedCapsule,
     /// The bone where it is now.
     pub posed: TaperedCapsule,
-    /// How broadly it melts into the bones before it.
+    /// How broadly it melts into the bones before it, in the crook where it
+    /// leaves its joint.
     pub softness: f32,
     /// Sculpting that belongs to this bone alone, in the space of `rest`. It
     /// stays valid however the bone moves or stretches.
@@ -52,6 +53,12 @@ impl Part {
             value,
             slope: self.slope(),
         }
+    }
+
+    /// Adds this bone to the flesh it grows from.
+    fn melt_into(&self, flesh: Distance, p: Vec3, softness: f32) -> Blend {
+        let ball = self.posed.start_ball(p);
+        smooth_min(flesh, self.distance(p), softness, ball)
     }
 
     fn slope(&self) -> f32 {
@@ -137,7 +144,10 @@ impl Field {
                 c.start().distance(center).max(c.end().distance(center)) + flesh + part.max_relief()
             })
             .fold(0.0, f32::max);
-        let steepest = self.parts.iter().map(Part::slope).fold(1.0, f32::max);
+        let mut steepest = self.parts.iter().map(Part::slope).fold(1.0, f32::max);
+        if self.parts[1..].iter().any(|part| part.softness > 0.0) {
+            steepest *= BLEND_SLOPE;
+        }
 
         let joint_detail = self.joint_detail.as_ref();
         self.center = center;
@@ -183,7 +193,7 @@ impl Field {
             if nearest >= total.value + softness {
                 continue;
             }
-            let blend = smooth_min(total, part.distance(p), softness);
+            let blend = part.melt_into(total, p, softness);
             total = blend.distance;
             joined(part, blend.share);
         }
