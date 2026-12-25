@@ -156,8 +156,8 @@ fn errors_give_line_and_column() {
             "1:22: expected a property path or `layer(...)`, found `\"é\"`",
         ),
         (
-            "creature c { react { é = 1 } }",
-            "1:22: unexpected character `é`",
+            "creature c { react { @ = 1 } }",
+            "1:22: unexpected character `@`",
         ),
         (
             "creature c { react { f(\"é\") 1 } }",
@@ -165,7 +165,7 @@ fn errors_give_line_and_column() {
         ),
         (
             "creature c { react { a = #12345 } }",
-            "1:26: expected a color with six hex digits, such as `#C9B7A8`",
+            "1:26: expected a color with six hex digits, such as `#C9B7A8`, or three, such as `#FFF`",
         ),
         (
             "creature c { react { a = 3px } }",
@@ -291,4 +291,34 @@ creature ghoul : base_biped + trait_emaciated {}";
         errors("trait a : b {}"),
         ["1:9: expected `{`, because a trait cannot inherit, found `:`"]
     );
+}
+
+#[test]
+fn forgiving_spellings() {
+    let source = "creature Chloë {
+  params {
+    a = .5 rand(.2 .. 1.) [0..1]
+    b = 1. [0...5]
+  }
+  materials { skin { tint = #FA3 } }
+}";
+    let parsed = parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    assert_eq!(parsed.tree.text(), source);
+    let Some(Item::Creature(c)) = File::new(&parsed.tree).items().next() else {
+        panic!()
+    };
+    assert_eq!(c.name(), Some("Chloë"));
+
+    let params: Vec<_> = c.params().collect();
+    assert_eq!(params[0].default().unwrap().text(), ".5");
+    assert_eq!(params[0].rand().unwrap().1.text(), "1.");
+    assert_eq!(params[0].bounds().unwrap().1.text(), "1");
+    assert_eq!(params[1].bounds().unwrap().1.text(), ".5");
+
+    let tint = c.materials().next().unwrap().properties().next().unwrap();
+    assert!(matches!(
+        tint.value().unwrap().expr(),
+        Some(Expr::Color(0xFFAA33))
+    ));
 }

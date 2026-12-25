@@ -376,7 +376,17 @@ fn literal(token: Token<'_>) -> Option<Expr<'_>> {
                 degrees: digits.is_some(),
             })
         }
-        Kind::Color => u32::from_str_radix(&text[1..], 16).ok().map(Expr::Color),
+        Kind::Color => {
+            let digits = &text[1..];
+            let value = u32::from_str_radix(digits, 16).ok()?;
+            // `#ABC` is short for `#AABBCC`.
+            let spread = |v: u32| ((v & 0xF00) << 8 | (v & 0xF0) << 4 | v & 0xF) * 0x11;
+            Some(Expr::Color(if digits.len() == 3 {
+                spread(value)
+            } else {
+                value
+            }))
+        }
         Kind::Str => Some(Expr::Str(&text[1..text.len() - 1])),
         Kind::Ident => Some(Expr::Bool(text == "true")),
         _ => None,

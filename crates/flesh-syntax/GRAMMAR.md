@@ -4,9 +4,9 @@ The specification shows the format through two examples in section 7 and has no
 formal grammar. This is the grammar the parser accepts, followed by each place
 where the specification leaves room for more than one reading.
 
-Where the specification gave no answer, the parser usually takes the stricter
-reading. Loosening a rule later keeps every existing file valid. Tightening one
-does not.
+The golden rule is artist simplicity: the artist just wants to make a wicked
+monster. Where a file has one obvious meaning, the parser accepts it. It reports
+an error only where guessing could quietly build the wrong creature.
 
 ## Grammar
 
@@ -22,7 +22,7 @@ section     = "params"    "{" param* "}"
             | "materials" "{" (NAME block)* "}"
             | "anatomy"   "{" (NAME NAME block | scatter)* "}"
             | "react"     "{" (path op expr NL)* "}"
-param       = NAME "=" expr ("[" range "]")? ("rand" "(" range ")")? NL
+param       = NAME "=" expr ("[" range "]")? ("rand" "(" range ")")? NL   (either order)
 block       = "{" property* "}"
 property    = NAME op expr NL
 
@@ -40,9 +40,9 @@ path        = NAME ("." NAME | "[" expr "]" | args)*
 args        = "(" (arg ("," arg)* ","?)? ")"
 arg         = (NAME ":")? expr
 
-NAME        = [A-Za-z_][A-Za-z0-9_]*
-NUMBER      = digits ("." digits)? (("e" | "E") ("+" | "-")? digits)? "deg"?
-COLOR       = "#" and six hex digits
+NAME        = a letter or _, then letters, digits and _
+NUMBER      = (digits ("." digits?)? | "." digits) (("e" | "E") ("+" | "-")? digits)? "deg"?
+COLOR       = "#" and six or three hex digits
 STRING      = '"' and any characters except '"' and a line break '"'
 COMMENT     = "//" to the end of the line
 ```
@@ -63,14 +63,15 @@ nest at most 128 deep.
    but does not say what ends a statement. A line break does, except inside
    `(...)` or `[...]` and straight after a binary operator. Indentation never
    matters. Two statements on one line are an error.
-3. **`0..1`.** A dot belongs to a number only when a digit follows it, so this
-   is a range from 0 to 1. `1.` and `.5` are errors.
+3. **`0..1`.** Two dots are always a range, so this runs from 0 to 1. `.5` and
+   `1.` are numbers.
 4. **Units.** Only `deg` appears. Any other suffix, such as `rad` or `cm`, is an
    error. The tree keeps `42deg` as 42 with a degrees flag and converts nothing.
-5. **Colors.** Only six-digit colors appear. `#RGB` and `#RRGGBBAA` are errors.
+5. **Colors.** Only six-digit colors appear. `#FA3` also works, as short for
+   `#FFAA33`. Eight digits are an error, because nothing says what alpha means.
 6. **Strings.** Only `layer("...")` uses them. There are no escapes, so a
    backslash is an ordinary character.
-7. **Names.** ASCII only. Non-ASCII text is fine in comments and strings.
+7. **Names.** Letters from any language work, so `Chloë` can name a creature.
 
 ### Structure
 
@@ -103,9 +104,9 @@ nest at most 128 deep.
 16. **`at t = 0.25 (side: left)`.** After an override's position, `(` could call
     the value or open the options. It always opens the options. Write
     `(f(x)) (side: left)` to call.
-17. **Bounds and `rand`.** Each is optional, but bounds come first. Defaults and
-    range ends can be any expression. The parser does not check that a default
-    lies within its bounds.
+17. **Bounds and `rand`.** Each is optional, and they may come in either order.
+    Defaults and range ends can be any expression. The parser does not check
+    that a default lies within its bounds.
 18. **`..`.** It works only inside bounds and `rand(...)`. It is not a general
     operator.
 19. **Compound operators.** The examples show only `-=` and `*=`, in `react` and
@@ -161,10 +162,13 @@ creature ghoul : base_biped + trait_emaciated {
 3. `=` replaces the value so far, so the last layer to set a property wins. A
    compound operator adjusts the value so far, so several traits can each
    shrink the same radius. On a list, it applies to every element.
-4. A compound operator on a property that no earlier layer has set is an error,
-   and so is reusing a name for a different type of primitive.
-5. A parameter replaces the inherited one of the same name. Bounds or `rand`
+4. A compound operator on something the creature does not have is skipped with a
+   warning. Any trait can go on any monster, even one without the parts it
+   changes.
+5. Reusing a name for a different type of primitive is an error, since there is
+   no sensible way to merge a `plate` into a `spline`.
+6. A parameter replaces the inherited one of the same name. Bounds or `rand`
    that it leaves out are kept.
-6. Reactions from every layer run, in layer order.
-7. The first name in the list may be a creature or a trait. Every later name
-   must be a trait.
+7. Reactions from every layer run, in layer order.
+8. The list can mix creatures and traits freely. A creature in the list brings
+   everything it inherits.

@@ -33,7 +33,7 @@ fn run(s: &str, pred: impl Fn(char) -> bool) -> usize {
 }
 
 fn is_word(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+    c.is_alphanumeric() || c == '_'
 }
 
 /// Reads one token: its kind, its length in bytes, and what is wrong with it.
@@ -60,6 +60,10 @@ fn next_token(rest: &str, first: char) -> (Kind, usize, Option<String>) {
         );
     }
 
+    if first == '.' && rest[1..].starts_with(|c: char| c.is_ascii_digit()) {
+        return number(rest);
+    }
+
     let punctuation = match first {
         '\n' => Kind::Newline,
         '{' => Kind::LBrace,
@@ -80,7 +84,7 @@ fn next_token(rest: &str, first: char) -> (Kind, usize, Option<String>) {
         '#' => return color(rest),
         c if is_space(c) => return (Kind::Space, run(rest, is_space), None),
         c if c.is_ascii_digit() => return number(rest),
-        c if is_word(c) => return (Kind::Ident, run(rest, is_word), None),
+        c if c.is_alphabetic() || c == '_' => return (Kind::Ident, run(rest, is_word), None),
         c => {
             let message = format!("unexpected character `{}`", c.escape_debug());
             return (Kind::Invalid, c.len_utf8(), Some(message));
@@ -111,10 +115,11 @@ fn string(rest: &str) -> (Kind, usize, Option<String>) {
 fn color(rest: &str) -> (Kind, usize, Option<String>) {
     let len = 1 + run(&rest[1..], is_word);
     let digits = &rest[1..len];
-    if digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if matches!(digits.len(), 3 | 6) && digits.bytes().all(|b| b.is_ascii_hexdigit()) {
         (Kind::Color, len, None)
     } else {
-        let message = "expected a color with six hex digits, such as `#C9B7A8`";
+        let message =
+            "expected a color with six hex digits, such as `#C9B7A8`, or three, such as `#FFF`";
         (Kind::Invalid, len, Some(message.into()))
     }
 }
@@ -122,12 +127,11 @@ fn color(rest: &str) -> (Kind, usize, Option<String>) {
 fn number(rest: &str) -> (Kind, usize, Option<String>) {
     let digits = |s: &str| run(s, |c| c.is_ascii_digit());
     let mut len = digits(rest);
-    // A dot belongs to the number only if a digit follows, so `0..1` is a range.
-    if let Some(fraction) = rest[len..].strip_prefix('.') {
-        match digits(fraction) {
-            0 => {}
-            n => len += 1 + n,
-        }
+    // In `0..1` the dots are a range, not a decimal point.
+    if let Some(fraction) = rest[len..].strip_prefix('.')
+        && !fraction.starts_with('.')
+    {
+        len += 1 + digits(fraction);
     }
     if let Some(exponent) = rest[len..].strip_prefix(['e', 'E']) {
         let sign = usize::from(exponent.starts_with(['+', '-']));

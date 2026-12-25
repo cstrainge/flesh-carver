@@ -373,21 +373,26 @@ impl Parser<'_> {
         self.line_bound = true;
         // A `[` here opens the bounds, not an index into the default.
         self.expr(Postfix::NoIndex)?;
-        if self.peek_in_expr() == Kind::LBracket {
-            self.start(Kind::Bounds);
-            self.range(Kind::RBracket, "`]`")?;
-            self.finish();
-        }
-        if self.at_word("rand") && !self.after_newline {
-            self.start(Kind::Rand);
-            self.bump();
-            if self.peek_in_expr() != Kind::LParen {
-                return self.fail("expected `(` after `rand`");
+        // The bounds and `rand` may come in either order, once each.
+        let (mut bounds, mut rand) = (false, false);
+        loop {
+            if !bounds && self.peek_in_expr() == Kind::LBracket {
+                bounds = true;
+                self.start(Kind::Bounds);
+                self.range(Kind::RBracket, "`]`")?;
+            } else if !rand && !self.after_newline && self.at_word("rand") {
+                rand = true;
+                self.start(Kind::Rand);
+                self.bump();
+                if self.peek_in_expr() != Kind::LParen {
+                    return self.fail("expected `(` after `rand`");
+                }
+                self.range(Kind::RParen, "`)`")?;
+            } else {
+                return self.end_of_line();
             }
-            self.range(Kind::RParen, "`)`")?;
             self.finish();
         }
-        self.end_of_line()
     }
 
     /// The opening bracket, `low .. high`, and the closing bracket.
