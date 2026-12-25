@@ -146,6 +146,9 @@ fn background(uv: vec2f) -> vec3f {
 fn bone_cover(ray: vec3f) -> f32 {
     var cover = 0.0;
     for (var i = 0u; i < arrayLength(&segments); i++) {
+        if segments[i].is_muscle != 0u {
+            continue;
+        }
         let start = segments[i].start - view.eye;
         let bone = segments[i].axis * segments[i].length;
         // Closest approach of the ray and the bone.

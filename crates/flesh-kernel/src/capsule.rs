@@ -42,6 +42,9 @@ pub struct TaperedCapsule {
     /// How far the closest sphere slides along the bone per unit of distance
     /// from it. Zero without taper.
     lean: f32,
+    /// How fast the radius changes at each end, per length of the bone, beyond an
+    /// even taper. Zero unless curved.
+    bend: [f32; 2],
     r0: f32,
     r1: f32,
     sections: [CrossSection; 2],
@@ -70,6 +73,34 @@ impl TaperedCapsule {
         front: Vec3,
         sections: [CrossSection; 2],
     ) -> Self {
+        Self::build(start, end, [r0, r1], front, sections, None)
+    }
+
+    /// Like [`new`](Self::new), but the radius follows a curve that starts and ends
+    /// with the given slopes, in radius per length. Bones that agree on the slope
+    /// where they meet show no ring there.
+    ///
+    /// The distance is measured straight out from the bone. That overestimates on
+    /// steep parts, which the slope bound makes up for.
+    pub fn curved(
+        start: Vec3,
+        end: Vec3,
+        radii: [f32; 2],
+        slopes: [f32; 2],
+        front: Vec3,
+        sections: [CrossSection; 2],
+    ) -> Self {
+        Self::build(start, end, radii, front, sections, Some(slopes))
+    }
+
+    fn build(
+        start: Vec3,
+        end: Vec3,
+        [r0, r1]: [f32; 2],
+        front: Vec3,
+        sections: [CrossSection; 2],
+        slopes: Option<[f32; 2]>,
+    ) -> Self {
         let bone = end - start;
         let length = bone.length();
         let axis = bone.try_normalize().unwrap_or(Vec3::Y);
@@ -84,7 +115,12 @@ impl TaperedCapsule {
                 axis,
                 front,
                 inv_length: 1.0 / length,
-                lean: taper / (1.0 - taper * taper).sqrt(),
+                lean: if slopes.is_some() {
+                    0.0
+                } else {
+                    taper / (1.0 - taper * taper).sqrt()
+                },
+                bend: slopes.map_or([0.0; 2], |slopes| slopes.map(|m| m * length - (r1 - r0))),
                 r0,
                 r1,
                 sections,
@@ -103,6 +139,7 @@ impl TaperedCapsule {
                 front,
                 inv_length: 0.0,
                 lean: 0.0,
+                bend: [0.0; 2],
                 r0: radius,
                 r1: radius,
                 sections: [section; 2],
@@ -111,6 +148,10 @@ impl TaperedCapsule {
         };
         if sections != [CrossSection::ROUND; 2] {
             capsule.slope_bound = capsule.sample_slope() * SLOPE_MARGIN;
+        } else if slopes.is_some() {
+            // Out from the bone the distance has a slope of 1, and along it that of
+            // the radius.
+            capsule.slope_bound = capsule.steepest_radius().hypot(1.0);
         }
         capsule
     }
@@ -175,9 +216,9 @@ impl TaperedCapsule {
 
     /// Steepest slope of the distance outside the surface.
     ///
-    /// Exactly 1 for round sections. For shaped ones it is measured on the
-    /// surface, where the slope peaks, and padded by 5%, so it is a well-tested
-    /// estimate and not a proof.
+    /// Exact for round sections, and 1 if they are not curved. For shaped ones it
+    /// is measured on the surface, where the slope peaks, and padded by 5%, so it
+    /// is a well-tested estimate and not a proof.
     pub fn slope_bound(&self) -> f32 {
         self.slope_bound
     }
@@ -198,6 +239,12 @@ impl TaperedCapsule {
 
     pub fn lean(&self) -> f32 {
         self.lean
+    }
+
+    /// The slopes of a [`curved`](Self::curved) radius at each end, less the even
+    /// taper, for the whole length of the bone.
+    pub fn bend(&self) -> [f32; 2] {
+        self.bend
     }
 
     pub fn radii(&self) -> [f32; 2] {
@@ -222,7 +269,8 @@ impl TaperedCapsule {
         let [a, b] = self.sections;
         let pinch = a.pinch.max(b.pinch);
         let widest = |s: CrossSection| CrossSection { pinch, ..s }.max_reach();
-        let reach = self.r0.max(self.r1) * widest(a).max(widest(b));
+        let bulge = 0.25 * (self.bend[0].max(0.0) + (-self.bend[1]).max(0.0));
+        let reach = (self.r0.max(self.r1) + bulge) * widest(a).max(widest(b));
         let half = 0.5 * self.length();
         (self.start + self.axis * half, half + reach)
     }
@@ -236,7 +284,26 @@ impl TaperedCapsule {
     }
 
     fn radius(&self, t: f32) -> f32 {
-        self.r0 + (self.r1 - self.r0) * t
+        let [b0, b1] = self.bend;
+        let curve = t * (1.0 - t) * (b0 * (1.0 - t) - b1 * t);
+        self.r0 + (self.r1 - self.r0) * t + curve
+    }
+
+    /// The most that the radius changes per unit along the bone.
+    fn steepest_radius(&self) -> f32 {
+        let [b0, b1] = self.bend;
+        let slope = |t: f32| {
+            let curve = b0 * (1.0 - t) * (1.0 - 3.0 * t) - b1 * t * (2.0 - 3.0 * t);
+            ((self.r1 - self.r0 + curve) * self.inv_length).abs()
+        };
+        // The slope is a parabola, so it peaks at an end or at its turning point.
+        let turn = (2.0 * b0 + b1) / (3.0 * (b0 + b1));
+        let turn = if turn.is_finite() {
+            turn.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        slope(0.0).max(slope(1.0)).max(slope(turn))
     }
 
     /// Distance from the bone to its surface at `t` in direction `n`.

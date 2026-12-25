@@ -10,7 +10,7 @@ pub struct Joint {
     pub position: Vec3,
     pub radius: f32,
     /// How broadly the bones that leave this joint melt into the body. Zero is a
-    /// hard crease.
+    /// hard crease. The more a joint folds, the less of it applies.
     pub softness: f32,
 }
 
@@ -49,6 +49,20 @@ impl Default for Bone {
 /// Handle to a joint. Only meaningful for the armature that returned it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JointId(pub(crate) usize);
+
+/// The bulk of a muscled limb is a muscle on each side of a thinner core. All of
+/// these are relative to the limb's radius.
+const CORE: f32 = 0.55;
+/// How thick the muscle and the one behind it are, and how far from the bone.
+const FRONT: [f32; 2] = [0.75, 0.42];
+const BACK: [f32; 2] = [0.66, 0.38];
+/// How far a muscle rises as it doubles in thickness.
+const MUSCLE_RISE: f32 = 0.35;
+/// How broadly a muscle melts into its limb, relative to the limb's radius. Low
+/// enough to leave a groove around it.
+const MUSCLE_SOFTNESS: f32 = 0.15;
+/// Softness left in a joint that is folded flat, as a fraction.
+const FOLDED_SOFTNESS: f32 = 0.1;
 
 /// Turns a joint partway along a limb into the belly of a muscle.
 #[derive(Clone, Copy)]
@@ -174,7 +188,9 @@ impl Armature {
     ///
     /// The belly keeps its place between the joints on either side when one of
     /// them moves. When a pose brings the ends of the muscle closer, the belly
-    /// slides toward its parent, thickens, and rises toward the insertion.
+    /// slides toward its parent, thickens, and rises off the bone. The muscle lies
+    /// on the side of the limb that the insertion bends toward.
+    ///
     /// `bulge` sets how much it thickens: 0 is not at all, 1 keeps its volume,
     /// more exaggerates.
     ///
@@ -353,7 +369,7 @@ impl Armature {
     }
 
     /// Where each joint ends up once the muscles have pulled, and how much thicker
-    /// that makes it.
+    /// that makes each muscle.
     pub(crate) fn flex(&self, frames: &[(Vec3, Quat)]) -> Vec<(Vec3, f32)> {
         let mut flexed: Vec<_> = frames.iter().map(|(at, _)| (*at, 1.0)).collect();
         for (index, limb) in (1..).zip(&self.limbs) {
@@ -362,31 +378,103 @@ impl Armature {
             };
             let at_rest = |i| self.joint(i).1.position;
             let rest = at_rest(muscle.insertion).distance(at_rest(limb.parent));
-            let [origin, belly, next, insertion] =
-                [limb.parent, index, muscle.next, muscle.insertion].map(|i| frames[i].0);
+            let (origin, turn) = frames[limb.parent];
+            let [belly, next, insertion] =
+                [index, muscle.next, muscle.insertion].map(|i| frames[i].0);
             let bone = next - origin;
-            let pull = insertion - origin;
-            let (Some(axis), true) = (bone.try_normalize(), rest > 0.0) else {
+            if bone.length_squared() == 0.0 || rest == 0.0 {
                 continue;
-            };
-            let length = (pull.length() / rest).clamp(0.5, 2.0);
+            }
+            let length = (insertion.distance(origin) / rest).clamp(0.5, 2.0);
             let swell = length.powf(-0.5 * muscle.bulge);
-
             let t = (belly - origin).dot(bone) / bone.length_squared();
             let slide = (t * length).min(t.max(0.9)) - t;
-            // The belly rises by as much as it thickens, so all of the bulge shows
-            // on the side that the insertion is on. That side is undefined on a
-            // straight limb, so fade out on the way there.
-            let side = pull.reject_from_normalized(axis);
-            let lever = insertion.distance(next);
-            let rise = side.normalize_or_zero() * (side.length() / (0.25 * lever)).min(1.0);
-            let lift = if lever > 0.0 { rise } else { Vec3::ZERO };
+            let lift = turn * self.muscle_side(index, muscle) * limb.joint.radius;
             flexed[index] = (
-                belly + bone * slide + lift * limb.joint.radius * (swell - 1.0),
+                belly + bone * slide + lift * MUSCLE_RISE * (swell - 1.0),
                 swell,
             );
         }
         flexed
+    }
+
+    /// Radii and slopes of the bones that a muscle covers, by joint.
+    fn cores(&self) -> Vec<Option<([f32; 2], [f32; 2])>> {
+        let mut cores = vec![None; self.limbs.len() + 1];
+        for (index, limb) in (1..).zip(&self.limbs) {
+            let Some(muscle) = limb.muscle else {
+                continue;
+            };
+            let [from, at, to] = [limb.parent, index, muscle.next].map(|i| self.joint(i).1);
+            let thin = at.radius * CORE;
+            let slope =
+                |a: f32, b: f32, length: f32| if length > 0.0 { (b - a) / length } else { 0.0 };
+            let before = slope(from.radius, thin, from.position.distance(at.position));
+            let after = slope(thin, to.radius, at.position.distance(to.position));
+            // Level at the far ends, to meet the round caps. Level too where the core is thinnest or thickest. Otherwise the harmonic
+            // mean, which never overshoots.
+            let middle = if before * after > 0.0 {
+                2.0 * before * after / (before + after)
+            } else {
+                0.0
+            };
+            cores[index] = Some(([from.radius, thin], [0.0, middle]));
+            cores[muscle.next] = Some(([thin, to.radius], [middle, 0.0]));
+        }
+        cores
+    }
+
+    /// Which side of the limb a muscle lies on, at rest: the one its insertion
+    /// bends toward, or the front of a straight limb.
+    fn muscle_side(&self, belly: usize, muscle: Muscle) -> Vec3 {
+        let limb = &self.limbs[belly - 1];
+        let at = |i| self.joint(i).1.position;
+        let origin = at(limb.parent);
+        let axis = (at(muscle.next) - origin).normalize_or(Vec3::Y);
+        let front = square_front(limb.bone.front, axis);
+        let lever = at(muscle.insertion) - at(muscle.next);
+        let side = lever.normalize_or_zero().reject_from_normalized(axis);
+        // Ease over to the front, so nothing jumps as a limb is pulled straight.
+        (side + front * (0.2 - side.length()).max(0.0)).normalize_or(front)
+    }
+
+    /// The flesh of a muscle and of the one behind it that works against it, each
+    /// from its origin to its belly and on to its far end. They taper into tendons.
+    fn muscle_shapes(
+        &self,
+        belly: usize,
+        muscle: Muscle,
+        frames: &[(Vec3, Quat)],
+        (at, swell): (Vec3, f32),
+    ) -> [TaperedCapsule; 4] {
+        let limb = &self.limbs[belly - 1];
+        let (_, turn) = frames[limb.parent];
+        let front = turn * self.muscle_side(belly, muscle);
+        let lobe = |side: Vec3, middle: Vec3, radius: f32| {
+            let tendon = |joint: usize| {
+                let radius = self.joint(joint).1.radius;
+                (frames[joint].0 + side * radius * 0.45, radius * 0.4)
+            };
+            let (from, from_radius) = tendon(limb.parent);
+            let (to, to_radius) = tendon(muscle.next);
+            let round = [CrossSection::ROUND; 2];
+            let half = |a, b, radii| TaperedCapsule::curved(a, b, radii, [0.0; 2], side, round);
+            [
+                half(from, middle, [from_radius, radius]),
+                half(middle, to, [radius, to_radius]),
+            ]
+        };
+        let r = limb.joint.radius;
+        let [size, depth] = FRONT;
+        let [a, b] = lobe(front, at + front * r * depth, r * size * swell);
+        // The one behind stays on the bone, and is long when the other is short.
+        let [size, depth] = BACK;
+        let [c, d] = lobe(
+            -front,
+            frames[belly].0 - front * r * depth,
+            r * size / swell.sqrt(),
+        );
+        [a, b, c, d]
     }
 
     fn joint(&self, index: usize) -> (&Arc<str>, &Joint) {
@@ -471,59 +559,86 @@ impl Armature {
                 posed: ball,
                 softness: 0.0,
                 detail: None,
+                is_muscle: false,
             }]));
         }
 
         let frames = self.frames(pose);
-        let flexed = self.flex(&frames);
+        let cores = self.cores();
         let mut parts = Vec::with_capacity(self.limbs.len());
         for (index, limb) in (1..).zip(&self.limbs) {
             let (_, stretch) = pose.at(index);
             let (_, parent) = self.joint(limb.parent);
-            let (_, turn) = frames[limb.parent];
-            let ((from, swell0), (to, swell1)) = (flexed[limb.parent], flexed[index]);
+            let (from, turn) = frames[limb.parent];
+            let (to, _) = frames[index];
 
             let thickness = stretch.powf(-0.5 * limb.bone.elasticity);
-            let capsule = |from, to, [thick0, thick1]: [f32; 2], front| {
-                TaperedCapsule::new(
+            let sections = limb.bone.sections;
+            let capsule = |from: Vec3, to, thickness: f32, front| match cores[index] {
+                Some((radii, slopes)) => TaperedCapsule::curved(
                     from,
                     to,
-                    parent.radius * thick0,
-                    limb.joint.radius * thick1,
+                    radii.map(|r| r * thickness),
+                    slopes.map(|m| m * thickness),
                     front,
-                    limb.bone.sections,
-                )
+                    sections,
+                ),
+                None => TaperedCapsule::new(
+                    from,
+                    to,
+                    parent.radius * thickness,
+                    limb.joint.radius * thickness,
+                    front,
+                    sections,
+                ),
             };
             // Settled at rest: a front that runs along the bone picks an arbitrary
             // side, and the pose has to turn that same choice.
-            let rest = capsule(
-                parent.position,
-                limb.joint.position,
-                [1.0; 2],
-                limb.bone.front,
-            );
-            let [_, along, front] = rest.frame();
-            let pulled = from != frames[limb.parent].0 || to != frames[index].0;
-            let posed = if stretch == 1.0 && !pulled {
+            let rest = capsule(parent.position, limb.joint.position, 1.0, limb.bone.front);
+            let [_, _, front] = rest.frame();
+            let posed = if stretch == 1.0 {
                 rest.carried(parent.position, turn, from)
             } else {
-                // A muscle can swing its bones a little. Bring the front along.
-                let along = turn * along;
-                let swing = match (to - from).try_normalize() {
-                    Some(now) if pulled => Quat::from_rotation_arc(along, now),
-                    _ => Quat::IDENTITY,
-                };
-                let thick = [thickness * swell0, thickness * swell1];
-                capsule(from, to, thick, swing * (turn * front))
+                capsule(from, to, thickness, turn * front)
             };
+            // Flesh that is folded together creases instead of melting.
+            let fold = self.parent(limb.parent).map_or(1.0, |before| {
+                let into = (from - frames[before].0).normalize_or_zero();
+                let out = (to - from).normalize_or_zero();
+                (0.5 + 0.5 * into.dot(out)).clamp(0.0, 1.0)
+            });
+            let crease = FOLDED_SOFTNESS + (1.0 - FOLDED_SOFTNESS) * fold.powf(1.5);
             let part = Part {
                 name: limb.name.clone(),
                 rest,
                 posed,
-                softness: parent.softness,
+                softness: parent.softness * crease,
                 detail: None,
+                is_muscle: false,
             };
             parts.push((limb.depth, part));
+        }
+        let at_rest = self.frames(&Pose::default());
+        let (relaxed, flexed) = (self.flex(&at_rest), self.flex(&frames));
+        for (index, limb) in (1..).zip(&self.limbs) {
+            let Some(muscle) = limb.muscle else {
+                continue;
+            };
+            let rest = self.muscle_shapes(index, muscle, &at_rest, relaxed[index]);
+            let posed = self.muscle_shapes(index, muscle, &frames, flexed[index]);
+            let halves = ["front/origin", "front/end", "back/origin", "back/end"];
+            for (half, (rest, posed)) in halves.into_iter().zip(rest.into_iter().zip(posed)) {
+                let part = Part {
+                    name: format!("{}/{half}", limb.name).into(),
+                    rest,
+                    posed,
+                    softness: limb.joint.radius * MUSCLE_SOFTNESS,
+                    detail: None,
+                    is_muscle: true,
+                };
+                // After the limb it lies on, and before whatever comes next.
+                parts.push((limb.depth + 1, part));
+            }
         }
         parts.sort_by_key(|(depth, _)| *depth);
         Ok(Field::new(

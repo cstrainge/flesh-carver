@@ -21,9 +21,10 @@ is on:
 - **Move** (round markers) poses it. Pull the wrist and the elbow and shoulder turn to
   follow. Pull a fingertip and only that finger does.
 
-Muscles follow either way. Stretch to a new elbow and the middle of the muscle comes
-along partway. Close the elbow and the biceps slides up the arm and bunches; open it
-and the biceps pulls long and thin.
+Muscles follow either way. Stretch to a new elbow and the middle of the biceps comes
+along partway. Close the elbow and it slides up the arm and bunches while the triceps
+behind it pulls long; open it and they trade places. The more a joint folds, the more
+its flesh creases instead of melting together.
 
 ![The arm at rest, with its elbow stretched down, opened, and closed with a bulging biceps](docs/muscle.png)
 

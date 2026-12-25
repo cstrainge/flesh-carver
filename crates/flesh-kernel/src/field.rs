@@ -30,6 +30,9 @@ pub struct Part {
     /// Sculpting that belongs to this bone alone, in the space of `rest`. It
     /// stays valid however the bone moves or stretches.
     pub detail: Option<Arc<dyn Detail>>,
+    /// Whether this is a muscle that lies on a bone. Skin slides over it, so it
+    /// has no share in [`Field::weights`].
+    pub is_muscle: bool,
 }
 
 impl Part {
@@ -156,18 +159,29 @@ impl Field {
     }
 
     pub fn distance(&self, p: Vec3) -> Distance {
-        self.fold(p, 0.0, |_, _| {})
+        let mut total = self.blend(self.parts.iter(), p, 0.0, |_, _| {});
+        if let Some(detail) = &self.joint_detail {
+            total.value -= detail.relief(p);
+        }
+        // Skipped bones count too: a step from here may end up next to one.
+        total.slope = self.slope_bound;
+        total
     }
 
     /// Each bone's share of the flesh at `p`, in blend order. Bones without a
-    /// share are left out, and the shares add up to 1.
+    /// share are left out, and the shares add up to 1. Muscles are passed over, as
+    /// if there were only bones.
     ///
     /// `width` widens joints that are crisper than it. Zero gives the shares of
     /// the surface itself. Anything that must stretch smoothly over a joint, such
     /// as a stroke, needs at least twice the bone's radius.
     pub fn weights(&self, p: Vec3, width: f32) -> Vec<(&Part, f32)> {
         let mut weights = Vec::new();
-        self.fold(p, width, |part, share| {
+        let mut bones = self.parts.iter().filter(|part| !part.is_muscle).peekable();
+        if bones.peek().is_none() {
+            return weights;
+        }
+        self.blend(bones, p, width, |part, share| {
             for (_, weight) in &mut weights {
                 *weight *= 1.0 - share;
             }
@@ -178,11 +192,17 @@ impl Field {
     }
 
     /// Blends the bones around `p`, reporting each one's share as it joins.
-    fn fold<'a>(&'a self, p: Vec3, width: f32, mut joined: impl FnMut(&'a Part, f32)) -> Distance {
-        let (first, rest) = self.parts.split_first().expect("checked in new");
+    fn blend<'a>(
+        &self,
+        mut parts: impl Iterator<Item = &'a Part>,
+        p: Vec3,
+        width: f32,
+        mut joined: impl FnMut(&'a Part, f32),
+    ) -> Distance {
+        let first = parts.next().expect("checked by the caller");
         let mut total = first.distance(p);
         joined(first, 1.0);
-        for part in rest {
+        for part in parts {
             let softness = part.softness.max(width);
             // A bone this far beyond the flesh so far cannot change the blend.
             // Comparing with the running result keeps skipping exact. Comparing
@@ -197,11 +217,6 @@ impl Field {
             total = blend.distance;
             joined(part, blend.share);
         }
-        if let Some(detail) = &self.joint_detail {
-            total.value -= detail.relief(p);
-        }
-        // Skipped bones count too: a step from here may end up next to one.
-        total.slope = self.slope_bound;
         total
     }
 

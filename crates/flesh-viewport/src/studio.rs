@@ -547,7 +547,7 @@ mod tests {
     fn over_the_elbow(studio: &mut Studio) -> bool {
         let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         let [x, y] = camera.locate(Vec3::new(-0.06, -0.10, 0.0));
-        stroke(studio, [x - 0.09, y + 0.02], [x + 0.09, y + 0.02])
+        stroke(studio, [x - 0.07, y + 0.035], [x + 0.07, y + 0.035])
     }
 
     #[test]

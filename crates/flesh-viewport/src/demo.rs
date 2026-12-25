@@ -15,7 +15,7 @@ pub fn clawed_arm() -> (Armature, Joints) {
 
     let mut arm = Armature::new(
         "shoulder",
-        Joint::new(Vec3::new(-0.46, 0.22, -0.04), 0.105, 0.05),
+        Joint::new(Vec3::new(-0.46, 0.22, -0.04), 0.086, 0.05),
     );
     let biceps = arm.grow(
         Armature::ROOT,

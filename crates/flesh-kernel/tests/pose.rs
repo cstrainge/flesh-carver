@@ -596,24 +596,22 @@ fn closing_the_elbow_bunches_the_muscle_up() {
     let look = |angle: f32| {
         let pose = elbow_at(elbow, angle);
         let field = arm.compile_posed(&pose).unwrap();
-        let bone = field.part("biceps").unwrap().posed;
+        let bone = field.part("biceps/front/origin").unwrap().posed;
         let at = arm.joints(&pose)[1];
         assert_eq!(at.0, biceps);
-        assert!(at.1.distance(bone.end()) < 1e-6);
-        let next = field.part("elbow").unwrap().posed.start();
+        let next = field.part("biceps/front/end").unwrap().posed.start();
         assert!(next.distance(bone.end()) < 1e-6);
+        // The muscle is drawn around its handle.
+        assert!(at.1.distance(bone.end()) < bone.radii()[1]);
         (at.1, bone.radii()[1])
     };
     let (rest, rest_radius) = look(0.0);
     assert!(rest.distance(Vec3::new(-0.2, 0.0, 0.0)) < 1e-6);
-    assert_near(rest_radius, 0.05, 1e-6);
+    assert_near(rest_radius, 0.0375, 1e-6);
     let (closed, thick) = look(0.9);
     let (open, thin) = look(-1.0);
-    assert!(closed.x < rest.x - 0.01 && closed.y > 0.0 && thick > 0.052);
-    assert!(open.x > rest.x + 0.005 && open.y < 0.0 && thin < 0.049);
-    // The back of the arm stays where it is.
-    assert_near(closed.y - thick, -0.05, 1e-5);
-
+    assert!(closed.x < rest.x - 0.01 && closed.y > 0.0 && thick > rest_radius * 1.04);
+    assert!(open.x > rest.x + 0.005 && open.y < 0.0 && thin < rest_radius * 0.98);
     // It never jumps, not even where the arm is straight or folded flat.
     let mut last = look(-3.0);
     for i in -299..=300 {
@@ -671,4 +669,74 @@ fn a_bunched_up_muscle_can_swing_the_arm() {
     let to = Quat::from_rotation_z(0.5) * at;
     let pose = arm.reach(&bent, ids[1], to, &joints, -Vec3::Z);
     assert!(arm.joints(&pose)[1].1.distance(to) < 1e-3);
+}
+
+#[test]
+fn a_folded_joint_melts_less() {
+    let (arm, [_, elbow, ..]) = muscled();
+    let softness = |angle: f32| {
+        let field = arm.compile_posed(&elbow_at(elbow, angle)).unwrap();
+        field.part("forearm").unwrap().softness
+    };
+    // The arm is modeled with a square elbow, so this straightens it.
+    assert_near(softness(-FRAC_PI_2), 0.03, 1e-5);
+    let mut last = softness(-FRAC_PI_2);
+    for i in 1..=17 {
+        let next = softness(i as f32 * 0.17 - FRAC_PI_2);
+        assert!(next < last);
+        last = next;
+    }
+    assert!(last < 0.004, "{last}");
+}
+
+#[test]
+fn steps_stay_safe_around_muscles() {
+    let (arm, [_, elbow, ..]) = muscled();
+    let directions: Vec<Vec3> = (0..150)
+        .map(|i| {
+            let y = 1.0 - 2.0 * (i as f32 + 0.5) / 150.0;
+            let (sin, cos) = (i as f32 * 2.399_963).sin_cos();
+            let around = (1.0 - y * y).sqrt();
+            Vec3::new(cos * around, y, sin * around)
+        })
+        .collect();
+    for angle in [-1.4, 0.0, 0.9] {
+        let field = arm.compile_posed(&elbow_at(elbow, angle)).unwrap();
+        for p in grid(&field, 24) {
+            let step = field.distance(p).step();
+            for direction in &directions {
+                if step > 0.0 {
+                    let landing = field.distance(p + *direction * step).value;
+                    assert!(landing > -1e-4, "stepped {landing} past the surface");
+                }
+            }
+        }
+        let (center, radius) = field.bounding_sphere();
+        for direction in &directions {
+            assert!(field.distance(center + *direction * radius).value >= -1e-5);
+        }
+        // Skipping a muscle that is far away must not change anything either.
+        for part in field.parts() {
+            let (center, radius) = part.posed.bounding_sphere();
+            for direction in &directions {
+                let p = center + *direction * radius * 1.3;
+                assert!(part.posed.distance(p).value >= 0.3 * radius - 1e-5);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_muscled_limb_has_no_ring_at_its_belly() {
+    let (arm, _) = muscled();
+    let field = arm.compile().unwrap();
+    let [upper, lower] = ["biceps", "elbow"].map(|name| field.part(name).unwrap().posed);
+    let radius = |bone: &TaperedCapsule, t: f32| {
+        let p = bone.start().lerp(bone.end(), t);
+        -bone.distance(p + bone.frame()[2] * 1e-4).value
+    };
+    let step = 0.002;
+    let before = (radius(&upper, 1.0) - radius(&upper, 1.0 - step)) / (upper.length() * step);
+    let after = (radius(&lower, step) - radius(&lower, 0.0)) / (lower.length() * step);
+    assert_near(before, after, 0.02);
 }
