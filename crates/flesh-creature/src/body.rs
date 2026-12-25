@@ -17,7 +17,7 @@ pub(crate) fn is_limb(kind: &str) -> bool {
 }
 
 /// How many bones run from one point to the next.
-fn steps(kind: &str) -> usize {
+pub(crate) fn steps(kind: &str) -> usize {
     if kind == "spline" { STEPS } else { 1 }
 }
 
@@ -28,6 +28,15 @@ pub(crate) fn place(joint: &str) -> Option<(&str, f64)> {
     let (part, point) = (words.next()?, words.next()?.parse::<usize>().ok()?);
     let step = words.next().map_or(Some(0), |step| step.parse().ok())?;
     Some((part, point as f64 + step as f64 / STEPS as f64))
+}
+
+/// The joint that ends a limb's `bone`th bone, counted from its first point.
+pub(crate) fn joint_name(limb: &str, kind: &str, bone: usize) -> String {
+    let steps = steps(kind);
+    match bone % steps {
+        0 => format!("{limb}.{}", bone / steps),
+        step => format!("{limb}.{}.{step}", bone / steps),
+    }
 }
 
 /// The thinnest that flesh gets, in meters, however far a slider goes.

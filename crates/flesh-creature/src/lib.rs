@@ -6,7 +6,8 @@
 //!    `react` section, and grows the result into an armature.
 //!
 //! A [`Document`] is a creature that is open for editing. It turns a dragged
-//! joint into an edit to the file, with undo.
+//! joint into an edit to the file, with undo. Its [`Carving`], the scars and the
+//! pose, is saved in a `.carve` file next to it.
 //!
 //! Loading is forgiving. Anything that makes no sense, or that FleshCarver
 //! cannot draw yet, is left out and explained in a [`Notice`], and the rest of
@@ -35,12 +36,14 @@
 //! ```
 
 mod body;
+mod carving;
 mod document;
 mod layers;
 mod library;
 mod value;
 
 pub use body::{Body, Handle};
+pub use carving::Carving;
 pub use document::{Document, SaveError, Shoot};
 pub use layers::{Creature, Slider};
 pub use library::{Library, LoadError};

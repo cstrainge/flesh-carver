@@ -1,6 +1,7 @@
 use crate::body::{is_limb, parent_place, place};
+use crate::carving::CarveFile;
 use crate::library::creatures;
-use crate::{Body, Handle, Library, LoadError};
+use crate::{Body, Carving, Handle, Library, LoadError, Notice};
 use flesh_kernel::Vec3;
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
@@ -27,6 +28,7 @@ pub struct Document {
     /// Earlier and later versions of the file's text.
     undo: Vec<String>,
     redo: Vec<String>,
+    carve: CarveFile,
 }
 
 /// A new piece of limb, pulled out of the body.
@@ -89,8 +91,9 @@ impl Document {
     pub fn open(path: &Path) -> Result<Self, LoadError> {
         let mut library = Library::default();
         let name = library.open(path)?;
-        library.creature(&name)?;
+        let body = library.creature(&name)?.build();
         Ok(Document {
+            carve: CarveFile::open(path, &body)?,
             saved: library.files[0].1.text(),
             library,
             name,
@@ -128,7 +131,9 @@ impl Document {
         );
         let mut library = Library::default();
         library.add(path.display().to_string(), &source)?;
+        let body = library.creature(&name)?.build();
         Ok(Document {
+            carve: CarveFile::open(path, &body)?,
             library,
             name,
             sliders: Vec::new(),
@@ -142,6 +147,28 @@ impl Document {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The scars and the pose that were saved with the creature when it was opened.
+    pub fn carving(&self) -> &Carving {
+        self.carve.opened()
+    }
+
+    /// What could not be read of the scars and the pose. It stays in their file.
+    pub fn carving_notices(&self) -> &[Notice] {
+        self.carve.notices()
+    }
+
+    /// Saves the scars and the pose next to the creature, unless another program has
+    /// changed them there.
+    pub fn save_carving(&mut self, carving: &Carving) -> Result<(), SaveError> {
+        // Sliders only change what is on the table, so they stay out of the file.
+        let body = self.creature().build();
+        if self.carve.save(carving, &body)? && !self.path.exists() {
+            // Scars on a ball of clay that nothing has been pulled out of.
+            self.save()?;
+        }
+        Ok(())
     }
 
     /// The names of the creature's sliders.
@@ -404,7 +431,10 @@ impl Document {
         }
 
         let creature = self.creature();
-        let taken = |name: &str| creature.parts.iter().any(|p| p.name == name);
+        // Scars of a limb that is gone must not turn up on a new one.
+        let taken = |name: &str| {
+            creature.parts.iter().any(|p| p.name == name) || self.carve.is_missing(name)
+        };
         let name = (1..)
             .map(|i| match i {
                 1 => "limb".to_owned(),
@@ -582,18 +612,23 @@ impl Document {
     /// Writes the file, unless another program has changed it.
     pub fn save(&mut self) -> Result<(), SaveError> {
         let text = self.text();
-        let failed = |error| SaveError::Write(self.path.clone(), error);
-        match fs::read_to_string(&self.path) {
-            Ok(disk) if disk == text => {}
-            Ok(disk) if disk != self.saved => {
-                return Err(SaveError::ChangedOnDisk(self.path.clone()));
-            }
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(error)),
-            _ => write_whole(&self.path, &text).map_err(failed)?,
-        }
-        self.saved = text;
-        Ok(())
+        save_text(&self.path, &mut self.saved, text)
     }
+}
+
+/// Writes a file, unless it no longer holds what was last `saved` there.
+pub(crate) fn save_text(path: &Path, saved: &mut String, text: String) -> Result<(), SaveError> {
+    let failed = |error| SaveError::Write(path.to_owned(), error);
+    match fs::read_to_string(path) {
+        Ok(disk) if disk == text => {}
+        Ok(disk) if disk != *saved => {
+            return Err(SaveError::ChangedOnDisk(path.to_owned()));
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(error)),
+        _ => write_whole(path, &text).map_err(failed)?,
+    }
+    *saved = text;
+    Ok(())
 }
 
 /// Replaces a file in one step, so a crash cannot leave half of it.

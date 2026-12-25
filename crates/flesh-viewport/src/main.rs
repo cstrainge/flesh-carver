@@ -30,6 +30,9 @@ does not exist yet starts out as a ball of clay.
   --bend DEGREES   Close the demo arm's elbow, or open it if negative
   --no-bones       Hide the armature lines
 
+Everything you do to a creature is saved as you do it: its shape in its .flesh file,
+its scars and pose in a .carve file next to it.
+
 In the window: drag a joint by its marker, drag on the flesh to scar it, and
 drag beside it to orbit.
   Tab               Switch between stretching the body (square markers), moving
@@ -37,7 +40,8 @@ drag beside it to orbit.
   Drag while growing     Pull a limb out of the body, or make one longer
   Space while pulling    Leave a joint there and keep pulling
   Scroll, [ and ] while pulling  Thicker or thinner
-  Delete, Backspace      Cut off the joint under the cursor and all beyond it
+  Delete, Backspace      Cut off the joint under the cursor and all beyond it, or
+                    wipe off the scar under it
   Ctrl- or Cmd-drag a square     Stretch to it alone, without the limb beyond it
   Up, Down          Bend the elbow
   Space             Flex the elbow until you press it again
@@ -180,7 +184,7 @@ fn load(options: &Options) -> Result<Studio, Box<dyn Error>> {
     let is_new = !path.exists() && path.extension().is_some_and(|e| e == "flesh");
     let mut document = if is_new {
         eprintln!(
-            "{} is new. It is saved when you pull the first limb out.",
+            "{} is new. It is saved with the first thing you do to it.",
             path.display()
         );
         Document::create(path)?
@@ -195,7 +199,7 @@ fn load(options: &Options) -> Result<Studio, Box<dyn Error>> {
         }
     }
     let body = document.build();
-    for notice in &body.notices {
+    for notice in body.notices.iter().chain(document.carving_notices()) {
         eprintln!("{notice}");
     }
     if let Some(armature) = body.armature {
@@ -581,26 +585,37 @@ impl App {
                 self.drag = Some((button, drag));
                 self.redraw();
             }
-            (ElementState::Released, Some((held, drag))) if held == button => {
-                match drag {
-                    Drag::Joint => {
-                        self.pull();
-                        let saved = self.studio.drop_joint();
-                        self.report(saved);
-                        self.changed = true;
-                    }
-                    Drag::Paint => {
-                        self.studio.release();
-                        self.changed = true;
-                    }
-                    Drag::Orbit | Drag::Pan => {}
-                }
-                self.drag = None;
+            (ElementState::Released, Some((held, _))) if held == button => {
+                self.let_go();
                 self.point();
                 self.redraw();
             }
             _ => {}
         }
+    }
+
+    /// Finishes the drag that is going on, if any, and saves what it did.
+    fn let_go(&mut self) {
+        match self.drag.take() {
+            Some((_, Drag::Joint)) => {
+                self.pull();
+                let saved = self.studio.drop_joint();
+                self.report(saved);
+                self.changed = true;
+            }
+            Some((_, Drag::Paint)) => {
+                let saved = self.studio.release();
+                self.report(saved);
+                self.changed = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// Closes the window, without losing what is still in hand.
+    fn quit(&mut self, events: &ActiveEventLoop) {
+        self.let_go();
+        events.exit();
     }
 
     /// Puts the brush down, if there is flesh under the cursor.
@@ -645,9 +660,14 @@ impl App {
         self.redraw();
     }
 
-    /// Cuts off the joint under the cursor.
+    /// Cuts off the joint under the cursor, or wipes off the scar there.
     fn delete(&mut self) {
         let Some(handle) = self.handle_under_cursor() else {
+            if let Some(screen) = &self.screen {
+                let ray = self.ray(screen, self.cursor);
+                let erased = self.studio.erase(self.camera.eye(), ray);
+                self.report(erased.map(|_| ()));
+            }
             return;
         };
         self.flexing = None;
@@ -677,7 +697,7 @@ impl App {
         let pulling = matches!(self.drag, Some((_, Drag::Joint)));
         let painting = matches!(self.drag, Some((_, Drag::Paint)));
         match key.as_ref() {
-            Key::Named(NamedKey::Escape) => events.exit(),
+            Key::Named(NamedKey::Escape) => self.quit(events),
             Key::Named(NamedKey::Tab) if !pulling => {
                 self.mode = match self.mode {
                     Mode::Stretch => Mode::Move,
@@ -745,7 +765,7 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::CloseRequested => self.quit(events),
             WindowEvent::RedrawRequested => self.draw(events),
             WindowEvent::Resized(size) => {
                 if let Some(screen) = &mut self.screen {

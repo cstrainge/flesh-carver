@@ -26,10 +26,12 @@ pub struct Scar {
 
 /// One bone's say in where a point goes.
 #[derive(Clone, Debug)]
-struct Anchor {
-    bone: Arc<str>,
-    coords: Coords,
-    weight: f32,
+pub struct Anchor {
+    pub bone: Arc<str>,
+    /// Where the bone puts the point.
+    pub coords: Coords,
+    /// How much this bone counts, next to the point's other anchors.
+    pub weight: f32,
 }
 
 impl Scar {
@@ -39,6 +41,20 @@ impl Scar {
             width,
             points: Vec::new(),
         }
+    }
+
+    /// A scar that was painted before, from what [`points`](Self::points) gave.
+    pub fn from_points(width: f32, points: Vec<Vec<Anchor>>) -> Self {
+        Self { width, points }
+    }
+
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
+    /// The bones that hold each point of the scar.
+    pub fn points(&self) -> &[Vec<Anchor>] {
+        &self.points
     }
 
     /// The best distance between points: fine enough to look smooth.

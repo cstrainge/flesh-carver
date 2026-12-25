@@ -26,5 +26,5 @@ pub use distance::{Blend, Distance, smooth_min};
 pub use field::{Detail, Field, Part};
 pub use glam::{Quat, Vec3};
 pub use reach::{Hinge, Joints};
-pub use scar::{Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
+pub use scar::{Anchor, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;

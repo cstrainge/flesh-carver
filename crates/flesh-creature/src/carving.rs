@@ -1,0 +1,562 @@
+//! The `.carve` file next to a creature: its scars and its pose.
+//!
+//! It is written one thing to a line, so that a new scar shows up in a diff as new
+//! lines and nothing else:
+//!
+//! ```text
+//! bone limb (0, 0, 0) (0, 0.4, 0) (0.1, 0.7, 0)
+//! turn limb.1 (0, 0, -35.5)
+//! scar 0.0065
+//!   limb.1 0.8312 92.41 0
+//!   71.5% limb.1 0.9406 92.38 0, 28.5% limb.2 0 92.38 0.0012 tilt -14.2
+//! lift 0.0065
+//!   limb.2 0.2 88.1 0
+//! ```
+//!
+//! - `turn` is a joint and how far it is turned from rest: an axis, as long as the
+//!   angle in degrees.
+//! - `scar` starts a stroke and gives its width. Each line under it is a point: a
+//!   bone, how far along it from 0 to 1, the angle around it from its front in
+//!   degrees, and the height above it. `tilt` is the angle toward the bone's far end,
+//!   for points on its round caps. A point that several bones hold gives the share
+//!   of each.
+//! - `lift` goes on with the same stroke elsewhere, where the brush left the flesh.
+//! - `bone` and `spline` tell where the points of a limb were, as its `points` in the
+//!   creature's file. Bones go by the number of a point, so when the file has gained
+//!   or lost points since, this tells which bone is which.
+//!
+//! What a creature has no limb for stays in the file, and so does any line that
+//! makes no sense.
+
+use crate::body::{is_limb, joint_name, place, steps};
+use crate::document::save_text;
+use crate::{Body, LoadError, Notice, SaveError};
+use flesh_kernel::{Anchor, Coords, Quat, Scar, Vec3};
+use flesh_syntax::{LineCol, Num};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+const HEADER: &str = "// Scars and pose. FleshCarver keeps this file up to date.\n";
+
+/// What was done to a creature on top of shaping it.
+#[derive(Clone, Debug, Default)]
+pub struct Carving {
+    /// How joints are turned from rest, by name, starting from the root.
+    pub turns: Vec<(String, Quat)>,
+    /// One entry per stroke, with a scar for each stretch between lifts.
+    pub strokes: Vec<Vec<Scar>>,
+}
+
+/// A creature's `.carve` file.
+pub(crate) struct CarveFile {
+    path: PathBuf,
+    /// What the file held when it was last read or written.
+    saved: String,
+    opened: Carving,
+    /// What belongs to limbs that the creature does not have.
+    lost: Carving,
+    /// Those limbs, as far as the file tells where their points were.
+    limbs: Limbs,
+    /// Every limb that the file mentions and the creature does not have.
+    missing: BTreeSet<String>,
+    /// Lines that make no sense, and comments.
+    unread: Vec<String>,
+    notices: Vec<Notice>,
+}
+
+type Limbs = BTreeMap<String, Limb>;
+
+/// The points of a limb, relative to where it grows from.
+#[derive(Clone, Debug)]
+struct Limb {
+    kind: String,
+    points: Vec<Vec3>,
+}
+
+impl CarveFile {
+    /// Reads the file that goes with a creature's file, if there is one.
+    pub fn open(creature: &Path, body: &Body) -> Result<Self, LoadError> {
+        let path = creature.with_extension("carve");
+        let file = path.display().to_string();
+        let saved = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(LoadError::Read { file, error }),
+        };
+        let Contents {
+            mut carving,
+            mut limbs,
+            unread,
+            mut notices,
+        } = read(&saved, &file);
+
+        let now = limbs_of(body);
+        let missing: BTreeSet<_> = names(&carving)
+            .filter(|name| !now.contains_key(*name))
+            .map(str::to_owned)
+            .collect();
+        for (name, limb) in &now {
+            if let Some(old) = limbs.get(name)
+                && (old.kind != limb.kind || old.points.len() != limb.points.len())
+                && !Renumbering::new(name, old, limb).apply(&mut carving)
+            {
+                notices.push(Notice {
+                    file: file.clone(),
+                    position: LineCol { line: 1, column: 1 },
+                    message: format!("`{name}` got shorter, so the scars on its end are gone"),
+                });
+            }
+        }
+        limbs.retain(|name, _| missing.contains(name));
+
+        let is_lost = |joint: &str| missing.contains(limb_of(joint));
+        let (lost_turns, turns) = carving.turns.into_iter().partition(|(j, _)| is_lost(j));
+        // A stroke with one foot on the creature stays there.
+        let (lost_strokes, strokes) = carving.strokes.into_iter().partition(|stroke| {
+            let mut anchors = stroke.iter().flat_map(Scar::points).flatten();
+            anchors.all(|anchor| is_lost(&anchor.bone))
+        });
+        Ok(Self {
+            path,
+            saved,
+            opened: Carving { turns, strokes },
+            lost: Carving {
+                turns: lost_turns,
+                strokes: lost_strokes,
+            },
+            limbs,
+            missing,
+            unread,
+            notices,
+        })
+    }
+
+    pub fn opened(&self) -> &Carving {
+        &self.opened
+    }
+
+    pub fn notices(&self) -> &[Notice] {
+        &self.notices
+    }
+
+    /// Whether the file has something for a limb of this name, which the creature
+    /// does not have.
+    pub fn is_missing(&self, limb: &str) -> bool {
+        self.missing.contains(limb)
+    }
+
+    /// Writes the file, unless another program has changed it. Returns false if
+    /// there is no file and nothing to put in one.
+    pub fn save(&mut self, carving: &Carving, body: &Body) -> Result<bool, SaveError> {
+        let text = self.text(carving, body);
+        if text == HEADER && self.saved.is_empty() {
+            return Ok(false);
+        }
+        save_text(&self.path, &mut self.saved, text).map(|()| true)
+    }
+
+    fn text(&self, carving: &Carving, body: &Body) -> String {
+        let mut limbs = limbs_of(body);
+        limbs.extend(self.limbs.clone());
+        let used: BTreeSet<&str> = names(carving).chain(names(&self.lost)).collect();
+        limbs.retain(|name, _| used.contains(&**name));
+
+        let mut text = HEADER.to_owned();
+        for (name, limb) in &limbs {
+            text += &format!("{} {name}", limb.kind);
+            for point in &limb.points {
+                text += &format!(" {}", tuple(*point, 1e4));
+            }
+            text += "\n";
+        }
+        for (joint, turn) in carving.turns.iter().chain(&self.lost.turns) {
+            // Both signs are the same rotation, and one of them is the short way.
+            let turn = if turn.w < 0.0 { -*turn } else { *turn };
+            let turn = tuple(turn.to_scaled_axis() * 1f32.to_degrees(), 1e2);
+            if turn != "(0, 0, 0)" {
+                text += &format!("turn {joint} {turn}\n");
+            }
+        }
+        for stroke in carving.strokes.iter().chain(&self.lost.strokes) {
+            let mut word = "scar";
+            for scar in stroke.iter().filter(|scar| scar.is_visible()) {
+                let _ = writeln!(text, "{word} {}", number(scar.width(), 1e5));
+                word = "lift";
+                for anchors in scar.points() {
+                    let _ = writeln!(text, "  {}", point(anchors));
+                }
+            }
+        }
+        for line in &self.unread {
+            text += line;
+            text += "\n";
+        }
+        text
+    }
+}
+
+/// The limbs of a creature, by name.
+fn limbs_of(body: &Body) -> Limbs {
+    let mut limbs = Limbs::new();
+    for handle in &body.points {
+        let limb = limbs.entry(handle.spline.clone()).or_insert_with(|| Limb {
+            kind: handle.kind.clone(),
+            points: Vec::new(),
+        });
+        limb.points.push(handle.position - handle.offset);
+    }
+    limbs
+}
+
+fn limb_of(joint: &str) -> &str {
+    joint.split('.').next().unwrap_or_default()
+}
+
+/// Every limb that has a scar or a turned joint, as often as it is mentioned.
+fn names(carving: &Carving) -> impl Iterator<Item = &str> {
+    let scars = carving.strokes.iter().flatten();
+    let bones = scars.flat_map(Scar::points).flatten().map(|a| &*a.bone);
+    let joints = carving.turns.iter().map(|(joint, _)| &**joint);
+    joints.chain(bones).map(limb_of)
+}
+
+fn number(x: f32, per_unit: f64) -> Num {
+    Num::from((f64::from(x) * per_unit).round() / per_unit)
+}
+
+fn tuple(v: Vec3, per_unit: f64) -> String {
+    let [x, y, z] = v.to_array().map(|x| number(x, per_unit));
+    format!("({x}, {y}, {z})")
+}
+
+fn point(anchors: &[Anchor]) -> String {
+    let share = |anchor: &Anchor| number(100.0 * anchor.weight, 1e1);
+    // A share too small to write down is too small to see.
+    let kept: Vec<_> = anchors.iter().filter(|a| share(a).value > 0.0).collect();
+    let texts = kept.iter().map(|anchor| {
+        let Coords {
+            t,
+            direction,
+            height,
+        } = anchor.coords;
+        let angle = number(direction.x.atan2(direction.z).to_degrees(), 1e2);
+        // Straight back can come out as either.
+        let angle = if angle.value == -180.0 {
+            Num::from(180.0)
+        } else {
+            angle
+        };
+        let tilt = direction.y.atan2(direction.x.hypot(direction.z));
+        let tilt = number(tilt.to_degrees(), 1e2);
+        let mut text = match kept.len() {
+            1 => String::new(),
+            _ => format!("{}% ", share(anchor)),
+        };
+        let (t, height) = (number(t, 1e4), number(height, 1e5));
+        text += &format!("{} {t} {angle} {height}", anchor.bone);
+        if tilt.value != 0.0 {
+            text += &format!(" tilt {tilt}");
+        }
+        text
+    });
+    texts.collect::<Vec<_>>().join(", ")
+}
+
+struct Contents {
+    carving: Carving,
+    limbs: Limbs,
+    unread: Vec<String>,
+    notices: Vec<Notice>,
+}
+
+/// The width and the points of a scar that is still being read.
+type Stretch = (f32, Vec<Vec<Anchor>>);
+
+fn read(text: &str, file: &str) -> Contents {
+    let mut contents = Contents {
+        carving: Carving::default(),
+        limbs: Limbs::new(),
+        unread: Vec::new(),
+        notices: Vec::new(),
+    };
+    let mut strokes: Vec<Vec<Stretch>> = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line == HEADER.trim_end() {
+            continue;
+        }
+        if read_line(line, &mut contents, &mut strokes).is_none() {
+            if !line.trim_start().starts_with("//") {
+                contents.notices.push(Notice {
+                    file: file.to_owned(),
+                    position: LineCol {
+                        line: i + 1,
+                        column: 1,
+                    },
+                    message: format!("cannot make sense of `{}`", line.trim()),
+                });
+            }
+            contents.unread.push(line.to_owned());
+        }
+    }
+    let strokes = strokes.into_iter().map(|stroke| {
+        let scars = stroke.into_iter();
+        let scars = scars.map(|(width, points)| Scar::from_points(width, points));
+        scars.filter(Scar::is_visible).collect::<Vec<_>>()
+    });
+    contents.carving.strokes = strokes.filter(|stroke| !stroke.is_empty()).collect();
+    contents
+}
+
+fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>>) -> Option<()> {
+    if line.starts_with(char::is_whitespace) {
+        let anchors = line.split(',').map(read_anchor).collect::<Option<_>>()?;
+        strokes.last_mut()?.last_mut()?.1.push(anchors);
+        return Some(());
+    }
+    let (word, rest) = line.trim_end().split_once(' ')?;
+    match word {
+        "scar" | "lift" => {
+            let width = read_number(rest).filter(|width| *width > 0.0)?;
+            if word == "scar" {
+                strokes.push(Vec::new());
+            }
+            strokes.last_mut()?.push((width, Vec::new()));
+        }
+        "turn" => {
+            let (joint, turn) = rest.split_once(' ')?;
+            let [turn] = read_tuples(turn)?[..] else {
+                return None;
+            };
+            let turn = Quat::from_scaled_axis(turn * 1f32.to_radians()).normalize();
+            contents.carving.turns.push((joint.to_owned(), turn));
+        }
+        kind if is_limb(kind) => {
+            let (name, points) = rest.split_once(' ')?;
+            let limb = Limb {
+                kind: kind.to_owned(),
+                points: read_tuples(points)?,
+            };
+            contents.limbs.insert(name.to_owned(), limb);
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// Reads one bone's hold on a point.
+fn read_anchor(text: &str) -> Option<Anchor> {
+    let mut words = text.split_whitespace().peekable();
+    let weight = match words.next_if(|word| word.ends_with('%')) {
+        Some(share) => read_number(share.trim_end_matches('%'))? / 100.0,
+        None => 1.0,
+    };
+    let bone = words.next()?.into();
+    let mut next = || read_number(words.next()?);
+    let (t, angle, height) = (next()?, next()?.to_radians(), next()?);
+    let tilt = match words.next() {
+        Some("tilt") => read_number(words.next()?)?.to_radians(),
+        Some(_) => return None,
+        None => 0.0,
+    };
+    let direction = Vec3::new(
+        angle.sin() * tilt.cos(),
+        tilt.sin(),
+        angle.cos() * tilt.cos(),
+    );
+    let fits = words.next().is_none() && weight > 0.0 && (0.0..=1.0).contains(&t);
+    fits.then_some(Anchor {
+        bone,
+        coords: Coords {
+            t,
+            direction,
+            height,
+        },
+        weight,
+    })
+}
+
+fn read_number(text: &str) -> Option<f32> {
+    text.trim().parse().ok().filter(|x: &f32| x.is_finite())
+}
+
+/// Reads `(1, 2, 3) (4, 5, 6)`.
+fn read_tuples(text: &str) -> Option<Vec<Vec3>> {
+    let tuples = text.trim().strip_suffix(')')?.split(')');
+    let read = |tuple: &str| {
+        let numbers = tuple.trim_start().strip_prefix('(')?.split(',');
+        let numbers = numbers.map(read_number).collect::<Option<Vec<_>>>()?;
+        Some(Vec3::from_array(numbers.try_into().ok()?))
+    };
+    tuples.map(read).collect()
+}
+
+/// Which bone is which on a limb that has gained or lost points.
+///
+/// Places on a limb count its points: 1.5 is halfway from the second to the third.
+struct Renumbering<'a> {
+    name: &'a str,
+    old: &'a Limb,
+    new: &'a Limb,
+    /// Old and new numbers of the points that are still there, in order.
+    pairs: Vec<(usize, usize)>,
+}
+
+impl<'a> Renumbering<'a> {
+    fn new(name: &'a str, old: &'a Limb, new: &'a Limb) -> Self {
+        let pairs = if old.points.len() <= new.points.len() {
+            pair_up(&old.points, &new.points)
+        } else {
+            let pairs = pair_up(&new.points, &old.points);
+            pairs.into_iter().map(|(new, old)| (old, new)).collect()
+        };
+        Self {
+            name,
+            old,
+            new,
+            pairs,
+        }
+    }
+
+    /// Moves scars and turns to the bones and joints as they are now numbered.
+    /// Returns false if some were on a piece that is gone.
+    fn apply(&self, carving: &mut Carving) -> bool {
+        let mut whole = true;
+        for scar in carving.strokes.iter_mut().flatten() {
+            let mut points = scar.points().to_vec();
+            points.retain_mut(|anchors| {
+                let total: f32 = anchors.iter().map(|a| a.weight).sum();
+                anchors.retain_mut(|anchor| {
+                    if limb_of(&anchor.bone) != self.name {
+                        return true;
+                    }
+                    let Some((bone, t)) = self.bone(&anchor.bone, anchor.coords.t) else {
+                        return false;
+                    };
+                    anchor.bone = bone.into();
+                    anchor.coords.t = t;
+                    true
+                });
+                // The same as when a joint is cut off by hand.
+                anchors.iter().map(|a| a.weight).sum::<f32>() > 0.5 * total
+            });
+            whole &= points.len() == scar.points().len();
+            *scar = Scar::from_points(scar.width(), points);
+        }
+        for stroke in &mut carving.strokes {
+            stroke.retain(Scar::is_visible);
+        }
+        carving.strokes.retain(|stroke| !stroke.is_empty());
+
+        // Joints that have become one turn as far as they did together.
+        let mut turns: Vec<(String, Quat)> = Vec::new();
+        for (joint, turn) in std::mem::take(&mut carving.turns) {
+            let joint = if limb_of(&joint) == self.name {
+                match self.joint(&joint) {
+                    Some(joint) => joint,
+                    None => continue,
+                }
+            } else {
+                joint
+            };
+            match turns.iter_mut().find(|(other, _)| *other == joint) {
+                Some((_, before)) => *before = (*before * turn).normalize(),
+                None => turns.push((joint, turn)),
+            }
+        }
+        carving.turns = turns;
+        whole
+    }
+
+    fn bone(&self, bone: &str, t: f32) -> Option<(String, f32)> {
+        let (_, end) = place(bone)?;
+        // The bone that joins the limb to the body has no points of its own.
+        if end == 0.0 {
+            return Some((bone.to_owned(), t));
+        }
+        let start = end - 1.0 / steps(&self.old.kind) as f64;
+        let along = self.carry(start + (end - start) * f64::from(t))?;
+        let steps = steps(&self.new.kind);
+        let along = along * steps as f64;
+        // A place right at a joint is on the cap of one of two bones.
+        let index = if t <= 0.0 {
+            (along + 1e-4).floor() + 1.0
+        } else {
+            (along - 1e-4).ceil()
+        };
+        let last = (self.new.points.len() - 1) * steps;
+        let index = index.clamp(1.0, last.max(1) as f64);
+        let t = (along - (index - 1.0)).clamp(0.0, 1.0);
+        let name = joint_name(self.name, &self.new.kind, index as usize);
+        Some((name, t as f32))
+    }
+
+    fn joint(&self, joint: &str) -> Option<String> {
+        let (_, at) = place(joint)?;
+        // Turning where the limb starts swings all of it, wherever that is now.
+        let at = if at == 0.0 { 0.0 } else { self.carry(at)? };
+        let index = (at * steps(&self.new.kind) as f64).round() as usize;
+        Some(joint_name(self.name, &self.new.kind, index))
+    }
+
+    /// Where a place on the old limb is on the new one: as far between the points
+    /// around it that are still there. `None` if it was beyond them.
+    fn carry(&self, at: f64) -> Option<f64> {
+        const HAIR: f64 = 1e-6;
+        if let [(old, new)] = self.pairs[..] {
+            return ((at - old as f64).abs() < HAIR).then_some(new as f64);
+        }
+        let span = self
+            .pairs
+            .windows(2)
+            .find(|pairs| at >= pairs[0].0 as f64 - HAIR && at <= pairs[1].0 as f64 + HAIR)?;
+        let [(a, to_a), (b, to_b)] = [span[0], span[1]];
+        let old = lengths(&self.old.points[a..=b]);
+        let new = lengths(&self.new.points[to_a..=to_b]);
+        let from_a = (at - a as f64).clamp(0.0, (b - a) as f64);
+        let index = (from_a as usize).min(b - a - 1);
+        let walked = old[index] + (old[index + 1] - old[index]) * (from_a - index as f64);
+        let walked = walked * new[to_b - to_a] / old[b - a];
+        let index = new[1..to_b - to_a].partition_point(|length| *length < walked);
+        let part = (walked - new[index]) / (new[index + 1] - new[index]);
+        Some((to_a + index) as f64 + part.clamp(0.0, 1.0))
+    }
+}
+
+/// How far each point is from the first, along the limb. Never quite the same for
+/// two of them.
+fn lengths(points: &[Vec3]) -> Vec<f64> {
+    let mut lengths = vec![0.0];
+    for pair in points.windows(2) {
+        let step = f64::from(pair[0].distance(pair[1])).max(1e-6);
+        lengths.push(lengths[lengths.len() - 1] + step);
+    }
+    lengths
+}
+
+/// Finds a point in `many` for each of the `few`, in the same order and as close by
+/// as possible.
+fn pair_up(few: &[Vec3], many: &[Vec3]) -> Vec<(usize, usize)> {
+    let spare = many.len() - few.len();
+    // `costs[i][skipped]` is the least for the points from `i` on, when `skipped` of
+    // the many have been passed over before it.
+    let mut costs = vec![vec![0.0f32; spare + 1]; few.len() + 1];
+    let cost = |i: usize, skipped: usize| few[i].distance_squared(many[i + skipped]);
+    for i in (0..few.len()).rev() {
+        for skipped in (0..=spare).rev() {
+            let here = cost(i, skipped) + costs[i + 1][skipped];
+            let later = costs[i].get(skipped + 1).copied().unwrap_or(f32::INFINITY);
+            costs[i][skipped] = here.min(later);
+        }
+    }
+    let mut skipped = 0;
+    (0..few.len())
+        .map(|i| {
+            while skipped < spare && costs[i][skipped + 1] <= costs[i][skipped] {
+                skipped += 1;
+            }
+            (i, i + skipped)
+        })
+        .collect()
+}

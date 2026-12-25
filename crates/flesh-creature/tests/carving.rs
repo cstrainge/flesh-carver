@@ -1,0 +1,250 @@
+//! Scars and poses have to find their bones again, whatever happened to the
+//! creature's file in the meantime.
+
+use flesh_creature::{Carving, Document, SaveError, Shoot};
+use flesh_kernel::{Field, Pose, Quat, Scar, Vec3};
+use std::fs;
+use std::path::PathBuf;
+
+const SPINE: &str = "points = [(0, 0, 0), (0, 0.4, 0), (0.1, 0.8, 0), (0.1, 1.2, 0.1)]";
+
+fn beast(kind: &str, points: &str, arm: &str) -> String {
+    format!(
+        "creature beast {{
+  anatomy {{
+    {kind} spine {{
+      {points}
+      radius = 0.1
+      softness = 0.05
+    }}
+    {arm}
+  }}
+}}
+"
+    )
+}
+
+const ARM: &str = "bone arm {
+      parent = spine.points[1.5]
+      points = [(0, 0, 0), (0.4, 0, 0)]
+      radius = 0.05
+    }";
+
+fn write(folder: &str, text: &str) -> PathBuf {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("carving")
+        .join(folder);
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("beast.flesh");
+    fs::write(&path, text).unwrap();
+    path
+}
+
+fn posed(document: &Document, turns: &[(String, Quat)]) -> Field {
+    let armature = document.build().armature.unwrap();
+    let mut pose = Pose::default();
+    for (joint, turn) in turns {
+        pose.bend(armature.find(joint).unwrap(), *turn);
+    }
+    armature.compile_posed(&pose).unwrap()
+}
+
+/// A scar that runs up the front of the spine, or along the arm.
+fn paint(flesh: &Field, from: Vec3, to: Vec3) -> Vec<Scar> {
+    let mut scar = Scar::new(0.0065);
+    for i in 0..=40 {
+        scar.push(flesh, from.lerp(to, i as f32 / 40.0));
+    }
+    vec![scar]
+}
+
+fn trace(document: &Document) -> Vec<Vec<Vec3>> {
+    let flesh = posed(document, &document.carving().turns);
+    let strokes = document.carving().strokes.iter();
+    strokes
+        .map(|stroke| {
+            let strands = stroke.iter().map(|scar| scar.strand(&flesh));
+            strands
+                .flat_map(|s| s.points().iter().map(|p| p.position).collect::<Vec<_>>())
+                .collect()
+        })
+        .collect()
+}
+
+/// A beast with a scar on its spine and one on its arm, and a turned neck.
+fn scarred(folder: &str, kind: &str) -> PathBuf {
+    let path = write(folder, &beast(kind, SPINE, ARM));
+    let mut document = Document::open(&path).unwrap();
+    let flesh = posed(&document, &[]);
+    let front = Vec3::Z * 0.12;
+    let carving = Carving {
+        turns: vec![("spine.2".into(), Quat::from_rotation_z(0.6))],
+        strokes: vec![
+            paint(
+                &flesh,
+                Vec3::Y * 0.3 + front,
+                Vec3::new(0.1, 1.0, 0.0) + front,
+            ),
+            paint(&flesh, Vec3::new(0.2, 0.6, 0.05), Vec3::new(0.4, 0.6, 0.05)),
+        ],
+    };
+    document.save_carving(&carving).unwrap();
+    path
+}
+
+fn carve(path: &std::path::Path) -> String {
+    fs::read_to_string(path.with_extension("carve")).unwrap()
+}
+
+#[track_caller]
+fn assert_close(a: &[Vec3], b: &[Vec3], by: f32) {
+    assert_eq!(a.len(), b.len());
+    let worst = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| a.distance(*b))
+        .fold(0.0, f32::max);
+    assert!(worst < by, "{worst} apart");
+}
+
+#[test]
+fn saving_again_changes_nothing() {
+    for kind in ["spline", "bone"] {
+        let path = scarred(&format!("again-{kind}"), kind);
+        let text = carve(&path);
+        assert!(text.contains("\nturn spine.2 (0, 0, 34.38)\n"), "{text}");
+        let mut document = Document::open(&path).unwrap();
+        assert_eq!(document.carving_notices(), []);
+        let carving = document.carving().clone();
+        document.save_carving(&carving).unwrap();
+        assert!(carve(&path) == text);
+    }
+}
+
+#[test]
+fn a_point_put_in_between_moves_no_scars() {
+    for kind in ["spline", "bone"] {
+        let path = scarred(&format!("insert-{kind}"), kind);
+        let before = trace(&Document::open(&path).unwrap());
+        // Halfway up the neck, below it, and under the feet. The arm has to be told
+        // where it is now, or it moves by itself.
+        for (points, seat) in [
+            (
+                "points = [(0, 0, 0), (0, 0.4, 0), (0.1, 0.8, 0), (0.1, 1, 0.05), (0.1, 1.2, 0.1)]",
+                "1.5",
+            ),
+            (
+                "points = [(0, 0, 0), (0, 0.2, 0), (0, 0.4, 0), (0.1, 0.8, 0), (0.1, 1.2, 0.1)]",
+                "2.5",
+            ),
+            (
+                "points = [(0, -0.4, 0), (0, 0, 0), (0, 0.4, 0), (0.1, 0.8, 0), (0.1, 1.2, 0.1)]",
+                "2.5",
+            ),
+        ] {
+            let arm = ARM.replace("1.5", seat);
+            fs::write(&path, beast(kind, points, &arm)).unwrap();
+            let mut document = Document::open(&path).unwrap();
+            assert_eq!(document.carving_notices(), []);
+            let after = trace(&document);
+            // The curve itself changes a little when it goes through a new point.
+            for (a, b) in before.iter().zip(&after) {
+                let by = if kind == "bone" { 3e-3 } else { 0.015 };
+                assert_close(a, b, by);
+            }
+            // The new numbers hold from the next save on.
+            let carving = document.carving().clone();
+            document.save_carving(&carving).unwrap();
+            let again = trace(&Document::open(&path).unwrap());
+            for (a, b) in after.iter().zip(&again) {
+                assert_close(a, b, 5e-4);
+            }
+            // Back to how it was, which takes a point out.
+            fs::write(&path, beast(kind, SPINE, ARM)).unwrap();
+            let mut document = Document::open(&path).unwrap();
+            for (a, b) in before.iter().zip(&trace(&document)) {
+                assert_close(a, b, 2e-3);
+            }
+            let carving = document.carving().clone();
+            document.save_carving(&carving).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_shorter_limb_loses_only_the_scars_on_its_end() {
+    let path = scarred("shorter", "bone");
+    let short = "points = [(0, 0, 0), (0, 0.4, 0), (0.1, 0.8, 0)]";
+    let before = trace(&Document::open(&path).unwrap());
+    fs::write(&path, beast("bone", short, ARM)).unwrap();
+    let document = Document::open(&path).unwrap();
+    assert_eq!(document.carving_notices().len(), 1);
+    let after = trace(&document);
+    assert_close(&before[1], &after[1], 5e-4);
+    assert!(after[0].len() > 15 && after[0].len() < before[0].len());
+}
+
+#[test]
+fn scars_of_a_missing_limb_wait_for_it() {
+    let path = scarred("missing", "bone");
+    let whole = carve(&path);
+    let before = trace(&Document::open(&path).unwrap());
+    fs::write(&path, beast("bone", SPINE, "")).unwrap();
+    let mut document = Document::open(&path).unwrap();
+    assert_eq!(document.carving().strokes.len(), 1);
+    let carving = document.carving().clone();
+    document.save_carving(&carving).unwrap();
+    assert!(carve(&path) == whole);
+
+    fs::write(&path, beast("bone", SPINE, ARM)).unwrap();
+    let after = trace(&Document::open(&path).unwrap());
+    assert_close(&before[1], &after[1], 5e-4);
+}
+
+#[test]
+fn a_new_limb_does_not_take_the_scars_of_one_that_is_gone() {
+    let limb = ARM.replace("bone arm", "bone limb");
+    let path = write("reuse", &beast("bone", SPINE, &limb));
+    let mut document = Document::open(&path).unwrap();
+    let flesh = posed(&document, &[]);
+    let scar = paint(&flesh, Vec3::new(0.2, 0.6, 0.05), Vec3::new(0.4, 0.6, 0.05));
+    let carving = Carving {
+        strokes: vec![scar],
+        ..Carving::default()
+    };
+    document.save_carving(&carving).unwrap();
+    fs::write(&path, beast("bone", SPINE, "")).unwrap();
+    let mut document = Document::open(&path).unwrap();
+    let grown = document.grow(&Shoot {
+        from: "spine.1",
+        toward: None,
+        extend: false,
+        base: Vec3::Y * 0.4,
+        tip: Vec3::new(-0.4, 0.4, 0.0),
+        radii: [0.05, 0.04],
+        softness: 0.03,
+    });
+    assert_eq!(grown.as_deref(), Some("limb2.1"));
+}
+
+#[test]
+fn what_makes_no_sense_is_kept() {
+    let path = scarred("nonsense", "bone");
+    let file = path.with_extension("carve");
+    let odd = "// my favorite scar\nglow spine.1 7\n";
+    fs::write(&file, carve(&path) + odd + "scar -3\n  spine.1 nan 0 0\n").unwrap();
+    let mut document = Document::open(&path).unwrap();
+    let notices = document.carving_notices();
+    assert_eq!(notices.len(), 3, "{notices:?}");
+    assert_eq!(document.carving().strokes.len(), 2);
+    let carving = document.carving().clone();
+    document.save_carving(&carving).unwrap();
+    assert!(carve(&path).contains(odd));
+
+    // Another program's work is not overwritten.
+    fs::write(&file, "// all gone\n").unwrap();
+    let saved = document.save_carving(&Carving::default());
+    assert!(matches!(saved, Err(SaveError::ChangedOnDisk(p)) if p == file));
+    assert_eq!(carve(&path), "// all gone\n");
+}

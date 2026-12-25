@@ -51,7 +51,7 @@ its flesh creases instead of melting together.
 | `Tab` | Switch between stretching, moving and growing |
 | `Space` while growing | Leave a joint and keep pulling |
 | Scroll, `[` and `]` while holding a joint | Make it thicker or thinner |
-| `Delete`, `Backspace` | Cut off the joint under the cursor and all beyond it |
+| `Delete`, `Backspace` | Cut off the joint under the cursor and all beyond it, or wipe off the scar there |
 | Ctrl-drag or Cmd-drag a square marker | Stretch to it alone, leaving the rest of the limb where it is |
 | Up, Down | Bend the elbow |
 | Space | Flex the elbow until you press it again |
@@ -63,11 +63,17 @@ its flesh creases instead of melting together.
 | `B` | Hide the bones, so every drag on the flesh scars it |
 | `R`, `Esc` | Reset the camera, quit |
 
-Scars and poses are not saved yet. The arm is a demo, hardcoded in
-`crates/flesh-viewport/src/demo.rs`.
+There is no save button. Everything you do to a creature is on disk as soon as you let
+go of the mouse, and undo takes it back there too. Its shape goes in its `.flesh` file.
+Its scars and its pose go in a `.carve` file of the same name next to it, so keep the
+two together. Undo goes back to how the creature was when you opened it; to get rid of
+an older scar, point at it and press `Delete`.
 
-To open a creature, name its file. Stretching, growing and
-cutting save the file as soon as you let go, so take a copy of the example. `--set` moves one of its sliders:
+The arm you get without a file is a demo, hardcoded in
+`crates/flesh-viewport/src/demo.rs`. Nothing you do to it is saved.
+
+To open a creature, name its file. Take a copy of the example, because working on it
+changes it. `--set` moves one of its sliders:
 
 ```sh
 cp crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh stalker.flesh
@@ -93,7 +99,8 @@ On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 - `flesh-syntax`: reads `.flesh` files and saves edits back. `GRAMMAR.md` describes
   the format.
 - `flesh-creature`: layers bases and traits, works out sliders, grows the result
-  into an armature, and saves changes made by hand back to the file.
+  into an armature, and saves changes made by hand back to the file. It also reads and
+  writes scars and poses; `src/carving.rs` describes the `.carve` format.
 - `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
 - `flesh-viewport`: the wgpu window and its sphere-tracing shader.
 

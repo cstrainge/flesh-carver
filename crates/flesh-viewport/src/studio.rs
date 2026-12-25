@@ -1,4 +1,4 @@
-use flesh_creature::{Document, SaveError, Shoot};
+use flesh_creature::{Carving, Document, SaveError, Shoot};
 use flesh_kernel::{
     Armature, Bone, CrossSection, Field, Follow, Hinge, Joint, JointId, Joints, Pose, Quat, Scar,
     ScarRelief, Strand, Vec3,
@@ -37,6 +37,15 @@ enum Change {
     /// Something was cut off, and its pose and scars went with it.
     Cut(Body, Pose, Vec<Vec<Scar>>),
     Pose(Pose),
+    /// A scar was wiped off.
+    Scars(Vec<Vec<Scar>>),
+}
+
+impl Change {
+    /// Whether the creature's own file changed too.
+    fn reshapes(&self) -> bool {
+        matches!(self, Change::Shape(_) | Change::Cut(..))
+    }
 }
 
 /// A body and what is known about its joints.
@@ -116,6 +125,8 @@ pub struct Studio {
     /// One entry per stroke. A stroke that slips off the flesh and lands
     /// elsewhere leaves several scars.
     strokes: Vec<Vec<Scar>>,
+    /// How many strokes the creature came with. Undo stops there.
+    opened: usize,
     /// What each pull on a joint replaced, with the number of strokes there were by
     /// then.
     changes: Vec<(usize, Change)>,
@@ -151,6 +162,7 @@ impl Studio {
             pose: Pose::default(),
             flesh,
             strokes: Vec::new(),
+            opened: 0,
             changes: Vec::new(),
             undone: Vec::new(),
             handles: Vec::new(),
@@ -164,16 +176,40 @@ impl Studio {
         studio
     }
 
-    /// Puts a creature from a file on the table. Moving its joints changes the
-    /// file. Returns `None` if it has nothing to draw.
+    /// Puts a creature from a file on the table, with its scars and in its pose.
+    /// Whatever is done to it is saved right away. Returns `None` if it has nothing to draw.
     pub fn open(document: Document) -> Option<Self> {
         let body = document.build();
         let points = own_points(&body);
         let mut studio = Self::new(body.armature?, Joints::default());
         studio.points = points;
-        studio.handles = studio.find_handles(&Pose::default());
+        let carving = document.carving();
+        for (joint, turn) in &carving.turns {
+            if let Some(joint) = studio.armature.find(joint) {
+                studio.pose.bend(joint, *turn);
+            }
+        }
+        studio.strokes = carving.strokes.clone();
+        studio.opened = studio.strokes.len();
         studio.document = Some(document);
+        studio.repose();
         Some(studio)
+    }
+
+    /// Saves the scars and the pose, if the creature has a file.
+    fn save_carving(&mut self) -> Result<(), SaveError> {
+        let Some(document) = &mut self.document else {
+            return Ok(());
+        };
+        let joints = self.armature.joints(&self.pose).into_iter();
+        let turns = joints.map(|(joint, _)| {
+            let name = self.armature.name(joint).to_owned();
+            (name, self.pose.rotation(joint))
+        });
+        document.save_carving(&Carving {
+            turns: turns.filter(|(_, turn)| *turn != Quat::IDENTITY).collect(),
+            strokes: self.strokes.clone(),
+        })
     }
 
     /// The creature in its current pose, without scars.
@@ -427,6 +463,8 @@ impl Studio {
             };
             self.changes.push((self.strokes.len(), change));
             self.undone.clear();
+            // A new shape goes there too: it tells which bones the scars are on.
+            saved = saved.and(self.save_carving());
         } else if grab.moved {
             // It ended up back where it was.
             self.pose = grab.pose;
@@ -500,7 +538,35 @@ impl Studio {
             scar.prune(&flesh);
         }
         self.repose();
-        saved.map(|()| true)
+        saved.and(self.save_carving()).map(|()| true)
+    }
+
+    /// Wipes off the scar under a ray. Returns false if there is none.
+    pub fn erase(&mut self, origin: Vec3, ray: Vec3) -> Result<bool, SaveError> {
+        let Some(hit) = self.flesh.raycast(origin, ray) else {
+            return Ok(false);
+        };
+        let away = |strands: &Vec<Strand>| {
+            let points = strands.iter().flat_map(Strand::points);
+            points
+                .map(|point| point.position.distance(hit) / point.width)
+                .fold(f32::INFINITY, f32::min)
+        };
+        let nearest = self.strands.iter().map(away).enumerate();
+        let Some((stroke, _)) = nearest
+            .filter(|(_, away)| *away < 2.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+        else {
+            return Ok(false);
+        };
+        let change = Change::Scars(self.strokes.clone());
+        self.changes.push((self.strokes.len(), change));
+        self.undone.clear();
+        // Its place stays, because undo goes by the number of strokes.
+        self.strokes[stroke].clear();
+        self.strands[stroke].clear();
+        self.settle();
+        self.save_carving().map(|()| true)
     }
 
     fn hinge(&self) -> Option<Hinge> {
@@ -594,8 +660,9 @@ impl Studio {
         }
     }
 
-    /// Finishes the stroke. One that never left its first spot leaves no scar.
-    pub fn release(&mut self) {
+    /// Finishes the stroke, and saves it if the creature has a file. One that never
+    /// left its first spot leaves no scar.
+    pub fn release(&mut self) -> Result<(), SaveError> {
         self.lift();
         if let Some(stroke) = self.strokes.last_mut() {
             stroke.retain(Scar::is_visible);
@@ -607,32 +674,39 @@ impl Studio {
         }
         self.strands = self.strokes.iter().map(|s| self.trace(s)).collect();
         self.settle();
+        self.save_carving()
     }
 
-    /// Takes back the latest scar or pull on a joint. A stretch also goes back in
-    /// the creature's file, and stands even if saving that fails.
+    /// Takes back the latest scar or pull on a joint since the creature was opened,
+    /// also in its files. It stands even if saving fails.
     pub fn undo(&mut self) -> Result<(), SaveError> {
         // A pull with as many strokes before it as there are now came last.
         let strokes = self.strokes.len();
+        let mut saved = Ok(());
         if let Some((_, before)) = self.changes.pop_if(|(then, _)| *then == strokes) {
-            let reshaped = !matches!(before, Change::Pose(_));
+            let reshaped = before.reshapes();
             let after = self.swap(before);
             self.undone.push(Edit::Change(after));
             if let Some(document) = &mut self.document
                 && reshaped
             {
-                document.undo()?;
+                saved = document.undo().map(|_| ());
             }
-        } else if let Some(stroke) = self.strokes.pop() {
+        } else if strokes > self.opened
+            && let Some(stroke) = self.strokes.pop()
+        {
             self.undone.push(Edit::Stroke(stroke));
             self.strands.pop();
             self.settle();
+        } else {
+            return Ok(());
         }
-        Ok(())
+        saved.and(self.save_carving())
     }
 
     /// Repeats what was undone last, like [`undo`](Self::undo).
     pub fn redo(&mut self) -> Result<(), SaveError> {
+        let mut saved = Ok(());
         match self.undone.pop() {
             Some(Edit::Stroke(stroke)) => {
                 self.strands.push(self.trace(&stroke));
@@ -640,18 +714,18 @@ impl Studio {
                 self.settle();
             }
             Some(Edit::Change(after)) => {
-                let reshaped = !matches!(after, Change::Pose(_));
+                let reshaped = after.reshapes();
                 let before = self.swap(after);
                 self.changes.push((self.strokes.len(), before));
                 if let Some(document) = &mut self.document
                     && reshaped
                 {
-                    document.redo()?;
+                    saved = document.redo().map(|_| ());
                 }
             }
-            None => {}
+            None => return Ok(()),
         }
-        Ok(())
+        saved.and(self.save_carving())
     }
 
     /// Puts back an earlier or later body or pose, and returns the current one.
@@ -673,6 +747,7 @@ impl Studio {
                 )
             }
             Change::Pose(pose) => Change::Pose(std::mem::replace(&mut self.pose, pose)),
+            Change::Scars(strokes) => Change::Scars(std::mem::replace(&mut self.strokes, strokes)),
         };
         self.repose();
         replaced
@@ -939,7 +1014,7 @@ mod tests {
         for i in 1..=100 {
             studio.drag(camera.eye(), ray(i as f32 / 100.0));
         }
-        studio.release();
+        studio.release().unwrap();
         true
     }
 
@@ -993,7 +1068,7 @@ mod tests {
         let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         let [x, y] = camera.locate(Vec3::new(-0.06, -0.10, 0.0));
         assert!(studio.press(camera.eye(), camera.ray(x, y)));
-        studio.release();
+        studio.release().unwrap();
         assert!(studio.scars().points().is_empty());
         assert!(studio.strokes.is_empty());
     }
@@ -1101,9 +1176,8 @@ mod tests {
 
     #[test]
     fn moving_a_point_of_a_creature_changes_its_file() {
-        let path = std::env::temp_dir().join(format!("studio-{}.flesh", std::process::id()));
-        let source = include_str!("../../flesh-syntax/tests/fixtures/gaunt_stalker.flesh");
-        std::fs::write(&path, source).unwrap();
+        let source = STALKER;
+        let path = file("moving", source);
         let read = || std::fs::read_to_string(&path).unwrap();
         let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
         assert!(studio.handles().len() < studio.armature.joints(&Pose::default()).len());
@@ -1121,7 +1195,7 @@ mod tests {
             assert!(a.position.distance(b.position) < 1e-5);
         }
 
-        // A pose is not part of the body, so the file stays as it is.
+        // A pose is not part of the body, so that file stays as it is.
         let top = studio
             .armature
             .name(*studio.points.last().unwrap())
@@ -1145,7 +1219,7 @@ mod tests {
         assert!(look(&studio) == before && read() == source);
         studio.redo().unwrap();
         assert!(look(&studio) == after && read() == edited);
-        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     fn over_the_middle(studio: &mut Studio) -> bool {
@@ -1224,7 +1298,7 @@ mod tests {
             let [x, y] = mix(i as f32 / 100.0);
             studio.drag(camera.eye(), camera.ray(x, y));
         }
-        studio.release();
+        studio.release().unwrap();
         assert!(studio.scars().points().len() > 5);
         history.push(everything(&studio));
         assert!(studio.delete(handle(&studio, "limb1.2")).unwrap());
@@ -1284,8 +1358,7 @@ mod tests {
 
     #[test]
     fn a_ball_grows_into_a_saved_monster() {
-        let path = std::env::temp_dir().join(format!("ball-{}.flesh", std::process::id()));
-        let _ = std::fs::remove_file(&path);
+        let path = file("monster", "");
         let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
         let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         camera.zoom(-1.3);
@@ -1312,6 +1385,7 @@ mod tests {
         tow(&mut studio, elbow, [0.1, -0.2], &camera);
         studio.drop_joint().unwrap();
         swing(&mut studio, "limb2.2", [-0.02, 0.05]);
+        assert_same(&studio, &reopen(&path));
         let hand = studio.handles()[handle(&studio, "limb2.2")].position;
         let before = look(&studio);
         let head = handle(&studio, "limb.2");
@@ -1338,6 +1412,132 @@ mod tests {
         assert!(!before.1.as_ref().unwrap().is_empty());
         studio.undo().unwrap();
         assert!(look(&studio) == before);
-        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// A creature's file in a folder of its own.
+    fn file(name: &str, source: &str) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("studio-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("beast.flesh");
+        if !source.is_empty() {
+            std::fs::write(&path, source).unwrap();
+        }
+        path
+    }
+
+    fn reopen(path: &std::path::Path) -> Studio {
+        let document = Document::open(path).unwrap();
+        assert_eq!(document.carving_notices(), []);
+        Studio::open(document).unwrap()
+    }
+
+    /// Closing and opening the creature must not change how it looks.
+    #[track_caller]
+    fn assert_same(a: &Studio, b: &Studio) {
+        assert_eq!(a.handles().len(), b.handles().len());
+        for (a, b) in a.handles().iter().zip(b.handles()) {
+            let apart = a.position.distance(b.position);
+            assert!(apart < 5e-4, "joints {apart} apart");
+        }
+        let [a, b] = [a, b].map(|studio| studio.scars().points());
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(b) {
+            let apart = a.position.distance(b.position);
+            assert!(apart < 5e-4, "scars {apart} apart");
+            assert!((a.width - b.width).abs() < 1e-5);
+        }
+    }
+
+    const STALKER: &str = include_str!("../../flesh-syntax/tests/fixtures/gaunt_stalker.flesh");
+
+    #[test]
+    fn scars_and_poses_are_there_after_reopening() {
+        let path = file("reopen", STALKER);
+        let carve = path.with_extension("carve");
+        let read = || std::fs::read_to_string(&carve).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert!(!carve.exists());
+        assert!(over_the_middle(&mut studio));
+        assert!(studio.scars().points().len() > 5);
+        let scarred = read();
+        assert_same(&studio, &reopen(&path));
+        let top = studio
+            .armature
+            .name(*studio.points.last().unwrap())
+            .to_owned();
+        swing(&mut studio, &top, [0.12, -0.05]);
+        let posed = read();
+        // A pose is new lines, and leaves the scars alone.
+        let kept: Vec<_> = posed.lines().filter(|l| !l.starts_with("turn ")).collect();
+        assert_eq!(kept, scarred.lines().collect::<Vec<_>>());
+        assert!(posed != scarred);
+        assert_same(&studio, &reopen(&path));
+        let middle = studio.armature.name(studio.points[1]).to_owned();
+        haul(&mut studio, &middle, [0.06, 0.02], Follow::Limb);
+        assert_same(&studio, &reopen(&path));
+
+        // Every step back and forth is saved as well.
+        studio.undo().unwrap();
+        assert_eq!(read(), posed);
+        studio.undo().unwrap();
+        assert_eq!(read(), scarred);
+        studio.undo().unwrap();
+        assert!(reopen(&path).scars().points().is_empty());
+        for _ in 0..3 {
+            studio.redo().unwrap();
+        }
+        assert_same(&studio, &reopen(&path));
+
+        // Undo does not reach what was there on opening, and writes nothing new.
+        let last = read();
+        let mut studio = reopen(&path);
+        let opened = everything(&studio);
+        studio.undo().unwrap();
+        assert!(everything(&studio) == opened);
+        assert!(over_the_middle(&mut studio));
+        assert!(read().starts_with(&last));
+        studio.undo().unwrap();
+        studio.undo().unwrap();
+        assert!(everything(&studio) == opened && read() == last);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_scar_from_another_day_can_be_wiped_off() {
+        let path = file("erase", STALKER);
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert!(over_the_middle(&mut studio));
+        let mut studio = reopen(&path);
+        let before = everything(&studio);
+        let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        let scar = studio.scars().points()[3].position;
+        let ray = (scar - camera.eye()).normalize();
+        let [_, up, _] = camera.axes();
+        assert!(!studio.erase(camera.eye(), up).unwrap());
+        assert!(studio.erase(camera.eye(), ray).unwrap());
+        assert!(!studio.erase(camera.eye(), ray).unwrap());
+        assert!(studio.scars().points().is_empty());
+        assert!(reopen(&path).scars().points().is_empty());
+        studio.undo().unwrap();
+        assert!(everything(&studio) == before);
+        assert_same(&studio, &reopen(&path));
+        studio.redo().unwrap();
+        assert!(reopen(&path).scars().points().is_empty());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_scar_on_a_new_ball_saves_the_ball_too() {
+        let path = file("ball", "");
+        let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
+        // Looking is not doing.
+        studio.undo().unwrap();
+        assert!(!path.exists() && !path.with_extension("carve").exists());
+        assert!(stroke(&mut studio, [-0.1, 0.0], [0.1, 0.05]));
+        assert!(studio.scars().points().len() > 5);
+        assert_same(&studio, &reopen(&path));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }
