@@ -1,6 +1,6 @@
 //! Behaviour the specification's examples do not reach.
 
-use flesh_syntax::ast::{BinaryOp, Expr, File, Item};
+use flesh_syntax::ast::{AssignOp, BinaryOp, Expr, File, Item};
 use flesh_syntax::{Element, Kind, Node, parse};
 
 /// Parses `value` as a property and renders its structure with full brackets.
@@ -183,7 +183,10 @@ fn errors_give_line_and_column() {
             "creature c {\n  params {\n",
             "3:1: expected `}` to close the block opened at 2:10, found the end of the file",
         ),
-        ("}", "1:1: expected `creature` or `scatter`, found `}`"),
+        (
+            "}",
+            "1:1: expected `creature`, `trait` or `scatter`, found `}`",
+        ),
         (
             "scatter s on a { params(u) {} }",
             "1:25: expected `t`, found `u`",
@@ -240,4 +243,52 @@ fn empty_and_marked_files() {
     for source in ["", "\n\n", "// nothing\n", "\u{feff}creature c {}"] {
         assert_eq!(errors(source), [""; 0]);
     }
+}
+
+#[test]
+fn traits_and_inherited_tweaks() {
+    let source = "trait trait_emaciated {
+  params { starvation = 0.9 [0 .. 1] }
+  materials { pale_skin { roughness += 0.1 } }
+  anatomy {
+    spline spine { radius *= 0.8 }
+    scatter teeth on jaw { trauma /= 2\n params(t) { wear -= t } }
+  }
+}
+creature ghoul : base_biped + trait_emaciated {}";
+    let parsed = parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    assert_eq!(parsed.tree.text(), source);
+    let items: Vec<_> = File::new(&parsed.tree).items().collect();
+    let [Item::Trait(emaciated), Item::Creature(ghoul)] = items[..] else {
+        panic!("{items:?}")
+    };
+    assert_eq!(emaciated.name(), Some("trait_emaciated"));
+    assert_eq!(emaciated.params().count(), 1);
+    assert_eq!(ghoul.bases().count(), 2);
+
+    let skin = emaciated
+        .materials()
+        .next()
+        .unwrap()
+        .properties()
+        .next()
+        .unwrap();
+    assert_eq!(skin.op(), Some(AssignOp::Add));
+    let radius = emaciated
+        .primitives()
+        .next()
+        .unwrap()
+        .properties()
+        .next()
+        .unwrap();
+    assert_eq!(radius.op(), Some(AssignOp::Mul));
+    let teeth = emaciated.scatters().next().unwrap();
+    assert_eq!(teeth.properties().next().unwrap().op(), Some(AssignOp::Div));
+    assert_eq!(teeth.params().next().unwrap().op(), Some(AssignOp::Sub));
+
+    assert_eq!(
+        errors("trait a : b {}"),
+        ["1:9: expected `{`, because a trait cannot inherit, found `:`"]
+    );
 }

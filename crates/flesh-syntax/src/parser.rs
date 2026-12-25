@@ -267,6 +267,11 @@ impl Parser<'_> {
     }
 }
 
+fn is_assign_op(kind: Kind) -> bool {
+    use Kind::*;
+    matches!(kind, Eq | PlusEq | MinusEq | StarEq | SlashEq)
+}
+
 /// Files, sections and statements.
 impl Parser<'_> {
     fn file(&mut self) {
@@ -276,16 +281,20 @@ impl Parser<'_> {
         while self.peek() != Kind::Eof {
             if self.at_word("creature") {
                 self.statement(Kind::Creature, Self::creature);
+            } else if self.at_word("trait") {
+                self.statement(Kind::Trait, Self::trait_);
             } else if self.at_word("scatter") {
                 self.statement(Kind::Scatter, Self::scatter);
             } else if self.peek() == Kind::RBrace {
                 // Recovery never crosses a `}`, so a stray one is eaten here.
-                let _ = self.fail::<()>("expected `creature` or `scatter`");
+                let _ = self.fail::<()>("expected `creature`, `trait` or `scatter`");
                 self.start(Kind::Error);
                 self.bump();
                 self.finish();
             } else {
-                self.statement(Kind::Error, |p| p.fail("expected `creature` or `scatter`"));
+                self.statement(Kind::Error, |p| {
+                    p.fail("expected `creature`, `trait` or `scatter`")
+                });
             }
         }
         self.flush_trivia();
@@ -303,6 +312,20 @@ impl Parser<'_> {
             }
             self.finish();
         }
+        self.sections()
+    }
+
+    /// A trait has a creature's body but cannot inherit.
+    fn trait_(&mut self) -> Result {
+        self.bump();
+        self.expect(Kind::Ident, "a trait name")?;
+        if self.peek() == Kind::Colon {
+            return self.fail("expected `{`, because a trait cannot inherit");
+        }
+        self.sections()
+    }
+
+    fn sections(&mut self) -> Result {
         self.block(|p| {
             let section = if p.peek() == Kind::Ident {
                 p.next_text()
@@ -385,17 +408,8 @@ impl Parser<'_> {
         self.block(Self::property)
     }
 
-    /// `name = value`
-    fn property(&mut self) {
-        self.statement(Kind::Assignment, |p| {
-            p.property_name()?;
-            p.expect(Kind::Eq, "`=`")?;
-            p.value()
-        });
-    }
-
     /// `name = value`, `name *= value` and so on.
-    fn adjustment(&mut self) {
+    fn property(&mut self) {
         self.statement(Kind::Assignment, |p| {
             p.property_name()?;
             p.assign_op()?;
@@ -424,8 +438,7 @@ impl Parser<'_> {
     }
 
     fn assign_op(&mut self) -> Result {
-        use Kind::*;
-        if matches!(self.peek(), Eq | PlusEq | MinusEq | StarEq | SlashEq) {
+        if is_assign_op(self.peek()) {
             self.bump();
             Ok(())
         } else {
@@ -451,9 +464,9 @@ impl Parser<'_> {
         self.block(|p| {
             // `params` and `override` can still be property names.
             let after = p.kind_after_next();
-            if p.at_word("params") && after != Kind::Eq {
+            if p.at_word("params") && !is_assign_op(after) {
                 p.statement(Kind::ScatterParams, Self::scatter_params);
-            } else if p.at_word("override") && after != Kind::Eq {
+            } else if p.at_word("override") && !is_assign_op(after) {
                 p.statement(Kind::Override, Self::scatter_override);
             } else {
                 p.property();
@@ -488,7 +501,7 @@ impl Parser<'_> {
         if self.peek() == Kind::LParen {
             self.args()?;
         }
-        self.block(Self::adjustment)
+        self.block(Self::property)
     }
 }
 

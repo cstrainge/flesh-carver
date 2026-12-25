@@ -43,6 +43,7 @@ pub enum Kind {
     // Structure
     File,
     Creature,
+    Trait,
     Bases,
     ParamsSection,
     Param,

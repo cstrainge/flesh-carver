@@ -29,7 +29,7 @@ macro_rules! views {
 views! {
     /// A whole `.flesh` file.
     File
-    /// `creature name : base + trait { ... }`
+    /// `creature name : base + trait { ... }`, or `trait name { ... }`
     Creature
     /// `name = default [low .. high] rand(low .. high)`
     Param
@@ -48,6 +48,8 @@ views! {
 #[derive(Debug, Clone, Copy)]
 pub enum Item<'t> {
     Creature(Creature<'t>),
+    /// A trait has a creature's sections and never any bases.
+    Trait(Creature<'t>),
     Scatter(Scatter<'t>),
 }
 
@@ -79,9 +81,11 @@ impl<'t> File<'t> {
     }
 
     pub fn items(self) -> impl Iterator<Item = Item<'t>> {
-        self.0.children().filter_map(|n| {
-            let creature = Creature::cast(n).map(Item::Creature);
-            creature.or_else(|| Scatter::cast(n).map(Item::Scatter))
+        self.0.children().filter_map(|n| match n.kind() {
+            Kind::Creature => Some(Item::Creature(Creature(n))),
+            Kind::Trait => Some(Item::Trait(Creature(n))),
+            Kind::Scatter => Some(Item::Scatter(Scatter(n))),
+            _ => None,
         })
     }
 }
