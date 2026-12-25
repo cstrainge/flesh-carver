@@ -4,7 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{CrossSection, Detail, Field, Fold, Part, ScarRelief, Vec3};
 use wgpu::util::DeviceExt;
 
-use crate::{Mode, OrbitCamera, Studio};
+use crate::{Markers, OrbitCamera, Studio, Tool};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3.
@@ -201,7 +201,7 @@ struct View {
 }
 
 /// Everything that can change between two images of the same creature.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
     pub camera: OrbitCamera,
     pub size: [u32; 2],
@@ -211,7 +211,7 @@ pub struct Frame {
     /// Index of the [`Handle`](crate::Handle) to light up.
     pub hot_handle: Option<usize>,
     /// Picks the shape of the handles.
-    pub mode: Mode,
+    pub tool: Tool,
 }
 
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
@@ -311,10 +311,11 @@ impl Renderer {
             flesh_slope: self.flesh_slope,
             scar_height: self.scar_height,
             hot_handle: frame.hot_handle.map_or(u32::MAX, |i| i as u32),
-            handle_shape: match frame.mode {
-                Mode::Move => 0,
-                Mode::Stretch => 1,
-                Mode::Grow => 2,
+            handle_shape: match frame.tool.markers() {
+                Markers::Rings => 0,
+                Markers::Squares => 1,
+                Markers::Pluses => 2,
+                Markers::None => 3,
             },
             fold_height: self.fold_height,
             pad: 0,

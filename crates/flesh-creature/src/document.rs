@@ -1,7 +1,7 @@
 use crate::body::{is_limb, parent_place, place};
 use crate::carving::CarveFile;
 use crate::library::creatures;
-use crate::{Body, Carving, Handle, Library, LoadError, Notice};
+use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
 use flesh_kernel::Vec3;
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
@@ -149,6 +149,34 @@ impl Document {
         &self.name
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Writes the creature to another file, replacing what is there, and carries on
+    /// in that one. What it inherits goes along if the new folder does not have it.
+    /// The scars and the pose follow with the next
+    /// [`save_carving`](Self::save_carving).
+    pub fn save_as(&mut self, path: &Path) -> Result<(), SaveError> {
+        self.cancel();
+        let failed = |path: &Path| {
+            let path = path.to_owned();
+            move |error| SaveError::Write(path, error)
+        };
+        let text = self.text();
+        write_whole(path, &text).map_err(failed(path))?;
+        for (file, tree) in &self.library.files[1..] {
+            let base = path.with_file_name(Path::new(file).file_name().unwrap_or_default());
+            if !base.exists() {
+                write_whole(&base, &tree.text()).map_err(failed(&base))?;
+            }
+        }
+        self.path = path.to_owned();
+        self.saved = text;
+        self.carve.move_to(path);
+        Ok(())
+    }
+
     /// The scars and the pose that were saved with the creature when it was opened.
     pub fn carving(&self) -> &Carving {
         self.carve.opened()
@@ -176,6 +204,15 @@ impl Document {
         let creature = self.creature();
         let names = creature.sliders().iter().map(|s| s.name().to_owned());
         names.collect()
+    }
+
+    /// The creature's sliders, with their values and limits.
+    pub fn slider_settings(&self) -> Vec<SliderSetting> {
+        let mut creature = self.creature();
+        for (name, value) in &self.sliders {
+            creature.set_slider(name, *value);
+        }
+        creature.slider_settings()
     }
 
     /// Moves a slider without changing the file. Returns whether it exists.

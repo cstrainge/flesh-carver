@@ -11,31 +11,27 @@ surface is a signed distance field, and no vertices exist until export.
 cargo run --release -p flesh-viewport
 ```
 
-To start a monster of your own, name a file that does not exist yet. You get a ball
-of clay to pull limbs out of:
+Pick **New monster** to get a ball of clay to pull limbs out of. Creatures go in the
+`FleshCarver` folder in your documents, and are saved as you work. You can also open one
+from anywhere, or drop its `.flesh` file on the window.
 
-```sh
-cargo run --release -p flesh-viewport -- monster.flesh
-```
+![The demo arm with the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
+
+Pick a tool from the bar, then drag on the creature. The same tools work on every
+creature, and any part of it will do: you do not have to hit a joint.
+
+- **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
+  turn to follow. Pull a fingertip and only that finger does. *Play* shows the movement
+  from rest to the pose and back, and *Relax* puts every limb at rest.
+- **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
+  comes along, unless you turn that off. Click a joint to set its thickness.
+- **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
+  on the way to leave a joint there and keep pulling.
+- **Scar** carves the skin.
+- **Cut** chops off a limb or wipes off a scar. What would go is crossed out before you
+  click.
 
 ![A ball of clay, then with a neck and arms pulled out of it, then a long-armed creature with antlers and fingers](docs/growing.png)
-
-Drag a joint by its marker. Drag on the flesh to scar it. Drag beside it to orbit.
-
-`Tab` switches what dragging does. The title bar and the markers show which is on:
-
-- **Stretch** (square markers) reshapes the body. Bones grow and shrink, and the limb
-  beyond the joint comes along.
-- **Move** (round markers) poses it. Pull the wrist and the elbow and shoulder turn to
-  follow. Pull a fingertip and only that finger does.
-
-- **Grow** (plus signs) pulls out new limbs. Drag anywhere on the body and a limb
-  comes out. Press `Space` on the way to leave a joint there and keep pulling. Scroll
-  or press `[` and `]` while you hold it to change the thickness. Dragging the end of
-  a limb makes it longer.
-
-Scrolling makes a joint thicker or thinner in Stretch too. `Delete` cuts off the joint
-under the cursor and everything beyond it.
 
 Muscles follow either way. Stretch to a new elbow and the middle of the biceps comes
 along partway. Close the elbow and it slides up the arm and bunches while the triceps
@@ -49,42 +45,42 @@ squeezes its flesh out in rolls on both sides of the crease.
 
 ![Two crossed scars on an elbow, still whole with the arm opened, at rest and closed](docs/scar.png)
 
+Everything has a button. These are quicker:
+
 | Input | Does |
 | --- | --- |
-| `Tab` | Switch between stretching, moving and growing |
+| Drag beside the creature, right-drag or Alt-drag | Turn it |
+| Shift-drag or middle-drag | Slide it |
+| Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
+| `1` to `5` | Pick a tool |
+| `[` and `]` | Thinner or thicker, for the selected joint or the next scar |
 | `Space` while growing | Leave a joint and keep pulling |
-| Scroll, `[` and `]` while holding a joint | Make it thicker or thinner |
-| `Delete`, `Backspace` | Cut off the joint under the cursor and all beyond it, or wipe off the scar there |
-| Ctrl-drag or Cmd-drag a square marker | Stretch to it alone, leaving the rest of the limb where it is |
-| Up, Down | Bend the elbow |
-| Space | Flex the elbow until you press it again |
+| Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
+| `P` | Play or stop |
+| `B`, `R` | Hide the bones, show the whole creature |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
-| `[` and `]` | Narrower or wider scars |
-| Alt-drag | Orbit, even on the flesh |
-| Shift-drag or right-drag | Pan |
-| Scroll | Zoom |
-| `B` | Hide the bones, so every drag on the flesh scars it |
-| `R`, `Esc` | Reset the camera, quit |
+| Ctrl or Cmd with `N`, `O`, Shift+`S` | New creature, open one, save a copy |
 
 There is no save button. Everything you do to a creature is on disk as soon as you let
 go of the mouse, and undo takes it back there too. Its shape goes in its `.flesh` file.
 Its scars and its pose go in a `.carve` file of the same name next to it, so keep the
 two together. Undo goes back to how the creature was when you opened it; to get rid of
-an older scar, point at it and press `Delete`.
+an older scar, use Cut.
 
-The arm you get without a file is a demo, hardcoded in
-`crates/flesh-viewport/src/demo.rs`. Nothing you do to it is saved.
+The demo arm is hardcoded in `crates/flesh-viewport/src/demo.rs`. Nothing you do to it
+is saved.
 
-To open a creature, name its file. Take a copy of the example, because working on it
-changes it. `--set` moves one of its sliders:
+A creature's file can define sliders. They show up on the right. Moving them changes
+what you see and not the file. To try the example, take a copy, because working on it
+changes it:
 
 ```sh
 cp crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh stalker.flesh
-cargo run --release -p flesh-viewport -- stalker.flesh --set starvation=1
+cargo run --release -p flesh-viewport -- stalker.flesh
 ```
 
-Only splines and bones are drawn so far, so the stalker is a spine. The terminal
-lists what was left out. Parts inherited from another creature's file cannot be cut
+Only splines and bones are drawn so far, so the stalker is a spine. The top
+bar says what was left out. Parts inherited from another creature's file cannot be cut
 off yet.
 
 ![The stalker's spine well fed, as written, and starved](docs/stalker-spine.png)
@@ -105,7 +101,8 @@ On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
   into an armature, and saves changes made by hand back to the file. It also reads and
   writes scars and poses; `src/carving.rs` describes the `.carve` format.
 - `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
-- `flesh-viewport`: the wgpu window and its sphere-tracing shader.
+- `flesh-viewport`: the wgpu window, its tools and its sphere-tracing shader. New tools
+  start in `src/tools.rs`.
 
 ## License
 

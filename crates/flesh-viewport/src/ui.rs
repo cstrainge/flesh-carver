@@ -1,0 +1,501 @@
+//! The panels around the creature: the tools on the left, the file on top, and what
+//! goes with the tool in hand at the bottom.
+//!
+//! They show a [`Desk`] and answer with [`Action`]s. They change nothing themselves.
+
+use std::path::PathBuf;
+
+use egui::{
+    Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Id,
+    Layout, Margin, Order, Pos2, RichText, Sense, Slider, Stroke, Ui, Vec2, pos2, vec2,
+};
+use flesh_viewport::{Dial, Icon, Studio, Tool};
+
+use crate::shelf;
+
+const PANEL: Color32 = Color32::from_rgb(0x16, 0x19, 0x1F);
+const RAISED: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x39);
+const EDGE: Color32 = Color32::from_rgb(0x3A, 0x40, 0x4C);
+const OXBLOOD: Color32 = Color32::from_rgb(0x7A, 0x23, 0x2D);
+const BONE: Color32 = Color32::from_rgb(0xF7, 0xF5, 0xF0);
+const DIM: Color32 = Color32::from_rgb(0xA9, 0xAD, 0xB6);
+const ALARM: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x7A);
+
+/// How far the panels stay from the edges of the window.
+const GAP: f32 = 12.0;
+
+/// What the panels show.
+pub struct Desk<'a> {
+    pub tool: Tool,
+    pub name: &'a str,
+    pub saved: Saved<'a>,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub show_bones: bool,
+    pub can_play: bool,
+    pub is_playing: bool,
+    pub is_posed: bool,
+    /// How thick the selected joint is.
+    pub thickness: Option<f32>,
+    pub limb_follows: bool,
+    pub brush: f32,
+    pub dials: Vec<Dial>,
+    pub sliders: Vec<Dial>,
+    pub notices: &'a [String],
+    pub message: Option<&'a str>,
+    /// What a click would cut off, in pixels of the window.
+    pub doomed: Vec<[f32; 2]>,
+    /// The pointer to show over the creature.
+    pub cursor: CursorIcon,
+    /// The creatures to choose from, while choosing one.
+    pub choices: Option<&'a [PathBuf]>,
+    /// Whether there is a creature to go back to without choosing.
+    pub can_go_back: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Saved<'a> {
+    Yes,
+    /// The demo arm has no file.
+    Never,
+    Failed(&'a str),
+}
+
+/// What the artist asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    Pick(Tool),
+    /// Lists the creatures to choose from.
+    Choose,
+    GoBack,
+    New,
+    Demo,
+    Open(PathBuf),
+    Browse,
+    SaveCopy,
+    Undo,
+    Redo,
+    ShowBones(bool),
+    ResetView,
+    Play,
+    Relax,
+    Thickness(f32),
+    LimbFollows(bool),
+    Brush(f32),
+    Dial(usize, f32),
+    Slider(String, f32),
+}
+
+pub fn set_look(context: &Context) {
+    context.set_theme(egui::Theme::Dark);
+    context.all_styles_mut(|style| {
+        style.spacing.button_padding = vec2(10.0, 6.0);
+        style.spacing.item_spacing = vec2(8.0, 8.0);
+        style.spacing.slider_width = 170.0;
+        style.interaction.selectable_labels = false;
+        style.interaction.tooltip_delay = 0.3;
+        for font in style.text_styles.values_mut() {
+            font.size = font.size.max(13.0) + 1.0;
+        }
+        let visuals = &mut style.visuals;
+        visuals.panel_fill = PANEL;
+        visuals.window_fill = PANEL;
+        visuals.window_stroke = Stroke::new(1.0, EDGE);
+        visuals.extreme_bg_color = Color32::from_rgb(0x0D, 0x0F, 0x13);
+        visuals.selection.bg_fill = OXBLOOD;
+        visuals.selection.stroke = Stroke::new(1.0, BONE);
+        visuals.slider_trailing_fill = true;
+        let widgets = &mut visuals.widgets;
+        widgets.noninteractive.fg_stroke.color = BONE;
+        widgets.inactive.fg_stroke.color = BONE;
+        widgets.inactive.weak_bg_fill = RAISED;
+        widgets.inactive.bg_fill = EDGE;
+        for (state, fill) in [
+            (&mut widgets.hovered, EDGE),
+            (&mut widgets.active, OXBLOOD),
+            (&mut widgets.open, EDGE),
+        ] {
+            state.fg_stroke.color = BONE;
+            state.weak_bg_fill = fill;
+            state.bg_fill = fill;
+            state.expansion = 0.0;
+        }
+    });
+}
+
+/// Whether a point of the window belongs to the panels and not to the creature.
+pub fn covers(context: &Context, at: Pos2) -> bool {
+    let layer = context.layer_id_at(at);
+    layer.is_some_and(|layer| layer.order != Order::Background)
+}
+
+pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    let context = ui.ctx().clone();
+    let over_panel = context
+        .pointer_latest_pos()
+        .is_some_and(|at| covers(&context, at));
+    if !over_panel {
+        context.set_cursor_icon(desk.cursor);
+        cross_out(ui, desk);
+    }
+    file_bar(&context, desk, actions);
+    view_bar(&context, desk, actions);
+    tool_bar(&context, desk, actions);
+    tray(&context, desk, actions);
+    creature_sliders(&context, desk, actions);
+    if let Some(choices) = desk.choices {
+        chooser(&context, desk, choices, actions);
+    }
+}
+
+fn panel() -> Frame {
+    Frame::new()
+        .fill(PANEL.gamma_multiply(0.94))
+        .stroke(Stroke::new(1.0, EDGE))
+        .corner_radius(10.0)
+        .inner_margin(Margin::same(8))
+}
+
+fn cross_out(ui: &Ui, desk: &Desk<'_>) {
+    let scale = ui.ctx().pixels_per_point();
+    for [x, y] in &desk.doomed {
+        let at = pos2(x / scale, y / scale);
+        for (width, color) in [(6.0, PANEL), (3.0, ALARM)] {
+            for tilt in [1.0, -1.0] {
+                let arm = vec2(8.0, 8.0 * tilt);
+                ui.painter()
+                    .line_segment([at - arm, at + arm], Stroke::new(width, color));
+            }
+        }
+    }
+}
+
+fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    Area::new(Id::unique("file"))
+        .anchor(Align2::LEFT_TOP, vec2(GAP, GAP))
+        .show(context, |ui| {
+            panel().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Creatures")
+                        .on_hover_text("Start a new one or open another")
+                        .clicked()
+                    {
+                        actions.push(Action::Choose);
+                    }
+                    if ui
+                        .add_enabled(desk.saved != Saved::Never, Button::new("Save a copy"))
+                        .on_hover_text("Carry on in a copy, and leave this one as it is")
+                        .on_disabled_hover_text("The demo arm cannot be saved yet")
+                        .clicked()
+                    {
+                        actions.push(Action::SaveCopy);
+                    }
+                    ui.label(RichText::new(desk.name).strong());
+                    let (text, color, more) = match desk.saved {
+                        Saved::Yes => ("saved", DIM, "Everything is saved as you do it"),
+                        Saved::Never => (
+                            "just for play",
+                            DIM,
+                            "Nothing you do to the demo arm is saved",
+                        ),
+                        Saved::Failed(why) => ("NOT SAVED", ALARM, why),
+                    };
+                    ui.label(RichText::new(text).color(color))
+                        .on_hover_text(more);
+                    if !desk.notices.is_empty() {
+                        let count = match desk.notices.len() {
+                            1 => "1 thing is missing".to_owned(),
+                            n => format!("{n} things are missing"),
+                        };
+                        ui.label(RichText::new(count).color(DIM))
+                            .on_hover_text(desk.notices.join("\n"));
+                    }
+                });
+            });
+        });
+}
+
+fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    let command = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    Area::new(Id::unique("view"))
+        .anchor(Align2::RIGHT_TOP, vec2(-GAP, GAP))
+        .show(context, |ui| {
+            panel().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let mut press = |enabled, text: &str, more: String, action| {
+                        let button = ui.add_enabled(enabled, Button::new(text));
+                        if button.on_hover_text(more).clicked() {
+                            actions.push(action);
+                        }
+                    };
+                    let undo = format!("{command}+Z");
+                    let redo = format!("Shift+{command}+Z");
+                    press(desk.can_undo, "Undo", undo, Action::Undo);
+                    press(desk.can_redo, "Redo", redo, Action::Redo);
+                    let whole = "Show the whole creature again (R)".to_owned();
+                    press(true, "Center", whole, Action::ResetView);
+                    let bones = ui
+                        .selectable_label(desk.show_bones, "Bones")
+                        .on_hover_text("Show or hide the bones (B)");
+                    if bones.clicked() {
+                        actions.push(Action::ShowBones(!desk.show_bones));
+                    }
+                });
+            });
+        });
+}
+
+fn tool_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    Area::new(Id::unique("tools"))
+        .anchor(Align2::LEFT_CENTER, vec2(GAP, 0.0))
+        .show(context, |ui| {
+            panel().show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for (i, tool) in Tool::ALL.into_iter().enumerate() {
+                    let card = tool.card();
+                    let button = tool_button(ui, card.label, &card.icon, tool == desk.tool);
+                    if button
+                        .on_hover_text(format!("{} ({})", card.hint, i + 1))
+                        .clicked()
+                    {
+                        actions.push(Action::Pick(tool));
+                    }
+                }
+            });
+        });
+}
+
+fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 54.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, true, is_picked, label)
+    });
+    let fill = match (is_picked, response.hovered()) {
+        (true, _) => OXBLOOD,
+        (false, true) => RAISED,
+        (false, false) => Color32::TRANSPARENT,
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(7), fill);
+    let color = if is_picked || response.hovered() {
+        BONE
+    } else {
+        DIM
+    };
+    let corner = rect.center_top() + vec2(-12.0, 6.0);
+    let place = |at: &[f32; 2]| corner + Vec2::from(*at);
+    for line in icon.lines {
+        let points = line.iter().map(place).collect();
+        painter.line(points, Stroke::new(2.0, color));
+    }
+    for dot in icon.dots {
+        painter.circle_filled(place(dot), 2.8, color);
+    }
+    painter.text(
+        rect.center_bottom() - vec2(0.0, 4.0),
+        Align2::CENTER_BOTTOM,
+        label,
+        FontId::proportional(13.0),
+        color,
+    );
+    response
+}
+
+/// What the tool in hand does, and what can be set about it.
+fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    Area::new(Id::unique("tray"))
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -GAP))
+        .show(context, |ui| {
+            if let Some(message) = desk.message {
+                ui.vertical_centered(|ui| {
+                    panel().show(ui, |ui| ui.label(RichText::new(message).color(ALARM)));
+                });
+            }
+            panel()
+                .inner_margin(Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    // As wide for every tool, so it does not jump around.
+                    ui.set_width(560.0);
+                    let card = desk.tool.card();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(card.label).strong());
+                        ui.label(RichText::new(card.hint).color(DIM));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(30.0);
+                        tool_settings(ui, desk, actions);
+                    });
+                    for (i, dial) in desk.dials.iter().enumerate() {
+                        if let Some(value) = turn(ui, dial) {
+                            actions.push(Action::Dial(i, value));
+                        }
+                    }
+                    let hint = "Drag beside the creature, or with the right button, to turn it. \
+                            Scroll to zoom. Shift-drag to slide it.";
+                    ui.label(RichText::new(hint).color(DIM).size(12.0));
+                });
+        });
+}
+
+fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    match desk.tool {
+        Tool::Pose => {
+            let text = if desk.is_playing { "Stop" } else { "Play" };
+            let button = ui
+                .add_enabled(desk.can_play, Button::new(text))
+                .on_hover_text("Watch it move between rest and this pose (P)")
+                .on_disabled_hover_text("Move a limb first, then watch it go");
+            if button.clicked() {
+                actions.push(Action::Play);
+            }
+            let button = ui
+                .add_enabled(desk.is_posed, Button::new("Relax"))
+                .on_hover_text("Let every limb go back to rest")
+                .on_disabled_hover_text("It is at rest");
+            if button.clicked() {
+                actions.push(Action::Relax);
+            }
+        }
+        Tool::Stretch | Tool::Grow => {
+            match desk.thickness {
+                Some(thickness) => {
+                    ui.label("Thickness");
+                    let mut now = thickness;
+                    let slider = Slider::new(&mut now, 0.002..=thickness.max(0.2))
+                        .logarithmic(true)
+                        .show_value(false);
+                    if ui.add(slider).on_hover_text("[ and ]").changed() {
+                        actions.push(Action::Thickness(now));
+                    }
+                }
+                None => {
+                    let hint = "Click a joint to set how thick it is.";
+                    ui.label(RichText::new(hint).color(DIM));
+                }
+            }
+            if desk.tool == Tool::Stretch {
+                let mut follows = desk.limb_follows;
+                let more = "Whether the limb beyond a joint comes along, or stays where it is";
+                if ui
+                    .checkbox(&mut follows, "Bring the rest of the limb")
+                    .on_hover_text(more)
+                    .changed()
+                {
+                    actions.push(Action::LimbFollows(follows));
+                }
+            }
+        }
+        Tool::Scar => {
+            ui.label("Width");
+            let [narrow, wide] = Studio::BRUSHES;
+            let mut width = desk.brush;
+            let slider = Slider::new(&mut width, narrow..=wide).show_value(false);
+            if ui.add(slider).on_hover_text("[ and ]").changed() {
+                actions.push(Action::Brush(width));
+            }
+        }
+        Tool::Cut => {
+            ui.label(RichText::new("Undo brings it back.").color(DIM));
+        }
+    }
+}
+
+/// A slider for something. Returns the value if it moved.
+fn turn(ui: &mut Ui, dial: &Dial) -> Option<f32> {
+    let row = ui.horizontal(|ui| {
+        let mut value = dial.value;
+        let [low, high] = dial.range;
+        ui.label(&dial.label);
+        let slider = Slider::new(&mut value, low..=high).show_value(false);
+        ui.add(slider).changed().then_some(value)
+    });
+    row.inner
+}
+
+/// The sliders that the creature's own file defines.
+fn creature_sliders(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    if desk.sliders.is_empty() {
+        return;
+    }
+    Area::new(Id::unique("sliders"))
+        .anchor(Align2::RIGHT_CENTER, vec2(-GAP, 0.0))
+        .show(context, |ui| {
+            panel().show(ui, |ui| {
+                ui.label(RichText::new("Try it out").strong())
+                    .on_hover_text("These go back to where they were when you close it");
+                for dial in &desk.sliders {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(RichText::new(dial.label.replace('_', " ")).color(DIM));
+                        let mut value = dial.value;
+                        let [low, high] = dial.range;
+                        let slider = Slider::new(&mut value, low..=high).show_value(false);
+                        if ui.add(slider).changed() {
+                            actions.push(Action::Slider(dial.label.clone(), value));
+                        }
+                    });
+                }
+            });
+        });
+}
+
+fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mut Vec<Action>) {
+    let frame = panel().inner_margin(Margin::same(24));
+    let modal = egui::Modal::new(Id::unique("chooser"))
+        .frame(frame)
+        .backdrop_color(Color32::from_black_alpha(110));
+    let shown = modal.show(context, |ui| {
+        ui.set_width(380.0);
+        ui.label(RichText::new("FleshCarver").size(28.0).strong());
+        ui.label(RichText::new("What are we making?").color(DIM));
+        ui.add_space(6.0);
+        let wide = |ui: &mut Ui, text: RichText, fill: Color32| {
+            let button = Button::new(text).fill(fill);
+            ui.add_sized([ui.available_width(), 44.0], button).clicked()
+        };
+        if wide(ui, RichText::new("New monster").size(18.0), OXBLOOD) {
+            actions.push(Action::New);
+        }
+        if !choices.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new("Carry on with").color(DIM));
+            egui::ScrollArea::vertical()
+                .max_height(200.0)
+                .show(ui, |ui| {
+                    for path in choices {
+                        let button = Button::new(shelf::name(path));
+                        let size = [ui.available_width(), 32.0];
+                        if ui.add_sized(size, button).clicked() {
+                            actions.push(Action::Open(path.clone()));
+                        }
+                    }
+                });
+            ui.add_space(6.0);
+        }
+        if wide(ui, RichText::new("Open a file"), RAISED) {
+            actions.push(Action::Browse);
+        }
+        if wide(ui, RichText::new("Play with the demo arm"), RAISED) {
+            actions.push(Action::Demo);
+        }
+        if let Some(message) = desk.message {
+            ui.label(RichText::new(message).color(ALARM));
+        }
+        if desk.can_go_back {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                if ui.button("Never mind").clicked() {
+                    actions.push(Action::GoBack);
+                }
+            });
+        }
+    });
+    let outside = shown.backdrop_response.clicked();
+    if desk.can_go_back && outside {
+        actions.push(Action::GoBack);
+    }
+}

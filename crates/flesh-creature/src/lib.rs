@@ -45,7 +45,7 @@ mod value;
 pub use body::{Body, Handle};
 pub use carving::Carving;
 pub use document::{Document, SaveError, Shoot};
-pub use layers::{Creature, Slider};
+pub use layers::{Creature, Slider, SliderSetting};
 pub use library::{Library, LoadError};
 
 use flesh_syntax::{LineCol, Node};

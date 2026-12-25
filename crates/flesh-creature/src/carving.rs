@@ -141,6 +141,13 @@ impl CarveFile {
         &self.notices
     }
 
+    /// Belongs to another creature file from now on. What is next to that one gives
+    /// way to the next save.
+    pub fn move_to(&mut self, creature: &Path) {
+        self.path = creature.with_extension("carve");
+        self.saved = fs::read_to_string(&self.path).unwrap_or_default();
+    }
+
     /// Whether the file has something for a limb of this name, which the creature
     /// does not have.
     pub fn is_missing(&self, limb: &str) -> bool {
