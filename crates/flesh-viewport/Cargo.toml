@@ -1,0 +1,17 @@
+[package]
+name = "flesh-viewport"
+description = "Sphere-traced wgpu viewport for FleshCarver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+flesh-kernel = { path = "../flesh-kernel" }
+glam = "0.34"
+png = "0.18"
+pollster = "1"
+wgpu = "31"
+winit = "0.30"

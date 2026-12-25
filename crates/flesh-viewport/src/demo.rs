@@ -1,0 +1,72 @@
+use flesh_kernel::{Armature, Bone, CrossSection, Field, Joint, Vec3};
+
+/// A gaunt arm that ends in a clawed hand, in meters.
+///
+/// It stands in until armatures can be edited, and uses every control the
+/// kernel has: taper, softness, aspect, pinch and flatten.
+pub fn clawed_arm() -> Field {
+    let round = CrossSection::ROUND;
+    let shaped = CrossSection::new;
+    let bone = |front, start, end| Bone {
+        front,
+        sections: [start, end],
+    };
+
+    let mut arm = Armature::new(Joint::new(Vec3::new(-0.46, 0.22, -0.04), 0.105, 0.05));
+    let biceps = arm.grow(
+        Armature::ROOT,
+        Joint::new(Vec3::new(-0.27, 0.06, -0.02), 0.074, 0.03),
+        bone(Vec3::Y, round, shaped(0.8, 0.0, 0.0)),
+    );
+    let elbow = arm.grow(
+        biceps,
+        Joint::new(Vec3::new(-0.06, -0.10, 0.0), 0.047, 0.045),
+        bone(Vec3::Y, shaped(0.8, 0.0, 0.0), round),
+    );
+    let forearm = arm.grow(
+        elbow,
+        Joint::new(Vec3::new(0.05, 0.02, 0.03), 0.062, 0.03),
+        bone(Vec3::Z, round, shaped(1.15, 0.9, 0.0)),
+    );
+    let wrist = arm.grow(
+        forearm,
+        Joint::new(Vec3::new(0.24, 0.22, 0.08), 0.031, 0.022),
+        bone(Vec3::Z, shaped(1.15, 0.9, 0.0), shaped(1.4, 0.0, 0.1)),
+    );
+
+    let wrist_at = Vec3::new(0.24, 0.22, 0.08);
+    let ahead = Vec3::new(0.78, 0.60, 0.16).normalize();
+    let back_of_hand = Vec3::new(-0.20, 0.0, 1.0)
+        .reject_from_normalized(ahead)
+        .normalize();
+    let across = ahead.cross(back_of_hand);
+    // Curl bends each finger away from the back of the hand.
+    let towards = |spread: f32, curl: f32| {
+        (ahead * curl.cos() - back_of_hand * curl.sin() + across * spread).normalize()
+    };
+    let palm = shaped(1.3, 0.0, 0.25);
+
+    for (place, length) in [(-1.5, 0.88), (-0.5, 1.0), (0.5, 0.97), (1.5, 0.78)] {
+        let mut at = wrist_at + towards(place * 0.27, 0.05) * 0.125;
+        let knuckle = arm.grow(
+            wrist,
+            Joint::new(at, 0.020, 0.010),
+            bone(back_of_hand, palm, round),
+        );
+        at += towards(place * 0.20, 0.25) * 0.085 * length;
+        let middle = arm.grow(knuckle, Joint::new(at, 0.0145, 0.008), Bone::default());
+        at += towards(place * 0.12, 0.85) * 0.062 * length;
+        let last = arm.grow(middle, Joint::new(at, 0.0125, 0.006), Bone::default());
+        at += towards(place * 0.06, 1.35) * 0.060 * length;
+        arm.grow(last, Joint::new(at, 0.002, 0.0), Bone::default());
+    }
+
+    let mut at = wrist_at + towards(1.1, 0.5) * 0.075;
+    let thumb = arm.grow(wrist, Joint::new(at, 0.021, 0.012), Bone::default());
+    at += towards(0.9, 0.7) * 0.065;
+    let last = arm.grow(thumb, Joint::new(at, 0.0145, 0.006), Bone::default());
+    at += towards(0.2, 1.0) * 0.062;
+    arm.grow(last, Joint::new(at, 0.002, 0.0), Bone::default());
+
+    arm.compile().expect("the demo armature is valid")
+}

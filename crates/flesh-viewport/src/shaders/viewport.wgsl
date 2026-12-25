@@ -1,0 +1,171 @@
+struct View {
+    eye: vec3f,
+    slope_bound: f32,
+    // Right and up reach from the middle of the image to its edges, one unit ahead.
+    right: vec3f,
+    bounds_radius: f32,
+    up: vec3f,
+    // Width of a pixel one unit ahead.
+    pixel: f32,
+    forward: vec3f,
+    samples: u32,
+    bounds_center: vec3f,
+    show_bones: u32,
+    size: vec2f,
+}
+
+@group(0) @binding(1) var<uniform> view: View;
+
+// Palette from the design specification, converted from sRGB to linear.
+const OXBLOOD = vec3f(0.0685, 0.0075, 0.0110); // #4A151B
+const SLATE = vec3f(0.0130, 0.0160, 0.0222); // #1E2229
+const BONE = vec3f(0.9301, 0.9131, 0.8714); // #F7F5F0
+
+const KEY_LIGHT = vec3f(-0.42, 0.74, 0.52);
+const MAX_STEPS = 256;
+
+@vertex
+fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+    // One triangle that covers the screen.
+    let corner = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+
+fn surface_normal(p: vec3f, h: f32) -> vec3f {
+    let k = vec2f(1.0, -1.0);
+    return normalize(
+        k.xyy * field_distance(p + k.xyy * h) + k.yyx * field_distance(p + k.yyx * h)
+            + k.yxy * field_distance(p + k.yxy * h) + k.xxx * field_distance(p + k.xxx * h),
+    );
+}
+
+// Where the ray enters and leaves the sphere around the creature.
+fn bounds_span(origin: vec3f, ray: vec3f) -> vec2f {
+    let to_eye = origin - view.bounds_center;
+    let b = dot(to_eye, ray);
+    let inside = b * b - dot(to_eye, to_eye) + view.bounds_radius * view.bounds_radius;
+    if inside <= 0.0 {
+        return vec2f(0.0, -1.0);
+    }
+    return vec2f(max(-b - sqrt(inside), 0.0), -b + sqrt(inside));
+}
+
+// Distance to the surface along the ray, or -1 for a miss.
+fn march(origin: vec3f, ray: vec3f) -> f32 {
+    let span = bounds_span(origin, ray);
+    var t = span.x;
+    for (var i = 0; i < MAX_STEPS && t < span.y; i++) {
+        let step = field_distance(origin + ray * t) / view.slope_bound;
+        if step < 0.25 * view.pixel * t {
+            return t;
+        }
+        t += step;
+    }
+    return -1.0;
+}
+
+fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
+    let end = bounds_span(origin, ray).y;
+    var light = 1.0;
+    var t = 0.01;
+    for (var i = 0; i < 64 && t < end; i++) {
+        let d = field_distance(origin + ray * t);
+        light = min(light, 0.5 + 6.0 * d / t);
+        if light <= 0.0 {
+            return 0.0;
+        }
+        t += max(d / view.slope_bound, 0.004);
+    }
+    return smoothstep(0.0, 1.0, light);
+}
+
+fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
+    var hidden = 0.0;
+    var weight = 1.0;
+    for (var i = 1; i <= 5; i++) {
+        let reach = 0.018 * f32(i);
+        hidden += weight * max(reach - field_distance(p + n * reach), 0.0);
+        weight *= 0.7;
+    }
+    return clamp(1.0 - 7.0 * hidden, 0.0, 1.0);
+}
+
+fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
+    let key = normalize(KEY_LIGHT);
+    let facing = dot(n, key);
+    let shadow = soft_shadow(p + n * 0.003, key);
+    let occlusion = ambient_occlusion(p, n);
+
+    // Wrapped, so light creeps past the edge the way it does in flesh.
+    let wrapped = pow(max((facing + 0.35) / 1.35, 0.0), 1.5);
+    let direct = wrapped * mix(0.12, 1.0, shadow) * vec3f(1.0, 0.94, 0.86) * 3.4;
+    let sky = mix(0.35, 1.1, 0.5 + 0.5 * n.y) * vec3f(0.80, 0.90, 1.1) * occlusion;
+    var color = OXBLOOD * (direct + sky);
+
+    let halfway = normalize(key - ray);
+    let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * 0.16;
+    color += BONE * gloss * shadow * max(facing, 0.0);
+
+    let rim = pow(1.0 - max(dot(n, -ray), 0.0), 3.5);
+    color += vec3f(0.16, 0.19, 0.25) * rim * occlusion * (0.35 + 0.65 * max(n.y, 0.0));
+    return color;
+}
+
+fn background(uv: vec2f) -> vec3f {
+    return SLATE * mix(1.7, 0.7, smoothstep(0.0, 1.5, length(uv)));
+}
+
+// How strongly the armature's lines cover this ray.
+fn bone_cover(ray: vec3f) -> f32 {
+    var cover = 0.0;
+    for (var i = 0u; i < arrayLength(&segments); i++) {
+        let start = segments[i].start - view.eye;
+        let bone = segments[i].axis * segments[i].length;
+        // Closest approach of the ray and the bone.
+        let along = dot(bone, ray);
+        let spread = dot(bone, bone) - along * along;
+        let u = clamp((dot(start, ray) * along - dot(start, bone)) / max(spread, 1e-9), 0.0, 1.0);
+        cover = max(cover, 0.7 * (1.0 - smoothstep(0.5, 1.5, pixels_away(start + bone * u, ray))));
+        for (var end = 0; end < 2; end++) {
+            let ring = abs(pixels_away(start + bone * f32(end), ray) - 5.0);
+            cover = max(cover, 1.0 - smoothstep(0.6, 1.6, ring));
+        }
+    }
+    return cover;
+}
+
+fn pixels_away(point: vec3f, ray: vec3f) -> f32 {
+    let depth = dot(point, ray);
+    if depth <= 0.0 {
+        return 1e6;
+    }
+    // Lines keep their weight when the image is large.
+    let scale = max(view.size.y / 900.0, 1.0);
+    return length(point - ray * depth) / (depth * view.pixel * scale);
+}
+
+fn shade(uv: vec2f) -> vec3f {
+    let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
+    var color = background(uv);
+    let t = march(view.eye, ray);
+    if t >= 0.0 {
+        let p = view.eye + ray * t;
+        color = clay(p, surface_normal(p, max(view.pixel * t, 2e-4)), ray);
+    }
+    if view.show_bones != 0u {
+        color = mix(color, BONE, bone_cover(ray));
+    }
+    return min(color, vec3f(1.0));
+}
+
+@fragment
+fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let samples = view.samples;
+    var color = vec3f(0.0);
+    for (var i = 0u; i < samples * samples; i++) {
+        let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
+        let uv = (position.xy + offset) / view.size * 2.0 - 1.0;
+        color += shade(vec2f(uv.x, -uv.y));
+    }
+    return vec4f(color / f32(samples * samples), 1.0);
+}

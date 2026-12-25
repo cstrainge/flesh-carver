@@ -1,0 +1,104 @@
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+use glam::Vec3;
+
+/// A camera that circles a target. Angles are in radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrbitCamera {
+    pub target: Vec3,
+    /// Zero looks along -Z. Positive moves the camera towards +X.
+    pub yaw: f32,
+    /// Positive looks down from above.
+    pub pitch: f32,
+    pub distance: f32,
+}
+
+impl OrbitCamera {
+    /// Tangent of half the vertical field of view, about 35 degrees in all.
+    pub const HALF_HEIGHT: f32 = 0.315;
+    /// Just short of straight up or down, where "up" stops meaning anything.
+    const MAX_PITCH: f32 = FRAC_PI_2 - 0.01;
+
+    /// Frames a creature from slightly above, given its bounding sphere. Sits a
+    /// little inside the full fit, since creatures rarely fill their sphere.
+    pub fn framing((center, radius): (Vec3, f32)) -> Self {
+        Self {
+            target: center,
+            yaw: 0.35,
+            pitch: 0.25,
+            distance: 0.65 * radius / Self::HALF_HEIGHT,
+        }
+    }
+
+    /// Unit vectors to the right, up and forward.
+    pub fn axes(&self) -> [Vec3; 3] {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        let forward = -Vec3::new(sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch);
+        let right = Vec3::new(cos_yaw, 0.0, -sin_yaw);
+        [right, right.cross(forward), forward]
+    }
+
+    pub fn eye(&self) -> Vec3 {
+        let [_, _, forward] = self.axes();
+        self.target - forward * self.distance
+    }
+
+    /// Drags are in window heights, so they feel the same at any size.
+    pub fn orbit(&mut self, dx: f32, dy: f32) {
+        self.yaw = (self.yaw - dx * 4.0) % TAU;
+        self.pitch = (self.pitch + dy * 4.0).clamp(-Self::MAX_PITCH, Self::MAX_PITCH);
+    }
+
+    /// Moves the target so that it follows the cursor.
+    pub fn pan(&mut self, dx: f32, dy: f32) {
+        let [right, up, _] = self.axes();
+        let height = 2.0 * Self::HALF_HEIGHT * self.distance;
+        self.target += (up * dy - right * dx) * height;
+    }
+
+    /// Positive amounts move closer.
+    pub fn zoom(&mut self, amount: f32) {
+        self.distance = (self.distance * (-amount).exp()).clamp(0.02, 100.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn camera() -> OrbitCamera {
+        OrbitCamera {
+            target: Vec3::new(1.0, 2.0, 3.0),
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 5.0,
+        }
+    }
+
+    #[test]
+    fn starts_in_front_of_the_target() {
+        assert!(camera().eye().distance(Vec3::new(1.0, 2.0, 8.0)) < 1e-5);
+        let [right, up, forward] = camera().axes();
+        assert!(right.distance(Vec3::X) + up.distance(Vec3::Y) < 1e-5);
+        assert!(forward.distance(-Vec3::Z) < 1e-5);
+    }
+
+    #[test]
+    fn orbiting_keeps_distance_and_never_flips() {
+        let mut camera = camera();
+        for _ in 0..50 {
+            camera.orbit(0.13, 0.2);
+            assert!((camera.eye().distance(camera.target) - 5.0).abs() < 1e-4);
+            assert!(camera.axes()[1].y > 0.0);
+        }
+        assert!(camera.eye().y > camera.target.y);
+    }
+
+    #[test]
+    fn dragging_right_pans_the_scene_right() {
+        let mut camera = camera();
+        camera.pan(0.5, 0.0);
+        assert!(camera.target.x < 1.0);
+    }
+}
