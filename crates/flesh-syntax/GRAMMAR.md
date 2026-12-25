@@ -14,20 +14,21 @@ does not.
 shown, and are ordinary names everywhere else.
 
 ```
-file        = (creature | scatter)*
+file        = (creature | trait | scatter)*
 
 creature    = "creature" NAME (":" NAME ("+" NAME)*)? "{" section* "}"
+trait       = "trait" NAME "{" section* "}"
 section     = "params"    "{" param* "}"
             | "materials" "{" (NAME block)* "}"
             | "anatomy"   "{" (NAME NAME block | scatter)* "}"
             | "react"     "{" (path op expr NL)* "}"
 param       = NAME "=" expr ("[" range "]")? ("rand" "(" range ")")? NL
 block       = "{" property* "}"
-property    = NAME "=" expr NL
+property    = NAME op expr NL
 
 scatter     = "scatter" NAME "on" path "{" (property | curve | override)* "}"
 curve       = "params" "(" "t" ")" block
-override    = "override" "at" "t" "=" expr args? "{" (NAME op expr NL)* "}"
+override    = "override" "at" "t" "=" expr args? block
 
 range       = expr ".." expr
 op          = "=" | "+=" | "-=" | "*=" | "/="
@@ -55,7 +56,7 @@ nest at most 128 deep.
 ### Text
 
 1. **Comments.** The specification promises that comments survive edits but
-   never shows one. The parser reads `//` to the end of the line. `#` would
+   never shows one. Comments run from `//` to the end of the line. `#` would
    clash with colors: `#facade` is both a word and a color. There are no block
    comments.
 2. **Line breaks.** The specification claims to avoid "indentation fragility"
@@ -75,10 +76,11 @@ nest at most 128 deep.
 
 8. **Prototype or trait.** `base_biped + trait_emaciated` gives both the same
    syntax, and only the prefixes tell them apart. The tree keeps one ordered
-   list and leaves the distinction, and which one wins a conflict, to name
-   resolution.
-9. **Declaring a trait.** No example shows one. There is no `trait` keyword, so
-   for now a trait would have to be written as a `creature`.
+   list, and name resolution finds out which is which. See
+   [Inheritance](#inheritance-proposed) for how they combine.
+9. **Declaring a trait.** No example shows one. The parser reads
+   `trait name { ... }`, with the same sections as a creature and no bases of
+   its own.
 10. **Finding a base.** There is no import syntax. Bases are plain names, and
     the parser does not look for them.
 11. **Where a scatter lives.** The prose lists scatters under `anatomy`, but the
@@ -106,10 +108,10 @@ nest at most 128 deep.
     lies within its bounds.
 18. **`..`.** It works only inside bounds and `rand(...)`. It is not a general
     operator.
-19. **Compound operators.** The examples show only `-=` and `*=`. The parser
-    also takes `+=` and `/=`. All four work in `react` and `override`, which
-    adjust an existing value. Everywhere else only `=` is allowed, so a derived
-    creature cannot yet write `radius *= 1.2` in `anatomy`.
+19. **Compound operators.** The examples show only `-=` and `*=`, in `react` and
+    `override`. The parser also takes `+=` and `/=`, and allows all four on any
+    property so that a creature can adjust what it inherits. A parameter's
+    default can only be set with `=`.
 20. **The `t` in `params(t)` and `at t =`.** It could be a name of the author's
     choosing. The parser requires `t`, which is what the prose always uses.
 21. **`layer("...") = ...`.** Assigning to a call is unusual. Any path is
@@ -127,3 +129,42 @@ nest at most 128 deep.
 25. **`left`, `pale_skin`, `tension`.** An option, a material and a live field
     all look like plain names. The tree calls each a name, and telling them
     apart is left to name resolution.
+
+## Inheritance (proposed)
+
+The parser does not combine creatures. These are the proposed rules for the
+stage that will.
+
+A trait is a partial creature, layered on top of a base:
+
+```
+trait trait_emaciated {
+  materials {
+    pale_skin { roughness += 0.1 }
+  }
+  anatomy {
+    spline spine { radius *= 0.8 }
+  }
+}
+
+creature ghoul : base_biped + trait_emaciated {
+  anatomy {
+    spline spine { softness = 0.05 }
+  }
+}
+```
+
+1. Layers apply from left to right, and the creature's own body goes last. Here
+   that is `base_biped`, then `trait_emaciated`, then `ghoul`.
+2. A block with the same name as an inherited one changes it. Properties it does
+   not mention stay as they were. A new name adds a new block.
+3. `=` replaces the value so far, so the last layer to set a property wins. A
+   compound operator adjusts the value so far, so several traits can each
+   shrink the same radius. On a list, it applies to every element.
+4. A compound operator on a property that no earlier layer has set is an error,
+   and so is reusing a name for a different type of primitive.
+5. A parameter replaces the inherited one of the same name. Bounds or `rand`
+   that it leaves out are kept.
+6. Reactions from every layer run, in layer order.
+7. The first name in the list may be a creature or a trait. Every later name
+   must be a trait.
