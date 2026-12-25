@@ -1,20 +1,36 @@
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use glam::Vec3;
 
-use crate::CrossSection;
+use crate::{CrossSection, Distance};
 
 /// Headroom on the sampled slope bound. See [`TaperedCapsule::slope_bound`].
 const SLOPE_MARGIN: f32 = 1.05;
+
+/// A point described by the bone it sits on, so it can follow that bone anywhere.
+///
+/// Any point has coordinates on any bone, and [`TaperedCapsule::point`] turns
+/// them back into the same point. Unlike an angle around the bone, `direction`
+/// also works on the end caps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Coords {
+    /// Position along the bone, from 0 to 1.
+    pub t: f32,
+    /// Unit direction from the bone to the point, in the bone's own frame: side,
+    /// along, front. Square to the bone except on the end caps, whatever the
+    /// taper, so it means the same place after the bone stretches.
+    pub direction: Vec3,
+    /// Distance above the bone's surface, measured along `direction`.
+    pub height: f32,
+}
 
 /// A capsule whose radius runs from `r0` to `r1` and whose cross-section can
 /// change along its length.
 ///
 /// With round sections this is the exact distance to the convex hull of the two
 /// end spheres. Shaped sections push the surface in and out along rays from the
-/// bone, which still has the exact surface but only approximates distance away
-/// from it. Dividing by [`slope_bound`](Self::slope_bound) gives a value that is
-/// safe to step by from outside.
+/// bone, which keeps the surface exact but only approximates distance away
+/// from it. The [`Distance`] carries a slope that makes up for that.
 #[derive(Clone, Copy, Debug)]
 pub struct TaperedCapsule {
     start: Vec3,
@@ -98,16 +114,40 @@ impl TaperedCapsule {
         Self::new(center, center, radius, radius, Vec3::Z, round)
     }
 
-    /// Signed distance estimate: negative inside, zero on the surface.
-    pub fn distance(&self, p: Vec3) -> f32 {
-        let (t, q) = self.project(p);
-        let away = q.length();
-        let n = if away > 0.0 { q / away } else { Vec3::Z };
-        away - self.radius(t)
-            * CrossSection::between(self.sections[0], self.sections[1], t).reach(n)
+    pub fn distance(&self, p: Vec3) -> Distance {
+        Distance {
+            value: self.height(p),
+            slope: self.slope_bound,
+        }
     }
 
-    /// Steepest slope of [`distance`](Self::distance) outside the surface.
+    pub fn coords(&self, p: Vec3) -> Coords {
+        let (t, _, n) = self.project(p);
+        let tilt = n.y.atan2(n.x.hypot(n.z));
+        let lean = self.body_tilt();
+        Coords {
+            t,
+            direction: tilted(n, (tilt - lean) * FRAC_PI_2 / cap_span(tilt < lean, lean)),
+            height: self.height(p),
+        }
+    }
+
+    /// The point that has these coordinates on this bone.
+    pub fn point(&self, at: Coords) -> Vec3 {
+        let n = at.direction;
+        let tilt = n.y.atan2(n.x.hypot(n.z));
+        let lean = self.body_tilt();
+        let n = tilted(n, lean + tilt * cap_span(tilt < 0.0, lean) / FRAC_PI_2);
+        self.place(at.t, n * (self.surface(at.t, n) + at.height))
+    }
+
+    /// Angles that the start and end caps cover, from their edge to their pole.
+    /// The caps of a cone share a half turn unevenly.
+    pub(crate) fn cap_spans(&self) -> [f32; 2] {
+        [true, false].map(|start| cap_span(start, self.body_tilt()))
+    }
+
+    /// Steepest slope of the distance outside the surface.
     ///
     /// Exactly 1 for round sections. For shaped ones it is measured on the
     /// surface, where the slope peaks, and padded by 5%, so it is a well-tested
@@ -146,17 +186,22 @@ impl TaperedCapsule {
         self.start + self.axis * self.length()
     }
 
-    /// Radius of a sphere at each end that is sure to contain the flesh there.
-    pub(crate) fn outer_radius(&self) -> f32 {
-        // The section between two ends never reaches further than the wider of
-        // the extreme aspects with the strongest pinch.
+    /// Center and radius of a sphere around the whole capsule.
+    ///
+    /// The distance is never less than the distance to this sphere, which makes
+    /// it a cheap test for skipping the capsule.
+    pub fn bounding_sphere(&self) -> (Vec3, f32) {
+        // Between its ends the section never reaches further than the wider of
+        // the two aspects with the stronger pinch.
         let [a, b] = self.sections;
         let pinch = a.pinch.max(b.pinch);
         let widest = |s: CrossSection| CrossSection { pinch, ..s }.max_reach();
-        self.r0.max(self.r1) * widest(a).max(widest(b))
+        let reach = self.r0.max(self.r1) * widest(a).max(widest(b));
+        let half = 0.5 * self.length();
+        (self.start + self.axis * half, half + reach)
     }
 
-    fn length(&self) -> f32 {
+    pub fn length(&self) -> f32 {
         if self.inv_length > 0.0 {
             1.0 / self.inv_length
         } else {
@@ -168,14 +213,37 @@ impl TaperedCapsule {
         self.r0 + (self.r1 - self.r0) * t
     }
 
-    /// Position along the bone of the sphere closest to `p`, and `p` relative to
-    /// that sphere's center in the bone's frame.
-    fn project(&self, p: Vec3) -> (f32, Vec3) {
+    /// Distance from the bone to its surface at `t` in direction `n`.
+    fn surface(&self, t: f32, n: Vec3) -> f32 {
+        self.radius(t) * CrossSection::between(self.sections[0], self.sections[1], t).reach(n)
+    }
+
+    /// Position along the bone of the sphere closest to `p`, the distance from
+    /// that sphere's center to `p`, and the direction in the bone's frame.
+    fn project(&self, p: Vec3) -> (f32, f32, Vec3) {
         let d = p - self.start;
         let (x, y, z) = (d.dot(self.side), d.dot(self.axis), d.dot(self.front));
         let off_axis = (x * x + z * z).sqrt();
         let t = ((y + off_axis * self.lean) * self.inv_length).clamp(0.0, 1.0);
-        (t, Vec3::new(x, y - t * self.length(), z))
+        let q = Vec3::new(x, y - t * self.length(), z);
+        let away = q.length();
+        (t, away, if away > 0.0 { q / away } else { Vec3::Z })
+    }
+
+    fn height(&self, p: Vec3) -> f32 {
+        let (t, away, n) = self.project(p);
+        away - self.surface(t, n)
+    }
+
+    /// The point offset by `q`, in the bone's frame, from the bone at `t`.
+    fn place(&self, t: f32, q: Vec3) -> Vec3 {
+        self.start + self.axis * (t * self.length() + q.y) + self.side * q.x + self.front * q.z
+    }
+
+    /// How far the way out of the bone leans along it, between the caps. A
+    /// tapered bone's closest sphere is not straight below the surface.
+    fn body_tilt(&self) -> f32 {
+        -self.lean.atan()
     }
 
     fn sample_slope(&self) -> f32 {
@@ -185,7 +253,6 @@ impl TaperedCapsule {
 
         let mut steepest = 1.0f32;
         let mut visit = |t: f32, tilt: f32| {
-            let section = CrossSection::between(self.sections[0], self.sections[1], t);
             for spoke in 0..SPOKES {
                 let angle = TAU * spoke as f32 / SPOKES as f32;
                 let n = Vec3::new(
@@ -193,16 +260,12 @@ impl TaperedCapsule {
                     tilt.sin(),
                     angle.cos() * tilt.cos(),
                 );
-                let q = n * self.radius(t) * section.reach(n);
-                let p = self.start
-                    + self.axis * (t * self.length() + q.y)
-                    + self.side * q.x
-                    + self.front * q.z;
+                let p = self.place(t, n * self.surface(t, n));
                 steepest = steepest.max(self.slope_at(p));
             }
         };
         // On the body the closest sphere is seen at a fixed tilt set by the taper.
-        let body_tilt = -self.lean.atan();
+        let body_tilt = self.body_tilt();
         for ring in 0..=RINGS {
             visit(ring as f32 / RINGS as f32, body_tilt);
         }
@@ -215,7 +278,22 @@ impl TaperedCapsule {
 
     fn slope_at(&self, p: Vec3) -> f32 {
         let h = self.r0.max(self.r1) * 2e-3;
-        let along = |e: Vec3| self.distance(p + e * h) - self.distance(p - e * h);
+        let along = |e: Vec3| self.height(p + e * h) - self.height(p - e * h);
         Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z)).length() / (2.0 * h)
     }
+}
+
+/// Angle from the edge of the start or end cap to its pole.
+fn cap_span(start: bool, body_tilt: f32) -> f32 {
+    if start {
+        FRAC_PI_2 + body_tilt
+    } else {
+        FRAC_PI_2 - body_tilt
+    }
+}
+
+/// `n` with its angle along the bone replaced.
+fn tilted(n: Vec3, tilt: f32) -> Vec3 {
+    let around = Vec3::new(n.x, 0.0, n.z).normalize_or(Vec3::Z);
+    around * tilt.cos() + Vec3::Y * tilt.sin()
 }

@@ -26,7 +26,7 @@ impl OrbitCamera {
             target: center,
             yaw: 0.35,
             pitch: 0.25,
-            distance: 0.65 * radius / Self::HALF_HEIGHT,
+            distance: 0.85 * radius / Self::HALF_HEIGHT,
         }
     }
 

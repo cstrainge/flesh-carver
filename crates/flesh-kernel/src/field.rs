@@ -1,18 +1,93 @@
+use std::{fmt::Debug, sync::Arc};
+
 use glam::Vec3;
 
-use crate::{TaperedCapsule, smooth_min};
+use crate::{Distance, TaperedCapsule, smooth_min};
 
-/// One capsule, and how softly it melts into everything before it.
-#[derive(Clone, Copy, Debug)]
+/// Sculpted relief that sits on top of the smooth flesh.
+pub trait Detail: Debug + Send + Sync {
+    /// How far the surface is raised at `p`. Negative values carve.
+    fn relief(&self, p: Vec3) -> f32;
+    /// The most that relief changes per unit travelled.
+    fn slope(&self) -> f32;
+    /// The highest that relief gets, or zero if it only carves.
+    fn max_relief(&self) -> f32;
+}
+
+/// One bone's flesh.
+#[derive(Clone, Debug)]
 pub struct Part {
-    pub capsule: TaperedCapsule,
+    /// Survives reordering and edits, so saved work should refer to this and
+    /// never to a position in a list.
+    pub name: Arc<str>,
+    /// The bone as it was modeled.
+    pub rest: TaperedCapsule,
+    /// The bone where it is now.
+    pub posed: TaperedCapsule,
+    /// How broadly it melts into the bones before it.
     pub softness: f32,
+    /// Sculpting that belongs to this bone alone, in the space of `rest`. It
+    /// stays valid however the bone moves or stretches.
+    pub detail: Option<Arc<dyn Detail>>,
+}
+
+impl Part {
+    /// Where a point near the posed bone was when the bone was at rest.
+    pub fn to_rest(&self, p: Vec3) -> Vec3 {
+        self.rest.point(self.posed.coords(p))
+    }
+
+    /// Where a point near the resting bone is now.
+    pub fn to_posed(&self, p: Vec3) -> Vec3 {
+        self.posed.point(self.rest.coords(p))
+    }
+
+    /// Distance to this bone alone, with its detail.
+    pub fn distance(&self, p: Vec3) -> Distance {
+        let mut value = self.posed.distance(p).value;
+        if let Some(detail) = &self.detail {
+            value -= detail.relief(self.to_rest(p));
+        }
+        Distance {
+            value,
+            slope: self.slope(),
+        }
+    }
+
+    fn slope(&self) -> f32 {
+        let base = self.posed.slope_bound();
+        match &self.detail {
+            Some(detail) => base + detail.slope() * self.rest_slope(),
+            None => base,
+        }
+    }
+
+    /// The most that [`to_rest`](Self::to_rest) spreads nearby points apart:
+    /// along the bone where it is squashed, around it where it is thinned, over
+    /// the caps where the taper shifts, and more where the section is not round.
+    fn rest_slope(&self) -> f32 {
+        let ratio = |rest: f32, posed: f32| if posed > 0.0 { rest / posed } else { 1.0 };
+        let [r0, r1] = self.rest.radii();
+        let [p0, p1] = self.posed.radii();
+        let spread = ratio(self.rest.length(), self.posed.length())
+            .max(ratio(r0, p0))
+            .max(ratio(r1, p1))
+            .max(1.0);
+        let [rest_caps, posed_caps] = [self.rest, self.posed].map(|c| c.cap_spans());
+        let fan = ratio(rest_caps[0], posed_caps[0]).max(ratio(rest_caps[1], posed_caps[1]));
+        spread * fan.max(1.0) * self.rest.slope_bound() * self.posed.slope_bound()
+    }
+
+    fn max_relief(&self) -> f32 {
+        max_relief(self.detail.as_ref())
+    }
 }
 
 /// A whole creature as one distance function.
 #[derive(Clone, Debug)]
 pub struct Field {
     parts: Vec<Part>,
+    joint_detail: Option<Arc<dyn Detail>>,
     slope_bound: f32,
     center: Vec3,
     radius: f32,
@@ -27,51 +102,118 @@ impl Field {
     /// If `parts` is empty.
     pub fn new(parts: Vec<Part>) -> Self {
         assert!(!parts.is_empty(), "a field needs at least one part");
-        let ends = || {
-            parts
-                .iter()
-                .flat_map(|part| [part.capsule.start(), part.capsule.end()])
-        };
-        let low = ends().fold(Vec3::INFINITY, Vec3::min);
-        let high = ends().fold(Vec3::NEG_INFINITY, Vec3::max);
-        let center = (low + high) * 0.5;
-        // Each blend can push the surface out by at most a quarter of its softness.
-        let swell: f32 = parts.iter().map(|part| part.softness * 0.25).sum();
-        let radius = parts
-            .iter()
-            .map(|part| {
-                let c = &part.capsule;
-                let far = c.start().distance(center).max(c.end().distance(center));
-                far + c.outer_radius()
-            })
-            .fold(0.0, f32::max)
-            + swell;
-        let slope_bound = parts
-            .iter()
-            .map(|part| part.capsule.slope_bound())
-            .fold(1.0, f32::max);
-        Self {
+        let mut field = Self {
             parts,
-            slope_bound,
-            center,
-            radius,
-        }
+            joint_detail: None,
+            slope_bound: 1.0,
+            center: Vec3::ZERO,
+            radius: 0.0,
+        };
+        field.measure();
+        field
     }
 
-    /// Signed distance estimate: negative inside, zero on the surface.
+    /// Replaces the sculpting that spans joints. It works in posed space, after
+    /// the bones have blended, so it must be rebuilt whenever its joints move.
+    pub fn set_joint_detail(&mut self, detail: Option<Arc<dyn Detail>>) {
+        self.joint_detail = detail;
+        self.measure();
+    }
+
+    fn measure(&mut self) {
+        let spheres = || self.parts.iter().map(|part| part.posed.bounding_sphere());
+        let low = spheres().fold(Vec3::INFINITY, |low, (c, r)| low.min(c - r));
+        let high = spheres().fold(Vec3::NEG_INFINITY, |high, (c, r)| high.max(c + r));
+        let center = (low + high) * 0.5;
+        // Each blend can push the surface out by at most a quarter of its softness.
+        let swell: f32 = self.parts.iter().map(|part| part.softness * 0.25).sum();
+        let reach = self
+            .parts
+            .iter()
+            .map(|part| {
+                let c = &part.posed;
+                let (_, sphere) = c.bounding_sphere();
+                let flesh = sphere - 0.5 * c.length();
+                c.start().distance(center).max(c.end().distance(center)) + flesh + part.max_relief()
+            })
+            .fold(0.0, f32::max);
+        let steepest = self.parts.iter().map(Part::slope).fold(1.0, f32::max);
+
+        let joint_detail = self.joint_detail.as_ref();
+        self.center = center;
+        self.radius = reach + swell + max_relief(joint_detail);
+        self.slope_bound = steepest + joint_detail.map_or(0.0, |detail| detail.slope());
+    }
+
+    pub fn distance(&self, p: Vec3) -> Distance {
+        self.fold(p, 0.0, |_, _| {})
+    }
+
+    /// Each bone's share of the flesh at `p`, in blend order. Bones without a
+    /// share are left out, and the shares add up to 1.
     ///
-    /// Divide by [`slope_bound`](Self::slope_bound) for a safe marching step.
-    pub fn distance(&self, p: Vec3) -> f32 {
+    /// `width` widens joints that are crisper than it. Zero gives the shares of
+    /// the surface itself. Anything that must stretch smoothly over a joint, such
+    /// as a stroke, needs at least twice the bone's radius.
+    pub fn weights(&self, p: Vec3, width: f32) -> Vec<(&Part, f32)> {
+        let mut weights = Vec::new();
+        self.fold(p, width, |part, share| {
+            for (_, weight) in &mut weights {
+                *weight *= 1.0 - share;
+            }
+            weights.push((part, share));
+        });
+        weights.retain(|(_, weight)| *weight > 0.0);
+        weights
+    }
+
+    /// Blends the bones around `p`, reporting each one's share as it joins.
+    fn fold<'a>(&'a self, p: Vec3, width: f32, mut joined: impl FnMut(&'a Part, f32)) -> Distance {
         let (first, rest) = self.parts.split_first().expect("checked in new");
-        rest.iter().fold(first.capsule.distance(p), |d, part| {
-            smooth_min(d, part.capsule.distance(p), part.softness)
-        })
+        let mut total = first.distance(p);
+        joined(first, 1.0);
+        for part in rest {
+            let softness = part.softness.max(width);
+            // A bone this far beyond the flesh so far cannot change the blend.
+            // Comparing with the running result keeps skipping exact. Comparing
+            // with the nearest bone overall would drop bones that still matter
+            // to a blend further down the chain.
+            let (center, radius) = part.posed.bounding_sphere();
+            let nearest = p.distance(center) - radius - part.max_relief();
+            if nearest >= total.value + softness {
+                continue;
+            }
+            let blend = smooth_min(total, part.distance(p), softness);
+            total = blend.distance;
+            joined(part, blend.share);
+        }
+        if let Some(detail) = &self.joint_detail {
+            total.value -= detail.relief(p);
+        }
+        // Skipped bones count too: a step from here may end up next to one.
+        total.slope = self.slope_bound;
+        total
     }
 
     pub fn parts(&self) -> &[Part] {
         &self.parts
     }
 
+    pub fn part(&self, name: &str) -> Option<&Part> {
+        self.parts.iter().find(|part| &*part.name == name)
+    }
+
+    /// Replaces one bone's own sculpting. Returns false if there is no such bone.
+    pub fn set_detail(&mut self, name: &str, detail: Option<Arc<dyn Detail>>) -> bool {
+        let Some(part) = self.parts.iter_mut().find(|part| &*part.name == name) else {
+            return false;
+        };
+        part.detail = detail;
+        self.measure();
+        true
+    }
+
+    /// The slope that [`distance`](Self::distance) reports everywhere.
     pub fn slope_bound(&self) -> f32 {
         self.slope_bound
     }
@@ -80,4 +222,8 @@ impl Field {
     pub fn bounding_sphere(&self) -> (Vec3, f32) {
         (self.center, self.radius)
     }
+}
+
+fn max_relief(detail: Option<&Arc<dyn Detail>>) -> f32 {
+    detail.map_or(0.0, |detail| detail.max_relief().max(0.0))
 }

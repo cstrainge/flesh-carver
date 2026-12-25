@@ -82,30 +82,23 @@ fn shader_distances(gpu: &Gpu, field: &Field, points: &[[f32; 4]]) -> Vec<f32> {
 
 /// Two crossing bones with every section control turned up, plus a lone sphere.
 fn tortured() -> Field {
-    let bone = |a, b, section0, section1, softness| Part {
-        capsule: TaperedCapsule::new(a, b, 0.2, 0.08, Vec3::Z, [section0, section1]),
+    let part = |name: &str, capsule, softness| Part {
+        name: name.into(),
+        rest: capsule,
+        posed: capsule,
         softness,
+        detail: None,
     };
+    let bone =
+        |along: Vec3, sections| TaperedCapsule::new(-along, along, 0.2, 0.08, Vec3::Z, sections);
     let shaped = CrossSection::new;
+    let across = [shaped(2.0, 1.0, 0.0), shaped(0.5, 0.2, 1.0)];
+    let upright = [CrossSection::ROUND, shaped(1.5, 0.6, 0.5)];
+    let ball = TaperedCapsule::sphere(Vec3::splat(0.4), 0.2);
     Field::new(vec![
-        bone(
-            -Vec3::X,
-            Vec3::X,
-            shaped(2.0, 1.0, 0.0),
-            shaped(0.5, 0.2, 1.0),
-            0.0,
-        ),
-        bone(
-            -Vec3::Y,
-            Vec3::Y,
-            CrossSection::ROUND,
-            shaped(1.5, 0.6, 0.5),
-            0.25,
-        ),
-        Part {
-            capsule: TaperedCapsule::sphere(Vec3::splat(0.4), 0.2),
-            softness: 0.0,
-        },
+        part("across", bone(Vec3::X, across), 0.0),
+        part("upright", bone(Vec3::Y, upright), 0.25),
+        part("ball", ball, 0.0),
     ])
 }
 
@@ -131,7 +124,9 @@ fn shader_and_kernel_agree() {
         let distances = shader_distances(&gpu, &field, &points);
         assert_eq!(distances.len(), points.len());
         for (point, shader) in points.iter().zip(distances) {
-            let kernel = field.distance(Vec3::new(point[0], point[1], point[2]));
+            let kernel = field
+                .distance(Vec3::new(point[0], point[1], point[2]))
+                .value;
             assert!(
                 (kernel - shader).abs() < 1e-4,
                 "at {point:?} the kernel says {kernel} and the shader says {shader}"

@@ -1,5 +1,5 @@
 use flesh_kernel::{
-    Armature, Bone, CrossSection, Field, Joint, Part, TaperedCapsule, Vec3, smooth_min,
+    Armature, Bone, CrossSection, Distance, Field, Joint, Part, TaperedCapsule, Vec3, smooth_min,
 };
 
 const ROUND: [CrossSection; 2] = [CrossSection::ROUND; 2];
@@ -50,7 +50,7 @@ fn half_extent(capsule: &TaperedCapsule, direction: Vec3) -> f32 {
     let (mut inside, mut outside) = (0.0, 4.0);
     for _ in 0..40 {
         let middle = 0.5 * (inside + outside);
-        if capsule.distance(Vec3::Y + direction * middle) < 0.0 {
+        if capsule.distance(Vec3::Y + direction * middle).value < 0.0 {
             inside = middle;
         } else {
             outside = middle;
@@ -62,10 +62,10 @@ fn half_extent(capsule: &TaperedCapsule, direction: Vec3) -> f32 {
 #[test]
 fn round_capsule_has_known_distances() {
     let c = upright(CrossSection::ROUND);
-    assert_near(c.distance(Vec3::new(1.5, 1.0, 0.0)), 1.0, 1e-6);
-    assert_near(c.distance(Vec3::new(0.0, 3.0, 0.0)), 0.5, 1e-6);
-    assert_near(c.distance(Vec3::new(0.0, 1.0, 0.0)), -0.5, 1e-6);
-    assert_near(c.distance(Vec3::new(0.0, -0.5, 0.0)), 0.0, 1e-6);
+    assert_near(c.distance(Vec3::new(1.5, 1.0, 0.0)).value, 1.0, 1e-6);
+    assert_near(c.distance(Vec3::new(0.0, 3.0, 0.0)).value, 0.5, 1e-6);
+    assert_near(c.distance(Vec3::new(0.0, 1.0, 0.0)).value, -0.5, 1e-6);
+    assert_near(c.distance(Vec3::new(0.0, -0.5, 0.0)).value, 0.0, 1e-6);
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn tapered_capsule_matches_brute_force() {
                     p.distance(a.lerp(b, t)) - (r0 + (r1 - r0) * t)
                 })
                 .fold(f32::INFINITY, f32::min);
-            assert_near(c.distance(p), expected, 2e-4);
+            assert_near(c.distance(p).value, expected, 2e-4);
         }
     }
 }
@@ -92,9 +92,9 @@ fn tapered_capsule_matches_brute_force() {
 #[test]
 fn swallowed_end_leaves_the_larger_sphere() {
     let c = TaperedCapsule::new(Vec3::ZERO, Vec3::X * 0.1, 0.2, 1.0, Vec3::Z, ROUND);
-    assert_near(c.distance(Vec3::new(0.1, 3.0, 0.0)), 2.0, 1e-6);
+    assert_near(c.distance(Vec3::new(0.1, 3.0, 0.0)).value, 2.0, 1e-6);
     let point = TaperedCapsule::sphere(Vec3::ONE, 0.25);
-    assert_near(point.distance(Vec3::ONE), -0.25, 1e-6);
+    assert_near(point.distance(Vec3::ONE).value, -0.25, 1e-6);
 }
 
 #[test]
@@ -123,8 +123,8 @@ fn flatten_presses_depth_and_leaves_width() {
     assert_near(half_extent(&c, Vec3::X), 0.5, 1e-3);
     assert_near(half_extent(&c, Vec3::Z), 0.1, 1e-3);
     // A flat face: still the same depth well away from the middle.
-    assert!(c.distance(Vec3::new(0.25, 1.0, 0.095)) < 0.0);
-    assert!(c.distance(Vec3::new(0.25, 1.0, 0.105)) > 0.0);
+    assert!(c.distance(Vec3::new(0.25, 1.0, 0.095)).value < 0.0);
+    assert!(c.distance(Vec3::new(0.25, 1.0, 0.105)).value > 0.0);
 }
 
 #[test]
@@ -138,31 +138,47 @@ fn front_turns_the_section() {
 fn section_changes_along_the_bone() {
     let ends = [CrossSection::ROUND, CrossSection::new(1.0, 0.0, 1.0)];
     let c = TaperedCapsule::new(Vec3::ZERO, Vec3::Y * 2.0, 0.5, 0.5, Vec3::Z, ends);
-    let depth_at = |y: f32| c.distance(Vec3::new(0.0, y, 0.3));
+    let depth_at = |y: f32| c.distance(Vec3::new(0.0, y, 0.3)).value;
     assert!(depth_at(0.0) < 0.0);
     assert!(depth_at(2.0) > 0.0);
 }
 
 #[test]
 fn smooth_min_dips_by_a_quarter_of_softness() {
-    assert_near(smooth_min(1.0, 1.0, 0.4), 0.9, 1e-6);
-    assert_eq!(smooth_min(1.0, 1.4, 0.4), 1.0);
-    assert_eq!(smooth_min(3.0, 2.0, 0.0), 2.0);
-    assert_eq!(smooth_min(0.3, 0.5, 0.4), smooth_min(0.5, 0.3, 0.4));
+    let blend = |a, b, softness| {
+        let distance = |value| Distance { value, slope: 1.0 };
+        smooth_min(distance(a), distance(b), softness)
+    };
+    assert_near(blend(1.0, 1.0, 0.4).distance.value, 0.9, 1e-6);
+    assert_eq!(blend(1.0, 1.4, 0.4).distance.value, 1.0);
+    assert_eq!(blend(3.0, 2.0, 0.0).distance.value, 2.0);
+    assert_eq!(blend(0.3, 0.5, 0.4).distance, blend(0.5, 0.3, 0.4).distance);
+
+    assert_eq!(blend(1.0, 1.0, 0.4).share, 0.5);
+    assert_eq!(blend(1.0, 2.0, 0.4).share, 0.0);
+    assert_eq!(blend(2.0, 1.0, 0.4).share, 1.0);
+    // A share is how much the result follows that input.
+    let nudge = blend(0.3, 0.401, 0.4).distance.value - blend(0.3, 0.399, 0.4).distance.value;
+    assert_near(blend(0.3, 0.4, 0.4).share, nudge / 0.002, 1e-3);
 }
 
 #[test]
 fn soft_joint_webs_and_hard_joint_creases() {
     let elbow = |softness| {
-        let mut arm = Armature::new(Joint::new(Vec3::ZERO, 0.2, softness));
-        for tip in [Vec3::X, Vec3::Y] {
-            arm.grow(Armature::ROOT, Joint::new(tip, 0.2, 0.0), Bone::default());
+        let mut arm = Armature::new("root", Joint::new(Vec3::ZERO, 0.2, softness));
+        for (name, tip) in [("a", Vec3::X), ("b", Vec3::Y)] {
+            arm.grow(
+                Armature::ROOT,
+                name,
+                Joint::new(tip, 0.2, 0.0),
+                Bone::default(),
+            );
         }
         arm.compile().unwrap()
     };
     let armpit = Vec3::new(0.24, 0.24, 0.0);
-    assert!(elbow(0.0).distance(armpit) > 0.0);
-    assert!(elbow(0.3).distance(armpit) < 0.0);
+    assert!(elbow(0.0).distance(armpit).value > 0.0);
+    assert!(elbow(0.3).distance(armpit).value < 0.0);
 }
 
 #[test]
@@ -173,22 +189,26 @@ fn field_steps_never_cross_the_surface() {
     let mut probes = 0;
     for _ in 0..150 {
         let parts = (0..3)
-            .map(|_| {
+            .map(|i| {
                 let start = random.point(0.5);
                 let end = start + random.point(0.8);
                 let radii = [random.within(0.05, 0.3), random.within(0.05, 0.3)];
                 let front = random.point(1.0);
                 let sections = [random.section(), random.section()];
+                let capsule = TaperedCapsule::new(start, end, radii[0], radii[1], front, sections);
                 Part {
-                    capsule: TaperedCapsule::new(start, end, radii[0], radii[1], front, sections),
+                    name: format!("bone {i}").into(),
+                    rest: capsule,
+                    posed: capsule,
                     softness: random.within(0.0, 0.3),
+                    detail: None,
                 }
             })
             .collect();
         let field = Field::new(parts);
         for _ in 0..60 {
             let p = random.point(1.5);
-            let step = field.distance(p) / field.slope_bound();
+            let step = field.distance(p).step();
             if step <= 0.0 {
                 continue;
             }
@@ -196,7 +216,7 @@ fn field_steps_never_cross_the_surface() {
                 let Some(direction) = random.point(1.0).try_normalize() else {
                     continue;
                 };
-                let landing = field.distance(p + direction * step);
+                let landing = field.distance(p + direction * step).value;
                 assert!(landing > -1e-4, "stepped {landing} past the surface");
                 probes += 1;
             }
@@ -209,22 +229,24 @@ fn field_steps_never_cross_the_surface() {
 fn bounding_sphere_contains_the_surface() {
     let mut random = Random(0xb0b);
     for _ in 0..100 {
-        let mut arm = Armature::new(Joint::new(Vec3::ZERO, 0.3, 0.4));
+        let mut arm = Armature::new("root", Joint::new(Vec3::ZERO, 0.3, 0.4));
         let bone = Bone {
             front: random.point(1.0),
             sections: [random.section(), random.section()],
+            ..Bone::default()
         };
         let mid = arm.grow(
             Armature::ROOT,
+            "mid",
             Joint::new(random.point(1.0), 0.2, 0.4),
             bone,
         );
-        arm.grow(mid, Joint::new(random.point(1.0), 0.1, 0.0), bone);
+        arm.grow(mid, "tip", Joint::new(random.point(1.0), 0.1, 0.0), bone);
         let field = arm.compile().unwrap();
         let (center, radius) = field.bounding_sphere();
         for _ in 0..200 {
             if let Some(direction) = random.point(1.0).try_normalize() {
-                assert!(field.distance(center + direction * radius) >= -1e-5);
+                assert!(field.distance(center + direction * radius).value >= -1e-5);
             }
         }
     }
@@ -234,14 +256,14 @@ fn bounding_sphere_contains_the_surface() {
 fn growth_order_does_not_change_parent_before_child_blending() {
     let joint = |x, y| Joint::new(Vec3::new(x, y, 0.0), 0.1, 0.1);
     let build = |finger_first: bool| {
-        let mut arm = Armature::new(joint(0.0, 0.0));
-        let left = arm.grow(Armature::ROOT, joint(-0.2, 1.0), Bone::default());
+        let mut arm = Armature::new("root", joint(0.0, 0.0));
+        let left = arm.grow(Armature::ROOT, "left", joint(-0.2, 1.0), Bone::default());
         if finger_first {
-            arm.grow(left, joint(-0.2, 1.5), Bone::default());
+            arm.grow(left, "tip", joint(-0.2, 1.5), Bone::default());
         }
-        arm.grow(Armature::ROOT, joint(0.2, 1.0), Bone::default());
+        arm.grow(Armature::ROOT, "right", joint(0.2, 1.0), Bone::default());
         if !finger_first {
-            arm.grow(left, joint(-0.2, 1.5), Bone::default());
+            arm.grow(left, "tip", joint(-0.2, 1.5), Bone::default());
         }
         arm.compile().unwrap()
     };
@@ -252,22 +274,26 @@ fn growth_order_does_not_change_parent_before_child_blending() {
 #[test]
 fn bad_armatures_are_refused() {
     let good = Joint::new(Vec3::ZERO, 0.1, 0.0);
-    assert!(Armature::new(good).compile().is_ok());
-    let flat = Armature::new(Joint {
-        radius: 0.0,
-        ..good
-    });
+    assert!(Armature::new("root", good).compile().is_ok());
+    let flat = Armature::new(
+        "root",
+        Joint {
+            radius: 0.0,
+            ..good
+        },
+    );
     assert_eq!(
         flat.compile().unwrap_err().to_string(),
-        "joint 0: radius must be positive"
+        "joint \"root\": radius must be positive"
     );
-    let mut arm = Armature::new(good);
+    let mut arm = Armature::new("root", good);
     let bone = Bone {
         sections: [CrossSection::new(-1.0, 0.0, 0.0); 2],
         ..Bone::default()
     };
     arm.grow(
         Armature::ROOT,
+        "tip",
         Joint {
             position: Vec3::X,
             ..good

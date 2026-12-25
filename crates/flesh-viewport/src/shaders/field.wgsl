@@ -14,6 +14,9 @@ struct Segment {
     // Aspect, pinch, flatten at each end.
     section0: vec3f,
     section1: vec3f,
+    // Sphere around the whole segment.
+    center: vec3f,
+    reach: f32,
 }
 
 @group(0) @binding(0) var<storage, read> segments: array<Segment>;
@@ -49,7 +52,12 @@ fn smooth_min(a: f32, b: f32, softness: f32) -> f32 {
 fn field_distance(p: vec3f) -> f32 {
     var d = segment_distance(0u, p);
     for (var i = 1u; i < arrayLength(&segments); i++) {
-        d = smooth_min(d, segment_distance(i, p), segments[i].softness);
+        let softness = segments[i].softness;
+        // Too far beyond the flesh so far to change the blend.
+        if length(p - segments[i].center) - segments[i].reach >= d + softness {
+            continue;
+        }
+        d = smooth_min(d, segment_distance(i, p), softness);
     }
     return d;
 }

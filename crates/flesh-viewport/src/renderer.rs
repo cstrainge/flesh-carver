@@ -41,7 +41,8 @@ impl Gpu {
     }
 }
 
-/// One [`Part`], laid out for `Segment` in `field.wgsl`.
+/// One [`Part`], laid out for `Segment` in `field.wgsl`. Sculpted detail is not
+/// drawn yet, so it is left behind here.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Segment {
@@ -59,11 +60,14 @@ pub struct Segment {
     pad1: f32,
     section1: [f32; 3],
     pad2: f32,
+    center: [f32; 3],
+    reach: f32,
 }
 
 impl From<&Part> for Segment {
     fn from(part: &Part) -> Self {
-        let capsule = &part.capsule;
+        let capsule = &part.posed;
+        let (center, reach) = capsule.bounding_sphere();
         let [side, axis, front] = capsule.frame();
         let [section0, section1] = capsule
             .sections()
@@ -74,7 +78,7 @@ impl From<&Part> for Segment {
             side: side.into(),
             lean: capsule.lean(),
             axis: axis.into(),
-            length: capsule.start().distance(capsule.end()),
+            length: capsule.length(),
             front: front.into(),
             softness: part.softness,
             radii: capsule.radii(),
@@ -83,6 +87,8 @@ impl From<&Part> for Segment {
             pad1: 0.0,
             section1,
             pad2: 0.0,
+            center: center.into(),
+            reach,
         }
     }
 }
