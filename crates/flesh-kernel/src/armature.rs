@@ -74,6 +74,16 @@ struct Muscle {
     bulge: f32,
 }
 
+/// Where a limb comes out of the side of the body, instead of out of a joint.
+#[derive(Clone, Copy)]
+struct Sprout {
+    /// The far end of the bone it rides on, which starts at the parent. `None` if
+    /// it stays with the parent alone.
+    next: Option<usize>,
+    /// How far along that bone it is, from 0 to 1.
+    t: f32,
+}
+
 #[derive(Clone)]
 struct Limb {
     name: Arc<str>,
@@ -82,6 +92,7 @@ struct Limb {
     joint: Joint,
     bone: Bone,
     muscle: Option<Muscle>,
+    sprout: Option<Sprout>,
 }
 
 /// A tree of named joints. It starts as a single ball of clay at the root.
@@ -137,6 +148,18 @@ impl Pose {
         self.at(joint.0).0
     }
 
+    /// The same pose for a changed armature. Joints are matched by name, and new
+    /// ones are at rest.
+    pub fn carried(&self, from: &Armature, to: &Armature) -> Self {
+        let mut pose = Self::default();
+        for (index, turn) in self.joints.iter().enumerate().take(from.limbs.len() + 1) {
+            if let Some(joint) = to.find(from.name(JointId(index))) {
+                *pose.slot(joint) = *turn;
+            }
+        }
+        pose
+    }
+
     fn at(&self, index: usize) -> (Quat, f32) {
         self.joints
             .get(index)
@@ -179,8 +202,151 @@ impl Armature {
             joint,
             bone,
             muscle: None,
+            sprout: None,
         });
         JointId(self.limbs.len())
+    }
+
+    /// Starts a limb partway along a bone: `t` of the way from `parent` to `next`,
+    /// or at `parent` itself without a `next`. The limb then grows from the joint
+    /// this returns, and keeps its place on the bone when the body changes.
+    ///
+    /// The joint may sit off the bone. Flesh of the joint's own thickness connects
+    /// the two.
+    ///
+    /// # Panics
+    ///
+    /// If `next` does not grow from `parent`.
+    pub fn sprout(
+        &mut self,
+        parent: JointId,
+        next: Option<(JointId, f32)>,
+        name: impl Into<Arc<str>>,
+        joint: Joint,
+    ) -> JointId {
+        if let Some((next, _)) = next {
+            assert!(
+                self.parent(next.0) == Some(parent.0),
+                "a limb must ride on a single bone"
+            );
+        }
+        let id = self.grow(parent, name, joint, Bone::default());
+        self.limbs[id.0 - 1].sprout = Some(Sprout {
+            next: next.map(|(next, _)| next.0),
+            t: next.map_or(0.0, |(_, t)| t),
+        });
+        id
+    }
+
+    /// Whether a limb [sprouts](Self::sprout) from this joint.
+    pub fn is_sprout(&self, joint: JointId) -> bool {
+        self.sprout_at(joint.0).is_some()
+    }
+
+    fn sprout_at(&self, index: usize) -> Option<Sprout> {
+        self.limbs[..].get(index.checked_sub(1)?)?.sprout
+    }
+
+    /// Where the bone to a joint starts at rest: at its parent, or on the bone that
+    /// it sprouts from.
+    fn anchor(&self, index: usize) -> Vec3 {
+        let limb = &self.limbs[index - 1];
+        let parent = self.joint(limb.parent).1.position;
+        match limb.sprout {
+            Some(Sprout {
+                next: Some(next),
+                t,
+            }) => parent.lerp(self.joint(next).1.position, t),
+            _ => parent,
+        }
+    }
+
+    /// Removes a joint and everything that grows from it. A limb that has nothing
+    /// left but the place it sprouted from goes too. The other joints keep their
+    /// names but not their ids. Returns false for the root, which has to stay.
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn remove(&mut self, joint: JointId) -> bool {
+        let mut first = joint.0;
+        while let Some(parent) = self.parent(first)
+            && self.sprout_at(parent).is_some()
+            && self.limbs.iter().filter(|l| l.parent == parent).count() == 1
+        {
+            first = parent;
+        }
+        if first == 0 {
+            return false;
+        }
+        // Where each joint goes, or `None` if it goes away.
+        let mut places = vec![Some(0)];
+        let mut kept = 0;
+        for (index, limb) in (1..).zip(&self.limbs) {
+            let ridden = limb.sprout.and_then(|sprout| sprout.next);
+            let stays = index != first
+                && places[limb.parent].is_some()
+                && ridden.is_none_or(|next| places[next].is_some());
+            kept += usize::from(stays);
+            places.push(stays.then_some(kept));
+        }
+        let mut index = 0;
+        self.limbs.retain_mut(|limb| {
+            index += 1;
+            if places[index].is_none() {
+                return false;
+            }
+            limb.parent = places[limb.parent].expect("it stays, so its parent does");
+            if let Some(sprout) = &mut limb.sprout {
+                sprout.next = sprout.next.and_then(|next| places[next]);
+            }
+            // A muscle that loses its far end pulls on what is left.
+            limb.muscle = limb.muscle.and_then(|muscle| {
+                let next = places[muscle.next]?;
+                Some(Muscle {
+                    next,
+                    insertion: places[muscle.insertion].unwrap_or(next),
+                    ..muscle
+                })
+            });
+            true
+        });
+        true
+    }
+
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn joint_at_rest(&self, joint: JointId) -> Joint {
+        *self.joint(joint.0).1
+    }
+
+    /// Makes the flesh at a joint thicker or thinner.
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn set_radius(&mut self, joint: JointId, radius: f32) {
+        match joint.0 {
+            0 => self.root.radius = radius,
+            i => self.limbs[i - 1].joint.radius = radius,
+        }
+    }
+
+    /// The bone that leads to a joint. The root has none.
+    pub fn bone(&self, joint: JointId) -> Option<Bone> {
+        Some(self.limbs.get(joint.0.checked_sub(1)?)?.bone)
+    }
+
+    /// The joint that a joint grows from. The root has none.
+    pub fn parent_of(&self, joint: JointId) -> Option<JointId> {
+        self.parent(joint.0).map(JointId)
+    }
+
+    /// Whether a limb ends here. Limbs that sprout from the joint's side do not
+    /// count.
+    pub fn is_tip(&self, joint: JointId) -> bool {
+        self.children(joint.0) == 0
     }
 
     /// Makes `belly` the middle of a muscle that runs from its parent to
@@ -311,6 +477,28 @@ impl Armature {
                 after[index] = carry(before[index], ends(&before), ends(&after));
             }
         }
+        // Limbs that sprout from the side of a bone go where it goes.
+        let mut rides = vec![false; after.len()];
+        for (index, limb) in (1..).zip(&self.limbs) {
+            if index == joint.0 || !(limb.sprout.is_some() || rides[limb.parent]) {
+                continue;
+            }
+            let moved = |i: usize| after[i] - before[i];
+            let shift = match limb.sprout {
+                Some(Sprout {
+                    next: Some(next),
+                    t,
+                }) => moved(limb.parent).lerp(moved(next), t),
+                // The rest of a limb on a joint that moves alone has stayed put.
+                Some(_) if limb.parent == joint.0 && follow == Follow::Nothing => {
+                    after[index] = before[index] + moved(limb.parent);
+                    continue;
+                }
+                _ => moved(limb.parent),
+            };
+            after[index] = before[index] + shift;
+            rides[index] = true;
+        }
         self.root.position = after[0];
         for (index, limb) in (1..).zip(&mut self.limbs) {
             limb.joint.position = after[index];
@@ -342,15 +530,27 @@ impl Armature {
         self.joint(joint.0).1.position + shift
     }
 
+    /// Where a joint that grows from `joint` has to be at rest to be at `to` in the
+    /// given pose.
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn rest_beyond(&self, pose: &Pose, joint: JointId, to: Vec3) -> Vec3 {
+        let (from, turn) = self.frames(pose)[joint.0];
+        self.joint(joint.0).1.position + turn.inverse() * (to - from)
+    }
+
     pub(crate) fn parent(&self, index: usize) -> Option<usize> {
         Some(self.limbs[index.checked_sub(1)?].parent)
     }
 
-    /// How many bones grow from a joint.
+    /// How many bones grow from a joint. Limbs that sprout from the side of the body
+    /// do not make it a fork.
     pub(crate) fn children(&self, index: usize) -> usize {
         self.limbs
             .iter()
-            .filter(|limb| limb.parent == index)
+            .filter(|limb| limb.parent == index && limb.sprout.is_none())
             .count()
     }
 
@@ -362,10 +562,23 @@ impl Armature {
             let (bend, stretch) = pose.at(index);
             let (_, parent) = self.joint(limb.parent);
             let (from, turn) = frames[limb.parent];
-            let bone = limb.joint.position - parent.position;
-            frames.push((from + turn * bone * stretch, turn * bend));
+            let along = self.posed_anchor(index, pose) - parent.position;
+            let bone = limb.joint.position - self.anchor(index);
+            frames.push((from + turn * (along + bone * stretch), turn * bend));
         }
         frames
+    }
+
+    /// Like [`anchor`](Self::anchor), with the bone it is on stretched but not
+    /// turned.
+    fn posed_anchor(&self, index: usize, pose: &Pose) -> Vec3 {
+        let limb = &self.limbs[index - 1];
+        let stretch = limb
+            .sprout
+            .and_then(|sprout| sprout.next)
+            .map_or(1.0, |next| pose.at(next).1);
+        let parent = self.joint(limb.parent).1.position;
+        parent + (self.anchor(index) - parent) * stretch
     }
 
     /// Where each joint ends up once the muscles have pulled, and how much thicker
@@ -551,26 +764,36 @@ impl Armature {
     /// the pose.
     pub fn compile_posed(&self, pose: &Pose) -> Result<Field, ArmatureError> {
         self.check(pose)?;
-        if self.limbs.is_empty() {
+        let frames = self.frames(pose);
+        let cores = self.cores();
+        let mut parts = Vec::with_capacity(self.limbs.len() + 1);
+        // Bones that leave the root cover it. Limbs that sprout from it do not.
+        if self.children(0) == 0 {
             let ball = TaperedCapsule::sphere(self.root.position, self.root.radius);
-            return Ok(Field::new(vec![Part {
+            let part = Part {
                 name: self.root_name.clone(),
                 rest: ball,
-                posed: ball,
+                posed: ball.carried(self.root.position, frames[0].1, self.root.position),
                 softness: 0.0,
                 detail: None,
                 is_muscle: false,
-            }]));
+            };
+            parts.push((0, part));
         }
-
-        let frames = self.frames(pose);
-        let cores = self.cores();
-        let mut parts = Vec::with_capacity(self.limbs.len());
         for (index, limb) in (1..).zip(&self.limbs) {
             let (_, stretch) = pose.at(index);
             let (_, parent) = self.joint(limb.parent);
-            let (from, turn) = frames[limb.parent];
+            let (joint, turn) = frames[limb.parent];
             let (to, _) = frames[index];
+            let start = self.anchor(index);
+            let posed_start = self.posed_anchor(index, pose);
+            let from = joint + turn * (posed_start - parent.position);
+            // A sprout is as thick as the limb it starts, not as the body.
+            let start_joint = if limb.sprout.is_some() {
+                &limb.joint
+            } else {
+                parent
+            };
 
             let thickness = stretch.powf(-0.5 * limb.bone.elasticity);
             let sections = limb.bone.sections;
@@ -586,7 +809,7 @@ impl Armature {
                 None => TaperedCapsule::new(
                     from,
                     to,
-                    parent.radius * thickness,
+                    start_joint.radius * thickness,
                     limb.joint.radius * thickness,
                     front,
                     sections,
@@ -594,15 +817,18 @@ impl Armature {
             };
             // Settled at rest: a front that runs along the bone picks an arbitrary
             // side, and the pose has to turn that same choice.
-            let rest = capsule(parent.position, limb.joint.position, 1.0, limb.bone.front);
+            let rest = capsule(start, limb.joint.position, 1.0, limb.bone.front);
             let [_, _, front] = rest.frame();
             let posed = if stretch == 1.0 {
-                rest.carried(parent.position, turn, from)
+                rest.carried(start, turn, from)
             } else {
                 capsule(from, to, thickness, turn * front)
             };
             // Flesh that is folded together creases instead of melting.
-            let fold = self.parent(limb.parent).map_or(1.0, |before| {
+            // A limb on the side of the body has no fold, whichever way it points.
+            let bent = limb.sprout.is_none() && self.sprout_at(limb.parent).is_none();
+            let before = self.parent(limb.parent).filter(|_| bent);
+            let fold = before.map_or(1.0, |before| {
                 let into = (from - frames[before].0).normalize_or_zero();
                 let out = (to - from).normalize_or_zero();
                 (0.5 + 0.5 * into.dot(out)).clamp(0.0, 1.0)
@@ -612,7 +838,7 @@ impl Armature {
                 name: limb.name.clone(),
                 rest,
                 posed,
-                softness: parent.softness * crease,
+                softness: start_joint.softness * crease,
                 detail: None,
                 is_muscle: false,
             };

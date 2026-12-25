@@ -176,14 +176,20 @@ creature ghoul : base_biped + trait_emaciated {
 10. A base that no loaded file declares is looked for in the same folder, in a
     file with its name. If it is not there, the creature loads without it.
 
-## Splines
+## Splines and bones
 
 The specification's example leaves these open:
 
-1. A spline passes through every point in `points`, in meters, with y up.
-2. `radius`, `aspect`, `pinch` and `flatten` take one number for the whole spline
+1. A `spline` curves through every point in `points`, in meters, with y up. A
+   `bone` takes the same properties and runs straight from point to point, with a
+   joint at each. Limbs pulled out in the viewport are bones.
+2. `radius`, `aspect`, `pinch` and `flatten` take one number for the whole limb
    or a list spread evenly along it. The list need not match the points.
 3. Without a `parent`, the points are positions in the world. With one, they are
    offsets from it. `spine` is where the parent starts, `spine.tip` is its end,
-   and `spine.points[1]` is a point along it.
-4. One spline without a parent is the root, and every other needs a parent.
+   and `spine.points[1]` is a point along it. `spine.points[1.5]` is halfway from
+   there to the next, and a limb attached there keeps its place on the way when
+   either point moves.
+4. One limb without a parent is the root, and every other needs a parent.
+5. A `bone` with a parent has its own thickness from the first point on. A
+   `spline` tapers from its parent's thickness to its own first point.

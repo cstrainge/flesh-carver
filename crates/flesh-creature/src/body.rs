@@ -9,6 +9,27 @@ use std::collections::HashMap;
 ///
 /// Bone names count these, so sculpting would lose its place if this changed.
 const STEPS: usize = 6;
+
+/// Whether a kind of part is a limb: points with flesh around them. A `spline`
+/// curves through its points, and a `bone` is straight between them.
+pub(crate) fn is_limb(kind: &str) -> bool {
+    matches!(kind, "spline" | "bone")
+}
+
+/// How many bones run from one point to the next.
+fn steps(kind: &str) -> usize {
+    if kind == "spline" { STEPS } else { 1 }
+}
+
+/// The part that a joint belongs to, and how far along its points the joint is:
+/// `spine.1.3` is halfway from the second point to the third.
+pub(crate) fn place(joint: &str) -> Option<(&str, f64)> {
+    let mut words = joint.split('.');
+    let (part, point) = (words.next()?, words.next()?.parse::<usize>().ok()?);
+    let step = words.next().map_or(Some(0), |step| step.parse().ok())?;
+    Some((part, point as f64 + step as f64 / STEPS as f64))
+}
+
 /// The thinnest that flesh gets, in meters, however far a slider goes.
 const MIN_RADIUS: f64 = 0.0005;
 
@@ -23,14 +44,19 @@ pub struct Body {
     pub notices: Vec<Notice>,
 }
 
-/// A point of a spline.
+/// A point of a limb.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Handle {
     /// The name of its joint in the armature.
     pub joint: String,
     /// Where it is at rest.
     pub position: Vec3,
+    /// How thick the flesh is there.
+    pub radius: f32,
     pub(crate) spline: String,
+    pub(crate) kind: String,
+    /// What the positions in the file are relative to.
+    pub(crate) offset: Vec3,
     /// Its place in the spline's `points`.
     pub(crate) index: usize,
     /// The joint that its spline grows from.
@@ -41,9 +67,10 @@ type Properties<'a> = HashMap<&'a str, Value>;
 /// Joints that are in the armature, and where they are.
 type Placed = HashMap<String, (JointId, Vec3)>;
 
-/// A spline with every formula worked out.
+/// A limb with every formula worked out.
 struct Spline<'a> {
     name: &'a str,
+    kind: &'a str,
     source: Source<'a>,
     parent: Option<String>,
     points: Vec<Point>,
@@ -67,7 +94,7 @@ impl Creature<'_> {
         let sliders = self.slider_values(&mut notices);
         let mut splines = Vec::new();
         for part in &self.parts {
-            if part.kind == "spline" {
+            if is_limb(part.kind) {
                 splines.push((part, properties(part, &sliders, &mut notices)));
             } else {
                 let message = format!(
@@ -257,6 +284,7 @@ impl<'a> Spline<'a> {
         });
         Ok(Spline {
             name,
+            kind: part.kind,
             source: part.source,
             parent,
             points: points.collect(),
@@ -273,6 +301,9 @@ impl<'a> Spline<'a> {
             .map(move |(index, point)| Handle {
                 joint: format!("{}.{index}", self.name),
                 position: offset + point.position,
+                radius: point.radius as f32,
+                kind: self.kind.to_owned(),
+                offset,
                 spline: self.name.to_owned(),
                 index,
                 parent: parent.map(str::to_owned),
@@ -282,10 +313,11 @@ impl<'a> Spline<'a> {
     /// Joints along the curve, each with its name.
     fn joints(&self) -> Vec<(String, Point)> {
         let name = self.name;
+        let steps = steps(self.kind);
         let mut joints = vec![(format!("{name}.0"), self.points[0])];
         for span in 0..self.points.len() - 1 {
-            for step in 1..STEPS {
-                let point = curve(&self.points, span, step as f32 / STEPS as f32);
+            for step in 1..steps {
+                let point = curve(&self.points, span, step as f32 / steps as f32);
                 joints.push((format!("{name}.{span}.{step}"), point));
             }
             joints.push((format!("{name}.{}", span + 1), self.points[span + 1]));
@@ -394,7 +426,7 @@ fn grow(
     // Where each joint sits, so children can be placed relative to it.
     let mut placed =
         HashMap::from([(format!("{}.0", root.name), (Armature::ROOT, first.position))]);
-    let mut lengths = HashMap::from([(root.name, root.points.len())]);
+    let mut lengths = HashMap::from([(root.name, (root.points.len(), steps(root.kind)))]);
     extend(
         &mut armature,
         &mut placed,
@@ -410,16 +442,21 @@ fn grow(
     // more can be placed.
     loop {
         let ready = waiting.iter().enumerate().find_map(|(i, spline)| {
-            let joint = parent_joint(spline.parent.as_deref()?, &lengths)?;
-            let at = *placed.get(&joint)?;
-            Some((i, joint, at))
+            let seat = Seat::find(spline.parent.as_deref()?, &lengths)?;
+            let from = *placed.get(&seat.joint)?;
+            let next = match seat.next {
+                Some((next, t)) => Some((*placed.get(&next)?, t)),
+                None => None,
+            };
+            Some((i, seat.joint, from, next))
         });
-        let Some((i, from, (parent, offset))) = ready else {
+        let Some((i, from, (parent, parent_at), next)) = ready else {
             break;
         };
         let spline = waiting.remove(i);
         let mut joints = spline.joints().into_iter();
         let (name, first) = joints.next()?;
+        let offset = next.map_or(parent_at, |((_, to), t)| parent_at.lerp(to, t));
         let at = offset + first.position;
         let section = section(&first);
         let bone = Bone {
@@ -427,10 +464,18 @@ fn grow(
             elasticity: spline.elasticity as f32,
             ..Bone::default()
         };
-        let id = armature.grow(parent, name.clone(), joint(&first, at, &spline), bone);
+        let start = joint(&first, at, &spline);
+        let next_bone = next.map(|((next, _), t)| (next, t));
+        // Only a curve in one piece with its parent takes on its parent's thickness.
+        let id = if spline.kind == "bone" || next_bone.is_some() {
+            armature.sprout(parent, next_bone, name.clone(), start)
+        } else {
+            armature.grow(parent, name.clone(), start, bone)
+        };
         placed.insert(name, (id, at));
-        lengths.insert(spline.name, spline.points.len());
-        handles.extend(spline.handles(offset, Some(&from)));
+        lengths.insert(spline.name, (spline.points.len(), steps(spline.kind)));
+        let from = next_bone.is_none().then_some(&*from);
+        handles.extend(spline.handles(offset, from));
         extend(
             &mut armature,
             &mut placed,
@@ -489,17 +534,55 @@ fn section(point: &Point) -> CrossSection {
     )
 }
 
-/// The joint that a `parent` refers to: `spine` is where the spline starts,
-/// `spine.tip` is its end, and `spine.points[1]` is a point along it.
-fn parent_joint(parent: &str, lengths: &HashMap<&str, usize>) -> Option<String> {
-    let (name, place) = parent.split_once('.').unwrap_or((parent, "points[0]"));
-    let point = match place {
-        "tip" => lengths.get(name)? - 1,
+/// Where a limb is attached.
+struct Seat {
+    joint: String,
+    /// The joint after it and how far along the way there, if it is between two.
+    next: Option<(String, f32)>,
+}
+
+impl Seat {
+    /// Finds what a `parent` refers to: `spine` is where the spline starts,
+    /// `spine.tip` is its end, `spine.points[1]` is a point along it, and
+    /// `spine.points[1.5]` is halfway from there to the next.
+    fn find(parent: &str, lengths: &HashMap<&str, (usize, usize)>) -> Option<Self> {
+        let name = parent.split_once('.').map_or(parent, |(name, _)| name);
+        let &(points, steps) = lengths.get(name)?;
+        let at = parent_place(parent, points)?;
+        if at > points as f64 - 1.0 {
+            return None;
+        }
+        // In bones from the start. Written out decimals can miss a joint by a hair.
+        let along = at * steps as f64;
+        let near = along.round();
+        let along = if (along - near).abs() < 1e-3 {
+            near
+        } else {
+            along
+        };
+        let bone = along.floor() as usize;
+        let joint = |bone: usize| match bone % steps {
+            0 => format!("{name}.{}", bone / steps),
+            step => format!("{name}.{}.{step}", bone / steps),
+        };
+        let t = along.fract() as f32;
+        Some(Self {
+            joint: joint(bone),
+            next: (t > 0.0).then(|| (joint(bone + 1), t)),
+        })
+    }
+}
+
+/// How far along its parent's points a `parent` refers to, if the parent has that
+/// many.
+pub(crate) fn parent_place(parent: &str, points: usize) -> Option<f64> {
+    let (_, place) = parent.split_once('.').unwrap_or((parent, "points[0]"));
+    match place {
+        "tip" => Some(points.checked_sub(1)? as f64),
         _ => place
             .strip_prefix("points[")?
             .strip_suffix(']')?
             .parse()
-            .ok()?,
-    };
-    Some(format!("{name}.{point}"))
+            .ok(),
+    }
 }

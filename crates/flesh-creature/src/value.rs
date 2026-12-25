@@ -49,14 +49,16 @@ pub(crate) fn evaluate(source: Source<'_>, sliders: &Sliders<'_>) -> Result<Valu
             _ => fail(format!("`{}` has no `{name}`", base.text())),
         },
         Expr::Index { base, index } => {
-            let at = sub(index)?
-                .number()
-                .filter(|n| n.fract() == 0.0 && *n >= 0.0);
+            let at = sub(index)?.number().filter(|n| *n >= 0.0);
             let Some(at) = at else {
-                return fail("an index must be a whole number".into());
+                return fail("an index must be a number from 0 up".into());
             };
             match sub(base)? {
+                // A limb can be attached between two points.
                 Value::Path(path) => Ok(Value::Path(format!("{path}[{at}]"))),
+                Value::List(_) if at.fract() != 0.0 => {
+                    fail("an index must be a whole number".into())
+                }
                 Value::List(mut items) if at < items.len() as f64 => {
                     Ok(items.swap_remove(at as usize))
                 }

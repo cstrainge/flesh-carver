@@ -57,6 +57,15 @@ impl Scar {
         self.points.len() > 1
     }
 
+    /// Forgets bones that no longer exist, and points that were mostly on those. A
+    /// new bone with an old name then does not bring back old scars.
+    pub fn prune(&mut self, flesh: &Field) {
+        self.points.retain_mut(|anchors| {
+            anchors.retain(|anchor| flesh.part(&anchor.bone).is_some());
+            anchors.iter().map(|anchor| anchor.weight).sum::<f32>() > 0.5
+        });
+    }
+
     /// Where the scar runs in the pose of `flesh`.
     ///
     /// Bones that no longer exist lose their say. A point that has lost all of

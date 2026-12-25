@@ -1,8 +1,10 @@
+use crate::body::{is_limb, parent_place, place};
 use crate::library::creatures;
 use crate::{Body, Handle, Library, LoadError};
 use flesh_kernel::Vec3;
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::{error::Error, fmt, fs, io};
 
@@ -27,7 +29,27 @@ pub struct Document {
     redo: Vec<String>,
 }
 
+/// A new piece of limb, pulled out of the body.
+#[derive(Debug, Clone, Copy)]
+pub struct Shoot<'a> {
+    /// The joint it grows from.
+    pub from: &'a str,
+    /// The joint after that and how far along the way there, from 0 to 1, if it
+    /// comes out of the side of a bone.
+    pub toward: Option<(&'a str, f32)>,
+    /// Whether it carries on the limb that `from` ends, instead of starting one.
+    pub extend: bool,
+    /// Where a new limb starts at rest. Usually on the bone, but it can be off it.
+    pub base: Vec3,
+    /// Where the new joint is at rest.
+    pub tip: Vec3,
+    /// How thick the flesh is where it starts and at the new joint.
+    pub radii: [f32; 2],
+    pub softness: f32,
+}
+
 struct Drag {
+    /// The joint being pulled. Empty while a limb grows.
     joint: String,
     /// The points before the drag.
     points: Vec<Handle>,
@@ -74,6 +96,44 @@ impl Document {
             name,
             sliders: Vec::new(),
             path: path.to_owned(),
+            drag: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        })
+    }
+
+    /// Starts a new creature as a single ball of clay. The file is written with the
+    /// first change.
+    pub fn create(path: &Path) -> Result<Self, LoadError> {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut name: String = stem
+            .chars()
+            .map(|c| if is_word(c) { c } else { '_' })
+            .collect();
+        if !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+            name.insert(0, '_');
+        }
+        let source = format!(
+            "creature {name} {{
+  anatomy {{
+    bone body {{
+      points   = [(0, 0, 0)]
+      radius   = 0.15
+      softness = 0.08
+    }}
+  }}
+}}
+"
+        );
+        let mut library = Library::default();
+        library.add(path.display().to_string(), &source)?;
+        Ok(Document {
+            library,
+            name,
+            sliders: Vec::new(),
+            path: path.to_owned(),
+            saved: String::new(),
             drag: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -142,14 +202,7 @@ impl Document {
     /// Returns false, and leaves the creature as it was, if there is no such
     /// point or it cannot be moved from this file.
     pub fn drag(&mut self, joint: &str, to: Vec3, limb: bool) -> bool {
-        if self.drag.as_ref().is_some_and(|d| d.joint != joint) {
-            self.cancel();
-        }
-        let drag = self.drag.take().unwrap_or_else(|| Drag {
-            joint: joint.to_owned(),
-            points: self.build().points,
-            before: self.tree().clone(),
-        });
+        let drag = self.start(joint);
         let Some(handle) = drag.points.iter().find(|h| h.joint == joint) else {
             return false;
         };
@@ -182,6 +235,303 @@ impl Document {
         }
         self.drag = Some(drag);
         moved
+    }
+
+    /// The drag that is going on, or a new one.
+    fn start(&mut self, joint: &str) -> Drag {
+        if self.drag.as_ref().is_some_and(|d| d.joint != joint) {
+            self.cancel();
+        }
+        self.drag.take().unwrap_or_else(|| Drag {
+            joint: joint.to_owned(),
+            points: self.build().points,
+            before: self.tree().clone(),
+        })
+    }
+
+    /// Sets how thick the flesh is at a point. It adds to a [`drag`](Self::drag) of
+    /// the same point, and like a drag has to be [released](Self::release).
+    ///
+    /// Returns false, and leaves the thickness as it was, if there is no such point
+    /// or something in the creature keeps it from changing.
+    pub fn set_radius(&mut self, joint: &str, radius: f32) -> bool {
+        let drag = self.start(joint);
+        self.drag = Some(drag);
+        let before = self.tree().clone();
+        let find = |document: &Self| {
+            let points = document.build().points;
+            points.into_iter().find(|h| h.joint == joint)
+        };
+        let Some(handle) = find(self) else {
+            return false;
+        };
+        let points = self.build().points;
+        let count = points.iter().filter(|h| h.spline == handle.spline).count();
+        // A trait can scale the thickness too. See what comes out, and correct.
+        let mut by = f64::from(radius - handle.radius);
+        for _ in 0..6 {
+            let mut along = vec![[0.0]; count];
+            along[handle.index] = [by];
+            let Some(tree) = adjust(&before, &self.name, &handle, "radius", &along) else {
+                break;
+            };
+            self.set_tree(tree);
+            let Some(now) = find(self).map(|h| h.radius) else {
+                break;
+            };
+            let missed = f64::from(radius - now);
+            if missed.abs() <= 1e-4 {
+                return true;
+            }
+            let gain = f64::from(now - handle.radius) / by;
+            if !gain.is_finite() || gain.abs() < 1e-3 {
+                break;
+            }
+            by += missed / gain;
+        }
+        self.set_tree(before);
+        false
+    }
+
+    /// Pulls a new piece of limb out of the body, and returns the name of its joint.
+    /// Call this for every move of the pointer, as with [`drag`](Self::drag). Each
+    /// call replaces the piece from the one before.
+    ///
+    /// Returns `None`, and leaves the creature as it was, if nothing can grow there.
+    pub fn grow(&mut self, shoot: &Shoot<'_>) -> Option<String> {
+        let drag = self.start("");
+        self.set_tree(drag.before.clone());
+        let mut grown = None;
+        if shoot.extend {
+            grown = self.try_growth(&drag, shoot, self.extended(&drag, shoot));
+        }
+        if grown.is_none() {
+            grown = self.try_growth(&drag, shoot, self.sprouted(&drag, shoot));
+        }
+        self.drag = Some(drag);
+        grown
+    }
+
+    /// Keeps a growth if the new joint is where it should be and nothing else moved.
+    fn try_growth(
+        &mut self,
+        drag: &Drag,
+        shoot: &Shoot<'_>,
+        growth: Option<(Tree, String)>,
+    ) -> Option<String> {
+        let (tree, joint) = growth?;
+        self.set_tree(tree);
+        let points = self.build().points;
+        let find = |joint: &str| points.iter().find(|h| h.joint == joint);
+        let landed = find(&joint).is_some_and(|tip| {
+            tip.position.distance(shoot.tip) < 1e-3 && (tip.radius - shoot.radii[1]).abs() < 1e-3
+        });
+        let intact = drag.points.iter().all(|old| {
+            find(&old.joint).is_some_and(|new| {
+                new.position.distance(old.position) < 1e-4 && (new.radius - old.radius).abs() < 1e-4
+            })
+        });
+        if landed && intact {
+            return Some(joint);
+        }
+        self.set_tree(drag.before.clone());
+        None
+    }
+
+    /// Adds a point to the end of a limb that is written out in this file.
+    fn extended(&self, drag: &Drag, shoot: &Shoot<'_>) -> Option<(Tree, String)> {
+        let from = drag.points.iter().find(|h| h.joint == shoot.from)?;
+        let part = &from.spline;
+        let count = drag.points.iter().filter(|h| h.spline == *part).count();
+        // Whatever sits on the tip should not slide out to the new one.
+        let tip = format!("{part}.tip");
+        let is_tip = |value: &str| {
+            value
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+                .any(|word| word == tip)
+        };
+        let creature = self.creature();
+        let values = creature.parts.iter().flat_map(|p| &p.properties);
+        if values
+            .flat_map(|p| &p.steps)
+            .any(|(_, value)| is_tip(&value.node.text()))
+        {
+            return None;
+        }
+
+        let block = own_block(&drag.before, &self.name, &from.kind, part)?;
+        let points = last_line(block, "points")?;
+        let mut edits = vec![append(points, count, &tuple(shoot.tip - from.offset))?];
+        let radius = last_line(block, "radius")?;
+        let new = Num::from(rounded(shoot.radii[1])).to_string();
+        edits.push(match radius.value()?.expr()? {
+            Expr::List(_) => append(radius, count, &new)?,
+            _ => {
+                let old = radius.value()?.text();
+                let mut all = vec![old; count];
+                all.push(new);
+                Edit::replace(radius.value()?, format!("[{}]", all.join(", ")))?
+            }
+        });
+        for shape in ["aspect", "pinch", "flatten"] {
+            if let Some(line) = last_line(block, shape)
+                && let Some(Expr::List(items)) = line.value()?.expr()
+                && items.len() > 1
+            {
+                edits.push(append(line, count, &items.last()?.text())?);
+            }
+        }
+        let tree = drag.before.apply(edits).ok()?;
+        Some((tree, format!("{part}.{count}")))
+    }
+
+    /// Adds a part to the file that starts a limb of its own.
+    fn sprouted(&self, drag: &Drag, shoot: &Shoot<'_>) -> Option<(Tree, String)> {
+        let (part, mut at) = place(shoot.from)?;
+        let body = self.build();
+        let armature = body.armature?;
+        let position = |joint: &str| {
+            let joint = armature.find(joint)?;
+            Some(armature.joint_at_rest(joint).position)
+        };
+        let mut start = position(shoot.from)?;
+        if let Some((next, t)) = shoot.toward {
+            let (next_part, next_at) = place(next)?;
+            start = start.lerp(position(next)?, t);
+            if next_part == part {
+                at += (next_at - at) * f64::from(t);
+            }
+        }
+
+        let creature = self.creature();
+        let taken = |name: &str| creature.parts.iter().any(|p| p.name == name);
+        let name = (1..)
+            .map(|i| match i {
+                1 => "limb".to_owned(),
+                i => format!("limb{i}"),
+            })
+            .find(|name| !taken(name))?;
+        let parent = format!("{part}.points[{}]", Num::from(at));
+        let [first, last] = [shoot.base, shoot.tip].map(|at| tuple(at - start));
+        let points = format!("[{first}, {last}]");
+        let [base, tip] = shoot.radii.map(|r| Num::from(rounded(r)));
+        let radius = format!("[{base}, {tip}]");
+        let softness = Num::from(rounded(shoot.softness)).to_string();
+        // The same skin as what it grows out of.
+        let host = creature.parts.iter().find(|p| p.name == part)?;
+        let skin = host.properties.iter().find(|p| p.name == "material");
+        let skin = skin.and_then(|p| Some(p.steps.last()?.1.node.text()));
+
+        let mut lines = vec![
+            ("parent", &*parent),
+            ("points", &points),
+            ("radius", &radius),
+            ("softness", &softness),
+        ];
+        lines.extend(skin.as_deref().map(|skin| ("material", skin)));
+        let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
+        let edit = Edit::add_primitive(view, "bone", &name, &lines)?;
+        let tree = drag.before.apply(vec![edit]).ok()?;
+        Some((tree, format!("{name}.1")))
+    }
+
+    /// Takes a joint off the creature with everything that grows from it. Parts that
+    /// cannot be drawn yet go too if they hang off a limb that is gone. Finish with
+    /// [`release`](Self::release) or [`cancel`](Self::cancel).
+    ///
+    /// Returns false, and leaves the creature as it was, for the joint it all starts
+    /// from, and for joints that it inherits, which its file cannot take away.
+    pub fn delete(&mut self, joint: &str) -> bool {
+        self.cancel();
+        let drag = self.start("");
+        let tree = self.without(&drag, joint);
+        let mut deleted = false;
+        if let Some((tree, kept)) = tree {
+            self.set_tree(tree);
+            let points = self.build().points;
+            deleted = points.len() == kept.len()
+                && kept.iter().zip(&points).all(|(old, new)| {
+                    old.joint == new.joint && old.position.distance(new.position) < 1e-4
+                });
+        }
+        if !deleted {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        deleted
+    }
+
+    /// The file without a joint, and the points that should be left.
+    fn without<'a>(&self, drag: &'a Drag, joint: &str) -> Option<(Tree, Vec<&'a Handle>)> {
+        let target = drag.points.iter().find(|h| h.joint == joint)?;
+        let root = &drag.points.first()?.spline;
+        // How many points each part keeps, for those that lose any.
+        let mut cut: HashMap<&str, usize> = HashMap::new();
+        // One point is no limb, unless it is the ball that everything grows from.
+        let keep = match target.index {
+            1 if target.spline != *root => 0,
+            index => index,
+        };
+        if keep == 0 && target.spline == *root {
+            return None;
+        }
+        cut.insert(&target.spline, keep);
+
+        let creature = self.creature();
+        let count = |part: &str| drag.points.iter().filter(|h| h.spline == part).count();
+        loop {
+            let hanging = creature.parts.iter().find(|part| {
+                let parent = part.properties.iter().find(|p| p.name == "parent");
+                let Some(parent) = parent.and_then(|p| Some(p.steps.last()?.1.node.text())) else {
+                    return false;
+                };
+                let host = parent.split(['.', '[']).next().unwrap_or_default();
+                match cut.get(host) {
+                    _ if cut.contains_key(part.name) => false,
+                    None => false,
+                    Some(0) => true,
+                    // Something on the tip of a limb, such as a skull, moves to the
+                    // new tip unless it is a limb itself.
+                    Some(&keep) => {
+                        is_limb(part.kind)
+                            && parent_place(&parent, count(host))
+                                .is_some_and(|at| at > (keep - 1) as f64)
+                    }
+                }
+            });
+            let Some(part) = hanging else {
+                break;
+            };
+            cut.insert(part.name, 0);
+        }
+
+        let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
+        let mut edits = Vec::new();
+        for block in view.primitives() {
+            let Some(&keep) = block.name().and_then(|name| cut.get(name)) else {
+                continue;
+            };
+            if keep == 0 {
+                edits.push(Edit::remove(block.node()));
+                continue;
+            }
+            let count = count(block.name()?);
+            for line in block.properties() {
+                let target = line.target().map(|t| t.text());
+                let per_point = ["points", "radius", "aspect", "pinch", "flatten"];
+                if target.is_some_and(|t| per_point.contains(&&*t))
+                    && let Some(Expr::List(items)) = line.value()?.expr()
+                    && items.len() == count
+                {
+                    let list = line.value()?;
+                    let end = items[keep - 1].span().end - list.span().start;
+                    edits.push(Edit::replace(list, format!("{}]", &list.text()[..end]))?);
+                }
+            }
+        }
+        let tree = drag.before.apply(edits).ok()?;
+        let stays = |h: &&Handle| cut.get(&*h.spline).is_none_or(|keep| h.index < *keep);
+        Some((tree, drag.points.iter().filter(stays).collect()))
     }
 
     /// Ends a drag as one step to undo, and saves the file.
@@ -283,84 +633,153 @@ fn pull(
         let moves = index == handle.index || limb && index > handle.index;
         if moves { by } else { Vec3::ZERO }
     });
-    let mut tree = shift(&drag.before, creature, &handle.spline, &along)?;
+    let mut tree = shift(&drag.before, creature, handle, &along)?;
     if !limb {
         // Splines that grow from this point follow it. Only their roots should.
         let grown = |h: &&Handle| h.index == 0 && h.parent.as_ref() == Some(&handle.joint);
         for child in drag.points.iter().filter(grown) {
             let stay = shifts(&child.spline, &|i| if i == 0 { Vec3::ZERO } else { -goal });
-            tree = shift(&tree, creature, &child.spline, &stay)?;
+            tree = shift(&tree, creature, child, &stay)?;
         }
     }
     Some(tree)
 }
 
-/// Moves a spline's points, inside the creature's own body.
-fn shift(tree: &Tree, creature: &str, spline: &str, by: &[Vec3]) -> Option<Tree> {
+/// Moves the points of the limb that `handle` is on.
+fn shift(tree: &Tree, creature: &str, handle: &Handle, by: &[Vec3]) -> Option<Tree> {
+    let by: Vec<[f64; 3]> = by.iter().map(|v| v.to_array().map(f64::from)).collect();
+    adjust(tree, creature, handle, "points", &by)
+}
+
+/// Adds to a property that has a value for each point of a limb, inside the
+/// creature's own body. A value is one number or a tuple of several.
+fn adjust<const N: usize>(
+    tree: &Tree,
+    creature: &str,
+    handle: &Handle,
+    property: &str,
+    by: &[[f64; N]],
+) -> Option<Tree> {
     // A tenth of a millimeter is plenty, and keeps the numbers short.
-    let by: Vec<[f64; 3]> = by
+    let by: Vec<[f64; N]> = by
         .iter()
-        .map(|v| v.to_array().map(|x| (f64::from(x) * 1e4).round() / 1e4))
+        .map(|v| v.map(|x| (x * 1e4).round() / 1e4))
         .collect();
     if by.iter().flatten().all(|d| *d == 0.0) {
         return Some(tree.clone());
     }
-    let view = creatures(tree).find(|c| c.name() == Some(creature))?;
-    let own = view
-        .primitives()
-        .filter(|p| p.kind() == Some("spline") && p.name() == Some(spline));
-    let Some(block) = own.last() else {
+    let (kind, part) = (&handle.kind, &handle.spline);
+    let Some(block) = own_block(tree, creature, kind, part) else {
+        let view = creatures(tree).find(|c| c.name() == Some(creature))?;
         let tree = tree
-            .apply(vec![Edit::add_primitive(view, "spline", spline, &[])?])
+            .apply(vec![Edit::add_primitive(view, kind, part, &[])?])
             .ok()?;
         let view = creatures(&tree).find(|c| c.name() == Some(creature))?;
         let block = view.primitives().last()?.node();
-        return tree.apply(vec![offset_line(block, &by)?]).ok();
+        return tree.apply(vec![offset_line(block, property, &by)?]).ok();
     };
-    // Change the numbers in place, or if the points come from a base or from a
-    // formula, add an adjustment.
-    let edits = nudges(block, &by).or_else(|| Some(vec![offset_line(block.node(), &by)?]))?;
+    // One thickness for the whole limb has to become one for each point.
+    if N == 1
+        && let Some(line) = last_line(block, property)
+        && line.op() == Some(AssignOp::Set)
+        && let Some(value) = line.value()
+        && !matches!(value.expr(), Some(Expr::List(_)))
+    {
+        let all = vec![value.text(); by.len()].join(", ");
+        let tree = tree
+            .apply(vec![Edit::replace(value, format!("[{all}]"))?])
+            .ok()?;
+        return adjust(&tree, creature, handle, property, &by);
+    }
+    // Change the numbers in place, or if they come from a base or from a formula,
+    // add an adjustment.
+    let edits = nudges(block, property, &by)
+        .or_else(|| Some(vec![offset_line(block.node(), property, &by)?]))?;
     tree.apply(edits).ok()
 }
 
-/// Edits to the last list of points in a block, if it is written out in full.
-fn nudges(block: Primitive<'_>, by: &[[f64; 3]]) -> Option<Vec<Edit>> {
-    let is_points = |a: &Assignment<'_>| a.target().is_some_and(|t| t.text() == "points");
-    let points = block.properties().filter(is_points).last()?;
-    if !matches!(points.op()?, AssignOp::Set | AssignOp::Add) {
-        return None;
-    }
-    let Some(Expr::List(points)) = points.value()?.expr() else {
+/// The last block for a part in the creature's own body.
+fn own_block<'a>(tree: &'a Tree, creature: &str, kind: &str, part: &str) -> Option<Primitive<'a>> {
+    let view = creatures(tree).find(|c| c.name() == Some(creature))?;
+    view.primitives()
+        .filter(|p| p.kind() == Some(kind) && p.name() == Some(part))
+        .last()
+}
+
+/// The last line in a block that sets or adjusts a property.
+fn last_line<'a>(block: Primitive<'a>, property: &str) -> Option<Assignment<'a>> {
+    let is_it = |a: &Assignment<'_>| a.target().is_some_and(|t| t.text() == property);
+    block.properties().filter(is_it).last()
+}
+
+/// Adds an item to a list that has one for each point and is written out in full.
+fn append(line: Assignment<'_>, count: usize, item: &str) -> Option<Edit> {
+    let list = line.value()?;
+    let Some(Expr::List(items)) = list.expr() else {
         return None;
     };
-    if points.len() != by.len() {
+    if items.len() != count || line.op()? != AssignOp::Set {
+        return None;
+    }
+    let end = items.last()?.span().end - list.span().start;
+    let text = list.text();
+    let (head, tail) = text.split_at(end);
+    Edit::replace(list, format!("{head}, {item}{tail}"))
+}
+
+/// To a tenth of a millimeter, like every number a drag leaves in the file.
+fn rounded(x: f32) -> f64 {
+    (f64::from(x) * 1e4).round() / 1e4
+}
+
+fn tuple(v: Vec3) -> String {
+    let [x, y, z] = v.to_array().map(|x| Num::from(rounded(x)));
+    format!("({x}, {y}, {z})")
+}
+
+/// Edits to the last list of a property in a block, if it is written out in full.
+fn nudges<const N: usize>(
+    block: Primitive<'_>,
+    property: &str,
+    by: &[[f64; N]],
+) -> Option<Vec<Edit>> {
+    let line = last_line(block, property)?;
+    if !matches!(line.op()?, AssignOp::Set | AssignOp::Add) {
+        return None;
+    }
+    let Some(Expr::List(items)) = line.value()?.expr() else {
+        return None;
+    };
+    if items.len() != by.len() {
         return None;
     }
     let mut edits = Vec::new();
-    for (point, by) in points.into_iter().zip(by) {
-        if *by == [0.0; 3] {
+    for (item, by) in items.into_iter().zip(by) {
+        if by.iter().all(|by| *by == 0.0) {
             continue;
         }
-        let Some(Expr::Tuple(coordinates)) = point.expr() else {
-            return None;
+        let numbers = match item.expr() {
+            Some(Expr::Tuple(numbers)) if N > 1 => numbers,
+            _ if N == 1 => vec![item],
+            _ => return None,
         };
-        for (coordinate, &by) in coordinates
-            .into_iter()
-            .zip(by)
-            .filter(|(_, by)| **by != 0.0)
-        {
-            edits.push(Edit::nudge(coordinate, by)?);
+        for (number, &by) in numbers.into_iter().zip(by).filter(|(_, by)| **by != 0.0) {
+            edits.push(Edit::nudge(number, by)?);
         }
     }
     Some(edits)
 }
 
-/// A line that moves points without knowing how they are worked out.
-fn offset_line(block: Node<'_>, by: &[[f64; 3]]) -> Option<Edit> {
-    let point = |by: &[f64; 3]| {
-        let [x, y, z] = by.map(Num::from);
-        format!("({x}, {y}, {z})")
+/// A line that adds to a property without knowing how it is worked out.
+fn offset_line<const N: usize>(block: Node<'_>, property: &str, by: &[[f64; N]]) -> Option<Edit> {
+    let item = |by: &[f64; N]| {
+        let numbers = by.map(|x| Num::from(x).to_string()).join(", ");
+        if N == 1 {
+            numbers
+        } else {
+            format!("({numbers})")
+        }
     };
-    let points: Vec<_> = by.iter().map(point).collect();
-    Edit::add_line(block, &format!("points += [{}]", points.join(", ")))
+    let items: Vec<_> = by.iter().map(item).collect();
+    Edit::add_line(block, &format!("{property} += [{}]", items.join(", ")))
 }

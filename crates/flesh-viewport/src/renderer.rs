@@ -167,7 +167,7 @@ struct View {
     flesh_slope: f32,
     scar_height: f32,
     hot_handle: u32,
-    square_handles: u32,
+    handle_shape: u32,
     pad: [u32; 2],
 }
 
@@ -279,7 +279,11 @@ impl Renderer {
             flesh_slope: self.flesh_slope,
             scar_height: self.scar_height,
             hot_handle: frame.hot_handle.map_or(u32::MAX, |i| i as u32),
-            square_handles: (frame.mode == Mode::Stretch).into(),
+            handle_shape: match frame.mode {
+                Mode::Move => 0,
+                Mode::Stretch => 1,
+                Mode::Grow => 2,
+            },
             pad: [0; 2],
         };
         gpu.queue

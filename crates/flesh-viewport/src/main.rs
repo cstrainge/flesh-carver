@@ -18,7 +18,8 @@ use winit::{
 const USAGE: &str = "\
 Usage: flesh-viewport [CREATURE.flesh] [options]
 
-Opens a creature in the viewport, or a demo arm if no file is given.
+Opens a creature in the viewport, or a demo arm if no file is given. A file that
+does not exist yet starts out as a ball of clay.
 
   --set NAME=VALUE Move one of the creature's sliders. Can be repeated
   --shot FILE.png  Write an image instead of opening a window
@@ -31,12 +32,16 @@ Opens a creature in the viewport, or a demo arm if no file is given.
 
 In the window: drag a joint by its marker, drag on the flesh to scar it, and
 drag beside it to orbit.
-  Tab               Switch between stretching the body (square markers) and
-                    moving its limbs (round ones)
+  Tab               Switch between stretching the body (square markers), moving
+                    its limbs (round ones) and growing new ones (plus signs)
+  Drag while growing     Pull a limb out of the body, or make one longer
+  Space while pulling    Leave a joint there and keep pulling
+  Scroll, [ and ] while pulling  Thicker or thinner
+  Delete, Backspace      Cut off the joint under the cursor and all beyond it
   Ctrl- or Cmd-drag a square     Stretch to it alone, without the limb beyond it
   Up, Down          Bend the elbow
   Space             Flex the elbow until you press it again
-  Ctrl or Cmd+Z     Undo a scar or a pull, or with Shift, redo it
+  Ctrl or Cmd+Z     Undo the last change, or with Shift, redo it
   [ and ]           Narrower or wider scars
   Alt-drag          Orbit, even on the flesh
   Shift- or right-drag, scroll   Pan, zoom
@@ -49,8 +54,12 @@ const HANDLE_REACH: f32 = 12.0;
 
 fn title(mode: Mode) -> &'static str {
     match mode {
-        Mode::Move => "FleshCarver: MOVE limbs by their joints (Tab to stretch instead)",
+        Mode::Move => "FleshCarver: MOVE limbs by their joints (Tab to grow new ones)",
         Mode::Stretch => "FleshCarver: STRETCH the body by its joints (Tab to move instead)",
+        Mode::Grow => {
+            "FleshCarver: GROW limbs by dragging them out. Space adds a joint, scroll sets \
+             the thickness (Tab to stretch)"
+        }
     }
 }
 
@@ -168,7 +177,16 @@ fn load(options: &Options) -> Result<Studio, Box<dyn Error>> {
         studio.set_bend(options.bend);
         return Ok(studio);
     };
-    let mut document = Document::open(path)?;
+    let is_new = !path.exists() && path.extension().is_some_and(|e| e == "flesh");
+    let mut document = if is_new {
+        eprintln!(
+            "{} is new. It is saved when you pull the first limb out.",
+            path.display()
+        );
+        Document::create(path)?
+    } else {
+        Document::open(path)?
+    };
     let name = document.name().to_owned();
     for (slider, value) in &options.sliders {
         if !document.set_slider(slider, *value) {
@@ -187,7 +205,14 @@ fn load(options: &Options) -> Result<Studio, Box<dyn Error>> {
 }
 
 fn run(studio: Studio, options: Options) -> Result<(), Box<dyn Error>> {
+    let is_ball = studio.handles().len() == 1;
     let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+    if is_ball {
+        // Leave room to pull limbs into, and look straight on, so that they come out
+        // upright and level.
+        camera.zoom(-1.3);
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+    }
     camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
     camera.pitch = options.view.pitch.unwrap_or(camera.pitch);
     camera.zoom(options.view.zoom);
@@ -208,7 +233,8 @@ fn run(studio: Studio, options: Options) -> Result<(), Box<dyn Error>> {
         studio,
         home: camera,
         camera,
-        mode: Mode::default(),
+        // There is nothing else to do with a ball yet.
+        mode: if is_ball { Mode::Grow } else { Mode::default() },
         show_bones: options.show_bones,
         modifiers: ModifiersState::empty(),
         cursor: PhysicalPosition::default(),
@@ -265,9 +291,9 @@ struct Screen {
 }
 
 impl Screen {
-    fn open(events: &ActiveEventLoop, studio: &Studio) -> Result<Self, Box<dyn Error>> {
+    fn open(events: &ActiveEventLoop, studio: &Studio, mode: Mode) -> Result<Self, Box<dyn Error>> {
         let attributes = Window::default_attributes()
-            .with_title(title(Mode::default()))
+            .with_title(title(mode))
             .with_inner_size(LogicalSize::new(1280, 800));
         let window = Arc::new(events.create_window(attributes)?);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
@@ -416,9 +442,19 @@ impl App {
         self.studio.handle_near(&self.camera, at, reach)
     }
 
-    /// Takes hold of the joint under the cursor, if there is one.
+    /// Takes hold of the joint under the cursor, if there is one. To grow a limb,
+    /// the flesh will do.
     fn grab(&mut self) -> bool {
         let handle = self.handle_under_cursor();
+        if let (Some(screen), None, Mode::Grow) = (&self.screen, handle, self.mode) {
+            let ray = self.ray(screen, self.cursor);
+            let grabbed = self.studio.grab_flesh(&self.camera, ray);
+            if grabbed {
+                self.grabbed_at = self.cursor;
+                self.flexing = None;
+            }
+            return grabbed;
+        }
         let (Some(screen), Some(handle)) = (&self.screen, handle) else {
             return false;
         };
@@ -446,6 +482,7 @@ impl App {
         };
         let ray = self.ray(screen, self.cursor);
         self.studio.pull(self.camera.eye(), ray, follow);
+        self.hot_handle = self.studio.held();
         self.changed = true;
     }
 
@@ -509,14 +546,20 @@ impl App {
                 screen.window.request_redraw();
             }
             if handle.is_some() {
-                screen.window.set_cursor(CursorIcon::Move);
+                screen.window.set_cursor(match self.mode {
+                    Mode::Grow => CursorIcon::Copy,
+                    _ => CursorIcon::Move,
+                });
                 return;
             }
             let ray = self.ray(screen, self.cursor);
             let hit = self.studio.flesh().raycast(self.camera.eye(), ray);
             screen.window.set_cursor(match hit {
                 Some(_) if !self.modifiers.alt_key() && !self.modifiers.shift_key() => {
-                    CursorIcon::Crosshair
+                    match self.mode {
+                        Mode::Grow => CursorIcon::Copy,
+                        _ => CursorIcon::Crosshair,
+                    }
                 }
                 _ => CursorIcon::Grab,
             });
@@ -587,6 +630,41 @@ impl App {
             .set_bend(self.studio.bend() + degrees.to_radians());
     }
 
+    /// Scrolling brings the creature closer, or thickens what is in hand.
+    fn scroll(&mut self, amount: f32) {
+        if matches!(self.drag, Some((_, Drag::Joint))) {
+            self.thicken(amount.exp());
+        } else {
+            self.zoom(amount);
+        }
+    }
+
+    fn thicken(&mut self, factor: f32) {
+        self.studio.thicken(factor);
+        self.changed = true;
+        self.redraw();
+    }
+
+    /// Cuts off the joint under the cursor.
+    fn delete(&mut self) {
+        let Some(handle) = self.handle_under_cursor() else {
+            return;
+        };
+        self.flexing = None;
+        match self.studio.delete(handle) {
+            Ok(true) => self.report(Ok(())),
+            Ok(false) => {
+                if let Some(screen) = &self.screen {
+                    let problem = "This joint has to stay: the body starts there, or it comes \
+                                   from another creature";
+                    screen.window.set_title(problem);
+                }
+            }
+            error => self.report(error.map(|_| ())),
+        }
+        self.hot_handle = None;
+    }
+
     fn zoom(&mut self, amount: f32) {
         self.camera.zoom(amount);
         self.redraw();
@@ -602,12 +680,24 @@ impl App {
             Key::Named(NamedKey::Escape) => events.exit(),
             Key::Named(NamedKey::Tab) if !pulling => {
                 self.mode = match self.mode {
-                    Mode::Move => Mode::Stretch,
                     Mode::Stretch => Mode::Move,
+                    Mode::Move => Mode::Grow,
+                    Mode::Grow => Mode::Stretch,
                 };
                 self.report(Ok(()));
             }
             Key::Named(NamedKey::Space) if !pulling => self.toggle_flexing(),
+            Key::Named(NamedKey::Space) => {
+                self.pull();
+                let saved = self.studio.plant();
+                self.grabbed_at = self.cursor;
+                self.report(saved);
+            }
+            Key::Named(NamedKey::Delete | NamedKey::Backspace) if self.drag.is_none() => {
+                self.delete();
+            }
+            Key::Character("[") if pulling => self.thicken(0.9),
+            Key::Character("]") if pulling => self.thicken(1.0 / 0.9),
             Key::Named(NamedKey::ArrowUp) if !pulling => self.nudge(4.0),
             Key::Named(NamedKey::ArrowDown) if !pulling => self.nudge(-4.0),
             Key::Character("z" | "Z") if command && !painting && !pulling => {
@@ -621,7 +711,19 @@ impl App {
             Key::Character("[") => self.studio.resize_brush(0.8),
             Key::Character("]") => self.studio.resize_brush(1.25),
             Key::Character("b" | "B") => self.show_bones = !self.show_bones,
-            Key::Character("r" | "R") => self.camera = self.home,
+            Key::Character("r" | "R") => {
+                // The creature may have outgrown its first view.
+                let fit = OrbitCamera::framing(self.studio.flesh().bounding_sphere());
+                self.camera = if fit.distance > self.home.distance {
+                    OrbitCamera {
+                        yaw: self.home.yaw,
+                        pitch: self.home.pitch,
+                        ..fit
+                    }
+                } else {
+                    self.home
+                };
+            }
             _ => return,
         }
         self.changed = true;
@@ -634,7 +736,7 @@ impl ApplicationHandler for App {
         if self.screen.is_some() {
             return;
         }
-        match Screen::open(events, &self.studio) {
+        match Screen::open(events, &self.studio, self.mode) {
             Ok(screen) => self.screen = Some(screen),
             Err(error) => self.fail(events, error),
         }
@@ -660,7 +762,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => self.moved(position),
             WindowEvent::MouseInput { state, button, .. } => self.button(button, state),
-            WindowEvent::MouseWheel { delta, .. } => self.zoom(match delta {
+            WindowEvent::MouseWheel { delta, .. } => self.scroll(match delta {
                 MouseScrollDelta::LineDelta(_, y) => y * 0.12,
                 MouseScrollDelta::PixelDelta(by) => by.y as f32 * 0.003,
             }),

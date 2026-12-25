@@ -17,7 +17,8 @@ struct View {
     scar_height: f32,
     // Index of the handle to light up. Any other number for none.
     hot_handle: u32,
-    square_handles: u32,
+    // 0 is a ring, 1 a square and 2 a plus sign.
+    handle_shape: u32,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -159,7 +160,10 @@ fn bone_cover(ray: vec3f) -> f32 {
     }
     for (var i = 0u; i < arrayLength(&handles); i++) {
         let away = handle_away(handles[i].xyz - view.eye, ray);
-        if i == view.hot_handle {
+        if view.handle_shape == 2u {
+            let edge = select(0.0, 1.5, i == view.hot_handle);
+            cover = max(cover, 1.0 - smoothstep(edge - 0.5, edge + 0.5, away));
+        } else if i == view.hot_handle {
             cover = max(cover, 1.0 - smoothstep(7.5, 8.5, away));
         } else {
             cover = max(cover, 1.0 - smoothstep(0.6, 1.6, abs(away - 5.0)));
@@ -169,15 +173,20 @@ fn bone_cover(ray: vec3f) -> f32 {
 }
 
 // Like `pixels_away`, but measured so that a ring comes out square if handles are.
+// For a plus sign, the distance to its edge.
 fn handle_away(point: vec3f, ray: vec3f) -> f32 {
     let round = pixels_away(point, ray);
-    if view.square_handles == 0u {
+    if view.handle_shape == 0u {
         return round;
     }
     let offset = point - ray * dot(point, ray);
     let x = abs(dot(offset, view.right)) / length(view.right);
     let y = abs(dot(offset, view.up)) / length(view.up);
-    return round * max(x, y) / max(length(offset), 1e-9);
+    let pixels = round / max(length(offset), 1e-9);
+    if view.handle_shape == 1u {
+        return pixels * max(x, y);
+    }
+    return max(pixels * min(x, y) - 1.5, pixels * max(x, y) - 6.5);
 }
 
 fn pixels_away(point: vec3f, ray: vec3f) -> f32 {

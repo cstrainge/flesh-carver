@@ -98,7 +98,8 @@ impl Armature {
                     hinge: joints.hinges.iter().copied().find(|h| h.joint.0 == parent),
                 });
             }
-            if self.children(parent) > 1 {
+            // A limb on the side of the body swings from where it starts.
+            if self.children(parent) > 1 || self.is_sprout(JointId(parent)) {
                 break;
             }
             at = parent;

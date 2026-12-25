@@ -1,4 +1,4 @@
-use flesh_creature::{Document, SaveError};
+use flesh_creature::{Document, SaveError, Shoot};
 use flesh_kernel::Vec3;
 use std::fs;
 use std::path::PathBuf;
@@ -196,4 +196,162 @@ fn another_programs_changes_are_not_erased() {
     c.save().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), c.text());
     assert_ne!(c.text(), LIMBS);
+}
+
+fn names(document: &Document) -> Vec<String> {
+    let points = document.build().points.into_iter();
+    points.map(|p| p.joint).collect()
+}
+
+fn shoot<'a>(
+    c: &Document,
+    from: &'a str,
+    toward: Option<(&'a str, f32)>,
+    extend: bool,
+    tip: Vec3,
+) -> Shoot<'a> {
+    let armature = c.build().armature.unwrap();
+    let place = |joint| {
+        armature
+            .joint_at_rest(armature.find(joint).unwrap())
+            .position
+    };
+    let base = place(from);
+    Shoot {
+        from,
+        toward,
+        extend,
+        base: toward.map_or(base, |(next, t)| base.lerp(place(next), t)),
+        tip,
+        radii: [0.06, 0.05],
+        softness: 0.03,
+    }
+}
+
+#[test]
+fn a_limb_grows_joint_by_joint_from_the_middle_of_a_bone() {
+    let (mut c, path) = open("grow", &[("stalker.flesh", STALKER)]);
+    let elbow = Vec3::new(0.3, 1.2, 0.0);
+    let shoulder = Some(("spine.0.4", 0.5));
+    // Only the last of many pulls counts.
+    for x in 1..=5 {
+        let to = Vec3::new(x as f32 * 0.06, 1.2, 0.0);
+        let grown = c.grow(&shoot(&c, "spine.0.3", shoulder, false, to));
+        assert_eq!(grown.as_deref(), Some("limb.1"));
+    }
+    c.release().unwrap();
+    let wrist = Vec3::new(0.5, 1.0, 0.1);
+    let grown = c.grow(&shoot(&c, "limb.1", None, true, wrist));
+    assert_eq!(grown.as_deref(), Some("limb.2"));
+    c.release().unwrap();
+    assert_near(at(&c, "limb.1"), elbow);
+    assert_near(at(&c, "limb.2"), wrist);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("parent   = spine.points[0.5833]"), "{text}");
+    assert!(text.contains("radius   = [0.06, 0.05, 0.05]"), "{text}");
+    assert!(text.contains("material = pale_skin"), "{text}");
+
+    // The arm keeps its place when the back moves.
+    let root = at(&c, "limb.0");
+    let chest = at(&c, "spine.1");
+    assert!(c.drag("spine.1", chest + Vec3::X * 0.1, false));
+    c.release().unwrap();
+    let by = at(&c, "limb.0") - root;
+    assert!(by.x > 0.03 && by.x < 0.09, "{by}");
+    assert_near(at(&c, "limb.2"), wrist + by);
+    for _ in 0..3 {
+        assert!(c.undo().unwrap());
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), STALKER);
+}
+
+#[test]
+fn a_limb_that_cannot_be_extended_is_continued_by_another() {
+    // The skull sits on the tip of the spine and should not slide off.
+    let (mut c, _) = open("continue", &[("stalker.flesh", STALKER)]);
+    let grown = c.grow(&shoot(&c, "spine.2", None, true, Vec3::new(0.0, 2.0, 0.1)));
+    assert_eq!(grown.as_deref(), Some("limb.1"));
+    c.cancel();
+    // A base's file is not ours to change.
+    let files = [("kid.flesh", "creature kid : c {\n}\n"), ("c.flesh", LIMBS)];
+    let (mut kid, _) = open("continue_base", &files);
+    let grown = kid.grow(&shoot(&kid, "claw.1", None, true, Vec3::new(0.0, 3.0, 0.0)));
+    assert_eq!(grown.as_deref(), Some("limb.1"));
+    // Plain numbers become lists when the new point differs.
+    let (mut c, _) = open("continue_plain", &[("c.flesh", LIMBS)]);
+    let grown = c.grow(&shoot(&c, "claw.1", None, true, Vec3::new(0.0, 3.0, 0.0)));
+    assert_eq!(grown.as_deref(), Some("claw.2"));
+    assert!(
+        c.text()
+            .contains("points = [(0, 0, 0), (0, 0.1, 0), (0, 0.5, 0)]")
+    );
+    assert!(c.text().contains("radius = [0.02, 0.02, 0.05]"));
+}
+
+#[test]
+fn deleting_a_joint_takes_what_hangs_from_it() {
+    let (mut c, path) = open("delete", &[("c.flesh", LIMBS)]);
+    assert!(!c.delete("spine.0"));
+    // The horn is on the tip, and the claw is on the horn.
+    assert!(c.delete("spine.2"));
+    c.release().unwrap();
+    assert_eq!(names(&c), ["spine.0", "spine.1"]);
+    assert!(c.build().notices.is_empty());
+    assert!(!fs::read_to_string(&path).unwrap().contains("horn"));
+    assert!(c.undo().unwrap());
+    assert_eq!(fs::read_to_string(&path).unwrap(), LIMBS);
+    // One point is no limb.
+    assert!(c.delete("claw.1"));
+    assert_eq!(names(&c).len(), 5);
+    assert!(!c.text().contains("claw"));
+
+    let kid = [("kid.flesh", "creature kid : c {\n}\n"), ("c.flesh", LIMBS)];
+    let (mut kid, _) = open("delete_base", &kid);
+    assert!(!kid.delete("claw.1"));
+    assert_eq!(kid.text(), "creature kid : c {\n}\n");
+}
+
+#[test]
+fn a_joint_gets_thicker_whatever_its_radius_comes_from() {
+    let radius = |c: &Document, joint: &str| {
+        let points = c.build().points;
+        points.iter().find(|p| p.joint == joint).unwrap().radius
+    };
+    let (mut stalker, _) = open("thick", &[("stalker.flesh", STALKER)]);
+    let (mut c, _) = open("thick_plain", &[("c.flesh", LIMBS)]);
+    let big = "trait big { anatomy { spline spine { radius *= 2 } } }";
+    let kid = "creature kid : c + big {\n}\n";
+    let files = [("kid.flesh", kid), ("c.flesh", LIMBS), ("big.flesh", big)];
+    let (mut kid, _) = open("thick_base", &files);
+    for document in [&mut stalker, &mut c, &mut kid] {
+        let others = ["spine.0", "spine.2"].map(|joint| radius(document, joint));
+        let to = at(document, "spine.1") + Vec3::X * 0.1;
+        assert!(document.drag("spine.1", to, true));
+        for r in [0.12, 0.31, 0.2] {
+            assert!(document.set_radius("spine.1", r));
+            assert!((radius(document, "spine.1") - r).abs() < 2e-4);
+        }
+        document.release().unwrap();
+        assert_near(at(document, "spine.1"), to);
+        assert_eq!(others, ["spine.0", "spine.2"].map(|j| radius(document, j)));
+        assert!(document.undo().unwrap());
+    }
+    assert_eq!(c.text(), LIMBS);
+}
+
+#[test]
+fn a_new_creature_is_a_ball_until_it_is_changed() {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("editing");
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("3 eyed-beast.flesh");
+    let _ = fs::remove_file(&path);
+    let mut beast = Document::create(&path).unwrap();
+    assert_eq!(beast.name(), "_3_eyed_beast");
+    assert_eq!(names(&beast), ["body.0"]);
+    assert!(!path.exists());
+    let tip = Vec3::new(0.0, 0.6, 0.0);
+    let grown = beast.grow(&shoot(&beast, "body.0", None, false, tip));
+    assert_eq!(grown.as_deref(), Some("limb.1"));
+    beast.release().unwrap();
+    assert_near(at(&Document::open(&path).unwrap(), "limb.1"), tip);
 }

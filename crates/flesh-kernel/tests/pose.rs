@@ -740,3 +740,124 @@ fn a_muscled_limb_has_no_ring_at_its_belly() {
     let after = (radius(&lower, step) - radius(&lower, 0.0)) / (lower.length() * step);
     assert_near(before, after, 0.02);
 }
+
+fn index(arm: &Armature, joint: JointId) -> usize {
+    let joints = arm.joints(&Pose::default());
+    joints.iter().position(|(id, _)| *id == joint).unwrap()
+}
+
+/// The arm with a spike that starts partway along the forearm.
+fn spiked() -> (Armature, JointId, JointId, [JointId; 2]) {
+    let (mut arm, elbow, wrist) = arm(0.02, Bone::default());
+    let at = |y| Joint::new(Vec3::new(0.1, y, 0.0), 0.015, 0.01);
+    let base = arm.sprout(elbow, Some((wrist, 1.0 / 3.0)), "spike.0", at(0.0));
+    let tip = arm.grow(base, "spike.1", at(0.2), Bone::default());
+    (arm, elbow, wrist, [base, tip])
+}
+
+#[test]
+fn a_sprout_leaves_the_body_as_it_was() {
+    let (plain, ..) = arm(0.02, Bone::default());
+    let (plain, spiked) = (plain.compile().unwrap(), spiked().0.compile().unwrap());
+    let mut checked = 0;
+    for p in grid(&plain, 30) {
+        let before = plain.distance(p).value;
+        // Away from the spike, the flesh should not notice that it hides a joint.
+        if before.abs() < 0.02 && p.y < 0.0 {
+            assert_near(spiked.distance(p).value, before, 2e-4);
+            checked += 1;
+        }
+    }
+    assert!(checked > 100);
+}
+
+#[test]
+fn a_sprout_rides_its_bone() {
+    let up = Vec3::Y * 0.09;
+    for (pose, name, follow, share) in [
+        (0.0, "wrist", Follow::Limb, 1.0 / 3.0),
+        (0.0, "elbow", Follow::Limb, 1.0),
+        (0.0, "elbow", Follow::Nothing, 2.0 / 3.0),
+        (0.8, "elbow", Follow::Nothing, 2.0 / 3.0),
+    ] {
+        let (mut arm, elbow, _, spike) = spiked();
+        let mut bent = Pose::default();
+        bent.bend(elbow, Quat::from_rotation_z(pose));
+        let place = |arm: &Armature, joint: JointId| arm.joints(&bent)[index(arm, joint)].1;
+        let before = spike.map(|joint| place(&arm, joint));
+        let joint = arm.find(name).unwrap();
+        let to = place(&arm, joint) + up;
+        arm.move_joint(&bent, joint, to, follow);
+        assert!(place(&arm, joint).distance(to) < 1e-5);
+        for (joint, before) in spike.into_iter().zip(before) {
+            let moved = place(&arm, joint) - before;
+            assert!(
+                moved.distance(up * share) < 1e-5,
+                "{name} {follow:?} {moved}"
+            );
+        }
+    }
+    // Pulling the spike itself leaves the arm alone.
+    let (mut arm, _, wrist, [base, tip]) = spiked();
+    let rest = Pose::default();
+    let before = arm.joints(&rest);
+    let to = Vec3::new(0.2, 0.3, 0.1);
+    arm.move_joint(&rest, tip, to, Follow::Limb);
+    let after = arm.joints(&rest);
+    assert!(after[index(&arm, tip)].1.distance(to) < 1e-6);
+    for joint in [wrist, base] {
+        assert_eq!(after[index(&arm, joint)], before[index(&arm, joint)]);
+    }
+}
+
+#[test]
+fn a_sprout_swings_alone_and_does_not_stop_its_host() {
+    let (arm, elbow, wrist, [base, tip]) = spiked();
+    let reach = |joint, to| arm.reach(&Pose::default(), joint, to, &Joints::default(), Vec3::Z);
+    let pose = reach(tip, Vec3::new(0.25, 0.13, 0.0));
+    assert_eq!(pose.rotation(elbow), Quat::IDENTITY);
+    assert_ne!(pose.rotation(base), Quat::IDENTITY);
+    // The wrist still swings the whole arm, and the spike goes with it.
+    let pose = reach(wrist, Vec3::new(0.1, 0.3, 0.0));
+    assert_ne!(pose.rotation(Armature::ROOT), Quat::IDENTITY);
+    let at = arm.joints(&pose);
+    let on_bone = at[index(&arm, elbow)]
+        .1
+        .lerp(at[index(&arm, wrist)].1, 1.0 / 3.0);
+    assert!(at[index(&arm, base)].1.distance(on_bone) < 1e-5);
+}
+
+#[test]
+fn removing_a_joint_takes_what_grows_from_it() {
+    let names = |arm: &Armature| -> Vec<String> {
+        let joints = arm.joints(&Pose::default()).into_iter();
+        joints
+            .map(|(joint, _)| arm.name(joint).to_owned())
+            .collect()
+    };
+    // A limb without its last joint is no limb.
+    let (mut arm, _, _, [_, tip]) = spiked();
+    assert!(arm.remove(tip));
+    assert_eq!(names(&arm), ["shoulder", "elbow", "wrist"]);
+    // The spike has nothing to ride on without the wrist.
+    let (mut arm, _, wrist, _) = spiked();
+    assert!(arm.remove(wrist));
+    assert_eq!(names(&arm), ["shoulder", "elbow"]);
+    assert!(!arm.remove(Armature::ROOT));
+
+    // Later joints close the gap, and a pose finds them by name.
+    let (mut arm, elbow, wrist, _) = spiked();
+    let horn = Joint::new(Vec3::new(-0.3, 0.3, 0.0), 0.02, 0.0);
+    let horn = arm.grow(Armature::ROOT, "horn", horn, Bone::default());
+    arm.add_muscle(elbow, wrist, 1.0);
+    let before = arm.clone();
+    let mut pose = Pose::default();
+    pose.bend(horn, Quat::from_rotation_z(0.4));
+    assert!(arm.remove(wrist));
+    assert_eq!(names(&arm), ["shoulder", "elbow", "horn"]);
+    let pose = pose.carried(&before, &arm);
+    let horn = arm.find("horn").unwrap();
+    assert_eq!(pose.rotation(horn), Quat::from_rotation_z(0.4));
+    assert!(!arm.is_belly(arm.find("elbow").unwrap()));
+    assert!(arm.compile_posed(&pose).is_ok());
+}

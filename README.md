@@ -11,15 +11,31 @@ surface is a signed distance field, and no vertices exist until export.
 cargo run --release -p flesh-viewport
 ```
 
+To start a monster of your own, name a file that does not exist yet. You get a ball
+of clay to pull limbs out of:
+
+```sh
+cargo run --release -p flesh-viewport -- monster.flesh
+```
+
+![A ball of clay, then with a neck and arms pulled out of it, then a long-armed creature with antlers and fingers](docs/growing.png)
+
 Drag a joint by its marker. Drag on the flesh to scar it. Drag beside it to orbit.
 
-`Tab` switches what dragging a joint does. The title bar and the markers show which
-is on:
+`Tab` switches what dragging does. The title bar and the markers show which is on:
 
 - **Stretch** (square markers) reshapes the body. Bones grow and shrink, and the limb
   beyond the joint comes along.
 - **Move** (round markers) poses it. Pull the wrist and the elbow and shoulder turn to
   follow. Pull a fingertip and only that finger does.
+
+- **Grow** (plus signs) pulls out new limbs. Drag anywhere on the body and a limb
+  comes out. Press `Space` on the way to leave a joint there and keep pulling. Scroll
+  or press `[` and `]` while you hold it to change the thickness. Dragging the end of
+  a limb makes it longer.
+
+Scrolling makes a joint thicker or thinner in Stretch too. `Delete` cuts off the joint
+under the cursor and everything beyond it.
 
 Muscles follow either way. Stretch to a new elbow and the middle of the biceps comes
 along partway. Close the elbow and it slides up the arm and bunches while the triceps
@@ -32,11 +48,14 @@ its flesh creases instead of melting together.
 
 | Input | Does |
 | --- | --- |
-| `Tab` | Switch between stretching and moving |
+| `Tab` | Switch between stretching, moving and growing |
+| `Space` while growing | Leave a joint and keep pulling |
+| Scroll, `[` and `]` while holding a joint | Make it thicker or thinner |
+| `Delete`, `Backspace` | Cut off the joint under the cursor and all beyond it |
 | Ctrl-drag or Cmd-drag a square marker | Stretch to it alone, leaving the rest of the limb where it is |
 | Up, Down | Bend the elbow |
 | Space | Flex the elbow until you press it again |
-| Ctrl+Z or Cmd+Z | Undo a scar or a pull on a joint, or with Shift, redo it |
+| Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | `[` and `]` | Narrower or wider scars |
 | Alt-drag | Orbit, even on the flesh |
 | Shift-drag or right-drag | Pan |
@@ -47,16 +66,17 @@ its flesh creases instead of melting together.
 Scars and poses are not saved yet. The arm is a demo, hardcoded in
 `crates/flesh-viewport/src/demo.rs`.
 
-To open a creature, name its file. Stretching saves the file as soon as you let
-go, so take a copy of the example. `--set` moves one of its sliders:
+To open a creature, name its file. Stretching, growing and
+cutting save the file as soon as you let go, so take a copy of the example. `--set` moves one of its sliders:
 
 ```sh
 cp crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh stalker.flesh
 cargo run --release -p flesh-viewport -- stalker.flesh --set starvation=1
 ```
 
-Only splines are drawn so far, so the stalker is a spine. The terminal lists
-what was left out.
+Only splines and bones are drawn so far, so the stalker is a spine. The terminal
+lists what was left out. Parts inherited from another creature's file cannot be cut
+off yet.
 
 ![The stalker's spine well fed, as written, and starved](docs/stalker-spine.png)
 
@@ -73,7 +93,7 @@ On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 - `flesh-syntax`: reads `.flesh` files and saves edits back. `GRAMMAR.md` describes
   the format.
 - `flesh-creature`: layers bases and traits, works out sliders, grows the result
-  into an armature, and saves dragged points back to the file.
+  into an armature, and saves changes made by hand back to the file.
 - `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
 - `flesh-viewport`: the wgpu window and its sphere-tracing shader.
 
