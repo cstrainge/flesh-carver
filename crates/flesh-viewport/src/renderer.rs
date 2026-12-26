@@ -1,7 +1,7 @@
 use std::error::Error;
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{CrossSection, Detail, Field, Fold, Part, PosedPlate, ScarRelief, Vec3};
+use flesh_kernel::{CrossSection, Detail, Field, Fold, Part, ScarRelief, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::{ClayBuffer, Markers, OrbitCamera, Studio, Tool};
@@ -82,7 +82,7 @@ pub struct Segment {
     group: u32,
     is_contact: u32,
     fold_along: [f32; 3],
-    pad: f32,
+    rise: f32,
     span: [f32; 2],
     strand: u32,
     pad2: u32,
@@ -92,6 +92,7 @@ impl Segment {
     /// Every part of a field, in blend order, group by group, and then the places where
     /// parts touch.
     pub fn all(field: &Field) -> Vec<Self> {
+        let [rises, _] = rises(field);
         let mut folds = field.folds().to_vec();
         let mut has_bone = vec![false; field.parts().len()];
         let mut segments = Vec::new();
@@ -101,6 +102,7 @@ impl Segment {
                 // A part that is in several groups has its bone and its fold once.
                 let mut segment = Self::new(part, folds[member.part].take());
                 segment.group = group;
+                segment.rise = rises[member.part];
                 segment.span = member.span;
                 segment.strand = field.strands()[member.part];
                 let is_repeat = std::mem::replace(&mut has_bone[member.part], true);
@@ -111,6 +113,8 @@ impl Segment {
         segments.extend(field.contacts().iter().map(|contact| Self {
             is_muscle: 1,
             is_contact: 1,
+            // It lies between two parts, and which ones is not known here.
+            rise: rises.iter().copied().fold(0.0, f32::max),
             ..Self::new(&field.parts()[0], Some(*contact))
         }));
         segments
@@ -158,12 +162,23 @@ impl Segment {
             group: 0,
             is_contact: 0,
             fold_along: fold.along.into(),
-            pad: 0.0,
+            rise: 0.0,
             span: [0.0, 1.0],
             strand: 0,
             pad2: 0,
         }
     }
+}
+
+/// How far clay can stand out from each part and each plate.
+fn rises(field: &Field) -> [Vec<f32>; 2] {
+    let none = || {
+        [
+            vec![0.0; field.parts().len()],
+            vec![0.0; field.plates().len()],
+        ]
+    };
+    field.coat().map_or_else(none, |coat| coat.rises(field))
 }
 
 /// `ScarChunk` in `field.wgsl`.
@@ -235,6 +250,8 @@ struct PlateShape {
     torn: f32,
     dome: [f32; 3],
     is_rod: u32,
+    rise: f32,
+    pad: [u32; 3],
 }
 
 /// The plates of a [`Field`], laid out for the shader.
@@ -244,10 +261,12 @@ pub struct PlateBuffers {
 }
 
 impl PlateBuffers {
-    pub fn new(device: &wgpu::Device, posed: &[PosedPlate]) -> Self {
+    pub fn new(device: &wgpu::Device, field: &Field) -> Self {
+        let posed = field.plates();
+        let [_, rises] = rises(field);
         let mut plates = Vec::with_capacity(posed.len());
         let mut corners: Vec<[f32; 4]> = Vec::new();
-        for plate in posed {
+        for (plate, rise) in posed.iter().zip(rises) {
             plates.push(PlateShape {
                 center: plate.center.into(),
                 radius: plate.radius,
@@ -265,6 +284,8 @@ impl PlateBuffers {
                 torn: plate.torn,
                 dome: plate.dome,
                 is_rod: plate.is_rod.into(),
+                rise,
+                pad: [0; 3],
             });
             let start = corners.len();
             let points = plate.path.iter();
@@ -413,8 +434,7 @@ impl Renderer {
     fn measure(&mut self, studio: &Studio) {
         let (flesh, scars) = (studio.flesh(), studio.scars());
         self.flesh_slope = flesh.flesh_slope();
-        let clay = flesh.coat().map_or(0.0, |coat| coat.clay().high());
-        self.fold_height = flesh.fold_height() + clay;
+        self.fold_height = flesh.fold_height();
         self.scar_slope = scars.slope();
         self.scar_height = scars.max_relief();
         let (center, radius) = flesh.bounding_sphere();
@@ -496,7 +516,7 @@ fn bind(
         .map(|handle| handle.position.extend(0.0).into())
         .collect();
     let handles = storage(device, "handles", bytemuck::cast_slice(&handles));
-    let plates = PlateBuffers::new(device, studio.flesh().plates());
+    let plates = PlateBuffers::new(device, studio.flesh());
     let entries = [
         (0, &segments),
         (1, view),

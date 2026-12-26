@@ -73,6 +73,14 @@ pub struct Cell {
     pub fine: [u32; CHILDREN],
 }
 
+/// Some clay that stands out, see [`Clay::heaps`].
+#[derive(Clone, Copy, Debug)]
+pub struct Heap {
+    pub center: Vec3,
+    pub radius: f32,
+    pub height: f32,
+}
+
 /// Which bone is where on the mold.
 #[derive(Clone, Debug)]
 struct Bone {
@@ -346,6 +354,64 @@ impl Clay {
                 self.add(&stroke);
             }
         }
+    }
+
+    /// Where the clay stands out from the mold: spheres around its bricks, and how high it is
+    /// in each.
+    pub fn heaps(&self) -> Vec<Heap> {
+        let brick = self.voxel * SIDE as f32;
+        let [x, y, _] = self.size;
+        let high = |page: u32| match page {
+            0 => 0.0,
+            page => self.highs[page as usize - 1],
+        };
+        let heap = |(slot, cell): (usize, &u32)| {
+            let cell = &self.cells[cell.checked_sub(1)? as usize];
+            let fine = cell.fine.iter().map(|page| high(*page));
+            let height = high(cell.height) + fine.fold(0.0, f32::max);
+            let at = [slot % x, slot / x % y, slot / x / y].map(|i| i as f32 + 0.5);
+            (height > 0.0).then(|| Heap {
+                center: self.low + Vec3::from_array(at) * brick,
+                // Half the diagonal.
+                radius: 0.87 * brick,
+                height,
+            })
+        };
+        self.index.iter().enumerate().filter_map(heap).collect()
+    }
+
+    /// What a ray may expect around each coarse brick. Above 0 it is the most that the clay
+    /// changes per unit travelled there and in the bricks next to it. Below 0 there is
+    /// none, for as many bricks as it says.
+    pub fn outlook(&self) -> Vec<f32> {
+        const FAR: i32 = 4;
+        const SPAN: i32 = 2 * FAR + 1;
+        let mut outlook = vec![-FAR as f32; self.index.len()];
+        let [x, y, _] = self.size;
+        let slope = |page: u32| match page {
+            0 => 0.0,
+            page => self.slopes[page as usize - 1],
+        };
+        for (slot, cell) in self.index.iter().enumerate() {
+            let Some(cell) = cell.checked_sub(1).map(|cell| &self.cells[cell as usize]) else {
+                continue;
+            };
+            let fine = cell.fine.iter().map(|page| slope(*page));
+            let here = slope(cell.height) + fine.fold(0.0, f32::max);
+            if here == 0.0 {
+                continue;
+            }
+            let at = [slot % x, slot / x % y, slot / x / y].map(|i| i as i32);
+            for i in 0..SPAN.pow(3) {
+                let way = [i % SPAN - FAR, i / SPAN % SPAN - FAR, i / SPAN / SPAN - FAR];
+                let away = way.map(i32::abs).into_iter().fold(0, i32::max);
+                let value = if away < 2 { here } else { (1 - away) as f32 };
+                if let Some(near) = self.slot([0, 1, 2].map(|axis| at[axis] + way[axis])) {
+                    outlook[near] = value.max(outlook[near]);
+                }
+            }
+        }
+        outlook
     }
 
     fn put_back(&mut self, patch: Patch) {
@@ -1113,6 +1179,38 @@ impl Coat {
 
     pub fn is_still(&self) -> bool {
         self.is_still
+    }
+
+    /// How far the clay on it can stand out from each part of the flesh and from each plate.
+    /// `field` is the creature that wears it.
+    pub fn rises(&self, field: &Field) -> [Vec<f32>; 2] {
+        let mold = &self.clay.mold;
+        let heaps = self.clay.heaps();
+        // Being carried between the mold and the flesh is not exact.
+        let slack = 2.0 * self.clay.voxel * SIDE as f32;
+        let rise = |center: Vec3, reach: f32| {
+            let near = heaps.iter().filter(|heap| {
+                center.distance(heap.center) < reach + heap.radius + heap.height + slack
+            });
+            near.map(|heap| heap.height).fold(0.0, f32::max)
+        };
+        // What the mold does not have can be anywhere.
+        let parts = field.parts().iter().enumerate().map(|(i, part)| {
+            // By number, as the pieces of a muscle share a name.
+            let there = mold.parts().get(i).filter(|there| there.name == part.name);
+            there.map_or(self.clay.high, |there| {
+                let (center, reach) = there.posed.bounding_sphere();
+                rise(center, reach + there.softness)
+            })
+        });
+        let plates = field.plates().iter().map(|plate| {
+            let there = mold.plate(&plate.name);
+            there.map_or(self.clay.high, |there| {
+                let reach = there.radius + there.softness + there.stray() - there.peel;
+                rise(there.center, reach)
+            })
+        });
+        [parts.collect(), plates.collect()]
     }
 
     /// How far from the skin the clay can still matter.
