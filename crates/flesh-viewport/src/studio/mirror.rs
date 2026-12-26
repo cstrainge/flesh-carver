@@ -6,13 +6,13 @@
 
 use std::{ops::Range, sync::Arc};
 
-use flesh_creature::{Called, Document};
+use flesh_creature::{Called, Document, lone};
 use flesh_kernel::{
-    Armature, Field, JointId, Plate, Pose, Scar, Side, Strand, Tie, Vec3, mirrored, mirrored_turn,
-    twin_name,
+    Armature, Field, JointId, Joints, Plate, Pose, Quat, Scar, Side, Strand, Tie, Vec3, mirrored,
+    mirrored_turn, twin_name,
 };
 
-use super::{SaveError, Studio};
+use super::{Body, Change, SaveError, Studio, own_points};
 
 impl Studio {
     /// Whether what is done on one side of the body happens on the other too.
@@ -33,6 +33,109 @@ impl Studio {
             Some(document) if document.path().exists() => self.save_carving(),
             _ => Ok(()),
         }
+    }
+
+    /// Whether a joint or a plate has no twin, but could get one.
+    pub fn can_copy_across(&self, name: &str) -> bool {
+        self.document.is_some() && lone(&self.armature, name).is_some()
+    }
+
+    /// Gives a joint or a plate a twin: its limb and all that is on it are made again on
+    /// the other side, scars and pose too. Works with the mirror off as well. Returns
+    /// false if something in the creature keeps it from being copied.
+    ///
+    /// The parts get new names, because only their names pair them up.
+    pub fn copy_across(&mut self, name: &str) -> Result<bool, SaveError> {
+        let Some(part) = lone(&self.armature, name) else {
+            return Ok(false);
+        };
+        let side = match self.plate_named(&part) {
+            Some(plate) => self.side_of(plate),
+            None => self.side_of_limb(&part),
+        };
+        let before = self.body();
+        let Some(document) = &mut self.document else {
+            return Ok(false);
+        };
+        let Some(named) = document.copy_across(&part, side) else {
+            document.cancel();
+            return Ok(false);
+        };
+        let built = document.build();
+        let points = own_points(&built);
+        let Some(armature) = built.armature else {
+            document.cancel();
+            return Ok(false);
+        };
+        let saved = document.release();
+        let new_name = |name: &str| {
+            let part = name.split('.').next()?;
+            Some(format!("{}{}", named.get(part)?, &name[part.len()..]))
+        };
+
+        let mut pose = self.pose.carried(&before.armature, &armature);
+        for (joint, _) in before.armature.joints(&self.pose) {
+            let turn = self.pose.rotation(joint);
+            let Some(name) = new_name(before.armature.name(joint)) else {
+                continue;
+            };
+            let twin = twin_name(&name).and_then(|twin| armature.find(&twin));
+            if let (Some(joint), Some(twin)) = (armature.find(&name), twin)
+                && turn != Quat::IDENTITY
+            {
+                pose.bend(joint, turn).bend(twin, mirrored_turn(turn));
+            }
+        }
+        let pose = std::mem::replace(&mut self.pose, pose);
+        let change = Change::Bones(before, pose, self.strokes.clone());
+        self.changes.push((self.strokes.len(), change));
+        self.undone.clear();
+        self.picked = self.picked.take().map(|picked| match new_name(&picked) {
+            Some(name) => name.into(),
+            None => picked,
+        });
+        self.set_body(Body {
+            armature,
+            points,
+            joints: Joints::default(),
+        });
+        self.repose();
+
+        for i in 0..self.strokes.len() {
+            let mut touched = false;
+            let mut scars = self.strokes[i].clone();
+            for scar in &mut scars {
+                let mut points = scar.points().to_vec();
+                for anchor in points.iter_mut().flatten() {
+                    if let Some(name) = new_name(&anchor.bone) {
+                        anchor.bone = name.into();
+                        touched = true;
+                    }
+                }
+                *scar = Scar::from_points(scar.width(), points);
+            }
+            if touched {
+                if are_twins(&scars) {
+                    scars.truncate(scars.len() / 2);
+                }
+                let twins = self.twins_of(&scars);
+                scars.extend(twins);
+                self.strokes[i] = scars;
+            }
+        }
+        self.repose();
+        saved.and(self.save_carving()).map(|()| true)
+    }
+
+    /// The side of the body that most of a limb is on.
+    fn side_of_limb(&self, limb: &str) -> Side {
+        let joints = self.armature.joints(&Pose::default()).into_iter();
+        let on_it = joints.filter(|(joint, _)| {
+            let name = self.armature.name(*joint);
+            name.split('.').next() == Some(limb)
+        });
+        let aside: f32 = on_it.map(|(_, at)| at.x - self.armature.middle()).sum();
+        if aside < 0.0 { Side::Left } else { Side::Right }
     }
 
     /// The part on the other side that goes along with this one. `None` if the mirror is
@@ -119,6 +222,10 @@ impl Studio {
         if !self.mirror {
             return Vec::new();
         }
+        self.twins_of(stroke)
+    }
+
+    fn twins_of(&self, stroke: &[Scar]) -> Vec<Scar> {
         let twins = stroke.iter().filter_map(|scar| {
             let twin = scar.twin(&self.armature)?;
             (!lies_on(&self.flesh, scar, &twin)).then_some(twin)
@@ -141,10 +248,7 @@ impl Studio {
     pub(super) fn wiped(&self, stroke: usize, scar: usize) -> Range<usize> {
         let scars = &self.strokes[stroke];
         let half = scars.len() / 2;
-        let are_twins = scars.len().is_multiple_of(2)
-            && half > 0
-            && (0..half).all(|i| is_twin(&scars[i], &scars[half + i]));
-        match are_twins && !self.mirror {
+        match are_twins(scars) && !self.mirror {
             true if scar < half => 0..half,
             true => half..scars.len(),
             false => 0..scars.len(),
@@ -204,6 +308,12 @@ fn lies_on(flesh: &Field, a: &Scar, b: &Scar) -> bool {
         gaps.fold(f32::INFINITY, f32::min) < a.width()
     };
     a_strand.points().iter().all(|point| near(point.position))
+}
+
+/// Whether the second half of a stroke is the first on the other side.
+fn are_twins(stroke: &[Scar]) -> bool {
+    let (one, other) = stroke.split_at(stroke.len() / 2);
+    !one.is_empty() && one.len() == other.len() && one.iter().zip(other).all(|(a, b)| is_twin(a, b))
 }
 
 /// Whether two scars are in the same place on either side.
@@ -270,7 +380,7 @@ pub(super) fn stretch_twin(
 mod tests {
     use super::*;
     use crate::{OrbitCamera, Tool};
-    use flesh_kernel::{Follow, Quat};
+    use flesh_kernel::Follow;
     use std::path::PathBuf;
 
     const REACH: f32 = 0.014;
@@ -686,6 +796,68 @@ mod tests {
     }
 
     #[test]
+    fn a_limb_from_before_the_mirror_gets_a_twin() {
+        let (mut studio, camera, path) = ball("mirror-copy");
+        studio.set_mirror(false).unwrap();
+        let from = camera.locate(Vec3::X * 0.1);
+        assert!(studio.grab_flesh(&camera, camera.ray(from[0], from[1])));
+        pull(&mut studio, &camera, from, [0.12, 0.05]);
+        studio.plant().unwrap();
+        let elbow = camera.locate(at(&studio, "limb.1"));
+        pull(&mut studio, &camera, elbow, [0.14, -0.06]);
+        studio.drop_joint().unwrap();
+        // Something on the arm that has to come along.
+        let [a, b] = ["limb.1", "limb.2"].map(|joint| at(&studio, joint));
+        scar(&mut studio, &camera, a.lerp(b, 0.3), a.lerp(b, 0.7));
+        let elbow = studio.handle_named("limb.1").unwrap();
+        assert!(studio.set_tone(elbow, 0.8));
+        studio.drop_joint().unwrap();
+        haul(&mut studio, &camera, "limb.2", [0.05, 0.1], Tool::Pose);
+        let single = look(&studio, &path);
+        assert!(!studio.can_copy_across("body.0"));
+        assert!(studio.can_copy_across("limb.2"));
+
+        assert!(studio.copy_across("limb.2").unwrap());
+        assert_eq!(studio.handles().len(), 7);
+        assert!(!studio.can_copy_across("limb_right.2"));
+        assert_even(&studio);
+        assert_scars_even(&studio);
+        let elbow = studio.handle_named("limb_left.1").unwrap();
+        assert_eq!(studio.tone(elbow), 0.8);
+        let paired = look(&studio, &path);
+        assert_eq!(paired.1, 2 * single.1);
+        let again = look(&reopened(&path), &path);
+        assert_eq!((again.1, &again.2), (paired.1, &paired.2));
+        let gaps = again.0.iter().zip(&paired.0).map(|(a, b)| a.distance(*b));
+        assert!(gaps.fold(0.0, f32::max) < 1e-3);
+
+        studio.undo().unwrap();
+        assert!(look(&studio, &path) == single);
+        studio.redo().unwrap();
+        assert!(look(&studio, &path) == paired);
+        // From now on they go together.
+        studio.set_mirror(true).unwrap();
+        haul(&mut studio, &camera, "limb_left.2", [0.0, 0.1], Tool::Pose);
+        assert_even(&studio);
+        clean_up(path);
+    }
+
+    #[test]
+    fn a_rib_from_before_the_mirror_gets_a_twin() {
+        let (mut studio, camera, path) = ball("mirror-copy-rib");
+        studio.set_mirror(false).unwrap();
+        rib(&mut studio, &camera, 0.0);
+        assert_eq!(studio.armature.plates().len(), 1);
+        let name = studio.armature.plates()[0].name.clone();
+        assert!(studio.can_copy_across(&name));
+        assert!(studio.copy_across(&name).unwrap());
+        assert_eq!(studio.armature.plates().len(), 2);
+        assert_plates_even(&studio);
+        assert_even(&studio);
+        clean_up(path);
+    }
+
+    #[test]
     fn a_moved_plate_takes_its_twin_along() {
         let (mut studio, camera, path) = ball("moved");
         rib(&mut studio, &camera, 0.0);
@@ -730,6 +902,20 @@ mod tests {
         (1..100).for_each(|i| studio.plate_drag(&camera, place(i)));
         studio.plate_release().unwrap();
         assert_plates_even(&studio);
+        let loose = studio.dials().iter().position(|dial| dial.label == "Loose");
+        for value in [0.2, 0.5] {
+            studio.set_dial(loose.unwrap(), value);
+        }
+        studio.finish_dial().unwrap();
+        for studio in [&studio, &reopened(&path)] {
+            assert!(
+                studio
+                    .armature
+                    .plates()
+                    .iter()
+                    .all(|plate| plate.loose == 0.5)
+            );
+        }
 
         let blade =
             |studio: &Studio| camera.locate(studio.flesh().plate("plate1_right").unwrap().origin);

@@ -52,6 +52,8 @@ pub struct Plate {
     pub raw: f32,
     /// How much the skin around it inflates while it is under there, in thicknesses.
     pub swell: f32,
+    /// How much it lags behind and swings when it is moved, from 0 for fixed to 1.
+    pub loose: f32,
 }
 
 /// The end of a stroke meets its start when it comes this close, relative to its length.
@@ -164,6 +166,7 @@ impl Plate {
             raw: 1.0,
             // Ribs fill out the skin that they are under.
             swell: if is_rod { 1.0 } else { 0.0 },
+            loose: 0.0,
         })
     }
 
@@ -194,7 +197,8 @@ impl Plate {
         }
     }
 
-    /// Puts it in the body. `near` are the parts whose flesh carries it.
+    /// Puts it in the body. `near` are the parts whose flesh carries it. It is shifted
+    /// for good, and then some more while it swings.
     pub(crate) fn placed(
         &self,
         flesh: &Field,
@@ -202,8 +206,10 @@ impl Plate {
         [rest, posed]: [Seat; 2],
         bed: Bed,
         cover: Cover,
-        shift: Shift,
+        [shift, swing]: [Shift; 2],
     ) -> PosedPlate {
+        let calm = shift;
+        let shift = calm.plus(swing, 1.0);
         let r = self.thickness;
         let [deepest, _] = Self::DEPTHS;
         let depth = cover
@@ -235,6 +241,14 @@ impl Plate {
             middle: moved,
             frame: turned,
         } = bed.shifted(shift, near, rest, &settle, &normal);
+        let home = match self.loose {
+            0.0 => bed,
+            _ => bed.shifted(calm, near, rest, &settle, &normal),
+        };
+        let home = Bed {
+            middle: posed.outside(home.middle + home.frame * Vec3::Z * (calm.rise * r)),
+            frame: posed.turn * home.frame,
+        };
         let carry = |p: Vec3| moved + turned * (frame.inverse() * (p - middle));
 
         let (origin, mut path, dome);
@@ -295,6 +309,7 @@ impl Plate {
             peel: r * (1.27 * shown - 0.36 - swollen),
             softness: r * (2.9 - 1.8 * shown + SPREAD * swollen),
             torn,
+            home,
         }
     }
 
@@ -310,13 +325,13 @@ impl Plate {
 
     pub(crate) fn problem(&self) -> Option<&'static str> {
         let fewest = if self.is_rod { 2 } else { 3 };
-        let numbers = [self.along, self.depth, self.raw, self.swell];
+        let numbers = [self.along, self.depth, self.raw, self.swell, self.loose];
         if self.outline.len() < fewest || !self.outline.iter().all(|p| p.is_finite()) {
             Some("needs an outline")
         } else if !(self.thickness.is_finite() && self.thickness > 0.0) {
             Some("thickness must be positive")
         } else if !numbers.iter().all(|n| n.is_finite()) {
-            Some("depth, raw, swell and place must be finite")
+            Some("depth, raw, swell, loose and place must be finite")
         } else {
             None
         }
@@ -509,6 +524,8 @@ pub struct PosedPlate {
     pub softness: f32,
     /// How ragged and raw the skin's edge is, from 0 to 1.
     pub torn: f32,
+    /// Where it would be if it did not swing. Only for a loose one.
+    pub(crate) home: Bed,
 }
 
 impl PosedPlate {

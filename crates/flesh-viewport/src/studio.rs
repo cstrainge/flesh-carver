@@ -3,7 +3,7 @@ use std::{path::Path, sync::Arc};
 use flesh_creature::{Called, Carving, Document, SaveError, Shoot};
 use flesh_kernel::{
     Armature, Bone, CrossSection, Field, Follow, Hinge, Joint, JointId, Joints, Pose, Quat, Scar,
-    ScarRelief, Side, Strand, Vec3, mirrored,
+    ScarRelief, Side, Strand, Sway, Vec3, mirrored,
 };
 
 use crate::{Dial, OrbitCamera, Tool, fat::Kneading, muscles::Flexing};
@@ -150,6 +150,8 @@ pub struct Studio {
     plate_grab: Option<PlateGrab>,
     /// Whether the plate tool draws ribs only.
     draws_ribs: bool,
+    /// Loose plates in the middle of a swing.
+    sway: Sway,
     string_grab: Option<StringGrab>,
     /// Where a plate is being drawn.
     sketch: Option<Strand>,
@@ -200,6 +202,7 @@ impl Studio {
             touch: None,
             plate_grab: None,
             draws_ribs: false,
+            sway: Sway::default(),
             string_grab: None,
             sketch: None,
             reflection: Vec::new(),
@@ -836,6 +839,23 @@ impl Studio {
         }
     }
 
+    /// Lets loose plates swing after the body for so many seconds. Returns whether any of
+    /// them still moves.
+    pub fn sway(&mut self, seconds: f32) -> bool {
+        let is_moving = self.sway.advance(&self.armature, &self.flesh, seconds);
+        // Playing puts it in the next pose anyway.
+        if is_moving && self.resting.is_none() {
+            self.repose();
+        }
+        is_moving
+    }
+
+    /// Puts loose plates back where they belong, to work on them.
+    pub fn steady(&mut self) {
+        self.sway.stop();
+        self.repose();
+    }
+
     /// Goes back to the pose from before [`play`](Self::play).
     pub fn stop_playing(&mut self) {
         if let Some(pose) = self.resting.take() {
@@ -872,7 +892,7 @@ impl Studio {
     pub(crate) fn repose(&mut self) {
         self.flesh = self
             .armature
-            .compile_posed(&self.pose)
+            .compile_swaying(&self.pose, &self.sway)
             .expect("moving joints keeps an armature valid");
         self.handles = self.find_handles(&self.pose);
         self.strands = self.strokes.iter().map(|s| self.trace(s)).collect();

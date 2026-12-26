@@ -130,6 +130,7 @@ enum Knob {
     Ripple(Arc<str>),
     Every(Arc<str>),
     Nerves(Arc<str>),
+    Loose,
 }
 
 impl Studio {
@@ -405,7 +406,8 @@ impl Studio {
     /// Makes what was done to the strings one step to undo, and saves it.
     fn finish_strings(&mut self, before: Body) -> Result<(), SaveError> {
         let is_same = self.armature.ties() == before.armature.ties()
-            && self.armature.beats() == before.armature.beats();
+            && self.armature.beats() == before.armature.beats()
+            && self.armature.plates() == before.armature.plates();
         if is_same {
             if let Some(document) = &mut self.document {
                 document.cancel();
@@ -619,12 +621,29 @@ impl Studio {
                 knobs.push((Knob::Nerves(beat.name.clone()), nerves));
             }
         }
+        if let Some(plate) = picked.and_then(|name| self.plate_named(name)) {
+            knobs.push((Knob::Loose, dial("Loose", plate.loose, [0.0, 1.0])));
+        }
         knobs
     }
 
     /// What can be tuned about the plate or beat that was picked last.
     pub fn string_dials(&self) -> Vec<Dial> {
         self.knobs().into_iter().map(|(_, dial)| dial).collect()
+    }
+
+    /// The picked plate and those that share a string with it.
+    fn bunch(&self) -> Vec<Arc<str>> {
+        let Some(picked) = &self.picked else {
+            return Vec::new();
+        };
+        let ties = self.armature.ties().iter();
+        let ties = ties.filter(|tie| tie.to.contains(picked));
+        let mut bunch: Vec<_> = ties.flat_map(|tie| tie.to.iter().cloned()).collect();
+        bunch.push(picked.clone());
+        bunch.sort();
+        bunch.dedup();
+        bunch
     }
 
     /// Turns a dial. Finish with
@@ -659,6 +678,17 @@ impl Studio {
             }
             Knob::Every(name) => self.tune_beat(&name, |beat| beat.every = value),
             Knob::Nerves(name) => self.tune_beat(&name, |beat| beat.nerves = value),
+            Knob::Loose => {
+                let bunch = self.bunch();
+                let plates = self.armature.plates().iter();
+                let plates = plates.filter(|plate| bunch.contains(&plate.name));
+                let loose = |plate: &Plate| Plate {
+                    loose: value,
+                    ..plate.clone()
+                };
+                let plates: Vec<_> = plates.map(loose).collect();
+                self.set_plates(plates);
+            }
         }
     }
 
@@ -917,7 +947,7 @@ mod tests {
         assert_eq!(drag(&mut studio, &camera, hand, blade), Tied::Fine);
         assert_eq!(studio.armature.ties().len(), 1);
         assert_eq!(drag(&mut studio, &camera, blade, hand), Tied::Tangled);
-        assert!(studio.string_dials().is_empty(), "nothing moves yet");
+        assert_eq!(studio.string_dials().len(), 1, "nothing moves yet");
         raise(&mut studio, &camera);
         let glided = plate(&studio, "plate1", &camera);
         assert!((glided[0] - blade[0]).hypot(glided[1] - blade[1]) > 0.01);
@@ -935,7 +965,7 @@ mod tests {
         let rim = camera.locate(rim);
         drag(&mut studio, &camera, rim, [rim[0] + 0.03, rim[1]]);
         assert!(turn(&studio).angle_between(before) > 0.2);
-        assert_eq!(studio.string_dials().len(), 2);
+        assert_eq!(studio.string_dials().len(), 3);
         studio.set_string_dial(0, -1.5);
         studio.finish_string_dial().unwrap();
         assert!((studio.string_dials()[0].value + 1.5).abs() < 1e-2);
@@ -1039,6 +1069,44 @@ mod tests {
         assert!(!studio.has_beats(), "nothing listens to it");
         studio.undo().unwrap();
         assert!(studio.has_beats());
+    }
+
+    #[test]
+    fn a_bunch_gets_loose_together_and_swings_after_the_arm() {
+        let (mut studio, camera, path) = open("loose");
+        draw(&mut studio, &camera, Vec3::new(0.0, 0.2, 0.13));
+        let last = plate(&studio, "plate2", &camera);
+        let heart = studio.beats()[0].at;
+        drag(&mut studio, &camera, heart, last);
+        let dials = studio.string_dials();
+        assert_eq!(dials.last().unwrap().label, "Loose");
+        studio.set_string_dial(dials.len() - 1, 0.6);
+        studio.finish_string_dial().unwrap();
+        studio.rest_beats();
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        let loose = |studio: &Studio| -> Vec<f32> {
+            let plates = studio.armature.plates().iter();
+            plates.map(|plate| plate.loose).collect()
+        };
+        assert_eq!(loose(&again), [0.6, 0.6]);
+
+        assert!(!studio.sway(0.02), "nothing has moved");
+        let rest = plate(&studio, "plate1", &camera);
+        // The trunk turns with everything on it.
+        studio.pose.bend(
+            flesh_kernel::Armature::ROOT,
+            flesh_kernel::Quat::from_rotation_z(0.4),
+        );
+        studio.repose();
+        let home = plate(&studio, "plate1", &camera);
+        assert!(studio.sway(0.02));
+        let now = plate(&studio, "plate1", &camera);
+        let gap = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        assert!(gap(now, home) > 0.01 && gap(now, rest) < gap(home, rest));
+        studio.steady();
+        assert_eq!(plate(&studio, "plate1", &camera), home);
+        studio.undo().unwrap();
+        assert_eq!(loose(&studio), [0.0, 0.0]);
     }
 
     #[test]
