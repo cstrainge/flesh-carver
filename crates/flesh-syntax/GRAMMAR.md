@@ -218,8 +218,9 @@ without an `outline`, cannot be drawn yet.
 A `string` makes a plate or rod move when something else does. The viewport writes these
 too.
 
-1. `to` is the plate that moves. `from` is what it listens to: a point of a limb, such as
-   `arm.points[1]`, or another plate. Strings that would go in a circle are left out,
+1. `to` is the plate that moves, or a list of them, such as `[rod1, rod2]`. `from` is
+   what they listen to: a point of a limb, such as `arm.points[1]`, a beat, or another
+   plate. Strings that would go in a circle are left out,
    with a notice.
 2. `pull` is how much it moves. 1 is all the way, 0 not at all, and below that is the
    opposite. It stops at 1.5 either way.
@@ -228,4 +229,13 @@ too.
    comes out by `rise`, in thicknesses. In between it goes part of the way. `when` and
    `turn` are axes as long as the angle, in degrees.
 4. Without `when`, the plate goes along as if it were fixed to what it listens to, but
-   not farther than about its own size.
+   not farther than about its own size. A beat pushes it out.
+5. `ripple` is how much later each plate of the list hears a beat than the one before, in
+   seconds.
+
+A `beat` is a rhythm for strings to listen to. `every` is how long it takes to swell and
+sink again, in seconds, and `nerves`, from 0 to 1, is how much it twitches. For a string
+on a beat, the first number of `when` is how full the beat is, and not an angle.
+
+What a string was shown is for plates on the right side of the body. On the left it is
+mirrored.

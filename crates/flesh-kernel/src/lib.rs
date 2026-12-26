@@ -16,6 +16,7 @@
 //! into a shader, and its tests check that both sides agree.
 
 mod armature;
+mod beat;
 mod capsule;
 mod distance;
 mod field;
@@ -27,6 +28,7 @@ mod section;
 mod tie;
 
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
+pub use beat::Beat;
 pub use capsule::{Coords, TaperedCapsule};
 pub use distance::{Blend, Distance, smooth_min};
 pub use field::{Detail, Field, Part};

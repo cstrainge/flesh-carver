@@ -14,7 +14,7 @@ pub enum Tool {
     Grow,
     /// Puts muscles on limbs.
     Muscle,
-    /// Makes plates move when something else does.
+    /// Makes plates move when something else does, or by themselves.
     String,
     /// Carves scars into the skin.
     Scar,
@@ -147,9 +147,9 @@ impl Tool {
             },
             Self::String => Card {
                 label: "String",
-                hint: "Drag from a joint to a plate, and the plate moves along with it. Slide \
-                       the bead for how much. Past the middle it does the opposite. Then pose \
-                       the creature and drag the plate to where it belongs.",
+                hint: "Drag from a joint or a heart across plates, and they move with it. Slide \
+                       the bead for how much. Past the middle they do the opposite. Then pose \
+                       the creature, or click the heart, and drag a plate to where it belongs.",
                 icon: Icon {
                     lines: &[&[
                         [4.0, 5.0],

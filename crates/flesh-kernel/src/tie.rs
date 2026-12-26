@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
-use crate::{Armature, ArmatureError, JointId, Pose};
+use crate::{Armature, ArmatureError, Beat, JointId, Pose};
 
 /// Less movement than this, in radians, is too little to teach a string with.
 const NOTICEABLE: f32 = 0.12;
@@ -12,24 +12,36 @@ const OVERSHOOT: f32 = 1.6;
 /// per meter it slides.
 const SLIDE_COUNTS: f32 = 8.0;
 
-/// A string that makes a plate move when something else does.
+/// How far out a beat pushes a plate that was not shown anything, in thicknesses.
+const SWELL: f32 = 1.5;
+
+/// A string that makes plates move when something else does.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tie {
     pub name: Arc<str>,
-    /// What it listens to: a joint or another plate.
+    /// What it listens to: a joint, a beat or another plate.
     pub from: Arc<str>,
-    /// The plate that it pulls on.
-    pub to: Arc<str>,
+    /// The plates that it pulls on. They all do the same, each in its own place, and
+    /// mirrored on the other side of the body.
+    pub to: Vec<Arc<str>>,
     /// How much. 1 is all the way, 0 not at all, and below that is the opposite.
     pub pull: f32,
     /// What it was shown. Without that, the plate goes along as if it were fixed to
     /// what the string listens to.
     pub lesson: Option<Lesson>,
+    /// How much later than the one before it each plate hears a beat, in seconds.
+    pub ripple: f32,
 }
 
 impl Tie {
     /// The furthest that a string can pull, either way.
     pub const MOST: f32 = 1.5;
+    /// The slowest that a beat can crawl from plate to plate, in seconds.
+    pub const SLOWEST_RIPPLE: f32 = 0.6;
+
+    fn pulls(&self, plate: &str) -> bool {
+        self.to.iter().any(|to| &**to == plate)
+    }
 }
 
 /// Where a plate belongs when the other end of its string does something.
@@ -40,7 +52,8 @@ pub struct Lesson {
     pub shift: Shift,
 }
 
-/// How far a plate is from where it was put, all in its own frame.
+/// How far a plate is from where it was put, all in its own frame. In a [`Lesson`] it is
+/// for the right side of the body.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Shift {
     /// Along the skin, in meters. The last component is not used.
@@ -64,6 +77,20 @@ impl Shift {
         Self::default().plus(self, times)
     }
 
+    /// The same on the other side of the body.
+    fn mirrored(self) -> Self {
+        Self {
+            slide: self.slide * Vec3::new(-1.0, 1.0, 1.0),
+            turn: self.turn * Vec3::new(1.0, -1.0, -1.0),
+            rise: self.rise,
+        }
+    }
+
+    /// From one side to the other, if the plate is on the left.
+    fn sided(self, place: Place) -> Self {
+        if place.is_left { self.mirrored() } else { self }
+    }
+
     fn reading(self) -> Vec3 {
         let slide = self.slide * SLIDE_COUNTS;
         Vec3::new(
@@ -79,6 +106,7 @@ impl Shift {
 pub(crate) struct Place {
     /// The joint whose turning carries its bone.
     pub carrier: usize,
+    pub is_left: bool,
     pub middle: Vec3,
     /// From the plate's frame to the world.
     pub frame: Quat,
@@ -92,40 +120,74 @@ impl Armature {
         &self.ties
     }
 
-    /// Adds a string. Returns false if one of its ends does not exist, if the two are
-    /// joined already, or if what it listens to moves with the plate already, so that
+    /// The beats that strings can listen to.
+    pub fn beats(&self) -> &[Beat] {
+        &self.beats
+    }
+
+    pub fn add_beat(&mut self, beat: Beat) {
+        self.beats.push(beat);
+    }
+
+    pub fn beat_mut(&mut self, name: &str) -> Option<&mut Beat> {
+        self.beats.iter_mut().find(|beat| &*beat.name == name)
+    }
+
+    fn beat(&self, name: &str) -> Option<&Beat> {
+        self.beats.iter().find(|beat| &*beat.name == name)
+    }
+
+    /// Adds a string. Returns false if one of its ends does not exist, if some of them
+    /// are joined already, or if what it listens to moves with a plate already, so that
     /// they would chase each other in circles.
     pub fn add_tie(&mut self, tie: Tie) -> bool {
-        let exists = |name: &str| self.has_plate(name) || self.find(name).is_some();
-        let same = |old: &Tie| old.name == tie.name || old.from == tie.from && old.to == tie.to;
-        let fits = self.has_plate(&tie.to)
-            && exists(&tie.from)
+        let same = |old: &Tie| {
+            old.name == tie.name || old.from == tie.from && tie.to.iter().any(|to| old.pulls(to))
+        };
+        let is_loop = |to: &Arc<str>| self.listens(&tie.from, to);
+        let fits = !tie.to.is_empty()
+            && tie.to.iter().all(|to| self.has_plate(to))
+            && self.can_listen(&tie.from)
             && !self.ties.iter().any(same)
-            && !self.listens(&tie.from, &tie.to);
+            && !tie.to.iter().any(is_loop);
         if fits {
             self.ties.push(tie);
         }
         fits
     }
 
+    fn can_listen(&self, from: &str) -> bool {
+        self.has_plate(from) || self.beat(from).is_some() || self.find(from).is_some()
+    }
+
     pub fn tie_mut(&mut self, name: &str) -> Option<&mut Tie> {
         self.ties.iter_mut().find(|tie| &*tie.name == name)
     }
 
-    /// Cuts a string. Returns false if there is none by that name.
+    /// Cuts a string, and forgets its beat if nothing else listens to that. Returns
+    /// false if there is none by that name.
     pub fn remove_tie(&mut self, name: &str) -> bool {
         let before = self.ties.len();
         self.ties.retain(|tie| &*tie.name != name);
+        self.prune_beats();
         self.ties.len() < before
     }
 
     /// Drops strings that have lost an end.
     pub(crate) fn prune_ties(&mut self) {
         let mut ties = std::mem::take(&mut self.ties);
-        ties.retain(|tie| {
-            self.has_plate(&tie.to) && (self.has_plate(&tie.from) || self.find(&tie.from).is_some())
+        ties.retain_mut(|tie| {
+            tie.to.retain(|to| self.has_plate(to));
+            !tie.to.is_empty() && self.can_listen(&tie.from)
         });
         self.ties = ties;
+        self.prune_beats();
+    }
+
+    fn prune_beats(&mut self) {
+        let ties = &self.ties;
+        self.beats
+            .retain(|beat| ties.iter().any(|tie| tie.from == beat.name));
     }
 
     fn has_plate(&self, name: &str) -> bool {
@@ -134,7 +196,7 @@ impl Armature {
 
     /// Whether a plate moves when `other` does, or is the same.
     fn listens(&self, plate: &str, other: &str) -> bool {
-        let mut ties = self.ties.iter().filter(|tie| &*tie.to == plate);
+        let mut ties = self.ties.iter().filter(|tie| tie.pulls(plate));
         plate == other || ties.any(|tie| self.listens(&tie.from, other))
     }
 
@@ -155,9 +217,9 @@ impl Armature {
         let Some(place) = index.and_then(|index| places[index]) else {
             return Ok(None);
         };
-        let ties = self.ties.iter().filter(|tie| &*tie.to == plate);
+        let ties = self.ties.iter().filter(|tie| tie.pulls(plate));
         let noticed = ties.map(|tie| {
-            let (reading, _) = self.follow(tie, pose, place, &shifts);
+            let (reading, _) = self.follow(tie, plate, pose, place, &places, &shifts);
             (reading.length(), tie)
         });
         let most = noticed
@@ -166,28 +228,35 @@ impl Armature {
         Ok(most.map(|(_, tie)| tie.name.clone()))
     }
 
-    /// Shows a string where its plate belongs in this pose: shifted by `wanted` in all,
-    /// with what its other strings do. Returns false if there is no such string, or if
-    /// what it listens to does nothing in this pose.
-    pub fn teach(&mut self, pose: &Pose, tie: &str, wanted: Shift) -> Result<bool, ArmatureError> {
+    /// Shows a string where one of its plates belongs in this pose: shifted by `wanted`
+    /// in all, with what its other strings do. The others on the string learn it too.
+    /// Returns false if there is no such string or plate, or if what the string listens
+    /// to does nothing in this pose.
+    pub fn teach(
+        &mut self,
+        pose: &Pose,
+        tie: &str,
+        plate: &str,
+        wanted: Shift,
+    ) -> Result<bool, ArmatureError> {
         let places = self.places(pose)?;
         let shifts = self.shifts(pose, &places);
-        let Some(pupil) = self.ties.iter().position(|t| &*t.name == tie) else {
+        let pupil = |t: &Tie| &*t.name == tie && t.pulls(plate);
+        let Some(pupil) = self.ties.iter().position(pupil) else {
             return Ok(false);
         };
-        let to = self.ties[pupil].to.clone();
-        let index = self.plates().iter().position(|p| p.name == to);
+        let index = self.plates().iter().position(|p| &*p.name == plate);
         let Some(place) = index.and_then(|index| places[index]) else {
             return Ok(false);
         };
         let mut left = wanted;
         for (i, other) in self.ties.iter().enumerate() {
-            if i != pupil && other.to == to {
-                let (_, shift) = self.follow(other, pose, place, &shifts);
+            if i != pupil && other.pulls(plate) {
+                let (_, shift) = self.follow(other, plate, pose, place, &places, &shifts);
                 left = left.plus(shift, -other.pull);
             }
         }
-        let (when, _) = self.follow(&self.ties[pupil], pose, place, &shifts);
+        let (when, _) = self.follow(&self.ties[pupil], plate, pose, place, &places, &shifts);
         if when.length() < NOTICEABLE {
             return Ok(false);
         }
@@ -198,7 +267,7 @@ impl Armature {
         }
         tie.lesson = Some(Lesson {
             when,
-            shift: left.times(1.0 / tie.pull),
+            shift: left.times(1.0 / tie.pull).sided(place),
         });
         Ok(true)
     }
@@ -217,15 +286,15 @@ impl Armature {
         while let Some(next) = (0..places.len()).find(|i| {
             let waits = |tie: &Tie| {
                 let from = self.plates().iter().position(|p| p.name == tie.from);
-                tie.to == self.plates()[*i].name && from.is_some_and(|from| !done[from])
+                tie.pulls(&self.plates()[*i].name) && from.is_some_and(|from| !done[from])
             };
             !done[*i] && !self.ties.iter().any(waits)
         }) {
             if let Some(place) = places[next] {
                 let name = &self.plates()[next].name;
-                let ties = self.ties.iter().filter(|tie| tie.to == *name);
+                let ties = self.ties.iter().filter(|tie| tie.pulls(name));
                 shifts[next] = ties.fold(Shift::default(), |sum, tie| {
-                    let (_, shift) = self.follow(tie, pose, place, &shifts);
+                    let (_, shift) = self.follow(tie, name, pose, place, places, &shifts);
                     sum.plus(shift, tie.pull)
                 });
             }
@@ -234,24 +303,47 @@ impl Armature {
         shifts
     }
 
-    /// What a string's other end does, and where that puts the plate at `place` if it
-    /// pulls all the way.
-    fn follow(&self, tie: &Tie, pose: &Pose, place: Place, shifts: &[Shift]) -> (Vec3, Shift) {
+    /// What a string's other end does, and where that puts `plate`, which belongs at
+    /// `place`, if it pulls all the way.
+    fn follow(
+        &self,
+        tie: &Tie,
+        plate: &str,
+        pose: &Pose,
+        place: Place,
+        places: &[Option<Place>],
+        shifts: &[Shift],
+    ) -> (Vec3, Shift) {
         let other = self
             .plates()
             .iter()
             .position(|plate| plate.name == tie.from);
         let (reading, shift) = match (other, self.find(&tie.from)) {
-            (Some(other), _) => (shifts[other].reading(), shifts[other]),
+            (Some(other), _) => {
+                let shift = shifts[other];
+                let shift = places[other].map_or(shift, |place| shift.sided(place));
+                (shift.reading(), shift.sided(place))
+            }
             (None, Some(joint)) => self.follow_joint(joint, pose, place),
-            (None, None) => return (Vec3::ZERO, Shift::default()),
+            (None, None) => {
+                let Some(beat) = self.beat(&tie.from) else {
+                    return (Vec3::ZERO, Shift::default());
+                };
+                let step = tie.to.iter().position(|to| &**to == plate).unwrap_or(0);
+                let full = pose.rhythm.of(beat, step as f32 * tie.ripple);
+                let shift = Shift {
+                    rise: SWELL * full,
+                    ..Shift::default()
+                };
+                (Vec3::X * full, shift)
+            }
         };
         let Some(lesson) = tie.lesson else {
             return (reading, shift);
         };
         let known = lesson.when.length_squared().max(1e-6);
         let much = (reading.dot(lesson.when) / known).clamp(-OVERSHOOT, OVERSHOOT);
-        (reading, lesson.shift.times(much))
+        (reading, lesson.shift.times(much).sided(place))
     }
 
     fn follow_joint(&self, joint: JointId, pose: &Pose, place: Place) -> (Vec3, Shift) {
