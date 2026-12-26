@@ -167,6 +167,10 @@ impl Document {
         let mut plates = Vec::new();
         for plate in before.plates().iter().filter(|p| is_moving(&p.home)) {
             let mut plate = plate.clone();
+            let ends = [before, after];
+            let seats = [0, 1].map(|i| ends[i].seat_at_rest(&flesh[i], &plate.home, plate.along));
+            let [from, to] = seats;
+            plate.lift = to?.turn.inverse() * (slide.turn * (from?.turn * plate.lift));
             for corner in &mut plate.outline {
                 *corner = on(&plate.home, plate.along, *corner)?;
             }

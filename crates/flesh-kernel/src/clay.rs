@@ -12,7 +12,7 @@ use std::{collections::HashMap, num::NonZero, ops::Range, sync::Arc, thread};
 
 use glam::Vec3;
 
-use crate::{Anchor, Field, Part, Scar, TaperedCapsule, scar};
+use crate::{Anchor, Field, Part, Scar, TaperedCapsule, scar, wound::wound, wrinkle::Wrinkles};
 
 /// Voxels along each side of a brick.
 const SIDE: usize = 8;
@@ -29,6 +29,8 @@ const RESOLUTION: f32 = 230.0;
 const MOST_PAGES: usize = 150_000;
 /// Brushes at least this many coarse voxels wide work on the coarse grid.
 const BROAD: f32 = 12.0;
+/// The same for [`Brush::Folds`], which are finer than the brush.
+const BROAD_FOLDS: f32 = 24.0;
 /// Half the breadth of what [`Brush::Crease`] does, in widths.
 const LINE: f32 = 0.5;
 /// Distance between the dabs of a stroke, in widths.
@@ -52,6 +54,10 @@ pub enum Brush {
     Smooth,
     /// Grabs a lump and pulls it along.
     Move,
+    /// Wrinkles the skin where it would crease, across the limb and most at the joints.
+    Folds,
+    /// Leaves a scar, which gapes where it goes across a limb. Below zero it is fresh.
+    Scar,
 }
 
 type Page = [f32; PAGE];
@@ -113,6 +119,15 @@ pub struct Clay {
     /// The strokes that are in it, each with what it replaced, if that is still known.
     strokes: Vec<(Vec<Scar>, Option<Patch>)>,
     patch: Patch,
+    /// Where the skin folds, for the stroke in hand and a brush of this width.
+    folds: Option<(f32, Folds)>,
+}
+
+/// The folds of the skin, and what they are on each page that a brush has been to.
+#[derive(Clone, Debug)]
+struct Folds {
+    wrinkles: Wrinkles,
+    pages: HashMap<u32, Box<Page>>,
 }
 
 /// How many strokes can be taken back without making all of the clay anew.
@@ -135,6 +150,9 @@ struct Dab {
     strength: f32,
     /// How far a [`Brush::Move`] pulls.
     pull: Vec3,
+    /// How far along the stroke it is, in widths, and how much a [`Brush::Scar`] gapes.
+    run: f32,
+    gape: f32,
 }
 
 impl Spot {
@@ -199,6 +217,7 @@ impl Clay {
             slope: 0.0,
             strokes: Vec::new(),
             patch: Patch::default(),
+            folds: None,
         }
     }
 
@@ -312,6 +331,7 @@ impl Clay {
     /// Ends a stroke that is now in the clay.
     pub fn finish(&mut self, stroke: &[Scar]) {
         let patch = std::mem::take(&mut self.patch);
+        self.folds = None;
         self.strokes.push((stroke.to_vec(), Some(patch)));
         if let Some(old) = self.strokes.len().checked_sub(REMEMBERED + 1) {
             self.strokes[old].1 = None;
@@ -373,17 +393,37 @@ impl Clay {
             // itself.
             let (at, out) = self.land(p, 0.4 * width);
             let along = near(i + 1).unwrap_or(p) - i.checked_sub(1).and_then(near).unwrap_or(p);
-            Some(Spot { at, out, along })
+            let gape = if brush == Brush::Scar {
+                self.gape(at, width, along)
+            } else {
+                0.0
+            };
+            Some((Spot { at, out, along }, i as f32 * SPACING, gape))
         });
-        for spot in spots.collect::<Vec<_>>() {
+        for (spot, run, gape) in spots.collect::<Vec<_>>() {
             self.dab(Dab {
                 brush,
                 spot,
                 width,
                 strength,
                 pull: Vec3::ZERO,
+                run,
+                gape,
             });
         }
+    }
+
+    /// How far a cut this way opens up, from 0 along the limb to 1 across it.
+    fn gape(&self, at: Vec3, width: f32, along: Vec3) -> f32 {
+        let mut limb = Vec3::ZERO;
+        for (part, weight) in self.mold.weights(at, width) {
+            let way = part.rest.end() - part.rest.start();
+            limb += way.normalize_or_zero() * weight;
+        }
+        let (Some(limb), Some(along)) = (limb.try_normalize(), along.try_normalize()) else {
+            return 0.5;
+        };
+        1.0 - limb.dot(along).powi(2)
     }
 
     /// Pulls a lump from one place to another, in steps too short to tear it.
@@ -402,6 +442,8 @@ impl Clay {
                 width,
                 strength: 1.0,
                 pull,
+                run: 0.0,
+                gape: 0.0,
             });
         }
     }
@@ -433,7 +475,8 @@ impl Clay {
         match brush {
             Brush::Clay => self.work(dab, !is_broad),
             // A line is much narrower than the brush.
-            Brush::Crease => self.work(dab, width < 4.0 * BROAD * self.voxel),
+            Brush::Crease | Brush::Scar => self.work(dab, width < 4.0 * BROAD * self.voxel),
+            Brush::Folds => self.work(dab, width < BROAD_FOLDS * self.voxel),
             Brush::Smooth => {
                 self.work(dab, true);
                 self.work(dab, false);
@@ -481,11 +524,15 @@ impl Clay {
             .iter()
             .filter_map(|at| Some((*at, self.page_at(*at, fine)?)))
             .collect();
+        if dab.brush == Brush::Folds {
+            self.fold(&pages, dab.width, voxel);
+        }
         let this = &*self;
         let results = spread(&pages, |(at, page)| {
             let evened;
             let base = if fine {
-                evened = (dab.brush == Brush::Clay).then(|| this.even_base(*at));
+                let needs = matches!(dab.brush, Brush::Clay | Brush::Folds);
+                evened = needs.then(|| this.even_base(*at));
                 evened.as_deref()
             } else {
                 let cell = this.cell_at(*at).expect("it has a page");
@@ -493,10 +540,42 @@ impl Clay {
             };
             let corner = this.low + Vec3::from_array(at.map(|i| i as f32)) * brick;
             let old = &this.pages[*page as usize - 1];
-            let new = this.shape(&dab, fine, corner, old, base);
+            let folds = this
+                .folds
+                .as_ref()
+                .and_then(|(_, folds)| folds.pages.get(page));
+            let new = this.shape(&dab, fine, corner, old, base, folds.map(|page| &**page));
             new.map(|new| (*page, new))
         });
         results.into_iter().flatten().collect()
+    }
+
+    /// Finds out how the skin folds on pages that this stroke has not been to.
+    fn fold(&mut self, pages: &[([i32; 3], u32)], width: f32, voxel: f32) {
+        let known = self.folds.take().filter(|(made_for, _)| *made_for == width);
+        let mut folds = known.map_or_else(
+            || Folds {
+                wrinkles: Wrinkles::new(&self.mold, width, voxel),
+                pages: HashMap::new(),
+            },
+            |(_, folds)| folds,
+        );
+        let is_new = |(_, page): &&([i32; 3], u32)| !folds.pages.contains_key(page);
+        let new: Vec<_> = pages.iter().filter(is_new).copied().collect();
+        let brick = voxel * SIDE as f32;
+        let made = spread(&new, |(at, page)| {
+            let corner = self.low + Vec3::from_array(at.map(|i| i as f32)) * brick;
+            let near = folds.wrinkles.near(corner + 0.5 * brick, 0.87 * brick);
+            let mut heights = Box::new([0.0; PAGE]);
+            for (i, height) in heights.iter_mut().enumerate() {
+                let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
+                let q = corner + Vec3::from_array(node.map(|i| i as f32)) * voxel;
+                *height = folds.wrinkles.height(q, &near);
+            }
+            (*page, heights)
+        });
+        folds.pages.extend(made);
+        self.folds = Some((width, folds));
     }
 
     /// One page after a dab, or `None` if that changes nothing.
@@ -507,6 +586,7 @@ impl Clay {
         corner: Vec3,
         old: &Page,
         base: Option<&Page>,
+        folds: Option<&Page>,
     ) -> Option<Box<Page>> {
         let Spot { at, out, .. } = dab.spot;
         let along = dab.spot.ahead();
@@ -569,6 +649,25 @@ impl Clay {
                     let drawn = self.rough_base(q) - self.rough_base(source);
                     // Not based on what was here, or rounding would grow into seams.
                     self.lookup(source, false) - self.sample(q, !fine, false) + drawn - cut * weight
+                }
+                Brush::Scar => {
+                    let depth = fade(((up.abs() - 0.2) / 0.4).max(0.0));
+                    let weight = fade(away.sqrt()) * depth * strength.abs() / OVERLAP;
+                    if weight <= 0.0 {
+                        continue;
+                    }
+                    let run = dab.run + from.dot(along);
+                    let is_fresh = strength < 0.0;
+                    let height = wound(from.dot(across), run, dab.gape, is_fresh);
+                    before + height * width * weight
+                }
+                Brush::Folds => {
+                    let (Some(folds), Some(base)) = (folds, base) else {
+                        continue;
+                    };
+                    // All the way around a thin limb, as far as the brush gets.
+                    let depth = fade(((base[i] / width).abs() / 0.45 - 0.4).max(0.0));
+                    before + folds[i] * fade(away.sqrt()) * depth * strength / OVERLAP
                 }
                 Brush::Smooth => {
                     let depth = fade(((up.abs() - 0.2) / 0.4).max(0.0));

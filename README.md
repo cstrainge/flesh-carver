@@ -36,6 +36,9 @@ creature, and any part of it will do: you do not have to hit a joint.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
   With two plates picked, *Join* makes them one.
+  *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
+  overlapping armor, ribs, spines, teeth. Go back to make the row shorter. Its dials then
+  set how close they are and how big the last one is.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
@@ -53,6 +56,12 @@ creature, and any part of it will do: you do not have to hit a joint.
   their place on the skin.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
+- **Hand, fin** pulls out a whole hand, paw, hoof, fin or wing in one drag. They are all
+  bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
+  the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.
+  Then pull a finger aside to make it a thumb, or pull the skin out toward the tips. The
+  sliders change the last one, or the one you click. After that its bones are limbs like any
+  others.
 - **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on
   the body. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
@@ -78,10 +87,13 @@ creature, and any part of it will do: you do not have to hit a joint.
   *Nerves* makes it twitch.
   Ribs under the skin inflate it as they breathe. *Loose* makes them
   lag behind the body, swing and settle, when it plays and when you pose it.
-- **Scar** carves the skin, or gouges a plate. Skin scars stay where they are while a
-  plate slides under them, and gouges ride the plate.
+- **Scar** leaves an old scar where you drag. It knows which way the limb runs: a cut
+  across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
+  bare plate it carves a gouge, which rides the plate.
 - **Sculpt** works the skin like clay. *Clay* builds it up, *Crease* cuts a sharp fold,
-  *Smooth* irons it out and *Move* pulls a whole lump along. Hold Shift to smooth with any
+  *Smooth* irons it out and *Move* pulls a whole lump along. *Folds* wrinkles the skin
+  and knows the body: the wrinkles run across the limb, crowd at the joints and part
+  around a plate under the skin, like a kneecap. Hold Shift to smooth with any
   brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. It works on skin,
   not on bare plates.
@@ -91,6 +103,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   thighs press flat against each other, with a crease between them. With this tool in hand
   there is a mark wherever two parts touch. Click it and they run into one, click again and
   they come apart.
+
+![A hand, a paw, a fin on a back and a pair of wings, each pulled out in one drag](docs/fans.png)
 
 ![Thighs and an arm that press against the body with a crease, and the same melted together with Fuse](docs/fuse.png)
 
@@ -138,7 +152,9 @@ skinny one.
 
 ![An arm with strands of muscle, creases and two spikes sculpted on it, and the same arm with its hand bent up](docs/sculpt.png)
 
-![Two crossed scars on an elbow, still whole with the arm opened, at rest and closed](docs/scar.png)
+![Wrinkles at the elbow, the wrist and a finger, and how they bunch up as the wrist bends](docs/folds.png)
+
+![Scars across and along an arm, two that cross, and fresh gashes at the wrist and the hand](docs/wounds.png)
 
 Everything has a button. These are quicker:
 
@@ -147,8 +163,9 @@ Everything has a button. These are quicker:
 | Drag beside the creature, right-drag or Alt-drag | Turn it |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
-| `1` to `9`, `0` | Pick one of the first ten tools |
-| `X`, `F`, `S` | Pick Cut, Fuse or Sculpt |
+| `1` to `9`, `0` | Pick a tool |
+| `H`, `X`, `F`, `S` | Pick Hand and fin, Cut, Fuse or Sculpt |
+| Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |
@@ -194,6 +211,24 @@ cargo run --release -p flesh-viewport -- --shot arm.png --yaw 200
 ```
 
 On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
+
+
+## Take it to Blender or a game engine
+
+**Export** writes the monster at rest as an `.fbx`: quads that loop around every limb, the
+skeleton with its weights, and two lighter versions for when it is far away. All versions
+share their loops. The lighter ones are hidden when you open the file in Blender. An `.obj`
+has the quads alone. Without the window:
+
+```sh
+cargo run --release -p flesh-viewport -- monster.flesh --export monster.fbx
+```
+
+Plates that came through the skin are pieces of their own. Scars, UVs, textures and the way
+muscles bulge are not exported yet. How it works is in
+[`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
+
+![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
 
 ## Crates
 

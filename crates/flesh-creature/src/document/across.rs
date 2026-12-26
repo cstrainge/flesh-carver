@@ -14,7 +14,7 @@ use crate::library::creatures;
 /// Properties that hold places, and are flipped on the other side.
 const PLACES: [&str; 2] = ["points", "outline"];
 /// The same for properties that hold only one.
-const OFFSETS: [&str; 3] = ["from_offset", "to_offset", "front"];
+const OFFSETS: [&str; 4] = ["from_offset", "to_offset", "front", "lift"];
 /// Properties that name a material and never a part.
 const SKINS: [&str; 3] = ["material", "inner_material", "mask"];
 
@@ -33,6 +33,13 @@ pub fn lone(body: &Armature, name: &str) -> Option<String> {
         return match homes.find(|home| body.twin(home).is_none()) {
             Some(home) => lone(body, home),
             None => strap.twin(body).map(|_| name.to_owned()),
+        };
+    }
+    if let Some(web) = body.webs().iter().find(|web| *web.name == *name) {
+        let mut homes = web.sides.iter().flatten().map(|spot| &*spot.home);
+        return match homes.find(|home| body.twin(home).is_none()) {
+            Some(home) => lone(body, home),
+            None => web.twin(body).map(|_| name.to_owned()),
         };
     }
     let plate = body.plates().iter().find(|plate| *plate.name == *name);
@@ -211,6 +218,18 @@ fn on_part(body: &Body, part: &str) -> HashSet<String> {
     });
     let straps: Vec<_> = straps.collect();
     parts.extend(straps);
+    // The same goes for the skin between limbs.
+    let webs = body.armature.iter().flat_map(|armature| {
+        let is_copied = |home: &str| parts.contains(&part_of(home));
+        let webs = armature.webs().iter().filter(move |web| {
+            let mut homes = web.sides.iter().flatten().map(|spot| &spot.home);
+            homes.clone().any(|home| is_copied(home))
+                && homes.all(|home| is_copied(home) || armature.twin(home).is_some())
+        });
+        webs.map(|web| web.name.to_string())
+    });
+    let webs: Vec<_> = webs.collect();
+    parts.extend(webs);
     parts
 }
 
@@ -393,6 +412,17 @@ fn is_copied(before: &Body, after: &Body, named: &Names) -> bool {
             None => find(&strap.name).is_some(),
         }
     });
+    let webs = old.webs().iter().all(|web| {
+        let find = |name: &str| new.webs().iter().find(|other| *other.name == *name);
+        match named.get(&*web.name) {
+            Some(name) => find(name).is_some_and(|copy| {
+                let there = twin_name(name).and_then(|twin| find(&twin));
+                let sides = copy.twin(new).map(|twin| twin.sides);
+                there.is_some_and(|there| Some(&there.sides) == sides.as_ref())
+            }),
+            None => find(&web.name).is_some(),
+        }
+    });
     let joints = |body: &Armature| body.joints(&Default::default()).len();
     let is_known = |joint: JointId| renamed(old.name(joint), named).is_some();
     let copied = old.joints(&Default::default());
@@ -400,6 +430,7 @@ fn is_copied(before: &Body, after: &Body, named: &Names) -> bool {
     limbs
         && plates
         && straps
+        && webs
         && after.notices.len() == before.notices.len()
         && old.ties().len() == new.ties().len()
         && joints(new) == joints(old) + copied

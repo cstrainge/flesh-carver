@@ -78,6 +78,28 @@ struct Plate {
     is_rod: u32,
 }
 
+// A piece of the thin skin between two bones.
+struct Web {
+    // At the start and the free end on the first bone, then the same on the second.
+    a0: vec3f,
+    thick0: f32,
+    a1: vec3f,
+    thick1: f32,
+    b0: vec3f,
+    // How high its pleats stand at the start and at the free end.
+    pleat0: f32,
+    b1: vec3f,
+    pleat1: f32,
+    // Sphere around it all.
+    center: vec3f,
+    radius: f32,
+    // The segments that it melts into.
+    bones: vec4u,
+    hang: f32,
+    steep: f32,
+    softness: f32,
+}
+
 @group(0) @binding(0) var<storage, read> segments: array<Segment>;
 @group(0) @binding(2) var<storage, read> scar_chunks: array<ScarChunk>;
 // Position and width. Without scars there is one unused point, since buffers
@@ -88,6 +110,8 @@ struct Plate {
 // Without plates there is one unused corner and one unused plate.
 @group(0) @binding(6) var<storage, read> corners: array<vec4f>;
 
+// Without webs there is one that is infinitely far away.
+@group(0) @binding(7) var<storage, read> webs: array<Web>;
 // The sculpted clay, all in one: a head, the bones, and the grid. ClayBuffer in clay.rs
 // says what is where. Without clay there is only the head, and that is 0.
 @group(0) @binding(8) var<storage, read> clay_data: array<u32>;
@@ -144,9 +168,14 @@ fn cap_slope(index: u32, t: f32) -> f32 {
 }
 
 fn segment_distance(index: u32, p: vec3f) -> f32 {
+    return segment_within(index, p, segments[index].span);
+}
+
+// Distance to the piece of a segment between two places along the bone.
+fn segment_within(index: u32, p: vec3f, span: vec2f) -> f32 {
     let s = &segments[index];
     let q = in_frame(index, p);
-    let t = clamp((q.y + length(q.xz) * (*s).lean) * (*s).inv_length, (*s).span.x, (*s).span.y);
+    let t = clamp((q.y + length(q.xz) * (*s).lean) * (*s).inv_length, span.x, span.y);
     let from_bone = vec3f(q.x, q.y - t * (*s).length, q.z);
     let away = length(from_bone);
     let n = select(vec3f(0.0, 0.0, 1.0), from_bone / max(away, 1e-20), away > 0.0);
@@ -165,6 +194,76 @@ fn smooth_min(a: f32, b: f32, softness: f32, ball: f32) -> f32 {
     let reach = softness * sqrt((crook + 0.02 * softness) / max(crook + 0.5 * softness, 1e-20));
     let overlap = max(reach - abs(a - b), 0.0);
     return min(a, b) - overlap * overlap / (4.0 * max(reach, 1e-20));
+}
+
+// The most rounds of closing in on the nearest point of a web, as in web.rs.
+const WEB_ROUNDS = 5;
+const WEB_TURNS = 12.566370614;
+
+struct OnWeb {
+    at: vec3f,
+    // How the place moves toward the other bone and outward.
+    du: vec3f,
+    dv: vec3f,
+}
+
+fn on_web(index: u32, u: f32, v: f32) -> OnWeb {
+    let a0 = webs[index].a0;
+    let along = webs[index].a1 - a0;
+    let across = webs[index].b0 - a0;
+    let twist = webs[index].b1 - webs[index].b0 - along;
+    let hang = webs[index].hang;
+    let edge = 1.0 - hang * 4.0 * u * (1.0 - u);
+    let bend = -hang * 4.0 * (1.0 - 2.0 * u);
+    let w = v * edge;
+    let out = along + twist * u;
+    return OnWeb(a0 + across * u + out * w, across + twist * w + out * (v * bend), out * edge);
+}
+
+fn web_from(index: u32, p: vec3f, start: f32) -> f32 {
+    var u = start;
+    var v = 0.5;
+    for (var i = 0; i < WEB_ROUNDS; i++) {
+        let here = on_web(index, u, v);
+        let gap = p - here.at;
+        let uu = dot(here.du, here.du);
+        let uv = dot(here.du, here.dv);
+        let vv = dot(here.dv, here.dv);
+        let gu = dot(gap, here.du);
+        let gv = dot(gap, here.dv);
+        let area = max(uu * vv - uv * uv, 1e-6 * uu * vv + 1e-20);
+        let first = clamp(u + (gu * vv - gv * uv) / area, 0.0, 1.0);
+        let next = clamp(v + (gv - uv * (first - u)) / max(vv, 1e-20), 0.0, 1.0);
+        u = clamp(u + (gu - uv * (next - v)) / max(uu, 1e-20), 0.0, 1.0);
+        v = next;
+    }
+    let here = on_web(index, u, v);
+    let wave = mix(webs[index].pleat0, webs[index].pleat1, v) * sin(WEB_TURNS * u);
+    let normal = cross(here.du, here.dv);
+    let raised = normal * (wave / max(length(normal), 1e-20));
+    return length(p - here.at - raised) / webs[index].steep - mix(webs[index].thick0, webs[index].thick1, v);
+}
+
+// Distance to a web, melted into the bones it hangs on.
+fn web_distance(index: u32, p: vec3f) -> f32 {
+    var thin = 0.0;
+    if webs[index].hang > 0.0 {
+        thin = min(web_from(index, p, 0.2), web_from(index, p, 0.8));
+    } else {
+        thin = web_from(index, p, 0.5);
+    }
+    let whole = vec2f(0.0, 1.0);
+    let bones = webs[index].bones;
+    var bone = min(segment_within(bones.x, p, whole), segment_within(bones.y, p, whole));
+    if bones.z != bones.x {
+        bone = min(bone, segment_within(bones.z, p, whole));
+    }
+    if bones.w != bones.y && bones.w != bones.z {
+        bone = min(bone, segment_within(bones.w, p, whole));
+    }
+    let softness = webs[index].softness;
+    let near = max(softness - abs(thin - bone), 0.0);
+    return min(thin, bone) - near * near / (4.0 * softness);
 }
 
 fn in_plate(index: u32, p: vec3f) -> vec3f {
@@ -533,6 +632,8 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     var contact_slope = 0.0;
     var horizon = 1e6;
     let count = arrayLength(&segments);
+    // Counted up here, because CPU Vulkan crashed when the loop below did that itself.
+    let web_count = arrayLength(&webs);
     var word = 0u;
     var bits = nearby[0];
     var past = MASK_WORDS * 32u;
@@ -608,7 +709,15 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
         }
         d = min(d, smooth_min(under, segment_distance(i, p), softness, ball));
     }
-    d = min(d, nearest_group) - relief - sqrt(sqrt(pressed));
+    d = min(d, nearest_group);
+    for (var i = 0u; i < web_count; i++) {
+        // Further away than this it does not reach past the flesh.
+        let away = (distance(p, webs[i].center) - webs[i].radius) / webs[i].steep;
+        if away < d + webs[i].softness {
+            d = min(d, web_distance(i, p));
+        }
+    }
+    d -= relief + sqrt(sqrt(pressed));
     height += sqrt(sqrt(contact_height));
     steepest += sqrt(sqrt(contact_slope));
     // A fold cannot matter before the bones are closer than it is high.

@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Brush, Clay, CrossSection, Field, Part, Plate, Pose, Quat, Scar, ScarRelief, TaperedCapsule,
-    Vec3,
+    Armature, Bone, Brush, Clay, CrossSection, Field, Hook, Joint, Part, Plate, Pose, Quat, Scar,
+    ScarRelief, TaperedCapsule, Vec3, Web,
 };
 use flesh_viewport::{
-    ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm,
+    ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, web_buffer,
 };
 use wgpu::util::DeviceExt;
 
@@ -57,6 +57,7 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
     let readback = output(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
     let scars = ScarBuffers::new(device, scars);
     let plates = PlateBuffers::new(device, field.plates());
+    let webs = web_buffer(device, field);
     let mut clay = ClayBuffer::new(device);
     clay.update(device, &gpu.queue, field.coat());
     let segments = input(bytemuck::cast_slice(&segments));
@@ -83,6 +84,7 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
             (3, &scars.points),
             (5, &plates.plates),
             (6, &plates.corners),
+            (7, &webs),
             (8, clay.buffer()),
         ],
     );
@@ -179,6 +181,34 @@ fn plated() -> (Field, ScarRelief) {
     (flesh, relief)
 }
 
+/// Two fingers with skin between them, apart and half shut.
+fn webbed() -> [Field; 2] {
+    let palm = Joint::new(Vec3::ZERO, 0.08, 0.05);
+    let mut armature = Armature::new("palm", palm);
+    let fingers = [-1.0, 1.0].map(|side| {
+        let joint = |x: f32, y: f32| Joint::new(Vec3::new(side * x, y, 0.0), 0.02, 0.01);
+        let name = |i: u32| format!("finger{side}.{i}");
+        let base = armature.sprout(Armature::ROOT, None, name(0), joint(0.04, 0.03));
+        let knuckle = armature.grow(base, name(1), joint(0.1, 0.18), Bone::default());
+        armature.grow(knuckle, name(2), joint(0.15, 0.3), Bone::default());
+        base
+    });
+    armature.add_web(Web {
+        name: "skin".into(),
+        sides: [-1.0, 1.0].map(|side| {
+            [(1, 0.0), (2, 0.9)].map(|(i, along)| Hook {
+                home: format!("finger{side}.{i}").into(),
+                along,
+            })
+        }),
+        thickness: 0.004,
+        hollow: 0.6,
+    });
+    let mut shut = Pose::default();
+    shut.bend(fingers[0], Quat::from_rotation_z(-0.3));
+    [Pose::default(), shut].map(|pose| armature.compile_posed(&pose).unwrap())
+}
+
 /// Every brush, on the upper arm and over the elbow.
 fn sculpted(arm: &Field) -> Arc<Clay> {
     let hit = |x: f32, y: f32| arm.raycast(Vec3::new(x, y, 1.0), -Vec3::Z);
@@ -188,13 +218,15 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
         (Brush::Crease, 0.03, 0.8),
         (Brush::Smooth, 0.04, 0.5),
         (Brush::Move, 0.06, 1.0),
+        (Brush::Folds, 0.06, 1.0),
+        (Brush::Scar, 0.03, -1.0),
     ];
     let mut clay = Clay::new(arm.clone());
     for (i, (brush, width, strength)) in (0..).zip(strokes) {
         let mut sculpt = Scar::sculpting(brush, width, strength);
         for k in 0..if brush == Brush::Move { 1 } else { 30 } {
             let x = -0.3 + 0.01 * k as f32;
-            if let Some(p) = hit(x, 0.1 - 0.02 * i as f32 - 0.7 * (x + 0.3)) {
+            if let Some(p) = hit(x, 0.1 - 0.02 * (i % 6) as f32 - 0.7 * (x + 0.3)) {
                 sculpt.extend(clay.bind(p));
                 if brush == Brush::Move {
                     sculpt.extend(clay.bind(p + Vec3::new(0.0, 0.01, 0.05)));
@@ -266,7 +298,11 @@ fn shader_and_kernel_agree() {
     carved_shut.set_clay(Some(clay));
     assert!(carved.coat().unwrap().is_still());
     assert!(!carved_shut.coat().unwrap().is_still());
+    let [open, closing] = webbed();
+    assert_eq!(open.webs().len(), 2);
     for (mut field, scars) in [
+        (open, smooth()),
+        (closing, smooth()),
         (carved, smooth()),
         (carved_shut, smooth()),
         (plated.clone(), smooth()),

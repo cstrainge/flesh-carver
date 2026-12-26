@@ -667,6 +667,7 @@ impl Studio {
             outline: laid.outline,
             sharp: laid.sharp,
             holes: laid.holes,
+            lift: laid.lift,
             ..old.clone()
         })
     }
