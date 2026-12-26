@@ -10,6 +10,7 @@ use crate::{
     contact::{Anatomy, Limb as Piece, Mount},
     fat::Fat,
     plate::{Bed, Cover, Seat},
+    side::twin_name,
     strap::{Bend, RootSeat, StrapBed, bunching},
     tie::Place,
     web::Stop,
@@ -425,6 +426,9 @@ impl Armature {
             let webs = whole.webs.iter();
             self.webs = webs.filter_map(|web| web.kept(&whole, self)).collect();
         }
+        let mut fuses = std::mem::take(&mut self.fuses);
+        fuses.retain(|pair| pair.iter().all(|limb| self.has_limb(limb)));
+        self.fuses = fuses;
         self.prune_ties();
         true
     }
@@ -612,6 +616,35 @@ impl Armature {
         if is_fused {
             self.fuses.push([a.into(), b.into()]);
         }
+    }
+
+    pub fn is_fused(&self, a: &str, b: &str) -> bool {
+        let is_it = |[x, y]: &[Arc<str>; 2]| **x == *a && **y == *b || **x == *b && **y == *a;
+        self.fuses.iter().any(is_it)
+    }
+
+    /// Whether any joint has a name that starts with this, as `arm.0` does with `arm`.
+    pub fn has_limb(&self, limb: &str) -> bool {
+        self.joint_of(limb).is_some()
+    }
+
+    fn joint_of(&self, limb: &str) -> Option<&str> {
+        let mut names = (0..=self.limbs.len()).map(|index| &**self.joint(index).0);
+        names.find(|name| name.split('.').next() == Some(limb))
+    }
+
+    /// The same two limbs on the other side of the body. `None` if they are the same ones,
+    /// or if one of them has no twin.
+    pub fn twin_fuse(&self, [a, b]: [&str; 2]) -> Option<[Arc<str>; 2]> {
+        let twin = |limb: &str| -> Option<Arc<str>> {
+            match twin_name(limb) {
+                Some(twin) => self.has_limb(&twin).then(|| twin.into()),
+                None => self.twin(self.joint_of(limb)?).map(|_| limb.into()),
+            }
+        };
+        let [x, y] = [twin(a)?, twin(b)?];
+        let is_same = *x == *a && *y == *b || *x == *b && *y == *a;
+        (!is_same).then_some([x, y])
     }
 
     /// The bone that leads to a joint. The root has none.

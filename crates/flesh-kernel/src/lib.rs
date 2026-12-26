@@ -38,7 +38,7 @@ mod web;
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;
 pub use capsule::{Coords, TaperedCapsule};
-pub use contact::Member;
+pub use contact::{Meeting, Member};
 pub use distance::{Blend, Distance, smooth_min};
 pub use field::{Detail, Field, Part};
 pub use fold::Fold;

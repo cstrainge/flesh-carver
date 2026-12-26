@@ -96,6 +96,7 @@ impl Document {
             return None;
         }
         self.copy_strings(&after, &named, side)?;
+        self.copy_fuses(&after, &named)?;
         Some(named)
     }
 
@@ -155,6 +156,22 @@ impl Document {
             };
             self.edit_string(&tie.name, |block| Edit::rename(name_of(block)?, &name))?;
             self.also(|document| document.add_tie(&twin, None, Called::TwinOf(&name)))?;
+        }
+        Some(())
+    }
+
+    /// Fuses the copies with what the parts they were made from are fused with.
+    fn copy_fuses(&mut self, body: &Body, named: &Names) -> Option<()> {
+        let body = body.armature.as_ref()?;
+        for [a, b] in body.fuses() {
+            if [a, b]
+                .iter()
+                .any(|limb| named.values().any(|name| *name == ***limb))
+                && let Some([a, b]) = body.twin_fuse([a, b])
+            {
+                self.also(|document| document.set_fused(&a, &b, true))
+                    .then_some(())?;
+            }
         }
         Some(())
     }
@@ -279,7 +296,7 @@ fn name_of(block: Primitive<'_>) -> Option<Token<'_>> {
 }
 
 /// The names in a value that can stand for a part: not what comes after a dot.
-fn parts_in(value: Node<'_>) -> Vec<Token<'_>> {
+pub(super) fn parts_in(value: Node<'_>) -> Vec<Token<'_>> {
     let mut last = None;
     let tokens = value.all_tokens().filter(|token| !token.kind().is_trivia());
     let names = tokens.filter(|token| {

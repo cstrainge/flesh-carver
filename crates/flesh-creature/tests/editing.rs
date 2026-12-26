@@ -1094,3 +1094,31 @@ fn a_joint_partway_along_a_ray_leaves_the_skin_where_it_is() {
     assert_eq!(webs(&fish).len(), 3);
     assert_near(end(&fish), before);
 }
+
+#[test]
+fn a_fused_limb_is_fused_on_the_other_side_too() {
+    let text = LOPSIDED.replace("    arm.radius[2] += reach * 0.01\n", "");
+    let (mut document, _) = open("across-fused", &[("lopsided.flesh", &text)]);
+    assert!(document.set_fused("arm", "body", true));
+    document.release();
+    assert!(
+        document.text().contains("fuse fuse1"),
+        "{}",
+        document.text()
+    );
+    document.copy_across("arm", Side::Left).unwrap();
+    document.release();
+    let after = document.build();
+    assert!(after.notices.is_empty(), "{:?}", after.notices);
+    let body = after.armature.unwrap();
+    assert_eq!(body.fuses().len(), 2);
+    for arm in ["arm_left", "arm_right"] {
+        assert!(body.is_fused(arm, "body"));
+        assert!(document.set_fused("body", arm, false));
+        document.release();
+    }
+    assert!(!document.text().contains("fuse"));
+    assert!(!document.set_fused("arm_left", "nobody", true));
+    document.release();
+    assert!(!document.text().contains("fuse"));
+}
