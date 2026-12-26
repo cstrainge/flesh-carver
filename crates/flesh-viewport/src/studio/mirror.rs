@@ -80,6 +80,23 @@ impl Studio {
         (called, twin)
     }
 
+    /// What becomes of the plate on the other side when one changes into `plate`. It
+    /// looks the same, and only goes elsewhere or gets another outline if this one did.
+    pub(super) fn twin_of_changed(&self, plate: &Plate) -> Option<Plate> {
+        let name = self.other(&plate.name)?;
+        let (old, twin) = (self.plate_named(&plate.name)?, self.plate_named(&name)?);
+        let seat = |plate: &Plate| (plate.home.clone(), plate.along, plate.outline.clone());
+        let moved = (seat(plate) != seat(old)).then(|| plate.twin(&self.armature));
+        let (home, along, outline) = seat(moved.flatten().as_ref().unwrap_or(twin));
+        Some(Plate {
+            name,
+            home,
+            along,
+            outline,
+            ..plate.clone()
+        })
+    }
+
     /// The side of the body that a plate on a bone in the middle is on.
     fn side_of(&self, plate: &Plate) -> Side {
         let middle = self.armature.middle();
@@ -642,6 +659,39 @@ mod tests {
         assert_eq!(names(&reopened(&path)), names(&studio));
         studio.undo().unwrap();
         assert_eq!(studio.armature.ties()[0].to.len(), 4);
+        clean_up(path);
+    }
+
+    #[test]
+    fn a_moved_plate_takes_its_twin_along() {
+        let (mut studio, camera, path) = ball("moved");
+        rib(&mut studio, &camera, 0.0);
+        let old = studio.armature.plates()[0].clone();
+        let twin = studio.other(&old.name).unwrap();
+        let twin = studio.plate_named(&twin).unwrap().clone();
+
+        // Only its looks changed, so the twin stays where it is.
+        let mut changed = old.clone();
+        changed.depth = -1.0;
+        let after = studio.twin_of_changed(&changed).unwrap();
+        assert_eq!(
+            after,
+            Plate {
+                depth: -1.0,
+                ..twin.clone()
+            }
+        );
+
+        for corner in &mut changed.outline {
+            *corner += Vec3::new(0.01, 0.02, 0.0);
+        }
+        changed.outline.pop();
+        let after = studio.twin_of_changed(&changed).unwrap();
+        let flipped: Vec<_> = changed.outline.iter().map(|p| mirrored(*p)).collect();
+        assert_eq!(after.name, twin.name);
+        assert_eq!((after.outline, after.depth), (flipped, -1.0));
+        studio.set_mirror(false).unwrap();
+        assert_eq!(studio.twin_of_changed(&changed), None);
         clean_up(path);
     }
 
