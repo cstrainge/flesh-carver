@@ -27,9 +27,23 @@ const GAP: f32 = 12.0;
 /// A string over the creature, in pixels of the window.
 pub struct Line {
     pub points: Vec<[f32; 2]>,
+    /// From plate to plate.
+    pub bunch: Vec<[f32; 2]>,
     pub bead: Option<[f32; 2]>,
     /// Below 0 it does the opposite, which looks different.
     pub pull: f32,
+}
+
+/// A beat that strings can be tied to.
+pub struct Heart {
+    /// In pixels of the window, like its size.
+    pub at: [f32; 2],
+    pub size: f32,
+    /// How full it is, from 0 to 1.
+    pub full: f32,
+    pub is_held: bool,
+    /// Whether nothing is tied to it yet.
+    pub is_spare: bool,
 }
 
 /// What the panels show.
@@ -54,6 +68,7 @@ pub struct Desk<'a> {
     pub notices: &'a [String],
     pub message: Option<&'a str>,
     pub strings: Vec<Line>,
+    pub hearts: Vec<Heart>,
     /// What a click would cut off, in pixels of the window.
     pub doomed: Vec<[f32; 2]>,
     /// The pointer to show over the creature.
@@ -147,6 +162,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         .pointer_latest_pos()
         .is_some_and(|at| covers(&context, at));
     strings(ui, desk);
+    hearts(ui, desk);
     if !over_panel {
         context.set_cursor_icon(desk.cursor);
         cross_out(ui, desk);
@@ -176,8 +192,13 @@ fn strings(ui: &Ui, desk: &Desk<'_>) {
     for line in &desk.strings {
         let color = if line.pull < 0.0 { ALARM } else { BONE };
         let points: Vec<Pos2> = line.points.iter().map(|at| place(*at)).collect();
+        let bunch: Vec<Pos2> = line.bunch.iter().map(|at| place(*at)).collect();
         for (width, color) in [(4.5, PANEL), (2.0, color)] {
+            painter.line(bunch.clone(), Stroke::new(width, color));
             painter.line(points.clone(), Stroke::new(width, color));
+        }
+        for at in &bunch {
+            painter.circle_filled(*at, 3.5, color);
         }
         // The middle, where it does nothing.
         if line.bead.is_some() {
@@ -186,6 +207,37 @@ fn strings(ui: &Ui, desk: &Desk<'_>) {
         }
         if let Some(bead) = line.bead {
             painter.circle(place(bead), 7.5, color, Stroke::new(2.0, PANEL));
+        }
+    }
+}
+
+fn hearts(ui: &Ui, desk: &Desk<'_>) {
+    let scale = ui.ctx().pixels_per_point();
+    let painter = ui.painter();
+    for heart in &desk.hearts {
+        let at = pos2(heart.at[0] / scale, heart.at[1] / scale);
+        let size = heart.size / scale * (1.0 + 0.45 * heart.full);
+        // Two lobes and a point.
+        let shape = |size: f32, color: Color32| {
+            for side in [-1.0, 1.0] {
+                let lobe = vec2(0.5 * side, -0.3) * size;
+                painter.circle_filled(at + lobe, 0.62 * size, color);
+            }
+            let corners = [[-1.02, 0.03], [0.0, -0.6], [1.02, 0.03], [0.0, 1.15]];
+            let corners = corners.map(|[x, y]| at + vec2(x, y) * size).to_vec();
+            painter.add(egui::Shape::convex_polygon(corners, color, Stroke::NONE));
+        };
+        let (edge, fill) = match heart {
+            Heart { is_spare: true, .. } => (DIM, PANEL),
+            Heart { is_held: true, .. } => (BONE, ALARM),
+            _ => (BONE, OXBLOOD),
+        };
+        shape(size + 2.0, edge);
+        shape(size, fill);
+        if heart.is_spare {
+            for arm in [vec2(4.0, 0.0), vec2(0.0, 4.0)] {
+                painter.line_segment([at - arm, at + arm], Stroke::new(2.0, DIM));
+            }
         }
     }
 }
@@ -361,16 +413,21 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                         ui.label(RichText::new(card.hint).color(DIM));
                     });
                     // The dials take the place of the tool's own settings.
-                    if desk.dials.is_empty() {
+                    if desk.dials.is_empty() || desk.tool == Tool::String {
                         ui.horizontal(|ui| {
                             ui.set_min_height(30.0);
                             tool_settings(ui, desk, actions);
                         });
                     }
-                    for (i, dial) in desk.dials.iter().enumerate() {
-                        if let Some(value) = turn(ui, dial) {
-                            actions.push(Action::Dial(i, value));
-                        }
+                    // Two in a row, so that they do not cover the creature.
+                    for (row, dials) in desk.dials.chunks(2).enumerate() {
+                        ui.horizontal(|ui| {
+                            for (i, dial) in dials.iter().enumerate() {
+                                if let Some(value) = turn(ui, dial) {
+                                    actions.push(Action::Dial(2 * row + i, value));
+                                }
+                            }
+                        });
                     }
                     let hint = "Drag beside the creature, or with the right button, to turn it. \
                             Scroll to zoom. Shift-drag to slide it.";
@@ -379,17 +436,21 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         });
 }
 
+fn play_button(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    let text = if desk.is_playing { "Stop" } else { "Play" };
+    let button = ui
+        .add_enabled(desk.can_play, Button::new(text))
+        .on_hover_text("Watch it move between rest and this pose (P)")
+        .on_disabled_hover_text("Move a limb first, then watch it go");
+    if button.clicked() {
+        actions.push(Action::Play);
+    }
+}
+
 fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     match desk.tool {
         Tool::Pose => {
-            let text = if desk.is_playing { "Stop" } else { "Play" };
-            let button = ui
-                .add_enabled(desk.can_play, Button::new(text))
-                .on_hover_text("Watch it move between rest and this pose (P)")
-                .on_disabled_hover_text("Move a limb first, then watch it go");
-            if button.clicked() {
-                actions.push(Action::Play);
-            }
+            play_button(ui, desk, actions);
             let button = ui
                 .add_enabled(desk.is_posed, Button::new("Relax"))
                 .on_hover_text("Let every limb go back to rest")
@@ -438,8 +499,9 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             ui.label(RichText::new(hint).color(DIM));
         }
         Tool::String => {
+            play_button(ui, desk, actions);
             if desk.dials.is_empty() {
-                let hint = "Pose the creature and click a plate on a string to teach it.";
+                let hint = "Click a plate or a heart to tune how it moves.";
                 ui.label(RichText::new(hint).color(DIM));
             }
         }

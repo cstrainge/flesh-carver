@@ -218,8 +218,9 @@ impl App {
             self.message = None;
         }
         if let Some(start) = self.playing {
-            let phase = start.elapsed().as_secs_f32() / PLAY_SECONDS * TAU;
-            self.studio.play(0.5 - 0.5 * phase.cos());
+            let seconds = start.elapsed().as_secs_f32();
+            let phase = seconds / PLAY_SECONDS * TAU;
+            self.studio.play(0.5 - 0.5 * phase.cos(), seconds);
             self.changed = true;
         }
         match self.drag {
@@ -262,7 +263,11 @@ impl App {
             samples: if is_still && is_coarse { 2 } else { 1 },
             show_bones: self.show_bones,
             hot_handle: self.hovered.or(selected),
-            tool: self.tool,
+            // Marks and x-rays would get in the way of the show.
+            tool: match self.playing {
+                Some(_) => Tool::Scar,
+                None => self.tool,
+            },
         };
         let again = match screen.draw(frame, output) {
             Ok(again) => again,
@@ -292,10 +297,26 @@ impl App {
         };
         let strings = strings.iter().map(|string| ui::Line {
             points: string.points.iter().map(pixels).collect(),
+            bunch: string.bunch.iter().map(pixels).collect(),
             bead: string.bead.as_ref().map(pixels),
             pull: string.pull,
         });
+        let beats = match self.tool {
+            Tool::String => self.studio.beats(),
+            _ => Vec::new(),
+        };
+        let beats = beats.into_iter().map(|beat| ui::Heart {
+            at: [
+                0.5 * width + beat.at[0] * height,
+                (0.5 - beat.at[1]) * height,
+            ],
+            size: HANDLE_REACH * (height / 900.0).max(1.0),
+            full: beat.full,
+            is_held: beat.is_held,
+            is_spare: beat.is_spare,
+        });
         Desk {
+            hearts: beats.collect(),
             strings: strings.collect(),
             tool: self.tool,
             name: self.name(),
@@ -377,7 +398,7 @@ impl App {
             Action::Brush(width) => self.studio.set_brush(width),
             Action::Dial(index, value) => {
                 match self.tool {
-                    Tool::String => self.studio.set_string_dial(value),
+                    Tool::String => self.studio.set_string_dial(index, value),
                     _ => self.studio.set_dial(index, value),
                 }
                 self.tuning = Some(Tuning::Dial);
@@ -394,6 +415,8 @@ impl App {
         self.tool = tool;
         self.message = None;
         self.stop_playing();
+        self.studio.rest_beats();
+        self.changed = true;
     }
 
     fn finish_tuning(&mut self) {
@@ -605,6 +628,10 @@ impl App {
         if self.tool == Tool::String
             && let Some((at, reach)) = self.touch()
         {
+            if self.studio.beat_near(at, reach).is_some() {
+                self.pointer = CursorIcon::PointingHand;
+                return;
+            }
             if self.studio.is_on_bead(&self.camera, at, reach) {
                 self.pointer = CursorIcon::ResizeHorizontal;
                 return;
@@ -771,20 +798,22 @@ impl App {
             Drag::Pan => self.camera.pan(turn[0], turn[1]),
             // Drawing moves what is in hand, so a fast mouse costs nothing extra.
             Drag::Joint | Drag::Muscle | Drag::Done => {}
-            Drag::String => {
-                self.studio
-                    .string_drag(&self.camera, Self::place(screen, to));
-                self.changed = true;
-            }
-            Drag::Paint | Drag::Plate => {
+            Drag::Paint | Drag::Plate | Drag::String => {
                 // A fast hand skips pixels. Fill in the path it took.
                 let steps = (dx.hypot(dy) / height * 250.0).ceil().max(1.0);
                 for i in 1..=steps as usize {
                     let t = i as f64 / steps;
                     let at = PhysicalPosition::new(from.x + dx * t, from.y + dy * t);
+                    let is_last = i == steps as usize;
                     if drag == Drag::Paint {
                         self.studio.drag(self.camera.eye(), self.ray(at));
-                    } else if self.studio.is_drawing_plate() || i == steps as usize {
+                    } else if drag == Drag::String {
+                        // Only a new string needs all of the path.
+                        if self.studio.is_pulling_string() || is_last {
+                            let place = Self::place(screen, at);
+                            self.studio.string_drag(&self.camera, place);
+                        }
+                    } else if self.studio.is_drawing_plate() || is_last {
                         // Only drawing needs all of the path. Pushing goes straight there.
                         let place = Self::place(screen, at);
                         self.studio.plate_drag(&self.camera, place);
@@ -850,6 +879,10 @@ impl App {
         };
         match self.studio.string_release(&self.camera, at, reach)? {
             Tied::Fine => {}
+            Tied::Held => {
+                self.say("Held at its fullest. Drag a plate where it belongs, then press Play.");
+            }
+            Tied::Unheard => self.say("Drag it across the plates that should move with it."),
             Tied::NoPlate => {
                 self.say("Strings pull plates. Drop it on one, or draw one with Plate first.");
             }
@@ -871,6 +904,7 @@ impl App {
         if self.playing.is_some() {
             self.stop_playing();
         } else if self.studio.can_play() {
+            self.message = None;
             self.playing = Some(Instant::now());
         } else {
             self.say("Move a limb with Pose first, then watch it go.");

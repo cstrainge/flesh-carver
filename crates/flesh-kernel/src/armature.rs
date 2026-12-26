@@ -3,7 +3,8 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec3};
 
 use crate::{
-    CrossSection, Field, Fold, Part, Plate, TaperedCapsule, Tie,
+    Beat, CrossSection, Field, Fold, Part, Plate, TaperedCapsule, Tie,
+    beat::Rhythm,
     capsule::square_front,
     plate::{Bed, Seat},
     tie::Place,
@@ -91,6 +92,10 @@ const ROLL_FIRM: f32 = 0.25;
 const FIRM_STOP: f32 = 3.5;
 const FIRM_STOPS: [f32; 2] = [0.5, 0.87];
 
+/// A plate that faces sideways more than this is the mirror image of one on the other
+/// side.
+const LEFT: f32 = 0.1;
+
 /// Turns a joint partway along a limb into the belly of a muscle.
 #[derive(Clone, Copy)]
 struct Muscle {
@@ -133,6 +138,7 @@ pub struct Armature {
     limbs: Vec<Limb>,
     plates: Vec<Plate>,
     pub(crate) ties: Vec<Tie>,
+    pub(crate) beats: Vec<Beat>,
 }
 
 /// What happens to the joints beyond one that moves.
@@ -149,6 +155,7 @@ pub enum Follow {
 pub struct Pose {
     /// Indexed by joint. Joints past the end are at rest.
     joints: Vec<(Quat, f32)>,
+    pub(crate) rhythm: Rhythm,
 }
 
 impl Pose {
@@ -177,10 +184,37 @@ impl Pose {
         self.at(joint.0).0
     }
 
+    /// Lets the beats go for so many seconds from rest.
+    pub fn run(&mut self, seconds: f32) -> &mut Self {
+        self.rhythm.seconds = seconds;
+        self
+    }
+
+    /// Holds a beat where it is fullest, or lets it go.
+    pub fn hold(&mut self, beat: &str, is_held: bool) -> &mut Self {
+        self.rhythm.held.retain(|held| &**held != beat);
+        if is_held {
+            self.rhythm.held.push(beat.into());
+        }
+        self
+    }
+
+    /// How full a beat is, from 0 to 1.
+    pub fn fullness(&self, beat: &Beat) -> f32 {
+        self.rhythm.of(beat, 0.0)
+    }
+
+    pub fn is_held(&self, beat: &str) -> bool {
+        self.rhythm.held.iter().any(|held| &**held == beat)
+    }
+
     /// The same pose for a changed armature. Joints are matched by name, and new
     /// ones are at rest.
     pub fn carried(&self, from: &Armature, to: &Armature) -> Self {
-        let mut pose = Self::default();
+        let mut pose = Self {
+            rhythm: self.rhythm.clone(),
+            ..Self::default()
+        };
         for (index, turn) in self.joints.iter().enumerate().take(from.limbs.len() + 1) {
             if let Some(joint) = to.find(from.name(JointId(index))) {
                 *pose.slot(joint) = *turn;
@@ -207,6 +241,7 @@ impl Armature {
             limbs: Vec::new(),
             plates: Vec::new(),
             ties: Vec::new(),
+            beats: Vec::new(),
         }
     }
 
@@ -1096,6 +1131,8 @@ impl Armature {
         let away = plate.outline.iter().map(|p| p.distance(bed.middle));
         let place = Place {
             reach: away.fold(0.0, f32::max),
+            // A little off the middle is still the front.
+            is_left: (rest.turn * bed.frame * Vec3::Z).x < -LEFT,
             carrier: self.parent(bone).unwrap_or(0),
             middle: rest.outside(bed.middle),
             frame: rest.turn * bed.frame,

@@ -1,6 +1,8 @@
 //! Strings make plates move when something else does.
 
-use flesh_kernel::{Armature, Bone, Field, Joint, JointId, Plate, Pose, Quat, Shift, Tie, Vec3};
+use flesh_kernel::{
+    Armature, Beat, Bone, Field, Joint, JointId, Plate, Pose, Quat, Shift, Tie, Vec3,
+};
 
 struct Back {
     body: Armature,
@@ -49,9 +51,10 @@ fn tie(from: &str, to: &str, pull: f32) -> Tie {
     Tie {
         name: format!("{from} to {to}").into(),
         from: from.into(),
-        to: to.into(),
+        to: vec![to.into()],
         pull,
         lesson: None,
+        ripple: 0.0,
     }
 }
 
@@ -106,14 +109,19 @@ fn it_goes_where_it_was_shown() {
     assert_eq!(back.body.pupil(&Pose::default(), "blade").unwrap(), None);
     let pupil = back.body.pupil(&up, "blade").unwrap().unwrap();
     assert_eq!(&*pupil, "shoulder to blade");
-    assert!(!back.body.teach(&Pose::default(), &pupil, wanted).unwrap());
+    assert!(
+        !back
+            .body
+            .teach(&Pose::default(), &pupil, "blade", wanted)
+            .unwrap()
+    );
 
     let same = |a: Shift, b: Shift| {
         assert!(a.slide.distance(b.slide) < 1e-5, "{a:?} is not {b:?}");
         assert!(a.turn.distance(b.turn) < 1e-5 && (a.rise - b.rise).abs() < 1e-5);
     };
     let now = |back: &Back, pose: &Pose| back.body.shift(pose, "blade").unwrap().unwrap();
-    assert!(back.body.teach(&up, &pupil, wanted).unwrap());
+    assert!(back.body.teach(&up, &pupil, "blade", wanted).unwrap());
     same(now(&back, &up), wanted);
     let half = Shift {
         slide: wanted.slide * 0.5,
@@ -126,7 +134,11 @@ fn it_goes_where_it_was_shown() {
     let mut hunched = up.clone();
     hunched.bend(back.chest, Quat::from_rotation_x(0.8));
     wanted.rise = 1.5;
-    assert!(back.body.teach(&hunched, "chest to blade", wanted).unwrap());
+    assert!(
+        back.body
+            .teach(&hunched, "chest to blade", "blade", wanted)
+            .unwrap()
+    );
     same(now(&back, &hunched), wanted);
     wanted.rise = 0.7;
     same(now(&back, &up), wanted);
@@ -159,10 +171,59 @@ fn plates_can_pull_each_other_but_not_in_circles() {
     assert!(!back.body.add_tie(tie("blade", "hand", 1.0)));
     let up = raised(&back, 0.8);
     let shift = |name| back.body.shift(&up, name).unwrap().unwrap();
-    assert!((shift("blade").slide + shift("other").slide).length() < 1e-6);
+    let [a, b] = ["blade", "other"].map(|name| shift(name).slide);
+    // They are on either side of the spine, so the opposite is mirrored.
+    assert!((a.x - b.x).abs() + (a.y + b.y).abs() < 1e-6, "{a} {b}");
     assert!(shift("blade").slide.length() > 0.01);
     // Cutting the arm off cuts its string.
     back.body.remove(back.shoulder);
     let left: Vec<&str> = back.body.ties().iter().map(|tie| &*tie.name).collect();
     assert_eq!(left, ["blade to other"]);
+}
+
+#[test]
+fn a_breath_goes_from_rib_to_rib_and_is_mirrored() {
+    let mut back = back();
+    back.body.add_beat(Beat {
+        name: "breath".into(),
+        every: 2.0,
+        nerves: 0.0,
+    });
+    let mut breath = tie("breath", "blade", 1.0);
+    breath.to.push("other".into());
+    breath.ripple = 0.25;
+    assert!(back.body.add_tie(breath));
+    let shift = |back: &Back, pose: &Pose, name| back.body.shift(pose, name).unwrap().unwrap();
+    let mut pose = Pose::default();
+    assert_eq!(shift(&back, &pose, "blade"), Shift::default());
+    pose.run(0.5);
+    let first = shift(&back, &pose, "blade").rise;
+    assert!(first > shift(&back, &pose, "other").rise);
+    pose.run(0.75);
+    assert!((shift(&back, &pose, "other").rise - first).abs() < 1e-5);
+
+    // Held at its fullest, it can be shown to one, and the other learns it too.
+    pose.hold("breath", true);
+    let wanted = Shift {
+        slide: Vec3::new(0.02, 0.01, 0.0),
+        turn: Vec3::Z * 0.4,
+        rise: 0.0,
+    };
+    let string = "breath to blade";
+    assert!(back.body.teach(&pose, string, "other", wanted).unwrap());
+    let [blade, other] = ["blade", "other"].map(|name| shift(&back, &pose, name));
+    assert!((other.slide - wanted.slide).length() < 1e-6);
+    assert!((blade.slide - Vec3::new(-0.02, 0.01, 0.0)).length() < 1e-6);
+    assert!((blade.turn + wanted.turn).length() < 1e-6);
+    let flesh = back.body.compile_posed(&pose).unwrap();
+    let [a, b] = ["blade", "other"].map(|name| flesh.plate(name).unwrap().origin);
+    let rest = back.body.compile().unwrap();
+    let [c, d] = ["blade", "other"].map(|name| rest.plate(name).unwrap().origin);
+    assert!((a.x - c.x) * (b.x - d.x) < 0.0, "they part or meet");
+
+    // The string stays with what is left, and the breath stops with the last of it.
+    back.body.remove_plate("blade");
+    assert_eq!(back.body.ties()[0].to.len(), 1);
+    back.body.remove_plate("other");
+    assert!(back.body.beats().is_empty());
 }

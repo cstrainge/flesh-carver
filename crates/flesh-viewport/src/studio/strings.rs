@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use flesh_creature::{Document, SaveError};
-use flesh_kernel::{PosedPlate, Shift, Tie, Vec3};
+use flesh_kernel::{Beat, PosedPlate, Shift, Tie, Vec3};
 
 use super::{Body, Change, Studio};
 use crate::{Dial, OrbitCamera};
@@ -22,15 +22,39 @@ const RIM: f32 = 0.62;
 /// The furthest that a plate can be shown to come out or go in, in thicknesses.
 const RISE: f32 = 3.0;
 
+/// How fast a new beat goes, in seconds.
+const NEW_PACE: f32 = 3.0;
+/// How much later a new bunch hears its beat from plate to plate, in seconds.
+const NEW_RIPPLE: f32 = 0.2;
+/// Where the beats are in the image, in window heights: how high, and how far apart.
+const BEATS: [f32; 2] = [0.375, 0.09];
+/// A beat is this much bigger to the hand than a joint.
+const BEAT_SIZE: f32 = 1.7;
+
 /// A string as it hangs in the current pose.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HungString {
     /// `None` for one that is still being pulled from somewhere.
     pub name: Option<Arc<str>>,
-    /// Along the string, starting at the plate that it moves.
+    /// Along the string, starting at the first plate that it moves.
     pub points: Vec<Vec3>,
+    /// From there to the rest of the plates.
+    pub bunch: Vec<Vec3>,
     pub bead: Option<Vec3>,
     pub pull: f32,
+}
+
+/// A beat to tie strings to, in front of the creature.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HungBeat {
+    pub name: Arc<str>,
+    /// In the image.
+    pub at: [f32; 2],
+    /// How full it is now, from 0 to 1.
+    pub full: f32,
+    pub is_held: bool,
+    /// Whether nothing listens to it yet.
+    pub is_spare: bool,
 }
 
 /// What became of a string that was let go.
@@ -38,8 +62,13 @@ pub struct HungString {
 pub enum Tied {
     /// All is well, or nothing was asked for.
     Fine,
-    /// Two joints. Only plates can be pulled.
+    /// It is on a beat now, which is held at its fullest to show the plates where they
+    /// belong then.
+    Held,
+    /// There is no plate on it. Only plates can be pulled.
     NoPlate,
+    /// A click on a beat that nothing listens to.
+    Unheard,
     /// The two are tied already, or would pull each other in circles.
     Tangled,
 }
@@ -49,11 +78,12 @@ pub enum Tied {
 enum End {
     Plate(Arc<str>),
     Joint(Arc<str>),
+    Beat(Arc<str>),
 }
 
 impl End {
     fn name(&self) -> &Arc<str> {
-        let (Self::Plate(name) | Self::Joint(name)) = self;
+        let (Self::Plate(name) | Self::Joint(name) | Self::Beat(name)) = self;
         name
     }
 }
@@ -66,7 +96,12 @@ pub(super) struct StringGrab {
 
 enum Work {
     /// A new string, from here to the pointer.
-    Pull { from: End, start: Vec3, to: Vec3 },
+    Pull {
+        from: End,
+        to: Vec3,
+        /// The plates that it has touched, in order. It catches on all of them.
+        caught: Vec<Arc<str>>,
+    },
     Bead {
         tie: Tie,
         /// Where the pointer was at first.
@@ -84,8 +119,16 @@ enum Work {
         hold: [f32; 2],
         swivels: bool,
     },
-    /// A dial changes what a string knows.
+    /// A dial changes something.
     Tune,
+}
+
+/// What a dial is for.
+enum Knob {
+    Rise,
+    Ripple(Arc<str>),
+    Every(Arc<str>),
+    Nerves(Arc<str>),
 }
 
 impl Studio {
@@ -95,26 +138,33 @@ impl Studio {
     /// heights. Returns false off the body.
     pub fn string_press(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
         self.picked = None;
+        self.picked_beat = None;
         let work = if let Some(tie) = self.bead_near(camera, at, reach) {
-            self.picked = Some(tie.to.clone());
+            self.picked = tie.to.first().cloned();
             self.slide_bead(camera, at, tie)
         } else {
             let Some(end) = self.end_near(camera, at, reach) else {
                 return false;
             };
-            if let End::Plate(plate) = &end {
-                self.picked = Some(plate.clone());
+            let mut caught = Vec::new();
+            match &end {
+                End::Plate(plate) => {
+                    self.picked = Some(plate.clone());
+                    caught.push(plate.clone());
+                }
+                End::Beat(beat) => self.picked_beat = Some(beat.clone()),
+                End::Joint(_) => {}
             }
             match self.start_lesson(camera, at, &end) {
                 Some(work) => work,
                 None => {
-                    let Some(start) = self.end_place(&end) else {
+                    let Some(to) = self.end_place(&end, camera) else {
                         return false;
                     };
                     Work::Pull {
                         from: end,
-                        start,
-                        to: start,
+                        to,
+                        caught,
                     }
                 }
             }
@@ -170,11 +220,15 @@ impl Studio {
             return;
         };
         match &mut grab.work {
-            Work::Pull { start, to: end, .. } => {
+            Work::Pull {
+                to: end, caught, ..
+            } => {
                 let [_, _, forward] = camera.axes();
-                if let Some(at) = on_plane(camera, to, *start, forward) {
+                if let Some(at) = on_plane(camera, to, *end, forward) {
                     *end = at;
                 }
+                let plate = self.plate_near(camera, to);
+                caught.extend(plate.filter(|plate| !caught.contains(plate)));
             }
             Work::Bead {
                 tie,
@@ -209,7 +263,7 @@ impl Studio {
                     }
                 };
                 if let Some(wanted) = step(self) {
-                    self.teach(tie, wanted);
+                    self.teach(tie, plate, wanted);
                 }
                 *at = to;
             }
@@ -218,8 +272,16 @@ impl Studio {
         self.string_grab = Some(grab);
     }
 
-    /// Lets go. A new string is tied to what is here. Saves the creature if it has a
-    /// file. The change stands even if that fails.
+    /// Whether a new string is being pulled. It needs every point of the way, to catch on
+    /// the plates there.
+    pub fn is_pulling_string(&self) -> bool {
+        let grab = self.string_grab.as_ref();
+        grab.is_some_and(|grab| matches!(grab.work, Work::Pull { .. }))
+    }
+
+    /// Lets go. A new string is tied to the plates that it caught and to what is here,
+    /// and a click on a beat holds it. Saves the creature if it has a file. The change
+    /// stands even if that fails.
     pub fn string_release(
         &mut self,
         camera: &OrbitCamera,
@@ -229,37 +291,121 @@ impl Studio {
         let Some(grab) = self.string_grab.take() else {
             return Ok(Tied::Fine);
         };
-        if let Work::Pull { from, .. } = &grab.work {
+        let mut tied = Tied::Fine;
+        if let Work::Pull { from, caught, .. } = &grab.work {
+            let mut plates = caught.clone();
             let end = self.end_near(camera, at, reach);
-            let Some(end) = end.filter(|end| end != from) else {
-                return Ok(Tied::Fine);
+            let is_click = end.as_ref() == Some(from);
+            // The plates go along with a joint or a beat, whichever end that is on. If
+            // there are only plates, they go along with the last.
+            let source = match (from, end) {
+                (End::Plate(_), None) => return Ok(Tied::Fine),
+                (End::Plate(_), Some(End::Plate(_))) => match plates.pop() {
+                    Some(last) if !plates.is_empty() => End::Plate(last),
+                    _ => return Ok(Tied::Fine),
+                },
+                (End::Plate(_), Some(end)) => end,
+                (End::Beat(beat), _) if plates.is_empty() && is_click => {
+                    return Ok(self.toggle_beat(beat));
+                }
+                (_, None) if plates.is_empty() => return Ok(Tied::Fine),
+                _ if plates.is_empty() && is_click => return Ok(Tied::Fine),
+                _ => from.clone(),
             };
-            // A plate goes with a joint, whichever of them came first. Of two plates,
-            // the string is drawn from the one that goes along.
-            let (to, from) = match (from, &end) {
-                (End::Plate(to), other) | (other, End::Plate(to)) => (to, other.name()),
-                (End::Joint(_), End::Joint(_)) => return Ok(Tied::NoPlate),
-            };
+            if plates.is_empty() {
+                return Ok(Tied::NoPlate);
+            }
+            let ties = self.armature.ties().iter();
+            let old: Vec<_> = ties
+                .filter(|tie| tie.from == *source.name())
+                .flat_map(|tie| tie.to.iter())
+                .collect();
+            plates.retain(|plate| !old.contains(&plate));
+            let picked = plates.first().cloned();
+            let is_bunch = plates.len() > 1;
             let tie = Tie {
                 name: "new".into(),
-                from: from.clone(),
-                to: to.clone(),
+                from: source.name().clone(),
+                to: plates,
                 pull: NEW_PULL,
                 lesson: None,
+                ripple: if is_bunch { NEW_RIPPLE } else { 0.0 },
             };
-            let to = to.clone();
-            if !self.add_tie(tie) {
+            if tie.to.is_empty() || !self.add_tie(tie) {
                 return Ok(Tied::Tangled);
             }
-            self.picked = Some(to);
+            self.picked = picked;
+            self.picked_beat = None;
+            if let End::Beat(beat) = &source {
+                self.pose.hold(beat, true);
+                tied = Tied::Held;
+            }
             self.repose();
         }
-        self.finish_strings(grab.before).map(|()| Tied::Fine)
+        self.finish_strings(grab.before).map(|()| tied)
+    }
+
+    /// Holds a beat at its fullest, or lets it rest again.
+    fn toggle_beat(&mut self, beat: &str) -> Tied {
+        let mut beats = self.armature.beats().iter();
+        if !beats.any(|known| &*known.name == beat) {
+            return Tied::Unheard;
+        }
+        let is_held = self.pose.is_held(beat);
+        self.pose.hold(beat, !is_held);
+        self.repose();
+        if is_held { Tied::Fine } else { Tied::Held }
+    }
+
+    /// Lets go of all the beats that are held.
+    pub fn rest_beats(&mut self) {
+        let beats = self.armature.beats();
+        if beats.iter().any(|beat| self.pose.is_held(&beat.name)) {
+            for beat in beats {
+                self.pose.hold(&beat.name, false);
+            }
+            self.repose();
+        }
+    }
+
+    /// The beats of the creature, and a spare one to tie something to.
+    pub fn beats(&self) -> Vec<HungBeat> {
+        let beats = self.armature.beats();
+        let is_free = |name: &String| beats.iter().all(|beat| *beat.name != **name);
+        let spare = (1..).map(|i| format!("beat{i}")).find(is_free);
+        let middle = 0.5 * beats.len() as f32;
+        let at = |i: usize| [(i as f32 - middle) * BEATS[1], BEATS[0]];
+        let used = beats.iter().enumerate().map(|(i, beat)| HungBeat {
+            name: beat.name.clone(),
+            at: at(i),
+            full: self.pose.fullness(beat),
+            is_held: self.pose.is_held(&beat.name),
+            is_spare: false,
+        });
+        let spare = spare.map(|name| HungBeat {
+            name: name.into(),
+            at: at(beats.len()),
+            full: 0.0,
+            is_held: false,
+            is_spare: true,
+        });
+        used.chain(spare).collect()
+    }
+
+    /// The beat that is here, to pull a string from or to hold.
+    pub fn beat_near(&self, at: [f32; 2], reach: f32) -> Option<Arc<str>> {
+        let away = |beat: &HungBeat| (beat.at[0] - at[0]).hypot(beat.at[1] - at[1]);
+        let mut beats = self.beats().into_iter();
+        beats
+            .find(|beat| away(beat) < BEAT_SIZE * reach)
+            .map(|beat| beat.name)
     }
 
     /// Makes what was done to the strings one step to undo, and saves it.
     fn finish_strings(&mut self, before: Body) -> Result<(), SaveError> {
-        if self.armature.ties() == before.armature.ties() {
+        let is_same = self.armature.ties() == before.armature.ties()
+            && self.armature.beats() == before.armature.beats();
+        if is_same {
             if let Some(document) = &mut self.document {
                 document.cancel();
             }
@@ -290,6 +436,7 @@ impl Studio {
 
     /// All strings, and the one that is being pulled.
     pub fn strings(&self, camera: &OrbitCamera) -> Vec<HungString> {
+        let plate = |name: &Arc<str>| self.flesh.plate(name).map(|plate| plate.origin);
         let mut hung: Vec<_> = self
             .armature
             .ties()
@@ -300,19 +447,31 @@ impl Studio {
                     name: Some(tie.name.clone()),
                     bead: bead(&points, tie.pull),
                     points,
+                    bunch: tie.to.iter().filter_map(plate).collect(),
                     pull: tie.pull,
                 }
             })
             .filter(|string| !string.points.is_empty())
             .collect();
         if let Some(StringGrab {
-            work: Work::Pull { start, to, .. },
+            work: Work::Pull { from, to, caught },
             ..
         }) = &self.string_grab
         {
+            let mut bunch: Vec<_> = caught.iter().filter_map(plate).collect();
+            let points = match (from, bunch.first(), self.end_place(from, camera)) {
+                (End::Plate(_), _, _) => sag(bunch.last().copied().unwrap_or(*to), *to, camera),
+                (_, Some(first), Some(start)) => {
+                    let points = sag(*first, start, camera);
+                    bunch.push(*to);
+                    points
+                }
+                (_, _, start) => sag(*to, start.unwrap_or(*to), camera),
+            };
             hung.push(HungString {
                 name: None,
-                points: sag(*start, *to, camera),
+                points,
+                bunch,
                 bead: None,
                 pull: NEW_PULL,
             });
@@ -328,8 +487,14 @@ impl Studio {
         reach: f32,
     ) -> Option<HungString> {
         let away = |string: &HungString| {
-            let points: Vec<_> = string.points.iter().map(|p| camera.locate(*p)).collect();
-            let gaps = points.windows(2).map(|ends| gap(at, ends[0], ends[1]));
+            let lines = [&string.points, &string.bunch];
+            let gaps = lines
+                .into_iter()
+                .flat_map(|line| line.windows(2))
+                .map(|ends| {
+                    let [a, b] = [ends[0], ends[1]].map(|p| camera.locate(p));
+                    gap(at, a, b)
+                });
             gaps.fold(f32::INFINITY, f32::min)
         };
         let strings = self.strings(camera).into_iter();
@@ -368,13 +533,14 @@ impl Studio {
             End::Joint(self.armature.name(joint).into())
         };
         let ray = camera.ray(at[0], at[1]);
-        self.handle_near(camera, at, reach)
-            .map(joint)
+        self.beat_near(at, reach)
+            .map(End::Beat)
+            .or_else(|| self.handle_near(camera, at, reach).map(joint))
             .or_else(|| self.plate_near(camera, at).map(End::Plate))
             .or_else(|| self.handle_under(camera.eye(), ray, false).map(joint))
     }
 
-    fn end_place(&self, end: &End) -> Option<Vec3> {
+    fn end_place(&self, end: &End, camera: &OrbitCamera) -> Option<Vec3> {
         match end {
             End::Plate(name) => self.flesh.plate(name).map(|plate| plate.origin),
             End::Joint(name) => {
@@ -383,18 +549,21 @@ impl Studio {
                 let found = joints.into_iter().find(|(other, _)| *other == joint);
                 found.map(|(_, at)| at)
             }
+            End::Beat(name) => {
+                let beat = self.beats().into_iter().find(|beat| beat.name == *name)?;
+                let [_, _, forward] = camera.axes();
+                on_plane(camera, beat.at, camera.target, forward)
+            }
         }
     }
 
     /// The way a string hangs from its plate to what it listens to. Empty if either is
     /// gone.
     fn hang(&self, tie: &Tie, camera: &OrbitCamera) -> Vec<Vec3> {
-        let from = End::Plate(tie.from.clone());
-        let from = self.end_place(&from).or_else(|| {
-            let joint = End::Joint(tie.from.clone());
-            self.end_place(&joint)
-        });
-        let to = self.flesh.plate(&tie.to).map(|plate| plate.origin);
+        let ends = [End::Plate, End::Joint, End::Beat].map(|end| end(tie.from.clone()));
+        let from = ends.iter().find_map(|end| self.end_place(end, camera));
+        let to = tie.to.first().and_then(|to| self.flesh.plate(to));
+        let to = to.map(|plate| plate.origin);
         match (to, from) {
             (Some(to), Some(from)) => sag(to, from, camera),
             _ => Vec::new(),
@@ -410,20 +579,52 @@ impl Studio {
         Some((tie, shift))
     }
 
-    /// What can be tuned about how the picked plate moves in this pose.
-    pub fn string_dials(&self) -> Vec<Dial> {
-        let dial = |(_, shift): (_, Shift)| Dial {
-            label: "Sink or rise here".to_owned(),
-            value: shift.rise,
-            range: [-RISE, RISE],
+    /// What the dials are for: the beat that was picked, or how the picked plate moves.
+    fn knobs(&self) -> Vec<(Knob, Dial)> {
+        let dial = |label: &str, value, range| Dial {
+            label: label.to_owned(),
+            value,
+            range,
         };
-        self.pupil().map(dial).into_iter().collect()
+        let mut knobs = Vec::new();
+        // While it plays, a plate is never where it could be shown something.
+        if self.resting.is_none()
+            && let Some((_, shift)) = self.pupil()
+        {
+            let dial = dial("Sink or rise", shift.rise, [-RISE, RISE]);
+            knobs.push((Knob::Rise, dial));
+        }
+        let picked = self.picked.as_ref();
+        let ties = self.armature.ties().iter();
+        let ties = ties.filter(|tie| {
+            Some(&tie.from) == self.picked_beat.as_ref()
+                || picked.is_some_and(|plate| tie.to.contains(plate))
+        });
+        for beat in self.armature.beats() {
+            let ties: Vec<_> = ties.clone().filter(|tie| tie.from == beat.name).collect();
+            for tie in ties.iter().filter(|tie| tie.to.len() > 1) {
+                let dial = dial("Ripple", tie.ripple, [0.0, Tie::SLOWEST_RIPPLE]);
+                knobs.push((Knob::Ripple(tie.name.clone()), dial));
+            }
+            if !ties.is_empty() {
+                let every = dial("Slower", beat.every, Beat::PACE);
+                knobs.push((Knob::Every(beat.name.clone()), every));
+                let nerves = dial("Nerves", beat.nerves, [0.0, 1.0]);
+                knobs.push((Knob::Nerves(beat.name.clone()), nerves));
+            }
+        }
+        knobs
     }
 
-    /// Turns the dial. Finish with
+    /// What can be tuned about the plate or beat that was picked last.
+    pub fn string_dials(&self) -> Vec<Dial> {
+        self.knobs().into_iter().map(|(_, dial)| dial).collect()
+    }
+
+    /// Turns a dial. Finish with
     /// [`finish_string_dial`](Self::finish_string_dial).
-    pub fn set_string_dial(&mut self, value: f32) {
-        let Some((tie, shift)) = self.pupil() else {
+    pub fn set_string_dial(&mut self, index: usize, value: f32) {
+        let Some((knob, dial)) = self.knobs().into_iter().nth(index) else {
             return;
         };
         if self.string_grab.is_none() {
@@ -432,8 +633,24 @@ impl Studio {
                 work: Work::Tune,
             });
         }
-        let rise = value.clamp(-RISE, RISE);
-        self.teach(&tie, Shift { rise, ..shift });
+        let value = value.clamp(dial.range[0], dial.range[1]);
+        match knob {
+            Knob::Rise => {
+                if let (Some((tie, shift)), Some(plate)) = (self.pupil(), self.picked.clone()) {
+                    let rise = value;
+                    self.teach(&tie, &plate, Shift { rise, ..shift });
+                }
+            }
+            Knob::Ripple(name) => {
+                let tie = self.armature.ties().iter().find(|tie| tie.name == name);
+                if let Some(mut tie) = tie.cloned() {
+                    tie.ripple = value;
+                    self.set_tie(&tie);
+                }
+            }
+            Knob::Every(name) => self.tune_beat(&name, |beat| beat.every = value),
+            Knob::Nerves(name) => self.tune_beat(&name, |beat| beat.nerves = value),
+        }
     }
 
     pub fn finish_string_dial(&mut self) -> Result<(), SaveError> {
@@ -448,9 +665,9 @@ impl Studio {
         matches!(self.armature.pupil(&self.pose, plate), Ok(Some(_)))
     }
 
-    fn teach(&mut self, tie: &str, wanted: Shift) {
+    fn teach(&mut self, tie: &str, plate: &str, wanted: Shift) {
         let mut taught = self.armature.clone();
-        if let Ok(true) = taught.teach(&self.pose, tie, wanted)
+        if let Ok(true) = taught.teach(&self.pose, tie, plate, wanted)
             && let Some(tie) = taught.tie_mut(tie)
         {
             self.set_tie(tie);
@@ -463,21 +680,47 @@ impl Studio {
             if !document.set_tie(tie) {
                 return;
             }
-            let Some(armature) = document.build().armature else {
-                return;
-            };
-            self.armature = armature;
+            self.reload();
         } else if let Some(old) = self.armature.tie_mut(&tie.name) {
             *old = tie.clone();
         }
         self.repose();
     }
 
-    /// Ties a new string under a name of its own.
+    fn tune_beat(&mut self, name: &str, tune: impl FnOnce(&mut Beat)) {
+        let Some(beat) = self.armature.beat_mut(name) else {
+            return;
+        };
+        tune(beat);
+        let beat = beat.clone();
+        if let Some(document) = &mut self.document {
+            document.set_beat(&beat);
+            self.reload();
+        }
+        self.repose();
+    }
+
+    /// Takes over the body from the file.
+    fn reload(&mut self) {
+        let document = self.document.as_ref();
+        if let Some(armature) = document.and_then(|document| document.build().armature) {
+            self.armature = armature;
+        }
+    }
+
+    /// Ties a new string under a name of its own. If it listens to the spare beat, the
+    /// creature gets that one too.
     fn add_tie(&mut self, mut tie: Tie) -> bool {
+        let mut beats = self.beats().into_iter();
+        let is_new = beats.any(|beat| beat.is_spare && beat.name == tie.from);
+        let beat = is_new.then(|| Beat {
+            name: tie.from.clone(),
+            every: NEW_PACE,
+            nerves: 0.0,
+        });
         if let Some(document) = &mut self.document {
             let armature = document
-                .add_tie(&tie)
+                .add_tie(&tie, beat.as_ref())
                 .and_then(|_| document.build().armature);
             let Some(armature) = armature else {
                 document.cancel();
@@ -490,6 +733,8 @@ impl Studio {
         let is_free = |name: &String| ties.iter().all(|tie| *tie.name != **name);
         let names = (1..).map(|i| format!("string{i}"));
         tie.name = names.into_iter().find(is_free).unwrap_or_default().into();
+        beat.into_iter()
+            .for_each(|beat| self.armature.add_beat(beat));
         self.armature.add_tie(tie)
     }
 }
@@ -666,7 +911,7 @@ mod tests {
         drag(&mut studio, &camera, rim, [rim[0] + 0.03, rim[1]]);
         assert!(turn(&studio).angle_between(before) > 0.2);
         assert_eq!(studio.string_dials().len(), 1);
-        studio.set_string_dial(-1.5);
+        studio.set_string_dial(0, -1.5);
         studio.finish_string_dial().unwrap();
         assert!((studio.string_dials()[0].value + 1.5).abs() < 1e-2);
 
@@ -711,6 +956,64 @@ mod tests {
         assert_eq!(studio.armature.ties()[0].pull, NEW_PULL);
         let near = studio.string_near(&camera, bead(&studio), 0.005).unwrap();
         assert_eq!(near.name.as_deref(), Some("string1"));
+    }
+
+    #[test]
+    fn a_drag_from_a_heart_across_ribs_makes_them_breathe() {
+        let (mut studio, camera, path) = open("breathing");
+        for y in [0.28, 0.14] {
+            draw(&mut studio, &camera, Vec3::new(0.0, y, 0.13));
+        }
+        let spare = studio.beats();
+        assert!(spare.len() == 1 && spare[0].is_spare);
+        let heart = spare[0].at;
+        assert_eq!(drag(&mut studio, &camera, heart, heart), Tied::Unheard);
+        assert!(!studio.has_beats());
+        let last = plate(&studio, "plate3", &camera);
+        assert_eq!(drag(&mut studio, &camera, heart, last), Tied::Held);
+        let tie = studio.armature.ties()[0].clone();
+        let caught: Vec<&str> = tie.to.iter().map(|to| &**to).collect();
+        assert_eq!(caught, ["plate1", "plate2", "plate3"]);
+        let beats = studio.beats();
+        assert!(beats.len() == 2 && beats[0].is_held && beats[1].is_spare);
+
+        // It is full now, so it can be shown right away.
+        let from = plate(&studio, "plate2", &camera);
+        let to = [from[0] + 0.02, from[1] + 0.03];
+        assert_eq!(drag(&mut studio, &camera, from, to), Tied::Fine);
+        assert!(studio.armature.ties()[0].lesson.is_some());
+        let at = |studio: &Studio| -> Vec<Vec3> {
+            let plates = studio.flesh().plates().iter();
+            plates.map(|plate| plate.origin).collect()
+        };
+        let full = at(&studio);
+        assert_eq!(
+            drag(&mut studio, &camera, beats[0].at, beats[0].at),
+            Tied::Fine
+        );
+        let rest = at(&studio);
+        assert!(rest.iter().zip(&full).all(|(a, b)| a.distance(*b) > 0.02));
+
+        let labels: Vec<String> = studio.string_dials().into_iter().map(|d| d.label).collect();
+        assert_eq!(labels, ["Ripple", "Slower", "Nerves"]);
+        studio.set_string_dial(1, 2.0);
+        studio.finish_string_dial().unwrap();
+        // It plays without a pose, one after the other, and leaves no trace.
+        assert!(studio.can_play() && !studio.is_posed());
+        studio.play(0.0, 0.5);
+        let now = at(&studio);
+        let moved = |i: usize| now[i].distance(rest[i]);
+        assert!(moved(0) > moved(1) && moved(1) > moved(2));
+        studio.stop_playing();
+        assert_eq!(at(&studio), rest);
+
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert_eq!(again.armature.beats(), studio.armature.beats());
+        assert_eq!(again.armature.ties(), studio.armature.ties());
+        assert!(studio.string_delete("string1").unwrap());
+        assert!(!studio.has_beats(), "nothing listens to it");
+        studio.undo().unwrap();
+        assert!(studio.has_beats());
     }
 
     #[test]

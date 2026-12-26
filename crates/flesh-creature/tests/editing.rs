@@ -1,5 +1,5 @@
 use flesh_creature::{Document, SaveError, Shoot};
-use flesh_kernel::{Lesson, Plate, Shift, Tie, Vec3};
+use flesh_kernel::{Beat, Lesson, Plate, Shift, Tie, Vec3};
 use std::fs;
 use std::path::PathBuf;
 
@@ -473,17 +473,18 @@ fn strings_are_saved_and_go_with_what_they_hang_on() {
     let mut tie = Tie {
         name: "".into(),
         from: "spine.2".into(),
-        to: "shield".into(),
+        to: vec!["shield".into()],
+        ripple: 0.0,
         pull: 0.7,
         lesson: None,
     };
-    let first = base.add_tie(&tie).unwrap();
+    let first = base.add_tie(&tie, None).unwrap();
     base.release().unwrap();
     assert_eq!(first, "string1");
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("from = spine.points[2]"), "{text}");
     // The same two again, or in a circle, would make no sense.
-    assert!(base.add_tie(&tie).is_none());
+    assert!(base.add_tie(&tie, None).is_none());
     base.cancel();
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
 
@@ -509,8 +510,8 @@ fn strings_are_saved_and_go_with_what_they_hang_on() {
 
     // From a plate to a plate. Taking the one in the middle out takes both.
     tie.from = "shield".into();
-    tie.to = second.as_str().into();
-    let pair = base.add_tie(&tie).unwrap();
+    tie.to = vec![second.as_str().into()];
+    let pair = base.add_tie(&tie, None).unwrap();
     base.release().unwrap();
     assert!(base.delete_plate("shield"));
     base.release().unwrap();
@@ -535,4 +536,54 @@ fn a_string_with_a_loose_end_is_left_out() {
     let body = document.build();
     assert!(body.armature.unwrap().ties().is_empty());
     assert_eq!(body.notices.len(), 1, "{:?}", body.notices);
+}
+
+#[test]
+fn a_bunch_breathes_until_its_last_rib_is_gone() {
+    let (mut base, path) = open("breath", &[("base.flesh", PLATED)]);
+    let shield = plate(&base, "shield").unwrap();
+    let second = base.add_plate(&shield).unwrap();
+    base.release().unwrap();
+    let mut beat = Beat {
+        name: "beat1".into(),
+        every: 2.5,
+        nerves: 0.0,
+    };
+    let mut tie = Tie {
+        name: "".into(),
+        from: beat.name.clone(),
+        to: vec!["shield".into(), second.as_str().into()],
+        pull: 1.0,
+        lesson: None,
+        ripple: 0.2,
+    };
+    let name = base.add_tie(&tie, Some(&beat)).unwrap();
+    base.release().unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains(&format!("= [shield, {second}]")), "{text}");
+    tie.name = name.as_str().into();
+    tie.lesson = Some(Lesson {
+        when: Vec3::X,
+        shift: Shift::default(),
+    });
+    beat.nerves = 0.25;
+    assert!(base.set_tie(&tie));
+    base.release().unwrap();
+    assert!(base.set_beat(&beat));
+    base.release().unwrap();
+    let again = Document::open(&path).unwrap();
+    assert_eq!(string(&again, &name).unwrap(), tie);
+    assert_eq!(again.build().armature.unwrap().beats(), [beat]);
+    assert!(again.build().notices.is_empty());
+
+    assert!(base.delete_plate("shield"));
+    base.release().unwrap();
+    assert_eq!(string(&base, &name).unwrap().to, tie.to[1..]);
+    assert!(base.delete_plate(&second));
+    base.release().unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        !text.contains("beat1") && !text.contains("string"),
+        "{text}"
+    );
 }

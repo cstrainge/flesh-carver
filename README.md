@@ -38,6 +38,10 @@ creature, and any part of it will do: you do not have to hit a joint.
   past the middle the plate does the opposite. To show it what you want, pose the
   creature and drag the plate to where it belongs, or turn it by its rim. It works out
   the way there and beyond. A plate can hang on as many strings as you like.
+  Drag from a heart at the top and across a row of ribs, and they all breathe, one after
+  the other. A click on the heart holds the breath, to show a rib where it belongs when
+  full; the rest copy it, mirrored on the other side. *Play* sets everything going.
+  *Nerves* makes it twitch.
 - **Scar** carves the skin, or gouges a plate. Skin scars stay where they are while a
   plate slides under them, and gouges ride the plate.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
@@ -64,6 +68,8 @@ skinny one.
 ![A gouged shoulder blade standing out of the arm, half buried in torn skin, and under it](docs/plates.png)
 
 ![A blade under the skin on a string to the elbow: at rest, gliding along with the raised arm, and where it was dragged to](docs/strings.png)
+
+![Four ribs on a string to a heart, and the breath going through them, out of the skin and back](docs/breathing.png)
 
 ![Two crossed scars on an elbow, still whole with the arm opened, at rest and closed](docs/scar.png)
 

@@ -13,7 +13,7 @@ mod strings;
 
 use plates::PlateGrab;
 use strings::StringGrab;
-pub use strings::{HungString, Tied};
+pub use strings::{HungBeat, HungString, Tied};
 
 /// A joint that can be grabbed, and where it is in the current pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,7 +25,7 @@ pub struct Handle {
 /// Something that was undone.
 enum Edit {
     Stroke(Vec<Scar>),
-    Change(Change),
+    Change(Box<Change>),
 }
 
 /// What to put back to undo or redo a pull on a joint.
@@ -146,6 +146,8 @@ pub struct Studio {
     sketch: Option<Strand>,
     /// The plate that was in hand last.
     picked: Option<Arc<str>>,
+    /// Or the beat.
+    picked_beat: Option<Arc<str>>,
 }
 
 impl Studio {
@@ -186,6 +188,7 @@ impl Studio {
             string_grab: None,
             sketch: None,
             picked: None,
+            picked_beat: None,
         };
         studio.handles = studio.find_handles(&Pose::default());
         studio
@@ -766,16 +769,25 @@ impl Studio {
 
     /// Whether there is a movement to [`play`](Self::play).
     pub fn can_play(&self) -> bool {
-        self.is_posed() || self.hinge().is_some()
+        self.is_posed() || self.hinge().is_some() || self.has_beats()
     }
 
-    /// Shows the creature on its way from rest, at 0, to its pose, at 1. One that is
-    /// at rest and has a hinge bends that. Nothing of this is saved.
-    pub fn play(&mut self, amount: f32) {
-        let posed = self.is_posed();
+    fn has_beats(&self) -> bool {
+        !self.armature.beats().is_empty()
+    }
+
+    /// Shows the creature on its way from rest, at 0, to its pose, at 1, with its beats
+    /// going for so many seconds. One that is at rest and has no beats bends its hinge,
+    /// if it has one. Nothing of this is saved.
+    pub fn play(&mut self, amount: f32, seconds: f32) {
+        let moves = self.is_posed() || self.has_beats();
         let goal = self.resting.get_or_insert_with(|| self.pose.clone());
-        if posed {
+        if moves {
             let mut pose = goal.clone();
+            for beat in self.armature.beats() {
+                pose.hold(&beat.name, false);
+            }
+            pose.run(seconds);
             for (joint, _) in self.armature.joints(goal) {
                 pose.bend(joint, Quat::IDENTITY.slerp(goal.rotation(joint), amount));
             }
@@ -977,7 +989,7 @@ impl Studio {
         if let Some((_, before)) = self.changes.pop_if(|(then, _)| *then == strokes) {
             let reshaped = before.reshapes();
             let after = self.swap(before);
-            self.undone.push(Edit::Change(after));
+            self.undone.push(Edit::Change(Box::new(after)));
             if let Some(document) = &mut self.document
                 && reshaped
             {
@@ -1008,7 +1020,7 @@ impl Studio {
             }
             Some(Edit::Change(after)) => {
                 let reshaped = after.reshapes();
-                let before = self.swap(after);
+                let before = self.swap(*after);
                 self.changes.push((self.strokes.len(), before));
                 if let Some(document) = &mut self.document
                     && reshaped
@@ -1954,12 +1966,12 @@ mod tests {
         let top = studio.handle_name(studio.handles().len() - 1).to_owned();
         swing(&mut studio, &top, [0.12, -0.05]);
         let posed = everything(&studio);
-        studio.play(0.0);
+        studio.play(0.0, 0.0);
         assert_eq!(studio.handles().len(), rest.0.len());
         for (a, b) in studio.handles().iter().zip(&rest.0) {
             assert!(a.position.distance(b.position) < 1e-5);
         }
-        studio.play(0.5);
+        studio.play(0.5, 1.0);
         assert!(everything(&studio) != posed);
         studio.stop_playing();
         assert!(everything(&studio) == posed);
