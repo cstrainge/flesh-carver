@@ -375,6 +375,8 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     var contact_slope = 0.0;
     var horizon = 1e6;
     let count = arrayLength(&segments);
+    // Counted up here, because CPU Vulkan crashed when the loop below did that itself.
+    let web_count = arrayLength(&webs);
     var word = 0u;
     var bits = nearby[0];
     var past = MASK_WORDS * 32u;
@@ -442,7 +444,7 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
         d = smooth_min(d, segment_distance(i, p), softness, start_ball(i, p));
     }
     d = min(d, nearest_group);
-    for (var i = 0u; i < arrayLength(&webs); i++) {
+    for (var i = 0u; i < web_count; i++) {
         // Further away than this it does not reach past the flesh.
         let away = (distance(p, webs[i].center) - webs[i].radius) / webs[i].steep;
         if away < d + webs[i].softness {

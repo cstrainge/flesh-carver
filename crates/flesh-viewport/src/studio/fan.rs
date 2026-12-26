@@ -32,16 +32,20 @@ const MOST_RAYS: usize = 12;
 const MOST_BONES: usize = 4;
 /// The widest that a fan spreads, in radians.
 const WIDEST: f32 = 3.6;
-/// The shortest one, relative to how thick the body is there.
-const SHORTEST: f32 = 0.5;
+/// How far the shortest one sticks out, relative to how thick the body is there.
+const SHORTEST: f32 = 0.1;
 /// How broadly the bones melt into the body, relative to their thickness.
 const SOFTNESS: f32 = 0.7;
 /// How far from the middle of the body it can lean and still count as in the middle.
 const CENTERED: f32 = 0.3;
 /// How far a bone can be off from where the studio put it, in meters.
 const SLACK: f32 = 5e-4;
+/// Skin up to here is the flesh of a palm. Further out it gets thin.
+const PALM: f32 = 0.42;
+/// How thick a palm is, relative to the bones in it.
+const MEAT: f32 = 0.8;
 /// How far the wheel turns for one bone more or less.
-const NOTCH: f32 = 0.1;
+const NOTCH: f32 = 0.09;
 
 /// The shape of a fan, whatever its size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,7 +65,7 @@ pub(super) struct Shape {
     /// How far apart the outer ones start, relative to the length.
     root: f32,
     /// How far out the skin goes. There is none at 0.
-    skin: f32,
+    pub(super) skin: f32,
     /// How hollow its edge is.
     hollow: f32,
 }
@@ -85,13 +89,13 @@ impl FanKind {
                 rays: 5,
                 bones: 3,
                 spread: 0.75,
-                thick: 0.1,
+                thick: 0.115,
                 taper: 0.7,
                 round: 0.2,
                 slant: 0.0,
-                root: 0.42,
-                skin: 0.0,
-                hollow: 0.5,
+                root: 0.46,
+                skin: PALM,
+                hollow: 0.15,
             },
             Self::Paw => Shape {
                 rays: 4,
@@ -102,8 +106,8 @@ impl FanKind {
                 round: 0.2,
                 slant: 0.0,
                 root: 0.7,
-                skin: 0.0,
-                hollow: 0.5,
+                skin: PALM,
+                hollow: 0.15,
             },
             Self::Hoof => Shape {
                 rays: 2,
@@ -162,9 +166,9 @@ struct Seat {
 
 /// How a ray was pulled away from its place.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Nudge {
+pub(super) struct Nudge {
     turn: Quat,
-    stretch: f32,
+    pub(super) stretch: f32,
 }
 
 const STILL: Nudge = Nudge {
@@ -174,17 +178,17 @@ const STILL: Nudge = Nudge {
 
 /// How a fan is made.
 #[derive(Clone, Debug)]
-struct Plan {
-    shape: Shape,
+pub(super) struct Plan {
+    pub(super) shape: Shape,
     seat: Seat,
     length: f32,
     /// By ray. Those past the end are in their places.
-    nudges: Vec<Nudge>,
+    pub(super) nudges: Vec<Nudge>,
 }
 
 /// How a fan goes with the other side of the body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Halves {
+pub(super) enum Halves {
     Alone,
     /// There is another one on the other side.
     Twins(Side),
@@ -195,9 +199,9 @@ enum Halves {
 /// A fan that was made here.
 #[derive(Clone, Debug)]
 pub(super) struct Made {
-    plan: Plan,
-    halves: Halves,
-    names: FanNames,
+    pub(super) plan: Plan,
+    pub(super) halves: Halves,
+    pub(super) names: FanNames,
     twins: FanNames,
 }
 
@@ -214,6 +218,8 @@ pub(super) struct FanGrab {
     work: Work,
     /// What the wheel has turned and nothing has come of yet.
     wheel: f32,
+    /// Whether anything was done with it.
+    has_moved: bool,
 }
 
 enum Work {
@@ -274,7 +280,13 @@ impl Hold {
     }
 
     /// The arm that reaches to the pointer.
-    fn moved(&self, studio: &Studio, body: &Armature, camera: &OrbitCamera, to: [f32; 2]) -> Option<Vec3> {
+    fn moved(
+        &self,
+        studio: &Studio,
+        body: &Armature,
+        camera: &OrbitCamera,
+        to: [f32; 2],
+    ) -> Option<Vec3> {
         let p = under(camera, to, self.from, self.facing)?;
         self.arm_to(body, &studio.pose, p)
     }
@@ -291,7 +303,54 @@ impl Studio {
     /// The fan in hand, or the one that was in hand last. `None` if something else has
     /// changed it since.
     fn made(&self) -> Option<&Made> {
-        self.fans.iter().rev().find(|made| made.is_as_made(&self.armature))
+        if self.fan_is_next {
+            return None;
+        }
+        self.fans
+            .iter()
+            .rev()
+            .find(|made| made.is_as_made(&self.armature))
+    }
+
+    /// The same for the panels. They ask all the time, so this only looks again after a
+    /// change.
+    fn fan_to_tune(&self) -> Option<&Plan> {
+        if self.fan_is_next {
+            return None;
+        }
+        let now = [self.changes.len(), self.undone.len(), self.fans.len()];
+        let (then, found) = self.fan_found.get();
+        let found = if then == Some(now) {
+            found
+        } else {
+            let mut fans = self.fans.iter();
+            let found = fans.rposition(|made| made.is_as_made(&self.armature));
+            self.fan_found.set((Some(now), found));
+            found
+        };
+        Some(&self.fans[found?].plan)
+    }
+
+    /// Whether a ray hits a fan that was made here.
+    pub fn is_on_fan(&self, origin: Vec3, ray: Vec3) -> bool {
+        let Some(hit) = self.flesh.raycast(origin, ray) else {
+            return false;
+        };
+        let has = |names: &[String], name: &str| names.iter().any(|own| own == name);
+        let mut fans = self.fans.iter().flat_map(|made| [&made.names, &made.twins]);
+        if let Some(web) = self.flesh.web_at(hit) {
+            return fans.any(|names| has(&names.webs, &web.web));
+        }
+        let limb = self.limb_at(hit);
+        limb.is_some_and(|limb| fans.any(|names| has(&names.rays, &limb)))
+    }
+
+    /// The limb whose flesh is nearest.
+    fn limb_at(&self, p: Vec3) -> Option<String> {
+        let away = |part: &flesh_kernel::Part| part.posed.distance(p).value;
+        let parts = self.flesh.parts().iter();
+        let nearest = parts.min_by(|a, b| away(a).total_cmp(&away(b)))?;
+        Some(nearest.name.split_once('.')?.0.to_owned())
     }
 
     /// The fan that these flesh or skin belong to: which of its bones or webs it is, and
@@ -306,7 +365,8 @@ impl Studio {
                 Some(i) => (i, false),
                 None => (find(&made.twins)?, true),
             };
-            made.is_as_made(&self.armature).then_some((made, i, is_twin))
+            made.is_as_made(&self.armature)
+                .then_some((made, i, is_twin))
         })
     }
 
@@ -335,11 +395,8 @@ impl Studio {
             let rays = [i, i + 1];
             (made, Work::Skin { rays, hold })
         } else {
-            let away = |part: &flesh_kernel::Part| part.posed.distance(hit).value;
-            let parts = self.flesh.parts().iter();
-            let nearest = parts.min_by(|a, b| away(a).total_cmp(&away(b)))?;
-            let (limb, _) = nearest.name.split_once('.')?;
-            let (made, ray, is_twin) = self.made_of(limb, false)?;
+            let limb = self.limb_at(hit)?;
+            let (made, ray, is_twin) = self.made_of(&limb, false)?;
             let base = format!("{limb}.0").into();
             let hold = Hold::new(self, (hit, facing), base, is_twin, made.plan.clone())?;
             (made, Work::Swing { ray, hold })
@@ -362,13 +419,16 @@ impl Studio {
             old: [made.names.clone(), made.twins.clone()],
             work,
             wheel: 0.0,
+            has_moved: false,
         })
     }
 
     fn start_fan(&self, hit: Vec3, facing: Vec3) -> Option<FanGrab> {
         let weights = self.flesh.weights(hit, 0.0);
-        let (part, _) = weights.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
-        let end = self.armature.find(&part.name)?;
+        let bones = weights
+            .into_iter()
+            .filter_map(|(part, weight)| Some((part, self.armature.find(&part.name)?, weight)));
+        let (part, end, _) = bones.max_by(|a, b| a.2.total_cmp(&b.2))?;
         let bone = part.posed;
         let t = bone.coords(hit).t.clamp(0.0, 1.0);
         let [a, b] = bone.radii();
@@ -409,6 +469,7 @@ impl Studio {
                 shape: self.fan_shape,
             },
             wheel: 0.0,
+            has_moved: false,
         })
     }
 
@@ -433,7 +494,9 @@ impl Studio {
                 let start = rest(*center);
                 let arm = rest(pulled) - start;
                 let length = arm.length();
-                grab.plan = (length > SHORTEST * seat.thick).then(|| {
+                // Not while it is still all inside.
+                let is_out = grab.flesh.distance(start + arm).value > SHORTEST * seat.thick;
+                grab.plan = is_out.then(|| {
                     let axis = (rest(*center - *facing) - start).normalize_or(Vec3::Z);
                     let seat = Seat {
                         out: arm / length,
@@ -481,6 +544,7 @@ impl Studio {
             }
             Work::Tune => {}
         }
+        grab.has_moved = true;
         self.show_fan(&grab);
         self.fan_grab = Some(grab);
     }
@@ -504,15 +568,19 @@ impl Studio {
             return;
         };
         grab.wheel += amount;
-        let notches = (grab.wheel / NOTCH).trunc();
-        grab.wheel -= notches * NOTCH;
-        let count = |rays: usize| (rays as i32 + notches as i32).clamp(1, MOST_RAYS as i32) as usize;
-        if let Work::Pull { shape, .. } = &mut grab.work {
-            shape.rays = count(shape.rays);
+        if let Work::Pull { shape, .. } = &mut grab.work
+            && grab.wheel.abs() >= NOTCH
+        {
+            shape.rays = if grab.wheel > 0.0 {
+                (shape.rays + 1).min(MOST_RAYS)
+            } else {
+                (shape.rays - 1).max(1)
+            };
+            grab.wheel = 0.0;
             self.fan_shape.rays = shape.rays;
-        }
-        if let Some(plan) = &mut grab.plan {
-            plan.shape.rays = count(plan.shape.rays);
+            if let Some(plan) = &mut grab.plan {
+                plan.recount(shape.rays);
+            }
         }
         self.show_fan(&grab);
         self.fan_grab = Some(grab);
@@ -524,6 +592,17 @@ impl Studio {
         let Some(grab) = self.fan_grab.take() else {
             return true;
         };
+        if !grab.has_moved {
+            // A click picks it, to tune it.
+            let is_new = grab.plan.is_none();
+            let made = self.fans.iter().rposition(|made| made.names == grab.old[0]);
+            if let Some(made) = made.filter(|_| !is_new) {
+                let made = self.fans[made].clone();
+                self.fans.push(made);
+                self.fan_is_next = false;
+            }
+            return !is_new;
+        }
         let pose = self.pose.carried(&self.armature, &grab.before.armature);
         let kept = grab.plan.as_ref().and_then(|plan| {
             let mut plan = plan.clone();
@@ -562,6 +641,7 @@ impl Studio {
         self.undone.clear();
         self.set_body(body);
         self.fans.push(made);
+        self.fan_is_next = false;
         if let Ok(flesh) = self.armature.compile_posed(&self.pose) {
             for scar in self.strokes.iter_mut().flatten() {
                 scar.prune(&flesh);
@@ -575,22 +655,14 @@ impl Studio {
         self.fan_kind
     }
 
-    /// Picks what the next fan is. The one that was in hand last turns into it too.
+    /// Picks what the next fan is. Those that are there stay what they are.
     pub fn set_fan_kind(&mut self, kind: FanKind) {
         self.fan_kind = kind;
         self.fan_shape = kind.shape();
-        self.tune_fan(|plan, bare, mirror| {
-            plan.shape = kind.shape();
-            plan.nudges.clear();
-            if kind == FanKind::Hand {
-                let halves = plan.settle(bare, mirror);
-                plan.give_thumb(bare, halves);
-            }
-        });
-        self.fan_release();
+        self.fan_is_next = true;
     }
 
-    fn tune_fan(&mut self, change: impl FnOnce(&mut Plan, &Armature, bool)) {
+    fn tune_fan(&mut self, change: impl FnOnce(&mut Plan)) {
         if self.fan_grab.is_none() {
             let made = self.made().cloned();
             self.fan_grab = made.and_then(|made| self.hold_fan(&made, Work::Tune));
@@ -599,7 +671,8 @@ impl Studio {
             return;
         };
         if let Some(plan) = &mut grab.plan {
-            change(plan, &grab.bare.armature, self.mirror);
+            change(plan);
+            grab.has_moved = true;
         }
         self.show_fan(&grab);
         self.fan_grab = Some(grab);
@@ -609,7 +682,7 @@ impl Studio {
     pub fn fan_dials(&self) -> Vec<Dial> {
         let plan = match &self.fan_grab {
             Some(grab) => grab.plan.as_ref(),
-            None => self.made().map(|made| &made.plan),
+            None => self.fan_to_tune(),
         };
         let shape = plan.map_or(self.fan_shape, |plan| plan.shape);
         let dial = |label: &str, value: f32, range| Dial {
@@ -622,13 +695,21 @@ impl Studio {
             n => format!("{n} {what}s"),
         };
         vec![
-            dial(&count("bone", shape.rays), shape.rays as f32, [1.0, MOST_RAYS as f32]),
+            dial(
+                &count("bone", shape.rays),
+                shape.rays as f32,
+                [1.0, MOST_RAYS as f32],
+            ),
             dial("Spread", shape.spread, [0.0, WIDEST]),
             dial("Skin", shape.skin, [0.0, 1.0]),
             dial("Scalloped", shape.hollow, [0.0, 1.0]),
             dial("Thickness", shape.thick, [0.01, 0.4]),
             dial("Slant", shape.slant, [-1.0, 1.0]),
-            dial(&count("joint", shape.bones), shape.bones as f32, [1.0, MOST_BONES as f32]),
+            dial(
+                &count("joint", shape.bones),
+                shape.bones as f32,
+                [1.0, MOST_BONES as f32],
+            ),
         ]
     }
 
@@ -645,7 +726,12 @@ impl Studio {
             _ => shape.bones = (value.round() as usize).clamp(1, MOST_BONES),
         };
         turn(&mut self.fan_shape);
-        self.tune_fan(|plan, _, _| turn(&mut plan.shape));
+        self.tune_fan(|plan| {
+            let mut shape = plan.shape;
+            turn(&mut shape);
+            plan.recount(shape.rays);
+            plan.shape = shape;
+        });
     }
 
     /// The skin between limbs that a ray hits first.
@@ -659,9 +745,9 @@ impl Studio {
         let twin = self.other(name);
         let is_it = |web: &&WebPanel| *web.web == *name || twin.as_deref() == Some(&*web.web);
         let edge = self.flesh.webs().iter().filter(is_it).flat_map(|web| {
-            (0..=6).map(|i| i as f32 / 6.0).flat_map(|t| {
-                [[t, 1.0], [0.5, t]].map(|[u, v]| web.panel.point(u, v))
-            })
+            (0..=6)
+                .map(|i| i as f32 / 6.0)
+                .flat_map(|t| [[t, 1.0], [0.5, t]].map(|[u, v]| web.panel.point(u, v)))
         });
         edge.collect()
     }
@@ -780,6 +866,19 @@ impl Plan {
         };
     }
 
+    /// Adds or takes away rays in the middle, so that a thumb stays one.
+    fn recount(&mut self, rays: usize) {
+        let had = self.shape.rays;
+        self.shape.rays = rays;
+        self.nudges.resize(had, STILL);
+        while self.nudges.len() < rays {
+            self.nudges.insert(self.nudges.len() / 2, STILL);
+        }
+        while self.nudges.len() > rays {
+            self.nudges.remove(self.nudges.len() / 2);
+        }
+    }
+
     /// Where a ray is from one side to the other, from -0.5 to 0.5.
     fn across(&self, i: usize) -> f32 {
         match self.shape.rays {
@@ -842,7 +941,9 @@ impl Plan {
             1.5 * self.seat.thick
         };
         let root = (shape.root * self.length).min(most);
-        let base = (shape.thick * self.length).min(0.6 * self.seat.thick).max(0.001);
+        let base = (shape.thick * self.length)
+            .min(0.6 * self.seat.thick)
+            .max(0.001);
         let rays = (0..shape.rays).map(|i| {
             let (way, length) = self.way(i, is_across);
             let start = center + across * (self.across(i) * root);
@@ -897,11 +998,25 @@ impl Plan {
         (host.0, host.1, start)
     }
 
+    /// How thick the bones are where they start.
+    fn base(&self) -> f32 {
+        let most = match self.seat.toward {
+            Some(_) => 0.6,
+            // Two toes fill the end of a leg.
+            None => (1.7 / self.shape.rays as f32).clamp(0.6, 0.9),
+        };
+        let base = self.shape.thick * self.length;
+        base.min(most * self.seat.thick).max(0.001)
+    }
+
     fn skin(&self) -> Option<FanSkin> {
         let shape = self.shape;
+        let thin = (0.012 * self.length).clamp(0.0008, 0.05);
+        let meat = (MEAT * self.base()).max(thin);
+        let far = ((shape.skin - PALM) / (0.8 - PALM)).clamp(0.0, 1.0);
         (shape.skin > 0.0 && shape.rays > 1).then(|| FanSkin {
             reach: shape.skin,
-            thickness: (0.012 * self.length).clamp(0.0008, 0.05),
+            thickness: meat + (thin - meat) * far,
             hollow: shape.hollow,
         })
     }
@@ -928,7 +1043,9 @@ fn twins(body: &Armature, rays: &[Ray]) -> Option<Vec<Ray>> {
         };
         let (here, there) = (place(ray)?, place(&twin)?);
         let points = ray.points.iter();
-        twin.points = points.map(|(p, r)| (there + mirrored(p - here), *r)).collect();
+        twin.points = points
+            .map(|(p, r)| (there + mirrored(p - here), *r))
+            .collect();
         Some(twin)
     });
     twins.collect()
@@ -981,7 +1098,9 @@ fn names(body: &Armature, plan: &Plan, halves: Halves, old: &[FanNames; 2]) -> [
         },
     };
     let list = |kind: &str, count: usize| -> Vec<String> {
-        let mut stems = (1..).map(|i| format!("{kind}{i}")).filter(|name| is_free(name));
+        let mut stems = (1..)
+            .map(|i| format!("{kind}{i}"))
+            .filter(|name| is_free(name));
         let mut names: Vec<String> = Vec::new();
         for i in 0..count {
             let name = match (halves, side(i, count)) {
@@ -999,7 +1118,11 @@ fn names(body: &Armature, plan: &Plan, halves: Halves, old: &[FanNames; 2]) -> [
     };
     let first = |own: Vec<String>, old: &[String]| {
         // Only as long as they still say what goes with what.
-        if own.len() == old.len() { old.to_vec() } else { own }
+        if own.len() == old.len() {
+            old.to_vec()
+        } else {
+            own
+        }
     };
     let count = plan.shape.rays;
     let webs = if plan.skin().is_some() { count - 1 } else { 0 };
@@ -1144,9 +1267,8 @@ impl Made {
             && skin.all(|name| match (web(made, name), web(body, name)) {
                 (Some((a, on_a)), Some((b, on_b))) => {
                     let mut ends = on_a.iter().zip(&on_b);
-                    let is_same = |(a, b): (&Spot, &Spot)| {
-                        a.home == b.home && is_near(a.along, b.along)
-                    };
+                    let is_same =
+                        |(a, b): (&Spot, &Spot)| a.home == b.home && is_near(a.along, b.along);
                     is_near(a, b) && ends.all(is_same)
                 }
                 _ => false,

@@ -20,6 +20,6 @@ pub use renderer::{
 };
 pub use snapshot::snapshot;
 pub use studio::{
-    CornerDot, Gizmo, Grip, Handle, HungBeat, HungString, Knot, Part, Strung, Studio, Tied,
+    CornerDot, FanKind, Gizmo, Grip, Handle, HungBeat, HungString, Knot, Part, Strung, Studio, Tied,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tool};

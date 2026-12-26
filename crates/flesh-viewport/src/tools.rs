@@ -16,6 +16,8 @@ pub enum Tool {
     Shape,
     /// Pulls new limbs out of the body.
     Grow,
+    /// Pulls hands, paws, hoofs, fins and wings out of the body.
+    Fan,
     /// Puts muscles on limbs.
     Muscle,
     /// Makes the whole creature bonier or plumper.
@@ -56,13 +58,14 @@ pub enum Markers {
 }
 
 impl Tool {
-    /// In the order of the bar. The number keys go by this too.
-    pub const ALL: [Self; 12] = [
+    /// In the order of the bar.
+    pub const ALL: [Self; 13] = [
         Self::Select,
         Self::Pose,
         Self::Stretch,
         Self::Shape,
         Self::Grow,
+        Self::Fan,
         Self::Muscle,
         Self::Fat,
         Self::Plate,
@@ -74,11 +77,21 @@ impl Tool {
 
     /// The key that picks it.
     pub fn key(self) -> char {
-        match Self::ALL.iter().position(|tool| *tool == self) {
+        match self {
+            Self::Select => '1',
+            Self::Pose => '2',
+            Self::Stretch => '3',
+            Self::Shape => '4',
+            Self::Grow => '5',
+            Self::Muscle => '6',
+            Self::Fat => '7',
+            Self::Plate => '8',
+            Self::String => '9',
             // On the keyboard, 0 comes after 9.
-            Some(place @ 0..10) => char::from(b"1234567890"[place]),
-            _ if self == Self::Cut => 'X',
-            _ => 'F',
+            Self::Scar => '0',
+            Self::Cut => 'X',
+            Self::Fuse => 'F',
+            Self::Fan => 'H',
         }
     }
 
@@ -164,6 +177,30 @@ impl Tool {
                         ],
                         &[[12.0, 15.0], [12.0, 3.0]],
                         &[[8.0, 7.0], [12.0, 3.0], [16.0, 7.0]],
+                    ],
+                    dots: &[],
+                },
+            },
+            Self::Fan => Card {
+                label: "Hand, fin",
+                hint: "Drag out of the body for a whole hand, or a fin. Scroll while you pull \
+                       for more or fewer bones. Then pull one bone aside for a thumb, or the \
+                       skin out for more web.",
+                icon: Icon {
+                    lines: &[
+                        &[[12.0, 21.0], [2.5, 11.0]],
+                        &[[12.0, 21.0], [7.0, 4.5]],
+                        &[[12.0, 21.0], [17.0, 4.5]],
+                        &[[12.0, 21.0], [21.5, 11.0]],
+                        &[
+                            [2.5, 11.0],
+                            [6.5, 9.5],
+                            [7.0, 4.5],
+                            [12.0, 7.5],
+                            [17.0, 4.5],
+                            [17.5, 9.5],
+                            [21.5, 11.0],
+                        ],
                     ],
                     dots: &[],
                 },
@@ -305,7 +342,9 @@ impl Tool {
             Self::Pose | Self::String | Self::Muscle => Markers::Rings,
             Self::Select | Self::Stretch | Self::Cut => Markers::Squares,
             Self::Grow => Markers::Pluses,
-            Self::Shape | Self::Fat | Self::Plate | Self::Scar | Self::Fuse => Markers::None,
+            Self::Shape | Self::Fan | Self::Fat | Self::Plate | Self::Scar | Self::Fuse => {
+                Markers::None
+            }
         }
     }
 }

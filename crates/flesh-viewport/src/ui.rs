@@ -10,7 +10,7 @@ use egui::{
     Layout, Margin, Order, Pos2, RichText, Sense, Slider, Stroke, Ui, Vec2, pos2, vec2,
 };
 use flesh_creature::Clay;
-use flesh_viewport::{Dial, Grip, Icon, Studio, Tool};
+use flesh_viewport::{Dial, FanKind, Grip, Icon, Studio, Tool};
 
 use crate::shelf;
 
@@ -117,6 +117,8 @@ pub struct Desk<'a> {
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
     pub brush: f32,
+    /// What the next fan is.
+    pub fan: FanKind,
     pub dials: Vec<Dial>,
     pub sliders: Vec<Dial>,
     pub notices: &'a [String],
@@ -191,6 +193,7 @@ pub enum Action {
     Brush(f32),
     DrawRibs(bool),
     StretchSkin(bool),
+    Fan(FanKind),
     Dial(usize, f32),
     Slider(String, f32),
 }
@@ -678,7 +681,7 @@ fn mirror_switch(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
 }
 
 fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 46.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 43.0), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::RadioButton, true, is_picked, label)
     });
@@ -843,6 +846,15 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         Tool::Shape => {
             let hint = "Only the place you pull changes. Try a broad chest and a narrow waist.";
             ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Fan => {
+            for kind in FanKind::ALL {
+                let choice = ui.selectable_label(desk.fan == kind, kind.label());
+                let more = "What your next drag pulls out. Click one on the creature to tune that.";
+                if choice.on_hover_text(more).clicked() {
+                    actions.push(Action::Fan(kind));
+                }
+            }
         }
         Tool::Muscle => {
             let hint = "A click puts on a muscle of a middling size.";
