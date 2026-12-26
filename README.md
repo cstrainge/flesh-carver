@@ -195,6 +195,24 @@ cargo run --release -p flesh-viewport -- --shot arm.png --yaw 200
 
 On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
+
+## Take it to Blender or a game engine
+
+**Export** writes the monster at rest as an `.fbx`: quads that loop around every limb, the
+skeleton with its weights, and two lighter versions for when it is far away. All versions
+share their loops. The lighter ones are hidden when you open the file in Blender. An `.obj`
+has the quads alone. Without the window:
+
+```sh
+cargo run --release -p flesh-viewport -- monster.flesh --export monster.fbx
+```
+
+Plates that came through the skin are pieces of their own. Scars, UVs, textures and the way
+muscles bulge are not exported yet. How it works is in
+[`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
+
+![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
+
 ## Crates
 
 - `flesh-syntax`: reads `.flesh` files and saves edits back. `GRAMMAR.md` describes

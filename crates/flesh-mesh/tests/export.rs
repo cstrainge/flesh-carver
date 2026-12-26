@@ -1,0 +1,123 @@
+use std::{collections::HashMap, io::Cursor};
+
+use flesh_kernel::{Armature, Bone, Joint, JointId, Vec3};
+use flesh_mesh::{Model, write_fbx, write_obj};
+
+/// A body with two arms, one of which ends in two claws.
+fn creature() -> Armature {
+    let joint = |x, y, z, radius| Joint::new(Vec3::new(x, y, z), radius, 0.03);
+    let mut body = Armature::new("hips", joint(0.0, 0.0, 0.0, 0.14));
+    let grow = |body: &mut Armature, from: JointId, name: &str, joint| {
+        body.grow(from, name.to_owned(), joint, Bone::default())
+    };
+    let chest = grow(
+        &mut body,
+        Armature::ROOT,
+        "chest",
+        joint(0.0, 0.5, 0.0, 0.15),
+    );
+    for (side, x) in [("left", 1.0), ("right", -1.0)] {
+        let elbow = joint(0.4 * x, 0.45, 0.0, 0.06);
+        let elbow = grow(&mut body, chest, &format!("elbow_{side}"), elbow);
+        let hand = joint(0.6 * x, 0.2, 0.1, 0.04);
+        let hand = grow(&mut body, elbow, &format!("hand_{side}"), hand);
+        if x > 0.0 {
+            for (claw, z) in [("front", 0.2), ("back", 0.02)] {
+                grow(&mut body, hand, claw, joint(0.68, 0.06, z, 0.003));
+            }
+        }
+    }
+    body
+}
+
+fn model() -> Model {
+    let armature = creature();
+    Model::new("creature", &armature, &armature.compile().unwrap()).unwrap()
+}
+
+#[test]
+fn every_version_is_closed_and_all_quads_face_out() {
+    let armature = creature();
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    assert_eq!(model.notices, [""; 0]);
+    let sizes = model.sizes();
+    assert_eq!([sizes[1] * 4, sizes[2] * 16], [sizes[0]; 2]);
+    for (version, shape) in model.pieces[0].versions.iter().enumerate() {
+        let mesh = &shape.mesh;
+        let mut sides = HashMap::new();
+        let mut edges = vec![0; mesh.points.len()];
+        for quad in &mesh.quads {
+            for k in 0..4 {
+                *sides.entry((quad[k], quad[(k + 1) % 4])).or_insert(0) += 1;
+                edges[quad[k] as usize] += 1;
+            }
+            let [a, b, c, d] = quad.map(|i| mesh.points[i as usize]);
+            let out: Vec3 = quad.iter().map(|i| shape.normals[*i as usize]).sum();
+            assert!((c - a).cross(d - b).dot(out) > 0.0, "a folded quad at {a}");
+        }
+        for ((a, b), count) in &sides {
+            assert_eq!((*count, sides.get(&(*b, *a))), (1, Some(&1)));
+        }
+        // A sphere, however many limbs it has.
+        let round = mesh.points.len() + mesh.quads.len() - sides.len() / 2;
+        assert_eq!(round, 2);
+        // Four edges meet nearly everywhere, and the same few places in all versions.
+        let poles = edges.iter().filter(|count| **count != 4).count();
+        assert!(poles < 40, "{poles} poles in version {version}");
+        for p in &mesh.points {
+            assert!(field.whole_skin(*p).abs() < 1e-3);
+        }
+    }
+}
+
+#[test]
+fn claws_stay_sharp() {
+    let model = model();
+    let points = &model.pieces[0].versions[0].mesh.points;
+    for z in [0.2, 0.02] {
+        let tip = Vec3::new(0.68, 0.06, z);
+        let nearest = points.iter().map(|p| p.distance(tip)).fold(1.0, f32::min);
+        assert!(nearest < 0.004, "{nearest} m short");
+    }
+}
+
+#[test]
+fn joints_move_the_flesh_beyond_them() {
+    let model = model();
+    let joint = |name: &str| {
+        model
+            .joints
+            .iter()
+            .position(|joint| joint.name == name)
+            .unwrap()
+    };
+    assert_eq!(
+        model.joints[joint("hand_left")].parent,
+        Some(joint("elbow_left"))
+    );
+    let shape = &model.pieces[0].versions[0];
+    let mover = |p: Vec3| {
+        let points = shape.mesh.points.iter().zip(&shape.weights);
+        let nearest = points.min_by(|a, b| a.0.distance(p).total_cmp(&b.0.distance(p)));
+        let shares = nearest.unwrap().1;
+        assert!((shares.iter().map(|share| share.1).sum::<f32>() - 1.0).abs() < 1e-4);
+        shares.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0
+    };
+    assert_eq!(mover(Vec3::new(0.5, 0.32, 0.05)), joint("elbow_left"));
+    assert_eq!(mover(Vec3::new(-0.5, 0.32, 0.05)), joint("elbow_right"));
+    assert_eq!(mover(Vec3::new(0.0, 0.25, 0.2)), joint("hips"));
+}
+
+#[test]
+fn files_hold_the_quads() {
+    let model = model();
+    let mut obj = Vec::new();
+    write_obj(&model, 2, &mut obj).unwrap();
+    let obj = String::from_utf8(obj).unwrap();
+    let faces = obj.lines().filter(|line| line.starts_with("f "));
+    assert_eq!(faces.count(), model.sizes()[2]);
+    let mut fbx = Cursor::new(Vec::new());
+    write_fbx(&model, &mut fbx).unwrap();
+    assert!(fbx.get_ref().starts_with(b"Kaydara FBX Binary"));
+}
