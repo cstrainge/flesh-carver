@@ -127,6 +127,10 @@ pub struct Desk<'a> {
     pub gizmo: Option<Handles>,
     /// The edges of all parts that are selected together, or one point for a joint.
     pub marks: Vec<Vec<[f32; 2]>>,
+    /// Whether two plates are selected that could be one.
+    pub can_join: bool,
+    /// Where a plate is about to be cut in two.
+    pub cut: Option<[[f32; 2]; 2]>,
     /// The corners of the box that is being dragged.
     pub frame: Option<[[f32; 2]; 2]>,
     /// Whether the plate tool draws ribs.
@@ -180,6 +184,8 @@ pub enum Action {
     Mirror(bool),
     /// Makes a twin of what is selected.
     CopyAcross,
+    /// Makes one plate of the two that are selected.
+    Join,
     ResetView,
     Play,
     Relax,
@@ -371,6 +377,11 @@ fn marks(ui: &Ui, desk: &Desk<'_>) {
                     painter.line(edge.iter().map(|at| place(*at)).collect(), stroke);
                 }
             }
+        }
+    }
+    if let Some(cut) = desk.cut {
+        for (width, color) in [(6.0, PANEL), (3.0, ALARM)] {
+            painter.line_segment(cut.map(place), Stroke::new(width, color));
         }
     }
     if let Some([from, to]) = desk.frame {
@@ -805,6 +816,14 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 count => format!("{count} parts. Drag one and they all go. Delete takes them out."),
             };
             ui.label(RichText::new(hint).color(DIM));
+            if desk.can_join
+                && ui
+                    .button("Join")
+                    .on_hover_text("Make one plate of these two")
+                    .clicked()
+            {
+                actions.push(Action::Join);
+            }
         }
         Tool::Select | Tool::Stretch | Tool::Grow => {
             match desk.thickness {

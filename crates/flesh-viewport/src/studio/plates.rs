@@ -412,10 +412,18 @@ impl Studio {
     }
 
     /// Puts a new plate in the body under a name of its own.
-    fn add_plate(&mut self, mut plate: Plate) -> Option<Arc<str>> {
+    fn add_plate(&mut self, plate: Plate) -> Option<Arc<str>> {
+        if let Some(document) = &mut self.document {
+            document.cancel();
+        }
+        self.add_plate_too(plate)
+    }
+
+    /// The same, on top of what the drag that goes on did to the creature's file.
+    pub(super) fn add_plate_too(&mut self, mut plate: Plate) -> Option<Arc<str>> {
         let (called, twin) = self.plate_and_twin(&plate);
         if let Some(document) = &mut self.document {
-            let name = document.add_plate(&plate, called)?;
+            let name = document.also(|document| document.add_plate(&plate, called))?;
             if let Some(twin) = twin {
                 document.also(|document| document.add_plate(&twin, Called::TwinOf(&name)));
             }

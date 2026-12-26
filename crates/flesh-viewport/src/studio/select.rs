@@ -83,6 +83,8 @@ pub(super) struct SelectGrab {
     grip: Option<Grip>,
     /// Where a corner that is about to go is held.
     doomed: Option<[f32; 2]>,
+    /// The parts that letting go cuts the plate into, and from where to where.
+    halves: Option<([Plate; 2], [Vec3; 2])>,
 }
 
 enum Work {
@@ -107,6 +109,8 @@ enum Work {
         is_new: bool,
         /// Where the corners next to it are.
         neighbors: [[f32; 2]; 2],
+        /// The other corners of the rim, to cut the plate in two.
+        across: Vec<(usize, [f32; 2])>,
         reach: f32,
     },
     Hole {
@@ -503,6 +507,13 @@ impl Studio {
                     index: index + usize::from(is_new),
                     is_new,
                     neighbors: [last, next].map(|i| camera.locate(corners[i])),
+                    across: if index < plate.rim().len() && !plate.is_rod {
+                        let rest =
+                            (0..plate.rim().len()).filter(|i| ![last, index, next].contains(i));
+                        rest.map(|i| (i, camera.locate(corners[i]))).collect()
+                    } else {
+                        Vec::new()
+                    },
                     reach,
                 }
             }
@@ -524,6 +535,7 @@ impl Studio {
                 grip => grip,
             },
             doomed: None,
+            halves: None,
             pattern,
             before: self.body(),
         });
@@ -589,9 +601,31 @@ impl Studio {
                 index,
                 is_new,
                 neighbors,
+                across,
                 reach,
             } => {
                 let is_on = |other: &[f32; 2]| length(minus(at, *other)) < 0.7 * *reach;
+                grab.halves = None;
+                if let Some((to, _)) = across.iter().find(|(_, corner)| is_on(corner)) {
+                    let mut to = *to;
+                    if *is_new {
+                        let held = plus(grab.from, grab.hold);
+                        let hit = skin.raycast(camera.eye(), camera.ray(held[0], held[1]))?;
+                        pattern.add_corner(skin, *index, skin.at_rest(hit));
+                        to += usize::from(to >= *index);
+                    }
+                    let ends = [*index, to].map(|i| pattern.corner(skin, i));
+                    if let Some(halves) = pattern.split(*index, to)
+                        && let [Some(from), Some(to)] = ends
+                    {
+                        let [one, other] = halves.map(|half| self.seated(&half));
+                        let ends = [from, to].map(|end| skin.in_pose(end));
+                        grab.halves = Some(([one?, other?], ends));
+                        grab.doomed = None;
+                        pattern = grab.pattern.clone();
+                        return self.reseated(old, &pattern, skin);
+                    }
+                }
                 let is_dropped = neighbors.iter().any(is_on);
                 grab.doomed = None;
                 // A new corner that ends up on another one was never there.
@@ -620,8 +654,13 @@ impl Studio {
                 }
             }
         }
+        self.reseated(old, &pattern, skin)
+    }
+
+    /// The plate with the place and the outline of a pattern. What the pattern does not
+    /// know may have changed since.
+    fn reseated(&self, old: &Plate, pattern: &Pattern, skin: &Field) -> Option<Plate> {
         let laid = pattern.laid(&self.armature, skin)?;
-        // What the pattern does not know may have changed since.
         Some(Plate {
             home: laid.home,
             along: laid.along,
@@ -632,9 +671,19 @@ impl Studio {
         })
     }
 
+    /// Where letting go cuts the plate in hand in two.
+    pub fn cut_in_hand(&self) -> Option<[Vec3; 2]> {
+        let (_, ends) = self.select_grab.as_ref()?.halves.as_ref()?;
+        Some(*ends)
+    }
+
     /// Lets go. The whole drag is one step to undo.
     pub fn select_release(&mut self) {
-        if let Some(grab) = self.select_grab.take() {
+        if let Some(mut grab) = self.select_grab.take() {
+            if let Some((halves, _)) = grab.halves.take() {
+                self.split_plate(grab.before, halves);
+                return;
+            }
             if matches!(grab.work, Work::Push { .. }) {
                 self.close_skin(&grab.before, &grab.name);
             }
