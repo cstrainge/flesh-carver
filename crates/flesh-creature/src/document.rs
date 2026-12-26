@@ -13,6 +13,10 @@ use std::{error::Error, fmt, fs, io};
 /// Dragged joints land this close to the pointer, in meters.
 const TOLERANCE: f32 = 2e-4;
 
+mod across;
+
+pub use across::lone;
+
 /// A creature open for editing, and the file it is saved in.
 ///
 /// Edits only ever go into the creature's own file. Moving a part that it
