@@ -1,4 +1,4 @@
-use flesh_creature::{Document, SaveError, Shoot};
+use flesh_creature::{Called, Document, SaveError, Shoot};
 use flesh_kernel::{Beat, Bulge, Lesson, Plate, Shift, Strap, Tie, Vec3};
 use std::fs;
 use std::path::PathBuf;
@@ -225,6 +225,7 @@ fn shoot<'a>(
         tip,
         radii: [0.06, 0.05],
         softness: 0.03,
+        called: Called::Alone,
     }
 }
 
@@ -410,7 +411,7 @@ fn plates_load_react_and_change_one_line() {
         along: 0.25,
         ..deeper
     };
-    let name = base.add_plate(&new).unwrap();
+    let name = base.add_plate(&new, Called::Alone).unwrap();
     assert_eq!(name, "plate1");
     let added = plate(&base, &name).unwrap();
     assert_eq!(added.home, new.home);
@@ -447,7 +448,7 @@ fn cutting_a_limb_takes_its_plates() {
     let (mut base, _) = open("plate_cut", &[("base.flesh", PLATED)]);
     let mut high = plate(&base, "shield").unwrap();
     high.home = "spine.1.3".into();
-    let high = base.add_plate(&high).unwrap();
+    let high = base.add_plate(&high, Called::Alone).unwrap();
     base.release().unwrap();
     assert!(base.delete("spine.2"));
     assert!(plate(&base, &high).is_none());
@@ -467,7 +468,7 @@ fn string(document: &Document, name: &str) -> Option<Tie> {
 fn strings_are_saved_and_go_with_what_they_hang_on() {
     let (mut base, path) = open("strings", &[("base.flesh", PLATED)]);
     let shield = plate(&base, "shield").unwrap();
-    let second = base.add_plate(&shield).unwrap();
+    let second = base.add_plate(&shield, Called::Alone).unwrap();
     base.release().unwrap();
     let plain = fs::read_to_string(&path).unwrap();
     let mut tie = Tie {
@@ -478,13 +479,13 @@ fn strings_are_saved_and_go_with_what_they_hang_on() {
         pull: 0.7,
         lesson: None,
     };
-    let first = base.add_tie(&tie, None).unwrap();
+    let first = base.add_tie(&tie, None, Called::Alone).unwrap();
     base.release().unwrap();
     assert_eq!(first, "string1");
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("from = spine.points[2]"), "{text}");
     // The same two again, or in a circle, would make no sense.
-    assert!(base.add_tie(&tie, None).is_none());
+    assert!(base.add_tie(&tie, None, Called::Alone).is_none());
     base.cancel();
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
 
@@ -512,7 +513,7 @@ fn strings_are_saved_and_go_with_what_they_hang_on() {
     // From a plate to a plate. Taking the one in the middle out takes both.
     tie.from = "shield".into();
     tie.to = vec![second.as_str().into()];
-    let pair = base.add_tie(&tie, None).unwrap();
+    let pair = base.add_tie(&tie, None, Called::Alone).unwrap();
     base.release().unwrap();
     assert!(base.delete_plate("shield"));
     base.release().unwrap();
@@ -543,7 +544,7 @@ fn a_string_with_a_loose_end_is_left_out() {
 fn a_bunch_breathes_until_its_last_rib_is_gone() {
     let (mut base, path) = open("breath", &[("base.flesh", PLATED)]);
     let shield = plate(&base, "shield").unwrap();
-    let second = base.add_plate(&shield).unwrap();
+    let second = base.add_plate(&shield, Called::Alone).unwrap();
     base.release().unwrap();
     let mut beat = Beat {
         name: "beat1".into(),
@@ -558,7 +559,7 @@ fn a_bunch_breathes_until_its_last_rib_is_gone() {
         lesson: None,
         ripple: 0.2,
     };
-    let name = base.add_tie(&tie, Some(&beat)).unwrap();
+    let name = base.add_tie(&tie, Some(&beat), Called::Alone).unwrap();
     base.release().unwrap();
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains(&format!("= [shield, {second}]")), "{text}");
@@ -626,7 +627,7 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
         .enumerate()
     {
         let strap = Strap::between("new", &flesh, [on(a), on(b)]).unwrap();
-        let name = arm.add_strap(&strap).unwrap();
+        let name = arm.add_strap(&strap, Called::Alone).unwrap();
         assert_eq!(name, format!("muscle{}", i + 1));
         arm.release().unwrap();
         let mut wanted = arm.build().armature.unwrap();

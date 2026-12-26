@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use flesh_creature::{Document, SaveError};
+use flesh_creature::{Called, Document, SaveError};
 use flesh_kernel::{Plate, PosedPlate, Scar, Strand, Vec3};
 
 use super::{Body, Change, Studio};
@@ -70,6 +70,28 @@ impl Studio {
         true
     }
 
+    pub fn draws_ribs(&self) -> bool {
+        self.draws_ribs
+    }
+
+    /// Whether to draw ribs from now on, or plates. Lets go of the plate picked last,
+    /// which this does not change.
+    pub fn draw_ribs(&mut self, ribs: bool) {
+        self.draws_ribs = ribs;
+        self.picked = None;
+    }
+
+    /// The edge that the plate being drawn would get if it was let go now. Empty if it
+    /// would be a rib.
+    pub fn plate_edge(&self) -> &[Vec3] {
+        match self.plate_grab.as_ref().map(|grab| &grab.work) {
+            Some(Work::Draw { stroke, .. }) if !self.draws_ribs => {
+                Plate::edge(&self.flesh, stroke).unwrap_or_default()
+            }
+            _ => &[],
+        }
+    }
+
     /// Whether a new plate is being drawn. Its line needs every point of the way.
     pub fn is_drawing_plate(&self) -> bool {
         let grab = self.plate_grab.as_ref();
@@ -93,6 +115,7 @@ impl Studio {
                     stroke.push(hit);
                     line.push(&self.flesh, hit);
                     self.sketch = Some(line.strand(&self.flesh));
+                    self.reflect(std::slice::from_ref(line));
                     self.settle();
                 }
             }
@@ -109,8 +132,7 @@ impl Studio {
         self.plate_grab = Some(grab);
     }
 
-    /// Lets go of a plate, or makes one of what was drawn: a plate of a loop and a rod
-    /// of a line. Saves the creature if it has a file. The change stands even if that
+    /// Lets go of a plate, or makes one of what was drawn. A line makes a rib. Saves the creature if it has a file. The change stands even if that
     /// fails.
     pub fn plate_release(&mut self) -> Result<(), SaveError> {
         let Some(grab) = self.plate_grab.take() else {
@@ -118,8 +140,13 @@ impl Studio {
         };
         if let Work::Draw { stroke, .. } = &grab.work {
             self.sketch = None;
-            let added =
-                Plate::drawn("new", &self.flesh, stroke).and_then(|plate| self.add_plate(plate));
+            self.reflection.clear();
+            let plate = if self.draws_ribs {
+                Plate::rod("new", &self.flesh, stroke)
+            } else {
+                Plate::drawn("new", &self.flesh, stroke)
+            };
+            let added = plate.and_then(|plate| self.add_plate(plate));
             self.repose();
             if added.is_none() {
                 return Ok(());
@@ -145,15 +172,22 @@ impl Studio {
             return Ok(false);
         }
         let before = self.body();
+        let twin = self.other(name);
         let mut saved = Ok(());
         if let Some(document) = &mut self.document {
             if !document.delete_plate(name) {
                 document.cancel();
                 return Ok(false);
             }
+            if let Some(twin) = &twin {
+                document.also(|document| document.delete_plate(twin));
+            }
             saved = document.release();
         }
         self.armature.remove_plate(name);
+        if let Some(twin) = &twin {
+            self.armature.remove_plate(twin);
+        }
         let change = Change::Bones(before, self.pose.clone(), self.strokes.clone());
         self.changes.push((self.strokes.len(), change));
         self.undone.clear();
@@ -192,8 +226,17 @@ impl Studio {
         nearest.map(|(_, name)| name.clone())
     }
 
-    /// A few points along the edge of a plate.
+    /// A few points along the edge of a plate, and of the one that a cut takes out with
+    /// it on the other side.
     pub fn plate_outline(&self, name: &str) -> Vec<Vec3> {
+        let twin = self.other(name);
+        let twin = twin.map(|twin| self.edge_of(&twin));
+        let mut points = self.edge_of(name);
+        points.extend(twin.into_iter().flatten());
+        points
+    }
+
+    fn edge_of(&self, name: &str) -> Vec<Vec3> {
         let Some(plate) = self.flesh.plate(name) else {
             return Vec::new();
         };
@@ -257,16 +300,20 @@ impl Studio {
         self.sketch.as_ref()
     }
 
-    fn plate_named(&self, name: &str) -> Option<&Plate> {
+    pub(super) fn plate_named(&self, name: &str) -> Option<&Plate> {
         let mut plates = self.armature.plates().iter();
         plates.find(|plate| &*plate.name == name)
     }
 
     /// Brings the body up to date with a changed plate.
     fn set_plate(&mut self, plate: &Plate) {
+        let twin = self.twin_of_changed(plate);
         if let Some(document) = &mut self.document {
             if !document.set_plate(plate) {
                 return;
+            }
+            if let Some(twin) = twin {
+                document.also(|document| document.set_plate(&twin));
             }
             let Some(armature) = document.build().armature else {
                 return;
@@ -280,8 +327,12 @@ impl Studio {
 
     /// Puts a new plate in the body under a name of its own.
     fn add_plate(&mut self, mut plate: Plate) -> Option<Arc<str>> {
+        let (called, twin) = self.plate_and_twin(&plate);
         if let Some(document) = &mut self.document {
-            let name = document.add_plate(&plate)?;
+            let name = document.add_plate(&plate, called)?;
+            if let Some(twin) = twin {
+                document.also(|document| document.add_plate(&twin, Called::TwinOf(&name)));
+            }
             self.armature = document.build().armature?;
             return Some(name.into());
         }
@@ -317,6 +368,41 @@ mod tests {
         assert!(studio.plate_press(&camera, at(0)));
         (1..100).for_each(|i| studio.plate_drag(&camera, at(i)));
         studio.plate_release().unwrap();
+    }
+
+    #[test]
+    fn it_shows_what_letting_go_would_make() {
+        let (arm, joints) = clawed_arm();
+        let mut studio = Studio::new(arm, joints);
+        let camera = camera(&studio);
+        let eye = studio.flesh().bounding_sphere().0;
+        let [x, y] = camera.locate(eye);
+        let mut draw = |ribs: bool| {
+            studio.draw_ribs(ribs);
+            let mut press = None;
+            // The first spot around the middle of the picture that is on the body.
+            for i in 0..100 {
+                let at = [x, y - 0.3 + 0.006 * i as f32];
+                if studio.plate_near(&camera, at).is_none() && studio.plate_press(&camera, at) {
+                    press = Some(at);
+                    break;
+                }
+            }
+            let [x, y] = press.unwrap();
+            let mut filled = Vec::new();
+            for i in 1..=60 {
+                let (sin, cos) = (i as f32 * 0.08).sin_cos();
+                studio.plate_drag(&camera, [x + 0.03 * sin, y + 0.03 * (1.0 - cos)]);
+                filled.push(!studio.plate_edge().is_empty());
+            }
+            studio.plate_release().unwrap();
+            assert!(studio.plate_edge().is_empty());
+            (filled, studio.armature.plates().last().unwrap().is_rod)
+        };
+        let (filled, is_rod) = draw(false);
+        assert!(!filled[1] && filled[59] && !is_rod);
+        let (filled, is_rod) = draw(true);
+        assert!(!filled[59] && is_rod);
     }
 
     fn push(studio: &mut Studio, at: [f32; 2], by: f32) {

@@ -51,8 +51,12 @@ impl Creature {
         if let Some(armature) = body.armature {
             armature.compile()?;
         }
-        let studio =
+        let mut studio =
             Studio::open(document).ok_or_else(|| format!("{name} has nothing to draw yet"))?;
+        if is_new {
+            // Most monsters have two sides that match.
+            studio.set_mirror(true)?;
+        }
         Ok(Self {
             studio,
             path: Some(path.to_owned()),

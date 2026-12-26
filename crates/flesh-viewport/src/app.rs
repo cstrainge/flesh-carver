@@ -328,6 +328,8 @@ impl App {
         Desk {
             hearts: beats.collect(),
             dots: dots.collect(),
+            draws_ribs: self.studio.draws_ribs(),
+            sketch: self.studio.plate_edge().iter().map(pixels).collect(),
             strings: strings.collect(),
             tool: self.tool,
             name: self.name(),
@@ -339,6 +341,8 @@ impl App {
             can_undo: self.studio.can_undo(),
             can_redo: self.studio.can_redo(),
             show_bones: self.show_bones,
+            is_mirrored: self.studio.is_mirrored(),
+            can_mirror: self.studio.can_mirror(),
             can_play: self.studio.can_play(),
             is_playing: self.playing.is_some(),
             is_posed: self.studio.is_posed(),
@@ -384,6 +388,7 @@ impl App {
             Action::Undo => self.undo(false),
             Action::Redo => self.undo(true),
             Action::ShowBones(show) => self.show_bones = show,
+            Action::Mirror(on) => self.set_mirror(on),
             Action::ResetView => self.reset_view(),
             Action::Play => self.toggle_playing(),
             Action::Relax => {
@@ -408,6 +413,7 @@ impl App {
             }
             Action::LimbFollows(follows) => self.limb_follows = follows,
             Action::Brush(width) => self.studio.set_brush(width),
+            Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
             Action::Dial(index, value) => {
                 match self.tool {
                     Tool::String => self.studio.set_string_dial(index, value),
@@ -430,6 +436,20 @@ impl App {
         self.stop_playing();
         self.studio.rest_beats();
         self.changed = true;
+    }
+
+    fn set_mirror(&mut self, on: bool) {
+        if !self.studio.can_mirror() {
+            return self.say("The demo arm has only one side. Start a new monster to mirror.");
+        }
+        self.stop_playing();
+        let saved = self.studio.set_mirror(on);
+        self.report(saved);
+        self.say(if on {
+            "Mirror is on. New parts and changes go on both sides."
+        } else {
+            "Mirror is off. Each side is on its own."
+        });
     }
 
     fn finish_tuning(&mut self) {
@@ -644,7 +664,13 @@ impl App {
             return;
         }
         if let Some(string) = self.string_under_cursor() {
-            self.doomed = string.bead.into_iter().collect();
+            let twin = string.name.and_then(|name| self.studio.other_string(&name));
+            let twin = twin.and_then(|twin| {
+                let mut strings = self.studio.strings(&self.camera).into_iter();
+                strings.find(|string| string.name.as_ref() == Some(&twin))
+            });
+            let twin = twin.and_then(|string| string.bead);
+            self.doomed = string.bead.into_iter().chain(twin).collect();
             self.pointer = CursorIcon::Crosshair;
             return;
         }
@@ -684,7 +710,11 @@ impl App {
             return;
         }
         if let Some(strap) = self.strap_under_cursor() {
-            self.doomed = self.studio.strap_line(&strap);
+            let twin = self.studio.other_strap(&strap);
+            let both = [Some(strap), twin].into_iter().flatten();
+            self.doomed = both
+                .flat_map(|strap| self.studio.strap_line(&strap))
+                .collect();
             self.pointer = CursorIcon::Crosshair;
             return;
         }
@@ -1063,6 +1093,7 @@ impl App {
             }),
             _ if is_command => return,
             Key::Character("b" | "B") => self.show_bones = !self.show_bones,
+            Key::Character("m" | "M") => self.set_mirror(!self.studio.is_mirrored()),
             Key::Character("r" | "R") => self.reset_view(),
             Key::Character("p" | "P") => self.toggle_playing(),
             Key::Character(digit) => {

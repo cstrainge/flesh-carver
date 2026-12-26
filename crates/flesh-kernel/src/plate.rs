@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{f32::consts::PI, sync::Arc};
 
 use glam::{Mat3, Quat, Vec3};
 
@@ -54,6 +54,12 @@ pub struct Plate {
     pub swell: f32,
 }
 
+/// The end of a stroke meets its start when it comes this close, relative to its length.
+const MEETS: f32 = 0.04;
+/// How round a stroke must be to go around something, if its ends are near each other and
+/// if they are not. A circle has 1 and a line 0.
+const ROUND: [f32; 2] = [0.1, 0.4];
+
 impl Plate {
     /// As deep as a plate goes, and as far out.
     pub const DEPTHS: [f32; 2] = [-3.5, 1.5];
@@ -64,13 +70,60 @@ impl Plate {
         self.depth < BURIED
     }
 
-    /// A plate from a stroke on the surface of `flesh`, in any pose. A stroke that
-    /// ends near its start is the edge of a plate, and any other the path of a rod.
-    /// Returns `None` if it is too small to make anything of.
+    /// The part of a stroke on the surface of `flesh` that is the edge of a plate. The
+    /// end joins the start, wherever the stroke stopped, and what overshoots is left
+    /// out. Returns `None` if the stroke goes along rather than around something.
+    pub fn edge<'a>(flesh: &Field, stroke: &'a [Vec3]) -> Option<&'a [Vec3]> {
+        let n = stroke.len();
+        if n < 3 {
+            return None;
+        }
+        let length = length_of(stroke);
+        // Where the end comes closest to the start.
+        let part = (n / 4).max(1);
+        let ends = (0..part).flat_map(|i| (n - part..n).map(move |j| (i, j)));
+        let gap = |(i, j): (usize, usize)| stroke[i].distance(stroke[j]);
+        let (i, j) = ends.min_by(|a, b| gap(*a).total_cmp(&gap(*b)))?;
+        let edge = if gap((i, j)) < MEETS * length {
+            &stroke[i..=j]
+        } else {
+            stroke
+        };
+
+        let gap = edge[0].distance(edge[edge.len() - 1]);
+        let around = length_of(edge) + gap;
+        let middle = edge.iter().sum::<Vec3>() / edge.len() as f32;
+        // Seen from above, so that a rib around a round limb is no loop.
+        let next = edge.iter().cycle().skip(1);
+        let area = edge.iter().zip(next);
+        let area: Vec3 = area.map(|(a, b)| (*a - middle).cross(*b - middle)).sum();
+        let area = 0.5 * area.dot(flesh.normal(flesh.settle(middle))).abs();
+        let roundness = 4.0 * PI * area / (around * around).max(1e-12);
+        let [closed, open] = ROUND;
+        let least = if gap < 0.25 * around { closed } else { open };
+        (roundness > least).then_some(edge)
+    }
+
+    /// A plate from a stroke on the surface of `flesh`, in any pose, or a rod if the
+    /// stroke has no [`edge`](Self::edge). Returns `None` if it is too small to make
+    /// anything of.
     pub fn drawn(name: impl Into<Arc<str>>, flesh: &Field, stroke: &[Vec3]) -> Option<Self> {
-        let (first, last) = (*stroke.first()?, *stroke.last()?);
-        let length: f32 = stroke.windows(2).map(|s| s[0].distance(s[1])).sum();
-        let is_rod = first.distance(last) > 0.25 * length;
+        match Self::edge(flesh, stroke) {
+            Some(edge) => Self::along(name.into(), flesh, edge, false),
+            None => Self::rod(name, flesh, stroke),
+        }
+    }
+
+    /// A rod along a stroke, whatever its shape. Returns `None` if it is too small.
+    pub fn rod(name: impl Into<Arc<str>>, flesh: &Field, stroke: &[Vec3]) -> Option<Self> {
+        Self::along(name.into(), flesh, stroke, true)
+    }
+
+    fn along(name: Arc<str>, flesh: &Field, stroke: &[Vec3], is_rod: bool) -> Option<Self> {
+        if stroke.is_empty() {
+            return None;
+        }
+        let length = length_of(stroke);
         let middle = stroke.iter().sum::<Vec3>() / stroke.len() as f32;
         let weights = flesh.weights(flesh.settle(middle), 0.0);
         let (home, _) = weights.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
@@ -101,7 +154,7 @@ impl Plate {
             .map(|p| rest.inside(flesh.settle_at_rest(rest.outside(seat.inside(p)))))
             .collect();
         Some(Self {
-            name: name.into(),
+            name,
             home: home.name.clone(),
             along,
             outline,
@@ -264,6 +317,10 @@ impl Plate {
             None
         }
     }
+}
+
+fn length_of(stroke: &[Vec3]) -> f32 {
+    stroke.windows(2).map(|s| s[0].distance(s[1])).sum()
 }
 
 /// Drops corners that matter least until few enough are left.

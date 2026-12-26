@@ -289,6 +289,10 @@ impl Field {
         descend(p, |p| self.body_at_rest(p))
     }
 
+    pub(crate) fn normal(&self, p: Vec3) -> Vec3 {
+        gradient(p, |p| self.body(p)).normalize_or(Vec3::Y)
+    }
+
     pub(crate) fn normal_at_rest(&self, p: Vec3) -> Vec3 {
         gradient(p, |p| self.body_at_rest(p)).normalize_or(Vec3::Y)
     }

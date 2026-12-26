@@ -25,6 +25,7 @@ mod plate;
 mod reach;
 mod scar;
 mod section;
+mod side;
 mod strap;
 mod tie;
 
@@ -39,5 +40,6 @@ pub use plate::{Plate, PosedPlate};
 pub use reach::{Hinge, Joints};
 pub use scar::{Anchor, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;
+pub use side::{Side, mirrored, mirrored_turn, twin_name};
 pub use strap::{Bulge, Root, Strap};
 pub use tie::{Lesson, Shift, Tie};

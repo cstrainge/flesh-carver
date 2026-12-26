@@ -30,8 +30,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   on the way to leave a joint there and keep pulling.
 - **Muscle** bulks up a limb. Drag it outward for more and inward for less. Closing the
   joint beyond makes it bunch up.
-- **Plate** puts something hard in the body. Draw a loop for a plate of bone, or a line
-  for a rib. Then drag it down and it goes under the skin, which closes over it. Drag it
+- **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
+  the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag it down and it goes under the skin, which closes over it. Drag it
   up and it tears back out. *Swollen skin* sets how much the skin inflates around it.
 - **String** makes a plate move when something else does. Drag from a joint to a plate, or
   from one plate to another that it should go along with. Slide the bead for how much;
@@ -47,6 +47,13 @@ creature, and any part of it will do: you do not have to hit a joint.
   plate slides under them, and gouges ride the plate.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
   crossed out before you click.
+
+*Mirror*, under the tools, does everything on both sides at once: grow one arm and get
+two, draw one rib and get a pair. New monsters start with it on. What comes out of the
+middle, like a neck, stays there and stays single. Turn it off to change one side alone.
+The sides keep their differences when you turn it on again.
+
+![A monster that was only worked on from one side: its arms, horns, legs, muscles, scars and ribs are all in pairs](docs/mirror.png)
 
 ![A ball of clay, then with a neck and arms pulled out of it, then a long-armed creature with antlers and fingers](docs/growing.png)
 
@@ -85,6 +92,7 @@ Everything has a button. These are quicker:
 | `[` and `]` | Thinner or thicker, for the selected joint or the next scar |
 | `Space` while growing | Leave a joint and keep pulling |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
+| `M` | Turn mirroring on or off |
 | `P` | Play or stop |
 | `B`, `R` | Hide the bones, show the whole creature |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |

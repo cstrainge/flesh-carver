@@ -128,8 +128,8 @@ impl Tool {
             },
             Self::Plate => Card {
                 label: "Plate",
-                hint: "Draw a loop on the skin for a plate of bone, or a line for a rib. Then \
-                       drag it down to push it under the skin, or up to pull it out.",
+                hint: "Draw a shape on the skin, and it fills in with bone. Then drag it down \
+                       to push it under the skin, or up to pull it out.",
                 icon: Icon {
                     lines: &[
                         &[
@@ -177,8 +177,8 @@ impl Tool {
             },
             Self::Cut => Card {
                 label: "Cut",
-                hint: "Click a limb to chop it off, a plate or string to pull it out, or a scar \
-                       to wipe it away. Whatever is crossed out will go.",
+                hint: "Click a limb to chop it off, a muscle, plate or string to pull it out, \
+                       or a scar to wipe it away. Whatever is crossed out will go.",
                 icon: Icon {
                     lines: &[&[[6.0, 6.0], [21.0, 17.0]], &[[6.0, 18.0], [21.0, 7.0]]],
                     dots: &[[5.0, 5.0], [5.0, 19.0]],

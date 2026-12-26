@@ -3,7 +3,7 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec3};
 
 use crate::{
-    Beat, CrossSection, Field, Fold, Part, Plate, Strap, TaperedCapsule, Tie,
+    Beat, CrossSection, Field, Fold, Part, Plate, Side, Strap, TaperedCapsule, Tie,
     beat::Rhythm,
     capsule::square_front,
     plate::{Bed, Seat},
@@ -1177,8 +1177,11 @@ impl Armature {
         let away = plate.outline.iter().map(|p| p.distance(bed.middle));
         let place = Place {
             reach: away.fold(0.0, f32::max),
-            // A little off the middle is still the front.
-            is_left: (rest.turn * bed.frame * Vec3::Z).x < -LEFT,
+            is_left: match Side::of(&plate.name) {
+                Some(side) => side == Side::Left,
+                // A little off the middle is still the front.
+                None => (rest.turn * bed.frame * Vec3::Z).x < -LEFT,
+            },
             is_buried: plate.is_buried(),
             carrier: self.parent(bone).unwrap_or(0),
             middle: rest.outside(bed.middle),

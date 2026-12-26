@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use flesh_creature::{Document, SaveError};
+use flesh_creature::{Called, Document, SaveError};
 use flesh_kernel::{Bulge, Field, Strap, Vec3};
 
 use super::{Body, Change, Studio};
@@ -12,6 +12,8 @@ const MELTS: f32 = 0.05;
 const SHAKE: f32 = 0.004;
 /// As thick as the slider makes a muscle, relative to its length.
 const THICKEST: f32 = 0.25;
+/// As thin as a hand can pinch it, relative to its ends.
+const PINCH: f32 = 0.5;
 
 /// A place on a strung muscle that can be grabbed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,6 +76,8 @@ struct Hold {
 
 /// The name of a muscle that is not in the creature yet. No part can have one like it.
 const NEW: &str = "a new muscle";
+/// And for the other side of the body.
+const NEW_TWIN: &str = "its twin";
 
 impl Studio {
     /// Takes hold of a strung muscle here, by an end or by its flesh. With `on_joint` it
@@ -169,7 +173,12 @@ impl Studio {
                 // Off the body there is nothing to hold on to.
                 let strap = on(flesh).and_then(|to| Strap::between(NEW, flesh, [*from, to]));
                 self.armature.remove_strap(NEW);
+                self.armature.remove_strap(NEW_TWIN);
                 if let Some(strap) = strap {
+                    if let Some(mut twin) = self.twin_strap(&strap) {
+                        twin.name = NEW_TWIN.into();
+                        self.armature.add_strap(twin);
+                    }
                     self.armature.add_strap(strap);
                 }
                 self.repose();
@@ -238,8 +247,16 @@ impl Studio {
     /// Gives the muscle that was just strung a name of its own, in the file too.
     fn keep_new_strap(&mut self) -> Option<Arc<str>> {
         let mut strap = self.strap_named(NEW)?.clone();
+        let twin = self.strap_named(NEW_TWIN).cloned();
         if let Some(document) = &mut self.document {
-            let name = document.add_strap(&strap)?;
+            let called = match twin {
+                Some(_) => Called::On(strap.side(&self.armature)),
+                None => Called::Alone,
+            };
+            let name = document.add_strap(&strap, called)?;
+            if let Some(twin) = twin {
+                document.also(|document| document.add_strap(&twin, Called::TwinOf(&name)));
+            }
             self.armature = document.build().armature?;
             return Some(name.into());
         }
@@ -256,9 +273,14 @@ impl Studio {
     /// Puts the shape of the muscle in hand in the file.
     fn keep_strap(&mut self) -> Option<Arc<str>> {
         let strap = self.picked_strap()?.clone();
+        let twin = self.other(&strap.name);
+        let twin = twin.and_then(|twin| self.strap_named(&twin).cloned());
         if let Some(document) = &mut self.document {
             if !document.set_strap(&strap) {
                 return None;
+            }
+            if let Some(twin) = twin {
+                document.also(|document| document.set_strap(&twin));
             }
             self.armature = document.build().armature?;
         }
@@ -272,15 +294,22 @@ impl Studio {
             return Ok(false);
         }
         let before = self.body();
+        let twin = self.other(name);
         let mut saved = Ok(());
         if let Some(document) = &mut self.document {
             if !document.delete_strap(name) {
                 document.cancel();
                 return Ok(false);
             }
+            if let Some(twin) = &twin {
+                document.also(|document| document.delete_strap(twin));
+            }
             saved = document.release();
         }
         self.armature.remove_strap(name);
+        if let Some(twin) = &twin {
+            self.armature.remove_strap(twin);
+        }
         self.changes
             .push((self.strokes.len(), Change::Shape(before)));
         self.undone.clear();
@@ -292,6 +321,11 @@ impl Studio {
     pub fn strap_under(&self, origin: Vec3, ray: Vec3) -> Option<Arc<str>> {
         let hit = self.flesh.raycast(origin, ray)?;
         self.flesh.strap_at(hit).map(|(name, _)| name.into())
+    }
+
+    /// The one that goes along with it on the other side, if the mirror is on.
+    pub fn other_strap(&self, name: &str) -> Option<Arc<str>> {
+        self.other(name)
     }
 
     /// A few points along a strung muscle.
@@ -381,16 +415,46 @@ impl Studio {
         straps.find(|strap| &*strap.name == name)
     }
 
+    /// The one for the other side, if the mirror is on.
+    fn twin_strap(&self, strap: &Strap) -> Option<Strap> {
+        strap.twin(&self.armature).filter(|_| self.is_mirrored())
+    }
+
     fn picked_strap(&self) -> Option<&Strap> {
         self.strap_named(self.picked_strap.as_deref()?)
     }
 
     /// Shows a changed muscle on the body. It only goes in the file when it is let go.
     fn show_strap(&mut self, strap: &Strap) {
-        if let Some(old) = self.armature.strap_mut(&strap.name) {
-            *old = strap.clone();
+        let twin = self.twin_of_reshaped(strap);
+        for strap in twin.iter().chain([strap]) {
+            if let Some(old) = self.armature.strap_mut(&strap.name) {
+                *old = strap.clone();
+            }
         }
         self.repose();
+    }
+}
+
+impl Studio {
+    /// What becomes of the muscle on the other side when one changes into `strap`. It
+    /// looks the same, and only an end that moved here moves there.
+    fn twin_of_reshaped(&self, strap: &Strap) -> Option<Strap> {
+        let name = self.other(&strap.name)?;
+        let (old, twin) = (self.strap_named(&strap.name)?, self.strap_named(&name)?);
+        let mut ends = twin.ends.clone();
+        for ((end, old), new) in ends.iter_mut().zip(&old.ends).zip(&strap.ends) {
+            if new != old
+                && let Some(moved) = new.twin(&self.armature)
+            {
+                *end = moved;
+            }
+        }
+        Some(Strap {
+            name,
+            ends,
+            ..strap.clone()
+        })
     }
 }
 
@@ -415,17 +479,12 @@ impl Hold {
         let along = way * seen.length().max(0.4 * run.length());
 
         let across = facing.cross(way);
-        let axis = from_a.lerp(to_b, ((at - a) / (b - a).max(1e-4)).clamp(0.0, 1.0));
         let piece = flesh.strap(name).nth(next - 1)?;
         let [_, _, front] = piece.posed.frame();
-        // Seen from the side, out of the body is thicker. Seen from the front, away from
-        // the middle is.
+        // Away from the bone is thicker. Where it lies right in front of the bone, up is.
         let tilt = front.dot(across);
-        let side = (from - axis).dot(across);
-        let sign = if tilt.abs() > 0.35 {
+        let sign = if tilt.abs() > 0.08 {
             tilt
-        } else if side.abs() > 0.15 * piece.posed.radii()[0] {
-            side
         } else {
             across.dot(up)
         };
@@ -461,7 +520,7 @@ fn kneaded(strap: &Strap, at: f32, along: f32, out: f32) -> Strap {
     let bulge = strap.bulges[index];
     let to = Bulge {
         at: bulge.at + along,
-        radius: bulge.radius + out,
+        radius: (bulge.radius + out).max(PINCH * strap.thickness),
     };
     let before = index.checked_sub(1).map(|i| strap.bulges[i].at);
     let after = strap.bulges.get(index + 1).map(|next| next.at);
@@ -493,16 +552,19 @@ mod tests {
 
     /// Drags from a point to a point, both in the world.
     fn drag(studio: &mut Studio, from: Vec3, to: Vec3) -> Option<Strung> {
-        let camera = camera(studio);
+        drag_in(studio, &camera(studio), from, to)
+    }
+
+    fn drag_in(studio: &mut Studio, camera: &OrbitCamera, from: Vec3, to: Vec3) -> Option<Strung> {
         let [a, b] = [from, to].map(|p| camera.locate(p));
-        let on_joint = studio.handle_near(&camera, a, REACH).is_some();
-        if !studio.strap_press(&camera, a, REACH, on_joint) {
+        let on_joint = studio.handle_near(camera, a, REACH).is_some();
+        if !studio.strap_press(camera, a, REACH, on_joint) {
             return None;
         }
         for i in 1..=8 {
             let t = i as f32 / 8.0;
             let at = [0, 1].map(|k| a[k] + (b[k] - a[k]) * t);
-            studio.strap_drag(&camera, at);
+            studio.strap_drag(camera, at);
         }
         Some(studio.strap_release().unwrap())
     }
@@ -587,6 +649,67 @@ mod tests {
         studio.undo().unwrap();
         studio.undo().unwrap();
         assert_eq!(studio.strap_dials(), dials);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn muscles_go_on_both_sides() {
+        let (_, path) = open("both");
+        std::fs::write(
+            &path,
+            "creature two { anatomy {
+                bone body { points = [(0, 0, 0)]  radius = 0.1 }
+                bone leg_right { parent = body  points = [(0.1, 0, 0), (0.5, 0, 0)]  radius = 0.05 }
+                bone leg_left { parent = body  points = [(-0.1, 0, 0), (-0.5, 0, 0)]  radius = 0.05 }
+            } }"
+            .replace("  ", "\n"),
+        )
+        .unwrap();
+        let mut studio = reopen(&path);
+        studio.set_mirror(true).unwrap();
+        let ends = [Vec3::X * 0.1, Vec3::new(0.4, 0.01, 0.0)];
+        assert_eq!(drag(&mut studio, ends[0], ends[1]), Some(Strung::Fine));
+        let names = |studio: &Studio| -> Vec<_> {
+            let straps = studio.armature.straps().iter();
+            straps.map(|strap| strap.name.to_string()).collect()
+        };
+        assert_eq!(names(&studio), ["muscle1_right", "muscle1_left"]);
+        let assert_even = |studio: &Studio| {
+            let lines = ["muscle1_right", "muscle1_left"].map(|name| studio.strap_line(name));
+            assert!(lines[0].len() > 2);
+            for (a, b) in lines[0].iter().zip(&lines[1]) {
+                assert!(flesh_kernel::mirrored(*a).distance(*b) < 5e-4, "{a} {b}");
+            }
+            let straps = studio.armature.straps();
+            assert_eq!(straps[0].bulges, straps[1].bulges);
+        };
+        assert_even(&studio);
+        // Either of them can be kneaded.
+        let belly = studio.strap_line("muscle1_left")[1];
+        drag(&mut studio, belly, belly + Vec3::new(-0.05, 0.04, 0.0));
+        assert_even(&studio);
+        assert!(size(&studio.armature.straps()[0]) > 0.04);
+        let end = studio.knots().last().unwrap().at;
+        drag(&mut studio, end, end + Vec3::X * 0.05);
+        assert_even(&studio);
+        assert_eq!(reopen(&path).armature.straps(), studio.armature.straps());
+
+        studio.undo().unwrap();
+        studio.undo().unwrap();
+        assert!(size(&studio.armature.straps()[1]) < 0.03);
+        assert_even(&studio);
+        assert!(studio.strap_delete("muscle1_left").unwrap());
+        assert!(reopen(&path).armature.straps().is_empty());
+        studio.undo().unwrap();
+        assert_eq!(names(&studio).len(), 2);
+
+        // One across the middle is its own other side.
+        studio.undo().unwrap();
+        let ends = [Vec3::X * -0.1, Vec3::X * 0.1];
+        let mut front = camera(&studio);
+        (front.yaw, front.pitch) = (0.0, 0.0);
+        drag_in(&mut studio, &front, ends[0], ends[1]);
+        assert_eq!(names(&studio), ["muscle1"]);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
