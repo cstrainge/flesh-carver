@@ -42,7 +42,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   the other. A click on the heart holds the breath, to show a rib where it belongs when
   full; the rest copy it, mirrored on the other side. *Play* sets everything going.
   *Nerves* makes it twitch.
-  Ribs under the skin inflate it as they breathe.
+  Ribs under the skin inflate it as they breathe. *Loose* makes them
+  lag behind the body, swing and settle, when it plays and when you pose it.
 - **Scar** carves the skin, or gouges a plate. Skin scars stay where they are while a
   plate slides under them, and gouges ride the plate.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is

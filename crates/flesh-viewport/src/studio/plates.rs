@@ -246,6 +246,7 @@ impl Studio {
             dial("Thickness", plate.thickness, [0.001, thickest]),
             dial("Torn skin", plate.raw, [0.0, 1.0]),
             dial("Swollen skin", plate.swell, [0.0, Plate::FULLEST]),
+            dial("Loose", plate.loose, [0.0, 1.0]),
         ]
     }
 
@@ -254,7 +255,8 @@ impl Studio {
         self.tune(|plate| match index {
             0 => plate.thickness = value.max(0.001),
             1 => plate.raw = value.clamp(0.0, 1.0),
-            _ => plate.swell = value.clamp(0.0, Plate::FULLEST),
+            2 => plate.swell = value.clamp(0.0, Plate::FULLEST),
+            _ => plate.loose = value.clamp(0.0, 1.0),
         });
     }
 
@@ -282,23 +284,31 @@ impl Studio {
         self.sketch.as_ref()
     }
 
-    fn plate_named(&self, name: &str) -> Option<&Plate> {
+    pub(super) fn plate_named(&self, name: &str) -> Option<&Plate> {
         let mut plates = self.armature.plates().iter();
         plates.find(|plate| &*plate.name == name)
     }
 
-    /// Brings the body up to date with a changed plate.
     fn set_plate(&mut self, plate: &Plate) {
+        self.set_plates(std::slice::from_ref(plate));
+    }
+
+    /// Brings the body up to date with changed plates.
+    pub(super) fn set_plates(&mut self, plates: &[Plate]) {
         if let Some(document) = &mut self.document {
-            if !document.set_plate(plate) {
+            if !document.set_plates(plates) {
                 return;
             }
             let Some(armature) = document.build().armature else {
                 return;
             };
             self.armature = armature;
-        } else if let Some(old) = self.armature.plate_mut(&plate.name) {
-            *old = plate.clone();
+        } else {
+            for plate in plates {
+                if let Some(old) = self.armature.plate_mut(&plate.name) {
+                    *old = plate.clone();
+                }
+            }
         }
         self.repose();
     }

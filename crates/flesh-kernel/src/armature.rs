@@ -3,7 +3,7 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec3};
 
 use crate::{
-    Beat, CrossSection, Field, Fold, Part, Plate, TaperedCapsule, Tie,
+    Beat, CrossSection, Field, Fold, Part, Plate, Sway, TaperedCapsule, Tie,
     beat::Rhythm,
     capsule::square_front,
     plate::{Bed, Seat},
@@ -959,6 +959,11 @@ impl Armature {
     /// a palm is whole before crisp fingers join it. The order never depends on
     /// the pose.
     pub fn compile_posed(&self, pose: &Pose) -> Result<Field, ArmatureError> {
+        self.compile_swaying(pose, &Sway::default())
+    }
+
+    /// The same, with its loose plates in the middle of a swing.
+    pub fn compile_swaying(&self, pose: &Pose, sway: &Sway) -> Result<Field, ArmatureError> {
         let BodyInPose {
             mut field,
             seats,
@@ -970,7 +975,8 @@ impl Armature {
             let plates = plates.filter_map(|((plate, seat), shift)| {
                 let PlateSeat { near, ends, bed } = seat.as_ref()?;
                 let near: Vec<&Part> = near.iter().map(|i| &field.parts()[*i]).collect();
-                Some(plate.placed(&field, &near, *ends, *bed, shift))
+                let swing = sway.of(&plate.name);
+                Some(plate.placed(&field, &near, *ends, *bed, [shift, swing]))
             });
             let plates = plates.collect();
             field.set_plates(plates);

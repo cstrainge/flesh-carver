@@ -297,6 +297,7 @@ fn plate(
         depth: number("depth", highest)?.clamp(deepest, highest),
         raw: number("raw", 1.0)?.clamp(0.0, 1.0),
         swell: number("swell", 0.0)?.clamp(0.0, Plate::FULLEST),
+        loose: number("loose", 0.0)?.clamp(0.0, 1.0),
     })
 }
 
