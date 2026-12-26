@@ -17,6 +17,7 @@ mod fuse;
 mod group;
 mod joint_gizmo;
 mod joints;
+mod limbs;
 mod mirror;
 mod plates;
 mod select;
@@ -26,6 +27,7 @@ mod strings;
 use group::GroupGrab;
 pub use group::Part;
 use joint_gizmo::JointGrab;
+use limbs::LimbGrab;
 use mirror::{held_in_middle, stretch_twin};
 use plates::PlateGrab;
 use select::SelectGrab;
@@ -178,6 +180,7 @@ pub struct Studio {
     strap_grab: Option<StrapGrab>,
     select_grab: Option<SelectGrab>,
     joint_grab: Option<JointGrab>,
+    limb_grab: Option<LimbGrab>,
     /// The parts that are selected together, if there are several.
     group: Vec<Part>,
     group_grab: Option<GroupGrab>,
@@ -239,6 +242,7 @@ impl Studio {
             strap_grab: None,
             select_grab: None,
             joint_grab: None,
+            limb_grab: None,
             group: Vec::new(),
             group_grab: None,
             sketch: None,
