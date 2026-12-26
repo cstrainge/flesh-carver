@@ -12,7 +12,7 @@ use std::{collections::HashMap, num::NonZero, ops::Range, sync::Arc, thread};
 
 use glam::Vec3;
 
-use crate::{Anchor, Field, Part, Scar, TaperedCapsule, scar, wrinkle::Wrinkles};
+use crate::{Anchor, Field, Part, Scar, TaperedCapsule, scar, wound::wound, wrinkle::Wrinkles};
 
 /// Voxels along each side of a brick.
 const SIDE: usize = 8;
@@ -56,6 +56,8 @@ pub enum Brush {
     Move,
     /// Wrinkles the skin where it would crease, across the limb and most at the joints.
     Folds,
+    /// Leaves a scar, which gapes where it goes across a limb. Below zero it is fresh.
+    Scar,
 }
 
 type Page = [f32; PAGE];
@@ -133,7 +135,7 @@ const REMEMBERED: usize = 24;
 
 /// Where the middle of a dab is and which way it faces.
 #[derive(Clone, Copy, Debug)]
-struct Hook {
+struct Spot {
     at: Vec3,
     out: Vec3,
     along: Vec3,
@@ -143,14 +145,17 @@ struct Hook {
 #[derive(Clone, Copy)]
 struct Dab {
     brush: Brush,
-    spot: Hook,
+    spot: Spot,
     width: f32,
     strength: f32,
     /// How far a [`Brush::Move`] pulls.
     pull: Vec3,
+    /// How far along the stroke it is, in widths, and how much a [`Brush::Scar`] gapes.
+    run: f32,
+    gape: f32,
 }
 
-impl Hook {
+impl Spot {
     /// The way that the stroke goes, along the surface.
     fn ahead(&self) -> Vec3 {
         let along = self.along - self.out * self.along.dot(self.out);
@@ -388,17 +393,37 @@ impl Clay {
             // itself.
             let (at, out) = self.land(p, 0.4 * width);
             let along = near(i + 1).unwrap_or(p) - i.checked_sub(1).and_then(near).unwrap_or(p);
-            Some(Hook { at, out, along })
+            let gape = if brush == Brush::Scar {
+                self.gape(at, width, along)
+            } else {
+                0.0
+            };
+            Some((Spot { at, out, along }, i as f32 * SPACING, gape))
         });
-        for spot in spots.collect::<Vec<_>>() {
+        for (spot, run, gape) in spots.collect::<Vec<_>>() {
             self.dab(Dab {
                 brush,
                 spot,
                 width,
                 strength,
                 pull: Vec3::ZERO,
+                run,
+                gape,
             });
         }
+    }
+
+    /// How far a cut this way opens up, from 0 along the limb to 1 across it.
+    fn gape(&self, at: Vec3, width: f32, along: Vec3) -> f32 {
+        let mut limb = Vec3::ZERO;
+        for (part, weight) in self.mold.weights(at, width) {
+            let way = part.rest.end() - part.rest.start();
+            limb += way.normalize_or_zero() * weight;
+        }
+        let (Some(limb), Some(along)) = (limb.try_normalize(), along.try_normalize()) else {
+            return 0.5;
+        };
+        1.0 - limb.dot(along).powi(2)
     }
 
     /// Pulls a lump from one place to another, in steps too short to tear it.
@@ -406,7 +431,7 @@ impl Clay {
         let steps = ((to - from).length() / (0.35 * width)).ceil().max(1.0);
         let pull = (to - from) / steps;
         for i in 0..steps as usize {
-            let spot = Hook {
+            let spot = Spot {
                 at: from + pull * i as f32,
                 out: Vec3::Y,
                 along: Vec3::X,
@@ -417,6 +442,8 @@ impl Clay {
                 width,
                 strength: 1.0,
                 pull,
+                run: 0.0,
+                gape: 0.0,
             });
         }
     }
@@ -448,7 +475,7 @@ impl Clay {
         match brush {
             Brush::Clay => self.work(dab, !is_broad),
             // A line is much narrower than the brush.
-            Brush::Crease => self.work(dab, width < 4.0 * BROAD * self.voxel),
+            Brush::Crease | Brush::Scar => self.work(dab, width < 4.0 * BROAD * self.voxel),
             Brush::Folds => self.work(dab, width < BROAD_FOLDS * self.voxel),
             Brush::Smooth => {
                 self.work(dab, true);
@@ -561,7 +588,7 @@ impl Clay {
         base: Option<&Page>,
         folds: Option<&Page>,
     ) -> Option<Box<Page>> {
-        let Hook { at, out, .. } = dab.spot;
+        let Spot { at, out, .. } = dab.spot;
         let along = dab.spot.ahead();
         let across = out.cross(along);
         let (width, strength) = (dab.width, dab.strength);
@@ -622,6 +649,17 @@ impl Clay {
                     let drawn = self.rough_base(q) - self.rough_base(source);
                     // Not based on what was here, or rounding would grow into seams.
                     self.lookup(source, false) - self.sample(q, !fine, false) + drawn - cut * weight
+                }
+                Brush::Scar => {
+                    let depth = fade(((up.abs() - 0.2) / 0.4).max(0.0));
+                    let weight = fade(away.sqrt()) * depth * strength.abs() / OVERLAP;
+                    if weight <= 0.0 {
+                        continue;
+                    }
+                    let run = dab.run + from.dot(along);
+                    let is_fresh = strength < 0.0;
+                    let height = wound(from.dot(across), run, dab.gape, is_fresh);
+                    before + height * width * weight
                 }
                 Brush::Folds => {
                     let (Some(folds), Some(base)) = (folds, base) else {
@@ -701,7 +739,7 @@ impl Clay {
     /// The bricks of a grid that a dab reaches.
     fn reached(&self, dab: &Dab, fine: bool) -> Vec<[i32; 3]> {
         let brick = self.step(fine) * SIDE as f32;
-        let Hook { at, out, .. } = dab.spot;
+        let Spot { at, out, .. } = dab.spot;
         let from = (at - self.low) / brick;
         let reach = dab.width / brick;
         let last = self

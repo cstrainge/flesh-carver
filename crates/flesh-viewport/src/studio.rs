@@ -2,8 +2,8 @@ use std::{cell::Cell, path::Path, sync::Arc};
 
 use flesh_creature::{Called, Carving, Document, SaveError, Shoot};
 use flesh_kernel::{
-    Armature, Bone, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Joints, Pose, Quat,
-    Scar, ScarRelief, Side, Strand, Sway, Vec3, mirrored,
+    Armature, Bone, Brush, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Joints, Pose,
+    Quat, Scar, ScarRelief, Side, Strand, Sway, Vec3, mirrored,
 };
 
 use crate::{
@@ -22,6 +22,7 @@ mod joints;
 mod limbs;
 mod mirror;
 mod plates;
+mod rows;
 mod sculpt;
 mod select;
 mod straps;
@@ -35,6 +36,7 @@ use joint_gizmo::JointGrab;
 use limbs::LimbGrab;
 use mirror::{held_in_middle, stretch_twin};
 use plates::PlateGrab;
+use rows::Row;
 pub use sculpt::Brushes;
 use sculpt::Sculpting;
 use select::SelectGrab;
@@ -204,6 +206,9 @@ pub struct Studio {
     select_grab: Option<SelectGrab>,
     joint_grab: Option<JointGrab>,
     limb_grab: Option<LimbGrab>,
+    row: Option<Row>,
+    /// Whether the next drag with Select pulls out a row.
+    pulls_row: bool,
     /// The parts that are selected together, if there are several.
     group: Vec<Part>,
     group_grab: Option<GroupGrab>,
@@ -275,6 +280,8 @@ impl Studio {
             select_grab: None,
             joint_grab: None,
             limb_grab: None,
+            row: None,
+            pulls_row: false,
             group: Vec::new(),
             group_grab: None,
             sketch: None,
@@ -902,7 +909,11 @@ impl Studio {
         let wiped = self.wiped(stroke, scar);
         self.strokes[stroke].drain(wiped.clone());
         self.strands[stroke].drain(wiped);
-        self.settle();
+        if self.clay.holds(&self.strokes) {
+            self.settle();
+        } else {
+            self.repose();
+        }
         true
     }
 
@@ -1331,7 +1342,11 @@ impl Studio {
 
     fn trace(&self, stroke: &[Scar]) -> Vec<Strand> {
         let strand = |scar: &Scar| match scar.brush() {
-            // It is in the clay.
+            // It is in the clay, and this is only to find it by.
+            Some((Brush::Scar, _)) => {
+                let points = scar.points().to_vec();
+                Scar::from_points(scar.width() / sculpt::WOUND, points).strand(&self.flesh)
+            }
             Some(_) => Strand::default(),
             None => scar.strand(&self.flesh),
         };
@@ -1354,10 +1369,12 @@ impl Studio {
     }
 
     fn settle(&mut self) {
+        let strokes = self.strokes.iter().zip(&self.strands);
+        let scars = strokes.flat_map(|(stroke, strands)| stroke.iter().zip(strands));
+        let scars = scars.filter(|(scar, _)| scar.brush().is_none());
         self.scars = ScarRelief::new(
-            self.strands
-                .iter()
-                .flatten()
+            scars
+                .map(|(_, strand)| strand)
                 .chain(self.sketch())
                 .chain(self.reflection()),
         );

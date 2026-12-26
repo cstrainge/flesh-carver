@@ -188,6 +188,7 @@ impl Plate {
                 .iter()
                 .map(|corner| mirrored(*corner))
                 .collect(),
+            lift: mirrored(self.lift),
             ..self.clone()
         })
     }

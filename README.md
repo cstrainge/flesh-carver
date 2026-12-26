@@ -36,6 +36,9 @@ creature, and any part of it will do: you do not have to hit a joint.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
   With two plates picked, *Join* makes them one.
+  *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
+  overlapping armor, ribs, spines, teeth. Go back to make the row shorter. Its dials then
+  set how close they are and how big the last one is.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
@@ -84,8 +87,9 @@ creature, and any part of it will do: you do not have to hit a joint.
   *Nerves* makes it twitch.
   Ribs under the skin inflate it as they breathe. *Loose* makes them
   lag behind the body, swing and settle, when it plays and when you pose it.
-- **Scar** carves the skin, or gouges a plate. Skin scars stay where they are while a
-  plate slides under them, and gouges ride the plate.
+- **Scar** leaves an old scar where you drag. It knows which way the limb runs: a cut
+  across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
+  bare plate it carves a gouge, which rides the plate.
 - **Sculpt** works the skin like clay. *Clay* builds it up, *Crease* cuts a sharp fold,
   *Smooth* irons it out and *Move* pulls a whole lump along. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
@@ -150,7 +154,7 @@ skinny one.
 
 ![Wrinkles at the elbow, the wrist and a finger, and how they bunch up as the wrist bends](docs/folds.png)
 
-![Two crossed scars on an elbow, still whole with the arm opened, at rest and closed](docs/scar.png)
+![Scars across and along an arm, two that cross, and fresh gashes at the wrist and the hand](docs/wounds.png)
 
 Everything has a button. These are quicker:
 

@@ -514,6 +514,11 @@ fn plate(
     let sharp = sharp.ok_or_else(|| fail("needs its sharp corners written like `[0, 2]`"))?;
     let holes = indexes("holes");
     let holes = holes.ok_or_else(|| fail("needs its holes written like `[5, 9]`"))?;
+    let lift = match properties.get("lift") {
+        None => Some(Vec3::ZERO),
+        Some(value) => position(value),
+    };
+    let lift = lift.ok_or_else(|| fail("needs its `lift` written like `(0, 0.2, 0)`"))?;
     let stretches = number("stretch", 0.0)? > 0.5;
     let [_, bare] = Plate::DEPTHS;
     let mut plate = Plate {
@@ -524,6 +529,7 @@ fn plate(
         sharp,
         holes,
         dome: number("dome", 0.0)?.clamp(-1.0, 1.0),
+        lift,
         is_rod,
         thickness: number("thickness", 0.008)?.max(MIN_RADIUS as f32),
         depth: number("depth", bare)?,

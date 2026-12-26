@@ -169,6 +169,8 @@ enum Drag {
     Part,
     /// Several of them.
     Group,
+    /// A row of copies.
+    Row,
     /// A box around what to select.
     Box,
     String,
@@ -325,6 +327,7 @@ impl App {
             Some((_, Drag::Fan)) => self.pull_fan(),
             Some((_, Drag::Part)) => self.pull_part(),
             Some((_, Drag::Group)) => self.pull_group(),
+            Some((_, Drag::Row)) => self.pull_row(),
             Some((_, Drag::Sculpt)) => self.pull_lump(),
             Some(_) => {}
             None => self.point(),
@@ -573,11 +576,15 @@ impl App {
                 .is_some_and(|name| self.studio.can_copy_across(&name)),
             starts_limb: self.tool == Tool::Select
                 && selected.is_some_and(|handle| self.studio.starts_limb(handle)),
+            can_row: self.tool == Tool::Select && self.studio.can_row(selected),
+            pulls_row: self.studio.pulls_row(),
+            tunes_row: self.tool == Tool::Select && self.studio.tunes_row(),
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
             fan: self.studio.fan_kind(),
             brushes: self.studio.brushes(),
             dials: match self.tool {
+                Tool::Select if self.studio.tunes_row() => self.studio.row_dials(),
                 Tool::Select if self.tunes_strap() => self.studio.strap_dials(),
                 Tool::Select | Tool::Plate => self.studio.dials(),
                 Tool::String => self.studio.string_dials(),
@@ -624,6 +631,7 @@ impl App {
             Action::ShowBones(show) => self.show_bones = show,
             Action::Mirror(on) => self.set_mirror(on),
             Action::CopyAcross => self.copy_across(),
+            Action::Row(pulls) => self.studio.pull_row(pulls),
             Action::Join => {
                 if self.studio.join() {
                     self.changed = true;
@@ -674,6 +682,9 @@ impl App {
                     Tool::Pose => self.loosen(value),
                     Tool::String => self.studio.set_string_dial(index, value),
                     Tool::Fan => self.studio.set_fan_dial(index, value),
+                    Tool::Select if self.studio.tunes_row() => {
+                        self.studio.set_row_dial(index, value);
+                    }
                     _ if self.tunes_strap() => self.studio.set_strap_dial(index, value),
                     _ => self.studio.set_dial(index, value),
                 }
@@ -687,6 +698,7 @@ impl App {
     }
 
     fn pick(&mut self, tool: Tool) {
+        self.studio.pull_row(false);
         self.tool = tool;
         self.message = None;
         self.stop_playing();
@@ -716,6 +728,9 @@ impl App {
                 }
             }
             Some(Tuning::Dial) if self.tool == Tool::String => self.studio.finish_string_dial(),
+            Some(Tuning::Dial) if self.tool == Tool::Select && self.studio.tunes_row() => {
+                self.studio.finish_row_dial();
+            }
             Some(Tuning::Dial) if self.tunes_strap() => self.studio.finish_strap_dial(),
             Some(Tuning::Dial) => self.studio.finish_dial(),
             None => return,
@@ -1341,6 +1356,14 @@ impl App {
                 if self.modifiers.control_key() || self.modifiers.super_key() {
                     return Some(Drag::Box);
                 }
+                if self.studio.pulls_row() && self.is_on_skin() {
+                    let limb = self.selected();
+                    let is_on_limb = limb.is_some() && self.joint_under_cursor() == limb;
+                    if self.studio.row_press(limb, is_on_limb, &self.camera, at) {
+                        self.select(None);
+                        return Some(Drag::Row);
+                    }
+                }
                 if !self.studio.group().is_empty() {
                     let marked = self.show_bones.then_some(reach);
                     if self.studio.group_press(&self.camera, at, marked) {
@@ -1446,7 +1469,14 @@ impl App {
                 let has_hold = self.studio.string_press(&self.camera, at, reach);
                 has_hold.then_some(Drag::String)
             }
-            Tool::Scar => self.studio.press(eye, ray).then_some(Drag::Paint),
+            Tool::Scar => {
+                let is_fresh = self.modifiers.alt_key();
+                if self.studio.wound_press(&self.camera, ray, is_fresh) {
+                    return Some(Drag::Sculpt);
+                }
+                // A plate, which takes gouges.
+                self.studio.press(eye, ray).then_some(Drag::Paint)
+            }
             Tool::Sculpt => {
                 let [smooths, digs] = [self.modifiers.shift_key(), self.modifiers.alt_key()];
                 if self.studio.sculpt_press(&self.camera, ray, smooths, digs) {
@@ -1678,6 +1708,16 @@ impl App {
     }
 
     /// Brings all selected parts along with the cursor.
+    fn pull_row(&mut self) {
+        if self.cursor == self.grabbed_at {
+            return;
+        }
+        if let Some((at, _)) = self.touch() {
+            self.studio.row_drag(&self.camera, at);
+            self.changed = true;
+        }
+    }
+
     fn pull_group(&mut self) {
         if self.cursor == self.grabbed_at {
             return;
@@ -1792,6 +1832,7 @@ impl App {
             | Drag::Fan
             | Drag::Part
             | Drag::Group
+            | Drag::Row
             | Drag::Box
             | Drag::Done => {}
             Drag::Sculpt if self.studio.is_moving_lump() => {}
@@ -1831,7 +1872,11 @@ impl App {
                         Drag::Done
                     }
                     // Beside the creature these turn and slide the view as ever.
-                    MouseButton::Left if self.tool == Tool::Sculpt && self.is_on_skin() => {
+                    MouseButton::Left
+                        if (self.tool == Tool::Sculpt
+                            || self.tool == Tool::Scar && self.modifiers.alt_key())
+                            && self.is_on_skin() =>
+                    {
                         self.press().unwrap_or(Drag::Orbit)
                     }
                     _ if self.modifiers.shift_key() => Drag::Pan,
@@ -1920,6 +1965,10 @@ impl App {
                 if let Some(part) = self.studio.group_release() {
                     self.pick_part(Some(part));
                 }
+            }
+            Some((_, Drag::Row)) => {
+                self.pull_row();
+                self.studio.row_release();
             }
             Some((_, Drag::Box)) => self.select_box(),
             Some((_, Drag::Plate)) => self.studio.plate_release(),

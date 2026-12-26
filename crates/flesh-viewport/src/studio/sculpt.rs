@@ -5,6 +5,9 @@ use flesh_kernel::{Brush, Clay, Coat, Scar, Vec3};
 use super::Studio;
 use crate::OrbitCamera;
 
+/// The puckered skin around a scar reaches this much further than the scar.
+pub(super) const WOUND: f32 = 5.0;
+
 /// The brushes, and how wide and how strong each of them is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Brushes {
@@ -93,6 +96,31 @@ impl Studio {
         smooths: bool,
         digs: bool,
     ) -> bool {
+        let (brush, strength) = if smooths {
+            let smooth = Brush::Smooth as usize;
+            (Brush::Smooth, self.brushes.strengths[smooth])
+        } else {
+            (self.brushes.picked, self.brushes.strength())
+        };
+        let strength = if digs { -strength } else { strength };
+        let blank = Scar::sculpting(brush, self.sculpt_width(), strength);
+        self.sculpt_with(blank, camera, ray)
+    }
+
+    /// Starts a scar in the skin, or a fresh wound. Returns false if the ray misses, or if
+    /// it hits a bare plate, which [`press`](Self::press) gouges.
+    pub fn wound_press(&mut self, camera: &OrbitCamera, ray: Vec3, is_fresh: bool) -> bool {
+        let strength = if is_fresh { -1.0 } else { 1.0 };
+        let blank = Scar::sculpting(Brush::Scar, self.wound_width(), strength);
+        self.sculpt_with(blank, camera, ray)
+    }
+
+    /// How far the Scar tool reaches in skin.
+    pub fn wound_width(&self) -> f32 {
+        WOUND * self.brush
+    }
+
+    fn sculpt_with(&mut self, blank: Scar, camera: &OrbitCamera, ray: Vec3) -> bool {
         let hit = self.flesh.raycast(camera.eye(), ray);
         let Some(hit) = hit.filter(|hit| self.flesh.plate_at(*hit).is_none()) else {
             return false;
@@ -104,14 +132,7 @@ impl Studio {
         let Some(q) = self.on_mold(hit) else {
             return false;
         };
-        let width = self.sculpt_width();
-        let (brush, strength) = if smooths {
-            let smooth = Brush::Smooth as usize;
-            (Brush::Smooth, self.brushes.strengths[smooth])
-        } else {
-            (self.brushes.picked, self.brushes.strength())
-        };
-        let blank = Scar::sculpting(brush, width, if digs { -strength } else { strength });
+        let is_move = blank.brush().is_some_and(|(brush, _)| brush == Brush::Move);
         let [_, _, facing] = camera.axes();
         self.strokes.push(Vec::new());
         self.strands.push(Vec::new());
@@ -121,9 +142,9 @@ impl Studio {
             touch: None,
             done: 0,
             is_mirrored: self.mirror,
-            hold: (brush == Brush::Move).then_some([hit, q, facing]),
+            hold: is_move.then_some([hit, q, facing]),
         });
-        if brush != Brush::Move {
+        if !is_move {
             self.sculpt_land(hit);
         }
         true
@@ -454,6 +475,29 @@ mod tests {
         // Numbers in the file are rounded.
         let gap = gap(studio.flesh(), again.flesh());
         assert!(gap < 2e-3, "{gap}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn scars_in_skin_can_be_wiped_off() {
+        let (mut studio, camera, path) = beast("sculpt-wound");
+        let bare = studio.flesh().clone();
+        let [a, b] = [Vec3::Y * 0.05, Vec3::Y * -0.05].map(|p| camera.locate(p));
+        let ray = |t: f32| camera.ray(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+        assert!(studio.wound_press(&camera, ray(0.0), false));
+        for i in 1..=40 {
+            studio.sculpt_drag(camera.eye(), ray(i as f32 / 40.0));
+        }
+        studio.sculpt_release();
+        let scarred = studio.flesh().clone();
+        assert!(scarred.coat().unwrap().clay().depth() > 0.1 * studio.brush());
+        // It is in the clay and not drawn twice.
+        assert!(studio.scars().chunks().is_empty());
+        assert!(!studio.scar_at(camera.eye(), ray(0.5)).is_empty());
+        assert!(studio.erase(camera.eye(), ray(0.5)));
+        assert!(gap(studio.flesh(), &bare) < 1e-4);
+        studio.undo();
+        assert!(gap(studio.flesh(), &scarred) < 1e-4);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

@@ -2,7 +2,9 @@ use crate::body::{has_outline, is_limb, parent_place, place, steps};
 use crate::carving::CarveFile;
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
-use flesh_kernel::{Armature, Beat, Bulge, Hook, Plate, Root, Side, Strap, Tie, Vec3, twin_name};
+use flesh_kernel::{
+    Armature, Beat, Bulge, Field, Hook, Plate, Root, Side, Strap, Tie, Vec3, twin_name,
+};
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
 use std::collections::HashMap;
@@ -15,11 +17,13 @@ const TOLERANCE: f32 = 2e-4;
 
 mod across;
 mod points;
+mod row;
 mod slide;
 mod webs;
 
 pub use across::lone;
 pub use points::Renumbered;
+pub use row::{LimbCopy, New, Twin};
 pub use slide::Slide;
 pub use webs::{Fan, FanNames, FanSide, FanSkin, Ray};
 
@@ -386,10 +390,22 @@ impl Document {
 
     /// A name for a new part that no other has.
     fn fresh_name(&self, kind: &str, called: Called<'_>) -> Option<String> {
+        self.fresh_name_besides(kind, called, &[])
+    }
+
+    /// The same, but not one that is in `taken` either.
+    fn fresh_name_besides(
+        &self,
+        kind: &str,
+        called: Called<'_>,
+        taken: &[String],
+    ) -> Option<String> {
         let creature = self.creature();
         // Scars of a part that is gone must not turn up on a new one.
         let is_free = |name: &str| {
-            !creature.parts.iter().any(|p| p.name == name) && !self.carve.is_missing(name)
+            !creature.parts.iter().any(|p| p.name == name)
+                && !self.carve.is_missing(name)
+                && !taken.iter().any(|taken| taken == name)
         };
         if let Called::TwinOf(name) = called {
             let part = name.split('.').next()?;
@@ -1009,15 +1025,24 @@ impl Document {
     }
 
     fn with_plate(&self, drag: &Drag, plate: &Plate, called: Called<'_>) -> Option<(Tree, String)> {
-        let (parent, along, length) = self.seat(drag, &plate.home, plate.along)?;
-        let plate = plate.clone().reseated(along, length);
+        let field = self.build().armature?.compile().ok()?;
         let kind = if plate.is_rod { "rod" } else { "plate" };
         let name = self.fresh_name(kind, called)?;
+        let edit = self.plate_edit(&field, drag, plate, &name)?;
+        Some((drag.before.apply(vec![edit]).ok()?, name))
+    }
+
+    /// Writes a new plate into the file as it was when the drag started.
+    fn plate_edit(&self, field: &Field, drag: &Drag, plate: &Plate, name: &str) -> Option<Edit> {
+        let (parent, along, length) = self.seat_on(field, drag, &plate.home, plate.along)?;
+        let plate = plate.clone().reseated(along, length);
+        let kind = if plate.is_rod { "rod" } else { "plate" };
         let [thickness, depth, stretch, raw, swell, loose, dome] =
             plate_numbers(&plate).map(|n| n.to_string());
         let outline = corners(&plate.outline);
         let sharp = indexes(&plate.sharp);
         let holes = indexes(&plate.holes);
+        let lift = tuple(plate.lift);
         let mut lines = vec![
             ("parent", &*parent),
             ("outline", &*outline),
@@ -1038,17 +1063,29 @@ impl Document {
         if !plate.holes.is_empty() {
             lines.push(("holes", &*holes));
         }
+        if plate.lift != Vec3::ZERO {
+            lines.push(("lift", &*lift));
+        }
         let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
-        let edit = Edit::add_primitive(view, kind, &name, &lines)?;
-        Some((drag.before.apply(vec![edit]).ok()?, name))
+        Edit::add_primitive(view, kind, name, &lines)
     }
 
     /// A place on a bone as it is written down, how far along the bone that is, and how
     /// long the bone is.
     fn seat(&self, drag: &Drag, home: &str, along: f32) -> Option<(String, f32, f32)> {
+        let field = self.build().armature?.compile().ok()?;
+        self.seat_on(&field, drag, home, along)
+    }
+
+    /// The same for one who has the resting flesh already.
+    fn seat_on(
+        &self,
+        field: &Field,
+        drag: &Drag,
+        home: &str,
+        along: f32,
+    ) -> Option<(String, f32, f32)> {
         let (limb, end) = place(home)?;
-        let armature = self.build().armature?;
-        let field = armature.compile().ok()?;
         let length = field.part(home).map_or(0.0, |part| part.rest.length());
         let (at, along) = if end == 0.0 {
             // This bone joins its limb to the body, and only its end has a number.
@@ -1110,6 +1147,9 @@ impl Document {
                 }
                 if plate.holes != old.holes {
                     lines.push(("holes", indexes(&plate.holes)));
+                }
+                if plate.lift.distance(old.lift) > 1e-4 {
+                    lines.push(("lift", tuple(plate.lift)));
                 }
                 let place = |plate: &Plate| (plate.home.clone(), plate.along);
                 if place(plate) != place(&old) || plate.outline != old.outline {
