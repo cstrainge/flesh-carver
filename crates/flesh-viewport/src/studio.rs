@@ -3,10 +3,10 @@ use std::{path::Path, sync::Arc};
 use flesh_creature::{Called, Carving, Document, SaveError, Shoot};
 use flesh_kernel::{
     Armature, Bone, CrossSection, Field, Follow, Hinge, Joint, JointId, Joints, Pose, Quat, Scar,
-    ScarRelief, Side, Strand, Vec3, mirrored,
+    ScarRelief, Side, Strand, Sway, Vec3, mirrored,
 };
 
-use crate::{Dial, OrbitCamera, Tool, muscles::Flexing};
+use crate::{Dial, OrbitCamera, Tool, fat::Kneading, muscles::Flexing};
 
 mod mirror;
 mod plates;
@@ -84,7 +84,7 @@ const LIMB_SOFTNESS: f32 = 0.6;
 const THICKNESS: [f32; 2] = [0.001, 2.0];
 
 /// A joint in the hand.
-struct Grab {
+pub(crate) struct Grab {
     joint: JointId,
     tool: Tool,
     /// The body and pose when it was grabbed. Every pull starts over from here, so the
@@ -108,7 +108,7 @@ struct Grab {
     bud: Option<Bud>,
     /// The joint at the end of what has grown.
     grown: Option<JointId>,
-    moved: bool,
+    pub(crate) moved: bool,
     /// The creature's file when it was grabbed, if it has one.
     text: Option<String>,
 }
@@ -136,13 +136,15 @@ pub struct Studio {
     changes: Vec<(usize, Change)>,
     undone: Vec<Edit>,
     handles: Vec<Handle>,
-    grab: Option<Grab>,
+    pub(crate) grab: Option<Grab>,
     /// The strokes in the current pose.
     strands: Vec<Vec<Strand>>,
     scars: ScarRelief,
     brush: f32,
     /// A muscle in the hand.
     pub(crate) flexing: Option<Flexing>,
+    /// The flesh in the hand, to make the creature bonier or plumper.
+    pub(crate) kneading: Option<Kneading>,
     /// The pose to go back to after playing.
     resting: Option<Pose>,
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
@@ -150,6 +152,8 @@ pub struct Studio {
     plate_grab: Option<PlateGrab>,
     /// Whether the plate tool draws ribs only.
     draws_ribs: bool,
+    /// Loose plates in the middle of a swing.
+    sway: Sway,
     string_grab: Option<StringGrab>,
     strap_grab: Option<StrapGrab>,
     /// Where a plate is being drawn.
@@ -197,10 +201,12 @@ impl Studio {
             scars: ScarRelief::default(),
             brush: Self::BRUSH,
             flexing: None,
+            kneading: None,
             resting: None,
             touch: None,
             plate_grab: None,
             draws_ribs: false,
+            sway: Sway::default(),
             string_grab: None,
             strap_grab: None,
             sketch: None,
@@ -358,7 +364,7 @@ impl Studio {
         self.grab = Some(grab);
     }
 
-    fn hold(&self, joint: JointId, tool: Tool, from: Vec3, facing: Vec3) -> Grab {
+    pub(crate) fn hold(&self, joint: JointId, tool: Tool, from: Vec3, facing: Vec3) -> Grab {
         Grab {
             joint,
             tool,
@@ -839,6 +845,23 @@ impl Studio {
         }
     }
 
+    /// Lets loose plates swing after the body for so many seconds. Returns whether any of
+    /// them still moves.
+    pub fn sway(&mut self, seconds: f32) -> bool {
+        let is_moving = self.sway.advance(&self.armature, &self.flesh, seconds);
+        // Playing puts it in the next pose anyway.
+        if is_moving && self.resting.is_none() {
+            self.repose();
+        }
+        is_moving
+    }
+
+    /// Puts loose plates back where they belong, to work on them.
+    pub fn steady(&mut self) {
+        self.sway.stop();
+        self.repose();
+    }
+
     /// Goes back to the pose from before [`play`](Self::play).
     pub fn stop_playing(&mut self) {
         if let Some(pose) = self.resting.take() {
@@ -875,7 +898,7 @@ impl Studio {
     pub(crate) fn repose(&mut self) {
         self.flesh = self
             .armature
-            .compile_posed(&self.pose)
+            .compile_swaying(&self.pose, &self.sway)
             .expect("moving joints keeps an armature valid");
         self.handles = self.find_handles(&self.pose);
         self.strands = self.strokes.iter().map(|s| self.trace(s)).collect();
@@ -2090,6 +2113,48 @@ mod tests {
         // leaves the elbow's tone alone.
         assert!(studio.delete(wrist).unwrap());
         assert_eq!(studio.tone(elbow), 1.0);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn dragging_the_skin_makes_the_creature_plumper_in_its_file() {
+        let path = file("fat", "");
+        let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
+        let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        let ray = |x: f32| camera.ray(x, 0.0);
+        let (eye, thin) = (camera.eye(), everything(&studio));
+
+        // A click does nothing, and neither does a press beside it.
+        assert!(!studio.press_fat(&camera, ray(0.9)));
+        assert!(studio.press_fat(&camera, ray(0.1)));
+        assert!(studio.pull_fat(eye, ray(0.1)));
+        studio.release_fat().unwrap();
+        assert!(!studio.can_undo());
+
+        assert!(studio.press_fat(&camera, ray(0.1)));
+        for x in [0.15, 0.6, 0.25] {
+            assert!(studio.pull_fat(eye, ray(x)));
+        }
+        studio.release_fat().unwrap();
+        let fat = studio.fat();
+        assert!(fat > 0.1 && fat < 1.0, "{fat}");
+        assert_eq!(reopen(&path).fat(), fat);
+        assert_same(&studio, &reopen(&path));
+
+        // The slider goes the other way, and each is one step to undo.
+        for fat in [0.0, -0.5, -0.8] {
+            assert!(studio.set_fat(fat));
+        }
+        studio.release_fat().unwrap();
+        assert_eq!(reopen(&path).fat(), -0.8);
+        studio.undo().unwrap();
+        assert_eq!(studio.fat(), fat);
+        studio.undo().unwrap();
+        assert_eq!(studio.fat(), 0.0);
+        assert!(everything(&studio) == thin);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("fat"));
+        studio.redo().unwrap();
+        assert_eq!(reopen(&path).fat(), fat);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

@@ -13,6 +13,10 @@ use std::{error::Error, fmt, fs, io};
 /// Dragged joints land this close to the pointer, in meters.
 const TOLERANCE: f32 = 2e-4;
 
+mod across;
+
+pub use across::lone;
+
 /// A creature open for editing, and the file it is saved in.
 ///
 /// Edits only ever go into the creature's own file. Moving a part that it
@@ -480,6 +484,22 @@ impl Document {
         changed
     }
 
+    /// Makes the whole creature bonier or plumper, from -1 to 1. Call this for every move
+    /// of the pointer, as with [`drag`](Self::drag).
+    ///
+    /// Returns false, and leaves the creature as it was, if something in it keeps that
+    /// from changing.
+    pub fn set_fat(&mut self, fat: f32) -> bool {
+        let amount = Num::from((f64::from(fat) * 1e3).round() / 1e3).to_string();
+        let written = self.set_lines("layer", "fat", Some(vec![("amount", amount)]));
+        let armature = self.build().armature;
+        let changed = written && armature.is_some_and(|a| (a.fat() - fat).abs() < 1e-3);
+        if !changed && let Some(before) = self.drag.as_ref().map(|drag| drag.before.clone()) {
+            self.set_tree(before);
+        }
+        changed
+    }
+
     /// The file from before a drag with a list of numbers written to a limb.
     fn with_list(
         &self,
@@ -788,7 +808,7 @@ impl Document {
         let kind = if plate.is_rod { "rod" } else { "plate" };
         let name = self.fresh_name(kind, called)?;
         let corners: Vec<_> = plate.outline.iter().map(|corner| tuple(*corner)).collect();
-        let [thickness, depth, raw, swell] = plate_numbers(&plate).map(|n| n.to_string());
+        let [thickness, depth, raw, swell, loose] = plate_numbers(&plate).map(|n| n.to_string());
         let lines = [
             ("parent", &*parent),
             ("outline", &*format!("[{}]", corners.join(", "))),
@@ -796,6 +816,7 @@ impl Document {
             ("depth", &*depth),
             ("raw", &*raw),
             ("swell", &*swell),
+            ("loose", &*loose),
         ];
         let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
         let edit = Edit::add_primitive(view, kind, &name, &lines)?;
@@ -833,30 +854,44 @@ impl Document {
         plates.iter().find(|plate| &*plate.name == name).cloned()
     }
 
-    /// Changes the thickness, depth, rawness and swelling of a plate to those of `plate`, which
+    /// Changes the numbers of a plate to those of `plate`, which
     /// has the same name. Call this for every move of the pointer, as with
     /// [`drag`](Self::drag). Returns false if there is no such plate.
     pub fn set_plate(&mut self, plate: &Plate) -> bool {
-        let old = self.plate(&plate.name);
-        let changed = old.map(|old| {
-            let numbers = plate_numbers(plate).into_iter().zip(plate_numbers(&old));
-            let named = ["thickness", "depth", "raw", "swell"]
-                .into_iter()
-                .zip(numbers);
-            let changed = named.filter(|(_, (new, old))| new.value != old.value);
-            changed
-                .map(|(name, (new, _))| (name, new.to_string()))
-                .collect()
-        });
-        let kind = if plate.is_rod { "rod" } else { "plate" };
-        self.set_lines(kind, &plate.name, changed)
+        self.set_plates(std::slice::from_ref(plate))
+    }
+
+    /// The same for several at once, which has to be the same ones for the whole drag.
+    pub fn set_plates(&mut self, plates: &[Plate]) -> bool {
+        let names: Vec<&str> = plates.iter().map(|plate| &*plate.name).collect();
+        self.drag = Some(self.start(&names.join(" ")));
+        let mut all = true;
+        for plate in plates {
+            let old = self.plate(&plate.name);
+            let changed = old.map(|old| {
+                let numbers = plate_numbers(plate).into_iter().zip(plate_numbers(&old));
+                let named = ["thickness", "depth", "raw", "swell", "loose"]
+                    .into_iter()
+                    .zip(numbers);
+                let changed = named.filter(|(_, (new, old))| new.value != old.value);
+                changed
+                    .map(|(name, (new, _))| (name, new.to_string()))
+                    .collect()
+            });
+            let kind = if plate.is_rod { "rod" } else { "plate" };
+            all &= self.write_lines(kind, &plate.name, changed);
+        }
+        all
     }
 
     /// Sets properties of a part as a move in a drag. `None` for a part that does not
     /// exist.
     fn set_lines(&mut self, kind: &str, name: &str, lines: Option<Vec<(&str, String)>>) -> bool {
-        let drag = self.start(name);
-        self.drag = Some(drag);
+        self.drag = Some(self.start(name));
+        self.write_lines(kind, name, lines)
+    }
+
+    fn write_lines(&mut self, kind: &str, name: &str, lines: Option<Vec<(&str, String)>>) -> bool {
         let mut tree = self.tree().clone();
         for (property, value) in lines.iter().flatten() {
             let edit = match own_block(&tree, &self.name, kind, name) {
@@ -1205,13 +1240,14 @@ fn beat_lines(beat: &Beat) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The thickness, depth, rawness and swelling of a plate as they are written down.
-fn plate_numbers(plate: &Plate) -> [Num; 4] {
+/// The thickness, depth, rawness, swelling and looseness of a plate as they are written down.
+fn plate_numbers(plate: &Plate) -> [Num; 5] {
     [
         (plate.thickness, 1e5),
         (plate.depth, 1e2),
         (plate.raw, 1e2),
         (plate.swell, 1e2),
+        (plate.loose, 1e2),
     ]
     .map(|(x, per_unit): (f32, f64)| Num::from((f64::from(x) * per_unit).round() / per_unit))
 }

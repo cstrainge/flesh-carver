@@ -218,6 +218,16 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
 6. Cutting off a limb takes the muscles on it away too.
 
+## Fat
+
+`layer fat { amount = 0.4 }` sets how plump the whole creature is, from -1 for skin and
+bones to 1. At 0, or without it, the flesh is as thick as `radius` says. Points stay where
+they are. Plates and rods under the skin show more on a bony creature and sink into a plump
+one, without a change to their `depth`. The viewport writes this too, and a slider can
+drive it: `fat.amount -= starvation`.
+
+No other kind of `layer` can be drawn yet.
+
 ## Plates and rods
 
 The viewport writes these when one is drawn. A `plate` of the specification's kind,
@@ -234,6 +244,8 @@ without an `outline`, cannot be drawn yet.
 5. `raw` is how torn the skin is where it breaks through, from 0 to 1.
 6. `swell` is how much the skin around it inflates while it is under there, in
    thicknesses. Without it that is 0.
+7. `loose` is how much it lags behind and swings when it is moved, from 0, which it is
+   without this, to 1.
 
 ## Strings
 

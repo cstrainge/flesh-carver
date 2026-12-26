@@ -177,6 +177,11 @@ fn shader_and_kernel_agree() {
     );
     let folded = armature.compile_posed(&shut).unwrap();
     assert!(folded.folds().iter().any(Option::is_some));
+    let [bony, plump] = [-1.0, 1.0].map(|fat| {
+        let mut armature = armature.clone();
+        armature.set_fat(fat);
+        armature.compile_posed(&shut).unwrap()
+    });
     let mut scars = [Scar::new(0.02), Scar::new(0.012)];
     for i in 0..40 {
         let t = i as f32 / 40.0;
@@ -199,6 +204,8 @@ fn shader_and_kernel_agree() {
         (arm.clone(), smooth()),
         (tortured(), smooth()),
         (folded, smooth()),
+        (bony, smooth()),
+        (plump, smooth()),
         (arm, scarred),
     ] {
         let (center, radius) = field.bounding_sphere();

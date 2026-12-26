@@ -299,3 +299,27 @@ fn bases_are_found_in_the_same_folder() {
     assert_eq!(messages(&body), [""; 0]);
     assert_eq!(bones(&body).len(), 6);
 }
+
+#[test]
+fn fat_is_for_the_whole_creature_and_can_react() {
+    let source = "creature a {
+  params { hunger = 0.5 [0 .. 1] }
+  anatomy {
+    bone body { points = [(0, 0, 0), (0, 1, 0)]
+      radius = 0.1
+    }
+    layer fat { amount = 0.3 }
+    layer paint { amount = 0.3 }
+  }
+  react { fat.amount -= hunger * 2 }
+}";
+    let library = library(source);
+    let mut creature = library.creature("a").unwrap();
+    let fat = |body: &Body| body.armature.as_ref().unwrap().fat();
+    let body = creature.build();
+    assert!((fat(&body) + 0.7).abs() < 1e-6);
+    // Other layers still cannot be drawn.
+    assert_eq!(messages(&body).len(), 1);
+    assert!(creature.set_slider("hunger", 1.0));
+    assert_eq!(fat(&creature.build()), -1.0);
+}

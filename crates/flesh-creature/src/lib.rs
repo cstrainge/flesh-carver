@@ -44,7 +44,7 @@ mod value;
 
 pub use body::{Body, Handle};
 pub use carving::Carving;
-pub use document::{Called, Document, SaveError, Shoot};
+pub use document::{Called, Document, SaveError, Shoot, lone};
 pub use layers::{Creature, Slider, SliderSetting};
 pub use library::{Library, LoadError};
 

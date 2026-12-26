@@ -86,7 +86,7 @@ pub struct Shift {
 }
 
 impl Shift {
-    fn plus(self, other: Self, times: f32) -> Self {
+    pub(crate) fn plus(self, other: Self, times: f32) -> Self {
         Self {
             slide: self.slide + other.slide * times,
             turn: self.turn + other.turn * times,

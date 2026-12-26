@@ -36,6 +36,11 @@ pub(crate) fn is_motion(kind: &str) -> bool {
     matches!(kind, "string" | "beat")
 }
 
+/// Whether a part says how much fat the whole creature has.
+pub(crate) fn is_fat(kind: &str, name: &str) -> bool {
+    (kind, name) == ("layer", "fat")
+}
+
 /// How many bones run from one point to the next.
 pub(crate) fn steps(kind: &str) -> usize {
     if kind == "spline" { STEPS } else { 1 }
@@ -142,8 +147,11 @@ impl Creature<'_> {
         let sliders = self.slider_values(&mut notices);
         let mut splines = Vec::new();
         for part in &self.parts {
-            let is_known =
-                is_limb(part.kind) || has_outline(part) || is_strung(part) || is_motion(part.kind);
+            let is_known = is_limb(part.kind)
+                || has_outline(part)
+                || is_strung(part)
+                || is_motion(part.kind)
+                || is_fat(part.kind, part.name);
             if is_known {
                 splines.push((part, properties(part, &sliders, &mut notices)));
             } else {
@@ -164,6 +172,9 @@ impl Creature<'_> {
         let (ties, plates): (Vec<_>, Vec<_>) = plates
             .into_iter()
             .partition(|(part, _)| is_motion(part.kind));
+        let (layers, plates): (Vec<_>, Vec<_>) = plates
+            .into_iter()
+            .partition(|(part, _)| is_fat(part.kind, part.name));
         let limbs = limbs.into_iter().filter_map(|(part, properties)| {
             Spline::new(part, properties)
                 .map_err(|notice| notices.push(notice))
@@ -173,6 +184,16 @@ impl Creature<'_> {
         let mut points = Vec::new();
         let grown = grow(limbs, &mut points, &mut notices);
         let armature = grown.map(|(mut armature, lengths)| {
+            for (part, properties) in layers {
+                match properties.get("amount").map(Value::number) {
+                    Some(Some(fat)) => armature.set_fat(fat as f32),
+                    Some(None) => {
+                        let message = "`fat` needs a number for `amount`, from -1 to 1";
+                        notices.push(part.source.notice(message));
+                    }
+                    None => {}
+                }
+            }
             let (straps, plates): (Vec<_>, Vec<_>) =
                 plates.into_iter().partition(|(part, _)| is_strung(part));
             for (part, properties) in straps {
@@ -399,6 +420,7 @@ fn plate(
         depth: number("depth", highest)?.clamp(deepest, highest),
         raw: number("raw", 1.0)?.clamp(0.0, 1.0),
         swell: number("swell", 0.0)?.clamp(0.0, Plate::FULLEST),
+        loose: number("loose", 0.0)?.clamp(0.0, 1.0),
     })
 }
 

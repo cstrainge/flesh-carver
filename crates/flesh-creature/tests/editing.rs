@@ -1,5 +1,5 @@
-use flesh_creature::{Called, Document, SaveError, Shoot};
-use flesh_kernel::{Beat, Bulge, Lesson, Plate, Shift, Strap, Tie, Vec3};
+use flesh_creature::{Called, Document, SaveError, Shoot, lone};
+use flesh_kernel::{Beat, Bulge, Lesson, Plate, Shift, Side, Strap, Tie, Vec3, mirrored};
 use std::fs;
 use std::path::PathBuf;
 
@@ -694,4 +694,134 @@ fn a_muscle_without_a_place_is_left_out() {
         notices[0].to_string().contains("cannot find its end"),
         "{notices:?}"
     );
+}
+
+/// An arm with a finger, a plate, a muscle and strings, from before there was a mirror.
+const LOPSIDED: &str = "creature lopsided {
+  params {
+    reach = 0.3 [0.1 .. 0.5]
+  }
+  anatomy {
+    bone body {
+      points = [(0, 0, 0)]
+      radius = 0.15
+    }
+    // The good arm.
+    bone arm {
+      parent = body.points[0]
+      points = [(0.1, 0, 0), (reach, 0.1, 0), (0.5, -0.05, 0.02)]
+      radius = [0.05, 0.05, 0.04]
+      muscle = [0, 1.2]
+    }
+    bone finger {
+      parent = arm.points[2]
+      points = [(0, 0, 0), (0.1, 0, -0.01)]
+      radius = 0.02
+    }
+    plate guard {
+      parent  = arm.points[1.5]
+      outline = [(-0.01, 0, 0.05), (0.02, 0, 0.05), (0.02, 0.05, 0.05)]
+    }
+    rod rib {
+      parent  = body.points[0]
+      outline = [(0.05, 0, 0.14), (0.1, 0, 0.1)]
+    }
+    string tug {
+      from = arm.points[1]
+      to   = guard
+      pull = 0.5
+    }
+    string breath {
+      from = lungs
+      to   = [guard, rib]
+      pull = 1
+    }
+    beat lungs {
+      every = 3
+    }
+  }
+  react {
+    arm.radius[2] += reach * 0.01
+  }
+}
+";
+
+#[test]
+fn an_arm_is_copied_to_the_other_side() {
+    let (mut document, path) = open("across", &[("lopsided.flesh", LOPSIDED)]);
+    let before = document.build();
+    assert!(before.notices.is_empty(), "{:?}", before.notices);
+    let body = before.armature.unwrap();
+    for part in ["arm.2", "arm.0", "finger.1", "guard"] {
+        assert_eq!(lone(&body, part).as_deref(), Some("arm"), "{part}");
+    }
+    assert_eq!(lone(&body, "rib").as_deref(), Some("rib"));
+    assert_eq!(lone(&body, "body.0"), None);
+
+    let mut without = LOPSIDED.to_owned();
+    without = without.replace("    arm.radius[2] += reach * 0.01\n", "");
+    let (mut plain, _) = open("across-plain", &[("lopsided.flesh", &without)]);
+    // A line that reacts for one arm only would leave the other one thinner.
+    assert!(document.copy_across("arm", Side::Right).is_none());
+    document.release().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), LOPSIDED);
+
+    let named = plain.copy_across("arm", Side::Right).unwrap();
+    assert_eq!(named["arm"], "arm_right");
+    assert_eq!(named.len(), 3);
+    plain.release().unwrap();
+    let text = plain.text();
+    assert!(text.contains("(-reach, 0.1, 0)"), "{text}");
+    let after = plain.build();
+    assert!(after.notices.is_empty(), "{:?}", after.notices);
+    let body = after.armature.unwrap();
+    let ties: Vec<_> = body.ties().iter().collect();
+    let to = |name: &str| {
+        let tie = ties.iter().find(|tie| &*tie.name == name).unwrap();
+        tie.to.iter().map(|to| to.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(to("tug_right"), ["guard_right"]);
+    assert_eq!(to("tug_left"), ["guard_left"]);
+    assert_eq!(to("breath"), ["guard_right", "rib", "guard_left"]);
+    assert_eq!(lone(&body, "finger_left.1"), None);
+    let right = at(&plain, "finger_right.1");
+    assert_near(at(&plain, "finger_left.1"), mirrored(right));
+    assert!(plain.muscle("arm_left.2") == Some(1.2));
+
+    assert!(plain.undo().unwrap());
+    assert_eq!(plain.text(), without);
+}
+
+#[test]
+fn a_muscle_is_copied_with_its_arm() {
+    let source = "creature one { anatomy {
+        bone body {
+            points = [(0, 0, 0)]
+            radius = 0.15
+        }
+        bone arm {
+            parent = body
+            points = [(0.1, 0, 0), (0.4, 0, 0), (0.7, 0.05, 0)]
+            radius = 0.05
+        }
+    } }";
+    let (mut one, _) = open("across-muscle", &[("one.flesh", source)]);
+    let flesh = one.build().armature.unwrap().compile().unwrap();
+    let on = |x: f32| flesh.raycast(Vec3::new(x, 0.02, 1.0), Vec3::NEG_Z).unwrap();
+    // Within the arm, and from the arm to the body.
+    for ends in [[0.2, 0.6], [0.0, 0.3]] {
+        let strap = Strap::between("new", &flesh, ends.map(on)).unwrap();
+        one.add_strap(&strap, Called::Alone).unwrap();
+        one.release().unwrap();
+    }
+    let named = one.copy_across("arm", Side::Right).unwrap();
+    assert_eq!(named.len(), 3, "{named:?}");
+    assert_eq!(straps(&one).len(), 4);
+    for name in ["muscle1", "muscle2"] {
+        let [right, left] = ["_right", "_left"].map(|end| pieces(&one, &format!("{name}{end}")));
+        assert_eq!(right.len(), left.len());
+        for (a, b) in right.iter().zip(&left) {
+            assert_near(mirrored(*a), *b);
+        }
+    }
 }
