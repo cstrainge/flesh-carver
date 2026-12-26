@@ -466,8 +466,10 @@ impl Studio {
         facing: Vec3,
     ) -> Vec3 {
         let way = self.flank(end, bone, on_bone, hit, facing);
-        // Fins for a back are often pulled from a little below its edge.
-        let way = way.filter(|way| (hit.x - on_bone.x).abs() > 0.75 * way.length());
+        // A back has one fin, often pulled from a little below its edge, and a body has one
+        // head in front.
+        let is_low = |way: &Vec3| hit.y - on_bone.y < 0.4 * way.length();
+        let way = way.filter(|way| self.fan_kind != FanKind::Head && is_low(way));
         way.map_or(Vec3::ZERO, |way| 0.6 * way)
     }
 
