@@ -91,10 +91,10 @@ fn look_along(origin: vec3f, ray: vec3f, end: f32, reach: f32, spread: f32) {
             let to_fold = segments[i].fold_center - origin;
             let fold_t = clamp(dot(to_fold, ray), 0.0, end);
             let fold_away = to_fold - ray * fold_t;
-            let fold_near = segments[i].fold_radius + reach + spread * fold_t;
+            let fold_near = segments[i].fold_radius + length(segments[i].fold_along) + reach + spread * fold_t;
             let in_fold = segments[i].fold_height > 0.0
                 && dot(fold_away, fold_away) < fold_near * fold_near;
-            if in_fold || dot(away, away) < near * near {
+            if in_fold || (segments[i].is_contact == 0u && dot(away, away) < near * near) {
                 bits |= 1u << (i % 32u);
             }
         }
@@ -208,7 +208,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * mix(0.16, 0.5, max(healed * 0.6, max(cut, 1.6 * layers.raw)) * (1.0 - bare));
     color += BONE * gloss * shadow * max(facing, 0.0);
 
-    let rim = pow(1.0 - max(dot(n, -ray), 0.0), 3.5);
+    let rim = pow(clamp(1.0 - dot(n, -ray), 0.0, 1.0), 3.5);
     color += vec3f(0.16, 0.19, 0.25) * rim * occlusion * (0.35 + 0.65 * max(n.y, 0.0));
     return color;
 }

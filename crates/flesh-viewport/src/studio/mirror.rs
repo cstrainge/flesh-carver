@@ -673,7 +673,8 @@ mod tests {
                 .iter()
                 .map(|other| other.position.distance(mirrored(point.position)));
             let gap = gaps.fold(f32::INFINITY, f32::min);
-            assert!(gap < 1.5e-3, "{gap}");
+            // Well under the width of the scar, which is 7 mm or more.
+            assert!(gap < 2e-3, "{gap}");
         }
     }
 

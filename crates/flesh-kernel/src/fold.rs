@@ -9,14 +9,16 @@ const STEEPEST: f32 = 1.0;
 /// The steepest the falloff gets, for a fold of radius 1.
 const FALLOFF: f32 = 1.54;
 
-/// Flesh pushed out of the way where a joint folds shut.
+/// Flesh pushed out of the way where a joint folds shut, or where two limbs touch.
 ///
-/// The two sides of the joint press against each other in a plane. What they
-/// squeeze out rises in a roll on each side of the crease, all the way around.
+/// The two sides press against each other in a plane. What they squeeze out rises in a
+/// roll on each side of the crease, all the way around.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fold {
     /// The middle of the patch where the sides touch.
     pub center: Vec3,
+    /// From there to either end of the patch, if it is long.
+    pub along: Vec3,
     /// How far from there flesh still gives way.
     pub radius: f32,
     /// Unit direction square to the plane where the sides touch.
@@ -30,7 +32,7 @@ pub struct Fold {
 impl Fold {
     /// How far the surface is pushed out at `p`.
     pub fn relief(&self, p: Vec3) -> f32 {
-        let from = p - self.center;
+        let from = self.away(p);
         let near = 1.0 - from.length_squared() / (self.radius * self.radius);
         if near <= 0.0 {
             return 0.0;
@@ -45,7 +47,20 @@ impl Fold {
         self.height * (STEEPEST / self.width + FALLOFF / self.radius)
     }
 
+    /// From the nearest place on the line through the patch to `p`.
+    fn away(&self, p: Vec3) -> Vec3 {
+        let from = p - self.center;
+        let along = self.along;
+        let t = from.dot(along) / along.length_squared().max(1e-20);
+        from - along * t.clamp(-1.0, 1.0)
+    }
+
+    /// How far from the center it can push anything.
+    pub fn reach(&self) -> f32 {
+        self.radius + self.along.length()
+    }
+
     pub(crate) fn touches(&self, other: &Self) -> bool {
-        self.center.distance(other.center) < self.radius + other.radius
+        self.center.distance(other.center) < self.reach() + other.reach()
     }
 }
