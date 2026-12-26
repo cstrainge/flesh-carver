@@ -457,6 +457,28 @@ impl Document {
         self.with_list(drag, target, "muscle", &sizes)
     }
 
+    /// Makes the whole limb that a point is in this loose. See
+    /// [`Joint::loose`](flesh_kernel::Joint::loose). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_loose(&mut self, joint: &str, loose: f32) -> bool {
+        let drag = self.start(&format!("loose {joint}"));
+        self.set_tree(drag.before.clone());
+        let target = drag.points.iter().find(|h| h.joint == joint);
+        let number = Num::from((f64::from(loose) * 1e2).round() / 1e2).to_string();
+        let tree = target.and_then(|target| self.with_line(&drag, target, "loose", number));
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| (now.loose - loose).abs() < 6e-3)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
     /// Makes the flesh that folds at a point softer or firmer. See
     /// [`Joint::tone`](flesh_kernel::Joint::tone). Call this for every move of the
     /// slider, as with [`drag`](Self::drag).
@@ -552,17 +574,22 @@ impl Document {
             Num::from(number).to_string()
         });
         let list = format!("[{}]", numbers.collect::<Vec<_>>().join(", "));
+        self.with_line(drag, limb, property, list)
+    }
+
+    /// The file from before a drag with a property of a limb set to something.
+    fn with_line(&self, drag: &Drag, limb: &Handle, property: &str, value: String) -> Option<Tree> {
         let (kind, part) = (&limb.kind, &limb.spline);
         let edit = match own_block(&drag.before, &self.name, kind, part) {
             Some(block) => match last_line(block, property) {
                 Some(line) if line.op() == Some(AssignOp::Set) => {
-                    Edit::replace(line.value()?, list)?
+                    Edit::replace(line.value()?, value)?
                 }
-                _ => Edit::add_line(block.node(), &format!("{property} = {list}"))?,
+                _ => Edit::add_line(block.node(), &format!("{property} = {value}"))?,
             },
             None => {
                 let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
-                Edit::add_primitive(view, kind, part, &[(property, &list)])?
+                Edit::add_primitive(view, kind, part, &[(property, &value)])?
             }
         };
         drag.before.apply(vec![edit]).ok()
@@ -648,7 +675,7 @@ impl Document {
                 Edit::replace(radius.value()?, format!("[{}]", all.join(", ")))?
             }
         });
-        for shape in ["aspect", "pinch", "flatten", "tone", "fat"] {
+        for shape in ["aspect", "pinch", "flatten", "tone", "fat", "loose"] {
             if let Some(line) = last_line(block, shape)
                 && let Some(Expr::List(items)) = line.value()?.expr()
                 && items.len() > 1
@@ -790,7 +817,7 @@ impl Document {
             for line in block.properties() {
                 let target = line.target().map(|t| t.text());
                 let per_point = [
-                    "points", "radius", "aspect", "pinch", "flatten", "tone", "fat",
+                    "points", "radius", "aspect", "pinch", "flatten", "tone", "fat", "loose",
                 ];
                 if target.as_deref().is_some_and(|t| per_point.contains(&t))
                     && let Some(Expr::List(items)) = line.value()?.expr()
