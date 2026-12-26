@@ -64,7 +64,7 @@ impl Screen {
             config.view_formats.push(format);
         }
         surface.configure(&gpu.device, &config);
-        let creature = Renderer::new(&gpu.device, SCENE, studio);
+        let creature = Renderer::new(&gpu, SCENE, studio);
         let mut panels = egui_wgpu::Renderer::new(&gpu.device, format, Default::default());
         let view = scene_view(&gpu, &config);
         let image =
@@ -119,7 +119,7 @@ impl Screen {
 
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, studio: &Studio) {
-        self.creature.load(&self.gpu.device, studio);
+        self.creature.load(&self.gpu, studio);
         self.scene.shown = None;
     }
 

@@ -173,7 +173,8 @@ impl Scar {
     }
 }
 
-fn bind(flesh: &Field, p: Vec3) -> Vec<Anchor> {
+/// Which bones hold a point near the body, and where.
+pub(crate) fn bind(flesh: &Field, p: Vec3) -> Vec<Anchor> {
     let strongest = |weights: &[(&Part, f32)]| {
         let (part, _) = weights
             .iter()
@@ -202,7 +203,7 @@ fn bind(flesh: &Field, p: Vec3) -> Vec<Anchor> {
 }
 
 /// Whether two bones share a joint.
-fn touches(a: &TaperedCapsule, b: &TaperedCapsule) -> bool {
+pub(crate) fn touches(a: &TaperedCapsule, b: &TaperedCapsule) -> bool {
     [a.start(), a.end()]
         .iter()
         .any(|p| [b.start(), b.end()].iter().any(|q| p.distance(*q) < 1e-5))

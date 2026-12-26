@@ -3,9 +3,12 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    CrossSection, Field, Part, Plate, Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3,
+    Brush, Clay, CrossSection, Field, Part, Plate, Pose, Quat, Scar, ScarRelief, Sculpt,
+    TaperedCapsule, Vec3,
 };
-use flesh_viewport::{FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm};
+use flesh_viewport::{
+    ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm,
+};
 use wgpu::util::DeviceExt;
 
 const PROBE_SHADER: &str = "
@@ -54,6 +57,8 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
     let readback = output(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
     let scars = ScarBuffers::new(device, scars);
     let plates = PlateBuffers::new(device, field.plates());
+    let mut clay = ClayBuffer::new(device);
+    clay.update(device, &gpu.queue, field.coat());
     let segments = input(bytemuck::cast_slice(&segments));
     let points_in = input(bytemuck::cast_slice(points));
     let group = |index, buffers: &[(u32, &wgpu::Buffer)]| {
@@ -78,6 +83,7 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
             (3, &scars.points),
             (5, &plates.plates),
             (6, &plates.corners),
+            (8, clay.buffer()),
         ],
     );
     let probe = group(1, &[(0, &points_in), (1, &result)]);
@@ -158,6 +164,37 @@ fn plated() -> (Field, ScarRelief) {
     (flesh, relief)
 }
 
+/// Every brush, on the upper arm and over the elbow.
+fn sculpted(arm: &Field) -> Arc<Clay> {
+    let hit = |x: f32, y: f32| arm.raycast(Vec3::new(x, y, 1.0), -Vec3::Z);
+    let strokes = [
+        (Brush::Clay, 0.03, 0.8),
+        (Brush::Clay, 0.06, -0.5),
+        (Brush::Crease, 0.03, 0.8),
+        (Brush::Smooth, 0.04, 0.5),
+        (Brush::Move, 0.06, 1.0),
+    ];
+    let mut clay = Clay::new(arm.clone());
+    for (i, (brush, width, strength)) in (0..).zip(strokes) {
+        let mut sculpt = Sculpt::new(brush, width, strength);
+        for k in 0..if brush == Brush::Move { 1 } else { 30 } {
+            let x = -0.3 + 0.01 * k as f32;
+            if let Some(p) = hit(x, 0.1 - 0.02 * i as f32 - 0.7 * (x + 0.3)) {
+                sculpt.points.push(clay.bind(p));
+                if brush == Brush::Move {
+                    sculpt
+                        .points
+                        .push(clay.bind(p + Vec3::new(0.0, 0.01, 0.05)));
+                }
+            }
+        }
+        assert!(sculpt.is_visible());
+        clay.add(Arc::new(vec![sculpt]));
+    }
+    assert!(clay.high() > 0.01 && clay.depth() > 0.005);
+    Arc::new(clay)
+}
+
 #[test]
 fn shader_and_kernel_agree() {
     let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
@@ -210,7 +247,15 @@ fn shader_and_kernel_agree() {
     let scarred = ScarRelief::new(&strands);
     let smooth = ScarRelief::default;
     let (plated, gouged) = plated();
+    let clay = sculpted(&arm);
+    let [mut carved, mut carved_shut] = [arm.clone(), folded.clone()];
+    carved.set_clay(Some(clay.clone()));
+    carved_shut.set_clay(Some(clay));
+    assert!(carved.coat().unwrap().is_still());
+    assert!(!carved_shut.coat().unwrap().is_still());
     for (mut field, scars) in [
+        (carved, smooth()),
+        (carved_shut, smooth()),
         (plated.clone(), smooth()),
         (plated, gouged),
         (arm.clone(), smooth()),
@@ -229,12 +274,25 @@ fn shader_and_kernel_agree() {
             let out = Vec3::new(turn.sin(), turn.cos(), (turn * 0.7).sin());
             (point.position + out * 0.01).extend(0.0).into()
         });
+        // Close to the skin where it was sculpted.
+        let on_clay = (0..4000)
+            .filter(|_| field.coat().is_some())
+            .filter_map(|i| {
+                let turn = i as f32;
+                let (x, y) = (
+                    -0.35 + 0.4 * (turn * 0.618).fract(),
+                    turn / 4000.0 * 0.5 - 0.3,
+                );
+                let p = field.raycast(Vec3::new(x, y, 1.0), -Vec3::Z)?;
+                Some((p + Vec3::Z * 0.01 * turn.sin()).extend(0.0).into())
+            });
         let points: Vec<[f32; 4]> = (0..steps * steps * steps)
             .map(|i| {
                 let offset = Vec3::new(at(i % steps), at(i / steps % steps), at(i / steps / steps));
                 (center + offset).extend(0.0).into()
             })
             .chain(on_scars)
+            .chain(on_clay)
             .collect();
         let distances = shader_distances(&gpu, &field, &scars, &points);
         field.set_joint_detail(Some(Arc::new(scars)));
