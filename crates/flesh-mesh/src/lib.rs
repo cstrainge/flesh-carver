@@ -18,6 +18,7 @@
 //! `bends` then finds what bones alone get wrong when a joint bends, and keeps it as shapes
 //! that other tools add.
 mod bends;
+mod bits;
 mod cage;
 mod dense;
 mod fbx;

@@ -1,4 +1,4 @@
-use flesh_kernel::{Armature, JointId, Pose, Quat, Vec3};
+use flesh_kernel::{Armature, Field, JointId, Pose, Quat, Vec3};
 use rayon::prelude::*;
 
 use crate::{Joint, Shape, Surface};
@@ -38,6 +38,7 @@ pub struct Bend {
 /// model's.
 pub(crate) fn bends(
     armature: &Armature,
+    rest: &Field,
     joints: &[Joint],
     ids: &[(JointId, usize)],
     skin: &[Shape],
@@ -56,6 +57,7 @@ pub(crate) fn bends(
         let turn = armature.settled(&pose).rotation(id);
         let posed = armature.compile_posed(&pose).ok()?;
         let bent = Bent {
+            rest: Surface::skin(rest),
             pivot: joints[joint].position,
             turn,
             posed: Surface::skin(&posed),
@@ -114,6 +116,8 @@ fn turns(joints: &[Joint], joint: usize) -> impl Iterator<Item = (&'static str, 
 }
 
 struct Bent<'a> {
+    /// The skin as it is before.
+    rest: Surface<'a>,
     pivot: Vec3,
     turn: Quat,
     posed: Surface<'a>,
@@ -158,7 +162,12 @@ impl Bent<'_> {
         let turn = |i: usize| Quat::IDENTITY.slerp(self.turn, shares[i]);
         let found: Vec<Option<f32>> = (0..points.len())
             .into_par_iter()
-            .map(|i| self.height(bent(i), turn(i) * shape.normals[i]))
+            .map(|i| {
+                // Lips that touch have no skin of their own there.
+                let is_plain = self.rest.distance(points[i]).abs() < 0.02 * self.thick;
+                let height = self.height(bent(i), turn(i) * shape.normals[i]);
+                height.filter(|_| is_plain)
+            })
             .collect();
         let mut heights: Vec<f32> = found.iter().map(|h| h.unwrap_or(0.0)).collect();
         let is_hidden = |i: usize| found[i].is_none();

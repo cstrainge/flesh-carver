@@ -189,6 +189,38 @@ impl Mouth {
         Vec3::new(q.x, shut.y, shut.x)
     }
 
+    /// Where the jaw hangs.
+    pub fn hinge(&self) -> Vec3 {
+        Vec3::new(0.0, HINGE.x, HINGE.y)
+    }
+
+    /// The way the shut jaw points from there.
+    pub fn jaw_way(&self) -> Vec3 {
+        let way = Vec2::from_angle(-self.line - self.open);
+        Vec3::new(0.0, way.y, way.x)
+    }
+
+    /// How much of the way a point of the skin goes along with the jaw, from 0 to 1.
+    pub(crate) fn jaw_share(&self, q: Vec3) -> f32 {
+        let at = self.on_line(q);
+        let below = -at.y.atan2(at.x);
+        let throat = (below - THROAT) / (std::f32::consts::PI - THROAT);
+        // Shut lips part right at the line. Behind the corner the cheek stretches.
+        let cheek = if at.x > self.corner - HINGE.y {
+            self.open.max(1e-3)
+        } else {
+            self.open.max(0.3)
+        };
+        (below / cheek).clamp(0.0, 1.0) * (1.0 - throat.clamp(0.0, 1.0))
+    }
+
+    /// The place in the open mouth of what is at `q` when it is shut, on the lower jaw.
+    pub fn dropped(&self, q: Vec3) -> Vec3 {
+        let from = Vec2::new(q.z, q.y) - Vec2::new(HINGE.y, HINGE.x);
+        let open = Vec2::from_angle(-self.open).rotate(from) + Vec2::new(HINGE.y, HINGE.x);
+        Vec3::new(q.x, open.y, open.x)
+    }
+
     /// The teeth on the left of both jaws of a shut head whose skin is `skin` away from a
     /// point. The right is the same.
     pub(crate) fn grow_teeth(&self, skin: impl Fn(Vec3) -> f32) -> Vec<Tooth> {
@@ -278,11 +310,18 @@ impl Tooth {
         let q = Vec3::new(q.x.abs(), q.y, q.z);
         let long = self.tip - self.root;
         let t = ((q - self.root).dot(long) / long.length_squared()).clamp(0.0, 1.0);
+        let (on, wide) = self.at(t);
+        (q.distance(on) - wide) * TOOTH_STEP
+    }
+
+    /// The middle of it at a part of the way from the root to the tip, and its radius there.
+    pub fn at(&self, t: f32) -> (Vec3, f32) {
+        let long = self.tip - self.root;
         // It curves back toward the throat.
         let on = self.root + long * t - Vec3::Z * (HOOK * long.length() * t * t);
         // The root is narrower, to stay inside the gum.
         let wide = (1.0 - 0.94 * t) * (0.4 + 3.0 * t).min(1.0);
-        (q.distance(on) - self.radius * wide) * TOOTH_STEP
+        (on, self.radius * wide)
     }
 }
 

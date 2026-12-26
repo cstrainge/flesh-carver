@@ -119,6 +119,7 @@ impl<W: Write + Seek> Scene<W> {
             self.material("flesh", [0.45, 0.13, 0.11])?,
             self.material("bone", [0.8, 0.74, 0.62])?,
             self.material("eye", [0.85, 0.78, 0.55])?,
+            self.material("tooth", [0.85, 0.8, 0.68])?,
         ];
         let joints = self.skeleton(model)?;
         let mut meshes = Vec::new();
@@ -193,7 +194,7 @@ impl<W: Write + Seek> Scene<W> {
             ("GlobalSettings", 1),
             ("Model", shapes + model.joints.len() + model.pieces.len()),
             ("Geometry", shapes + targets),
-            ("Material", 3),
+            ("Material", 4),
             ("NodeAttribute", model.joints.len() + model.pieces.len()),
             ("Deformer", shapes + clusters + skins * clips + targets),
             ("Pose", 1),

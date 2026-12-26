@@ -74,7 +74,7 @@ const LONG: f32 = 1.7;
 const SHORT: f32 = 0.85;
 /// How far from the mesh a part of the body may be before it gets a tip of its own,
 /// relative to the length of the edges.
-const MISSED: f32 = 2.0;
+const MISSED: f32 = 1.2;
 /// Corners at least this good, as the sine of their angle, may still get a bit worse.
 const SQUARE_ENOUGH: f32 = 0.6;
 /// Limbs shorter than this, relative to the edges, are left to the loops around them.

@@ -1,7 +1,12 @@
-use flesh_kernel::{Armature, Field, JointId, PosedEye, Quat, Vec3};
+use flesh_kernel::{Armature, Field, JointId, Quat, Vec3};
 use rayon::prelude::*;
 
-use crate::{Bend, Density, Mesh, MeshError, Surface, bends::bends, mesh};
+use crate::{
+    Bend, Density, Mesh, MeshError, Surface,
+    bends::bends,
+    bits::{ball, teeth},
+    mesh,
+};
 
 /// How long the edges around a limb are in the lightest version, relative to the size of
 /// the creature.
@@ -12,6 +17,9 @@ const CUTS: usize = 2;
 const MOST: usize = 4;
 /// How broadly skin stretches over a joint, relative to how thick the limb is.
 const STRETCH: f32 = 1.5;
+/// Lips that touch would grow together. So a mouth is at least this far open while its skin
+/// is made, in radians, and closes again afterwards.
+const AJAR: f32 = 0.5;
 
 /// A creature at rest, ready for other tools.
 #[derive(Clone, Debug)]
@@ -19,7 +27,7 @@ pub struct Model {
     pub name: String,
     /// Parents come before their children.
     pub joints: Vec<Joint>,
-    /// The skin first, then every plate that shows and the eyeballs.
+    /// The skin first, then every plate that shows the eyeballs and the teeth.
     pub pieces: Vec<Piece>,
     /// What the skin does besides following the skeleton when a joint bends.
     pub bends: Vec<Bend>,
@@ -43,6 +51,7 @@ pub enum Kind {
     Skin,
     Plate,
     Eye,
+    Tooth,
 }
 
 /// Something with a surface of its own.
@@ -73,12 +82,19 @@ impl Model {
             cuts: CUTS,
         };
 
-        let skin = Surface::skin(field);
-        let shares = |p: Vec3| skeleton.shares(field, p);
+        let ajar = field.with_mouths_open(AJAR);
+        let shares = |p: Vec3| skeleton.shares(&ajar, p);
+        let mut skin = versions(Surface::skin(&ajar), density, shares)?;
+        for shape in &mut skin {
+            for (p, normal) in shape.mesh.points.iter_mut().zip(&mut shape.normals) {
+                let (closed, turn) = ajar.closed(*p);
+                (*p, *normal) = (closed, turn * *normal);
+            }
+        }
         let mut pieces = vec![Piece {
             name: "skin".into(),
             kind: Kind::Skin,
-            versions: versions(skin, density, shares)?,
+            versions: skin,
         }];
         let mut notices = Vec::new();
         let plates = field.plates().par_iter().map(|plate| {
@@ -115,10 +131,24 @@ impl Model {
                 versions: (0..=CUTS).map(|cut| ball(eye, CUTS - cut, joint)).collect(),
             });
         }
+        for (head, jaw) in field.heads().iter().zip(&skeleton.jaws) {
+            let (Some(jaw), false) = (jaw, head.teeth.is_empty()) else {
+                continue;
+            };
+            let skull = skeleton.mover(armature, &head.home);
+            pieces.push(Piece {
+                name: format!("{}_teeth", head.name),
+                kind: Kind::Tooth,
+                versions: (0..=CUTS)
+                    .map(|cut| teeth(head, CUTS + 1 - cut, [skull, *jaw]))
+                    .collect(),
+            });
+        }
         Ok(Self {
             name: name.to_owned(),
             bends: bends(
                 armature,
+                field,
                 &skeleton.joints,
                 &skeleton.places,
                 &pieces[0].versions,
@@ -162,51 +192,6 @@ fn versions(
     Ok(meshes.map(shape).collect())
 }
 
-/// An eyeball, as a cube whose sides are cut in four so many times and blown up. One side
-/// is where it looks.
-fn ball(eye: &PosedEye, cuts: usize, joint: usize) -> Shape {
-    let count = 2 << cuts;
-    let mut places = std::collections::HashMap::new();
-    let mut normals = Vec::new();
-    let mut quads = Vec::new();
-    for (out, right) in [
-        (glam::IVec3::Z, glam::IVec3::X),
-        (-glam::IVec3::Z, -glam::IVec3::X),
-        (glam::IVec3::X, -glam::IVec3::Z),
-        (-glam::IVec3::X, glam::IVec3::Z),
-        (glam::IVec3::Y, glam::IVec3::X),
-        (-glam::IVec3::Y, glam::IVec3::X),
-    ] {
-        let up = out.cross(right);
-        let mut point = |x: i32, y: i32| {
-            let spot = out * count + right * (2 * x - count) + up * (2 * y - count);
-            *places.entry(spot).or_insert_with(|| {
-                // Even steps on the cube would crowd at its corners on the ball.
-                let spread = spot.as_vec3() / count as f32;
-                let spread = (spread * std::f32::consts::FRAC_PI_4).map(f32::tan);
-                normals.push(eye.turn * spread.normalize());
-                normals.len() as u32 - 1
-            })
-        };
-        for y in 0..count {
-            for x in 0..count {
-                let corners = [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)];
-                quads.push(corners.map(|(x, y)| point(x, y)));
-            }
-        }
-    }
-    let points = normals.iter().map(|out| eye.center + *out * eye.size);
-    Shape {
-        mesh: Mesh {
-            points: points.collect(),
-            quads,
-            ..Mesh::default()
-        },
-        weights: vec![vec![(joint, 1.0)]; normals.len()],
-        normals,
-    }
-}
-
 struct Skeleton {
     joints: Vec<Joint>,
     /// The place in the skeleton of each joint of the armature, in order. The belly of a
@@ -214,6 +199,8 @@ struct Skeleton {
     places: Vec<(JointId, usize)>,
     /// The joint that moves each part of the field.
     movers: Vec<usize>,
+    /// The joint of the jaw in each head of the field that has a mouth.
+    jaws: Vec<Option<usize>>,
 }
 
 impl Skeleton {
@@ -238,6 +225,7 @@ impl Skeleton {
             joints,
             places,
             movers: Vec::new(),
+            jaws: Vec::new(),
         };
         let movers = field
             .parts()
@@ -259,6 +247,23 @@ impl Skeleton {
             if let (false, Some(parent)) = (is_turned[i], skeleton.joints[i].parent) {
                 skeleton.joints[i].turn = skeleton.joints[parent].turn;
             }
+        }
+        for head in field.heads() {
+            let jaw = head.mouth.map(|mouth| {
+                let place = head.posed;
+                let parent = skeleton.mover(armature, &head.home);
+                let along = place.turn * mouth.jaw_way();
+                let side = place.turn * Vec3::X;
+                let turn = glam::Mat3::from_cols(side, along, side.cross(along));
+                skeleton.joints.push(Joint {
+                    name: format!("{}_jaw", head.name),
+                    parent: Some(parent),
+                    position: place.outside(mouth.hinge()),
+                    turn: Quat::from_mat3(&turn).normalize(),
+                });
+                skeleton.joints.len() - 1
+            });
+            skeleton.jaws.push(jaw);
         }
         skeleton
     }
@@ -289,6 +294,16 @@ impl Skeleton {
                 Some((_, sum)) => *sum += share,
                 None => shares.push((joint, share)),
             }
+        }
+        for (head, jaw) in field.heads().iter().zip(&self.jaws) {
+            let Some(jaw) = jaw else {
+                continue;
+            };
+            let share = head.jaw_share(p);
+            shares
+                .iter_mut()
+                .for_each(|(_, other)| *other *= 1.0 - share);
+            shares.push((*jaw, share));
         }
         shares.sort_by(|a, b| b.1.total_cmp(&a.1));
         shares.truncate(MOST);

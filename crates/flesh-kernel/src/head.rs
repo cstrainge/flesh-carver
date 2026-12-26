@@ -376,7 +376,15 @@ impl HeadPlace {
     fn inside(&self, p: Vec3) -> Vec3 {
         self.turn.inverse() * (p - self.origin) / self.length
     }
+
+    /// The point of the world that is there in the head's frame.
+    pub fn outside(&self, q: Vec3) -> Vec3 {
+        self.origin + self.turn * q * self.length
+    }
 }
+
+/// How far from a head skin still goes along with its jaw, relative to its length.
+const NEAR_JAW: f32 = 0.08;
 
 /// A head in a pose.
 #[derive(Clone, Debug)]
@@ -434,6 +442,16 @@ impl PosedHead {
     /// Where the skin at `q` is with the mouth shut.
     fn shut(&self, q: Vec3) -> Vec3 {
         self.mouth.map_or(q, |mouth| mouth.shut(q))
+    }
+
+    /// How much of the way a point of the skin goes along with the jaw, from 0 to 1.
+    pub fn jaw_share(&self, p: Vec3) -> f32 {
+        let Some(mouth) = self.mouth else {
+            return 0.0;
+        };
+        // Other flesh may lie under the jaw.
+        let away = self.distance(p).value / (NEAR_JAW * self.posed.length);
+        (1.0 - away).clamp(0.0, 1.0) * mouth.jaw_share(self.inside(p))
     }
 
     /// The furthest that a tooth can stick out of the skin, relative to the length of the
