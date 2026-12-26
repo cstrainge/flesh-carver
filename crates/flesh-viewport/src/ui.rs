@@ -592,7 +592,7 @@ fn tool_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         .anchor(Align2::LEFT_CENTER, vec2(GAP, 0.0))
         .show(context, |ui| {
             panel().show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.spacing_mut().item_spacing.y = 3.0;
                 for (i, tool) in Tool::ALL.into_iter().enumerate() {
                     let card = tool.card();
                     let button = tool_button(ui, card.label, &card.icon, tool == desk.tool);
@@ -643,7 +643,7 @@ fn mirror_switch(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
 }
 
 fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 54.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 50.0), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::RadioButton, true, is_picked, label)
     });

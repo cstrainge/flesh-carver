@@ -11,7 +11,7 @@ surface is a signed distance field, and no vertices exist until export.
 cargo run --release -p flesh-viewport
 ```
 
-Pick **New monster** to get a ball of clay to pull limbs out of. Nothing is
+Pick **New monster** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
 `.flesh` file on the window.
 
@@ -40,6 +40,10 @@ creature, and any part of it will do: you do not have to hit a joint.
   comes along, unless you turn that off. Click a joint to set its thickness.
   The limb of a selected joint has a small dot halfway along each bone. Click or drag one
   for another joint there.
+- **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
+  broader; turn the view and pull its front and it gets deeper. Push to go the other way.
+  Only the place you pull changes, so the waist can stay narrow, and arms and legs keep
+  their place on the skin.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
 - **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on
@@ -73,6 +77,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   crossed out before you click.
 
 ![A plate pulled into a jagged shape by the dots on its edge, with the gizmo around it](docs/select.png)
+
+![A round tube of a body, the torso that a new monster starts from, and the same one with a broader chest and a narrow waist, each from the front, the side and at an angle](docs/torso.png)
 
 *Mirror*, under the tools, does everything on both sides at once: grow one arm and get
 two, draw one rib and get a pair. New monsters start with it on. What comes out of the
@@ -121,7 +127,7 @@ Everything has a button. These are quicker:
 | Drag beside the creature, right-drag or Alt-drag | Turn it |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
-| `1` to `9`, `0` | Pick a tool |
+| `1` to `9`, `0` | Pick one of the first ten tools |
 | `[` and `]` | Thinner or thicker, for the selected joint or the next scar |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |
