@@ -249,8 +249,14 @@ without an `outline`, cannot be drawn yet.
 5. `raw` is how torn the skin is where it breaks through, from 0 to 1.
 6. `swell` is how much the skin around it inflates while it is under there, in
    thicknesses. Without it that is 0.
-7. `loose` is how much it lags behind and swings when it is moved, from 0, which it is
+7. `stretch = 1` keeps the skin over it however far out it is, and then `depth` goes up to
+   6. Without it that is 0, and the skin tears.
+8. `loose` is how much it lags behind and swings when it is moved, from 0, which it is
    without this, to 1.
+9. `sharp` lists the corners that are points, counted from 0, such as `[0, 3]`. The edge
+   goes smoothly through the others.
+10. `dome` is how much a plate bulges out in the middle, or a rod arches, from -1 to 1.
+    Without it that is 0, and a plate curves like the skin it was drawn on.
 
 ## Strings
 
@@ -284,5 +290,6 @@ mirrored.
 
 A part whose name ends in `_left` belongs with the one of the same name that ends in
 `_right`. While the viewport's mirror is on, it changes both together. Nothing else ties
-them, so a file can make them as different as it likes. Left is where x is lower, which is
-on the left of a creature seen from the front. A part in the middle needs no such name.
+them, so a file can make them as different as it likes. Left is the
+creature's own left, as in other 3D tools: where x is higher, since it faces +z. Seen from
+the front, that is on the right. A part in the middle needs no such name.

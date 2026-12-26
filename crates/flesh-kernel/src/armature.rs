@@ -230,12 +230,23 @@ impl Pose {
     /// The same pose for a changed armature. Joints are matched by name, and new
     /// ones are at rest.
     pub fn carried(&self, from: &Armature, to: &Armature) -> Self {
+        self.carried_over(from, to, |name| Some(name.to_owned()))
+    }
+
+    /// The same, where joints have new names. `None` is for one that is gone.
+    pub fn carried_over(
+        &self,
+        from: &Armature,
+        to: &Armature,
+        rename: impl Fn(&str) -> Option<String>,
+    ) -> Self {
         let mut pose = Self {
             rhythm: self.rhythm.clone(),
             ..Self::default()
         };
         for (index, turn) in self.joints.iter().enumerate().take(from.limbs.len() + 1) {
-            if let Some(joint) = to.find(from.name(JointId(index))) {
+            let name = rename(from.name(JointId(index)));
+            if let Some(joint) = name.and_then(|name| to.find(&name)) {
                 *pose.slot(joint) = *turn;
             }
         }
@@ -1316,6 +1327,20 @@ impl Armature {
         })
     }
 
+    /// The place on a bone at rest that a [`Plate`] or a [`Root`](crate::Root) is measured
+    /// from. `flesh` is this body, compiled. `None` if there is no such bone.
+    pub fn seat_at_rest(&self, flesh: &Field, home: &str, along: f32) -> Option<Seat> {
+        self.find(home)?;
+        // The root is a ball of its own only until something grows from it.
+        Some(match flesh.part(home) {
+            Some(home) => Seat::on(&home.rest, along),
+            None => Seat {
+                at: self.root.position,
+                turn: Quat::IDENTITY,
+            },
+        })
+    }
+
     /// Where a plate belongs, or `None` if its bone is gone.
     fn seat_plate(
         &self,
@@ -1349,7 +1374,7 @@ impl Armature {
             is_left: match Side::of(&plate.name) {
                 Some(side) => side == Side::Left,
                 // A little off the middle is still the front.
-                None => (rest.turn * bed.frame * Vec3::Z).x < -LEFT,
+                None => (rest.turn * bed.frame * Vec3::Z).x > LEFT,
             },
             is_buried: plate.is_buried(),
             carrier: self.parent(bone).unwrap_or(0),

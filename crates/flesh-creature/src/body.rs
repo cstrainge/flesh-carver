@@ -415,19 +415,35 @@ fn plate(
     let outline = outline
         .ok_or_else(|| fail("needs an outline written like `[(0, 0, 0), (0, 1, 0), (1, 1, 0)]`"))?;
     let (home, along) = seat(properties, "parent", armature, lengths).map_err(|e| fail(&e))?;
-    let [deepest, highest] = Plate::DEPTHS;
-    Ok(Plate {
+    let sharp = match properties.get("sharp") {
+        None => Some(Vec::new()),
+        Some(Value::List(corners)) => {
+            let index = |corner: &Value| corner.number().map(|i| i as usize);
+            corners.iter().map(index).collect()
+        }
+        Some(_) => None,
+    };
+    let sharp = sharp.ok_or_else(|| fail("needs its sharp corners written like `[0, 2]`"))?;
+    let stretches = number("stretch", 0.0)? > 0.5;
+    let [_, bare] = Plate::DEPTHS;
+    let mut plate = Plate {
         name: name.into(),
         home: home.into(),
         along,
         outline,
+        sharp,
+        dome: number("dome", 0.0)?.clamp(-1.0, 1.0),
         is_rod,
         thickness: number("thickness", 0.008)?.max(MIN_RADIUS as f32),
-        depth: number("depth", highest)?.clamp(deepest, highest),
+        depth: number("depth", bare)?,
+        stretches,
         raw: number("raw", 1.0)?.clamp(0.0, 1.0),
         swell: number("swell", 0.0)?.clamp(0.0, Plate::FULLEST),
         loose: number("loose", 0.0)?.clamp(0.0, 1.0),
-    })
+    };
+    let [deepest, highest] = plate.depths();
+    plate.depth = plate.depth.clamp(deepest, highest);
+    Ok(plate)
 }
 
 /// Works out a beat.

@@ -113,9 +113,12 @@ fn it_shows_when_it_is_out_and_bulges_when_it_is_under() {
 
 #[test]
 fn a_step_never_crosses_the_surface() {
-    for (depth, swell) in [(1.5, 0.0), (0.8, 2.0), (0.0, 0.0), (-1.0, 4.0)] {
+    let torn = [(1.5, 0.0), (0.8, 2.0), (0.0, 0.0), (-1.0, 4.0)].map(|case| (case, false));
+    let stretched = [(1.5, 0.0), (4.0, 2.0), (6.0, 0.0)].map(|case| (case, true));
+    for ((depth, swell), stretches) in torn.into_iter().chain(stretched) {
         let mut arm = plated(depth).0;
         arm.plate_mut("plate1").unwrap().swell = swell;
+        arm.plate_mut("plate1").unwrap().stretches = stretches;
         let flesh = arm.compile().unwrap();
         let bound = flesh.slope_bound();
         let mut steepest = 0.0f32;
@@ -276,4 +279,53 @@ fn a_buried_plate_inflates_the_skin_with_its_scars() {
         hit(&arm.compile().unwrap(), -0.15, 0.0)
     };
     assert_eq!(bare(0.0), bare(4.0));
+}
+
+#[test]
+fn skin_that_stretches_never_lets_the_plate_out() {
+    let (mut arm, _) = plated(-1.0);
+    let bare = arm.compile().unwrap();
+    let scars = paint(&bare);
+    let [_, highest] = {
+        let plate = arm.plate_mut("plate1").unwrap();
+        plate.stretches = true;
+        plate.depths()
+    };
+    let mut last = hit(&bare, -0.15, 0.0).z;
+    for depth in [0.0, 1.5, 3.0, highest] {
+        arm.plate_mut("plate1").unwrap().depth = depth;
+        let thick = arm.plate_mut("plate1").unwrap().thickness;
+        let flesh = arm.compile().unwrap();
+        let top = hit(&flesh, -0.15, 0.0).z;
+        assert!(
+            top > last + 0.5 * thick,
+            "{depth} lifts it to {top} from {last}"
+        );
+        last = top;
+        for i in 0..3000 {
+            let (sin, cos) = (i as f32 * 2.4).sin_cos();
+            let r = (i as f32 / 3000.0).sqrt();
+            let from = Vec3::new(-0.15 + 0.1 * r * cos, 0.07 * r * sin, 0.0);
+            // From above, and from the side to see whether it floats.
+            for from in [from + Vec3::Z, from.with_z(0.02 + 0.08 * r) + Vec3::Y] {
+                let way = if from.y > 0.5 { -Vec3::Y } else { -Vec3::Z };
+                if let Some(p) = flesh.raycast(from, way) {
+                    assert!(flesh.plate_at(p).is_none(), "it is bare at {p}, {depth}");
+                }
+            }
+        }
+        // Down the middle there is no gap between the plate and the body.
+        for i in 0..100 {
+            let z = top - 1e-3 - (top - 0.02) * i as f32 / 100.0;
+            let inside = flesh.distance(Vec3::new(-0.15, 0.0, z)).value;
+            assert!(inside < 0.0, "hollow at {z} of {top}, {depth}");
+        }
+        let strand = scars[0].strand(&flesh);
+        assert!(!strand.on_plate());
+        for link in strand.points().windows(2) {
+            let [a, b] = [link[0].position, link[1].position];
+            assert!(a.distance(b) < 0.012, "{} at {depth}", a.distance(b));
+            assert!(flesh.distance(a).value.abs() < 2e-4, "off the skin");
+        }
+    }
 }

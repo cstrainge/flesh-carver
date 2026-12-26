@@ -11,15 +11,26 @@ surface is a signed distance field, and no vertices exist until export.
 cargo run --release -p flesh-viewport
 ```
 
-Pick **New monster** to get a ball of clay to pull limbs out of. Creatures go in the
-`FleshCarver` folder in your documents, and are saved as you work. You can also open one
-from anywhere, or drop its `.flesh` file on the window.
+Pick **New monster** to get a ball of clay to pull limbs out of. Nothing is
+saved until you press **Save**. You can also open a creature from anywhere, or drop its
+`.flesh` file on the window.
 
-![A monster with a flexed arm and a bone plate, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
+![A monster with bone plates and unsaved changes, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
 
 Pick a tool from the bar, then drag on the creature. The same tools work on every
 creature, and any part of it will do: you do not have to hit a joint.
 
+- **Select** picks up a plate, rib, strung muscle or joint. Drag a plate and it slides over
+  the body, around the back or onto another limb. For exact moves it has a gizmo: the
+  green arrow goes along the limb, the blue one goes around it, and both follow the skin.
+  The yellow arrow pulls it out or pushes it in, the ring turns it and the square sizes
+  it. The dots are its corners. Drag one to reshape it, drag a small one between them to
+  add a corner, and drop one on the next to remove it. Double-click one for a
+  sharp point. *Dome* puffs a plate up or hollows it out, and *Arch* bows a rib.
+  `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
+  held. Then drag one and they all go: a row of plates, or two whole fingers.
+  A part with nothing like it on the other side has a *Copy to other side* button, which
+  takes along all that is on it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
   turn to follow. Pull a fingertip and only that finger does. *Play* shows the movement
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
@@ -40,8 +51,9 @@ creature, and any part of it will do: you do not have to hit a joint.
   big belly on skinny legs.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
-  it down and it goes under the skin, which closes over it. Drag it up and it tears back
-  out. *Swollen skin* sets how much the skin inflates around it.
+  it down and it goes under the skin, which closes over it. Drag it up
+  again and the skin stretches over it like a tent, or pick *Tears* and it breaks out. *Swollen skin* sets how much the skin
+  inflates around it. The dots on its edge reshape it here too.
 - **String** makes a plate move when something else does. Drag from a joint to a plate, or
   from one plate to another that it should go along with. Slide the bead for how much;
   past the middle the plate does the opposite. To show it what you want, pose the
@@ -57,6 +69,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   plate slides under them, and gouges ride the plate.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
   crossed out before you click.
+
+![A plate pulled into a jagged shape by the dots on its edge, with the gizmo around it](docs/select.png)
 
 *Mirror*, under the tools, does everything on both sides at once: grow one arm and get
 two, draw one rib and get a pair. New monsters start with it on. What comes out of the
@@ -105,29 +119,33 @@ Everything has a button. These are quicker:
 | Drag beside the creature, right-drag or Alt-drag | Turn it |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
-| `1` to `9` | Pick a tool |
+| `1` to `9`, `0` | Pick a tool |
 | `[` and `]` | Thinner or thicker, for the selected joint or the next scar |
 | `Space` while growing | Leave a joint and keep pulling |
-| `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool |
+| `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
 | `B`, `R` | Hide the bones, show the whole creature |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
-| Ctrl or Cmd with `N`, `O`, Shift+`S` | New creature, open one, save a copy |
+| Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
+| Ctrl or Cmd with `N`, `O`, `Q` | New creature, open one, quit |
 
-There is no save button. Everything you do to a creature is on disk as soon as you let
-go of the mouse, and undo takes it back there too. Its shape goes in its `.flesh` file.
-Its scars and its pose go in a `.carve` file of the same name next to it, so keep the
-two together. Undo goes back to how the creature was when you opened it; to get rid of
-an older scar, use Cut.
+Nothing goes to disk until you save. The top bar says when there is something to save,
+and you are asked before you close a creature that has unsaved changes. The first time you
+save a new one, you pick its name and folder. The `FleshCarver` folder in your documents
+is suggested.
+
+The shape goes in a `.flesh` file. The scars and the pose go in a `.carve` file of the
+same name next to it, so keep the two together. Undo still works after saving, and goes
+back to how the creature was when you opened it. To get rid of an older scar, use Cut.
 
 The demo arm is hardcoded in `crates/flesh-viewport/src/demo.rs`. Nothing you do to it
 is saved.
 
 A creature's file can define sliders. They show up on the right. Moving them changes
-what you see and not the file. To try the example, take a copy, because working on it
-changes it:
+what you see and not the file. To try the example, take a copy, so that saving
+does not change the original:
 
 ```sh
 cp crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh stalker.flesh

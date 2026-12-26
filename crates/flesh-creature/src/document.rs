@@ -14,8 +14,10 @@ use std::{error::Error, fmt, fs, io};
 const TOLERANCE: f32 = 2e-4;
 
 mod across;
+mod points;
 
 pub use across::lone;
+pub use points::Renumbered;
 
 /// A creature open for editing, and the file it is saved in.
 ///
@@ -79,7 +81,7 @@ struct Drag {
     before: Tree,
 }
 
-/// Why the file was not written. The edit itself is kept, and the next save
+/// Why the file was not written. The creature itself is kept, and the next save
 /// includes it.
 #[derive(Debug)]
 pub enum SaveError {
@@ -124,8 +126,8 @@ impl Document {
         })
     }
 
-    /// Starts a new creature as a single ball of clay. The file is written with the
-    /// first change.
+    /// Starts a new creature as a single ball of clay. Nothing is written until it is
+    /// saved.
     pub fn create(path: &Path) -> Result<Self, LoadError> {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
         let is_word = |c: char| c.is_alphanumeric() || c == '_';
@@ -211,11 +213,14 @@ impl Document {
     pub fn save_carving(&mut self, carving: &Carving) -> Result<(), SaveError> {
         // Sliders only change what is on the table, so they stay out of the file.
         let body = self.creature().build();
-        if self.carve.save(carving, &body)? && !self.path.exists() {
-            // Scars on a ball of clay that nothing has been pulled out of.
-            self.save()?;
-        }
-        Ok(())
+        self.carve.save(carving, &body)
+    }
+
+    /// What saving would put in the two files. As long as that is the same, there is
+    /// nothing to save.
+    pub fn contents(&self, carving: &Carving) -> [String; 2] {
+        let body = self.creature().build();
+        [self.text(), self.carve.text(carving, &body)]
     }
 
     /// The names of the creature's sliders.
@@ -873,17 +878,27 @@ impl Document {
         let plate = plate.clone().reseated(along, length);
         let kind = if plate.is_rod { "rod" } else { "plate" };
         let name = self.fresh_name(kind, called)?;
-        let corners: Vec<_> = plate.outline.iter().map(|corner| tuple(*corner)).collect();
-        let [thickness, depth, raw, swell, loose] = plate_numbers(&plate).map(|n| n.to_string());
-        let lines = [
+        let [thickness, depth, stretch, raw, swell, loose, dome] =
+            plate_numbers(&plate).map(|n| n.to_string());
+        let outline = corners(&plate.outline);
+        let sharp = indexes(&plate.sharp);
+        let mut lines = vec![
             ("parent", &*parent),
-            ("outline", &*format!("[{}]", corners.join(", "))),
+            ("outline", &*outline),
             ("thickness", &*thickness),
             ("depth", &*depth),
+            ("stretch", &*stretch),
             ("raw", &*raw),
             ("swell", &*swell),
             ("loose", &*loose),
         ];
+        // Most have neither.
+        if plate.dome != 0.0 {
+            lines.push(("dome", &*dome));
+        }
+        if !plate.sharp.is_empty() {
+            lines.push(("sharp", &*sharp));
+        }
         let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
         let edit = Edit::add_primitive(view, kind, &name, &lines)?;
         Some((drag.before.apply(vec![edit]).ok()?, name))
@@ -934,15 +949,35 @@ impl Document {
         let mut all = true;
         for plate in plates {
             let old = self.plate(&plate.name);
-            let changed = old.map(|old| {
+            let changed = old.and_then(|old| {
                 let numbers = plate_numbers(plate).into_iter().zip(plate_numbers(&old));
-                let named = ["thickness", "depth", "raw", "swell", "loose"]
-                    .into_iter()
-                    .zip(numbers);
+                let named = [
+                    "thickness",
+                    "depth",
+                    "stretch",
+                    "raw",
+                    "swell",
+                    "loose",
+                    "dome",
+                ]
+                .into_iter()
+                .zip(numbers);
                 let changed = named.filter(|(_, (new, old))| new.value != old.value);
-                changed
+                let mut lines: Vec<_> = changed
                     .map(|(name, (new, _))| (name, new.to_string()))
-                    .collect()
+                    .collect();
+                if plate.sharp != old.sharp {
+                    lines.push(("sharp", indexes(&plate.sharp)));
+                }
+                let place = |plate: &Plate| (plate.home.clone(), plate.along);
+                if place(plate) != place(&old) || plate.outline != old.outline {
+                    let drag = self.drag.as_ref()?;
+                    let (parent, along, length) = self.seat(drag, &plate.home, plate.along)?;
+                    let outline = plate.clone().reseated(along, length).outline;
+                    lines.push(("parent", parent));
+                    lines.push(("outline", corners(&outline)));
+                }
+                Some(lines)
             });
             let kind = if plate.is_rod { "rod" } else { "plate" };
             all &= self.write_lines(kind, &plate.name, changed);
@@ -1235,18 +1270,16 @@ impl Document {
         }
     }
 
-    /// Ends a drag as one step to undo, and saves the file.
-    pub fn release(&mut self) -> Result<(), SaveError> {
+    /// Ends a drag as one step to undo.
+    pub fn release(&mut self) {
         let Some(drag) = self.drag.take() else {
-            return Ok(());
+            return;
         };
         let before = drag.before.text();
-        if before == self.text() {
-            return Ok(());
+        if before != self.text() {
+            self.undo.push(before);
+            self.redo.clear();
         }
-        self.undo.push(before);
-        self.redo.clear();
-        self.save()
     }
 
     /// Drops a drag and puts the joint back.
@@ -1256,28 +1289,26 @@ impl Document {
         }
     }
 
-    /// Takes back the last finished drag, and saves the file. Returns false if
-    /// there is none.
-    pub fn undo(&mut self) -> Result<bool, SaveError> {
+    /// Takes back the last finished drag. Returns false if there is none.
+    pub fn undo(&mut self) -> bool {
         self.cancel();
         let Some(text) = self.undo.pop() else {
-            return Ok(false);
+            return false;
         };
         let old = self.set_tree(parse(&text).tree);
         self.redo.push(old.text());
-        self.save().map(|()| true)
+        true
     }
 
-    /// Repeats the last drag that was undone, and saves the file. Returns false
-    /// if there is none.
-    pub fn redo(&mut self) -> Result<bool, SaveError> {
+    /// Repeats the last drag that was undone. Returns false if there is none.
+    pub fn redo(&mut self) -> bool {
         self.cancel();
         let Some(text) = self.redo.pop() else {
-            return Ok(false);
+            return false;
         };
         let old = self.set_tree(parse(&text).tree);
         self.undo.push(old.text());
-        self.save().map(|()| true)
+        true
     }
 
     /// Writes the file, unless another program has changed it.
@@ -1306,14 +1337,16 @@ fn beat_lines(beat: &Beat) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The thickness, depth, rawness, swelling and looseness of a plate as they are written down.
-fn plate_numbers(plate: &Plate) -> [Num; 5] {
+/// The numbers of a plate as they are written down.
+fn plate_numbers(plate: &Plate) -> [Num; 7] {
     [
         (plate.thickness, 1e5),
         (plate.depth, 1e2),
+        (f32::from(u8::from(plate.stretches)), 1.0),
         (plate.raw, 1e2),
         (plate.swell, 1e2),
         (plate.loose, 1e2),
+        (plate.dome, 1e2),
     ]
     .map(|(x, per_unit): (f32, f64)| Num::from((f64::from(x) * per_unit).round() / per_unit))
 }
@@ -1467,6 +1500,16 @@ fn append(line: Assignment<'_>, count: usize, item: &str) -> Option<Edit> {
 /// To a tenth of a millimeter, like every number a drag leaves in the file.
 fn rounded(x: f32) -> f64 {
     (f64::from(x) * 1e4).round() / 1e4
+}
+
+fn indexes(list: &[usize]) -> String {
+    let list: Vec<_> = list.iter().map(usize::to_string).collect();
+    format!("[{}]", list.join(", "))
+}
+
+fn corners(outline: &[Vec3]) -> String {
+    let corners: Vec<_> = outline.iter().map(|corner| tuple(*corner)).collect();
+    format!("[{}]", corners.join(", "))
 }
 
 fn tuple(v: Vec3) -> String {

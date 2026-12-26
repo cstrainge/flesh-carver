@@ -58,7 +58,8 @@ fn a_drag_changes_one_line_and_can_be_undone() {
         STALKER,
         "saved before release"
     );
-    stalker.release().unwrap();
+    stalker.release();
+    stalker.save().unwrap();
     let edited = STALKER.replace(
         "(0, 1.35, -0.08 * spine_hunch)",
         "(0.1, 1.35, -0.08 * spine_hunch - 0.05)",
@@ -69,12 +70,16 @@ fn a_drag_changes_one_line_and_can_be_undone() {
     stalker.set_slider("spine_hunch", 1.0);
     assert_near(at(&stalker, "spine.1"), Vec3::new(0.1, 1.35, -0.13));
 
-    assert!(stalker.undo().unwrap());
+    assert!(stalker.undo());
+    stalker.save().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), STALKER);
-    assert!(!stalker.undo().unwrap());
-    assert!(stalker.redo().unwrap());
+    assert!(!stalker.undo());
+    stalker.save().unwrap();
+    assert!(stalker.redo());
+    stalker.save().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), edited);
-    assert!(!stalker.redo().unwrap());
+    assert!(!stalker.redo());
+    stalker.save().unwrap();
 }
 
 const LIMBS: &str = "creature c {
@@ -143,7 +148,8 @@ fn moving_an_inherited_part_leaves_the_base_alone() {
     );
     let to = Vec3::new(0.5, 2.0, 0.0);
     assert!(kid.drag("spine.1", to, false));
-    kid.release().unwrap();
+    kid.release();
+    kid.save().unwrap();
     assert_near(at(&kid, "spine.1"), to);
     let expected = "creature kid : c + big {
   anatomy {
@@ -156,7 +162,8 @@ fn moving_an_inherited_part_leaves_the_base_alone() {
     // The trait doubles everything, so half the distance is enough.
     assert_eq!(kid.text(), expected);
     assert!(kid.drag("spine.1", to + Vec3::Z, false));
-    kid.release().unwrap();
+    kid.release();
+    kid.save().unwrap();
     assert_eq!(
         kid.text(),
         expected.replace("(0.25, 0, 0)", "(0.25, 0, 0.5)")
@@ -179,9 +186,11 @@ fn points_that_cannot_move_stay_put() {
     assert!(!c.drag("spine.0.3", Vec3::X, false));
     assert!(!c.drag("wing.1", Vec3::X, false));
     assert!(!c.drag("spine.2", Vec3::NAN, true));
-    c.release().unwrap();
+    c.release();
+    c.save().unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), pinned);
-    assert!(!c.undo().unwrap());
+    assert!(!c.undo());
+    c.save().unwrap();
 }
 
 #[test]
@@ -189,7 +198,8 @@ fn another_programs_changes_are_not_erased() {
     let (mut c, path) = open("changed", &[("c.flesh", LIMBS)]);
     fs::write(&path, "// mine\n").unwrap();
     assert!(c.drag("spine.0", Vec3::X, true));
-    assert!(matches!(c.release(), Err(SaveError::ChangedOnDisk(_))));
+    c.release();
+    assert!(matches!(c.save(), Err(SaveError::ChangedOnDisk(_))));
     assert_eq!(fs::read_to_string(&path).unwrap(), "// mine\n");
     // The edit is still there once the file is back.
     fs::write(&path, LIMBS).unwrap();
@@ -240,11 +250,13 @@ fn a_limb_grows_joint_by_joint_from_the_middle_of_a_bone() {
         let grown = c.grow(&shoot(&c, "spine.0.3", shoulder, false, to));
         assert_eq!(grown.as_deref(), Some("limb.1"));
     }
-    c.release().unwrap();
+    c.release();
+    c.save().unwrap();
     let wrist = Vec3::new(0.5, 1.0, 0.1);
     let grown = c.grow(&shoot(&c, "limb.1", None, true, wrist));
     assert_eq!(grown.as_deref(), Some("limb.2"));
-    c.release().unwrap();
+    c.release();
+    c.save().unwrap();
     assert_near(at(&c, "limb.1"), elbow);
     assert_near(at(&c, "limb.2"), wrist);
     let text = fs::read_to_string(&path).unwrap();
@@ -256,12 +268,14 @@ fn a_limb_grows_joint_by_joint_from_the_middle_of_a_bone() {
     let root = at(&c, "limb.0");
     let chest = at(&c, "spine.1");
     assert!(c.drag("spine.1", chest + Vec3::X * 0.1, false));
-    c.release().unwrap();
+    c.release();
+    c.save().unwrap();
     let by = at(&c, "limb.0") - root;
     assert!(by.x > 0.03 && by.x < 0.09, "{by}");
     assert_near(at(&c, "limb.2"), wrist + by);
     for _ in 0..3 {
-        assert!(c.undo().unwrap());
+        assert!(c.undo());
+        c.save().unwrap();
     }
     assert_eq!(fs::read_to_string(&path).unwrap(), STALKER);
 }
@@ -295,11 +309,13 @@ fn deleting_a_joint_takes_what_hangs_from_it() {
     assert!(!c.delete("spine.0"));
     // The horn is on the tip, and the claw is on the horn.
     assert!(c.delete("spine.2"));
-    c.release().unwrap();
+    c.release();
+    c.save().unwrap();
     assert_eq!(names(&c), ["spine.0", "spine.1"]);
     assert!(c.build().notices.is_empty());
     assert!(!fs::read_to_string(&path).unwrap().contains("horn"));
-    assert!(c.undo().unwrap());
+    assert!(c.undo());
+    c.save().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), LIMBS);
     // One point is no limb.
     assert!(c.delete("claw.1"));
@@ -332,10 +348,12 @@ fn a_joint_gets_thicker_whatever_its_radius_comes_from() {
             assert!(document.set_radius("spine.1", r));
             assert!((radius(document, "spine.1") - r).abs() < 2e-4);
         }
-        document.release().unwrap();
+        document.release();
+        document.save().unwrap();
         assert_near(at(document, "spine.1"), to);
         assert_eq!(others, ["spine.0", "spine.2"].map(|j| radius(document, j)));
-        assert!(document.undo().unwrap());
+        assert!(document.undo());
+        document.save().unwrap();
     }
     assert_eq!(c.text(), LIMBS);
 }
@@ -353,7 +371,8 @@ fn a_new_creature_is_a_ball_until_it_is_changed() {
     let tip = Vec3::new(0.0, 0.6, 0.0);
     let grown = beast.grow(&shoot(&beast, "body.0", None, false, tip));
     assert_eq!(grown.as_deref(), Some("limb.1"));
-    beast.release().unwrap();
+    beast.release();
+    beast.save().unwrap();
     assert_near(at(&Document::open(&path).unwrap(), "limb.1"), tip);
 }
 
@@ -398,10 +417,12 @@ fn plates_load_react_and_change_one_line() {
         ..shield
     };
     assert!(base.set_plate(&deeper));
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     let edited = PLATED.replace("= -1\n", "= -2\n");
     assert_eq!(fs::read_to_string(&path).unwrap(), edited);
-    base.undo().unwrap();
+    base.undo();
+    base.save().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), PLATED);
 
     // A new one lands where it was put, on any bone of the curve.
@@ -416,9 +437,11 @@ fn plates_load_react_and_change_one_line() {
     let added = plate(&base, &name).unwrap();
     assert_eq!(added.home, new.home);
     assert!((added.along - new.along).abs() < 1e-3);
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     assert!(base.delete_plate(&name));
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), PLATED);
 }
 
@@ -431,7 +454,8 @@ fn an_inherited_plate_can_be_pushed_but_not_taken_out() {
     let mut shield = plate(&child, "shield").unwrap();
     shield.depth = 0.5;
     assert!(child.set_plate(&shield));
-    child.release().unwrap();
+    child.release();
+    child.save().unwrap();
     assert_eq!(plate(&child, "shield").unwrap().depth, 0.5);
     assert!(!child.delete_plate("shield"));
     child.cancel();
@@ -449,7 +473,8 @@ fn cutting_a_limb_takes_its_plates() {
     let mut high = plate(&base, "shield").unwrap();
     high.home = "spine.1.3".into();
     let high = base.add_plate(&high, Called::Alone).unwrap();
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     assert!(base.delete("spine.2"));
     assert!(plate(&base, &high).is_none());
     assert!(plate(&base, "shield").is_some());
@@ -469,7 +494,8 @@ fn strings_are_saved_and_go_with_what_they_hang_on() {
     let (mut base, path) = open("strings", &[("base.flesh", PLATED)]);
     let shield = plate(&base, "shield").unwrap();
     let second = base.add_plate(&shield, Called::Alone).unwrap();
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     let plain = fs::read_to_string(&path).unwrap();
     let mut tie = Tie {
         name: "".into(),
@@ -480,7 +506,8 @@ fn strings_are_saved_and_go_with_what_they_hang_on() {
         lesson: None,
     };
     let first = base.add_tie(&tie, None, Called::Alone).unwrap();
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     assert_eq!(first, "string1");
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("from = spine.points[2]"), "{text}");
@@ -501,31 +528,40 @@ fn strings_are_saved_and_go_with_what_they_hang_on() {
         },
     });
     assert!(base.set_tie(&tie));
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     let again = string(&Document::open(&path).unwrap(), &first).unwrap();
     let (a, b) = (again.lesson.unwrap(), tie.lesson.unwrap());
     assert_eq!((again.pull, &again.from), (tie.pull, &tie.from));
     assert_near(a.shift.slide, b.shift.slide);
     assert!(a.when.distance(b.when) < 1e-3 && a.shift.turn.distance(b.shift.turn) < 1e-3);
-    base.undo().unwrap();
+    base.undo();
+    base.save().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
 
     // From a plate to a plate. Taking the one in the middle out takes both.
     tie.from = "shield".into();
     tie.to = vec![second.as_str().into()];
     let pair = base.add_tie(&tie, None, Called::Alone).unwrap();
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     assert!(base.delete_plate("shield"));
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     assert!(string(&base, &first).is_none() && string(&base, &pair).is_none());
-    base.undo().unwrap();
+    base.undo();
+    base.save().unwrap();
     // Cutting off the end of the limb that it listens to takes it too.
     assert!(base.delete("spine.2"));
     assert!(string(&base, &first).is_none());
     assert!(string(&base, &pair).is_some());
     base.cancel();
-    assert!(base.delete_tie(&first) && base.release().is_ok());
-    assert!(base.delete_tie(&pair) && base.release().is_ok());
+    assert!(base.delete_tie(&first));
+    base.release();
+    base.save().unwrap();
+    assert!(base.delete_tie(&pair));
+    base.release();
+    base.save().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), plain);
 }
 
@@ -545,7 +581,8 @@ fn a_bunch_breathes_until_its_last_rib_is_gone() {
     let (mut base, path) = open("breath", &[("base.flesh", PLATED)]);
     let shield = plate(&base, "shield").unwrap();
     let second = base.add_plate(&shield, Called::Alone).unwrap();
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     let mut beat = Beat {
         name: "beat1".into(),
         every: 2.5,
@@ -560,7 +597,8 @@ fn a_bunch_breathes_until_its_last_rib_is_gone() {
         ripple: 0.2,
     };
     let name = base.add_tie(&tie, Some(&beat), Called::Alone).unwrap();
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains(&format!("= [shield, {second}]")), "{text}");
     tie.name = name.as_str().into();
@@ -570,19 +608,23 @@ fn a_bunch_breathes_until_its_last_rib_is_gone() {
     });
     beat.nerves = 0.25;
     assert!(base.set_tie(&tie));
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     assert!(base.set_beat(&beat));
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     let again = Document::open(&path).unwrap();
     assert_eq!(string(&again, &name).unwrap(), tie);
     assert_eq!(again.build().armature.unwrap().beats(), [beat]);
     assert!(again.build().notices.is_empty());
 
     assert!(base.delete_plate("shield"));
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     assert_eq!(string(&base, &name).unwrap().to, tie.to[1..]);
     assert!(base.delete_plate(&second));
-    base.release().unwrap();
+    base.release();
+    base.save().unwrap();
     let text = fs::read_to_string(&path).unwrap();
     assert!(
         !text.contains("beat1") && !text.contains("string"),
@@ -629,7 +671,8 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
         let strap = Strap::between("new", &flesh, [on(a), on(b)]).unwrap();
         let name = arm.add_strap(&strap, Called::Alone).unwrap();
         assert_eq!(name, format!("muscle{}", i + 1));
-        arm.release().unwrap();
+        arm.release();
+        arm.save().unwrap();
         let mut wanted = arm.build().armature.unwrap();
         assert!(wanted.remove_strap(&name));
         wanted.add_strap(Strap {
@@ -656,7 +699,8 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
     );
     calf.tone = 0.8;
     assert!(arm.set_strap(&calf));
-    arm.release().unwrap();
+    arm.release();
+    arm.save().unwrap();
     let again = Document::open(&path).unwrap();
     assert_eq!(straps(&again), straps(&arm));
     assert_eq!(straps(&again)[0].tone, 0.8);
@@ -668,8 +712,10 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
     assert!(arm.delete("twig.1"));
     assert_eq!(straps(&arm).len(), 2);
     assert!(!arm.text().contains("muscle3"));
-    arm.release().unwrap();
-    arm.undo().unwrap();
+    arm.release();
+    arm.save().unwrap();
+    arm.undo();
+    arm.save().unwrap();
     assert_eq!(straps(&arm).len(), 3);
     assert!(arm.delete_strap("muscle1"));
     assert_eq!(straps(&arm).len(), 2);
@@ -762,14 +808,16 @@ fn an_arm_is_copied_to_the_other_side() {
     without = without.replace("    arm.radius[2] += reach * 0.01\n", "");
     let (mut plain, _) = open("across-plain", &[("lopsided.flesh", &without)]);
     // A line that reacts for one arm only would leave the other one thinner.
-    assert!(document.copy_across("arm", Side::Right).is_none());
-    document.release().unwrap();
+    assert!(document.copy_across("arm", Side::Left).is_none());
+    document.release();
+    document.save().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), LOPSIDED);
 
-    let named = plain.copy_across("arm", Side::Right).unwrap();
-    assert_eq!(named["arm"], "arm_right");
+    let named = plain.copy_across("arm", Side::Left).unwrap();
+    assert_eq!(named["arm"], "arm_left");
     assert_eq!(named.len(), 3);
-    plain.release().unwrap();
+    plain.release();
+    plain.save().unwrap();
     let text = plain.text();
     assert!(text.contains("(-reach, 0.1, 0)"), "{text}");
     let after = plain.build();
@@ -780,15 +828,16 @@ fn an_arm_is_copied_to_the_other_side() {
         let tie = ties.iter().find(|tie| &*tie.name == name).unwrap();
         tie.to.iter().map(|to| to.to_string()).collect::<Vec<_>>()
     };
-    assert_eq!(to("tug_right"), ["guard_right"]);
     assert_eq!(to("tug_left"), ["guard_left"]);
-    assert_eq!(to("breath"), ["guard_right", "rib", "guard_left"]);
-    assert_eq!(lone(&body, "finger_left.1"), None);
-    let right = at(&plain, "finger_right.1");
-    assert_near(at(&plain, "finger_left.1"), mirrored(right));
-    assert!(plain.muscle("arm_left.2") == Some(1.2));
+    assert_eq!(to("tug_right"), ["guard_right"]);
+    assert_eq!(to("breath"), ["guard_left", "rib", "guard_right"]);
+    assert_eq!(lone(&body, "finger_right.1"), None);
+    let left = at(&plain, "finger_left.1");
+    assert_near(at(&plain, "finger_right.1"), mirrored(left));
+    assert!(plain.muscle("arm_right.2") == Some(1.2));
 
-    assert!(plain.undo().unwrap());
+    assert!(plain.undo());
+    plain.save().unwrap();
     assert_eq!(plain.text(), without);
 }
 
@@ -812,16 +861,114 @@ fn a_muscle_is_copied_with_its_arm() {
     for ends in [[0.2, 0.6], [0.0, 0.3]] {
         let strap = Strap::between("new", &flesh, ends.map(on)).unwrap();
         one.add_strap(&strap, Called::Alone).unwrap();
-        one.release().unwrap();
+        one.release();
+        one.save().unwrap();
     }
-    let named = one.copy_across("arm", Side::Right).unwrap();
+    let named = one.copy_across("arm", Side::Left).unwrap();
     assert_eq!(named.len(), 3, "{named:?}");
     assert_eq!(straps(&one).len(), 4);
     for name in ["muscle1", "muscle2"] {
-        let [right, left] = ["_right", "_left"].map(|end| pieces(&one, &format!("{name}{end}")));
-        assert_eq!(right.len(), left.len());
-        for (a, b) in right.iter().zip(&left) {
+        let [left, right] = ["_left", "_right"].map(|end| pieces(&one, &format!("{name}{end}")));
+        assert_eq!(left.len(), right.len());
+        for (a, b) in left.iter().zip(&right) {
             assert_near(mirrored(*a), *b);
         }
     }
+}
+
+const TENTACLE: &str = "creature tentacle {
+    anatomy {
+        bone body {
+            points = [(0, 0, 0), (0, 0.4, 0)]
+            radius = 0.1
+        }
+        bone arm {
+            parent = body.points[0.5]
+            points = [(0.1, 0, 0), (0.3, 0.1, 0), (0.5, 0.05, 0), (0.7, 0, 0.1)]
+            radius = [0.05, 0.04, 0.03, 0.02]
+            muscle = [0, 1.2]
+            tone = 0.6
+        }
+        bone thorn {
+            parent = arm.points[1.5]
+            points = [(0, 0.03, 0), (0, 0.1, 0)]
+            radius = 0.01
+        }
+        bone claw {
+            parent = arm.points[3]
+            points = [(0, 0, 0), (0.1, 0, 0)]
+            radius = 0.01
+        }
+        plate shell {
+            parent = arm.points[2.4]
+            outline = [(-0.01, -0.02, 0.03), (0.01, -0.02, 0.03), (0, 0.02, 0.03)]
+        }
+        string pull {
+            from = arm.points[3]
+            to = shell
+        }
+    }
+}";
+
+/// Where the seats of all plates are at rest, with their corners.
+fn corners(document: &Document) -> Vec<Vec3> {
+    let armature = document.build().armature.unwrap();
+    let flesh = armature.compile().unwrap();
+    let plates = armature.plates().iter().flat_map(|plate| {
+        let seat = armature.seat_at_rest(&flesh, &plate.home, plate.along);
+        let seat = seat.unwrap();
+        let corners = plate.outline.iter().map(move |p| seat.outside(*p));
+        corners.collect::<Vec<_>>()
+    });
+    plates.collect()
+}
+
+#[test]
+fn a_limb_closes_up_around_a_joint_and_keeps_what_is_on_it() {
+    let (mut beast, _) = open("dissolve", &[("beast.flesh", TENTACLE)]);
+    let (tip, thorn, claw) = (
+        at(&beast, "arm.3"),
+        at(&beast, "thorn.1"),
+        at(&beast, "claw.1"),
+    );
+    let plates = corners(&beast);
+    for joint in ["arm.0", "arm.3", "body.0", "arm.9"] {
+        assert_eq!(beast.dissolve(joint), None, "{joint}");
+        assert_eq!(beast.text(), TENTACLE);
+    }
+    let change = beast.dissolve("arm.2").unwrap();
+    beast.release();
+    assert_eq!(change.name("arm.3").as_deref(), Some("arm.2"));
+    assert_eq!(change.name("arm.1").as_deref(), Some("arm.1"));
+    assert_eq!(change.name("body.1").as_deref(), Some("body.1"));
+    assert_eq!([change.name("arm.2"), change.name("arm.1.3")], [None, None]);
+    assert_near(at(&beast, "arm.2"), tip);
+    assert_near(at(&beast, "thorn.1"), thorn);
+    assert_near(at(&beast, "claw.1"), claw);
+    for (a, b) in corners(&beast).into_iter().zip(plates) {
+        assert_near(a, b);
+    }
+    assert_eq!(&*string(&beast, "pull").unwrap().from, "arm.2");
+    assert!(beast.text().contains("muscle = [0, 1.2]"));
+    beast.undo();
+    assert_eq!(beast.text(), TENTACLE);
+}
+
+#[test]
+fn a_new_joint_changes_nothing_until_it_is_pulled() {
+    let (mut beast, _) = open("split", &[("beast.flesh", TENTACLE)]);
+    let plates = corners(&beast);
+    let (thorn, claw) = (at(&beast, "thorn.1"), at(&beast, "claw.1"));
+    let middle = at(&beast, "arm.2").lerp(at(&beast, "arm.3"), 0.25);
+    let change = beast.split("arm.3", 0.25).unwrap();
+    assert_eq!(change.joint(), "arm.3");
+    assert_eq!(change.name("arm.3").as_deref(), Some("arm.4"));
+    assert_near(at(&beast, "arm.3"), middle);
+    assert_near(at(&beast, "thorn.1"), thorn);
+    assert_near(at(&beast, "claw.1"), claw);
+    for (a, b) in corners(&beast).into_iter().zip(plates) {
+        assert_near(a, b);
+    }
+    let radii: Vec<_> = beast.build().points.iter().map(|p| p.radius).collect();
+    assert!((radii[5] - 0.0275).abs() < 1e-4, "{radii:?}");
 }

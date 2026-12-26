@@ -21,12 +21,19 @@ const SKINS: [&str; 3] = ["material", "inner_material", "mask"];
 /// Old names of parts, with their new ones.
 type Names = HashMap<String, String>;
 
-/// The part to copy to the other side of `body` so that a joint or a plate gets a twin.
+/// The part to copy to the other side of `body` so that a joint, a plate or a strap gets a twin.
 /// That is the limb it is on, or the first one on the way there that has none. `None`
 /// if it has a twin, or is in the middle.
 pub fn lone(body: &Armature, name: &str) -> Option<String> {
     if body.twin(name).is_some() {
         return None;
+    }
+    if let Some(strap) = body.straps().iter().find(|strap| *strap.name == *name) {
+        let mut homes = strap.ends.iter().map(|end| &*end.home);
+        return match homes.find(|home| body.twin(home).is_none()) {
+            Some(home) => lone(body, home),
+            None => strap.twin(body).map(|_| name.to_owned()),
+        };
     }
     let plate = body.plates().iter().find(|plate| *plate.name == *name);
     if let Some(plate) = plate

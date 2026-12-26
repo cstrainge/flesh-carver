@@ -9,7 +9,7 @@ use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Id,
     Layout, Margin, Order, Pos2, RichText, Sense, Slider, Stroke, Ui, Vec2, pos2, vec2,
 };
-use flesh_viewport::{Dial, Icon, Studio, Tool};
+use flesh_viewport::{Dial, Grip, Icon, Studio, Tool};
 
 use crate::shelf;
 
@@ -20,6 +20,10 @@ const OXBLOOD: Color32 = Color32::from_rgb(0x7A, 0x23, 0x2D);
 const BONE: Color32 = Color32::from_rgb(0xF7, 0xF5, 0xF0);
 const DIM: Color32 = Color32::from_rgb(0xA9, 0xAD, 0xB6);
 const ALARM: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x7A);
+/// The gizmo's arrows. None of them looks like flesh or bone.
+const ALONG: Color32 = Color32::from_rgb(0x8F, 0xD1, 0x5A);
+const AROUND: Color32 = Color32::from_rgb(0x5A, 0xB4, 0xF0);
+const OUT: Color32 = Color32::from_rgb(0xF2, 0xC1, 0x4E);
 
 /// How far the panels stay from the edges of the window.
 const GAP: f32 = 12.0;
@@ -46,11 +50,36 @@ pub struct Heart {
     pub is_spare: bool,
 }
 
-/// A dot on the muscle in hand, in pixels of the window.
+/// A dot on the muscle or plate in hand, in pixels of the window.
 pub struct Dot {
     pub at: [f32; 2],
-    /// Whether it holds an end, and not a bulge.
-    pub is_end: bool,
+    pub look: Look,
+    /// Whether it is in hand, or a click would take hold of it.
+    pub is_hot: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// Holds an end of a muscle.
+    End,
+    /// A bulge, or a corner.
+    Bulge,
+    /// A sharp corner.
+    Point,
+    /// A place for one more.
+    Between,
+    /// Letting go removes it.
+    Doomed,
+}
+
+/// The gizmo, in pixels of the window.
+pub struct Handles {
+    pub middle: [f32; 2],
+    pub arrows: [(Grip, Vec<[f32; 2]>); 3],
+    pub ring: f32,
+    pub knob: [f32; 2],
+    /// The one in hand, or that a click would take hold of.
+    pub hot: Option<Grip>,
 }
 
 /// What the panels show.
@@ -58,6 +87,8 @@ pub struct Desk<'a> {
     pub tool: Tool,
     pub name: &'a str,
     pub saved: Saved<'a>,
+    /// Whether to ask what to do with unsaved work.
+    pub asks_to_save: bool,
     pub can_undo: bool,
     pub can_redo: bool,
     pub show_bones: bool,
@@ -75,6 +106,8 @@ pub struct Desk<'a> {
     pub fat: f32,
     /// Whether a drag only fattens one place.
     pub fattens_spot: bool,
+    /// Whether what is selected could be on the other side too, but is not.
+    pub can_copy: bool,
     pub limb_follows: bool,
     pub brush: f32,
     pub dials: Vec<Dial>,
@@ -84,8 +117,15 @@ pub struct Desk<'a> {
     pub strings: Vec<Line>,
     pub hearts: Vec<Heart>,
     pub dots: Vec<Dot>,
+    pub gizmo: Option<Handles>,
+    /// The edges of all parts that are selected together, or one point for a joint.
+    pub marks: Vec<Vec<[f32; 2]>>,
+    /// The corners of the box that is being dragged.
+    pub frame: Option<[[f32; 2]; 2]>,
     /// Whether the plate tool draws ribs.
     pub draws_ribs: bool,
+    /// Whether the skin over the plate in hand stretches or tears.
+    pub skin_stretches: Option<bool>,
     /// The edge of the plate that is being drawn, in pixels of the window.
     pub sketch: Vec<[f32; 2]>,
     /// What a click would cut off, in pixels of the window.
@@ -101,6 +141,10 @@ pub struct Desk<'a> {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Saved<'a> {
     Yes,
+    /// Something would be lost.
+    No,
+    /// It has no file yet, but nothing was done to it either.
+    New,
     /// The demo arm has no file.
     Never,
     Failed(&'a str),
@@ -117,11 +161,18 @@ pub enum Action {
     Demo,
     Open(PathBuf),
     Browse,
-    SaveCopy,
+    Save,
+    SaveAs,
+    /// Goes on without saving.
+    Discard,
+    /// Stays with the creature after all.
+    KeepWorking,
     Undo,
     Redo,
     ShowBones(bool),
     Mirror(bool),
+    /// Makes a twin of what is selected.
+    CopyAcross,
     ResetView,
     Play,
     Relax,
@@ -132,6 +183,7 @@ pub enum Action {
     LimbFollows(bool),
     Brush(f32),
     DrawRibs(bool),
+    StretchSkin(bool),
     Dial(usize, f32),
     Slider(String, f32),
 }
@@ -186,6 +238,8 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         .is_some_and(|at| covers(&context, at));
     strings(ui, desk);
     hearts(ui, desk);
+    marks(ui, desk);
+    gizmo(ui, desk);
     dots(ui, desk);
     sketch(ui, desk);
     if !over_panel {
@@ -199,6 +253,9 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     creature_sliders(&context, desk, actions);
     if let Some(choices) = desk.choices {
         chooser(&context, desk, choices, actions);
+    }
+    if desk.asks_to_save {
+        question(&context, desk, actions);
     }
 }
 
@@ -241,12 +298,105 @@ fn dots(ui: &Ui, desk: &Desk<'_>) {
     let painter = ui.painter();
     for dot in &desk.dots {
         let at = pos2(dot.at[0] / scale, dot.at[1] / scale);
-        if dot.is_end {
-            painter.circle(at, 5.5, OXBLOOD, Stroke::new(2.0, BONE));
-        } else {
-            painter.circle(at, 4.0, BONE, Stroke::new(1.5, PANEL));
+        let more = if dot.is_hot { 1.5 } else { 0.0 };
+        if dot.look == Look::Point {
+            let size = 5.5 + more;
+            let ends = [
+                vec2(size, 0.0),
+                vec2(0.0, size),
+                vec2(-size, 0.0),
+                vec2(0.0, -size),
+            ];
+            let ends = ends.map(|end| at + end).to_vec();
+            let edge = Stroke::new(1.5, PANEL);
+            painter.add(egui::Shape::convex_polygon(ends, BONE, edge));
+            continue;
+        }
+        let (size, fill, edge) = match dot.look {
+            Look::End => (5.5, OXBLOOD, Stroke::new(2.0, BONE)),
+            Look::Bulge | Look::Point => (4.0, BONE, Stroke::new(1.5, PANEL)),
+            Look::Between if dot.is_hot => (3.5, BONE, Stroke::new(1.5, PANEL)),
+            Look::Between => (2.5, BONE.gamma_multiply(0.55), Stroke::new(1.0, PANEL)),
+            Look::Doomed => (6.0, ALARM, Stroke::new(2.0, BONE)),
+        };
+        painter.circle(at, size + more, fill, edge);
+    }
+}
+
+/// Shows what is selected together, and the box that selects.
+fn marks(ui: &Ui, desk: &Desk<'_>) {
+    let scale = ui.ctx().pixels_per_point();
+    let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
+    let painter = ui.painter();
+    for mark in &desk.marks {
+        for (width, color) in [(5.0, PANEL), (2.5, OUT)] {
+            let stroke = Stroke::new(width, color);
+            match &mark[..] {
+                [joint] => {
+                    painter.circle_stroke(place(*joint), 11.0, stroke);
+                }
+                edge => {
+                    painter.line(edge.iter().map(|at| place(*at)).collect(), stroke);
+                }
+            }
         }
     }
+    if let Some([from, to]) = desk.frame {
+        let frame = egui::Rect::from_two_pos(place(from), place(to));
+        painter.rect_filled(frame, 0.0, OUT.gamma_multiply(0.12));
+        let stroke = Stroke::new(1.5, OUT);
+        painter.rect_stroke(frame, 0.0, stroke, egui::StrokeKind::Middle);
+    }
+}
+
+/// The arrows, the ring and the square for exact moves.
+fn gizmo(ui: &Ui, desk: &Desk<'_>) {
+    let Some(gizmo) = &desk.gizmo else {
+        return;
+    };
+    let scale = ui.ctx().pixels_per_point();
+    let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
+    let painter = ui.painter();
+    let paint = |grip: Grip, color: Color32| match gizmo.hot {
+        Some(hot) if hot == grip => (3.5, Color32::WHITE),
+        _ => (2.5, color),
+    };
+    let middle = place(gizmo.middle);
+    let (width, color) = paint(Grip::Turn, BONE);
+    for (width, color) in [(width + 2.0, PANEL), (width - 1.0, color)] {
+        painter.circle_stroke(middle, gizmo.ring / scale, Stroke::new(width, color));
+    }
+    for (grip, line) in &gizmo.arrows {
+        let color = match grip {
+            Grip::Along => ALONG,
+            Grip::Around => AROUND,
+            _ => OUT,
+        };
+        let (width, color) = paint(*grip, color);
+        let points: Vec<Pos2> = line.iter().map(|at| place(*at)).collect();
+        let [.., before, tip] = &points[..] else {
+            continue;
+        };
+        let way = (*tip - *before).normalized();
+        let side = way.rot90();
+        for (more, color) in [(2.0, PANEL), (0.0, color)] {
+            painter.line(points.clone(), Stroke::new(width + more, color));
+            let head = [
+                *tip + way * (9.0 + more),
+                *tip + side * (6.0 + more) - way * (3.0 + more),
+                *tip - side * (6.0 + more) - way * (3.0 + more),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                head.to_vec(),
+                color,
+                Stroke::NONE,
+            ));
+        }
+    }
+    let (width, color) = paint(Grip::Size, BONE);
+    let knob = egui::Rect::from_center_size(place(gizmo.knob), vec2(1.0, 1.0) * (width + 9.5));
+    painter.rect_filled(knob.expand(1.5), 2.0, PANEL);
+    painter.rect_filled(knob, 1.0, color);
 }
 
 fn hearts(ui: &Ui, desk: &Desk<'_>) {
@@ -353,17 +503,28 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     {
                         actions.push(Action::Choose);
                     }
-                    if ui
-                        .add_enabled(desk.saved != Saved::Never, Button::new("Save a copy"))
-                        .on_hover_text("Carry on in a copy, and leave this one as it is")
-                        .on_disabled_hover_text("The demo arm cannot be saved yet")
-                        .clicked()
-                    {
-                        actions.push(Action::SaveCopy);
+                    let mut press = |button: Button<'_>, more: String, action| {
+                        let button = ui
+                            .add_enabled(desk.saved != Saved::Never, button)
+                            .on_hover_text(more)
+                            .on_disabled_hover_text("The demo arm cannot be saved");
+                        if button.clicked() {
+                            actions.push(action);
+                        }
+                    };
+                    let command = command();
+                    let mut save = Button::new("Save");
+                    if matches!(desk.saved, Saved::No | Saved::Failed(_)) {
+                        save = save.fill(OXBLOOD);
                     }
+                    press(save, format!("{command}+S"), Action::Save);
+                    let more = format!("Carry on under another name (Shift+{command}+S)");
+                    press(Button::new("Save as"), more, Action::SaveAs);
                     ui.label(RichText::new(desk.name).strong());
                     let (text, color, more) = match desk.saved {
-                        Saved::Yes => ("saved", DIM, "Everything is saved as you do it"),
+                        Saved::Yes => ("saved", DIM, "Everything is on disk"),
+                        Saved::No => ("not saved", ALARM, "There are changes that only exist here"),
+                        Saved::New => ("new", DIM, "It gets a file when you save it"),
                         Saved::Never => (
                             "just for play",
                             DIM,
@@ -386,12 +547,17 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         });
 }
 
-fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
-    let command = if cfg!(target_os = "macos") {
+/// The key that goes with the letters of shortcuts.
+fn command() -> &'static str {
+    if cfg!(target_os = "macos") {
         "Cmd"
     } else {
         "Ctrl"
-    };
+    }
+}
+
+fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    let command = command();
     Area::new(Id::unique("view"))
         .anchor(Align2::RIGHT_TOP, vec2(-GAP, GAP))
         .show(context, |ui| {
@@ -430,7 +596,7 @@ fn tool_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     let card = tool.card();
                     let button = tool_button(ui, card.label, &card.icon, tool == desk.tool);
                     if button
-                        .on_hover_text(format!("{} ({})", card.hint, i + 1))
+                        .on_hover_text(format!("{} ({})", card.hint, (i + 1) % 10))
                         .clicked()
                     {
                         actions.push(Action::Pick(tool));
@@ -583,7 +749,25 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 actions,
             );
         }
-        Tool::Stretch | Tool::Grow => {
+        Tool::Select if !desk.dials.is_empty() => {
+            let hint = "Double-click a dot for a sharp corner.";
+            ui.label(RichText::new(hint).color(DIM));
+            skin_choice(ui, desk, actions);
+            copy_button(ui, desk, actions);
+        }
+        Tool::Select if desk.thickness.is_none() => {
+            let key = if cfg!(target_os = "macos") {
+                "Cmd"
+            } else {
+                "Ctrl"
+            };
+            let hint = match desk.marks.len() {
+                0 => format!("Shift-click to pick several, or {key}-drag a box around them."),
+                count => format!("{count} parts. Drag one and they all go. Delete takes them out."),
+            };
+            ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Select | Tool::Stretch | Tool::Grow => {
             match desk.thickness {
                 Some(thickness) => {
                     ui.label("Thickness");
@@ -600,6 +784,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     ui.label(RichText::new(hint).color(DIM));
                 }
             }
+            copy_button(ui, desk, actions);
             if desk.tool == Tool::Stretch {
                 let mut follows = desk.limb_follows;
                 let more = "Whether the limb beyond a joint comes along, or stays where it is";
@@ -671,6 +856,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 let hint = "Click one on the creature to tune it.";
                 ui.label(RichText::new(hint).color(DIM));
             }
+            skin_choice(ui, desk, actions);
         }
         Tool::String => {
             play_button(ui, desk, actions);
@@ -690,6 +876,46 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         }
         Tool::Cut => {
             ui.label(RichText::new("Undo brings it back.").color(DIM));
+        }
+    }
+}
+
+fn copy_button(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    if desk.can_copy {
+        ui.separator();
+        let more = "Makes the same on the other side, with all that is on it. From then on \
+                    the mirror changes both.";
+        if ui
+            .button("Copy to other side")
+            .on_hover_text(more)
+            .clicked()
+        {
+            actions.push(Action::CopyAcross);
+        }
+    }
+}
+
+/// What the skin does over the plate in hand.
+fn skin_choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    if let Some(stretches) = desk.skin_stretches {
+        ui.separator();
+        ui.label("Skin");
+        for (choice, label, more) in [
+            (
+                true,
+                "Stretches",
+                "Pull it up, and the skin stays over it like a tent.",
+            ),
+            (
+                false,
+                "Tears",
+                "Pull it up, and it breaks out through the skin.",
+            ),
+        ] {
+            let button = ui.selectable_label(stretches == choice, label);
+            if button.on_hover_text(more).clicked() {
+                actions.push(Action::StretchSkin(choice));
+            }
         }
     }
 }
@@ -748,6 +974,30 @@ fn creature_sliders(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action
                 }
             });
         });
+}
+
+/// Asks before unsaved work is lost.
+fn question(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    let modal = egui::Modal::new(Id::unique("question"))
+        .frame(panel().inner_margin(Margin::same(24)))
+        .backdrop_color(Color32::from_black_alpha(140));
+    modal.show(context, |ui| {
+        ui.set_width(380.0);
+        let title = format!("Save {} first?", desk.name);
+        ui.label(RichText::new(title).size(22.0).strong());
+        ui.label(RichText::new("What you did since you last saved is gone otherwise.").color(DIM));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let mut press = |button: Button<'_>, action| {
+                if ui.add(button.min_size(vec2(0.0, 36.0))).clicked() {
+                    actions.push(action);
+                }
+            };
+            press(Button::new("Save").fill(OXBLOOD), Action::Save);
+            press(Button::new("Don't save"), Action::Discard);
+            press(Button::new("Keep working"), Action::KeepWorking);
+        });
+    });
 }
 
 fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mut Vec<Action>) {

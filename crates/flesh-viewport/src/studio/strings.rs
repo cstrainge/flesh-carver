@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use flesh_creature::{Called, Document, SaveError};
+use flesh_creature::Called;
 use flesh_kernel::{Beat, Plate, PosedPlate, Shift, Tie, Vec3};
 
 use super::{Body, Change, Studio};
@@ -282,16 +282,10 @@ impl Studio {
     }
 
     /// Lets go. A new string is tied to the plates that it caught and to what is here,
-    /// and a click on a beat holds it. Saves the creature if it has a file. The change
-    /// stands even if that fails.
-    pub fn string_release(
-        &mut self,
-        camera: &OrbitCamera,
-        at: [f32; 2],
-        reach: f32,
-    ) -> Result<Tied, SaveError> {
+    /// and a click on a beat holds it.
+    pub fn string_release(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Tied {
         let Some(grab) = self.string_grab.take() else {
-            return Ok(Tied::Fine);
+            return Tied::Fine;
         };
         let mut tied = Tied::Fine;
         if let Work::Pull { from, caught, .. } = &grab.work {
@@ -301,21 +295,21 @@ impl Studio {
             // The plates go along with a joint or a beat, whichever end that is on. If
             // there are only plates, they go along with the last.
             let source = match (from, end) {
-                (End::Plate(_), None) => return Ok(Tied::Fine),
+                (End::Plate(_), None) => return Tied::Fine,
                 (End::Plate(_), Some(End::Plate(_))) => match plates.pop() {
                     Some(last) if !plates.is_empty() => End::Plate(last),
-                    _ => return Ok(Tied::Fine),
+                    _ => return Tied::Fine,
                 },
                 (End::Plate(_), Some(end)) => end,
                 (End::Beat(beat), _) if plates.is_empty() && is_click => {
-                    return Ok(self.toggle_beat(beat));
+                    return self.toggle_beat(beat);
                 }
-                (_, None) if plates.is_empty() => return Ok(Tied::Fine),
-                _ if plates.is_empty() && is_click => return Ok(Tied::Fine),
+                (_, None) if plates.is_empty() => return Tied::Fine,
+                _ if plates.is_empty() && is_click => return Tied::Fine,
                 _ => from.clone(),
             };
             if plates.is_empty() {
-                return Ok(Tied::NoPlate);
+                return Tied::NoPlate;
             }
             let ties = self.armature.ties().iter();
             let old: Vec<_> = ties
@@ -334,7 +328,7 @@ impl Studio {
                 ripple: if is_bunch { NEW_RIPPLE } else { 0.0 },
             };
             if tie.to.is_empty() || !self.add_tie(tie) {
-                return Ok(Tied::Tangled);
+                return Tied::Tangled;
             }
             self.picked = picked;
             self.picked_beat = None;
@@ -344,7 +338,8 @@ impl Studio {
             }
             self.repose();
         }
-        self.finish_strings(grab.before).map(|()| tied)
+        self.finish_strings(grab.before);
+        tied
     }
 
     /// Holds a beat at its fullest, or lets it rest again.
@@ -403,8 +398,8 @@ impl Studio {
             .map(|beat| beat.name)
     }
 
-    /// Makes what was done to the strings one step to undo, and saves it.
-    fn finish_strings(&mut self, before: Body) -> Result<(), SaveError> {
+    /// Makes what was done to the strings one step to undo.
+    fn finish_strings(&mut self, before: Body) {
         let is_same = self.armature.ties() == before.armature.ties()
             && self.armature.beats() == before.armature.beats()
             && self.armature.plates() == before.armature.plates();
@@ -412,36 +407,39 @@ impl Studio {
             if let Some(document) = &mut self.document {
                 document.cancel();
             }
-            return Ok(());
+            return;
         }
         self.changes
             .push((self.strokes.len(), Change::Shape(before)));
         self.undone.clear();
-        self.document.as_mut().map_or(Ok(()), Document::release)
+        if let Some(document) = &mut self.document {
+            document.release();
+        }
     }
 
     /// Cuts a string. Returns false if there is none by that name, or if the
     /// creature's file inherits it.
-    pub fn string_delete(&mut self, name: &str) -> Result<bool, SaveError> {
+    pub fn string_delete(&mut self, name: &str) -> bool {
         let before = self.body();
         let twin = self.other_string(name);
         if let Some(document) = &mut self.document {
             if !document.delete_tie(name) {
                 document.cancel();
-                return Ok(false);
+                return false;
             }
             if let Some(twin) = &twin {
                 document.also(|document| document.delete_tie(twin));
             }
         }
         if !self.armature.remove_tie(name) {
-            return Ok(false);
+            return false;
         }
         if let Some(twin) = &twin {
             self.armature.remove_tie(twin);
         }
         self.repose();
-        self.finish_strings(before).map(|()| true)
+        self.finish_strings(before);
+        true
     }
 
     /// All strings, and the one that is being pulled.
@@ -692,10 +690,9 @@ impl Studio {
         }
     }
 
-    pub fn finish_string_dial(&mut self) -> Result<(), SaveError> {
-        match self.string_grab.take() {
-            Some(grab) => self.finish_strings(grab.before),
-            None => Ok(()),
+    pub fn finish_string_dial(&mut self) {
+        if let Some(grab) = self.string_grab.take() {
+            self.finish_strings(grab.before);
         }
     }
 
@@ -867,6 +864,8 @@ fn swiveled(
 
 #[cfg(test)]
 mod tests {
+    use flesh_creature::Document;
+
     use super::*;
     use crate::{Tool, clawed_arm};
     use flesh_kernel::Follow;
@@ -908,7 +907,7 @@ mod tests {
         };
         assert!(studio.plate_press(camera, at(0)));
         (1..100).for_each(|i| studio.plate_drag(camera, at(i)));
-        studio.plate_release().unwrap();
+        studio.plate_release();
     }
 
     fn drag(studio: &mut Studio, camera: &OrbitCamera, from: [f32; 2], to: [f32; 2]) -> Tied {
@@ -918,7 +917,7 @@ mod tests {
             let at = [0, 1].map(|k| from[k] + (to[k] - from[k]) * t);
             studio.string_drag(camera, at);
         }
-        studio.string_release(camera, to, REACH).unwrap()
+        studio.string_release(camera, to, REACH)
     }
 
     fn joint(studio: &Studio, name: &str, camera: &OrbitCamera) -> [f32; 2] {
@@ -936,7 +935,7 @@ mod tests {
         let [x, y] = camera.locate(from);
         studio.grab(handle, camera, camera.ray(x, y), Tool::Pose);
         studio.pull(camera.eye(), camera.ray(x - 0.12, y + 0.25), Follow::Limb);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
     }
 
     #[test]
@@ -967,7 +966,7 @@ mod tests {
         assert!(turn(&studio).angle_between(before) > 0.2);
         assert_eq!(studio.string_dials().len(), 3);
         studio.set_string_dial(0, -1.5);
-        studio.finish_string_dial().unwrap();
+        studio.finish_string_dial();
         assert!((studio.string_dials()[0].value + 1.5).abs() < 1e-2);
 
         let same = |a: &Studio, b: &Studio| {
@@ -975,19 +974,21 @@ mod tests {
             assert!(a.origin.distance(b.origin) < 1e-3);
             assert!(a.turn.angle_between(b.turn) < 1e-2);
         };
+        studio.save().unwrap();
         same(
             &studio,
             &Studio::open(Document::open(&path).unwrap()).unwrap(),
         );
         for _ in 0..3 {
-            studio.undo().unwrap();
+            studio.undo();
         }
         let back = plate(&studio, "plate1", &camera);
         assert!((back[0] - glided[0]).hypot(back[1] - glided[1]) < 1e-3);
-        assert!(studio.string_delete("string1").unwrap());
+        assert!(studio.string_delete("string1"));
         assert!(studio.armature.ties().is_empty());
+        studio.save().unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("string1"));
-        studio.undo().unwrap();
+        studio.undo();
         assert_eq!(studio.armature.ties().len(), 1);
     }
 
@@ -1007,7 +1008,7 @@ mod tests {
             (bead(&studio)[0] - to[0]).abs() < 0.01,
             "it follows the pointer"
         );
-        studio.undo().unwrap();
+        studio.undo();
         assert_eq!(studio.armature.ties()[0].pull, NEW_PULL);
         let near = studio.string_near(&camera, bead(&studio), 0.005).unwrap();
         assert_eq!(near.name.as_deref(), Some("string1"));
@@ -1052,7 +1053,7 @@ mod tests {
         let labels: Vec<String> = studio.string_dials().into_iter().map(|d| d.label).collect();
         assert_eq!(labels, ["Ripple", "Slower", "Nerves"]);
         studio.set_string_dial(1, 2.0);
-        studio.finish_string_dial().unwrap();
+        studio.finish_string_dial();
         // It plays without a pose, one after the other, and leaves no trace.
         assert!(studio.can_play() && !studio.is_posed());
         studio.play(0.0, 0.5);
@@ -1062,12 +1063,13 @@ mod tests {
         studio.stop_playing();
         assert_eq!(at(&studio), rest);
 
+        studio.save().unwrap();
         let again = Studio::open(Document::open(&path).unwrap()).unwrap();
         assert_eq!(again.armature.beats(), studio.armature.beats());
         assert_eq!(again.armature.ties(), studio.armature.ties());
-        assert!(studio.string_delete("string1").unwrap());
+        assert!(studio.string_delete("string1"));
         assert!(!studio.has_beats(), "nothing listens to it");
-        studio.undo().unwrap();
+        studio.undo();
         assert!(studio.has_beats());
     }
 
@@ -1081,8 +1083,9 @@ mod tests {
         let dials = studio.string_dials();
         assert_eq!(dials.last().unwrap().label, "Loose");
         studio.set_string_dial(dials.len() - 1, 0.6);
-        studio.finish_string_dial().unwrap();
+        studio.finish_string_dial();
         studio.rest_beats();
+        studio.save().unwrap();
         let again = Studio::open(Document::open(&path).unwrap()).unwrap();
         let loose = |studio: &Studio| -> Vec<f32> {
             let plates = studio.armature.plates().iter();
@@ -1105,7 +1108,7 @@ mod tests {
         assert!(gap(now, home) > 0.01 && gap(now, rest) < gap(home, rest));
         studio.steady();
         assert_eq!(plate(&studio, "plate1", &camera), home);
-        studio.undo().unwrap();
+        studio.undo();
         assert_eq!(loose(&studio), [0.0, 0.0]);
     }
 

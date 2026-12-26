@@ -13,6 +13,9 @@ const BED: f32 = 0.55;
 const BARE: f32 = 1.45;
 /// How much further the skin blends out for every thickness that it inflates.
 const SPREAD: f32 = 1.0;
+/// How much further the skin blends out for every thickness that it is lifted. Below 2 it
+/// comes off the body around the plate instead of running down to it.
+const TENT: f32 = 2.0;
 /// Anything deeper than this counts as under the skin, in thicknesses.
 const BURIED: f32 = 0.7;
 /// How far the torn edge of the skin strays, in thicknesses.
@@ -23,6 +26,10 @@ const TATTER_SLOPE: f32 = 1.12;
 const ROUNDING: usize = 4;
 /// The steepest that a plate gets where it curves around a limb.
 const STEEPEST: f32 = 1.4;
+/// How steep the fullest dome is at its edge.
+const BULGE: f32 = 1.2;
+/// How high the highest arch of a rod is, compared with its length.
+const ARCH: f32 = 0.35;
 
 /// A hard piece in a creature's body: a plate of bone or a rod.
 ///
@@ -40,6 +47,11 @@ pub struct Plate {
     /// The corners as they were drawn on the skin at rest, from the seat, in the
     /// bone's frame: side, along, front.
     pub outline: Vec<Vec3>,
+    /// Which corners are points. The curve goes smoothly through the others.
+    pub sharp: Vec<usize>,
+    /// How much it bulges out in the middle, more than the skin that it was drawn on,
+    /// from -1 for a dish to 1. A rod arches.
+    pub dome: f32,
     /// Whether the outline is a rod's path and not the edge of a plate.
     pub is_rod: bool,
     /// Half of how thick it is, in meters.
@@ -47,6 +59,9 @@ pub struct Plate {
     /// How far it stands out from where it was drawn, in thicknesses. Below zero it
     /// is under the skin.
     pub depth: f32,
+    /// Whether the skin stretches over it however far it is pulled out, like a tent.
+    /// Otherwise it tears, and the plate comes out bare.
+    pub stretches: bool,
     /// How torn the skin is where the plate breaks through. 0 is a clean, tight
     /// edge and 1 is raw.
     pub raw: f32,
@@ -65,11 +80,25 @@ const ROUND: [f32; 2] = [0.1, 0.4];
 impl Plate {
     /// As deep as a plate goes, and as far out.
     pub const DEPTHS: [f32; 2] = [-3.5, 1.5];
+    /// As far out as it goes under skin that stretches.
+    pub const HIGHEST: f32 = 6.0;
     /// The most that a plate inflates the skin, in thicknesses.
     pub const FULLEST: f32 = 4.0;
 
-    pub(crate) fn is_buried(&self) -> bool {
-        self.depth < BURIED
+    /// As deep as this one goes, and as far out.
+    pub fn depths(&self) -> [f32; 2] {
+        let [deepest, highest] = Self::DEPTHS;
+        let highest = if self.stretches {
+            Self::HIGHEST
+        } else {
+            highest
+        };
+        [deepest, highest]
+    }
+
+    /// Whether there is skin over it.
+    pub fn is_buried(&self) -> bool {
+        self.stretches || self.depth < BURIED
     }
 
     /// The part of a stroke on the surface of `flesh` that is the edge of a plate. The
@@ -160,9 +189,12 @@ impl Plate {
             home: home.name.clone(),
             along,
             outline,
+            sharp: Vec::new(),
+            dome: 0.0,
             is_rod,
             thickness,
             depth: Self::DEPTHS[1],
+            stretches: false,
             raw: 1.0,
             // Ribs fill out the skin that they are under.
             swell: if is_rod { 1.0 } else { 0.0 },
@@ -216,7 +248,9 @@ impl Plate {
             .fat
             .plate_depth(self.depth + shift.rise, cover.limb / r, BARE)
             .max(deepest);
-        let shown = (depth / BARE).clamp(0.0, 1.0);
+        let lifted = (depth / BARE).clamp(0.0, 1.0);
+        let shown = if self.stretches { 0.0 } else { lifted };
+        let tent = if self.stretches { depth.max(0.0) } else { 0.0 };
         // Where flesh swells or thins in this pose, what lies on it comes along.
         let height = |p: Vec3, place: &dyn Fn(&Part) -> TaperedCapsule| {
             let heights = near.iter().map(|part| place(part).distance(p).value);
@@ -229,7 +263,7 @@ impl Plate {
                     - height(posed.outside(p), &|part| part.posed)
             }
         };
-        let rise = |swell: f32| swell * shown + r * (depth - BED);
+        let rise = |swell: f32| swell * lifted + r * (depth - BED);
         let normal = |p: Vec3| rest.turn.inverse() * flesh.normal_at_rest(rest.outside(p));
         let settle = |p: Vec3| rest.inside(flesh.settle_at_rest(rest.outside(p)));
 
@@ -251,7 +285,7 @@ impl Plate {
         };
         let carry = |p: Vec3| moved + turned * (frame.inverse() * (p - middle));
 
-        let (origin, mut path, dome);
+        let (mut origin, mut path, mut dome);
         if self.is_rod {
             // It bends with the skin that it is pushed through, like a rib.
             origin = moved;
@@ -260,6 +294,7 @@ impl Plate {
                 turned.inverse() * (p + normal(p) * rise(swell(p)) - origin)
             });
             path = laid.collect::<Vec<_>>();
+            arch(&mut path, self.dome * ARCH);
             dome = [0.0; 3];
         } else {
             // The limb may have been made thicker or thinner since.
@@ -276,8 +311,13 @@ impl Plate {
             }
             dome = curvature(&path);
             path.iter_mut().for_each(|p| p.z = 0.0);
+            let flat = dome;
+            dome = bulging(dome, self.dome, &path);
+            // Its edge stays where it was, and the middle comes out.
+            let fall = |dome| path.iter().map(|p| domed(dome, *p)).sum::<f32>() / count;
+            origin += turned * Vec3::Z * (fall(flat) - fall(dome));
         }
-        let path = rounded(&path, !self.is_rod);
+        let path = rounded(&path, &self.sharp, !self.is_rod);
 
         let on_it = |p: &Vec3| *p + Vec3::Z * domed(dome, *p);
         let points = || path.iter().map(on_it).chain([Vec3::ZERO]);
@@ -307,7 +347,8 @@ impl Plate {
             radius,
             thickness: r,
             peel: r * (1.27 * shown - 0.36 - swollen),
-            softness: r * (2.9 - 1.8 * shown + SPREAD * swollen),
+            softness: r * (2.9 - 1.8 * shown + SPREAD * swollen + TENT * tent),
+            height: r * tent,
             torn,
             home,
         }
@@ -325,13 +366,15 @@ impl Plate {
 
     pub(crate) fn problem(&self) -> Option<&'static str> {
         let fewest = if self.is_rod { 2 } else { 3 };
-        let numbers = [self.along, self.depth, self.raw, self.swell, self.loose];
+        let numbers = [
+            self.along, self.depth, self.dome, self.raw, self.swell, self.loose,
+        ];
         if self.outline.len() < fewest || !self.outline.iter().all(|p| p.is_finite()) {
             Some("needs an outline")
         } else if !(self.thickness.is_finite() && self.thickness > 0.0) {
             Some("thickness must be positive")
         } else if !numbers.iter().all(|n| n.is_finite()) {
-            Some("depth, raw, swell, loose and place must be finite")
+            Some("depth, dome, raw, swell, loose and place must be finite")
         } else {
             None
         }
@@ -358,8 +401,8 @@ fn simplified(stroke: &[Vec3], most: usize, closed: bool) -> Vec<Vec3> {
     corners
 }
 
-/// A smooth curve through corners, closed or not.
-fn rounded(corners: &[Vec3], closed: bool) -> Vec<Vec3> {
+/// A smooth curve through corners, closed or not. It has a kink at the `sharp` ones.
+fn rounded(corners: &[Vec3], sharp: &[usize], closed: bool) -> Vec<Vec3> {
     let n = corners.len();
     let at = |i: isize| match closed {
         true => corners[i.rem_euclid(n as isize) as usize],
@@ -369,9 +412,15 @@ fn rounded(corners: &[Vec3], closed: bool) -> Vec<Vec3> {
     let mut curve = Vec::with_capacity(spans * ROUNDING + 1);
     for span in 0..spans as isize {
         let [a, b, c, d] = [-1, 0, 1, 2].map(|i| at(span + i));
+        let is_sharp = |i: isize| sharp.contains(&(i.rem_euclid(n as isize) as usize));
+        let leaving = if is_sharp(span) { c - b } else { (c - a) * 0.4 };
+        let arriving = if is_sharp(span + 1) {
+            c - b
+        } else {
+            (d - b) * 0.4
+        };
         for step in 0..ROUNDING {
             let t = step as f32 / ROUNDING as f32;
-            let (leaving, arriving) = ((c - a) * 0.4, (d - b) * 0.4);
             curve.push(
                 b.lerp(c, t * t * (3.0 - 2.0 * t)) + leaving * (t * (1.0 - t) * (1.0 - t))
                     - arriving * (t * t * (1.0 - t)),
@@ -404,6 +453,31 @@ fn curvature(corners: &[Vec3]) -> [f32; 3] {
     let dome = (squares.inverse() * heights / far).to_array();
     let steepest = corners.iter().map(|p| tilt(dome, *p)).fold(0.0, f32::max);
     dome.map(|bend| bend * (STEEPEST / steepest.max(STEEPEST)))
+}
+
+/// The same curves with more of a bulge, from -1 to 1.
+fn bulging(dome: [f32; 3], more: f32, path: &[Vec3]) -> [f32; 3] {
+    if more == 0.0 {
+        return dome;
+    }
+    let far = path.iter().map(|p| p.length()).fold(1e-6, f32::max);
+    let bend = more * BULGE / far;
+    let dome = [dome[0] - bend, dome[1], dome[2] - bend];
+    let steepest = path.iter().map(|p| tilt(dome, *p)).fold(0.0, f32::max);
+    dome.map(|bend| bend * (STEEPEST / steepest.max(STEEPEST)))
+}
+
+/// Lifts the middle of a path by a part of its length.
+fn arch(path: &mut [Vec3], by: f32) {
+    let length = length_of(path);
+    let mut gone = 0.0;
+    let mut last = path.first().copied().unwrap_or_default();
+    for p in path {
+        gone += p.distance(last);
+        last = *p;
+        let t = gone / length.max(1e-9);
+        p.z += by * length * 4.0 * t * (1.0 - t);
+    }
 }
 
 /// How high a curved plate is over the plane through its middle.
@@ -469,16 +543,16 @@ impl Bed {
     }
 }
 
-/// The place on a bone that a plate is drawn from.
+/// A place on a bone that things are measured from.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Seat {
+pub struct Seat {
     pub at: Vec3,
     /// From the bone's frame to the world.
     pub turn: Quat,
 }
 
 impl Seat {
-    pub fn on(bone: &TaperedCapsule, along: f32) -> Self {
+    pub(crate) fn on(bone: &TaperedCapsule, along: f32) -> Self {
         let [side, axis, front] = bone.frame();
         Self {
             at: bone.start().lerp(bone.end(), along),
@@ -486,10 +560,12 @@ impl Seat {
         }
     }
 
+    /// Where a point of the world is from here: side, along, front.
     pub fn inside(self, p: Vec3) -> Vec3 {
         self.turn.inverse() * (p - self.at)
     }
 
+    /// The point of the world that is there from here.
     pub fn outside(self, p: Vec3) -> Vec3 {
         self.at + self.turn * p
     }
@@ -522,6 +598,8 @@ pub struct PosedPlate {
     pub peel: f32,
     /// How broadly the skin drapes over its edge.
     pub softness: f32,
+    /// How far it lifts the skin off the body.
+    height: f32,
     /// How ragged and raw the skin's edge is, from 0 to 1.
     pub torn: f32,
     /// Where it would be if it did not swing. Only for a loose one.
@@ -582,7 +660,7 @@ impl PosedPlate {
 
     /// The skin over it is never further out than this, or further in.
     pub(crate) fn cover(&self) -> f32 {
-        4.0 * self.thickness + 0.25 * self.softness - self.peel.min(0.0)
+        4.0 * self.thickness + self.height + 0.25 * self.softness - self.peel.min(0.0)
     }
 
     pub fn slope(&self) -> f32 {
@@ -603,6 +681,16 @@ impl PosedPlate {
     /// on it already.
     pub fn on_sheet(&self, p: Vec3) -> Vec3 {
         p.with_z(p.z + domed(self.dome, p))
+    }
+
+    /// The points of the [`path`](Self::path) that are its corners, and those halfway
+    /// from each to the next.
+    pub fn corners(&self) -> [Vec<Vec3>; 2] {
+        let at = |first: usize| {
+            let points = self.path.iter().skip(first).step_by(ROUNDING);
+            points.map(|p| self.outside(self.on_sheet(*p))).collect()
+        };
+        [at(0), at(ROUNDING / 2)]
     }
 
     /// Where a point is in the plate's own frame.

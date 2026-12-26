@@ -1,0 +1,508 @@
+use std::sync::Arc;
+
+use flesh_kernel::{Field, Follow, JointId, Pattern, Plate, Vec3};
+
+use super::{Body, Change, Studio, select::SHAKE, stretch_file};
+use crate::{OrbitCamera, Tool};
+
+/// Something that can be selected together with others.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// A plate or a rib.
+    Plate(Arc<str>),
+    Joint(Arc<str>),
+}
+
+/// Several parts in the hand.
+pub(super) struct GroupGrab {
+    before: Body,
+    text: Option<String>,
+    /// The one that the pointer took hold of.
+    held: Part,
+    joints: Vec<JointId>,
+    /// Every plate that no joint brings along, and from the pointer to its middle.
+    plates: Vec<(Arc<str>, Pattern, [f32; 2])>,
+    /// The body without plates, to drag them over.
+    skin: Field,
+    /// Where the pointer was, on the image and in the plane that joints slide in.
+    from: [f32; 2],
+    start: Vec3,
+    facing: Vec3,
+    has_moved: bool,
+}
+
+impl Studio {
+    /// The parts that are selected together. Empty if it is only one.
+    pub fn group(&self) -> &[Part] {
+        &self.group
+    }
+
+    pub fn ungroup(&mut self) {
+        self.group.clear();
+    }
+
+    /// The plate at a point of the image, or else the joint with its mark there.
+    pub fn part_at(&self, camera: &OrbitCamera, at: [f32; 2], reach: Option<f32>) -> Option<Part> {
+        if let Some(plate) = self.plate_near(camera, at) {
+            return Some(Part::Plate(plate));
+        }
+        let handle = self.handle_near(camera, at, reach?)?;
+        Some(Part::Joint(self.handle_name(handle).into()))
+    }
+
+    /// Adds a part to those that are selected, or takes it out. `last` is the one that
+    /// was selected on its own. If there is only one in the end, returns that.
+    pub fn toggle_part(&mut self, part: Part, last: Option<Part>) -> Option<Part> {
+        if self.group.is_empty() {
+            self.group.extend(last);
+        }
+        match self.group.iter().position(|other| *other == part) {
+            Some(i) => {
+                self.group.remove(i);
+            }
+            None => self.group.push(part),
+        }
+        self.lone_part()
+    }
+
+    /// Selects all plates and joints in a box on the image, given by two corners. If
+    /// there is only one, returns that.
+    pub fn select_box(
+        &mut self,
+        camera: &OrbitCamera,
+        corners: [[f32; 2]; 2],
+        with_joints: bool,
+    ) -> Option<Part> {
+        let [a, b] = corners;
+        let forward = camera.axes()[2];
+        let is_in = |p: Vec3| {
+            let at = camera.locate(p);
+            (p - camera.eye()).dot(forward) > 0.0
+                && (0..2).all(|i| at[i] >= a[i].min(b[i]) && at[i] <= a[i].max(b[i]))
+        };
+        let plates = self.flesh.plates().iter();
+        let plates = plates.filter(|plate| is_in(plate.origin));
+        let plates = plates.map(|plate| Part::Plate(plate.name.clone()));
+        let joints = self.handles.iter().enumerate();
+        let joints = joints.filter(|(_, handle)| with_joints && is_in(handle.position));
+        let joints = joints.map(|(i, _)| Part::Joint(self.handle_name(i).into()));
+        self.group = plates.chain(joints).collect();
+        self.lone_part()
+    }
+
+    fn lone_part(&mut self) -> Option<Part> {
+        match self.group.len() {
+            1 => self.group.pop(),
+            _ => None,
+        }
+    }
+
+    /// Points to show where the selected parts are: the edge of a plate, or one point for
+    /// a joint.
+    pub fn group_marks(&self) -> Vec<Vec<Vec3>> {
+        let mark = |part: &Part| match part {
+            Part::Plate(name) => {
+                let plate = self.flesh.plate(name)?;
+                let path = plate.path.iter();
+                let mut edge: Vec<_> = path.map(|p| plate.outside(plate.on_sheet(*p))).collect();
+                if !plate.is_rod {
+                    edge.extend(edge.first().copied());
+                }
+                Some(edge)
+            }
+            Part::Joint(name) => {
+                let handle = self.handle_named(name)?;
+                Some(vec![self.handles[handle].position])
+            }
+        };
+        self.group.iter().filter_map(mark).collect()
+    }
+
+    /// The selected parts with `first` in front. While both sides do the same, only one
+    /// of each pair is here, because the other goes by that.
+    fn leaders(&self, first: Option<&Part>) -> Vec<Part> {
+        let rest = self.group.iter().filter(|part| Some(*part) != first);
+        let mut leaders: Vec<Part> = Vec::new();
+        for part in first.into_iter().chain(rest) {
+            let twin = match part {
+                Part::Plate(name) => self.other(name).map(Part::Plate),
+                Part::Joint(name) => self.other(name).map(Part::Joint),
+            };
+            if twin.is_none_or(|twin| !leaders.contains(&twin)) {
+                leaders.push(part.clone());
+            }
+        }
+        leaders
+    }
+
+    /// Takes hold of all selected parts by one of them. Returns false if none of them is
+    /// here.
+    pub fn group_press(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: Option<f32>) -> bool {
+        let Some(held) = self.part_at(camera, at, reach) else {
+            return false;
+        };
+        if !self.group.contains(&held) {
+            return false;
+        }
+        let facing = camera.axes()[2];
+        let start = match &held {
+            Part::Plate(name) => self.flesh.plate(name).map(|plate| plate.origin),
+            Part::Joint(name) => {
+                let handle = self.handle_named(name);
+                handle.map(|handle| self.handles[handle].position)
+            }
+        };
+        let start = start.and_then(|on| in_plane(camera, at, on, facing));
+        let Some(start) = start else {
+            return false;
+        };
+        let leaders = self.leaders(Some(&held));
+        let mut joints: Vec<_> = leaders
+            .iter()
+            .filter_map(|part| match part {
+                Part::Joint(name) => self.armature.find(name),
+                Part::Plate(_) => None,
+            })
+            .collect();
+        // What others hang from goes first.
+        joints.sort_by_key(|joint| self.depth_of(*joint));
+
+        // Its bone may come along with a joint, on either side.
+        let twins: Vec<_> = joints
+            .iter()
+            .filter_map(|joint| self.other(self.armature.name(*joint)))
+            .filter_map(|twin| self.armature.find(&twin))
+            .collect();
+        let is_carried = |plate: &Plate| {
+            let home = self.armature.find(&plate.home);
+            home.is_some_and(|home| {
+                let mut moving = joints.iter().chain(&twins);
+                moving.any(|joint| self.leads_to(*joint, home))
+            })
+        };
+        let plates = leaders.iter().filter_map(|part| {
+            let Part::Plate(name) = part else {
+                return None;
+            };
+            let plate = self.plate_named(name).filter(|plate| !is_carried(plate))?;
+            let pattern = Pattern::of(&self.armature, &self.flesh, plate)?;
+            let [x, y] = camera.locate(self.flesh.in_pose(pattern.middle()));
+            Some((name.clone(), pattern, [x - at[0], y - at[1]]))
+        });
+        let plates = plates.collect();
+        self.group_grab = Some(GroupGrab {
+            before: self.body(),
+            text: self.document.as_ref().map(|document| document.text()),
+            held,
+            joints,
+            plates,
+            skin: self.flesh.bare(),
+            from: at,
+            start,
+            facing,
+            has_moved: false,
+        });
+        true
+    }
+
+    fn depth_of(&self, joint: JointId) -> usize {
+        std::iter::successors(Some(joint), |joint| self.armature.parent_of(*joint)).count()
+    }
+
+    /// Moves everything that [`group_press`](Self::group_press) took hold of. Joints go
+    /// as far as the pointer does, and plates slide over the skin.
+    pub fn group_drag(&mut self, camera: &OrbitCamera, at: [f32; 2], follow: Follow) {
+        let Some(mut grab) = self.group_grab.take() else {
+            return;
+        };
+        let away = (at[0] - grab.from[0]).hypot(at[1] - grab.from[1]);
+        grab.has_moved |= away > SHAKE;
+        if grab.has_moved
+            && let Some(now) = in_plane(camera, at, grab.start, grab.facing)
+        {
+            self.move_joints(&grab, now - grab.start, follow);
+            let mut plates = Vec::new();
+            for (name, pattern, hold) in &mut grab.plates {
+                let ray = camera.ray(at[0] + hold[0], at[1] + hold[1]);
+                // Off the body, it waits at the edge.
+                if let Some(hit) = grab.skin.raycast(camera.eye(), ray) {
+                    pattern.slide_to(&grab.skin, grab.skin.at_rest(hit));
+                }
+                if let Some(old) = self.plate_named(name)
+                    && let Some(laid) = pattern.laid(&grab.before.armature, &grab.skin)
+                {
+                    plates.push(Plate {
+                        home: laid.home,
+                        along: laid.along,
+                        outline: laid.outline,
+                        ..old.clone()
+                    });
+                }
+            }
+            if plates.is_empty() {
+                self.repose();
+            } else if grab.joints.is_empty() {
+                self.set_plates(plates);
+            } else {
+                self.set_plates_too(plates);
+            }
+        }
+        self.group_grab = Some(grab);
+    }
+
+    fn move_joints(&mut self, grab: &GroupGrab, by: Vec3, follow: Follow) {
+        if grab.joints.is_empty() {
+            return;
+        }
+        let first = &grab.before.armature;
+        let is_brought = |joint: JointId| {
+            let mut above = std::iter::successors(first.parent_of(joint), |j| first.parent_of(*j));
+            follow == Follow::Limb && above.any(|joint| grab.joints.contains(&joint))
+        };
+        let places = first.joints(&self.pose);
+        let mut body = grab.before.clone();
+        let mut is_first = true;
+        for joint in grab.joints.iter().filter(|joint| !is_brought(**joint)) {
+            let Some((_, place)) = places.iter().find(|(other, _)| other == joint) else {
+                continue;
+            };
+            let mut one = self.hold(*joint, Tool::Stretch, *place, grab.facing);
+            one.to = *place + by;
+            one.before = body.clone();
+            if let Some(document) = &mut self.document {
+                let mirror = self.mirror;
+                // The first starts over from the file as it was, and the rest add to that.
+                let moved = if std::mem::take(&mut is_first) {
+                    stretch_file(document, &one, 0.0, follow, mirror)
+                } else {
+                    document.also(|document| stretch_file(document, &one, 0.0, follow, mirror))
+                };
+                if let Some(armature) = moved {
+                    body.armature = armature;
+                }
+            } else {
+                body.armature.move_joint(&self.pose, *joint, one.to, follow);
+            }
+        }
+        self.armature = body.armature;
+    }
+
+    /// Lets go. The whole drag is one step to undo. If it was only a click, returns the
+    /// part that it was on, to select that alone.
+    pub fn group_release(&mut self) -> Option<Part> {
+        let grab = self.group_grab.take()?;
+        if !grab.has_moved {
+            self.group.clear();
+            return Some(grab.held);
+        }
+        if let Some(document) = &mut self.document {
+            let has_changed = grab.text != Some(document.text());
+            document.release();
+            if !has_changed {
+                return None;
+            }
+        }
+        self.changes
+            .push((self.strokes.len(), Change::Shape(grab.before)));
+        self.undone.clear();
+        None
+    }
+
+    /// Takes all selected parts off. Limbs close up around their joints. Returns false if
+    /// some had to stay.
+    pub fn delete_group(&mut self) -> bool {
+        let mut leaders = self.leaders(None);
+        // From the ends of the limbs back, or the names of the others would change.
+        leaders.sort_by_key(|part| match part {
+            Part::Plate(_) => 0,
+            Part::Joint(name) => {
+                let depth = self.armature.find(name).map_or(0, |j| self.depth_of(j));
+                -(depth as isize)
+            }
+        });
+        self.group.clear();
+        let mut all = true;
+        for part in leaders {
+            all &= match part {
+                Part::Plate(name) => self.plate_delete(&name),
+                Part::Joint(name) => match self.handle_named(&name) {
+                    Some(handle) => self.dissolve(handle),
+                    None => true,
+                },
+            };
+        }
+        all
+    }
+}
+
+/// Where a ray through the image meets the plane through a point that faces the camera.
+fn in_plane(camera: &OrbitCamera, at: [f32; 2], on: Vec3, facing: Vec3) -> Option<Vec3> {
+    let (eye, ray) = (camera.eye(), camera.ray(at[0], at[1]));
+    let t = (on - eye).dot(facing) / ray.dot(facing);
+    (t.is_finite() && t > 0.0).then(|| eye + ray * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use flesh_creature::Document;
+
+    use super::*;
+
+    const HAND: &str = "creature hand { anatomy {
+        bone palm {
+            points = [(0, 0, 0), (0, 0.4, 0)]
+            radius = 0.15
+        }
+        bone thumb {
+            parent = palm.points[1]
+            points = [(0.2, 0, 0), (0.4, 0.1, 0), (0.6, 0.1, 0)]
+            radius = 0.03
+        }
+        bone finger {
+            parent = palm.points[0.2]
+            points = [(0.2, 0, 0), (0.4, 0, 0), (0.6, 0, 0)]
+            radius = 0.03
+        }
+    } }";
+
+    fn hand(name: &str) -> (Studio, OrbitCamera) {
+        let file = format!("flesh-group-{name}-{}.flesh", std::process::id());
+        let path = std::env::temp_dir().join(file);
+        fs::write(&path, HAND).unwrap();
+        let studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        fs::remove_file(&path).unwrap();
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+        (studio, camera)
+    }
+
+    fn joint(name: &str) -> Part {
+        Part::Joint(name.into())
+    }
+
+    fn place(studio: &Studio, name: &str) -> Vec3 {
+        studio.handles[studio.handle_named(name).unwrap()].position
+    }
+
+    fn oval(studio: &mut Studio, camera: &OrbitCamera, middle: Vec3) {
+        let at = |i: usize| {
+            let (sin, cos) = (i as f32 * 0.063).sin_cos();
+            camera.locate(middle + Vec3::new(0.04 * cos, 0.04 * sin, 0.0))
+        };
+        assert!(studio.plate_press(camera, at(0)));
+        (1..100).for_each(|i| studio.plate_drag(camera, at(i)));
+        studio.plate_release();
+    }
+
+    fn drag(studio: &mut Studio, camera: &OrbitCamera, name: &str, by: Vec3, follow: Follow) {
+        let from = place(studio, name);
+        assert!(studio.group_press(camera, camera.locate(from), Some(0.01)));
+        for i in 1..=5 {
+            let to = camera.locate(from + by * (i as f32 / 5.0));
+            studio.group_drag(camera, to, follow);
+        }
+        assert_eq!(studio.group_release(), None);
+    }
+
+    #[test]
+    fn clicks_add_parts_and_take_them_out() {
+        let (mut studio, camera) = hand("clicks");
+        let [a, b] = ["thumb.2", "finger.2"].map(joint);
+        assert_eq!(studio.toggle_part(b.clone(), Some(a.clone())), None);
+        assert_eq!(studio.group(), [a.clone(), b.clone()]);
+        // A plain click on one of them selects only that.
+        let at = camera.locate(place(&studio, "finger.2"));
+        assert!(studio.group_press(&camera, at, Some(0.01)));
+        assert_eq!(studio.group_release(), Some(b.clone()));
+        assert!(studio.group().is_empty());
+        studio.toggle_part(b.clone(), Some(a.clone()));
+        assert_eq!(studio.toggle_part(b, None), Some(a));
+        // A box around everything beyond the palm.
+        let corners = [Vec3::new(0.15, -0.2, 0.0), Vec3::new(0.7, 0.7, 0.0)];
+        let corners = corners.map(|p| camera.locate(p));
+        assert_eq!(studio.select_box(&camera, corners, true), None);
+        assert_eq!(studio.group().len(), 6);
+        assert_eq!(studio.group_marks().len(), 6);
+    }
+
+    #[test]
+    fn whole_fingers_move_together_in_one_step() {
+        let (mut studio, camera) = hand("fingers");
+        let names = ["thumb.1", "thumb.2", "finger.1", "finger.2"];
+        let before = names.map(|name| place(&studio, name));
+        let (thumb, palm) = (place(&studio, "thumb.0"), place(&studio, "palm.1"));
+        // The tip of the thumb comes along with its middle, and not twice as far.
+        studio.group = names[..3].iter().map(|name| joint(name)).collect();
+        let by = Vec3::new(0.05, 0.08, 0.0);
+        drag(&mut studio, &camera, "finger.1", by, Follow::Limb);
+        for (name, old) in names.iter().zip(before) {
+            assert!(place(&studio, name).distance(old + by) < 2e-3, "{name}");
+        }
+        assert!(place(&studio, "thumb.0").distance(thumb) < 1e-4);
+        assert!(place(&studio, "palm.1").distance(palm) < 1e-4);
+        studio.undo();
+        for (name, old) in names.iter().zip(before) {
+            assert!(place(&studio, name).distance(old) < 1e-4, "{name}");
+        }
+        assert!(!studio.can_undo());
+
+        // With the rest of the limb left behind, only what is selected goes.
+        drag(&mut studio, &camera, "finger.1", by, Follow::Nothing);
+        for (i, (name, old)) in names.iter().zip(before).enumerate() {
+            let to = if i < 3 { old + by } else { old };
+            assert!(place(&studio, name).distance(to) < 2e-3, "{name}");
+        }
+    }
+
+    #[test]
+    fn plates_slide_along_with_joints_or_ride_on_them() {
+        let (mut studio, camera) = hand("plates");
+        oval(&mut studio, &camera, Vec3::new(0.0, 0.1, 0.0));
+        oval(&mut studio, &camera, Vec3::new(0.0, 0.3, 0.0));
+        let middles = |studio: &Studio| -> Vec<Vec3> {
+            let plates = studio.flesh.plates().iter();
+            plates.map(|plate| plate.origin).collect()
+        };
+        let old = middles(&studio);
+        let tip = place(&studio, "finger.2");
+        studio.group = vec![
+            Part::Plate("plate1".into()),
+            Part::Plate("plate2".into()),
+            joint("finger.2"),
+        ];
+        let by = Vec3::new(0.0, -0.05, 0.0);
+        drag(&mut studio, &camera, "finger.2", by, Follow::Limb);
+        assert!(place(&studio, "finger.2").distance(tip + by) < 2e-3);
+        for (old, new) in old.iter().zip(middles(&studio)) {
+            assert!(new.distance(*old + by) < 0.012, "{old} {new}");
+        }
+        studio.undo();
+        assert!(place(&studio, "finger.2").distance(tip) < 1e-4);
+        assert!(middles(&studio)[0].distance(old[0]) < 1e-4);
+
+        assert!(studio.delete_group());
+        assert!(studio.flesh.plates().is_empty());
+        assert!(studio.handle_named("finger.2").is_none());
+        assert!(studio.handle_named("finger.1").is_some());
+    }
+
+    #[test]
+    fn a_pair_that_is_mirrored_moves_once() {
+        let (mut studio, camera) = hand("pair");
+        studio.set_mirror(true);
+        assert!(studio.copy_across("thumb.1").is_some());
+        let twin = studio.other("thumb.2").or(studio.other("thumb_left.2"));
+        let twin = twin.unwrap();
+        let own = studio.other(&twin).unwrap();
+        let old = [&own, &twin].map(|name| place(&studio, name));
+        studio.group = vec![Part::Joint(own.clone()), Part::Joint(twin.clone())];
+        let by = Vec3::new(0.05, 0.05, 0.0);
+        // Whichever is in the hand goes with the hand.
+        drag(&mut studio, &camera, &twin, by, Follow::Limb);
+        assert!(place(&studio, &twin).distance(old[1] + by) < 2e-3);
+        let flipped = Vec3::new(-by.x, by.y, by.z);
+        assert!(place(&studio, &own).distance(old[0] + flipped) < 2e-3);
+    }
+}
