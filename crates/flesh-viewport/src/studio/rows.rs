@@ -18,6 +18,8 @@ use crate::OrbitCamera;
 /// things, compared with how long they are.
 const OVERLAP: f32 = 0.3;
 const GAP: f32 = 1.2;
+/// How far beside the body the pointer still leads a row, compared with the body.
+const BESIDE: f32 = 0.1;
 
 /// A row in the hand, or the last one, while its dials still work.
 pub(super) struct Row {
@@ -103,12 +105,17 @@ impl Studio {
         }
         let middle = self.armature.middle();
         let overlaps = matches!(&base, Base::Plate(plate, _) if !plate.is_rod);
+        // Spines are thin themselves, and a plate takes up much of what it lies on.
+        let thin = match &base {
+            Base::Plate(..) => 0.7 * size,
+            Base::Limb(..) => 5.0 * size,
+        };
         self.row = Some(Row {
             before: self.body(),
             pose: self.pose.clone(),
             strokes: self.strokes.clone(),
             base,
-            line: flesh_kernel::Row::new(start, size / 8.0),
+            line: flesh_kernel::Row::new(start, size / 8.0).thin_below(thin),
             spacing: Spacing {
                 length: size,
                 overlap: if overlaps { OVERLAP } else { -GAP },
@@ -134,9 +141,11 @@ impl Studio {
             return;
         };
         row.has_moved |= length(minus(at, row.from)) > SHAKE;
-        // Where a thin limb ends beside the one, the other may still be on it.
-        let mut places = [plus(at, row.hold), at].into_iter();
-        let mut hit = || places.find_map(|[x, y]| row.skin.raycast(camera.eye(), camera.ray(x, y)));
+        let [x, y] = plus(at, row.hold);
+        let hit = || {
+            let last = row.skin.in_pose(row.line.end());
+            skin_beside(&row.skin, camera.eye(), camera.ray(x, y), last)
+        };
         if row.has_moved
             && row.made.is_none()
             && let Some(hit) = hit()
@@ -181,7 +190,7 @@ impl Studio {
         };
         let spacing = match row.overlaps() {
             true => dial("Overlap", row.spacing.overlap, [-1.0, 0.7]),
-            false => dial("Gap", -row.spacing.overlap, [0.0, 5.0]),
+            false => dial("Gap", -row.spacing.overlap, [0.0, 15.0]),
         };
         vec![spacing, dial("Last size", row.spacing.end, [0.1, 2.0])]
     }
@@ -382,10 +391,39 @@ impl Row {
     }
 }
 
+/// Where a ray meets the skin, or where it passes close beside it, whichever is nearer to
+/// the end of the row. The pointer is often off the edge of a thin limb, and then what lies
+/// behind that is not what is meant.
+fn skin_beside(skin: &Field, eye: Vec3, ray: Vec3, last: Vec3) -> Option<Vec3> {
+    let (center, radius) = skin.bounding_sphere();
+    let middle = (center - eye).dot(ray);
+    let hit = skin.raycast(eye, ray);
+    let far = hit.map_or(middle + radius, |hit| hit.distance(eye));
+    let mut places: Vec<(f32, Vec3)> = hit.map(|hit| (0.0, hit)).into_iter().collect();
+    let mut t = (middle - radius).max(0.0);
+    let mut before = [f32::INFINITY; 2];
+    let mut p = eye;
+    while t < far {
+        let next = eye + ray * t;
+        let away = skin.distance(next).value;
+        // It came closer and now goes away again.
+        if before[1] < before[0] && before[1] <= away && before[1] < BESIDE * radius {
+            places.push((before[1], p));
+        }
+        (before, p) = ([before[1], away], next);
+        t += (0.5 * away).max(1e-3 * radius);
+    }
+    let detour = |(away, p): &(f32, Vec3)| 2.0 * away + p.distance(last);
+    let nearest = places
+        .into_iter()
+        .min_by(|a, b| detour(a).total_cmp(&detour(b)));
+    nearest.map(|(_, p)| p)
+}
+
 #[cfg(test)]
 mod tests {
     use flesh_creature::Document;
-    use flesh_kernel::mirrored;
+    use flesh_kernel::{Armature, Bone, Joint, mirrored};
 
     use super::*;
 
@@ -556,5 +594,64 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn spines_stay_under_a_thin_arm_when_the_pointer_shakes() {
+        let mut studio = beast("shaky");
+        studio.set_mirror(false);
+        let camera = camera(&studio);
+        let limb = studio.handle_named("barb_left.0").unwrap();
+        // The barb stands out of the front, which is what the camera sees, and the pointer
+        // goes along the lower edge of the arm and off it.
+        let from = camera.locate(Vec3::new(0.2, 0.6, 0.04));
+        assert!(studio.row_press(Some(limb), true, &camera, from));
+        for i in 1..=40 {
+            let x = 0.2 + 0.36 * i as f32 / 40.0;
+            let y = 0.6 - 0.035 + 0.02 * (i as f32).sin();
+            studio.row_drag(&camera, camera.locate(Vec3::new(x, y, 0.0)));
+        }
+        studio.row_release();
+        let names: Vec<Arc<str>> = studio
+            .group
+            .iter()
+            .map(|part| match part {
+                Part::Joint(name) => name.clone(),
+                part => panic!("{part:?}"),
+            })
+            .collect();
+        assert!((6..=12).contains(&names.len()), "{names:?}");
+        let lean = |name: &str| place(&studio, &name.replace(".0", ".1")) - place(&studio, name);
+        let first = lean(&names[0]);
+        for pair in names.windows(2) {
+            let [a, b] = [&pair[0], &pair[1]].map(|name| place(&studio, name));
+            assert!((0.02..0.06).contains(&(b.x - a.x)), "{a} {b}");
+            assert!(
+                lean(&pair[1]).angle_between(first) < 0.05,
+                "{}",
+                lean(&pair[1])
+            );
+        }
+    }
+
+    #[test]
+    fn off_the_edge_of_a_leg_it_does_not_jump_to_the_one_behind() {
+        let joint = |x: f32, y: f32, r| Joint::new(Vec3::new(x, y, 0.0), r, 0.0);
+        let mut body = Armature::new("hips", joint(0.0, 0.0, 0.05));
+        for (x, r) in [(-0.2, 0.03), (0.2, 0.05)] {
+            let bone = Bone::default;
+            let hip = body.grow(Armature::ROOT, format!("hip{x}"), joint(x, 0.0, r), bone());
+            body.grow(hip, format!("foot{x}"), joint(x, -0.6, r), bone());
+        }
+        let skin = body.compile().unwrap();
+        // Past the front edge of the thin leg, there is still the thick one behind it.
+        let eye = Vec3::new(-2.0, -0.3, 0.04);
+        let last = Vec3::new(-0.2, -0.28, 0.03);
+        let place = skin_beside(&skin, eye, Vec3::X, last).unwrap();
+        assert!((place.x + 0.2).abs() < 0.02, "{place}");
+        // Someone who is on the thick one stays there.
+        let last = Vec3::new(0.17, -0.28, 0.04);
+        let place = skin_beside(&skin, eye, Vec3::X, last).unwrap();
+        assert!((place.x - 0.17).abs() < 0.02, "{place}");
     }
 }
