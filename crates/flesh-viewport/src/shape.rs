@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use flesh_creature::Shape;
 use flesh_kernel::{
-    Armature, Follow, HeadMap, HeadSpot, JointId, Pose, PosedHead, TaperedCapsule, Vec3, twin_name,
+    Armature, Follow, HeadMap, HeadSpot, JointId, Pose, TaperedCapsule, Vec3, twin_name,
 };
 
 use crate::{OrbitCamera, Studio};
@@ -129,24 +129,7 @@ impl Studio {
     /// Takes hold of the head under a ray, if the skin there is that of one.
     fn pinch(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Pinch> {
         let hit = self.flesh.raycast(camera.eye(), ray)?;
-        let away = |head: &&PosedHead| head.distance(hit).value;
-        let heads = self.flesh.heads().iter();
-        let head = heads.min_by(|a, b| away(a).total_cmp(&away(b)))?;
-        // The bone inside it does not count, but a neck or a horn does.
-        let home = self
-            .armature
-            .heads()
-            .iter()
-            .find(|own| own.name == head.name)?;
-        let others = self
-            .flesh
-            .parts()
-            .iter()
-            .filter(|part| part.name != home.home);
-        let nearest = others.map(|part| part.posed.distance(hit).value);
-        if nearest.fold(f32::INFINITY, f32::min) < away(&head) {
-            return None;
-        }
+        let head = self.flesh.head_at(hit)?;
         let spot = head.spot(hit);
         let [_, up, facing] = camera.axes();
         let seen = spot.out.reject_from_normalized(facing);

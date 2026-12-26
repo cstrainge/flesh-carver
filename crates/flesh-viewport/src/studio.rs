@@ -13,6 +13,7 @@ use crate::{
     shape::{Molding, Pinch, reach},
 };
 
+mod eyes;
 mod fan;
 mod fuse;
 mod group;
@@ -28,6 +29,7 @@ mod select;
 mod straps;
 mod strings;
 
+use eyes::EyeGrab;
 pub use fan::FanKind;
 use fan::{FanGrab, Made, Shape};
 use group::GroupGrab;
@@ -200,6 +202,10 @@ pub struct Studio {
     /// Which of them can be tuned, and after which change that was.
     fan_found: Cell<(Option<[usize; 3]>, Option<usize>)>,
     /// What the next one is.
+    draws_eyes: bool,
+    eye_grab: Option<EyeGrab>,
+    /// The eye that was in hand last.
+    eye_in_hand: Option<Arc<str>>,
     fan_kind: FanKind,
     fan_shape: Shape,
     /// Whether the dials are for that, and not for the last one.
@@ -276,6 +282,9 @@ impl Studio {
             fan_grab: None,
             fans: Vec::new(),
             fan_found: Cell::default(),
+            draws_eyes: false,
+            eye_grab: None,
+            eye_in_hand: None,
             fan_kind: FanKind::default(),
             fan_shape: FanKind::default().shape(),
             fan_is_next: false,

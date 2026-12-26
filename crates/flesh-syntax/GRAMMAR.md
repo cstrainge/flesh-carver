@@ -269,6 +269,29 @@ head face { parent = snout.points[1] }
    to the nose with 6 each from the top to the bottom. 0 leaves the skin where it was, and
    0.1 puts it about a tenth further out. They go from -0.9 to 0.9.
 
+## Eyes
+
+An `eye` opens in the skin, which flows into its lids. It stays on the skin when that
+changes shape.
+
+```
+eye eye1_left {
+  parent = snout.points[0.4]
+  toward = (0.9, 0, 0.4)
+  size = 0.02
+  open = 0.8
+  tilt = 0.2
+  pupil = slit
+}
+```
+
+1. `parent` is a place on a limb, and `toward` is which way the eye is from there. It is in
+   the bone's own frame, like a plate's `outline`: side, along, front.
+2. `size` is the radius of the ball in meters.
+3. `open` goes from 0 for shut to 1 for wide open. It is 0.75 unless it says so.
+4. `tilt` turns the front corner down, in radians, which looks angry. Below 0 looks sad.
+5. `pupil` is `round`, `slit` or `bar`.
+
 ## Fat
 
 `layer fat { amount = 0.4 }` sets how plump the whole creature is, from -1 for skin and

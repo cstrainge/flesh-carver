@@ -3,11 +3,11 @@ use std::{fmt::Debug, sync::Arc};
 use glam::Vec3;
 
 use crate::{
-    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedHead, PosedPlate, TaperedCapsule,
-    WebPanel,
+    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate,
+    TaperedCapsule, WebPanel,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL},
-    smooth_min,
+    eye, smooth_min,
 };
 
 /// Sculpted relief that sits on top of the smooth flesh.
@@ -129,6 +129,7 @@ pub struct Field {
     /// The thin skin between bones.
     webs: Vec<WebPanel>,
     heads: Vec<PosedHead>,
+    eyes: Vec<PosedEye>,
     plates: Vec<PosedPlate>,
     coat: Option<Coat>,
     joint_detail: Option<Arc<dyn Detail>>,
@@ -162,6 +163,7 @@ impl Field {
             parts,
             webs: Vec::new(),
             heads: Vec::new(),
+            eyes: Vec::new(),
             plates: Vec::new(),
             coat: None,
             joint_detail: None,
@@ -244,6 +246,33 @@ impl Field {
         &self.heads
     }
 
+    /// The head whose skin is at a point of the surface, and not a neck or a horn.
+    pub fn head_at(&self, p: Vec3) -> Option<&PosedHead> {
+        let away = |head: &&PosedHead| head.distance(p).value;
+        let nearest = self.heads.iter();
+        let head = nearest.min_by(|a, b| away(a).total_cmp(&away(b)))?;
+        // The bone inside it does not count.
+        let others = self.parts.iter().filter(|part| part.name != head.home);
+        let others = others.map(|part| part.posed.distance(p).value);
+        (away(&head) <= others.fold(f32::INFINITY, f32::min)).then_some(head)
+    }
+
+    pub(crate) fn set_eyes(&mut self, eyes: Vec<PosedEye>) {
+        self.eyes = eyes;
+        self.measure();
+    }
+
+    pub fn eyes(&self) -> &[PosedEye] {
+        &self.eyes
+    }
+
+    /// The eyeball that shows at a point of the surface. `None` on skin or a plate.
+    pub fn eye_at(&self, p: Vec3) -> Option<&PosedEye> {
+        let nearest = self.eyes.iter().map(|eye| (eye, eye.ball(p)));
+        let (eye, ball) = nearest.min_by(|a, b| a.1.total_cmp(&b.1))?;
+        (ball < self.skin(p)).then_some(eye)
+    }
+
     pub(crate) fn set_webs(&mut self, webs: Vec<WebPanel>) {
         self.webs = webs;
         self.measure();
@@ -319,6 +348,7 @@ impl Field {
             && self.folds == mold.folds
             && self.webs.len() == mold.webs.len()
             && self.heads.len() == mold.heads.len()
+            && self.eyes.len() == mold.eyes.len()
             && self.plates.len() == mold.plates.len()
             && self
                 .plates
@@ -370,6 +400,11 @@ impl Field {
             middle.distance(center) + radius + 0.25 * head.softness * head.posed.length
         });
         let body = heads.fold(body, |body, head| body.max(head + rolls));
+        let eyes = self.eyes.iter().map(|eye| {
+            let (middle, radius) = eye.sphere();
+            middle.distance(center) + radius
+        });
+        let body = eyes.fold(body, f32::max);
         let plates = self.plates.iter();
         let plates = plates.map(|plate| plate.center.distance(center) + plate.reach());
         self.radius = plates.fold(body, f32::max)
@@ -381,6 +416,11 @@ impl Field {
             .iter()
             .map(PosedHead::slope)
             .fold(steepest, f32::max);
+        let steepest = if self.eyes.is_empty() {
+            steepest
+        } else {
+            steepest.max(eye::SLOPE)
+        };
         let body = steepest + self.most_from_folds(Fold::slope);
         let plates = self.plates.iter().map(PosedPlate::slope);
         // The clay is stretched and squeezed a little on its way.
@@ -460,7 +500,9 @@ impl Field {
 
     /// Distance to the skin without clay, draped over the plates or torn open around them.
     pub fn bare_skin(&self, p: Vec3) -> f32 {
-        self.draped(p, self.plates.iter())
+        let skin = self.draped(p, self.plates.iter());
+        let eyes = self.eyes.iter();
+        eyes.fold(skin, |skin, eye| eye.lids(p, skin))
     }
 
     fn draped<'a>(&self, p: Vec3, plates: impl Iterator<Item = &'a PosedPlate>) -> f32 {
@@ -483,7 +525,8 @@ impl Field {
                 hard = hard.min(plate.distance(p));
             }
         }
-        hard
+        let eyes = self.eyes.iter();
+        eyes.fold(hard, |hard, eye| hard.min(eye.ball(p)))
     }
 
     /// The plate that shows at a point of the surface, if it is not skin.

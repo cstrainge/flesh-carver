@@ -3,8 +3,8 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Field, Fold, Head, Hook, Part, Plate, Side, Strap, Sway, TaperedCapsule,
-    Tie, Web, WebPanel,
+    Beat, CrossSection, Eye, Field, Fold, Head, Hook, Part, Plate, Side, Strap, Sway,
+    TaperedCapsule, Tie, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -163,6 +163,7 @@ pub struct Armature {
     straps: Vec<Strap>,
     webs: Vec<Web>,
     heads: Vec<Head>,
+    eyes: Vec<Eye>,
     pub(crate) ties: Vec<Tie>,
     pub(crate) beats: Vec<Beat>,
     fuses: Vec<[Arc<str>; 2]>,
@@ -282,6 +283,7 @@ impl Armature {
             straps: Vec::new(),
             webs: Vec::new(),
             heads: Vec::new(),
+            eyes: Vec::new(),
             ties: Vec::new(),
             beats: Vec::new(),
             fuses: Vec::new(),
@@ -428,6 +430,9 @@ impl Armature {
         let mut heads = std::mem::take(&mut self.heads);
         heads.retain(|head| self.find(&head.home).is_some());
         self.heads = heads;
+        let mut eyes = std::mem::take(&mut self.eyes);
+        eyes.retain(|eye| self.find(&eye.home).is_some());
+        self.eyes = eyes;
         let mut straps = std::mem::take(&mut self.straps);
         straps.retain(|strap| strap.ends.iter().all(|end| self.find(&end.home).is_some()));
         self.straps = straps;
@@ -1253,6 +1258,19 @@ impl Armature {
                 });
             }
         }
+        for eye in &self.eyes {
+            let problem = if names.insert(&eye.name) {
+                eye.problem()
+            } else {
+                Some("name is used twice")
+            };
+            if let Some(problem) = problem {
+                return Err(ArmatureError {
+                    joint: eye.name.to_string(),
+                    problem,
+                });
+            }
+        }
         for plate in &self.plates {
             let problem = if names.insert(&plate.name) {
                 plate.problem()
@@ -1287,6 +1305,25 @@ impl Armature {
         let before = self.straps.len();
         self.straps.retain(|strap| &*strap.name != name);
         self.straps.len() < before
+    }
+
+    pub fn eyes(&self) -> &[Eye] {
+        &self.eyes
+    }
+
+    pub fn add_eye(&mut self, eye: Eye) {
+        self.eyes.push(eye);
+    }
+
+    pub fn eye_mut(&mut self, name: &str) -> Option<&mut Eye> {
+        self.eyes.iter_mut().find(|eye| &*eye.name == name)
+    }
+
+    /// Takes out an eye. Returns false if there is none by that name.
+    pub fn remove_eye(&mut self, name: &str) -> bool {
+        let before = self.eyes.len();
+        self.eyes.retain(|eye| &*eye.name != name);
+        self.eyes.len() < before
     }
 
     /// The heads, each on the bone that it covers.
@@ -1625,6 +1662,12 @@ impl Armature {
         });
         let heads = heads.collect();
         field.set_heads(heads);
+        let eyes = self.eyes.iter().filter_map(|eye| {
+            let ends = self.ends_of(&eye.home, eye.along, &field, &frames)?;
+            Some(eye.placed(&field, ends[0], ends[1]))
+        });
+        let eyes = eyes.collect();
+        field.set_eyes(eyes);
         let seat = |plate| self.seat_plate(plate, &field, &owners, &frames);
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
         Ok(BodyInPose {
@@ -1648,6 +1691,20 @@ impl Armature {
         })
     }
 
+    /// A place on a bone at rest and in the pose. `None` if there is no such bone.
+    fn ends_of(
+        &self,
+        home: &str,
+        along: f32,
+        field: &Field,
+        frames: &[(Vec3, Quat)],
+    ) -> Option<[Seat; 2]> {
+        let rest = self.seat_at_rest(field, home, along)?;
+        let (at, turn) = frames[0];
+        let posed = field.part(home).map(|part| Seat::on(&part.posed, along));
+        Some([rest, posed.unwrap_or(Seat { at, turn })])
+    }
+
     /// Where a plate belongs, or `None` if its bone is gone.
     fn seat_plate(
         &self,
@@ -1660,19 +1717,7 @@ impl Armature {
         let near: Vec<usize> = (0..owners.len())
             .filter(|i| self.lies_on(owners[*i], bone))
             .collect();
-        let mut parts = near.iter().map(|i| &field.parts()[*i]);
-        let mut ends = match parts.find(|part| part.name == plate.home) {
-            Some(home) => [home.rest, home.posed].map(|bone| Seat::on(&bone, plate.along)),
-            // The root is a ball of its own only until something grows from it.
-            None => {
-                let rest = Seat {
-                    at: self.root.position,
-                    turn: Quat::IDENTITY,
-                };
-                let (at, turn) = frames[0];
-                [rest, Seat { at, turn }]
-            }
-        };
+        let mut ends = self.ends_of(&plate.home, plate.along, field, frames)?;
         let [rest, _] = ends;
         let bed = plate.bed(field, rest);
         let reach = plate.rim().iter().map(|p| rest.outside(*p));

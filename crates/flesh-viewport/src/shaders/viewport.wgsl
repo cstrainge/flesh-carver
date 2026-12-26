@@ -45,6 +45,11 @@ const RAW = vec3f(0.27, 0.012, 0.012);
 const PLATE = vec3f(0.27, 0.21, 0.135);
 const STAIN = vec3f(0.09, 0.018, 0.012);
 
+const IRIS = vec3f(0.72, 0.30, 0.035);
+const IRIS_EDGE = vec3f(0.24, 0.055, 0.008);
+const SCLERA = vec3f(0.10, 0.045, 0.030);
+const PUPIL = vec3f(0.003);
+
 const KEY_LIGHT = vec3f(-0.42, 0.74, 0.52);
 const MAX_STEPS = 256;
 
@@ -181,6 +186,36 @@ fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
     return clamp(1.0 - 7.0 * hidden, 0.0, 1.0);
 }
 
+// A wet ball with an iris and a pupil in it.
+fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32) -> vec3f {
+    let q = (p - eye.center) * eye.turn / eye.size;
+    let from_middle = length(q.xy);
+    let around = atan2(q.y, q.x);
+    // A pupil's edge, as if it were round.
+    var dark = from_middle / 0.3;
+    if eye.pupil == 1.0 {
+        dark = length(vec2f(q.x / 0.11, q.y / 0.52));
+    } else if eye.pupil == 2.0 {
+        dark = pow(pow(abs(q.x) / 0.42, 4.0) + pow(abs(q.y) / 0.16, 4.0), 0.25);
+    }
+    let fibers = 0.75 + 0.25 * sin(around * 37.0 + 3.0 * sin(around * 11.0));
+    let iris = mix(IRIS, IRIS_EDGE, smoothstep(0.25, 0.68, from_middle)) * fibers;
+    var color = mix(iris, SCLERA, smoothstep(0.66, 0.74, from_middle));
+    color = mix(PUPIL, color, smoothstep(0.92, 1.08, dark));
+    if q.z < 0.0 {
+        color = SCLERA;
+    }
+    let key = normalize(KEY_LIGHT);
+    let direct = max((dot(n, key) + 0.35) / 1.35, 0.0) * mix(0.25, 1.0, shadow) * 2.4;
+    color *= direct + mix(0.35, 1.1, 0.5 + 0.5 * n.y) * mix(0.35, 1.0, occlusion);
+    // Wet, so a lamp and the sky show in it even in the shade.
+    let halfway = normalize(key - ray);
+    let glint = smoothstep(0.985, 0.992, dot(n, halfway));
+    let mirrored = reflect(ray, n);
+    let sheen = pow(clamp(1.0 + dot(n, ray), 0.0, 1.0), 3.0) * (0.5 + 0.5 * mirrored.y);
+    return color + vec3f(0.85) * glint + vec3f(0.16, 0.19, 0.25) * sheen * occlusion;
+}
+
 fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     // Before the light looks along other rays.
     let layers = flesh_near(p, 1.0);
@@ -198,6 +233,12 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     
     let cut = smoothstep(0.25, 0.75, scar.wound);
     let tissue = mix(mix(mix(OXBLOOD, RAW, layers.raw), SCAR, healed), WOUND, cut);
+    if head_data[1] > 0.0 {
+        let eyed = with_eyes(p, 1e6);
+        if eyed.ball < layers.skin && eyed.ball <= layers.hard {
+            return eyeball(eye_at(eyed.index), p, n, ray, shadow, occlusion);
+        }
+    }
     let skin = layers.skin - scar.raised + scar.carved;
     let hard = layers.hard + scar.gouged;
     // Blood gets into the edge of a plate and into what is cut into it.

@@ -108,6 +108,7 @@ impl Armature {
                 || plate(&twin).is_some()
                 || self.straps().iter().any(|strap| *strap.name == *twin)
                 || self.webs().iter().any(|web| *web.name == *twin)
+                || self.eyes().iter().any(|eye| *eye.name == *twin)
                 || self.heads().iter().any(|head| *head.name == *twin);
             return is_there.then(|| twin.into());
         }

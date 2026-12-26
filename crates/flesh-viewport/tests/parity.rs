@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Field, Head, HeadMap, Hook, Joint, Part, Plate,
+    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Head, HeadMap, Hook, Joint, Part, Plate,
     Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3, Web,
 };
 use flesh_viewport::{
@@ -231,6 +231,23 @@ fn headed() -> Field {
             up: Vec3::Y,
             softness: 0.12,
         });
+    }
+    let rest = armature.compile().unwrap();
+    // On the cheek, on top of the snout, and wide awake on the chest.
+    for (i, from) in [[1.0, 0.33, 0.2], [0.0, 1.0, 0.28], [0.3, 0.0, 1.0]]
+        .map(Vec3::from_array)
+        .into_iter()
+        .enumerate()
+    {
+        let to = [
+            Vec3::new(0.0, 0.29, 0.2),
+            Vec3::new(0.0, 0.29, 0.28),
+            Vec3::ZERO,
+        ][i];
+        let hit = rest.raycast(from, (to - from).normalize()).unwrap();
+        let mut eye = Eye::on(format!("eye{i}"), &rest, hit, 0.012 + 0.008 * i as f32).unwrap();
+        eye.open = 0.5 * i as f32;
+        armature.add_eye(eye);
     }
     let mut pose = Pose::default();
     pose.bend(neck, Quat::from_rotation_x(0.5));

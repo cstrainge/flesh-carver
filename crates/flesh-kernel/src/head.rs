@@ -334,6 +334,7 @@ impl Head {
         };
         (rest.length() > 0.0 && posed.length() > 0.0).then(|| PosedHead {
             name: self.name.clone(),
+            home: self.home.clone(),
             map: self.map.clone(),
             rest: place(rest, turn),
             posed: place(posed, frame(posed) * frame(rest).inverse() * turn),
@@ -368,6 +369,8 @@ pub struct HeadPlace {
 #[derive(Clone, Debug)]
 pub struct PosedHead {
     pub name: Arc<str>,
+    /// The bone that it covers.
+    pub home: Arc<str>,
     pub map: Arc<HeadMap>,
     pub rest: HeadPlace,
     pub posed: HeadPlace,

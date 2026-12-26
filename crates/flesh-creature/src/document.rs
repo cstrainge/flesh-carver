@@ -16,6 +16,7 @@ use std::{error::Error, fmt, fs, io};
 const TOLERANCE: f32 = 2e-4;
 
 mod across;
+mod eyes;
 mod points;
 mod row;
 mod slide;
@@ -1505,6 +1506,11 @@ impl Document {
         for strap in before.straps() {
             if after.straps().iter().all(|left| left.name != strap.name) {
                 edits.extend(block("muscle", &strap.name).map(Edit::remove));
+            }
+        }
+        for eye in before.eyes() {
+            if after.eyes().iter().all(|left| left.name != eye.name) {
+                edits.extend(block("eye", &eye.name).map(Edit::remove));
             }
         }
         for head in before.heads() {

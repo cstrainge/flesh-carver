@@ -162,6 +162,7 @@ enum Drag {
     Fat,
     Shape,
     Fan,
+    Eye,
     Paint,
     Sculpt,
     Plate,
@@ -186,6 +187,7 @@ enum Target {
     /// The one under the cursor.
     Scar,
     Plate(Arc<str>),
+    Eye(Arc<str>),
     /// A strung muscle.
     Strap(Arc<str>),
     /// Skin between limbs.
@@ -325,6 +327,7 @@ impl App {
             Some((_, Drag::Fat)) => self.pull_fat(),
             Some((_, Drag::Shape)) => self.pull_shape(),
             Some((_, Drag::Fan)) => self.pull_fan(),
+            Some((_, Drag::Eye)) => self.pull_eye(),
             Some((_, Drag::Part)) => self.pull_part(),
             Some((_, Drag::Group)) => self.pull_group(),
             Some((_, Drag::Row)) => self.pull_row(),
@@ -582,6 +585,8 @@ impl App {
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
             fan: self.studio.fan_kind(),
+            draws_eyes: self.studio.draws_eyes(),
+            pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
             brushes: self.studio.brushes(),
             dials: match self.tool {
                 Tool::Select if self.studio.tunes_row() => self.studio.row_dials(),
@@ -594,6 +599,7 @@ impl App {
                     .into_iter()
                     .collect(),
                 Tool::Muscle => self.studio.strap_dials(),
+                Tool::Fan if self.studio.draws_eyes() => self.studio.eye_dials(),
                 Tool::Fan => self.studio.fan_dials(),
                 _ => Vec::new(),
             },
@@ -675,12 +681,20 @@ impl App {
                 self.studio.stretch_skin(stretches);
                 self.studio.finish_dial();
             }
-            Action::Fan(kind) => self.studio.set_fan_kind(kind),
+            Action::Fan(kind) => {
+                self.studio.draw_eyes(false);
+                self.studio.set_fan_kind(kind);
+            }
+            Action::DrawEyes => self.studio.draw_eyes(true),
+            Action::Pupil(pupil) => self.studio.set_pupil(pupil),
             Action::Dial(index, value) => {
                 self.tuning = Some(Tuning::Dial);
                 match self.tool {
                     Tool::Pose => self.loosen(value),
                     Tool::String => self.studio.set_string_dial(index, value),
+                    Tool::Fan if self.studio.draws_eyes() => {
+                        self.studio.set_eye_dial(index, value);
+                    }
                     Tool::Fan => self.studio.set_fan_dial(index, value),
                     Tool::Select if self.studio.tunes_row() => {
                         self.studio.set_row_dial(index, value);
@@ -722,6 +736,9 @@ impl App {
     fn finish_tuning(&mut self) {
         match self.tuning.take() {
             Some(Tuning::Joint) => self.studio.drop_joint(),
+            Some(Tuning::Dial) if self.tool == Tool::Fan && self.studio.draws_eyes() => {
+                self.studio.eye_release();
+            }
             Some(Tuning::Dial) if self.tool == Tool::Fan => {
                 if !self.studio.fan_release() {
                     self.say(FAN_STAYS);
@@ -1252,6 +1269,12 @@ impl App {
                 Tool::Pose | Tool::Stretch | Tool::Shape | Tool::Muscle | Tool::Fat => {
                     CursorIcon::Move
                 }
+                Tool::Fan if self.studio.draws_eyes() => {
+                    match self.studio.eye_under(self.camera.eye(), ray) {
+                        Some(_) => CursorIcon::Move,
+                        None => CursorIcon::Copy,
+                    }
+                }
                 Tool::Fan if self.studio.is_on_fan(self.camera.eye(), ray) => CursorIcon::Move,
                 Tool::Grow | Tool::Fan => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
@@ -1443,6 +1466,11 @@ impl App {
                 .studio
                 .press_shape(&self.camera, ray)
                 .then_some(Drag::Shape),
+            Tool::Fan if self.studio.draws_eyes() => {
+                self.grabbed_at = self.cursor;
+                let has_hold = self.studio.eye_press(&self.camera, ray);
+                has_hold.then_some(Drag::Eye)
+            }
             Tool::Fan => {
                 let (at, _) = self.touch()?;
                 self.grabbed_at = self.cursor;
@@ -1500,6 +1528,8 @@ impl App {
                     Target::String(name)
                 } else if self.scar_under_cursor().is_some() {
                     Target::Scar
+                } else if let Some(eye) = self.studio.eye_under(eye, ray) {
+                    Target::Eye(eye)
                 } else if self.marker_under_cursor().is_none()
                     && let Some(plate) = self.plate_under_cursor()
                 {
@@ -1528,6 +1558,10 @@ impl App {
                 let ray = self.ray(self.cursor);
                 (self.studio.erase(self.camera.eye(), ray), "")
             }
+            Target::Eye(name) => (
+                self.studio.eye_delete(&name),
+                "This eye comes from another creature.",
+            ),
             Target::Plate(name) => (
                 self.studio.plate_delete(&name),
                 "This plate comes from another creature.",
@@ -1590,6 +1624,9 @@ impl App {
             if !self.studio.scar_at(self.camera.eye(), ray).is_empty() {
                 return Some(Target::Scar);
             }
+            if let Some(eye) = self.studio.eye_under(self.camera.eye(), ray) {
+                return Some(Target::Eye(eye));
+            }
             if let Some(plate) = self.plate_under_cursor() {
                 return Some(Target::Plate(plate));
             }
@@ -1622,7 +1659,7 @@ impl App {
             return;
         }
         match self.target_of_delete() {
-            None => self.say("Point at a joint, plate, muscle, string or scar to delete it."),
+            None => self.say("Point at a joint, plate, eye, muscle, string or scar to delete it."),
             // The limb closes up. Cut takes off all that is beyond too.
             Some(Target::Joint(handle)) => {
                 if self.studio.dissolve(handle) {
@@ -1796,6 +1833,14 @@ impl App {
         self.changed = true;
     }
 
+    fn pull_eye(&mut self) {
+        if self.cursor != self.grabbed_at {
+            let ray = self.ray(self.cursor);
+            self.studio.eye_drag(self.camera.eye(), ray);
+            self.changed = true;
+        }
+    }
+
     fn pull_fan(&mut self) {
         if self.cursor == self.grabbed_at {
             return;
@@ -1830,6 +1875,7 @@ impl App {
             | Drag::Fat
             | Drag::Shape
             | Drag::Fan
+            | Drag::Eye
             | Drag::Part
             | Drag::Group
             | Drag::Row
@@ -1933,6 +1979,10 @@ impl App {
                 self.pull_shape();
                 self.studio.release_shape()
             }
+            Some((_, Drag::Eye)) => {
+                self.pull_eye();
+                self.studio.eye_release();
+            }
             Some((_, Drag::Fan)) => {
                 self.pull_fan();
                 if !self.studio.fan_release() {
@@ -2030,6 +2080,9 @@ impl App {
         if matches!(self.drag, Some((_, Drag::Joint))) {
             self.studio.thicken(amount.exp());
             self.changed = true;
+        } else if matches!(self.drag, Some((_, Drag::Eye))) {
+            self.studio.eye_wheel(amount.exp());
+            self.changed = true;
         } else if matches!(self.drag, Some((_, Drag::Fan))) {
             self.studio.fan_wheel(amount);
             self.changed = true;
@@ -2042,6 +2095,8 @@ impl App {
     fn resize(&mut self, factor: f32) {
         if matches!(self.drag, Some((_, Drag::Joint))) {
             self.studio.thicken(factor);
+        } else if matches!(self.drag, Some((_, Drag::Eye))) {
+            self.studio.eye_wheel(factor);
         } else if matches!(self.drag, Some((_, Drag::Fan))) {
             self.studio.fan_wheel(factor - 1.0);
         } else if self.tool == Tool::Scar {

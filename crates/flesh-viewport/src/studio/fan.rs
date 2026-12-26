@@ -1318,6 +1318,7 @@ impl Made {
         let is_bare = bare.webs().len() + webs == body.webs().len()
             && bare.heads().len() + heads == body.heads().len()
             && bare.plates().len() == body.plates().len()
+            && bare.eyes().len() == body.eyes().len()
             && bare.straps().len() == body.straps().len()
             && count(&bare) + joints == count(body);
         let Some(flesh) = bare.compile().ok().filter(|_| is_bare) else {

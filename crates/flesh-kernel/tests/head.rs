@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use flesh_kernel::{Armature, Bone, Field, Head, HeadMap, Joint, Pose, PosedHead, Quat, Vec3};
+use flesh_kernel::{Armature, Bone, Eye, Field, Head, HeadMap, Joint, Pose, PosedHead, Quat, Vec3};
 
-/// A neck with a deer's head on it, that nods by `nod`.
-fn on_a_neck(nod: f32) -> Field {
+/// A neck with a deer's head on it.
+fn neck() -> Armature {
     let joint = |y: f32, z: f32, radius: f32| Joint::new(Vec3::new(0.0, y, z), radius, 0.03);
     let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.07));
     let neck = armature.grow(
@@ -20,8 +20,14 @@ fn on_a_neck(nod: f32) -> Field {
         up: Vec3::Y,
         softness: 0.12,
     });
+    armature
+}
+
+/// The same, nodding.
+fn on_a_neck(nod: f32) -> Field {
+    let armature = neck();
     let mut pose = Pose::default();
-    pose.bend(neck, Quat::from_rotation_x(nod));
+    pose.bend(armature.find("neck").unwrap(), Quat::from_rotation_x(nod));
     armature.compile_posed(&pose).unwrap()
 }
 
@@ -156,4 +162,64 @@ fn no_pull_turns_a_head_inside_out() {
     }
     assert!(map.radii().iter().all(|radius| *radius > 0.0));
     assert!(map.slope() < 8.0, "{}", map.slope());
+}
+
+/// The same with an eye on its left cheek.
+fn seeing(open: f32, nod: f32) -> Field {
+    let bare = on_a_neck(0.0);
+    let from = Vec3::new(1.0, 0.33, 0.2);
+    let hit = bare.raycast(from, Vec3::new(-1.0, -0.03, 0.0).normalize());
+    let mut eye = Eye::on("eye", &bare, hit.unwrap(), 0.012).unwrap();
+    // It goes with the head, however near the neck is.
+    assert_eq!(&*eye.home, "nose");
+    eye.open = open;
+    let mut armature = neck();
+    armature.add_eye(eye);
+    let mut pose = Pose::default();
+    pose.bend(armature.find("neck").unwrap(), Quat::from_rotation_x(nod));
+    armature.compile_posed(&pose).unwrap()
+}
+
+#[test]
+fn an_eye_shows_between_its_lids() {
+    for nod in [0.0, 0.5] {
+        for (open, shows) in [(1.0, true), (0.5, true), (0.0, false)] {
+            let field = seeing(open, nod);
+            let eye = &field.eyes()[0];
+            let out = eye.turn * Vec3::Z;
+            // It looks out of the cheek.
+            assert!(out.x > 0.7, "{out}");
+            let up = eye.turn * Vec3::Y;
+            let look = |at: Vec3| field.raycast(at + out * 0.1, -out).unwrap();
+            let above = look(eye.center + up * eye.size * 0.2);
+            assert_eq!(field.eye_at(above).is_some(), shows, "{open}");
+            assert!(
+                field
+                    .eye_at(look(eye.center + up * eye.size * 1.2))
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn no_ray_steps_through_an_eye() {
+    for open in [0.0, 0.6, 1.0] {
+        let field = seeing(open, 0.0);
+        let eye = &field.eyes()[0];
+        for i in 0..20_000 {
+            let spread = |step: f64| ((i as f64 * step).fract() * 4.0 - 2.0) as f32;
+            let offset = [0.8191725, 0.6710436, 0.5497005].map(spread);
+            let p = eye.center + Vec3::from_array(offset) * eye.size;
+            let here = field.distance(p);
+            if here.value < -0.002 {
+                continue;
+            }
+            for e in [Vec3::X, Vec3::Y, Vec3::Z] {
+                let there = field.distance(p + e * 1e-4).value;
+                let steep = (there - here.value).abs() / 1e-4;
+                assert!(steep <= here.slope + 0.02, "{steep} > {}", here.slope);
+            }
+        }
+    }
 }

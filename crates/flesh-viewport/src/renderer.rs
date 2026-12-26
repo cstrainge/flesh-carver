@@ -351,13 +351,16 @@ pub fn web_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     storage(device, "webs", bytemuck::cast_slice(&webs))
 }
 
-/// The heads of a [`Field`], laid out for the shader.
+/// The heads and eyes of a [`Field`], laid out for the shader.
 pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     /// The same as `HEAD_SIZE` in `field.wgsl`.
     const SIZE: usize = 20;
     let heads = field.heads();
-    let mut numbers = vec![heads.len() as f32];
-    let maps = 1 + heads.len() * SIZE;
+    const START: usize = 3;
+    let maps = START + heads.len() * SIZE;
+    let eyes = maps + heads.len() * HeadMap::ROWS * HeadMap::SPOKES;
+    let counts = [heads.len(), field.eyes().len(), eyes];
+    let mut numbers = counts.map(|count| count as f32).to_vec();
     for (i, head) in heads.iter().enumerate() {
         let place = head.posed;
         numbers.extend(place.origin.to_array());
@@ -372,10 +375,18 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
         ]);
         numbers.extend(head.map.ends());
         numbers.push((maps + i * HeadMap::ROWS * HeadMap::SPOKES) as f32);
-        numbers.resize(1 + (i + 1) * SIZE, 0.0);
+        numbers.resize(START + (i + 1) * SIZE, 0.0);
     }
     for head in heads {
         numbers.extend(head.map.radii());
+    }
+    for eye in field.eyes() {
+        numbers.extend(eye.center.to_array());
+        numbers.push(eye.size);
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            numbers.extend((eye.turn * axis).to_array());
+        }
+        numbers.extend([eye.open, eye.pupil as u32 as f32, 0.0]);
     }
     storage(device, "heads", bytemuck::cast_slice(&numbers))
 }

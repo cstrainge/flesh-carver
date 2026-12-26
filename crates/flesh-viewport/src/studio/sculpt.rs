@@ -122,7 +122,9 @@ impl Studio {
 
     fn sculpt_with(&mut self, blank: Scar, camera: &OrbitCamera, ray: Vec3) -> bool {
         let hit = self.flesh.raycast(camera.eye(), ray);
-        let Some(hit) = hit.filter(|hit| self.flesh.plate_at(*hit).is_none()) else {
+        let Some(hit) = hit
+            .filter(|hit| self.flesh.plate_at(*hit).is_none() && self.flesh.eye_at(*hit).is_none())
+        else {
             return false;
         };
         let rest = self.armature.compile().expect("the armature is valid");

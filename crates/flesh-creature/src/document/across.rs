@@ -14,7 +14,7 @@ use crate::library::creatures;
 /// Properties that hold places, and are flipped on the other side.
 const PLACES: [&str; 2] = ["points", "outline"];
 /// The same for properties that hold only one.
-const OFFSETS: [&str; 4] = ["from_offset", "to_offset", "front", "lift"];
+const OFFSETS: [&str; 5] = ["from_offset", "to_offset", "front", "lift", "toward"];
 /// Properties that name a material and never a part.
 const SKINS: [&str; 3] = ["material", "inner_material", "mask"];
 
@@ -210,6 +210,10 @@ fn on_part(body: &Body, part: &str) -> HashSet<String> {
     let heads = heads.filter(|head| parts.contains(&part_of(&head.home)));
     let heads: Vec<_> = heads.map(|head| head.name.to_string()).collect();
     parts.extend(heads);
+    let eyes = body.armature.iter().flat_map(|body| body.eyes());
+    let eyes = eyes.filter(|eye| parts.contains(&part_of(&eye.home)));
+    let eyes: Vec<_> = eyes.map(|eye| eye.name.to_string()).collect();
+    parts.extend(eyes);
     // A muscle to a limb that is on this side only has nothing to hold on to over there.
     let straps = body.armature.iter().flat_map(|armature| {
         let is_copied = |home: &str| parts.contains(&part_of(home));

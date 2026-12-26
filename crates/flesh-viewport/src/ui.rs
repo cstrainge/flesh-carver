@@ -10,7 +10,7 @@ use egui::{
     Layout, Margin, Order, Pos2, RichText, Sense, Slider, Stroke, Ui, Vec2, pos2, vec2,
 };
 use flesh_creature::Clay;
-use flesh_kernel::Brush;
+use flesh_kernel::{Brush, Pupil};
 use flesh_viewport::{Brushes, Dial, FanKind, Grip, Icon, Studio, Tool};
 
 use crate::shelf;
@@ -126,6 +126,9 @@ pub struct Desk<'a> {
     pub brush: f32,
     /// What the next fan is.
     pub fan: FanKind,
+    pub draws_eyes: bool,
+    /// The pupil of the eye that was in hand last.
+    pub pupil: Option<Pupil>,
     pub brushes: Brushes,
     /// The brush on the skin: where, and how wide it is.
     pub ring: Option<([f32; 2], f32)>,
@@ -214,6 +217,8 @@ pub enum Action {
     DrawRibs(bool),
     StretchSkin(bool),
     Fan(FanKind),
+    DrawEyes,
+    Pupil(Pupil),
     Dial(usize, f32),
     Slider(String, f32),
 }
@@ -914,10 +919,32 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         }
         Tool::Fan => {
             for kind in FanKind::ALL {
-                let choice = ui.selectable_label(desk.fan == kind, kind.label());
+                let choice =
+                    ui.selectable_label(!desk.draws_eyes && desk.fan == kind, kind.label());
                 let more = "What your next drag pulls out. Click one on the creature to tune that.";
                 if choice.on_hover_text(more).clicked() {
                     actions.push(Action::Fan(kind));
+                }
+            }
+            let choice = ui.selectable_label(desk.draws_eyes, "Eye");
+            let more = "Click anywhere on the skin to open an eye. Drag one to move it.";
+            if choice.on_hover_text(more).clicked() {
+                actions.push(Action::DrawEyes);
+            }
+            if desk.draws_eyes && desk.pupil.is_none() {
+                let hint = "Click the skin to open an eye. Drag one to move it.";
+                ui.label(RichText::new(hint).color(DIM));
+            } else if desk.draws_eyes {
+                ui.separator();
+                for (pupil, label) in [
+                    (Pupil::Round, "Round"),
+                    (Pupil::Slit, "Slit"),
+                    (Pupil::Bar, "Goat"),
+                ] {
+                    let choice = ui.selectable_label(desk.pupil == Some(pupil), label);
+                    if choice.clicked() {
+                        actions.push(Action::Pupil(pupil));
+                    }
                 }
             }
         }

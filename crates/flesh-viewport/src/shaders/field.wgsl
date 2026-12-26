@@ -603,6 +603,16 @@ fn clay_measured() {
 // How many heads there are, then HEAD_SIZE numbers for each, and then their maps, as
 // `head_buffer` in renderer.rs lays them out.
 @group(0) @binding(9) var<storage, read> head_data: array<f32>;
+// The numbers for each eye, and what the lids look like. See `eye.rs` in the kernel.
+const EYE_SIZE = 16u;
+const EYE_LIDS = 1.13;
+const EYE_SOCKET = 0.55;
+const EYE_CORNER = 0.95;
+const EYE_UPPER = 0.8;
+const EYE_LOWER = 0.55;
+const EYE_RIM = 0.09;
+const EYE_REACH = 1.6;
+const EYE_SLOPE = 1.35;
 const HEAD_SIZE = 20u;
 // The same as in head.rs.
 const HEAD_ROWS = 64u;
@@ -667,6 +677,71 @@ fn head_height(map: u32, ends: vec2f, q: vec3f) -> f32 {
     return deep * (sideways * radius + ahead * end) / (sideways + ahead);
 }
 
+// See `PosedEye` in the kernel.
+struct Eye {
+    center: vec3f,
+    size: f32,
+    turn: mat3x3f,
+    open: f32,
+    pupil: f32,
+}
+
+fn eye_at(i: u32) -> Eye {
+    let at = u32(head_data[2]) + i * EYE_SIZE;
+    return Eye(
+        head_vector(at),
+        head_data[at + 3u],
+        mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u)),
+        head_data[at + 13u],
+        head_data[at + 14u],
+    );
+}
+
+// Distance to the opening between the lids, relative to the size of the eye.
+fn eye_slot(open: f32, q: vec3f, away: f32) -> f32 {
+    let across = min(abs(q.x / EYE_CORNER), 1.5);
+    let lid = select(EYE_LOWER, EYE_UPPER, q.y > 0.0);
+    let steep = 2.0 * open * lid * across / EYE_CORNER;
+    let arch = open * (1.0 - across * across);
+    let gap = (abs(q.y) - lid * arch) / sqrt(1.0 + steep * steep) - 0.02;
+    return max(max(gap, 0.2 - q.z), away - EYE_REACH);
+}
+
+struct Eyed {
+    skin: f32,
+    // Distance to the nearest ball, and which one it is.
+    ball: f32,
+    index: u32,
+}
+
+fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
+    var eyed = Eyed(flesh, 1e6, 0u);
+    let count = u32(head_data[1]);
+    for (var i = 0u; i < count; i++) {
+        let at = u32(head_data[2]) + i * EYE_SIZE;
+        let size = head_data[at + 3u];
+        let away = distance(p, head_vector(at)) / size;
+        let ball = (away - 1.0) * size;
+        if ball < eyed.ball {
+            eyed.ball = ball;
+            eyed.index = i;
+        }
+        var skin = eyed.skin / size;
+        if away - EYE_REACH >= max(skin + EYE_SOCKET, EYE_RIM - skin) {
+            continue;
+        }
+        let eye = eye_at(i);
+        let q = (p - eye.center) * eye.turn / size;
+        let socket = away - EYE_LIDS;
+        let flows = max(EYE_SOCKET - abs(skin - socket), 0.0);
+        skin = min(skin, socket) - flows * flows / (4.0 * EYE_SOCKET);
+        let slot = eye_slot(eye.open, q, away);
+        let rim = max(EYE_RIM - abs(skin + slot), 0.0);
+        eyed.skin = (max(skin, -slot) + rim * rim / (4.0 * EYE_RIM)) * size;
+    }
+    return eyed;
+}
+
 struct Melted {
     distance: f32,
     slope: f32,
@@ -677,7 +752,7 @@ fn with_heads(p: vec3f, flesh: f32, slope: f32) -> Melted {
     var melted = Melted(flesh, slope);
     let count = u32(head_data[0]);
     for (var i = 0u; i < count; i++) {
-        let at = 1u + i * HEAD_SIZE;
+        let at = 3u + i * HEAD_SIZE;
         let size = head_data[at + 3u];
         let softness = head_data[at + 13u];
         let offset = p - head_vector(at);
@@ -825,6 +900,12 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     // A fold cannot matter before the bones are closer than it is high.
     var horizon_from_here = max(horizon + 1e-4, (d - height) / steepest);
     var layers = plated(p, d, steepest);
+    if head_data[1] > 0.0 {
+        let eyed = with_eyes(p, layers.skin);
+        layers.skin = eyed.skin;
+        layers.hard = min(layers.hard, eyed.ball);
+        layers.slope = max(layers.slope, EYE_SLOPE);
+    }
     if clay_data[CLAY_STATE] != 0u {
         let gap = layers.skin - clay_number(CLAY_REACH);
         if gap < 0.0 {
