@@ -469,16 +469,16 @@ impl Bed {
     }
 }
 
-/// The place on a bone that a plate is drawn from.
+/// A place on a bone that things are measured from.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Seat {
+pub struct Seat {
     pub at: Vec3,
     /// From the bone's frame to the world.
     pub turn: Quat,
 }
 
 impl Seat {
-    pub fn on(bone: &TaperedCapsule, along: f32) -> Self {
+    pub(crate) fn on(bone: &TaperedCapsule, along: f32) -> Self {
         let [side, axis, front] = bone.frame();
         Self {
             at: bone.start().lerp(bone.end(), along),
@@ -486,10 +486,12 @@ impl Seat {
         }
     }
 
+    /// Where a point of the world is from here: side, along, front.
     pub fn inside(self, p: Vec3) -> Vec3 {
         self.turn.inverse() * (p - self.at)
     }
 
+    /// The point of the world that is there from here.
     pub fn outside(self, p: Vec3) -> Vec3 {
         self.at + self.turn * p
     }

@@ -14,8 +14,10 @@ use std::{error::Error, fmt, fs, io};
 const TOLERANCE: f32 = 2e-4;
 
 mod across;
+mod points;
 
 pub use across::lone;
+pub use points::Renumbered;
 
 /// A creature open for editing, and the file it is saved in.
 ///
@@ -846,11 +848,10 @@ impl Document {
         let plate = plate.clone().reseated(along, length);
         let kind = if plate.is_rod { "rod" } else { "plate" };
         let name = self.fresh_name(kind, called)?;
-        let corners: Vec<_> = plate.outline.iter().map(|corner| tuple(*corner)).collect();
         let [thickness, depth, raw, swell, loose] = plate_numbers(&plate).map(|n| n.to_string());
         let lines = [
             ("parent", &*parent),
-            ("outline", &*format!("[{}]", corners.join(", "))),
+            ("outline", &*corners(&plate.outline)),
             ("thickness", &*thickness),
             ("depth", &*depth),
             ("raw", &*raw),
@@ -907,15 +908,24 @@ impl Document {
         let mut all = true;
         for plate in plates {
             let old = self.plate(&plate.name);
-            let changed = old.map(|old| {
+            let changed = old.and_then(|old| {
                 let numbers = plate_numbers(plate).into_iter().zip(plate_numbers(&old));
                 let named = ["thickness", "depth", "raw", "swell", "loose"]
                     .into_iter()
                     .zip(numbers);
                 let changed = named.filter(|(_, (new, old))| new.value != old.value);
-                changed
+                let mut lines: Vec<_> = changed
                     .map(|(name, (new, _))| (name, new.to_string()))
-                    .collect()
+                    .collect();
+                let place = |plate: &Plate| (plate.home.clone(), plate.along);
+                if place(plate) != place(&old) || plate.outline != old.outline {
+                    let drag = self.drag.as_ref()?;
+                    let (parent, along, length) = self.seat(drag, &plate.home, plate.along)?;
+                    let outline = plate.clone().reseated(along, length).outline;
+                    lines.push(("parent", parent));
+                    lines.push(("outline", corners(&outline)));
+                }
+                Some(lines)
             });
             let kind = if plate.is_rod { "rod" } else { "plate" };
             all &= self.write_lines(kind, &plate.name, changed);
@@ -1440,6 +1450,11 @@ fn append(line: Assignment<'_>, count: usize, item: &str) -> Option<Edit> {
 /// To a tenth of a millimeter, like every number a drag leaves in the file.
 fn rounded(x: f32) -> f64 {
     (f64::from(x) * 1e4).round() / 1e4
+}
+
+fn corners(outline: &[Vec3]) -> String {
+    let corners: Vec<_> = outline.iter().map(|corner| tuple(*corner)).collect();
+    format!("[{}]", corners.join(", "))
 }
 
 fn tuple(v: Vec3) -> String {

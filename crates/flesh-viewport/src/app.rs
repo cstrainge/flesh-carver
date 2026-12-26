@@ -942,9 +942,18 @@ impl App {
         self.stop_playing();
         match self.target_of_delete() {
             None => self.say("Point at a joint, plate, string or scar to delete it."),
-            Some(Target::Joint(handle)) if self.studio.beyond(handle).len() > 1 => {
-                self.say("There is more limb after this joint. Cut chops off all of it.");
-            }
+            // The limb closes up. Cut takes off all that is beyond too.
+            Some(Target::Joint(handle)) => match self.studio.dissolve(handle) {
+                Ok(false) => self.say(
+                    "This joint has to stay. The body starts there, or it comes from another \
+                     creature.",
+                ),
+                dissolved => {
+                    self.report(dissolved.map(|_| ()));
+                    self.hovered = None;
+                    self.changed = true;
+                }
+            },
             Some(target) => self.remove(target),
         }
     }
