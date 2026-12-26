@@ -111,6 +111,7 @@ creature, and any part of it will do: you do not have to hit a joint.
   brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds. A stroke stays on the plate or the skin where it began.
+  Brushes work around thin spines, unless you start on one or stroke along it.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
   crossed out before you click.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
