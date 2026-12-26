@@ -203,6 +203,52 @@ fn plates_keep_their_shape_even_around_a_hole() {
 }
 
 #[test]
+fn muscles_bulge_when_a_joint_bends() {
+    let joint = |y, radius| Joint::new(Vec3::new(0.0, y, 0.0), radius, 0.03);
+    let mut arm = Armature::new("shoulder", joint(0.0, 0.07));
+    let mut from = Armature::ROOT;
+    let mut grow = |name: &str, joint| {
+        from = arm.grow(from, name.to_owned(), joint, Bone::default());
+        from
+    };
+    let belly = grow("biceps", joint(0.18, 0.075));
+    let elbow = grow("elbow", joint(0.36, 0.05));
+    let wrist = grow("wrist", joint(0.7, 0.035));
+    arm.add_muscle(belly, wrist, 2.0);
+    let model = Model::new("arm", &arm, &arm.compile().unwrap()).unwrap();
+    let bend = model.bends.iter().find(|bend| bend.name == "elbow_bend");
+    let bend = bend.unwrap();
+    let mut pose = flesh_kernel::Pose::default();
+    pose.bend(elbow, bend.turn);
+    let posed = arm.compile_posed(&pose).unwrap();
+    let pivot = model.joints[bend.joint].position;
+    for (shape, moves) in model.pieces[0].versions.iter().zip(&bend.moves) {
+        // As a game engine does it: the shape first, then the bones.
+        let bent = |points: &[Vec3]| -> Vec<f32> {
+            let away = points.iter().zip(&shape.weights).map(|(p, shares)| {
+                let along = shares.iter().filter(|(joint, _)| *joint >= bend.joint);
+                let share: f32 = along.map(|(_, share)| share).sum();
+                let turned = pivot + bend.turn * (*p - pivot);
+                posed.whole_skin(p.lerp(turned, share)).abs()
+            });
+            let mut away: Vec<f32> = away.collect();
+            away.sort_by(f32::total_cmp);
+            away
+        };
+        let mut points = shape.mesh.points.clone();
+        let before = bent(&points);
+        for (i, way, _) in moves {
+            points[*i as usize] += *way;
+        }
+        let after = bent(&points);
+        // What is deep in the crease stays inside.
+        let most = points.len() * 9 / 10;
+        assert!(before[most] > 0.004, "{}", before[most]);
+        assert!(after[most] < 0.001, "{}", after[most]);
+    }
+}
+
+#[test]
 fn claws_stay_sharp() {
     let model = model();
     let points = &model.pieces[0].versions[0].mesh.points;
