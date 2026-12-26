@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Brush, Clay, CrossSection, Field, Part, Plate, Pose, Quat, Scar, ScarRelief, Sculpt,
-    TaperedCapsule, Vec3,
+    Brush, Clay, CrossSection, Field, Part, Plate, Pose, Quat, Scar, ScarRelief, TaperedCapsule,
+    Vec3,
 };
 use flesh_viewport::{
     ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm,
@@ -176,11 +176,11 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
     ];
     let mut clay = Clay::new(arm.clone());
     for (i, (brush, width, strength)) in (0..).zip(strokes) {
-        let mut sculpt = Sculpt::new(brush, width, strength);
+        let mut sculpt = Scar::sculpting(brush, width, strength);
         for k in 0..if brush == Brush::Move { 1 } else { 30 } {
             let x = -0.3 + 0.01 * k as f32;
             if let Some(p) = hit(x, 0.1 - 0.02 * i as f32 - 0.7 * (x + 0.3)) {
-                sculpt.points.push(clay.bind(p));
+                sculpt.extend(clay.bind(p));
                 if brush == Brush::Move {
                     sculpt
                         .points
@@ -189,7 +189,7 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
             }
         }
         assert!(sculpt.is_visible());
-        clay.add(Arc::new(vec![sculpt]));
+        clay.add(&[sculpt]);
     }
     assert!(clay.high() > 0.01 && clay.depth() > 0.005);
     Arc::new(clay)

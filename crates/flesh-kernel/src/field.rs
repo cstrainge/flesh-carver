@@ -228,6 +228,13 @@ impl Field {
         self.measure();
     }
 
+    /// Shows the clay as it was before the stroke that is being made, or as it is.
+    pub fn look_back(&mut self, is_before: bool) {
+        if let Some(coat) = &mut self.coat {
+            coat.look_back(is_before);
+        }
+    }
+
     pub fn coat(&self) -> Option<&Coat> {
         self.coat.as_ref()
     }
@@ -343,8 +350,8 @@ impl Field {
         }
     }
 
-    /// Distance to the skin, draped over the plates or torn open around them.
-    pub(crate) fn bare_skin(&self, p: Vec3) -> f32 {
+    /// Distance to the skin without clay, draped over the plates or torn open around them.
+    pub fn bare_skin(&self, p: Vec3) -> f32 {
         let mut skin = self.body(p);
         for plate in &self.plates {
             // Further away than this it neither lifts the skin nor shows through.

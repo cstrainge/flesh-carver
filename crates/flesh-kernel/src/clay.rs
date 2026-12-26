@@ -8,11 +8,11 @@
 //!
 //! The strokes are what gets saved. The grid can always be made from them again.
 
-use std::{collections::HashMap, num::NonZero, sync::Arc, thread};
+use std::{collections::HashMap, num::NonZero, ops::Range, sync::Arc, thread};
 
 use glam::Vec3;
 
-use crate::{Anchor, Field, Part, TaperedCapsule, scar};
+use crate::{Anchor, Field, Part, Scar, TaperedCapsule, scar};
 
 /// Voxels along each side of a brick.
 const SIDE: usize = 8;
@@ -52,54 +52,6 @@ pub enum Brush {
     Smooth,
     /// Grabs a lump and pulls it along.
     Move,
-}
-
-/// One stroke of a brush.
-///
-/// Like a [`Scar`](crate::Scar), it remembers where it is on the bones, so it goes along
-/// when the body is reshaped.
-#[derive(Clone, Debug)]
-pub struct Sculpt {
-    pub brush: Brush,
-    /// From the middle of the brush to its edge.
-    pub width: f32,
-    /// From 0 to 1. Below zero it digs instead of adding.
-    pub strength: f32,
-    /// Where it went over the mold. A [`Brush::Move`] has two: where it took hold and
-    /// where it let go.
-    pub points: Vec<Vec<Anchor>>,
-}
-
-impl Sculpt {
-    pub fn new(brush: Brush, width: f32, strength: f32) -> Self {
-        Self {
-            brush,
-            width,
-            strength,
-            points: Vec::new(),
-        }
-    }
-
-    /// How far apart its points should be.
-    pub fn spacing(&self) -> f32 {
-        self.width * SPACING
-    }
-
-    /// Whether there is enough of it to do anything.
-    pub fn is_visible(&self) -> bool {
-        match self.brush {
-            Brush::Move => self.points.len() == 2,
-            _ => !self.points.is_empty(),
-        }
-    }
-
-    /// Forgets bones that no longer exist, and points that were mostly on those.
-    pub fn prune(&mut self, flesh: &Field) {
-        self.points.retain_mut(|anchors| {
-            anchors.retain(|anchor| flesh.part(&anchor.bone).is_some());
-            anchors.iter().map(|anchor| anchor.weight).sum::<f32>() > 0.5
-        });
-    }
 }
 
 type Page = [f32; PAGE];
@@ -157,7 +109,7 @@ pub struct Clay {
     deepest: f32,
     slope: f32,
     /// The strokes that are in it, each with what it replaced, if that is still known.
-    strokes: Vec<(Arc<Vec<Sculpt>>, Option<Patch>)>,
+    strokes: Vec<(Vec<Scar>, Option<Patch>)>,
     patch: Patch,
 }
 
@@ -198,7 +150,18 @@ impl Dab {
     }
 }
 
+/// The strokes that are sculpting and not scars.
+fn sculpted(strokes: &[Vec<Scar>]) -> impl Iterator<Item = &Vec<Scar>> {
+    let is_sculpted = |stroke: &&Vec<Scar>| stroke.iter().any(|scar| scar.brush().is_some());
+    strokes.iter().filter(is_sculpted)
+}
+
 impl Clay {
+    /// How far apart the points of a stroke should be.
+    pub fn spacing(width: f32) -> f32 {
+        width * SPACING
+    }
+
     /// Bare skin on this body, which has to be at rest.
     pub fn new(mold: Field) -> Self {
         let (_, radius) = mold.bounding_sphere();
@@ -255,27 +218,27 @@ impl Clay {
             && bones.zip(&self.bones).all(|(part, bone)| fits(part, bone))
     }
 
-    /// Makes the clay hold these strokes and no others, on this body at rest. That is
-    /// quick if only the last few are different and the body is the same.
-    pub fn follow(&mut self, rest: &Field, strokes: &[Arc<Vec<Sculpt>>]) {
-        let fits = self.fits(rest);
-        let is_same = |(i, stroke): (usize, &Arc<Vec<Sculpt>>)| {
-            self.strokes
-                .get(i)
-                .is_some_and(|(old, _)| Arc::ptr_eq(old, stroke))
-        };
-        let same = strokes
-            .iter()
-            .enumerate()
-            .take_while(|(i, stroke)| is_same((*i, stroke)))
-            .count();
+    /// Whether these strokes, and no others, are in it. Scars do not count.
+    pub fn holds(&self, strokes: &[Vec<Scar>]) -> bool {
+        self.count_same(strokes) == self.strokes.len()
+            && sculpted(strokes).count() == self.strokes.len()
+    }
+
+    fn count_same(&self, strokes: &[Vec<Scar>]) -> usize {
+        let both = self.strokes.iter().zip(sculpted(strokes));
+        both.take_while(|((old, _), new)| old == *new).count()
+    }
+
+    /// Makes the clay hold the sculpting in these strokes and no other. That is quick if
+    /// only the last few are different. `rest` is the body at rest, to make the clay on
+    /// if it has to be made anew.
+    pub fn follow(&mut self, rest: &Field, strokes: &[Vec<Scar>]) {
+        let same = self.count_same(strokes);
         let can_undo = self.strokes[same..]
             .iter()
             .all(|(_, patch)| patch.is_some());
-        if self.is_bare() || !fits || !can_undo {
-            let made = self.clock + 1;
-            *self = Self::new(rest.clone());
-            (self.clock, self.made) = (made, made);
+        if self.is_bare() || !self.fits(rest) || !can_undo {
+            self.renew(rest.clone());
         } else {
             while self.strokes.len() > same {
                 if let Some((_, Some(patch))) = self.strokes.pop() {
@@ -283,18 +246,35 @@ impl Clay {
                 }
             }
         }
-        for stroke in &strokes[self.strokes.len()..] {
-            self.add(stroke.clone());
+        for stroke in sculpted(strokes).skip(self.strokes.len()) {
+            self.add(stroke);
         }
     }
 
-    /// Does a whole stroke, as it was saved or as it is being drawn.
-    pub fn add(&mut self, stroke: Arc<Vec<Sculpt>>) {
+    /// Bare skin on another body.
+    fn renew(&mut self, mold: Field) {
+        let made = self.clock + 1;
+        *self = Self::new(mold);
+        (self.clock, self.made) = (made, made);
+    }
+
+    /// Does a whole stroke, as it was saved.
+    pub fn add(&mut self, stroke: &[Scar]) {
         self.begin();
-        for sculpt in stroke.iter() {
-            self.sculpt(sculpt, 0);
-        }
+        self.repeat(stroke);
         self.finish(stroke);
+    }
+
+    /// Does what has not been finished yet once more from the start, as `stroke`.
+    pub fn redo(&mut self, stroke: &[Scar]) {
+        self.take_back();
+        self.repeat(stroke);
+    }
+
+    fn repeat(&mut self, stroke: &[Scar]) {
+        for scar in stroke {
+            self.sculpt(scar, 0..scar.points().len());
+        }
     }
 
     /// Starts a stroke. Until it is [finished](Self::finish), [`take_back`](Self::take_back)
@@ -314,9 +294,9 @@ impl Clay {
     }
 
     /// Ends a stroke that is now in the clay.
-    pub fn finish(&mut self, stroke: Arc<Vec<Sculpt>>) {
+    pub fn finish(&mut self, stroke: &[Scar]) {
         let patch = std::mem::take(&mut self.patch);
-        self.strokes.push((stroke, Some(patch)));
+        self.strokes.push((stroke.to_vec(), Some(patch)));
         if let Some(old) = self.strokes.len().checked_sub(REMEMBERED + 1) {
             self.strokes[old].1 = None;
         }
@@ -327,7 +307,7 @@ impl Clay {
             *self = Self::with_voxel(self.mold.clone(), self.voxel * 1.5);
             (self.clock, self.made) = (made, made);
             for stroke in strokes {
-                self.add(stroke);
+                self.add(&stroke);
             }
         }
     }
@@ -345,8 +325,13 @@ impl Clay {
         self.measure();
     }
 
-    /// Does the part of a stroke from its `first` point on.
-    pub fn sculpt(&mut self, sculpt: &Sculpt, first: usize) {
+    /// Does some of the points of a stroke. A point is best left until the one after it
+    /// is known, which tells where the brush was heading.
+    pub fn sculpt(&mut self, scar: &Scar, which: Range<usize>) {
+        let Some((brush, strength)) = scar.brush() else {
+            return;
+        };
+        let width = scar.width();
         let place = |anchors: &Vec<Anchor>| {
             let mut sum = Vec3::ZERO;
             let mut total = 0.0;
@@ -358,29 +343,28 @@ impl Clay {
             }
             (total > 0.0).then(|| sum / total)
         };
-        let points: Vec<Vec3> = sculpt.points.iter().filter_map(place).collect();
-        if sculpt.brush == Brush::Move {
-            if let [from, to] = points[..] {
-                self.pull(sculpt.width, from, to);
+        let points: Vec<_> = scar.points().iter().map(place).collect();
+        if brush == Brush::Move {
+            if let [Some(from), Some(to)] = points[..] {
+                self.pull(width, from, to);
             }
             return;
         }
-        let spots: Vec<_> = (first..points.len())
-            .map(|i| {
-                // The surface as it was before the stroke, or the clay would climb up on
-                // itself.
-                let (at, out) = self.land(points[i], 0.4 * sculpt.width);
-                let ahead = points[(i + 1).min(points.len() - 1)];
-                let along = ahead - points[i.saturating_sub(1)];
-                Spot { at, out, along }
-            })
-            .collect();
-        for spot in spots {
+        let near = |i: usize| points.get(i).copied().flatten();
+        let spots = which.filter_map(|i| {
+            let p = near(i)?;
+            // The surface as it was before the stroke, or the clay would climb up on
+            // itself.
+            let (at, out) = self.land(p, 0.4 * width);
+            let along = near(i + 1).unwrap_or(p) - i.checked_sub(1).and_then(near).unwrap_or(p);
+            Some(Spot { at, out, along })
+        });
+        for spot in spots.collect::<Vec<_>>() {
             self.dab(Dab {
-                brush: sculpt.brush,
+                brush,
                 spot,
-                width: sculpt.width,
-                strength: sculpt.strength,
+                width,
+                strength,
                 pull: Vec3::ZERO,
             });
         }
@@ -590,7 +574,7 @@ impl Clay {
                         self.sample(source, true, false)
                     } else {
                         let base = base.map_or(0.0, |base| base[i]);
-                        base - self.mold.bare_skin(source) + self.sample(source, false, false)
+                        base - self.rough_base(source) + self.sample(source, false, false)
                     }
                 }
             };
@@ -955,6 +939,8 @@ pub struct Coat {
     bones: Vec<CoatBone>,
     /// Whether everything is where it was on the mold.
     is_still: bool,
+    /// Whether to show the clay as it was when the last stroke began.
+    is_before: bool,
 }
 
 /// How one of a creature's parts has moved since the clay was put on.
@@ -973,7 +959,8 @@ pub const TRIES: usize = 4;
 pub const PULL: f32 = 2.0;
 
 impl Coat {
-    pub(crate) fn new(clay: Arc<Clay>, field: &Field) -> Self {
+    /// `field` is the creature without this clay.
+    pub fn new(clay: Arc<Clay>, field: &Field) -> Self {
         let parts = field.parts();
         let find = |name: &str| parts.iter().position(|part| *part.name == *name);
         let on_mold = |name: &str| clay.bones.iter().find(|bone| *bone.name == *name);
@@ -995,6 +982,7 @@ impl Coat {
             clay,
             bones,
             is_still,
+            is_before: false,
         }
     }
 
@@ -1015,13 +1003,17 @@ impl Coat {
         self.clay.high + self.clay.voxel
     }
 
+    pub(crate) fn look_back(&mut self, is_before: bool) {
+        self.is_before = is_before;
+    }
+
     /// How much the clay stands out at `p`, where the skin is `skin` away.
     pub(crate) fn height(&self, p: Vec3, skin: f32) -> f32 {
         if skin >= self.reach() {
             return 0.0;
         }
         self.to_mold(p, skin)
-            .map_or(0.0, |q| self.clay.lookup(q, false))
+            .map_or(0.0, |q| self.clay.lookup(q, self.is_before))
     }
 
     /// Where a point near the skin was on the mold. `skin` is how far it is from the skin,
@@ -1058,6 +1050,26 @@ impl Coat {
             q -= slope * ((base - skin) / slope.length_squared().max(0.25));
         }
         Some(q)
+    }
+}
+
+impl Coat {
+    /// Turns a direction at a place on the mold back with the flesh there.
+    pub fn turn_to_mold(&self, q: Vec3, v: Vec3) -> Vec3 {
+        if self.is_still {
+            return v;
+        }
+        let bones = self.bones.iter().filter(|bone| !bone.around.is_empty());
+        let near = |bone: &CoatBone| {
+            let (t, away) = axis(&bone.mold, q);
+            away - radius(&bone.mold, t)
+        };
+        let Some(owner) = bones.min_by(|a, b| near(a).total_cmp(&near(b))) else {
+            return v;
+        };
+        let bones = owner.around.iter().map(|i| &self.bones[*i]);
+        let turned = bones.map(|bone| turned_back(bone, v) * pull(&bone.mold, q));
+        turned.sum::<Vec3>().normalize_or_zero() * v.length()
     }
 }
 
