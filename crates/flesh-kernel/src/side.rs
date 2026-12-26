@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
-use crate::{Armature, JointId, Lesson, Plate, Root, Scar, Spot, Strap, Tie, Web, scar::Anchor};
+use crate::{Armature, Hook, JointId, Lesson, Plate, Root, Scar, Strap, Tie, Web, scar::Anchor};
 
 /// How far off the middle a joint or a plate can be and still count as there, relative
 /// to its size.
@@ -252,13 +252,13 @@ impl Web {
     /// The same skin on the other side of `body`. `None` if that is this one, or if a bone
     /// that it hangs on has no twin. Name it before use.
     pub fn twin(&self, body: &Armature) -> Option<Self> {
-        let spot = |spot: &Spot| {
-            Some(Spot {
+        let spot = |spot: &Hook| {
+            Some(Hook {
                 home: body.twin(&spot.home)?,
                 along: spot.along,
             })
         };
-        let side = |[from, to]: &[Spot; 2]| Some([spot(from)?, spot(to)?]);
+        let side = |[from, to]: &[Hook; 2]| Some([spot(from)?, spot(to)?]);
         let [a, b] = &self.sides;
         let sides = [side(a)?, side(b)?];
         let is_same = sides == self.sides || [&sides[1], &sides[0]] == [a, b];

@@ -2,7 +2,7 @@ use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source};
 use flesh_kernel::{
-    Armature, Beat, Bone, Bulge, CrossSection, Joint, JointId, Lesson, Plate, Root, Shift, Spot,
+    Armature, Beat, Bone, Bulge, CrossSection, Hook, Joint, JointId, Lesson, Plate, Root, Shift,
     Strap, Tie, Vec3, Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
@@ -358,7 +358,7 @@ fn web(
             };
             let (home, along) = spot(place, armature, lengths)
                 .ok_or_else(|| fail(&format!("cannot find `{place}`")))?;
-            Ok(Spot {
+            Ok(Hook {
                 home: home.into(),
                 along,
             })

@@ -1,6 +1,6 @@
 //! Thin skin between bones.
 
-use flesh_kernel::{Armature, Bone, Field, Joint, Pose, Quat, Scar, Spot, Vec3, Web};
+use flesh_kernel::{Armature, Bone, Field, Hook, Joint, Pose, Quat, Scar, Vec3, Web};
 
 const RAYS: usize = 4;
 
@@ -22,7 +22,7 @@ fn fin() -> Armature {
 }
 
 fn web(ray: usize) -> Web {
-    let spot = |ray: usize, i: u32, along: f32| Spot {
+    let spot = |ray: usize, i: u32, along: f32| Hook {
         home: format!("ray{ray}.{i}").into(),
         along,
     };
@@ -149,7 +149,7 @@ fn skin_can_run_from_a_limb_to_the_body() {
     let shoulder = body.sprout(chest, None, "arm.0", joint(0.03, 0.48));
     let elbow = body.grow(shoulder, "arm.1", joint(0.3, 0.45), Bone::default());
     body.grow(elbow, "arm.2", joint(0.6, 0.3), Bone::default());
-    let spot = |home: &str, along| Spot {
+    let spot = |home: &str, along| Hook {
         home: home.into(),
         along,
     };

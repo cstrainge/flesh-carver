@@ -22,7 +22,7 @@ const ROUNDS: usize = 5;
 
 /// A place on a bone.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Spot {
+pub struct Hook {
     /// The bone, by the joint it leads to.
     pub home: Arc<str>,
     /// How far along it, from 0 to 1.
@@ -38,7 +38,7 @@ pub struct Web {
     /// Unique among everything in a creature that has a name.
     pub name: Arc<str>,
     /// Where each side starts and ends. The ends are at the free edge.
-    pub sides: [[Spot; 2]; 2],
+    pub sides: [[Hook; 2]; 2],
     /// Half of how thick it is where it starts, in meters.
     pub thickness: f32,
     /// How hollow its free edge is, from 0 to 1.
@@ -74,7 +74,7 @@ impl Web {
             }
             while !is_left(&to.home) {
                 let joint = before.find(&to.home)?;
-                *to = Spot {
+                *to = Hook {
                     home: before.name(before.parent_of(joint)?).into(),
                     along: 1.0,
                 };

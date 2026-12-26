@@ -3,7 +3,7 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Field, Fold, Part, Plate, Side, Spot, Strap, Sway, TaperedCapsule, Tie,
+    Beat, CrossSection, Field, Fold, Hook, Part, Plate, Side, Strap, Sway, TaperedCapsule, Tie,
     Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
@@ -1292,7 +1292,7 @@ impl Armature {
     }
 
     /// The bones from one spot to another, and which piece of each the way takes.
-    fn way(&self, [from, to]: &[Spot; 2]) -> Option<Vec<(usize, [f32; 2])>> {
+    fn way(&self, [from, to]: &[Hook; 2]) -> Option<Vec<(usize, [f32; 2])>> {
         let (a, b) = (self.find(&from.home)?.0, self.find(&to.home)?.0);
         let line = |from: usize| {
             let line = std::iter::successors(Some(from), |joint| self.parent(*joint));
@@ -1327,7 +1327,7 @@ impl Armature {
             parts.iter().position(|part| part.name == *name)
         };
         let mut thick = (0.0, 0.0);
-        let mut side = |spots: &[Spot; 2]| {
+        let mut side = |spots: &[Hook; 2]| {
             let way = self.way(spots)?;
             // What it comes out of: the bone that a limb sprouts from, or grows on.
             let first = way[0].0;

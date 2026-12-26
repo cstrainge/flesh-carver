@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Field, Joint, Part, Plate, Pose, Quat, Scar,
-    ScarRelief, Spot, TaperedCapsule, Vec3, Web,
+    Armature, Bone, Brush, Clay, CrossSection, Field, Hook, Joint, Part, Plate, Pose, Quat, Scar,
+    ScarRelief, TaperedCapsule, Vec3, Web,
 };
 use flesh_viewport::{
     ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, web_buffer,
@@ -196,7 +196,7 @@ fn webbed() -> [Field; 2] {
     armature.add_web(Web {
         name: "skin".into(),
         sides: [-1.0, 1.0].map(|side| {
-            [(1, 0.0), (2, 0.9)].map(|(i, along)| Spot {
+            [(1, 0.0), (2, 0.9)].map(|(i, along)| Hook {
                 home: format!("finger{side}.{i}").into(),
                 along,
             })

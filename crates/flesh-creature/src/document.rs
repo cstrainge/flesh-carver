@@ -2,7 +2,7 @@ use crate::body::{has_outline, is_limb, parent_place, place, steps};
 use crate::carving::CarveFile;
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
-use flesh_kernel::{Armature, Beat, Bulge, Plate, Root, Side, Spot, Strap, Tie, Vec3, twin_name};
+use flesh_kernel::{Armature, Beat, Bulge, Hook, Plate, Root, Side, Strap, Tie, Vec3, twin_name};
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
 use std::collections::HashMap;
@@ -1452,7 +1452,7 @@ impl Document {
                 continue;
             };
             let sides = web.kept(before, &after).and_then(|web| {
-                let side = |[from, to]: &[Spot; 2]| {
+                let side = |[from, to]: &[Hook; 2]| {
                     Some(format!("[{}, {}]", self.spot(from)?, self.spot(to)?))
                 };
                 let [from, to] = [side(&web.sides[0])?, side(&web.sides[1])?];

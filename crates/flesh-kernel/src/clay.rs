@@ -133,7 +133,7 @@ const REMEMBERED: usize = 24;
 
 /// Where the middle of a dab is and which way it faces.
 #[derive(Clone, Copy, Debug)]
-struct Spot {
+struct Hook {
     at: Vec3,
     out: Vec3,
     along: Vec3,
@@ -143,14 +143,14 @@ struct Spot {
 #[derive(Clone, Copy)]
 struct Dab {
     brush: Brush,
-    spot: Spot,
+    spot: Hook,
     width: f32,
     strength: f32,
     /// How far a [`Brush::Move`] pulls.
     pull: Vec3,
 }
 
-impl Spot {
+impl Hook {
     /// The way that the stroke goes, along the surface.
     fn ahead(&self) -> Vec3 {
         let along = self.along - self.out * self.along.dot(self.out);
@@ -388,7 +388,7 @@ impl Clay {
             // itself.
             let (at, out) = self.land(p, 0.4 * width);
             let along = near(i + 1).unwrap_or(p) - i.checked_sub(1).and_then(near).unwrap_or(p);
-            Some(Spot { at, out, along })
+            Some(Hook { at, out, along })
         });
         for spot in spots.collect::<Vec<_>>() {
             self.dab(Dab {
@@ -406,7 +406,7 @@ impl Clay {
         let steps = ((to - from).length() / (0.35 * width)).ceil().max(1.0);
         let pull = (to - from) / steps;
         for i in 0..steps as usize {
-            let spot = Spot {
+            let spot = Hook {
                 at: from + pull * i as f32,
                 out: Vec3::Y,
                 along: Vec3::X,
@@ -561,7 +561,7 @@ impl Clay {
         base: Option<&Page>,
         folds: Option<&Page>,
     ) -> Option<Box<Page>> {
-        let Spot { at, out, .. } = dab.spot;
+        let Hook { at, out, .. } = dab.spot;
         let along = dab.spot.ahead();
         let across = out.cross(along);
         let (width, strength) = (dab.width, dab.strength);
@@ -701,7 +701,7 @@ impl Clay {
     /// The bricks of a grid that a dab reaches.
     fn reached(&self, dab: &Dab, fine: bool) -> Vec<[i32; 3]> {
         let brick = self.step(fine) * SIDE as f32;
-        let Spot { at, out, .. } = dab.spot;
+        let Hook { at, out, .. } = dab.spot;
         let from = (at - self.low) / brick;
         let reach = dab.width / brick;
         let last = self

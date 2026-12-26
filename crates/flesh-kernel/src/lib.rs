@@ -56,4 +56,4 @@ pub use side::{Side, mirrored, mirrored_turn, twin_name};
 pub use strap::{Bulge, Root, Strap};
 pub use sway::Sway;
 pub use tie::{Lesson, Shift, Tie};
-pub use web::{Panel, Spot, Web, WebPanel};
+pub use web::{Hook, Panel, Web, WebPanel};

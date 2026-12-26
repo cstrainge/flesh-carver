@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flesh_kernel::{Armature, Side, Spot, Vec3, Web};
+use flesh_kernel::{Armature, Hook, Side, Vec3, Web};
 use flesh_syntax::Edit;
 
 use super::{Called, Document, to_nearest, tuple};
@@ -221,7 +221,7 @@ impl Document {
     }
 
     fn web_lines(&self, web: &Web) -> Option<Vec<(&'static str, String)>> {
-        let side = |[from, to]: &[Spot; 2]| {
+        let side = |[from, to]: &[Hook; 2]| {
             let [from, to] = [self.spot(from)?, self.spot(to)?];
             Some(format!("[{from}, {to}]"))
         };
@@ -232,7 +232,7 @@ impl Document {
     }
 
     /// A place on a bone as it is written down.
-    pub(super) fn spot(&self, Spot { home, along }: &Spot) -> Option<String> {
+    pub(super) fn spot(&self, Hook { home, along }: &Hook) -> Option<String> {
         let (limb, end) = place(home)?;
         // The bone that joins a limb to the body has no number, only its end.
         if end == 0.0 {

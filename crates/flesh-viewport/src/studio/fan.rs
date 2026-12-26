@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use flesh_creature::{Document, Fan, FanNames, FanSide, FanSkin, Ray};
 use flesh_kernel::{
-    Armature, Bone, Field, Joint, Joints, Pose, Quat, Side, Spot, Vec3, Web, WebPanel, mirrored,
+    Armature, Bone, Field, Hook, Joint, Joints, Pose, Quat, Side, Vec3, Web, WebPanel, mirrored,
     mirrored_turn, twin_name,
 };
 
@@ -1162,7 +1162,7 @@ fn add(body: &mut Body, fan: &Fan, names: &FanNames) -> Option<()> {
     };
     let side = |ray: usize| {
         let end = skin.reach * (fan.rays[ray].points.len() - 1) as f32;
-        let spot = |joint: f32, along: f32| Spot {
+        let spot = |joint: f32, along: f32| Hook {
             home: format!("{}.{joint}", names.rays[ray]).into(),
             along,
         };
@@ -1266,7 +1266,7 @@ impl Made {
                 (Some((a, on_a)), Some((b, on_b))) => {
                     let mut ends = on_a.iter().zip(&on_b);
                     let is_same =
-                        |(a, b): (&Spot, &Spot)| a.home == b.home && is_near(a.along, b.along);
+                        |(a, b): (&Hook, &Hook)| a.home == b.home && is_near(a.along, b.along);
                     is_near(a, b) && ends.all(is_same)
                 }
                 _ => false,
