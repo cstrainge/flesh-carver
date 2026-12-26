@@ -600,6 +600,106 @@ fn clay_measured() {
     clay_spread = vec2f(1.0);
 }
 
+// How many heads there are, then HEAD_SIZE numbers for each, and then their maps, as
+// `head_buffer` in renderer.rs lays them out.
+@group(0) @binding(9) var<storage, read> head_data: array<f32>;
+const HEAD_SIZE = 20u;
+// The same as in head.rs.
+const HEAD_ROWS = 64u;
+const HEAD_SPOKES = 33u;
+const HEAD_BLUNT = 2.4;
+const HEAD_CORE = vec2f(0.2, 0.8);
+
+fn head_vector(at: u32) -> vec3f {
+    return vec3f(head_data[at], head_data[at + 1u], head_data[at + 2u]);
+}
+
+fn curve_weights(t: f32) -> vec4f {
+    let s = 1.0 - t;
+    return vec4f(
+        s * s * s,
+        3.0 * t * t * t - 6.0 * t * t + 4.0,
+        3.0 * s * s * s - 6.0 * s * s + 4.0,
+        t * t * t,
+    ) / 6.0;
+}
+
+// How far the skin of a head is from the line through it.
+fn head_radius(map: u32, along: f32, around: f32) -> f32 {
+    let row = clamp(along, 0.0, 1.0) * f32(HEAD_ROWS - 1u);
+    let spoke = clamp(around, 0.0, 1.0) * f32(HEAD_SPOKES - 1u);
+    let first_row = min(u32(row), HEAD_ROWS - 2u);
+    let first_spoke = min(u32(spoke), HEAD_SPOKES - 2u);
+    let across = curve_weights(row - f32(first_row));
+    let down = curve_weights(spoke - f32(first_spoke));
+    // What goes over the top or under the bottom comes back on the other side.
+    let before = select(first_spoke - 1u, 1u, first_spoke == 0u);
+    let after = select(first_spoke + 2u, HEAD_SPOKES - 2u, first_spoke + 2u == HEAD_SPOKES);
+    var radius = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let start = map + clamp(first_row + i, 1u, HEAD_ROWS) * HEAD_SPOKES - HEAD_SPOKES;
+        let four = vec4f(
+            head_data[start + before],
+            head_data[start + first_spoke],
+            head_data[start + first_spoke + 1u],
+            head_data[start + after],
+        );
+        radius += across[i] * dot(down, four);
+    }
+    return radius;
+}
+
+// Distance to the skin of a head of length 1, from a place in its own frame.
+fn head_height(map: u32, ends: vec2f, q: vec3f) -> f32 {
+    let away = length(q.xy);
+    // Straight ahead of the nose there is no angle.
+    let around = atan2(abs(q.x), select(q.y, 1.0, away == 0.0)) / 3.14159265;
+    let radius = head_radius(map, q.z, around);
+    let end = select(ends.y, ends.x, q.z < 0.5);
+    let past = (end - min(q.z, 1.0 - q.z)) / end;
+    if past <= 0.0 {
+        return away - radius;
+    }
+    let share = away / radius;
+    let deep = pow(pow(share, HEAD_BLUNT) + pow(past, HEAD_BLUNT), 1.0 / HEAD_BLUNT) - 1.0;
+    let sideways = share * share;
+    let ahead = past * past;
+    return deep * (sideways * radius + ahead * end) / (sideways + ahead);
+}
+
+struct Melted {
+    distance: f32,
+    slope: f32,
+}
+
+// Melts heads into the flesh.
+fn with_heads(p: vec3f, flesh: f32, slope: f32) -> Melted {
+    var melted = Melted(flesh, slope);
+    let count = u32(head_data[0]);
+    for (var i = 0u; i < count; i++) {
+        let at = 1u + i * HEAD_SIZE;
+        let size = head_data[at + 3u];
+        let softness = head_data[at + 13u];
+        let offset = p - head_vector(at);
+        let q = vec3f(
+            dot(offset, head_vector(at + 4u)),
+            dot(offset, head_vector(at + 7u)),
+            dot(offset, head_vector(at + 10u)),
+        );
+        let core = clamp(q.z, HEAD_CORE.x * size, HEAD_CORE.y * size);
+        // Further away than this it does not reach past the flesh.
+        if length(vec3f(q.xy, q.z - core)) - head_data[at + 15u] >= melted.distance + softness {
+            continue;
+        }
+        let ends = vec2f(head_data[at + 16u], head_data[at + 17u]);
+        let head = head_height(u32(head_data[at + 18u]), ends, q / size) * size;
+        let near = max(softness - abs(melted.distance - head), 0.0);
+        melted.distance = min(melted.distance, head) - near * near / (4.0 * softness);
+        melted.slope = max(melted.slope, head_data[at + 14u]);
+    }
+    return melted;
+}
+
 struct Flesh {
     distance: f32,
     // The two that the distance is the least of: the skin, and any plate.
@@ -717,7 +817,9 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
             d = min(d, web_distance(i, p));
         }
     }
-    d -= relief + sqrt(sqrt(pressed));
+    let melted = with_heads(p, d, steepest);
+    d = melted.distance - relief - sqrt(sqrt(pressed));
+    steepest = melted.slope;
     height += sqrt(sqrt(contact_height));
     steepest += sqrt(sqrt(contact_slope));
     // A fold cannot matter before the bones are closer than it is high.

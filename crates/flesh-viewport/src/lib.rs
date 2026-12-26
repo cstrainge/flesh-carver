@@ -18,7 +18,7 @@ pub use camera::OrbitCamera;
 pub use clay::ClayBuffer;
 pub use demo::clawed_arm;
 pub use renderer::{
-    FIELD_SHADER, Frame, Gpu, PlateBuffers, Renderer, ScarBuffers, Segment, web_buffer,
+    FIELD_SHADER, Frame, Gpu, PlateBuffers, Renderer, ScarBuffers, Segment, head_buffer, web_buffer,
 };
 pub use snapshot::snapshot;
 pub use studio::{

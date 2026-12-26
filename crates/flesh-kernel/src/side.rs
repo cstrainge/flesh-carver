@@ -107,7 +107,8 @@ impl Armature {
             let is_there = self.find(&twin).is_some()
                 || plate(&twin).is_some()
                 || self.straps().iter().any(|strap| *strap.name == *twin)
-                || self.webs().iter().any(|web| *web.name == *twin);
+                || self.webs().iter().any(|web| *web.name == *twin)
+                || self.heads().iter().any(|head| *head.name == *twin);
             return is_there.then(|| twin.into());
         }
         let is_in_middle = match (plate(name), self.find(name)) {

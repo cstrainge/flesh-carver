@@ -2,8 +2,8 @@ use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source};
 use flesh_kernel::{
-    Armature, Beat, Bone, Bulge, CrossSection, Hook, Joint, JointId, Lesson, Plate, Root, Shift,
-    Strap, Tie, Vec3, Web,
+    Armature, Beat, Bone, Bulge, CrossSection, Head, HeadMap, Hook, Joint, JointId, Lesson, Plate,
+    Root, Shift, Strap, Tie, Vec3, Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
@@ -29,6 +29,11 @@ pub(crate) fn has_outline(part: &Part<'_>) -> bool {
 /// be drawn yet.
 pub(crate) fn is_strung(part: &Part<'_>) -> bool {
     part.kind == "muscle" && part.properties.iter().any(|p| p.name == "from")
+}
+
+/// Whether a part is a head on a limb.
+pub(crate) fn is_head(kind: &str) -> bool {
+    kind == "head"
 }
 
 /// Whether a part is thin skin between two limbs. A tarp without two sides cannot be drawn
@@ -172,6 +177,7 @@ impl Creature<'_> {
                 || has_outline(part)
                 || is_strung(part)
                 || is_web(part)
+                || is_head(part.kind)
                 || is_motion(part.kind)
                 || is_fuse(part.kind)
                 || is_fat(part.kind, part.name);
@@ -230,6 +236,14 @@ impl Creature<'_> {
             for (part, properties) in straps {
                 match strap(part, properties, &armature, &lengths) {
                     Ok(strap) => armature.add_strap(strap),
+                    Err(notice) => notices.push(notice),
+                }
+            }
+            let (heads, plates): (Vec<_>, Vec<_>) =
+                plates.into_iter().partition(|(part, _)| is_head(part.kind));
+            for (part, properties) in heads {
+                match head(part, properties, &armature, &lengths) {
+                    Ok(head) => armature.add_head(head),
                     Err(notice) => notices.push(notice),
                 }
             }
@@ -470,6 +484,43 @@ fn bulge(value: &Value) -> Option<Bulge> {
     Some(Bulge {
         at: at.number()? as f32,
         radius: radius.number()? as f32,
+    })
+}
+
+/// The head that a part describes.
+fn head(
+    part: &Part<'_>,
+    properties: &Properties<'_>,
+    armature: &Armature,
+    lengths: &Lengths<'_>,
+) -> Result<Head, Notice> {
+    let name = part.name;
+    let fail = |problem: &str| {
+        let message = format!("`{name}` {problem}, so it is not drawn");
+        part.source.notice(message)
+    };
+    let (home, _) = seat(properties, "parent", armature, lengths).map_err(|e| fail(&e))?;
+    let map = match properties.get("shape") {
+        None => HeadMap::deer(),
+        Some(Value::Path(shape)) if shape == "deer" => HeadMap::deer(),
+        Some(_) => return Err(fail("needs `deer` for its `shape`")),
+    };
+    let up = match properties.get("up") {
+        None => Some(Vec3::Y),
+        Some(value) => position(value),
+    };
+    let up = up.ok_or_else(|| fail("needs its `up` written like `(0, 1, 0)`"))?;
+    let softness = match properties.get("softness").map(Value::number) {
+        None => 0.12,
+        Some(Some(softness)) => (softness as f32).clamp(0.01, 0.5),
+        Some(None) => return Err(fail("needs a number for `softness`")),
+    };
+    Ok(Head {
+        name: name.into(),
+        home: home.into(),
+        map,
+        up,
+        softness,
     })
 }
 
