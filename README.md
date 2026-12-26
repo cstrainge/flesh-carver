@@ -30,9 +30,14 @@ creature, and any part of it will do: you do not have to hit a joint.
 - **Plate** puts something hard in the body. Draw a loop for a plate of bone, or a line
   for a rib. Then drag it down and it goes under the skin, which closes over it. Drag it
   up and it tears back out.
+- **String** makes a plate move when something else does. Drag from a joint to a plate, or
+  from one plate to another that it should go along with. Slide the bead for how much;
+  past the middle the plate does the opposite. To show it what you want, pose the
+  creature and drag the plate to where it belongs, or turn it by its rim. It works out
+  the way there and beyond. A plate can hang on as many strings as you like.
 - **Scar** carves the skin, or gouges a plate. Skin scars stay where they are while a
   plate slides under them, and gouges ride the plate.
-- **Cut** chops off a limb, takes out a plate or wipes off a scar. What would go is
+- **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
   crossed out before you click.
 
 ![A ball of clay, then with a neck and arms pulled out of it, then a long-armed creature with antlers and fingers](docs/growing.png)
@@ -49,6 +54,8 @@ squeezes its flesh out in rolls on both sides of the crease.
 
 ![A gouged shoulder blade standing out of the arm, half buried in torn skin, and under it](docs/plates.png)
 
+![A blade under the skin on a string to the elbow: at rest, gliding along with the raised arm, and where it was dragged to](docs/strings.png)
+
 ![Two crossed scars on an elbow, still whole with the arm opened, at rest and closed](docs/scar.png)
 
 Everything has a button. These are quicker:
@@ -58,7 +65,7 @@ Everything has a button. These are quicker:
 | Drag beside the creature, right-drag or Alt-drag | Turn it |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
-| `1` to `6` | Pick a tool |
+| `1` to `7` | Pick a tool |
 | `[` and `]` | Thinner or thicker, for the selected joint or the next scar |
 | `Space` while growing | Leave a joint and keep pulling |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |

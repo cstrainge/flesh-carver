@@ -1,5 +1,5 @@
 use flesh_creature::{Document, SaveError, Shoot};
-use flesh_kernel::{Plate, Vec3};
+use flesh_kernel::{Lesson, Plate, Shift, Tie, Vec3};
 use std::fs;
 use std::path::PathBuf;
 
@@ -452,4 +452,87 @@ fn cutting_a_limb_takes_its_plates() {
     assert!(base.delete("spine.2"));
     assert!(plate(&base, &high).is_none());
     assert!(plate(&base, "shield").is_some());
+}
+
+fn string(document: &Document, name: &str) -> Option<Tie> {
+    let armature = document.build().armature.unwrap();
+    armature
+        .ties()
+        .iter()
+        .find(|tie| &*tie.name == name)
+        .cloned()
+}
+
+#[test]
+fn strings_are_saved_and_go_with_what_they_hang_on() {
+    let (mut base, path) = open("strings", &[("base.flesh", PLATED)]);
+    let shield = plate(&base, "shield").unwrap();
+    let second = base.add_plate(&shield).unwrap();
+    base.release().unwrap();
+    let plain = fs::read_to_string(&path).unwrap();
+    let mut tie = Tie {
+        name: "".into(),
+        from: "spine.2".into(),
+        to: "shield".into(),
+        pull: 0.7,
+        lesson: None,
+    };
+    let first = base.add_tie(&tie).unwrap();
+    base.release().unwrap();
+    assert_eq!(first, "string1");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("from = spine.points[2]"), "{text}");
+    // The same two again, or in a circle, would make no sense.
+    assert!(base.add_tie(&tie).is_none());
+    base.cancel();
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+
+    tie.name = first.as_str().into();
+    tie.pull = -0.4;
+    tie.lesson = Some(Lesson {
+        when: Vec3::new(0.0, 0.5, 1.0),
+        shift: Shift {
+            slide: Vec3::new(0.01, -0.02, 0.0),
+            turn: Vec3::Z * 0.3,
+            rise: 0.5,
+        },
+    });
+    assert!(base.set_tie(&tie));
+    base.release().unwrap();
+    let again = string(&Document::open(&path).unwrap(), &first).unwrap();
+    let (a, b) = (again.lesson.unwrap(), tie.lesson.unwrap());
+    assert_eq!((again.pull, &again.from), (tie.pull, &tie.from));
+    assert_near(a.shift.slide, b.shift.slide);
+    assert!(a.when.distance(b.when) < 1e-3 && a.shift.turn.distance(b.shift.turn) < 1e-3);
+    base.undo().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+
+    // From a plate to a plate. Taking the one in the middle out takes both.
+    tie.from = "shield".into();
+    tie.to = second.as_str().into();
+    let pair = base.add_tie(&tie).unwrap();
+    base.release().unwrap();
+    assert!(base.delete_plate("shield"));
+    base.release().unwrap();
+    assert!(string(&base, &first).is_none() && string(&base, &pair).is_none());
+    base.undo().unwrap();
+    // Cutting off the end of the limb that it listens to takes it too.
+    assert!(base.delete("spine.2"));
+    assert!(string(&base, &first).is_none());
+    assert!(string(&base, &pair).is_some());
+    base.cancel();
+    assert!(base.delete_tie(&first) && base.release().is_ok());
+    assert!(base.delete_tie(&pair) && base.release().is_ok());
+    assert_eq!(fs::read_to_string(&path).unwrap(), plain);
+}
+
+#[test]
+fn a_string_with_a_loose_end_is_left_out() {
+    let text = "creature c { anatomy {\n\
+                bone arm { \n points = [(0, 0, 0), (0, 1, 0)] \n radius = 0.1 \n}\n\
+                string s { \n from = tail \n to = arm \n}\n} }";
+    let (document, _) = open("loose", &[("c.flesh", text)]);
+    let body = document.build();
+    assert!(body.armature.unwrap().ties().is_empty());
+    assert_eq!(body.notices.len(), 1, "{:?}", body.notices);
 }

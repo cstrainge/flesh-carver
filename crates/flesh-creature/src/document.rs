@@ -1,8 +1,9 @@
-use crate::body::{has_outline, is_limb, parent_place, place, steps};
+use crate::body::{has_outline, hooks, is_limb, parent_place, place, steps};
 use crate::carving::CarveFile;
+use crate::layers::Part;
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
-use flesh_kernel::{Plate, Vec3};
+use flesh_kernel::{Plate, Tie, Vec3};
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
 use std::collections::HashMap;
@@ -547,24 +548,27 @@ impl Document {
         let creature = self.creature();
         let count = |part: &str| drag.points.iter().filter(|h| h.spline == part).count();
         loop {
-            let hanging = creature.parts.iter().find(|part| {
-                let parent = part.properties.iter().find(|p| p.name == "parent");
+            let hangs = |part: &Part<'_>, hook: &str| {
+                let parent = part.properties.iter().find(|p| p.name == hook);
                 let Some(parent) = parent.and_then(|p| Some(p.steps.last()?.1.node.text())) else {
                     return false;
                 };
                 let host = parent.split(['.', '[']).next().unwrap_or_default();
                 match cut.get(host) {
-                    _ if cut.contains_key(part.name) => false,
                     None => false,
                     Some(0) => true,
                     // Something on the tip of a limb, such as a skull, moves to the
                     // new tip unless it is a limb itself.
                     Some(&keep) => {
-                        (is_limb(part.kind) || has_outline(part))
+                        (is_limb(part.kind) || has_outline(part) || part.kind == "string")
                             && parent_place(&parent, count(host))
                                 .is_some_and(|at| at > (keep - 1) as f64)
                     }
                 }
+            };
+            let hanging = creature.parts.iter().find(|part| {
+                let mut hooks = hooks(part.kind).iter();
+                !cut.contains_key(part.name) && hooks.any(|hook| hangs(part, hook))
             });
             let Some(part) = hanging else {
                 break;
@@ -675,57 +679,126 @@ impl Document {
     /// has the same name. Call this for every move of the pointer, as with
     /// [`drag`](Self::drag). Returns false if there is no such plate.
     pub fn set_plate(&mut self, plate: &Plate) -> bool {
-        let drag = self.start(&plate.name);
-        let tree = self.plate(&plate.name).and_then(|old| {
-            let kind = if old.is_rod { "rod" } else { "plate" };
+        let old = self.plate(&plate.name);
+        let changed = old.map(|old| {
             let numbers = plate_numbers(plate).into_iter().zip(plate_numbers(&old));
-            let changed = ["thickness", "depth", "raw"].into_iter().zip(numbers);
-            let mut tree = self.tree().clone();
-            for (property, (new, old)) in changed {
-                if new.value == old.value {
-                    continue;
-                }
-                let edit = match own_block(&tree, &self.name, kind, &plate.name) {
-                    Some(block) => Edit::set_property(block.node(), property, new)?,
-                    // It comes from a base. Only what is different goes in this file.
-                    None => {
-                        let view = creatures(&tree).find(|c| c.name() == Some(&self.name))?;
-                        let line = [(property, &*new.to_string())];
-                        Edit::add_primitive(view, kind, &plate.name, &line)?
-                    }
-                };
-                tree = tree.apply(vec![edit]).ok()?;
-            }
-            Some(tree)
+            let named = ["thickness", "depth", "raw"].into_iter().zip(numbers);
+            let changed = named.filter(|(_, (new, old))| new.value != old.value);
+            changed
+                .map(|(name, (new, _))| (name, new.to_string()))
+                .collect()
         });
+        let kind = if plate.is_rod { "rod" } else { "plate" };
+        self.set_lines(kind, &plate.name, changed)
+    }
+
+    /// Sets properties of a part as a move in a drag. `None` for a part that does not
+    /// exist.
+    fn set_lines(&mut self, kind: &str, name: &str, lines: Option<Vec<(&str, String)>>) -> bool {
+        let drag = self.start(name);
         self.drag = Some(drag);
-        tree.map(|tree| self.set_tree(tree)).is_some()
+        let mut tree = self.tree().clone();
+        for (property, value) in lines.iter().flatten() {
+            let edit = match own_block(&tree, &self.name, kind, name) {
+                Some(block) => Edit::set_property(block.node(), property, value),
+                // It comes from a base. Only what is different goes in this file.
+                None => creatures(&tree)
+                    .find(|c| c.name() == Some(&self.name))
+                    .and_then(|view| Edit::add_primitive(view, kind, name, &[(property, value)])),
+            };
+            let Some(changed) = edit.and_then(|edit| tree.apply(vec![edit]).ok()) else {
+                return false;
+            };
+            tree = changed;
+        }
+        self.set_tree(tree);
+        lines.is_some()
+    }
+
+    /// Ties a string to a plate, and returns its name. The one that it comes with does
+    /// not matter. Finish with [`release`](Self::release) or [`cancel`](Self::cancel).
+    ///
+    /// Returns `None`, and leaves the creature as it was, if the two ends cannot be
+    /// tied. See [`Armature::add_tie`](flesh_kernel::Armature::add_tie).
+    pub fn add_tie(&mut self, tie: &Tie) -> Option<String> {
+        self.cancel();
+        let creature = self.creature();
+        let taken = |name: &str| creature.parts.iter().any(|p| p.name == name);
+        let name = (1..)
+            .map(|i| format!("string{i}"))
+            .find(|name| !taken(name))?;
+        let from = match place(&tie.from) {
+            Some((limb, at)) => format!("{limb}.points[{}]", Num::from(at)),
+            None => tie.from.to_string(),
+        };
+        let mut lines = vec![("from", from), ("to", tie.to.to_string())];
+        lines.extend(tie_lines(tie));
+        let lines: Vec<_> = lines.iter().map(|(name, text)| (*name, &**text)).collect();
+        let drag = self.start("");
+        let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name));
+        let edit = view.and_then(|view| Edit::add_primitive(view, "string", &name, &lines));
+        let mut added = false;
+        if let Some(tree) = edit.and_then(|edit| drag.before.apply(vec![edit]).ok()) {
+            self.set_tree(tree);
+            added = self.tie(&name).is_some();
+            if !added {
+                self.set_tree(drag.before.clone());
+            }
+        }
+        self.drag = Some(drag);
+        added.then_some(name)
+    }
+
+    fn tie(&self, name: &str) -> Option<Tie> {
+        let armature = self.build().armature?;
+        let ties = armature.ties();
+        ties.iter().find(|tie| &*tie.name == name).cloned()
+    }
+
+    /// Changes how a string pulls and what it was shown. Call this for every move of
+    /// the pointer, as with [`drag`](Self::drag). Returns false if there is no such
+    /// string.
+    pub fn set_tie(&mut self, tie: &Tie) -> bool {
+        let lines = self.tie(&tie.name).map(|old| {
+            let old = tie_lines(&old);
+            let new = tie_lines(tie).into_iter();
+            new.filter(|line| !old.contains(line)).collect()
+        });
+        self.set_lines("string", &tie.name, lines)
+    }
+
+    /// Cuts a string. Finish with [`release`](Self::release) or
+    /// [`cancel`](Self::cancel). Returns false for one that the creature inherits.
+    pub fn delete_tie(&mut self, name: &str) -> bool {
+        self.remove_parts(|part| part.name() == Some(name)) && self.tie(name).is_none()
     }
 
     /// Takes a plate out of the creature. Finish with [`release`](Self::release) or
     /// [`cancel`](Self::cancel). Returns false for one that it inherits.
     pub fn delete_plate(&mut self, name: &str) -> bool {
+        let is_on_it = |line: Assignment<'_>| {
+            let is_end = line
+                .target()
+                .is_some_and(|t| ["from", "to"].contains(&&*t.text()));
+            is_end && line.value().is_some_and(|value| value.text() == name)
+        };
+        self.remove_parts(|part| {
+            let is_string = part.kind() == Some("string");
+            part.name() == Some(name) || is_string && part.properties().any(is_on_it)
+        }) && self.plate(name).is_none()
+    }
+
+    /// Takes parts out of this file, as a drag that can still be cancelled.
+    fn remove_parts(&mut self, goes: impl Fn(&Primitive<'_>) -> bool) -> bool {
         self.cancel();
         let drag = self.start("");
         let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name));
-        let blocks = view
-            .into_iter()
-            .flat_map(|view| view.primitives().collect::<Vec<_>>());
-        let edits = blocks
-            .filter(|block| block.name() == Some(name))
-            .map(|block| Edit::remove(block.node()))
-            .collect();
+        let blocks: Vec<_> = view.iter().flat_map(|view| view.primitives()).collect();
+        let going = blocks.iter().filter(|block| goes(block));
+        let edits = going.map(|block| Edit::remove(block.node())).collect();
         let tree = drag.before.apply(edits).ok();
-        let mut deleted = false;
-        if let Some(tree) = tree {
-            self.set_tree(tree);
-            deleted = self.plate(name).is_none();
-            if !deleted {
-                self.set_tree(drag.before.clone());
-            }
-        }
         self.drag = Some(drag);
-        deleted
+        tree.map(|tree| self.set_tree(tree)).is_some()
     }
 
     /// Ends a drag as one step to undo, and saves the file.
@@ -778,6 +851,28 @@ impl Document {
         let text = self.text();
         save_text(&self.path, &mut self.saved, text)
     }
+}
+
+/// How a string pulls and what it was shown, as it is written down. Angles are in
+/// degrees.
+fn tie_lines(tie: &Tie) -> Vec<(&'static str, String)> {
+    let number =
+        |x: f32, per_unit: f64| Num::from((f64::from(x) * per_unit).round() / per_unit).to_string();
+    let triple = |v: Vec3, per_unit: f64| {
+        let [x, y, z] = v.to_array().map(|x| number(x, per_unit));
+        format!("({x}, {y}, {z})")
+    };
+    let mut lines = vec![("pull", number(tie.pull, 1e2))];
+    if let Some(lesson) = tie.lesson {
+        let degrees = 1f32.to_degrees();
+        lines.extend([
+            ("when", triple(lesson.when * degrees, 1e1)),
+            ("slide", triple(lesson.shift.slide, 1e4)),
+            ("turn", triple(lesson.shift.turn * degrees, 1e1)),
+            ("rise", number(lesson.shift.rise, 1e2)),
+        ]);
+    }
+    lines
 }
 
 /// The thickness, depth and rawness of a plate as they are written down.
