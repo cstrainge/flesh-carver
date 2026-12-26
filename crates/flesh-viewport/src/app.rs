@@ -1425,7 +1425,14 @@ impl App {
                 let has_hold = self.studio.string_press(&self.camera, at, reach);
                 has_hold.then_some(Drag::String)
             }
-            Tool::Scar => self.studio.press(eye, ray).then_some(Drag::Paint),
+            Tool::Scar => {
+                let is_fresh = self.modifiers.alt_key();
+                if self.studio.wound_press(&self.camera, ray, is_fresh) {
+                    return Some(Drag::Sculpt);
+                }
+                // A plate, which takes gouges.
+                self.studio.press(eye, ray).then_some(Drag::Paint)
+            }
             Tool::Sculpt => {
                 let [smooths, digs] = [self.modifiers.shift_key(), self.modifiers.alt_key()];
                 if self.studio.sculpt_press(&self.camera, ray, smooths, digs) {
@@ -1801,7 +1808,11 @@ impl App {
                         Drag::Done
                     }
                     // Beside the creature these turn and slide the view as ever.
-                    MouseButton::Left if self.tool == Tool::Sculpt && self.is_on_skin() => {
+                    MouseButton::Left
+                        if (self.tool == Tool::Sculpt
+                            || self.tool == Tool::Scar && self.modifiers.alt_key())
+                            && self.is_on_skin() =>
+                    {
                         self.press().unwrap_or(Drag::Orbit)
                     }
                     _ if self.modifiers.shift_key() => Drag::Pan,

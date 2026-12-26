@@ -253,7 +253,7 @@ impl Tool {
             },
             Self::Scar => Card {
                 label: "Scar",
-                hint: "Drag across the skin to carve it.",
+                hint: "Drag over the skin for an old scar, or with Alt for a fresh gash. Carves plates too.",
                 icon: Icon {
                     lines: &[
                         &[[4.0, 20.0], [20.0, 4.0]],

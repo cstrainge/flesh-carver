@@ -189,13 +189,14 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
         (Brush::Smooth, 0.04, 0.5),
         (Brush::Move, 0.06, 1.0),
         (Brush::Folds, 0.06, 1.0),
+        (Brush::Scar, 0.03, -1.0),
     ];
     let mut clay = Clay::new(arm.clone());
     for (i, (brush, width, strength)) in (0..).zip(strokes) {
         let mut sculpt = Scar::sculpting(brush, width, strength);
         for k in 0..if brush == Brush::Move { 1 } else { 30 } {
             let x = -0.3 + 0.01 * k as f32;
-            if let Some(p) = hit(x, 0.1 - 0.02 * i as f32 - 0.7 * (x + 0.3)) {
+            if let Some(p) = hit(x, 0.1 - 0.02 * (i % 6) as f32 - 0.7 * (x + 0.3)) {
                 sculpt.extend(clay.bind(p));
                 if brush == Brush::Move {
                     sculpt.extend(clay.bind(p + Vec3::new(0.0, 0.01, 0.05)));
