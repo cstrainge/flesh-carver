@@ -28,8 +28,11 @@ creature, and any part of it will do: you do not have to hit a joint.
   comes along, unless you turn that off. Click a joint to set its thickness.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
-- **Muscle** bulks up a limb. Drag it outward for more and inward for less. Closing the
-  joint beyond makes it bunch up.
+- **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on
+  the body. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
+  somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
+  into it. The dots at the ends move the ends. Dragging a bare limb swells all of it
+  instead.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
   use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
@@ -62,6 +65,11 @@ The sides keep their differences when you turn it on again.
 ![A monster that was only worked on from one side: its arms, horns, legs, muscles, scars and ribs are all in pairs](docs/mirror.png)
 
 ![A ball of clay, then with a neck and arms pulled out of it, then a long-armed creature with antlers and fingers](docs/growing.png)
+
+A strung muscle bunches up when its ends come closer and pulls thin when they part, and
+goes around a joint, not through it. *Tone* sets how hard it bunches.
+
+![A thin muscle strung from the shoulder to the forearm, beefed up into a biceps, and bunched up in the bent arm](docs/strung.png)
 
 Muscles follow either way. Stretch to a new elbow and the middle of the biceps comes
 along partway. Close the elbow and it slides up the arm and bunches while the triceps
@@ -99,7 +107,7 @@ Everything has a button. These are quicker:
 | `1` to `9` | Pick a tool |
 | `[` and `]` | Thinner or thicker, for the selected joint or the next scar |
 | `Space` while growing | Leave a joint and keep pulling |
-| `Delete` or `Backspace` | Take off the joint, plate, string or scar under the pointer, with any tool |
+| `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |

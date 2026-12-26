@@ -13,6 +13,8 @@ use crate::library::creatures;
 
 /// Properties that hold places, and are flipped on the other side.
 const PLACES: [&str; 2] = ["points", "outline"];
+/// The same for properties that hold only one.
+const OFFSETS: [&str; 2] = ["from_offset", "to_offset"];
 /// Properties that name a material and never a part.
 const SKINS: [&str; 3] = ["material", "inner_material", "mask"];
 
@@ -155,7 +157,7 @@ impl Document {
     }
 }
 
-/// A part with the limbs and plates that grow on it.
+/// A part with the limbs, plates and muscles that are on it.
 fn on_part(body: &Body, part: &str) -> HashSet<String> {
     let part_of = |joint: &str| joint.split('.').next().unwrap_or_default().to_owned();
     let mut parts = HashSet::from([part.to_owned()]);
@@ -173,6 +175,18 @@ fn on_part(body: &Body, part: &str) -> HashSet<String> {
     {
         parts.insert(plate.name.to_string());
     }
+    // A muscle to a limb that is on this side only has nothing to hold on to over there.
+    let straps = body.armature.iter().flat_map(|armature| {
+        let is_copied = |home: &str| parts.contains(&part_of(home));
+        let straps = armature.straps().iter().filter(move |strap| {
+            let mut homes = strap.ends.iter().map(|end| &end.home);
+            homes.clone().any(|home| is_copied(home))
+                && homes.all(|home| is_copied(home) || armature.twin(home).is_some())
+        });
+        straps.map(|strap| strap.name.to_string())
+    });
+    let straps: Vec<_> = straps.collect();
+    parts.extend(straps);
     parts
 }
 
@@ -254,11 +268,15 @@ fn flips(block: Primitive<'_>) -> Option<Vec<Edit>> {
     let mut edits = Vec::new();
     for line in block.properties() {
         let property = line.target().map(Node::text).unwrap_or_default();
-        if !PLACES.contains(&&*property) {
+        let places = if PLACES.contains(&&*property) {
+            let Expr::List(places) = line.value()?.expr()? else {
+                return None;
+            };
+            places
+        } else if OFFSETS.contains(&&*property) {
+            vec![line.value()?]
+        } else {
             continue;
-        }
-        let Expr::List(places) = line.value()?.expr()? else {
-            return None;
         };
         for place in places {
             let Expr::Tuple(numbers) = place.expr()? else {
@@ -335,12 +353,29 @@ fn is_copied(before: &Body, after: &Body, named: &Names) -> bool {
             None => is_same(&plate.name, false),
         }
     });
+    let straps = old.straps().iter().all(|strap| {
+        let find = |name: &str| new.straps().iter().find(|other| *other.name == *name);
+        match named.get(&*strap.name) {
+            Some(name) => find(name).is_some_and(|copy| {
+                let there = twin_name(name).and_then(|twin| find(&twin).cloned());
+                let ends = copy.twin(new).map(|twin| twin.ends);
+                there.is_some_and(|there| {
+                    ends.is_some_and(|ends| {
+                        let mut ends = ends.iter().zip(&there.ends);
+                        ends.all(|(a, b)| a.home == b.home && is_near(a.offset, b.offset))
+                    })
+                })
+            }),
+            None => find(&strap.name).is_some(),
+        }
+    });
     let joints = |body: &Armature| body.joints(&Default::default()).len();
     let is_known = |joint: JointId| renamed(old.name(joint), named).is_some();
     let copied = old.joints(&Default::default());
     let copied = copied.iter().filter(|(joint, _)| is_known(*joint)).count();
     limbs
         && plates
+        && straps
         && after.notices.len() == before.notices.len()
         && old.ties().len() == new.ties().len()
         && joints(new) == joints(old) + copied

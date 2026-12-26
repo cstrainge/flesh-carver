@@ -1,5 +1,5 @@
 use flesh_creature::{Called, Document, SaveError, Shoot, lone};
-use flesh_kernel::{Beat, Lesson, Plate, Shift, Side, Tie, Vec3, mirrored};
+use flesh_kernel::{Beat, Bulge, Lesson, Plate, Shift, Side, Strap, Tie, Vec3, mirrored};
 use std::fs;
 use std::path::PathBuf;
 
@@ -590,6 +590,112 @@ fn a_bunch_breathes_until_its_last_rib_is_gone() {
     );
 }
 
+const ARM: &str = "creature arm { anatomy {
+    bone limb {
+        points = [(0, 0, 0), (0.4, 0, 0), (0.7, 0, 0)]
+        radius = [0.07, 0.06, 0.04]
+        muscle = [1.2, 0]
+    }
+    bone twig {
+        parent = limb.tip
+        points = [(0.1, 0, 0), (0.3, 0, 0)]
+        radius = 0.03
+    }
+} }";
+
+fn straps(document: &Document) -> Vec<Strap> {
+    document.build().armature.unwrap().straps().to_vec()
+}
+
+fn pieces(document: &Document, name: &str) -> Vec<Vec3> {
+    let flesh = document.build().armature.unwrap().compile().unwrap();
+    let pieces = flesh.strap(name);
+    pieces
+        .flat_map(|part| [part.rest.start(), part.rest.end()])
+        .collect()
+}
+
+#[test]
+fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
+    let (mut arm, path) = open("straps", &[("arm.flesh", ARM)]);
+    let flesh = arm.build().armature.unwrap().compile().unwrap();
+    let on = |x: f32| flesh.raycast(Vec3::new(x, 1.0, 0.0), Vec3::NEG_Y).unwrap();
+    // On both halves of the bone with a muscle, on the one after, and on the bone that
+    // joins a limb to the body.
+    for (i, [a, b]) in [[0.05, 0.5], [0.3, 0.6], [0.35, 0.75]]
+        .into_iter()
+        .enumerate()
+    {
+        let strap = Strap::between("new", &flesh, [on(a), on(b)]).unwrap();
+        let name = arm.add_strap(&strap, Called::Alone).unwrap();
+        assert_eq!(name, format!("muscle{}", i + 1));
+        arm.release().unwrap();
+        let mut wanted = arm.build().armature.unwrap();
+        assert!(wanted.remove_strap(&name));
+        wanted.add_strap(Strap {
+            name: "new".into(),
+            ..strap
+        });
+        let wanted = wanted.compile().unwrap();
+        let wanted: Vec<_> = wanted.strap("new").map(|part| part.rest.start()).collect();
+        let found: Vec<_> = pieces(&arm, &name).into_iter().step_by(2).collect();
+        assert_eq!(wanted.len(), found.len());
+        for (a, b) in wanted.iter().zip(&found) {
+            assert!(a.distance(*b) < 5e-4, "{name}: {a} {b}");
+        }
+    }
+
+    let mut calf = straps(&arm)[0].clone();
+    let bulge = calf.bulge_at(0.3);
+    calf.set_bulge(
+        bulge,
+        Bulge {
+            at: 0.3,
+            radius: 0.05,
+        },
+    );
+    calf.tone = 0.8;
+    assert!(arm.set_strap(&calf));
+    arm.release().unwrap();
+    let again = Document::open(&path).unwrap();
+    assert_eq!(straps(&again), straps(&arm));
+    assert_eq!(straps(&again)[0].tone, 0.8);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("0.05)"), "{text}");
+    assert!(arm.build().notices.is_empty(), "{:?}", arm.build().notices);
+
+    // A limb takes its muscles along when it is cut off.
+    assert!(arm.delete("twig.1"));
+    assert_eq!(straps(&arm).len(), 2);
+    assert!(!arm.text().contains("muscle3"));
+    arm.release().unwrap();
+    arm.undo().unwrap();
+    assert_eq!(straps(&arm).len(), 3);
+    assert!(arm.delete_strap("muscle1"));
+    assert_eq!(straps(&arm).len(), 2);
+}
+
+#[test]
+fn a_muscle_without_a_place_is_left_out() {
+    let source = ARM.replace(
+        "bone twig",
+        "muscle lost {
+        from = limb.points[0.5]
+        from_offset = (0, 0, 0.1)
+        to = nowhere
+        to_offset = (0, 0, 0.1)
+    }
+    bone twig",
+    );
+    let (arm, _) = open("lost_strap", &[("arm.flesh", &source)]);
+    assert!(straps(&arm).is_empty());
+    let notices = arm.build().notices;
+    assert!(
+        notices[0].to_string().contains("cannot find its end"),
+        "{notices:?}"
+    );
+}
+
 /// An arm with a finger, a plate, a muscle and strings, from before there was a mirror.
 const LOPSIDED: &str = "creature lopsided {
   params {
@@ -684,4 +790,38 @@ fn an_arm_is_copied_to_the_other_side() {
 
     assert!(plain.undo().unwrap());
     assert_eq!(plain.text(), without);
+}
+
+#[test]
+fn a_muscle_is_copied_with_its_arm() {
+    let source = "creature one { anatomy {
+        bone body {
+            points = [(0, 0, 0)]
+            radius = 0.15
+        }
+        bone arm {
+            parent = body
+            points = [(0.1, 0, 0), (0.4, 0, 0), (0.7, 0.05, 0)]
+            radius = 0.05
+        }
+    } }";
+    let (mut one, _) = open("across-muscle", &[("one.flesh", source)]);
+    let flesh = one.build().armature.unwrap().compile().unwrap();
+    let on = |x: f32| flesh.raycast(Vec3::new(x, 0.02, 1.0), Vec3::NEG_Z).unwrap();
+    // Within the arm, and from the arm to the body.
+    for ends in [[0.2, 0.6], [0.0, 0.3]] {
+        let strap = Strap::between("new", &flesh, ends.map(on)).unwrap();
+        one.add_strap(&strap, Called::Alone).unwrap();
+        one.release().unwrap();
+    }
+    let named = one.copy_across("arm", Side::Right).unwrap();
+    assert_eq!(named.len(), 3, "{named:?}");
+    assert_eq!(straps(&one).len(), 4);
+    for name in ["muscle1", "muscle2"] {
+        let [right, left] = ["_right", "_left"].map(|end| pieces(&one, &format!("{name}{end}")));
+        assert_eq!(right.len(), left.len());
+        for (a, b) in right.iter().zip(&left) {
+            assert_near(mirrored(*a), *b);
+        }
+    }
 }

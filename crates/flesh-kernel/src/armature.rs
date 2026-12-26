@@ -3,11 +3,12 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec3};
 
 use crate::{
-    Beat, CrossSection, Field, Fold, Part, Plate, Side, Sway, TaperedCapsule, Tie,
+    Beat, CrossSection, Field, Fold, Part, Plate, Side, Strap, Sway, TaperedCapsule, Tie,
     beat::Rhythm,
     capsule::square_front,
     fat::Fat,
     plate::{Bed, Cover, Seat},
+    strap::{Bend, RootSeat, StrapBed, bunching},
     tie::Place,
 };
 
@@ -81,6 +82,8 @@ const MUSCLE_RISE: f32 = 0.35;
 /// How broadly a muscle melts into its limb, relative to the limb's radius. Low
 /// enough to leave a groove around it.
 const MUSCLE_SOFTNESS: f32 = 0.15;
+/// How broadly a strap melts into what it lies on, relative to how thick its ends are.
+const STRAP_SOFTNESS: f32 = 0.8;
 /// Softness left in a joint that is folded flat, as a fraction.
 const FOLDED_SOFTNESS: f32 = 0.1;
 
@@ -142,6 +145,7 @@ pub struct Armature {
     /// `limbs[i]` holds joint `i + 1`; joint 0 is the root.
     limbs: Vec<Limb>,
     plates: Vec<Plate>,
+    straps: Vec<Strap>,
     pub(crate) ties: Vec<Tie>,
     pub(crate) beats: Vec<Beat>,
     fat: Fat,
@@ -246,6 +250,7 @@ impl Armature {
             root,
             limbs: Vec::new(),
             plates: Vec::new(),
+            straps: Vec::new(),
             ties: Vec::new(),
             beats: Vec::new(),
             fat: Fat::default(),
@@ -387,6 +392,9 @@ impl Armature {
         let mut plates = std::mem::take(&mut self.plates);
         plates.retain(|plate| self.find(&plate.home).is_some());
         self.plates = plates;
+        let mut straps = std::mem::take(&mut self.straps);
+        straps.retain(|strap| strap.ends.iter().all(|end| self.find(&end.home).is_some()));
+        self.straps = straps;
         self.prune_ties();
         true
     }
@@ -799,7 +807,8 @@ impl Armature {
                 continue;
             }
             let length = (insertion.distance(origin) / rest).clamp(0.5, 2.0);
-            let swell = length.powf(-0.5 * muscle.bulge);
+            let tone = self.joint(muscle.next).1.tone;
+            let swell = length.powf(-0.5 * muscle.bulge * bunching(tone));
             let t = (belly - origin).dot(bone) / bone.length_squared();
             let slide = (t * length).min(t.max(0.9)) - t;
             let lift = turn * self.muscle_side(index, muscle) * limb.joint.radius;
@@ -1005,6 +1014,19 @@ impl Armature {
                 }
             }
         }
+        for strap in &self.straps {
+            let problem = if names.insert(&strap.name) {
+                strap.problem()
+            } else {
+                Some("name is used twice")
+            };
+            if let Some(problem) = problem {
+                return Err(ArmatureError {
+                    joint: strap.name.to_string(),
+                    problem,
+                });
+            }
+        }
         for plate in &self.plates {
             let problem = if names.insert(&plate.name) {
                 plate.problem()
@@ -1019,6 +1041,26 @@ impl Armature {
             }
         }
         Ok(())
+    }
+
+    /// The muscles that are strung between two places on the body.
+    pub fn straps(&self) -> &[Strap] {
+        &self.straps
+    }
+
+    pub fn add_strap(&mut self, strap: Strap) {
+        self.straps.push(strap);
+    }
+
+    pub fn strap_mut(&mut self, name: &str) -> Option<&mut Strap> {
+        self.straps.iter_mut().find(|strap| &*strap.name == name)
+    }
+
+    /// Takes a strap off. Returns false if there is none by that name.
+    pub fn remove_strap(&mut self, name: &str) -> bool {
+        let before = self.straps.len();
+        self.straps.retain(|strap| &*strap.name != name);
+        self.straps.len() < before
     }
 
     /// The plates and rods in the body.
@@ -1192,6 +1234,10 @@ impl Armature {
                 parts.push((limb.depth + 1, index, part));
             }
         }
+        for strap in &self.straps {
+            let laid = self.lay_strap(strap, &parts, [&at_rest, &frames]);
+            parts.extend(laid.into_iter().flatten());
+        }
         parts.sort_by_key(|(depth, ..)| *depth);
         let owners: Vec<usize> = parts.iter().map(|(_, owner, _)| *owner).collect();
         let mut field = Field::new(parts.into_iter().map(|(.., part)| part).collect());
@@ -1263,6 +1309,136 @@ impl Armature {
             cover,
         };
         Some((seat, place))
+    }
+
+    /// The pieces of a strap, with their depth and the joint whose bone each is on.
+    /// `None` if a bone it holds on to is gone.
+    fn lay_strap(
+        &self,
+        strap: &Strap,
+        parts: &[(usize, usize, Part)],
+        frames: [&[(Vec3, Quat)]; 2],
+    ) -> Option<Vec<(usize, usize, Part)>> {
+        let mut homes = [0; 2];
+        for (home, end) in homes.iter_mut().zip(&strap.ends) {
+            *home = self.find(&end.home)?.0;
+        }
+        // The bones on the way from one to the other, in order.
+        let line = |from: usize| {
+            let line = std::iter::successors(Some(from), |joint| self.parent(*joint));
+            line.collect::<Vec<_>>()
+        };
+        let [up, down] = homes.map(line);
+        let mut bones: Vec<usize> = Vec::new();
+        bones.extend(up.iter().filter(|bone| !down.contains(bone)));
+        if bones.is_empty() {
+            bones.push(homes[0]);
+        }
+        bones.extend(down.iter().rev().filter(|bone| !up.contains(bone)));
+        if bones.last() != Some(&homes[1]) {
+            bones.push(homes[1]);
+        }
+
+        // Their flesh at rest and in the pose.
+        let on = |bone: usize| {
+            let lying = parts
+                .iter()
+                .filter(|(_, owner, part)| !is_strap(part) && self.lies_on(*owner, bone));
+            let (rest, posed): (Vec<_>, Vec<_>) =
+                lying.map(|(.., part)| (&part.rest, &part.posed)).unzip();
+            [rest, posed]
+        };
+        let flesh: Vec<[Vec<&TaperedCapsule>; 2]> = bones.iter().map(|bone| on(*bone)).collect();
+        // What to lie on where a bone has no flesh, which is at the root.
+        let all: Vec<_> = flesh
+            .iter()
+            .flat_map(|[rest, _]| rest.iter().copied())
+            .collect();
+        let bare: [Vec<_>; 2] = parts
+            .iter()
+            .filter(|(.., part)| !is_strap(part))
+            .map(|(.., part)| (&part.rest, &part.posed))
+            .unzip()
+            .into();
+        let body = |bone: usize, pose: usize| match &flesh[bone][pose][..] {
+            [] => &bare[pose][..],
+            flesh => flesh,
+        };
+        let turn = |bone: usize| frames[1][self.parent(bone).unwrap_or(0)].1;
+        let bends = bones.windows(2).enumerate().map(|(i, pair)| {
+            let (before, after) = (pair[0], pair[1]);
+            let joint = match self.parent(after) {
+                Some(parent) if parent == before || self.parent(before) == Some(parent) => parent,
+                _ => after,
+            };
+            let at = |joint: usize| frames[0][joint].0;
+            let way = |bone: usize| {
+                let end = match self.parent(bone) {
+                    Some(parent) if bone == joint => parent,
+                    _ => bone,
+                };
+                (at(end) - at(joint)).normalize_or_zero()
+            };
+            Bend {
+                joint: [0, 1].map(|pose| frames[pose][joint].0),
+                radius: self.joint(joint).1.radius,
+                ways: [way(before), way(after)],
+                turns: [turn(before), turn(after)],
+                flesh: [i, i + 1].map(|bone| [body(bone, 0), body(bone, 1)]),
+            }
+        });
+        let bends: Vec<_> = bends.collect();
+        let ends = [0, 1].map(|pose| {
+            [0, 1].map(|end| {
+                let root = &strap.ends[end];
+                let bone = parts.iter().find(|(.., part)| part.name == root.home);
+                let seat = match bone {
+                    Some((.., part)) => Seat::on([&part.rest, &part.posed][pose], root.along),
+                    // The root is a ball of its own only until something grows from it.
+                    None => {
+                        let (at, turn) = frames[pose][0];
+                        Seat { at, turn }
+                    }
+                };
+                RootSeat {
+                    seat,
+                    flesh: body(end * (bones.len() - 1), pose),
+                }
+            })
+        });
+        let pieces = strap.shapes(&StrapBed {
+            ends,
+            flesh: if all.is_empty() { &bare[0] } else { &all },
+            bends: &bends,
+        });
+
+        // After everything that it lies on.
+        let under = |bone: &usize| {
+            let limb = self.limbs.get(bone.checked_sub(1)?)?;
+            Some(limb.depth + 2)
+        };
+        let depth = bones.iter().filter_map(under).max().unwrap_or(0);
+        let softness = strap.thickness * STRAP_SOFTNESS;
+        let pieces = pieces.into_iter().enumerate().map(|(i, [rest, posed])| {
+            let middle = rest.start().midpoint(rest.end());
+            let away = |bone: usize| {
+                let [flesh, _] = on(bone);
+                let gaps = flesh.into_iter().map(|c| c.distance(middle).value);
+                gaps.fold(f32::INFINITY, f32::min)
+            };
+            let owner = bones.iter().copied();
+            let owner = owner.min_by(|a, b| away(*a).total_cmp(&away(*b)));
+            let part = Part {
+                name: strap_piece(&strap.name, i),
+                rest,
+                posed,
+                softness,
+                detail: None,
+                is_muscle: true,
+            };
+            (depth, owner.unwrap_or(0), part)
+        });
+        Some(pieces.collect())
     }
 
     /// Whether the flesh of joint `owner` lies on the bone leading to joint `bone`: it
@@ -1375,6 +1551,15 @@ fn carry(p: Vec3, [a, b]: [Vec3; 2], [to_a, to_b]: [Vec3; 2]) -> Vec3 {
     };
     let t = (p - a).dot(old) / old.length_squared();
     to_a + new * t + Quat::from_rotation_arc(from, to) * (p - a - old * t)
+}
+
+/// The name of a piece of a strap. No joint has a name like it.
+fn strap_piece(strap: &str, piece: usize) -> Arc<str> {
+    format!("{strap}/strap/{piece}").into()
+}
+
+fn is_strap(part: &Part) -> bool {
+    part.name.contains("/strap/")
 }
 
 /// Flesh in a pose, and where its plates go.

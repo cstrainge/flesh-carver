@@ -201,6 +201,23 @@ The specification's example leaves these open:
    goes for all, and a list is spread along the limb like `radius`. Soft flesh squashes
    into rolls. Past 0.5, which is the default, it also stops the bend.
 
+## Muscles between bones
+
+A `muscle` runs from one place on the body to another. The viewport writes these when one
+is strung. It bunches up when its ends come closer, and thins when they part.
+
+1. `from` and `to` are the places on limbs that it holds on to, such as
+   `arm.points[0.3]`. Each end moves with the bone there. `from_offset` and `to_offset`
+   lead from there to the resting skin, in the bone's own directions: sideways, along
+   it, and out of its front.
+2. `thickness` is the radius of its ends, in meters.
+3. `shape` is a list of how thick it is in between: `[(0.3, 0.05), (0.7, 0.02)]` is a
+   bulge of 5 cm three tenths of the way along, and 2 cm at seven tenths. It is the
+   radius on the resting body.
+4. `flat` goes from 0, a round cord, to 1, a broad band.
+5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
+6. Cutting off a limb takes the muscles on it away too.
+
 ## Fat
 
 `layer fat { amount = 0.4 }` sets how plump the whole creature is, from -1 for skin and
