@@ -35,6 +35,10 @@ const BROAD_FOLDS: f32 = 24.0;
 const LINE: f32 = 0.5;
 /// Distance between the dabs of a stroke, in widths.
 const SPACING: f32 = 0.15;
+/// How far from the skin [`Brush::Edge`] works, in widths.
+const KEEN: f32 = 0.2;
+/// How many dabs of [`Brush::Edge`] go into where the edge is.
+const STEADY: usize = 5;
 /// What the dabs of a stroke that reach one point add up to.
 const OVERLAP: f32 = 16.0 / 15.0 / SPACING;
 /// How much bones may change before the clay on them is made anew.
@@ -56,6 +60,8 @@ pub enum Brush {
     Move,
     /// Wrinkles the skin where it would crease, across the limb and most at the joints.
     Folds,
+    /// Runs both sides of a rim up to a sharp line. Below zero it cuts the rim flat.
+    Edge,
     /// Leaves a scar, which gapes where it goes across a limb. Below zero it is fresh.
     Scar,
 }
@@ -170,9 +176,15 @@ struct Dab {
     /// How far along the stroke it is, in widths, and how much a [`Brush::Scar`] gapes.
     run: f32,
     gape: f32,
+    /// The two sides of a [`Brush::Edge`]: a place on each and the way out of it.
+    flanks: [(Vec3, Vec3); 2],
 }
 
 impl Spot {
+    fn across(&self) -> Vec3 {
+        self.out.cross(self.ahead())
+    }
+
     /// The way that the stroke goes, along the surface.
     fn ahead(&self) -> Vec3 {
         let along = self.along - self.out * self.along.dot(self.out);
@@ -181,6 +193,17 @@ impl Spot {
 }
 
 impl Dab {
+    /// The distance that [`Brush::Edge`] is after at a place, from what it is there now.
+    fn keen(&self, q: Vec3, distance: f32) -> f32 {
+        if self.strength > 0.0 {
+            let [a, b] = self.flanks.map(|(at, out)| (q - at).dot(out));
+            a.max(b)
+        } else {
+            let up = (q - self.spot.at).dot(self.spot.out);
+            distance.max(up - 0.3 * self.strength * self.width)
+        }
+    }
+
     /// How far off [`Brush::Smooth`] looks for what to even out.
     fn blur(&self) -> f32 {
         0.3 * self.width
@@ -480,6 +503,10 @@ impl Clay {
             return;
         }
         let near = |i: usize| points.get(i).copied().flatten();
+        if brush == Brush::Edge {
+            self.sharpen(&points, which, width, strength);
+            return;
+        }
         let spots = which.filter_map(|i| {
             let p = near(i)?;
             // The surface as it was before the stroke, or the clay would climb up on
@@ -493,7 +520,9 @@ impl Clay {
             };
             Some((Spot { at, out, along }, i as f32 * SPACING, gape))
         });
-        for (spot, run, gape) in spots.collect::<Vec<_>>() {
+        let dabs: Vec<_> = spots.collect();
+        for (spot, run, gape) in dabs {
+            let flanks = [(spot.at, spot.out); 2];
             self.dab(Dab {
                 brush,
                 spot,
@@ -502,8 +531,126 @@ impl Clay {
                 pull: Vec3::ZERO,
                 run,
                 gape,
+                flanks,
             });
         }
+    }
+
+    /// Does the dabs of [`Brush::Edge`] at some of the points of a stroke.
+    fn sharpen(&mut self, points: &[Option<Vec3>], which: Range<usize>, width: f32, strength: f32) {
+        let near = |i: usize| points.get(i).copied().flatten();
+        let along = |i: usize| {
+            let p = near(i)?;
+            let before = i.checked_sub(1).and_then(near).unwrap_or(p);
+            Some((p, near(i + 1).unwrap_or(p) - before))
+        };
+        // The dabs before this one count too, which keeps a shaky line straight.
+        let first = which.start.saturating_sub(STEADY - 1);
+        let known: Vec<_> = (first..which.end).filter_map(along).collect();
+        let rims = spread(&known, |(p, along)| self.rim(*p, *along, width));
+        let mut rims = rims.into_iter();
+        let rims: Vec<_> = (first..which.end)
+            .map(|i| near(i).and_then(|_| rims.next()))
+            .collect();
+        for i in which {
+            let (Some([top, ..]), Some((_, along))) = (rims[i - first], along(i)) else {
+                continue;
+            };
+            let steady = &rims[(i + 1 - first).saturating_sub(STEADY)..=i - first];
+            let steady: Vec<_> = steady.iter().flatten().collect();
+            // The tops say best which way the edge runs.
+            let run = top - steady[0][0];
+            let is_long = run.dot(along) > 0.0 && run.length() > 0.2 * width;
+            let along = if is_long { run } else { along };
+            let line = along.normalize_or_zero();
+            // Those before are behind, so only their height and side count.
+            let [at, a, b] = [0, 1, 2].map(|k| {
+                let level = |rim: &&[Vec3; 3]| rim[k] + line * (top - rim[k]).dot(line);
+                steady.iter().map(level).sum::<Vec3>() / steady.len() as f32
+            });
+            let Some(out) = (at - (a + b) / 2.0).try_normalize() else {
+                continue;
+            };
+            let spot = Spot { at, out, along };
+            let across = spot.across();
+            let top = at + out * (0.04 + 0.2 * strength.abs()) * width;
+            let flanks = [a, b].map(|side| {
+                let way = (top - side).cross(spot.ahead()).normalize_or(out);
+                (top, if way.dot(out) < 0.0 { -way } else { way })
+            });
+            // A side that leans over the edge would cut the other one off.
+            if flanks[0].1.dot(across) >= 0.0 || flanks[1].1.dot(across) <= 0.0 {
+                continue;
+            }
+            self.dab(Dab {
+                brush: Brush::Edge,
+                spot,
+                width,
+                strength,
+                pull: Vec3::ZERO,
+                run: 0.0,
+                gape: 0.0,
+                flanks,
+            });
+        }
+    }
+
+    /// The top of the rim that is next to a point, and the skin on both sides of it. Where
+    /// all is flat it is the point itself.
+    fn rim(&self, p: Vec3, along: Vec3, width: f32) -> [Vec3; 3] {
+        // Steps in each direction, and how many of them the brush covers.
+        const STEPS: usize = 15;
+        const COVER: usize = 6;
+        let step = 0.8 * width / COVER as f32;
+        let (at, out) = self.land(p, step);
+        let ahead = Spot { at, out, along }.ahead();
+        // Over the skin and square to the stroke, first one way and then the other.
+        let walk = |side: f32| {
+            let mut spot = (at, out);
+            let walked = (0..STEPS).map(move |_| {
+                let way = spot.1.cross(ahead).normalize_or_zero();
+                spot = self.land(spot.0 + way * side * step, step);
+                spot
+            });
+            walked.collect::<Vec<_>>()
+        };
+        let mut path = walk(-1.0);
+        path.reverse();
+        path.push((at, out));
+        path.extend(walk(1.0));
+
+        // How far the skin turns from each place to the next, where it is round.
+        let turn = |k: usize| {
+            let [a, b] = [path[k].1, path[k + 1].1];
+            b.cross(a).dot(ahead).atan2(a.dot(b)).max(0.0)
+        };
+        let turns: Vec<f32> = (0..2 * STEPS).map(turn).collect();
+        let place = |k: usize| k as f32 + 0.5 - STEPS as f32;
+        // What is turned near a place, and around where. A window that starts wide and
+        // closes in does not leap from one corner to the other as the rim gets thicker.
+        let around = |middle: f32, window: f32| {
+            let mut sum = [0.0; 2];
+            for (k, turn) in turns.iter().enumerate() {
+                let share = turn * fade((place(k) - middle) / (window * COVER as f32));
+                sum[0] += share;
+                sum[1] += share * place(k);
+            }
+            sum
+        };
+        let mut middle = 0.0;
+        for window in [2.2, 1.6, 1.6, 1.2] {
+            let [turned, sum] = around(middle, window);
+            middle = if turned > 0.0 { sum / turned } else { 0.0 };
+        }
+        // Hardly a rim.
+        let sure = 1.0 - fade(((around(middle, 1.0)[0] - 0.1) / 0.4).max(0.0));
+        let limit = (STEPS - COVER) as f32;
+        let middle = (middle * sure).clamp(-limit, limit) + STEPS as f32;
+        [0.0, -(COVER as f32), COVER as f32].map(|offset| {
+            let k = middle + offset;
+            let i = (k as usize).min(2 * STEPS - 1);
+            path[i].0.lerp(path[i + 1].0, k - i as f32)
+        })
     }
 
     /// How far a cut this way opens up, from 0 along the limb to 1 across it.
@@ -537,6 +684,7 @@ impl Clay {
                 pull,
                 run: 0.0,
                 gape: 0.0,
+                flanks: [(spot.at, spot.out); 2],
             });
         }
     }
@@ -569,6 +717,7 @@ impl Clay {
             Brush::Clay => self.work(dab, !is_broad),
             // A line is much narrower than the brush.
             Brush::Crease | Brush::Scar => self.work(dab, width < 4.0 * BROAD * self.voxel),
+            Brush::Edge => self.work(dab, width < 2.0 * BROAD * self.voxel),
             Brush::Folds => self.work(dab, width < BROAD_FOLDS * self.voxel),
             Brush::Smooth => {
                 self.work(dab, true);
@@ -606,6 +755,14 @@ impl Clay {
         };
         // Where there is nothing, and nothing gets there, nothing changes.
         let matters = |at: &[i32; 3]| {
+            if dab.brush == Brush::Edge {
+                let middle = corner(*at) + 0.5 * brick;
+                let distance = self.rough_base(middle) - self.lookup(middle, false);
+                let wanted = dab.keen(middle, distance);
+                // Half the diagonal, and some more because clay can be steep.
+                let far = KEEN * dab.width + 2.0 * 0.87 * brick;
+                return distance.min(wanted) < far && distance.max(wanted) > -far;
+            }
             reach.is_none_or(|reach| self.has_clay(corner(*at), brick, reach, fine))
         };
         let bricks: Vec<_> = bricks.into_iter().filter(matters).collect();
@@ -624,7 +781,7 @@ impl Clay {
         let results = spread(&pages, |(at, page)| {
             let evened;
             let base = if fine {
-                let needs = matches!(dab.brush, Brush::Clay | Brush::Folds);
+                let needs = matches!(dab.brush, Brush::Clay | Brush::Folds | Brush::Edge);
                 evened = needs.then(|| this.even_base(*at));
                 evened.as_deref()
             } else {
@@ -743,6 +900,23 @@ impl Clay {
                     // Not based on what was here, or rounding would grow into seams.
                     self.lookup(source, false) - self.sample(q, !fine, false) + drawn - cut * weight
                 }
+                Brush::Edge => {
+                    let [side, ahead] = [across, along].map(|way| from.dot(way));
+                    let weight = 0.5
+                        * fade(((side.abs() - 0.45) / 0.4).max(0.0))
+                        * fade(ahead / 0.6)
+                        * fade(((up.abs() - 0.45) / 0.4).max(0.0));
+                    let base = base.map_or_else(|| self.mold.bare_skin(q), |base| base[i]);
+                    if weight <= 0.0 {
+                        continue;
+                    }
+                    let distance = base - before - self.sample(q, !fine, false);
+                    let wanted = dab.keen(q, distance);
+                    // Where both are far out or deep inside nothing has to change.
+                    let far = distance.min(wanted).max(-distance.max(wanted));
+                    let near = fade(((far / width - 0.05) / (KEEN - 0.05)).max(0.0));
+                    before + (distance - wanted) * weight * near
+                }
                 Brush::Scar => {
                     let depth = fade(((up.abs() - 0.2) / 0.4).max(0.0));
                     let weight = fade(away.sqrt()) * depth * strength.abs() / OVERLAP;
@@ -842,9 +1016,11 @@ impl Clay {
         let high = (from + reach).to_array().map(|x| x.floor() as i32);
         // Only moving reaches further out or in than this.
         let thick = 0.6 * reach + 0.87;
-        let is_flat = dab.brush != Brush::Move;
+        let is_flat = !matches!(dab.brush, Brush::Move | Brush::Edge);
         let is_line = dab.brush == Brush::Crease;
-        let across = out.cross(dab.spot.ahead());
+        let is_edge = dab.brush == Brush::Edge;
+        let ahead = dab.spot.ahead();
+        let across = out.cross(ahead);
         let mut bricks = Vec::new();
         for z in low[2].max(0)..=high[2].min(last[2]) {
             for y in low[1].max(0)..=high[1].min(last[1]) {
@@ -853,6 +1029,7 @@ impl Clay {
                     let nearest = from.clamp(corner, corner + 1.0) - from;
                     let middle = corner + 0.5 - from;
                     let is_off = is_flat && middle.dot(out).abs() > thick
+                        || is_edge && middle.dot(ahead).abs() > 0.6 * reach + 0.87
                         || is_line && middle.dot(across).abs() > LINE * reach + 0.87;
                     if nearest.length() < reach && !is_off {
                         bricks.push([x, y, z]);
