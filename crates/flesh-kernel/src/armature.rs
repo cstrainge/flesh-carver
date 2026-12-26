@@ -184,6 +184,9 @@ pub enum Follow {
 pub struct Pose {
     /// Indexed by joint. Joints past the end are at rest.
     joints: Vec<(Quat, f32)>,
+    /// How far the jaws of heads and the lids of eyes are open, by name. The rest are as
+    /// they are at rest.
+    openings: Vec<(Arc<str>, f32)>,
     pub(crate) rhythm: Rhythm,
 }
 
@@ -211,6 +214,29 @@ impl Pose {
     /// How a joint is turned, relative to rest.
     pub fn rotation(&self, joint: JointId) -> Quat {
         self.at(joint.0).0
+    }
+
+    /// Opens the jaw of a head, in radians, or the lids of an eye, from 0 to 1. `None` puts
+    /// them back to rest.
+    pub fn open(&mut self, name: &str, to: Option<f32>) -> &mut Self {
+        self.openings.retain(|(other, _)| **other != *name);
+        if let Some(to) = to.filter(|to| to.is_finite()) {
+            self.openings.push((name.into(), to));
+        }
+        self
+    }
+
+    /// How far a jaw or an eye is open in this pose, if it is not at rest.
+    pub fn opening(&self, name: &str) -> Option<f32> {
+        let mut openings = self.openings.iter();
+        openings
+            .find(|(other, _)| **other == *name)
+            .map(|(_, to)| *to)
+    }
+
+    /// All jaws and eyes that are not at rest.
+    pub fn openings(&self) -> &[(Arc<str>, f32)] {
+        &self.openings
     }
 
     /// Lets the beats go for so many seconds from rest.
@@ -252,8 +278,10 @@ impl Pose {
     ) -> Self {
         let mut pose = Self {
             rhythm: self.rhythm.clone(),
+            openings: self.openings.clone(),
             ..Self::default()
         };
+        pose.openings.retain(|(name, _)| to.opens(name));
         for (index, turn) in self.joints.iter().enumerate().take(from.limbs.len() + 1) {
             let name = rename(from.name(JointId(index)));
             if let Some(joint) = name.and_then(|name| to.find(&name)) {
@@ -272,6 +300,13 @@ impl Pose {
 }
 
 impl Armature {
+    /// Whether there is a head with a mouth or an eye by this name.
+    pub fn opens(&self, name: &str) -> bool {
+        let mut heads = self.heads.iter();
+        heads.any(|head| *head.name == *name && head.mouth.is_some())
+            || self.eyes.iter().any(|eye| *eye.name == *name)
+    }
+
     pub const ROOT: JointId = JointId(0);
 
     pub fn new(name: impl Into<Arc<str>>, root: Joint) -> Self {
@@ -1658,13 +1693,13 @@ impl Armature {
         let heads = self.heads.iter().filter_map(|head| {
             let mut parts = field.parts().iter();
             let bone = parts.find(|part| part.name == head.home && !part.is_muscle)?;
-            head.placed(&bone.rest, &bone.posed)
+            head.placed(&bone.rest, &bone.posed, pose.opening(&head.name))
         });
         let heads = heads.collect();
         field.set_heads(heads);
         let eyes = self.eyes.iter().filter_map(|eye| {
             let ends = self.ends_of(&eye.home, eye.along, &field, &frames)?;
-            Some(eye.placed(&field, ends[0], ends[1]))
+            Some(eye.placed(&field, ends[0], ends[1], pose.opening(&eye.name)))
         });
         let eyes = eyes.collect();
         field.set_eyes(eyes);

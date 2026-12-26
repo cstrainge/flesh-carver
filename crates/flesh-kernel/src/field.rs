@@ -353,6 +353,7 @@ impl Field {
             && self.folds == mold.folds
             && self.webs.len() == mold.webs.len()
             && self.heads.len() == mold.heads.len()
+            && self.heads.iter().all(PosedHead::is_jaw_at_rest)
             && self.eyes.len() == mold.eyes.len()
             && self.plates.len() == mold.plates.len()
             && self

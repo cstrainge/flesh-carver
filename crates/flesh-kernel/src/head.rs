@@ -283,6 +283,10 @@ fn weights(t: f32) -> [f32; 4] {
 /// How far into a head the joint is that it hangs on, relative to its length.
 const JOINT: f32 = 0.16;
 
+/// Skin this close to a head goes with its jaw, and from the second on it does not at all.
+/// Relative to its length.
+const OWNED: [f32; 2] = [0.08, 0.25];
+
 /// A head that covers a bone, with its nose at the end of the bone.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Head {
@@ -314,11 +318,13 @@ impl Head {
         }
     }
 
-    /// Puts it on its bone. `None` if that has no length.
+    /// Puts it on its bone, with its jaw as far open as `open`, or else as it is at rest.
+    /// `None` if the bone has no length.
     pub(crate) fn placed(
         &self,
         rest: &TaperedCapsule,
         posed: &TaperedCapsule,
+        open: Option<f32>,
     ) -> Option<PosedHead> {
         let frame = |bone: &TaperedCapsule| {
             let [side, axis, front] = bone.frame();
@@ -337,6 +343,11 @@ impl Head {
         };
         let mouth = self.mouth.map(Mouth::limited);
         let mouth = mouth.filter(|mouth| mouth.corner < Mouth::NONE);
+        let rest_open = mouth.map_or(0.0, |mouth| mouth.open);
+        let mouth = mouth.map(|mouth| {
+            let open = open.unwrap_or(mouth.open);
+            Mouth { open, ..mouth }.limited()
+        });
         (rest.length() > 0.0 && posed.length() > 0.0).then(|| PosedHead {
             name: self.name.clone(),
             home: self.home.clone(),
@@ -345,6 +356,7 @@ impl Head {
             posed: place(posed, frame(posed) * frame(rest).inverse() * turn),
             softness: self.softness,
             mouth,
+            rest_open,
             teeth: mouth.map_or(Vec::new(), |mouth| mouth.grow_teeth(|q| self.map.height(q))),
         })
     }
@@ -390,6 +402,8 @@ pub struct PosedHead {
     /// See [`Head::softness`].
     pub softness: f32,
     pub mouth: Option<Mouth>,
+    /// How far the jaw is open at rest.
+    pub rest_open: f32,
     /// Those on the left. The right has the same.
     pub teeth: Vec<Tooth>,
 }
@@ -436,6 +450,43 @@ impl PosedHead {
         self.mouth.map_or(q, |mouth| mouth.shut(q))
     }
 
+    pub(crate) fn is_jaw_at_rest(&self) -> bool {
+        self.mouth.is_none_or(|mouth| mouth.open == self.rest_open)
+    }
+
+    /// Where a point near the skin would be if only the jaw were as it is at rest.
+    pub(crate) fn relaxed(&self, p: Vec3) -> Vec3 {
+        let Some(mouth) = self.mouth.filter(|_| !self.is_jaw_at_rest()) else {
+            return p;
+        };
+        let q = self.posed.inside(p);
+        let turn = mouth.relaxing(q, self.rest_open) * self.owns(mouth.shut(q));
+        let to = Mouth::turned(q, turn);
+        self.posed.origin + self.posed.turn * to * self.posed.length
+    }
+
+    /// How much of the skin around a place on the shut head goes with the head: not what
+    /// the jaw only happens to be near.
+    fn owns(&self, q: Vec3) -> f32 {
+        let t = ((self.map.height(q).abs() - OWNED[0]) / (OWNED[1] - OWNED[0])).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Turns a direction at a place on the resting body, given as it is in this pose, back
+    /// with the jaw.
+    pub(crate) fn relaxed_way(&self, p: Vec3, way: Vec3) -> Vec3 {
+        let Some(mouth) = self.mouth.filter(|_| !self.is_jaw_at_rest()) else {
+            return way;
+        };
+        let open = self.rest_open;
+        let q = self.rest.inside(p);
+        let resting = Mouth { open, ..mouth };
+        // Seen from the resting jaw, the other way around.
+        let turn = -resting.relaxing(q, mouth.open) * self.owns(resting.shut(q));
+        let turn = self.posed.turn * Quat::from_rotation_x(-turn) * self.posed.turn.inverse();
+        turn * way
+    }
+
     /// The furthest that a tooth can stick out of the skin, relative to the length of the
     /// head.
     pub fn overbite(&self) -> f32 {
@@ -465,15 +516,17 @@ impl PosedHead {
 
     /// Melts what is `flesh` away from `p` into the head.
     pub(crate) fn melt(&self, flesh: f32, p: Vec3) -> f32 {
-        self.melt_at(&self.posed, flesh, p)
+        self.melt_at(&self.posed, self.mouth, flesh, p)
     }
 
     /// The same with both at rest.
     pub(crate) fn melt_at_rest(&self, flesh: f32, p: Vec3) -> f32 {
-        self.melt_at(&self.rest, flesh, p)
+        let open = self.rest_open;
+        let mouth = self.mouth.map(|mouth| Mouth { open, ..mouth });
+        self.melt_at(&self.rest, mouth, flesh, p)
     }
 
-    fn melt_at(&self, place: &HeadPlace, flesh: f32, p: Vec3) -> f32 {
+    fn melt_at(&self, place: &HeadPlace, mouth: Option<Mouth>, flesh: f32, p: Vec3) -> f32 {
         let softness = self.softness * place.length;
         // Further away than this it does not reach past the flesh.
         let q = place.turn.inverse() * (p - place.origin);
@@ -482,12 +535,12 @@ impl PosedHead {
             return flesh;
         }
         let q = q / place.length;
-        let skin = self.map.height(self.shut(q));
+        let skin = self.map.height(mouth.map_or(q, |mouth| mouth.shut(q)));
         let head = skin * place.length;
         let near = (softness - (flesh - head).abs()).max(0.0);
         let melted = flesh.min(head) - near * near / (4.0 * softness);
         // The mouth goes through the bone inside the head too.
-        self.mouth.map_or(melted, |mouth| {
+        mouth.map_or(melted, |mouth| {
             mouth.carve(melted / place.length, mouth.hollow(q, skin)) * place.length
         })
     }

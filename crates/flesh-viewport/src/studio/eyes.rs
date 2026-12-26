@@ -132,6 +132,7 @@ impl Studio {
 
     /// Lets go of an eye, as one step to undo.
     pub fn eye_release(&mut self) {
+        self.face_release();
         let Some(grab) = self.eye_grab.take() else {
             return;
         };
@@ -254,12 +255,16 @@ impl Studio {
         };
         vec![
             dial("Size", eye.size, SIZES),
-            dial("Open", eye.open, [0.0, 1.0]),
+            dial("Open", self.opening(&eye.name), [0.0, 1.0]),
             dial("Angry", eye.tilt, [-0.8, 0.8]),
         ]
     }
 
     pub fn set_eye_dial(&mut self, index: usize, value: f32) {
+        let name = self.tuned_eye().map(|eye| eye.name.clone());
+        if let Some(name) = name.filter(|name| index == 1 && self.is_face_posed(name)) {
+            return self.turn_face(&name, value);
+        }
         self.tune_eye(|eye| match index {
             0 => eye.size = value,
             1 => eye.open = value,
@@ -370,6 +375,37 @@ mod tests {
         studio.eye_release();
         studio.set_pupil(Pupil::Slit);
         assert!(studio.armature.eyes().iter().all(|eye| eye.open == 0.3));
+
+        // Pose pulls the lids open and shut, on both sides.
+        let shape = text(&studio);
+        let eye = studio.flesh.eyes()[0].center;
+        let lid = |up: f32| {
+            let at = camera.locate(eye + Vec3::Y * up);
+            camera.ray(at[0], at[1])
+        };
+        assert!(studio.face_press(&camera, lid(0.0)));
+        studio.face_drag(camera.eye(), lid(0.1 * radius));
+        studio.face_release();
+        let lids = |studio: &Studio| -> Vec<f32> {
+            studio.flesh.eyes().iter().map(|eye| eye.open).collect()
+        };
+        let [a, b] = lids(&studio)[..] else {
+            panic!("an eye got lost");
+        };
+        assert!(a > 0.4 && a == b, "{a} {b}");
+        assert_eq!(text(&studio), shape);
+        studio.undo();
+        assert_eq!(lids(&studio), [0.3, 0.3]);
+        // They blink now and then.
+        assert!(studio.can_play());
+        let blinks = (0..100).map(|i| {
+            studio.play(0.0, 0.05 * i as f32);
+            lids(&studio)[0]
+        });
+        let blinks: Vec<_> = blinks.collect();
+        assert!(blinks.iter().any(|open| *open < 0.1));
+        assert!(blinks.iter().filter(|open| **open == 0.3).count() > 80);
+        studio.stop_playing();
 
         // It is all in the file.
         studio.save().unwrap();

@@ -150,9 +150,36 @@ impl Mouth {
         let back = (below - THROAT) / (std::f32::consts::PI - THROAT);
         // Between the lips all of it comes from the line, as far as there is cheek.
         let turn = (self.open * (1.0 - back.max(0.0))).min(below);
-        let from = Vec2::new(q.z, q.y) - Vec2::new(HINGE.y, HINGE.x);
-        let shut = Vec2::from_angle(turn).rotate(from) + Vec2::new(HINGE.y, HINGE.x);
-        Vec3::new(q.x, shut.y, shut.x)
+        Self::turned(q, turn)
+    }
+
+    /// How far to turn the skin at `q` back about the hinge to where it is with the jaw as
+    /// far open as `rest`.
+    pub(crate) fn relaxing(&self, q: Vec3, rest: f32) -> f32 {
+        let at = self.on_line(q);
+        let below = -at.y.atan2(at.x);
+        if below <= 0.0 {
+            return 0.0;
+        }
+        if below < self.open {
+            // Between the jaws, where the cheeks stretch.
+            return (self.open - rest) * below / self.open;
+        }
+        let throat = std::f32::consts::PI - THROAT;
+        let shut = below - self.open * (1.0 - ((below - THROAT) / throat).max(0.0));
+        let relaxed = if shut <= THROAT - rest {
+            shut + rest
+        } else {
+            (shut + rest * std::f32::consts::PI / throat) / (1.0 + rest / throat)
+        };
+        below - relaxed
+    }
+
+    /// Turns a point about the hinge, up from below for `angle` above zero.
+    pub(crate) fn turned(q: Vec3, angle: f32) -> Vec3 {
+        let hinge = Vec2::new(HINGE.y, HINGE.x);
+        let to = Vec2::from_angle(angle).rotate(Vec2::new(q.z, q.y) - hinge) + hinge;
+        Vec3::new(q.x, to.y, to.x)
     }
 
     /// How far the lips bend off the straight line.
@@ -184,9 +211,7 @@ impl Mouth {
 
     /// `q` as it is seen from the lower jaw when that is shut.
     pub(crate) fn on_jaw(&self, q: Vec3) -> Vec3 {
-        let from = Vec2::new(q.z, q.y) - Vec2::new(HINGE.y, HINGE.x);
-        let shut = Vec2::from_angle(self.open).rotate(from) + Vec2::new(HINGE.y, HINGE.x);
-        Vec3::new(q.x, shut.y, shut.x)
+        Self::turned(q, self.open)
     }
 
     /// The teeth on the left of both jaws of a shut head whose skin is `skin` away from a
