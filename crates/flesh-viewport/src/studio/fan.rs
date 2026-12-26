@@ -1259,6 +1259,7 @@ fn add(body: &mut Body, fan: &Fan, names: &FanNames) -> Option<()> {
             map: HeadMap::deer(),
             up: fan.heads?,
             softness: Head::SOFTNESS,
+            mouth: None,
         });
     }
     let Some(skin) = fan.skin else {

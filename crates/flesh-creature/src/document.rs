@@ -3,7 +3,8 @@ use crate::carving::CarveFile;
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
 use flesh_kernel::{
-    Armature, Beat, Bulge, Field, HeadMap, Hook, Plate, Root, Side, Strap, Tie, Vec3, twin_name,
+    Armature, Beat, Bulge, Field, HeadMap, Hook, Mouth, Plate, Root, Side, Strap, Tie, Vec3,
+    twin_name,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
@@ -669,6 +670,24 @@ impl Document {
         {
             self.set_tree(before);
             return false;
+        }
+        written && changed
+    }
+
+    /// Gives a head this mouth, as a move in a drag. Returns false if there is no such head,
+    /// or if the file keeps it from changing.
+    pub fn set_mouth(&mut self, head: &str, mouth: &Mouth) -> bool {
+        let written = self.set_lines("head", head, Some(mouth_lines(mouth)));
+        let armature = self.build().armature;
+        let now = armature.as_ref().and_then(|armature| {
+            let mut heads = armature.heads().iter();
+            heads.find(|now| *now.name == *head)?.mouth
+        });
+        let changed = now.is_some_and(|now| mouth_lines(&now) == mouth_lines(mouth));
+        if !(written && changed)
+            && let Some(before) = self.drag.as_ref().map(|drag| drag.before.clone())
+        {
+            self.set_tree(before);
         }
         written && changed
     }
@@ -1809,6 +1828,19 @@ fn indexes(list: &[usize]) -> String {
 fn corners(outline: &[Vec3]) -> String {
     let corners: Vec<_> = outline.iter().map(|corner| tuple(*corner)).collect();
     format!("[{}]", corners.join(", "))
+}
+
+/// A mouth as it is written in a head.
+fn mouth_lines(mouth: &Mouth) -> Vec<(&'static str, String)> {
+    vec![
+        ("mouth_line", to_nearest(mouth.line, 1e3)),
+        ("mouth_corner", to_nearest(mouth.corner, 1e3)),
+        ("mouth_open", to_nearest(mouth.open, 1e3)),
+        ("mouth_smile", to_nearest(mouth.smile, 1e2)),
+        ("teeth_count", mouth.teeth.to_string()),
+        ("teeth_length", to_nearest(mouth.long, 1e4)),
+        ("teeth_fangs", to_nearest(mouth.fangs, 1e2)),
+    ]
 }
 
 /// The pulls on a head, with a line for each step from the back to the nose.

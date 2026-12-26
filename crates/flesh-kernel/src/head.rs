@@ -2,7 +2,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use glam::{Quat, Vec3};
 
-use crate::{Distance, TaperedCapsule, capsule::square_front};
+use crate::{Distance, Mouth, TaperedCapsule, Tooth, capsule::square_front, mouth::RISE};
 
 /// Headroom on the slope, which is measured on the surface and not proven.
 const SLOPE_MARGIN: f32 = 1.05;
@@ -295,6 +295,7 @@ pub struct Head {
     pub up: Vec3,
     /// How broadly the neck melts into it, relative to how long it is.
     pub softness: f32,
+    pub mouth: Option<Mouth>,
 }
 
 impl Head {
@@ -306,6 +307,8 @@ impl Head {
             Some("up must be finite")
         } else if !(self.softness.is_finite() && self.softness > 0.0) {
             Some("softness must be positive")
+        } else if self.mouth.is_some_and(|mouth| !mouth.is_fine()) {
+            Some("the numbers of its mouth must be finite")
         } else {
             None
         }
@@ -332,6 +335,8 @@ impl Head {
                 length,
             }
         };
+        let mouth = self.mouth.map(Mouth::limited);
+        let mouth = mouth.filter(|mouth| mouth.corner < Mouth::NONE);
         (rest.length() > 0.0 && posed.length() > 0.0).then(|| PosedHead {
             name: self.name.clone(),
             home: self.home.clone(),
@@ -339,6 +344,8 @@ impl Head {
             rest: place(rest, turn),
             posed: place(posed, frame(posed) * frame(rest).inverse() * turn),
             softness: self.softness,
+            mouth,
+            teeth: mouth.map_or(Vec::new(), |mouth| mouth.grow_teeth(|q| self.map.height(q))),
         })
     }
 }
@@ -365,6 +372,12 @@ pub struct HeadPlace {
     pub length: f32,
 }
 
+impl HeadPlace {
+    fn inside(&self, p: Vec3) -> Vec3 {
+        self.turn.inverse() * (p - self.origin) / self.length
+    }
+}
+
 /// A head in a pose.
 #[derive(Clone, Debug)]
 pub struct PosedHead {
@@ -376,6 +389,9 @@ pub struct PosedHead {
     pub posed: HeadPlace,
     /// See [`Head::softness`].
     pub softness: f32,
+    pub mouth: Option<Mouth>,
+    /// Those on the left. The right has the same.
+    pub teeth: Vec<Tooth>,
 }
 
 impl PosedHead {
@@ -383,10 +399,16 @@ impl PosedHead {
         self.distance_at(&self.posed, p)
     }
 
+    /// Where a point is in the head's frame, relative to its length. There, the head goes
+    /// from 0 to 1 along z, with y up.
+    pub fn inside(&self, p: Vec3) -> Vec3 {
+        self.posed.inside(p)
+    }
+
     /// Where on the head a point is, in this pose.
     pub fn spot(&self, p: Vec3) -> HeadSpot {
         let place = &self.posed;
-        let q = place.turn.inverse() * (p - place.origin) / place.length;
+        let q = self.shut(place.inside(p));
         let flat = Vec3::new(q.x, q.y, 0.0);
         HeadSpot {
             along: q.z.clamp(0.0, 1.0),
@@ -397,11 +419,48 @@ impl PosedHead {
     }
 
     fn distance_at(&self, place: &HeadPlace, p: Vec3) -> Distance {
-        let q = place.turn.inverse() * (p - place.origin) / place.length;
+        let q = place.inside(p);
+        let skin = self.map.height(self.shut(q));
+        let value = match self.mouth {
+            Some(mouth) => mouth.carve(skin, mouth.hollow(q, skin)),
+            None => skin,
+        };
         Distance {
-            value: self.map.height(q) * place.length,
-            slope: self.map.slope,
+            value: value * place.length,
+            slope: self.slope(),
         }
+    }
+
+    /// Where the skin at `q` is with the mouth shut.
+    fn shut(&self, q: Vec3) -> Vec3 {
+        self.mouth.map_or(q, |mouth| mouth.shut(q))
+    }
+
+    /// The furthest that a tooth can stick out of the skin, relative to the length of the
+    /// head.
+    pub fn overbite(&self) -> f32 {
+        let long = self
+            .teeth
+            .iter()
+            .map(|tooth| tooth.root.distance(tooth.tip));
+        long.fold(0.0, f32::max)
+    }
+
+    /// Distance to the nearest tooth.
+    pub(crate) fn bite(&self, p: Vec3) -> f32 {
+        let Some(mouth) = self.mouth.filter(|_| !self.teeth.is_empty()) else {
+            return f32::INFINITY;
+        };
+        let q = self.posed.inside(p);
+        let on_jaw = mouth.on_jaw(q);
+        let away = |tooth: &Tooth| tooth.distance(if tooth.is_lower { on_jaw } else { q });
+        let nearest = self.teeth.iter().map(away).fold(f32::INFINITY, f32::min);
+        nearest * self.posed.length
+    }
+
+    /// See [`HeadMap::reach`]. An open jaw goes further.
+    pub fn reach(&self) -> f32 {
+        self.map.reach + self.mouth.map_or(0.0, |mouth| mouth.swing()) + self.overbite()
     }
 
     /// Melts what is `flesh` away from `p` into the head.
@@ -419,17 +478,27 @@ impl PosedHead {
         // Further away than this it does not reach past the flesh.
         let q = place.turn.inverse() * (p - place.origin);
         let core = Vec3::Z * q.z.clamp(CORE[0] * place.length, CORE[1] * place.length);
-        if q.distance(core) - self.map.reach * place.length >= flesh + softness {
+        if q.distance(core) - self.reach() * place.length >= flesh + softness {
             return flesh;
         }
-        let head = self.distance_at(place, p).value;
+        let q = q / place.length;
+        let skin = self.map.height(self.shut(q));
+        let head = skin * place.length;
         let near = (softness - (flesh - head).abs()).max(0.0);
-        flesh.min(head) - near * near / (4.0 * softness)
+        let melted = flesh.min(head) - near * near / (4.0 * softness);
+        // The mouth goes through the bone inside the head too.
+        self.mouth.map_or(melted, |mouth| {
+            mouth.carve(melted / place.length, mouth.hollow(q, skin)) * place.length
+        })
     }
 
     /// The most that its distance changes per unit travelled.
     pub fn slope(&self) -> f32 {
-        self.map.slope
+        self.mouth.map_or(self.map.slope, |mouth| {
+            // Where the mouth gets higher, that goes by the distance to the skin.
+            let slope = self.map.slope * mouth.stretch();
+            slope.max(1.0 + 1.1 * RISE * slope)
+        })
     }
 
     /// Center and radius of a sphere around the whole head.
@@ -440,6 +509,6 @@ impl PosedHead {
     fn sphere(&self, place: &HeadPlace) -> (Vec3, f32) {
         let middle = place.origin + place.turn * Vec3::Z * (0.5 * place.length);
         let half = 0.5 * (CORE[1] - CORE[0]);
-        (middle, (half + self.map.reach) * place.length)
+        (middle, (half + self.reach()) * place.length)
     }
 }

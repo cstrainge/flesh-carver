@@ -1197,9 +1197,17 @@ mod tests {
         studio.release_shape();
         let shape = studio.armature.heads()[0].map.pulls().to_vec();
         assert!(shape.iter().any(|pull| *pull > 0.1));
+        // And its mouth.
+        let lip = camera.locate(Vec3::new(0.0, -0.02, 0.33));
+        assert!(studio.jaw_press(&camera, camera.ray(lip[0], lip[1])));
+        studio.jaw_release();
+        let mouth = studio.armature.heads()[0].mouth;
+        assert!(mouth.is_some());
         pull_fan(&mut studio, &camera, camera.locate(there), [0.0, 0.1]);
         assert_eq!(studio.armature.heads().len(), 1);
         assert_eq!(studio.armature.heads()[0].map.pulls(), shape);
+        assert_eq!(studio.armature.heads()[0].mouth, mouth);
+        studio.undo();
         studio.undo();
         studio.undo();
 

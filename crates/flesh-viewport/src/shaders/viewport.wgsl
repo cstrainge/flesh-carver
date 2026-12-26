@@ -40,6 +40,7 @@ const SCAR = vec3f(0.19, 0.045, 0.040);
 const WOUND = vec3f(0.10, 0.002, 0.004);
 
 // Skin torn open just now.
+const GUM = vec3f(0.115, 0.010, 0.017);
 const RAW = vec3f(0.27, 0.012, 0.012);
 // Old bone, and bone with blood rubbed into it.
 const PLATE = vec3f(0.27, 0.21, 0.135);
@@ -232,7 +233,10 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     let healed = smoothstep(0.05, 1.0, scar.swelling);
     
     let cut = smoothstep(0.25, 0.75, scar.wound);
-    let tissue = mix(mix(mix(OXBLOOD, RAW, layers.raw), SCAR, healed), WOUND, cut);
+    // Wet and dark, down into the throat.
+    let inside = 1.0 - smoothstep(0.001, 0.011, mouth_near(p));
+    let bare_tissue = mix(mix(OXBLOOD, RAW, layers.raw), GUM, inside);
+    let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, 1e6);
         if eyed.ball < layers.skin && eyed.ball <= layers.hard {
@@ -248,7 +252,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     var color = mix(tissue * mix(1.0, 0.6, cut), plate, bare) * (direct + sky);
 
     let halfway = normalize(key - ray);
-    let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * mix(0.16, 0.5, max(healed * 0.6, max(cut, 1.6 * layers.raw)) * (1.0 - bare));
+    let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * mix(0.16, 0.5, max(healed * 0.6, max(cut, max(inside, 1.6 * layers.raw))) * (1.0 - bare));
     color += BONE * gloss * shadow * max(facing, 0.0);
 
     let rim = pow(clamp(1.0 - dot(n, -ray), 0.0, 1.0), 3.5);

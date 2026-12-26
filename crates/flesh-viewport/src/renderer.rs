@@ -354,11 +354,13 @@ pub fn web_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
 /// The heads and eyes of a [`Field`], laid out for the shader.
 pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     /// The same as `HEAD_SIZE` in `field.wgsl`.
-    const SIZE: usize = 20;
+    const SIZE: usize = 28;
     let heads = field.heads();
+    const TOOTH: usize = 8;
     const START: usize = 3;
     let maps = START + heads.len() * SIZE;
-    let eyes = maps + heads.len() * HeadMap::ROWS * HeadMap::SPOKES;
+    let mut teeth = maps + heads.len() * HeadMap::ROWS * HeadMap::SPOKES;
+    let eyes = teeth + heads.iter().map(|head| head.teeth.len()).sum::<usize>() * TOOTH;
     let counts = [heads.len(), field.eyes().len(), eyes];
     let mut numbers = counts.map(|count| count as f32).to_vec();
     for (i, head) in heads.iter().enumerate() {
@@ -371,14 +373,26 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
         numbers.extend([
             head.softness * place.length,
             head.slope(),
-            head.map.reach() * place.length,
+            head.reach() * place.length,
         ]);
         numbers.extend(head.map.ends());
         numbers.push((maps + i * HeadMap::ROWS * HeadMap::SPOKES) as f32);
+        if let Some(mouth) = head.mouth {
+            numbers.extend([1.0, mouth.line, mouth.corner, mouth.open, mouth.smile]);
+            numbers.extend([teeth, head.teeth.len()].map(|n| n as f32));
+            numbers.push(head.overbite());
+            teeth += head.teeth.len() * TOOTH;
+        }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
     }
     for head in heads {
         numbers.extend(head.map.radii());
+    }
+    for tooth in heads.iter().flat_map(|head| &head.teeth) {
+        numbers.extend(tooth.root.to_array());
+        numbers.push(tooth.radius);
+        numbers.extend(tooth.tip.to_array());
+        numbers.push(f32::from(tooth.is_lower));
     }
     for eye in field.eyes() {
         numbers.extend(eye.center.to_array());
