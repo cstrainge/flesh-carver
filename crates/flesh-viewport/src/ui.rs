@@ -935,7 +935,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 let hint = "Click the skin to open an eye. Drag one to move it.";
                 ui.label(RichText::new(hint).color(DIM));
             } else if desk.draws_eyes {
-                ui.separator();
+                ui.end_row();
                 for (pupil, label) in [
                     (Pupil::Round, "Round"),
                     (Pupil::Slit, "Slit"),
