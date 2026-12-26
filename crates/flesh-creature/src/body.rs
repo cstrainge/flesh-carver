@@ -511,7 +511,7 @@ fn head(
     };
     let up = up.ok_or_else(|| fail("needs its `up` written like `(0, 1, 0)`"))?;
     let softness = match properties.get("softness").map(Value::number) {
-        None => 0.12,
+        None => Head::SOFTNESS,
         Some(Some(softness)) => (softness as f32).clamp(0.01, 0.5),
         Some(None) => return Err(fail("needs a number for `softness`")),
     };

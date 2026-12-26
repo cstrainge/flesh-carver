@@ -1005,6 +1005,7 @@ fn fan(side: f32) -> Fan {
             thickness: 0.003,
             hollow: 0.25,
         }),
+        heads: None,
     }
 }
 

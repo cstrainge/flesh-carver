@@ -186,8 +186,8 @@ impl Tool {
                 },
             },
             Self::Fan => Card {
-                label: "Hand, fin",
-                hint: "Drag out of the body for a whole hand, or a fin. Scroll while you pull \
+                label: "Hand, head",
+                hint: "Drag out of the body for a whole hand, a fin or a head. Scroll while you pull \
                        for more or fewer bones. Then pull one bone aside for a thumb, or the \
                        skin out for more web.",
                 icon: Icon {

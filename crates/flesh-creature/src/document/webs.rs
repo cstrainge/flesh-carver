@@ -16,6 +16,8 @@ pub struct Fan {
     pub softness: f32,
     /// What is between each limb and the next.
     pub skin: Option<FanSkin>,
+    /// Which way up the head on each limb is, if they have heads.
+    pub heads: Option<Vec3>,
 }
 
 /// One limb of a [`Fan`].
@@ -78,6 +80,8 @@ pub struct FanSkin {
 pub struct FanNames {
     pub rays: Vec<String>,
     pub webs: Vec<String>,
+    /// The head on each limb, if they have heads.
+    pub heads: Vec<String>,
 }
 
 impl Document {
@@ -107,7 +111,12 @@ impl Document {
             });
             let skin = body.armature.iter().flat_map(Armature::webs);
             let skin = skin.filter(|web| names.webs.iter().any(|name| **name == *web.name));
-            landed && intact && skin.count() == names.webs.len()
+            let heads = body.armature.iter().flat_map(Armature::heads);
+            let heads = heads.filter(|head| names.heads.iter().any(|name| **name == *head.name));
+            landed
+                && intact
+                && skin.count() == names.webs.len()
+                && heads.count() == names.heads.len()
         });
         if !is_there {
             self.set_tree(drag.before.clone());
@@ -118,11 +127,14 @@ impl Document {
 
     fn try_fan(&mut self, fan: &Fan, side: FanSide<'_>, old: &FanNames) -> Option<FanNames> {
         let view = creatures(self.tree()).find(|c| c.name() == Some(&self.name))?;
-        let is_old = |name: &str| old.rays.iter().chain(&old.webs).any(|old| old == name);
+        let is_old = |name: &str| {
+            let mut old = old.rays.iter().chain(&old.webs).chain(&old.heads);
+            old.any(|old| old == name)
+        };
         let blocks = view.primitives();
         let blocks = blocks.filter(|block| block.name().is_some_and(is_old));
         let edits: Vec<_> = blocks.map(|block| Edit::remove(block.node())).collect();
-        if edits.len() != old.rays.len() + old.webs.len() {
+        if edits.len() != old.rays.len() + old.webs.len() + old.heads.len() {
             // Some of it is inherited.
             return None;
         }
@@ -143,6 +155,20 @@ impl Document {
             let lines = self.limb_lines(&ray.from, toward, &ray.points, fan.softness)?;
             self.add_block("bone", &name, &lines)?;
             names.rays.push(name);
+        }
+        for i in 0..fan.heads.map_or(0, |_| count) {
+            let called = side.call(i, count, &names.heads, &twins.heads)?;
+            let name = self.fresh_name("head", called)?;
+            let mut lines = vec![(
+                "parent",
+                format!("{}.points[{}]", names.rays[i], fan.rays[i].points.len() - 1),
+            )];
+            // The file leaves out what goes without saying.
+            if let Some(up) = fan.heads.filter(|up| *up != Vec3::Y) {
+                lines.push(("up", tuple(up)));
+            }
+            self.add_block("head", &name, &lines)?;
+            names.heads.push(name);
         }
         let Some(skin) = fan.skin else {
             return Some(names);

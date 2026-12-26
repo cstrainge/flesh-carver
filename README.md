@@ -56,12 +56,15 @@ creature, and any part of it will do: you do not have to hit a joint.
   their place on the skin.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
-- **Hand, fin** pulls out a whole hand, paw, hoof, fin or wing in one drag. They are all
+- **Hand, head** pulls out a whole hand, paw, hoof, fin or wing in one drag. They are all
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
   the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.
   Then pull a finger aside to make it a thumb, or pull the skin out toward the tips. The
   sliders change the last one, or the one you click. After that its bones are limbs like any
   others.
+  *Head* pulls a head out of a neck, with its nose at the pointer. It is one skin,
+  measured on the skull of a deer, and every head starts from that so far. Pull the snout
+  to aim it.
 - **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on
   the body. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
@@ -165,7 +168,7 @@ Everything has a button. These are quicker:
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S` | Pick Hand and fin, Cut, Fuse or Sculpt |
+| `H`, `X`, `F`, `S` | Pick Hand and head, Cut, Fuse or Sculpt |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
