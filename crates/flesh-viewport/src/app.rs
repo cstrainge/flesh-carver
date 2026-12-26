@@ -811,9 +811,14 @@ impl App {
     }
 
     fn dialog(&self) -> rfd::AsyncFileDialog {
+        self.bare_dialog().add_filter("Creatures", &["flesh"])
+    }
+
+    /// A dialog that starts where the creature is.
+    fn bare_dialog(&self) -> rfd::AsyncFileDialog {
         let folder = self.path.as_ref().and_then(|path| path.parent());
         let folder = folder.map_or_else(shelf::shelf, |folder| folder.to_owned());
-        let mut dialog = rfd::AsyncFileDialog::new().add_filter("Creatures", &["flesh"]);
+        let mut dialog = rfd::AsyncFileDialog::new();
         if folder.is_dir() {
             dialog = dialog.set_directory(folder);
         }
@@ -886,14 +891,11 @@ impl App {
     }
 
     fn ask_where_to_export(&mut self) {
-        let dialog = rfd::AsyncFileDialog::new()
+        let dialog = self
+            .bare_dialog()
             .add_filter("FBX, with bones", &["fbx"])
             .add_filter("OBJ, only the quads", &["obj"])
             .set_file_name(format!("{}.fbx", self.name()));
-        let dialog = match &self.screen {
-            Some(screen) => dialog.set_parent(&*screen.window),
-            None => dialog,
-        };
         self.wait_for(dialog.save_file(), Picked::Export);
     }
 

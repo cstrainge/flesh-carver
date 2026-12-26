@@ -1,7 +1,7 @@
 use std::{collections::HashMap, io::Cursor};
 
-use flesh_kernel::{Armature, Bone, Joint, JointId, Vec3};
-use flesh_mesh::{Model, write_fbx, write_obj};
+use flesh_kernel::{Armature, Bone, Joint, JointId, Plate, Vec3};
+use flesh_mesh::{Model, Surface, write_fbx, write_obj};
 
 /// A body with two arms, one of which ends in two claws.
 fn creature() -> Armature {
@@ -67,6 +67,137 @@ fn every_version_is_closed_and_all_quads_face_out() {
         assert!(poles < 40, "{poles} poles in version {version}");
         for p in &mesh.points {
             assert!(field.whole_skin(*p).abs() < 1e-3);
+        }
+    }
+}
+
+/// A body with the same thin feeler on both sides, and two thick fingers on each that
+/// press together.
+fn mirrored() -> Armature {
+    let joint = |x, y, z, radius| Joint::new(Vec3::new(x, y, z), radius, 0.02);
+    let mut body = Armature::new("hips", joint(0.0, 0.0, 0.0, 0.12));
+    let mut grow =
+        |from: JointId, name: String, joint| body.grow(from, name, joint, Bone::default());
+    let chest = grow(Armature::ROOT, "chest".into(), joint(0.0, 0.5, 0.0, 0.14));
+    for (side, x) in [("left", 1.0), ("right", -1.0)] {
+        let tip = joint(0.2 * x, 0.95, 0.1, 0.004);
+        grow(chest, format!("feeler_{side}"), tip);
+        let hand = joint(0.5 * x, 0.35, 0.0, 0.05);
+        let hand = grow(chest, format!("hand_{side}"), hand);
+        for (finger, z) in [("front", 0.045), ("back", -0.045)] {
+            let finger = format!("{finger}_{side}");
+            grow(hand, finger, joint(0.7 * x, 0.2, z, 0.04));
+        }
+    }
+    body
+}
+
+#[test]
+fn both_sides_have_the_same_quads() {
+    let armature = mirrored();
+    let model = Model::new("creature", &armature, &armature.compile().unwrap()).unwrap();
+    for shape in &model.pieces[0].versions {
+        let key = |p: Vec3| p.to_array().map(|v| (v * 1e5).round() as i32);
+        let points = &shape.mesh.points;
+        let places: HashMap<_, _> = (0..).zip(points).map(|(i, p)| (key(*p), i)).collect();
+        let twin = |i: u32| {
+            let p = points[i as usize];
+            places[&key(Vec3::new(-p.x, p.y, p.z))]
+        };
+        let sorted = |mut quad: [u32; 4]| {
+            quad.sort_unstable();
+            quad
+        };
+        let quads: std::collections::HashSet<_> =
+            shape.mesh.quads.iter().map(|quad| sorted(*quad)).collect();
+        for quad in &shape.mesh.quads {
+            assert!(quads.contains(&sorted(quad.map(twin))));
+        }
+    }
+}
+
+#[test]
+fn feelers_are_not_lost() {
+    let armature = mirrored();
+    let model = Model::new("creature", &armature, &armature.compile().unwrap()).unwrap();
+    for shape in &model.pieces[0].versions {
+        let top = shape.mesh.points.iter().map(|p| p.y).fold(0.0, f32::max);
+        assert!(top > 0.93, "ends at {top}");
+    }
+}
+
+#[test]
+fn a_head_stays_on_however_small_its_teeth_are() {
+    let joint = |x, y, z, radius| Joint::new(Vec3::new(x, y, z), radius, 0.02);
+    let mut body = Armature::new("hips", joint(0.0, 0.0, 0.0, 0.15));
+    let mut grow =
+        |from: JointId, name: String, joint| body.grow(from, name, joint, Bone::default());
+    let back = grow(Armature::ROOT, "tail".into(), joint(0.0, 0.0, -1.2, 0.05));
+    grow(back, "end".into(), joint(0.0, 0.1, -1.6, 0.03));
+    let neck = grow(Armature::ROOT, "neck".into(), joint(0.0, 0.5, 0.2, 0.06));
+    let head = grow(neck, "head".into(), joint(0.0, 0.55, 0.35, 0.05));
+    for i in 0..3 {
+        for (side, x) in [("left", 1.0), ("right", -1.0)] {
+            let tooth = joint(0.03 * x, 0.46, 0.31 + 0.03 * i as f32, 0.004);
+            grow(head, format!("tooth{i}_{side}"), tooth);
+        }
+    }
+    let field = body.compile().unwrap();
+    let model = Model::new("creature", &body, &field).unwrap();
+    for shape in &model.pieces[0].versions {
+        let points = shape.mesh.points.iter();
+        let nearest = points.map(|p| p.distance(Vec3::new(0.0, 0.55, 0.40)));
+        let nearest = nearest.fold(1.0, f32::min);
+        assert!(nearest < 0.05, "the head is {nearest} m away");
+    }
+}
+
+#[test]
+fn plates_keep_their_shape_even_around_a_hole() {
+    let mut armature = creature();
+    let flesh = armature.compile().unwrap();
+    let ring = |far: f32| -> Vec<Vec3> {
+        let around = (0..24).map(|i| (i as f32 * std::f32::consts::TAU / 24.0).sin_cos());
+        around
+            .map(|(sin, cos)| {
+                Surface::skin(&flesh).settle(Vec3::new(far * cos, 0.25 + 1.4 * far * sin, 0.2))
+            })
+            .collect()
+    };
+    let mut plate = Plate::drawn("shell", &flesh, &ring(0.08)).unwrap();
+    plate.dome = 0.5;
+    let mut holed = plate.clone();
+    holed.name = "holed".into();
+    let hole = Plate::drawn("hole", &flesh, &ring(0.03)).unwrap();
+    holed.holes = vec![holed.outline.len()];
+    holed.outline.extend(hole.outline);
+    armature.add_plate(plate);
+    armature.add_plate(holed);
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    assert_eq!(model.notices, [""; 0]);
+    for (name, round) in [("shell", 2), ("holed", 0)] {
+        let piece = model.pieces.iter().find(|piece| piece.name == name);
+        let plate = field.plates().iter().find(|p| &*p.name == name).unwrap();
+        for shape in &piece.unwrap().versions {
+            let mesh = &shape.mesh;
+            for p in &mesh.points {
+                assert!(plate.distance(*p).abs() < 0.1 * plate.thickness);
+            }
+            let mut sides = HashMap::new();
+            for quad in &mesh.quads {
+                for k in 0..4 {
+                    *sides.entry((quad[k], quad[(k + 1) % 4])).or_insert(0) += 1;
+                }
+                let [a, b, c, d] = quad.map(|i| mesh.points[i as usize]);
+                let out: Vec3 = quad.iter().map(|i| shape.normals[*i as usize]).sum();
+                assert!((c - a).cross(d - b).dot(out) > 0.0, "a folded quad at {a}");
+            }
+            for ((a, b), count) in &sides {
+                assert_eq!((*count, sides.get(&(*b, *a))), (1, Some(&1)));
+            }
+            let count = mesh.points.len() + mesh.quads.len();
+            assert_eq!(count - sides.len() / 2, round);
         }
     }
 }

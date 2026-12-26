@@ -2,49 +2,204 @@ use flesh_kernel::{Field, PosedPlate, Vec3};
 
 /// What is turned into a mesh.
 #[derive(Clone, Copy)]
-pub enum Surface<'a> {
-    /// The skin of a creature, without its plates and scars.
+pub struct Surface<'a> {
+    of: Of<'a>,
+    /// Bones are at least this thick.
+    least: f32,
+    /// How much thicker everything is.
+    swell: f32,
+    middle: Option<f32>,
+}
+
+#[derive(Clone, Copy)]
+enum Of<'a> {
     Skin(&'a Field),
-    /// One plate or rod.
     Plate(&'a PosedPlate),
 }
 
-impl Surface<'_> {
+/// How far the two sides of a mirrored creature may differ, relative to its size.
+const LOPSIDED: f32 = 1.5e-3;
+
+impl<'a> Surface<'a> {
+    /// The skin of a creature, without its plates and scars.
+    pub fn skin(field: &'a Field) -> Self {
+        Self::new(Of::Skin(field), field.parts()[0].posed.start().x)
+    }
+
+    /// One plate or rod of a creature.
+    pub fn plate(plate: &'a PosedPlate, field: &Field) -> Self {
+        Self::new(Of::Plate(plate), field.parts()[0].posed.start().x)
+    }
+
+    fn new(of: Of<'a>, middle: f32) -> Self {
+        let mut surface = Self {
+            of,
+            least: 0.0,
+            swell: 0.0,
+            middle: None,
+        };
+        if surface.is_mirrored(middle) {
+            surface.middle = Some(middle);
+        }
+        surface
+    }
+
+    /// Whether both sides of a plane across x are the same.
+    fn is_mirrored(self, middle: f32) -> bool {
+        let (center, size) = self.bounds();
+        let far = LOPSIDED * size;
+        if (center.x - middle).abs() > far {
+            return false;
+        }
+        let around = |(p, r): (Vec3, f32)| {
+            let ways = [
+                Vec3::X,
+                -Vec3::X,
+                Vec3::Y,
+                -Vec3::Y,
+                Vec3::Z,
+                -Vec3::Z,
+                Vec3::ONE.normalize(),
+                -Vec3::ONE.normalize(),
+            ];
+            ways.map(|way| p + way * r)
+        };
+        let mut places = self.places();
+        places.extend([0.25, 0.5, 0.75, 1.0].map(|part| (center, part * size)));
+        places.into_iter().flat_map(around).all(|p| {
+            let twin = Vec3::new(2.0 * middle - p.x, p.y, p.z);
+            (self.distance(p) - self.distance(twin)).abs() < far
+        })
+    }
+
+    /// Where the middle of the creature is along x, if this is the same on both sides.
+    pub(crate) fn middle(self) -> Option<f32> {
+        self.middle
+    }
+
+    /// The same with bones thinner than this made thicker, so that a coarse look cannot
+    /// miss them.
+    pub(crate) fn thickened(self, least: f32) -> Self {
+        Self { least, ..self }
+    }
+
+    /// The same with everything this much thicker, which closes small gaps.
+    pub(crate) fn swollen(self, swell: f32) -> Self {
+        Self { swell, ..self }
+    }
+
     pub fn distance(self, p: Vec3) -> f32 {
-        match self {
-            Self::Skin(field) => field.whole_skin(p),
-            Self::Plate(plate) => plate.distance(p),
+        let away = self.own_distance(p) - self.swell;
+        if self.least == 0.0 {
+            return away;
+        }
+        let thin = self.parts().iter().filter(|part| {
+            let [a, b] = part.posed.radii();
+            !part.is_muscle && a.min(b) < self.least
+        });
+        thin.fold(away, |away, part| {
+            let bone = part.posed;
+            let way = bone.end() - bone.start();
+            let t = (p - bone.start()).dot(way) / way.length_squared().max(1e-12);
+            let t = t.clamp(0.0, 1.0);
+            let [a, b] = bone.radii();
+            if a + (b - a) * t < self.least {
+                away.min(p.distance(bone.start() + way * t) - self.least)
+            } else {
+                away
+            }
+        })
+    }
+
+    fn own_distance(self, p: Vec3) -> f32 {
+        match self.of {
+            Of::Skin(field) => field.whole_skin(p),
+            Of::Plate(plate) => plate.distance(p),
         }
     }
 
-    /// How far it surely is to the surface, inside or outside.
-    pub(crate) fn clearance(self, p: Vec3) -> f32 {
-        let slope = match self {
-            Self::Skin(field) => field.distance(p).slope,
-            Self::Plate(plate) => plate.slope(),
+    /// The bones, if it is the skin.
+    pub(crate) fn parts(self) -> &'a [flesh_kernel::Part] {
+        match self.of {
+            Of::Skin(field) => field.parts(),
+            Of::Plate(_) => &[],
+        }
+    }
+
+    pub(crate) fn as_plate(self) -> Option<&'a PosedPlate> {
+        match self.of {
+            Of::Skin(_) => None,
+            Of::Plate(plate) => Some(plate),
+        }
+    }
+
+    /// Points in the middle of it, with how thick it is there.
+    pub(crate) fn places(self) -> Vec<(Vec3, f32)> {
+        match self.of {
+            Of::Skin(field) => {
+                let bones = field.parts().iter().filter(|part| !part.is_muscle);
+                let ends = bones.flat_map(|part| {
+                    let [a, b] = part.posed.radii();
+                    [(part.posed.start(), a), (part.posed.end(), b)]
+                });
+                ends.collect()
+            }
+            Of::Plate(plate) => {
+                let p = self.settle(plate.origin);
+                let out = self.gradient(p).normalize_or_zero();
+                vec![(p - out * (0.4 * plate.thickness), plate.thickness)]
+            }
+        }
+    }
+
+    /// The radius of the thinnest bone, leaving out the points of claws.
+    pub(crate) fn thinnest(self) -> f32 {
+        let field = match self.of {
+            Of::Skin(field) => field,
+            Of::Plate(plate) => return plate.thickness,
         };
-        self.distance(p).abs() / slope
+        let bones = field.parts().iter().filter(|part| !part.is_muscle);
+        let radii = bones.map(|part| {
+            let [a, b] = part.posed.radii();
+            a.max(b)
+        });
+        radii.fold(f32::INFINITY, f32::min)
     }
 
     /// A sphere around it.
     pub(crate) fn bounds(self) -> (Vec3, f32) {
-        match self {
-            Self::Skin(field) => field.bounding_sphere(),
-            Self::Plate(plate) => (plate.center, plate.radius + plate.thickness),
+        match self.of {
+            Of::Skin(field) => field.bounding_sphere(),
+            Of::Plate(plate) => (plate.center, plate.radius + plate.thickness),
         }
     }
 
     pub(crate) fn gradient(self, p: Vec3) -> Vec3 {
         const H: f32 = 4e-4;
-        let along = |e: Vec3| self.distance(p + e * H) - self.distance(p - e * H);
-        Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z)) / (2.0 * H)
+        // Four corners of a cube say as much as six points along the axes.
+        let corners = [
+            Vec3::new(1.0, -1.0, -1.0),
+            Vec3::new(-1.0, -1.0, 1.0),
+            Vec3::new(-1.0, 1.0, -1.0),
+            Vec3::new(1.0, 1.0, 1.0),
+        ];
+        let slope: Vec3 = corners
+            .iter()
+            .map(|corner| *corner * self.distance(p + *corner * H))
+            .sum();
+        slope / (4.0 * H)
     }
 
     /// Moves a point that is near the surface onto it.
-    pub(crate) fn settle(self, mut p: Vec3) -> Vec3 {
+    pub fn settle(self, p: Vec3) -> Vec3 {
+        self.settle_within(p, 1e-5)
+    }
+
+    /// The same, but no closer than it has to be.
+    pub(crate) fn settle_within(self, mut p: Vec3, close: f32) -> Vec3 {
         for _ in 0..12 {
             let value = self.distance(p);
-            if value.abs() < 1e-5 {
+            if value.abs() < close {
                 break;
             }
             let slope = self.gradient(p);

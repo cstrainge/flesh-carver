@@ -20,7 +20,7 @@ struct View {
     hot_handle: u32,
     // 0 is a ring, 1 a square, 2 a plus sign and 3 nothing at all.
     handle_shape: u32,
-    // The most that folds and clay push the flesh out.
+    // The most that folds push the flesh out.
     fold_height: f32,
     // 1 to show plates through the skin.
     show_plates: u32,
@@ -87,27 +87,32 @@ fn bounds_span(origin: vec3f, ray: vec3f) -> vec2f {
 // surface where the ray meets it.
 fn look_along(origin: vec3f, ray: vec3f, end: f32, reach: f32, spread: f32) {
     let count = arrayLength(&segments);
+    // Webs and heads always count.
+    var rise = clay_number(CLAY_OTHERS);
     for (var word = 0u; word < MASK_WORDS; word++) {
         var bits = 0u;
         for (var i = word * 32u; i < min(count, word * 32u + 32u); i++) {
             let toward = segments[i].center - origin;
             let t = clamp(dot(toward, ray), 0.0, end);
-            let around = segments[i].reach + segments[i].softness;
+            let around = segments[i].reach + segments[i].softness + segments[i].rise;
             let near = around + reach + spread * (t + around);
             let away = toward - ray * t;
             // Outside its fold's sphere, a segment has nothing to push out.
             let to_fold = segments[i].fold_center - origin;
             let fold_t = clamp(dot(to_fold, ray), 0.0, end);
             let fold_away = to_fold - ray * fold_t;
-            let fold_near = segments[i].fold_radius + length(segments[i].fold_along) + reach + spread * fold_t;
+            let fold_near = segments[i].fold_radius + length(segments[i].fold_along) + segments[i].rise + reach + spread * fold_t;
             let in_fold = segments[i].fold_height > 0.0
                 && dot(fold_away, fold_away) < fold_near * fold_near;
             if in_fold || (segments[i].is_contact == 0u && dot(away, away) < near * near) {
                 bits |= 1u << (i % 32u);
+                rise = max(rise, segments[i].rise);
             }
         }
         nearby[word] = bits;
     }
+    // Any past the last bit always count.
+    clay_reach = select(1e6, rise + clay_number(CLAY_VOXEL), count <= MASK_WORDS * 32u);
     if arrayLength(&corners) < 2u {
         return;
     }
@@ -117,7 +122,7 @@ fn look_along(origin: vec3f, ray: vec3f, end: f32, reach: f32, spread: f32) {
         for (var i = word * 32u; i < min(plate_count, word * 32u + 32u); i++) {
             let toward = plates[i].center - origin;
             let t = clamp(dot(toward, ray), 0.0, end);
-            let around = plates[i].radius + plates[i].softness + plates[i].stray - plates[i].peel;
+            let around = plates[i].radius + plates[i].softness + plates[i].stray - plates[i].peel + plates[i].rise;
             let near = around + reach + spread * (t + around);
             let away = toward - ray * t;
             if dot(away, away) < near * near {

@@ -7,7 +7,10 @@ use crate::{
     Surface,
     dense::Dense,
     flow::{Flow, Loop, distances},
+    iron::iron,
     limbs::{Kind, Limbs, Tube},
+    sheet::sheet,
+    twins::{Meets, Place, Sides},
 };
 
 /// Quads, counterclockwise from outside.
@@ -16,7 +19,30 @@ pub struct Mesh {
     pub points: Vec<Vec3>,
     pub quads: Vec<[u32; 4]>,
     /// Points that stay where they were put, which keeps tips from shrinking back.
-    fixed: Vec<u32>,
+    pub(crate) fixed: Vec<u32>,
+    /// The same point on the other side of the creature. Empty if it has no sides.
+    pub(crate) twin: Vec<u32>,
+    pub(crate) middle: f32,
+}
+
+/// Why there are no quads yet.
+pub(crate) enum Trouble {
+    /// These tips are on things too small to have quads of their own.
+    Short(Vec<u32>),
+    /// Too many limbs start at this one point.
+    Crowded(u32),
+    Other(String),
+}
+
+impl From<String> for Trouble {
+    fn from(why: String) -> Self {
+        Self::Other(why)
+    }
+}
+
+/// Where a point is on the other side.
+pub(crate) fn across(middle: f32, p: Vec3) -> Vec3 {
+    Vec3::new(2.0 * middle - p.x, p.y, p.z)
 }
 
 /// How fine a mesh is.
@@ -51,87 +77,167 @@ const SHORT: f32 = 0.85;
 const MISSED: f32 = 2.0;
 /// Corners at least this good, as the sine of their angle, may still get a bit worse.
 const SQUARE_ENOUGH: f32 = 0.6;
+/// Limbs shorter than this, relative to the edges, are left to the loops around them.
+const STUB: f32 = 0.8;
 /// Rounds of looking for places where no quad is folded over.
 const UNFOLD: i32 = 8;
 /// How far a limb may turn from one row to the next, in radians.
 const TURN: f32 = 0.5;
 
-/// Meshes from the coarsest to the finest. Every one holds the points of the one before
-/// it, in the same order.
+/// Meshes from the coarsest to the finest. Every one has four times the quads of the one
+/// before it.
 pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> {
-    let thinnest = thinnest(surface);
+    if let Some(meshes) = surface.as_plate().and_then(|plate| sheet(plate, density)) {
+        return Ok(meshes);
+    }
+    let thinnest = surface.thinnest();
     let (_, size) = surface.bounds();
     let cell = (0.45 * thinnest).clamp(size / 260.0, size / 60.0);
     let mut cage = Mesh::default();
     let mut pins = Vec::new();
-    for mut dense in Dense::new(surface, cell).shells() {
+    let shells = |surface: Surface| {
+        let shells = Dense::new(surface.thickened(1.2 * cell), cell).shells();
+        let handles: i64 = shells.iter().map(Dense::handles).sum();
+        (handles, shells)
+    };
+    let (mut handles, mut found) = shells(surface);
+    // Flesh grew together where it only touches, which makes a cup's handle of it. The small
+    // hole in it is closed.
+    for swell in [0.8, 1.6] {
+        if handles == 0 {
+            break;
+        }
+        let (fewer, better) = shells(surface.swollen(swell * cell));
+        if fewer < handles {
+            (handles, found) = (fewer, better);
+        }
+    }
+    for (which, mut dense) in found.into_iter().enumerate() {
         let mut tips = tips(surface, &mut dense, cell);
         let mut attempt = 0;
+        let mut dropped: Vec<u32> = Vec::new();
+        let mut kept: Vec<u32> = Vec::new();
+        let mut given_up: Vec<u32> = Vec::new();
         let shell = loop {
-            let flow = Flow::new(&dense, &tips);
-            let shell = Weaver::weave(&flow, surface, density.edge, cell).map_err(MeshError)?;
-            // Nothing pulls the loops into a horn that is no bone, so it has to be found.
-            let missed = shell.farthest(&dense);
             attempt += 1;
-            match missed {
-                (tip, away) if away > MISSED * density.edge && attempt < 12 => tips.push(tip),
-                _ => break shell,
+            let flow = Flow::new(&dense, &tips);
+            let shell = match Weaver::weave(&flow, surface, density.edge, cell, &kept) {
+                Ok(shell) => shell,
+                Err(Trouble::Short(short)) => {
+                    tips.retain(|tip| !short.contains(tip));
+                    // Two teeth side by side may be all that marks the end of a head. One
+                    // tip between them does as well.
+                    let place = |tip: u32| dense.points[tip as usize];
+                    let pairs = short.iter().filter(|tip| dense.twin(**tip) > **tip);
+                    let between = pairs.filter_map(|tip| {
+                        let p = place(*tip);
+                        let near = |i: &u32| place(*i).distance(p);
+                        let middle = (0..dense.points.len() as u32)
+                            .filter(|i| dense.twin(*i) == *i)
+                            .min_by(|a, b| near(a).total_cmp(&near(b)))?;
+                        let is_marked = tips.iter().any(|tip| near(tip) < 3.0 * density.edge);
+                        (near(&middle) < density.edge && !is_marked).then_some(middle)
+                    });
+                    let between: Vec<u32> = between.collect();
+                    tips.extend(between);
+                    dropped.extend(short);
+                    continue;
+                }
+                Err(Trouble::Crowded(point)) => {
+                    let place = dense.points[point as usize];
+                    let away = |tip: &u32| dense.points[*tip as usize].distance_squared(place);
+                    let others = tips.iter().skip(1).copied();
+                    let nearest = others.min_by(|a, b| away(a).total_cmp(&away(b)));
+                    let Some(nearest) = nearest.filter(|_| tips.len() > 2) else {
+                        if which > 0 {
+                            break Mesh::default();
+                        }
+                        return Err(MeshError("too many limbs start in one place".into()));
+                    };
+                    let gone = [nearest, dense.twin(nearest)];
+                    tips.retain(|tip| !gone.contains(tip));
+                    given_up.extend(gone);
+                    continue;
+                }
+                // Whatever small thing it is, the creature is better off with the rest.
+                Err(Trouble::Other(_)) if which > 0 => break Mesh::default(),
+                Err(Trouble::Other(why)) => return Err(MeshError(why)),
+            };
+            // Nothing pulls the loops into a horn that is no bone, so it has to be found.
+            let (missed, away) = shell.farthest(&dense);
+            let is_hopeless = tips.contains(&missed) || given_up.contains(&missed);
+            if away < MISSED * density.edge || attempt > 40 || is_hopeless {
+                break shell;
+            }
+            let twin = dense.twin(missed);
+            tips.push(missed);
+            if twin != missed {
+                tips.push(twin);
+            }
+            // Something was too short next to others that are gone now too.
+            if dropped.contains(&missed) {
+                kept.extend([missed, twin]);
             }
         };
-        let first = cage.points.len() as u32;
         pins.extend(tips.iter().map(|tip| dense.points[*tip as usize]));
-        cage.points.extend(shell.points);
-        let quads = shell.quads.iter().map(|quad| quad.map(|i| i + first));
-        cage.quads.extend(quads);
-        cage.fixed.extend(shell.fixed.iter().map(|i| i + first));
+        let mut shell = shell;
+        if let (true, Some(middle)) = (dense.is_one_of_two, surface.middle()) {
+            let there = |tip: &u32| across(middle, dense.points[*tip as usize]);
+            pins.extend(tips.iter().map(there));
+            let count = shell.points.len() as u32;
+            shell.append(&shell.mirrored(middle));
+            shell.twin = (count..2 * count).chain(0..count).collect();
+        }
+        cage.append(&shell);
     }
+    cage.middle = surface.middle().unwrap_or(0.0);
     let mut meshes = vec![cage];
     ease(surface, &mut meshes[0], &[], 12);
+    iron(surface, &mut meshes[0], &[]);
     for _ in 0..density.cuts {
         let mut finer = meshes[meshes.len() - 1].cut();
         ease(surface, &mut finer, &pins, 10);
+        iron(surface, &mut finer, &pins);
         meshes.push(finer);
+    }
+    for mesh in &mut meshes {
+        let points = mesh.points.par_iter_mut();
+        points.for_each(|p| *p = surface.settle(*p));
+        mesh.even_out();
+        iron(surface, mesh, &pins);
     }
     Ok(meshes)
 }
 
-/// The radius of the thinnest bone, leaving out the points of claws.
-fn thinnest(surface: Surface) -> f32 {
-    let field = match surface {
-        Surface::Skin(field) => field,
-        Surface::Plate(plate) => return plate.thickness,
-    };
-    let bones = field.parts().iter().filter(|part| !part.is_muscle);
-    let radii = bones.map(|part| {
-        let [a, b] = part.posed.radii();
-        a.max(b)
-    });
-    radii.fold(f32::INFINITY, f32::min)
-}
-
 /// Points of the mesh where limbs end. The flow starts at the first. Claws are thinner
-/// than the mesh can show, so these points are put right on their tips.
+/// than the mesh can show, so these points are put right on their tips. With two sides,
+/// the flow starts in the middle, and every tip has its twin.
 fn tips(surface: Surface, dense: &mut Dense, cell: f32) -> Vec<u32> {
-    let parts = match surface {
-        Surface::Skin(field) => field.parts(),
-        Surface::Plate(_) => &[],
-    };
-    let bones: Vec<_> = parts.iter().filter(|part| !part.is_muscle).collect();
+    let bones: Vec<_> = surface.parts().iter().filter(|p| !p.is_muscle).collect();
+    let middle = surface.middle().filter(|_| !dense.twin.is_empty());
     let mut tips: Vec<(u32, f32, Vec3)> = Vec::new();
     for (i, bone) in bones.iter().enumerate() {
         let bone = &bone.posed;
         let [r0, r1] = bone.radii();
         let axis = bone.frame()[1];
         for (end, out, radius) in [(bone.start(), -axis, r0), (bone.end(), axis, r1)] {
-            let p = end + out * radius;
+            let mut p = end + out * radius;
             // It is no tip if other flesh goes on from there.
             let others = bones.iter().enumerate().filter(|(j, _)| *j != i);
             let covered = others.map(|(_, other)| other.posed.distance(p).value);
             if covered.fold(f32::INFINITY, f32::min) < 0.35 * radius {
                 continue;
             }
-            let (point, away) = dense.nearest(p);
-            if away < radius + 4.0 * cell && tips.iter().all(|tip| tip.0 != point) {
+            let (point, away) = match middle {
+                Some(middle) if (p.x - middle).abs() < 0.5 * radius => {
+                    p.x = middle;
+                    dense.nearest_of(p, |i| dense.twin(i) == i)
+                }
+                Some(middle) if p.x < middle => continue,
+                Some(middle) => dense.nearest_of(p, |i| dense.points[i as usize].x > middle),
+                None => dense.nearest(p),
+            };
+            if away < radius + 6.0 * cell && tips.iter().all(|tip| tip.0 != point) {
                 tips.push((point, radius, surface.settle(p)));
             }
         }
@@ -139,54 +245,129 @@ fn tips(surface: Surface, dense: &mut Dense, cell: f32) -> Vec<u32> {
     // Two in one lump are one.
     let mut kept: Vec<(u32, f32)> = Vec::new();
     tips.sort_by(|a, b| b.1.total_cmp(&a.1));
-    for (tip, radius, p) in tips {
+    for (tip, radius, mut p) in tips {
         if kept
             .iter()
             .all(|(other, r)| dense.points[*other as usize].distance(p) > 0.9 * radius.max(*r))
         {
-            kept.push((tip, radius));
+            let twin = dense.twin(tip);
+            if let Some(middle) = middle {
+                if twin == tip {
+                    p.x = middle;
+                } else {
+                    dense.points[twin as usize] = across(middle, p);
+                    kept.push((twin, radius));
+                }
+            }
             dense.points[tip as usize] = p;
+            kept.push((tip, radius));
+        }
+    }
+    let mut kept: Vec<u32> = kept.into_iter().map(|(tip, _)| tip).collect();
+    let start = kept.iter().position(|tip| dense.twin(*tip) == *tip);
+    match start {
+        Some(start) => kept.swap(0, start),
+        None => {
+            // The place in the middle that is furthest from any limb.
+            let far: Vec<Vec<f64>> = kept.iter().map(|tip| distances(dense, *tip)).collect();
+            let away = |i: u32| {
+                let far = far.iter().map(|far| far[i as usize]);
+                far.fold(f64::INFINITY, f64::min)
+            };
+            let points = 0..dense.points.len() as u32;
+            let inside = points.filter(|i| dense.twin(*i) == *i);
+            let start = inside.max_by(|a, b| away(*a).total_cmp(&away(*b)));
+            kept.insert(0, start.unwrap_or(0));
         }
     }
     if kept.len() < 2 {
         // A lump without limbs goes from one end to the other.
         let far = |from: u32| {
             let far = distances(dense, from);
-            (0..far.len())
-                .max_by(|a, b| far[*a].total_cmp(&far[*b]))
-                .expect("not empty") as u32
+            let points = 0..far.len() as u32;
+            points
+                .filter(|i| dense.twin(*i) == *i)
+                .max_by(|a, b| far[*a as usize].total_cmp(&far[*b as usize]))
+                .expect("not empty")
         };
-        let start = far(kept.first().map_or(0, |tip| tip.0));
+        let start = far(kept[0]);
         return vec![start, far(start)];
     }
-    kept.into_iter().map(|(tip, _)| tip).collect()
+    kept
 }
 
 /// Builds the coarsest mesh, tube by tube.
-struct Weaver<'a> {
-    flow: &'a Flow<'a>,
-    points: Vec<Vec3>,
-    quads: Vec<[u32; 4]>,
-    fixed: Vec<u32>,
+pub(crate) struct Weaver<'a> {
+    pub flow: &'a Flow<'a>,
+    pub points: Vec<Vec3>,
+    pub quads: Vec<[u32; 4]>,
+    pub fixed: Vec<u32>,
     /// The loop of points at each end of each tube, in the direction of a [`Loop`].
-    rims: Vec<[Option<Vec<u32>>; 2]>,
+    pub rims: Vec<[Option<Vec<u32>>; 2]>,
     /// Loops along each tube, at even steps, with how far along they are.
-    slices: Vec<Vec<(f32, Loop)>>,
-    around: Vec<i32>,
-    edge: f32,
+    pub slices: Vec<Vec<(f32, Loop)>>,
+    pub around: Vec<i32>,
+    pub edge: f32,
     /// How large the triangles of the dense mesh are.
-    cell: f32,
+    pub cell: f32,
+    /// Where each tube is, if the creature has two sides that are the same.
+    pub sides: Option<Sides>,
 }
 
 impl<'a> Weaver<'a> {
-    fn weave(flow: &'a Flow<'a>, surface: Surface, edge: f32, cell: f32) -> Result<Mesh, String> {
+    fn weave(
+        flow: &'a Flow<'a>,
+        surface: Surface,
+        edge: f32,
+        cell: f32,
+        kept: &[u32],
+    ) -> Result<Mesh, Trouble> {
         let limbs = Limbs::new(flow)?;
+        let sides = surface.middle().filter(|_| !flow.dense.twin.is_empty());
+        let sides = sides.map(|middle| Sides::new(&limbs, flow, middle));
+        let is_needed = |tube: usize| sides.as_ref().is_none_or(|sides| sides.is_needed(tube));
         let slices: Vec<_> = limbs
             .tubes
             .par_iter()
-            .map(|tube| slices(flow, tube, 0.4 * edge))
+            .enumerate()
+            .map(|(i, tube)| {
+                if is_needed(i) {
+                    slices(flow, tube, 0.4 * edge)
+                } else {
+                    Vec::new()
+                }
+            })
             .collect();
-        let around = around(&limbs, &slices, edge)?;
+        let mut short: Vec<(f32, u32)> = Vec::new();
+        for (tube, slices) in limbs.tubes.iter().zip(&slices) {
+            let tips = tube.ends.map(|end| &limbs.ends[end]);
+            let tip = tips.iter().find(|end| end.kind == Kind::Tip);
+            // Both ends are tips only if there is nothing else.
+            let is_limb = tips.iter().any(|end| end.kind != Kind::Tip);
+            if let (Some(tip), Some((long, _)), true) = (tip, slices.last(), is_limb)
+                && *long < STUB * edge
+                && tip.point != flow.order[0]
+                && !kept.contains(&tip.point)
+            {
+                short.push((*long, tip.point));
+            }
+        }
+        // Next to each other only the shortest goes at a time, or a head would lose all its
+        // tips with its teeth.
+        short.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let place = |tip: u32| flow.dense.points[tip as usize];
+        let mut gone: Vec<u32> = Vec::new();
+        for (_, tip) in short {
+            let twin = flow.dense.twin(tip);
+            let is_near = |other: &u32| place(*other).distance(place(tip)) < 3.0 * edge;
+            if !gone.iter().any(is_near) {
+                gone.extend([tip, twin]);
+            }
+        }
+        if !gone.is_empty() {
+            return Err(Trouble::Short(gone));
+        }
+        let around = around(&limbs, &slices, edge, sides.as_ref())?;
         let mut weaver = Self {
             flow,
             points: Vec::new(),
@@ -197,27 +378,42 @@ impl<'a> Weaver<'a> {
             around,
             edge,
             cell,
+            sides,
         };
         let reversed = flow.reversed();
         for (i, end) in limbs.ends.iter().enumerate() {
-            match end.kind {
-                Kind::Tip => {}
-                Kind::Split => weaver.fork(&limbs, i, flow, 1.0)?,
-                Kind::Join => weaver.fork(&limbs, i, &reversed, -1.0)?,
+            let (flow, up) = match end.kind {
+                Kind::Tip => continue,
+                Kind::Split => (flow, 1.0),
+                Kind::Join => (&reversed, -1.0),
+            };
+            match weaver.sides.as_ref().map(|sides| sides.meets(&limbs, i)) {
+                None | Some(Meets::Aside) => weaver.fork(&limbs, i, flow, up)?,
+                Some(Meets::Nowhere) => {}
+                Some(Meets::Middle) => weaver.even_fork(&limbs, i, flow, up)?,
             }
         }
         let joints = joints(surface);
         for (i, tube) in limbs.tubes.iter().enumerate() {
-            weaver.sleeve(i, tube, &limbs, &joints);
+            match weaver.sides.as_ref().map(|sides| sides.places[i]) {
+                None | Some(Place::Left) => weaver.sleeve(i, tube, &limbs, &joints),
+                Some(Place::Middle) => weaver.even_sleeve(i, tube, &limbs, &joints)?,
+                Some(Place::Right | Place::Between) => {}
+            }
         }
-        Ok(Mesh {
+        let mut mesh = Mesh {
             points: weaver.points,
             quads: weaver.quads,
             fixed: weaver.fixed,
-        })
+            ..Mesh::default()
+        };
+        if let Some(sides) = weaver.sides {
+            mesh.add_other_side(sides.middle);
+        }
+        Ok(mesh)
     }
 
-    fn add(&mut self, p: Vec3) -> u32 {
+    pub fn add(&mut self, p: Vec3) -> u32 {
         self.points.push(p);
         self.points.len() as u32 - 1
     }
@@ -253,14 +449,15 @@ impl<'a> Weaver<'a> {
         let far = x - near;
 
         // How far down the trunk the seam may start.
-        let height = flow.height[saddle as usize];
+        let height = flow.level(saddle);
         let steps = &self.slices[trunk];
         let long = steps[steps.len() - 1].0;
         let spot = if up > 0.0 { 0.45 * long } else { 0.55 * long };
         let nearest = steps
             .iter()
             .min_by(|a, b| (a.0 - spot).abs().total_cmp(&(b.0 - spot).abs()));
-        let floor = up * nearest.expect("a tube has slices").1.level;
+        let turned = |level: f64| if up > 0.0 { level } else { flow.flipped(level) };
+        let floor = turned(nearest.expect("a tube has slices").1.level);
         // Quads as large as those of the thinner branch, or it would get a wide skirt.
         let steps = &self.slices[a];
         let wide = nearest_slice(steps, 0.5 * steps[steps.len() - 1].0).length / na as f32;
@@ -273,23 +470,23 @@ impl<'a> Weaver<'a> {
                 length += step[0].distance(step[1]);
                 if length > reach {
                     let at = flow.dense.nearest(step[0]).0;
-                    return flow.height[at as usize].clamp(floor, height);
+                    return flow.level(at).clamp(floor, height);
                 }
             }
             floor
         };
-        let level = 0.5 * (drop(ways[0]) + drop(ways[1]));
-        let level = level.min(height - 1e-6 * (height - floor)).max(floor) + 1e-9;
+        let level = flow.between(drop(ways[0]), drop(ways[1]));
+        let level = (level.floor() + 0.5).min(height - 0.5);
         let paths = [ways[0], ways[1]].map(|way| flow.descend(saddle, way, level));
 
         let tube = &limbs.tubes[trunk];
         let line = {
-            let slice = tube.slice(self.flow, up * level);
+            let slice = tube.slice(self.flow, turned(level));
             if up > 0.0 {
                 slice
             } else {
-                let turned = |c: &(u32, u32)| (c.1, c.0);
-                let crossings = slice.crossings.iter().rev().map(turned).collect();
+                let back = |c: &(u32, u32)| (c.1, c.0);
+                let crossings = slice.crossings.iter().rev().map(back).collect();
                 Loop::new(level, crossings, slice.points.into_iter().rev().collect())
             }
         };
@@ -304,7 +501,7 @@ impl<'a> Weaver<'a> {
                 inside[inside.len() - 1]
             };
             let edge = if up > 0.0 { edge } else { (edge.1, edge.0) };
-            let rim = flow.trace(up * start, edge);
+            let rim = flow.trace(turned(start), edge);
             let votes = |from: f32, to: f32| {
                 let span = (to - from).rem_euclid(line.length);
                 let votes = (1..8).filter(|k| {
@@ -316,7 +513,7 @@ impl<'a> Weaver<'a> {
                         .iter()
                         .min_by(|a, b| away(a).total_cmp(&away(b)));
                     let edge = *edge.expect("a loop has crossings");
-                    flow.climb(edge, up * start)
+                    flow.climb(edge, turned(start))
                         .is_some_and(|edge| rim.holds(edge))
                 });
                 votes.count()
@@ -387,12 +584,17 @@ impl<'a> Weaver<'a> {
         Ok(())
     }
 
-    /// Fills in one tube between its ends.
-    fn sleeve(&mut self, which: usize, tube: &Tube, limbs: &Limbs, joints: &[(Vec3, f32)]) {
+    /// Levels for the rows of a tube, from its lower rim or cap to the upper one. They are
+    /// closer together where it bends.
+    pub fn rows(
+        &self,
+        which: usize,
+        rims: &[Option<Vec<u32>>; 2],
+        slices: &[(f32, Loop)],
+        joints: &[(Vec3, f32)],
+    ) -> Vec<f64> {
         let n = self.around[which];
-        let slices = std::mem::take(&mut self.slices[which]);
         let long = slices[slices.len() - 1].0;
-        let rims = std::mem::take(&mut self.rims[which]);
         // Where the ends are along the tube.
         let place = |rim: &Option<Vec<u32>>, is_top: bool| match rim {
             Some(rim) => {
@@ -428,7 +630,7 @@ impl<'a> Weaver<'a> {
 
         // Steps of a length that suits the limb there.
         let step = |at: f32| {
-            let slice = nearest_slice(&slices, at);
+            let slice = nearest_slice(slices, at);
             let wide = slice.length / n as f32;
             let middle = slice.middle();
             let radius = slice.length / TAU;
@@ -438,7 +640,7 @@ impl<'a> Weaver<'a> {
             let wanted = wide * if bends { SHORT } else { LONG };
             // Where the limb itself is bent, no row turns by more than so much.
             let [before, after] =
-                [at - radius, at + radius].map(|at| nearest_slice(&slices, at).middle());
+                [at - radius, at + radius].map(|at| nearest_slice(slices, at).middle());
             let turn = (middle - before).angle_between(after - middle);
             let most = TURN * radius / turn.max(1e-3);
             let wanted = if turn.is_finite() {
@@ -463,6 +665,24 @@ impl<'a> Weaver<'a> {
             let t = (goal - needed[i - 1]) / (needed[i] - needed[i - 1]).max(1e-9);
             low + span * (i as f32 - 1.0 + t)
         };
+        let level = |at: f32| {
+            let i = slices
+                .partition_point(|s| s.0 < at)
+                .clamp(1, slices.len() - 1);
+            let (a, b) = (&slices[i - 1], &slices[i]);
+            let t = ((at - a.0) / (b.0 - a.0).max(1e-9)).clamp(0.0, 1.0);
+            a.1.level + (b.1.level - a.1.level) * f64::from(t)
+        };
+        (0..=rows).map(|row| level(at_row(row))).collect()
+    }
+
+    /// Fills in one tube between its ends.
+    fn sleeve(&mut self, which: usize, tube: &Tube, limbs: &Limbs, joints: &[(Vec3, f32)]) {
+        let n = self.around[which];
+        let slices = std::mem::take(&mut self.slices[which]);
+        let rims = std::mem::take(&mut self.rims[which]);
+        let levels = self.rows(which, &rims, &slices, joints);
+        let rows = levels.len() - 1;
 
         let ring = |line: &Loop, start: f32| -> Vec<Vec3> {
             (0..n)
@@ -483,23 +703,14 @@ impl<'a> Weaver<'a> {
             best.min_by(|a, b| try_at(*a).total_cmp(&try_at(*b)))
                 .expect("there are tries")
         };
-        let level = |at: f32| {
-            let i = slices
-                .partition_point(|s| s.0 < at)
-                .clamp(1, slices.len() - 1);
-            let (a, b) = (&slices[i - 1], &slices[i]);
-            let t = ((at - a.0) / (b.0 - a.0).max(1e-9)).clamp(0.0, 1.0);
-            a.1.level + (b.1.level - a.1.level) * f64::from(t)
-        };
-
         let first_free = usize::from(rims[0].is_some());
         let last_free = if rims[1].is_some() { rows } else { rows + 1 };
         let mut lines: Vec<(Loop, f32)> = Vec::new();
         let mut before: Option<Vec<Vec3>> = rims[0]
             .as_ref()
             .map(|rim| rim.iter().map(|i| self.points[*i as usize]).collect());
-        for row in first_free..last_free {
-            let line = tube.slice(self.flow, level(at_row(row)));
+        for level in &levels[first_free..last_free] {
+            let line = tube.slice(self.flow, *level);
             let start = before.as_ref().map_or(0.0, |before| follow(&line, before));
             before = Some(ring(&line, start));
             lines.push((line, start));
@@ -619,7 +830,7 @@ impl<'a> Weaver<'a> {
 }
 
 /// Points at even steps along a line, both ends included.
-fn spread(line: &[Vec3], count: i32) -> Vec<Vec3> {
+pub(crate) fn spread(line: &[Vec3], count: i32) -> Vec<Vec3> {
     let mut along = vec![0.0];
     for step in line.windows(2) {
         along.push(along[along.len() - 1] + step[0].distance(step[1]));
@@ -637,17 +848,14 @@ fn spread(line: &[Vec3], count: i32) -> Vec<Vec3> {
         .collect()
 }
 
-fn nearest_slice(slices: &[(f32, Loop)], at: f32) -> &Loop {
+pub(crate) fn nearest_slice(slices: &[(f32, Loop)], at: f32) -> &Loop {
     let i = slices.partition_point(|s| s.0 < at).min(slices.len() - 1);
     &slices[i].1
 }
 
 /// Places where limbs bend, with how thick they are there.
 fn joints(surface: Surface) -> Vec<(Vec3, f32)> {
-    let Surface::Skin(field) = surface else {
-        return Vec::new();
-    };
-    let bones = field.parts().iter().filter(|part| !part.is_muscle);
+    let bones = surface.parts().iter().filter(|part| !part.is_muscle);
     // Curves are chains of short bones, and bend everywhere or nowhere.
     let bones = bones.filter(|part| part.posed.length() > 1.6 * part.posed.radii()[0]);
     bones
@@ -666,7 +874,7 @@ fn slices(flow: &Flow, tube: &Tube, gap: f32) -> Vec<(f32, Loop)> {
     while let Some((next, depth)) = open.pop() {
         let last = &lines[lines.len() - 1];
         let is_close = last.gap(&next) < gap && last.middle().distance(next.middle()) < gap;
-        if depth >= 14 || is_close {
+        if depth >= 18 || is_close || next.level - last.level < 1.0 {
             lines.push(next);
         } else {
             let middle = tube.slice(flow, 0.5 * (last.level + next.level));
@@ -686,121 +894,190 @@ fn slices(flow: &Flow, tube: &Tube, gap: f32) -> Vec<(f32, Loop)> {
 }
 
 /// How many edges go around each tube, so that they fit together where tubes meet.
-fn around(limbs: &Limbs, slices: &[Vec<(f32, Loop)>], edge: f32) -> Result<Vec<i32>, String> {
+fn around(
+    limbs: &Limbs,
+    slices: &[Vec<(f32, Loop)>],
+    edge: f32,
+    sides: Option<&Sides>,
+) -> Result<Vec<i32>, String> {
+    let count = limbs.tubes.len();
+    let is_middle = |tube: usize| sides.is_some_and(|sides| sides.places[tube] == Place::Middle);
     let wanted: Vec<f32> = slices
         .iter()
         .map(|slices| {
             let mut lengths: Vec<f32> = slices.iter().map(|(_, line)| line.length).collect();
             lengths.sort_by(f32::total_cmp);
-            (lengths[lengths.len() / 2] / edge).clamp(AROUND[0] as f32, AROUND[1] as f32)
+            let middle = lengths.get(lengths.len() / 2).copied().unwrap_or(0.0);
+            (middle / edge).clamp(AROUND[0] as f32, AROUND[1] as f32)
         })
         .collect();
-    let counts: Vec<i32> = wanted
-        .iter()
-        .map(|w| 2 * (w * 0.5).round() as i32)
-        .collect();
-    let forks: Vec<[usize; 3]> = (0..limbs.ends.len())
+    // Loops in the middle have a quarter on each side of both of its lines.
+    let step = |tube: usize| if is_middle(tube) { 4 } else { 2 };
+    let least = |tube: usize| if is_middle(tube) { 8 } else { AROUND[0] };
+    let forks: Vec<Fork> = (0..limbs.ends.len())
         .filter(|end| limbs.ends[*end].kind != Kind::Tip)
-        .map(|end| {
-            let (low, high) = if limbs.ends[end].kind == Kind::Split {
-                (0, 1)
-            } else {
-                (1, 0)
-            };
-            let at = |side: usize| {
-                let tubes = 0..limbs.tubes.len();
-                tubes
-                    .filter(move |t| limbs.tubes[*t].ends[side] == end)
-                    .collect::<Vec<_>>()
-            };
-            [at(high), at(low)]
-                .concat()
-                .try_into()
-                .map_err(|_| "a fork is not of three limbs")
+        .filter_map(|end| match sides.map(|sides| sides.meets(limbs, end)) {
+            None | Some(Meets::Aside) => Some(Fork::new(limbs, end)),
+            Some(Meets::Middle) => sides.map(|sides| sides.fork(limbs, end)),
+            Some(Meets::Nowhere) => None,
         })
         .collect::<Result<_, _>>()?;
+    let used: Vec<usize> = (0..count)
+        .filter(|tube| !slices[*tube].is_empty())
+        .collect();
     // Short stretches between two forks matter less than long limbs.
-    let weight = |tube: usize| {
-        let slices = &slices[tube];
-        (slices[slices.len() - 1].0 / edge).clamp(0.3, 6.0)
-    };
+    let long = |tube: usize| slices[tube].last().map_or(0.0, |(long, _)| *long);
+    let weight = |tube: usize| (long(tube) / edge).clamp(0.3, 6.0);
     let stray = |tube: usize, count: i32| weight(tube) * (count as f32 / wanted[tube]).ln().powi(2);
-    // No limb may have more than the other two together, less the seam.
-    let excess = |counts: &[i32], fork: &[usize; 3]| {
-        let sum: i32 = fork.iter().map(|tube| counts[*tube]).sum();
-        let over = |tube: &usize| 2 * counts[*tube] - sum + 2;
-        fork.iter().copied().find(|tube| over(tube) > 0)
+    // Limbs that are alike should look alike, even if the creature is lopsided elsewhere.
+    let mut alike: Vec<[usize; 2]> = Vec::new();
+    if sides.is_none() {
+        for (i, a) in used.iter().enumerate() {
+            for b in &used[i + 1..] {
+                let is_near = |x: f32, y: f32| (x / y).ln().abs() < 0.08;
+                if is_near(wanted[*a], wanted[*b]) && is_near(long(*a), long(*b)) {
+                    alike.push([*a, *b]);
+                }
+            }
+        }
+    }
+    let cost = |counts: &[i32]| -> f32 {
+        let stray: f32 = used.iter().map(|tube| stray(*tube, counts[*tube])).sum();
+        let apart = alike.iter().map(|pair| {
+            let [a, b] = pair.map(|tube| counts[tube] as f32);
+            2.0 * (a / b).ln().abs()
+        });
+        let misfit: i32 = forks.iter().map(|fork| fork.misfit(counts)).sum();
+        stray + apart.sum::<f32>() + 100.0 * misfit as f32
     };
     // What fits is found by small changes for the better, from different starts. That can
     // get stuck, and then one of the others goes further.
     // Limbs next to each other often can only change together.
-    let mut groups: Vec<Vec<usize>> = (0..counts.len()).map(|tube| vec![tube]).collect();
+    let mut groups: Vec<Vec<usize>> = used.iter().map(|tube| vec![*tube]).collect();
+    groups.extend(alike.iter().map(|pair| pair.to_vec()));
     for fork in &forks {
-        let [a, b, c] = *fork;
+        let [a, b, c] = fork.tubes;
         groups.extend([vec![a, b], vec![a, c], vec![b, c], vec![a, b, c]]);
     }
     for (i, one) in forks.iter().enumerate() {
         for other in &forks[i + 1..] {
-            if one.iter().any(|tube| other.contains(tube)) {
-                let mut both = [*one, *other].concat();
-                both.sort_unstable();
-                both.dedup();
+            if one.tubes.iter().any(|tube| other.tubes.contains(tube)) {
+                let both = [one.tubes, other.tubes].concat();
                 let pairs = both.iter().flat_map(|a| both.iter().map(|b| vec![*a, *b]));
                 groups.extend(pairs.filter(|pair| pair[0] < pair[1]));
                 groups.push(both);
             }
         }
     }
+    for group in &mut groups {
+        group.sort_unstable();
+        group.dedup();
+    }
+    groups.sort_unstable();
+    groups.dedup();
     let improve = |mut counts: Vec<i32>| {
-        // Lowering the largest always works in the end, as four around everything fits.
-        while let Some(big) = forks.iter().find_map(|fork| excess(&counts, fork)) {
-            counts[big] -= 2;
-        }
+        let mut now = cost(&counts);
         loop {
-            let mut best = (-1e-5, None);
-            for group in &groups {
-                for change in [-2, 2] {
-                    let gain = |tube: &usize| {
-                        stray(*tube, counts[*tube] + change) - stray(*tube, counts[*tube])
-                    };
-                    let gain: f32 = group.iter().map(gain).sum();
-                    let too_few = |tube: &usize| counts[*tube] + change < AROUND[0];
-                    if gain >= best.0 || group.iter().any(too_few) {
-                        continue;
-                    }
+            let tries = groups
+                .par_iter()
+                .flat_map_iter(|group| [(group, -1), (group, 1)]);
+            let best = tries
+                .filter_map(|(group, way)| {
                     let mut tried = counts.clone();
                     for tube in group {
-                        tried[*tube] += change;
+                        tried[*tube] += way * step(*tube);
                     }
-                    if forks.iter().all(|fork| excess(&tried, fork).is_none()) {
-                        best = (gain, Some(tried));
-                    }
+                    let fits = |tube: &usize| tried[*tube] >= least(*tube);
+                    group
+                        .iter()
+                        .all(fits)
+                        .then(|| (cost(&tried), group, way, tried))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+            match best {
+                Some((better, _, _, tried)) if better < now - 1e-4 => {
+                    (now, counts) = (better, tried)
                 }
-            }
-            match best.1 {
-                Some(better) => counts = better,
-                None => return counts,
+                _ => return (now, counts),
             }
         }
     };
-    let most = counts.iter().copied().max().unwrap_or(AROUND[0]);
-    let starts = [
-        counts.clone(),
-        vec![AROUND[0]; counts.len()],
-        vec![most; counts.len()],
-    ];
-    let total = |counts: &Vec<i32>| -> f32 {
-        counts
-            .iter()
-            .enumerate()
-            .map(|(tube, count)| stray(tube, *count))
-            .sum()
+    let near = |tube: usize, count: f32| {
+        let step = step(tube);
+        ((count / step as f32).round() as i32 * step).max(least(tube))
     };
+    let most = wanted.iter().copied().fold(0.0, f32::max);
+    let start = |of: &dyn Fn(usize) -> f32| (0..count).map(|tube| near(tube, of(tube))).collect();
+    let starts: [Vec<i32>; 3] = [
+        start(&|tube| wanted[tube]),
+        start(&|_| 0.0),
+        start(&|_| most),
+    ];
     let found = starts.into_iter().map(improve);
-    let best = found
-        .min_by(|a, b| total(a).total_cmp(&total(b)))
-        .expect("three starts");
-    Ok(best)
+    let best = found.min_by(|a, b| a.0.total_cmp(&b.0));
+    let (_, counts) = best.expect("three starts");
+    if forks.iter().any(|fork| fork.misfit(&counts) > 0) {
+        return Err("its limbs are too crowded".into());
+    }
+    Ok(counts)
+}
+
+/// Three tubes that meet, and how their loops have to fit together.
+pub(crate) struct Fork {
+    /// The one that splits, and what it splits into.
+    pub tubes: [usize; 3],
+    pub way: Way,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Way {
+    /// All are on one side.
+    Free,
+    /// One in the middle splits into one on the left, which is given twice, and its twin.
+    Twins,
+    /// All are in the middle.
+    Middle,
+    /// The first and the last are in the middle. The other one is on the left, and its twin
+    /// leaves the middle at the same height.
+    Both,
+}
+
+impl Fork {
+    fn new(limbs: &Limbs, end: usize) -> Result<Self, String> {
+        let is_split = limbs.ends[end].kind == Kind::Split;
+        let (low, high) = if is_split { (0, 1) } else { (1, 0) };
+        let at = |side: usize| {
+            let tubes = 0..limbs.tubes.len();
+            tubes
+                .filter(move |t| limbs.tubes[*t].ends[side] == end)
+                .collect::<Vec<_>>()
+        };
+        let tubes = [at(high), at(low)].concat().try_into();
+        Ok(Self {
+            tubes: tubes.map_err(|_| "a fork is not of three limbs")?,
+            way: Way::Free,
+        })
+    }
+
+    /// 0 if these numbers of edges fit together, and more the less they do.
+    fn misfit(&self, counts: &[i32]) -> i32 {
+        let [x, a, b] = self.tubes.map(|tube| counts[tube]);
+        let short = |least: i32, of: i32| (least - of).max(0);
+        match self.way {
+            // None may have more than the other two together, less the seam.
+            Way::Free => short(2 * x.max(a).max(b) + 2, x + a + b),
+            Way::Twins => short(x / 2 + 1, a),
+            Way::Middle => {
+                let rise = (a + b - x) / 4;
+                short(1, rise) + short(1, a / 2 - rise) + short(1, b / 2 - rise)
+            }
+            Way::Both => {
+                let seam = (a + b / 2 - x / 2) / 2;
+                let near = a - seam;
+                short(1, seam) + short(1, near) + short(2, x / 2 - near)
+            }
+        }
+    }
 }
 
 impl Mesh {
@@ -840,11 +1117,99 @@ impl Mesh {
                 quads.push([quad[k], sides[k], center, sides[(k + 3) % 4]]);
             }
         }
+        let mut twin = self.twin.clone();
+        if !twin.is_empty() {
+            let twin_of = |quad: &[u32; 4]| quad.map(|i| self.twin[i as usize]);
+            let mut centers = std::collections::HashMap::new();
+            for (i, quad) in self.quads.iter().enumerate() {
+                let mut corners = *quad;
+                corners.sort_unstable();
+                centers.insert(corners, quads[4 * i][2]);
+            }
+            twin.resize(points.len(), 0);
+            for ((a, b), middle) in &middles {
+                let [a, b] = [a, b].map(|i| self.twin[*i as usize]);
+                twin[*middle as usize] = middles[&(a.min(b), a.max(b))];
+            }
+            for (i, quad) in self.quads.iter().enumerate() {
+                let mut corners = twin_of(quad);
+                corners.sort_unstable();
+                twin[quads[4 * i][2] as usize] = centers[&corners];
+            }
+        }
         Self {
             points,
             quads,
+            twin,
             fixed: self.fixed.clone(),
+            middle: self.middle,
         }
+    }
+
+    /// Makes both sides the same, after the left one.
+    fn even_out(&mut self) {
+        for i in 0..self.twin.len() {
+            let twin = self.twin[i] as usize;
+            if twin == i {
+                self.points[i].x = self.middle;
+            } else if self.points[i].x >= self.middle && twin > i {
+                self.points[twin] = across(self.middle, self.points[i]);
+            } else if twin > i {
+                self.points[i] = across(self.middle, self.points[twin]);
+            }
+        }
+    }
+
+    fn append(&mut self, other: &Self) {
+        let first = self.points.len() as u32;
+        self.points.extend(&other.points);
+        let quads = other.quads.iter().map(|quad| quad.map(|i| i + first));
+        self.quads.extend(quads);
+        self.fixed.extend(other.fixed.iter().map(|i| i + first));
+        self.twin.extend(other.twin.iter().map(|i| i + first));
+    }
+
+    /// The same on the other side.
+    fn mirrored(&self, middle: f32) -> Self {
+        Self {
+            points: self.points.iter().map(|p| across(middle, *p)).collect(),
+            quads: self
+                .quads
+                .iter()
+                .map(|[a, b, c, d]| [*a, *d, *c, *b])
+                .collect(),
+            fixed: self.fixed.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// Adds the right half to a left one. They share the points that are right in the middle.
+    fn add_other_side(&mut self, middle: f32) {
+        let mut twin: Vec<u32> = (0..self.points.len() as u32).collect();
+        for i in 0..twin.len() {
+            if self.points[i].x != middle {
+                twin[i] = self.points.len() as u32;
+                self.points.push(across(middle, self.points[i]));
+            }
+        }
+        let twins = |quad: &[u32; 4]| quad.map(|i| twin[i as usize]);
+        let other: Vec<_> = self
+            .quads
+            .iter()
+            .map(|quad| {
+                let [a, b, c, d] = twins(quad);
+                [a, d, c, b]
+            })
+            .collect();
+        self.quads.extend(other);
+        let other: Vec<_> = self.fixed.iter().map(|i| twin[*i as usize]).collect();
+        self.fixed.extend(other);
+        for i in 0..twin.len() {
+            if twin[i] as usize != i {
+                twin.push(i as u32);
+            }
+        }
+        self.twin = twin;
     }
 
     /// 1 if a quad has only right angles, 0 if a corner is flat, less if it is folded
@@ -873,7 +1238,7 @@ impl Mesh {
         }
     }
 
-    fn neighbors(&self) -> Vec<Vec<u32>> {
+    pub(crate) fn neighbors(&self) -> Vec<Vec<u32>> {
         let mut near = vec![Vec::new(); self.points.len()];
         for quad in &self.quads {
             for k in 0..4 {
@@ -884,10 +1249,25 @@ impl Mesh {
     }
 }
 
+/// Moves a point, and its twin with it. A point in the middle stays there.
+fn put(mesh: &mut Mesh, normals: &mut [Vec3], i: usize, mut p: Vec3, mut normal: Vec3) {
+    if let Some(twin) = mesh.twin.get(i).map(|twin| *twin as usize) {
+        if twin == i {
+            p.x = mesh.middle;
+            normal.x = 0.0;
+        } else {
+            mesh.points[twin] = across(mesh.middle, p);
+            normals[twin] = Vec3::new(-normal.x, normal.y, normal.z);
+        }
+    }
+    (mesh.points[i], normals[i]) = (p, normal);
+}
+
 /// Evens out a mesh along the surface. The points closest to the `tips` are put right on
 /// them and stay there, which keeps claws sharp.
 fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
     let near = mesh.neighbors();
+    let mesh_twin = mesh.twin.clone();
     let mut free = vec![true; near.len()];
     mesh.points
         .par_iter_mut()
@@ -909,8 +1289,11 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
             .for_each(|corner| faces[*corner as usize].push(i));
     }
     let normal = |p: Vec3| surface.gradient(p).normalize_or_zero();
+    mesh.even_out();
     let mut normals: Vec<Vec3> = mesh.points.par_iter().map(|p| normal(*p)).collect();
-    for _ in 0..rounds {
+    // The other side does the same, so it only has to be told.
+    let leads = |i: usize| mesh_twin.get(i).is_none_or(|twin| i <= *twin as usize);
+    for round in 0..rounds {
         let old = &mesh.points;
         let moved: Vec<Option<(Vec3, Vec3)>> = (0..old.len())
             .into_par_iter()
@@ -923,9 +1306,21 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
                     way.reject_from_normalized(normals[i]).normalize_or_zero() * way.length()
                 });
                 let way = ways.sum::<Vec3>() / near[i].len() as f32;
-                free[i].then(|| {
-                    let p = surface.settle(p + way * 0.5);
-                    (p, normal(p))
+                (free[i] && leads(i)).then(|| {
+                    let mut p = p + way * 0.5;
+                    for _ in 0..3 {
+                        let away = surface.distance(p);
+                        if away.abs() < 1e-5 {
+                            break;
+                        }
+                        p -= normals[i] * away;
+                    }
+                    let normal = if round % 3 == 2 {
+                        normal(p)
+                    } else {
+                        normals[i]
+                    };
+                    (p, normal)
                 })
             })
             .collect();
@@ -937,10 +1332,10 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
             };
             let was = worst(mesh, &normals);
             let old = (mesh.points[i], normals[i]);
-            (mesh.points[i], normals[i]) = (p, normal);
+            put(mesh, &mut normals, i, p, normal);
             // No step may spoil a quad. A loop could slip off its limb otherwise.
             if worst(mesh, &normals) < was.min(SQUARE_ENOUGH) {
-                (mesh.points[i], normals[i]) = old;
+                put(mesh, &mut normals, i, old.0, old.1);
             }
         }
     }
@@ -948,7 +1343,7 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
     // better place.
     for round in 0..UNFOLD {
         let reach = 0.3 * 0.8f32.powi(round);
-        for i in (0..near.len()).filter(|i| free[*i]) {
+        for i in (0..near.len()).filter(|i| free[*i] && leads(*i)) {
             let worst = |mesh: &Mesh, normals: &[Vec3]| {
                 let squareness = faces[i].iter().map(|quad| mesh.squareness(*quad, normals));
                 squareness.fold(1.0, f32::min)
@@ -966,13 +1361,13 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
             for k in 0..8 {
                 let (sin, cos) = (k as f32 * TAU / 8.0).sin_cos();
                 let p = surface.settle(from + (across * cos + up.cross(across) * sin) * step);
-                (mesh.points[i], normals[i]) = (p, normal(p));
+                put(mesh, &mut normals, i, p, normal(p));
                 let score = worst(mesh, &normals);
                 if score > best.0 {
-                    best = (score, p, normals[i]);
+                    best = (score, mesh.points[i], normals[i]);
                 }
             }
-            (mesh.points[i], normals[i]) = (best.1, best.2);
+            put(mesh, &mut normals, i, best.1, best.2);
         }
     }
 }
