@@ -875,12 +875,14 @@ impl Document {
         let plate = plate.clone().reseated(along, length);
         let kind = if plate.is_rod { "rod" } else { "plate" };
         let name = self.fresh_name(kind, called)?;
-        let [thickness, depth, raw, swell, loose] = plate_numbers(&plate).map(|n| n.to_string());
+        let [thickness, depth, stretch, raw, swell, loose] =
+            plate_numbers(&plate).map(|n| n.to_string());
         let lines = [
             ("parent", &*parent),
             ("outline", &*corners(&plate.outline)),
             ("thickness", &*thickness),
             ("depth", &*depth),
+            ("stretch", &*stretch),
             ("raw", &*raw),
             ("swell", &*swell),
             ("loose", &*loose),
@@ -937,7 +939,7 @@ impl Document {
             let old = self.plate(&plate.name);
             let changed = old.and_then(|old| {
                 let numbers = plate_numbers(plate).into_iter().zip(plate_numbers(&old));
-                let named = ["thickness", "depth", "raw", "swell", "loose"]
+                let named = ["thickness", "depth", "stretch", "raw", "swell", "loose"]
                     .into_iter()
                     .zip(numbers);
                 let changed = named.filter(|(_, (new, old))| new.value != old.value);
@@ -1316,11 +1318,12 @@ fn beat_lines(beat: &Beat) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The thickness, depth, rawness, swelling and looseness of a plate as they are written down.
-fn plate_numbers(plate: &Plate) -> [Num; 5] {
+/// The numbers of a plate as they are written down.
+fn plate_numbers(plate: &Plate) -> [Num; 6] {
     [
         (plate.thickness, 1e5),
         (plate.depth, 1e2),
+        (f32::from(u8::from(plate.stretches)), 1.0),
         (plate.raw, 1e2),
         (plate.swell, 1e2),
         (plate.loose, 1e2),

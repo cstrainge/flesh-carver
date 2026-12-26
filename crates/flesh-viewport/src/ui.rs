@@ -86,6 +86,8 @@ pub struct Desk<'a> {
     pub dots: Vec<Dot>,
     /// Whether the plate tool draws ribs.
     pub draws_ribs: bool,
+    /// Whether the skin over the plate in hand stretches or tears.
+    pub skin_stretches: Option<bool>,
     /// The edge of the plate that is being drawn, in pixels of the window.
     pub sketch: Vec<[f32; 2]>,
     /// What a click would cut off, in pixels of the window.
@@ -132,6 +134,7 @@ pub enum Action {
     LimbFollows(bool),
     Brush(f32),
     DrawRibs(bool),
+    StretchSkin(bool),
     Dial(usize, f32),
     Slider(String, f32),
 }
@@ -670,6 +673,27 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             if desk.dials.is_empty() {
                 let hint = "Click one on the creature to tune it.";
                 ui.label(RichText::new(hint).color(DIM));
+            }
+            if let Some(stretches) = desk.skin_stretches {
+                ui.separator();
+                ui.label("Skin");
+                for (choice, label, more) in [
+                    (
+                        true,
+                        "Stretches",
+                        "Pull it up, and the skin stays over it like a tent.",
+                    ),
+                    (
+                        false,
+                        "Tears",
+                        "Pull it up, and it breaks out through the skin.",
+                    ),
+                ] {
+                    let button = ui.selectable_label(stretches == choice, label);
+                    if button.on_hover_text(more).clicked() {
+                        actions.push(Action::StretchSkin(choice));
+                    }
+                }
             }
         }
         Tool::String => {

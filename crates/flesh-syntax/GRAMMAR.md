@@ -249,7 +249,9 @@ without an `outline`, cannot be drawn yet.
 5. `raw` is how torn the skin is where it breaks through, from 0 to 1.
 6. `swell` is how much the skin around it inflates while it is under there, in
    thicknesses. Without it that is 0.
-7. `loose` is how much it lags behind and swings when it is moved, from 0, which it is
+7. `stretch = 1` keeps the skin over it however far out it is, and then `depth` goes up to
+   6. Without it that is 0, and the skin tears.
+8. `loose` is how much it lags behind and swings when it is moved, from 0, which it is
    without this, to 1.
 
 ## Strings

@@ -370,6 +370,7 @@ impl App {
             hearts: beats.collect(),
             dots: dots.collect(),
             draws_ribs: self.studio.draws_ribs(),
+            skin_stretches: self.studio.skin_stretches(),
             sketch: self.studio.plate_edge().iter().map(pixels).collect(),
             strings: strings.collect(),
             tool: self.tool,
@@ -469,6 +470,11 @@ impl App {
             Action::Brush(width) => self.studio.set_brush(width),
             Action::FattenSpot(only) => self.studio.fatten_spot(only),
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
+            Action::StretchSkin(stretches) => {
+                self.studio.stretch_skin(stretches);
+                let saved = self.studio.finish_dial();
+                self.report(saved);
+            }
             Action::Dial(index, value) => {
                 self.tuning = Some(Tuning::Dial);
                 match self.tool {

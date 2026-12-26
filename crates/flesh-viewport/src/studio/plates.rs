@@ -120,10 +120,9 @@ impl Studio {
                 }
             }
             Work::Push { name, from, depth } => {
-                let [deepest, highest] = Plate::DEPTHS;
-                let depth = (*depth + (at[1] - *from) * PUSH).clamp(deepest, highest);
                 if let Some(mut plate) = self.plate_named(name).cloned() {
-                    plate.depth = depth;
+                    let [deepest, highest] = plate.depths();
+                    plate.depth = (*depth + (at[1] - *from) * PUSH).clamp(deepest, highest);
                     self.set_plate(&plate);
                 }
             }
@@ -152,7 +151,23 @@ impl Studio {
                 return Ok(());
             }
             self.picked = added;
-        } else if self.armature.plates() == grab.before.armature.plates() {
+        } else if let Work::Push { name, .. } = &grab.work {
+            // Skin that has closed over a plate stays closed when it comes up again.
+            let was_buried = grab
+                .before
+                .armature
+                .plates()
+                .iter()
+                .any(|plate| plate.name == *name && plate.is_buried());
+            if let Some(mut plate) = self.plate_named(name).cloned()
+                && !was_buried
+                && plate.is_buried()
+            {
+                plate.stretches = true;
+                self.set_plate(&plate);
+            }
+        }
+        if self.armature.plates() == grab.before.armature.plates() {
             if let Some(document) = &mut self.document {
                 document.cancel();
             }
@@ -254,6 +269,21 @@ impl Studio {
         self.plate_named(self.picked.as_deref()?)
     }
 
+    /// Whether the skin stretches over the plate that was in hand last, or tears.
+    pub fn skin_stretches(&self) -> Option<bool> {
+        self.picked_plate().map(|plate| plate.stretches)
+    }
+
+    /// Lets the skin over the plate that was in hand last stretch, or tear. Finish with
+    /// [`finish_dial`](Self::finish_dial).
+    pub fn stretch_skin(&mut self, stretches: bool) {
+        self.tune(|plate| {
+            plate.stretches = stretches;
+            let [deepest, highest] = plate.depths();
+            plate.depth = plate.depth.clamp(deepest, highest);
+        });
+    }
+
     /// What can be tuned about the plate that was drawn or pushed last.
     pub fn dials(&self) -> Vec<Dial> {
         let Some(plate) = self.picked_plate() else {
@@ -265,20 +295,27 @@ impl Studio {
             range,
         };
         let thickest = plate.thickness.max(THICKEST);
-        vec![
+        let mut dials = vec![
             dial("Thickness", plate.thickness, [0.001, thickest]),
-            dial("Torn skin", plate.raw, [0.0, 1.0]),
             dial("Swollen skin", plate.swell, [0.0, Plate::FULLEST]),
             dial("Loose", plate.loose, [0.0, 1.0]),
-        ]
+        ];
+        if !plate.stretches {
+            dials.insert(1, dial("Torn skin", plate.raw, [0.0, 1.0]));
+        }
+        dials
     }
 
     /// Turns a dial. Finish with [`finish_dial`](Self::finish_dial).
     pub fn set_dial(&mut self, index: usize, value: f32) {
-        self.tune(|plate| match index {
-            0 => plate.thickness = value.max(0.001),
-            1 => plate.raw = value.clamp(0.0, 1.0),
-            2 => plate.swell = value.clamp(0.0, Plate::FULLEST),
+        let dials = self.dials();
+        let Some(dial) = dials.get(index) else {
+            return;
+        };
+        self.tune(|plate| match &*dial.label {
+            "Thickness" => plate.thickness = value.max(0.001),
+            "Torn skin" => plate.raw = value.clamp(0.0, 1.0),
+            "Swollen skin" => plate.swell = value.clamp(0.0, Plate::FULLEST),
             _ => plate.loose = value.clamp(0.0, 1.0),
         });
     }
@@ -454,12 +491,32 @@ mod tests {
         assert!(studio.scars().points().is_empty(), "the line is gone");
         push(&mut studio, at, -0.2);
         assert!((depths(&studio)[0] - (1.5 - 0.2 * PUSH)).abs() < 1e-3);
-        // Under the skin it can still be felt.
+        // Under the skin it can still be felt. The skin that closed over it stretches.
+        assert_eq!(studio.skin_stretches(), Some(true));
         push(&mut studio, at, 1.0);
+        assert_eq!(depths(&studio), [Plate::HIGHEST]);
+        let labels = |studio: &Studio| -> Vec<String> {
+            studio.dials().into_iter().map(|dial| dial.label).collect()
+        };
+        assert!(!labels(&studio).contains(&"Torn skin".to_owned()));
+        // Until it is told to tear.
+        studio.stretch_skin(false);
+        studio.finish_dial().unwrap();
         assert_eq!(depths(&studio), [1.5]);
+        assert_eq!(labels(&studio)[1], "Torn skin");
+        // A dip in the middle of a drag closes nothing.
+        let view = camera(&studio);
+        assert!(studio.plate_press(&view, at));
+        for y in [-0.2, 0.0, 0.01] {
+            studio.plate_drag(&view, [at[0], at[1] + y]);
+        }
+        studio.plate_release().unwrap();
+        assert_eq!(studio.skin_stretches(), Some(false));
 
-        studio.undo().unwrap();
-        studio.undo().unwrap();
+        for stretches in [true, true, false] {
+            studio.undo().unwrap();
+            assert_eq!(studio.armature.plates()[0].stretches, stretches);
+        }
         assert_eq!(depths(&studio), [1.5]);
         studio.undo().unwrap();
         assert!(studio.armature.plates().is_empty());

@@ -911,6 +911,15 @@ mod tests {
         (1..100).for_each(|i| studio.plate_drag(&camera, place(i)));
         studio.plate_release().unwrap();
         assert_plates_even(&studio);
+        studio.stretch_skin(true);
+        studio.finish_dial().unwrap();
+        assert!(
+            reopened(&path)
+                .armature
+                .plates()
+                .iter()
+                .all(|plate| plate.stretches)
+        );
         let loose = studio.dials().iter().position(|dial| dial.label == "Loose");
         for value in [0.2, 0.5] {
             studio.set_dial(loose.unwrap(), value);
