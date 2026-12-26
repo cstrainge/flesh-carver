@@ -1,4 +1,8 @@
-use std::{f32::consts::FRAC_PI_2, sync::Arc};
+use std::{
+    f32::consts::{FRAC_PI_2, TAU},
+    ops::Range,
+    sync::Arc,
+};
 
 use glam::{Quat, Vec3};
 
@@ -14,6 +18,9 @@ const OVERHANG: f32 = 0.2;
 /// The fewest corners of a plate, and of a rod.
 const FEWEST: [usize; 2] = [3, 2];
 const MOST: usize = 32;
+const MOST_HOLES: usize = 12;
+/// The corners of a new hole.
+const ROUND: usize = 6;
 
 /// A plate that has been lifted off the skin like a sewing pattern, to lay it down
 /// somewhere else.
@@ -24,6 +31,8 @@ const MOST: usize = 32;
 pub struct Pattern {
     plate: Plate,
     corners: Vec<Corner>,
+    /// Where each hole starts among the corners.
+    holes: Vec<usize>,
     /// Where the middle is on the resting skin.
     middle: Vec3,
     /// From the pattern's frame to the world. There, z is out of the body.
@@ -49,6 +58,7 @@ impl Pattern {
             middle: seat.outside(bed.middle),
             frame: (seat.turn * bed.frame).normalize(),
             corners: Vec::new(),
+            holes: plate.holes.clone(),
             plate: plate.clone(),
         };
         let corners = plate.outline.iter().enumerate().map(|(i, corner)| Corner {
@@ -152,26 +162,140 @@ impl Pattern {
     /// Puts a new corner before the one that is at `index` now. Returns false if there
     /// are enough.
     pub fn add_corner(&mut self, flesh: &Field, index: usize, at: Vec3) -> bool {
-        if self.corners.len() >= MOST || index > self.corners.len() {
+        let part = self.loop_of(index.saturating_sub(1));
+        if part.len() >= MOST || index > self.corners.len() {
             return false;
         }
         let corner = self.corner_at(flesh, flesh.settle_at_rest(at));
         self.corners.insert(index, corner);
+        // It goes with the one before it.
+        let later = self.holes.iter_mut().filter(|start| **start >= index);
+        later.for_each(|start| *start += 1);
         true
     }
 
-    /// Whether there would be enough corners left without one.
-    pub fn can_lose_corner(&self) -> bool {
-        self.corners.len() > FEWEST[usize::from(self.plate.is_rod)]
+    /// Whether there would be enough corners left without this one. A hole can always
+    /// lose one, because in the end it closes.
+    pub fn can_lose_corner(&self, index: usize) -> bool {
+        let part = self.loop_of(index);
+        part.start > 0 || part.len() > FEWEST[usize::from(self.plate.is_rod)]
     }
 
     /// Returns false if the rest would be too few.
     pub fn remove_corner(&mut self, index: usize) -> bool {
-        let can = self.can_lose_corner() && index < self.corners.len();
-        if can {
-            self.corners.remove(index);
+        if !self.can_lose_corner(index) || index >= self.corners.len() {
+            return false;
         }
-        can
+        let part = self.loop_of(index);
+        if part.start > 0 && part.len() <= FEWEST[0] {
+            let hole = self.holes.iter().position(|start| *start == part.start);
+            return hole.is_some_and(|hole| self.close_hole(hole));
+        }
+        self.corners.remove(index);
+        let later = self.holes.iter_mut().filter(|start| **start > index);
+        later.for_each(|start| *start -= 1);
+        true
+    }
+
+    /// The corners around the same hole as this one, or around the rim.
+    fn loop_of(&self, index: usize) -> Range<usize> {
+        let start = self.holes.iter().rev().find(|start| **start <= index);
+        let end = self.holes.iter().find(|start| **start > index);
+        start.copied().unwrap_or(0)..end.copied().unwrap_or(self.corners.len())
+    }
+
+    /// Makes a round hole with its middle at a point of the plate, in the plate's frame.
+    /// Returns false if there is no room for one.
+    pub fn punch(&mut self, at: Vec3) -> bool {
+        if self.plate.is_rod || self.holes.len() >= MOST_HOLES {
+            return false;
+        }
+        let at = at.with_z(0.0);
+        let edges = self.edges();
+        let room = edges.iter().map(|(_, [a, b])| {
+            let along = *b - *a;
+            let t = (at - *a).dot(along) / along.length_squared().max(1e-12);
+            at.distance(*a + along * t.clamp(0.0, 1.0))
+        });
+        let rim = &self.corners[self.loop_of(0)];
+        let size = rim.iter().map(|corner| corner.way.length()).sum::<f32>() / rim.len() as f32;
+        let radius = (0.55 * room.fold(f32::INFINITY, f32::min)).min(0.35 * size);
+        // Anything smaller is filled in by the round edge of the plate.
+        if radius < 1.5 * self.plate.thickness || !self.is_on_plate(at) {
+            return false;
+        }
+        self.holes.push(self.corners.len());
+        self.corners.extend((0..ROUND).map(|i| {
+            let turn = Quat::from_rotation_z(i as f32 * TAU / ROUND as f32);
+            Corner {
+                way: at + turn * Vec3::X * radius,
+                off: Vec3::ZERO,
+                is_sharp: false,
+            }
+        }));
+        true
+    }
+
+    /// Fills a hole in. Returns false if there is none by that number.
+    pub fn close_hole(&mut self, hole: usize) -> bool {
+        let Some(start) = self.holes.get(hole).copied() else {
+            return false;
+        };
+        let part = self.loop_of(start);
+        self.holes.remove(hole);
+        let later = self.holes.iter_mut().skip(hole);
+        later.for_each(|start| *start -= part.len());
+        self.corners.drain(part);
+        true
+    }
+
+    /// Moves a hole in the plate, in the plate's frame.
+    pub fn move_hole(&mut self, hole: usize, by: Vec3) {
+        if let Some(start) = self.holes.get(hole) {
+            let part = self.loop_of(*start);
+            for corner in &mut self.corners[part] {
+                corner.way += by.with_z(0.0);
+            }
+        }
+    }
+
+    /// Whether every hole is all inside the rim, and none runs into another.
+    pub fn has_sound_holes(&self) -> bool {
+        if self.holes.is_empty() {
+            return true;
+        }
+        let edges = self.edges();
+        let crosses = |[a, b]: [Vec3; 2], [c, d]: [Vec3; 2]| {
+            let side = |p: Vec3, q: Vec3, r: Vec3| (q - p).cross(r - p).z > 0.0;
+            side(a, b, c) != side(a, b, d) && side(c, d, a) != side(c, d, b)
+        };
+        let is_apart = edges.iter().enumerate().all(|(i, (one, edge))| {
+            let rest = edges[i + 1..].iter().filter(|(other, _)| other != one);
+            rest.into_iter().all(|(_, other)| !crosses(*edge, *other))
+        });
+        is_apart
+            && self.holes.iter().all(|start| {
+                let at = self.corners[*start].way;
+                let own = self.loop_of(*start).start;
+                let others = edges.iter().filter(|(part, _)| *part != own);
+                is_within(others.map(|(_, edge)| *edge), at)
+            })
+    }
+
+    /// Whether a point in the plate's frame is on the plate, and not beside it or in a
+    /// hole.
+    fn is_on_plate(&self, at: Vec3) -> bool {
+        is_within(self.edges().into_iter().map(|(_, edge)| edge), at)
+    }
+
+    /// The edges in the plate's frame, each with the first corner of its loop.
+    fn edges(&self) -> Vec<(usize, [Vec3; 2])> {
+        let edge = |i: usize| {
+            let part = self.loop_of(i);
+            let next = if i + 1 == part.end { part.start } else { i + 1 };
+            (part.start, [i, next].map(|i| self.corners[i].way))
+        };
+        (0..self.corners.len()).map(edge).collect()
     }
 
     /// The plate where the pattern is now, on the nearest bone. `flesh` is `body`,
@@ -194,6 +318,7 @@ impl Pattern {
             sharp: (0..self.corners.len())
                 .filter(|i| self.corners[*i].is_sharp)
                 .collect(),
+            holes: self.holes.clone(),
             ..self.plate.clone()
         })
     }
@@ -241,6 +366,15 @@ impl Pattern {
             is_sharp: false,
         }
     }
+}
+
+/// Whether a line from a point crosses the edges an odd number of times.
+fn is_within(edges: impl Iterator<Item = [Vec3; 2]>, at: Vec3) -> bool {
+    let crossed = edges.filter(|[a, b]| {
+        let t = (at.y - a.y) / (b.y - a.y);
+        (a.y > at.y) != (b.y > at.y) && at.x < a.x + (b.x - a.x) * t
+    });
+    crossed.count() % 2 == 1
 }
 
 /// Goes straight ahead over the resting skin.

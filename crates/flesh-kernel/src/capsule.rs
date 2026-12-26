@@ -8,6 +8,9 @@ use crate::{CrossSection, Distance};
 const SLOPE_MARGIN: f32 = 1.05;
 /// The steepest that the profile of a swelling gets, for one of height and length 1.
 const SWELL_SLOPE: f32 = 3.0793;
+/// The most that a cap goes on with the slope of a curved bone. Beyond that it would
+/// turn into a spike.
+const STEEPEST_CAP: f32 = 0.5;
 
 /// A point described by the bone it sits on, so it can follow that bone anywhere.
 ///
@@ -82,7 +85,8 @@ impl TaperedCapsule {
 
     /// Like [`new`](Self::new), but the radius follows a curve that starts and ends
     /// with the given slopes, in radius per length. Bones that agree on the slope
-    /// where they meet show no ring there.
+    /// where they meet show no ring there. The caps go on with the slope, so that
+    /// neither bone's cap sticks out of the other.
     ///
     /// The distance is measured straight out from the bone. That overestimates on
     /// steep parts, which the slope bound makes up for.
@@ -157,7 +161,9 @@ impl TaperedCapsule {
         } else if slopes.is_some() {
             // Out from the bone the distance has a slope of 1, and along it that of
             // the radius.
-            capsule.slope_bound = capsule.steepest_radius().hypot(1.0);
+            let body = capsule.steepest_radius().hypot(1.0);
+            let caps = [0.0, 1.0].map(|t| 1.0 / (1.0 - capsule.cap_slope(t).powi(2)).sqrt());
+            capsule.slope_bound = body.max(caps[0]).max(caps[1]);
         }
         capsule
     }
@@ -306,7 +312,10 @@ impl TaperedCapsule {
         let pinch = a.pinch.max(b.pinch);
         let widest = |s: CrossSection| CrossSection { pinch, ..s }.max_reach();
         let bulge = 0.25 * (self.bend[0].max(0.0) + (-self.bend[1]).max(0.0));
-        let reach = (self.r0.max(self.r1) + bulge + self.swell.max(0.0)) * widest(a).max(widest(b));
+        // A cap that goes on widening reaches furthest at its pole.
+        let cap = |t: f32| self.radius(t) / (1.0 - self.cap_slope(t).abs());
+        let body = self.r0.max(self.r1) + bulge + self.swell.max(0.0);
+        let reach = body.max(cap(0.0)).max(cap(1.0)) * widest(a).max(widest(b));
         let half = 0.5 * self.length();
         (self.start + self.axis * half, half + reach)
     }
@@ -342,13 +351,17 @@ impl TaperedCapsule {
         self.r0 + (self.r1 - self.r0) * t + curve + self.swell * hump * hump
     }
 
+    /// How fast the radius of a bone that is not swollen changes along it.
+    fn radius_slope(&self, t: f32) -> f32 {
+        let [b0, b1] = self.bend;
+        let curve = b0 * (1.0 - t) * (1.0 - 3.0 * t) - b1 * t * (2.0 - 3.0 * t);
+        (self.r1 - self.r0 + curve) * self.inv_length
+    }
+
     /// The most that the radius changes per unit along the bone.
     fn steepest_radius(&self) -> f32 {
         let [b0, b1] = self.bend;
-        let slope = |t: f32| {
-            let curve = b0 * (1.0 - t) * (1.0 - 3.0 * t) - b1 * t * (2.0 - 3.0 * t);
-            ((self.r1 - self.r0 + curve) * self.inv_length).abs()
-        };
+        let slope = |t: f32| self.radius_slope(t).abs();
         // The slope is a parabola, so it peaks at an end or at its turning point.
         let turn = (2.0 * b0 + b1) / (3.0 * (b0 + b1));
         let turn = if turn.is_finite() {
@@ -362,6 +375,17 @@ impl TaperedCapsule {
     /// Distance from the bone to its surface at `t` in direction `n`.
     fn surface(&self, t: f32, n: Vec3) -> f32 {
         self.radius(t) * CrossSection::between(self.sections[0], self.sections[1], t).reach(n)
+            / (1.0 - self.cap_slope(t) * n.y)
+    }
+
+    /// How fast the radius of a cap at `t` changes along the bone. Only a curved bone's
+    /// caps do that. Others lean instead. On the body of a curved bone, `n` never points
+    /// along it, so this matters on the caps alone.
+    fn cap_slope(&self, t: f32) -> f32 {
+        if self.bend == [0.0; 2] {
+            return 0.0;
+        }
+        self.radius_slope(t).clamp(-STEEPEST_CAP, STEEPEST_CAP)
     }
 
     /// Position along the bone of the sphere closest to `p`, the distance from

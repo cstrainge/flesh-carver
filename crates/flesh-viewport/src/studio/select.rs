@@ -41,6 +41,8 @@ pub enum Grip {
     Corner(usize),
     /// Puts a new corner between this one and the next.
     Between(usize),
+    /// Moves a hole in the plate.
+    Hole(usize),
 }
 
 /// What to grab for exact moves, on the image: in window heights from its middle.
@@ -107,6 +109,11 @@ enum Work {
         neighbors: [[f32; 2]; 2],
         reach: f32,
     },
+    Hole {
+        index: usize,
+        /// Where the pointer was, in the plate's frame.
+        from: Vec3,
+    },
 }
 
 pub(super) fn minus(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
@@ -155,6 +162,23 @@ pub(super) fn pull_along(camera: &OrbitCamera, at: Vec3, arrow: &[[f32; 2]]) -> 
     let flat = long * (arrow.len() - 1) as f32 / ARROW;
     let rate = height_at(camera, at) / flat.clamp(FLATTEST, 1.0) / long;
     [span[0] * rate, span[1] * rate]
+}
+
+/// The corners before and after one, around the rim or the same hole.
+fn beside(plate: &Plate, index: usize) -> [usize; 2] {
+    let mut loops = plate.loops().into_iter();
+    let part = loops.find(|part| part.contains(&index)).unwrap_or(0..1);
+    let (count, at) = (part.len(), index.saturating_sub(part.start));
+    [at + count - 1, at + 1].map(|i| part.start + i % count)
+}
+
+/// Where the pointer is on the plane through a plate, in its frame.
+fn on_plane(plate: &PosedPlate, camera: &OrbitCamera, at: [f32; 2]) -> Vec3 {
+    let (eye, ray) = (camera.eye(), camera.ray(at[0], at[1]));
+    let out = plate.out();
+    // Seen from the side, it would run off to nowhere.
+    let steep = ray.dot(out).min(-0.1);
+    plate.inside(eye + ray * ((plate.origin - eye).dot(out) / steep))
 }
 
 impl Gizmo {
@@ -299,7 +323,7 @@ impl Studio {
         };
         let in_hand = self.select_grab.as_ref().map(|grab| (&grab.work, grab));
         if let Some((work, grab)) = in_hand
-            && !matches!(work, Work::Corner { .. })
+            && !matches!(work, Work::Corner { .. } | Work::Hole { .. })
             && grab.has_moved
         {
             return Vec::new();
@@ -307,7 +331,8 @@ impl Studio {
         let ends: Vec<_> = corners.iter().map(|p| camera.locate(*p)).collect();
         let mut dots = Vec::new();
         for (i, p) in between.iter().enumerate() {
-            let next = ends[(i + 1) % ends.len()];
+            let [_, next] = beside(plate, i);
+            let next = ends[next];
             // With no room it would only be in the way.
             if self.select_grab.is_none()
                 && length(minus(next, ends[i])) > 3.0 * reach
@@ -362,6 +387,49 @@ impl Studio {
         let end = gizmo.as_ref().and_then(|gizmo| gizmo.end_near(at, reach));
         end.or_else(|| self.corner_near(camera, at, reach))
             .or_else(|| gizmo?.grip_near(at, reach))
+            .or_else(|| self.hole_near(camera, at).map(Grip::Hole))
+    }
+
+    /// The hole of the selected plate that a point of the image is in.
+    pub fn hole_near(&self, camera: &OrbitCamera, at: [f32; 2]) -> Option<usize> {
+        let plate = self.picked_plate()?;
+        let posed = self.flesh.plate(&plate.name)?;
+        // From behind there is only the body to see.
+        if posed.holes.is_empty() || posed.out().dot(camera.eye() - posed.origin) < 0.0 {
+            return None;
+        }
+        let ends = posed.holes.iter().skip(1).copied();
+        let holes = posed.holes.iter().zip(ends.chain([posed.path.len()]));
+        let is_in = |(start, end): (&usize, usize)| {
+            let edge = &posed.path[*start..end];
+            let edge = edge.iter().map(|p| posed.outside(posed.on_sheet(*p)));
+            let edge: Vec<_> = edge.map(|p| minus(camera.locate(p), at)).collect();
+            let sides = edge.iter().zip(edge.iter().cycle().skip(1));
+            let crossed = sides.filter(|(a, b)| {
+                (a[1] > 0.0) != (b[1] > 0.0) && a[0] - a[1] * (b[0] - a[0]) / (b[1] - a[1]) > 0.0
+            });
+            crossed.count() % 2 == 1
+        };
+        holes.into_iter().position(is_in)
+    }
+
+    /// Makes a hole in the selected plate, if that is what is at a point of the image.
+    pub fn punch_hole(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
+        let Some((name, hit)) = self.plate_hit(camera, at) else {
+            return false;
+        };
+        if self.picked() != Some(&name) {
+            return false;
+        }
+        let Some(at) = self.flesh.plate(&name).map(|plate| plate.inside(hit)) else {
+            return false;
+        };
+        self.reshape(|pattern| pattern.punch(at))
+    }
+
+    /// Fills in a hole of the selected plate.
+    pub fn close_hole(&mut self, hole: usize) -> bool {
+        self.reshape(|pattern| pattern.close_hole(hole))
     }
 
     /// Takes hold of a corner of the plate selected last. Returns false if there is none
@@ -422,13 +490,8 @@ impl Studio {
             Some(Grip::Corner(index) | Grip::Between(index)) => {
                 let is_new = matches!(grip, Some(Grip::Between(_)));
                 let [corners, between] = posed.corners();
-                let count = corners.len();
-                let last = if is_new {
-                    index
-                } else {
-                    (index + count - 1) % count
-                };
-                let next = (index + 1) % count;
+                let [last, next] = beside(plate, index);
+                let last = if is_new { index } else { last };
                 held = if is_new {
                     let place = self.flesh.at_rest(between[index]);
                     self.flesh.in_pose(place)
@@ -443,6 +506,10 @@ impl Studio {
                     reach,
                 }
             }
+            Some(Grip::Hole(index)) => Work::Hole {
+                index,
+                from: on_plane(posed, camera, at),
+            },
         };
         self.select_grab = Some(SelectGrab {
             name: plate.name.clone(),
@@ -528,7 +595,7 @@ impl Studio {
                 let is_dropped = neighbors.iter().any(is_on);
                 grab.doomed = None;
                 // A new corner that ends up on another one was never there.
-                if is_dropped && (*is_new || pattern.can_lose_corner()) {
+                if is_dropped && (*is_new || pattern.can_lose_corner(*index)) {
                     grab.doomed = Some(at);
                     if !*is_new {
                         pattern.remove_corner(*index);
@@ -541,6 +608,16 @@ impl Studio {
                         pattern.move_corner(skin, *index, to);
                     }
                 }
+                if !pattern.has_sound_holes() {
+                    return None;
+                }
+            }
+            Work::Hole { index, from } => {
+                let posed = self.flesh.plate(&grab.name)?;
+                pattern.move_hole(*index, on_plane(posed, camera, at) - *from);
+                if !pattern.has_sound_holes() {
+                    return None;
+                }
             }
         }
         let laid = pattern.laid(&self.armature, skin)?;
@@ -550,6 +627,7 @@ impl Studio {
             along: laid.along,
             outline: laid.outline,
             sharp: laid.sharp,
+            holes: laid.holes,
             ..old.clone()
         })
     }
@@ -730,6 +808,71 @@ mod tests {
         let full = &studio.flesh.plates()[0];
         assert!((full.origin - round.origin).dot(round.out()) > 0.2 * round.radius);
         assert!(full.corners()[0][0].distance(round.corners()[0][0]) < 0.2 * round.radius);
+    }
+
+    #[test]
+    fn a_hole_is_punched_moved_shaped_and_filled() {
+        let (mut studio, camera, middle) = oval();
+        let count = corners(&studio);
+        let hard = |studio: &Studio, at: [f32; 2]| studio.plate_hit(&camera, at).is_some();
+        let spot = plus(middle, [0.02, 0.0]);
+        assert!(hard(&studio, spot) && studio.hole_near(&camera, spot).is_none());
+        let rim = studio.flesh.plates()[0].corners()[0].clone();
+        assert!(studio.punch_hole(&camera, spot));
+        assert_eq!(corners(&studio), count + 6);
+        assert_eq!(studio.armature.plates()[0].holes, [count]);
+        assert!(!hard(&studio, spot));
+        assert_eq!(studio.hole_near(&camera, spot), Some(0));
+        // The rest of it stays where it is.
+        let now = &studio.flesh.plates()[0].corners()[0];
+        for (a, b) in rim.iter().zip(now) {
+            assert!(a.distance(*b) < 1e-4);
+        }
+        assert!(!studio.punch_hole(&camera, spot), "there is one already");
+
+        // Moved a bit it goes along, and at the edge of the plate it stops.
+        let to = plus(middle, [-0.015, 0.0]);
+        assert_eq!(studio.grip_near(&camera, spot, 0.001), Some(Grip::Hole(0)));
+        assert!(studio.take(&camera, spot, REACH, Some(Grip::Hole(0))));
+        studio.select_drag(&camera, to);
+        studio.select_release();
+        assert_eq!(studio.hole_near(&camera, to), Some(0));
+        assert!(hard(&studio, plus(middle, [0.035, 0.0])));
+        assert!(studio.take(&camera, to, REACH, Some(Grip::Hole(0))));
+        for i in 1..40 {
+            studio.select_drag(&camera, plus(to, [-0.005 * i as f32, 0.0]));
+        }
+        studio.select_release();
+        assert!(studio.picked_pattern().unwrap().2.has_sound_holes());
+        assert!(
+            studio
+                .hole_near(&camera, plus(middle, [-0.08, 0.0]))
+                .is_none()
+        );
+
+        // The rim and the hole each keep their own corners.
+        assert!(studio.sharpen_corner(count));
+        assert!(studio.remove_corner(0));
+        let plate = &studio.armature.plates()[0];
+        assert_eq!(
+            (&*plate.holes, &*plate.sharp),
+            (&[count - 1][..], &[count - 1][..])
+        );
+        assert_eq!(beside(plate, count - 1), [count + 4, count]);
+        assert_eq!(beside(plate, 0), [count - 2, 1]);
+        for _ in 0..3 {
+            assert!(studio.remove_corner(count - 1));
+        }
+        assert_eq!(corners(&studio), count + 2);
+        assert!(
+            studio.remove_corner(count - 1),
+            "the last three go together"
+        );
+        assert_eq!(corners(&studio), count - 1);
+        assert!(studio.armature.plates()[0].holes.is_empty());
+        studio.undo();
+        assert!(studio.close_hole(0));
+        assert_eq!(corners(&studio), count - 1);
     }
 
     #[test]

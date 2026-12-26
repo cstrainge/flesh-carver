@@ -431,15 +431,18 @@ fn plate(
     let outline = outline
         .ok_or_else(|| fail("needs an outline written like `[(0, 0, 0), (0, 1, 0), (1, 1, 0)]`"))?;
     let (home, along) = seat(properties, "parent", armature, lengths).map_err(|e| fail(&e))?;
-    let sharp = match properties.get("sharp") {
+    let indexes = |property: &str| match properties.get(property) {
         None => Some(Vec::new()),
         Some(Value::List(corners)) => {
             let index = |corner: &Value| corner.number().map(|i| i as usize);
-            corners.iter().map(index).collect()
+            corners.iter().map(index).collect::<Option<Vec<_>>>()
         }
         Some(_) => None,
     };
+    let sharp = indexes("sharp");
     let sharp = sharp.ok_or_else(|| fail("needs its sharp corners written like `[0, 2]`"))?;
+    let holes = indexes("holes");
+    let holes = holes.ok_or_else(|| fail("needs its holes written like `[5, 9]`"))?;
     let stretches = number("stretch", 0.0)? > 0.5;
     let [_, bare] = Plate::DEPTHS;
     let mut plate = Plate {
@@ -448,6 +451,7 @@ fn plate(
         along,
         outline,
         sharp,
+        holes,
         dome: number("dome", 0.0)?.clamp(-1.0, 1.0),
         is_rod,
         thickness: number("thickness", 0.008)?.max(MIN_RADIUS as f32),
@@ -457,6 +461,11 @@ fn plate(
         swell: number("swell", 0.0)?.clamp(0.0, Plate::FULLEST),
         loose: number("loose", 0.0)?.clamp(0.0, 1.0),
     };
+    if !plate.has_sound_holes() {
+        return Err(fail(
+            "needs three corners or more for its rim and every hole",
+        ));
+    }
     let [deepest, highest] = plate.depths();
     plate.depth = plate.depth.clamp(deepest, highest);
     Ok(plate)

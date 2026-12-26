@@ -266,6 +266,9 @@ without an `outline`, cannot be drawn yet.
    goes smoothly through the others.
 10. `dome` is how much a plate bulges out in the middle, or a rod arches, from -1 to 1.
     Without it that is 0, and a plate curves like the skin it was drawn on.
+11. `holes` says where each hole of a plate starts among the corners of the `outline`.
+    With 14 corners, `[5, 10]` is a rim of 5 corners, a hole of 5 and a hole of 4. All
+    need 3 or more.
 
 ## Strings
 

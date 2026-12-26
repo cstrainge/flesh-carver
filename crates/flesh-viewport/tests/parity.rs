@@ -112,6 +112,7 @@ fn tortured() -> Field {
         softness,
         detail: None,
         is_muscle: false,
+        continues: false,
     };
     let bone =
         |along: Vec3, sections| TaperedCapsule::new(-along, along, 0.2, 0.08, Vec3::Z, sections);
@@ -147,7 +148,16 @@ fn plated() -> (Field, ScarRelief) {
         let mut plate = Plate::drawn(format!("plate{i}"), &bare, &around.collect::<Vec<_>>());
         plate.as_mut().unwrap().depth = depth;
         plate.as_mut().unwrap().swell = i as f32;
-        armature.add_plate(plate.unwrap());
+        let mut plate = plate.unwrap();
+        if i == 0 {
+            // A hole of the same shape, but smaller.
+            let count = plate.outline.len();
+            let middle = plate.outline.iter().sum::<Vec3>() / count as f32;
+            let hole: Vec<_> = plate.outline.iter().map(|p| p.lerp(middle, 0.6)).collect();
+            plate.outline.extend(hole);
+            plate.holes = vec![count];
+        }
+        armature.add_plate(plate);
     }
     let line = (0..40).filter_map(|i| hit(0.05 + 0.003 * i as f32, 0.03 + 0.0028 * i as f32));
     let rod = Plate::drawn("rod", &bare, &line.collect::<Vec<_>>()).unwrap();

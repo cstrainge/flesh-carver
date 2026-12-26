@@ -183,6 +183,8 @@ enum Target {
     Joint(usize),
     /// A corner of the selected plate.
     Corner(usize),
+    /// A hole in the selected plate.
+    Hole(usize),
 }
 
 /// A slider in hand. What it does is one step to undo when it is let go.
@@ -215,8 +217,9 @@ struct App {
     grabbed_at: PhysicalPosition<f64>,
     /// The button that started the drag, and what it does.
     drag: Option<(MouseButton, Drag)>,
-    /// The corner that was clicked last, and when. A second click makes it sharp.
-    clicked: Option<(Grip, Instant)>,
+    /// What was clicked last, where and when. A second click makes a corner sharp, or a
+    /// hole in a plate.
+    clicked: Option<(Option<Grip>, [f32; 2], Instant)>,
     /// The bone, by the joint it ends at, that a click would put a joint on.
     splits: Option<usize>,
     /// The part of the gizmo in hand, or the one a click would grab.
@@ -1203,17 +1206,32 @@ impl App {
         let Some((at, reach)) = self.touch() else {
             return false;
         };
-        let Some(grip @ Grip::Corner(index)) = self.studio.corner_near(&self.camera, at, reach)
-        else {
+        let grip = self.studio.corner_near(&self.camera, at, reach);
+        // The gizmo's arrows and ring lie over the plate too.
+        let is_on_plate = grip.is_none()
+            && self.tool == Tool::Select
+            && self.studio.grip_near(&self.camera, at, reach).is_none()
+            && self.plate_under_cursor().is_some();
+        if !is_on_plate && !matches!(grip, Some(Grip::Corner(_))) {
             return false;
-        };
-        let is_second = before.is_some_and(|(last, when)| last == grip && now - when < DOUBLE);
+        }
+        let is_second = before.is_some_and(|(last, place, when)| {
+            let away = (place[0] - at[0]).hypot(place[1] - at[1]);
+            last == grip && away < reach && now - when < DOUBLE
+        });
         if !is_second {
-            self.clicked = Some((grip, now));
+            self.clicked = Some((grip, at, now));
             return false;
         }
         self.changed = true;
-        self.studio.sharpen_corner(index)
+        if let Some(Grip::Corner(index)) = grip {
+            return self.studio.sharpen_corner(index);
+        }
+        let is_punched = self.studio.punch_hole(&self.camera, at);
+        if !is_punched {
+            self.say("There is no room for a hole here.");
+        }
+        is_punched
     }
 
     /// Uses the tool on what is under the cursor. Returns `None` if there is nothing.
@@ -1405,6 +1423,7 @@ impl App {
                 self.studio.remove_corner(index),
                 "It needs at least this many corners.",
             ),
+            Target::Hole(hole) => (self.studio.close_hole(hole), ""),
         };
         if !removed && !why_not.is_empty() {
             self.say(why_not);
@@ -1424,6 +1443,12 @@ impl App {
                 && let Some(Grip::Corner(index)) = self.studio.corner_near(&self.camera, at, reach)
             {
                 return Some(Target::Corner(index));
+            }
+            if let Some((at, _)) = self.touch()
+                && self.tool == Tool::Select
+                && let Some(hole) = self.studio.hole_near(&self.camera, at)
+            {
+                return Some(Target::Hole(hole));
             }
             if shows_joints && let Some(handle) = self.marker_under_cursor() {
                 return Some(Target::Joint(handle));
