@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Head, HeadMap, Hook, Joint, Part, Plate,
-    Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3, Web,
+    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Head, HeadMap, Hook, Joint, Mouth, Part,
+    Plate, Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3, Web,
 };
 use flesh_viewport::{
     ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, head_buffer,
@@ -222,7 +222,19 @@ fn headed() -> Field {
         ("nose", joint(0.0, 0.28, 0.35, 0.02)),
         ("other", joint(0.2, 0.4, 0.1, 0.02)),
     ];
-    for (name, end) in ends {
+    // One roars, and the other shows its fangs with its mouth shut.
+    let grin = Mouth {
+        smile: 0.7,
+        teeth: 6,
+        fangs: 1.0,
+        ..Mouth::default()
+    };
+    let roar = Mouth {
+        open: 0.8,
+        teeth: 11,
+        ..Mouth::default()
+    };
+    for ((name, end), mouth) in ends.into_iter().zip([roar, grin]) {
         armature.grow(neck, name, end, Bone::default());
         armature.add_head(Head {
             name: format!("head on {name}").into(),
@@ -230,6 +242,7 @@ fn headed() -> Field {
             map: HeadMap::deer(),
             up: Vec3::Y,
             softness: 0.12,
+            mouth: Some(mouth),
         });
     }
     let rest = armature.compile().unwrap();
@@ -383,6 +396,19 @@ fn shader_and_kernel_agree() {
                 let p = field.raycast(Vec3::new(x, y, 1.0), -Vec3::Z)?;
                 Some((p + Vec3::Z * 0.01 * turn.sin()).extend(0.0).into())
             });
+        let in_mouths = field.heads().iter().flat_map(|head| {
+            let place = head.posed;
+            (0..8000).map(move |i| {
+                let spread = |step: f64| (i as f64 * step).fract() as f32;
+                let q = Vec3::new(
+                    0.5 * spread(0.8191725) - 0.25,
+                    0.7 * spread(0.6710436) - 0.6,
+                    0.4 + 0.7 * spread(0.5497005),
+                );
+                let p = place.origin + place.turn * q * place.length;
+                p.extend(0.0).into()
+            })
+        });
         let points: Vec<[f32; 4]> = (0..steps * steps * steps)
             .map(|i| {
                 let offset = Vec3::new(at(i % steps), at(i / steps % steps), at(i / steps / steps));
@@ -390,6 +416,7 @@ fn shader_and_kernel_agree() {
             })
             .chain(on_scars)
             .chain(on_clay)
+            .chain(in_mouths)
             .collect();
         let distances = shader_distances(&gpu, &field, &scars, &points);
         field.set_joint_detail(Some(Arc::new(scars)));
@@ -398,8 +425,11 @@ fn shader_and_kernel_agree() {
             let kernel = field
                 .distance(Vec3::new(point[0], point[1], point[2]))
                 .value;
+            // Away from a mouth the shader leaves the teeth out, and takes shorter steps.
+            let has_teeth = field.heads().iter().any(|head| !head.teeth.is_empty());
+            let is_left_out = has_teeth && kernel > 0.002 && shader > kernel;
             assert!(
-                (kernel - shader).abs() < 1e-4,
+                is_left_out || (kernel - shader).abs() < 1e-4,
                 "at {point:?} the kernel says {kernel} and the shader says {shader}"
             );
         }

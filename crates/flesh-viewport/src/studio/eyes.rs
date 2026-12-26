@@ -28,15 +28,6 @@ pub(crate) struct EyeGrab {
 }
 
 impl Studio {
-    pub fn draws_eyes(&self) -> bool {
-        self.draws_eyes
-    }
-
-    /// Whether to open eyes from now on, or pull out hands and heads.
-    pub fn draw_eyes(&mut self, eyes: bool) {
-        self.draws_eyes = eyes;
-    }
-
     fn eye_named(&self, name: &str) -> Option<&Eye> {
         self.armature.eyes().iter().find(|eye| *eye.name == *name)
     }
@@ -59,7 +50,7 @@ impl Studio {
             return self.eye_grab.is_some();
         }
         let hit = self.flesh.raycast(camera.eye(), ray);
-        let hit = hit.filter(|hit| self.flesh.plate_at(*hit).is_none());
+        let hit = hit.filter(|hit| !self.flesh.is_hard_at(*hit));
         let Some(eye) = hit.and_then(|hit| self.new_eye(hit)) else {
             return false;
         };

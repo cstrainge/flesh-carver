@@ -122,9 +122,7 @@ impl Studio {
 
     fn sculpt_with(&mut self, blank: Scar, camera: &OrbitCamera, ray: Vec3) -> bool {
         let hit = self.flesh.raycast(camera.eye(), ray);
-        let Some(hit) = hit
-            .filter(|hit| self.flesh.plate_at(*hit).is_none() && self.flesh.eye_at(*hit).is_none())
-        else {
+        let Some(hit) = hit.filter(|hit| !self.flesh.is_hard_at(*hit)) else {
             return false;
         };
         let rest = self.armature.compile().expect("the armature is valid");
@@ -182,7 +180,7 @@ impl Studio {
         // The clay of this stroke would lift the brush, and that would lift the clay.
         self.flesh.look_back(true);
         let hit = self.flesh.raycast(origin, ray);
-        let hit = hit.filter(|hit| self.flesh.plate_at(*hit).is_none());
+        let hit = hit.filter(|hit| !self.flesh.is_hard_at(*hit));
         self.flesh.look_back(false);
         match (hit, touch) {
             (None, _) => self.sculpt_lift(),
