@@ -6,10 +6,15 @@ use fbxcel::{
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
-use crate::{Model, Piece, Shape};
+use crate::{Bend, Kind, Model, Piece, Shape};
 
 /// FBX files are in centimeters.
 const SCALE: f32 = 100.0;
+/// What FBX counts time in, for a second.
+const SECOND: i64 = 46_186_158_000;
+/// How long each joint bends and comes back in the clip, and how many keys that takes.
+const BENDING: f64 = 1.0;
+const KEYS: usize = 12;
 
 enum Value<'a> {
     Bool(bool),
@@ -18,9 +23,11 @@ enum Value<'a> {
     Double(f64),
     Text(&'a str),
     Ints(Vec<i32>),
+    Longs(Vec<i64>),
+    Floats(Vec<f32>),
     Doubles(Vec<f64>),
 }
-use Value::{Bool, Double, Doubles, Int, Ints, Long, Text};
+use Value::{Bool, Double, Doubles, Floats, Int, Ints, Long, Longs, Text};
 
 /// Writes a creature as a binary FBX file: its quads, its skeleton with weights, and all
 /// its versions in groups that game engines switch between by distance.
@@ -37,6 +44,10 @@ struct Scene<W: Write + Seek> {
     last_id: i64,
     /// Which object belongs to which.
     links: Vec<(i64, i64)>,
+    /// Which object drives which property of another.
+    drives: Vec<(i64, i64, &'static str)>,
+    /// The strength of each bend, for every version of the skin.
+    channels: Vec<Vec<i64>>,
 }
 
 impl<W: Write + Seek> Scene<W> {
@@ -45,6 +56,8 @@ impl<W: Write + Seek> Scene<W> {
             to: Writer::new(to, FbxVersion::V7_4)?,
             last_id: 1_000_000,
             links: Vec::new(),
+            drives: Vec::new(),
+            channels: vec![],
         })
     }
 
@@ -64,6 +77,8 @@ impl<W: Write + Seek> Scene<W> {
                 Double(v) => to.append_f64(*v)?,
                 Text(v) => to.append_string_direct(v)?,
                 Ints(v) => to.append_arr_i32_from_iter(None, v.iter().copied())?,
+                Longs(v) => to.append_arr_i64_from_iter(None, v.iter().copied())?,
+                Floats(v) => to.append_arr_f32_from_iter(None, v.iter().copied())?,
                 Doubles(v) => to.append_arr_f64_from_iter(None, v.iter().copied())?,
             }
         }
@@ -103,23 +118,25 @@ impl<W: Write + Seek> Scene<W> {
         let materials = [
             self.material("flesh", [0.45, 0.13, 0.11])?,
             self.material("bone", [0.8, 0.74, 0.62])?,
+            self.material("eye", [0.85, 0.78, 0.55])?,
         ];
         let joints = self.skeleton(model)?;
         let mut meshes = Vec::new();
         for piece in &model.pieces {
-            meshes.extend(self.piece(
-                model,
-                piece,
-                &joints,
-                materials[usize::from(piece.is_plate)],
-            )?);
+            meshes.extend(self.piece(model, piece, &joints, materials[piece.kind as usize])?);
         }
         self.bind_pose(model, &joints, &meshes)?;
+        if !model.bends.is_empty() {
+            self.clip(model, &joints)?;
+        }
         self.close()?;
 
         self.open("Connections", &[])?;
         for (from, to) in std::mem::take(&mut self.links) {
             self.node("C", &[Text("OO"), Long(from), Long(to)])?;
+        }
+        for (from, to, property) in std::mem::take(&mut self.drives) {
+            self.node("C", &[Text("OP"), Long(from), Long(to), Text(property)])?;
         }
         self.close()?;
         self.to.finalize_and_flush(&FbxFooter::default())?;
@@ -168,14 +185,22 @@ impl<W: Write + Seek> Scene<W> {
         let versions = model.pieces.iter().map(|piece| piece.versions.len());
         let shapes: usize = versions.sum();
         let clusters = shapes * model.joints.len();
+        let skins = model.pieces.first().map_or(0, |skin| skin.versions.len());
+        let targets = skins * model.bends.len();
+        let bending = bending_joints(model).len();
+        let clips = usize::from(targets > 0);
         let counts = [
             ("GlobalSettings", 1),
             ("Model", shapes + model.joints.len() + model.pieces.len()),
-            ("Geometry", shapes),
-            ("Material", 2),
+            ("Geometry", shapes + targets),
+            ("Material", 3),
             ("NodeAttribute", model.joints.len() + model.pieces.len()),
-            ("Deformer", shapes + clusters),
+            ("Deformer", shapes + clusters + skins * clips + targets),
             ("Pose", 1),
+            ("AnimationStack", clips),
+            ("AnimationLayer", clips),
+            ("AnimationCurveNode", bending + targets),
+            ("AnimationCurve", 3 * bending + targets),
         ];
         self.open("Definitions", &[])?;
         self.node("Version", &[Int(100)])?;
@@ -218,8 +243,10 @@ impl<W: Write + Seek> Scene<W> {
         self.open("Properties70", &[])?;
         let at = (at * SCALE).to_array().map(|v| Double(v.into())).into();
         self.property("Lcl Translation", ["Lcl Translation", "", "A"], at)?;
-        let (z, y, x) = turn.to_euler(EulerRot::ZYX);
-        let turns = [x, y, z].map(|v| Double(v.to_degrees().into())).into();
+        let turns = euler(turn, None)
+            .to_array()
+            .map(|v| Double(v.into()))
+            .into();
         self.property("Lcl Rotation", ["Lcl Rotation", "", "A"], turns)?;
         self.integer("DefaultAttributeIndex", 0)?;
         if !shows {
@@ -285,6 +312,20 @@ impl<W: Write + Seek> Scene<W> {
                 (material, mesh),
                 (skin, geometry),
             ]);
+            if piece.kind == Kind::Skin && !model.bends.is_empty() {
+                let shapes = self.object("Deformer", &name, ["Deformer", "BlendShape"])?;
+                self.node("Version", &[Int(100)])?;
+                self.close()?;
+                self.links.push((shapes, geometry));
+                for (which, bend) in model.bends.iter().enumerate() {
+                    let channel = self.bend(bend, i)?;
+                    self.links.push((channel, shapes));
+                    if self.channels.len() <= which {
+                        self.channels.push(Vec::new());
+                    }
+                    self.channels[which].push(channel);
+                }
+            }
             for (which, joint) in joints.iter().enumerate() {
                 let cluster = self.cluster(model, which, shape)?;
                 self.links.extend([(cluster, skin), (*joint, cluster)]);
@@ -343,6 +384,126 @@ impl<W: Write + Seek> Scene<W> {
         Ok(id)
     }
 
+    /// A shape that is added to one version of the skin, with its strength.
+    fn bend(&mut self, bend: &Bend, version: usize) -> Result<i64, Error> {
+        let moves = &bend.moves[version];
+        let ways: Vec<Vec3> = moves.iter().map(|(_, way, _)| *way).collect();
+        let normals: Vec<Vec3> = moves.iter().map(|(_, _, normal)| *normal).collect();
+        let shape = self.object("Geometry", &bend.name, ["Geometry", "Shape"])?;
+        self.node("Version", &[Int(100)])?;
+        let points = moves.iter().map(|(i, ..)| *i as i32).collect();
+        self.node("Indexes", &[Ints(points)])?;
+        self.node("Vertices", &[Doubles(numbers(&ways, SCALE))])?;
+        self.node("Normals", &[Doubles(numbers(&normals, 1.0))])?;
+        self.close()?;
+        let channel = self.object("Deformer", &bend.name, ["SubDeformer", "BlendShapeChannel"])?;
+        self.node("Version", &[Int(100)])?;
+        self.node("DeformPercent", &[Double(0.0)])?;
+        self.node("FullWeights", &[Doubles(vec![100.0])])?;
+        self.open("Properties70", &[])?;
+        self.property("DeformPercent", ["Number", "", "A"], vec![Double(0.0)])?;
+        self.close()?;
+        self.close()?;
+        self.links.push((shape, channel));
+        Ok(channel)
+    }
+
+    /// Bends one joint after the other and adds its shapes, to show how they go together.
+    fn clip(&mut self, model: &Model, joints: &[i64]) -> Result<(), Error> {
+        let end = SECOND * model.bends.len() as i64;
+        let name = "Bend every joint";
+        let stack = self.object("AnimationStack", name, ["AnimStack", ""])?;
+        self.open("Properties70", &[])?;
+        for (property, time) in [("LocalStop", end), ("ReferenceStop", end)] {
+            self.property(property, ["KTime", "Time", ""], vec![Long(time)])?;
+        }
+        self.close()?;
+        self.close()?;
+        let layer = self.object("AnimationLayer", name, ["AnimLayer", ""])?;
+        self.close()?;
+        self.links.push((layer, stack));
+
+        let time = |which: usize, key: usize| {
+            let at = which as f64 + BENDING * key as f64 / KEYS as f64;
+            (at * SECOND as f64) as i64
+        };
+        // Up and down again, starting and ending slowly.
+        let strength = |key: usize| {
+            let turn = std::f32::consts::TAU * key as f32 / KEYS as f32;
+            0.5 - 0.5 * turn.cos()
+        };
+        for (which, channels) in std::mem::take(&mut self.channels).into_iter().enumerate() {
+            let keys = (0..=KEYS).map(|key| (time(which, key), 100.0 * strength(key)));
+            let keys: Vec<_> = keys.collect();
+            for channel in channels {
+                let node =
+                    self.object("AnimationCurveNode", "DeformPercent", ["AnimCurveNode", ""])?;
+                self.open("Properties70", &[])?;
+                self.property("d|DeformPercent", ["Number", "", "A"], vec![Double(0.0)])?;
+                self.close()?;
+                self.close()?;
+                self.links.push((node, layer));
+                self.drives.push((node, channel, "DeformPercent"));
+                let curve = self.curve(&keys)?;
+                self.drives.push((curve, node, "d|DeformPercent"));
+            }
+        }
+        for joint in bending_joints(model) {
+            let here = &model.joints[joint];
+            let back = here
+                .parent
+                .map(|parent| model.joints[parent].turn.inverse());
+            let back = back.unwrap_or_default();
+            let mut turns: Vec<(i64, Vec3)> = Vec::new();
+            let bends = model.bends.iter().enumerate();
+            for (which, bend) in bends.filter(|(_, bend)| bend.joint == joint) {
+                for key in 0..=KEYS {
+                    let bent = Quat::IDENTITY.slerp(bend.turn, strength(key)) * here.turn;
+                    let last = turns.last().map(|(_, angles)| *angles);
+                    let angles = euler(back * bent, last);
+                    if turns.last().is_none_or(|(at, _)| *at < time(which, key)) {
+                        turns.push((time(which, key), angles));
+                    }
+                }
+            }
+            let rest = turns[0].1;
+            let node = self.object("AnimationCurveNode", "R", ["AnimCurveNode", ""])?;
+            self.open("Properties70", &[])?;
+            let axes = ["d|X", "d|Y", "d|Z"];
+            for (axis, value) in axes.iter().zip(rest.to_array()) {
+                self.property(axis, ["Number", "", "A"], vec![Double(value.into())])?;
+            }
+            self.close()?;
+            self.close()?;
+            self.links.push((node, layer));
+            self.drives.push((node, joints[joint], "Lcl Rotation"));
+            for (i, axis) in axes.into_iter().enumerate() {
+                let keys: Vec<_> = turns.iter().map(|(at, angles)| (*at, angles[i])).collect();
+                let curve = self.curve(&keys)?;
+                self.drives.push((curve, node, axis));
+            }
+        }
+        Ok(())
+    }
+
+    fn curve(&mut self, keys: &[(i64, f32)]) -> Result<i64, Error> {
+        // Straight lines between the keys.
+        const LINEAR: i32 = 4;
+        let id = self.object("AnimationCurve", "", ["AnimCurve", ""])?;
+        self.node("Default", &[Double(keys[0].1.into())])?;
+        self.node("KeyVer", &[Int(4009)])?;
+        self.node("KeyTime", &[Longs(keys.iter().map(|key| key.0).collect())])?;
+        self.node(
+            "KeyValueFloat",
+            &[Floats(keys.iter().map(|key| key.1).collect())],
+        )?;
+        self.node("KeyAttrFlags", &[Ints(vec![LINEAR])])?;
+        self.node("KeyAttrDataFloat", &[Floats(vec![0.0; 4])])?;
+        self.node("KeyAttrRefCount", &[Ints(vec![keys.len() as i32])])?;
+        self.close()?;
+        Ok(id)
+    }
+
     /// The points that one joint moves.
     fn cluster(&mut self, model: &Model, joint: usize, shape: &Shape) -> Result<i64, Error> {
         let moved = shape.weights.iter().enumerate().filter_map(|(i, shares)| {
@@ -386,6 +547,29 @@ impl<W: Write + Seek> Scene<W> {
         }
         self.close()
     }
+}
+
+/// Turns around x, y and z in degrees, as near to the last ones as they can be.
+fn euler(turn: Quat, last: Option<Vec3>) -> Vec3 {
+    let (z, y, x) = turn.to_euler(EulerRot::ZYX);
+    let angles = Vec3::new(x, y, z).map(f32::to_degrees);
+    let Some(last) = last else {
+        return angles;
+    };
+    let near = |angles: Vec3| angles - ((angles - last) / 360.0).round() * 360.0;
+    // The same turn, the other way around.
+    let other = Vec3::new(angles.x + 180.0, 180.0 - angles.y, angles.z + 180.0);
+    let [a, b] = [near(angles), near(other)];
+    if a.distance_squared(last) <= b.distance_squared(last) {
+        a
+    } else {
+        b
+    }
+}
+
+/// The joints that have shapes for when they bend.
+fn bending_joints(model: &Model) -> std::collections::BTreeSet<usize> {
+    model.bends.iter().map(|bend| bend.joint).collect()
 }
 
 /// Where a joint is, in centimeters.

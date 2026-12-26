@@ -14,6 +14,10 @@
 //!
 //! On a mirrored creature only one side is made, and the other copies it (`twins`). Plates
 //! need none of this, because their shape is known: `sheet` lays their quads like tiles.
+//!
+//! `bends` then finds what bones alone get wrong when a joint bends, and keeps it as shapes
+//! that other tools add.
+mod bends;
 mod cage;
 mod dense;
 mod fbx;
@@ -26,8 +30,9 @@ mod sheet;
 mod surface;
 mod twins;
 
+pub use bends::Bend;
 pub use cage::{Density, Mesh, MeshError, mesh};
 pub use fbx::write_fbx;
-pub use model::{Joint, Model, Piece, Shape};
+pub use model::{Joint, Kind, Model, Piece, Shape};
 pub use obj::write_obj;
 pub use surface::Surface;

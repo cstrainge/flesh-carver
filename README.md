@@ -232,8 +232,11 @@ has the quads alone. Without the window:
 cargo run --release -p flesh-viewport -- monster.flesh --export monster.fbx
 ```
 
-Plates that came through the skin are pieces of their own. Scars, UVs, textures and the way
-muscles bulge are not exported yet. How it works is in
+Plates that came through the skin and eyeballs are pieces of their own. For every joint that
+folds there are two shapes, such as `elbow_bend` and `elbow_back`, which bunch up its muscles
+and roll its flesh. Fade one in as far as the joint is bent. A clip in the file bends one
+joint after the other and does just that, so press play in Blender to see it. Scars, UVs and
+textures are not exported yet. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)

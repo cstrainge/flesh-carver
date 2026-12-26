@@ -464,7 +464,7 @@ impl Field {
     /// no scars on it.
     pub fn whole_skin(&self, p: Vec3) -> f32 {
         let covered = self.plates.iter().filter(|plate| plate.peel <= 0.0);
-        self.coated(p, self.draped(p, covered))
+        self.coated(p, self.lidded(p, self.draped(p, covered)))
     }
 
     /// Distance to the body as it is without plates and detail.
@@ -500,7 +500,11 @@ impl Field {
 
     /// Distance to the skin without clay, draped over the plates or torn open around them.
     pub fn bare_skin(&self, p: Vec3) -> f32 {
-        let skin = self.draped(p, self.plates.iter());
+        self.lidded(p, self.draped(p, self.plates.iter()))
+    }
+
+    /// Wraps the lids around the eyes in skin that is `skin` away from `p`.
+    fn lidded(&self, p: Vec3, skin: f32) -> f32 {
         let eyes = self.eyes.iter();
         eyes.fold(skin, |skin, eye| eye.lids(p, skin))
     }
