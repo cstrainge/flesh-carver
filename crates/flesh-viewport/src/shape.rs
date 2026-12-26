@@ -1,0 +1,452 @@
+//! Making bodies wide, flat, deep or narrow by pulling on their skin.
+
+use flesh_creature::Shape;
+use flesh_kernel::{Armature, Follow, JointId, Pose, TaperedCapsule, Vec3};
+
+use crate::{OrbitCamera, Studio};
+
+/// How far the pointer has to go before it is clear which way it pulls, relative to the
+/// thickness of the body there.
+const START: f32 = 0.04;
+/// How much the way the skin faces counts, beside the way it is pulled. The lower, the
+/// more.
+const ANY_SIDE: f32 = 0.15;
+/// A direction that is seen from closer to its end than this cannot be pulled along.
+const LEAST_SEEN: f32 = 0.25;
+/// The most that a body can be wider than deep, or deeper than wide.
+const FLATTEST: f32 = 5.0;
+/// This close to round counts as round, so that it is easy to find again.
+const ROUND: f32 = 0.04;
+/// The thinnest and thickest that a body gets, in meters.
+const THICKNESS: [f32; 2] = [0.001, 2.0];
+
+/// The side of a body in the hand.
+pub(crate) struct Molding {
+    /// Where the pointer took hold, and the way the camera faced.
+    hit: Vec3,
+    facing: Vec3,
+    /// The bone under it, and the place on that bone.
+    bone: TaperedCapsule,
+    along: Vec3,
+    /// The points around it and how much each goes along.
+    spot: Vec<(JointId, f32)>,
+    /// Known once it has been pulled a little.
+    way: Option<Way>,
+}
+
+/// Which way the skin goes.
+#[derive(Clone, Copy)]
+struct Way {
+    /// Out of the body, as it looks from the camera.
+    seen: Vec3,
+    /// Whether it changes how wide the body is, and not how deep.
+    is_width: bool,
+    /// How far the skin was from the bone.
+    from: f32,
+}
+
+impl Molding {
+    /// Where a ray meets the plane of the skin that was taken hold of, from there.
+    fn pulled(&self, origin: Vec3, ray: Vec3) -> Option<Vec3> {
+        let ahead = (self.hit - origin).dot(self.facing) / ray.dot(self.facing);
+        (ahead.is_finite() && ahead > 0.0).then(|| origin + ray * ahead - self.hit)
+    }
+
+    /// Works out whether a pull makes the body wider or deeper. That is up to how the
+    /// skin faces there and where the pointer goes. `None` if it only goes along the body.
+    fn way(&self, pull: Vec3) -> Option<Way> {
+        let [side, _, front] = self.bone.frame();
+        let out = (self.hit - self.along).normalize_or_zero();
+        let goes = pull.normalize_or_zero();
+        let ways = [(side, true), (front, false)].map(|(axis, is_width)| {
+            let seen = axis.reject_from_normalized(self.facing);
+            let faces = out.dot(axis);
+            let follows = goes.dot(seen.normalize_or_zero());
+            let score = if seen.length() < LEAST_SEEN {
+                0.0
+            } else {
+                (faces.abs() + ANY_SIDE) * follows.abs() * seen.length()
+            };
+            // In the middle of the body, any way is out of it.
+            let sign = if faces.abs() < ANY_SIDE {
+                follows
+            } else {
+                faces
+            };
+            (score, axis * sign.signum(), is_width)
+        });
+        let [wide, deep] = ways;
+        let (score, axis, is_width) = if wide.0 >= deep.0 { wide } else { deep };
+        (score > 0.03).then(|| Way {
+            seen: axis.reject_from_normalized(self.facing),
+            is_width,
+            from: reach(&self.bone, self.along, axis),
+        })
+    }
+}
+
+/// How far the flesh of a bone reaches from a place on it.
+pub(crate) fn reach(bone: &TaperedCapsule, from: Vec3, way: Vec3) -> f32 {
+    let (mut low, mut high) = (0.0, bone.bounding_sphere().1);
+    for _ in 0..24 {
+        let middle = 0.5 * (low + high);
+        if bone.distance(from + way * middle).value < 0.0 {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    high
+}
+
+impl Studio {
+    /// Takes hold of the skin under a ray. Returns false if there is none.
+    pub fn press_shape(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
+        self.molding = self.mold(camera, ray);
+        self.molding.is_some()
+    }
+
+    fn mold(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Molding> {
+        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let weights = self.flesh.weights(hit, 0.0);
+        let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let bone = part.posed;
+        let along = bone.start().lerp(bone.end(), bone.coords(hit).t);
+        let [_, _, facing] = camera.axes();
+        Some(Molding {
+            hit,
+            facing,
+            bone,
+            along,
+            spot: self.around(&part.name, hit)?,
+            way: None,
+        })
+    }
+
+    /// Makes the body as wide or deep as the pointer pulls the skin in hand. Returns false
+    /// if the creature's file keeps that from changing.
+    pub fn pull_shape(&mut self, origin: Vec3, ray: Vec3) -> bool {
+        let Some(molding) = &mut self.molding else {
+            return true;
+        };
+        let Some(pull) = molding.pulled(origin, ray) else {
+            return true;
+        };
+        if molding.way.is_none() {
+            let [a, b] = molding.bone.radii();
+            if pull.length() < START * a.max(b) {
+                return true;
+            }
+            molding.way = molding.way(pull);
+        }
+        let Some(way) = molding.way else {
+            return true;
+        };
+        // So that the skin stays under the pointer.
+        let by = pull.dot(way.seen) / way.seen.length_squared();
+        let more = by / way.from.max(1e-4);
+        let spot = molding.spot.clone();
+        let is_ball = molding.bone.inv_length() == 0.0;
+        // Every pull starts over from the body as it was.
+        self.hold_all();
+        let Some(grab) = &self.grab else {
+            return true;
+        };
+        let before = grab.before.armature.clone();
+        let shapes = spot.iter().map(|(joint, share)| {
+            let shape = Shape {
+                radius: before.joint_at_rest(*joint).radius,
+                aspect: before.aspect(*joint),
+            };
+            let by = 1.0 + more * share;
+            let shape = if is_ball {
+                // It has no direction to be wide in, so all of it grows.
+                let [thin, thick] = THICKNESS;
+                let radius = (shape.radius * by).clamp(thin, thick);
+                Shape { radius, ..shape }
+            } else {
+                molded(shape, way.is_width, by)
+            };
+            (*joint, shape)
+        });
+        let shapes: Vec<_> = shapes.collect();
+        self.set_shapes(&before, &shapes)
+    }
+
+    /// Gives points of one limb another shape than they had in `before`, and their twins
+    /// if the mirror is on. The limbs on the sides of the body there come along.
+    fn set_shapes(&mut self, before: &Armature, shapes: &[(JointId, Shape)]) -> bool {
+        let name = |joint: JointId| before.name(joint).to_owned();
+        if self.document.is_none() {
+            let mut armature = before.clone();
+            for (joint, shape) in shapes {
+                armature.set_radius(*joint, shape.radius);
+                armature.set_aspect(*joint, shape.aspect);
+            }
+            for (joint, to) in armature.reseated(before) {
+                armature.move_joint(&Pose::default(), joint, to, Follow::Limb);
+            }
+            self.armature = armature;
+            self.reshaped();
+            return true;
+        }
+        let named: Vec<_> = shapes
+            .iter()
+            .map(|(at, shape)| (name(*at), *shape))
+            .collect();
+        let twins = named
+            .iter()
+            .map(|(at, shape)| Some((self.other(at)?.to_string(), *shape)));
+        let twins: Option<Vec<_>> = twins.collect();
+        let Some(document) = &mut self.document else {
+            return false;
+        };
+        if !document.set_shape(&named) {
+            return false;
+        }
+        if let Some(twins) = twins {
+            document.also(|document| document.set_shape(&twins));
+        }
+        let Some(mut armature) = document.build().armature else {
+            return false;
+        };
+        let seats = armature.reseated(before);
+        for (joint, to) in &seats {
+            let limb = armature.name(*joint);
+            document.also(|document| document.drag(limb, *to, true));
+        }
+        if !seats.is_empty()
+            && let Some(built) = document.build().armature
+        {
+            armature = built;
+        }
+        self.armature = armature;
+        self.reshaped();
+        true
+    }
+
+    /// Lets go of the skin.
+    pub fn release_shape(&mut self) {
+        self.molding = None;
+        self.drop_joint();
+    }
+}
+
+/// A shape made this much wider or deeper, while the other stays as it is.
+fn molded(shape: Shape, is_width: bool, by: f32) -> Shape {
+    let flat = shape.aspect.sqrt();
+    let [mut width, mut depth] = [shape.radius * flat, shape.radius / flat];
+    let [thin, thick] = THICKNESS;
+    let (changed, other) = if is_width {
+        (&mut width, depth)
+    } else {
+        (&mut depth, width)
+    };
+    let least = thin.max(other / FLATTEST);
+    let most = thick.min(other * FLATTEST);
+    *changed = (*changed * by).max(least).min(most);
+    if (*changed / other).ln().abs() < ROUND {
+        *changed = other;
+    }
+    Shape {
+        radius: (width * depth).sqrt(),
+        aspect: width / depth,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use flesh_creature::{Clay, Document};
+
+    use super::*;
+
+    #[test]
+    fn a_pull_leaves_the_other_way_alone() {
+        let sides = |shape: Shape| {
+            let flat = shape.aspect.sqrt();
+            [shape.radius * flat, shape.radius / flat]
+        };
+        let round = Shape {
+            radius: 0.1,
+            aspect: 1.0,
+        };
+        let wide = molded(round, true, 1.8);
+        let [width, depth] = sides(wide);
+        assert!((width - 0.18).abs() < 1e-6 && (depth - 0.1).abs() < 1e-6);
+        let [width, depth] = sides(molded(wide, false, 0.5));
+        assert!((width - 0.18).abs() < 1e-6 && (depth - 0.05).abs() < 1e-6);
+        // It never folds inside out, and round is easy to find again.
+        for by in [-3.0, 0.0, 1000.0] {
+            let [width, depth] = sides(molded(round, true, by));
+            let ratio = width / depth;
+            assert!((0.19..=5.01).contains(&ratio), "{ratio}");
+        }
+        assert_eq!(molded(wide, true, 1.0 / 1.77).aspect, 1.0);
+    }
+
+    /// A new torso with the mirror on.
+    fn torso(name: &str) -> (Studio, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("flesh-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("beast.flesh");
+        let document = Document::create_from(&path, Clay::Torso).unwrap();
+        let mut studio = Studio::open(document).unwrap();
+        studio.set_mirror(true);
+        (studio, path)
+    }
+
+    /// Looks straight at the front, or from the side.
+    fn look(studio: &Studio, yaw: f32) -> OrbitCamera {
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        camera.zoom(-0.8);
+        (camera.yaw, camera.pitch) = (yaw, 0.0);
+        camera
+    }
+
+    /// Drags the skin that is seen at one point toward another.
+    fn drag(studio: &mut Studio, camera: &OrbitCamera, from: Vec3, to: Vec3) {
+        let [a, b] = [from, to].map(|at| camera.locate(at));
+        assert!(studio.press_shape(camera, camera.ray(a[0], a[1])));
+        for i in 0..=8 {
+            let t = i as f32 / 8.0;
+            let [x, y] = [0, 1].map(|i| a[i] + (b[i] - a[i]) * t);
+            assert!(studio.pull_shape(camera.eye(), camera.ray(x, y)));
+        }
+        studio.release_shape();
+    }
+
+    /// How far out the skin is, seen from the middle of the body.
+    fn skin(studio: &Studio, from: Vec3, way: Vec3) -> f32 {
+        let hit = studio.flesh().raycast(from + way * 3.0, -way).unwrap();
+        (hit - from).dot(way)
+    }
+
+    fn joint(studio: &Studio, name: &str) -> Vec3 {
+        studio.handles()[studio.handle_named(name).unwrap()].position
+    }
+
+    fn text(studio: &Studio) -> String {
+        studio.document.as_ref().unwrap().text()
+    }
+
+    const CHEST: Vec3 = Vec3::new(0.0, 0.42, 0.0);
+    const HIPS: Vec3 = Vec3::ZERO;
+
+    #[test]
+    fn a_side_goes_wide_and_a_front_goes_deep() {
+        let (mut studio, path) = torso("shape");
+        let front = look(&studio, 0.0);
+        let sizes = |studio: &Studio| {
+            [CHEST, HIPS].map(|at| [Vec3::X, Vec3::Z].map(|way| skin(studio, at, way)))
+        };
+        let before = (sizes(&studio), text(&studio));
+        let [[width, depth], hips] = before.0;
+        assert!(width > 1.4 * depth, "{width} {depth}");
+
+        // A click changes nothing.
+        let side = CHEST + Vec3::X * 0.9 * width;
+        drag(&mut studio, &front, side, side);
+        assert!(!studio.can_undo());
+
+        drag(&mut studio, &front, side, side + Vec3::X * 0.08);
+        let [[wider, same], still] = sizes(&studio);
+        assert!((wider - width - 0.08).abs() < 0.012, "{width} {wider}");
+        assert!((same - depth).abs() < 4e-3, "{depth} {same}");
+        for (now, was) in still.iter().zip(hips) {
+            assert!((now - was).abs() < 4e-3, "{was} {now}");
+        }
+        let wide = text(&studio);
+
+        // The same skin from the side.
+        let camera = look(&studio, std::f32::consts::FRAC_PI_2);
+        let belly = CHEST + Vec3::Z * 0.9 * depth;
+        drag(&mut studio, &camera, belly, belly + Vec3::Z * 0.05);
+        let [[same, deeper], _] = sizes(&studio);
+        assert!((deeper - depth - 0.05).abs() < 0.012, "{depth} {deeper}");
+        assert!((same - wider).abs() < 4e-3, "{wider} {same}");
+
+        // Each is one step, and what is saved is what is on the table.
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert_eq!(sizes(&again), sizes(&studio));
+        studio.undo();
+        assert_eq!(text(&studio), wide);
+        studio.undo();
+        assert_eq!((sizes(&studio), text(&studio)), before);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn arms_stay_on_the_shoulders_of_a_body_that_grows() {
+        let (mut studio, path) = torso("shape-arms");
+        let front = look(&studio, 0.0);
+        let shoulder = CHEST + Vec3::X * 0.17;
+        let [a, b] = [shoulder, shoulder + Vec3::new(0.3, -0.05, 0.0)].map(|at| front.locate(at));
+        assert!(studio.grab_flesh(&front, front.ray(a[0], a[1])));
+        studio.pull(front.eye(), front.ray(b[0], b[1]), Follow::Limb);
+        studio.drop_joint();
+        let arms = |studio: &Studio| {
+            ["limb_left.0", "limb_left.1", "limb_right.0", "limb_right.1"]
+                .map(|name| joint(studio, name))
+        };
+        let before = arms(&studio);
+
+        // Beside the arm, on the ribs under it.
+        let ribs = Vec3::new(0.12, 0.3, 0.0);
+        let [_, depth] = [Vec3::X, Vec3::Z].map(|way| skin(&studio, CHEST, way));
+        drag(&mut studio, &front, ribs, ribs + Vec3::X * 0.1);
+        let after = arms(&studio);
+        for (was, now) in before.iter().zip(&after) {
+            let out = (now - was).x * was.x.signum();
+            assert!(out > 0.02, "{was} {now}");
+            assert!((now - was).with_x(0.0).length() < 1e-3, "{was} {now}");
+        }
+        assert!((after[0].x + after[2].x).abs() < 1e-3);
+        assert!((skin(&studio, CHEST, Vec3::Z) - depth).abs() < 4e-3);
+
+        // An arm has a twin that takes the same shape.
+        let [a, b] = [after[0], after[1]];
+        let arm = a.lerp(b, 0.7);
+        drag(&mut studio, &front, arm, arm + Vec3::Y * 0.05);
+        let shape = |name: &str| {
+            let joint = studio.armature.find(name).unwrap();
+            let radius = studio.armature.joint_at_rest(joint).radius;
+            (radius, studio.armature.aspect(joint))
+        };
+        assert_ne!(shape("limb_left.1").1, 1.0);
+        assert_eq!(shape("limb_left.1"), shape("limb_right.1"));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_ball_and_the_demo_arm_can_be_shaped_too() {
+        let (arm, joints) = crate::clawed_arm();
+        let mut demo = Studio::new(arm, joints);
+        let camera = look(&demo, 0.0);
+        let (from, to) = (joint(&demo, "shoulder"), joint(&demo, "elbow"));
+        let middle = from.lerp(to, 0.5);
+        let across = (to - from).cross(camera.axes()[2]).normalize();
+        let before = skin(&demo, middle, across);
+        drag(
+            &mut demo,
+            &camera,
+            middle + across * 0.02,
+            middle + across * 0.05,
+        );
+        assert!(skin(&demo, middle, across) > before + 0.01);
+        demo.undo();
+        assert_eq!(skin(&demo, middle, across), before);
+
+        let path = std::env::temp_dir().join("flesh-shape-ball.flesh");
+        let mut ball = Studio::open(Document::create(&path).unwrap()).unwrap();
+        let camera = look(&ball, 0.0);
+        drag(&mut ball, &camera, Vec3::X * 0.1, Vec3::X * 0.15);
+        let sides = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| skin(&ball, Vec3::ZERO, way));
+        assert!(
+            sides.iter().all(|side| (side - 0.2).abs() < 0.01),
+            "{sides:?}"
+        );
+    }
+}

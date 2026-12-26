@@ -1,4 +1,4 @@
-use flesh_creature::{Called, Document, SaveError, Shoot, Slide, lone};
+use flesh_creature::{Called, Document, SaveError, Shape, Shoot, Slide, lone};
 use flesh_kernel::{Beat, Bulge, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, mirrored};
 use std::fs;
 use std::path::PathBuf;
@@ -971,6 +971,54 @@ fn a_new_joint_changes_nothing_until_it_is_pulled() {
     }
     let radii: Vec<_> = beast.build().points.iter().map(|p| p.radius).collect();
     assert!((radii[5] - 0.0275).abs() < 1e-4, "{radii:?}");
+}
+
+#[test]
+fn a_shape_goes_around_formulas_and_traits() {
+    let source = "creature beast : lean {
+  params { girth = 0.1 [0 .. 1] }
+  anatomy {
+    bone trunk {
+      points = [(0, 0, 0), (0, 0.4, 0), (0, 0.8, 0)]
+      radius = [girth, girth * 2, 0.1]
+    }
+  }
+}
+trait lean { anatomy { bone trunk { radius *= 0.5 } } }
+";
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("shapes");
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("beast.flesh");
+    fs::write(&path, source).unwrap();
+    let mut beast = Document::open(&path).unwrap();
+    let shapes = |document: &Document| -> Vec<(f32, f32)> {
+        let points = document.build().points.into_iter();
+        points.map(|point| (point.radius, point.aspect)).collect()
+    };
+    let before = shapes(&beast);
+    assert_eq!(before[1], (0.1, 1.0));
+    let shape = |radius, aspect| Shape { radius, aspect };
+    let set = |beast: &mut Document, width: f32| {
+        let goals = [("trunk.0", 0.06), ("trunk.1", 0.13)];
+        let goals = goals.map(|(joint, radius)| (joint.to_owned(), shape(radius, width)));
+        assert!(beast.set_shape(&goals));
+    };
+    for width in [1.2, 3.0, 1.75] {
+        set(&mut beast, width);
+    }
+    beast.release();
+    let after = shapes(&beast);
+    for (now, goal) in after.iter().zip([(0.06, 1.75), (0.13, 1.75), before[2]]) {
+        assert!(
+            (now.0 - goal.0).abs() < 2e-4 && (now.1 - goal.1).abs() < 2e-4,
+            "{now:?}"
+        );
+    }
+    // The slider still works.
+    assert!(beast.text().contains("girth * 2"), "{}", beast.text());
+    beast.undo();
+    assert_eq!(beast.text(), source);
+    assert!(!beast.set_shape(&[("nothing.0".to_owned(), shape(0.1, 1.0))]));
 }
 
 #[test]

@@ -9,7 +9,7 @@ use std::{
 };
 
 use egui::CursorIcon;
-use flesh_creature::SaveError;
+use flesh_creature::{Clay, SaveError};
 use flesh_kernel::{Follow, Meeting, Vec3};
 use flesh_viewport::{
     Dial, Frame, Grip, HungString, Markers, OrbitCamera, Part, Strung, Studio, Tied, Tool,
@@ -57,7 +57,7 @@ pub enum Picked {
 /// What to do once nothing can be lost by putting the creature away.
 #[derive(Clone, Debug)]
 enum Next {
-    New,
+    New(Clay),
     Demo,
     Open(PathBuf),
     Quit,
@@ -87,7 +87,7 @@ pub fn run(
         context,
         choices: is_asking.then(shelf::creatures),
         has_begun: !is_asking,
-        tool: first_tool(&creature.studio),
+        tool: first_tool(creature.is_new),
         studio: creature.studio,
         path: creature.path,
         is_new: creature.is_new,
@@ -125,12 +125,13 @@ pub fn run(
 }
 
 /// Where to look at a creature from at first.
-pub fn first_view(studio: &Studio) -> OrbitCamera {
+pub fn first_view(studio: &Studio, is_new: bool) -> OrbitCamera {
     let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
-    if is_ball(studio) {
+    if is_new {
         // Leave room to pull limbs into, and look straight on, so that they come out
         // upright and level.
-        camera.zoom(-1.3);
+        let is_ball = studio.handles().len() == 1;
+        camera.zoom(if is_ball { -1.3 } else { -0.6 });
         (camera.yaw, camera.pitch) = (0.0, 0.0);
     }
     camera
@@ -143,17 +144,9 @@ fn between_panels(mut camera: OrbitCamera) -> OrbitCamera {
     camera
 }
 
-fn first_tool(studio: &Studio) -> Tool {
-    // There is nothing else to do with a ball yet.
-    if is_ball(studio) {
-        Tool::Grow
-    } else {
-        Tool::default()
-    }
-}
-
-fn is_ball(studio: &Studio) -> bool {
-    studio.handles().len() == 1
+fn first_tool(is_new: bool) -> Tool {
+    // There is nothing to pose yet.
+    if is_new { Tool::Grow } else { Tool::default() }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -162,6 +155,7 @@ enum Drag {
     Muscle,
     Strap,
     Fat,
+    Shape,
     Paint,
     Plate,
     /// Something that the select tool moves.
@@ -318,6 +312,7 @@ impl App {
             Some((_, Drag::Muscle)) => self.pull_muscle(),
             Some((_, Drag::Strap)) => self.pull_strap(),
             Some((_, Drag::Fat)) => self.pull_fat(),
+            Some((_, Drag::Shape)) => self.pull_shape(),
             Some((_, Drag::Part)) => self.pull_part(),
             Some((_, Drag::Group)) => self.pull_group(),
             Some(_) => {}
@@ -583,7 +578,7 @@ impl App {
             Action::Pick(tool) => self.pick(tool),
             Action::Choose => self.choices = Some(shelf::creatures()),
             Action::GoBack => self.choices = None,
-            Action::New => self.put_away(Next::New),
+            Action::New(clay) => self.put_away(Next::New(clay)),
             Action::Demo => self.put_away(Next::Demo),
             Action::Open(path) => self.put_away(Next::Open(path)),
             Action::Browse => self.browse(),
@@ -694,7 +689,7 @@ impl App {
     /// Does what was waiting, whether the creature is saved or not.
     fn go_on(&mut self) {
         match self.next.take() {
-            Some(Next::New) => self.show(Creature::start()),
+            Some(Next::New(clay)) => self.show(Creature::start(clay)),
             Some(Next::Demo) => self.show(Ok(Creature::demo())),
             Some(Next::Open(path)) => self.show(Creature::open(&path, &[])),
             Some(Next::Quit) => self.is_done = true,
@@ -713,9 +708,9 @@ impl App {
         self.path = creature.path;
         self.is_new = creature.is_new;
         self.notices = creature.notices;
-        self.home = between_panels(first_view(&self.studio));
+        self.home = between_panels(first_view(&self.studio, self.is_new));
         self.camera = self.home;
-        self.tool = first_tool(&self.studio);
+        self.tool = first_tool(self.is_new);
         self.choices = None;
         self.has_begun = true;
         self.hovered = None;
@@ -830,7 +825,13 @@ impl App {
         match self.tool {
             Tool::Select | Tool::Stretch | Tool::Grow => Some(handle),
             Tool::Pose | Tool::Muscle => self.studio.folding(handle),
-            Tool::Fat | Tool::Plate | Tool::String | Tool::Scar | Tool::Cut | Tool::Fuse => None,
+            Tool::Shape
+            | Tool::Fat
+            | Tool::Plate
+            | Tool::String
+            | Tool::Scar
+            | Tool::Cut
+            | Tool::Fuse => None,
         }
     }
 
@@ -950,7 +951,7 @@ impl App {
     /// The joint that the tool would take hold of here. Any flesh will do.
     fn joint_under_cursor(&self) -> Option<usize> {
         match self.tool {
-            Tool::Fat | Tool::Scar | Tool::Plate | Tool::Fuse => None,
+            Tool::Shape | Tool::Fat | Tool::Scar | Tool::Plate | Tool::Fuse => None,
             // New limbs come out of the flesh itself, and muscles go on it.
             Tool::Select | Tool::Grow | Tool::Muscle => self.marker_under_cursor(),
             Tool::Pose | Tool::Stretch | Tool::String | Tool::Cut => {
@@ -1131,7 +1132,9 @@ impl App {
         if self.hovered.is_some() || is_on_flesh() {
             self.pointer = match self.tool {
                 Tool::Muscle if self.hovered.is_some() => CursorIcon::Alias,
-                Tool::Pose | Tool::Stretch | Tool::Muscle | Tool::Fat => CursorIcon::Move,
+                Tool::Pose | Tool::Stretch | Tool::Shape | Tool::Muscle | Tool::Fat => {
+                    CursorIcon::Move
+                }
                 Tool::Grow => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
                 Tool::Select | Tool::Plate | Tool::Scar | Tool::Cut | Tool::Fuse => {
@@ -1310,6 +1313,10 @@ impl App {
                 );
                 Some(Drag::Done)
             }
+            Tool::Shape => self
+                .studio
+                .press_shape(&self.camera, ray)
+                .then_some(Drag::Shape),
             Tool::Fat => self
                 .studio
                 .press_fat(&self.camera, ray)
@@ -1604,6 +1611,14 @@ impl App {
         self.changed = true;
     }
 
+    fn pull_shape(&mut self) {
+        let ray = self.ray(self.cursor);
+        if !self.studio.pull_shape(self.camera.eye(), ray) {
+            self.say("Something else in the creature's file sets the shape here.");
+        }
+        self.changed = true;
+    }
+
     fn check_fat(&mut self, has_changed: bool) {
         if !has_changed {
             self.say("Something else in the creature's file sets how plump this is.");
@@ -1626,6 +1641,7 @@ impl App {
             | Drag::Muscle
             | Drag::Strap
             | Drag::Fat
+            | Drag::Shape
             | Drag::Part
             | Drag::Group
             | Drag::Box
@@ -1706,6 +1722,10 @@ impl App {
             Some((_, Drag::Fat)) => {
                 self.pull_fat();
                 self.studio.release_fat()
+            }
+            Some((_, Drag::Shape)) => {
+                self.pull_shape();
+                self.studio.release_shape()
             }
             Some((_, Drag::Muscle)) => {
                 self.pull_muscle();
@@ -1856,7 +1876,7 @@ impl App {
             _ if self.drag.is_some() || self.tuning.is_some() => return,
             Key::Character("z" | "Z") if is_command => self.undo(self.modifiers.shift_key()),
             Key::Character("y") if is_command => self.undo(true),
-            Key::Character("n") if is_command => self.act(Action::New),
+            Key::Character("n") if is_command => self.act(Action::New(Clay::Torso)),
             Key::Character("o") if is_command => self.act(Action::Choose),
             Key::Character("s" | "S") if is_command && self.modifiers.shift_key() => {
                 self.act(Action::SaveAs);
