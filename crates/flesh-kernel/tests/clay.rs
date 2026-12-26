@@ -73,3 +73,70 @@ fn edge_is_the_same_whether_drawn_bit_by_bit_or_at_once() {
     assert_eq!(at_once.depth(), by_bits.depth());
     assert_eq!(rim(&at_once), rim(&by_bits));
 }
+
+#[test]
+fn a_brush_works_around_thin_spines_that_it_only_crosses() {
+    let bone = |name: &str, from: Vec3, to: Vec3, radius: f32| {
+        let limb = TaperedCapsule::new(
+            from,
+            to,
+            radius,
+            radius,
+            Vec3::Z,
+            [CrossSection::default(); 2],
+        );
+        Part {
+            name: name.into(),
+            rest: limb,
+            posed: limb,
+            softness: 0.002,
+            detail: None,
+            is_muscle: false,
+            continues: false,
+        }
+    };
+    let mut parts = vec![bone("limb", Vec3::X * -0.3, Vec3::X * 0.3, 0.04)];
+    for i in 0..5 {
+        let from = Vec3::X * (0.05 * i as f32 - 0.1);
+        parts.push(bone(
+            &format!("spine{i}"),
+            from,
+            from + Vec3::Y * 0.09,
+            0.004,
+        ));
+    }
+    let body = Field::new(parts);
+    for (brush, strength) in [
+        (Brush::Edge, 0.8),
+        (Brush::Edge, -0.8),
+        (Brush::Clay, 0.8),
+        (Brush::Clay, -0.8),
+        (Brush::Crease, 0.8),
+    ] {
+        let mut clay = Clay::new(body.clone());
+        let mut stroke = Scar::sculpting(brush, 0.015, strength);
+        for i in 0..120 {
+            // Over the spines too, as the pointer goes.
+            let from = Vec3::new(-0.13 + i as f32 * 0.00225, 0.4, 0.001);
+            // A ray that grazes the side of a spine may not get there.
+            if let Some(p) = body.raycast(from, -Vec3::Y) {
+                stroke.extend(clay.bind(p));
+            }
+        }
+        clay.add(&[stroke]);
+        assert!(!clay.is_bare());
+        let mut worked = body.clone();
+        worked.set_clay(Some(Arc::new(clay)));
+        for i in 0..5 {
+            // All the way out from inside the limb.
+            for k in 0..60 {
+                let p = Vec3::new(0.05 * i as f32 - 0.1, 0.0015 * k as f32, 0.0);
+                let depth = worked.distance(p).value;
+                assert!(depth < -0.003, "{brush:?} {strength} {p} {depth}");
+            }
+        }
+        let between = Vec3::new(0.025, 0.4, 0.0);
+        let [a, b] = [&body, &worked].map(|flesh| flesh.raycast(between, -Vec3::Y).unwrap());
+        assert!(a.distance(b) > 5e-4, "{brush:?} {strength} does something");
+    }
+}

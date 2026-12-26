@@ -63,7 +63,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
   the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.
   Then pull a finger aside to make it a thumb, or pull the skin out toward the tips. The
-  sliders change the last one, or the one you click. After that its bones are limbs like any
+  sliders change the last one, or the one you click. Wings and fins lie on the skin where you
+  grab it. After that its bones are limbs like any
   others.
   *Head* pulls a head out of a neck, with its nose at the pointer. It is one skin,
   measured on the skull of a deer, and every head starts from that so far. Pull the snout
@@ -111,6 +112,7 @@ creature, and any part of it will do: you do not have to hit a joint.
   brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds. A stroke stays on the plate or the skin where it began.
+  Brushes work around thin spines, unless you start on one or stroke along it.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
   crossed out before you click.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:

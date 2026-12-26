@@ -512,7 +512,11 @@ impl Studio {
                 let aside = aside - facing * aside.dot(facing);
                 let aside = aside.clamp_length_max(0.6 * thick);
                 let aside = aside + self.fan_flank(end, &bone, on_bone, hit, facing);
-                (parent, Some((name(end), t)), on_bone + aside)
+                // Wings and fins lie on the skin. From the side they belong in the middle or
+                // on the flank, and that is settled already.
+                let lies = self.fan_shape.skin > PALM && facing.x.abs() < 0.7;
+                let center = if lies { hit } else { on_bone + aside };
+                (parent, Some((name(end), t)), center)
             }
             // The end of a tail or a limb. A ball of clay has nothing but its root.
             _ if end != Armature::ROOT => (end, None, bone.end()),
@@ -784,6 +788,7 @@ impl Studio {
                 shape.bones as f32,
                 [1.0, MOST_BONES as f32],
             ),
+            dial("Rounded", shape.round, [0.0, 0.8]),
         ];
         if shape.has_heads {
             // The rest does not show.
@@ -802,7 +807,8 @@ impl Studio {
             3 => shape.hollow = value,
             4 => shape.thick = value,
             5 => shape.slant = value,
-            _ => shape.bones = (value.round() as usize).clamp(1, MOST_BONES),
+            6 => shape.bones = (value.round() as usize).clamp(1, MOST_BONES),
+            _ => shape.round = value,
         };
         turn(&mut self.fan_shape);
         self.tune_fan(|plan| {
@@ -1063,11 +1069,12 @@ impl Plan {
             }
         }
         let mut start = start;
-        for _ in 0..12 {
+        // In small steps, to stay close under the skin.
+        for _ in 0..32 {
             if flesh.distance(start).value < -0.5 * radius {
                 break;
             }
-            start = start.lerp(inside, 0.2);
+            start = start.lerp(inside, 0.08);
         }
         (host, start)
     }
