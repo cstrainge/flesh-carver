@@ -36,6 +36,34 @@ struct ScarChunk {
     radius: f32,
     first: u32,
     links: u32,
+    // 1 if it is cut into a plate, 0 if into the skin.
+    on_plate: u32,
+}
+
+// A hard plate or rod, and how the skin lies around it.
+struct Plate {
+    // Sphere around the whole plate.
+    center: vec3f,
+    radius: f32,
+    origin: vec3f,
+    thickness: f32,
+    // The plate's own frame. The front is the way out of the body.
+    side: vec3f,
+    peel: f32,
+    along: vec3f,
+    softness: f32,
+    front: vec3f,
+    // How far the torn edge strays, and how torn it is.
+    stray: f32,
+    // The points of its outline.
+    first: u32,
+    count: u32,
+    slope: f32,
+    torn: f32,
+    // How it curves.
+    dome: vec3f,
+    // 1 for a tube along the points, 0 for a sheet inside them.
+    is_rod: u32,
 }
 
 @group(0) @binding(0) var<storage, read> segments: array<Segment>;
@@ -43,12 +71,20 @@ struct ScarChunk {
 // Position and width. Without scars there is one unused point, since buffers
 // cannot be empty.
 @group(0) @binding(3) var<storage, read> scar_points: array<vec4f>;
+@group(0) @binding(5) var<storage, read> plates: array<Plate>;
+// Without plates there is one unused corner and one unused plate.
+@group(0) @binding(6) var<storage, read> corners: array<vec4f>;
 
 // Segments to look at, one bit each. Any past the last bit always count. A ray
 // only has to look at those that it passes close to.
 const MASK_WORDS = 4u;
 var<private> nearby: array<u32, MASK_WORDS> =
     array<u32, MASK_WORDS>(0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
+
+// The same for plates.
+const PLATE_WORDS = 2u;
+var<private> plates_nearby: array<u32, PLATE_WORDS> =
+    array<u32, PLATE_WORDS>(0xffffffffu, 0xffffffffu);
 
 fn section_reach(section: vec3f, n: vec3f) -> f32 {
     let w = sqrt(section.x);
@@ -98,15 +134,119 @@ fn smooth_min(a: f32, b: f32, softness: f32, ball: f32) -> f32 {
     return min(a, b) - overlap * overlap / (4.0 * max(reach, 1e-20));
 }
 
+fn in_plate(index: u32, p: vec3f) -> vec3f {
+    let offset = p - plates[index].origin;
+    return vec3f(
+        dot(offset, plates[index].side),
+        dot(offset, plates[index].along),
+        dot(offset, plates[index].front),
+    );
+}
+
+// Distance to the hard surface of a plate, without the skin. `q` is in its frame.
+fn plate_distance(index: u32, q: vec3f) -> f32 {
+    var nearest = vec3f(1e6, 0.0, 0.0);
+    var within = false;
+    let first = plates[index].first;
+    let count = plates[index].count;
+    let is_rod = plates[index].is_rod != 0u;
+    for (var i = 0u; i < count - plates[index].is_rod; i++) {
+        let a = corners[first + i].xyz;
+        let next = select(i + 1u, 0u, i + 1u == count);
+        let along = corners[first + next].xyz - a;
+        var offset = q - a;
+        if !is_rod {
+            offset.z = 0.0;
+            if (offset.y < 0.0) != (offset.y < along.y) && offset.x < along.x * offset.y / along.y {
+                within = !within;
+            }
+        }
+        offset -= along * clamp(dot(offset, along) / max(dot(along, along), 1e-12), 0.0, 1.0);
+        if dot(offset, offset) < dot(nearest, nearest) {
+            nearest = offset;
+        }
+    }
+    if !is_rod {
+        if within {
+            nearest = vec3f(0.0);
+        }
+        let c = q.xy - nearest.xy;
+        let dome = plates[index].dome;
+        nearest.z = q.z - 0.5 * (dome.x * c.x * c.x + dome.z * c.y * c.y) - dome.y * c.x * c.y;
+    }
+    return length(nearest) - plates[index].thickness;
+}
+
+// Uneven waves from -1 to 1.
+fn tatter(q: vec3f) -> f32 {
+    return 0.6 * sin(0.5 * q.x + 1.7 * sin(0.34 * q.y + 1.1) + 0.2 * q.z)
+        + 0.4 * sin(1.05 * q.y + 1.9 * sin(0.55 * q.x + 0.25 * q.z));
+}
+
+struct Layers {
+    skin: f32,
+    // The nearest plate.
+    hard: f32,
+    // The most that either changes per unit travelled.
+    slope: f32,
+    // How torn the skin is here, for color.
+    raw: f32,
+    torn: f32,
+}
+
+// Drapes skin over the plates, or tears it open around them.
+fn plated(p: vec3f, flesh: f32, slope: f32) -> Layers {
+    var layers = Layers(flesh, 1e6, slope, 0.0, 0.0);
+    if arrayLength(&corners) < 2u {
+        return layers;
+    }
+    let count = arrayLength(&plates);
+    for (var i = 0u; i < count; i++) {
+        if i < PLATE_WORDS * 32u && (plates_nearby[i / 32u] & (1u << (i % 32u))) == 0u {
+            continue;
+        }
+        let softness = plates[i].softness;
+        let stray = plates[i].stray;
+        let peel = plates[i].peel;
+        // Further away than this it neither lifts the skin nor shows through.
+        let margin = softness + stray - peel;
+        if distance(p, plates[i].center) - plates[i].radius >= layers.skin + margin {
+            continue;
+        }
+        let thickness = plates[i].thickness;
+        let q = in_plate(i, p);
+        let hard = plate_distance(i, q);
+        if hard < layers.hard {
+            layers.hard = hard;
+            layers.torn = plates[i].torn;
+        }
+        layers.slope = max(layers.slope, plates[i].slope);
+        layers.raw = max(layers.raw, plates[i].torn * (1.0 - smoothstep(0.3, 2.6, hard / thickness)));
+        var held = hard + peel;
+        if stray > 0.0 {
+            held += stray * tatter(q / thickness);
+        }
+        let near = max(softness - abs(layers.skin - held), 0.0);
+        layers.skin = min(layers.skin, held) - near * near / (4.0 * softness);
+    }
+    return layers;
+}
+
 struct Flesh {
     distance: f32,
+    // The two that the distance is the least of: the skin, and any plate.
+    skin: f32,
+    hard: f32,
+    // How raw the skin is and how torn it is around the nearest plate, for color.
+    raw: f32,
+    torn: f32,
     // The most that the distance changes per unit travelled around here, and how
     // far away that still holds.
     slope: f32,
     horizon: f32,
 }
 
-// The blended bones and what their folds push out, without scars. `slope` is that
+// The blended bones, what their folds push out, and plates, without scars. `slope` is that
 // of the bones. Folds are steeper, but only slow a ray that is inside one.
 fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     var d = 1e6;
@@ -159,7 +299,18 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     }
     d -= relief;
     // A fold cannot matter before the bones are closer than it is high.
-    return Flesh(d, steepest, max(horizon + 1e-4, (d - height) / steepest));
+    let horizon_from_here = max(horizon + 1e-4, (d - height) / steepest);
+    let layers = plated(p, d, steepest);
+    let nearest = min(layers.skin, layers.hard);
+    return Flesh(
+        nearest,
+        layers.skin,
+        layers.hard,
+        layers.raw,
+        layers.torn,
+        layers.slope,
+        horizon_from_here,
+    );
 }
 
 fn flesh_distance(p: vec3f) -> f32 {
@@ -172,13 +323,15 @@ struct Scarring {
     // The same as shares of a full scar, for color.
     swelling: f32,
     wound: f32,
+    // How deep plates are cut, which do not swell.
+    gouged: f32,
 }
 
 // The most links that a chunk has. The same as `CHUNK` in scar.rs.
 const CHUNK_LINKS = 8u;
 
 fn scarring(p: vec3f) -> Scarring {
-    var most = Scarring(0.0, 0.0, 0.0, 0.0);
+    var most = Scarring(0.0, 0.0, 0.0, 0.0, 0.0);
     if arrayLength(&scar_points) < 2u {
         return most;
     }
@@ -201,7 +354,9 @@ fn scarring(p: vec3f) -> Scarring {
             let t = clamp(dot(from_a, along) / dot(along, along), 0.0, 1.0);
             let width = mix(a.w, b.w, t);
             let away = length(from_a - along * t) / width;
-            if away < 2.0 {
+            if away < 2.0 && chunk.on_plate != 0u {
+                most.gouged = max(most.gouged, width * 0.31 * exp(-away * away * 4.0));
+            } else if away < 2.0 {
                 let ring = away / 1.25;
                 let ring2 = ring * ring;
                 let swelling = exp(-ring2 * ring2 * ring2);
@@ -218,5 +373,6 @@ fn scarring(p: vec3f) -> Scarring {
 
 fn field_distance(p: vec3f) -> f32 {
     let scar = scarring(p);
-    return flesh_distance(p) - (scar.raised - scar.carved);
+    let flesh = flesh_near(p, 1.0);
+    return min(flesh.skin - (scar.raised - scar.carved), flesh.hard + scar.gouged);
 }

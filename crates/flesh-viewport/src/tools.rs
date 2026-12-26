@@ -16,7 +16,9 @@ pub enum Tool {
     Muscle,
     /// Carves scars into the skin.
     Scar,
-    /// Takes limbs and scars off.
+    /// Puts hard pieces in the body: plates of bone, and ribs.
+    Plate,
+    /// Takes limbs, plates and scars off.
     Cut,
 }
 
@@ -45,11 +47,12 @@ pub enum Markers {
 
 impl Tool {
     /// In the order of the bar. The number keys go by this too.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Pose,
         Self::Stretch,
         Self::Grow,
         Self::Muscle,
+        Self::Plate,
         Self::Scar,
         Self::Cut,
     ];
@@ -119,6 +122,26 @@ impl Tool {
                     dots: &[],
                 },
             },
+            Self::Plate => Card {
+                label: "Plate",
+                hint: "Draw a loop on the skin for a plate of bone, or a line for a rib. Then \
+                       drag it down to push it under the skin, or up to pull it out.",
+                icon: Icon {
+                    lines: &[
+                        &[
+                            [5.0, 6.0],
+                            [13.0, 3.0],
+                            [20.0, 7.0],
+                            [18.0, 15.0],
+                            [11.0, 21.0],
+                            [6.0, 15.0],
+                            [5.0, 6.0],
+                        ],
+                        &[[8.0, 9.0], [16.0, 8.0]],
+                    ],
+                    dots: &[],
+                },
+            },
             Self::Scar => Card {
                 label: "Scar",
                 hint: "Drag across the skin to carve it.",
@@ -134,8 +157,8 @@ impl Tool {
             },
             Self::Cut => Card {
                 label: "Cut",
-                hint: "Click a limb to chop it off, or a scar to wipe it away. Whatever is \
-                       crossed out will go.",
+                hint: "Click a limb to chop it off, a plate to pull it, or a scar to wipe it \
+                       away. Whatever is crossed out will go.",
                 icon: Icon {
                     lines: &[&[[6.0, 6.0], [21.0, 17.0]], &[[6.0, 18.0], [21.0, 7.0]]],
                     dots: &[[5.0, 5.0], [5.0, 19.0]],
@@ -150,7 +173,7 @@ impl Tool {
             Self::Pose => Markers::Rings,
             Self::Stretch | Self::Cut => Markers::Squares,
             Self::Grow => Markers::Pluses,
-            Self::Muscle | Self::Scar => Markers::None,
+            Self::Muscle | Self::Plate | Self::Scar => Markers::None,
         }
     }
 }

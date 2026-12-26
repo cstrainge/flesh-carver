@@ -2,8 +2,10 @@
 
 use std::sync::Arc;
 
-use flesh_kernel::{CrossSection, Field, Part, Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3};
-use flesh_viewport::{FIELD_SHADER, Gpu, ScarBuffers, Segment, clawed_arm};
+use flesh_kernel::{
+    CrossSection, Field, Part, Plate, Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3,
+};
+use flesh_viewport::{FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm};
 use wgpu::util::DeviceExt;
 
 const PROBE_SHADER: &str = "
@@ -51,6 +53,7 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
     let result = output(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
     let readback = output(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
     let scars = ScarBuffers::new(device, scars);
+    let plates = PlateBuffers::new(device, field.plates());
     let segments = input(bytemuck::cast_slice(&segments));
     let points_in = input(bytemuck::cast_slice(points));
     let group = |index, buffers: &[(u32, &wgpu::Buffer)]| {
@@ -67,7 +70,16 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
             entries: &entries,
         })
     };
-    let shape = group(0, &[(0, &segments), (2, &scars.chunks), (3, &scars.points)]);
+    let shape = group(
+        0,
+        &[
+            (0, &segments),
+            (2, &scars.chunks),
+            (3, &scars.points),
+            (5, &plates.plates),
+            (6, &plates.corners),
+        ],
+    );
     let probe = group(1, &[(0, &points_in), (1, &result)]);
     let mut encoder = device.create_command_encoder(&Default::default());
     {
@@ -108,6 +120,43 @@ fn tortured() -> Field {
     ])
 }
 
+/// The arm with plates and a rod at every depth, and a scar across them.
+fn plated() -> (Field, ScarRelief) {
+    let (mut armature, _) = clawed_arm();
+    let bare = armature.compile().unwrap();
+    let hit = |x: f32, y: f32| bare.raycast(Vec3::new(x, y, 1.0), -Vec3::Z);
+    for (i, depth) in [1.5, 0.8, 0.3, -0.7].into_iter().enumerate() {
+        let (x, y) = (-0.41 + 0.09 * i as f32, 0.18 - 0.075 * i as f32);
+        let around = (0..60).filter_map(|i| {
+            let (sin, cos) = (i as f32 * 0.105).sin_cos();
+            // A notch in the side, so that not all of the outline bulges.
+            let r = 0.034 - 0.016 * (-8.0 * (1.0 - cos)).exp();
+            hit(x + r * cos, y + r * sin)
+        });
+        let mut plate = Plate::drawn(format!("plate{i}"), &bare, &around.collect::<Vec<_>>());
+        plate.as_mut().unwrap().depth = depth;
+        armature.add_plate(plate.unwrap());
+    }
+    let line = (0..40).filter_map(|i| hit(0.05 + 0.003 * i as f32, 0.03 + 0.0028 * i as f32));
+    let rod = Plate::drawn("rod", &bare, &line.collect::<Vec<_>>()).unwrap();
+    armature.add_plate(rod);
+    let flesh = armature.compile().unwrap();
+    let mut scars = vec![Scar::new(0.01)];
+    for i in 0..150 {
+        let (x, y) = (-0.44 + 0.0025 * i as f32, 0.2 - 0.0021 * i as f32);
+        let Some(p) = flesh.raycast(Vec3::new(x, y, 1.0), -Vec3::Z) else {
+            continue;
+        };
+        if !scars.last_mut().unwrap().push(&flesh, p) {
+            scars.push(Scar::new(0.01));
+        }
+    }
+    let strands: Vec<_> = scars.iter().map(|scar| scar.strand(&flesh)).collect();
+    let relief = ScarRelief::new(&strands);
+    assert!(relief.chunks().iter().any(|chunk| chunk.on_plate));
+    (flesh, relief)
+}
+
 #[test]
 fn shader_and_kernel_agree() {
     let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
@@ -142,7 +191,10 @@ fn shader_and_kernel_agree() {
     let strands = scars.each_ref().map(|scar| scar.strand(&arm));
     let scarred = ScarRelief::new(&strands);
     let smooth = ScarRelief::default;
+    let (plated, gouged) = plated();
     for (mut field, scars) in [
+        (plated.clone(), smooth()),
+        (plated, gouged),
         (arm.clone(), smooth()),
         (tortured(), smooth()),
         (folded, smooth()),

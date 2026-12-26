@@ -2,7 +2,10 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 
 use glam::{Quat, Vec3};
 
-use crate::{CrossSection, Field, Fold, Part, TaperedCapsule, capsule::square_front};
+use crate::{
+    CrossSection, Field, Fold, Part, Plate, PosedPlate, TaperedCapsule, capsule::square_front,
+    plate::Seat,
+};
 
 /// A control point: a ball of clay that bones grow out of.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -109,6 +112,7 @@ pub struct Armature {
     root: Joint,
     /// `limbs[i]` holds joint `i + 1`; joint 0 is the root.
     limbs: Vec<Limb>,
+    plates: Vec<Plate>,
 }
 
 /// What happens to the joints beyond one that moves.
@@ -181,6 +185,7 @@ impl Armature {
             root_name: name.into(),
             root,
             limbs: Vec::new(),
+            plates: Vec::new(),
         }
     }
 
@@ -316,6 +321,9 @@ impl Armature {
             });
             true
         });
+        let mut plates = std::mem::take(&mut self.plates);
+        plates.retain(|plate| self.find(&plate.home).is_some());
+        self.plates = plates;
         true
     }
 
@@ -755,7 +763,40 @@ impl Armature {
                 }
             }
         }
+        for plate in &self.plates {
+            let problem = if names.insert(&plate.name) {
+                plate.problem()
+            } else {
+                Some("name is used twice")
+            };
+            if let Some(problem) = problem {
+                return Err(ArmatureError {
+                    joint: plate.name.to_string(),
+                    problem,
+                });
+            }
+        }
         Ok(())
+    }
+
+    /// The plates and rods in the body.
+    pub fn plates(&self) -> &[Plate] {
+        &self.plates
+    }
+
+    pub fn add_plate(&mut self, plate: Plate) {
+        self.plates.push(plate);
+    }
+
+    pub fn plate_mut(&mut self, name: &str) -> Option<&mut Plate> {
+        self.plates.iter_mut().find(|plate| &*plate.name == name)
+    }
+
+    /// Takes a plate out. Returns false if there is none by that name.
+    pub fn remove_plate(&mut self, name: &str) -> bool {
+        let before = self.plates.len();
+        self.plates.retain(|plate| &*plate.name != name);
+        self.plates.len() < before
     }
 
     /// Turns the armature into a distance field, at rest.
@@ -881,7 +922,49 @@ impl Armature {
         });
         let folds = folds.collect();
         field.set_folds(folds);
+        if !self.plates.is_empty() {
+            let place = |plate| self.place_plate(plate, &field, &owners, &frames);
+            let plates = self.plates.iter().filter_map(place).collect();
+            field.set_plates(plates);
+        }
         Ok(field)
+    }
+
+    /// Where a plate is in a pose, or `None` if its bone is gone.
+    fn place_plate(
+        &self,
+        plate: &Plate,
+        field: &Field,
+        owners: &[usize],
+        frames: &[(Vec3, Quat)],
+    ) -> Option<PosedPlate> {
+        let JointId(bone) = self.find(&plate.home)?;
+        let near: Vec<&Part> = owners
+            .iter()
+            .zip(field.parts())
+            .filter(|(owner, _)| self.lies_on(**owner, bone))
+            .map(|(_, part)| part)
+            .collect();
+        let [rest, posed] = match near.iter().find(|part| part.name == plate.home) {
+            Some(home) => [home.rest, home.posed].map(|bone| Seat::on(&bone, plate.along)),
+            // The root is a ball of its own only until something grows from it.
+            None => {
+                let rest = Seat {
+                    at: self.root.position,
+                    turn: Quat::IDENTITY,
+                };
+                let (at, turn) = frames[0];
+                [rest, Seat { at, turn }]
+            }
+        };
+        Some(plate.placed(field, &near, rest, posed))
+    }
+
+    /// Whether the flesh of joint `owner` lies on the bone leading to joint `bone`: it
+    /// is that bone's own, or a muscle's that ends there.
+    fn lies_on(&self, owner: usize, bone: usize) -> bool {
+        let muscle = |owner: usize| self.limbs[owner - 1].muscle;
+        owner == bone || owner > 0 && muscle(owner).is_some_and(|muscle| muscle.next == bone)
     }
 
     /// The flesh that is squeezed out where the bone leading to a joint folds
@@ -916,14 +999,8 @@ impl Armature {
 
         // The bones on each side of the joint, with the muscles that lie on them.
         let side = |bone: usize| -> Vec<&TaperedCapsule> {
-            let lies_on = |owner: usize| {
-                owner == bone
-                    || owner > 0
-                        && self.limbs[owner - 1]
-                            .muscle
-                            .is_some_and(|muscle| muscle.next == bone)
-            };
-            let near = owners.iter().zip(parts).filter(|(o, _)| lies_on(**o));
+            let near = owners.iter().zip(parts);
+            let near = near.filter(|(owner, _)| self.lies_on(**owner, bone));
             near.map(|(_, part)| &part.posed).collect()
         };
         let (upper, lower) = (side(joint), side(index));

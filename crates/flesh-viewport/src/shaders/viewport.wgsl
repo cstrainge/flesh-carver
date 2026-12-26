@@ -22,6 +22,8 @@ struct View {
     handle_shape: u32,
     // The most that folds push the flesh out.
     fold_height: f32,
+    // 1 to show plates through the skin.
+    show_plates: u32,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -36,6 +38,12 @@ const BONE = vec3f(0.9301, 0.9131, 0.8714); // #F7F5F0
 // Shiny healed tissue, and the wet flesh showing through it.
 const SCAR = vec3f(0.19, 0.045, 0.040);
 const WOUND = vec3f(0.10, 0.002, 0.004);
+
+// Skin torn open just now.
+const RAW = vec3f(0.27, 0.012, 0.012);
+// Old bone, and bone with blood rubbed into it.
+const PLATE = vec3f(0.27, 0.21, 0.135);
+const STAIN = vec3f(0.09, 0.018, 0.012);
 
 const KEY_LIGHT = vec3f(-0.42, 0.74, 0.52);
 const MAX_STEPS = 256;
@@ -92,6 +100,24 @@ fn look_along(origin: vec3f, ray: vec3f, end: f32, reach: f32, spread: f32) {
         }
         nearby[word] = bits;
     }
+    if arrayLength(&corners) < 2u {
+        return;
+    }
+    let plate_count = arrayLength(&plates);
+    for (var word = 0u; word < PLATE_WORDS; word++) {
+        var bits = 0u;
+        for (var i = word * 32u; i < min(plate_count, word * 32u + 32u); i++) {
+            let toward = plates[i].center - origin;
+            let t = clamp(dot(toward, ray), 0.0, end);
+            let around = plates[i].radius + plates[i].softness + plates[i].stray - plates[i].peel;
+            let near = around + reach + spread * (t + around);
+            let away = toward - ray * t;
+            if dot(away, away) < near * near {
+                bits |= 1u << (i % 32u);
+            }
+        }
+        plates_nearby[word] = bits;
+    }
 }
 
 // Distance to the surface along the ray, or -1 for a miss.
@@ -113,7 +139,8 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             continue;
         }
         let scar = scarring(p);
-        let step = (flesh.distance - scar.raised + scar.carved) / (flesh.slope + view.scar_slope);
+        let skin = flesh.skin - scar.raised + scar.carved;
+        let step = min(skin, flesh.hard + scar.gouged) / (flesh.slope + view.scar_slope);
         if step < 0.25 * view.pixel * t {
             return t;
         }
@@ -153,6 +180,8 @@ fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
 }
 
 fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
+    // Before the light looks along other rays.
+    let layers = flesh_near(p, 1.0);
     let key = normalize(KEY_LIGHT);
     let facing = dot(n, key);
     let shadow = soft_shadow(p + n * 0.003, key);
@@ -164,12 +193,19 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     let sky = mix(0.35, 1.1, 0.5 + 0.5 * n.y) * vec3f(0.80, 0.90, 1.1) * occlusion;
     let scar = scarring(p);
     let healed = smoothstep(0.05, 1.0, scar.swelling);
-    let raw = smoothstep(0.25, 0.75, scar.wound);
-    let tissue = mix(mix(OXBLOOD, SCAR, healed), WOUND, raw);
-    var color = tissue * (direct + sky) * mix(1.0, 0.6, raw);
+    
+    let cut = smoothstep(0.25, 0.75, scar.wound);
+    let tissue = mix(mix(mix(OXBLOOD, RAW, layers.raw), SCAR, healed), WOUND, cut);
+    let skin = layers.skin - scar.raised + scar.carved;
+    let hard = layers.hard + scar.gouged;
+    // Blood gets into the edge of a plate and into what is cut into it.
+    let bare = smoothstep(-0.0004, 0.0004, skin - hard);
+    let stain = max(layers.torn * (1.0 - smoothstep(0.0, 0.004, skin - hard)), 180.0 * scar.gouged);
+    let plate = mix(PLATE, STAIN, clamp(stain, 0.0, 1.0) * 0.85);
+    var color = mix(tissue * mix(1.0, 0.6, cut), plate, bare) * (direct + sky);
 
     let halfway = normalize(key - ray);
-    let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * mix(0.16, 0.5, max(healed * 0.6, raw));
+    let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * mix(0.16, 0.5, max(healed * 0.6, max(cut, 1.6 * layers.raw)) * (1.0 - bare));
     color += BONE * gloss * shadow * max(facing, 0.0);
 
     let rim = pow(1.0 - max(dot(n, -ray), 0.0), 3.5);
@@ -227,6 +263,38 @@ fn handle_away(point: vec3f, ray: vec3f) -> f32 {
     return max(pixels * min(x, y) - 1.5, pixels * max(x, y) - 6.5);
 }
 
+// How strongly a plate under the skin shows through it, where the ray meets the skin
+// at `skin`: a faint shape with a clear edge.
+fn buried_cover(ray: vec3f, skin: f32) -> f32 {
+    if arrayLength(&corners) < 2u {
+        return 0.0;
+    }
+    look_along(view.eye, ray, skin + 0.2, 0.01, 0.0);
+    var cover = 0.0;
+    for (var i = 0u; i < arrayLength(&plates); i++) {
+        if i < PLATE_WORDS * 32u && (plates_nearby[i / 32u] & (1u << (i % 32u))) == 0u {
+            continue;
+        }
+        // One that has broken through shows well enough on its own.
+        if plates[i].peel > 0.0 {
+            continue;
+        }
+        let deepest = skin + 7.0 * plates[i].thickness;
+        var t = max(skin - 2.0 * plates[i].thickness, 0.0);
+        var closest = 1e6;
+        for (var step = 0; step < 48 && t < deepest; step++) {
+            let gap = plate_distance(i, in_plate(i, view.eye + ray * t));
+            closest = min(closest, gap / (t * view.pixel));
+            if closest < 0.5 {
+                break;
+            }
+            t += gap;
+        }
+        cover = max(cover, max(select(0.0, 0.16, closest < 0.5), 0.6 * (1.0 - smoothstep(1.0, 2.5, closest)) * step(0.5, closest)));
+    }
+    return cover;
+}
+
 fn pixels_away(point: vec3f, ray: vec3f) -> f32 {
     let depth = dot(point, ray);
     if depth <= 0.0 {
@@ -244,6 +312,12 @@ fn shade(uv: vec2f) -> vec3f {
     if t >= 0.0 {
         let p = view.eye + ray * t;
         color = clay(p, surface_normal(p, max(view.pixel * t, 2e-4)), ray);
+        if view.show_plates != 0u {
+            let layers = flesh_near(p, 1.0);
+            if layers.skin < layers.hard {
+                color = mix(color, BONE, buried_cover(ray, t));
+            }
+        }
     }
     if view.show_bones != 0u {
         color = mix(color, BONE, bone_cover(ray));

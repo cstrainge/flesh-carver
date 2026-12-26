@@ -19,7 +19,8 @@
 //!   bone, how far along it from 0 to 1, the angle around it from its front in
 //!   degrees, and the height above it. `tilt` is the angle toward the bone's far end,
 //!   for points on its round caps. A point that several bones hold gives the share
-//!   of each.
+//!   of each. A gouge in a plate has the plate's name there and is measured from
+//!   the plate's middle.
 //! - `lift` goes on with the same stroke elsewhere, where the brush left the flesh.
 //! - `bone` and `spline` tell where the points of a limb were, as its `points` in the
 //!   creature's file. Bones go by the number of a point, so when the file has gained
@@ -31,7 +32,7 @@
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::document::save_text;
 use crate::{Body, LoadError, Notice, SaveError};
-use flesh_kernel::{Anchor, Coords, Quat, Scar, Vec3};
+use flesh_kernel::{Anchor, Armature, Coords, Quat, Scar, Vec3};
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -93,8 +94,10 @@ impl CarveFile {
         } = read(&saved, &file);
 
         let now = limbs_of(body);
+        let plates = body.armature.iter().flat_map(Armature::plates);
+        let plates: BTreeSet<&str> = plates.map(|plate| &*plate.name).collect();
         let missing: BTreeSet<_> = names(&carving)
-            .filter(|name| !now.contains_key(*name))
+            .filter(|name| !now.contains_key(*name) && !plates.contains(name))
             .map(str::to_owned)
             .collect();
         for (name, limb) in &now {

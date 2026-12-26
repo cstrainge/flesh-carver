@@ -4,6 +4,7 @@ use std::{
     error::Error,
     f32::consts::TAU,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -125,6 +126,7 @@ enum Drag {
     Joint,
     Muscle,
     Paint,
+    Plate,
     Orbit,
     Pan,
     /// The press did it all.
@@ -300,7 +302,10 @@ impl App {
             thickness: selected,
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
-            dials: self.studio.dials(),
+            dials: match self.tool {
+                Tool::Plate => self.studio.dials(),
+                _ => Vec::new(),
+            },
             sliders: self.studio.sliders(),
             notices: &self.notices,
             message: self.message.as_ref().map(|(text, _)| &**text),
@@ -502,7 +507,7 @@ impl App {
     /// The joint that the tool would take hold of here. Any flesh will do.
     fn joint_under_cursor(&self) -> Option<usize> {
         match self.tool {
-            Tool::Scar | Tool::Muscle => None,
+            Tool::Muscle | Tool::Scar | Tool::Plate => None,
             // New limbs come out of the flesh itself.
             Tool::Grow => self.marker_under_cursor(),
             Tool::Pose | Tool::Stretch | Tool::Cut => self.marker_under_cursor().or_else(|| {
@@ -523,6 +528,13 @@ impl App {
         (!scar.is_empty()).then_some(scar)
     }
 
+    /// The plate that a cut here would take out. A scar in it comes first.
+    fn plate_under_cursor(&self) -> Option<Arc<str>> {
+        let screen = self.screen.as_ref()?;
+        let at = Self::place(screen, self.cursor);
+        self.studio.plate_near(&self.camera, at)
+    }
+
     /// Works out what a drag from here would do, to show it.
     fn point(&mut self) {
         self.hovered = None;
@@ -534,6 +546,18 @@ impl App {
         if let Some(scar) = self.scar_under_cursor() {
             self.doomed = scar;
             self.pointer = CursorIcon::Crosshair;
+            return;
+        }
+        if self.tool == Tool::Cut
+            && self.marker_under_cursor().is_none()
+            && let Some(plate) = self.plate_under_cursor()
+        {
+            self.doomed = self.studio.plate_outline(&plate);
+            self.pointer = CursorIcon::Crosshair;
+            return;
+        }
+        if self.tool == Tool::Plate && self.plate_under_cursor().is_some() {
+            self.pointer = CursorIcon::ResizeVertical;
             return;
         }
         self.hovered = self.joint_under_cursor();
@@ -551,7 +575,7 @@ impl App {
             self.pointer = match self.tool {
                 Tool::Pose | Tool::Stretch | Tool::Muscle => CursorIcon::Move,
                 Tool::Grow => CursorIcon::Copy,
-                Tool::Scar | Tool::Cut => CursorIcon::Crosshair,
+                Tool::Plate | Tool::Scar | Tool::Cut => CursorIcon::Crosshair,
             };
         }
     }
@@ -585,11 +609,25 @@ impl App {
                 );
                 Some(Drag::Done)
             }
+            Tool::Plate => {
+                let screen = self.screen.as_ref()?;
+                let at = Self::place(screen, self.cursor);
+                let has_hold = self.studio.plate_press(&self.camera, at);
+                self.changed |= has_hold;
+                has_hold.then_some(Drag::Plate)
+            }
             Tool::Scar => self.studio.press(eye, ray).then_some(Drag::Paint),
             Tool::Cut => {
                 if self.scar_under_cursor().is_some() {
                     let erased = self.studio.erase(eye, ray);
                     self.report(erased.map(|_| ()));
+                } else if self.marker_under_cursor().is_none()
+                    && let Some(plate) = self.plate_under_cursor()
+                {
+                    match self.studio.plate_delete(&plate) {
+                        Ok(false) => self.say("This plate comes from another creature."),
+                        cut => self.report(cut.map(|_| ())),
+                    }
                 } else {
                     let handle = self.joint_under_cursor()?;
                     match self.studio.delete(handle) {
@@ -644,13 +682,19 @@ impl App {
             Drag::Pan => self.camera.pan(turn[0], turn[1]),
             // Drawing moves what is in hand, so a fast mouse costs nothing extra.
             Drag::Joint | Drag::Muscle | Drag::Done => {}
-            Drag::Paint => {
+            Drag::Paint | Drag::Plate => {
                 // A fast hand skips pixels. Fill in the path it took.
                 let steps = (dx.hypot(dy) / height * 250.0).ceil().max(1.0);
                 for i in 1..=steps as usize {
                     let t = i as f64 / steps;
                     let at = PhysicalPosition::new(from.x + dx * t, from.y + dy * t);
-                    self.studio.drag(self.camera.eye(), self.ray(at));
+                    if drag == Drag::Paint {
+                        self.studio.drag(self.camera.eye(), self.ray(at));
+                    } else if self.studio.is_drawing_plate() || i == steps as usize {
+                        // Only drawing needs all of the path. Pushing goes straight there.
+                        let place = Self::place(screen, at);
+                        self.studio.plate_drag(&self.camera, place);
+                    }
                 }
                 self.changed = true;
             }
@@ -696,6 +740,7 @@ impl App {
                 self.studio.release_muscle()
             }
             Some((_, Drag::Paint)) => self.studio.release(),
+            Some((_, Drag::Plate)) => self.studio.plate_release(),
             _ => return,
         };
         self.report(saved);

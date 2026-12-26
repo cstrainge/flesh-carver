@@ -1,13 +1,14 @@
 use std::error::Error;
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{CrossSection, Detail, Field, Fold, Part, ScarRelief, Vec3};
+use flesh_kernel::{CrossSection, Detail, Field, Fold, Part, PosedPlate, ScarRelief, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::{Markers, OrbitCamera, Studio, Tool};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
-/// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3.
+/// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
+/// [`PlateBuffers`] at bindings 5 and 6.
 pub const FIELD_SHADER: &str = include_str!("shaders/field.wgsl");
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
@@ -130,7 +131,8 @@ struct Chunk {
     radius: f32,
     first: u32,
     links: u32,
-    pad: [u32; 2],
+    on_plate: u32,
+    pad: u32,
 }
 
 /// A [`ScarRelief`], laid out for the shader.
@@ -149,7 +151,8 @@ impl ScarBuffers {
                 radius: chunk.radius,
                 first: chunk.first,
                 links: chunk.links,
-                pad: [0; 2],
+                on_plate: chunk.on_plate.into(),
+                pad: 0,
             })
             .collect();
         let mut points: Vec<[f32; 4]> = relief
@@ -165,6 +168,72 @@ impl ScarBuffers {
         Self {
             chunks: storage(device, "scar chunks", bytemuck::cast_slice(&chunks)),
             points: storage(device, "scar points", bytemuck::cast_slice(&points)),
+        }
+    }
+}
+
+/// `Plate` in `field.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PlateShape {
+    center: [f32; 3],
+    radius: f32,
+    origin: [f32; 3],
+    thickness: f32,
+    side: [f32; 3],
+    peel: f32,
+    along: [f32; 3],
+    softness: f32,
+    front: [f32; 3],
+    stray: f32,
+    first: u32,
+    count: u32,
+    slope: f32,
+    torn: f32,
+    dome: [f32; 3],
+    is_rod: u32,
+}
+
+/// The plates of a [`Field`], laid out for the shader.
+pub struct PlateBuffers {
+    pub plates: wgpu::Buffer,
+    pub corners: wgpu::Buffer,
+}
+
+impl PlateBuffers {
+    pub fn new(device: &wgpu::Device, posed: &[PosedPlate]) -> Self {
+        let mut plates = Vec::with_capacity(posed.len());
+        let mut corners: Vec<[f32; 4]> = Vec::new();
+        for plate in posed {
+            plates.push(PlateShape {
+                center: plate.center.into(),
+                radius: plate.radius,
+                origin: plate.origin.into(),
+                thickness: plate.thickness,
+                side: (plate.turn * Vec3::X).into(),
+                peel: plate.peel,
+                along: (plate.turn * Vec3::Y).into(),
+                softness: plate.softness,
+                front: (plate.turn * Vec3::Z).into(),
+                stray: plate.stray(),
+                first: corners.len() as u32,
+                count: plate.path.len() as u32,
+                slope: plate.slope(),
+                torn: plate.torn,
+                dome: plate.dome,
+                is_rod: plate.is_rod.into(),
+            });
+            let points = plate.path.iter();
+            corners.extend(points.map(|p| <[f32; 4]>::from(p.extend(0.0))));
+        }
+        // Buffers cannot be empty. The shader takes a single corner for no plates.
+        if plates.is_empty() {
+            plates.push(PlateShape::zeroed());
+            corners.push([0.0; 4]);
+        }
+        Self {
+            plates: storage(device, "plates", bytemuck::cast_slice(&plates)),
+            corners: storage(device, "plate corners", bytemuck::cast_slice(&corners)),
         }
     }
 }
@@ -197,7 +266,7 @@ struct View {
     hot_handle: u32,
     handle_shape: u32,
     fold_height: f32,
-    pad: u32,
+    show_plates: u32,
 }
 
 /// Everything that can change between two images of the same creature.
@@ -318,7 +387,7 @@ impl Renderer {
                 Markers::None => 3,
             },
             fold_height: self.fold_height,
-            pad: 0,
+            show_plates: matches!(frame.tool, Tool::Plate | Tool::Cut).into(),
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
@@ -361,12 +430,15 @@ fn bind(
         .map(|handle| handle.position.extend(0.0).into())
         .collect();
     let handles = storage(device, "handles", bytemuck::cast_slice(&handles));
+    let plates = PlateBuffers::new(device, studio.flesh().plates());
     let entries = [
         (0, &segments),
         (1, view),
         (2, &scars.chunks),
         (3, &scars.points),
         (4, &handles),
+        (5, &plates.plates),
+        (6, &plates.corners),
     ]
     .map(|(binding, buffer)| wgpu::BindGroupEntry {
         binding,

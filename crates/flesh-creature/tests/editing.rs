@@ -1,5 +1,5 @@
 use flesh_creature::{Document, SaveError, Shoot};
-use flesh_kernel::Vec3;
+use flesh_kernel::{Plate, Vec3};
 use std::fs;
 use std::path::PathBuf;
 
@@ -354,4 +354,102 @@ fn a_new_creature_is_a_ball_until_it_is_changed() {
     assert_eq!(grown.as_deref(), Some("limb.1"));
     beast.release().unwrap();
     assert_near(at(&Document::open(&path).unwrap(), "limb.1"), tip);
+}
+
+const PLATED: &str = "creature base {
+  params { fury = 0.0 [0 .. 1] }
+  anatomy {
+    spline spine {
+      points = [(0, 0, 0), (0, 0.4, 0), (0, 0.8, 0)]
+      radius = 0.1
+    }
+    plate shield {
+      parent    = spine.points[0.75]
+      outline   = [(-0.04, -0.05, 0.09), (0.04, -0.05, 0.09), (0.04, 0.05, 0.09), (-0.04, 0.05, 0.09)]
+      thickness = 0.008
+      depth     = -1
+    }
+  }
+  react { shield.depth += 2 * fury }
+}
+creature child : base { }
+";
+
+fn plate(document: &Document, name: &str) -> Option<Plate> {
+    let armature = document.build().armature.unwrap();
+    let plates = armature.plates();
+    plates.iter().find(|plate| &*plate.name == name).cloned()
+}
+
+#[test]
+fn plates_load_react_and_change_one_line() {
+    let (mut base, path) = open("plates", &[("base.flesh", PLATED)]);
+    let shield = plate(&base, "shield").unwrap();
+    assert_eq!(&*shield.home, "spine.0.5");
+    assert!((shield.along - 0.5).abs() < 1e-4);
+    assert_eq!((shield.depth, shield.raw), (-1.0, 1.0));
+    base.set_slider("fury", 1.0);
+    assert_eq!(plate(&base, "shield").unwrap().depth, 1.0);
+    base.set_slider("fury", 0.0);
+
+    let deeper = Plate {
+        depth: -2.004,
+        ..shield
+    };
+    assert!(base.set_plate(&deeper));
+    base.release().unwrap();
+    let edited = PLATED.replace("= -1\n", "= -2\n");
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+    base.undo().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), PLATED);
+
+    // A new one lands where it was put, on any bone of the curve.
+    let new = Plate {
+        name: "new".into(),
+        home: "spine.1.2".into(),
+        along: 0.25,
+        ..deeper
+    };
+    let name = base.add_plate(&new).unwrap();
+    assert_eq!(name, "plate1");
+    let added = plate(&base, &name).unwrap();
+    assert_eq!(added.home, new.home);
+    assert!((added.along - new.along).abs() < 1e-3);
+    base.release().unwrap();
+    assert!(base.delete_plate(&name));
+    base.release().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), PLATED);
+}
+
+#[test]
+fn an_inherited_plate_can_be_pushed_but_not_taken_out() {
+    let child = "creature child : base { }\n";
+    let base = PLATED.replace("creature child : base { }\n", "");
+    let files = [("child.flesh", child), ("base.flesh", &*base)];
+    let (mut child, path) = open("plate_child", &files);
+    let mut shield = plate(&child, "shield").unwrap();
+    shield.depth = 0.5;
+    assert!(child.set_plate(&shield));
+    child.release().unwrap();
+    assert_eq!(plate(&child, "shield").unwrap().depth, 0.5);
+    assert!(!child.delete_plate("shield"));
+    child.cancel();
+    assert_eq!(
+        plate(&Document::open(&path).unwrap(), "shield")
+            .unwrap()
+            .depth,
+        0.5
+    );
+}
+
+#[test]
+fn cutting_a_limb_takes_its_plates() {
+    let (mut base, _) = open("plate_cut", &[("base.flesh", PLATED)]);
+    let mut high = plate(&base, "shield").unwrap();
+    high.home = "spine.1.3".into();
+    let high = base.add_plate(&high).unwrap();
+    base.release().unwrap();
+    assert!(base.delete("spine.2"));
+    assert!(plate(&base, &high).is_none());
+    assert!(plate(&base, "shield").is_some());
 }

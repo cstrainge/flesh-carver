@@ -7,10 +7,12 @@
 //! 2. Subtract that bone's own [`Detail`], looked up in its rest shape.
 //! 3. Blend the bones with a polynomial smooth minimum, parents first.
 //! 4. Push the flesh out where joints [`Fold`] shut.
-//! 5. Subtract detail that spans joints, such as [`Scar`]s.
+//! 5. Drape that skin over each [`Plate`], or tear it open around one.
+//! 6. Subtract detail that spans joints, such as [`Scar`]s, from the skin or from
+//!    the plates.
 //!
-//! Contact between unconnected limbs and then voids will follow as steps 6 and
-//! 7. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
+//! Contact between unconnected limbs and then voids will follow as steps 7 and
+//! 8. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
 //! into a shader, and its tests check that both sides agree.
 
 mod armature;
@@ -18,6 +20,7 @@ mod capsule;
 mod distance;
 mod field;
 mod fold;
+mod plate;
 mod reach;
 mod scar;
 mod section;
@@ -28,6 +31,7 @@ pub use distance::{Blend, Distance, smooth_min};
 pub use field::{Detail, Field, Part};
 pub use fold::Fold;
 pub use glam::{Quat, Vec3};
+pub use plate::{Plate, PosedPlate};
 pub use reach::{Hinge, Joints};
 pub use scar::{Anchor, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;

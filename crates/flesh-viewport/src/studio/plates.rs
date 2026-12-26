@@ -1,0 +1,517 @@
+use std::sync::Arc;
+
+use flesh_creature::{Document, SaveError};
+use flesh_kernel::{Plate, PosedPlate, Scar, Strand, Vec3};
+
+use super::{Body, Change, Studio};
+use crate::{Dial, OrbitCamera};
+
+/// How far a plate goes for a drag as long as the window is high, in thicknesses.
+const PUSH: f32 = 14.0;
+/// How far under the skin a plate can still be grabbed, in thicknesses.
+const FEEL: f32 = 7.0;
+/// As thick as the slider makes a plate, in meters. Half of it, to be exact.
+const THICKEST: f32 = 0.03;
+/// Width of the line that shows where a plate is being drawn, in meters.
+const LINE: f32 = 0.0022;
+
+/// A plate in the hand, or one that is being drawn.
+pub(super) struct PlateGrab {
+    before: Body,
+    work: Work,
+}
+
+enum Work {
+    Draw {
+        stroke: Vec<Vec3>,
+        line: Scar,
+    },
+    Push {
+        name: Arc<str>,
+        /// Where the pointer and the plate were at first.
+        from: f32,
+        depth: f32,
+    },
+    /// Its look changes, not its place.
+    Tune,
+}
+
+impl Studio {
+    /// Puts the plate tool down on the creature. On a plate, even one under the skin,
+    /// this takes hold of it. Anywhere else on the body it starts to draw a new one.
+    /// Returns false off the body.
+    pub fn plate_press(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
+        let ray = camera.ray(at[0], at[1]);
+        let work = if let Some(plate) = self.plate_near(camera, at) {
+            let depth = self.plate_named(&plate).map_or(0.0, |plate| plate.depth);
+            Work::Push {
+                name: plate,
+                from: at[1],
+                depth,
+            }
+        } else if let Some(hit) = self.flesh.raycast(camera.eye(), ray) {
+            let mut line = Scar::new(LINE);
+            line.push(&self.flesh, hit);
+            Work::Draw {
+                stroke: vec![hit],
+                line,
+            }
+        } else {
+            return false;
+        };
+        self.picked = match &work {
+            Work::Push { name, .. } => Some(name.clone()),
+            _ => None,
+        };
+        self.plate_grab = Some(PlateGrab {
+            before: self.body(),
+            work,
+        });
+        true
+    }
+
+    /// Whether a new plate is being drawn. Its line needs every point of the way.
+    pub fn is_drawing_plate(&self) -> bool {
+        let grab = self.plate_grab.as_ref();
+        grab.is_some_and(|grab| matches!(grab.work, Work::Draw { .. }))
+    }
+
+    /// Goes on drawing, or pushes the plate in hand: up is out of the body and down is
+    /// under the skin.
+    pub fn plate_drag(&mut self, camera: &OrbitCamera, at: [f32; 2]) {
+        let Some(mut grab) = self.plate_grab.take() else {
+            return;
+        };
+        match &mut grab.work {
+            Work::Draw { stroke, line } => {
+                // Off the edge of the body the line waits for the pointer to return.
+                let hit = self
+                    .flesh
+                    .raycast(camera.eye(), camera.ray(at[0], at[1]))
+                    .filter(|hit| stroke.last().is_none_or(|p| p.distance(*hit) > LINE));
+                if let Some(hit) = hit {
+                    stroke.push(hit);
+                    line.push(&self.flesh, hit);
+                    self.sketch = Some(line.strand(&self.flesh));
+                    self.settle();
+                }
+            }
+            Work::Push { name, from, depth } => {
+                let [deepest, highest] = Plate::DEPTHS;
+                let depth = (*depth + (at[1] - *from) * PUSH).clamp(deepest, highest);
+                if let Some(mut plate) = self.plate_named(name).cloned() {
+                    plate.depth = depth;
+                    self.set_plate(&plate);
+                }
+            }
+            Work::Tune => {}
+        }
+        self.plate_grab = Some(grab);
+    }
+
+    /// Lets go of a plate, or makes one of what was drawn: a plate of a loop and a rod
+    /// of a line. Saves the creature if it has a file. The change stands even if that
+    /// fails.
+    pub fn plate_release(&mut self) -> Result<(), SaveError> {
+        let Some(grab) = self.plate_grab.take() else {
+            return Ok(());
+        };
+        if let Work::Draw { stroke, .. } = &grab.work {
+            self.sketch = None;
+            let added =
+                Plate::drawn("new", &self.flesh, stroke).and_then(|plate| self.add_plate(plate));
+            self.repose();
+            if added.is_none() {
+                return Ok(());
+            }
+            self.picked = added;
+        } else if self.armature.plates() == grab.before.armature.plates() {
+            if let Some(document) = &mut self.document {
+                document.cancel();
+            }
+            return Ok(());
+        }
+        self.changes
+            .push((self.strokes.len(), Change::Shape(grab.before)));
+        self.undone.clear();
+        let saved = self.document.as_mut().map_or(Ok(()), Document::release);
+        saved.and(self.save_carving())
+    }
+
+    /// Takes a plate out of the creature, with what is cut into it. Returns false if
+    /// there is none by that name, or if the creature's file inherits it.
+    pub fn plate_delete(&mut self, name: &str) -> Result<bool, SaveError> {
+        if self.plate_named(name).is_none() {
+            return Ok(false);
+        }
+        let before = self.body();
+        let mut saved = Ok(());
+        if let Some(document) = &mut self.document {
+            if !document.delete_plate(name) {
+                document.cancel();
+                return Ok(false);
+            }
+            saved = document.release();
+        }
+        self.armature.remove_plate(name);
+        let change = Change::Bones(before, self.pose.clone(), self.strokes.clone());
+        self.changes.push((self.strokes.len(), change));
+        self.undone.clear();
+        let rest = self.armature.compile_posed(&self.pose);
+        let flesh = rest.expect("taking a plate out keeps an armature valid");
+        for scar in self.strokes.iter_mut().flatten() {
+            scar.prune(&flesh);
+        }
+        self.repose();
+        saved.and(self.save_carving()).map(|()| true)
+    }
+
+    /// The plate that the pointer is on. It counts from above the skin too, as long as
+    /// it is not deep inside or on the far side.
+    pub fn plate_near(&self, camera: &OrbitCamera, at: [f32; 2]) -> Option<Arc<str>> {
+        let (eye, ray) = (camera.eye(), camera.ray(at[0], at[1]));
+        let hit = self.flesh.raycast(eye, ray)?;
+        let skin = eye.distance(hit);
+        let reach = |plate: &PosedPlate| {
+            let mut t = (skin - 2.0 * plate.thickness).max(0.0);
+            for _ in 0..64 {
+                let gap = plate.distance(eye + ray * t);
+                if gap < 1e-4 {
+                    return Some(t);
+                }
+                t += gap;
+                if t > skin + FEEL * plate.thickness {
+                    return None;
+                }
+            }
+            None
+        };
+        let plates = self.flesh.plates().iter();
+        let plates = plates.filter_map(|plate| Some((reach(plate)?, &plate.name)));
+        let nearest = plates.min_by(|a, b| a.0.total_cmp(&b.0));
+        nearest.map(|(_, name)| name.clone())
+    }
+
+    /// A few points along the edge of a plate.
+    pub fn plate_outline(&self, name: &str) -> Vec<Vec3> {
+        let Some(plate) = self.flesh.plate(name) else {
+            return Vec::new();
+        };
+        let few = plate.path.len().div_ceil(6);
+        let points = plate.path.iter().step_by(few);
+        points.map(|p| plate.outside(plate.on_sheet(*p))).collect()
+    }
+
+    fn picked_plate(&self) -> Option<&Plate> {
+        self.plate_named(self.picked.as_deref()?)
+    }
+
+    /// What can be tuned about the plate that was drawn or pushed last.
+    pub fn dials(&self) -> Vec<Dial> {
+        let Some(plate) = self.picked_plate() else {
+            return Vec::new();
+        };
+        let dial = |label: &str, value, range| Dial {
+            label: label.to_owned(),
+            value,
+            range,
+        };
+        let thickest = plate.thickness.max(THICKEST);
+        vec![
+            dial("Thickness", plate.thickness, [0.001, thickest]),
+            dial("Torn skin", plate.raw, [0.0, 1.0]),
+        ]
+    }
+
+    /// Turns a dial. Finish with [`finish_dial`](Self::finish_dial).
+    pub fn set_dial(&mut self, index: usize, value: f32) {
+        self.tune(|plate| match index {
+            0 => plate.thickness = value.max(0.001),
+            _ => plate.raw = value.clamp(0.0, 1.0),
+        });
+    }
+
+    /// Makes what a dial did one step to undo, and saves it.
+    pub fn finish_dial(&mut self) -> Result<(), SaveError> {
+        self.plate_release()
+    }
+
+    fn tune(&mut self, change: impl FnOnce(&mut Plate)) {
+        let Some(mut plate) = self.picked_plate().cloned() else {
+            return;
+        };
+        if self.plate_grab.is_none() {
+            self.plate_grab = Some(PlateGrab {
+                before: self.body(),
+                work: Work::Tune,
+            });
+        }
+        change(&mut plate);
+        self.set_plate(&plate);
+    }
+
+    /// The line that shows where a plate is being drawn.
+    pub(super) fn sketch(&self) -> Option<&Strand> {
+        self.sketch.as_ref()
+    }
+
+    fn plate_named(&self, name: &str) -> Option<&Plate> {
+        let mut plates = self.armature.plates().iter();
+        plates.find(|plate| &*plate.name == name)
+    }
+
+    /// Brings the body up to date with a changed plate.
+    fn set_plate(&mut self, plate: &Plate) {
+        if let Some(document) = &mut self.document {
+            if !document.set_plate(plate) {
+                return;
+            }
+            let Some(armature) = document.build().armature else {
+                return;
+            };
+            self.armature = armature;
+        } else if let Some(old) = self.armature.plate_mut(&plate.name) {
+            *old = plate.clone();
+        }
+        self.repose();
+    }
+
+    /// Puts a new plate in the body under a name of its own.
+    fn add_plate(&mut self, mut plate: Plate) -> Option<Arc<str>> {
+        if let Some(document) = &mut self.document {
+            let name = document.add_plate(&plate)?;
+            self.armature = document.build().armature?;
+            return Some(name.into());
+        }
+        let kind = if plate.is_rod { "rod" } else { "plate" };
+        plate.name = (1..)
+            .map(|i| format!("{kind}{i}"))
+            .find(|name| self.plate_named(name).is_none())?
+            .into();
+        let name = plate.name.clone();
+        self.armature.add_plate(plate);
+        Some(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clawed_arm;
+    use flesh_kernel::Joints;
+    use std::path::Path;
+
+    fn camera(studio: &Studio) -> OrbitCamera {
+        OrbitCamera::framing(studio.flesh().bounding_sphere())
+    }
+
+    /// Draws an oval around a point of the image, and lets go.
+    fn oval(studio: &mut Studio, [x, y]: [f32; 2], [wide, high]: [f32; 2]) {
+        let camera = camera(studio);
+        let at = |i: usize| {
+            let (sin, cos) = (i as f32 * 0.063).sin_cos();
+            [x + wide * cos, y + high * sin]
+        };
+        assert!(studio.plate_press(&camera, at(0)));
+        (1..100).for_each(|i| studio.plate_drag(&camera, at(i)));
+        studio.plate_release().unwrap();
+    }
+
+    fn push(studio: &mut Studio, at: [f32; 2], by: f32) {
+        let camera = camera(studio);
+        assert!(studio.plate_press(&camera, at));
+        for i in 1..=10 {
+            studio.plate_drag(&camera, [at[0], at[1] + by * i as f32 / 10.0]);
+        }
+        studio.plate_release().unwrap();
+    }
+
+    fn demo() -> (Studio, [f32; 2]) {
+        let (arm, joints) = clawed_arm();
+        let studio = Studio::new(arm, joints);
+        let shoulder = camera(&studio).locate(Vec3::new(-0.36, 0.14, -0.03));
+        (studio, shoulder)
+    }
+
+    fn depths(studio: &Studio) -> Vec<f32> {
+        let plates = studio.armature.plates().iter();
+        plates.map(|plate| plate.depth).collect()
+    }
+
+    #[test]
+    fn a_plate_can_be_drawn_pushed_and_cut_out_again() {
+        let (mut studio, at) = demo();
+        oval(&mut studio, at, [0.035, 0.03]);
+        assert_eq!(depths(&studio), [1.5]);
+        assert!(!studio.picked_plate().unwrap().is_rod);
+        assert!(studio.scars().points().is_empty(), "the line is gone");
+        push(&mut studio, at, -0.2);
+        assert!((depths(&studio)[0] - (1.5 - 0.2 * PUSH)).abs() < 1e-3);
+        // Under the skin it can still be felt.
+        push(&mut studio, at, 1.0);
+        assert_eq!(depths(&studio), [1.5]);
+
+        studio.undo().unwrap();
+        studio.undo().unwrap();
+        assert_eq!(depths(&studio), [1.5]);
+        studio.undo().unwrap();
+        assert!(studio.armature.plates().is_empty());
+        studio.redo().unwrap();
+        studio.set_dial(1, 0.5);
+        studio.set_dial(1, 0.0);
+        studio.finish_dial().unwrap();
+        assert_eq!(studio.picked_plate().unwrap().raw, 0.0);
+        studio.undo().unwrap();
+        assert_eq!(studio.armature.plates()[0].raw, 1.0);
+
+        let camera = camera(&studio);
+        let plate = studio.plate_near(&camera, at).unwrap();
+        assert!(studio.plate_delete(&plate).unwrap());
+        assert!(!studio.plate_delete(&plate).unwrap());
+        assert!(studio.armature.plates().is_empty());
+        studio.undo().unwrap();
+        assert_eq!(studio.armature.plates().len(), 1);
+    }
+
+    #[test]
+    fn a_dab_makes_nothing_and_a_line_makes_a_rod() {
+        let (mut studio, at) = demo();
+        oval(&mut studio, at, [0.001, 0.001]);
+        assert!(studio.armature.plates().is_empty() && studio.changes.is_empty());
+        let camera = camera(&studio);
+        studio.plate_press(&camera, [at[0] - 0.04, at[1] + 0.03]);
+        for i in 0..40 {
+            let along = i as f32 * 0.002 - 0.04;
+            studio.plate_drag(&camera, [at[0] + along, at[1] - along * 0.8]);
+        }
+        studio.plate_release().unwrap();
+        assert!(studio.armature.plates()[0].is_rod);
+    }
+
+    #[test]
+    fn a_scar_across_a_plate_marks_the_skin_and_the_plate() {
+        let (mut studio, at) = demo();
+        oval(&mut studio, at, [0.03, 0.03]);
+        let camera = camera(&studio);
+        let ray = |i: usize| camera.ray(at[0] - 0.06 + i as f32 * 0.001, at[1]);
+        assert!(studio.press(camera.eye(), ray(0)));
+        (1..120).for_each(|i| studio.drag(camera.eye(), ray(i)));
+        studio.release().unwrap();
+        let marks = |studio: &Studio| -> Vec<bool> {
+            studio.strands[0].iter().map(Strand::on_plate).collect()
+        };
+        assert_eq!(marks(&studio), [false, true, false]);
+        assert!(studio.plate_delete("plate1").unwrap());
+        assert_eq!(
+            studio
+                .scars()
+                .chunks()
+                .iter()
+                .filter(|c| c.on_plate)
+                .count(),
+            0
+        );
+        studio.undo().unwrap();
+        assert_eq!(marks(&studio), [false, true, false]);
+    }
+
+    fn reopen(path: &Path) -> Studio {
+        Studio::open(Document::open(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn plates_and_their_gouges_are_there_after_reopening() {
+        let folder = std::env::temp_dir().join(format!("flesh-plates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("ball.flesh");
+        let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
+        // On a ball of clay with nothing on it yet, and on the limb it grows.
+        oval(&mut studio, [0.0, 0.0], [0.1, 0.1]);
+        let camera = camera(&studio);
+        let ray = |i: usize| camera.ray(-0.05 + i as f32 * 0.002, 0.0);
+        assert!(studio.press(camera.eye(), ray(0)));
+        (1..50).for_each(|i| studio.drag(camera.eye(), ray(i)));
+        studio.release().unwrap();
+        push(&mut studio, [0.0, 0.05], -0.04);
+
+        let assert_same = |a: &Studio, b: &Studio| {
+            let (a, b) = (a.flesh().plates(), b.flesh().plates());
+            assert_eq!(a.len(), b.len());
+            for (a, b) in a.iter().zip(b) {
+                assert_eq!(a.name, b.name);
+                assert!(a.origin.distance(b.origin) < 3e-4);
+                assert!((a.peel - b.peel).abs() < 1e-5);
+            }
+        };
+        let again = reopen(&path);
+        assert_same(&studio, &again);
+        assert!(again.scars().chunks().iter().all(|chunk| chunk.on_plate));
+        assert!(again.scars().points().len() > 3);
+
+        studio.undo().unwrap();
+        studio.undo().unwrap();
+        studio.undo().unwrap();
+        assert!(reopen(&path).flesh().plates().is_empty());
+        for _ in 0..3 {
+            studio.redo().unwrap();
+        }
+        assert_same(&studio, &reopen(&path));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("plate plate1 {"), "{text}");
+    }
+
+    #[test]
+    fn joints_without_a_file_keep_their_plates() {
+        let (arm, _) = clawed_arm();
+        let mut studio = Studio::new(arm, Joints::default());
+        let at = camera(&studio).locate(Vec3::new(-0.36, 0.14, -0.03));
+        oval(&mut studio, at, [0.03, 0.03]);
+        let joint = studio.armature.find("index.tip").unwrap();
+        let handle = studio.handles().iter().position(|h| h.joint == joint);
+        assert!(studio.delete(handle.unwrap()).unwrap());
+        assert_eq!(studio.flesh().plates().len(), 1);
+    }
+
+    #[test]
+    fn a_plate_stays_put_when_its_limb_gets_a_muscle() {
+        let folder = std::env::temp_dir().join(format!("flesh-muscled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("arm.flesh");
+        std::fs::write(
+            &path,
+            "creature arm { anatomy { bone limb {
+                points = [(0, 0, 0), (0.4, 0, 0), (0.5, 0.3, 0)]
+                radius = 0.06
+            } } }",
+        )
+        .unwrap();
+        let mut studio = reopen(&path);
+        let camera = camera(&studio);
+        let at = |x: f32| camera.locate(Vec3::new(x, 0.0, 0.0));
+        oval(&mut studio, at(0.28), [0.02, 0.02]);
+        let origin = |studio: &Studio, i: usize| studio.flesh().plates()[i].origin;
+        let first = origin(&studio, 0);
+        assert!(studio.press_muscle(&camera, camera.ray(at(0.2)[0], at(0.2)[1])));
+        studio.release_muscle().unwrap();
+        assert!(studio.flesh().parts().iter().any(|part| part.is_muscle));
+        // It rides on the skin, which is a little thinner there now.
+        assert!(origin(&studio, 0).distance(first) < 0.01);
+        // One on each half of the bone that the muscle divided.
+        for x in [0.1, 0.36] {
+            let hit = studio
+                .flesh()
+                .raycast(camera.eye(), camera.ray(at(x)[0], at(x)[1]));
+            oval(&mut studio, at(x), [0.02, 0.02]);
+            let last = studio.flesh().plates().last().unwrap();
+            assert!(last.center.distance(hit.unwrap()) < 0.04, "{x}");
+        }
+        assert_eq!(studio.flesh().plates().len(), 3);
+        let again = reopen(&path);
+        for i in 0..3 {
+            assert!(origin(&again, i).distance(origin(&studio, i)) < 5e-4);
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

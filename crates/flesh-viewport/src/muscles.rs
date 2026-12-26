@@ -186,7 +186,9 @@ impl Studio {
 
     /// Lays the scars on bones that are gone onto the new flesh, where they were.
     fn move_scars(&mut self, flexing: &Flexing, flesh: &Field) {
-        let is_there = |bone: &str| self.armature.find(bone).is_some();
+        // Plates keep what is on them.
+        let is_there =
+            |bone: &str| self.armature.find(bone).is_some() || flesh.plate(bone).is_some();
         // The joint at the end keeps its name when the bone to it gets shorter.
         let end = match &flexing.on {
             Place::Point(joint) => joint,

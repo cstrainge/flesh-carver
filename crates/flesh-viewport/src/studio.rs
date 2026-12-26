@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use flesh_creature::{Carving, Document, SaveError, Shoot};
 use flesh_kernel::{
@@ -7,6 +7,10 @@ use flesh_kernel::{
 };
 
 use crate::{Dial, OrbitCamera, Tool, muscles::Flexing};
+
+mod plates;
+
+use plates::PlateGrab;
 
 /// A joint that can be grabbed, and where it is in the current pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -133,6 +137,11 @@ pub struct Studio {
     resting: Option<Pose>,
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
     touch: Option<(Vec3, Vec3)>,
+    plate_grab: Option<PlateGrab>,
+    /// Where a plate is being drawn.
+    sketch: Option<Strand>,
+    /// The plate that was in hand last.
+    picked: Option<Arc<str>>,
 }
 
 impl Studio {
@@ -169,6 +178,9 @@ impl Studio {
             flexing: None,
             resting: None,
             touch: None,
+            plate_grab: None,
+            sketch: None,
+            picked: None,
         };
         studio.handles = studio.find_handles(&Pose::default());
         studio
@@ -774,19 +786,6 @@ impl Studio {
         self.brush = width.clamp(narrow, wide);
     }
 
-    /// What can be tuned about the selected part.
-    pub fn dials(&self) -> Vec<Dial> {
-        Vec::new()
-    }
-
-    /// Turns a dial. Finish with [`finish_dial`](Self::finish_dial).
-    pub fn set_dial(&mut self, _index: usize, _value: f32) {}
-
-    /// Makes what a dial did one step to undo, and saves it.
-    pub fn finish_dial(&mut self) -> Result<(), SaveError> {
-        Ok(())
-    }
-
     /// The creature's sliders and where they stand.
     pub fn sliders(&self) -> Vec<Dial> {
         let sliders = self.document.iter().flat_map(Document::slider_settings);
@@ -981,6 +980,11 @@ impl Studio {
 
     fn land(&mut self, hit: Vec3) {
         self.touch = Some((hit, hit));
+        self.begin(hit);
+    }
+
+    /// Starts another scar in the same stroke.
+    fn begin(&mut self, hit: Vec3) {
         let mut scar = Scar::new(self.brush);
         scar.push(&self.flesh, hit);
         if let Some(stroke) = self.strokes.last_mut() {
@@ -1012,8 +1016,12 @@ impl Studio {
         if let (Some(scar), Some(end)) = (stroke.last_mut(), end)
             && end.distance(p) >= spacing
         {
-            scar.push(&self.flesh, p);
-            self.retrace();
+            if scar.push(&self.flesh, p) {
+                self.retrace();
+            } else {
+                // From the skin onto a plate, or back.
+                self.begin(p);
+            }
         }
     }
 
@@ -1056,7 +1064,7 @@ impl Studio {
     }
 
     fn settle(&mut self) {
-        self.scars = ScarRelief::new(self.strands.iter().flatten());
+        self.scars = ScarRelief::new(self.strands.iter().flatten().chain(self.sketch()));
     }
 }
 

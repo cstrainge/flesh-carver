@@ -326,10 +326,13 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                         ui.label(RichText::new(card.label).strong());
                         ui.label(RichText::new(card.hint).color(DIM));
                     });
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(30.0);
-                        tool_settings(ui, desk, actions);
-                    });
+                    // The dials take the place of the tool's own settings.
+                    if desk.dials.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(30.0);
+                            tool_settings(ui, desk, actions);
+                        });
+                    }
                     for (i, dial) in desk.dials.iter().enumerate() {
                         if let Some(value) = turn(ui, dial) {
                             actions.push(Action::Dial(i, value));
@@ -392,6 +395,10 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         }
         Tool::Muscle => {
             let hint = "A click puts on a muscle of a middling size.";
+            ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Plate => {
+            let hint = "Click a plate to set how thick it is and how torn its edge.";
             ui.label(RichText::new(hint).color(DIM));
         }
         Tool::Scar => {
