@@ -19,6 +19,7 @@ mod armature;
 mod beat;
 mod capsule;
 mod distance;
+mod fat;
 mod field;
 mod fold;
 mod plate;

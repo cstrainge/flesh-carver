@@ -2,7 +2,7 @@ use std::{f32::consts::PI, sync::Arc};
 
 use glam::{Mat3, Quat, Vec3};
 
-use crate::{Field, Part, Shift, TaperedCapsule, capsule::square_front, field::descend};
+use crate::{Field, Part, Shift, TaperedCapsule, capsule::square_front, fat::Fat, field::descend};
 
 /// The most corners that a drawn plate or rod keeps.
 const PLATE_CORNERS: usize = 9;
@@ -205,13 +205,17 @@ impl Plate {
         near: &[&Part],
         [rest, posed]: [Seat; 2],
         bed: Bed,
+        cover: Cover,
         [shift, swing]: [Shift; 2],
     ) -> PosedPlate {
         let calm = shift;
         let shift = calm.plus(swing, 1.0);
         let r = self.thickness;
         let [deepest, _] = Self::DEPTHS;
-        let depth = (self.depth + shift.rise).max(deepest);
+        let depth = cover
+            .fat
+            .plate_depth(self.depth + shift.rise, cover.limb / r, BARE)
+            .max(deepest);
         let shown = (depth / BARE).clamp(0.0, 1.0);
         // Where flesh swells or thins in this pose, what lies on it comes along.
         let height = |p: Vec3, place: &dyn Fn(&Part) -> TaperedCapsule| {
@@ -410,6 +414,14 @@ fn domed([a, b, c]: [f32; 3], p: Vec3) -> f32 {
 /// How steep it is there.
 fn tilt([a, b, c]: [f32; 3], p: Vec3) -> f32 {
     (a * p.x + b * p.y).hypot(b * p.x + c * p.y)
+}
+
+/// What is between a plate and the skin besides what the artist put there.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Cover {
+    pub fat: Fat,
+    /// How thick the limb is, without the fat.
+    pub limb: f32,
 }
 
 /// Where a plate lies on the resting skin, in the frame of its [`Seat`].

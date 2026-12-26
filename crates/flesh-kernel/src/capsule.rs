@@ -6,6 +6,8 @@ use crate::{CrossSection, Distance};
 
 /// Headroom on the sampled slope bound. See [`TaperedCapsule::slope_bound`].
 const SLOPE_MARGIN: f32 = 1.05;
+/// The steepest that the profile of a swelling gets, for one of height and length 1.
+const SWELL_SLOPE: f32 = 3.0793;
 
 /// A point described by the bone it sits on, so it can follow that bone anywhere.
 ///
@@ -45,6 +47,8 @@ pub struct TaperedCapsule {
     /// How fast the radius changes at each end, per length of the bone, beyond an
     /// even taper. Zero unless curved.
     bend: [f32; 2],
+    /// How much thicker it is halfway along. Below zero it is thinner.
+    swell: f32,
     r0: f32,
     r1: f32,
     sections: [CrossSection; 2],
@@ -121,6 +125,7 @@ impl TaperedCapsule {
                     taper / (1.0 - taper * taper).sqrt()
                 },
                 bend: slopes.map_or([0.0; 2], |slopes| slopes.map(|m| m * length - (r1 - r0))),
+                swell: 0.0,
                 r0,
                 r1,
                 sections,
@@ -140,6 +145,7 @@ impl TaperedCapsule {
                 inv_length: 0.0,
                 lean: 0.0,
                 bend: [0.0; 2],
+                swell: 0.0,
                 r0: radius,
                 r1: radius,
                 sections: [section; 2],
@@ -154,6 +160,27 @@ impl TaperedCapsule {
             capsule.slope_bound = capsule.steepest_radius().hypot(1.0);
         }
         capsule
+    }
+
+    /// The same capsule, but this much thicker halfway along, or thinner below zero.
+    /// The ends stay as they are, and level where they meet the caps. A single sphere
+    /// does not change.
+    ///
+    /// The capsule must not be [`curved`](Self::curved).
+    pub fn swollen(mut self, swell: f32) -> Self {
+        debug_assert_eq!(self.bend, [0.0; 2], "only one thing can curve a capsule");
+        if self.inv_length == 0.0 || swell == 0.0 {
+            return self;
+        }
+        self.swell = swell;
+        self.slope_bound = if self.sections == [CrossSection::ROUND; 2] {
+            // This goes along the cone, and the slope of the cone goes out of it.
+            let along = SWELL_SLOPE * swell * self.inv_length * self.lean.hypot(1.0);
+            along.hypot(1.0)
+        } else {
+            self.sample_slope() * SLOPE_MARGIN
+        };
+        self
     }
 
     pub fn sphere(center: Vec3, radius: f32) -> Self {
@@ -247,6 +274,11 @@ impl TaperedCapsule {
         self.bend
     }
 
+    /// See [`swollen`](Self::swollen).
+    pub fn swell(&self) -> f32 {
+        self.swell
+    }
+
     pub fn radii(&self) -> [f32; 2] {
         [self.r0, self.r1]
     }
@@ -270,7 +302,7 @@ impl TaperedCapsule {
         let pinch = a.pinch.max(b.pinch);
         let widest = |s: CrossSection| CrossSection { pinch, ..s }.max_reach();
         let bulge = 0.25 * (self.bend[0].max(0.0) + (-self.bend[1]).max(0.0));
-        let reach = (self.r0.max(self.r1) + bulge) * widest(a).max(widest(b));
+        let reach = (self.r0.max(self.r1) + bulge + self.swell.max(0.0)) * widest(a).max(widest(b));
         let half = 0.5 * self.length();
         (self.start + self.axis * half, half + reach)
     }
@@ -286,7 +318,8 @@ impl TaperedCapsule {
     fn radius(&self, t: f32) -> f32 {
         let [b0, b1] = self.bend;
         let curve = t * (1.0 - t) * (b0 * (1.0 - t) - b1 * t);
-        self.r0 + (self.r1 - self.r0) * t + curve
+        let hump = 4.0 * t * (1.0 - t);
+        self.r0 + (self.r1 - self.r0) * t + curve + self.swell * hump * hump
     }
 
     /// The most that the radius changes per unit along the bone.

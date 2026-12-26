@@ -201,6 +201,16 @@ The specification's example leaves these open:
    goes for all, and a list is spread along the limb like `radius`. Soft flesh squashes
    into rolls. Past 0.5, which is the default, it also stops the bend.
 
+## Fat
+
+`layer fat { amount = 0.4 }` sets how plump the whole creature is, from -1 for skin and
+bones to 1. At 0, or without it, the flesh is as thick as `radius` says. Points stay where
+they are. Plates and rods under the skin show more on a bony creature and sink into a plump
+one, without a change to their `depth`. The viewport writes this too, and a slider can
+drive it: `fat.amount -= starvation`.
+
+No other kind of `layer` can be drawn yet.
+
 ## Plates and rods
 
 The viewport writes these when one is drawn. A `plate` of the specification's kind,

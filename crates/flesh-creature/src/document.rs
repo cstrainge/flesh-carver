@@ -480,6 +480,22 @@ impl Document {
         changed
     }
 
+    /// Makes the whole creature bonier or plumper, from -1 to 1. Call this for every move
+    /// of the pointer, as with [`drag`](Self::drag).
+    ///
+    /// Returns false, and leaves the creature as it was, if something in it keeps that
+    /// from changing.
+    pub fn set_fat(&mut self, fat: f32) -> bool {
+        let amount = Num::from((f64::from(fat) * 1e3).round() / 1e3).to_string();
+        let written = self.set_lines("layer", "fat", Some(vec![("amount", amount)]));
+        let armature = self.build().armature;
+        let changed = written && armature.is_some_and(|a| (a.fat() - fat).abs() < 1e-3);
+        if !changed && let Some(before) = self.drag.as_ref().map(|drag| drag.before.clone()) {
+            self.set_tree(before);
+        }
+        changed
+    }
+
     /// The file from before a drag with a list of numbers written to a limb.
     fn with_list(
         &self,

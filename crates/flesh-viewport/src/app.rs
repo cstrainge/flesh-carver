@@ -129,6 +129,7 @@ fn is_ball(studio: &Studio) -> bool {
 enum Drag {
     Joint,
     Muscle,
+    Fat,
     Paint,
     Plate,
     String,
@@ -233,6 +234,7 @@ impl App {
         match self.drag {
             Some((_, Drag::Joint)) => self.pull(),
             Some((_, Drag::Muscle)) => self.pull_muscle(),
+            Some((_, Drag::Fat)) => self.pull_fat(),
             Some(_) => {}
             None => self.point(),
         }
@@ -365,6 +367,7 @@ impl App {
             tone: selected
                 .filter(|_| !self.sets_thickness())
                 .map(|h| self.studio.tone(h)),
+            fat: self.studio.fat(),
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
             dials: match self.tool {
@@ -422,6 +425,12 @@ impl App {
                     }
                     self.tuning = Some(Tuning::Joint);
                 }
+            }
+            Action::Fat(fat) => {
+                self.stop_playing();
+                let has_changed = self.studio.set_fat(fat);
+                self.check_fat(has_changed);
+                self.tuning = Some(Tuning::Joint);
             }
             Action::LimbFollows(follows) => self.limb_follows = follows,
             Action::Brush(width) => self.studio.set_brush(width),
@@ -555,7 +564,7 @@ impl App {
         match self.tool {
             Tool::Stretch | Tool::Grow => Some(handle),
             Tool::Pose | Tool::Muscle => self.studio.folding(handle),
-            Tool::Plate | Tool::String | Tool::Scar | Tool::Cut => None,
+            Tool::Fat | Tool::Plate | Tool::String | Tool::Scar | Tool::Cut => None,
         }
     }
 
@@ -617,7 +626,7 @@ impl App {
     /// The joint that the tool would take hold of here. Any flesh will do.
     fn joint_under_cursor(&self) -> Option<usize> {
         match self.tool {
-            Tool::Muscle | Tool::Scar | Tool::Plate => None,
+            Tool::Muscle | Tool::Fat | Tool::Scar | Tool::Plate => None,
             // New limbs come out of the flesh itself.
             Tool::Grow => self.marker_under_cursor(),
             Tool::Pose | Tool::Stretch | Tool::String | Tool::Cut => {
@@ -727,7 +736,7 @@ impl App {
         };
         if self.hovered.is_some() || is_on_flesh() {
             self.pointer = match self.tool {
-                Tool::Pose | Tool::Stretch | Tool::Muscle => CursorIcon::Move,
+                Tool::Pose | Tool::Stretch | Tool::Muscle | Tool::Fat => CursorIcon::Move,
                 Tool::Grow => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
                 Tool::Plate | Tool::Scar | Tool::Cut => CursorIcon::Crosshair,
@@ -769,6 +778,10 @@ impl App {
                 );
                 Some(Drag::Done)
             }
+            Tool::Fat => self
+                .studio
+                .press_fat(&self.camera, ray)
+                .then_some(Drag::Fat),
             Tool::Plate => {
                 let screen = self.screen.as_ref()?;
                 let at = Self::place(screen, self.cursor);
@@ -839,6 +852,19 @@ impl App {
         self.changed = true;
     }
 
+    fn pull_fat(&mut self) {
+        let ray = self.ray(self.cursor);
+        let has_changed = self.studio.pull_fat(self.camera.eye(), ray);
+        self.check_fat(has_changed);
+        self.changed = true;
+    }
+
+    fn check_fat(&mut self, has_changed: bool) {
+        if !has_changed {
+            self.say("Something else in the creature's file sets how plump it is.");
+        }
+    }
+
     fn moved(&mut self, to: PhysicalPosition<f64>) {
         let from = std::mem::replace(&mut self.cursor, to);
         let (Some(screen), Some((_, drag))) = (&self.screen, self.drag) else {
@@ -851,7 +877,7 @@ impl App {
             Drag::Orbit => self.camera.orbit(turn[0], turn[1]),
             Drag::Pan => self.camera.pan(turn[0], turn[1]),
             // Drawing moves what is in hand, so a fast mouse costs nothing extra.
-            Drag::Joint | Drag::Muscle | Drag::Done => {}
+            Drag::Joint | Drag::Muscle | Drag::Fat | Drag::Done => {}
             Drag::Paint | Drag::Plate | Drag::String => {
                 // A fast hand skips pixels. Fill in the path it took.
                 let steps = (dx.hypot(dy) / height * 250.0).ceil().max(1.0);
@@ -912,6 +938,10 @@ impl App {
                     self.select(Some(held));
                 }
                 self.studio.drop_joint()
+            }
+            Some((_, Drag::Fat)) => {
+                self.pull_fat();
+                self.studio.release_fat()
             }
             Some((_, Drag::Muscle)) => {
                 self.pull_muscle();

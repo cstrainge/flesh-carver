@@ -18,6 +18,8 @@ struct Segment {
     // 1 for a muscle, which has no bone to draw.
     is_muscle: u32,
     section1: vec3f,
+    // How much thicker it is halfway along.
+    swell: f32,
     // Sphere around the whole segment.
     center: vec3f,
     reach: f32,
@@ -121,7 +123,8 @@ fn segment_distance(index: u32, p: vec3f) -> f32 {
     let n = select(vec3f(0.0, 0.0, 1.0), from_bone / max(away, 1e-20), away > 0.0);
     let section = mix((*s).section0, (*s).section1, t * t * (3.0 - 2.0 * t));
     let curve = t * (1.0 - t) * ((*s).bend.x * (1.0 - t) - (*s).bend.y * t);
-    return away - (mix((*s).radii.x, (*s).radii.y, t) + curve) * section_reach(section, n);
+    let hump = 4.0 * t * (1.0 - t);
+    return away - (mix((*s).radii.x, (*s).radii.y, t) + curve + (*s).swell * hump * hump) * section_reach(section, n);
 }
 
 // Mostly fills the crook between the shapes. `ball` is the joint they share.

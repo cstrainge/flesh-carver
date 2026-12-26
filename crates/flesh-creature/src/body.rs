@@ -29,6 +29,11 @@ pub(crate) fn is_motion(kind: &str) -> bool {
     matches!(kind, "string" | "beat")
 }
 
+/// Whether a part says how much fat the whole creature has.
+pub(crate) fn is_fat(kind: &str, name: &str) -> bool {
+    (kind, name) == ("layer", "fat")
+}
+
 /// How many bones run from one point to the next.
 pub(crate) fn steps(kind: &str) -> usize {
     if kind == "spline" { STEPS } else { 1 }
@@ -135,7 +140,8 @@ impl Creature<'_> {
         let sliders = self.slider_values(&mut notices);
         let mut splines = Vec::new();
         for part in &self.parts {
-            if is_limb(part.kind) || has_outline(part) || is_motion(part.kind) {
+            let is_fat = is_fat(part.kind, part.name);
+            if is_limb(part.kind) || has_outline(part) || is_motion(part.kind) || is_fat {
                 splines.push((part, properties(part, &sliders, &mut notices)));
             } else {
                 let message = format!(
@@ -155,6 +161,9 @@ impl Creature<'_> {
         let (ties, plates): (Vec<_>, Vec<_>) = plates
             .into_iter()
             .partition(|(part, _)| is_motion(part.kind));
+        let (layers, plates): (Vec<_>, Vec<_>) = plates
+            .into_iter()
+            .partition(|(part, _)| is_fat(part.kind, part.name));
         let limbs = limbs.into_iter().filter_map(|(part, properties)| {
             Spline::new(part, properties)
                 .map_err(|notice| notices.push(notice))
@@ -164,6 +173,16 @@ impl Creature<'_> {
         let mut points = Vec::new();
         let grown = grow(limbs, &mut points, &mut notices);
         let armature = grown.map(|(mut armature, lengths)| {
+            for (part, properties) in layers {
+                match properties.get("amount").map(Value::number) {
+                    Some(Some(fat)) => armature.set_fat(fat as f32),
+                    Some(None) => {
+                        let message = "`fat` needs a number for `amount`, from -1 to 1";
+                        notices.push(part.source.notice(message));
+                    }
+                    None => {}
+                }
+            }
             for (part, properties) in plates {
                 match plate(part, properties, &armature, &lengths) {
                     Ok(plate) => armature.add_plate(plate),
