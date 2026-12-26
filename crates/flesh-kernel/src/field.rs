@@ -425,6 +425,14 @@ impl Field {
         self.slope_bound
     }
 
+    /// The pieces of a [`Strap`](crate::Strap), from its first end to its last.
+    pub fn strap(&self, name: &str) -> impl Iterator<Item = &Part> {
+        self.parts.iter().filter(move |part| {
+            let of = part.name.split_once("/strap/");
+            of.is_some_and(|(strap, _)| strap == name)
+        })
+    }
+
     /// Center and radius of a sphere that contains the whole surface.
     pub fn bounding_sphere(&self) -> (Vec3, f32) {
         (self.center, self.radius)
