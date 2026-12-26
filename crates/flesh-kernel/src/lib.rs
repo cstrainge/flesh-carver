@@ -34,6 +34,7 @@ mod side;
 mod strap;
 mod sway;
 mod tie;
+mod wound;
 mod wrinkle;
 
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
