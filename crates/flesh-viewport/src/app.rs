@@ -34,6 +34,9 @@ const HANDLE_REACH: f32 = 12.0;
 /// How long it takes to play a movement, there and back.
 const PLAY_SECONDS: f32 = 4.0;
 
+/// Loose plates never swing for longer than this at once, in seconds.
+const LONGEST_FRAME: f32 = 0.1;
+
 /// How long a message stays.
 const MESSAGE_SECONDS: u64 = 6;
 
@@ -79,6 +82,7 @@ pub fn run(
         selected: None,
         tuning: None,
         playing: None,
+        swung: None,
         unsaved: None,
         message: None,
         changed: false,
@@ -125,6 +129,7 @@ fn is_ball(studio: &Studio) -> bool {
 enum Drag {
     Joint,
     Muscle,
+    Fat,
     Paint,
     Plate,
     String,
@@ -172,6 +177,8 @@ struct App {
     tuning: Option<Tuning>,
     /// When it started playing, counted as if from rest.
     playing: Option<Instant>,
+    /// When loose plates last swung, while they do.
+    swung: Option<Instant>,
     /// Why the last change is not on disk.
     unsaved: Option<String>,
     /// Something to tell the artist, and until when.
@@ -223,9 +230,11 @@ impl App {
             self.studio.play(0.5 - 0.5 * phase.cos(), seconds);
             self.changed = true;
         }
+        self.swing(now);
         match self.drag {
             Some((_, Drag::Joint)) => self.pull(),
             Some((_, Drag::Muscle)) => self.pull_muscle(),
+            Some((_, Drag::Fat)) => self.pull_fat(),
             Some(_) => {}
             None => self.point(),
         }
@@ -247,7 +256,10 @@ impl App {
         }
 
         let selected = self.selected();
-        let is_still = self.drag.is_none() && self.playing.is_none() && self.tuning.is_none();
+        let is_still = self.drag.is_none()
+            && self.playing.is_none()
+            && self.swung.is_none()
+            && self.tuning.is_none();
         let Some(screen) = &mut self.screen else {
             return;
         };
@@ -274,7 +286,8 @@ impl App {
             Err(error) => return self.fail(events, error),
         };
         // The panels show what was there before the actions.
-        if self.playing.is_some() || acted || again.is_some_and(|at| at <= Instant::now()) {
+        let is_moving = self.playing.is_some() || self.swung.is_some();
+        if is_moving || acted || again.is_some_and(|at| at <= Instant::now()) {
             self.redraw();
         }
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
@@ -282,6 +295,19 @@ impl App {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         });
+    }
+
+    /// Lets loose plates swing while the body moves, and after that until they are still.
+    fn swing(&mut self, now: Instant) {
+        let is_posing = self.tool == Tool::Pose && matches!(self.drag, Some((_, Drag::Joint)));
+        let is_moving = self.playing.is_some() || is_posing;
+        if !is_moving && self.swung.is_none() {
+            return;
+        }
+        let since = self.swung.map_or(0.0, |then| (now - then).as_secs_f32());
+        let swings = self.studio.sway(since.min(LONGEST_FRAME));
+        self.changed |= swings;
+        self.swung = (is_moving || swings).then_some(now);
     }
 
     fn desk(&self, screen: &Screen) -> Desk<'_> {
@@ -341,6 +367,7 @@ impl App {
             tone: selected
                 .filter(|_| !self.sets_thickness())
                 .map(|h| self.studio.tone(h)),
+            fat: self.studio.fat(),
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
             dials: match self.tool {
@@ -398,6 +425,12 @@ impl App {
                     }
                     self.tuning = Some(Tuning::Joint);
                 }
+            }
+            Action::Fat(fat) => {
+                self.stop_playing();
+                let has_changed = self.studio.set_fat(fat);
+                self.check_fat(has_changed);
+                self.tuning = Some(Tuning::Joint);
             }
             Action::LimbFollows(follows) => self.limb_follows = follows,
             Action::Brush(width) => self.studio.set_brush(width),
@@ -531,7 +564,7 @@ impl App {
         match self.tool {
             Tool::Stretch | Tool::Grow => Some(handle),
             Tool::Pose | Tool::Muscle => self.studio.folding(handle),
-            Tool::Plate | Tool::String | Tool::Scar | Tool::Cut => None,
+            Tool::Fat | Tool::Plate | Tool::String | Tool::Scar | Tool::Cut => None,
         }
     }
 
@@ -593,7 +626,7 @@ impl App {
     /// The joint that the tool would take hold of here. Any flesh will do.
     fn joint_under_cursor(&self) -> Option<usize> {
         match self.tool {
-            Tool::Muscle | Tool::Scar | Tool::Plate => None,
+            Tool::Muscle | Tool::Fat | Tool::Scar | Tool::Plate => None,
             // New limbs come out of the flesh itself.
             Tool::Grow => self.marker_under_cursor(),
             Tool::Pose | Tool::Stretch | Tool::String | Tool::Cut => {
@@ -703,7 +736,7 @@ impl App {
         };
         if self.hovered.is_some() || is_on_flesh() {
             self.pointer = match self.tool {
-                Tool::Pose | Tool::Stretch | Tool::Muscle => CursorIcon::Move,
+                Tool::Pose | Tool::Stretch | Tool::Muscle | Tool::Fat => CursorIcon::Move,
                 Tool::Grow => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
                 Tool::Plate | Tool::Scar | Tool::Cut => CursorIcon::Crosshair,
@@ -713,8 +746,12 @@ impl App {
 
     /// Uses the tool on what is under the cursor. Returns `None` if there is nothing.
     fn press(&mut self) -> Option<Drag> {
-        // A limb that swings on its own is hard to work on.
+        // What swings on its own is hard to work on.
         self.stop_playing();
+        if self.tool != Tool::Pose && self.swung.take().is_some() {
+            self.studio.steady();
+            self.changed = true;
+        }
         let (eye, ray) = (self.camera.eye(), self.ray(self.cursor));
         match self.tool {
             Tool::Pose | Tool::Stretch | Tool::Grow => {
@@ -741,6 +778,10 @@ impl App {
                 );
                 Some(Drag::Done)
             }
+            Tool::Fat => self
+                .studio
+                .press_fat(&self.camera, ray)
+                .then_some(Drag::Fat),
             Tool::Plate => {
                 let screen = self.screen.as_ref()?;
                 let at = Self::place(screen, self.cursor);
@@ -811,6 +852,19 @@ impl App {
         self.changed = true;
     }
 
+    fn pull_fat(&mut self) {
+        let ray = self.ray(self.cursor);
+        let has_changed = self.studio.pull_fat(self.camera.eye(), ray);
+        self.check_fat(has_changed);
+        self.changed = true;
+    }
+
+    fn check_fat(&mut self, has_changed: bool) {
+        if !has_changed {
+            self.say("Something else in the creature's file sets how plump it is.");
+        }
+    }
+
     fn moved(&mut self, to: PhysicalPosition<f64>) {
         let from = std::mem::replace(&mut self.cursor, to);
         let (Some(screen), Some((_, drag))) = (&self.screen, self.drag) else {
@@ -823,7 +877,7 @@ impl App {
             Drag::Orbit => self.camera.orbit(turn[0], turn[1]),
             Drag::Pan => self.camera.pan(turn[0], turn[1]),
             // Drawing moves what is in hand, so a fast mouse costs nothing extra.
-            Drag::Joint | Drag::Muscle | Drag::Done => {}
+            Drag::Joint | Drag::Muscle | Drag::Fat | Drag::Done => {}
             Drag::Paint | Drag::Plate | Drag::String => {
                 // A fast hand skips pixels. Fill in the path it took.
                 let steps = (dx.hypot(dy) / height * 250.0).ceil().max(1.0);
@@ -884,6 +938,10 @@ impl App {
                     self.select(Some(held));
                 }
                 self.studio.drop_joint()
+            }
+            Some((_, Drag::Fat)) => {
+                self.pull_fat();
+                self.studio.release_fat()
             }
             Some((_, Drag::Muscle)) => {
                 self.pull_muscle();

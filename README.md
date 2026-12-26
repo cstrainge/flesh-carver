@@ -30,9 +30,13 @@ creature, and any part of it will do: you do not have to hit a joint.
   on the way to leave a joint there and keep pulling.
 - **Muscle** bulks up a limb. Drag it outward for more and inward for less. Closing the
   joint beyond makes it bunch up.
+- **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
+  use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
+  them and crease at the joints.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
-  the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag it down and it goes under the skin, which closes over it. Drag it
-  up and it tears back out. *Swollen skin* sets how much the skin inflates around it.
+  the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
+  it down and it goes under the skin, which closes over it. Drag it up and it tears back
+  out. *Swollen skin* sets how much the skin inflates around it.
 - **String** makes a plate move when something else does. Drag from a joint to a plate, or
   from one plate to another that it should go along with. Slide the bead for how much;
   past the middle the plate does the opposite. To show it what you want, pose the
@@ -42,7 +46,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   the other. A click on the heart holds the breath, to show a rib where it belongs when
   full; the rest copy it, mirrored on the other side. *Play* sets everything going.
   *Nerves* makes it twitch.
-  Ribs under the skin inflate it as they breathe.
+  Ribs under the skin inflate it as they breathe. *Loose* makes them
+  lag behind the body, swing and settle, when it plays and when you pose it.
 - **Scar** carves the skin, or gouges a plate. Skin scars stay where they are while a
   plate slides under them, and gouges ride the plate.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
@@ -62,6 +67,8 @@ along partway. Close the elbow and it slides up the arm and bunches while the tr
 behind it pulls long; open it and they trade places. The more a joint folds, the more
 its flesh creases instead of melting together. Folded past a right angle, any joint
 squeezes its flesh out in rolls on both sides of the crease.
+
+![Three creatures, each from skin and bones to super plump](docs/fat.png)
 
 ![A plain limb bending further and further, until its flesh bulges out of the crease](docs/folding.png)
 
@@ -88,7 +95,7 @@ Everything has a button. These are quicker:
 | Drag beside the creature, right-drag or Alt-drag | Turn it |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
-| `1` to `8` | Pick a tool |
+| `1` to `9` | Pick a tool |
 | `[` and `]` | Thinner or thicker, for the selected joint or the next scar |
 | `Space` while growing | Leave a joint and keep pulling |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |

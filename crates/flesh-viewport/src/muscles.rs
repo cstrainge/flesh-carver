@@ -233,13 +233,22 @@ impl Studio {
 impl Flexing {
     /// How far from the bone a ray passes, in the plane that faces the camera.
     fn away(&self, origin: Vec3, ray: Vec3) -> Option<f32> {
-        let [start, end] = self.bone;
-        let t = (start.midpoint(end) - origin).dot(self.facing) / ray.dot(self.facing);
-        let across = (end - start).reject_from(self.facing).try_normalize();
-        let at = origin + ray * t - start.midpoint(end);
-        let away = across.map_or(at, |across| at.reject_from(across)).length();
-        (away.is_finite() && t > 0.0).then_some(away)
+        away_from(self.bone, self.facing, origin, ray)
     }
+}
+
+/// How far from a bone a ray passes, in the plane through it that faces the camera.
+pub(crate) fn away_from(
+    [start, end]: [Vec3; 2],
+    facing: Vec3,
+    origin: Vec3,
+    ray: Vec3,
+) -> Option<f32> {
+    let t = (start.midpoint(end) - origin).dot(facing) / ray.dot(facing);
+    let across = (end - start).reject_from(facing).try_normalize();
+    let at = origin + ray * t - start.midpoint(end);
+    let away = across.map_or(at, |across| at.reject_from(across)).length();
+    (away.is_finite() && t > 0.0).then_some(away)
 }
 
 impl Body {
