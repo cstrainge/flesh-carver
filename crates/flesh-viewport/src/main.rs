@@ -25,8 +25,8 @@ exist yet starts out as a ball of clay.
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
   --no-bones       Hide the armature lines
 
-Everything you do to a creature is saved as you do it: its shape in its .flesh file,
-its scars and pose in a .carve file next to it.";
+Nothing is saved until you press Save. The shape goes in the .flesh file, the scars
+and the pose in a .carve file next to it.";
 
 struct Options {
     creature: Option<PathBuf>,
@@ -157,7 +157,6 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         return app::run(creature, camera, options.show_bones);
     };
     if let Some(fat) = options.fat {
-        // Never let go of, so never saved.
         creature.studio.set_fat(fat);
     }
     let gpu = Gpu::open(&wgpu::Instance::default(), None)?;

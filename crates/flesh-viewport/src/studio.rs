@@ -131,6 +131,8 @@ pub struct Studio {
     pub(crate) strokes: Vec<Vec<Scar>>,
     /// How many strokes the creature came with. Undo stops there.
     opened: usize,
+    /// What its files held when it was opened or last saved.
+    clean: Option<[String; 2]>,
     /// What each pull on a joint replaced, with the number of strokes there were by
     /// then.
     changes: Vec<(usize, Change)>,
@@ -194,6 +196,7 @@ impl Studio {
             flesh,
             strokes: Vec::new(),
             opened: 0,
+            clean: None,
             changes: Vec::new(),
             undone: Vec::new(),
             handles: Vec::new(),
@@ -222,7 +225,8 @@ impl Studio {
     }
 
     /// Puts a creature from a file on the table, with its scars and in its pose.
-    /// Whatever is done to it is saved right away. Returns `None` if it has nothing to draw.
+    /// Nothing that is done to it is on disk until it is [saved](Self::save). Returns
+    /// `None` if it has nothing to draw.
     pub fn open(document: Document) -> Option<Self> {
         let body = document.build();
         let points = own_points(&body);
@@ -239,24 +243,65 @@ impl Studio {
         studio.mirror = carving.mirror;
         studio.document = Some(document);
         studio.repose();
+        studio.set_clean();
         Some(studio)
     }
 
-    /// Saves the scars and the pose, if the creature has a file.
-    pub(crate) fn save_carving(&mut self) -> Result<(), SaveError> {
-        let Some(document) = &mut self.document else {
-            return Ok(());
-        };
-        let joints = self.armature.joints(&self.pose).into_iter();
+    /// Whether this creature can be saved. The demo arm has no file to go in.
+    pub fn can_save(&self) -> bool {
+        self.document.is_some()
+    }
+
+    /// Whether anything about the creature would be lost if it were put away now.
+    /// Undoing all changes since the last save leaves nothing to lose.
+    pub fn is_unsaved(&self) -> bool {
+        self.contents() != self.clean
+    }
+
+    /// Counts the creature as it is now as nothing to lose.
+    pub fn set_clean(&mut self) {
+        self.clean = self.contents();
+    }
+
+    /// Writes the creature, its scars and its pose to its files. This and
+    /// [`save_as`](Self::save_as) are all that ever does.
+    pub fn save(&mut self) -> Result<(), SaveError> {
+        let carving = self.carving();
+        if let Some(document) = &mut self.document {
+            document.save()?;
+            document.save_carving(&carving)?;
+            self.set_clean();
+        }
+        Ok(())
+    }
+
+    /// Writes the creature to other files and carries on in those.
+    pub fn save_as(&mut self, path: &Path) -> Result<(), SaveError> {
+        if let Some(document) = &mut self.document {
+            document.save_as(path)?;
+        }
+        self.save()
+    }
+
+    /// What saving would write, or `None` for the demo arm.
+    fn contents(&self) -> Option<[String; 2]> {
+        let document = self.document.as_ref()?;
+        Some(document.contents(&self.carving()))
+    }
+
+    /// The scars and the pose, also while something else is playing.
+    fn carving(&self) -> Carving {
+        let pose = self.resting.as_ref().unwrap_or(&self.pose);
+        let joints = self.armature.joints(pose).into_iter();
         let turns = joints.map(|(joint, _)| {
             let name = self.armature.name(joint).to_owned();
-            (name, self.pose.rotation(joint))
+            (name, pose.rotation(joint))
         });
-        document.save_carving(&Carving {
+        Carving {
             mirror: self.mirror,
             turns: turns.filter(|(_, turn)| *turn != Quat::IDENTITY).collect(),
             strokes: self.strokes.clone(),
-        })
+        }
     }
 
     /// The creature in its current pose, without scars.
@@ -632,14 +677,11 @@ impl Studio {
         self.joints = body.joints;
     }
 
-    /// Lets go of the joint in hand, and saves the creature if it has a file.
-    ///
-    /// The move stands even if saving fails, and the next save includes it.
-    pub fn drop_joint(&mut self) -> Result<(), SaveError> {
+    /// Lets go of the joint in hand.
+    pub fn drop_joint(&mut self) {
         let Some(grab) = self.grab.take() else {
-            return Ok(());
+            return;
         };
-        let mut saved = Ok(());
         let mut changed = match grab.bud {
             Some(_) => grab.grown.is_some(),
             None => grab.moved,
@@ -649,7 +691,7 @@ impl Studio {
             && !posed
         {
             changed = grab.text != Some(document.text());
-            saved = document.release();
+            document.release();
         }
         if changed {
             let change = if posed {
@@ -659,49 +701,44 @@ impl Studio {
             };
             self.changes.push((self.strokes.len(), change));
             self.undone.clear();
-            // A new shape goes there too: it tells which bones the scars are on.
-            saved = saved.and(self.save_carving());
         } else if grab.moved {
             // It ended up back where it was.
             self.pose = grab.pose;
             self.set_body(grab.before);
             self.repose();
         }
-        saved
     }
 
     /// Leaves a joint where the growing limb ends now, and goes on pulling from
     /// there. Does nothing if no limb is growing.
-    pub fn plant(&mut self) -> Result<(), SaveError> {
+    pub fn plant(&mut self) {
         let growing = self.grab.as_ref().and_then(|g| Some((g.grown?, g.facing)));
         let Some((tip, facing)) = growing else {
-            return Ok(());
+            return;
         };
-        let saved = self.drop_joint();
+        self.drop_joint();
         let at = self.armature.joints(&self.pose);
         if let Some((_, from)) = at.into_iter().find(|(joint, _)| *joint == tip) {
             let mut grab = self.hold(tip, Tool::Grow, from, facing);
             grab.bud = Some(self.bud_at(tip));
             self.grab = Some(grab);
         }
-        saved
     }
 
     /// Cuts off a joint and everything beyond it, with its scars. Returns false if it
     /// has to stay: the joint that the body starts from, or one that the creature's
     /// file inherits.
-    pub fn delete(&mut self, handle: usize) -> Result<bool, SaveError> {
+    pub fn delete(&mut self, handle: usize) -> bool {
         let Handle { joint, .. } = self.handles[handle];
         if self.grab.is_some() {
-            return Ok(false);
+            return false;
         }
         let before = self.body();
         let twin = self.other(before.armature.name(joint));
-        let mut saved = Ok(());
         let body = if let Some(document) = &mut self.document {
             if !document.delete(before.armature.name(joint)) {
                 document.cancel();
-                return Ok(false);
+                return false;
             }
             if let Some(twin) = twin {
                 document.also(|document| document.delete(&twin));
@@ -710,9 +747,9 @@ impl Studio {
             let points = own_points(&built);
             let Some(armature) = built.armature else {
                 document.cancel();
-                return Ok(false);
+                return false;
             };
-            saved = document.release();
+            document.release();
             Body {
                 armature,
                 points,
@@ -721,7 +758,7 @@ impl Studio {
         } else {
             let mut armature = before.armature.clone();
             if !armature.remove(joint) {
-                return Ok(false);
+                return false;
             }
             before.moved_to(armature)
         };
@@ -738,7 +775,7 @@ impl Studio {
             scar.prune(&flesh);
         }
         self.repose();
-        saved.and(self.save_carving()).map(|()| true)
+        true
     }
 
     /// The stroke under a ray, and which of its scars.
@@ -779,9 +816,9 @@ impl Studio {
     }
 
     /// Wipes off the scar under a ray. Returns false if there is none.
-    pub fn erase(&mut self, origin: Vec3, ray: Vec3) -> Result<bool, SaveError> {
+    pub fn erase(&mut self, origin: Vec3, ray: Vec3) -> bool {
         let Some((stroke, scar)) = self.scar_under(origin, ray) else {
-            return Ok(false);
+            return false;
         };
         let change = Change::Scars(self.strokes.clone());
         self.changes.push((self.strokes.len(), change));
@@ -791,7 +828,7 @@ impl Studio {
         self.strokes[stroke].drain(wiped.clone());
         self.strands[stroke].drain(wiped);
         self.settle();
-        self.save_carving().map(|()| true)
+        true
     }
 
     /// Whether any joint is turned from rest.
@@ -804,16 +841,15 @@ impl Studio {
     }
 
     /// Turns every joint back to rest.
-    pub fn relax(&mut self) -> Result<(), SaveError> {
+    pub fn relax(&mut self) {
         self.stop_playing();
         if !self.is_posed() {
-            return Ok(());
+            return;
         }
         let pose = std::mem::take(&mut self.pose);
         self.changes.push((self.strokes.len(), Change::Pose(pose)));
         self.undone.clear();
         self.repose();
-        self.save_carving()
     }
 
     /// Whether there is a movement to [`play`](Self::play).
@@ -972,16 +1008,6 @@ impl Studio {
         }
     }
 
-    /// Writes the creature to another file and carries on in that one.
-    pub fn save_as(&mut self, path: &Path) -> Result<(), SaveError> {
-        self.stop_playing();
-        let Some(document) = &mut self.document else {
-            return Ok(());
-        };
-        document.save_as(path)?;
-        self.save_carving()
-    }
-
     /// Whether [`undo`](Self::undo) would do anything.
     pub fn can_undo(&self) -> bool {
         !self.changes.is_empty() || self.strokes.len() > self.opened
@@ -1029,9 +1055,8 @@ impl Studio {
         }
     }
 
-    /// Finishes the stroke, and saves it if the creature has a file. One that never
-    /// left its first spot leaves no scar.
-    pub fn release(&mut self) -> Result<(), SaveError> {
+    /// Finishes the stroke. One that never left its first spot leaves no scar.
+    pub fn release(&mut self) {
         self.lift();
         self.reflection.clear();
         let twins = self.strokes.last().map(|stroke| self.twin_scars(stroke));
@@ -1046,15 +1071,12 @@ impl Studio {
         }
         self.strands = self.strokes.iter().map(|s| self.trace(s)).collect();
         self.settle();
-        self.save_carving()
     }
 
-    /// Takes back the latest scar or pull on a joint since the creature was opened,
-    /// also in its files. It stands even if saving fails.
-    pub fn undo(&mut self) -> Result<(), SaveError> {
+    /// Takes back the latest scar or pull on a joint since the creature was opened.
+    pub fn undo(&mut self) {
         // A pull with as many strokes before it as there are now came last.
         let strokes = self.strokes.len();
-        let mut saved = Ok(());
         if let Some((_, before)) = self.changes.pop_if(|(then, _)| *then == strokes) {
             let reshaped = before.reshapes();
             let after = self.swap(before);
@@ -1062,7 +1084,7 @@ impl Studio {
             if let Some(document) = &mut self.document
                 && reshaped
             {
-                saved = document.undo().map(|_| ());
+                document.undo();
                 // A slider may have moved since that body was built.
                 self.rebuild();
             }
@@ -1072,15 +1094,11 @@ impl Studio {
             self.undone.push(Edit::Stroke(stroke));
             self.strands.pop();
             self.settle();
-        } else {
-            return Ok(());
         }
-        saved.and(self.save_carving())
     }
 
     /// Repeats what was undone last, like [`undo`](Self::undo).
-    pub fn redo(&mut self) -> Result<(), SaveError> {
-        let mut saved = Ok(());
+    pub fn redo(&mut self) {
         match self.undone.pop() {
             Some(Edit::Stroke(stroke)) => {
                 self.strands.push(self.trace(&stroke));
@@ -1094,13 +1112,12 @@ impl Studio {
                 if let Some(document) = &mut self.document
                     && reshaped
                 {
-                    saved = document.redo().map(|_| ());
+                    document.redo();
                     self.rebuild();
                 }
             }
-            None => return Ok(()),
+            None => {}
         }
-        saved.and(self.save_carving())
     }
 
     /// Puts back an earlier or later body or pose, and returns the current one.
@@ -1503,7 +1520,7 @@ mod tests {
         for i in 1..=100 {
             studio.drag(camera.eye(), ray(i as f32 / 100.0));
         }
-        studio.release().unwrap();
+        studio.release();
         true
     }
 
@@ -1541,12 +1558,12 @@ mod tests {
         let mut studio = studio();
         assert!(over_the_elbow(&mut studio));
         let scars = studio.scars().points().to_vec();
-        studio.undo().unwrap();
+        studio.undo();
         assert!(studio.scars().points().is_empty());
-        studio.undo().unwrap();
-        studio.redo().unwrap();
+        studio.undo();
+        studio.redo();
         assert_eq!(studio.scars().points(), scars);
-        studio.redo().unwrap();
+        studio.redo();
         assert_eq!(studio.scars().points(), scars);
     }
 
@@ -1557,7 +1574,7 @@ mod tests {
         let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         let [x, y] = camera.locate(Vec3::new(-0.06, -0.10, 0.0));
         assert!(studio.press(camera.eye(), camera.ray(x, y)));
-        studio.release().unwrap();
+        studio.release();
         assert!(studio.scars().points().is_empty());
         assert!(studio.strokes.is_empty());
     }
@@ -1594,7 +1611,7 @@ mod tests {
             let ray = camera.ray(x + by[0] * t, y + by[1] * t);
             studio.pull(camera.eye(), ray, follow);
         }
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
     }
 
     #[test]
@@ -1645,11 +1662,11 @@ mod tests {
         haul(&mut studio, "wrist", [0.0, 0.1], Follow::Nothing);
         history.push(look(&studio));
         for past in history.iter().rev().skip(1) {
-            studio.undo().unwrap();
+            studio.undo();
             assert!(look(&studio) == *past);
         }
         for next in &history[1..] {
-            studio.redo().unwrap();
+            studio.redo();
             assert!(look(&studio) == *next);
         }
     }
@@ -1659,7 +1676,7 @@ mod tests {
         let mut studio = studio();
         let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         studio.grab(3, &camera, camera.ray(0.0, 0.0), Tool::Stretch);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         assert!(studio.changes.is_empty());
     }
 
@@ -1677,8 +1694,10 @@ mod tests {
         let before = look(&studio);
         haul(&mut studio, &name, [0.06, 0.02], Follow::Limb);
         let after = look(&studio);
+        studio.save().unwrap();
         let edited = read();
         assert!(before != after && edited != source);
+        studio.save().unwrap();
         let reopened = Studio::open(Document::open(&path).unwrap()).unwrap();
         for (a, b) in reopened.handles().iter().zip(studio.handles()) {
             assert!(a.position.distance(b.position) < 1e-5);
@@ -1691,6 +1710,7 @@ mod tests {
             .to_owned();
         swing(&mut studio, &top, [0.12, -0.05]);
         let posed = look(&studio);
+        studio.save().unwrap();
         assert!(posed != after && read() == edited);
         // A bent creature still stretches to where the pointer is.
         let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
@@ -1698,15 +1718,20 @@ mod tests {
         haul(&mut studio, &name, [0.04, 0.03], Follow::Limb);
         let to = camera.locate(studio.handles()[1].position);
         assert!((to[0] - from[0] - 0.04).hypot(to[1] - from[1] - 0.03) < 1e-3);
+        studio.save().unwrap();
         assert!(read() != edited);
-        studio.undo().unwrap();
+        studio.undo();
+        studio.save().unwrap();
         assert!(look(&studio) == posed && read() == edited);
-        studio.undo().unwrap();
+        studio.undo();
+        studio.save().unwrap();
         assert!(look(&studio) == after && read() == edited);
 
-        studio.undo().unwrap();
+        studio.undo();
+        studio.save().unwrap();
         assert!(look(&studio) == before && read() == source);
-        studio.redo().unwrap();
+        studio.redo();
+        studio.save().unwrap();
         assert!(look(&studio) == after && read() == edited);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -1757,7 +1782,7 @@ mod tests {
         assert_eq!(studio.held(), Some(handle(&studio, "limb1.1")));
 
         // A joint dropped on the way, then a thicker end.
-        studio.plant().unwrap();
+        studio.plant();
         history.push(everything(&studio));
         tow(&mut studio, tip, [0.0, 0.15], &camera);
         let radius = |studio: &Studio, name: &str| {
@@ -1768,7 +1793,7 @@ mod tests {
         studio.thicken(1.5);
         assert!((radius(&studio, "limb1.2") / thin - 1.5).abs() < 1e-3);
         assert_eq!(radius(&studio, "limb1.1"), base);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         history.push(everything(&studio));
 
         // The elbow still bends, and the limb goes along.
@@ -1787,10 +1812,10 @@ mod tests {
             let [x, y] = mix(i as f32 / 100.0);
             studio.drag(camera.eye(), camera.ray(x, y));
         }
-        studio.release().unwrap();
+        studio.release();
         assert!(studio.scars().points().len() > 5);
         history.push(everything(&studio));
-        assert!(studio.delete(handle(&studio, "limb1.2")).unwrap());
+        assert!(studio.delete(handle(&studio, "limb1.2")));
         assert!(studio.scars().points().is_empty());
         assert_eq!(studio.handles().len(), history[1].0.len());
         history.push(everything(&studio));
@@ -1799,17 +1824,17 @@ mod tests {
         let at = camera.locate(studio.handles()[tip].position);
         studio.grab(tip, &camera, camera.ray(at[0], at[1]), Tool::Grow);
         tow(&mut studio, at, [0.0, 0.15], &camera);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         assert!(studio.armature.find("limb1.2").is_some());
         assert!(studio.scars().points().is_empty());
         history.push(everything(&studio));
 
         for past in history.iter().rev().skip(1) {
-            studio.undo().unwrap();
+            studio.undo();
             assert!(everything(&studio) == *past);
         }
         for next in &history[1..] {
-            studio.redo().unwrap();
+            studio.redo();
             assert!(everything(&studio) == *next);
         }
     }
@@ -1821,14 +1846,14 @@ mod tests {
         let before = everything(&studio);
         let biceps = studio.handles()[handle(&studio, "biceps")].position;
         sprout(&mut studio, biceps, [0.005, 0.0], &camera);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         assert!(everything(&studio) == before);
         assert!(studio.changes.is_empty());
         // The end of a finger gets longer instead of growing a finger of its own.
         let tip = studio.handles()[handle(&studio, "middle.tip")].position;
         let last = studio.handles()[handle(&studio, "middle.last")].position;
         sprout(&mut studio, tip.lerp(last, 0.02), [0.05, 0.1], &camera);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         assert_eq!(studio.handles().len(), before.0.len() + 1);
     }
 
@@ -1837,11 +1862,11 @@ mod tests {
         let mut studio = studio();
         studio.set_flex(1.0);
         let before = everything(&studio);
-        assert!(!studio.delete(handle(&studio, "shoulder")).unwrap());
-        assert!(studio.delete(handle(&studio, "elbow")).unwrap());
+        assert!(!studio.delete(handle(&studio, "shoulder")));
+        assert!(studio.delete(handle(&studio, "elbow")));
         assert_eq!(studio.handles().len(), 2);
         studio.set_flex(0.0);
-        studio.undo().unwrap();
+        studio.undo();
         assert!(everything(&studio) == before);
     }
 
@@ -1851,29 +1876,25 @@ mod tests {
         let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
         let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         camera.zoom(-1.3);
-        let look = |studio: &Studio| {
-            (
-                studio.handles().to_vec(),
-                std::fs::read_to_string(&path).ok(),
-            )
-        };
+        let look = |studio: &Studio| (studio.handles().to_vec(), studio.contents());
         sprout(&mut studio, Vec3::Y * 0.05, [0.0, 0.3], &camera);
-        studio.plant().unwrap();
+        studio.plant();
         // The ball is still there.
         assert!(studio.flesh().distance(Vec3::X * 0.14).value < 0.0);
         let neck = |studio: &Studio, name: &str| studio.handles()[handle(studio, name)].position;
         let from = camera.locate(neck(&studio, "limb.1"));
         tow(&mut studio, from, [0.1, 0.1], &camera);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         // An arm out of the neck, in a pose, and then more neck: later joints in the
         // file must not get the pose of earlier ones.
         let [a, b] = ["limb.0", "limb.1"].map(|name| neck(&studio, name));
         sprout(&mut studio, a.lerp(b, 0.7), [0.3, 0.0], &camera);
-        studio.plant().unwrap();
+        studio.plant();
         let elbow = camera.locate(studio.handles()[handle(&studio, "limb2.1")].position);
         tow(&mut studio, elbow, [0.1, -0.2], &camera);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         swing(&mut studio, "limb2.2", [-0.02, 0.05]);
+        studio.save().unwrap();
         assert_same(&studio, &reopen(&path));
         let hand = studio.handles()[handle(&studio, "limb2.2")].position;
         let before = look(&studio);
@@ -1881,25 +1902,25 @@ mod tests {
         let at = camera.locate(studio.handles()[head].position);
         studio.grab(head, &camera, camera.ray(at[0], at[1]), Tool::Grow);
         tow(&mut studio, at, [0.1, 0.0], &camera);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         assert!(studio.armature.find("limb.3").is_some());
         let now = studio.handles()[handle(&studio, "limb2.2")].position;
         assert!(now.distance(hand) < 1e-4, "{now} {hand}");
 
         // What is on disk is what is on the table.
+        studio.save().unwrap();
         let saved = Studio::open(Document::open(&path).unwrap()).unwrap();
         assert_eq!(saved.handles().len(), studio.handles().len());
         for (joint, at) in saved.armature.joints(&Pose::default()) {
             let same = studio.armature.find(saved.armature.name(joint)).unwrap();
             assert!(studio.armature.joint_at_rest(same).position.distance(at) < 1e-5);
         }
-        studio.undo().unwrap();
+        studio.undo();
         assert!(look(&studio) == before);
         // Cutting the neck takes the arm on it.
-        assert!(studio.delete(handle(&studio, "limb.1")).unwrap());
+        assert!(studio.delete(handle(&studio, "limb.1")));
         assert_eq!(studio.handles().len(), 1);
-        assert!(!before.1.as_ref().unwrap().is_empty());
-        studio.undo().unwrap();
+        studio.undo();
         assert!(look(&studio) == before);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -1919,7 +1940,9 @@ mod tests {
     fn reopen(path: &std::path::Path) -> Studio {
         let document = Document::open(path).unwrap();
         assert_eq!(document.carving_notices(), []);
-        Studio::open(document).unwrap()
+        let studio = Studio::open(document).unwrap();
+        assert!(!studio.is_unsaved());
+        studio
     }
 
     /// Closing and opening the creature must not change how it looks.
@@ -1950,45 +1973,58 @@ mod tests {
         assert!(!carve.exists());
         assert!(over_the_middle(&mut studio));
         assert!(studio.scars().points().len() > 5);
+        studio.save().unwrap();
         let scarred = read();
+        studio.save().unwrap();
         assert_same(&studio, &reopen(&path));
         let top = studio
             .armature
             .name(*studio.points.last().unwrap())
             .to_owned();
         swing(&mut studio, &top, [0.12, -0.05]);
+        studio.save().unwrap();
         let posed = read();
         // A pose is new lines, and leaves the scars alone.
         let kept: Vec<_> = posed.lines().filter(|l| !l.starts_with("turn ")).collect();
         assert_eq!(kept, scarred.lines().collect::<Vec<_>>());
         assert!(posed != scarred);
+        studio.save().unwrap();
         assert_same(&studio, &reopen(&path));
         let middle = studio.armature.name(studio.points[1]).to_owned();
         haul(&mut studio, &middle, [0.06, 0.02], Follow::Limb);
+        studio.save().unwrap();
         assert_same(&studio, &reopen(&path));
 
         // Every step back and forth is saved as well.
-        studio.undo().unwrap();
+        studio.undo();
+        studio.save().unwrap();
         assert_eq!(read(), posed);
-        studio.undo().unwrap();
+        studio.undo();
+        studio.save().unwrap();
         assert_eq!(read(), scarred);
-        studio.undo().unwrap();
+        studio.undo();
+        studio.save().unwrap();
         assert!(reopen(&path).scars().points().is_empty());
         for _ in 0..3 {
-            studio.redo().unwrap();
+            studio.redo();
         }
+        studio.save().unwrap();
         assert_same(&studio, &reopen(&path));
 
         // Undo does not reach what was there on opening, and writes nothing new.
+        studio.save().unwrap();
         let last = read();
+        studio.save().unwrap();
         let mut studio = reopen(&path);
         let opened = everything(&studio);
-        studio.undo().unwrap();
+        studio.undo();
         assert!(everything(&studio) == opened);
         assert!(over_the_middle(&mut studio));
+        studio.save().unwrap();
         assert!(read().starts_with(&last));
-        studio.undo().unwrap();
-        studio.undo().unwrap();
+        studio.undo();
+        studio.undo();
+        studio.save().unwrap();
         assert!(everything(&studio) == opened && read() == last);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -1998,21 +2034,25 @@ mod tests {
         let path = file("erase", STALKER);
         let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
         assert!(over_the_middle(&mut studio));
+        studio.save().unwrap();
         let mut studio = reopen(&path);
         let before = everything(&studio);
         let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         let scar = studio.scars().points()[3].position;
         let ray = (scar - camera.eye()).normalize();
         let [_, up, _] = camera.axes();
-        assert!(!studio.erase(camera.eye(), up).unwrap());
-        assert!(studio.erase(camera.eye(), ray).unwrap());
-        assert!(!studio.erase(camera.eye(), ray).unwrap());
+        assert!(!studio.erase(camera.eye(), up));
+        assert!(studio.erase(camera.eye(), ray));
+        assert!(!studio.erase(camera.eye(), ray));
         assert!(studio.scars().points().is_empty());
+        studio.save().unwrap();
         assert!(reopen(&path).scars().points().is_empty());
-        studio.undo().unwrap();
+        studio.undo();
         assert!(everything(&studio) == before);
+        studio.save().unwrap();
         assert_same(&studio, &reopen(&path));
-        studio.redo().unwrap();
+        studio.redo();
+        studio.save().unwrap();
         assert!(reopen(&path).scars().points().is_empty());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -2022,10 +2062,11 @@ mod tests {
         let path = file("ball", "");
         let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
         // Looking is not doing.
-        studio.undo().unwrap();
+        studio.undo();
         assert!(!path.exists() && !path.with_extension("carve").exists());
         assert!(stroke(&mut studio, [-0.1, 0.0], [0.1, 0.05]));
         assert!(studio.scars().points().len() > 5);
+        studio.save().unwrap();
         assert_same(&studio, &reopen(&path));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -2056,10 +2097,11 @@ mod tests {
         for factor in [1.1, 1.4, 1.3] {
             studio.set_thickness(1, thickness * factor);
         }
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         assert!((studio.thickness(1) / thickness - 1.3).abs() < 0.01);
+        studio.save().unwrap();
         assert!((reopen(&path).thickness(1) / thickness - 1.3).abs() < 0.01);
-        studio.undo().unwrap();
+        studio.undo();
         assert!(everything(&studio) == before && !studio.can_undo());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -2072,10 +2114,10 @@ mod tests {
         camera.zoom(-1.3);
         (camera.yaw, camera.pitch) = (0.0, 0.0);
         sprout(&mut studio, Vec3::X * 0.05, [0.3, 0.0], &camera);
-        studio.plant().unwrap();
+        studio.plant();
         let elbow = camera.locate(studio.handles()[handle(&studio, "limb.1")].position);
         tow(&mut studio, elbow, [0.25, 0.0], &camera);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         let [elbow, wrist] = ["limb.1", "limb.2"].map(|name| handle(&studio, name));
         assert_eq!([elbow, wrist].map(|h| studio.folding(h)), [Some(elbow); 2]);
         assert_eq!(studio.folding(0), None);
@@ -2088,8 +2130,8 @@ mod tests {
         assert_eq!(studio.most_bent(), None);
         studio.pull(camera.eye(), ray(1.0), Follow::Limb);
         assert_eq!(studio.most_bent(), Some(elbow));
-        studio.drop_joint().unwrap();
-        studio.undo().unwrap();
+        studio.drop_joint();
+        studio.undo();
 
         // Fold it, then firm it up. It opens by itself, and goes back when it softens.
         swing(&mut studio, "limb.2", [-0.42, 0.1]);
@@ -2097,23 +2139,26 @@ mod tests {
         for tone in [0.6, 0.8, 1.0] {
             assert!(studio.set_tone(elbow, tone));
         }
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         let moved = |studio: &Studio| {
             let now = studio.handles()[wrist].position;
             now.distance(folded.0[wrist].position)
         };
         assert!(moved(&studio) > 0.02, "{}", moved(&studio));
+        studio.save().unwrap();
         assert_same(&studio, &reopen(&path));
+        studio.save().unwrap();
         assert_eq!(reopen(&path).tone(elbow), 1.0);
-        studio.undo().unwrap();
+        studio.undo();
         assert!(everything(&studio) == folded);
+        studio.save().unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("tone"));
-        studio.redo().unwrap();
+        studio.redo();
         assert!(moved(&studio) > 0.02);
 
         // The next joint of the limb starts out like the last, and cutting it off
         // leaves the elbow's tone alone.
-        assert!(studio.delete(wrist).unwrap());
+        assert!(studio.delete(wrist));
         assert_eq!(studio.tone(elbow), 1.0);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -2130,32 +2175,37 @@ mod tests {
         assert!(!studio.press_fat(&camera, ray(0.9)));
         assert!(studio.press_fat(&camera, ray(0.1)));
         assert!(studio.pull_fat(eye, ray(0.1)));
-        studio.release_fat().unwrap();
+        studio.release_fat();
         assert!(!studio.can_undo());
 
         assert!(studio.press_fat(&camera, ray(0.1)));
         for x in [0.15, 0.6, 0.25] {
             assert!(studio.pull_fat(eye, ray(x)));
         }
-        studio.release_fat().unwrap();
+        studio.release_fat();
         let fat = studio.fat();
         assert!(fat > 0.1 && fat < 1.0, "{fat}");
+        studio.save().unwrap();
         assert_eq!(reopen(&path).fat(), fat);
+        studio.save().unwrap();
         assert_same(&studio, &reopen(&path));
 
         // The slider goes the other way, and each is one step to undo.
         for fat in [0.0, -0.5, -0.8] {
             assert!(studio.set_fat(fat));
         }
-        studio.release_fat().unwrap();
+        studio.release_fat();
+        studio.save().unwrap();
         assert_eq!(reopen(&path).fat(), -0.8);
-        studio.undo().unwrap();
+        studio.undo();
         assert_eq!(studio.fat(), fat);
-        studio.undo().unwrap();
+        studio.undo();
         assert_eq!(studio.fat(), 0.0);
         assert!(everything(&studio) == thin);
+        studio.save().unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("fat"));
-        studio.redo().unwrap();
+        studio.redo();
+        studio.save().unwrap();
         assert_eq!(reopen(&path).fat(), fat);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -2167,9 +2217,9 @@ mod tests {
         studio.set_flex(1.0);
         let closed = studio.bend();
         assert!(studio.set_tone(elbow, 1.0));
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         assert!(studio.bend() < closed - 0.1, "{} {closed}", studio.bend());
-        studio.undo().unwrap();
+        studio.undo();
         assert!((studio.bend() - closed).abs() < 1e-4);
     }
 
@@ -2191,9 +2241,9 @@ mod tests {
         assert!(everything(&studio) != posed);
         studio.stop_playing();
         assert!(everything(&studio) == posed);
-        studio.relax().unwrap();
+        studio.relax();
         assert!(everything(&studio) == rest && !studio.is_posed());
-        studio.undo().unwrap();
+        studio.undo();
         assert!(everything(&studio) == posed);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -2203,16 +2253,20 @@ mod tests {
         let path = file("copy", STALKER);
         let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
         assert!(over_the_middle(&mut studio));
+        studio.save().unwrap();
         let first = everything(&reopen(&path));
         let copy = path.with_file_name("copy.flesh");
         // Whatever was there gives way.
         std::fs::write(&copy, "junk").unwrap();
         std::fs::write(copy.with_extension("carve"), "junk").unwrap();
         studio.save_as(&copy).unwrap();
+        studio.save().unwrap();
         assert_same(&studio, &reopen(&copy));
         let middle = studio.handle_name(1).to_owned();
         haul(&mut studio, &middle, [0.06, 0.02], Follow::Limb);
+        studio.save().unwrap();
         assert_same(&studio, &reopen(&copy));
+        studio.save().unwrap();
         assert!(everything(&reopen(&path)) == first);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -2234,7 +2288,7 @@ mod tests {
         let middle = studio.handle_name(1).to_owned();
         haul(&mut studio, &middle, [0.06, 0.02], Follow::Limb);
         studio.set_slider("starvation", low);
-        studio.undo().unwrap();
+        studio.undo();
         assert_eq!(slider(&studio).value, low);
         assert!(everything(&studio) == fed);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -2249,7 +2303,7 @@ mod tests {
             let t = i as f32 / 10.0;
             studio.pull_muscle(camera.eye(), camera.ray(x + by[0] * t, y + by[1] * t));
         }
-        studio.release_muscle().unwrap();
+        studio.release_muscle();
     }
 
     #[test]
@@ -2260,15 +2314,15 @@ mod tests {
         camera.zoom(-1.3);
         (camera.yaw, camera.pitch) = (0.0, 0.0);
         sprout(&mut studio, Vec3::X * 0.05, [0.35, 0.0], &camera);
-        studio.plant().unwrap();
+        studio.plant();
         let elbow = camera.locate(studio.handles()[handle(&studio, "limb.1")].position);
         tow(&mut studio, elbow, [0.1, 0.2], &camera);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         // A hand on the forearm, to see that things stay where they are attached.
         let place = |studio: &Studio, name: &str| studio.handles()[handle(studio, name)].position;
         let arm = [place(&studio, "limb.0"), place(&studio, "limb.1")];
         sprout(&mut studio, arm[0].lerp(arm[1], 0.8), [0.0, -0.2], &camera);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         let [a, b] = [0.45, 0.75].map(|t| camera.locate(arm[0].lerp(arm[1], t)));
         assert!(studio.press(camera.eye(), camera.ray(a[0], a[1] + 0.02)));
         for i in 0..60 {
@@ -2276,8 +2330,9 @@ mod tests {
             let ray = camera.ray(a[0] + (b[0] - a[0]) * t, a[1] + 0.02);
             studio.drag(camera.eye(), ray);
         }
-        studio.release().unwrap();
+        studio.release();
         let slim = everything(&studio);
+        studio.save().unwrap();
         let source = std::fs::read_to_string(&path).unwrap();
         assert!(slim.1.len() > 5);
 
@@ -2292,6 +2347,7 @@ mod tests {
             assert!(studio.flesh().distance(now.position).value.abs() < 2e-3);
             assert!(now.position.distance(then.position) < 0.08);
         }
+        studio.save().unwrap();
         assert_same(&studio, &reopen(&path));
 
         // Closing the arm makes it swell, and the hand comes along.
@@ -2305,13 +2361,15 @@ mod tests {
         let big = everything(&studio);
         swing(&mut studio, "limb.2", [-0.12, 0.05]);
         assert!(thickest(&studio) > 1.05 * open);
+        studio.save().unwrap();
         assert_same(&studio, &reopen(&path));
-        studio.undo().unwrap();
+        studio.undo();
         assert!(everything(&studio) == big);
-        studio.undo().unwrap();
+        studio.undo();
         assert!(everything(&studio) == slim);
+        studio.save().unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
-        studio.redo().unwrap();
+        studio.redo();
         assert!(everything(&studio) == big);
 
         // Pushing it back in takes it off, and a click brings one back.
@@ -2324,7 +2382,8 @@ mod tests {
         let forearm = studio.document.as_ref().unwrap().muscle("limb.2");
         assert_eq!(forearm, Some(1.25));
         // A joint that is cut off takes its muscle along.
-        assert!(studio.delete(handle(&studio, "limb.2")).unwrap());
+        assert!(studio.delete(handle(&studio, "limb.2")));
+        studio.save().unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("1.25"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -2336,7 +2395,65 @@ mod tests {
         let before = everything(&studio);
         flex_between(&mut studio, ["shoulder", "elbow"], [-0.03, -0.04], &camera);
         assert!(everything(&studio) != before);
-        studio.undo().unwrap();
+        studio.undo();
         assert!(everything(&studio) == before);
+    }
+
+    #[test]
+    fn nothing_is_written_until_it_is_saved() {
+        let path = file("choice", STALKER);
+        let carve = path.with_extension("carve");
+        let is_untouched = || std::fs::read_to_string(&path).unwrap() == STALKER && !carve.exists();
+        let mut studio = reopen(&path);
+        let clean = everything(&studio);
+        let name = studio.armature.name(studio.points[1]).to_owned();
+        let top = studio
+            .armature
+            .name(*studio.points.last().unwrap())
+            .to_owned();
+        let mut steps = 0;
+        let mut done = |studio: &Studio| {
+            steps += 1;
+            assert!(studio.is_unsaved(), "step {steps}");
+            assert!(is_untouched(), "step {steps}");
+        };
+        assert!(over_the_middle(&mut studio));
+        done(&studio);
+        swing(&mut studio, &top, [0.12, -0.05]);
+        done(&studio);
+        haul(&mut studio, &name, [0.06, 0.02], Follow::Limb);
+        done(&studio);
+        assert!(studio.set_fat(0.5));
+        studio.drop_joint();
+        done(&studio);
+        let end = handle(&studio, &top);
+        assert!(studio.delete(end));
+        done(&studio);
+        studio.relax();
+        done(&studio);
+
+        // Playing is not posing, so it makes no difference to what is saved.
+        let contents = studio.contents();
+        studio.play(0.5, 1.0);
+        assert_eq!(studio.contents(), contents);
+        studio.stop_playing();
+
+        while studio.can_undo() {
+            studio.undo();
+        }
+        assert!(everything(&studio) == clean);
+        assert!(!studio.is_unsaved() && is_untouched());
+        studio.set_mirror(true);
+        assert!(studio.is_unsaved() && is_untouched());
+        studio.redo();
+        studio.save().unwrap();
+        assert!(!studio.is_unsaved() && carve.exists());
+        assert_same(&studio, &reopen(&path));
+        // Undo goes back past the save, on the table only.
+        let saved = std::fs::read_to_string(&carve).unwrap();
+        studio.undo();
+        assert!(studio.is_unsaved());
+        assert_eq!(std::fs::read_to_string(&carve).unwrap(), saved);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

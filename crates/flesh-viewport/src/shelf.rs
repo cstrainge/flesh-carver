@@ -15,6 +15,8 @@ pub struct Creature {
     pub studio: Studio,
     /// Its file. The demo arm has none.
     pub path: Option<PathBuf>,
+    /// Whether that file does not exist yet.
+    pub is_new: bool,
     /// What could not be drawn or read, and why.
     pub notices: Vec<String>,
 }
@@ -25,12 +27,13 @@ impl Creature {
         Self {
             studio: Studio::new(arm, joints),
             path: None,
+            is_new: false,
             notices: Vec::new(),
         }
     }
 
     /// Opens a creature's file. One that does not exist yet starts out as a ball of
-    /// clay.
+    /// clay, and only gets there when it is saved.
     pub fn open(path: &Path, sliders: &[(String, f64)]) -> Result<Self, Box<dyn Error>> {
         let is_new = !path.exists() && path.extension() == Some(OsStr::new("flesh"));
         let mut document = if is_new {
@@ -55,19 +58,20 @@ impl Creature {
             Studio::open(document).ok_or_else(|| format!("{name} has nothing to draw yet"))?;
         if is_new {
             // Most monsters have two sides that match.
-            studio.set_mirror(true)?;
+            studio.set_mirror(true);
+            studio.set_clean();
         }
         Ok(Self {
             studio,
             path: Some(path.to_owned()),
+            is_new,
             notices,
         })
     }
 
-    /// Starts a ball of clay on the shelf, under a name that is still free.
+    /// Starts a ball of clay, with a name that is still free on the shelf.
     pub fn start() -> Result<Self, Box<dyn Error>> {
         let shelf = shelf();
-        fs::create_dir_all(&shelf)?;
         let path = (1..)
             .map(|i| match i {
                 1 => shelf.join("monster.flesh"),
@@ -101,6 +105,16 @@ pub fn creatures() -> Vec<PathBuf> {
         .collect();
     found.sort_by_cached_key(|path| std::cmp::Reverse(worked_on(path)));
     found
+}
+
+/// The path with the ending that creatures have, whatever else is in the name.
+pub fn with_ending(path: &Path) -> PathBuf {
+    if path.extension() == Some(OsStr::new("flesh")) {
+        return path.to_owned();
+    }
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".flesh");
+    path.with_file_name(name)
 }
 
 /// What to call a creature in the window.

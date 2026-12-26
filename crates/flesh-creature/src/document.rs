@@ -79,7 +79,7 @@ struct Drag {
     before: Tree,
 }
 
-/// Why the file was not written. The edit itself is kept, and the next save
+/// Why the file was not written. The creature itself is kept, and the next save
 /// includes it.
 #[derive(Debug)]
 pub enum SaveError {
@@ -124,8 +124,8 @@ impl Document {
         })
     }
 
-    /// Starts a new creature as a single ball of clay. The file is written with the
-    /// first change.
+    /// Starts a new creature as a single ball of clay. Nothing is written until it is
+    /// saved.
     pub fn create(path: &Path) -> Result<Self, LoadError> {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
         let is_word = |c: char| c.is_alphanumeric() || c == '_';
@@ -211,11 +211,14 @@ impl Document {
     pub fn save_carving(&mut self, carving: &Carving) -> Result<(), SaveError> {
         // Sliders only change what is on the table, so they stay out of the file.
         let body = self.creature().build();
-        if self.carve.save(carving, &body)? && !self.path.exists() {
-            // Scars on a ball of clay that nothing has been pulled out of.
-            self.save()?;
-        }
-        Ok(())
+        self.carve.save(carving, &body)
+    }
+
+    /// What saving would put in the two files. As long as that is the same, there is
+    /// nothing to save.
+    pub fn contents(&self, carving: &Carving) -> [String; 2] {
+        let body = self.creature().build();
+        [self.text(), self.carve.text(carving, &body)]
     }
 
     /// The names of the creature's sliders.
@@ -1208,18 +1211,16 @@ impl Document {
         }
     }
 
-    /// Ends a drag as one step to undo, and saves the file.
-    pub fn release(&mut self) -> Result<(), SaveError> {
+    /// Ends a drag as one step to undo.
+    pub fn release(&mut self) {
         let Some(drag) = self.drag.take() else {
-            return Ok(());
+            return;
         };
         let before = drag.before.text();
-        if before == self.text() {
-            return Ok(());
+        if before != self.text() {
+            self.undo.push(before);
+            self.redo.clear();
         }
-        self.undo.push(before);
-        self.redo.clear();
-        self.save()
     }
 
     /// Drops a drag and puts the joint back.
@@ -1229,28 +1230,26 @@ impl Document {
         }
     }
 
-    /// Takes back the last finished drag, and saves the file. Returns false if
-    /// there is none.
-    pub fn undo(&mut self) -> Result<bool, SaveError> {
+    /// Takes back the last finished drag. Returns false if there is none.
+    pub fn undo(&mut self) -> bool {
         self.cancel();
         let Some(text) = self.undo.pop() else {
-            return Ok(false);
+            return false;
         };
         let old = self.set_tree(parse(&text).tree);
         self.redo.push(old.text());
-        self.save().map(|()| true)
+        true
     }
 
-    /// Repeats the last drag that was undone, and saves the file. Returns false
-    /// if there is none.
-    pub fn redo(&mut self) -> Result<bool, SaveError> {
+    /// Repeats the last drag that was undone. Returns false if there is none.
+    pub fn redo(&mut self) -> bool {
         self.cancel();
         let Some(text) = self.redo.pop() else {
-            return Ok(false);
+            return false;
         };
         let old = self.set_tree(parse(&text).tree);
         self.undo.push(old.text());
-        self.save().map(|()| true)
+        true
     }
 
     /// Writes the file, unless another program has changed it.
