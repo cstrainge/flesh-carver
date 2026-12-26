@@ -76,7 +76,7 @@ pub enum Look {
 pub struct Handles {
     pub middle: [f32; 2],
     pub arrows: [(Grip, Vec<[f32; 2]>); 3],
-    pub ring: f32,
+    pub ring: Option<f32>,
     pub knob: [f32; 2],
     /// The one in hand, or that a click would take hold of.
     pub hot: Option<Grip>,
@@ -364,7 +364,14 @@ fn gizmo(ui: &Ui, desk: &Desk<'_>) {
     let middle = place(gizmo.middle);
     let (width, color) = paint(Grip::Turn, BONE);
     for (width, color) in [(width + 2.0, PANEL), (width - 1.0, color)] {
-        painter.circle_stroke(middle, gizmo.ring / scale, Stroke::new(width, color));
+        match gizmo.ring {
+            Some(ring) => {
+                painter.circle_stroke(middle, ring / scale, Stroke::new(width, color));
+            }
+            None => {
+                painter.line_segment([middle, place(gizmo.knob)], Stroke::new(width, color));
+            }
+        }
     }
     for (grip, line) in &gizmo.arrows {
         let color = match grip {
