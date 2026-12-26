@@ -24,7 +24,7 @@
 
 use crate::ast::{AssignOp, Assignment, BinaryOp, Creature, Expr};
 use crate::error::ParseError;
-use crate::tree::{Element, Kind, Node, Tree};
+use crate::tree::{Element, Kind, Node, Token, Tree};
 use std::fmt;
 use std::ops::Range;
 
@@ -281,6 +281,40 @@ impl Edit {
             lines.insert(0, (0, String::new()));
         }
         insert(block, after, &lines)
+    }
+
+    /// Calls a part something else in one place. Every other mention needs an edit of
+    /// its own. Returns `None` if `name` is not a name.
+    pub fn rename(name: Token<'_>, to: &str) -> Option<Edit> {
+        (name.kind() == Kind::Ident).then(|| Edit {
+            span: name.span(),
+            text: to.to_owned(),
+        })
+    }
+
+    /// Puts a copy of a block below it. `edits` are built from the block's own nodes,
+    /// and change the copy instead. Returns `None` if they overlap or are outside of it.
+    pub fn copy(block: Node<'_>, mut edits: Vec<Edit>) -> Option<Edit> {
+        let source = block.tree().source();
+        let span = block.span();
+        edits.sort_by_key(|edit| (edit.span.start, edit.span.end));
+        let mut text = String::new();
+        let mut done = span.start;
+        for edit in &edits {
+            if edit.span.start < done || edit.span.end > span.end {
+                return None;
+            }
+            text.push_str(&source[done..edit.span.start]);
+            text.push_str(&edit.text);
+            done = edit.span.end;
+        }
+        text.push_str(&source[done..span.end]);
+        let line = &source[start_of_line(source, span.start)..span.start];
+        let indent = &line[..line.len() - line.trim_start().len()];
+        Some(Edit {
+            span: span.end..span.end,
+            text: format!("\n\n{indent}{text}"),
+        })
     }
 
     /// Deletes a statement or block, along with a comment on its line and any

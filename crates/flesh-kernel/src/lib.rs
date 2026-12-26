@@ -27,6 +27,7 @@ mod reach;
 mod scar;
 mod section;
 mod side;
+mod strap;
 mod sway;
 mod tie;
 
@@ -42,5 +43,6 @@ pub use reach::{Hinge, Joints};
 pub use scar::{Anchor, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;
 pub use side::{Side, mirrored, mirrored_turn, twin_name};
+pub use strap::{Bulge, Root, Strap};
 pub use sway::Sway;
 pub use tie::{Lesson, Shift, Tie};

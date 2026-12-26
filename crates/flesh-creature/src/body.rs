@@ -2,7 +2,8 @@ use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source};
 use flesh_kernel::{
-    Armature, Beat, Bone, CrossSection, Joint, JointId, Lesson, Plate, Shift, Tie, Vec3,
+    Armature, Beat, Bone, Bulge, CrossSection, Joint, JointId, Lesson, Plate, Root, Shift, Strap,
+    Tie, Vec3,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
@@ -22,6 +23,12 @@ pub(crate) fn is_limb(kind: &str) -> bool {
 /// outline cannot be drawn yet.
 pub(crate) fn has_outline(part: &Part<'_>) -> bool {
     matches!(part.kind, "plate" | "rod") && part.properties.iter().any(|p| p.name == "outline")
+}
+
+/// Whether a part is a muscle strung between two places. Any other kind of muscle cannot
+/// be drawn yet.
+pub(crate) fn is_strung(part: &Part<'_>) -> bool {
+    part.kind == "muscle" && part.properties.iter().any(|p| p.name == "from")
 }
 
 /// Whether a kind of part makes others move.
@@ -96,6 +103,8 @@ pub struct Handle {
     pub tone: f32,
     /// How much what is beyond it swings. See [`Joint::loose`].
     pub loose: f32,
+    /// How much plumper it is here than the whole creature. See [`Joint::fat`].
+    pub fat: f32,
     pub(crate) spline: String,
     pub(crate) kind: String,
     /// What the positions in the file are relative to.
@@ -134,6 +143,7 @@ struct Point {
     flatten: f64,
     tone: f64,
     loose: f64,
+    fat: f64,
 }
 
 impl Creature<'_> {
@@ -143,8 +153,12 @@ impl Creature<'_> {
         let sliders = self.slider_values(&mut notices);
         let mut splines = Vec::new();
         for part in &self.parts {
-            let is_fat = is_fat(part.kind, part.name);
-            if is_limb(part.kind) || has_outline(part) || is_motion(part.kind) || is_fat {
+            let is_known = is_limb(part.kind)
+                || has_outline(part)
+                || is_strung(part)
+                || is_motion(part.kind)
+                || is_fat(part.kind, part.name);
+            if is_known {
                 splines.push((part, properties(part, &sliders, &mut notices)));
             } else {
                 let message = format!(
@@ -184,6 +198,14 @@ impl Creature<'_> {
                         notices.push(part.source.notice(message));
                     }
                     None => {}
+                }
+            }
+            let (straps, plates): (Vec<_>, Vec<_>) =
+                plates.into_iter().partition(|(part, _)| is_strung(part));
+            for (part, properties) in straps {
+                match strap(part, properties, &armature, &lengths) {
+                    Ok(strap) => armature.add_strap(strap),
+                    Err(notice) => notices.push(notice),
                 }
             }
             for (part, properties) in plates {
@@ -270,6 +292,100 @@ impl Creature<'_> {
     }
 }
 
+/// Finds the bone that a property refers to a place on, and how far along it that is.
+fn seat(
+    properties: &Properties<'_>,
+    property: &str,
+    armature: &Armature,
+    lengths: &Lengths<'_>,
+) -> Result<(String, f32), String> {
+    let Some(Value::Path(place)) = properties.get(property) else {
+        return Err(format!("needs the name of a part for `{property}`"));
+    };
+    let is_there = |joint: &str| armature.find(joint).is_some();
+    let seat = Seat::find(place, lengths).map(|seat| seat.beside_muscle(is_there));
+    let bone = seat.map(|seat| seat.next.unwrap_or((seat.joint, 1.0)));
+    let found = bone.filter(|(home, _)| is_there(home));
+    let what = if property == "parent" {
+        "parent"
+    } else {
+        "end"
+    };
+    found.ok_or_else(|| format!("cannot find its {what} `{place}`"))
+}
+
+/// Works out a muscle that is strung between two bones.
+fn strap(
+    part: &Part<'_>,
+    properties: &Properties<'_>,
+    armature: &Armature,
+    lengths: &Lengths<'_>,
+) -> Result<Strap, Notice> {
+    let name = part.name;
+    let fail = |problem: &str| {
+        let message = format!("`{name}` {problem}, so it is not drawn");
+        part.source.notice(message)
+    };
+    let number = |property: &str, default: f32| match properties.get(property) {
+        None => Ok(default),
+        Some(value) => match value.number() {
+            Some(number) => Ok(number as f32),
+            None => Err(fail(&format!("needs a number for `{property}`"))),
+        },
+    };
+    let end = |property: &str| {
+        let (home, along) = seat(properties, property, armature, lengths).map_err(|e| fail(&e))?;
+        let offset = format!("{property}_offset");
+        let offset = properties.get(&*offset).and_then(position);
+        let offset = offset.ok_or_else(|| {
+            let need = format!("needs an offset like `(0, 0, 0.05)` for `{property}_offset`");
+            fail(&need)
+        })?;
+        Ok(Root {
+            home: home.into(),
+            along,
+            offset,
+        })
+    };
+    let [thinnest, thickest] = Strap::THICKNESS;
+    let shape = match properties.get("shape") {
+        None => Some(Vec::new()),
+        Some(Value::List(bulges)) => bulges.iter().map(bulge).collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    let mut bulges =
+        shape.ok_or_else(|| fail("needs a shape written like `[(0.3, 0.05), (0.7, 0.02)]`"))?;
+    // The ends have a thickness of their own.
+    bulges.retain(|bulge| bulge.at > 0.0 && bulge.at < 1.0);
+    bulges.sort_by(|a, b| a.at.total_cmp(&b.at));
+    bulges.dedup_by(|a, b| a.at == b.at);
+    for bulge in &mut bulges {
+        bulge.radius = bulge.radius.clamp(thinnest, thickest);
+    }
+    Ok(Strap {
+        name: name.into(),
+        ends: [end("from")?, end("to")?],
+        thickness: number("thickness", 0.01)?.clamp(thinnest, thickest),
+        bulges,
+        flat: number("flat", 0.0)?.clamp(0.0, 1.0),
+        tone: number("tone", 0.5)?.clamp(0.0, 1.0),
+    })
+}
+
+/// Where a muscle is how thick, from a pair of numbers.
+fn bulge(value: &Value) -> Option<Bulge> {
+    let Value::List(pair) = value else {
+        return None;
+    };
+    let [at, radius] = &pair[..] else {
+        return None;
+    };
+    Some(Bulge {
+        at: at.number()? as f32,
+        radius: radius.number()? as f32,
+    })
+}
+
 /// Works out a plate or a rod, and the bone it is on.
 fn plate(
     part: &Part<'_>,
@@ -298,16 +414,7 @@ fn plate(
     let outline = outline.filter(|points| points.len() >= fewest);
     let outline = outline
         .ok_or_else(|| fail("needs an outline written like `[(0, 0, 0), (0, 1, 0), (1, 1, 0)]`"))?;
-    let Some(Value::Path(parent)) = properties.get("parent") else {
-        return Err(fail("needs the name of a part for `parent`"));
-    };
-    let seat = Seat::find(parent, lengths)
-        .ok_or_else(|| fail(&format!("cannot find its parent `{parent}`")))?
-        .beside_muscle(|joint| armature.find(joint).is_some());
-    let (home, along) = seat.next.unwrap_or((seat.joint, 1.0));
-    if armature.find(&home).is_none() {
-        return Err(fail(&format!("cannot find its parent `{parent}`")));
-    }
+    let (home, along) = seat(properties, "parent", armature, lengths).map_err(|e| fail(&e))?;
     let [deepest, highest] = Plate::DEPTHS;
     Ok(Plate {
         name: name.into(),
@@ -518,6 +625,9 @@ impl<'a> Spline<'a> {
         let Some(loose) = spread("loose", 0.0) else {
             return fail("needs numbers for `loose`");
         };
+        let Some(fat) = spread("fat", 0.0) else {
+            return fail("needs numbers for `fat`");
+        };
         let Some(softness) = number("softness", 0.0) else {
             return fail("needs a number for `softness`");
         };
@@ -554,6 +664,7 @@ impl<'a> Spline<'a> {
                 flatten: along(&flatten, t).clamp(0.0, 1.0),
                 tone: along(&tone, t).clamp(0.0, 1.0),
                 loose: along(&loose, t).clamp(0.0, 1.0),
+                fat: along(&fat, t).clamp(-2.0, 2.0),
             }
         });
         Ok(Spline {
@@ -581,6 +692,7 @@ impl<'a> Spline<'a> {
                     .then(|| self.muscle_on(index - 1).unwrap_or(0.0) as f32),
                 tone: point.tone as f32,
                 loose: point.loose as f32,
+                fat: point.fat as f32,
                 kind: self.kind.to_owned(),
                 offset,
                 spline: self.name.to_owned(),
@@ -612,6 +724,7 @@ impl<'a> Spline<'a> {
                     flatten: middle(|p| p.flatten),
                     tone: middle(|p| p.tone),
                     loose: middle(|p| p.loose),
+                    fat: middle(|p| p.fat),
                 };
                 joints.push((belly_name(name, span), belly));
             }
@@ -700,6 +813,7 @@ fn curve(points: &[Point], span: usize, t: f32) -> Point {
         flatten: value(|p| p.flatten),
         tone: value(|p| p.tone),
         loose: value(|p| p.loose),
+        fat: value(|p| p.fat),
     }
 }
 
@@ -842,6 +956,7 @@ fn joint(point: &Point, position: Vec3, spline: &Spline<'_>) -> Joint {
     Joint {
         tone: point.tone as f32,
         loose: point.loose as f32,
+        fat: point.fat as f32,
         ..Joint::new(position, point.radius as f32, spline.softness as f32)
     }
 }

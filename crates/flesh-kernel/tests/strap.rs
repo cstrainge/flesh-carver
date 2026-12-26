@@ -1,0 +1,169 @@
+use flesh_kernel::{Armature, Bone, Bulge, Field, Joint, JointId, Pose, Quat, Strap, Vec3};
+
+const RADII: [f32; 3] = [0.07, 0.06, 0.04];
+
+/// An arm along x, and a muscle from its upper half to its lower, on the side that y
+/// points to if `inner`, and on the other if not.
+fn strapped(inner: bool, belly: f32) -> (Armature, JointId) {
+    let joint = |i: usize| Joint::new(Vec3::X * (0.4 * i as f32 - 0.4), RADII[i], 0.04);
+    let mut arm = Armature::new("shoulder", joint(0));
+    let elbow = arm.grow(Armature::ROOT, "elbow", joint(1), Bone::default());
+    arm.grow(elbow, "wrist", joint(2), Bone::default());
+    let flesh = arm.compile().unwrap();
+    let side = if inner { Vec3::Y } else { Vec3::NEG_Y };
+    let on = |x: f32| {
+        let from = Vec3::X * x + side;
+        flesh.raycast(from, -side).unwrap()
+    };
+    let mut strap = Strap::between("muscle1", &flesh, [on(-0.3), on(0.15)]).unwrap();
+    let bulge = strap.bulge_at(0.5);
+    strap.set_bulge(
+        bulge,
+        Bulge {
+            at: 0.5,
+            radius: belly,
+        },
+    );
+    arm.add_strap(strap);
+    (arm, elbow)
+}
+
+/// Positive angles close the arm toward y.
+fn bent(arm: &Armature, elbow: JointId, angle: f32) -> Field {
+    let mut pose = Pose::default();
+    pose.bend(elbow, Quat::from_rotation_z(angle));
+    arm.compile_posed(&pose).unwrap()
+}
+
+fn thickest(field: &Field) -> f32 {
+    let radii = field.strap("muscle1").flat_map(|part| part.posed.radii());
+    radii.fold(0.0, f32::max)
+}
+
+fn length(field: &Field) -> f32 {
+    field.strap("muscle1").map(|part| part.posed.length()).sum()
+}
+
+#[test]
+fn a_strap_bunches_up_when_its_ends_come_closer() {
+    let (arm, elbow) = strapped(true, 0.05);
+    let rest = bent(&arm, elbow, 0.0);
+    assert_eq!(rest.strap("muscle1").count(), 3);
+    assert!((thickest(&rest) - 0.05).abs() < 1e-3);
+    let closed = bent(&arm, elbow, 1.8);
+    assert!(length(&closed) < 0.8 * length(&rest));
+    assert!(thickest(&closed) > 1.08 * thickest(&rest));
+    let opened = bent(&arm, elbow, -0.8);
+    assert!(thickest(&opened) < 0.99 * thickest(&rest));
+}
+
+#[test]
+fn a_toned_strap_bunches_harder() {
+    let (mut arm, elbow) = strapped(true, 0.03);
+    let mut closed = |tone: f32| {
+        arm.strap_mut("muscle1").unwrap().tone = tone;
+        thickest(&bent(&arm, elbow, 1.4))
+    };
+    let [soft, usual, hard] = [0.0, 0.5, 1.0].map(&mut closed);
+    assert!(
+        1.02 * soft < usual && 1.02 * usual < hard,
+        "{soft} {usual} {hard}"
+    );
+}
+
+#[test]
+fn a_strap_goes_around_the_elbow_and_not_through_it() {
+    let (arm, elbow) = strapped(false, 0.03);
+    let rest = bent(&arm, elbow, 0.0);
+    for angle in [0.5, 1.2, 1.9, 2.4] {
+        let field = bent(&arm, elbow, angle);
+        assert!(length(&field) > length(&rest), "{angle}");
+        let bones: Vec<_> = field
+            .parts()
+            .iter()
+            .filter(|part| !part.is_muscle)
+            .collect();
+        for part in field.strap("muscle1").skip(1) {
+            let p = part.posed.start();
+            let gaps = bones.iter().map(|bone| bone.posed.distance(p).value);
+            let gap = gaps.fold(f32::INFINITY, f32::min);
+            assert!((-1e-3..0.02).contains(&gap), "{angle}: {gap}");
+        }
+    }
+}
+
+#[test]
+fn a_strap_moves_without_jumps() {
+    for inner in [true, false] {
+        let (arm, elbow) = strapped(inner, 0.05);
+        let middles = |angle: f32| {
+            let field = bent(&arm, elbow, angle);
+            let ends = field.strap("muscle1").map(|part| part.posed.end());
+            ends.collect::<Vec<_>>()
+        };
+        let mut last = middles(-2.3);
+        for i in 1..=230 {
+            let next = middles(-2.3 + i as f32 * 0.02);
+            for (a, b) in last.iter().zip(&next) {
+                assert!(a.distance(*b) < 0.02, "{inner} {i}: {}", a.distance(*b));
+            }
+            last = next;
+        }
+    }
+}
+
+#[test]
+fn steps_stay_safe_beside_a_strap() {
+    let (mut arm, elbow) = strapped(true, 0.07);
+    for (flat, angle) in [(0.0, 0.0), (0.0, 1.9), (0.8, 1.0)] {
+        arm.strap_mut("muscle1").unwrap().flat = flat;
+        let field = bent(&arm, elbow, angle);
+        let (center, radius) = field.bounding_sphere();
+        for i in 0..6000 {
+            let spread = |k: f32| ((i as f32 * k).fract() * 2.0 - 1.0) * radius;
+            let p = center + Vec3::new(spread(0.618_034), spread(0.754_878), spread(0.569_84));
+            let distance = field.distance(p);
+            if distance.value <= 0.0 {
+                continue;
+            }
+            for j in 0..20 {
+                let y = 1.0 - 2.0 * (j as f32 + 0.5) / 20.0;
+                let (sin, cos) = (j as f32 * 2.399_963).sin_cos();
+                let around = (1.0 - y * y).sqrt();
+                let way = Vec3::new(cos * around, y, sin * around);
+                let landing = field.distance(p + way * distance.step()).value;
+                assert!(landing > -1e-4, "stepped {landing} past the surface");
+            }
+        }
+    }
+}
+
+#[test]
+fn bulges_are_made_moved_and_kept_in_order() {
+    let (arm, _) = strapped(true, 0.05);
+    let mut strap = arm.straps()[0].clone();
+    // Close to a bulge it is that one, and further away it is a new one that starts
+    // out as thick as the strap was there.
+    assert_eq!(strap.bulge_at(0.58), 0);
+    let before = strap.profile(0.8);
+    assert_eq!(strap.bulge_at(0.8), 1);
+    assert_eq!(strap.bulges[1].radius, before);
+    strap.set_bulge(
+        1,
+        Bulge {
+            at: 0.2,
+            radius: 0.01,
+        },
+    );
+    assert!(strap.bulges[1].at > strap.bulges[0].at);
+    let most = (0..=100).map(|i| strap.profile(i as f32 * 0.01));
+    assert!(most.fold(0.0, f32::max) <= 0.05 + 1e-6);
+}
+
+#[test]
+fn a_strap_goes_when_what_it_holds_on_to_goes() {
+    let (mut arm, elbow) = strapped(true, 0.05);
+    assert!(arm.remove(elbow));
+    assert!(arm.straps().is_empty());
+    arm.compile().unwrap();
+}

@@ -8,12 +8,14 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
-use crate::{Armature, JointId, Lesson, Plate, Scar, Tie, scar::Anchor};
+use crate::{Armature, JointId, Lesson, Plate, Root, Scar, Strap, Tie, scar::Anchor};
 
 /// How far off the middle a joint or a plate can be and still count as there, relative
 /// to its size.
 const OFF_JOINT: f32 = 0.1;
 const OFF_PLATE: f32 = 0.25;
+/// The same for a strap, relative to how thick its ends are.
+const OFF_STRAP: f32 = 1.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -91,12 +93,14 @@ impl Armature {
         true
     }
 
-    /// The name of the joint, plate or beat on the other side that belongs with this
+    /// The name of the joint, plate, strap or beat on the other side that belongs with this
     /// one. That is the thing itself if it is in the middle. `None` if there is none.
     pub fn twin(&self, name: &str) -> Option<Arc<str>> {
         let plate = |name: &str| self.plates().iter().find(|plate| *plate.name == *name);
         if let Some(twin) = twin_name(name) {
-            let is_there = self.find(&twin).is_some() || plate(&twin).is_some();
+            let is_there = self.find(&twin).is_some()
+                || plate(&twin).is_some()
+                || self.straps().iter().any(|strap| *strap.name == *twin);
             return is_there.then(|| twin.into());
         }
         let is_in_middle = match (plate(name), self.find(name)) {
@@ -178,6 +182,65 @@ impl Plate {
                 .map(|corner| mirrored(*corner))
                 .collect(),
             ..self.clone()
+        })
+    }
+}
+
+impl Root {
+    /// The same place on the other side of `body`. `None` if its bone has no twin.
+    pub fn twin(&self, body: &Armature) -> Option<Self> {
+        Some(Self {
+            home: body.twin(&self.home)?,
+            offset: mirrored(self.offset),
+            ..self.clone()
+        })
+    }
+}
+
+impl Strap {
+    /// The same strap on the other side of `body`. `None` if it runs along the middle or
+    /// straight across it, or if a bone that it is on has no twin. Name it before use.
+    pub fn twin(&self, body: &Armature) -> Option<Self> {
+        let [from, to] = &self.ends;
+        let ends = [from.twin(body)?, to.twin(body)?];
+        let is_same = |a: &Root, b: &Root| {
+            let off = OFF_STRAP * self.thickness;
+            a.home == b.home && a.along == b.along && a.offset.distance(b.offset) < off
+        };
+        let is_along = is_same(&ends[0], from) && is_same(&ends[1], to);
+        let is_across = {
+            // The hand never puts both ends down exactly as far along.
+            let level = |root: &Root| Root {
+                along: 0.0,
+                ..root.clone()
+            };
+            let near = (ends[0].along - to.along).abs() < 0.1;
+            near && is_same(&level(&ends[0]), &level(to))
+        };
+        (!is_along && !is_across).then(|| Self {
+            ends,
+            ..self.clone()
+        })
+    }
+
+    /// The side of the body that most of it is on, by its bones or, in the middle, by
+    /// which way it is from them.
+    pub fn side(&self, body: &Armature) -> Side {
+        let named = self.ends.iter().find_map(|end| Side::of(&end.home));
+        named.unwrap_or_else(|| {
+            let flesh = body.compile().ok();
+            let aside = self.ends.iter().map(|end| {
+                let part = flesh.as_ref().and_then(|flesh| flesh.part(&end.home));
+                part.map_or(0.0, |part| {
+                    let [side, _, front] = part.rest.frame();
+                    (side * end.offset.x + front * end.offset.z).x
+                })
+            });
+            if aside.sum::<f32>() < 0.0 {
+                Side::Left
+            } else {
+                Side::Right
+            }
         })
     }
 }

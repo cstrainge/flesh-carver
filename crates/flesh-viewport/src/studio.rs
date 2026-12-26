@@ -10,10 +10,13 @@ use crate::{Dial, OrbitCamera, Tool, fat::Kneading, muscles::Flexing};
 
 mod mirror;
 mod plates;
+mod straps;
 mod strings;
 
 use mirror::{held_in_middle, stretch_twin};
 use plates::PlateGrab;
+use straps::StrapGrab;
+pub use straps::{Knot, Strung};
 use strings::StringGrab;
 pub use strings::{HungBeat, HungString, Tied};
 
@@ -117,7 +120,7 @@ pub struct Studio {
     /// The creature's file. It takes the same moves as the armature.
     pub(crate) document: Option<Document>,
     /// The joints that can be grabbed.
-    points: Vec<JointId>,
+    pub(crate) points: Vec<JointId>,
     joints: Joints,
     pub(crate) pose: Pose,
     /// Whether what is done on one side happens on the other too.
@@ -142,6 +145,7 @@ pub struct Studio {
     pub(crate) flexing: Option<Flexing>,
     /// The flesh in the hand, to make the creature bonier or plumper.
     pub(crate) kneading: Option<Kneading>,
+    pub(crate) fattens_spot: bool,
     /// The pose to go back to after playing.
     resting: Option<Pose>,
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
@@ -152,6 +156,7 @@ pub struct Studio {
     /// Loose plates in the middle of a swing.
     sway: Sway,
     string_grab: Option<StringGrab>,
+    strap_grab: Option<StrapGrab>,
     /// Where a plate is being drawn.
     sketch: Option<Strand>,
     /// What is being drawn, on the other side.
@@ -160,6 +165,8 @@ pub struct Studio {
     picked: Option<Arc<str>>,
     /// Or the beat.
     picked_beat: Option<Arc<str>>,
+    /// The strung muscle that was in hand last.
+    picked_strap: Option<Arc<str>>,
 }
 
 impl Studio {
@@ -196,16 +203,19 @@ impl Studio {
             brush: Self::BRUSH,
             flexing: None,
             kneading: None,
+            fattens_spot: false,
             resting: None,
             touch: None,
             plate_grab: None,
             draws_ribs: false,
             sway: Sway::default(),
             string_grab: None,
+            strap_grab: None,
             sketch: None,
             reflection: Vec::new(),
             picked: None,
             picked_beat: None,
+            picked_strap: None,
         };
         studio.handles = studio.find_handles(&Pose::default());
         studio

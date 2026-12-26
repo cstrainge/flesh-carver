@@ -46,6 +46,13 @@ pub struct Heart {
     pub is_spare: bool,
 }
 
+/// A dot on the muscle in hand, in pixels of the window.
+pub struct Dot {
+    pub at: [f32; 2],
+    /// Whether it holds an end, and not a bulge.
+    pub is_end: bool,
+}
+
 /// What the panels show.
 pub struct Desk<'a> {
     pub tool: Tool,
@@ -66,6 +73,8 @@ pub struct Desk<'a> {
     pub tone: Option<f32>,
     /// How bony or plump the creature is, from -1 to 1.
     pub fat: f32,
+    /// Whether a drag only fattens one place.
+    pub fattens_spot: bool,
     pub limb_follows: bool,
     pub brush: f32,
     pub dials: Vec<Dial>,
@@ -74,6 +83,7 @@ pub struct Desk<'a> {
     pub message: Option<&'a str>,
     pub strings: Vec<Line>,
     pub hearts: Vec<Heart>,
+    pub dots: Vec<Dot>,
     /// Whether the plate tool draws ribs.
     pub draws_ribs: bool,
     /// The edge of the plate that is being drawn, in pixels of the window.
@@ -118,6 +128,7 @@ pub enum Action {
     Thickness(f32),
     Tone(f32),
     Fat(f32),
+    FattenSpot(bool),
     LimbFollows(bool),
     Brush(f32),
     DrawRibs(bool),
@@ -175,6 +186,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         .is_some_and(|at| covers(&context, at));
     strings(ui, desk);
     hearts(ui, desk);
+    dots(ui, desk);
     sketch(ui, desk);
     if !over_panel {
         context.set_cursor_icon(desk.cursor);
@@ -220,6 +232,19 @@ fn strings(ui: &Ui, desk: &Desk<'_>) {
         }
         if let Some(bead) = line.bead {
             painter.circle(place(bead), 7.5, color, Stroke::new(2.0, PANEL));
+        }
+    }
+}
+
+fn dots(ui: &Ui, desk: &Desk<'_>) {
+    let scale = ui.ctx().pixels_per_point();
+    let painter = ui.painter();
+    for dot in &desk.dots {
+        let at = pos2(dot.at[0] / scale, dot.at[1] / scale);
+        if dot.is_end {
+            painter.circle(at, 5.5, OXBLOOD, Stroke::new(2.0, BONE));
+        } else {
+            painter.circle(at, 4.0, BONE, Stroke::new(1.5, PANEL));
         }
     }
 }
@@ -485,7 +510,7 @@ fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::
 
 /// What the tool in hand does, and what can be set about it.
 fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
-    Area::new(Id::unique("tray"))
+    let shown = Area::new(Id::unique("tray"))
         .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -GAP))
         .show(context, |ui| {
             if let Some(message) = desk.message {
@@ -522,6 +547,10 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     ui.label(RichText::new(hint).color(DIM).size(12.0));
                 });
         });
+    // It has just grown, and only finds its place the next time.
+    if shown.response.rect.bottom() > context.content_rect().bottom() {
+        context.request_repaint();
+    }
 }
 
 fn play_button(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
@@ -547,7 +576,12 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 actions.push(Action::Relax);
             }
             ui.separator();
-            tone_setting(ui, desk, "Click a joint to set how firm or floppy it is.", actions);
+            tone_setting(
+                ui,
+                desk,
+                "Click a joint to set how firm or floppy it is.",
+                actions,
+            );
         }
         Tool::Stretch | Tool::Grow => {
             match desk.thickness {
@@ -580,9 +614,34 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         }
         Tool::Muscle => {
             let hint = "A click puts on a muscle of a middling size.";
-            tone_setting(ui, desk, hint, actions);
+            // A strung muscle has a tone of its own.
+            if desk.dials.is_empty() {
+                tone_setting(ui, desk, hint, actions);
+            } else {
+                let hint = "Grab it anywhere between the dots for another bulge or a pinch.";
+                ui.label(RichText::new(hint).color(DIM));
+            }
         }
         Tool::Fat => {
+            for (spot, label, more) in [
+                (false, "Whole creature", "A drag changes all of it."),
+                (
+                    true,
+                    "Just here",
+                    "A drag only changes the place you take hold of.",
+                ),
+            ] {
+                let choice = ui.selectable_label(desk.fattens_spot == spot, label);
+                if choice.on_hover_text(more).clicked() {
+                    actions.push(Action::FattenSpot(spot));
+                }
+            }
+            ui.separator();
+            if desk.fattens_spot {
+                let hint = "Try a big belly, or skinny legs.";
+                ui.label(RichText::new(hint).color(DIM));
+                return;
+            }
             let mut fat = desk.fat;
             ui.label("Bony");
             let slider = Slider::new(&mut fat, -1.0..=1.0)
