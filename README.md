@@ -84,7 +84,9 @@ creature, and any part of it will do: you do not have to hit a joint.
 - **Scar** carves the skin, or gouges a plate. Skin scars stay where they are while a
   plate slides under them, and gouges ride the plate.
 - **Sculpt** works the skin like clay. *Clay* builds it up, *Crease* cuts a sharp fold,
-  *Smooth* irons it out and *Move* pulls a whole lump along. Hold Shift to smooth with any
+  *Smooth* irons it out and *Move* pulls a whole lump along. *Folds* wrinkles the skin
+  and knows the body: the wrinkles run across the limb, crowd at the joints and part
+  around a plate under the skin, like a kneecap. Hold Shift to smooth with any
   brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. It works on skin,
   not on bare plates.
@@ -140,6 +142,8 @@ skinny one.
 ![Four ribs under the skin on a string to a heart, and the skin swelling over them as they breathe in](docs/breathing.png)
 
 ![An arm with strands of muscle, creases and two spikes sculpted on it, and the same arm with its hand bent up](docs/sculpt.png)
+
+![Wrinkles at the elbow, the wrist and a finger, and how they bunch up as the wrist bends](docs/folds.png)
 
 ![Two crossed scars on an elbow, still whole with the arm opened, at rest and closed](docs/scar.png)
 
@@ -197,6 +201,24 @@ cargo run --release -p flesh-viewport -- --shot arm.png --yaw 200
 ```
 
 On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
+
+
+## Take it to Blender or a game engine
+
+**Export** writes the monster at rest as an `.fbx`: quads that loop around every limb, the
+skeleton with its weights, and two lighter versions for when it is far away. All versions
+share their loops. The lighter ones are hidden when you open the file in Blender. An `.obj`
+has the quads alone. Without the window:
+
+```sh
+cargo run --release -p flesh-viewport -- monster.flesh --export monster.fbx
+```
+
+Plates that came through the skin are pieces of their own. Scars, UVs, textures and the way
+muscles bulge are not exported yet. How it works is in
+[`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
+
+![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
 
 ## Crates
 

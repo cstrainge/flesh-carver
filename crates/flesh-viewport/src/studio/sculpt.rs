@@ -10,12 +10,18 @@ use crate::OrbitCamera;
 pub struct Brushes {
     pub picked: Brush,
     /// Relative to the size of the whole creature.
-    widths: [f32; 4],
-    strengths: [f32; 4],
+    widths: [f32; 5],
+    strengths: [f32; 5],
 }
 
 impl Brushes {
-    pub const ALL: [Brush; 4] = [Brush::Clay, Brush::Crease, Brush::Smooth, Brush::Move];
+    pub const ALL: [Brush; 5] = [
+        Brush::Clay,
+        Brush::Crease,
+        Brush::Smooth,
+        Brush::Move,
+        Brush::Folds,
+    ];
     /// The narrowest and the widest, relative to the size of the creature.
     pub const WIDTHS: [f32; 2] = [0.006, 0.12];
 
@@ -41,8 +47,8 @@ impl Default for Brushes {
     fn default() -> Self {
         Self {
             picked: Brush::Clay,
-            widths: [0.035, 0.03, 0.045, 0.08],
-            strengths: [0.5; 4],
+            widths: [0.035, 0.03, 0.045, 0.08, 0.07],
+            strengths: [0.5; 5],
         }
     }
 }
@@ -443,7 +449,7 @@ mod tests {
         }
         studio.save().unwrap();
         let again = Studio::open(Document::open(&path).unwrap()).unwrap();
-        assert_eq!(again.strokes.len(), 5);
+        assert_eq!(again.strokes.len(), 6);
         assert!(!again.is_unsaved());
         // Numbers in the file are rounded.
         let gap = gap(studio.flesh(), again.flesh());
