@@ -533,6 +533,8 @@ impl App {
             can_copy: self
                 .to_copy()
                 .is_some_and(|name| self.studio.can_copy_across(&name)),
+            starts_limb: self.tool == Tool::Select
+                && selected.is_some_and(|handle| self.studio.starts_limb(handle)),
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
             dials: match self.tool {
@@ -1211,6 +1213,10 @@ impl App {
                 let handle = self.joint_under_cursor().filter(|_| !on_end);
                 if let Some(handle) = handle {
                     self.studio.deselect();
+                    if self.studio.limb_press(handle, &self.camera, at) {
+                        self.select(Some(handle));
+                        return Some(Drag::Part);
+                    }
                     self.studio.grab(handle, &self.camera, ray, Tool::Stretch);
                     self.select(Some(handle));
                     self.hovered = Some(handle);
@@ -1493,7 +1499,9 @@ impl App {
             return;
         }
         if let Some((at, _)) = self.touch() {
-            if !self.studio.joint_grip_drag(at, self.follow()) {
+            if !self.studio.joint_grip_drag(at, self.follow())
+                && !self.studio.limb_drag(&self.camera, at)
+            {
                 self.studio.select_drag(&self.camera, at);
             }
             self.changed = true;
@@ -1651,7 +1659,7 @@ impl App {
             Some((_, Drag::Paint)) => self.studio.release(),
             Some((_, Drag::Part)) => {
                 self.pull_part();
-                if !self.studio.joint_grip_release() {
+                if !self.studio.joint_grip_release() && !self.studio.limb_release() {
                     self.studio.select_release();
                 }
             }

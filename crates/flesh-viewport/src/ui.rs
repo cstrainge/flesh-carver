@@ -109,6 +109,8 @@ pub struct Desk<'a> {
     /// Whether what is selected could be on the other side too, but is not.
     pub can_copy: bool,
     pub limb_follows: bool,
+    /// Whether the selected joint takes its whole limb over the body.
+    pub starts_limb: bool,
     pub brush: f32,
     pub dials: Vec<Dial>,
     pub sliders: Vec<Dial>,
@@ -792,6 +794,10 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 }
             }
             copy_button(ui, desk, actions);
+            if desk.starts_limb {
+                let hint = "Drag it and the whole limb slides over the body.";
+                ui.label(RichText::new(hint).color(DIM));
+            }
             if desk.tool == Tool::Stretch {
                 let mut follows = desk.limb_follows;
                 let more = "Whether the limb beyond a joint comes along, or stays where it is";

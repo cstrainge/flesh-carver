@@ -29,6 +29,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   sharp point. *Dome* puffs a plate up or hollows it out, and *Arch* bows a rib.
   A joint has arrows too, along its bone, sideways and out of its front, and the square
   makes it thicker.
+  Drag the first joint of a limb and all of it slides over the body, turning with the
+  skin.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
   A part with nothing like it on the other side has a *Copy to other side* button, which

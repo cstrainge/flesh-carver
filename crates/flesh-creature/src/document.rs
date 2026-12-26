@@ -15,9 +15,11 @@ const TOLERANCE: f32 = 2e-4;
 
 mod across;
 mod points;
+mod slide;
 
 pub use across::lone;
 pub use points::Renumbered;
+pub use slide::Slide;
 
 /// A creature open for editing, and the file it is saved in.
 ///
