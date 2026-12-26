@@ -71,6 +71,61 @@ fn every_version_is_closed_and_all_quads_face_out() {
     }
 }
 
+/// A body with the same thin feeler on both sides, and two thick fingers on each that
+/// press together.
+fn mirrored() -> Armature {
+    let joint = |x, y, z, radius| Joint::new(Vec3::new(x, y, z), radius, 0.02);
+    let mut body = Armature::new("hips", joint(0.0, 0.0, 0.0, 0.12));
+    let mut grow =
+        |from: JointId, name: String, joint| body.grow(from, name, joint, Bone::default());
+    let chest = grow(Armature::ROOT, "chest".into(), joint(0.0, 0.5, 0.0, 0.14));
+    for (side, x) in [("left", 1.0), ("right", -1.0)] {
+        let tip = joint(0.2 * x, 0.95, 0.1, 0.004);
+        grow(chest, format!("feeler_{side}"), tip);
+        let hand = joint(0.5 * x, 0.35, 0.0, 0.05);
+        let hand = grow(chest, format!("hand_{side}"), hand);
+        for (finger, z) in [("front", 0.045), ("back", -0.045)] {
+            let finger = format!("{finger}_{side}");
+            grow(hand, finger, joint(0.7 * x, 0.2, z, 0.04));
+        }
+    }
+    body
+}
+
+#[test]
+fn both_sides_have_the_same_quads() {
+    let armature = mirrored();
+    let model = Model::new("creature", &armature, &armature.compile().unwrap()).unwrap();
+    for shape in &model.pieces[0].versions {
+        let key = |p: Vec3| p.to_array().map(|v| (v * 1e5).round() as i32);
+        let points = &shape.mesh.points;
+        let places: HashMap<_, _> = (0..).zip(points).map(|(i, p)| (key(*p), i)).collect();
+        let twin = |i: u32| {
+            let p = points[i as usize];
+            places[&key(Vec3::new(-p.x, p.y, p.z))]
+        };
+        let sorted = |mut quad: [u32; 4]| {
+            quad.sort_unstable();
+            quad
+        };
+        let quads: std::collections::HashSet<_> =
+            shape.mesh.quads.iter().map(|quad| sorted(*quad)).collect();
+        for quad in &shape.mesh.quads {
+            assert!(quads.contains(&sorted(quad.map(twin))));
+        }
+    }
+}
+
+#[test]
+fn feelers_are_not_lost() {
+    let armature = mirrored();
+    let model = Model::new("creature", &armature, &armature.compile().unwrap()).unwrap();
+    for shape in &model.pieces[0].versions {
+        let top = shape.mesh.points.iter().map(|p| p.y).fold(0.0, f32::max);
+        assert!(top > 0.93, "ends at {top}");
+    }
+}
+
 #[test]
 fn claws_stay_sharp() {
     let model = model();
