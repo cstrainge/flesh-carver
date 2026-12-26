@@ -1,6 +1,6 @@
-use std::sync::Arc;
+use std::{f32::consts::FRAC_PI_2, sync::Arc};
 
-use glam::{Mat3, Quat, Vec3};
+use glam::{Mat3, Quat, Vec2, Vec3};
 
 use crate::{Armature, Field, Seat, capsule::square_front, mirrored};
 
@@ -178,6 +178,68 @@ impl PosedEye {
     /// Distance to the ball.
     pub fn ball(&self, p: Vec3) -> f32 {
         p.distance(self.center) - self.size
+    }
+
+    /// A point on the edge of the lids. `way` goes around the eye: x to its corners and y
+    /// to the upper lid. `over` leads from behind the lids at 0, just inside the ball, over
+    /// their inner edge at 1 to their outside at 2. Below 0 it goes on behind them, to the
+    /// middle at -1.
+    pub fn lid(&self, way: Vec2, over: f32) -> Vec3 {
+        let lid = if way.y > 0.0 { UPPER } else { LOWER };
+        // The same curve as in `slot`, and just as far from it as that is.
+        let edge = Vec2::new(
+            CORNER * way.x,
+            way.y * (self.open * lid * way.y.abs() + 0.02),
+        );
+        let hidden = over.clamp(0.0, 1.0);
+        let (sin, cos) = ((over - hidden).clamp(0.0, 1.0) * FRAC_PI_2).sin_cos();
+        // Deep enough for an eyeball of few quads, whose sides are flat.
+        let inside = 0.8;
+        let away = inside + (LIDS - RIM - inside) * hidden + RIM * sin;
+        let flat = edge * (0.72 + 0.28 * hidden) + way * (RIM * (1.0 - cos));
+        let flat = flat * (1.0 + over.min(0.0));
+        let deep = (away * away - flat.length_squared()).max(0.0).sqrt();
+        self.center + self.turn * flat.extend(deep) * self.size
+    }
+
+    /// How high above or below the line between the corners the edge of a lid is.
+    fn edge(open: f32, lid: f32, across: f32) -> f32 {
+        open * lid * (1.0 - across * across).max(0.0) + 0.02
+    }
+
+    /// How far the upper and the lower lid turn around the middle of the ball to shut the
+    /// eye, in radians.
+    pub fn shut_angles(&self) -> [f32; 2] {
+        [UPPER, LOWER].map(|lid| (Self::edge(self.open, lid, 0.0) / (LIDS - RIM)).asin())
+    }
+
+    /// How much a point of the skin goes with the upper and the lower lid when they turn. The
+    /// parts of a lid that are near a corner have less far to go.
+    pub fn lid_shares(&self, p: Vec3) -> [f32; 2] {
+        let q = self.turn.inverse() * (p - self.center) / self.size;
+        let across = q.x / CORNER;
+        let near = ((REACH - q.length()) / 0.35).clamp(0.0, 1.0);
+        if q.z < 0.0 || across.abs() >= 1.0 || near == 0.0 {
+            return [0.0; 2];
+        }
+        // Lids that are shut already have the shares that they would have open.
+        let open = if self.open > 0.3 { self.open } else { 1.0 };
+        let share = |lid: f32, y: f32| {
+            if y <= 0.0 {
+                return 0.0;
+            }
+            let edge = Self::edge(open, lid, across);
+            let beyond = ((y - edge - RIM) / (0.5 * SOCKET + 0.2)).clamp(0.0, 1.0);
+            let fade = 1.0 - beyond * beyond * (3.0 - 2.0 * beyond);
+            let ball = LIDS - RIM;
+            let whole = (Self::edge(open, lid, 0.0) / ball).asin();
+            let own = (edge / (ball * ball - q.x * q.x).sqrt()).min(1.0).asin();
+            // A share of a turn is a step along a straight line, not along the arc.
+            let share = own.sin() / (own.sin() + (whole - own).max(0.0).sin());
+            // Behind the lids it closes in on the middle.
+            share * near * fade * (y / edge).min(1.0)
+        };
+        [share(UPPER, q.y), share(LOWER, -q.y)]
     }
 
     /// Wraps lids around the eye in skin that is `skin` away from `p`.

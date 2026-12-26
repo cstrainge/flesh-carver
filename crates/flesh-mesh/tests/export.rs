@@ -1,7 +1,7 @@
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Head, HeadMap, Joint, JointId, Mouth, Plate, Scar, Vec3,
+    Armature, Bone, Brush, Clay, Eye, Head, HeadMap, Joint, JointId, Mouth, Plate, Scar, Vec3,
 };
 use flesh_mesh::{Model, Surface, Texture, bake, write_fbx, write_obj};
 
@@ -478,4 +478,50 @@ fn files_hold_the_quads() {
     let mut fbx = Cursor::new(Vec::new());
     write_fbx(&model, None, &mut fbx).unwrap();
     assert!(fbx.get_ref().starts_with(b"Kaydara FBX Binary"));
+}
+
+#[test]
+fn eyes_have_lids_that_shut() {
+    let joint = |y, z, radius| Joint::new(Vec3::new(0.0, y, z), radius, 0.03);
+    let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.1));
+    let neck = joint(0.3, 0.05, 0.06);
+    let neck = armature.grow(Armature::ROOT, "neck", neck, Bone::default());
+    armature.grow(neck, "nose", joint(0.3, 0.3, 0.05), Bone::default());
+    let bald = armature.compile().unwrap();
+    for (name, x) in [("eye_left", 1.0), ("eye_right", -1.0)] {
+        let seat = Vec3::new(0.055 * x, 0.32, 0.17);
+        armature.add_eye(Eye::on(name, &bald, seat, 0.02).unwrap());
+    }
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    assert_eq!(model.blink.len(), 4);
+    let eye = &field.eyes()[0];
+    for shape in &model.pieces[0].versions {
+        let mesh = &shape.mesh;
+        let sides = mesh.quads.iter();
+        let sides = sides.flat_map(|q| (0..4).map(|k| (q[k], q[(k + 1) % 4])));
+        let sides: std::collections::HashSet<_> = sides.collect();
+        assert_eq!(sides.len(), 4 * mesh.quads.len());
+        assert!(sides.iter().all(|(a, b)| sides.contains(&(*b, *a))));
+
+        // How much of the ball shows between the lids, at the middle of the eye.
+        let shut = mesh.points.iter().zip(&shape.weights).map(|(p, shares)| {
+            let moved = shares.iter().filter_map(|(joint, share)| {
+                let (_, turn) = model.blink.iter().find(|(lid, _)| lid == joint)?;
+                let pivot = model.joints[*joint].position;
+                Some((pivot + *turn * (*p - pivot) - *p) * *share)
+            });
+            *p + moved.sum::<Vec3>()
+        });
+        let shut: Vec<Vec3> = shut.collect();
+        let gap = |points: &[Vec3]| {
+            let look = eye.turn * Vec3::Z;
+            let outside = points.iter().map(|p| *p - eye.center);
+            let outside = outside.filter(|way| way.length() > eye.size);
+            let angles = outside.map(|way| way.angle_between(look));
+            angles.fold(f32::INFINITY, f32::min)
+        };
+        assert!(gap(&mesh.points) > 0.35, "{}", gap(&mesh.points));
+        assert!(gap(&shut) < 0.12, "{}", gap(&shut));
+    }
 }

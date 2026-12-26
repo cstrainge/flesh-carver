@@ -31,8 +31,8 @@ pub(crate) fn iron(surface: Surface, mesh: &mut Mesh, pins: &[Vec3]) {
     }
     let is_pinned = |p: Vec3| pins.iter().any(|pin| pin.distance_squared(p) < 1e-8);
     let mut free: Vec<bool> = mesh.points.iter().map(|p| !is_pinned(*p)).collect();
-    for i in &mesh.fixed {
-        free[*i as usize] = false;
+    for i in mesh.held() {
+        free[i as usize] = false;
     }
     let points = 0..mesh.points.len();
     let edges = points.map(|i| Iron::edge(mesh, &near, i)).collect();
@@ -46,7 +46,7 @@ pub(crate) fn iron(surface: Surface, mesh: &mut Mesh, pins: &[Vec3]) {
     for (rings, rounds) in PATCHES {
         let folded: Vec<usize> = (0..mesh.points.len())
             .into_par_iter()
-            .filter(|i| iron.is_folded(mesh, *i))
+            .filter(|i| iron.free[*i] && iron.is_folded(mesh, *i))
             .collect();
         if folded.is_empty() {
             return;

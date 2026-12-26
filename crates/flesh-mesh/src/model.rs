@@ -36,6 +36,8 @@ pub struct Model {
     pub pieces: Vec<Piece>,
     /// What the skin does besides following the skeleton when a joint bends.
     pub bends: Vec<Bend>,
+    /// The joints of all eyelids, and how they turn to shut the eyes.
+    pub blink: Vec<(usize, Quat)>,
     /// Plates that could not be turned into a mesh, and why.
     pub notices: Vec<String>,
     /// The creature with its mouths open, for looking at its lips.
@@ -46,10 +48,20 @@ pub struct Model {
 #[derive(Clone, Debug)]
 pub struct Joint {
     pub name: String,
+    pub role: Role,
     pub parent: Option<usize>,
     pub position: Vec3,
     /// Its y axis points along the bone that starts here.
     pub turn: Quat,
+}
+
+/// What a joint moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Bone,
+    Jaw,
+    /// An eyeball or an eyelid, which turn around the middle of the ball.
+    Eye,
 }
 
 /// What a piece is made of.
@@ -160,12 +172,13 @@ impl Model {
                 Err(MeshError(why)) => notices.push(format!("{} is missing: {why}", plate.name)),
             }
         }
-        for eye in field.eyes() {
-            let joint = skeleton.mover(armature, &eye.home);
+        for (eye, [joint, ..]) in field.eyes().iter().zip(&skeleton.eyes) {
             pieces.push(Piece {
                 name: eye.name.to_string(),
                 kind: Kind::Eye,
-                versions: (0..=CUTS).map(|cut| ball(eye, CUTS - cut, joint)).collect(),
+                versions: (0..=CUTS)
+                    .map(|cut| ball(eye, CUTS - cut, *joint))
+                    .collect(),
             });
         }
         for (head, jaw) in field.heads().iter().zip(&skeleton.jaws) {
@@ -182,8 +195,16 @@ impl Model {
             });
         }
         lay_out(&mut pieces, &skeleton.joints, &ajar);
+        let blink = field.eyes().iter().zip(&skeleton.eyes);
+        let blink = blink.flat_map(|(eye, [_, upper, lower])| {
+            let axis = eye.turn * Vec3::X;
+            let [down, up] = eye.shut_angles();
+            [(*upper, down), (*lower, -up)]
+                .map(|(joint, angle)| (joint, Quat::from_axis_angle(axis, angle)))
+        });
         Ok(Self {
             name: name.to_owned(),
+            blink: blink.collect(),
             bends: bends(
                 armature,
                 field,
@@ -272,14 +293,14 @@ fn lay_out(pieces: &mut [Piece], joints: &[Joint], field: &Field) {
 }
 
 /// The first joint of the limb that each joint is in. A new limb starts where a skeleton
-/// forks, and a jaw is one of its own.
+/// forks, and a jaw is one of its own. Eyelids belong to what they are on.
 pub(crate) fn limbs(joints: &[Joint]) -> Vec<usize> {
-    let is_jaw = |i: usize| joints[i].name.ends_with("_jaw");
+    let is_bone = |i: usize| joints[i].role == Role::Bone;
     let mut limbs: Vec<usize> = Vec::new();
     for (i, joint) in joints.iter().enumerate() {
         let on = joint.parent.filter(|parent| {
             let children = (0..joints.len()).filter(|j| joints[*j].parent == Some(*parent));
-            !is_jaw(i) && children.filter(|j| !is_jaw(*j)).count() == 1
+            joint.role == Role::Eye || is_bone(i) && children.filter(|j| is_bone(*j)).count() == 1
         });
         limbs.push(on.map_or(i, |parent| limbs[parent]));
     }
@@ -318,6 +339,8 @@ struct Skeleton {
     movers: Vec<usize>,
     /// The joint of the jaw in each head of the field that has a mouth.
     jaws: Vec<Option<usize>>,
+    /// The joints of each eye of the field: the ball, the upper and the lower lid.
+    eyes: Vec<[usize; 3]>,
 }
 
 impl Skeleton {
@@ -333,6 +356,7 @@ impl Skeleton {
             places.push((id, joints.len()));
             joints.push(Joint {
                 name: armature.name(id).to_owned(),
+                role: Role::Bone,
                 parent,
                 position,
                 turn: Quat::IDENTITY,
@@ -343,6 +367,7 @@ impl Skeleton {
             places,
             movers: Vec::new(),
             jaws: Vec::new(),
+            eyes: Vec::new(),
         };
         let movers = field
             .parts()
@@ -374,6 +399,7 @@ impl Skeleton {
                 let turn = glam::Mat3::from_cols(side, along, side.cross(along));
                 skeleton.joints.push(Joint {
                     name: format!("{}_jaw", head.name),
+                    role: Role::Jaw,
                     parent: Some(parent),
                     position: place.outside(mouth.hinge()),
                     turn: Quat::from_mat3(&turn).normalize(),
@@ -381,6 +407,27 @@ impl Skeleton {
                 skeleton.joints.len() - 1
             });
             skeleton.jaws.push(jaw);
+        }
+        for eye in field.eyes() {
+            let parent = skeleton.mover(armature, &eye.home);
+            // Other tools find the other side by the end of a name.
+            let (name, side) = ["_left", "_right"]
+                .iter()
+                .find_map(|side| Some((eye.name.strip_suffix(side)?, *side)))
+                .unwrap_or((&eye.name, ""));
+            let [across, up, out] = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| eye.turn * way);
+            let turn = glam::Mat3::from_cols(across, out, -up);
+            let joints = ["", "_upper_lid", "_lower_lid"].map(|part| {
+                skeleton.joints.push(Joint {
+                    name: format!("{name}{part}{side}"),
+                    role: Role::Eye,
+                    parent: Some(parent),
+                    position: eye.center,
+                    turn: Quat::from_mat3(&turn).normalize(),
+                });
+                skeleton.joints.len() - 1
+            });
+            skeleton.eyes.push(joints);
         }
         skeleton
     }
@@ -421,6 +468,17 @@ impl Skeleton {
                 .iter_mut()
                 .for_each(|(_, other)| *other *= 1.0 - share);
             shares.push((*jaw, share));
+        }
+        for (eye, [_, upper, lower]) in field.eyes().iter().zip(&self.eyes) {
+            let lids = eye.lid_shares(p);
+            for (joint, share) in [*upper, *lower].into_iter().zip(lids) {
+                if share > 0.0 {
+                    shares
+                        .iter_mut()
+                        .for_each(|(_, other)| *other *= 1.0 - share);
+                    shares.push((joint, share));
+                }
+            }
         }
         shares.sort_by(|a, b| b.1.total_cmp(&a.1));
         shares.truncate(MOST);

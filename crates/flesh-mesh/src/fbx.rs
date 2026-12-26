@@ -137,7 +137,7 @@ impl<W: Write + Seek> Scene<W> {
             meshes.extend(self.piece(model, piece, &joints, materials[piece.kind as usize])?);
         }
         self.bind_pose(model, &joints, &meshes)?;
-        if !model.bends.is_empty() {
+        if clip_length(model) > 0 {
             self.clip(model, &joints)?;
         }
         self.close()?;
@@ -199,7 +199,8 @@ impl<W: Write + Seek> Scene<W> {
         let skins = model.pieces.first().map_or(0, |skin| skin.versions.len());
         let targets = skins * model.bends.len();
         let bending = bending_joints(model).len();
-        let clips = usize::from(targets > 0);
+        let clips = usize::from(clip_length(model) > 0);
+        let blends = skins * usize::from(targets > 0);
         let pictures = used_kinds(model).map(|kind| match kind {
             Kind::Skin | Kind::Plate => 2,
             Kind::Eye | Kind::Tooth => 1,
@@ -213,7 +214,7 @@ impl<W: Write + Seek> Scene<W> {
             ("Geometry", shapes + targets),
             ("Material", 4),
             ("NodeAttribute", model.joints.len() + model.pieces.len()),
-            ("Deformer", shapes + clusters + skins * clips + targets),
+            ("Deformer", shapes + clusters + blends + targets),
             ("Pose", 1),
             ("AnimationStack", clips),
             ("AnimationLayer", clips),
@@ -480,8 +481,9 @@ impl<W: Write + Seek> Scene<W> {
     }
 
     /// Bends one joint after the other and adds its shapes, to show how they go together.
+    /// In the end all eyes blink.
     fn clip(&mut self, model: &Model, joints: &[i64]) -> Result<(), Error> {
-        let end = SECOND * model.bends.len() as i64;
+        let end = SECOND * clip_length(model) as i64;
         let name = "Bend every joint";
         let stack = self.object("AnimationStack", name, ["AnimStack", ""])?;
         self.open("Properties70", &[])?;
@@ -526,10 +528,13 @@ impl<W: Write + Seek> Scene<W> {
                 .map(|parent| model.joints[parent].turn.inverse());
             let back = back.unwrap_or_default();
             let mut turns: Vec<(i64, Vec3)> = Vec::new();
-            let bends = model.bends.iter().enumerate();
-            for (which, bend) in bends.filter(|(_, bend)| bend.joint == joint) {
+            let bends = model.bends.iter().map(|bend| (bend.joint, bend.turn));
+            let bends = bends.enumerate();
+            let blink = model.blink.iter().map(|lid| (model.bends.len(), *lid));
+            let moves = bends.chain(blink).filter(|(_, (other, _))| *other == joint);
+            for (which, (_, turn)) in moves {
                 for key in 0..=KEYS {
-                    let bent = Quat::IDENTITY.slerp(bend.turn, strength(key)) * here.turn;
+                    let bent = Quat::IDENTITY.slerp(turn, strength(key)) * here.turn;
                     let last = turns.last().map(|(_, angles)| *angles);
                     let angles = euler(back * bent, last);
                     if turns.last().is_none_or(|(at, _)| *at < time(which, key)) {
@@ -643,9 +648,15 @@ fn used_kinds(model: &Model) -> impl Iterator<Item = Kind> {
     all.filter(|kind| model.pieces.iter().any(|piece| piece.kind == *kind))
 }
 
-/// The joints that have shapes for when they bend.
+/// How many moves the clip shows, one each second.
+fn clip_length(model: &Model) -> usize {
+    model.bends.len() + usize::from(!model.blink.is_empty())
+}
+
+/// The joints that turn in the clip.
 fn bending_joints(model: &Model) -> std::collections::BTreeSet<usize> {
-    model.bends.iter().map(|bend| bend.joint).collect()
+    let bends = model.bends.iter().map(|bend| bend.joint);
+    bends.chain(model.blink.iter().map(|lid| lid.0)).collect()
 }
 
 /// Where a joint is, in centimeters.

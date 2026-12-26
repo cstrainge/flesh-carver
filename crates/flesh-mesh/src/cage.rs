@@ -8,6 +8,7 @@ use crate::{
     dense::Dense,
     flow::{Flow, Loop, distances},
     iron::iron,
+    lids::{self, Lid},
     limbs::{Kind, Limbs, Tube},
     sheet::sheet,
     twins::{Meets, Place, Sides},
@@ -23,6 +24,8 @@ pub struct Mesh {
     pub(crate) fixed: Vec<u32>,
     /// The same point on the other side of the creature. Empty if it has no sides.
     pub(crate) twin: Vec<u32>,
+    /// Points on the lids of eyes, which stay where they were put as well.
+    pub(crate) lids: Vec<Lid>,
     pub(crate) middle: f32,
     /// Where every quad lies when it is laid flat, if that is known from how it was made.
     pub(crate) flats: Vec<Flat>,
@@ -106,6 +109,10 @@ pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> 
         }
         return Ok(meshes);
     }
+    // Eyes are sewn into the smooth skin later.
+    let whole = surface;
+    let smooth = whole.without_eyes();
+    let surface = smooth.as_ref().map_or(whole, |field| whole.of(field));
     let thinnest = surface.thinnest();
     let (_, size) = surface.bounds();
     let cell = (0.45 * thinnest).clamp(size / 260.0, size / 60.0);
@@ -207,9 +214,15 @@ pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> 
         cage.append(&shell);
     }
     cage.middle = surface.middle().unwrap_or(0.0);
+    ease(surface, &mut cage, &[], 12);
+    iron(surface, &mut cage, &[]);
+    let surface = whole;
+    if !surface.eyes().is_empty() {
+        lids::sew(surface, &mut cage);
+        ease(surface, &mut cage, &[], 12);
+        iron(surface, &mut cage, &[]);
+    }
     let mut meshes = vec![cage];
-    ease(surface, &mut meshes[0], &[], 12);
-    iron(surface, &mut meshes[0], &[]);
     for _ in 0..density.cuts {
         let mut finer = meshes[meshes.len() - 1].cut();
         ease(surface, &mut finer, &pins, 10);
@@ -219,6 +232,7 @@ pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> 
     for mesh in &mut meshes {
         let points = mesh.points.par_iter_mut();
         points.for_each(|p| *p = surface.settle(*p));
+        lids::place(surface, mesh);
         mesh.even_out();
         iron(surface, mesh, &pins);
     }
@@ -1144,6 +1158,12 @@ impl Mesh {
         farthest.map_or((0, 0.0), |(i, square)| (i as u32, square.sqrt()))
     }
 
+    /// The points that must not be moved.
+    pub(crate) fn held(&self) -> impl Iterator<Item = u32> {
+        let lids = self.lids.iter().map(|lid| lid.point);
+        self.fixed.iter().copied().chain(lids)
+    }
+
     /// Cuts every quad in four.
     pub(crate) fn cut(&self) -> Self {
         let mut points = self.points.clone();
@@ -1164,6 +1184,7 @@ impl Mesh {
                 quads.push([quad[k], sides[k], center, sides[(k + 3) % 4]]);
             }
         }
+        let lids = lids::cut(&self.lids, &middles, &self.quads, |i| quads[4 * i][2]);
         let mut twin = self.twin.clone();
         if !twin.is_empty() {
             let twin_of = |quad: &[u32; 4]| quad.map(|i| self.twin[i as usize]);
@@ -1189,6 +1210,7 @@ impl Mesh {
             quads,
             twin,
             fixed: self.fixed.clone(),
+            lids,
             middle: self.middle,
             flats: Vec::new(),
         }
@@ -1340,8 +1362,9 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
     mesh.points
         .par_iter_mut()
         .for_each(|p| *p = surface.settle(*p));
-    for i in &mesh.fixed {
-        free[*i as usize] = false;
+    lids::place(surface, mesh);
+    for i in mesh.held() {
+        free[i as usize] = false;
     }
     for tip in tips {
         let away = |i: &usize| mesh.points[*i].distance_squared(*tip);

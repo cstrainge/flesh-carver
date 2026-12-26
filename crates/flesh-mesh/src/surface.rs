@@ -1,4 +1,4 @@
-use flesh_kernel::{Field, PosedPlate, Vec3};
+use flesh_kernel::{Field, PosedEye, PosedPlate, Vec3};
 
 /// What is turned into a mesh.
 #[derive(Clone, Copy)]
@@ -43,6 +43,31 @@ impl<'a> Surface<'a> {
             surface.middle = Some(middle);
         }
         surface
+    }
+
+    /// The skin of another creature that has the same sides.
+    pub(crate) fn of(self, field: &Field) -> Surface<'_> {
+        Surface {
+            of: Of::Skin(field),
+            least: self.least,
+            swell: self.swell,
+            middle: self.middle,
+        }
+    }
+
+    /// The skin as if it had no eyes, if it has any.
+    pub(crate) fn without_eyes(self) -> Option<Field> {
+        match self.of {
+            Of::Skin(field) if !field.eyes().is_empty() => Some(field.without_eyes()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn eyes(self) -> &'a [PosedEye] {
+        match self.of {
+            Of::Skin(field) => field.eyes(),
+            Of::Plate(..) => &[],
+        }
     }
 
     /// Whether both sides of a plane across x are the same.

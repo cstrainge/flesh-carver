@@ -12,6 +12,8 @@
 //!    Cutting all of its quads in four gives the next.
 //! 5. `iron`: what folded over in a narrow crease is pulled flat and laid down again.
 //!
+//! `lids` cuts holes for the eyes and sews in rings of quads that end at the lids.
+//!
 //! On a mirrored creature only one side is made, and the other copies it (`twins`). Plates
 //! need none of this, because their shape is known: `sheet` lays their quads like tiles.
 //!
@@ -33,6 +35,7 @@ mod fbx;
 mod flatten;
 mod flow;
 mod iron;
+mod lids;
 mod limbs;
 mod model;
 mod obj;
@@ -46,6 +49,6 @@ pub use bake::{Texture, bake};
 pub use bends::Bend;
 pub use cage::{Density, Mesh, MeshError, mesh};
 pub use fbx::write_fbx;
-pub use model::{Joint, Kind, Model, Piece, Shape};
+pub use model::{Joint, Kind, Model, Piece, Role, Shape};
 pub use obj::write_obj;
 pub use surface::Surface;
