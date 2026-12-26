@@ -148,7 +148,7 @@ fn bone_words(coat: &Coat) -> Vec<u32> {
     let mut words = Vec::new();
     let mut lists = Vec::new();
     let first = HEAD + coat.bones().len() * BONE;
-    for bone in coat.bones() {
+    for (bone, is_touched) in coat.bones().iter().zip(coat.touched()) {
         let shape = |bone: &TaperedCapsule, last: u32| {
             let [side, axis, front] = bone.frame();
             let [r0, r1] = bone.radii();
@@ -161,6 +161,8 @@ fn bone_words(coat: &Coat) -> Vec<u32> {
             rows.map(|row| row.to_array().map(f32::to_bits))
         };
         let list = (first + lists.len()) as u32;
+        // The highest bit says that there is no clay near it.
+        let list = if is_touched { list } else { list | 1 << 31 };
         words.extend(shape(&bone.now, bone.around.len() as u32).as_flattened());
         words.extend(shape(&bone.mold, list).as_flattened());
         lists.extend(bone.around.iter().map(|i| *i as u32));

@@ -389,6 +389,24 @@ impl Clay {
         self.index.iter().enumerate().filter_map(heap).collect()
     }
 
+    /// The middle of each coarse brick that has any clay.
+    fn sculpted_bricks(&self) -> Vec<Vec3> {
+        let brick = self.voxel * SIDE as f32;
+        let [x, y, _] = self.size;
+        let has_clay = |page: u32| page > 0 && self.slopes[page as usize - 1] > 0.0;
+        let cells = self.index.iter().enumerate();
+        let sculpted = cells.filter(|(_, cell)| {
+            let cell = cell.checked_sub(1).map(|cell| &self.cells[cell as usize]);
+            cell.is_some_and(|cell| {
+                has_clay(cell.height) || cell.fine.iter().any(|page| has_clay(*page))
+            })
+        });
+        let middle = |slot: usize| [slot % x, slot / x % y, slot / x / y].map(|i| i as f32 + 0.5);
+        sculpted
+            .map(|(slot, _)| self.low + Vec3::from_array(middle(slot)) * brick)
+            .collect()
+    }
+
     /// What a ray may expect around each coarse brick. Above 0 it is the most that the clay
     /// changes per unit travelled there and in the bricks next to it. Below 0 there is
     /// none, for as many bricks as it says.
@@ -1190,6 +1208,19 @@ impl Coat {
         self.is_still
     }
 
+    /// Whether there is any clay near each of the [bones](Self::bones).
+    pub fn touched(&self) -> Vec<bool> {
+        let bricks = self.clay.sculpted_bricks();
+        let brick = self.clay.voxel * SIDE as f32;
+        let bones = self.bones.iter().map(|bone| {
+            let (center, reach) = bone.mold.bounding_sphere();
+            // The skin may be further out than the bone's own flesh, and clay on it higher.
+            let reach = 1.5 * reach + self.clay.high + 3.0 * brick;
+            bricks.iter().any(|at| at.distance(center) < reach)
+        });
+        bones.collect()
+    }
+
     /// How far the clay on it can stand out from each part of the flesh and from each plate.
     /// `field` is the creature that wears it.
     pub fn rises(&self, field: &Field) -> Rises {
@@ -1280,7 +1311,12 @@ impl Coat {
                 total += weight;
             }
             // Every bone says how far off it is, seen from its side.
-            q += back / total;
+            let step = back / total;
+            q += step;
+            // Where all the bones moved as one, the first guess was right.
+            if step.length_squared() < (0.01 * self.clay.voxel).powi(2) {
+                break;
+            }
         }
         // The flesh may be fuller here than it was there.
         for _ in 0..2 {
