@@ -875,3 +875,100 @@ fn a_muscle_is_copied_with_its_arm() {
         }
     }
 }
+
+const TENTACLE: &str = "creature tentacle {
+    anatomy {
+        bone body {
+            points = [(0, 0, 0), (0, 0.4, 0)]
+            radius = 0.1
+        }
+        bone arm {
+            parent = body.points[0.5]
+            points = [(0.1, 0, 0), (0.3, 0.1, 0), (0.5, 0.05, 0), (0.7, 0, 0.1)]
+            radius = [0.05, 0.04, 0.03, 0.02]
+            muscle = [0, 1.2]
+            tone = 0.6
+        }
+        bone thorn {
+            parent = arm.points[1.5]
+            points = [(0, 0.03, 0), (0, 0.1, 0)]
+            radius = 0.01
+        }
+        bone claw {
+            parent = arm.points[3]
+            points = [(0, 0, 0), (0.1, 0, 0)]
+            radius = 0.01
+        }
+        plate shell {
+            parent = arm.points[2.4]
+            outline = [(-0.01, -0.02, 0.03), (0.01, -0.02, 0.03), (0, 0.02, 0.03)]
+        }
+        string pull {
+            from = arm.points[3]
+            to = shell
+        }
+    }
+}";
+
+/// Where the seats of all plates are at rest, with their corners.
+fn corners(document: &Document) -> Vec<Vec3> {
+    let armature = document.build().armature.unwrap();
+    let flesh = armature.compile().unwrap();
+    let plates = armature.plates().iter().flat_map(|plate| {
+        let seat = armature.seat_at_rest(&flesh, &plate.home, plate.along);
+        let seat = seat.unwrap();
+        let corners = plate.outline.iter().map(move |p| seat.outside(*p));
+        corners.collect::<Vec<_>>()
+    });
+    plates.collect()
+}
+
+#[test]
+fn a_limb_closes_up_around_a_joint_and_keeps_what_is_on_it() {
+    let (mut beast, _) = open("dissolve", &[("beast.flesh", TENTACLE)]);
+    let (tip, thorn, claw) = (
+        at(&beast, "arm.3"),
+        at(&beast, "thorn.1"),
+        at(&beast, "claw.1"),
+    );
+    let plates = corners(&beast);
+    for joint in ["arm.0", "arm.3", "body.0", "arm.9"] {
+        assert_eq!(beast.dissolve(joint), None, "{joint}");
+        assert_eq!(beast.text(), TENTACLE);
+    }
+    let change = beast.dissolve("arm.2").unwrap();
+    beast.release().unwrap();
+    assert_eq!(change.name("arm.3").as_deref(), Some("arm.2"));
+    assert_eq!(change.name("arm.1").as_deref(), Some("arm.1"));
+    assert_eq!(change.name("body.1").as_deref(), Some("body.1"));
+    assert_eq!([change.name("arm.2"), change.name("arm.1.3")], [None, None]);
+    assert_near(at(&beast, "arm.2"), tip);
+    assert_near(at(&beast, "thorn.1"), thorn);
+    assert_near(at(&beast, "claw.1"), claw);
+    for (a, b) in corners(&beast).into_iter().zip(plates) {
+        assert_near(a, b);
+    }
+    assert_eq!(&*string(&beast, "pull").unwrap().from, "arm.2");
+    assert!(beast.text().contains("muscle = [0, 1.2]"));
+    beast.undo().unwrap();
+    assert_eq!(beast.text(), TENTACLE);
+}
+
+#[test]
+fn a_new_joint_changes_nothing_until_it_is_pulled() {
+    let (mut beast, _) = open("split", &[("beast.flesh", TENTACLE)]);
+    let plates = corners(&beast);
+    let (thorn, claw) = (at(&beast, "thorn.1"), at(&beast, "claw.1"));
+    let middle = at(&beast, "arm.2").lerp(at(&beast, "arm.3"), 0.25);
+    let change = beast.split("arm.3", 0.25).unwrap();
+    assert_eq!(change.joint(), "arm.3");
+    assert_eq!(change.name("arm.3").as_deref(), Some("arm.4"));
+    assert_near(at(&beast, "arm.3"), middle);
+    assert_near(at(&beast, "thorn.1"), thorn);
+    assert_near(at(&beast, "claw.1"), claw);
+    for (a, b) in corners(&beast).into_iter().zip(plates) {
+        assert_near(a, b);
+    }
+    let radii: Vec<_> = beast.build().points.iter().map(|p| p.radius).collect();
+    assert!((radii[5] - 0.0275).abs() < 1e-4, "{radii:?}");
+}
