@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use flesh_creature::{Called, Document, SaveError};
+use flesh_creature::Called;
 use flesh_kernel::{Plate, PosedPlate, Scar, Strand, Vec3};
 
 use super::{Body, Change, Studio};
@@ -131,11 +131,10 @@ impl Studio {
         self.plate_grab = Some(grab);
     }
 
-    /// Lets go of a plate, or makes one of what was drawn. A line makes a rib. Saves the creature if it has a file. The change stands even if that
-    /// fails.
-    pub fn plate_release(&mut self) -> Result<(), SaveError> {
+    /// Lets go of a plate, or makes one of what was drawn. A line makes a rib.
+    pub fn plate_release(&mut self) {
         let Some(grab) = self.plate_grab.take() else {
-            return Ok(());
+            return;
         };
         if let Work::Draw { stroke, .. } = &grab.work {
             self.sketch = None;
@@ -148,7 +147,7 @@ impl Studio {
             let added = plate.and_then(|plate| self.add_plate(plate));
             self.repose();
             if added.is_none() {
-                return Ok(());
+                return;
             }
             self.picked = added;
         } else if let Work::Push { name, .. } = &grab.work {
@@ -171,33 +170,33 @@ impl Studio {
             if let Some(document) = &mut self.document {
                 document.cancel();
             }
-            return Ok(());
+            return;
         }
         self.changes
             .push((self.strokes.len(), Change::Shape(grab.before)));
         self.undone.clear();
-        let saved = self.document.as_mut().map_or(Ok(()), Document::release);
-        saved.and(self.save_carving())
+        if let Some(document) = &mut self.document {
+            document.release();
+        }
     }
 
     /// Takes a plate out of the creature, with what is cut into it. Returns false if
     /// there is none by that name, or if the creature's file inherits it.
-    pub fn plate_delete(&mut self, name: &str) -> Result<bool, SaveError> {
+    pub fn plate_delete(&mut self, name: &str) -> bool {
         if self.plate_named(name).is_none() {
-            return Ok(false);
+            return false;
         }
         let before = self.body();
         let twin = self.other(name);
-        let mut saved = Ok(());
         if let Some(document) = &mut self.document {
             if !document.delete_plate(name) {
                 document.cancel();
-                return Ok(false);
+                return false;
             }
             if let Some(twin) = &twin {
                 document.also(|document| document.delete_plate(twin));
             }
-            saved = document.release();
+            document.release();
         }
         self.armature.remove_plate(name);
         if let Some(twin) = &twin {
@@ -212,7 +211,7 @@ impl Studio {
             scar.prune(&flesh);
         }
         self.repose();
-        saved.and(self.save_carving()).map(|()| true)
+        true
     }
 
     /// The plate that the pointer is on. It counts from above the skin too, as long as
@@ -320,9 +319,9 @@ impl Studio {
         });
     }
 
-    /// Makes what a dial did one step to undo, and saves it.
-    pub fn finish_dial(&mut self) -> Result<(), SaveError> {
-        self.plate_release()
+    /// Makes what a dial did one step to undo.
+    pub fn finish_dial(&mut self) {
+        self.plate_release();
     }
 
     fn tune(&mut self, change: impl FnOnce(&mut Plate)) {
@@ -405,6 +404,8 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
+    use flesh_creature::Document;
+
     use super::*;
     use crate::clawed_arm;
     use flesh_kernel::Joints;
@@ -423,7 +424,7 @@ mod tests {
         };
         assert!(studio.plate_press(&camera, at(0)));
         (1..100).for_each(|i| studio.plate_drag(&camera, at(i)));
-        studio.plate_release().unwrap();
+        studio.plate_release();
     }
 
     #[test]
@@ -451,7 +452,7 @@ mod tests {
                 studio.plate_drag(&camera, [x + 0.03 * sin, y + 0.03 * (1.0 - cos)]);
                 filled.push(!studio.plate_edge().is_empty());
             }
-            studio.plate_release().unwrap();
+            studio.plate_release();
             assert!(studio.plate_edge().is_empty());
             (filled, studio.armature.plates().last().unwrap().is_rod)
         };
@@ -467,7 +468,7 @@ mod tests {
         for i in 1..=10 {
             studio.plate_drag(&camera, [at[0], at[1] + by * i as f32 / 10.0]);
         }
-        studio.plate_release().unwrap();
+        studio.plate_release();
     }
 
     fn demo() -> (Studio, [f32; 2]) {
@@ -501,7 +502,7 @@ mod tests {
         assert!(!labels(&studio).contains(&"Torn skin".to_owned()));
         // Until it is told to tear.
         studio.stretch_skin(false);
-        studio.finish_dial().unwrap();
+        studio.finish_dial();
         assert_eq!(depths(&studio), [1.5]);
         assert_eq!(labels(&studio)[1], "Torn skin");
         // A dip in the middle of a drag closes nothing.
@@ -510,30 +511,30 @@ mod tests {
         for y in [-0.2, 0.0, 0.01] {
             studio.plate_drag(&view, [at[0], at[1] + y]);
         }
-        studio.plate_release().unwrap();
+        studio.plate_release();
         assert_eq!(studio.skin_stretches(), Some(false));
 
         for stretches in [true, true, false] {
-            studio.undo().unwrap();
+            studio.undo();
             assert_eq!(studio.armature.plates()[0].stretches, stretches);
         }
         assert_eq!(depths(&studio), [1.5]);
-        studio.undo().unwrap();
+        studio.undo();
         assert!(studio.armature.plates().is_empty());
-        studio.redo().unwrap();
+        studio.redo();
         studio.set_dial(1, 0.5);
         studio.set_dial(1, 0.0);
-        studio.finish_dial().unwrap();
+        studio.finish_dial();
         assert_eq!(studio.picked_plate().unwrap().raw, 0.0);
-        studio.undo().unwrap();
+        studio.undo();
         assert_eq!(studio.armature.plates()[0].raw, 1.0);
 
         let camera = camera(&studio);
         let plate = studio.plate_near(&camera, at).unwrap();
-        assert!(studio.plate_delete(&plate).unwrap());
-        assert!(!studio.plate_delete(&plate).unwrap());
+        assert!(studio.plate_delete(&plate));
+        assert!(!studio.plate_delete(&plate));
         assert!(studio.armature.plates().is_empty());
-        studio.undo().unwrap();
+        studio.undo();
         assert_eq!(studio.armature.plates().len(), 1);
     }
 
@@ -548,7 +549,7 @@ mod tests {
             let along = i as f32 * 0.002 - 0.04;
             studio.plate_drag(&camera, [at[0] + along, at[1] - along * 0.8]);
         }
-        studio.plate_release().unwrap();
+        studio.plate_release();
         assert!(studio.armature.plates()[0].is_rod);
     }
 
@@ -560,12 +561,12 @@ mod tests {
         let ray = |i: usize| camera.ray(at[0] - 0.06 + i as f32 * 0.001, at[1]);
         assert!(studio.press(camera.eye(), ray(0)));
         (1..120).for_each(|i| studio.drag(camera.eye(), ray(i)));
-        studio.release().unwrap();
+        studio.release();
         let marks = |studio: &Studio| -> Vec<bool> {
             studio.strands[0].iter().map(Strand::on_plate).collect()
         };
         assert_eq!(marks(&studio), [false, true, false]);
-        assert!(studio.plate_delete("plate1").unwrap());
+        assert!(studio.plate_delete("plate1"));
         assert_eq!(
             studio
                 .scars()
@@ -575,7 +576,7 @@ mod tests {
                 .count(),
             0
         );
-        studio.undo().unwrap();
+        studio.undo();
         assert_eq!(marks(&studio), [false, true, false]);
     }
 
@@ -596,7 +597,7 @@ mod tests {
         let ray = |i: usize| camera.ray(-0.05 + i as f32 * 0.002, 0.0);
         assert!(studio.press(camera.eye(), ray(0)));
         (1..50).for_each(|i| studio.drag(camera.eye(), ray(i)));
-        studio.release().unwrap();
+        studio.release();
         push(&mut studio, [0.0, 0.05], -0.04);
 
         let assert_same = |a: &Studio, b: &Studio| {
@@ -608,19 +609,23 @@ mod tests {
                 assert!((a.peel - b.peel).abs() < 1e-5);
             }
         };
+        studio.save().unwrap();
         let again = reopen(&path);
         assert_same(&studio, &again);
         assert!(again.scars().chunks().iter().all(|chunk| chunk.on_plate));
         assert!(again.scars().points().len() > 3);
 
-        studio.undo().unwrap();
-        studio.undo().unwrap();
-        studio.undo().unwrap();
+        studio.undo();
+        studio.undo();
+        studio.undo();
+        studio.save().unwrap();
         assert!(reopen(&path).flesh().plates().is_empty());
         for _ in 0..3 {
-            studio.redo().unwrap();
+            studio.redo();
         }
+        studio.save().unwrap();
         assert_same(&studio, &reopen(&path));
+        studio.save().unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("plate plate1 {"), "{text}");
     }
@@ -633,7 +638,7 @@ mod tests {
         oval(&mut studio, at, [0.03, 0.03]);
         let joint = studio.armature.find("index.tip").unwrap();
         let handle = studio.handles().iter().position(|h| h.joint == joint);
-        assert!(studio.delete(handle.unwrap()).unwrap());
+        assert!(studio.delete(handle.unwrap()));
         assert_eq!(studio.flesh().plates().len(), 1);
     }
 
@@ -658,7 +663,7 @@ mod tests {
         let origin = |studio: &Studio, i: usize| studio.flesh().plates()[i].origin;
         let first = origin(&studio, 0);
         assert!(studio.press_muscle(&camera, camera.ray(at(0.2)[0], at(0.2)[1])));
-        studio.release_muscle().unwrap();
+        studio.release_muscle();
         assert!(studio.flesh().parts().iter().any(|part| part.is_muscle));
         // It rides on the skin, which is a little thinner there now.
         assert!(origin(&studio, 0).distance(first) < 0.01);
@@ -672,6 +677,7 @@ mod tests {
             assert!(last.center.distance(hit.unwrap()) < 0.04, "{x}");
         }
         assert_eq!(studio.flesh().plates().len(), 3);
+        studio.save().unwrap();
         let again = reopen(&path);
         for i in 0..3 {
             assert!(origin(&again, i).distance(origin(&studio, i)) < 5e-4);

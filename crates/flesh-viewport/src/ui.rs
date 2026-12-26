@@ -58,6 +58,8 @@ pub struct Desk<'a> {
     pub tool: Tool,
     pub name: &'a str,
     pub saved: Saved<'a>,
+    /// Whether to ask what to do with unsaved work.
+    pub asks_to_save: bool,
     pub can_undo: bool,
     pub can_redo: bool,
     pub show_bones: bool,
@@ -103,6 +105,10 @@ pub struct Desk<'a> {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Saved<'a> {
     Yes,
+    /// Something would be lost.
+    No,
+    /// It has no file yet, but nothing was done to it either.
+    New,
     /// The demo arm has no file.
     Never,
     Failed(&'a str),
@@ -119,7 +125,12 @@ pub enum Action {
     Demo,
     Open(PathBuf),
     Browse,
-    SaveCopy,
+    Save,
+    SaveAs,
+    /// Goes on without saving.
+    Discard,
+    /// Stays with the creature after all.
+    KeepWorking,
     Undo,
     Redo,
     ShowBones(bool),
@@ -202,6 +213,9 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     creature_sliders(&context, desk, actions);
     if let Some(choices) = desk.choices {
         chooser(&context, desk, choices, actions);
+    }
+    if desk.asks_to_save {
+        question(&context, desk, actions);
     }
 }
 
@@ -356,17 +370,28 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     {
                         actions.push(Action::Choose);
                     }
-                    if ui
-                        .add_enabled(desk.saved != Saved::Never, Button::new("Save a copy"))
-                        .on_hover_text("Carry on in a copy, and leave this one as it is")
-                        .on_disabled_hover_text("The demo arm cannot be saved yet")
-                        .clicked()
-                    {
-                        actions.push(Action::SaveCopy);
+                    let mut press = |button: Button<'_>, more: String, action| {
+                        let button = ui
+                            .add_enabled(desk.saved != Saved::Never, button)
+                            .on_hover_text(more)
+                            .on_disabled_hover_text("The demo arm cannot be saved");
+                        if button.clicked() {
+                            actions.push(action);
+                        }
+                    };
+                    let command = command();
+                    let mut save = Button::new("Save");
+                    if matches!(desk.saved, Saved::No | Saved::Failed(_)) {
+                        save = save.fill(OXBLOOD);
                     }
+                    press(save, format!("{command}+S"), Action::Save);
+                    let more = format!("Carry on under another name (Shift+{command}+S)");
+                    press(Button::new("Save as"), more, Action::SaveAs);
                     ui.label(RichText::new(desk.name).strong());
                     let (text, color, more) = match desk.saved {
-                        Saved::Yes => ("saved", DIM, "Everything is saved as you do it"),
+                        Saved::Yes => ("saved", DIM, "Everything is on disk"),
+                        Saved::No => ("not saved", ALARM, "There are changes that only exist here"),
+                        Saved::New => ("new", DIM, "It gets a file when you save it"),
                         Saved::Never => (
                             "just for play",
                             DIM,
@@ -389,12 +414,17 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         });
 }
 
-fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
-    let command = if cfg!(target_os = "macos") {
+/// The key that goes with the letters of shortcuts.
+fn command() -> &'static str {
+    if cfg!(target_os = "macos") {
         "Cmd"
     } else {
         "Ctrl"
-    };
+    }
+}
+
+fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    let command = command();
     Area::new(Id::unique("view"))
         .anchor(Align2::RIGHT_TOP, vec2(-GAP, GAP))
         .show(context, |ui| {
@@ -772,6 +802,30 @@ fn creature_sliders(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action
                 }
             });
         });
+}
+
+/// Asks before unsaved work is lost.
+fn question(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    let modal = egui::Modal::new(Id::unique("question"))
+        .frame(panel().inner_margin(Margin::same(24)))
+        .backdrop_color(Color32::from_black_alpha(140));
+    modal.show(context, |ui| {
+        ui.set_width(380.0);
+        let title = format!("Save {} first?", desk.name);
+        ui.label(RichText::new(title).size(22.0).strong());
+        ui.label(RichText::new("What you did since you last saved is gone otherwise.").color(DIM));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let mut press = |button: Button<'_>, action| {
+                if ui.add(button.min_size(vec2(0.0, 36.0))).clicked() {
+                    actions.push(action);
+                }
+            };
+            press(Button::new("Save").fill(OXBLOOD), Action::Save);
+            press(Button::new("Don't save"), Action::Discard);
+            press(Button::new("Keep working"), Action::KeepWorking);
+        });
+    });
 }
 
 fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mut Vec<Action>) {

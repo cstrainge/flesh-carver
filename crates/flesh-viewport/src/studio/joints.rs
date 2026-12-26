@@ -1,6 +1,6 @@
 //! Taking joints out of the middle of limbs, and putting new ones in.
 
-use flesh_creature::{Document, Renumbered, SaveError};
+use flesh_creature::{Document, Renumbered};
 use flesh_kernel::{Armature, Field, Pose, Scar};
 
 use super::{Body, Studio, own_points};
@@ -9,13 +9,10 @@ impl Studio {
     /// Takes a joint out and lets the limb close up. At the end of a limb that makes it
     /// shorter, and at the start all of the limb goes. Returns false if the joint has to
     /// stay.
-    pub fn dissolve(&mut self, handle: usize) -> Result<bool, SaveError> {
+    pub fn dissolve(&mut self, handle: usize) -> bool {
         let name = self.handle_name(handle).to_owned();
-        match self.renumber(&name, |document, joint| document.dissolve(joint)) {
-            Some(saved) => saved.map(|()| true),
-            None if self.is_end(handle) => self.delete(handle),
-            None => Ok(false),
-        }
+        self.renumber(&name, |document, joint| document.dissolve(joint))
+            || (self.is_end(handle) && self.delete(handle))
     }
 
     /// Whether a joint is the first or the last of its limb.
@@ -32,19 +29,24 @@ impl Studio {
     }
 
     /// Changes how many joints a limb has, on both sides if the mirror is on. The pose
-    /// and the scars stay with the joints that they were on.
+    /// and the scars stay with the joints that they were on. Returns whether it changed.
     fn renumber(
         &mut self,
         joint: &str,
         edit: impl Fn(&mut Document, &str) -> Option<Renumbered>,
-    ) -> Option<Result<(), SaveError>> {
+    ) -> bool {
         if self.grab.is_some() {
-            return None;
+            return false;
         }
         let before = self.body();
         let twin = self.other(joint);
-        let document = self.document.as_mut()?;
-        let mut changes = vec![edit(document, joint)?];
+        let Some(document) = &mut self.document else {
+            return false;
+        };
+        let Some(change) = edit(document, joint) else {
+            return false;
+        };
+        let mut changes = vec![change];
         if let Some(twin) = twin {
             changes.extend(document.also(|document| edit(document, &twin)));
         }
@@ -52,9 +54,9 @@ impl Studio {
         let points = own_points(&built);
         let Some(armature) = built.armature else {
             document.cancel();
-            return None;
+            return false;
         };
-        let saved = document.release();
+        document.release();
         let pose = carried(&self.pose, [&before.armature, &armature], &changes);
         let pose = std::mem::replace(&mut self.pose, pose);
         let strokes = self.strokes.clone();
@@ -70,7 +72,7 @@ impl Studio {
             joints: Default::default(),
         });
         self.repose();
-        Some(saved.and(self.save_carving()))
+        true
     }
 }
 
@@ -138,7 +140,7 @@ mod tests {
         let path = folder.join("arms.flesh");
         std::fs::write(&path, ARMS).unwrap();
         let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
-        studio.set_mirror(true).unwrap();
+        studio.set_mirror(true);
         let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         (camera.yaw, camera.pitch) = (0.0, 0.0);
         // Along the arm, over the joints that go and stay.
@@ -148,7 +150,7 @@ mod tests {
         };
         assert!(studio.press(camera.eye(), ray(0)));
         (1..130).for_each(|i| studio.drag(camera.eye(), ray(i)));
-        studio.release().unwrap();
+        studio.release();
         let turn = Quat::from_rotation_z(0.3);
         let wrist = studio.armature.find("arm_right.2").unwrap();
         studio.pose.bend(wrist, turn);
@@ -157,26 +159,26 @@ mod tests {
         let before = line(&studio);
 
         let handle = studio.handle_named("arm_right.2").unwrap();
-        assert!(studio.dissolve(handle).unwrap());
+        assert!(studio.dissolve(handle));
         assert_eq!(studio.handles().len(), 8);
         // The rest of the arm is still turned as it was.
         let hand = studio.armature.find("arm_right.2").unwrap();
         assert!(studio.pose.rotation(hand).angle_between(turn) < 1e-3);
         assert!(line(&studio) + 12 > before, "{} of {before}", line(&studio));
-        studio.undo().unwrap();
+        studio.undo();
         assert_eq!((studio.handles().len(), line(&studio)), (10, before));
-        studio.redo().unwrap();
+        studio.redo();
         assert_eq!(studio.handles().len(), 8);
 
         // The end only makes it shorter, and the start takes all of it.
         let handle = studio.handle_named("arm_left.2").unwrap();
-        assert!(studio.dissolve(handle).unwrap());
+        assert!(studio.dissolve(handle));
         assert_eq!(studio.handles().len(), 6);
         let handle = studio.handle_named("arm_left.0").unwrap();
-        assert!(studio.dissolve(handle).unwrap());
+        assert!(studio.dissolve(handle));
         assert_eq!(studio.handles().len(), 2);
         let handle = studio.handle_named("body.0").unwrap();
-        assert!(!studio.dissolve(handle).unwrap());
+        assert!(!studio.dissolve(handle));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

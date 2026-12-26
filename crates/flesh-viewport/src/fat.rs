@@ -1,6 +1,5 @@
 //! Making the whole creature, or a part of it, bonier or plumper.
 
-use flesh_creature::SaveError;
 use flesh_kernel::{Armature, JointId, Vec3};
 
 use crate::{OrbitCamera, Studio, Tool, muscles::away_from};
@@ -199,9 +198,9 @@ impl Studio {
         self.set_fat_at(&spots)
     }
 
-    /// Lets go of the flesh, and saves the creature if it has a file.
-    pub fn release_fat(&mut self) -> Result<(), SaveError> {
+    /// Lets go of the flesh.
+    pub fn release_fat(&mut self) {
         self.kneading = None;
-        self.drop_joint()
+        self.drop_joint();
     }
 }

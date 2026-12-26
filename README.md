@@ -11,11 +11,11 @@ surface is a signed distance field, and no vertices exist until export.
 cargo run --release -p flesh-viewport
 ```
 
-Pick **New monster** to get a ball of clay to pull limbs out of. Creatures go in the
-`FleshCarver` folder in your documents, and are saved as you work. You can also open one
-from anywhere, or drop its `.flesh` file on the window.
+Pick **New monster** to get a ball of clay to pull limbs out of. Nothing is
+saved until you press **Save**. You can also open a creature from anywhere, or drop its
+`.flesh` file on the window.
 
-![A monster with a flexed arm and a bone plate, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
+![A monster with bone plates and unsaved changes, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
 
 Pick a tool from the bar, then drag on the creature. The same tools work on every
 creature, and any part of it will do: you do not have to hit a joint.
@@ -114,20 +114,24 @@ Everything has a button. These are quicker:
 | `P` | Play or stop |
 | `B`, `R` | Hide the bones, show the whole creature |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
-| Ctrl or Cmd with `N`, `O`, Shift+`S` | New creature, open one, save a copy |
+| Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
+| Ctrl or Cmd with `N`, `O`, `Q` | New creature, open one, quit |
 
-There is no save button. Everything you do to a creature is on disk as soon as you let
-go of the mouse, and undo takes it back there too. Its shape goes in its `.flesh` file.
-Its scars and its pose go in a `.carve` file of the same name next to it, so keep the
-two together. Undo goes back to how the creature was when you opened it; to get rid of
-an older scar, use Cut.
+Nothing goes to disk until you save. The top bar says when there is something to save,
+and you are asked before you close a creature that has unsaved changes. The first time you
+save a new one, you pick its name and folder. The `FleshCarver` folder in your documents
+is suggested.
+
+The shape goes in a `.flesh` file. The scars and the pose go in a `.carve` file of the
+same name next to it, so keep the two together. Undo still works after saving, and goes
+back to how the creature was when you opened it. To get rid of an older scar, use Cut.
 
 The demo arm is hardcoded in `crates/flesh-viewport/src/demo.rs`. Nothing you do to it
 is saved.
 
 A creature's file can define sliders. They show up on the right. Moving them changes
-what you see and not the file. To try the example, take a copy, because working on it
-changes it:
+what you see and not the file. To try the example, take a copy, so that saving
+does not change the original:
 
 ```sh
 cp crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh stalker.flesh

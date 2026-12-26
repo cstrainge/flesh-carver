@@ -167,17 +167,18 @@ impl CarveFile {
         self.missing.contains(limb)
     }
 
-    /// Writes the file, unless another program has changed it. Returns false if
-    /// there is no file and nothing to put in one.
-    pub fn save(&mut self, carving: &Carving, body: &Body) -> Result<bool, SaveError> {
+    /// Writes the file, unless another program has changed it or there is no file and
+    /// nothing to put in one.
+    pub fn save(&mut self, carving: &Carving, body: &Body) -> Result<(), SaveError> {
         let text = self.text(carving, body);
         if text == HEADER && self.saved.is_empty() {
-            return Ok(false);
+            return Ok(());
         }
-        save_text(&self.path, &mut self.saved, text).map(|()| true)
+        save_text(&self.path, &mut self.saved, text)
     }
 
-    fn text(&self, carving: &Carving, body: &Body) -> String {
+    /// What there is to write.
+    pub fn text(&self, carving: &Carving, body: &Body) -> String {
         let mut limbs = limbs_of(body);
         limbs.extend(self.limbs.clone());
         let used: BTreeSet<&str> = names(carving).chain(names(&self.lost)).collect();
