@@ -30,6 +30,9 @@ creature, and any part of it will do: you do not have to hit a joint.
   on the way to leave a joint there and keep pulling.
 - **Muscle** bulks up a limb. Drag it outward for more and inward for less. Closing the
   joint beyond makes it bunch up.
+- **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
+  use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
+  them and crease at the joints.
 - **Plate** puts something hard in the body. Draw a loop for a plate of bone, or a line
   for a rib. Then drag it down and it goes under the skin, which closes over it. Drag it
   up and it tears back out. *Swollen skin* sets how much the skin inflates around it.
@@ -56,6 +59,8 @@ behind it pulls long; open it and they trade places. The more a joint folds, the
 its flesh creases instead of melting together. Folded past a right angle, any joint
 squeezes its flesh out in rolls on both sides of the crease.
 
+![Three creatures, each from skin and bones to super plump](docs/fat.png)
+
 ![A plain limb bending further and further, until its flesh bulges out of the crease](docs/folding.png)
 
 *Tone* sets how firm a joint is. Soft flesh squashes into bigger rolls. Past the middle of
@@ -81,7 +86,7 @@ Everything has a button. These are quicker:
 | Drag beside the creature, right-drag or Alt-drag | Turn it |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
-| `1` to `8` | Pick a tool |
+| `1` to `9` | Pick a tool |
 | `[` and `]` | Thinner or thicker, for the selected joint or the next scar |
 | `Space` while growing | Leave a joint and keep pulling |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |

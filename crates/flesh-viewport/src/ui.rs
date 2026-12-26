@@ -61,6 +61,8 @@ pub struct Desk<'a> {
     pub thickness: Option<f32>,
     /// How firm the flesh is at the selected joint.
     pub tone: Option<f32>,
+    /// How bony or plump the creature is, from -1 to 1.
+    pub fat: f32,
     pub limb_follows: bool,
     pub brush: f32,
     pub dials: Vec<Dial>,
@@ -107,6 +109,7 @@ pub enum Action {
     Relax,
     Thickness(f32),
     Tone(f32),
+    Fat(f32),
     LimbFollows(bool),
     Brush(f32),
     Dial(usize, f32),
@@ -493,6 +496,17 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         Tool::Muscle => {
             let hint = "A click puts on a muscle of a middling size.";
             tone_setting(ui, desk, hint, actions);
+        }
+        Tool::Fat => {
+            let mut fat = desk.fat;
+            ui.label("Bony");
+            let slider = Slider::new(&mut fat, -1.0..=1.0)
+                .show_value(false)
+                .trailing_fill(false);
+            if ui.add(slider).changed() {
+                actions.push(Action::Fat(fat));
+            }
+            ui.label("Plump");
         }
         Tool::Plate => {
             let hint = "Click a plate to set how thick it is and how torn its edge.";

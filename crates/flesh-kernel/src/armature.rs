@@ -6,7 +6,8 @@ use crate::{
     Beat, CrossSection, Field, Fold, Part, Plate, TaperedCapsule, Tie,
     beat::Rhythm,
     capsule::square_front,
-    plate::{Bed, Seat},
+    fat::Fat,
+    plate::{Bed, Cover, Seat},
     tie::Place,
 };
 
@@ -139,6 +140,7 @@ pub struct Armature {
     plates: Vec<Plate>,
     pub(crate) ties: Vec<Tie>,
     pub(crate) beats: Vec<Beat>,
+    fat: Fat,
 }
 
 /// What happens to the joints beyond one that moves.
@@ -242,6 +244,7 @@ impl Armature {
             plates: Vec::new(),
             ties: Vec::new(),
             beats: Vec::new(),
+            fat: Fat::default(),
         }
     }
 
@@ -401,6 +404,18 @@ impl Armature {
             0 => self.root.radius = radius,
             i => self.limbs[i - 1].joint.radius = radius,
         }
+    }
+
+    /// How bony or plump the creature is, from -1 to 1. At 0 its flesh is as thick as
+    /// its joints say.
+    pub fn fat(&self) -> f32 {
+        self.fat.0
+    }
+
+    /// Makes the whole creature bonier or plumper. The joints stay where they are, and
+    /// keep the radius they were given.
+    pub fn set_fat(&mut self, fat: f32) {
+        self.fat = Fat(fat.clamp(-1.0, 1.0));
     }
 
     /// Makes the flesh at a joint softer or firmer. See [`Joint::tone`].
@@ -769,6 +784,52 @@ impl Armature {
         flexed
     }
 
+    /// How much room each bone has for flesh to swell or sink between its joints. See
+    /// [`Fat::room`].
+    fn rooms(&self) -> Vec<f32> {
+        let mut rooms = vec![0.0; self.limbs.len() + 1];
+        for (index, limb) in (1..).zip(&self.limbs) {
+            // The place a limb sprouts from is only a ball of flesh.
+            if limb.sprout.is_none() {
+                let (_, parent) = self.joint(limb.parent);
+                let length = parent.position.distance(limb.joint.position);
+                rooms[index] = Fat::room(length, [parent.radius, limb.joint.radius]);
+            }
+        }
+        // A belly divides a bone that has plenty.
+        for (index, limb) in (1..).zip(&self.limbs) {
+            if let Some(muscle) = limb.muscle {
+                rooms[index] = 1.0;
+                rooms[muscle.next] = 1.0;
+            }
+        }
+        rooms
+    }
+
+    /// The same bones with joints that are as thick as the fat makes them. The belly of
+    /// a muscle gets the thickness of the muscle.
+    fn fattened(&self, rooms: &[f32]) -> Self {
+        let mut widest = rooms.to_vec();
+        for (index, limb) in (1..).zip(&self.limbs) {
+            widest[limb.parent] = widest[limb.parent].max(rooms[index]);
+        }
+        let mut fattened = self.clone();
+        let change = |joint: &mut Joint, by: f32| {
+            joint.radius *= by;
+            // In proportion, or the steps of a curve start to show.
+            joint.softness *= by;
+        };
+        change(&mut fattened.root, self.fat.joint(widest[0]));
+        for (index, limb) in (1..).zip(&mut fattened.limbs) {
+            let by = match limb.muscle {
+                Some(_) => self.fat.muscle(),
+                None => self.fat.joint(widest[index]),
+            };
+            change(&mut limb.joint, by);
+        }
+        fattened
+    }
+
     /// Radii and slopes of the bones that a muscle covers, by joint.
     fn cores(&self) -> Vec<Option<([f32; 2], [f32; 2])>> {
         let mut cores = vec![None; self.limbs.len() + 1];
@@ -777,7 +838,8 @@ impl Armature {
                 continue;
             };
             let [from, at, to] = [limb.parent, index, muscle.next].map(|i| self.joint(i).1);
-            let thin = at.radius * CORE;
+            // The muscle has grown or shrunk already, and the core goes its own way.
+            let thin = at.radius / self.fat.muscle() * CORE * self.fat.core();
             let slope =
                 |a: f32, b: f32, length: f32| if length > 0.0 { (b - a) / length } else { 0.0 };
             let before = slope(from.radius, thin, from.position.distance(at.position));
@@ -968,9 +1030,10 @@ impl Armature {
             let shifts = self.shifts(pose, &places);
             let plates = self.plates.iter().zip(&seats).zip(shifts);
             let plates = plates.filter_map(|((plate, seat), shift)| {
-                let PlateSeat { near, ends, bed } = seat.as_ref()?;
+                let seat = seat.as_ref()?;
+                let PlateSeat { near, ends, .. } = seat;
                 let near: Vec<&Part> = near.iter().map(|i| &field.parts()[*i]).collect();
-                Some(plate.placed(&field, &near, *ends, *bed, shift))
+                Some(plate.placed(&field, &near, *ends, seat.bed, seat.cover, shift))
             });
             let plates = plates.collect();
             field.set_plates(plates);
@@ -982,11 +1045,15 @@ impl Armature {
     pub(crate) fn body(&self, pose: &Pose) -> Result<BodyInPose, ArmatureError> {
         self.check(pose)?;
         let frames = self.frames(pose);
-        let cores = self.cores();
+        let rooms = self.rooms();
+        // Joints and muscles go by the body as it was shaped. Only the flesh on them
+        // gets thinner or thicker.
+        let fleshed = self.fattened(&rooms);
+        let cores = fleshed.cores();
         let mut parts = Vec::with_capacity(self.limbs.len() + 1);
         // Bones that leave the root cover it. Limbs that sprout from it do not.
         if self.children(0) == 0 {
-            let ball = TaperedCapsule::sphere(self.root.position, self.root.radius);
+            let ball = TaperedCapsule::sphere(self.root.position, fleshed.root.radius);
             let part = Part {
                 name: self.root_name.clone(),
                 rest: ball,
@@ -999,21 +1066,20 @@ impl Armature {
         }
         for (index, limb) in (1..).zip(&self.limbs) {
             let (_, stretch) = pose.at(index);
-            let (_, parent) = self.joint(limb.parent);
+            let (_, parent) = fleshed.joint(limb.parent);
+            let end = fleshed.joint(index).1;
             let (joint, turn) = frames[limb.parent];
             let (to, _) = frames[index];
             let start = self.anchor(index);
             let posed_start = self.posed_anchor(index, pose);
             let from = joint + turn * (posed_start - parent.position);
             // A sprout is as thick as the limb it starts, not as the body.
-            let start_joint = if limb.sprout.is_some() {
-                &limb.joint
-            } else {
-                parent
-            };
+            let start_joint = if limb.sprout.is_some() { end } else { parent };
 
             let thickness = stretch.powf(-0.5 * limb.bone.elasticity);
             let sections = limb.bone.sections;
+            let ends = [self.joint(limb.parent).1.radius, limb.joint.radius];
+            let swell = self.fat.swell(rooms[index], ends);
             let capsule = |from: Vec3, to, thickness: f32, front| match cores[index] {
                 Some((radii, slopes)) => TaperedCapsule::curved(
                     from,
@@ -1027,10 +1093,11 @@ impl Armature {
                     from,
                     to,
                     start_joint.radius * thickness,
-                    limb.joint.radius * thickness,
+                    end.radius * thickness,
                     front,
                     sections,
-                ),
+                )
+                .swollen(swell * thickness),
             };
             // Settled at rest: a front that runs along the bone picks an arbitrary
             // side, and the pose has to turn that same choice.
@@ -1067,15 +1134,15 @@ impl Armature {
             let Some(muscle) = limb.muscle else {
                 continue;
             };
-            let rest = self.muscle_shapes(index, muscle, &at_rest, relaxed[index]);
-            let posed = self.muscle_shapes(index, muscle, &frames, flexed[index]);
+            let rest = fleshed.muscle_shapes(index, muscle, &at_rest, relaxed[index]);
+            let posed = fleshed.muscle_shapes(index, muscle, &frames, flexed[index]);
             let halves = ["front/origin", "front/end", "back/origin", "back/end"];
             for (half, (rest, posed)) in halves.into_iter().zip(rest.into_iter().zip(posed)) {
                 let part = Part {
                     name: format!("{}/{half}", limb.name).into(),
                     rest,
                     posed,
-                    softness: limb.joint.radius * MUSCLE_SOFTNESS,
+                    softness: limb.joint.radius * MUSCLE_SOFTNESS * self.fat.muscle_softness(),
                     detail: None,
                     is_muscle: true,
                 };
@@ -1088,7 +1155,7 @@ impl Armature {
         let mut field = Field::new(parts.into_iter().map(|(.., part)| part).collect());
         let folds = owners.iter().zip(field.parts()).map(|(owner, part)| {
             let index = Some(*owner).filter(|owner| *owner > 0 && !part.is_muscle)?;
-            self.fold(index, &frames, &owners, field.parts())
+            fleshed.fold(index, &frames, &owners, field.parts())
         });
         let folds = folds.collect();
         field.set_folds(folds);
@@ -1138,7 +1205,19 @@ impl Armature {
             middle: rest.outside(bed.middle),
             frame: rest.turn * bed.frame,
         };
-        Some((PlateSeat { near, ends, bed }, place))
+        let from = self.parent(bone).unwrap_or(bone);
+        let limb = [from, bone].map(|i| self.joint(i).1.radius);
+        let cover = Cover {
+            fat: self.fat,
+            limb: 0.5 * (limb[0] + limb[1]),
+        };
+        let seat = PlateSeat {
+            near,
+            ends,
+            bed,
+            cover,
+        };
+        Some((seat, place))
     }
 
     /// Whether the flesh of joint `owner` lies on the bone leading to joint `bone`: it
@@ -1173,7 +1252,7 @@ impl Armature {
             t * t * (3.0 - 2.0 * t)
         };
         let shut = from.dot(to);
-        let squeeze = ease(0.0, 0.75, shut) * (1.0 - ease(0.96, 1.0, shut));
+        let squeeze = ease(self.fat.squeeze_start(), 0.75, shut) * (1.0 - ease(0.96, 1.0, shut));
         if squeeze <= 0.0 {
             return None;
         }
@@ -1233,7 +1312,7 @@ impl Armature {
             // tight, not squeezed.
             radius: 0.85 * reach + 0.3 * self.joint(joint).1.radius,
             normal: axis.cross(way),
-            height: thick * ROLL_HEIGHT * give * squeeze,
+            height: thick * ROLL_HEIGHT * give * self.fat.roll() * squeeze,
             width: thick * ROLL_WIDTH,
         })
     }
@@ -1267,6 +1346,7 @@ struct PlateSeat {
     /// Its seat at rest and in the pose.
     ends: [Seat; 2],
     bed: Bed,
+    cover: Cover,
 }
 
 /// An armature that cannot be turned into flesh.

@@ -22,6 +22,7 @@ exist yet starts out as a ball of clay.
   --pitch DEGREES  Camera angle above it
   --zoom FACTOR    2 is twice as close
   --bend DEGREES   Close the demo arm's elbow, or open it if negative
+  --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
   --no-bones       Hide the armature lines
 
 Everything you do to a creature is saved as you do it: its shape in its .flesh file,
@@ -34,6 +35,7 @@ struct Options {
     size: [u32; 2],
     view: View,
     bend: f32,
+    fat: Option<f32>,
     show_bones: bool,
 }
 
@@ -55,6 +57,7 @@ impl Options {
             size: [1600, 1000],
             view: View::default(),
             bend: 0.0,
+            fat: None,
             show_bones: true,
         };
         while let Some(flag) = args.next() {
@@ -86,6 +89,7 @@ impl Options {
                     options.view.zoom += factor.ln();
                 }
                 "--bend" => options.bend = number(value()?)?.to_radians(),
+                "--fat" => options.fat = Some(number(value()?)?),
                 "--no-bones" => options.show_bones = false,
                 "--set" => {
                     let text = value()?;
@@ -144,7 +148,7 @@ fn load(options: &Options) -> Result<Creature, Box<dyn Error>> {
     Ok(creature)
 }
 
-fn run(creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
+fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
     let mut camera = app::first_view(&creature.studio);
     camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
     camera.pitch = options.view.pitch.unwrap_or(camera.pitch);
@@ -152,6 +156,10 @@ fn run(creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
     let Some(path) = &options.shot else {
         return app::run(creature, camera, options.show_bones);
     };
+    if let Some(fat) = options.fat {
+        // Never let go of, so never saved.
+        creature.studio.set_fat(fat);
+    }
     let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
     let frame = Frame {
         camera,
