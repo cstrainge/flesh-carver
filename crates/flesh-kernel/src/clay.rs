@@ -388,7 +388,7 @@ impl Clay {
 
     /// Pulls a lump from one place to another, in steps too short to tear it.
     fn pull(&mut self, width: f32, from: Vec3, to: Vec3) {
-        let steps = ((to - from).length() / (0.2 * width)).ceil().max(1.0);
+        let steps = ((to - from).length() / (0.35 * width)).ceil().max(1.0);
         let pull = (to - from) / steps;
         for i in 0..steps as usize {
             let spot = Spot {
@@ -468,10 +468,12 @@ impl Clay {
             Brush::Move if fine => Some(dab.pull.length()),
             _ => None,
         };
-        let is_missing = |at: &&[i32; 3]| {
-            self.page_at(**at, fine).is_none()
-                && reach.is_none_or(|reach| self.has_clay(corner(**at), brick, reach, fine))
+        // Where there is nothing, and nothing gets there, nothing changes.
+        let matters = |at: &[i32; 3]| {
+            reach.is_none_or(|reach| self.has_clay(corner(*at), brick, reach, fine))
         };
+        let bricks: Vec<_> = bricks.into_iter().filter(matters).collect();
+        let is_missing = |at: &&[i32; 3]| self.page_at(**at, fine).is_none();
         let new: Vec<_> = bricks.iter().filter(is_missing).copied().collect();
         self.reserve(&new, fine, dab.width);
 
@@ -541,7 +543,7 @@ impl Clay {
                         self.sample(q, true, false)
                     };
                     let distance = base - before - other;
-                    let lift = strength.signum() * (0.05 + 0.2 * strength.abs());
+                    let lift = strength.signum() * (0.05 + 0.3 * strength.abs());
                     let plane = (up - lift) * width;
                     let wanted = if strength > 0.0 {
                         distance.min(plane)

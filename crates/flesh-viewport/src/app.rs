@@ -504,7 +504,8 @@ impl App {
         // How wide the brush is on the skin under the pointer.
         let ring = (is_working && self.tool == Tool::Sculpt && !self.is_over_panel())
             .then(|| {
-                let ray = self.ray(self.cursor);
+                let [x, y] = Self::place(screen, self.cursor);
+                let ray = self.camera.ray(x, y);
                 let hit = self.studio.flesh().raycast(self.camera.eye(), ray)?;
                 let [right, _, _] = self.camera.axes();
                 let edge = pixels(&(hit + right * self.studio.sculpt_width()));
