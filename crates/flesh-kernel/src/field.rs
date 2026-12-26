@@ -580,6 +580,31 @@ impl Field {
         None
     }
 
+    /// The point of a ray that comes closest to the surface, or where it meets it.
+    /// `ray` must have unit length.
+    pub fn closest_on_ray(&self, origin: Vec3, ray: Vec3) -> Vec3 {
+        if let Some(hit) = self.raycast(origin, ray) {
+            return hit;
+        }
+        const STEPS: usize = 48;
+        let middle = (self.center - origin).dot(ray);
+        let away = |t: f32| self.distance(origin + ray * t).value;
+        let at = |i: usize| middle + self.radius * (2.0 * i as f32 / STEPS as f32 - 1.0);
+        let nearest = (0..=STEPS).map(at);
+        let nearest = nearest.min_by(|a, b| away(*a).total_cmp(&away(*b)));
+        let mut nearest = nearest.unwrap_or(middle);
+        let mut step = self.radius / STEPS as f32;
+        for _ in 0..10 {
+            let around = [nearest, nearest - step, nearest + step];
+            let best = around
+                .into_iter()
+                .min_by(|a, b| away(*a).total_cmp(&away(*b)));
+            nearest = best.unwrap_or(nearest);
+            step *= 0.5;
+        }
+        origin + ray * nearest
+    }
+
     pub fn parts(&self) -> &[Part] {
         &self.parts
     }
