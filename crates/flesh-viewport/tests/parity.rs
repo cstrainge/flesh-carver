@@ -188,6 +188,7 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
         (Brush::Crease, 0.03, 0.8),
         (Brush::Smooth, 0.04, 0.5),
         (Brush::Move, 0.06, 1.0),
+        (Brush::Folds, 0.06, 1.0),
     ];
     let mut clay = Clay::new(arm.clone());
     for (i, (brush, width, strength)) in (0..).zip(strokes) {

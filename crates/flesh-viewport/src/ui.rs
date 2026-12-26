@@ -963,6 +963,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     Brush::Crease => ("Crease", "Cuts a sharp line. Alt raises a ridge."),
                     Brush::Smooth => ("Smooth", "Melts sculpting away."),
                     Brush::Move => ("Move", "Grabs a lump and pulls it along."),
+                    Brush::Folds => ("Folds", "Wrinkles the skin, most of all at the joints."),
                 };
                 let choice = ui.selectable_label(brushes.picked == brush, label);
                 if choice.on_hover_text(more).clicked() {
