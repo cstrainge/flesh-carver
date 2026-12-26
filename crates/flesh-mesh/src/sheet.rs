@@ -1,6 +1,9 @@
-use flesh_kernel::{PosedPlate, Vec3};
+use std::collections::HashMap;
 
-use crate::{Density, Mesh};
+use flesh_kernel::{PosedPlate, Vec3};
+use glam::Vec2;
+
+use crate::{Density, Mesh, unwrap::Flat};
 
 /// The fewest and the most quads across a plate in the coarsest mesh.
 const ACROSS: [usize; 2] = [2, 12];
@@ -268,6 +271,11 @@ impl Grid {
         let r = plate.thickness;
         let put = |p: Vec3, off: Vec3| plate.outside(plate.on_sheet(p) + off * r);
         let mut mesh = Mesh::default();
+        // The front and the edge lie flat as one island, and the back as another.
+        let flat = |island: u32, corners: [Vec3; 4]| Flat {
+            island,
+            corners: corners.map(|p| Vec2::new(if island == 0 { p.x } else { -p.x }, p.y)),
+        };
         for side in [Vec3::Z, -Vec3::Z] {
             mesh.points
                 .extend(coarse.points.iter().map(|p| put(*p, side)));
@@ -277,36 +285,54 @@ impl Grid {
             for x in 0..coarse.wide {
                 let corners = [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)];
                 let [a, b, c, d] = corners.map(|(x, y)| coarse.index(x, y) as u32);
+                let [p, q, s, t] = [a, b, c, d].map(|i| coarse.points[i as usize]);
+                mesh.flats.push(flat(0, [p, q, s, t]));
+                mesh.flats.push(flat(1, [t, s, q, p]));
                 mesh.quads.push([a, b, c, d]);
                 mesh.quads.push([d, c, b, a].map(|i| i + back));
             }
         }
+        // The way out is that of the finest lines, so that all versions lie flat alike.
+        let mut outs = HashMap::new();
+        for edge in self.edges() {
+            for (i, spot) in edge.iter().enumerate() {
+                let at = |i: usize| self.points[edge[i % edge.len()]];
+                let ways = [at(i) - at(i + edge.len() - 1), at(i + 1) - at(i)];
+                let along: Vec3 = ways.map(Vec3::normalize_or_zero).iter().sum();
+                outs.insert(*spot, along.cross(Vec3::Z).normalize_or_zero());
+            }
+        }
+        let place = |i: usize| {
+            let columns = coarse.columns();
+            self.index(i % columns * step, i / columns * step)
+        };
         for edge in coarse.edges() {
             let count = edge.len();
             // From the front to the back, round the outside.
+            let at = |i: usize| coarse.points[edge[i % count]];
+            let out = |i: usize| outs[&place(edge[i % count])];
+            let angle = |k: usize| std::f32::consts::PI * k as f32 / bend as f32;
             let lines: Vec<Vec<u32>> = (0..=bend)
                 .map(|k| match k {
                     0 => edge.iter().map(|i| *i as u32).collect(),
                     k if k == bend => edge.iter().map(|i| *i as u32 + back).collect(),
                     k => {
-                        let (sin, cos) = (std::f32::consts::PI * k as f32 / bend as f32).sin_cos();
+                        let (sin, cos) = angle(k).sin_cos();
                         let first = mesh.points.len() as u32;
-                        for i in 0..count {
-                            let at = |i: usize| coarse.points[edge[i % count]];
-                            let ways = [at(i) - at(i + count - 1), at(i + 1) - at(i)];
-                            let along: Vec3 = ways.map(Vec3::normalize_or_zero).iter().sum();
-                            let out = along.cross(Vec3::Z).normalize_or_zero();
-                            mesh.points.push(put(at(i), out * sin + Vec3::Z * cos));
-                        }
+                        let line = (0..count).map(|i| put(at(i), out(i) * sin + Vec3::Z * cos));
+                        mesh.points.extend(line);
                         (first..first + count as u32).collect()
                     }
                 })
                 .collect();
-            for pair in lines.windows(2) {
+            for (k, pair) in lines.windows(2).enumerate() {
                 for i in 0..count {
                     let next = (i + 1) % count;
                     mesh.quads
                         .push([pair[0][next], pair[0][i], pair[1][i], pair[1][next]]);
+                    let corners = [(next, k), (i, k), (i, k + 1), (next, k + 1)];
+                    let rolled = corners.map(|(i, k)| at(i) + out(i) * (r * angle(k)));
+                    mesh.flats.push(flat(0, rolled));
                 }
             }
         }

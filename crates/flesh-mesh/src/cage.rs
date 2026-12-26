@@ -11,6 +11,7 @@ use crate::{
     limbs::{Kind, Limbs, Tube},
     sheet::sheet,
     twins::{Meets, Place, Sides},
+    unwrap::Flat,
 };
 
 /// Quads, counterclockwise from outside.
@@ -23,6 +24,8 @@ pub struct Mesh {
     /// The same point on the other side of the creature. Empty if it has no sides.
     pub(crate) twin: Vec<u32>,
     pub(crate) middle: f32,
+    /// Where every quad lies when it is laid flat, if that is known from how it was made.
+    pub(crate) flats: Vec<Flat>,
 }
 
 /// Why there are no quads yet.
@@ -1142,7 +1145,7 @@ impl Mesh {
     }
 
     /// Cuts every quad in four.
-    fn cut(&self) -> Self {
+    pub(crate) fn cut(&self) -> Self {
         let mut points = self.points.clone();
         let mut middles = std::collections::HashMap::new();
         let mut quads = Vec::with_capacity(self.quads.len() * 4);
@@ -1187,6 +1190,7 @@ impl Mesh {
             twin,
             fixed: self.fixed.clone(),
             middle: self.middle,
+            flats: Vec::new(),
         }
     }
 
@@ -1280,6 +1284,14 @@ impl Mesh {
         } else {
             worst
         }
+    }
+
+    pub(crate) fn area(&self) -> f32 {
+        let quads = self.quads.iter().map(|quad| {
+            let [a, b, c, d] = quad.map(|i| self.points[i as usize]);
+            0.5 * (c - a).cross(d - b).length()
+        });
+        quads.sum()
     }
 
     /// Which way is out at each point, by the quads around it.
