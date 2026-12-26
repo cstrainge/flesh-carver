@@ -9,8 +9,11 @@ use flesh_kernel::{
 use crate::{Dial, OrbitCamera, Tool, muscles::Flexing};
 
 mod plates;
+mod strings;
 
 use plates::PlateGrab;
+use strings::StringGrab;
+pub use strings::{HungString, Tied};
 
 /// A joint that can be grabbed, and where it is in the current pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,6 +141,7 @@ pub struct Studio {
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
     touch: Option<(Vec3, Vec3)>,
     plate_grab: Option<PlateGrab>,
+    string_grab: Option<StringGrab>,
     /// Where a plate is being drawn.
     sketch: Option<Strand>,
     /// The plate that was in hand last.
@@ -179,6 +183,7 @@ impl Studio {
             resting: None,
             touch: None,
             plate_grab: None,
+            string_grab: None,
             sketch: None,
             picked: None,
         };

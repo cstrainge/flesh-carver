@@ -11,7 +11,7 @@ use std::{
 use egui::CursorIcon;
 use flesh_creature::SaveError;
 use flesh_kernel::{Follow, Vec3};
-use flesh_viewport::{Frame, OrbitCamera, Studio, Tool};
+use flesh_viewport::{Frame, HungString, OrbitCamera, Studio, Tied, Tool};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalPosition,
@@ -127,6 +127,7 @@ enum Drag {
     Muscle,
     Paint,
     Plate,
+    String,
     Orbit,
     Pan,
     /// The press did it all.
@@ -281,11 +282,21 @@ impl App {
     fn desk(&self, screen: &Screen) -> Desk<'_> {
         let [width, height] = screen.size().map(|side| side as f32);
         let selected = self.selected();
-        let doomed = self.doomed.iter().map(|at| {
+        let pixels = |at: &Vec3| {
             let [x, y] = self.camera.locate(*at);
             [0.5 * width + x * height, (0.5 - y) * height]
+        };
+        let strings = match self.tool {
+            Tool::String | Tool::Cut if self.playing.is_none() => self.studio.strings(&self.camera),
+            _ => Vec::new(),
+        };
+        let strings = strings.iter().map(|string| ui::Line {
+            points: string.points.iter().map(pixels).collect(),
+            bead: string.bead.as_ref().map(pixels),
+            pull: string.pull,
         });
         Desk {
+            strings: strings.collect(),
             tool: self.tool,
             name: self.name(),
             saved: match (&self.unsaved, &self.path) {
@@ -309,12 +320,13 @@ impl App {
             brush: self.studio.brush(),
             dials: match self.tool {
                 Tool::Plate => self.studio.dials(),
+                Tool::String => self.studio.string_dials(),
                 _ => Vec::new(),
             },
             sliders: self.studio.sliders(),
             notices: &self.notices,
             message: self.message.as_ref().map(|(text, _)| &**text),
-            doomed: doomed.collect(),
+            doomed: self.doomed.iter().map(pixels).collect(),
             cursor: self.pointer,
             choices: self.choices.as_deref(),
             can_go_back: self.has_begun,
@@ -364,7 +376,10 @@ impl App {
             Action::LimbFollows(follows) => self.limb_follows = follows,
             Action::Brush(width) => self.studio.set_brush(width),
             Action::Dial(index, value) => {
-                self.studio.set_dial(index, value);
+                match self.tool {
+                    Tool::String => self.studio.set_string_dial(value),
+                    _ => self.studio.set_dial(index, value),
+                }
                 self.tuning = Some(Tuning::Dial);
             }
             Action::Slider(name, value) => {
@@ -384,6 +399,7 @@ impl App {
     fn finish_tuning(&mut self) {
         let saved = match self.tuning.take() {
             Some(Tuning::Joint) => self.studio.drop_joint(),
+            Some(Tuning::Dial) if self.tool == Tool::String => self.studio.finish_string_dial(),
             Some(Tuning::Dial) => self.studio.finish_dial(),
             None => return,
         };
@@ -472,7 +488,7 @@ impl App {
         match self.tool {
             Tool::Stretch | Tool::Grow => Some(handle),
             Tool::Pose | Tool::Muscle => self.studio.folding(handle),
-            Tool::Plate | Tool::Scar | Tool::Cut => None,
+            Tool::Plate | Tool::String | Tool::Scar | Tool::Cut => None,
         }
     }
 
@@ -517,12 +533,17 @@ impl App {
         self.modifiers.shift_key() || self.modifiers.alt_key()
     }
 
-    /// The joint whose marker is under the cursor.
-    fn marker_under_cursor(&self) -> Option<usize> {
-        let screen = self.screen.as_ref().filter(|_| self.show_bones)?;
+    /// Where the cursor is and how far around it counts, in window heights.
+    fn touch(&self) -> Option<([f32; 2], f32)> {
+        let screen = self.screen.as_ref()?;
         let height = screen.size()[1] as f32;
         let reach = HANDLE_REACH * (height / 900.0).max(1.0) / height;
-        let at = Self::place(screen, self.cursor);
+        Some((Self::place(screen, self.cursor), reach))
+    }
+
+    /// The joint whose marker is under the cursor.
+    fn marker_under_cursor(&self) -> Option<usize> {
+        let (at, reach) = self.touch().filter(|_| self.show_bones)?;
         self.studio.handle_near(&self.camera, at, reach)
     }
 
@@ -532,12 +553,23 @@ impl App {
             Tool::Muscle | Tool::Scar | Tool::Plate => None,
             // New limbs come out of the flesh itself.
             Tool::Grow => self.marker_under_cursor(),
-            Tool::Pose | Tool::Stretch | Tool::Cut => self.marker_under_cursor().or_else(|| {
-                let ray = self.ray(self.cursor);
-                let is_cutting = self.tool == Tool::Cut;
-                self.studio.handle_under(self.camera.eye(), ray, is_cutting)
-            }),
+            Tool::Pose | Tool::Stretch | Tool::String | Tool::Cut => {
+                self.marker_under_cursor().or_else(|| {
+                    let ray = self.ray(self.cursor);
+                    let is_cutting = self.tool == Tool::Cut;
+                    self.studio.handle_under(self.camera.eye(), ray, is_cutting)
+                })
+            }
         }
+    }
+
+    /// The string that a cut here would take off. A joint's marker comes first.
+    fn string_under_cursor(&self) -> Option<HungString> {
+        if self.tool != Tool::Cut || self.marker_under_cursor().is_some() {
+            return None;
+        }
+        let (at, reach) = self.touch()?;
+        self.studio.string_near(&self.camera, at, 0.6 * reach)
     }
 
     /// The scar that a cut here would wipe off. A joint's marker comes first.
@@ -564,6 +596,29 @@ impl App {
         self.pointer = CursorIcon::Grab;
         if self.is_steering() || self.playing.is_some() || self.is_over_panel() {
             return;
+        }
+        if let Some(string) = self.string_under_cursor() {
+            self.doomed = string.bead.into_iter().collect();
+            self.pointer = CursorIcon::Crosshair;
+            return;
+        }
+        if self.tool == Tool::String
+            && let Some((at, reach)) = self.touch()
+        {
+            if self.studio.is_on_bead(&self.camera, at, reach) {
+                self.pointer = CursorIcon::ResizeHorizontal;
+                return;
+            }
+            if self.marker_under_cursor().is_none()
+                && let Some(plate) = self.plate_under_cursor()
+            {
+                self.pointer = if self.studio.can_teach(&plate) {
+                    CursorIcon::Move
+                } else {
+                    CursorIcon::Alias
+                };
+                return;
+            }
         }
         if let Some(scar) = self.scar_under_cursor() {
             self.doomed = scar;
@@ -597,6 +652,7 @@ impl App {
             self.pointer = match self.tool {
                 Tool::Pose | Tool::Stretch | Tool::Muscle => CursorIcon::Move,
                 Tool::Grow => CursorIcon::Copy,
+                Tool::String => CursorIcon::Alias,
                 Tool::Plate | Tool::Scar | Tool::Cut => CursorIcon::Crosshair,
             };
         }
@@ -639,9 +695,19 @@ impl App {
                 self.changed |= has_hold;
                 has_hold.then_some(Drag::Plate)
             }
+            Tool::String => {
+                let (at, reach) = self.touch()?;
+                let has_hold = self.studio.string_press(&self.camera, at, reach);
+                has_hold.then_some(Drag::String)
+            }
             Tool::Scar => self.studio.press(eye, ray).then_some(Drag::Paint),
             Tool::Cut => {
-                if self.scar_under_cursor().is_some() {
+                if let Some(name) = self.string_under_cursor().and_then(|string| string.name) {
+                    match self.studio.string_delete(&name) {
+                        Ok(false) => self.say("This string comes from another creature."),
+                        cut => self.report(cut.map(|_| ())),
+                    }
+                } else if self.scar_under_cursor().is_some() {
                     let erased = self.studio.erase(eye, ray);
                     self.report(erased.map(|_| ()));
                 } else if self.marker_under_cursor().is_none()
@@ -705,6 +771,11 @@ impl App {
             Drag::Pan => self.camera.pan(turn[0], turn[1]),
             // Drawing moves what is in hand, so a fast mouse costs nothing extra.
             Drag::Joint | Drag::Muscle | Drag::Done => {}
+            Drag::String => {
+                self.studio
+                    .string_drag(&self.camera, Self::place(screen, to));
+                self.changed = true;
+            }
             Drag::Paint | Drag::Plate => {
                 // A fast hand skips pixels. Fill in the path it took.
                 let steps = (dx.hypot(dy) / height * 250.0).ceil().max(1.0);
@@ -765,10 +836,28 @@ impl App {
             }
             Some((_, Drag::Paint)) => self.studio.release(),
             Some((_, Drag::Plate)) => self.studio.plate_release(),
+            Some((_, Drag::String)) => self.tie_string(),
             _ => return,
         };
         self.report(saved);
         self.changed = true;
+    }
+
+    /// Lets go of a string, and says why if it does not hold.
+    fn tie_string(&mut self) -> Result<(), SaveError> {
+        let Some((at, reach)) = self.touch() else {
+            return Ok(());
+        };
+        match self.studio.string_release(&self.camera, at, reach)? {
+            Tied::Fine => {}
+            Tied::NoPlate => {
+                self.say("Strings pull plates. Drop it on one, or draw one with Plate first.");
+            }
+            Tied::Tangled => {
+                self.say("Those two are tied already, or would chase each other in circles.");
+            }
+        }
+        Ok(())
     }
 
     /// Closes the window, without losing what is still in hand.

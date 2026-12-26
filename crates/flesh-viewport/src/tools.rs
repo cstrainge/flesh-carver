@@ -14,6 +14,8 @@ pub enum Tool {
     Grow,
     /// Puts muscles on limbs.
     Muscle,
+    /// Makes plates move when something else does.
+    String,
     /// Carves scars into the skin.
     Scar,
     /// Puts hard pieces in the body: plates of bone, and ribs.
@@ -47,12 +49,13 @@ pub enum Markers {
 
 impl Tool {
     /// In the order of the bar. The number keys go by this too.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Pose,
         Self::Stretch,
         Self::Grow,
         Self::Muscle,
         Self::Plate,
+        Self::String,
         Self::Scar,
         Self::Cut,
     ];
@@ -142,6 +145,22 @@ impl Tool {
                     dots: &[],
                 },
             },
+            Self::String => Card {
+                label: "String",
+                hint: "Drag from a joint to a plate, and the plate moves along with it. Slide \
+                       the bead for how much. Past the middle it does the opposite. Then pose \
+                       the creature and drag the plate to where it belongs.",
+                icon: Icon {
+                    lines: &[&[
+                        [4.0, 5.0],
+                        [6.0, 12.0],
+                        [10.0, 17.0],
+                        [15.0, 18.0],
+                        [20.0, 15.0],
+                    ]],
+                    dots: &[[4.0, 5.0], [11.5, 17.5], [20.0, 15.0]],
+                },
+            },
             Self::Scar => Card {
                 label: "Scar",
                 hint: "Drag across the skin to carve it.",
@@ -157,8 +176,8 @@ impl Tool {
             },
             Self::Cut => Card {
                 label: "Cut",
-                hint: "Click a limb to chop it off, a plate to pull it, or a scar to wipe it \
-                       away. Whatever is crossed out will go.",
+                hint: "Click a limb to chop it off, a plate or string to pull it out, or a scar \
+                       to wipe it away. Whatever is crossed out will go.",
                 icon: Icon {
                     lines: &[&[[6.0, 6.0], [21.0, 17.0]], &[[6.0, 18.0], [21.0, 7.0]]],
                     dots: &[[5.0, 5.0], [5.0, 19.0]],
@@ -170,7 +189,7 @@ impl Tool {
     /// The marks on the joints while this tool is in hand.
     pub fn markers(self) -> Markers {
         match self {
-            Self::Pose => Markers::Rings,
+            Self::Pose | Self::String => Markers::Rings,
             Self::Stretch | Self::Cut => Markers::Squares,
             Self::Grow => Markers::Pluses,
             Self::Muscle | Self::Plate | Self::Scar => Markers::None,

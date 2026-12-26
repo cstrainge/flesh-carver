@@ -215,3 +215,20 @@ without an `outline`, cannot be drawn yet.
 4. `depth` counts in thicknesses. At 1.5 it lies on top, at 0 its face is just under
    the skin, and at -3.5 it is out of sight.
 5. `raw` is how torn the skin is where it breaks through, from 0 to 1.
+
+## Strings
+
+A `string` makes a plate or rod move when something else does. The viewport writes these
+too.
+
+1. `to` is the plate that moves. `from` is what it listens to: a point of a limb, such as
+   `arm.points[1]`, or another plate. Strings that would go in a circle are left out,
+   with a notice.
+2. `pull` is how much it moves. 1 is all the way, 0 not at all, and below that is the
+   opposite. It stops at 1.5 either way.
+3. `when`, `slide`, `turn` and `rise` are what it was shown. When the other end does
+   `when`, the plate slides over the skin by `slide`, in meters, turns by `turn` and
+   comes out by `rise`, in thicknesses. In between it goes part of the way. `when` and
+   `turn` are axes as long as the angle, in degrees.
+4. Without `when`, the plate goes along as if it were fixed to what it listens to, but
+   not farther than about its own size.

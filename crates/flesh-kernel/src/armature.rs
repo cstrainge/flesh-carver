@@ -3,8 +3,10 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec3};
 
 use crate::{
-    CrossSection, Field, Fold, Part, Plate, PosedPlate, TaperedCapsule, capsule::square_front,
-    plate::Seat,
+    CrossSection, Field, Fold, Part, Plate, TaperedCapsule, Tie,
+    capsule::square_front,
+    plate::{Bed, Seat},
+    tie::Place,
 };
 
 /// A control point: a ball of clay that bones grow out of.
@@ -130,6 +132,7 @@ pub struct Armature {
     /// `limbs[i]` holds joint `i + 1`; joint 0 is the root.
     limbs: Vec<Limb>,
     plates: Vec<Plate>,
+    pub(crate) ties: Vec<Tie>,
 }
 
 /// What happens to the joints beyond one that moves.
@@ -203,6 +206,7 @@ impl Armature {
             root,
             limbs: Vec::new(),
             plates: Vec::new(),
+            ties: Vec::new(),
         }
     }
 
@@ -341,6 +345,7 @@ impl Armature {
         let mut plates = std::mem::take(&mut self.plates);
         plates.retain(|plate| self.find(&plate.home).is_some());
         self.plates = plates;
+        self.prune_ties();
         true
     }
 
@@ -900,10 +905,11 @@ impl Armature {
         self.plates.iter_mut().find(|plate| &*plate.name == name)
     }
 
-    /// Takes a plate out. Returns false if there is none by that name.
+    /// Takes a plate out, with its strings. Returns false if there is none by that name.
     pub fn remove_plate(&mut self, name: &str) -> bool {
         let before = self.plates.len();
         self.plates.retain(|plate| &*plate.name != name);
+        self.prune_ties();
         self.plates.len() < before
     }
 
@@ -918,6 +924,27 @@ impl Armature {
     /// a palm is whole before crisp fingers join it. The order never depends on
     /// the pose.
     pub fn compile_posed(&self, pose: &Pose) -> Result<Field, ArmatureError> {
+        let BodyInPose {
+            mut field,
+            seats,
+            places,
+        } = self.body(pose)?;
+        if !self.plates.is_empty() {
+            let shifts = self.shifts(pose, &places);
+            let plates = self.plates.iter().zip(&seats).zip(shifts);
+            let plates = plates.filter_map(|((plate, seat), shift)| {
+                let PlateSeat { near, ends, bed } = seat.as_ref()?;
+                let near: Vec<&Part> = near.iter().map(|i| &field.parts()[*i]).collect();
+                Some(plate.placed(&field, &near, *ends, *bed, shift))
+            });
+            let plates = plates.collect();
+            field.set_plates(plates);
+        }
+        Ok(field)
+    }
+
+    /// The flesh in a pose, before plates go in, and where they go.
+    pub(crate) fn body(&self, pose: &Pose) -> Result<BodyInPose, ArmatureError> {
         self.check(pose)?;
         let frames = self.frames(pose);
         let cores = self.cores();
@@ -1030,30 +1057,29 @@ impl Armature {
         });
         let folds = folds.collect();
         field.set_folds(folds);
-        if !self.plates.is_empty() {
-            let place = |plate| self.place_plate(plate, &field, &owners, &frames);
-            let plates = self.plates.iter().filter_map(place).collect();
-            field.set_plates(plates);
-        }
-        Ok(field)
+        let seat = |plate| self.seat_plate(plate, &field, &owners, &frames);
+        let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
+        Ok(BodyInPose {
+            field,
+            seats,
+            places,
+        })
     }
 
-    /// Where a plate is in a pose, or `None` if its bone is gone.
-    fn place_plate(
+    /// Where a plate belongs, or `None` if its bone is gone.
+    fn seat_plate(
         &self,
         plate: &Plate,
         field: &Field,
         owners: &[usize],
         frames: &[(Vec3, Quat)],
-    ) -> Option<PosedPlate> {
+    ) -> Option<(PlateSeat, Place)> {
         let JointId(bone) = self.find(&plate.home)?;
-        let near: Vec<&Part> = owners
-            .iter()
-            .zip(field.parts())
-            .filter(|(owner, _)| self.lies_on(**owner, bone))
-            .map(|(_, part)| part)
+        let near: Vec<usize> = (0..owners.len())
+            .filter(|i| self.lies_on(owners[*i], bone))
             .collect();
-        let [rest, posed] = match near.iter().find(|part| part.name == plate.home) {
+        let mut parts = near.iter().map(|i| &field.parts()[*i]);
+        let ends = match parts.find(|part| part.name == plate.home) {
             Some(home) => [home.rest, home.posed].map(|bone| Seat::on(&bone, plate.along)),
             // The root is a ball of its own only until something grows from it.
             None => {
@@ -1065,7 +1091,16 @@ impl Armature {
                 [rest, Seat { at, turn }]
             }
         };
-        Some(plate.placed(field, &near, rest, posed))
+        let [rest, _] = ends;
+        let bed = plate.bed(field, rest);
+        let away = plate.outline.iter().map(|p| p.distance(bed.middle));
+        let place = Place {
+            reach: away.fold(0.0, f32::max),
+            carrier: self.parent(bone).unwrap_or(0),
+            middle: rest.outside(bed.middle),
+            frame: rest.turn * bed.frame,
+        };
+        Some((PlateSeat { near, ends, bed }, place))
     }
 
     /// Whether the flesh of joint `owner` lies on the bone leading to joint `bone`: it
@@ -1177,6 +1212,23 @@ fn carry(p: Vec3, [a, b]: [Vec3; 2], [to_a, to_b]: [Vec3; 2]) -> Vec3 {
     };
     let t = (p - a).dot(old) / old.length_squared();
     to_a + new * t + Quat::from_rotation_arc(from, to) * (p - a - old * t)
+}
+
+/// Flesh in a pose, and where its plates go.
+pub(crate) struct BodyInPose {
+    pub field: Field,
+    /// One for each plate, or `None` if its bone is gone.
+    seats: Vec<Option<PlateSeat>>,
+    pub places: Vec<Option<Place>>,
+}
+
+/// What carries a plate.
+struct PlateSeat {
+    /// The parts of the field whose flesh it lies on.
+    near: Vec<usize>,
+    /// Its seat at rest and in the pose.
+    ends: [Seat; 2],
+    bed: Bed,
 }
 
 /// An armature that cannot be turned into flesh.

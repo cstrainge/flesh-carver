@@ -24,6 +24,7 @@ mod plate;
 mod reach;
 mod scar;
 mod section;
+mod tie;
 
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use capsule::{Coords, TaperedCapsule};
@@ -35,3 +36,4 @@ pub use plate::{Plate, PosedPlate};
 pub use reach::{Hinge, Joints};
 pub use scar::{Anchor, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;
+pub use tie::{Lesson, Shift, Tie};

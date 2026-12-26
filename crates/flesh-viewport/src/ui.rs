@@ -24,6 +24,14 @@ const ALARM: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x7A);
 /// How far the panels stay from the edges of the window.
 const GAP: f32 = 12.0;
 
+/// A string over the creature, in pixels of the window.
+pub struct Line {
+    pub points: Vec<[f32; 2]>,
+    pub bead: Option<[f32; 2]>,
+    /// Below 0 it does the opposite, which looks different.
+    pub pull: f32,
+}
+
 /// What the panels show.
 pub struct Desk<'a> {
     pub tool: Tool,
@@ -45,6 +53,7 @@ pub struct Desk<'a> {
     pub sliders: Vec<Dial>,
     pub notices: &'a [String],
     pub message: Option<&'a str>,
+    pub strings: Vec<Line>,
     /// What a click would cut off, in pixels of the window.
     pub doomed: Vec<[f32; 2]>,
     /// The pointer to show over the creature.
@@ -137,6 +146,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     let over_panel = context
         .pointer_latest_pos()
         .is_some_and(|at| covers(&context, at));
+    strings(ui, desk);
     if !over_panel {
         context.set_cursor_icon(desk.cursor);
         cross_out(ui, desk);
@@ -157,6 +167,27 @@ fn panel() -> Frame {
         .stroke(Stroke::new(1.0, EDGE))
         .corner_radius(10.0)
         .inner_margin(Margin::same(8))
+}
+
+fn strings(ui: &Ui, desk: &Desk<'_>) {
+    let scale = ui.ctx().pixels_per_point();
+    let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
+    let painter = ui.painter();
+    for line in &desk.strings {
+        let color = if line.pull < 0.0 { ALARM } else { BONE };
+        let points: Vec<Pos2> = line.points.iter().map(|at| place(*at)).collect();
+        for (width, color) in [(4.5, PANEL), (2.0, color)] {
+            painter.line(points.clone(), Stroke::new(width, color));
+        }
+        // The middle, where it does nothing.
+        if line.bead.is_some() {
+            let middle = points[points.len() / 2];
+            painter.circle(middle, 3.0, PANEL, Stroke::new(1.5, color));
+        }
+        if let Some(bead) = line.bead {
+            painter.circle(place(bead), 7.5, color, Stroke::new(2.0, PANEL));
+        }
+    }
 }
 
 fn cross_out(ui: &Ui, desk: &Desk<'_>) {
@@ -405,6 +436,12 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         Tool::Plate => {
             let hint = "Click a plate to set how thick it is and how torn its edge.";
             ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::String => {
+            if desk.dials.is_empty() {
+                let hint = "Pose the creature and click a plate on a string to teach it.";
+                ui.label(RichText::new(hint).color(DIM));
+            }
         }
         Tool::Scar => {
             ui.label("Width");

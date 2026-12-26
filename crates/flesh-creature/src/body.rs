@@ -1,7 +1,7 @@
 use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source};
-use flesh_kernel::{Armature, Bone, CrossSection, Joint, JointId, Plate, Vec3};
+use flesh_kernel::{Armature, Bone, CrossSection, Joint, JointId, Lesson, Plate, Shift, Tie, Vec3};
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
 
@@ -20,6 +20,14 @@ pub(crate) fn is_limb(kind: &str) -> bool {
 /// outline cannot be drawn yet.
 pub(crate) fn has_outline(part: &Part<'_>) -> bool {
     matches!(part.kind, "plate" | "rod") && part.properties.iter().any(|p| p.name == "outline")
+}
+
+/// The properties that name what a part hangs on.
+pub(crate) fn hooks(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "string" => &["from", "to"],
+        _ => &["parent"],
+    }
 }
 
 /// How many bones run from one point to the next.
@@ -128,7 +136,7 @@ impl Creature<'_> {
         let sliders = self.slider_values(&mut notices);
         let mut splines = Vec::new();
         for part in &self.parts {
-            if is_limb(part.kind) || has_outline(part) {
+            if is_limb(part.kind) || has_outline(part) || part.kind == "string" {
                 splines.push((part, properties(part, &sliders, &mut notices)));
             } else {
                 let message = format!(
@@ -145,6 +153,9 @@ impl Creature<'_> {
         }
         let (limbs, plates): (Vec<_>, Vec<_>) =
             splines.iter().partition(|(part, _)| is_limb(part.kind));
+        let (ties, plates): (Vec<_>, Vec<_>) = plates
+            .into_iter()
+            .partition(|(part, _)| part.kind == "string");
         let limbs = limbs.into_iter().filter_map(|(part, properties)| {
             Spline::new(part, properties)
                 .map_err(|notice| notices.push(notice))
@@ -158,6 +169,12 @@ impl Creature<'_> {
                 match plate(part, properties, &armature, &lengths) {
                     Ok(plate) => armature.add_plate(plate),
                     Err(notice) => notices.push(notice),
+                }
+            }
+            // After the plates, which can pull each other.
+            for (part, properties) in ties {
+                if let Err(notice) = tie(part, properties, &mut armature, &lengths) {
+                    notices.push(notice);
                 }
             }
             armature
@@ -273,6 +290,68 @@ fn plate(
         depth: number("depth", highest)?.clamp(deepest, highest),
         raw: number("raw", 1.0)?.clamp(0.0, 1.0),
     })
+}
+
+/// Works out a string and ties it to its plate.
+fn tie(
+    part: &Part<'_>,
+    properties: &Properties<'_>,
+    armature: &mut Armature,
+    lengths: &Lengths<'_>,
+) -> Result<(), Notice> {
+    let name = part.name;
+    let fail = |problem: String| {
+        let message = format!("`{name}` {problem}, so it does not pull");
+        part.source.notice(message)
+    };
+    let end = |property: &str| match properties.get(property) {
+        Some(Value::Path(path)) => Ok(path),
+        _ => Err(fail(format!("needs the name of a part for `{property}`"))),
+    };
+    let (from, to) = (end("from")?, end("to")?);
+    let joint = match Seat::find(from, lengths) {
+        Some(Seat { joint, next: None }) => joint,
+        Some(_) => return Err(fail(format!("can listen to a point, but not to `{from}`"))),
+        None => from.clone(),
+    };
+    let number = |property: &str, default: f64| match properties.get(property) {
+        None => Ok(default as f32),
+        Some(value) => value
+            .number()
+            .map(|n| n as f32)
+            .ok_or_else(|| fail(format!("needs a number for `{property}`"))),
+    };
+    let triple = |property: &str| match properties.get(property) {
+        None => Ok(None),
+        Some(value) => match position(value) {
+            Some(value) => Ok(Some(value)),
+            None => Err(fail(format!(
+                "needs a `{property}` written like `(0, 0, 0)`"
+            ))),
+        },
+    };
+    let lesson = match triple("when")? {
+        None => None,
+        Some(when) => Some(Lesson {
+            when: when * 1f32.to_radians(),
+            shift: Shift {
+                slide: triple("slide")?.unwrap_or_default(),
+                turn: triple("turn")?.unwrap_or_default() * 1f32.to_radians(),
+                rise: number("rise", 0.0)?,
+            },
+        }),
+    };
+    let tie = Tie {
+        name: name.into(),
+        from: joint.into(),
+        to: to.as_str().into(),
+        pull: number("pull", 1.0)?.clamp(-Tie::MOST, Tie::MOST),
+        lesson,
+    };
+    if armature.add_tie(tie) {
+        return Ok(());
+    }
+    Err(fail(format!("cannot tie `{to}` to `{from}`")))
 }
 
 /// Works out a part's properties. One that fails is left out.

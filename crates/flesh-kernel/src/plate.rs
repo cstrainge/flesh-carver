@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use glam::{Mat3, Quat, Vec3};
 
-use crate::{Field, Part, TaperedCapsule, capsule::square_front, field::descend};
+use crate::{Field, Part, Shift, TaperedCapsule, capsule::square_front, field::descend};
 
 /// The most corners that a drawn plate or rod keeps.
 const PLATE_CORNERS: usize = 9;
@@ -109,16 +109,37 @@ impl Plate {
         self
     }
 
+    /// Where its middle is on the resting skin, with the way its own frame is turned.
+    /// All in the frame of its seat.
+    pub(crate) fn bed(&self, flesh: &Field, rest: Seat) -> Bed {
+        // The middle, by the length of the edges, however unevenly the corners lie.
+        let edges = self.edges();
+        let weights = edges.iter().map(|[a, b]| (*a + *b, a.distance(*b)));
+        let (sum, total) = weights.fold((Vec3::ZERO, 0.0), |(sum, total), (ends, long)| {
+            (sum + ends * 0.5 * long, total + long)
+        });
+        let middle = flesh.settle_at_rest(rest.outside(sum / total.max(1e-9)));
+        let out = rest.turn.inverse() * flesh.normal_at_rest(middle);
+        let along = square_front(Vec3::Y, out);
+        Bed {
+            middle: rest.inside(middle),
+            frame: Quat::from_mat3(&Mat3::from_cols(along.cross(out), along, out)).normalize(),
+        }
+    }
+
     /// Puts it in the body. `near` are the parts whose flesh carries it.
     pub(crate) fn placed(
         &self,
         flesh: &Field,
         near: &[&Part],
-        rest: Seat,
-        posed: Seat,
+        [rest, posed]: [Seat; 2],
+        bed: Bed,
+        shift: Shift,
     ) -> PosedPlate {
         let r = self.thickness;
-        let shown = (self.depth / BARE).clamp(0.0, 1.0);
+        let [deepest, _] = Self::DEPTHS;
+        let depth = (self.depth + shift.rise).max(deepest);
+        let shown = (depth / BARE).clamp(0.0, 1.0);
         // Where flesh swells or thins in this pose, what lies on it comes along.
         let height = |p: Vec3, place: &dyn Fn(&Part) -> TaperedCapsule| {
             let heights = near.iter().map(|part| place(part).distance(p).value);
@@ -131,29 +152,27 @@ impl Plate {
                     - height(posed.outside(p), &|part| part.posed)
             }
         };
-        let rise = |swell: f32| swell * shown + r * (self.depth - BED);
+        let rise = |swell: f32| swell * shown + r * (depth - BED);
         let normal = |p: Vec3| rest.turn.inverse() * flesh.normal_at_rest(rest.outside(p));
+        let settle = |p: Vec3| rest.inside(flesh.settle_at_rest(rest.outside(p)));
 
-        // The middle, by the length of the edges, however unevenly the corners lie.
-        let edges = self.edges();
-        let weights = edges.iter().map(|[a, b]| (*a + *b, a.distance(*b)));
-        let (sum, total) = weights.fold((Vec3::ZERO, 0.0), |(sum, total), (ends, long)| {
-            (sum + ends * 0.5 * long, total + long)
-        });
-        let middle = flesh.settle_at_rest(rest.outside(sum / total.max(1e-9)));
-        let middle = rest.inside(middle);
-        let out = normal(middle);
-        let along = square_front(Vec3::Y, out);
-        let frame = Quat::from_mat3(&Mat3::from_cols(along.cross(out), along, out)).normalize();
         let count = self.outline.len() as f32;
+        // Its shape goes by where it was drawn. It does not bend when it slides.
+        let Bed { middle, frame } = bed;
+        let out = frame * Vec3::Z;
+        let Bed {
+            middle: moved,
+            frame: turned,
+        } = bed.shifted(shift, near, rest, &settle, &normal);
+        let carry = |p: Vec3| moved + turned * (frame.inverse() * (p - middle));
 
         let (origin, mut path, dome);
         if self.is_rod {
             // It bends with the skin that it is pushed through, like a rib.
-            origin = middle;
+            origin = moved;
             let laid = self.outline.iter().map(|corner| {
-                let p = rest.inside(flesh.settle_at_rest(rest.outside(*corner)));
-                p + normal(p) * rise(swell(p))
+                let p = settle(carry(settle(*corner)));
+                turned.inverse() * (p + normal(p) * rise(swell(p)) - origin)
             });
             path = laid.collect::<Vec<_>>();
             dome = [0.0; 3];
@@ -165,17 +184,13 @@ impl Plate {
                 lift -= self.outline.iter().map(away).sum::<f32>() / count;
             }
             path = self.outline.iter().map(|p| *p + out * lift).collect();
-            let swell = path.iter().map(|p| swell(*p)).sum::<f32>() / count;
-            origin = middle + out * rise(swell);
-            let from_middle = path.iter().map(|p| frame.inverse() * (*p - middle));
-            dome = curvature(&from_middle.collect::<Vec<_>>());
-            path.iter_mut().for_each(|p| *p += origin - middle);
-        }
-        for p in &mut path {
-            *p = frame.inverse() * (*p - origin);
-            if !self.is_rod {
-                p.z = 0.0;
+            let swell = path.iter().map(|p| swell(carry(*p))).sum::<f32>() / count;
+            origin = moved + turned * Vec3::Z * rise(swell);
+            for p in &mut path {
+                *p = frame.inverse() * (*p - middle);
             }
+            dome = curvature(&path);
+            path.iter_mut().for_each(|p| p.z = 0.0);
         }
         let path = rounded(&path, !self.is_rod);
 
@@ -190,7 +205,7 @@ impl Plate {
         // It appears as the skin starts to give, and calms down once all is out.
         let give = ((shown - 0.25) / 0.35).clamp(0.0, 1.0);
         let torn = self.raw * give * give * (3.0 - 2.0 * give) * (1.0 - 0.35 * shown);
-        let turn = posed.turn * frame;
+        let turn = posed.turn * turned;
         let origin = posed.outside(origin);
         PosedPlate {
             name: self.name.clone(),
@@ -308,6 +323,51 @@ fn tilt([a, b, c]: [f32; 3], p: Vec3) -> f32 {
     (a * p.x + b * p.y).hypot(b * p.x + c * p.y)
 }
 
+/// Where a plate lies on the resting skin, in the frame of its [`Seat`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Bed {
+    pub middle: Vec3,
+    /// From the plate's frame, where z is out of the body.
+    pub frame: Quat,
+}
+
+impl Bed {
+    /// Moves over the skin, and then turns on the spot.
+    fn shifted(
+        mut self,
+        shift: Shift,
+        near: &[&Part],
+        rest: Seat,
+        settle: &dyn Fn(Vec3) -> Vec3,
+        normal: &dyn Fn(Vec3) -> Vec3,
+    ) -> Self {
+        const STEPS: usize = 4;
+        if shift.slide != Vec3::ZERO {
+            // It may go around the limb, but not off the end of its bone.
+            let ends = near.iter().find(|part| !part.is_muscle).map(|part| {
+                let bone = part.rest;
+                let [low, high] = [bone.start(), bone.end()].map(|p| rest.inside(p).y);
+                let [a, b] = bone.radii();
+                [low - a, high + b]
+            });
+            for _ in 0..STEPS {
+                let step = self.frame * shift.slide.with_z(0.0) / STEPS as f32;
+                let mut there = self.middle + step;
+                if let Some([low, high]) = ends {
+                    there.y = there
+                        .y
+                        .clamp(low.min(self.middle.y), high.max(self.middle.y));
+                }
+                self.middle = settle(there);
+                let out = normal(self.middle);
+                self.frame = Quat::from_rotation_arc(self.frame * Vec3::Z, out) * self.frame;
+            }
+        }
+        self.frame = (self.frame * Quat::from_scaled_axis(shift.turn)).normalize();
+        self
+    }
+}
+
 /// The place on a bone that a plate is drawn from.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Seat {
@@ -325,11 +385,11 @@ impl Seat {
         }
     }
 
-    fn inside(self, p: Vec3) -> Vec3 {
+    pub fn inside(self, p: Vec3) -> Vec3 {
         self.turn.inverse() * (p - self.at)
     }
 
-    fn outside(self, p: Vec3) -> Vec3 {
+    pub fn outside(self, p: Vec3) -> Vec3 {
         self.at + self.turn * p
     }
 }
@@ -366,6 +426,11 @@ pub struct PosedPlate {
 }
 
 impl PosedPlate {
+    /// Which way is out of the body in the middle of the plate.
+    pub fn out(&self) -> Vec3 {
+        self.turn * Vec3::Z
+    }
+
     /// Distance to the hard surface, without the skin.
     pub fn distance(&self, p: Vec3) -> f32 {
         let q = self.inside(p);
