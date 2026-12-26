@@ -2,12 +2,16 @@ use std::sync::{Arc, LazyLock};
 
 use glam::{Quat, Vec3};
 
-use crate::Distance;
+use crate::{Distance, TaperedCapsule, capsule::square_front};
 
 /// Headroom on the slope, which is measured on the surface and not proven.
 const SLOPE_MARGIN: f32 = 1.05;
 /// How blunt the ends of a head are. 2 is an ellipse, and more is boxier.
 const BLUNT: f32 = 2.4;
+
+/// How finely a head is looked over to measure it.
+const ALONG: usize = 256;
+const AROUND: usize = 96;
 
 /// The shape of a head as one skin, without seams between brow, cheek and jaw.
 ///
@@ -21,8 +25,12 @@ pub struct HeadMap {
     /// How much of the length rounds off at the back and at the nose.
     ends: [f32; 2],
     slope: f32,
+    /// The furthest that the skin is from the [`CORE`].
     reach: f32,
 }
+
+/// The piece of the line that a simple shape around the whole head is built on.
+pub(crate) const CORE: [f32; 2] = [0.2, 0.8];
 
 impl HeadMap {
     pub const ROWS: usize = 64;
@@ -46,13 +54,18 @@ impl HeadMap {
     pub fn new(radii: Vec<f32>, ends: [f32; 2]) -> Self {
         assert_eq!(radii.len(), Self::ROWS * Self::SPOKES);
         assert!(radii.iter().chain(&ends).all(|r| *r > 0.0));
-        let widest = radii.iter().copied().fold(0.0, f32::max);
         let mut map = Self {
             radii,
             ends,
             slope: 1.0,
-            reach: 0.5f32.hypot(widest),
+            reach: 0.0,
         };
+        let skin = (0..=ALONG).flat_map(|i| (0..=AROUND).map(move |j| (i, j)));
+        let away = skin.map(|(i, j)| {
+            let p = map.point(i as f32 / ALONG as f32, j as f32 / AROUND as f32);
+            p.distance(Vec3::Z * p.z.clamp(CORE[0], CORE[1]))
+        });
+        map.reach = away.fold(0.0, f32::max) * 1.01;
         map.slope = map.sample_slope() * SLOPE_MARGIN;
         map
     }
@@ -63,6 +76,17 @@ impl HeadMap {
 
     pub fn ends(&self) -> [f32; 2] {
         self.ends
+    }
+
+    /// The most that the distance to a head of any length changes per unit travelled.
+    pub fn slope(&self) -> f32 {
+        self.slope
+    }
+
+    /// How far the skin gets at most from the piece of the line between a fifth of the way
+    /// and four fifths.
+    pub fn reach(&self) -> f32 {
+        self.reach
     }
 
     /// How far the skin is from the line, `along` it from 0 to 1 and `around` it from 0
@@ -115,8 +139,6 @@ impl HeadMap {
     }
 
     fn sample_slope(&self) -> f32 {
-        const ALONG: usize = 256;
-        const AROUND: usize = 96;
         const H: f32 = 1e-3;
         // On the surface, and then further and further out.
         const OUT: [f32; 5] = [1.0, 1.1, 1.3, 1.8, 3.0];
@@ -155,10 +177,68 @@ fn weights(t: f32) -> [f32; 4] {
     .map(|w| w / 6.0)
 }
 
-/// A head where it is now.
-#[derive(Clone, Debug)]
-pub struct PosedHead {
+/// How far into a head the joint is that it hangs on, relative to its length.
+const JOINT: f32 = 0.16;
+
+/// A head that covers a bone, with its nose at the end of the bone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Head {
+    /// Unique among everything in a creature that has a name.
+    pub name: Arc<str>,
+    /// The bone that it covers, by the joint it leads to.
+    pub home: Arc<str>,
     pub map: Arc<HeadMap>,
+    /// Which way its top faces at rest. Only the part of it square to the bone counts.
+    pub up: Vec3,
+    /// How broadly the neck melts into it, relative to how long it is.
+    pub softness: f32,
+}
+
+impl Head {
+    pub(crate) fn problem(&self) -> Option<&'static str> {
+        if !self.up.is_finite() {
+            Some("up must be finite")
+        } else if !(self.softness.is_finite() && self.softness > 0.0) {
+            Some("softness must be positive")
+        } else {
+            None
+        }
+    }
+
+    /// Puts it on its bone. `None` if that has no length.
+    pub(crate) fn placed(
+        &self,
+        rest: &TaperedCapsule,
+        posed: &TaperedCapsule,
+    ) -> Option<PosedHead> {
+        let frame = |bone: &TaperedCapsule| {
+            let [side, axis, front] = bone.frame();
+            Quat::from_mat3(&glam::Mat3::from_cols(side, axis, front))
+        };
+        let [_, axis, _] = rest.frame();
+        let up = square_front(self.up, axis);
+        let turn = Quat::from_mat3(&glam::Mat3::from_cols(up.cross(axis), up, axis));
+        let place = |bone: &TaperedCapsule, turn: Quat| {
+            let length = bone.length() / (1.0 - JOINT);
+            HeadPlace {
+                origin: bone.end() - turn * Vec3::Z * length,
+                turn: turn.normalize(),
+                length,
+            }
+        };
+        (rest.length() > 0.0 && posed.length() > 0.0).then(|| PosedHead {
+            name: self.name.clone(),
+            map: self.map.clone(),
+            rest: place(rest, turn),
+            posed: place(posed, frame(posed) * frame(rest).inverse() * turn),
+            softness: self.softness,
+        })
+    }
+}
+
+/// Where a head is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeadPlace {
     /// The back of the head.
     pub origin: Vec3,
     /// From the head's frame to the world. There, z points to the nose and y up.
@@ -166,18 +246,66 @@ pub struct PosedHead {
     pub length: f32,
 }
 
+/// A head in a pose.
+#[derive(Clone, Debug)]
+pub struct PosedHead {
+    pub name: Arc<str>,
+    pub map: Arc<HeadMap>,
+    pub rest: HeadPlace,
+    pub posed: HeadPlace,
+    /// See [`Head::softness`].
+    pub softness: f32,
+}
+
 impl PosedHead {
     pub fn distance(&self, p: Vec3) -> Distance {
-        let q = self.turn.inverse() * (p - self.origin) / self.length;
+        self.distance_at(&self.posed, p)
+    }
+
+    fn distance_at(&self, place: &HeadPlace, p: Vec3) -> Distance {
+        let q = place.turn.inverse() * (p - place.origin) / place.length;
         Distance {
-            value: self.map.height(q) * self.length,
+            value: self.map.height(q) * place.length,
             slope: self.map.slope,
         }
     }
 
+    /// Melts what is `flesh` away from `p` into the head.
+    pub(crate) fn melt(&self, flesh: f32, p: Vec3) -> f32 {
+        self.melt_at(&self.posed, flesh, p)
+    }
+
+    /// The same with both at rest.
+    pub(crate) fn melt_at_rest(&self, flesh: f32, p: Vec3) -> f32 {
+        self.melt_at(&self.rest, flesh, p)
+    }
+
+    fn melt_at(&self, place: &HeadPlace, flesh: f32, p: Vec3) -> f32 {
+        let softness = self.softness * place.length;
+        // Further away than this it does not reach past the flesh.
+        let q = place.turn.inverse() * (p - place.origin);
+        let core = Vec3::Z * q.z.clamp(CORE[0] * place.length, CORE[1] * place.length);
+        if q.distance(core) - self.map.reach * place.length >= flesh + softness {
+            return flesh;
+        }
+        let head = self.distance_at(place, p).value;
+        let near = (softness - (flesh - head).abs()).max(0.0);
+        flesh.min(head) - near * near / (4.0 * softness)
+    }
+
+    /// The most that its distance changes per unit travelled.
+    pub fn slope(&self) -> f32 {
+        self.map.slope
+    }
+
     /// Center and radius of a sphere around the whole head.
     pub fn bounding_sphere(&self) -> (Vec3, f32) {
-        let middle = self.origin + self.turn * Vec3::Z * (0.5 * self.length);
-        (middle, self.map.reach * self.length)
+        self.sphere(&self.posed)
+    }
+
+    fn sphere(&self, place: &HeadPlace) -> (Vec3, f32) {
+        let middle = place.origin + place.turn * Vec3::Z * (0.5 * place.length);
+        let half = 0.5 * (CORE[1] - CORE[0]);
+        (middle, (half + self.map.reach) * place.length)
     }
 }

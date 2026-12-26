@@ -50,7 +50,7 @@ pub use distance::{Blend, Distance, smooth_min};
 pub use field::{Detail, Field, Part};
 pub use fold::Fold;
 pub use glam::{Quat, Vec3};
-pub use head::{HeadMap, PosedHead};
+pub use head::{Head, HeadMap, HeadPlace, PosedHead};
 pub use pattern::Pattern;
 pub use plate::{Plate, PosedPlate, Seat};
 pub use reach::{Hinge, Joints};

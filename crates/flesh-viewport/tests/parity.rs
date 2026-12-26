@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Field, Hook, Joint, Part, Plate, Pose, Quat, Scar,
-    ScarRelief, TaperedCapsule, Vec3, Web,
+    Armature, Bone, Brush, Clay, CrossSection, Field, Head, HeadMap, Hook, Joint, Part, Plate,
+    Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3, Web,
 };
 use flesh_viewport::{
-    ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, web_buffer,
+    ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, head_buffer,
+    web_buffer,
 };
 use wgpu::util::DeviceExt;
 
@@ -58,6 +59,7 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
     let scars = ScarBuffers::new(device, scars);
     let plates = PlateBuffers::new(device, field.plates());
     let webs = web_buffer(device, field);
+    let heads = head_buffer(device, field);
     let mut clay = ClayBuffer::new(device);
     clay.update(device, &gpu.queue, field.coat());
     let segments = input(bytemuck::cast_slice(&segments));
@@ -86,6 +88,7 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
             (6, &plates.corners),
             (7, &webs),
             (8, clay.buffer()),
+            (9, &heads),
         ],
     );
     let probe = group(1, &[(0, &points_in), (1, &result)]);
@@ -209,6 +212,31 @@ fn webbed() -> [Field; 2] {
     [Pose::default(), shut].map(|pose| armature.compile_posed(&pose).unwrap())
 }
 
+/// A deer's head on a bent neck, and a small one on the side of that.
+fn headed() -> Field {
+    let joint = |x: f32, y: f32, z: f32, radius| Joint::new(Vec3::new(x, y, z), radius, 0.03);
+    let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.0, 0.07));
+    let neck = joint(0.0, 0.3, 0.1, 0.045);
+    let neck = armature.grow(Armature::ROOT, "neck", neck, Bone::default());
+    let ends = [
+        ("nose", joint(0.0, 0.28, 0.35, 0.02)),
+        ("other", joint(0.2, 0.4, 0.1, 0.02)),
+    ];
+    for (name, end) in ends {
+        armature.grow(neck, name, end, Bone::default());
+        armature.add_head(Head {
+            name: format!("head on {name}").into(),
+            home: name.into(),
+            map: HeadMap::deer(),
+            up: Vec3::Y,
+            softness: 0.12,
+        });
+    }
+    let mut pose = Pose::default();
+    pose.bend(neck, Quat::from_rotation_x(0.5));
+    armature.compile_posed(&pose).unwrap()
+}
+
 /// Every brush, on the upper arm and over the elbow.
 fn sculpted(arm: &Field) -> Arc<Clay> {
     let hit = |x: f32, y: f32| arm.raycast(Vec3::new(x, y, 1.0), -Vec3::Z);
@@ -300,7 +328,10 @@ fn shader_and_kernel_agree() {
     assert!(!carved_shut.coat().unwrap().is_still());
     let [open, closing] = webbed();
     assert_eq!(open.webs().len(), 2);
+    let headed = headed();
+    assert_eq!(headed.heads().len(), 2);
     for (mut field, scars) in [
+        (headed, smooth()),
         (open, smooth()),
         (closing, smooth()),
         (carved, smooth()),

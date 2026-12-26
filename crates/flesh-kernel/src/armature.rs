@@ -3,8 +3,8 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Field, Fold, Hook, Part, Plate, Side, Strap, Sway, TaperedCapsule, Tie,
-    Web, WebPanel,
+    Beat, CrossSection, Field, Fold, Head, Hook, Part, Plate, Side, Strap, Sway, TaperedCapsule,
+    Tie, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -162,6 +162,7 @@ pub struct Armature {
     plates: Vec<Plate>,
     straps: Vec<Strap>,
     webs: Vec<Web>,
+    heads: Vec<Head>,
     pub(crate) ties: Vec<Tie>,
     pub(crate) beats: Vec<Beat>,
     fuses: Vec<[Arc<str>; 2]>,
@@ -280,6 +281,7 @@ impl Armature {
             plates: Vec::new(),
             straps: Vec::new(),
             webs: Vec::new(),
+            heads: Vec::new(),
             ties: Vec::new(),
             beats: Vec::new(),
             fuses: Vec::new(),
@@ -423,6 +425,9 @@ impl Armature {
         let mut plates = std::mem::take(&mut self.plates);
         plates.retain(|plate| self.find(&plate.home).is_some());
         self.plates = plates;
+        let mut heads = std::mem::take(&mut self.heads);
+        heads.retain(|head| self.find(&head.home).is_some());
+        self.heads = heads;
         let mut straps = std::mem::take(&mut self.straps);
         straps.retain(|strap| strap.ends.iter().all(|end| self.find(&end.home).is_some()));
         self.straps = straps;
@@ -1235,6 +1240,19 @@ impl Armature {
                 });
             }
         }
+        for head in &self.heads {
+            let problem = if names.insert(&head.name) {
+                head.problem()
+            } else {
+                Some("name is used twice")
+            };
+            if let Some(problem) = problem {
+                return Err(ArmatureError {
+                    joint: head.name.to_string(),
+                    problem,
+                });
+            }
+        }
         for plate in &self.plates {
             let problem = if names.insert(&plate.name) {
                 plate.problem()
@@ -1269,6 +1287,26 @@ impl Armature {
         let before = self.straps.len();
         self.straps.retain(|strap| &*strap.name != name);
         self.straps.len() < before
+    }
+
+    /// The heads, each on the bone that it covers.
+    pub fn heads(&self) -> &[Head] {
+        &self.heads
+    }
+
+    pub fn add_head(&mut self, head: Head) {
+        self.heads.push(head);
+    }
+
+    pub fn head_mut(&mut self, name: &str) -> Option<&mut Head> {
+        self.heads.iter_mut().find(|head| &*head.name == name)
+    }
+
+    /// Takes a head off its bone. Returns false if there is none by that name.
+    pub fn remove_head(&mut self, name: &str) -> bool {
+        let before = self.heads.len();
+        self.heads.retain(|head| &*head.name != name);
+        self.heads.len() < before
     }
 
     /// The thin skin between limbs.
@@ -1580,6 +1618,13 @@ impl Armature {
         let webs = webs.flat_map(|web| self.lay_web(web, field.parts()));
         let webs = webs.collect();
         field.set_webs(webs);
+        let heads = self.heads.iter().filter_map(|head| {
+            let mut parts = field.parts().iter();
+            let bone = parts.find(|part| part.name == head.home && !part.is_muscle)?;
+            head.placed(&bone.rest, &bone.posed)
+        });
+        let heads = heads.collect();
+        field.set_heads(heads);
         let seat = |plate| self.seat_plate(plate, &field, &owners, &frames);
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
         Ok(BodyInPose {

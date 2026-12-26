@@ -246,6 +246,26 @@ are `bone`s like any others.
 
 A `tarp` without `from` cannot be drawn yet.
 
+## Heads
+
+A `head` puts one smooth skin over a straight limb, such as a `bone` with two points. The
+nose is at the limb's end, and the neck melts into the back.
+
+```
+bone snout {
+  parent = neck.points[1]
+  points = [(0, 0, 0), (0, -0.02, 0.25)]
+  radius = 0.02
+}
+head face { parent = snout.points[1] }
+```
+
+1. `parent` is the end of the limb that it covers. Its length sets the size of the head.
+2. `shape` is the animal that it starts from. So far there is only `deer`.
+3. `up` is which way the top of the head faces at rest, `(0, 1, 0)` unless it says so.
+4. `softness` is how broadly the neck melts into it, relative to the length of the head.
+   It is 0.12 unless it says so.
+
 ## Fat
 
 `layer fat { amount = 0.4 }` sets how plump the whole creature is, from -1 for skin and

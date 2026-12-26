@@ -1484,6 +1484,11 @@ impl Document {
                 edits.extend(block("muscle", &strap.name).map(Edit::remove));
             }
         }
+        for head in before.heads() {
+            if after.heads().iter().all(|left| left.name != head.name) {
+                edits.extend(block("head", &head.name).map(Edit::remove));
+            }
+        }
         for web in before.webs() {
             if after.webs().iter().any(|left| left.name == web.name) {
                 continue;

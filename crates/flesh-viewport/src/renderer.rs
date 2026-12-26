@@ -1,14 +1,16 @@
 use std::error::Error;
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{CrossSection, Detail, Field, Fold, Part, PosedPlate, ScarRelief, Vec3};
+use flesh_kernel::{
+    CrossSection, Detail, Field, Fold, HeadMap, Part, PosedPlate, ScarRelief, Vec3,
+};
 use wgpu::util::DeviceExt;
 
 use crate::{ClayBuffer, Markers, OrbitCamera, Studio, Tool};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
-/// [`PlateBuffers`] at bindings 5 and 6, [`web_buffer`] at binding 7, and [`ClayBuffer`]
+/// [`PlateBuffers`] at bindings 5 and 6, [`web_buffer`] at binding 7, [`head_buffer`] at binding 9, and [`ClayBuffer`]
 /// at binding 8.
 pub const FIELD_SHADER: &str = include_str!("shaders/field.wgsl");
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
@@ -349,6 +351,35 @@ pub fn web_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     storage(device, "webs", bytemuck::cast_slice(&webs))
 }
 
+/// The heads of a [`Field`], laid out for the shader.
+pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
+    /// The same as `HEAD_SIZE` in `field.wgsl`.
+    const SIZE: usize = 20;
+    let heads = field.heads();
+    let mut numbers = vec![heads.len() as f32];
+    let maps = 1 + heads.len() * SIZE;
+    for (i, head) in heads.iter().enumerate() {
+        let place = head.posed;
+        numbers.extend(place.origin.to_array());
+        numbers.push(place.length);
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            numbers.extend((place.turn * axis).to_array());
+        }
+        numbers.extend([
+            head.softness * place.length,
+            head.slope(),
+            head.map.reach() * place.length,
+        ]);
+        numbers.extend(head.map.ends());
+        numbers.push((maps + i * HeadMap::ROWS * HeadMap::SPOKES) as f32);
+        numbers.resize(1 + (i + 1) * SIZE, 0.0);
+    }
+    for head in heads {
+        numbers.extend(head.map.radii());
+    }
+    storage(device, "heads", bytemuck::cast_slice(&numbers))
+}
+
 fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer {
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
@@ -562,6 +593,7 @@ fn bind(
     let handles = storage(device, "handles", bytemuck::cast_slice(&handles));
     let plates = PlateBuffers::new(device, studio.flesh().plates());
     let webs = web_buffer(device, studio.flesh());
+    let heads = head_buffer(device, studio.flesh());
     let entries = [
         (0, &segments),
         (1, view),
@@ -572,6 +604,7 @@ fn bind(
         (6, &plates.corners),
         (7, &webs),
         (8, clay.buffer()),
+        (9, &heads),
     ]
     .map(|(binding, buffer)| wgpu::BindGroupEntry {
         binding,

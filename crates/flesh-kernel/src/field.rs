@@ -3,7 +3,8 @@ use std::{fmt::Debug, sync::Arc};
 use glam::Vec3;
 
 use crate::{
-    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedPlate, TaperedCapsule, WebPanel,
+    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedHead, PosedPlate, TaperedCapsule,
+    WebPanel,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL},
     smooth_min,
@@ -127,6 +128,7 @@ pub struct Field {
     folds: Vec<Option<Fold>>,
     /// The thin skin between bones.
     webs: Vec<WebPanel>,
+    heads: Vec<PosedHead>,
     plates: Vec<PosedPlate>,
     coat: Option<Coat>,
     joint_detail: Option<Arc<dyn Detail>>,
@@ -159,6 +161,7 @@ impl Field {
             folds: vec![None; parts.len()],
             parts,
             webs: Vec::new(),
+            heads: Vec::new(),
             plates: Vec::new(),
             coat: None,
             joint_detail: None,
@@ -232,6 +235,15 @@ impl Field {
     }
 
     /// Replaces the skin that hangs between bones, in posed space.
+    pub(crate) fn set_heads(&mut self, heads: Vec<PosedHead>) {
+        self.heads = heads;
+        self.measure();
+    }
+
+    pub fn heads(&self) -> &[PosedHead] {
+        &self.heads
+    }
+
     pub(crate) fn set_webs(&mut self, webs: Vec<WebPanel>) {
         self.webs = webs;
         self.measure();
@@ -306,6 +318,7 @@ impl Field {
             && self.parts.iter().zip(&mold.parts).all(same)
             && self.folds == mold.folds
             && self.webs.len() == mold.webs.len()
+            && self.heads.len() == mold.heads.len()
             && self.plates.len() == mold.plates.len()
             && self
                 .plates
@@ -352,12 +365,22 @@ impl Field {
             .iter()
             .map(|web| web.panel.center.distance(center) + web.panel.radius + web.softness * 0.25);
         let body = webs.fold(body, |body, web| body.max(web + rolls));
+        let heads = self.heads.iter().map(|head| {
+            let (middle, radius) = head.bounding_sphere();
+            middle.distance(center) + radius + 0.25 * head.softness * head.posed.length
+        });
+        let body = heads.fold(body, |body, head| body.max(head + rolls));
         let plates = self.plates.iter();
         let plates = plates.map(|plate| plate.center.distance(center) + plate.reach());
         self.radius = plates.fold(body, f32::max)
             + max_relief(joint_detail)
             + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
         self.flesh_slope = steepest;
+        let steepest = self
+            .heads
+            .iter()
+            .map(PosedHead::slope)
+            .fold(steepest, f32::max);
         let body = steepest + self.most_from_folds(Fold::slope);
         let plates = self.plates.iter().map(PosedPlate::slope);
         // The clay is stretched and squeezed a little on its way.
@@ -416,6 +439,10 @@ impl Field {
             }
             nearest.min(self.web_height(web, p))
         });
+        let nearest = self
+            .heads
+            .iter()
+            .fold(nearest, |nearest, head| head.melt(nearest, p));
         nearest - self.squeezed(p)
     }
 
@@ -485,7 +512,8 @@ impl Field {
             let melted = smooth_min(under, part.rest.distance(p), part.softness, ball);
             total.value = total.value.min(melted.distance.value);
         }
-        total.value
+        let heads = self.heads.iter();
+        heads.fold(total.value, |flesh, head| head.melt_at_rest(flesh, p))
     }
 
     /// Moves `p` onto the body, below any plates.
