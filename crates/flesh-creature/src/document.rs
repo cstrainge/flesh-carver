@@ -392,28 +392,68 @@ impl Document {
     fn with_muscle(&self, drag: &Drag, joint: &str, size: f32) -> Option<Tree> {
         let target = drag.points.iter().find(|h| h.joint == joint)?;
         target.muscle?;
-        let (kind, part) = (&target.kind, &target.spline);
-        let limb = drag.points.iter().filter(|h| h.spline == *part);
+        let limb = drag.points.iter().filter(|h| h.spline == target.spline);
         let mut sizes: Vec<f32> = limb.filter_map(|h| h.muscle).collect();
         *sizes.get_mut(target.index - 1)? = size;
         while sizes.len() > 1 && sizes.last() == Some(&0.0) {
             sizes.pop();
         }
-        let sizes = sizes.into_iter().map(|size| {
-            let size = (f64::from(size) * 1e3).round() / 1e3;
-            Num::from(size).to_string()
+        self.with_list(drag, target, "muscle", &sizes)
+    }
+
+    /// Makes the flesh that folds at a point softer or firmer. See
+    /// [`Joint::tone`](flesh_kernel::Joint::tone). Call this for every move of the
+    /// slider, as with [`drag`](Self::drag).
+    ///
+    /// Returns false, and leaves the creature as it was, if something in it keeps the
+    /// tone from changing.
+    pub fn set_tone(&mut self, joint: &str, tone: f32) -> bool {
+        let drag = self.start(&format!("tone {joint}"));
+        self.set_tree(drag.before.clone());
+        let tree = drag.points.iter().find(|h| h.joint == joint);
+        let tree = tree.and_then(|target| {
+            let limb = drag.points.iter().filter(|h| h.spline == target.spline);
+            let mut tones: Vec<f32> = limb.map(|h| h.tone).collect();
+            *tones.get_mut(target.index)? = tone;
+            self.with_list(&drag, target, "tone", &tones)
         });
-        let list = format!("[{}]", sizes.collect::<Vec<_>>().join(", "));
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| (now.tone - tone).abs() < 1e-3)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
+    /// The file from before a drag with a list of numbers written to a limb.
+    fn with_list(
+        &self,
+        drag: &Drag,
+        limb: &Handle,
+        property: &str,
+        numbers: &[f32],
+    ) -> Option<Tree> {
+        let numbers = numbers.iter().map(|number| {
+            let number = (f64::from(*number) * 1e3).round() / 1e3;
+            Num::from(number).to_string()
+        });
+        let list = format!("[{}]", numbers.collect::<Vec<_>>().join(", "));
+        let (kind, part) = (&limb.kind, &limb.spline);
         let edit = match own_block(&drag.before, &self.name, kind, part) {
-            Some(block) => match last_line(block, "muscle") {
+            Some(block) => match last_line(block, property) {
                 Some(line) if line.op() == Some(AssignOp::Set) => {
                     Edit::replace(line.value()?, list)?
                 }
-                _ => Edit::add_line(block.node(), &format!("muscle = {list}"))?,
+                _ => Edit::add_line(block.node(), &format!("{property} = {list}"))?,
             },
             None => {
                 let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
-                Edit::add_primitive(view, kind, part, &[("muscle", &list)])?
+                Edit::add_primitive(view, kind, part, &[(property, &list)])?
             }
         };
         drag.before.apply(vec![edit]).ok()
@@ -499,7 +539,7 @@ impl Document {
                 Edit::replace(radius.value()?, format!("[{}]", all.join(", ")))?
             }
         });
-        for shape in ["aspect", "pinch", "flatten"] {
+        for shape in ["aspect", "pinch", "flatten", "tone"] {
             if let Some(line) = last_line(block, shape)
                 && let Some(Expr::List(items)) = line.value()?.expr()
                 && items.len() > 1
@@ -649,7 +689,7 @@ impl Document {
             let count = count(block.name()?);
             for line in block.properties() {
                 let target = line.target().map(|t| t.text());
-                let per_point = ["points", "radius", "aspect", "pinch", "flatten"];
+                let per_point = ["points", "radius", "aspect", "pinch", "flatten", "tone"];
                 if target.as_deref().is_some_and(|t| per_point.contains(&t))
                     && let Some(Expr::List(items)) = line.value()?.expr()
                     && items.len() == count

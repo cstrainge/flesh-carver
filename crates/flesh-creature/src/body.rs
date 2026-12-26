@@ -87,6 +87,8 @@ pub struct Handle {
     /// The muscle on the bone that ends here, relative to the thickness of the limb. 0
     /// is none. `None` if there cannot be one.
     pub muscle: Option<f32>,
+    /// How firm the flesh is that folds here. See [`Joint::tone`].
+    pub tone: f32,
     pub(crate) spline: String,
     pub(crate) kind: String,
     /// What the positions in the file are relative to.
@@ -123,6 +125,7 @@ struct Point {
     aspect: f64,
     pinch: f64,
     flatten: f64,
+    tone: f64,
 }
 
 impl Creature<'_> {
@@ -486,6 +489,9 @@ impl<'a> Spline<'a> {
         let Some(flatten) = spread("flatten", 0.0) else {
             return fail("needs numbers for `flatten`");
         };
+        let Some(tone) = spread("tone", f64::from(Joint::TONE)) else {
+            return fail("needs numbers for `tone`");
+        };
         let Some(softness) = number("softness", 0.0) else {
             return fail("needs a number for `softness`");
         };
@@ -520,6 +526,7 @@ impl<'a> Spline<'a> {
                 aspect: along(&aspect, t).max(0.05),
                 pinch: along(&pinch, t).clamp(0.0, 1.0),
                 flatten: along(&flatten, t).clamp(0.0, 1.0),
+                tone: along(&tone, t).clamp(0.0, 1.0),
             }
         });
         Ok(Spline {
@@ -545,6 +552,7 @@ impl<'a> Spline<'a> {
                 radius: point.radius as f32,
                 muscle: (self.kind == "bone" && index > 0)
                     .then(|| self.muscle_on(index - 1).unwrap_or(0.0) as f32),
+                tone: point.tone as f32,
                 kind: self.kind.to_owned(),
                 offset,
                 spline: self.name.to_owned(),
@@ -574,6 +582,7 @@ impl<'a> Spline<'a> {
                     aspect: middle(|p| p.aspect),
                     pinch: middle(|p| p.pinch),
                     flatten: middle(|p| p.flatten),
+                    tone: middle(|p| p.tone),
                 };
                 joints.push((belly_name(name, span), belly));
             }
@@ -660,6 +669,7 @@ fn curve(points: &[Point], span: usize, t: f32) -> Point {
         aspect: value(|p| p.aspect),
         pinch: value(|p| p.pinch),
         flatten: value(|p| p.flatten),
+        tone: value(|p| p.tone),
     }
 }
 
@@ -799,7 +809,10 @@ fn extend(
 }
 
 fn joint(point: &Point, position: Vec3, spline: &Spline<'_>) -> Joint {
-    Joint::new(position, point.radius as f32, spline.softness as f32)
+    Joint {
+        tone: point.tone as f32,
+        ..Joint::new(position, point.radius as f32, spline.softness as f32)
+    }
 }
 
 fn section(point: &Point) -> CrossSection {

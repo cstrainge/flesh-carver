@@ -482,6 +482,68 @@ impl Studio {
         self.thicken(radius / self.armature.joint_at_rest(joint).radius);
     }
 
+    /// The handle of the joint that bends when this one is pulled about, whose tone
+    /// matters: itself, or the one before the end of a limb. `None` if there is none.
+    pub fn folding(&self, handle: usize) -> Option<usize> {
+        let mut joint = self.handles.get(handle)?.joint;
+        if self.armature.is_tip(joint) {
+            joint = self.armature.parent_of(joint)?;
+            while !self.points.contains(&joint) || self.armature.is_belly(joint) {
+                joint = self.armature.parent_of(joint)?;
+            }
+        }
+        let folds = self.armature.folds(joint);
+        self.handles.iter().position(|h| folds && h.joint == joint)
+    }
+
+    /// The joint that the limb in hand has bent most since it was grabbed. Pulling a
+    /// wrist bends the elbow. `None` if nothing is being posed.
+    pub fn most_bent(&self) -> Option<usize> {
+        let grab = self.grab.as_ref().filter(|grab| grab.tool == Tool::Pose)?;
+        let bent = |handle: &Handle| {
+            let [now, then] = [&self.pose, &grab.pose].map(|pose| pose.rotation(handle.joint));
+            now.angle_between(then)
+        };
+        let handles = self.handles.iter().enumerate();
+        let bent = handles
+            .filter(|(_, handle)| self.armature.folds(handle.joint))
+            .map(|(i, handle)| (i, bent(handle)))
+            .filter(|(_, angle)| *angle > 0.02);
+        Some(bent.max_by(|a, b| a.1.total_cmp(&b.1))?.0)
+    }
+
+    /// How firm the flesh is that folds at a handle, from 0 to 1.
+    pub fn tone(&self, handle: usize) -> f32 {
+        self.armature.joint_at_rest(self.handles[handle].joint).tone
+    }
+
+    /// Makes the flesh that folds at a handle softer or firmer. Returns false if the
+    /// creature's file keeps it from changing. Finish with
+    /// [`drop_joint`](Self::drop_joint).
+    pub fn set_tone(&mut self, handle: usize, tone: f32) -> bool {
+        let Handle { joint, position } = self.handles[handle];
+        if self.grab.is_none() {
+            self.grab = Some(self.hold(joint, Tool::Stretch, position, Vec3::Z));
+        }
+        let tone = (tone.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        if let Some(document) = &mut self.document {
+            if !document.set_tone(self.armature.name(joint), tone) {
+                return false;
+            }
+            let Some(armature) = document.build().armature else {
+                return false;
+            };
+            self.armature = armature;
+        } else {
+            self.armature.set_tone(joint, tone);
+        }
+        if let Some(grab) = &mut self.grab {
+            grab.moved = true;
+        }
+        self.repose();
+        true
+    }
+
     /// Brings the body up to date with the joint in hand.
     fn carry_on(&mut self) {
         let Some(mut grab) = self.grab.take() else {
@@ -750,8 +812,10 @@ impl Studio {
 
     /// The angle of the hinge from rest.
     pub fn bend(&self) -> f32 {
-        self.hinge()
-            .map_or(0.0, |hinge| hinge.angle(self.pose.rotation(hinge.joint)))
+        self.hinge().map_or(0.0, |hinge| {
+            let pose = self.armature.settled(&self.pose);
+            hinge.angle(pose.rotation(hinge.joint))
+        })
     }
 
     /// Bends the hinge to an angle from rest, as far as it goes. Does nothing to
@@ -1824,6 +1888,73 @@ mod tests {
         studio.undo().unwrap();
         assert!(everything(&studio) == before && !studio.can_undo());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn tone_jams_a_joint_and_is_saved() {
+        let path = file("tone", "");
+        let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        camera.zoom(-1.3);
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+        sprout(&mut studio, Vec3::X * 0.05, [0.3, 0.0], &camera);
+        studio.plant().unwrap();
+        let elbow = camera.locate(studio.handles()[handle(&studio, "limb.1")].position);
+        tow(&mut studio, elbow, [0.25, 0.0], &camera);
+        studio.drop_joint().unwrap();
+        let [elbow, wrist] = ["limb.1", "limb.2"].map(|name| handle(&studio, name));
+        assert_eq!([elbow, wrist].map(|h| studio.folding(h)), [Some(elbow); 2]);
+        assert_eq!(studio.folding(0), None);
+        assert_eq!(studio.tone(elbow), 0.5);
+
+        // Pulling the wrist bends the elbow, so that is what the slider is for next.
+        let from = camera.locate(studio.handles()[wrist].position);
+        let ray = |t: f32| camera.ray(from[0] - 0.1 * t, from[1] + 0.1 * t);
+        studio.grab(wrist, &camera, ray(0.0), Tool::Pose);
+        assert_eq!(studio.most_bent(), None);
+        studio.pull(camera.eye(), ray(1.0), Follow::Limb);
+        assert_eq!(studio.most_bent(), Some(elbow));
+        studio.drop_joint().unwrap();
+        studio.undo().unwrap();
+
+        // Fold it, then firm it up. It opens by itself, and goes back when it softens.
+        swing(&mut studio, "limb.2", [-0.42, 0.1]);
+        let folded = everything(&studio);
+        for tone in [0.6, 0.8, 1.0] {
+            assert!(studio.set_tone(elbow, tone));
+        }
+        studio.drop_joint().unwrap();
+        let moved = |studio: &Studio| {
+            let now = studio.handles()[wrist].position;
+            now.distance(folded.0[wrist].position)
+        };
+        assert!(moved(&studio) > 0.02, "{}", moved(&studio));
+        assert_same(&studio, &reopen(&path));
+        assert_eq!(reopen(&path).tone(elbow), 1.0);
+        studio.undo().unwrap();
+        assert!(everything(&studio) == folded);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("tone"));
+        studio.redo().unwrap();
+        assert!(moved(&studio) > 0.02);
+
+        // The next joint of the limb starts out like the last, and cutting it off
+        // leaves the elbow's tone alone.
+        assert!(studio.delete(wrist).unwrap());
+        assert_eq!(studio.tone(elbow), 1.0);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_firm_elbow_stops_the_demo_arm() {
+        let mut studio = studio();
+        let elbow = handle(&studio, "elbow");
+        studio.set_flex(1.0);
+        let closed = studio.bend();
+        assert!(studio.set_tone(elbow, 1.0));
+        studio.drop_joint().unwrap();
+        assert!(studio.bend() < closed - 0.1, "{} {closed}", studio.bend());
+        studio.undo().unwrap();
+        assert!((studio.bend() - closed).abs() < 1e-4);
     }
 
     #[test]

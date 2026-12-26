@@ -96,6 +96,20 @@ impl Studio {
         Some(())
     }
 
+    /// The handle at the far end of the limb that the muscle in hand is on.
+    pub fn muscle_end(&self) -> Option<usize> {
+        match &self.flexing.as_ref()?.on {
+            Place::Point(joint) => self.handle_named(joint),
+            Place::Belly(belly, _) => {
+                let mut after = self.handles().iter().enumerate();
+                after.find_map(|(handle, _)| {
+                    let joint = self.armature.find(self.handle_name(handle))?;
+                    (self.armature.parent_of(joint) == Some(*belly)).then_some(handle)
+                })
+            }
+        }
+    }
+
     /// Makes the muscle in hand as big as the pointer pulls it.
     pub fn pull_muscle(&mut self, origin: Vec3, ray: Vec3) {
         let Some(flexing) = &self.flexing else {
