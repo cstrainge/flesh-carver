@@ -1,0 +1,347 @@
+//! Copying a part to the other side of the body.
+
+use std::collections::{HashMap, HashSet};
+
+use flesh_kernel::{Armature, JointId, Side, Vec3, mirrored, twin_name};
+use flesh_syntax::ast::{Expr, Primitive};
+use flesh_syntax::{Edit, Kind, Node, Token, Tree};
+
+use super::{Called, Document, names, own_block};
+use crate::Body;
+use crate::body::place;
+use crate::library::creatures;
+
+/// Properties that hold places, and are flipped on the other side.
+const PLACES: [&str; 2] = ["points", "outline"];
+/// Properties that name a material and never a part.
+const SKINS: [&str; 3] = ["material", "inner_material", "mask"];
+
+/// Old names of parts, with their new ones.
+type Names = HashMap<String, String>;
+
+/// The part to copy to the other side of `body` so that a joint or a plate gets a twin.
+/// That is the limb it is on, or the first one on the way there that has none. `None`
+/// if it has a twin, or is in the middle.
+pub fn lone(body: &Armature, name: &str) -> Option<String> {
+    if body.twin(name).is_some() {
+        return None;
+    }
+    let plate = body.plates().iter().find(|plate| *plate.name == *name);
+    if let Some(plate) = plate
+        && body.twin(&plate.home).is_some()
+    {
+        return Some(name.to_owned());
+    }
+    let mut joint = body.find(plate.map_or(name, |plate| &plate.home))?;
+    let mut host = body.parent_of(joint)?;
+    while body.twin(body.name(host)).is_none() {
+        joint = host;
+        host = body.parent_of(joint)?;
+    }
+    let (limb, _) = place(body.name(joint))?;
+    let (host, at) = place(body.name(host))?;
+    let (root, _) = place(body.name(Armature::ROOT))?;
+    // A limb that leaves the middle halfway cannot be on both sides.
+    (limb != root && (host != limb || at == 0.0)).then(|| limb.to_owned())
+}
+
+/// What a joint or part is called after its part got a new name.
+pub(super) fn renamed(name: &str, names: &Names) -> Option<String> {
+    let part = name.split('.').next()?;
+    Some(format!("{}{}", names.get(part)?, &name[part.len()..]))
+}
+
+impl Document {
+    /// Copies a part that [`lone`] found to the other side, with all that is on it. The
+    /// part and what is on it get names that end in `side`, where they are, so that the
+    /// two sides belong together from then on. Returns those names by the old ones.
+    /// Finish with [`release`](Self::release) or [`cancel`](Self::cancel).
+    ///
+    /// Returns `None`, and leaves the creature as it was, if some of it cannot be
+    /// copied, such as a part that this file inherits.
+    pub fn copy_across(&mut self, part: &str, side: Side) -> Option<Names> {
+        self.cancel();
+        let drag = self.start("");
+        let copied = self.try_copy(part, side);
+        if copied.is_none() {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        copied
+    }
+
+    fn try_copy(&mut self, part: &str, side: Side) -> Option<Names> {
+        let before = self.build();
+        let named = self.sided(&on_part(&before, part), side)?;
+        let tree = with_copies(self.tree(), &self.name, &before, &named)?;
+        self.set_tree(tree);
+        let after = self.build();
+        if !is_copied(&before, &after, &named) {
+            return None;
+        }
+        self.copy_strings(&after, &named, side)?;
+        Some(named)
+    }
+
+    /// Names with a side for parts, where their twins' names are free too.
+    fn sided(&self, parts: &HashSet<String>, side: Side) -> Option<Names> {
+        let creature = self.creature();
+        let is_free = |name: &str| {
+            !creature.parts.iter().any(|part| part.name == name) && !self.carve.is_missing(name)
+        };
+        let mut named = Names::new();
+        for part in parts {
+            let name = match twin_name(part) {
+                Some(twin) => is_free(&twin).then(|| part.clone())?,
+                None => {
+                    let stems = (2..).map(|i| format!("{part}_{i}"));
+                    let mut stems = std::iter::once(part.clone()).chain(stems);
+                    let ends = [side, side.other()].map(Side::ending);
+                    let is_free = |stem: &String| {
+                        let mut names = ends.iter().map(|end| format!("{stem}{end}"));
+                        names.all(|name| is_free(&name))
+                    };
+                    stems.find(is_free)? + side.ending()
+                }
+            };
+            named.insert(part.clone(), name);
+        }
+        Some(named)
+    }
+
+    /// Ties the copies as the parts they were made from are tied.
+    fn copy_strings(&mut self, body: &Body, named: &Names, side: Side) -> Option<()> {
+        let body = body.armature.as_ref()?;
+        let is_new = |name: &str| {
+            let part = name.split('.').next().unwrap_or_default();
+            named.values().any(|name| name == part)
+        };
+        for tie in body.ties() {
+            if !is_new(&tie.from) && !tie.to.iter().any(|to| is_new(to)) {
+                continue;
+            }
+            if body.beats().iter().any(|beat| beat.name == tie.from) {
+                // One heart beats for both sides.
+                let to = names(&body.both_sides(&tie.to));
+                self.edit_string(&tie.name, |block| {
+                    Edit::set_property(block.node(), "to", to)
+                })?;
+                continue;
+            }
+            let Some(twin) = body.twin_tie(tie) else {
+                continue;
+            };
+            let name = match Side::of(&tie.name) {
+                Some(_) => tie.name.to_string(),
+                None => {
+                    self.sided(&HashSet::from([tie.name.to_string()]), side)?[&*tie.name].clone()
+                }
+            };
+            self.edit_string(&tie.name, |block| Edit::rename(name_of(block)?, &name))?;
+            self.also(|document| document.add_tie(&twin, None, Called::TwinOf(&name)))?;
+        }
+        Some(())
+    }
+
+    fn edit_string(
+        &mut self,
+        name: &str,
+        edit: impl FnOnce(Primitive<'_>) -> Option<Edit>,
+    ) -> Option<()> {
+        let edit = edit(own_block(self.tree(), &self.name, "string", name)?)?;
+        let tree = self.tree().apply(vec![edit]).ok()?;
+        self.set_tree(tree);
+        Some(())
+    }
+}
+
+/// A part with the limbs and plates that grow on it.
+fn on_part(body: &Body, part: &str) -> HashSet<String> {
+    let part_of = |joint: &str| joint.split('.').next().unwrap_or_default().to_owned();
+    let mut parts = HashSet::from([part.to_owned()]);
+    // Limbs come after what they grow from.
+    for point in &body.points {
+        let host = point.parent.as_deref().map(part_of);
+        if host.is_some_and(|host| parts.contains(&host)) {
+            parts.insert(point.spline.clone());
+        }
+    }
+    let plates = body.armature.iter().flat_map(|body| body.plates());
+    for plate in plates
+        .filter(|plate| parts.contains(&part_of(&plate.home)))
+        .collect::<Vec<_>>()
+    {
+        parts.insert(plate.name.to_string());
+    }
+    parts
+}
+
+/// The file with new names for parts, and a twin below each of them.
+fn with_copies(tree: &Tree, creature: &str, body: &Body, named: &Names) -> Option<Tree> {
+    let armature = body.armature.as_ref()?;
+    let view = creatures(tree).find(|c| c.name() == Some(creature))?;
+    let sliders: Vec<_> = view.params().filter_map(|param| param.name()).collect();
+    // What the copies are on instead.
+    let twin_of = |part: &str| match named.get(part) {
+        Some(name) => twin_name(name),
+        None => {
+            let limb = body.points.iter().find(|point| point.spline == part);
+            let there = armature.twin(limb.map_or(part, |point| &point.joint))?;
+            let there = there.split('.').next()?;
+            (there != part).then(|| there.to_owned())
+        }
+    };
+    let mut edits = Vec::new();
+    let mut copied = 0;
+    for block in view.primitives() {
+        let mut mentions = vec![];
+        for line in block.properties() {
+            let property = line.target().map(Node::text).unwrap_or_default();
+            if !SKINS.contains(&&*property) {
+                mentions.extend(line.value().into_iter().flat_map(parts_in));
+            }
+        }
+        mentions.retain(|name| !sliders.contains(&name.text()));
+        let own = block.name().filter(|name| named.contains_key(*name));
+        if own.is_some() {
+            mentions.push(name_of(block)?);
+        }
+        for name in &mentions {
+            if let Some(new) = named.get(name.text()).filter(|new| *new != name.text()) {
+                edits.push(Edit::rename(*name, new)?);
+            }
+        }
+        if own.is_some() {
+            let twins = mentions
+                .iter()
+                .filter_map(|name| Edit::rename(*name, &twin_of(name.text())?));
+            let mut changes: Vec<_> = twins.collect();
+            changes.extend(flips(block)?);
+            edits.push(Edit::copy(block.node(), changes)?);
+            copied += 1;
+        }
+    }
+    for line in view.reactions() {
+        for name in line.target().into_iter().flat_map(parts_in) {
+            if let Some(new) = named.get(name.text()).filter(|new| *new != name.text()) {
+                edits.push(Edit::rename(name, new)?);
+            }
+        }
+    }
+    // Anything else comes from a base, or is in two pieces.
+    (copied == named.len()).then(|| tree.apply(edits).ok())?
+}
+
+/// Where a block says what it is called.
+fn name_of(block: Primitive<'_>) -> Option<Token<'_>> {
+    let mut names = block.node().tokens().filter(|t| t.kind() == Kind::Ident);
+    names.find(|token| Some(token.text()) == block.name())
+}
+
+/// The names in a value that can stand for a part: not what comes after a dot.
+fn parts_in(value: Node<'_>) -> Vec<Token<'_>> {
+    let mut last = None;
+    let tokens = value.all_tokens().filter(|token| !token.kind().is_trivia());
+    let names = tokens.filter(|token| {
+        let before = last.replace(token.kind());
+        token.kind() == Kind::Ident && before != Some(Kind::Dot)
+    });
+    names.collect()
+}
+
+/// Puts the places in a block on the other side.
+fn flips(block: Primitive<'_>) -> Option<Vec<Edit>> {
+    let mut edits = Vec::new();
+    for line in block.properties() {
+        let property = line.target().map(Node::text).unwrap_or_default();
+        if !PLACES.contains(&&*property) {
+            continue;
+        }
+        let Expr::List(places) = line.value()?.expr()? else {
+            return None;
+        };
+        for place in places {
+            let Expr::Tuple(numbers) = place.expr()? else {
+                return None;
+            };
+            let x = numbers.first()?;
+            let text = match x.expr()? {
+                Expr::Number { value: 0.0, .. } => continue,
+                Expr::Number { .. } | Expr::Name(_) => format!("-{}", x.text()),
+                Expr::Neg(inner) if matches!(inner.expr(), Some(Expr::Number { .. })) => {
+                    inner.text()
+                }
+                _ => format!("-({})", x.text()),
+            };
+            edits.push(Edit::replace(*x, text)?);
+        }
+    }
+    Some(edits)
+}
+
+/// Whether nothing but the names changed, and each part with a new one has its twin.
+fn is_copied(before: &Body, after: &Body, named: &Names) -> bool {
+    let (Some(old), Some(new)) = (&before.armature, &after.armature) else {
+        return false;
+    };
+    let is_near = |a: Vec3, b: Vec3| a.distance(b) < 1e-3;
+    let limbs = before.points.iter().all(|point| {
+        let find = |joint: &str| after.points.iter().find(|other| other.joint == joint);
+        let is_same = |joint: &str, flip: bool| {
+            find(joint).is_some_and(|other| {
+                let place = if flip {
+                    // Where it starts is as far off the middle as its host is.
+                    is_near(
+                        other.position - other.offset,
+                        mirrored(point.position - point.offset),
+                    )
+                } else {
+                    is_near(other.position, point.position)
+                };
+                let looks = (other.radius - point.radius).abs() < 1e-4
+                    && (other.tone, other.muscle) == (point.tone, point.muscle);
+                place && looks
+            })
+        };
+        match renamed(&point.joint, named) {
+            Some(name) => {
+                is_same(&name, false) && twin_name(&name).is_some_and(|twin| is_same(&twin, true))
+            }
+            None => is_same(&point.joint, false),
+        }
+    });
+    let plates = old.plates().iter().all(|plate| {
+        let find = |name: &str| new.plates().iter().find(|other| *other.name == *name);
+        let home = renamed(&plate.home, named).unwrap_or(plate.home.to_string());
+        let is_same = |name: &str, flip: bool| {
+            find(name).is_some_and(|other| {
+                let corners = plate.outline.iter().zip(&other.outline);
+                let home = if flip {
+                    new.twin(&home)
+                } else {
+                    Some(home.as_str().into())
+                };
+                home.is_some_and(|home| home == other.home)
+                    && plate.outline.len() == other.outline.len()
+                    && corners
+                        .into_iter()
+                        .all(|(a, b)| is_near(if flip { mirrored(*a) } else { *a }, *b))
+            })
+        };
+        match named.get(&*plate.name) {
+            Some(name) => {
+                is_same(name, false) && twin_name(name).is_some_and(|twin| is_same(&twin, true))
+            }
+            None => is_same(&plate.name, false),
+        }
+    });
+    let joints = |body: &Armature| body.joints(&Default::default()).len();
+    let is_known = |joint: JointId| renamed(old.name(joint), named).is_some();
+    let copied = old.joints(&Default::default());
+    let copied = copied.iter().filter(|(joint, _)| is_known(*joint)).count();
+    limbs
+        && plates
+        && after.notices.len() == before.notices.len()
+        && old.ties().len() == new.ties().len()
+        && joints(new) == joints(old) + copied
+}

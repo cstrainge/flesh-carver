@@ -3,7 +3,7 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec3};
 
 use crate::{
-    Beat, CrossSection, Field, Fold, Part, Plate, Side, TaperedCapsule, Tie,
+    Beat, CrossSection, Field, Fold, Part, Plate, Side, Sway, TaperedCapsule, Tie,
     beat::Rhythm,
     capsule::square_front,
     fat::Fat,
@@ -23,6 +23,9 @@ pub struct Joint {
     /// it squashes. Beyond [`TONE`](Self::TONE) it also stops the bend, sooner where
     /// the limb is thick and short.
     pub tone: f32,
+    /// How much plumper the flesh is around here than the whole creature, or bonier
+    /// below zero. See [`Armature::set_fat`].
+    pub fat: f32,
 }
 
 impl Joint {
@@ -36,6 +39,7 @@ impl Joint {
             radius,
             softness,
             tone: Self::TONE,
+            fat: 0.0,
         }
     }
 }
@@ -416,6 +420,29 @@ impl Armature {
     /// keep the radius they were given.
     pub fn set_fat(&mut self, fat: f32) {
         self.fat = Fat(fat.clamp(-1.0, 1.0));
+    }
+
+    /// Makes the flesh around a joint plumper or bonier than the rest of the creature. See
+    /// [`Joint::fat`].
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn set_fat_at(&mut self, joint: JointId, fat: f32) {
+        match joint.0 {
+            0 => self.root.fat = fat,
+            i => self.limbs[i - 1].joint.fat = fat,
+        }
+    }
+
+    /// What there is at a joint, with that of the whole creature.
+    fn fat_at(&self, index: usize) -> Fat {
+        Fat((self.fat.0 + self.joint(index).1.fat).clamp(-1.0, 1.0))
+    }
+
+    /// What there is halfway along a bone.
+    fn fat_between(&self, a: usize, b: usize) -> Fat {
+        Fat(0.5 * (self.fat_at(a).0 + self.fat_at(b).0))
     }
 
     /// Makes the flesh at a joint softer or firmer. See [`Joint::tone`].
@@ -819,11 +846,12 @@ impl Armature {
             // In proportion, or the steps of a curve start to show.
             joint.softness *= by;
         };
-        change(&mut fattened.root, self.fat.joint(widest[0]));
+        change(&mut fattened.root, self.fat_at(0).joint(widest[0]));
         for (index, limb) in (1..).zip(&mut fattened.limbs) {
+            let fat = self.fat_at(index);
             let by = match limb.muscle {
-                Some(_) => self.fat.muscle(),
-                None => self.fat.joint(widest[index]),
+                Some(_) => fat.muscle(),
+                None => fat.joint(widest[index]),
             };
             change(&mut limb.joint, by);
         }
@@ -839,7 +867,8 @@ impl Armature {
             };
             let [from, at, to] = [limb.parent, index, muscle.next].map(|i| self.joint(i).1);
             // The muscle has grown or shrunk already, and the core goes its own way.
-            let thin = at.radius / self.fat.muscle() * CORE * self.fat.core();
+            let fat = self.fat_at(index);
+            let thin = at.radius / fat.muscle() * CORE * fat.core();
             let slope =
                 |a: f32, b: f32, length: f32| if length > 0.0 { (b - a) / length } else { 0.0 };
             let before = slope(from.radius, thin, from.position.distance(at.position));
@@ -943,6 +972,9 @@ impl Armature {
             if !(0.0..=1.0).contains(&joint.tone) {
                 return fail("tone must be within 0 to 1");
             }
+            if !joint.fat.is_finite() {
+                return fail("fat must be finite");
+            }
             let (rotation, stretch) = pose.at(index);
             if !(rotation.is_finite() && rotation.is_normalized()) {
                 return fail("pose rotation must have unit length");
@@ -1021,6 +1053,11 @@ impl Armature {
     /// a palm is whole before crisp fingers join it. The order never depends on
     /// the pose.
     pub fn compile_posed(&self, pose: &Pose) -> Result<Field, ArmatureError> {
+        self.compile_swaying(pose, &Sway::default())
+    }
+
+    /// The same, with its loose plates in the middle of a swing.
+    pub fn compile_swaying(&self, pose: &Pose, sway: &Sway) -> Result<Field, ArmatureError> {
         let BodyInPose {
             mut field,
             seats,
@@ -1033,7 +1070,9 @@ impl Armature {
                 let seat = seat.as_ref()?;
                 let PlateSeat { near, ends, .. } = seat;
                 let near: Vec<&Part> = near.iter().map(|i| &field.parts()[*i]).collect();
-                Some(plate.placed(&field, &near, *ends, seat.bed, seat.cover, shift))
+                let swing = sway.of(&plate.name);
+                let shifts = [shift, swing];
+                Some(plate.placed(&field, &near, *ends, seat.bed, seat.cover, shifts))
             });
             let plates = plates.collect();
             field.set_plates(plates);
@@ -1079,7 +1118,8 @@ impl Armature {
             let thickness = stretch.powf(-0.5 * limb.bone.elasticity);
             let sections = limb.bone.sections;
             let ends = [self.joint(limb.parent).1.radius, limb.joint.radius];
-            let swell = self.fat.swell(rooms[index], ends);
+            let fat = self.fat_between(limb.parent, index);
+            let swell = fat.swell(rooms[index], ends);
             let capsule = |from: Vec3, to, thickness: f32, front| match cores[index] {
                 Some((radii, slopes)) => TaperedCapsule::curved(
                     from,
@@ -1142,7 +1182,9 @@ impl Armature {
                     name: format!("{}/{half}", limb.name).into(),
                     rest,
                     posed,
-                    softness: limb.joint.radius * MUSCLE_SOFTNESS * self.fat.muscle_softness(),
+                    softness: limb.joint.radius
+                        * MUSCLE_SOFTNESS
+                        * self.fat_at(index).muscle_softness(),
                     detail: None,
                     is_muscle: true,
                 };
@@ -1211,7 +1253,7 @@ impl Armature {
         let from = self.parent(bone).unwrap_or(bone);
         let limb = [from, bone].map(|i| self.joint(i).1.radius);
         let cover = Cover {
-            fat: self.fat,
+            fat: self.fat_between(from, bone),
             limb: 0.5 * (limb[0] + limb[1]),
         };
         let seat = PlateSeat {
@@ -1255,7 +1297,8 @@ impl Armature {
             t * t * (3.0 - 2.0 * t)
         };
         let shut = from.dot(to);
-        let squeeze = ease(self.fat.squeeze_start(), 0.75, shut) * (1.0 - ease(0.96, 1.0, shut));
+        let fat = self.fat_at(joint);
+        let squeeze = ease(fat.squeeze_start(), 0.75, shut) * (1.0 - ease(0.96, 1.0, shut));
         if squeeze <= 0.0 {
             return None;
         }
@@ -1315,7 +1358,7 @@ impl Armature {
             // tight, not squeezed.
             radius: 0.85 * reach + 0.3 * self.joint(joint).1.radius,
             normal: axis.cross(way),
-            height: thick * ROLL_HEIGHT * give * self.fat.roll() * squeeze,
+            height: thick * ROLL_HEIGHT * give * fat.roll() * squeeze,
             width: thick * ROLL_WIDTH,
         })
     }

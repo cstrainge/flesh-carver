@@ -209,6 +209,9 @@ they are. Plates and rods under the skin show more on a bony creature and sink i
 one, without a change to their `depth`. The viewport writes this too, and a slider can
 drive it: `fat.amount -= starvation`.
 
+A limb's own `fat` goes on top of that, as one number or a list spread along it like
+`radius`: `fat = [0, 1.2, 0]` is a big belly.
+
 No other kind of `layer` can be drawn yet.
 
 ## Plates and rods
@@ -227,6 +230,8 @@ without an `outline`, cannot be drawn yet.
 5. `raw` is how torn the skin is where it breaks through, from 0 to 1.
 6. `swell` is how much the skin around it inflates while it is under there, in
    thicknesses. Without it that is 0.
+7. `loose` is how much it lags behind and swings when it is moved, from 0, which it is
+   without this, to 1.
 
 ## Strings
 

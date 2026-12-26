@@ -269,6 +269,7 @@ impl Studio {
             dial("Thickness", plate.thickness, [0.001, thickest]),
             dial("Torn skin", plate.raw, [0.0, 1.0]),
             dial("Swollen skin", plate.swell, [0.0, Plate::FULLEST]),
+            dial("Loose", plate.loose, [0.0, 1.0]),
         ]
     }
 
@@ -277,7 +278,8 @@ impl Studio {
         self.tune(|plate| match index {
             0 => plate.thickness = value.max(0.001),
             1 => plate.raw = value.clamp(0.0, 1.0),
-            _ => plate.swell = value.clamp(0.0, Plate::FULLEST),
+            2 => plate.swell = value.clamp(0.0, Plate::FULLEST),
+            _ => plate.loose = value.clamp(0.0, 1.0),
         });
     }
 
@@ -310,22 +312,34 @@ impl Studio {
         plates.find(|plate| &*plate.name == name)
     }
 
-    /// Brings the body up to date with a changed plate.
     fn set_plate(&mut self, plate: &Plate) {
-        let twin = self.twin_of_changed(plate);
-        if let Some(document) = &mut self.document {
-            if !document.set_plate(plate) {
-                return;
+        self.set_plates(vec![plate.clone()]);
+    }
+
+    /// Brings the body up to date with changed plates, and does the same on the other
+    /// side.
+    pub(super) fn set_plates(&mut self, mut plates: Vec<Plate>) {
+        for i in 0..plates.len() {
+            if let Some(twin) = self.twin_of_changed(&plates[i])
+                && plates.iter().all(|plate| plate.name != twin.name)
+            {
+                plates.push(twin);
             }
-            if let Some(twin) = twin {
-                document.also(|document| document.set_plate(&twin));
+        }
+        if let Some(document) = &mut self.document {
+            if !document.set_plates(&plates) {
+                return;
             }
             let Some(armature) = document.build().armature else {
                 return;
             };
             self.armature = armature;
-        } else if let Some(old) = self.armature.plate_mut(&plate.name) {
-            *old = plate.clone();
+        } else {
+            for plate in plates {
+                if let Some(old) = self.armature.plate_mut(&plate.name) {
+                    *old = plate;
+                }
+            }
         }
         self.repose();
     }

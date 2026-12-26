@@ -66,6 +66,8 @@ pub struct Desk<'a> {
     pub tone: Option<f32>,
     /// How bony or plump the creature is, from -1 to 1.
     pub fat: f32,
+    /// Whether a drag only fattens one place.
+    pub fattens_spot: bool,
     pub limb_follows: bool,
     pub brush: f32,
     pub dials: Vec<Dial>,
@@ -118,6 +120,7 @@ pub enum Action {
     Thickness(f32),
     Tone(f32),
     Fat(f32),
+    FattenSpot(bool),
     LimbFollows(bool),
     Brush(f32),
     DrawRibs(bool),
@@ -583,6 +586,25 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             tone_setting(ui, desk, hint, actions);
         }
         Tool::Fat => {
+            for (spot, label, more) in [
+                (false, "Whole creature", "A drag changes all of it."),
+                (
+                    true,
+                    "Just here",
+                    "A drag only changes the place you take hold of.",
+                ),
+            ] {
+                let choice = ui.selectable_label(desk.fattens_spot == spot, label);
+                if choice.on_hover_text(more).clicked() {
+                    actions.push(Action::FattenSpot(spot));
+                }
+            }
+            ui.separator();
+            if desk.fattens_spot {
+                let hint = "Try a big belly, or skinny legs.";
+                ui.label(RichText::new(hint).color(DIM));
+                return;
+            }
             let mut fat = desk.fat;
             ui.label("Bony");
             let slider = Slider::new(&mut fat, -1.0..=1.0)
