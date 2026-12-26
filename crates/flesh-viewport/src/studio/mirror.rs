@@ -604,6 +604,39 @@ mod tests {
     }
 
     #[test]
+    fn legs_come_in_pairs_from_the_side_too() {
+        let (mut studio, mut camera, path) = ball("mirror-side");
+        camera.yaw = std::f32::consts::FRAC_PI_2;
+        let middle = camera.locate(Vec3::ZERO);
+        // On the marker, and beside it.
+        haul(&mut studio, &camera, "body.0", [0.0, -0.3], Tool::Grow);
+        let count = studio.handles().len();
+        assert!(studio.handle_named("limb_left.1").is_some());
+        assert!(at(&studio, "limb_left.1").x > 0.03);
+        assert_even(&studio);
+        let from = [middle[0] + 0.02, middle[1] + 0.03];
+        assert!(studio.grab_flesh(&camera, camera.ray(from[0], from[1])));
+        pull(&mut studio, &camera, from, [0.3, 0.05]);
+        studio.drop_joint();
+        assert_eq!(studio.handles().len(), count + 4);
+        assert_even(&studio);
+        // A tail comes out of the edge.
+        let edge = (0..).map(|i| [middle[0] - 0.002 * i as f32, middle[1]]);
+        let hits = |at: &[f32; 2]| {
+            let ray = camera.ray(at[0], at[1]);
+            studio.flesh().raycast(camera.eye(), ray).is_some()
+        };
+        let [edge, _] = edge.take_while(hits).last().unwrap();
+        let from = [edge + 0.004, middle[1]];
+        assert!(studio.grab_flesh(&camera, camera.ray(from[0], from[1])));
+        pull(&mut studio, &camera, from, [-0.2, 0.0]);
+        studio.drop_joint();
+        assert_eq!(studio.handles().len(), count + 6);
+        assert!(at(&studio, "limb3.1").x.abs() < 1e-4);
+        clean_up(path);
+    }
+
+    #[test]
     fn one_side_can_be_changed_alone() {
         let (mut studio, camera, path) = ball("mirror-lopsided");
         grow_arm(&mut studio, &camera);
@@ -1048,6 +1081,32 @@ mod tests {
     fn turn_dial(studio: &mut Studio, index: usize, value: f32) {
         studio.set_fan_dial(index, value);
         assert!(studio.fan_release());
+    }
+
+    #[test]
+    fn fins_come_in_pairs_from_the_side_and_alone_on_the_back() {
+        for is_pair in [true, false] {
+            let (mut studio, mut camera, path) = ball("side-fins");
+            camera.yaw = std::f32::consts::FRAC_PI_2;
+            let mut from = camera.locate(Vec3::ZERO);
+            from[1] += 0.02;
+            if !is_pair {
+                // Just inside the top edge.
+                let is_hit = |at: [f32; 2]| {
+                    let ray = camera.ray(at[0], at[1]);
+                    studio.flesh().raycast(camera.eye(), ray).is_some()
+                };
+                while is_hit([from[0], from[1] - 0.006]) {
+                    from[1] -= 0.002;
+                }
+            }
+            let by = if is_pair { [0.0, 0.3] } else { [0.0, -0.2] };
+            pull_fan(&mut studio, &camera, from, by);
+            assert_even(&studio);
+            let is_off = studio.handles().iter().any(|h| h.position.x.abs() > 0.03);
+            assert_eq!(is_off, is_pair);
+            clean_up(path);
+        }
     }
 
     #[test]
