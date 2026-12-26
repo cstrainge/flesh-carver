@@ -9,7 +9,7 @@ use super::{Body, Studio, plates::FEEL};
 use crate::OrbitCamera;
 
 /// How long the gizmo's arrows are, in window heights.
-const ARROW: f32 = 0.085;
+pub(super) const ARROW: f32 = 0.085;
 /// Points on an arrow that follows the skin.
 const BENDS: usize = 8;
 /// The smallest that the ring gets, in window heights, and how far it stays off the plate.
@@ -19,7 +19,7 @@ const ROOM: f32 = 1.2;
 const WIDEST: f32 = 0.4;
 /// An arrow that points at the eye or away still moves things at this rate, compared
 /// with one seen from the side.
-const FLATTEST: f32 = 0.35;
+pub(super) const FLATTEST: f32 = 0.35;
 /// The pointer has to go this far before anything moves, in window heights. A click
 /// only selects.
 pub(super) const SHAKE: f32 = 0.004;
@@ -49,8 +49,9 @@ pub struct Gizmo {
     pub middle: [f32; 2],
     /// Along, around and out. Each starts in the middle.
     pub arrows: [(Grip, Vec<[f32; 2]>); 3],
-    pub ring: f32,
-    /// The knob on the ring that sizes it.
+    /// How big the ring is that turns it, if it can turn.
+    pub ring: Option<f32>,
+    /// The square that sizes it.
     pub knob: [f32; 2],
 }
 
@@ -108,19 +109,19 @@ enum Work {
     },
 }
 
-fn minus(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+pub(super) fn minus(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
     [a[0] - b[0], a[1] - b[1]]
 }
 
-fn plus(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+pub(super) fn plus(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
     [a[0] + b[0], a[1] + b[1]]
 }
 
-fn dot(a: [f32; 2], b: [f32; 2]) -> f32 {
+pub(super) fn dot(a: [f32; 2], b: [f32; 2]) -> f32 {
     a[0] * b[0] + a[1] * b[1]
 }
 
-fn length(a: [f32; 2]) -> f32 {
+pub(super) fn length(a: [f32; 2]) -> f32 {
     a[0].hypot(a[1])
 }
 
@@ -139,12 +140,12 @@ fn away(line: &[[f32; 2]], at: [f32; 2]) -> f32 {
 }
 
 /// Meters at a point for one window height.
-fn height_at(camera: &OrbitCamera, p: Vec3) -> f32 {
+pub(super) fn height_at(camera: &OrbitCamera, p: Vec3) -> f32 {
     2.0 * OrbitCamera::HALF_HEIGHT * (p - camera.eye()).dot(camera.axes()[2]).max(1e-3)
 }
 
 /// Multiplies a drag to get how far it goes along an arrow, in meters.
-fn pull_along(camera: &OrbitCamera, at: Vec3, arrow: &[[f32; 2]]) -> [f32; 2] {
+pub(super) fn pull_along(camera: &OrbitCamera, at: Vec3, arrow: &[[f32; 2]]) -> [f32; 2] {
     let (Some(first), Some(next)) = (arrow.first(), arrow.get(1)) else {
         return [0.0; 2];
     };
@@ -154,6 +155,37 @@ fn pull_along(camera: &OrbitCamera, at: Vec3, arrow: &[[f32; 2]]) -> [f32; 2] {
     let flat = long * (arrow.len() - 1) as f32 / ARROW;
     let rate = height_at(camera, at) / flat.clamp(FLATTEST, 1.0) / long;
     [span[0] * rate, span[1] * rate]
+}
+
+impl Gizmo {
+    /// The knob or the tip of an arrow at a point of the image.
+    fn end_near(&self, at: [f32; 2], reach: f32) -> Option<Grip> {
+        if length(minus(self.knob, at)) < reach {
+            return Some(Grip::Size);
+        }
+        let tip = self.arrows.iter().find(|(_, line)| {
+            line.last()
+                .is_some_and(|tip| length(minus(*tip, at)) < reach)
+        });
+        tip.map(|(grip, _)| *grip)
+    }
+
+    /// Whatever is at a point of the image.
+    pub(super) fn grip_near(&self, at: [f32; 2], reach: f32) -> Option<Grip> {
+        let end = self.end_near(at, reach);
+        let from_middle = length(minus(self.middle, at));
+        // Right in the middle, all of them meet. That is for a loose drag, and so is all
+        // beside the arrows.
+        if end.is_some() || from_middle < reach {
+            return end;
+        }
+        let near = |line: &[[f32; 2]]| away(line, at) < 0.5 * reach;
+        let arrow = self.arrows.iter().find(|(_, line)| near(line));
+        let ring = self.ring.filter(|r| (from_middle - r).abs() < 0.6 * reach);
+        arrow
+            .map(|(grip, _)| *grip)
+            .or_else(|| ring.map(|_| Grip::Turn))
+    }
 }
 
 impl Studio {
@@ -244,7 +276,7 @@ impl Studio {
                 (Grip::Around, over_skin(around)),
                 (Grip::Out, vec![middle, plus(middle, out)]),
             ],
-            ring,
+            ring: Some(ring),
             knob: plus(middle, [side, -side]),
         })
     }
@@ -326,36 +358,10 @@ impl Studio {
     /// The part of the gizmo at a point of the image, or the corner dot.
     pub fn grip_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<Grip> {
         let gizmo = self.gizmo(camera);
-        if let Some(gizmo) = &gizmo {
-            if length(minus(gizmo.knob, at)) < reach {
-                return Some(Grip::Size);
-            }
-            // The tip of an arrow comes before a corner that happens to be there.
-            let tip = gizmo.arrows.iter().find(|(_, line)| {
-                line.last()
-                    .is_some_and(|tip| length(minus(*tip, at)) < reach)
-            });
-            if let Some((grip, _)) = tip {
-                return Some(*grip);
-            }
-        }
-        if let Some(corner) = self.corner_near(camera, at, reach) {
-            return Some(corner);
-        }
-        let gizmo = gizmo?;
-        // Right in the middle, all of them meet. That is for a loose drag.
-        if length(minus(gizmo.middle, at)) < reach {
-            return None;
-        }
-        let near = gizmo.arrows.iter().find(|(_, line)| {
-            // The rest of the plate is for a loose drag too.
-            away(line, at) < 0.5 * reach
-        });
-        if let Some((grip, _)) = near {
-            return Some(*grip);
-        }
-        let from_ring = length(minus(gizmo.middle, at)) - gizmo.ring;
-        (from_ring.abs() < 0.6 * reach).then_some(Grip::Turn)
+        // The tip of an arrow comes before a corner that happens to be there.
+        let end = gizmo.as_ref().and_then(|gizmo| gizmo.end_near(at, reach));
+        end.or_else(|| self.corner_near(camera, at, reach))
+            .or_else(|| gizmo?.grip_near(at, reach))
     }
 
     /// Takes hold of a corner of the plate selected last. Returns false if there is none
@@ -685,13 +691,13 @@ mod tests {
         studio.undo();
 
         // A quarter turn on the ring.
-        let start = plus(middle, [0.0, gizmo.ring]);
+        let start = plus(middle, [0.0, gizmo.ring.unwrap()]);
         assert_eq!(studio.grip_near(&camera, start, REACH), Some(Grip::Turn));
         drag(
             &mut studio,
             &camera,
             start,
-            plus(middle, [-gizmo.ring, 0.0]),
+            plus(middle, [-gizmo.ring.unwrap(), 0.0]),
         );
         assert!((wide(&studio) / before - 1.0).abs() < 0.1);
         let turned = &studio.armature.plates()[0];

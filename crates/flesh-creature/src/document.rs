@@ -1039,6 +1039,52 @@ impl Document {
         added.then_some(name)
     }
 
+    /// Melts two limbs together wherever they meet, or lets them come apart again. See
+    /// [`Armature::fuses`]. Finish with [`release`](Self::release) or
+    /// [`cancel`](Self::cancel).
+    ///
+    /// Returns false, and leaves the creature as it was, if a base has them fused.
+    pub fn set_fused(&mut self, a: &str, b: &str, is_fused: bool) -> bool {
+        self.cancel();
+        let drag = self.start("");
+        let is_done = |document: &Self| {
+            let armature = document.build().armature;
+            armature.is_some_and(|armature| armature.is_fused(a, b) == is_fused)
+        };
+        let edits = || {
+            let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
+            if is_fused {
+                let name = self.fresh_name("fuse", Called::Alone)?;
+                let parts = format!("[{a}, {b}]");
+                return Some(vec![Edit::add_primitive(
+                    view,
+                    "fuse",
+                    &name,
+                    &[("parts", &parts)],
+                )?]);
+            }
+            let blocks = view.primitives().filter(|block| {
+                let pair = fused_by(*block);
+                block.kind() == Some("fuse")
+                    && pair.is_some_and(|[x, y]| x == a && y == b || x == b && y == a)
+            });
+            Some(blocks.map(|block| Edit::remove(block.node())).collect())
+        };
+        let mut done = is_done(self);
+        if !done {
+            let tree = edits().and_then(|edits| drag.before.apply(edits).ok());
+            if let Some(tree) = tree {
+                self.set_tree(tree);
+                done = is_done(self);
+            }
+            if !done {
+                self.set_tree(drag.before.clone());
+            }
+        }
+        self.drag = Some(drag);
+        done
+    }
+
     fn strap(&self, name: &str) -> Option<Strap> {
         let armature = self.build().armature?;
         let mut straps = armature.straps().iter();
@@ -1256,6 +1302,14 @@ impl Document {
                 edits.extend(block("muscle", &strap.name).map(Edit::remove));
             }
         }
+        for block in blocks.iter().filter(|b| b.kind() == Some("fuse")) {
+            if let Some([a, b]) = fused_by(*block)
+                && before.is_fused(&a, &b)
+                && !after.is_fused(&a, &b)
+            {
+                edits.push(Edit::remove(block.node()));
+            }
+        }
         for beat in before.beats() {
             let is_heard = |armature: &Armature| {
                 let mut ties = armature.ties().iter();
@@ -1323,6 +1377,15 @@ fn to_nearest(x: f32, per_unit: f64) -> String {
 }
 
 /// The plates of a string, as they are written down.
+/// The two limbs that a `fuse` melts together.
+fn fused_by(block: Primitive<'_>) -> Option<[String; 2]> {
+    let limbs = across::parts_in(last_line(block, "parts")?.value()?);
+    let [a, b] = limbs[..] else {
+        return None;
+    };
+    Some([a, b].map(|limb| limb.text().to_owned()))
+}
+
 fn names(plates: &[Arc<str>]) -> String {
     match plates {
         [plate] => plate.to_string(),
