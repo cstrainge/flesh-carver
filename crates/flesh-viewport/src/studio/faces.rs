@@ -222,7 +222,7 @@ impl Studio {
             let Some(mouth) = head.mouth else {
                 continue;
             };
-            let bite = if mouth.open < BITE { BITE } else { 0.0 };
+            let bite = if mouth.open < 0.5 * BITE { BITE } else { 0.0 };
             let to = goal.opening(&head.name).or(bites.then_some(bite));
             pose.open(&head.name, to.map(|to| between(mouth.open, to)));
         }
