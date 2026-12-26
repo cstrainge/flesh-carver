@@ -884,6 +884,7 @@ impl Document {
             plate_numbers(&plate).map(|n| n.to_string());
         let outline = corners(&plate.outline);
         let sharp = indexes(&plate.sharp);
+        let holes = indexes(&plate.holes);
         let mut lines = vec![
             ("parent", &*parent),
             ("outline", &*outline),
@@ -894,12 +895,15 @@ impl Document {
             ("swell", &*swell),
             ("loose", &*loose),
         ];
-        // Most have neither.
+        // Most have none of these.
         if plate.dome != 0.0 {
             lines.push(("dome", &*dome));
         }
         if !plate.sharp.is_empty() {
             lines.push(("sharp", &*sharp));
+        }
+        if !plate.holes.is_empty() {
+            lines.push(("holes", &*holes));
         }
         let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
         let edit = Edit::add_primitive(view, kind, &name, &lines)?;
@@ -970,6 +974,9 @@ impl Document {
                     .collect();
                 if plate.sharp != old.sharp {
                     lines.push(("sharp", indexes(&plate.sharp)));
+                }
+                if plate.holes != old.holes {
+                    lines.push(("holes", indexes(&plate.holes)));
                 }
                 let place = |plate: &Plate| (plate.home.clone(), plate.along);
                 if place(plate) != place(&old) || plate.outline != old.outline {

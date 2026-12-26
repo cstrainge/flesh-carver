@@ -82,6 +82,7 @@ struct Plate {
 // cannot be empty.
 @group(0) @binding(3) var<storage, read> scar_points: array<vec4f>;
 @group(0) @binding(5) var<storage, read> plates: array<Plate>;
+// The last number is which corner comes next, counted from the plate's first.
 // Without plates there is one unused corner and one unused plate.
 @group(0) @binding(6) var<storage, read> corners: array<vec4f>;
 
@@ -166,8 +167,7 @@ fn plate_distance(index: u32, q: vec3f) -> f32 {
     let is_rod = plates[index].is_rod != 0u;
     for (var i = 0u; i < count - plates[index].is_rod; i++) {
         let a = corners[first + i].xyz;
-        let next = select(i + 1u, 0u, i + 1u == count);
-        let along = corners[first + next].xyz - a;
+        let along = corners[first + u32(corners[first + i].w)].xyz - a;
         var offset = q - a;
         if !is_rod {
             offset.z = 0.0;

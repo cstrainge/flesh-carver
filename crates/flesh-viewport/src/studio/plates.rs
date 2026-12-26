@@ -222,6 +222,11 @@ impl Studio {
     /// The plate that the pointer is on. It counts from above the skin too, as long as
     /// it is not deep inside or on the far side.
     pub fn plate_near(&self, camera: &OrbitCamera, at: [f32; 2]) -> Option<Arc<str>> {
+        self.plate_hit(camera, at).map(|(name, _)| name)
+    }
+
+    /// The same, with the point of the plate that is there.
+    pub(super) fn plate_hit(&self, camera: &OrbitCamera, at: [f32; 2]) -> Option<(Arc<str>, Vec3)> {
         let (eye, ray) = (camera.eye(), camera.ray(at[0], at[1]));
         let hit = self.flesh.raycast(eye, ray)?;
         let skin = eye.distance(hit);
@@ -242,7 +247,7 @@ impl Studio {
         let plates = self.flesh.plates().iter();
         let plates = plates.filter_map(|plate| Some((reach(plate)?, &plate.name)));
         let nearest = plates.min_by(|a, b| a.0.total_cmp(&b.0));
-        nearest.map(|(_, name)| name.clone())
+        nearest.map(|(t, name)| (name.clone(), eye + ray * t))
     }
 
     /// A few points along the edge of a plate, and of the one that a cut takes out with
@@ -259,8 +264,9 @@ impl Studio {
         let Some(plate) = self.flesh.plate(name) else {
             return Vec::new();
         };
-        let few = plate.path.len().div_ceil(6);
-        let points = plate.path.iter().step_by(few);
+        let rim = plate.holes.first().copied().unwrap_or(plate.path.len());
+        let few = rim.div_ceil(6);
+        let points = plate.path[..rim].iter().step_by(few);
         points.map(|p| plate.outside(plate.on_sheet(*p))).collect()
     }
 

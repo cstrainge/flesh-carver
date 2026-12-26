@@ -103,7 +103,8 @@ impl Studio {
         let mark = |part: &Part| match part {
             Part::Plate(name) => {
                 let plate = self.flesh.plate(name)?;
-                let path = plate.path.iter();
+                let rim = plate.holes.first().copied().unwrap_or(plate.path.len());
+                let path = plate.path[..rim].iter();
                 let mut edge: Vec<_> = path.map(|p| plate.outside(plate.on_sheet(*p))).collect();
                 if !plate.is_rod {
                     edge.extend(edge.first().copied());

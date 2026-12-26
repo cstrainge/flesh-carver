@@ -26,7 +26,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   The yellow arrow pulls it out or pushes it in, the ring turns it and the square sizes
   it. The dots are its corners. Drag one to reshape it, drag a small one between them to
   add a corner, and drop one on the next to remove it. Double-click one for a
-  sharp point. *Dome* puffs a plate up or hollows it out, and *Arch* bows a rib.
+  sharp point. Double-click the plate itself to punch a hole there. Drag inside the hole to
+  move it, drag its dots to shape it, and `Delete` fills it in. *Dome* puffs a plate up or hollows it out, and *Arch* bows a rib.
   A joint has arrows too, along its bone, sideways and out of its front, and the square
   makes it thicker.
   Drag the first joint of a limb and all of it slides over the body, turning with the

@@ -1,4 +1,4 @@
-use std::{f32::consts::PI, sync::Arc};
+use std::{f32::consts::PI, ops::Range, sync::Arc};
 
 use glam::{Mat3, Quat, Vec3};
 
@@ -49,6 +49,8 @@ pub struct Plate {
     pub outline: Vec<Vec3>,
     /// Which corners are points. The curve goes smoothly through the others.
     pub sharp: Vec<usize>,
+    /// Where each hole starts in the outline. What comes before the first is the rim.
+    pub holes: Vec<usize>,
     /// How much it bulges out in the middle, more than the skin that it was drawn on,
     /// from -1 for a dish to 1. A rod arches.
     pub dome: f32,
@@ -190,6 +192,7 @@ impl Plate {
             along,
             outline,
             sharp: Vec::new(),
+            holes: Vec::new(),
             dome: 0.0,
             is_rod,
             thickness,
@@ -267,7 +270,8 @@ impl Plate {
         let normal = |p: Vec3| rest.turn.inverse() * flesh.normal_at_rest(rest.outside(p));
         let settle = |p: Vec3| rest.inside(flesh.settle_at_rest(rest.outside(p)));
 
-        let count = self.outline.len() as f32;
+        let rim = self.rim();
+        let count = rim.len() as f32;
         // Its shape goes by where it was drawn. It does not bend when it slides.
         let Bed { middle, frame } = bed;
         let out = frame * Vec3::Z;
@@ -301,23 +305,31 @@ impl Plate {
             let mut lift = 0.0;
             for _ in 0..3 {
                 let away = |p: &Vec3| flesh.body_at_rest(rest.outside(*p + out * lift));
-                lift -= self.outline.iter().map(away).sum::<f32>() / count;
+                lift -= rim.iter().map(away).sum::<f32>() / count;
             }
             path = self.outline.iter().map(|p| *p + out * lift).collect();
-            let swell = path.iter().map(|p| swell(carry(*p))).sum::<f32>() / count;
+            let edge = &path[..rim.len()];
+            let swell = edge.iter().map(|p| swell(carry(*p))).sum::<f32>() / count;
             origin = moved + turned * Vec3::Z * rise(swell);
             for p in &mut path {
                 *p = frame.inverse() * (*p - middle);
             }
-            dome = curvature(&path);
+            // A hole does not change how the rest lies.
+            dome = curvature(&path[..rim.len()]);
             path.iter_mut().for_each(|p| p.z = 0.0);
             let flat = dome;
-            dome = bulging(dome, self.dome, &path);
+            let edge = &path[..rim.len()];
+            dome = bulging(dome, self.dome, edge);
             // Its edge stays where it was, and the middle comes out.
-            let fall = |dome| path.iter().map(|p| domed(dome, *p)).sum::<f32>() / count;
+            let fall = |dome| edge.iter().map(|p| domed(dome, *p)).sum::<f32>() / count;
             origin += turned * Vec3::Z * (fall(flat) - fall(dome));
         }
-        let path = rounded(&path, &self.sharp, !self.is_rod);
+        let loops = self.loops().into_iter().map(|part| {
+            let sharp = self.sharp.iter().filter(|i| part.contains(i));
+            let sharp: Vec<_> = sharp.map(|i| i - part.start).collect();
+            rounded(&path[part], &sharp, !self.is_rod)
+        });
+        let path = loops.collect::<Vec<_>>().concat();
 
         let on_it = |p: &Vec3| *p + Vec3::Z * domed(dome, *p);
         let points = || path.iter().map(on_it).chain([Vec3::ZERO]);
@@ -340,6 +352,7 @@ impl Plate {
             origin,
             turn,
             path,
+            holes: self.holes.iter().map(|start| start * ROUNDING).collect(),
             is_rod: self.is_rod,
             dome,
             steepness: steepest.hypot(1.0) * 1.05,
@@ -354,11 +367,29 @@ impl Plate {
         }
     }
 
+    /// The corners of the outer edge, or all of a rod.
+    pub fn rim(&self) -> &[Vec3] {
+        &self.outline[..self.holes.first().copied().unwrap_or(self.outline.len())]
+    }
+
+    /// Which corners belong to the rim, and which to each hole.
+    pub fn loops(&self) -> Vec<Range<usize>> {
+        loops(&self.holes, self.outline.len())
+    }
+
+    /// Whether each hole and the rim have enough corners to go around something.
+    pub fn has_sound_holes(&self) -> bool {
+        let starts = [0].iter().chain(&self.holes);
+        let count = self.outline.len();
+        let ends = self.holes.iter().chain([&count]);
+        self.holes.is_empty()
+            || !self.is_rod && starts.zip(ends).all(|(start, end)| start + 3 <= *end)
+    }
+
     fn edges(&self) -> Vec<[Vec3; 2]> {
-        let mut edges: Vec<_> = self.outline.windows(2).map(|e| [e[0], e[1]]).collect();
-        if let (false, Some(first), Some(last)) =
-            (self.is_rod, self.outline.first(), self.outline.last())
-        {
+        let rim = self.rim();
+        let mut edges: Vec<_> = rim.windows(2).map(|e| [e[0], e[1]]).collect();
+        if let (false, Some(first), Some(last)) = (self.is_rod, rim.first(), rim.last()) {
             edges.push([*last, *first]);
         }
         edges
@@ -371,6 +402,8 @@ impl Plate {
         ];
         if self.outline.len() < fewest || !self.outline.iter().all(|p| p.is_finite()) {
             Some("needs an outline")
+        } else if !self.has_sound_holes() {
+            Some("needs three corners for every hole")
         } else if !(self.thickness.is_finite() && self.thickness > 0.0) {
             Some("thickness must be positive")
         } else if !numbers.iter().all(|n| n.is_finite()) {
@@ -379,6 +412,13 @@ impl Plate {
             None
         }
     }
+}
+
+/// The corners of each loop, by where the holes start.
+fn loops(holes: &[usize], count: usize) -> Vec<Range<usize>> {
+    let starts = [0].into_iter().chain(holes.iter().copied());
+    let ends = holes.iter().copied().chain([count]);
+    starts.zip(ends).map(|(start, end)| start..end).collect()
 }
 
 fn length_of(stroke: &[Vec3]) -> f32 {
@@ -584,6 +624,8 @@ pub struct PosedPlate {
     pub turn: Quat,
     /// The outline in the plate's own frame, seen from outside, or a rod's path.
     pub path: Vec<Vec3>,
+    /// Where each hole starts in the path.
+    pub holes: Vec<usize>,
     pub is_rod: bool,
     /// How the sheet curves: its height is half of `x * x`, `x * y` and half of
     /// `y * y`, times these.
@@ -617,10 +659,8 @@ impl PosedPlate {
         let q = self.inside(p);
         let mut nearest = Vec3::INFINITY;
         let mut within = false;
-        let n = self.path.len();
-        let edges = if self.is_rod { n - 1 } else { n };
-        for i in 0..edges {
-            let (a, b) = (self.path[i], self.path[(i + 1) % n]);
+        for (i, next) in self.links() {
+            let (a, b) = (self.path[i], self.path[next]);
             let (along, mut from) = (b - a, q - a);
             if !self.is_rod {
                 from.z = 0.0;
@@ -641,6 +681,21 @@ impl PosedPlate {
             nearest.z = q.z - domed(self.dome, q - nearest);
         }
         nearest.length() - self.thickness
+    }
+
+    /// The points of the [`path`](Self::path) that are joined, around the rim and every
+    /// hole.
+    pub fn links(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let count = self.path.len();
+        let ends = self.holes.iter().copied().chain([count]);
+        let mut starts = [0].into_iter().chain(self.holes.iter().copied()).zip(ends);
+        let (mut start, mut end) = starts.next().unwrap_or_default();
+        (0..count - usize::from(self.is_rod)).map(move |i| {
+            if i == end {
+                (start, end) = starts.next().unwrap_or((i, count));
+            }
+            (i, if i + 1 == end { start } else { i + 1 })
+        })
     }
 
     /// A lower bound on [`distance`](Self::distance) that costs next to nothing.

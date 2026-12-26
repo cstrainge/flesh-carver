@@ -1072,3 +1072,40 @@ fn a_fused_limb_is_fused_on_the_other_side_too() {
     document.release();
     assert!(!document.text().contains("fuse"));
 }
+
+#[test]
+fn a_plate_keeps_its_holes_in_the_file() {
+    let text = "creature beast { anatomy {
+        bone body {
+            points = [(0, 0, 0), (0, 0.4, 0)]
+            radius = 0.1
+        }
+        plate shell {
+            parent = body.points[0.5]
+            outline = [(-0.05, -0.05, 0.08), (0.05, -0.05, 0.08), (0.05, 0.05, 0.08), (-0.05, 0.05, 0.08)]
+        }
+    } }";
+    let (mut beast, path) = open("holes", &[("beast.flesh", text)]);
+    let plate = |document: &Document| document.build().armature.unwrap().plates()[0].clone();
+    let mut shell = plate(&beast);
+    let hole: Vec<_> = shell.outline.iter().map(|p| *p * 0.4).collect();
+    shell.outline.extend(hole);
+    shell.holes = vec![4];
+    assert!(beast.set_plate(&shell));
+    beast.release();
+    beast.save().unwrap();
+    let again = Document::open(&path).unwrap();
+    assert_eq!(plate(&again).holes, [4]);
+    assert_eq!(plate(&again).outline.len(), 8);
+
+    // Two corners go around nothing.
+    let bad = again.text().replace("[4]", "[6]");
+    let (beast, _) = open("bad-holes", &[("beast.flesh", &bad)]);
+    let body = beast.build();
+    assert!(body.armature.unwrap().plates().is_empty());
+    assert!(
+        body.notices[0].to_string().contains("every hole"),
+        "{}",
+        body.notices[0]
+    );
+}

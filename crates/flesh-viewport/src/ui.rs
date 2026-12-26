@@ -788,7 +788,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             );
         }
         Tool::Select if !desk.dials.is_empty() => {
-            let hint = "Double-click a dot for a sharp corner.";
+            let hint = "Double-click a plate for a hole, or a dot for a sharp corner.";
             ui.label(RichText::new(hint).color(DIM));
             skin_choice(ui, desk, actions);
             copy_button(ui, desk, actions);

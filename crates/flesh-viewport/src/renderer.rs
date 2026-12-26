@@ -252,8 +252,12 @@ impl PlateBuffers {
                 dome: plate.dome,
                 is_rod: plate.is_rod.into(),
             });
+            let start = corners.len();
             let points = plate.path.iter();
             corners.extend(points.map(|p| <[f32; 4]>::from(p.extend(0.0))));
+            for (i, next) in plate.links() {
+                corners[start + i][3] = next as f32;
+            }
         }
         // Buffers cannot be empty. The shader takes a single corner for no plates.
         if plates.is_empty() {
