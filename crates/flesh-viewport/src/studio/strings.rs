@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use flesh_creature::{Document, SaveError};
+use flesh_creature::{Called, Document, SaveError};
 use flesh_kernel::{Beat, Plate, PosedPlate, Shift, Tie, Vec3};
 
 use super::{Body, Change, Studio};
@@ -424,14 +424,21 @@ impl Studio {
     /// creature's file inherits it.
     pub fn string_delete(&mut self, name: &str) -> Result<bool, SaveError> {
         let before = self.body();
-        if let Some(document) = &mut self.document
-            && !document.delete_tie(name)
-        {
-            document.cancel();
-            return Ok(false);
+        let twin = self.other_string(name);
+        if let Some(document) = &mut self.document {
+            if !document.delete_tie(name) {
+                document.cancel();
+                return Ok(false);
+            }
+            if let Some(twin) = &twin {
+                document.also(|document| document.delete_tie(twin));
+            }
         }
         if !self.armature.remove_tie(name) {
             return Ok(false);
+        }
+        if let Some(twin) = &twin {
+            self.armature.remove_tie(twin);
         }
         self.repose();
         self.finish_strings(before).map(|()| true)
@@ -680,7 +687,7 @@ impl Studio {
                     ..plate.clone()
                 };
                 let plates: Vec<_> = plates.map(loose).collect();
-                self.set_plates(&plates);
+                self.set_plates(plates);
             }
         }
     }
@@ -708,9 +715,13 @@ impl Studio {
 
     /// Brings the body up to date with a changed string.
     fn set_tie(&mut self, tie: &Tie) {
+        let twin = self.retied(tie);
         if let Some(document) = &mut self.document {
             if !document.set_tie(tie) {
                 return;
+            }
+            if let Some(twin) = twin {
+                document.also(|document| document.set_tie(&twin));
             }
             self.reload();
         } else if let Some(old) = self.armature.tie_mut(&tie.name) {
@@ -750,10 +761,14 @@ impl Studio {
             every: NEW_PACE,
             nerves: 0.0,
         });
+        let (tied, called, twin) = self.tie_and_twin(tie);
+        tie = tied;
         if let Some(document) = &mut self.document {
-            let armature = document
-                .add_tie(&tie, beat.as_ref())
-                .and_then(|_| document.build().armature);
+            let added = document.add_tie(&tie, beat.as_ref(), called);
+            if let (Some(name), Some(twin)) = (&added, twin) {
+                document.also(|document| document.add_tie(&twin, None, Called::TwinOf(name)));
+            }
+            let armature = added.and_then(|_| document.build().armature);
             let Some(armature) = armature else {
                 document.cancel();
                 return false;

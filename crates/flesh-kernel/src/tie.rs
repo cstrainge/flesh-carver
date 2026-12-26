@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
-use crate::{Armature, ArmatureError, Beat, JointId, Pose};
+use crate::{Armature, ArmatureError, Beat, JointId, Pose, twin_name};
 
 /// Less movement than this, in radians, is too little to teach a string with.
 const NOTICEABLE: f32 = 0.12;
@@ -41,6 +41,22 @@ impl Tie {
     pub const MOST: f32 = 1.5;
     /// The slowest that a beat can crawl from plate to plate, in seconds.
     pub const SLOWEST_RIPPLE: f32 = 0.6;
+
+    /// How many plates hear a beat before this one. Those on both sides of the body
+    /// hear it together.
+    fn step(&self, plate: &str) -> usize {
+        let twin = twin_name(plate);
+        let is_it = |to: &str| to == plate || Some(to) == twin.as_deref();
+        let before = self.to.iter().take_while(|to| !is_it(to));
+        let mut seen: Vec<&str> = Vec::new();
+        for to in before {
+            let twin = twin_name(to);
+            if !seen.contains(&&**to) && !seen.iter().any(|name| Some(*name) == twin.as_deref()) {
+                seen.push(to);
+            }
+        }
+        seen.len()
+    }
 
     fn pulls(&self, plate: &str) -> bool {
         self.to.iter().any(|to| &**to == plate)
@@ -337,7 +353,7 @@ impl Armature {
                 let Some(beat) = self.beat(&tie.from) else {
                     return (Vec3::ZERO, Shift::default());
                 };
-                let step = tie.to.iter().position(|to| &**to == plate).unwrap_or(0);
+                let step = tie.step(plate);
                 let full = pose.rhythm.of(beat, step as f32 * tie.ripple);
                 let shift = Shift {
                     rise: HEAVE[usize::from(place.is_buried)] * full,

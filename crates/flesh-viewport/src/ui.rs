@@ -54,6 +54,9 @@ pub struct Desk<'a> {
     pub can_undo: bool,
     pub can_redo: bool,
     pub show_bones: bool,
+    pub is_mirrored: bool,
+    /// Whether the creature has two sides to work on.
+    pub can_mirror: bool,
     pub can_play: bool,
     pub is_playing: bool,
     pub is_posed: bool,
@@ -106,6 +109,7 @@ pub enum Action {
     Undo,
     Redo,
     ShowBones(bool),
+    Mirror(bool),
     ResetView,
     Play,
     Relax,
@@ -404,8 +408,40 @@ fn tool_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                         actions.push(Action::Pick(tool));
                     }
                 }
+                // Not one more tool to pick.
+                ui.scope(|ui| {
+                    ui.set_max_width(64.0);
+                    ui.separator();
+                });
+                mirror_switch(ui, desk, actions);
             });
         });
+}
+
+/// A switch and not a tool: it stays on whichever tool is in hand.
+fn mirror_switch(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    let icon = Icon {
+        lines: &[
+            &[[12.0, 2.0], [12.0, 6.0]],
+            &[[12.0, 10.0], [12.0, 14.0]],
+            &[[12.0, 18.0], [12.0, 22.0]],
+            &[[8.0, 5.0], [2.0, 19.0], [8.0, 19.0], [8.0, 5.0]],
+            &[[16.0, 5.0], [22.0, 19.0], [16.0, 19.0], [16.0, 5.0]],
+        ],
+        dots: &[],
+    };
+    let more = if !desk.can_mirror {
+        "The demo arm has only one side. Start a new monster to use this."
+    } else if desk.is_mirrored {
+        "What you do on one side happens on the other too. Turn it off to change just one \
+         side. (M)"
+    } else {
+        "Do the same on both sides of the body. (M)"
+    };
+    let button = tool_button(ui, "Mirror", &icon, desk.is_mirrored);
+    if button.on_hover_text(more).clicked() {
+        actions.push(Action::Mirror(!desk.is_mirrored));
+    }
 }
 
 fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::Response {
