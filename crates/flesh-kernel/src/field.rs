@@ -396,6 +396,14 @@ impl Field {
         }
     }
 
+    /// Distance to the skin as one whole, for a mesh. It lies over the plates that are
+    /// under it, and those that came through stick out of it without a wound. There are
+    /// no scars on it.
+    pub fn whole_skin(&self, p: Vec3) -> f32 {
+        let covered = self.plates.iter().filter(|plate| plate.peel <= 0.0);
+        self.coated(p, self.draped(p, covered))
+    }
+
     /// Distance to the body as it is without plates and detail.
     pub(crate) fn body(&self, p: Vec3) -> f32 {
         let nearest = self.groups().iter().fold(f32::INFINITY, |nearest, group| {
@@ -413,7 +421,10 @@ impl Field {
 
     /// Distance to the skin with the clay on it.
     fn skin(&self, p: Vec3) -> f32 {
-        let skin = self.bare_skin(p);
+        self.coated(p, self.bare_skin(p))
+    }
+
+    fn coated(&self, p: Vec3, skin: f32) -> f32 {
         match &self.coat {
             Some(coat) => skin - coat.height(p, skin),
             None => skin,
@@ -422,8 +433,12 @@ impl Field {
 
     /// Distance to the skin without clay, draped over the plates or torn open around them.
     pub fn bare_skin(&self, p: Vec3) -> f32 {
+        self.draped(p, self.plates.iter())
+    }
+
+    fn draped<'a>(&self, p: Vec3, plates: impl Iterator<Item = &'a PosedPlate>) -> f32 {
         let mut skin = self.body(p);
-        for plate in &self.plates {
+        for plate in plates {
             // Further away than this it neither lifts the skin nor shows through.
             let margin = plate.softness + plate.stray() - plate.peel;
             if plate.at_least(p) < skin + margin {

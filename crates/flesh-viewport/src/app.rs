@@ -51,6 +51,9 @@ const MESSAGE_SECONDS: u64 = 6;
 pub enum Picked {
     Open(PathBuf),
     SaveAs(PathBuf),
+    Export(PathBuf),
+    /// An export is done, or went wrong.
+    Exported(String),
     /// From the Dock, or by logging out.
     #[cfg(target_os = "macos")]
     Quit,
@@ -613,6 +616,7 @@ impl App {
             Action::Browse => self.browse(),
             Action::Save => self.save(),
             Action::SaveAs => self.ask_where_to_save(),
+            Action::Export => self.ask_where_to_export(),
             Action::Discard => self.go_on(),
             Action::KeepWorking => self.next = None,
             Action::Undo => self.undo(false),
@@ -838,6 +842,36 @@ impl App {
             self.path = Some(path);
         }
         self.finish_saving(saved);
+    }
+
+    fn ask_where_to_export(&mut self) {
+        let dialog = rfd::AsyncFileDialog::new()
+            .add_filter("FBX, with bones", &["fbx"])
+            .add_filter("OBJ, only the quads", &["obj"])
+            .set_file_name(format!("{}.fbx", self.name()));
+        let dialog = match &self.screen {
+            Some(screen) => dialog.set_parent(&*screen.window),
+            None => dialog,
+        };
+        self.wait_for(dialog.save_file(), Picked::Export);
+    }
+
+    /// Writes the creature for other tools. That takes a few seconds, so it happens on
+    /// the side.
+    fn export(&mut self, mut path: PathBuf) {
+        if path.extension().is_none() {
+            path.set_extension("fbx");
+        }
+        self.say("Turning flesh into quads...");
+        let (name, armature) = (self.name().to_owned(), self.studio.armature().clone());
+        let flesh = self.studio.resting_flesh();
+        let events = self.dialogs.clone();
+        std::thread::spawn(move || {
+            let told = crate::export::export(&name, &armature, &flesh, &path);
+            let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
+            // It fails if the window is gone, and then nobody needs the answer.
+            let _ = events.send_event(Picked::Exported(told));
+        });
     }
 
     fn finish_saving(&mut self, saved: Result<(), SaveError>) {
@@ -1558,7 +1592,7 @@ impl App {
             return;
         }
         match self.target_of_delete() {
-            None => self.say("Point at a joint, plate, string or scar to delete it."),
+            None => self.say("Point at a joint, plate, muscle, string or scar to delete it."),
             // The limb closes up. Cut takes off all that is beyond too.
             Some(Target::Joint(handle)) => {
                 if self.studio.dissolve(handle) {
@@ -2077,6 +2111,8 @@ impl ApplicationHandler<Picked> for App {
         match picked {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
+            Picked::Export(path) => self.export(path),
+            Picked::Exported(told) => self.say(told),
             #[cfg(target_os = "macos")]
             Picked::Quit => {
                 self.put_away(Next::Quit);

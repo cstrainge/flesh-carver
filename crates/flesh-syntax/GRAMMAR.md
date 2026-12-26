@@ -203,6 +203,9 @@ The specification's example leaves these open:
    into rolls. Past 0.5, which is the default, it also stops the bend.
 8. `loose` is how much a limb lags behind and whips when the body moves, from 0, which it
    is without this, to 1. A list makes some of its points looser than others.
+9. `front` is the way that the front of the limb faces, and so which way it is wide when
+   `aspect` is not 1. Without it that is `(0, 0, 1)`, straight ahead. The viewport writes
+   it when a limb slides to another side of the body.
 
 ## Muscles between bones
 

@@ -145,6 +145,8 @@ struct Spline<'a> {
     muscle: Vec<f64>,
     softness: f64,
     elasticity: f64,
+    /// Which way the front of its sections faces.
+    front: Vec3,
 }
 
 #[derive(Clone, Copy)]
@@ -768,6 +770,13 @@ impl<'a> Spline<'a> {
         let Some(elasticity) = number("elasticity", 0.0) else {
             return fail("needs a number for `elasticity`");
         };
+        let front = match properties.get("front") {
+            None => Some(Bone::default().front),
+            Some(value) => position(value).filter(|front| front.length() > 1e-3),
+        };
+        let Some(front) = front else {
+            return fail("needs its `front` written like `(0, 0, 1)`");
+        };
         let bones = positions.len() - 1;
         let muscle = match properties.get("muscle") {
             // Curves have no single bone for a muscle to lie on.
@@ -810,6 +819,7 @@ impl<'a> Spline<'a> {
             muscle,
             softness: softness.max(0.0),
             elasticity: elasticity.max(0.0),
+            front: front.normalize(),
         })
     }
 
@@ -1011,6 +1021,7 @@ fn grow<'a>(
         let at = offset + first.position;
         let section = section(&first);
         let bone = Bone {
+            front: spline.front,
             sections: [section; 2],
             elasticity: spline.elasticity as f32,
             ..Bone::default()
@@ -1063,11 +1074,11 @@ fn extend(
     for (name, point) in joints {
         let sections = [section(&previous), section(&point)];
         let bone = Bone {
+            front: spline.front,
             sections,
             // The steps of a curve are too short to level off at each.
             is_level: spline.kind == "bone" && sections != [CrossSection::ROUND; 2],
             elasticity: spline.elasticity as f32,
-            ..Bone::default()
         };
         let at = offset + point.position;
         parent = armature.grow(parent, name.clone(), joint(&point, at, spline), bone);
