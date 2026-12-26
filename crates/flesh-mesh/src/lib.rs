@@ -15,6 +15,10 @@
 //! On a mirrored creature only one side is made, and the other copies it (`twins`). Plates
 //! need none of this, because their shape is known: `sheet` lays their quads like tiles.
 //!
+//! `unwrap` cuts the skin into islands along lines that hardly show, `flatten` lays them flat
+//! with as little stretching as it can, and `pack` puts them next to each other in a square
+//! for textures. All versions share that layout, so one set of textures fits them all.
+//!
 //! `bends` then finds what bones alone get wrong when a joint bends, and keeps it as shapes
 //! that other tools add.
 mod bends;
@@ -22,14 +26,17 @@ mod bits;
 mod cage;
 mod dense;
 mod fbx;
+mod flatten;
 mod flow;
 mod iron;
 mod limbs;
 mod model;
 mod obj;
+mod pack;
 mod sheet;
 mod surface;
 mod twins;
+mod unwrap;
 
 pub use bends::Bend;
 pub use cage::{Density, Mesh, MeshError, mesh};

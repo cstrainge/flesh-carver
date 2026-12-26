@@ -44,6 +44,10 @@ const LINE: f32 = 0.5;
 const SPACING: f32 = 0.15;
 /// How far from the skin [`Brush::Edge`] works, in widths.
 const KEEN: f32 = 0.2;
+/// Limbs up to this thick, in widths of the brush, are spared when it only crosses them.
+const THIN: f32 = 0.6;
+/// How far around those the brush fades out, in widths.
+const SPARED: f32 = 0.15;
 /// How many dabs of [`Brush::Edge`] go into where the edge is.
 const STEADY: usize = 5;
 /// What the dabs of a stroke that reach one point add up to.
@@ -211,6 +215,8 @@ pub struct Clay {
     /// The strokes that are in it, each with what it replaced, if that is still known.
     strokes: Vec<(Vec<Scar>, Option<Patch>)>,
     patch: Patch,
+    /// Thin limbs that the dab in hand leaves alone.
+    spared: Vec<TaperedCapsule>,
     /// Where the skin folds, for the stroke in hand and a brush of this width.
     folds: Option<(f32, Folds)>,
 }
@@ -339,6 +345,7 @@ impl Clay {
             slope: 0.0,
             strokes: Vec::new(),
             patch: Patch::default(),
+            spared: Vec::new(),
             folds: None,
         }
     }
@@ -605,16 +612,23 @@ impl Clay {
             return;
         }
         let place = |anchors: &Vec<Anchor>| self.mold.place(anchors);
-        let points: Vec<_> = scar.points().iter().map(place).collect();
+        let mut points: Vec<_> = scar.points().iter().map(place).collect();
         if brush == Brush::Move {
             if let [Some(from), Some(to)] = points[..] {
                 self.pull(width, from, to);
             }
             return;
         }
+        let spared = self.spared_by(scar, &points);
+        for (i, (_, is_on_one)) in spared.iter().enumerate() {
+            if *is_on_one {
+                points[i] = None;
+            }
+        }
         let near = |i: usize| points.get(i).copied().flatten();
         if brush == Brush::Edge {
-            self.sharpen(&points, which, width, strength);
+            self.sharpen(&points, which, width, strength, &spared);
+            self.spared.clear();
             return;
         }
         let spots = which.filter_map(|i| {
@@ -628,10 +642,12 @@ impl Clay {
             } else {
                 0.0
             };
-            Some((Spot { at, out, along }, i as f32 * SPACING, gape))
+            Some((i, Spot { at, out, along }, gape))
         });
         let dabs: Vec<_> = spots.collect();
-        for (spot, run, gape) in dabs {
+        for (i, spot, gape) in dabs {
+            self.spare(&spared[i].0);
+            let run = i as f32 * SPACING;
             let flanks = [(spot.at, spot.out); 2];
             self.dab(Dab {
                 brush,
@@ -644,10 +660,78 @@ impl Clay {
                 flanks,
             });
         }
+        self.spared.clear();
+    }
+
+    /// For each point of a stroke, the parts that the brush has to spare there, and whether
+    /// the point itself is on one of them. Those are thin, and the stroke only crosses them:
+    /// it did not begin on them, and never ran along them. It goes by the points before
+    /// that one alone, so it is the same while the stroke is drawn as afterwards.
+    fn spared_by(&self, scar: &Scar, points: &[Option<Vec3>]) -> Vec<(Vec<usize>, bool)> {
+        let Some(body) = self.mold.body() else {
+            return vec![(Vec::new(), false); points.len()];
+        };
+        let parts = body.parts();
+        let is_thin = |i: usize| {
+            let [a, b] = parts[i].rest.radii();
+            // The bones of a fin are part of its skin.
+            let mut webs = body.webs().iter();
+            let has_web = webs.any(|web| web.bones.contains(&i));
+            !parts[i].is_muscle && a.max(b) < THIN * scar.width() && !has_web
+        };
+        let mut thin: Vec<usize> = (0..parts.len()).filter(|i| is_thin(*i)).collect();
+        let runs_along = |i: usize, along: Vec3, least: f32| {
+            let [_, axis, _] = parts[i].rest.frame();
+            axis.dot(along).abs() > least
+        };
+        // The limb that the last points were on, and where they got to it.
+        let mut run: Option<(usize, Vec3)> = None;
+        let spared = scar.points().iter().enumerate().map(|(i, anchors)| {
+            let most = anchors.iter().max_by(|a, b| a.weight.total_cmp(&b.weight));
+            let holder = most.and_then(|most| parts.iter().position(|part| part.name == most.bone));
+            let (Some(holder), false) = (holder, thin.is_empty()) else {
+                return (Vec::new(), false);
+            };
+            let is_first = run.is_none();
+            let here = points[i].unwrap_or_default();
+            let start = run
+                .filter(|(on, _)| *on == holder)
+                .map_or(here, |run| run.1);
+            run = Some((holder, start));
+            let [a, b] = parts[holder].rest.radii();
+            // Shorter than that it may just as well go across.
+            let is_long = here.distance(start) > 2.0 * a.max(b);
+            let along = (here - start).normalize_or_zero();
+            let is_along = is_long && runs_along(holder, along, 0.8);
+            if is_first || !thin.contains(&holder) || is_along {
+                // What carries on from there is worked on too.
+                thin.retain(|other| {
+                    let carries_on = scar::touches(&parts[*other].rest, &parts[holder].rest)
+                        && runs_along(*other, along, 0.6);
+                    *other != holder && !carries_on
+                });
+            }
+            (thin.clone(), thin.contains(&holder))
+        });
+        spared.collect()
+    }
+
+    /// Leaves these parts alone from now on.
+    fn spare(&mut self, parts: &[usize]) {
+        let body = self.mold.body();
+        let parts = parts.iter().filter_map(|i| Some(body?.parts()[*i].rest));
+        self.spared = parts.collect();
     }
 
     /// Does the dabs of [`Brush::Edge`] at some of the points of a stroke.
-    fn sharpen(&mut self, points: &[Option<Vec3>], which: Range<usize>, width: f32, strength: f32) {
+    fn sharpen(
+        &mut self,
+        points: &[Option<Vec3>],
+        which: Range<usize>,
+        width: f32,
+        strength: f32,
+        spared: &[(Vec<usize>, bool)],
+    ) {
         let near = |i: usize| points.get(i).copied().flatten();
         let along = |i: usize| {
             let p = near(i)?;
@@ -692,6 +776,7 @@ impl Clay {
             if flanks[0].1.dot(across) >= 0.0 || flanks[1].1.dot(across) <= 0.0 {
                 continue;
             }
+            self.spare(&spared[i].0);
             self.dab(Dab {
                 brush: Brush::Edge,
                 spot,
@@ -959,6 +1044,11 @@ impl Clay {
         let voxel = self.step(fine);
         let first = ((corner - self.low) / voxel).round().as_ivec3().to_array();
         let reach = (dab.blur() / voxel).ceil() as i32;
+        let is_near = |limb: &&TaperedCapsule| {
+            let (center, radius) = limb.bounding_sphere();
+            center.distance(at) < radius + (1.0 + SPARED) * width
+        };
+        let spared: Vec<_> = self.spared.iter().filter(is_near).collect();
         let mut new: Option<Box<Page>> = None;
         for (i, &before) in old.iter().enumerate() {
             let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
@@ -1075,6 +1165,13 @@ impl Clay {
                         base - self.rough_base(source) + self.sample(source, false, false)
                     }
                 }
+            };
+            let after = if spared.is_empty() || after == before {
+                after
+            } else {
+                let away = spared.iter().map(|limb| limb.distance(q).value);
+                let away = away.fold(f32::INFINITY, f32::min) / (SPARED * width);
+                before + (after - before) * (1.0 - fade(away.max(0.0)))
             };
             if after != before {
                 new.get_or_insert_with(|| Box::new(*old))[i] = after;

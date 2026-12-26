@@ -111,6 +111,7 @@ creature, and any part of it will do: you do not have to hit a joint.
   brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds. A stroke stays on the plate or the skin where it began.
+  Brushes work around thin spines, unless you start on one or stroke along it.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
   crossed out before you click.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
@@ -242,8 +243,9 @@ Plates that came through the skin, eyeballs and teeth are pieces of their own, a
 a mouth gets a jaw bone. For every joint that
 folds there are two shapes, such as `elbow_bend` and `elbow_back`, which bunch up its muscles
 and roll its flesh. Fade one in as far as the joint is bent. A clip in the file bends one
-joint after the other and does just that, so press play in Blender to see it. Scars, UVs and
-textures are not exported yet. How it works is in
+joint after the other and does just that, so press play in Blender to see it. All skin is laid
+out flat for textures, with seams where they show least, and so are the plates, eyes and teeth.
+All versions share that layout. Scars and textures are not exported yet. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)

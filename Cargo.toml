@@ -8,3 +8,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/cstrainge/flesh-carver"
 publish = false
+
+# Making a mesh takes minutes without this.
+[profile.dev.package.flesh-mesh]
+opt-level = 2
