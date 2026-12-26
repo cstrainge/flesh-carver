@@ -148,6 +148,39 @@ pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> 
     Ok(meshes.unwrap_or_default())
 }
 
+/// How hard to look for a cage.
+#[derive(Clone, Copy)]
+struct Effort {
+    /// How large the triangles of the dense mesh are, relative to the thinnest limb.
+    cell: f32,
+    /// How many of them fit in the creature at the most.
+    most: f32,
+    /// How long the edges are, relative to what was asked for.
+    edge: f32,
+}
+
+/// Most creatures need no more than the first. Fingers side by side grow together if the
+/// triangles are too large, and need more quads to come apart.
+const EFFORTS: [Effort; 3] = [
+    Effort {
+        cell: 0.45,
+        most: 260.0,
+        edge: 1.0,
+    },
+    Effort {
+        cell: 0.25,
+        most: 400.0,
+        edge: 0.8,
+    },
+    Effort {
+        cell: 0.25,
+        most: 400.0,
+        edge: 0.64,
+    },
+];
+/// The part of all quads that may be folded over.
+const FOLDED: f32 = 0.015;
+
 /// The meshes of a creature whose cage is that of a smoother `surface`. `None` if one of its
 /// mouths does not fit in.
 fn grow(
@@ -155,109 +188,31 @@ fn grow(
     whole: Surface,
     density: Density,
 ) -> Result<Option<Vec<Mesh>>, MeshError> {
-    let thinnest = surface.thinnest();
-    let (_, size) = surface.bounds();
-    let cell = (0.45 * thinnest).clamp(size / 260.0, size / 60.0);
-    let mut cage = Mesh::default();
-    let mut pins = Vec::new();
-    let shells = |surface: Surface| {
-        let shells = Dense::new(surface.thickened(1.2 * cell), cell).shells();
-        let handles: i64 = shells.iter().map(Dense::handles).sum();
-        (handles, shells)
-    };
-    let (mut handles, mut found) = shells(surface);
-    // Flesh grew together where it only touches, which makes a cup's handle of it. The small
-    // hole in it is closed.
-    for swell in [0.8, 1.6] {
-        if handles == 0 {
-            break;
-        }
-        let (fewer, better) = shells(surface.swollen(swell * cell));
-        if fewer < handles {
-            (handles, found) = (fewer, better);
-        }
-    }
-    for (which, mut dense) in found.into_iter().enumerate() {
-        let mut tips = tips(surface, &mut dense, cell);
-        let mut attempt = 0;
-        let mut dropped: Vec<u32> = Vec::new();
-        let mut kept: Vec<u32> = Vec::new();
-        let mut given_up: Vec<u32> = Vec::new();
-        let shell = loop {
-            attempt += 1;
-            let flow = Flow::new(&dense, &tips);
-            let shell = match Weaver::weave(&flow, surface, density.edge, cell, &kept) {
-                Ok(shell) => shell,
-                Err(Trouble::Short(short)) => {
-                    tips.retain(|tip| !short.contains(tip));
-                    // Two teeth side by side may be all that marks the end of a head. One
-                    // tip between them does as well.
-                    let place = |tip: u32| dense.points[tip as usize];
-                    let pairs = short.iter().filter(|tip| dense.twin(**tip) > **tip);
-                    let between = pairs.filter_map(|tip| {
-                        let p = place(*tip);
-                        let near = |i: &u32| place(*i).distance(p);
-                        let middle = (0..dense.points.len() as u32)
-                            .filter(|i| dense.twin(*i) == *i)
-                            .min_by(|a, b| near(a).total_cmp(&near(b)))?;
-                        let is_marked = tips.iter().any(|tip| near(tip) < 3.0 * density.edge);
-                        (near(&middle) < density.edge && !is_marked).then_some(middle)
-                    });
-                    let between: Vec<u32> = between.collect();
-                    tips.extend(between);
-                    dropped.extend(short);
-                    continue;
-                }
-                Err(Trouble::Crowded(point)) => {
-                    let place = dense.points[point as usize];
-                    let away = |tip: &u32| dense.points[*tip as usize].distance_squared(place);
-                    let others = tips.iter().skip(1).copied();
-                    let nearest = others.min_by(|a, b| away(a).total_cmp(&away(b)));
-                    let Some(nearest) = nearest.filter(|_| tips.len() > 2) else {
-                        if which > 0 {
-                            break Mesh::default();
-                        }
-                        return Err(MeshError("too many limbs start in one place".into()));
-                    };
-                    let gone = [nearest, dense.twin(nearest)];
-                    tips.retain(|tip| !gone.contains(tip));
-                    given_up.extend(gone);
-                    continue;
-                }
-                // Whatever small thing it is, the creature is better off with the rest.
-                Err(Trouble::Other(_)) if which > 0 => break Mesh::default(),
-                Err(Trouble::Other(why)) => return Err(MeshError(why)),
-            };
-            // Nothing pulls the loops into a horn that is no bone, so it has to be found.
-            let (missed, away) = shell.farthest(&dense);
-            let is_hopeless = tips.contains(&missed) || given_up.contains(&missed);
-            if away < MISSED * density.edge || attempt > 40 || is_hopeless {
-                break shell;
-            }
-            let twin = dense.twin(missed);
-            tips.push(missed);
-            if twin != missed {
-                tips.push(twin);
-            }
-            // Something was too short next to others that are gone now too.
-            if dropped.contains(&missed) {
-                kept.extend([missed, twin]);
+    let mut best: Option<(f32, Mesh, Vec<Vec3>)> = None;
+    let mut trouble = None;
+    for effort in EFFORTS {
+        let (cage, pins) = match cage(surface, density.edge * effort.edge, effort) {
+            Ok(found) => found,
+            Err(why) => {
+                trouble.get_or_insert(why);
+                continue;
             }
         };
-        pins.extend(tips.iter().map(|tip| dense.points[*tip as usize]));
-        let mut shell = shell;
-        if let (true, Some(middle)) = (dense.is_one_of_two, surface.middle()) {
-            let there = |tip: &u32| across(middle, dense.points[*tip as usize]);
-            pins.extend(tips.iter().map(there));
-            let count = shell.points.len() as u32;
-            shell.append(&shell.mirrored(middle));
-            shell.twin = (count..2 * count).chain(0..count).collect();
+        // Some folds only show once it is cut.
+        let mut finer = cage.cut();
+        ease(surface, &mut finer, &pins, 10);
+        iron(surface, &mut finer, &pins);
+        let folded = finer.folded(surface) as f32 / finer.quads.len().max(1) as f32;
+        if best.as_ref().is_none_or(|(least, ..)| folded < *least) {
+            best = Some((folded, cage, pins));
         }
-        cage.append(&shell);
+        if folded <= FOLDED {
+            break;
+        }
     }
-    cage.middle = surface.middle().unwrap_or(0.0);
-    ease(surface, &mut cage, &[], 12);
-    iron(surface, &mut cage, &[]);
+    let Some((_, mut cage, pins)) = best else {
+        return Err(trouble.unwrap_or_else(|| MeshError("there is nothing".into())));
+    };
     let needs_mouths = surface.is_filled();
     let surface = whole;
     if needs_mouths {
@@ -295,6 +250,114 @@ fn grow(
         iron(surface, mesh, &pins);
     }
     Ok(Some(meshes))
+}
+
+/// The coarsest quads of a creature without eyes and mouths, and where its limbs end.
+fn cage(surface: Surface, edge: f32, effort: Effort) -> Result<(Mesh, Vec<Vec3>), MeshError> {
+    let thinnest = surface.thinnest();
+    let (_, size) = surface.bounds();
+    let cell = (effort.cell * thinnest).clamp(size / effort.most, size / 60.0);
+    let mut cage = Mesh::default();
+    let mut pins = Vec::new();
+    let shells = |surface: Surface| {
+        let shells = Dense::new(surface.thickened(1.2 * cell), cell).shells();
+        let handles: i64 = shells.iter().map(Dense::handles).sum();
+        (handles, shells)
+    };
+    let (mut handles, mut found) = shells(surface);
+    // Flesh grew together where it only touches, which makes a cup's handle of it. The small
+    // hole in it is closed.
+    for swell in [0.8, 1.6] {
+        if handles == 0 {
+            break;
+        }
+        let (fewer, better) = shells(surface.swollen(swell * cell));
+        if fewer < handles {
+            (handles, found) = (fewer, better);
+        }
+    }
+    for (which, mut dense) in found.into_iter().enumerate() {
+        let mut tips = tips(surface, &mut dense, cell);
+        let mut attempt = 0;
+        let mut dropped: Vec<u32> = Vec::new();
+        let mut kept: Vec<u32> = Vec::new();
+        let mut given_up: Vec<u32> = Vec::new();
+        let shell = loop {
+            attempt += 1;
+            let flow = Flow::new(&dense, &tips);
+            let shell = match Weaver::weave(&flow, surface, edge, cell, &kept) {
+                Ok(shell) => shell,
+                Err(Trouble::Short(short)) => {
+                    tips.retain(|tip| !short.contains(tip));
+                    // Two teeth side by side may be all that marks the end of a head. One
+                    // tip between them does as well.
+                    let place = |tip: u32| dense.points[tip as usize];
+                    let pairs = short.iter().filter(|tip| dense.twin(**tip) > **tip);
+                    let between = pairs.filter_map(|tip| {
+                        let p = place(*tip);
+                        let near = |i: &u32| place(*i).distance(p);
+                        let middle = (0..dense.points.len() as u32)
+                            .filter(|i| dense.twin(*i) == *i)
+                            .min_by(|a, b| near(a).total_cmp(&near(b)))?;
+                        let is_marked = tips.iter().any(|tip| near(tip) < 3.0 * edge);
+                        (near(&middle) < edge && !is_marked).then_some(middle)
+                    });
+                    let between: Vec<u32> = between.collect();
+                    tips.extend(between);
+                    dropped.extend(short);
+                    continue;
+                }
+                Err(Trouble::Crowded(point)) => {
+                    let place = dense.points[point as usize];
+                    let away = |tip: &u32| dense.points[*tip as usize].distance_squared(place);
+                    let others = tips.iter().skip(1).copied();
+                    let nearest = others.min_by(|a, b| away(a).total_cmp(&away(b)));
+                    let Some(nearest) = nearest.filter(|_| tips.len() > 2) else {
+                        if which > 0 {
+                            break Mesh::default();
+                        }
+                        return Err(MeshError("too many limbs start in one place".into()));
+                    };
+                    let gone = [nearest, dense.twin(nearest)];
+                    tips.retain(|tip| !gone.contains(tip));
+                    given_up.extend(gone);
+                    continue;
+                }
+                // Whatever small thing it is, the creature is better off with the rest.
+                Err(Trouble::Other(_)) if which > 0 => break Mesh::default(),
+                Err(Trouble::Other(why)) => return Err(MeshError(why)),
+            };
+            // Nothing pulls the loops into a horn that is no bone, so it has to be found.
+            let (missed, away) = shell.farthest(&dense);
+            let is_hopeless = tips.contains(&missed) || given_up.contains(&missed);
+            if away < MISSED * edge || attempt > 40 || is_hopeless {
+                break shell;
+            }
+            let twin = dense.twin(missed);
+            tips.push(missed);
+            if twin != missed {
+                tips.push(twin);
+            }
+            // Something was too short next to others that are gone now too.
+            if dropped.contains(&missed) {
+                kept.extend([missed, twin]);
+            }
+        };
+        pins.extend(tips.iter().map(|tip| dense.points[*tip as usize]));
+        let mut shell = shell;
+        if let (true, Some(middle)) = (dense.is_one_of_two, surface.middle()) {
+            let there = |tip: &u32| across(middle, dense.points[*tip as usize]);
+            pins.extend(tips.iter().map(there));
+            let count = shell.points.len() as u32;
+            shell.append(&shell.mirrored(middle));
+            shell.twin = (count..2 * count).chain(0..count).collect();
+        }
+        cage.append(&shell);
+    }
+    cage.middle = surface.middle().unwrap_or(0.0);
+    ease(surface, &mut cage, &[], 12);
+    iron(surface, &mut cage, &[]);
+    Ok((cage, pins))
 }
 
 /// Where a point on a bare plate comes out of what was sculpted over it.
@@ -1291,6 +1354,16 @@ impl Mesh {
                 self.points[i] = across(self.middle, self.points[twin]);
             }
         }
+    }
+
+    /// How many quads face away from what is out there.
+    fn folded(&self, surface: Surface) -> usize {
+        let is_folded = |quad: &&[u32; 4]| {
+            let [a, b, c, d] = quad.map(|i| self.points[i as usize]);
+            let out = surface.gradient(0.25 * (a + b + c + d));
+            (c - a).cross(d - b).normalize_or_zero().dot(out) < 0.2
+        };
+        self.quads.par_iter().filter(is_folded).count()
     }
 
     pub(crate) fn append(&mut self, other: &Self) {

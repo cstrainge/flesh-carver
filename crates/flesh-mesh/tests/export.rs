@@ -646,3 +646,74 @@ fn fins_have_straight_rows_and_palms_are_flesh() {
         }
     }
 }
+
+/// Two arms that end in hands with short, thick fingers, side by side.
+#[test]
+fn a_hand_keeps_all_its_fingers() {
+    let joint = |p, radius, soft| Joint::new(p, radius, soft);
+    let mut arm = Armature::new("body", joint(Vec3::ZERO, 0.15, 0.08));
+    let mut tips = Vec::new();
+    for (side, x) in [("left", 1.0), ("right", -1.0)] {
+        let at = |p: [f32; 2]| Vec3::new(x * p[0], p[1], 0.0);
+        let mut wrist = Armature::ROOT;
+        let forearm = [
+            ([0.075, 0.0], 0.075),
+            ([0.25, 0.0], 0.0638),
+            ([0.45, 0.03], 0.0542),
+        ];
+        for (i, (p, radius)) in forearm.into_iter().enumerate() {
+            let name = format!("arm_{side}.{i}");
+            wrist = arm.grow(wrist, name, joint(at(p), radius, 0.045), Bone::default());
+        }
+        let fingers = [
+            ([-0.0053, -0.0315], [0.0901, -0.0887]),
+            ([-0.0026, -0.0158], [0.1213, -0.0614]),
+            ([0.0, 0.0], [0.1371, -0.0229]),
+            ([0.0026, 0.0158], [0.1347, 0.0187]),
+            ([0.0053, 0.0315], [0.0605, 0.0895]),
+        ];
+        for (finger, (from, to)) in fingers.into_iter().enumerate() {
+            let [from, to] = [from, to].map(|[x, y]| at([0.45 + x, 0.03 + y]));
+            let mut last = wrist;
+            for i in 0..4 {
+                let p = from.lerp(to, i as f32 / 3.0);
+                let bone = joint(p, 0.016 - 0.0016 * i as f32, 0.0112);
+                let name = format!("finger{finger}_{side}.{i}");
+                last = arm.grow(last, name, bone, Bone::default());
+            }
+            tips.push(to + (to - from).normalize() * 0.0112);
+        }
+        let hook = |finger: usize, i: usize, along| Hook {
+            home: format!("finger{finger}_{side}.{i}").into(),
+            along,
+        };
+        for first in 0..4 {
+            arm.add_web(Web {
+                name: format!("palm{first}_{side}").into(),
+                sides: [first, first + 1]
+                    .map(|finger| [hook(finger, 1, 0.0), hook(finger, 2, 0.26)]),
+                thickness: 0.0128,
+                hollow: 0.15,
+            });
+        }
+    }
+    let field = arm.compile().unwrap().with_shortcuts();
+    let density = Density {
+        edge: 0.055 * field.bounding_sphere().1,
+        cuts: 1,
+    };
+    let meshes = flesh_mesh::mesh(Surface::skin(&field), density).unwrap();
+    let mesh = &meshes[1];
+    for tip in tips {
+        let near = mesh.points.iter().map(|p| p.distance(tip));
+        let near = near.fold(f32::INFINITY, f32::min);
+        assert!(near < 0.004, "{near} from the finger at {tip}");
+    }
+    let is_folded = |quad: &&[u32; 4]| {
+        let [a, b, c, d] = quad.map(|i| mesh.points[i as usize]);
+        let out = field.normal_at_rest(0.25 * (a + b + c + d));
+        (c - a).cross(d - b).dot(out) <= 0.0
+    };
+    let folded = mesh.quads.iter().filter(is_folded).count();
+    assert!(folded * 200 < mesh.quads.len(), "{folded} folded quads");
+}
