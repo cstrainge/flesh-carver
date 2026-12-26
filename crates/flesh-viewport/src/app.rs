@@ -317,6 +317,8 @@ impl App {
         });
         Desk {
             hearts: beats.collect(),
+            draws_ribs: self.studio.draws_ribs(),
+            sketch: self.studio.plate_edge().iter().map(pixels).collect(),
             strings: strings.collect(),
             tool: self.tool,
             name: self.name(),
@@ -396,6 +398,7 @@ impl App {
             }
             Action::LimbFollows(follows) => self.limb_follows = follows,
             Action::Brush(width) => self.studio.set_brush(width),
+            Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
             Action::Dial(index, value) => {
                 match self.tool {
                     Tool::String => self.studio.set_string_dial(index, value),

@@ -127,8 +127,8 @@ impl Tool {
             },
             Self::Plate => Card {
                 label: "Plate",
-                hint: "Draw a loop on the skin for a plate of bone, or a line for a rib. Then \
-                       drag it down to push it under the skin, or up to pull it out.",
+                hint: "Draw a shape on the skin, and it fills in with bone. Then drag it down \
+                       to push it under the skin, or up to pull it out.",
                 icon: Icon {
                     lines: &[
                         &[

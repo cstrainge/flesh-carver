@@ -30,8 +30,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   on the way to leave a joint there and keep pulling.
 - **Muscle** bulks up a limb. Drag it outward for more and inward for less. Closing the
   joint beyond makes it bunch up.
-- **Plate** puts something hard in the body. Draw a loop for a plate of bone, or a line
-  for a rib. Then drag it down and it goes under the skin, which closes over it. Drag it
+- **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
+  the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag it down and it goes under the skin, which closes over it. Drag it
   up and it tears back out. *Swollen skin* sets how much the skin inflates around it.
 - **String** makes a plate move when something else does. Drag from a joint to a plate, or
   from one plate to another that it should go along with. Slide the bead for how much;

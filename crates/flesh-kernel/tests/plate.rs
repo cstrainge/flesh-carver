@@ -39,6 +39,48 @@ fn plated(depth: f32) -> (Armature, JointId) {
 }
 
 #[test]
+fn a_stroke_around_something_is_a_plate() {
+    let flesh = arm().0.compile().unwrap();
+    // Around by so many turns, and then what comes of it.
+    let stroke = |turns: f32, [wide, high]: [f32; 2]| -> Vec<Vec3> {
+        let points = (0..=100).filter_map(|i| {
+            let (sin, cos) = (i as f32 * 0.01 * turns * std::f32::consts::TAU).sin_cos();
+            flesh.raycast(Vec3::new(-0.15 + wide * cos, high * sin, 1.0), -Vec3::Z)
+        });
+        points.collect()
+    };
+    let is_rod = |stroke: &[Vec3]| Plate::drawn("new", &flesh, stroke).unwrap().is_rod;
+    let size = [0.06, 0.035];
+    for turns in [0.5, 0.7, 0.9, 1.0, 1.15] {
+        assert!(!is_rod(&stroke(turns, size)), "{turns} turns");
+    }
+    // What overshoots is no part of it.
+    let (once, more) = (stroke(1.0, size), stroke(1.15, size));
+    let long = |edge: &[Vec3]| -> f32 { edge.windows(2).map(|s| s[0].distance(s[1])).sum() };
+    let [once, more] = [&once, &more].map(|s| long(Plate::edge(&flesh, s).unwrap()));
+    assert!((more / once - 1.0).abs() < 0.05, "{more} for {once}");
+    // One that runs off the side of the body and comes back.
+    let cut = stroke(1.0, [0.06, 0.2]);
+    assert!(cut.len() < 90 && !is_rod(&cut));
+    let ended_outside = stroke(0.72, [0.06, 0.2]);
+    assert!(ended_outside.len() < 65 && !is_rod(&ended_outside));
+
+    assert!(is_rod(&stroke(1.0, [0.08, 0.001])), "there and back");
+    // Across the round side of the limb, and a little bent.
+    let across = (-30..=30).filter_map(|i| {
+        let y = i as f32 * 0.002;
+        flesh.raycast(Vec3::new(-0.15 + 3.0 * y * y, y, 1.0), -Vec3::Z)
+    });
+    assert!(is_rod(&across.collect::<Vec<_>>()));
+    // A rib may go around if that is what was asked for.
+    assert!(
+        Plate::rod("new", &flesh, &stroke(0.7, size))
+            .unwrap()
+            .is_rod
+    );
+}
+
+#[test]
 fn a_loop_is_a_plate_and_a_line_is_a_rod() {
     let flesh = arm().0.compile().unwrap();
     let plate = oval(&flesh);
