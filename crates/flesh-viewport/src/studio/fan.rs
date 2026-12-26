@@ -149,6 +149,10 @@ impl FanKind {
     }
 }
 
+/// The joint that something grows from, and the next one with how far toward that, if it is
+/// on the side of a bone.
+type Home = (Arc<str>, Option<(Arc<str>, f32)>);
+
 /// Where a fan is, on the resting body.
 #[derive(Clone, Debug)]
 struct Seat {
@@ -947,7 +951,7 @@ impl Plan {
         let rays = (0..shape.rays).map(|i| {
             let (way, length) = self.way(i, is_across);
             let start = center + across * (self.across(i) * root);
-            let (from, toward, start) = self.host(body, flesh, start, base);
+            let ((from, toward), start) = self.host(body, flesh, start, base);
             let points = (0..=shape.bones).map(|k| {
                 let t = k as f32 / shape.bones as f32;
                 let radius = base * (1.0 + (shape.taper - 1.0) * t);
@@ -963,13 +967,7 @@ impl Plan {
     }
 
     /// The bone that a ray comes out of, and where. That is under the skin.
-    fn host(
-        &self,
-        body: &Armature,
-        flesh: &Field,
-        start: Vec3,
-        radius: f32,
-    ) -> (Arc<str>, Option<(Arc<str>, f32)>, Vec3) {
+    fn host(&self, body: &Armature, flesh: &Field, start: Vec3, radius: f32) -> (Home, Vec3) {
         let seat = &self.seat;
         let mut host = (seat.from.clone(), seat.toward.clone());
         let mut inside = seat.center;
@@ -995,7 +993,7 @@ impl Plan {
             }
             start = start.lerp(inside, 0.2);
         }
-        (host.0, host.1, start)
+        (host, start)
     }
 
     /// How thick the bones are where they start.
@@ -1014,7 +1012,7 @@ impl Plan {
         let thin = (0.012 * self.length).clamp(0.0008, 0.05);
         let meat = (MEAT * self.base()).max(thin);
         let far = ((shape.skin - PALM) / (0.8 - PALM)).clamp(0.0, 1.0);
-        (shape.skin > 0.0 && shape.rays > 1).then(|| FanSkin {
+        (shape.skin > 0.0 && shape.rays > 1).then_some(FanSkin {
             reach: shape.skin,
             thickness: meat + (thin - meat) * far,
             hollow: shape.hollow,

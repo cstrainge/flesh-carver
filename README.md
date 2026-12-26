@@ -26,13 +26,16 @@ creature, and any part of it will do: you do not have to hit a joint.
   The yellow arrow pulls it out or pushes it in, the ring turns it and the square sizes
   it. The dots are its corners. Drag one to reshape it, drag a small one between them to
   add a corner, and drop one on the next to remove it. Double-click one for a
-  sharp point. *Dome* puffs a plate up or hollows it out, and *Arch* bows a rib.
+  sharp point. Double-click the plate itself to punch a hole there. Drag inside the hole to
+  move it, drag its dots to shape it, and `Delete` fills it in.
+  Drop a dot on one across the plate to cut the plate in two between them. *Dome* puffs a plate up or hollows it out, and *Arch* bows a rib.
   A joint has arrows too, along its bone, sideways and out of its front, and the square
   makes it thicker.
   Drag the first joint of a limb and all of it slides over the body, turning with the
   skin.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
+  With two plates picked, *Join* makes them one.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
@@ -50,6 +53,12 @@ creature, and any part of it will do: you do not have to hit a joint.
   their place on the skin.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
+- **Hand, fin** pulls out a whole hand, paw, hoof, fin or wing in one drag. They are all
+  bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
+  the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.
+  Then pull a finger aside to make it a thumb, or pull the skin out toward the tips. The
+  sliders change the last one, or the one you click. After that its bones are limbs like any
+  others.
 - **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on
   the body. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
@@ -77,12 +86,19 @@ creature, and any part of it will do: you do not have to hit a joint.
   lag behind the body, swing and settle, when it plays and when you pose it.
 - **Scar** carves the skin, or gouges a plate. Skin scars stay where they are while a
   plate slides under them, and gouges ride the plate.
+- **Sculpt** works the skin like clay. *Clay* builds it up, *Crease* cuts a sharp fold,
+  *Smooth* irons it out and *Move* pulls a whole lump along. Hold Shift to smooth with any
+  brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
+  rides on the flesh, so it bends, bulges and stretches with the body. It works on skin,
+  not on bare plates.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
   crossed out before you click.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
   thighs press flat against each other, with a crease between them. With this tool in hand
   there is a mark wherever two parts touch. Click it and they run into one, click again and
   they come apart.
+
+![A hand, a paw, a fin on a back and a pair of wings, each pulled out in one drag](docs/fans.png)
 
 ![Thighs and an arm that press against the body with a crease, and the same melted together with Fuse](docs/fuse.png)
 
@@ -128,6 +144,8 @@ skinny one.
 
 ![Four ribs under the skin on a string to a heart, and the skin swelling over them as they breathe in](docs/breathing.png)
 
+![An arm with strands of muscle, creases and two spikes sculpted on it, and the same arm with its hand bent up](docs/sculpt.png)
+
 ![Two crossed scars on an elbow, still whole with the arm opened, at rest and closed](docs/scar.png)
 
 Everything has a button. These are quicker:
@@ -137,9 +155,10 @@ Everything has a button. These are quicker:
 | Drag beside the creature, right-drag or Alt-drag | Turn it |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
-| `1` to `9`, `0` | Pick one of the first ten tools |
-| `X`, `F` | Pick Cut or Fuse |
-| `[` and `]` | Thinner or thicker, for the selected joint or the next scar |
+| `1` to `9`, `0` | Pick a tool |
+| `H`, `X`, `F`, `S` | Pick Hand and fin, Cut, Fuse or Sculpt |
+| Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
+| `[` and `]` | Thinner or thicker, for the selected joint, the next scar or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
@@ -155,7 +174,7 @@ and you are asked before you close a creature that has unsaved changes. The firs
 save a new one, you pick its name and folder. The `FleshCarver` folder in your documents
 is suggested.
 
-The shape goes in a `.flesh` file. The scars and the pose go in a `.carve` file of the
+The shape goes in a `.flesh` file. The scars, the sculpting and the pose go in a `.carve` file of the
 same name next to it, so keep the two together. Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.
 

@@ -20,7 +20,7 @@ struct View {
     hot_handle: u32,
     // 0 is a ring, 1 a square, 2 a plus sign and 3 nothing at all.
     handle_shape: u32,
-    // The most that folds push the flesh out.
+    // The most that folds and clay push the flesh out.
     fold_height: f32,
     // 1 to show plates through the skin.
     show_plates: u32,
@@ -57,10 +57,12 @@ fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
 
 fn surface_normal(p: vec3f, h: f32) -> vec3f {
     let k = vec2f(1.0, -1.0);
-    return normalize(
+    clay_measure(p, h * sqrt(3.0));
+    let slope =
         k.xyy * field_distance(p + k.xyy * h) + k.yyx * field_distance(p + k.yyx * h)
-            + k.yxy * field_distance(p + k.yxy * h) + k.xxx * field_distance(p + k.xxx * h),
-    );
+            + k.yxy * field_distance(p + k.yxy * h) + k.xxx * field_distance(p + k.xxx * h);
+    clay_measured();
+    return normalize(slope);
 }
 
 // Where the ray enters and leaves the sphere around the creature.

@@ -4,11 +4,12 @@ use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{CrossSection, Detail, Field, Fold, Part, PosedPlate, ScarRelief, Vec3};
 use wgpu::util::DeviceExt;
 
-use crate::{Markers, OrbitCamera, Studio, Tool};
+use crate::{ClayBuffer, Markers, OrbitCamera, Studio, Tool};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
-/// [`PlateBuffers`] at bindings 5 and 6, and [`web_buffer`] at binding 7.
+/// [`PlateBuffers`] at bindings 5 and 6, [`web_buffer`] at binding 7, and [`ClayBuffer`]
+/// at binding 8.
 pub const FIELD_SHADER: &str = include_str!("shaders/field.wgsl");
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
@@ -30,9 +31,18 @@ impl Gpu {
             compatible_surface: surface,
             ..Default::default()
         }))?;
+        // Sculpting takes as much room as there is.
+        let most = adapter.limits();
+        let limits = wgpu::Limits {
+            max_storage_buffers_per_shader_stage: most.max_storage_buffers_per_shader_stage.min(16),
+            max_storage_buffer_binding_size: most.max_storage_buffer_binding_size,
+            max_buffer_size: most.max_buffer_size,
+            ..wgpu::Limits::default()
+        };
+        let limits = limits.using_resolution(most);
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+                required_limits: limits,
                 ..Default::default()
             }))?;
         Ok(Self {
@@ -75,7 +85,8 @@ pub struct Segment {
     fold_along: [f32; 3],
     pad: f32,
     span: [f32; 2],
-    pad2: [f32; 2],
+    strand: u32,
+    pad2: u32,
 }
 
 impl Segment {
@@ -91,6 +102,7 @@ impl Segment {
                 let mut segment = Self::new(part, folds[member.part].take());
                 segment.group = group;
                 segment.span = member.span;
+                segment.strand = field.strands()[member.part];
                 segment.is_muscle |= u32::from(group > 0);
                 segments.push(segment);
             }
@@ -147,7 +159,8 @@ impl Segment {
             fold_along: fold.along.into(),
             pad: 0.0,
             span: [0.0, 1.0],
-            pad2: [0.0; 2],
+            strand: 0,
+            pad2: 0,
         }
     }
 }
@@ -252,8 +265,12 @@ impl PlateBuffers {
                 dome: plate.dome,
                 is_rod: plate.is_rod.into(),
             });
+            let start = corners.len();
             let points = plate.path.iter();
             corners.extend(points.map(|p| <[f32; 4]>::from(p.extend(0.0))));
+            for (i, next) in plate.links() {
+                corners[start + i][3] = next as f32;
+            }
         }
         // Buffers cannot be empty. The shader takes a single corner for no plates.
         if plates.is_empty() {
@@ -380,6 +397,7 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     view_buffer: wgpu::Buffer,
+    clay: ClayBuffer,
     flesh_slope: f32,
     scar_slope: f32,
     scar_height: f32,
@@ -389,7 +407,8 @@ pub struct Renderer {
 
 impl Renderer {
     /// `format` must be an sRGB format, because the shader outputs linear color.
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, studio: &Studio) -> Self {
+    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
+        let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("viewport"),
             source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
@@ -422,8 +441,11 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let mut clay = ClayBuffer::new(device);
+        clay.update(device, &gpu.queue, studio.flesh().coat());
         let mut renderer = Self {
-            bind_group: bind(device, &pipeline, &view_buffer, studio),
+            bind_group: bind(device, &pipeline, &view_buffer, &clay, studio),
+            clay,
             pipeline,
             view_buffer,
             flesh_slope: 1.0,
@@ -437,15 +459,24 @@ impl Renderer {
     }
 
     /// Catches up with a creature that has changed.
-    pub fn load(&mut self, device: &wgpu::Device, studio: &Studio) {
-        self.bind_group = bind(device, &self.pipeline, &self.view_buffer, studio);
+    pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
+        let (device, clay) = (&gpu.device, studio.flesh().coat());
+        self.clay.update(device, &gpu.queue, clay);
+        self.bind_group = bind(
+            device,
+            &self.pipeline,
+            &self.view_buffer,
+            &self.clay,
+            studio,
+        );
         self.measure(studio);
     }
 
     fn measure(&mut self, studio: &Studio) {
         let (flesh, scars) = (studio.flesh(), studio.scars());
         self.flesh_slope = flesh.flesh_slope();
-        self.fold_height = flesh.fold_height();
+        let clay = flesh.coat().map_or(0.0, |coat| coat.clay().high());
+        self.fold_height = flesh.fold_height() + clay;
         self.scar_slope = scars.slope();
         self.scar_height = scars.max_relief();
         let (center, radius) = flesh.bounding_sphere();
@@ -515,6 +546,7 @@ fn bind(
     device: &wgpu::Device,
     pipeline: &wgpu::RenderPipeline,
     view: &wgpu::Buffer,
+    clay: &ClayBuffer,
     studio: &Studio,
 ) -> wgpu::BindGroup {
     let segments = Segment::all(studio.flesh());
@@ -537,6 +569,7 @@ fn bind(
         (5, &plates.plates),
         (6, &plates.corners),
         (7, &webs),
+        (8, clay.buffer()),
     ]
     .map(|(binding, buffer)| wgpu::BindGroupEntry {
         binding,

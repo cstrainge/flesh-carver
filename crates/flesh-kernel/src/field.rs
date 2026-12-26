@@ -3,9 +3,9 @@ use std::{fmt::Debug, sync::Arc};
 use glam::Vec3;
 
 use crate::{
-    Blend, Distance, Fold, Meeting, Member, PosedPlate, TaperedCapsule, WebPanel,
+    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedPlate, TaperedCapsule, WebPanel,
     contact::{Anatomy, Layout},
-    distance::BLEND_SLOPE,
+    distance::{BLEND_SLOPE, NO_BALL},
     smooth_min,
 };
 
@@ -42,6 +42,10 @@ pub struct Part {
     /// Whether this is a muscle that lies on a bone. Skin slides over it, so it
     /// has no share in [`Field::weights`].
     pub is_muscle: bool,
+    /// Whether this is the next piece of the same muscle as the part before it. The
+    /// pieces melt into the body as one shape. One by one they would melt in twice
+    /// where they meet, and show a ring there.
+    pub continues: bool,
 }
 
 impl Part {
@@ -72,9 +76,13 @@ impl Part {
         }
     }
 
-    /// Adds this bone to the flesh it grows from.
+    /// Adds this bone to the flesh it grows from, or this muscle to what it lies on.
     fn melt_into(&self, flesh: Distance, p: Vec3, softness: f32, span: [f32; 2]) -> Blend {
-        let ball = self.posed.start_ball(p);
+        let ball = if self.is_muscle {
+            NO_BALL
+        } else {
+            self.posed.start_ball(p)
+        };
         smooth_min(flesh, self.distance_within(p, span), softness, ball)
     }
 
@@ -111,6 +119,8 @@ impl Part {
 #[derive(Clone, Debug)]
 pub struct Field {
     parts: Vec<Part>,
+    /// One for each part: 0 for a bone, and the same number for all pieces of a muscle.
+    strands: Vec<u32>,
     /// What melts with what, and where the rest touches.
     layout: Layout,
     /// One for each part, of the bones that fold against the one before them.
@@ -118,6 +128,7 @@ pub struct Field {
     /// The thin skin between bones.
     webs: Vec<WebPanel>,
     plates: Vec<PosedPlate>,
+    coat: Option<Coat>,
     joint_detail: Option<Arc<dyn Detail>>,
     flesh_slope: f32,
     slope_bound: f32,
@@ -134,12 +145,22 @@ impl Field {
     /// If `parts` is empty.
     pub fn new(parts: Vec<Part>) -> Self {
         assert!(!parts.is_empty(), "a field needs at least one part");
+        let mut strands: Vec<u32> = Vec::with_capacity(parts.len());
+        for (i, part) in (1..).zip(&parts) {
+            strands.push(match strands.last() {
+                _ if !part.is_muscle => 0,
+                Some(before) if part.continues && *before > 0 => *before,
+                _ => i,
+            });
+        }
         let mut field = Self {
+            strands,
             layout: Layout::melted(parts.len()),
             folds: vec![None; parts.len()],
             parts,
             webs: Vec::new(),
             plates: Vec::new(),
+            coat: None,
             joint_detail: None,
             flesh_slope: 1.0,
             slope_bound: 1.0,
@@ -162,6 +183,11 @@ impl Field {
     pub(crate) fn set_anatomy(&mut self, anatomy: Anatomy) {
         self.layout = Layout::new(anatomy, &self.parts);
         self.measure();
+    }
+
+    /// Which muscle each part is a piece of. Bones have 0.
+    pub fn strands(&self) -> &[u32] {
+        &self.strands
     }
 
     /// What melts together. The body is whatever is nearest of all groups.
@@ -249,6 +275,45 @@ impl Field {
         self.plates.iter().find(|plate| &*plate.name == name)
     }
 
+    /// Puts sculpted clay on the skin, or takes it off. This finds out how the bones have
+    /// moved since, so the clay has to be put on again when they do.
+    pub fn set_clay(&mut self, clay: Option<Arc<Clay>>) {
+        self.coat = None;
+        self.coat = clay
+            .filter(|clay| !clay.is_bare())
+            .map(|clay| Coat::new(clay, self));
+        self.measure();
+    }
+
+    /// Shows the clay as it was before the stroke that is being made, or as it is.
+    pub fn look_back(&mut self, is_before: bool) {
+        if let Some(coat) = &mut self.coat {
+            coat.look_back(is_before);
+        }
+    }
+
+    pub fn coat(&self) -> Option<&Coat> {
+        self.coat.as_ref()
+    }
+
+    /// Whether the skin of this body, as it is now, is the same as that of `mold`, which is
+    /// at rest.
+    pub(crate) fn is_still(&self, mold: &Self) -> bool {
+        let same = |(a, b): (&Part, &Part)| {
+            a.name == b.name && a.softness == b.softness && a.posed.is_like(&b.posed)
+        };
+        self.parts.len() == mold.parts.len()
+            && self.parts.iter().zip(&mold.parts).all(same)
+            && self.folds == mold.folds
+            && self.webs.len() == mold.webs.len()
+            && self.plates.len() == mold.plates.len()
+            && self
+                .plates
+                .iter()
+                .zip(&mold.plates)
+                .all(|(a, b)| a.is_like(b))
+    }
+
     /// Replaces the sculpting that spans joints. It works in posed space, after
     /// the bones have blended, so it must be rebuilt whenever its joints move.
     pub fn set_joint_detail(&mut self, detail: Option<Arc<dyn Detail>>) {
@@ -289,12 +354,20 @@ impl Field {
         let body = webs.fold(body, |body, web| body.max(web + rolls));
         let plates = self.plates.iter();
         let plates = plates.map(|plate| plate.center.distance(center) + plate.reach());
-        self.radius = plates.fold(body, f32::max) + max_relief(joint_detail);
+        self.radius = plates.fold(body, f32::max)
+            + max_relief(joint_detail)
+            + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
         self.flesh_slope = steepest;
         let body = steepest + self.most_from_folds(Fold::slope);
         let plates = self.plates.iter().map(PosedPlate::slope);
+        // The clay is stretched and squeezed a little on its way.
+        let clay = self.coat.as_ref();
+        let clay = clay.map_or(0.0, |coat| match coat.is_still() {
+            true => coat.clay().slope(),
+            false => 1.3 * coat.clay().slope(),
+        });
         self.slope_bound =
-            plates.fold(body, f32::max) + joint_detail.map_or(0.0, |detail| detail.slope());
+            plates.fold(body, f32::max) + clay + joint_detail.map_or(0.0, |detail| detail.slope());
     }
 
     /// The most of `value` that everything that pushes flesh out in one place comes to.
@@ -338,8 +411,17 @@ impl Field {
         nearest - self.squeezed(p)
     }
 
-    /// Distance to the skin, draped over the plates or torn open around them.
-    pub(crate) fn skin(&self, p: Vec3) -> f32 {
+    /// Distance to the skin with the clay on it.
+    fn skin(&self, p: Vec3) -> f32 {
+        let skin = self.bare_skin(p);
+        match &self.coat {
+            Some(coat) => skin - coat.height(p, skin),
+            None => skin,
+        }
+    }
+
+    /// Distance to the skin without clay, draped over the plates or torn open around them.
+    pub fn bare_skin(&self, p: Vec3) -> f32 {
         let mut skin = self.body(p);
         for plate in &self.plates {
             // Further away than this it neither lifts the skin nor shows through.
@@ -371,12 +453,22 @@ impl Field {
 
     /// Distance to the resting body, without plates and detail.
     pub fn body_at_rest(&self, p: Vec3) -> f32 {
-        let mut parts = self.parts.iter();
-        let first = parts.next().expect("a field has parts");
-        let mut total = first.rest.distance(p);
-        for part in parts {
-            let ball = part.rest.start_ball(p);
-            total = smooth_min(total, part.rest.distance(p), part.softness, ball).distance;
+        let mut total = Distance {
+            value: 1e6,
+            slope: 1.0,
+        };
+        let mut under = total;
+        for part in &self.parts {
+            if !part.continues {
+                under = total;
+            }
+            let ball = if part.is_muscle {
+                NO_BALL
+            } else {
+                part.rest.start_ball(p)
+            };
+            let melted = smooth_min(under, part.rest.distance(p), part.softness, ball);
+            total.value = total.value.min(melted.distance.value);
         }
         total.value
     }
@@ -406,16 +498,18 @@ impl Field {
             let away = p.distance(plate.center);
             away < plate.reach() + plate.softness
         });
-        let high = near.map(PosedPlate::cover).fold(0.0, f32::max);
-        if high == 0.0 {
+        let clay = self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
+        let high = near.map(PosedPlate::cover).fold(0.0, f32::max) + clay;
+        if high == 0.0 && self.coat.is_none() {
             return p;
         }
         let out = gradient(p, |p| self.body(p)).normalize_or_zero();
         // From outside in, so that it lands on the top of a bump.
         let mut above = high;
+        let low = high.max(self.coat.as_ref().map_or(0.0, |coat| coat.clay().depth()));
         for _ in 0..48 {
             let gap = self.skin(p + out * above);
-            if gap < 2e-5 || above < -high {
+            if gap < 2e-5 || above < -low {
                 break;
             }
             above -= gap / self.slope_bound;
@@ -473,7 +567,15 @@ impl Field {
             slope: 1.0,
         };
         let mut is_first = true;
+        // What the muscle at hand lies on. Its pieces all melt into that, and the
+        // nearest of the results is the whole muscle melted in once.
+        let mut under = total;
+        let mut strand = 0;
         for Member { part, span } in members {
+            let next = self.strands[part];
+            if next == 0 || next != strand {
+                (under, strand) = (total, next);
+            }
             let part = &self.parts[part];
             let softness = part.softness.max(width);
             // A bone this far beyond the flesh so far cannot change the blend.
@@ -490,8 +592,11 @@ impl Field {
                 joined(part, 1.0);
                 continue;
             }
-            let blend = part.melt_into(total, p, softness, span);
-            total = blend.distance;
+            let blend = part.melt_into(under, p, softness, span);
+            total = Distance {
+                value: blend.distance.value.min(total.value),
+                slope: blend.distance.slope.max(total.slope),
+            };
             joined(part, blend.share);
         }
         total

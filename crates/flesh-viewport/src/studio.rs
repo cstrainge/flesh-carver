@@ -2,8 +2,8 @@ use std::{cell::Cell, path::Path, sync::Arc};
 
 use flesh_creature::{Called, Carving, Document, SaveError, Shoot};
 use flesh_kernel::{
-    Armature, Bone, CrossSection, Field, Follow, Hinge, Joint, JointId, Joints, Pose, Quat, Scar,
-    ScarRelief, Side, Strand, Sway, Vec3, mirrored,
+    Armature, Bone, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Joints, Pose, Quat,
+    Scar, ScarRelief, Side, Strand, Sway, Vec3, mirrored,
 };
 
 use crate::{
@@ -16,11 +16,13 @@ use crate::{
 mod fan;
 mod fuse;
 mod group;
+mod join;
 mod joint_gizmo;
 mod joints;
 mod limbs;
 mod mirror;
 mod plates;
+mod sculpt;
 mod select;
 mod straps;
 mod strings;
@@ -33,6 +35,8 @@ use joint_gizmo::JointGrab;
 use limbs::LimbGrab;
 use mirror::{held_in_middle, stretch_twin};
 use plates::PlateGrab;
+pub use sculpt::Brushes;
+use sculpt::Sculpting;
 use select::SelectGrab;
 pub use select::{CornerDot, Gizmo, Grip};
 use straps::StrapGrab;
@@ -163,6 +167,12 @@ pub struct Studio {
     strands: Vec<Vec<Strand>>,
     scars: ScarRelief,
     brush: f32,
+    /// All sculpting, in one layer on the skin.
+    clay: Arc<Clay>,
+    brushes: Brushes,
+    sculpting: Option<Sculpting>,
+    /// How big the creature was when it came, for the width of brushes.
+    size: f32,
     /// A muscle in the hand.
     pub(crate) flexing: Option<Flexing>,
     /// The flesh in the hand, to make the creature bonier or plumper.
@@ -231,7 +241,6 @@ impl Studio {
             joints,
             pose: Pose::default(),
             mirror: false,
-            flesh,
             strokes: Vec::new(),
             opened: 0,
             clean: None,
@@ -242,6 +251,10 @@ impl Studio {
             strands: Vec::new(),
             scars: ScarRelief::default(),
             brush: Self::BRUSH,
+            clay: Arc::new(Clay::new(flesh.clone())),
+            brushes: Brushes::default(),
+            sculpting: None,
+            size: flesh.bounding_sphere().1,
             flexing: None,
             kneading: None,
             fattens_spot: false,
@@ -269,6 +282,7 @@ impl Studio {
             picked: None,
             picked_beat: None,
             picked_strap: None,
+            flesh,
         };
         studio.handles = studio.find_handles(&Pose::default());
         studio
@@ -1029,6 +1043,7 @@ impl Studio {
             .armature
             .compile_swaying(&self.pose, &self.sway)
             .expect("moving joints keeps an armature valid");
+        self.wear_clay();
         self.handles = self.find_handles(&self.sway.pose(&self.armature, &self.pose));
         self.strands = self.strokes.iter().map(|s| self.trace(s)).collect();
         self.settle();
@@ -1183,8 +1198,7 @@ impl Studio {
             && let Some(stroke) = self.strokes.pop()
         {
             self.undone.push(Edit::Stroke(stroke));
-            self.strands.pop();
-            self.settle();
+            self.repose();
         }
     }
 
@@ -1192,9 +1206,8 @@ impl Studio {
     pub fn redo(&mut self) {
         match self.undone.pop() {
             Some(Edit::Stroke(stroke)) => {
-                self.strands.push(self.trace(&stroke));
                 self.strokes.push(stroke);
-                self.settle();
+                self.repose();
             }
             Some(Edit::Change(after)) => {
                 let reshaped = after.reshapes();
@@ -1306,7 +1319,12 @@ impl Studio {
     }
 
     fn trace(&self, stroke: &[Scar]) -> Vec<Strand> {
-        stroke.iter().map(|scar| scar.strand(&self.flesh)).collect()
+        let strand = |scar: &Scar| match scar.brush() {
+            // It is in the clay.
+            Some(_) => Strand::default(),
+            None => scar.strand(&self.flesh),
+        };
+        stroke.iter().map(strand).collect()
     }
 
     /// Updates the scar being painted, leaving the others alone.

@@ -286,7 +286,7 @@ impl Scar {
             let weight: f32 = twins.iter().map(|anchor| anchor.weight).sum();
             (weight > 0.5).then_some(twins)
         });
-        let twin = Self::from_points(self.width(), points.collect());
+        let twin = self.with_points(points.collect());
         twin.is_visible().then_some(twin)
     }
 }

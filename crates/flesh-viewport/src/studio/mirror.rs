@@ -107,7 +107,7 @@ impl Studio {
                         touched = true;
                     }
                 }
-                *scar = Scar::from_points(scar.width(), points);
+                *scar = scar.with_points(points);
             }
             if touched {
                 if are_twins(&scars) {
