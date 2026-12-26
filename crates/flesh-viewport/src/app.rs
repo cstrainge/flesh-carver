@@ -1548,7 +1548,7 @@ impl App {
                 }
                 // The flesh is there, so what is in the way is bone.
                 self.studio.flesh().raycast(eye, ray)?;
-                self.say("Clay sticks to skin and not to bare plates. Carve those with Scar.");
+                self.say("Plates are too hard to fold, and eyes and teeth take no clay.");
                 Some(Drag::Done)
             }
             Tool::Fuse => {

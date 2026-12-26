@@ -132,6 +132,10 @@ pub struct Field {
     eyes: Vec<PosedEye>,
     plates: Vec<PosedPlate>,
     coat: Option<Coat>,
+    /// The clay on each of the plates.
+    shells: Vec<Option<Arc<Clay>>>,
+    /// Whether to show that as it was before the stroke in hand.
+    is_looking_back: bool,
     joint_detail: Option<Arc<dyn Detail>>,
     flesh_slope: f32,
     slope_bound: f32,
@@ -166,6 +170,8 @@ impl Field {
             eyes: Vec::new(),
             plates: Vec::new(),
             coat: None,
+            shells: Vec::new(),
+            is_looking_back: false,
             joint_detail: None,
             flesh_slope: 1.0,
             slope_bound: 1.0,
@@ -310,6 +316,7 @@ impl Field {
     /// Replaces the plates in the body, in posed space.
     pub(crate) fn set_plates(&mut self, plates: Vec<PosedPlate>) {
         self.plates = plates;
+        self.shells = vec![None; self.plates.len()];
         self.measure();
     }
 
@@ -331,8 +338,35 @@ impl Field {
         self.measure();
     }
 
+    /// Puts sculpted clay on the plates that it was made on, and takes off what they had.
+    pub fn set_shells(&mut self, shells: &[Arc<Clay>]) {
+        let on = |plate: &PosedPlate| {
+            let shell = shells
+                .iter()
+                .find(|clay| clay.plate() == Some(&plate.name))?;
+            (!shell.is_bare()).then(|| shell.clone())
+        };
+        self.shells = self.plates.iter().map(on).collect();
+        self.measure();
+    }
+
+    /// The clay on each of the [`plates`](Self::plates).
+    pub fn shells(&self) -> &[Option<Arc<Clay>>] {
+        &self.shells
+    }
+
+    /// Distance to a plate with the clay on it.
+    pub fn plate_distance(&self, index: usize, p: Vec3) -> f32 {
+        let plate = &self.plates[index];
+        let bare = plate.distance(p);
+        self.shells[index].as_ref().map_or(bare, |clay| {
+            bare - clay.height(plate.inside(p), bare, self.is_looking_back)
+        })
+    }
+
     /// Shows the clay as it was before the stroke that is being made, or as it is.
     pub fn look_back(&mut self, is_before: bool) {
+        self.is_looking_back = is_before;
         if let Some(coat) = &mut self.coat {
             coat.look_back(is_before);
         }
@@ -410,8 +444,13 @@ impl Field {
             middle.distance(center) + radius
         });
         let body = eyes.fold(body, f32::max);
-        let plates = self.plates.iter();
-        let plates = plates.map(|plate| plate.center.distance(center) + plate.reach());
+        let shells = || {
+            let shells = self.shells.iter().map(Option::as_ref);
+            self.plates.iter().zip(shells)
+        };
+        let plates = shells().map(|(plate, shell)| {
+            plate.center.distance(center) + plate.reach() + shell.map_or(0.0, |clay| clay.high())
+        });
         self.radius = plates.fold(body, f32::max)
             + max_relief(joint_detail)
             + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
@@ -427,7 +466,8 @@ impl Field {
             steepest.max(eye::SLOPE)
         };
         let body = steepest + self.most_from_folds(Fold::slope);
-        let plates = self.plates.iter().map(PosedPlate::slope);
+        let plates =
+            shells().map(|(plate, shell)| plate.slope() + shell.map_or(0.0, |clay| clay.slope()));
         // The clay is stretched and squeezed a little on its way.
         let clay = self.coat.as_ref();
         let clay = clay.map_or(0.0, |coat| match coat.is_still() {
@@ -525,9 +565,10 @@ impl Field {
     /// Distance to the nearest plate itself.
     fn hard(&self, p: Vec3) -> f32 {
         let mut hard = f32::INFINITY;
-        for plate in &self.plates {
-            if plate.at_least(p) < hard {
-                hard = hard.min(plate.distance(p));
+        for (i, plate) in self.plates.iter().enumerate() {
+            let high = self.shells[i].as_ref().map_or(0.0, |clay| clay.high());
+            if plate.at_least(p) - high < hard {
+                hard = hard.min(self.plate_distance(i, p));
             }
         }
         let heads = self.heads.iter();
@@ -538,7 +579,8 @@ impl Field {
 
     /// The plate that shows at a point of the surface, if it is not skin.
     pub fn plate_at(&self, p: Vec3) -> Option<&PosedPlate> {
-        let nearest = self.plates.iter().map(|plate| (plate, plate.distance(p)));
+        let nearest = self.plates.iter().enumerate();
+        let nearest = nearest.map(|(i, plate)| (plate, self.plate_distance(i, p)));
         let (plate, hard) = nearest.min_by(|a, b| a.1.total_cmp(&b.1))?;
         (hard < self.skin(p)).then_some(plate)
     }

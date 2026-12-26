@@ -107,8 +107,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   around a plate under the skin, like a kneecap. *Edge* finds the rim next to the
   pointer and sharpens it into a blade; Alt cuts it flat. Hold Shift to smooth with any
   brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
-  rides on the flesh, so it bends, bulges and stretches with the body. It works on skin,
-  not on bare plates.
+  rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
+  clay too, all but folds. A stroke stays on the plate or the skin where it began.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
   crossed out before you click.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:

@@ -684,6 +684,19 @@ impl PosedPlate {
             && self.height == other.height
     }
 
+    /// Whether it is cut and curved the same, wherever it is, give or take what a different
+    /// pose does to it.
+    pub(crate) fn has_shape_of(&self, other: &Self) -> bool {
+        let near = 0.02 * self.radius;
+        let is_near =
+            |(a, b): (&Vec3, &Vec3)| self.on_sheet(*a).distance(other.on_sheet(*b)) < near;
+        self.is_rod == other.is_rod
+            && self.holes == other.holes
+            && self.path.len() == other.path.len()
+            && self.path.iter().zip(&other.path).all(is_near)
+            && (self.thickness - other.thickness).abs() < 0.1 * self.thickness
+    }
+
     /// Which way is out of the body in the middle of the plate.
     pub fn out(&self) -> Vec3 {
         self.turn * Vec3::Z

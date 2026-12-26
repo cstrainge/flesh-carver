@@ -10,9 +10,11 @@
 
 use std::{collections::HashMap, num::NonZero, ops::Range, sync::Arc, thread};
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
-use crate::{Anchor, Field, Part, Scar, TaperedCapsule, scar, wound::wound, wrinkle::Wrinkles};
+use crate::{
+    Anchor, Field, Part, PosedPlate, Scar, TaperedCapsule, scar, wound::wound, wrinkle::Wrinkles,
+};
 
 /// Voxels along each side of a brick.
 const SIDE: usize = 8;
@@ -25,8 +27,12 @@ pub const FINER: usize = 4;
 pub const CHILDREN: usize = FINER * FINER * FINER;
 /// Coarse voxels across the radius of the whole creature.
 const RESOLUTION: f32 = 230.0;
+/// The same for the radius of a plate.
+const PLATE_RESOLUTION: f32 = 60.0;
 /// More pages than this do not fit on every graphics card.
 const MOST_PAGES: usize = 150_000;
+/// The same for one plate, since there can be many.
+const MOST_ON_PLATE: usize = 30_000;
 /// Brushes at least this many coarse voxels wide work on the coarse grid.
 const BROAD: f32 = 12.0;
 /// The same for [`Brush::Folds`], which are finer than the brush.
@@ -113,10 +119,72 @@ struct Patch {
     pages: usize,
 }
 
+/// What clay is on.
+#[derive(Clone, Debug)]
+enum Mold {
+    /// The skin of a body at rest.
+    Body(Box<Field>),
+    /// The hard surface of a plate, in its own frame.
+    Plate(Box<PosedPlate>),
+}
+
+impl Mold {
+    fn plate(plate: &PosedPlate) -> Self {
+        let mut mold = plate.clone();
+        mold.center = plate.inside(plate.center);
+        mold.origin = Vec3::ZERO;
+        mold.turn = Quat::IDENTITY;
+        Self::Plate(Box::new(mold))
+    }
+
+    /// Distance to it without the clay.
+    fn distance(&self, q: Vec3) -> f32 {
+        match self {
+            Self::Body(body) => body.bare_skin(q),
+            Self::Plate(plate) => plate.distance(q),
+        }
+    }
+
+    fn body(&self) -> Option<&Field> {
+        match self {
+            Self::Body(body) => Some(body),
+            Self::Plate(_) => None,
+        }
+    }
+
+    /// Whether something of this name is part of it.
+    fn has(&self, name: &str) -> bool {
+        match self {
+            Self::Body(body) => body.part(name).is_some(),
+            Self::Plate(plate) => *plate.name == *name,
+        }
+    }
+
+    /// Where a point of a scar is on it.
+    fn place(&self, anchors: &[Anchor]) -> Option<Vec3> {
+        let body = match self {
+            Self::Body(body) => body,
+            Self::Plate(plate) => {
+                let on_it = anchors.iter().find(|anchor| anchor.bone == plate.name);
+                return on_it.map(|Anchor { coords, .. }| coords.direction * coords.height);
+            }
+        };
+        let mut sum = Vec3::ZERO;
+        let mut total = 0.0;
+        for anchor in anchors {
+            if let Some(part) = body.part(&anchor.bone) {
+                sum += part.rest.point(anchor.coords) * anchor.weight;
+                total += anchor.weight;
+            }
+        }
+        (total > 0.0).then(|| sum / total)
+    }
+}
+
 /// The sculpted layer. See the [module](self).
 #[derive(Clone, Debug)]
 pub struct Clay {
-    mold: Field,
+    mold: Mold,
     bones: Vec<Bone>,
     voxel: f32,
     low: Vec3,
@@ -210,12 +278,6 @@ impl Dab {
     }
 }
 
-/// The strokes that are sculpting and not scars.
-fn sculpted(strokes: &[Vec<Scar>]) -> impl Iterator<Item = &Vec<Scar>> {
-    let is_sculpted = |stroke: &&Vec<Scar>| stroke.iter().any(|scar| scar.brush().is_some());
-    strokes.iter().filter(is_sculpted)
-}
-
 impl Clay {
     /// How far apart the points of a stroke should be.
     pub fn spacing(width: f32) -> f32 {
@@ -225,24 +287,43 @@ impl Clay {
     /// Bare skin on this body, which has to be at rest.
     pub fn new(mold: Field) -> Self {
         let (_, radius) = mold.bounding_sphere();
-        Self::with_voxel(mold, radius / RESOLUTION)
-    }
-
-    fn with_voxel(mold: Field, voxel: f32) -> Self {
-        let (center, radius) = mold.bounding_sphere();
-        let brick = voxel * SIDE as f32;
-        // Room for what is pulled out of it.
-        let around = radius * 1.25 + 2.0 * brick;
-        let count = (2.0 * around / brick).ceil() as usize;
         let mut mold = mold;
         mold.set_clay(None);
+        Self::with_voxel(Mold::Body(Box::new(mold)), radius / RESOLUTION)
+    }
+
+    /// A bare plate.
+    pub fn on_plate(plate: &PosedPlate) -> Self {
+        Self::with_voxel(Mold::plate(plate), plate.radius / PLATE_RESOLUTION)
+    }
+
+    fn with_voxel(mold: Mold, voxel: f32) -> Self {
+        let brick = voxel * SIDE as f32;
+        // Room for what is pulled out of it.
+        let (low, high) = match &mold {
+            Mold::Body(body) => {
+                let (center, radius) = body.bounding_sphere();
+                let around = Vec3::splat(radius * 1.25);
+                (center - around, center + around)
+            }
+            Mold::Plate(plate) => {
+                let around = Vec3::splat(plate.thickness + 0.6 * plate.radius);
+                let points = || plate.path.iter().map(|p| plate.on_sheet(*p));
+                let low = points().fold(Vec3::ZERO, Vec3::min);
+                let high = points().fold(Vec3::ZERO, Vec3::max);
+                (low - around, high + around)
+            }
+        };
+        let (low, high) = (low - 2.0 * brick, high + 2.0 * brick);
+        let size = ((high - low) / brick).ceil().to_array().map(|n| n as usize);
+        let body = mold.body().map_or(Vec::new(), bones);
         Self {
-            bones: bones(&mold),
+            bones: body,
             mold,
             voxel,
-            low: center - Vec3::splat(around),
-            size: [count; 3],
-            index: vec![0; count * count * count],
+            low,
+            size,
+            index: vec![0; size.iter().product()],
             cells: Vec::new(),
             pages: Vec::new(),
             highs: Vec::new(),
@@ -261,6 +342,28 @@ impl Clay {
         }
     }
 
+    /// The plate that it is on, or `None` for the skin.
+    pub fn plate(&self) -> Option<&Arc<str>> {
+        match &self.mold {
+            Mold::Body(_) => None,
+            Mold::Plate(plate) => Some(&plate.name),
+        }
+    }
+
+    /// Whether a stroke is sculpting, not a scar, and some of it is on this clay.
+    pub fn is_under(&self, stroke: &[Scar]) -> bool {
+        let is_here = |scar: &Scar| {
+            let anchors = scar.points().iter().flatten();
+            scar.brush().is_some() && anchors.into_iter().any(|a| self.mold.has(&a.bone))
+        };
+        stroke.iter().any(is_here)
+    }
+
+    /// The strokes that belong in this clay.
+    fn own<'a>(&'a self, strokes: &'a [Vec<Scar>]) -> impl Iterator<Item = &'a Vec<Scar>> {
+        strokes.iter().filter(|stroke| self.is_under(stroke))
+    }
+
     /// Whether there is nothing on the skin.
     pub fn is_bare(&self) -> bool {
         self.slope == 0.0
@@ -268,8 +371,12 @@ impl Clay {
 
     /// Whether this clay can go on a body, which has to be at rest. It can if the bones
     /// are the same, not much longer or thicker, and in much the same place next to each
-    /// other.
+    /// other. A plate has to have the same shape, but may be anywhere.
     pub fn fits(&self, rest: &Field) -> bool {
+        if let Mold::Plate(plate) = &self.mold {
+            let there = rest.plate(&plate.name);
+            return there.is_some_and(|there| plate.has_shape_of(there));
+        }
         let bones = rest.parts().iter().filter(|part| !part.is_muscle);
         let near = |a: f32, b: f32| (a - b).abs() <= STRETCH * a.max(b);
         let fits = |part: &Part, bone: &Bone| {
@@ -296,11 +403,11 @@ impl Clay {
     /// Whether these strokes, and no others, are in it. Scars do not count.
     pub fn holds(&self, strokes: &[Vec<Scar>]) -> bool {
         self.count_same(strokes) == self.strokes.len()
-            && sculpted(strokes).count() == self.strokes.len()
+            && self.own(strokes).count() == self.strokes.len()
     }
 
     fn count_same(&self, strokes: &[Vec<Scar>]) -> usize {
-        let both = self.strokes.iter().zip(sculpted(strokes));
+        let both = self.strokes.iter().zip(self.own(strokes));
         both.take_while(|((old, _), new)| old == *new).count()
     }
 
@@ -313,7 +420,7 @@ impl Clay {
             .iter()
             .all(|(_, patch)| patch.is_some());
         if self.is_bare() || !self.fits(rest) || !can_undo {
-            self.renew(rest.clone());
+            self.renew(rest);
         } else {
             while self.strokes.len() > same {
                 if let Some((_, Some(patch))) = self.strokes.pop() {
@@ -321,15 +428,19 @@ impl Clay {
                 }
             }
         }
-        for stroke in sculpted(strokes).skip(self.strokes.len()) {
-            self.add(stroke);
+        let new = self.own(strokes).skip(self.strokes.len());
+        for stroke in new.cloned().collect::<Vec<_>>() {
+            self.add(&stroke);
         }
     }
 
-    /// Bare skin on another body.
-    fn renew(&mut self, mold: Field) {
+    /// Bare skin on another body, or the same plate in another shape.
+    fn renew(&mut self, rest: &Field) {
         let made = self.clock + 1;
-        *self = Self::new(mold);
+        *self = match &self.mold {
+            Mold::Body(_) => Self::new(rest.clone()),
+            Mold::Plate(plate) => Self::on_plate(rest.plate(&plate.name).unwrap_or(plate)),
+        };
         (self.clock, self.made) = (made, made);
     }
 
@@ -376,7 +487,11 @@ impl Clay {
         if let Some(old) = self.strokes.len().checked_sub(REMEMBERED + 1) {
             self.strokes[old].1 = None;
         }
-        if self.pages.len() > MOST_PAGES {
+        let most = match self.mold {
+            Mold::Body(_) => MOST_PAGES,
+            Mold::Plate(_) => MOST_ON_PLATE,
+        };
+        if self.pages.len() > most {
             // Coarser clay goes further.
             let strokes: Vec<_> = self.strokes.iter().map(|(s, _)| s.clone()).collect();
             let made = self.clock + 1;
@@ -484,17 +599,11 @@ impl Clay {
             return;
         };
         let width = scar.width();
-        let place = |anchors: &Vec<Anchor>| {
-            let mut sum = Vec3::ZERO;
-            let mut total = 0.0;
-            for anchor in anchors {
-                if let Some(part) = self.mold.part(&anchor.bone) {
-                    sum += part.rest.point(anchor.coords) * anchor.weight;
-                    total += anchor.weight;
-                }
-            }
-            (total > 0.0).then(|| sum / total)
-        };
+        // Plates are too hard to wrinkle.
+        if brush == Brush::Folds && self.plate().is_some() {
+            return;
+        }
+        let place = |anchors: &Vec<Anchor>| self.mold.place(anchors);
         let points: Vec<_> = scar.points().iter().map(place).collect();
         if brush == Brush::Move {
             if let [Some(from), Some(to)] = points[..] {
@@ -656,7 +765,8 @@ impl Clay {
     /// How far a cut this way opens up, from 0 along the limb to 1 across it.
     fn gape(&self, at: Vec3, width: f32, along: Vec3) -> f32 {
         let mut limb = Vec3::ZERO;
-        for (part, weight) in self.mold.weights(at, width) {
+        let body = self.mold.body();
+        for (part, weight) in body.map_or(Vec::new(), |body| body.weights(at, width)) {
             let way = part.rest.end() - part.rest.start();
             limb += way.normalize_or_zero() * weight;
         }
@@ -692,7 +802,7 @@ impl Clay {
     /// The nearest place on the surface as it was when the stroke began, and the way out
     /// of it, evened out over `span`.
     fn land(&self, p: Vec3, span: f32) -> (Vec3, Vec3) {
-        let distance = |p: Vec3| self.mold.bare_skin(p) - self.lookup(p, true);
+        let distance = |p: Vec3| self.mold.distance(p) - self.lookup(p, true);
         let gradient = |p: Vec3, h: f32| {
             let along = |e: Vec3| distance(p + e * h) - distance(p - e * h);
             Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z)) / (2.0 * h)
@@ -802,10 +912,13 @@ impl Clay {
 
     /// Finds out how the skin folds on pages that this stroke has not been to.
     fn fold(&mut self, pages: &[([i32; 3], u32)], width: f32, voxel: f32) {
+        let Some(body) = self.mold.body() else {
+            return;
+        };
         let known = self.folds.take().filter(|(made_for, _)| *made_for == width);
         let mut folds = known.map_or_else(
             || Folds {
-                wrinkles: Wrinkles::new(&self.mold, width, voxel),
+                wrinkles: Wrinkles::new(body, width, voxel),
                 pages: HashMap::new(),
             },
             |(_, folds)| folds,
@@ -866,7 +979,7 @@ impl Clay {
                     if weight <= 0.0 {
                         continue;
                     }
-                    let base = base.map_or_else(|| self.mold.bare_skin(q), |base| base[i]);
+                    let base = base.map_or_else(|| self.mold.distance(q), |base| base[i]);
                     let other = if fine {
                         self.sample(q, false, false)
                     } else {
@@ -906,7 +1019,7 @@ impl Clay {
                         * fade(((side.abs() - 0.45) / 0.4).max(0.0))
                         * fade(ahead / 0.6)
                         * fade(((up.abs() - 0.45) / 0.4).max(0.0));
-                    let base = base.map_or_else(|| self.mold.bare_skin(q), |base| base[i]);
+                    let base = base.map_or_else(|| self.mold.distance(q), |base| base[i]);
                     if weight <= 0.0 {
                         continue;
                     }
@@ -1140,7 +1253,7 @@ impl Clay {
         let side = SIDE as i32;
         let Some(cell) = self.cell_at(at.map(|i| i.div_euclid(side))) else {
             let at = Vec3::from_array(at.map(|i| i as f32));
-            return self.mold.bare_skin(self.low + at * self.voxel);
+            return self.mold.distance(self.low + at * self.voxel);
         };
         let [x, y, z] = at.map(|i| i.rem_euclid(side) as usize);
         self.pages[cell.base as usize - 1][x + NODES * (y + NODES * z)]
@@ -1152,7 +1265,7 @@ impl Clay {
             let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
             *value = self
                 .mold
-                .bare_skin(corner + Vec3::from_array(node.map(|i| i as f32)) * voxel);
+                .distance(corner + Vec3::from_array(node.map(|i| i as f32)) * voxel);
         }
         page
     }
@@ -1257,17 +1370,29 @@ impl Clay {
 
     fn rough_base(&self, q: Vec3) -> f32 {
         self.base(q)
-            .map_or_else(|| self.mold.bare_skin(q), |(value, _)| value)
+            .map_or_else(|| self.mold.distance(q), |(value, _)| value)
     }
 
-    /// The body that the clay is on, at rest.
-    pub fn mold(&self) -> &Field {
-        &self.mold
-    }
-
-    /// Where a point on or near the mold is on the bones.
+    /// What a point on or near the mold goes along with.
     pub fn bind(&self, q: Vec3) -> Vec<Anchor> {
-        scar::bind(&self.mold, q)
+        match &self.mold {
+            Mold::Body(body) => scar::bind(body, q),
+            Mold::Plate(plate) => vec![scar::bind_to_plate(plate, q)],
+        }
+    }
+
+    /// How much it stands out at a place on the mold that is `bare` away from the surface
+    /// under it. `is_before` tells what it was before the stroke in hand.
+    pub(crate) fn height(&self, q: Vec3, bare: f32, is_before: bool) -> f32 {
+        if bare >= self.reach() {
+            return 0.0;
+        }
+        self.lookup(q, is_before)
+    }
+
+    /// How far from the surface under it the clay can still matter.
+    pub fn reach(&self) -> f32 {
+        self.high + self.voxel
     }
 
     /// The most that the clay stands out anywhere.
@@ -1364,7 +1489,7 @@ impl Coat {
             }
         });
         let bones: Vec<_> = bones.collect();
-        let is_still = field.is_still(&clay.mold);
+        let is_still = clay.mold.body().is_some_and(|mold| field.is_still(mold));
         Self {
             clay,
             bones,
@@ -1401,7 +1526,9 @@ impl Coat {
     /// How far the clay on it can stand out from each part of the flesh and from each plate.
     /// `field` is the creature that wears it.
     pub fn rises(&self, field: &Field) -> Rises {
-        let mold = &self.clay.mold;
+        let Some(mold) = self.clay.mold.body() else {
+            return Rises::default();
+        };
         let heaps = self.clay.heaps();
         // Being carried between the mold and the flesh is not exact.
         let slack = 2.0 * self.clay.voxel * SIDE as f32;
@@ -1448,7 +1575,7 @@ impl Coat {
 
     /// How far from the skin the clay can still matter.
     pub fn reach(&self) -> f32 {
-        self.clay.high + self.clay.voxel
+        self.clay.reach()
     }
 
     pub(crate) fn look_back(&mut self, is_before: bool) {
@@ -1457,7 +1584,7 @@ impl Coat {
 
     /// How much the clay stands out at `p`, where the skin is `skin` away.
     pub(crate) fn height(&self, p: Vec3, skin: f32) -> f32 {
-        if skin >= self.reach() {
+        if skin >= self.clay.reach() {
             return 0.0;
         }
         self.to_mold(p, skin)

@@ -178,7 +178,12 @@ fn rises(field: &Field) -> Rises {
         plates: vec![0.0; field.plates().len()],
         others: 0.0,
     };
-    field.coat().map_or_else(none, |coat| coat.rises(field))
+    let mut rises = field.coat().map_or_else(none, |coat| coat.rises(field));
+    for (rise, clay) in rises.plates.iter_mut().zip(field.shells()) {
+        // That on the plate itself.
+        *rise = rise.max(clay.as_ref().map_or(0.0, |clay| clay.reach()));
+    }
+    rises
 }
 
 /// `ScarChunk` in `field.wgsl`.

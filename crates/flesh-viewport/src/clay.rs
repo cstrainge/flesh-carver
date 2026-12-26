@@ -1,4 +1,6 @@
-use flesh_kernel::{Coat, Field, PAGE, TaperedCapsule};
+use std::sync::Arc;
+
+use flesh_kernel::{Clay, Coat, Field, PAGE, TaperedCapsule};
 use half::f16;
 
 /// Words of the head, of a bone, of a cell and of a page. The same as in `field.wgsl`.
@@ -8,17 +10,31 @@ const CELL: usize = 66;
 const PAGE_WORDS: usize = PAGE.div_ceil(2);
 
 /// The sculpted clay on the graphics card. All of it is in one buffer, since there are
-/// only so many that a shader can have. In order, that is
+/// only so many that a shader can have. The clay on the skin comes first, then a list of
+/// where the clay of each plate starts, or 0 for none, and then the clay of the plates.
+/// Each clay has
 ///
 /// - a head that says where the rest is, see `CLAY_STATE` and on in `field.wgsl`,
 /// - the bones, as they are now and as they were on the mold, and lists of which of them
-///   pull on the skin of which,
+///   pull on the skin of which. A plate has none,
 /// - the cell of each coarse brick, and then how steep the clay is around each
 ///   or how far off,
 /// - the pages of each cell: the mold's distance, the clay, and the fine clay in it,
 /// - the pages, as numbers of half the size.
 pub struct ClayBuffer {
     buffer: wgpu::Buffer,
+    /// How many plates there is room for in the list.
+    plates: usize,
+    /// The one on the skin first.
+    layers: Vec<Layer>,
+}
+
+/// One clay in the buffer.
+struct Layer {
+    /// The plate it is on, or `None` for the skin.
+    plate: Option<Arc<str>>,
+    /// Where it starts.
+    at: usize,
     /// How many words there is room for in the bones, the index, the cells and the pages.
     room: [usize; 4],
     /// The clay that is in it, and what is known to be up to date.
@@ -27,15 +43,48 @@ pub struct ClayBuffer {
     pages: usize,
 }
 
+impl Layer {
+    fn new(plate: Option<Arc<str>>) -> Self {
+        Self {
+            plate,
+            at: 0,
+            room: [0; 4],
+            made: 0,
+            clock: 0,
+            pages: 0,
+        }
+    }
+
+    fn words(&self) -> usize {
+        HEAD + self.room.iter().sum::<usize>()
+    }
+}
+
+/// What goes into a layer.
+struct Load<'a> {
+    clay: &'a Clay,
+    bones: Vec<u32>,
+    head: [u32; HEAD],
+}
+
+impl Load<'_> {
+    fn need(&self) -> [usize; 4] {
+        [
+            self.bones.len(),
+            2 * self.clay.index().2.len(),
+            self.clay.cells().len() * CELL,
+            self.clay.pages().len() * PAGE_WORDS,
+        ]
+    }
+}
+
 impl ClayBuffer {
     /// Without any clay.
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
             buffer: buffer(device, HEAD),
-            room: [0; 4],
-            made: 0,
-            clock: 0,
-            pages: 0,
+            plates: 0,
+            layers: Vec::new(),
         }
     }
 
@@ -45,58 +94,126 @@ impl ClayBuffer {
 
     /// Copies what has changed. The buffer may be another one afterwards.
     pub fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, flesh: &Field) {
-        let Some(coat) = flesh.coat() else {
-            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&[0u32; HEAD]));
+        let skin = flesh.coat().map(|coat| {
+            let mut head = [0; HEAD];
+            head[0] = if coat.is_still() { 1 } else { 2 };
+            head[1] = coat.bones().len() as u32;
+            let stretch = if coat.is_still() { 1.0 } else { 1.3 };
+            head[11] = f32::to_bits(stretch);
+            head[15] = coat.rises(flesh).others.to_bits();
+            Load {
+                clay: coat.clay(),
+                // They start after the head, and there is nothing before that.
+                bones: bone_words(coat),
+                head,
+            }
+        });
+        let shells = flesh.shells().iter().flatten().map(|clay| {
+            let mut head = [0; HEAD];
+            head[0] = 1;
+            head[11] = f32::to_bits(1.0);
+            Load {
+                clay,
+                bones: Vec::new(),
+                head,
+            }
+        });
+        // The skin keeps its place, even without clay.
+        let loads: Vec<_> = [skin].into_iter().chain(shells.map(Some)).collect();
+        let plate = |load: &Option<Load>| load.as_ref().and_then(|load| load.clay.plate().cloned());
+        let is_same = self.layers.len() == loads.len()
+            && self.plates >= flesh.plates().len()
+            && self.layers.iter().zip(&loads).all(|(layer, load)| {
+                let need = load.as_ref().map_or([0; 4], Load::need);
+                let fits = need
+                    .iter()
+                    .zip(layer.room)
+                    .all(|(need, room)| *need <= room);
+                layer.plate == plate(load) && fits
+            });
+        if !is_same && !self.make_room(device, &loads, flesh.plates().len()) {
             return;
-        };
-        let clay = coat.clay();
-        let (low, size, index) = clay.index();
-        let bones = bone_words(coat);
-        let need = [
-            bones.len(),
-            2 * index.len(),
-            clay.cells().len() * CELL,
-            clay.pages().len() * PAGE_WORDS,
-        ];
-        let most = device.limits().max_storage_buffer_binding_size as usize / 4;
-        if need.iter().zip(self.room).any(|(need, room)| *need > room) {
-            // Some to spare, or every dab would need a new one.
-            self.room = [need[0], need[1], need[2] * 3 / 2, need[3] * 3 / 2];
-            if HEAD + self.room.iter().sum::<usize>() > most {
-                self.room = need;
-            }
-            let words = HEAD + self.room.iter().sum::<usize>();
-            if words > most {
-                eprintln!("The sculpting is too much for this graphics card, so it is not shown.");
-                *self = Self::new(device);
-                return;
-            }
-            self.buffer = buffer(device, words);
-            self.made = 0;
         }
-        let is_new = self.made != clay.made();
+
         let write = |word: usize, words: &[u32]| {
             queue.write_buffer(&self.buffer, 4 * word as u64, bytemuck::cast_slice(words));
         };
-        let at_index = HEAD + self.room[0];
+        let list = self.layers[0].words() as u32;
+        // Its place is in the first word, above what else that says.
+        let list = if self.plates == 0 { 0 } else { list << 2 };
+        let starts = flesh.plates().iter().map(|plate| {
+            let layers = self.layers.iter().zip(&loads);
+            let mut layers = layers.filter(|(_, load)| load.is_some());
+            let on_it = layers.find(|(layer, _)| layer.plate.as_ref() == Some(&plate.name));
+            on_it.map_or(0, |(layer, _)| layer.at as u32)
+        });
+        let starts: Vec<_> = starts.collect();
+        write(self.layers[0].words(), &starts);
+        for (i, (layer, load)) in self.layers.iter_mut().zip(&loads).enumerate() {
+            let more = if i == 0 { list } else { 0 };
+            match load {
+                Some(load) => layer.fill(load, more, &write),
+                None => write(layer.at, &[more]),
+            }
+        }
+    }
+
+    /// Lays everything out anew. Returns false if the graphics card cannot hold it.
+    fn make_room(&mut self, device: &wgpu::Device, loads: &[Option<Load>], plates: usize) -> bool {
+        let most = device.limits().max_storage_buffer_binding_size as usize / 4;
+        // Some to spare, or every dab would need a new one.
+        for spare in [3, 2] {
+            let mut at = 0;
+            let layers = loads.iter().enumerate().map(|(i, load)| {
+                let clay = load.as_ref().map(|load| load.clay);
+                let mut layer = Layer::new(clay.and_then(|clay| clay.plate().cloned()));
+                let need = load.as_ref().map_or([0; 4], Load::need);
+                layer.room = [need[0], need[1], need[2] * spare / 2, need[3] * spare / 2];
+                layer.at = at;
+                at += layer.words();
+                if i == 0 {
+                    at += plates;
+                }
+                layer
+            });
+            let layers = layers.collect();
+            if at <= most {
+                self.buffer = buffer(device, at);
+                self.plates = plates;
+                self.layers = layers;
+                return true;
+            }
+        }
+        eprintln!("The sculpting is too much for this graphics card, so it is not shown.");
+        *self = Self::new(device);
+        false
+    }
+}
+
+impl Layer {
+    /// Copies what has changed. `more` is added to the first word.
+    fn fill(&mut self, load: &Load, more: u32, write: &impl Fn(usize, &[u32])) {
+        let clay = load.clay;
+        let (low, size, index) = clay.index();
+        let is_new = self.made != clay.made();
+        let at_bones = self.at + HEAD;
+        let at_index = at_bones + self.room[0];
         let at_cells = at_index + self.room[1];
         let at_pages = at_cells + self.room[2];
-        let stretch = if coat.is_still() { 1.0 } else { 1.3 };
-        let mut head = [0; HEAD];
-        head[0] = if coat.is_still() { 1 } else { 2 };
-        head[1] = coat.bones().len() as u32;
+        let mut head = load.head;
+        head[0] |= more;
         head[2] = at_index as u32;
         head[3] = at_cells as u32;
         head[4] = at_pages as u32;
         head[5] = (at_index + index.len()) as u32;
-        head[11] = f32::to_bits(stretch);
-        head[6] = coat.reach().to_bits();
+        head[6] = clay.reach().to_bits();
         head[7] = clay.voxel().to_bits();
         head[8..11].copy_from_slice(&low.to_array().map(f32::to_bits));
         head[12..15].copy_from_slice(&size.map(|n| n as u32));
-        head[15] = coat.rises(flesh).others.to_bits();
-        write(0, &head);
-        write(HEAD, &bones);
+        write(self.at, &head);
+        if !load.bones.is_empty() {
+            write(at_bones, &load.bones);
+        }
         if is_new || self.clock != clay.clock() {
             // Steeper places are too small to slow what is around them down for.
             let slopes = clay.outlook().into_iter();

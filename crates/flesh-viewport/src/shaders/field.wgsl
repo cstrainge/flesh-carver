@@ -327,11 +327,13 @@ struct Layers {
     // How torn the skin is here, for color.
     raw: f32,
     torn: f32,
+    // How far on the clay on plates is as here.
+    clear: f32,
 }
 
 // Drapes skin over the plates, or tears it open around them.
 fn plated(p: vec3f, flesh: f32, slope: f32) -> Layers {
-    var layers = Layers(flesh, 1e6, slope, 0.0, 0.0);
+    var layers = Layers(flesh, 1e6, slope, 0.0, 0.0, 1e6);
     if arrayLength(&corners) < 2u {
         return layers;
     }
@@ -344,18 +346,29 @@ fn plated(p: vec3f, flesh: f32, slope: f32) -> Layers {
         let stray = plates[i].stray;
         let peel = plates[i].peel;
         // Further away than this it neither lifts the skin nor shows through.
-        let margin = softness + stray - peel;
+        var margin = softness + stray - peel;
+        let shell = clay_on_plate(i);
+        if shell != 0u {
+            margin = max(margin, clay_number(shell + CLAY_REACH));
+        }
         if distance(p, plates[i].center) - plates[i].radius >= layers.skin + margin {
             continue;
         }
         let thickness = plates[i].thickness;
         let q = in_plate(i, p);
         let hard = plate_distance(i, q);
-        if hard < layers.hard {
-            layers.hard = hard;
+        var surface = Coated(hard, plates[i].slope, 1e6);
+        if shell != 0u {
+            clay_at = shell;
+            surface = clay_coat_plate(i, q, hard);
+            clay_at = 0u;
+        }
+        if surface.distance < layers.hard {
+            layers.hard = surface.distance;
             layers.torn = plates[i].torn;
         }
-        layers.slope = max(layers.slope, plates[i].slope);
+        layers.slope = max(layers.slope, surface.slope);
+        layers.clear = min(layers.clear, surface.clear);
         layers.raw = max(layers.raw, plates[i].torn * (1.0 - smoothstep(0.3, 2.6, hard / thickness)));
         var held = hard + peel;
         if stray > 0.0 {
@@ -393,10 +406,16 @@ const CLAY_PULL = 2.0;
 // than what the head of the clay says.
 var<private> clay_reach: f32 = 1e6;
 
+// Where the clay at hand starts: 0 for that on the skin, or that of a plate.
+var<private> clay_at: u32 = 0u;
+
 // While a normal is measured, the grid is looked at more broadly around this place on the
 // mold than the flesh is, or its facets would show. The numbers say how much more.
 var<private> clay_middle: vec3f;
 var<private> clay_spread: vec2f = vec2f(1.0);
+// The same place now, and how far around it is measured. 0 is when nothing is.
+var<private> clay_spot: vec3f;
+var<private> clay_step: f32 = 0.0;
 
 fn clay_number(i: u32) -> f32 {
     return bitcast<f32>(clay_data[i]);
@@ -449,7 +468,7 @@ fn clay_carry(before: ClayBone, after: ClayBone, p: vec3f) -> vec3f {
 
 fn clay_node(page: u32, at: vec3u) -> f32 {
     let i = at.x + 9u * (at.y + 9u * at.z);
-    let pair = unpack2x16float(clay_data[clay_data[CLAY_PAGES] + page * PAGE_WORDS + i / 2u]);
+    let pair = unpack2x16float(clay_data[clay_data[clay_at + CLAY_PAGES] + page * PAGE_WORDS + i / 2u]);
     return select(pair.x, pair.y, (i & 1u) != 0u);
 }
 
@@ -483,7 +502,7 @@ fn clay_page(page: u32, at: vec3f) -> vec4f {
 // The number of the coarse brick at a place on the mold, given in bricks, counted from 1.
 // 0 is off the grid.
 fn clay_slot(at: vec3f) -> u32 {
-    let size = vec3u(clay_data[CLAY_SIZE], clay_data[CLAY_SIZE + 1u], clay_data[CLAY_SIZE + 2u]);
+    let size = vec3u(clay_data[clay_at + CLAY_SIZE], clay_data[clay_at + CLAY_SIZE + 1u], clay_data[clay_at + CLAY_SIZE + 2u]);
     let brick = floor(at);
     if any(brick < vec3f(0.0)) || any(brick >= vec3f(size)) {
         return 0u;
@@ -498,15 +517,15 @@ fn clay_cell(at: vec3f) -> u32 {
     if slot == 0u {
         return 0u;
     }
-    let cell = clay_data[clay_data[CLAY_INDEX] + slot - 1u];
+    let cell = clay_data[clay_data[clay_at + CLAY_INDEX] + slot - 1u];
     if cell == 0u {
         return 0u;
     }
-    return clay_data[CLAY_CELLS] + (cell - 1u) * CELL_WORDS;
+    return clay_data[clay_at + CLAY_CELLS] + (cell - 1u) * CELL_WORDS;
 }
 
 fn clay_bricks(q: vec3f) -> vec3f {
-    return (q - clay_vector(CLAY_LOW).xyz) / (8.0 * clay_number(CLAY_VOXEL));
+    return (q - clay_vector(clay_at + CLAY_LOW).xyz) / (8.0 * clay_number(clay_at + CLAY_VOXEL));
 }
 
 fn clay_coarse(q: vec3f) -> f32 {
@@ -537,12 +556,12 @@ fn clay_fine(q: vec3f) -> f32 {
 // Where a point near the skin was on the mold, and 1, or 0 if the mold does not have that
 // part of the body.
 fn clay_to_mold(p: vec3f, skin: f32) -> vec4f {
-    if clay_data[CLAY_STATE] == 1u {
+    if (clay_data[clay_at + CLAY_STATE] & 3u) == 1u {
         return vec4f(p, 1.0);
     }
     var owner = 0u;
     var nearest = 1e6;
-    for (var i = 0u; i < clay_data[CLAY_BONES]; i++) {
+    for (var i = 0u; i < clay_data[clay_at + CLAY_BONES]; i++) {
         let word = CLAY_HEAD + i * BONE_WORDS;
         let bone = clay_bone(word);
         let from_axis = clay_away(bone, p);
@@ -578,7 +597,7 @@ fn clay_to_mold(p: vec3f, skin: f32) -> vec4f {
         let back_step = back.xyz / back.w;
         q += back_step;
         // Where all the bones moved as one, the first guess was right.
-        if length(back_step) < 0.01 * clay_number(CLAY_VOXEL) {
+        if length(back_step) < 0.01 * clay_number(clay_at + CLAY_VOXEL) {
             break;
         }
     }
@@ -590,7 +609,7 @@ fn clay_to_mold(p: vec3f, skin: f32) -> vec4f {
             break;
         }
         let base = clay_page(clay_data[cell], fract(at) * 8.0);
-        let slope = base.yzw / clay_number(CLAY_VOXEL);
+        let slope = base.yzw / clay_number(clay_at + CLAY_VOXEL);
         q -= slope * ((base.x - skin) / max(dot(slope, slope), 0.25));
     }
     return vec4f(q, 1.0);
@@ -607,11 +626,11 @@ fn clay_height(p: vec3f, skin: f32) -> vec3f {
     if slot == 0u {
         return vec3f(0.0, 0.0, 1.0);
     }
-    let outlook = clay_number(clay_data[CLAY_SLOPES] + slot - 1u);
+    let outlook = clay_number(clay_data[clay_at + CLAY_SLOPES] + slot - 1u);
     if outlook < 0.0 {
         return vec3f(0.0, 0.0, -outlook);
     }
-    let slope = outlook * clay_number(CLAY_STRETCH);
+    let slope = outlook * clay_number(clay_at + CLAY_STRETCH);
     let offset = place.xyz - clay_middle;
     if clay_spread.x == 1.0 && clay_spread.y == 1.0 {
         return vec3f(clay_coarse(place.xyz) + clay_fine(place.xyz), slope, 1.0);
@@ -628,12 +647,68 @@ fn clay_measure(p: vec3f, reach: f32) {
         return;
     }
     let skin = flesh_near(p, 1.0).skin;
-    clay_middle = clay_to_mold(p, skin + clay_height(p, skin).x).xyz;
-    let voxel = clay_number(CLAY_VOXEL);
-    clay_spread = max(vec2f(0.6 * voxel, 0.15 * voxel) / reach, vec2f(1.0));
+    clay_spot = p;
+    clay_step = reach;
+    if (clay_data[CLAY_STATE] & 3u) != 0u {
+        clay_middle = clay_to_mold(p, skin + clay_height(p, skin).x).xyz;
+        clay_spread = clay_spread_for(reach);
+    }
+}
+
+// How much more broadly to look at the clay at hand.
+fn clay_spread_for(reach: f32) -> vec2f {
+    let voxel = clay_number(clay_at + CLAY_VOXEL);
+    return max(vec2f(0.6 * voxel, 0.15 * voxel) / reach, vec2f(1.0));
+}
+
+struct Coated {
+    distance: f32,
+    slope: f32,
+    // How far on all of this holds.
+    clear: f32,
+}
+
+// Puts the clay at hand on a surface that is `bare` away and changes by `slope` per unit
+// travelled. `most` is how far from it clay can still matter.
+fn clay_coat(p: vec3f, bare: f32, slope: f32, most: f32) -> Coated {
+    let gap = bare - most;
+    // What is known about the clay at a place holds for at least a brick around it.
+    let brick = 8.0 * clay_number(clay_at + CLAY_VOXEL) / clay_number(clay_at + CLAY_STRETCH);
+    // It cannot matter before the surface is closer.
+    let clear = gap / slope + 1e-4;
+    if clear >= brick {
+        return Coated(bare, slope, clear);
+    }
+    // Or a ray that skims past just out of reach would creep.
+    let clay = clay_height(p, bare);
+    return Coated(bare - select(0.0, clay.x, gap < 0.0), slope + clay.y, clay.z * brick);
+}
+
+// Where the clay on a plate starts, or 0 for none.
+fn clay_on_plate(index: u32) -> u32 {
+    let list = clay_data[CLAY_STATE] >> 2u;
+    if list == 0u {
+        return 0u;
+    }
+    return clay_data[list + index];
+}
+
+// The same for a plate. `q` is in its frame.
+fn clay_coat_plate(index: u32, q: vec3f, bare: f32) -> Coated {
+    let middle = clay_middle;
+    let spread = clay_spread;
+    if clay_step > 0.0 {
+        clay_middle = in_plate(index, clay_spot);
+        clay_spread = clay_spread_for(clay_step);
+    }
+    let coated = clay_coat(q, bare, plates[index].slope, clay_number(clay_at + CLAY_REACH));
+    clay_middle = middle;
+    clay_spread = spread;
+    return coated;
 }
 
 fn clay_measured() {
+    clay_step = 0.0;
     clay_spread = vec2f(1.0);
 }
 
@@ -1087,27 +1162,19 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     var horizon_from_here = max(horizon + 1e-4, (d - height) / steepest);
     var layers = plated(p, d, steepest);
     layers.hard = min(layers.hard, melted.hard);
-    horizon_from_here = min(horizon_from_here, melted.horizon);
+    horizon_from_here = min(horizon_from_here, min(melted.horizon, layers.clear));
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, layers.skin);
         layers.skin = eyed.skin;
         layers.hard = min(layers.hard, eyed.ball);
         layers.slope = max(layers.slope, EYE_SLOPE);
     }
-    if clay_data[CLAY_STATE] != 0u {
-        let gap = layers.skin - min(clay_number(CLAY_REACH), clay_reach);
-        // What is known about the clay at a place holds for at least a brick around it.
-        let brick = 8.0 * clay_number(CLAY_VOXEL) / clay_number(CLAY_STRETCH);
-        // It cannot matter before the skin is closer.
-        var clear = gap / layers.slope + 1e-4;
-        if clear < brick {
-            // Or a ray that skims past just out of reach would creep.
-            let clay = clay_height(p, layers.skin);
-            layers.skin -= select(0.0, clay.x, gap < 0.0);
-            layers.slope += clay.y;
-            clear = clay.z * brick;
-        }
-        horizon_from_here = min(horizon_from_here, clear);
+    if (clay_data[CLAY_STATE] & 3u) != 0u {
+        let most = min(clay_number(CLAY_REACH), clay_reach);
+        let coated = clay_coat(p, layers.skin, layers.slope, most);
+        layers.skin = coated.distance;
+        layers.slope = coated.slope;
+        horizon_from_here = min(horizon_from_here, coated.clear);
     }
     let nearest = min(layers.skin, layers.hard);
     return Flesh(

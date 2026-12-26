@@ -176,6 +176,8 @@ pub struct Studio {
     brush: f32,
     /// All sculpting, in one layer on the skin.
     clay: Arc<Clay>,
+    /// The clay on each plate that was sculpted.
+    shells: Vec<Arc<Clay>>,
     brushes: Brushes,
     sculpting: Option<Sculpting>,
     /// How big the creature was when it came, for the width of brushes.
@@ -270,6 +272,7 @@ impl Studio {
             scars: ScarRelief::default(),
             brush: Self::BRUSH,
             clay: Arc::new(Clay::new(flesh.clone())),
+            shells: Vec::new(),
             brushes: Brushes::default(),
             sculpting: None,
             size: flesh.bounding_sphere().1,
@@ -341,6 +344,7 @@ impl Studio {
     pub fn resting_flesh(&self) -> Field {
         let mut flesh = self.armature.compile().expect("the armature is valid");
         flesh.set_clay(Some(self.clay.clone()));
+        flesh.set_shells(&self.shells);
         flesh
     }
 
@@ -979,7 +983,8 @@ impl Studio {
         let wiped = self.wiped(stroke, scar);
         self.strokes[stroke].drain(wiped.clone());
         self.strands[stroke].drain(wiped);
-        if self.clay.holds(&self.strokes) {
+        let clays = [&self.clay].into_iter().chain(&self.shells);
+        if clays.into_iter().all(|clay| clay.holds(&self.strokes)) {
             self.settle();
         } else {
             self.repose();

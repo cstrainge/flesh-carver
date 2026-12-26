@@ -57,8 +57,12 @@ impl Default for Brushes {
     }
 }
 
-/// A brush on the skin.
+/// A brush on the skin or on a plate.
 pub(super) struct Sculpting {
+    /// The plate that it is on, and never leaves, or `None` for the skin.
+    plate: Option<Arc<str>>,
+    /// The same on the other side.
+    twin: Option<Arc<str>>,
     /// What it is doing, to start another stretch with.
     blank: Scar,
     /// Where the pointer last touched the flesh, the smoothed tip behind it, and the last
@@ -89,7 +93,7 @@ impl Studio {
 
     /// Puts the brush on the skin. `smooths` takes the smooth brush for this one stroke,
     /// and `digs` takes away instead of adding. Returns false if the ray misses, or if it
-    /// hits a bare plate.
+    /// hits something that the brush does nothing to.
     pub fn sculpt_press(
         &mut self,
         camera: &OrbitCamera,
@@ -122,23 +126,43 @@ impl Studio {
     }
 
     fn sculpt_with(&mut self, blank: Scar, camera: &OrbitCamera, ray: Vec3) -> bool {
-        let hit = self.flesh.raycast(camera.eye(), ray);
-        let Some(hit) = hit.filter(|hit| !self.flesh.is_hard_at(*hit)) else {
+        let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
             return false;
         };
-        let rest = self.armature.compile().expect("the armature is valid");
-        if !self.clay.fits(&rest) || self.clay.is_bare() {
-            self.shape_clay(|clay, strokes| clay.follow(&rest, strokes));
+        let plate = self.sculpted_plate(hit);
+        let brush = blank.brush().map(|(brush, _)| brush);
+        let is_hard = self.flesh.is_hard_at(hit);
+        // An eye or a tooth, or a plate that is too hard to fold and gets gouges for scars.
+        if is_hard && (plate.is_none() || matches!(brush, Some(Brush::Folds | Brush::Scar))) {
+            return false;
         }
-        let Some(q) = self.on_mold(hit) else {
+        let twin = plate.as_deref().filter(|_| self.mirror);
+        let twin = twin.and_then(|plate| self.armature.twin(plate));
+        if plate.is_some() {
+            for name in [&plate, &twin].into_iter().flatten() {
+                if !self.shells.iter().any(|clay| clay.plate() == Some(name))
+                    && let Some(plate) = self.flesh.plate(name)
+                {
+                    self.shells.push(Arc::new(Clay::on_plate(plate)));
+                }
+            }
+        } else {
+            let rest = self.armature.compile().expect("the armature is valid");
+            if !self.clay.fits(&rest) || self.clay.is_bare() {
+                self.shape_clay(&None, &None, |clay, strokes| clay.follow(&rest, strokes));
+            }
+        }
+        let Some(q) = self.on_mold(plate.as_deref(), hit) else {
             return false;
         };
-        let is_move = blank.brush().is_some_and(|(brush, _)| brush == Brush::Move);
+        let is_move = brush == Some(Brush::Move);
         let [_, _, facing] = camera.axes();
         self.strokes.push(Vec::new());
         self.strands.push(Vec::new());
-        self.shape_clay(|clay, _| clay.begin());
+        self.shape_clay(&plate, &twin, |clay, _| clay.begin());
         self.sculpting = Some(Sculpting {
+            plate,
+            twin,
             blank,
             touch: None,
             done: 0,
@@ -178,10 +202,15 @@ impl Studio {
         }
         let width = sculpting.blank.width();
         let touch = sculpting.touch;
+        let plate = sculpting.plate.clone();
         // The clay of this stroke would lift the brush, and that would lift the clay.
         self.flesh.look_back(true);
         let hit = self.flesh.raycast(origin, ray);
-        let hit = hit.filter(|hit| !self.flesh.is_hard_at(*hit));
+        let is_there = |hit: &Vec3| match &plate {
+            None => !self.flesh.is_hard_at(*hit),
+            plate => self.sculpted_plate(*hit) == *plate,
+        };
+        let hit = hit.filter(is_there);
         self.flesh.look_back(false);
         match (hit, touch) {
             (None, _) => self.sculpt_lift(),
@@ -209,7 +238,9 @@ impl Studio {
         self.strands.pop();
         stroke.retain(Scar::is_visible);
         if stroke.is_empty() {
-            self.shape_clay(|clay, _| clay.take_back());
+            self.shape_clay(&sculpting.plate, &sculpting.twin, |clay, _| {
+                clay.take_back()
+            });
             return;
         }
         let count = stroke.len();
@@ -218,7 +249,12 @@ impl Studio {
         // Along the middle only one of the two counts.
         let twins = if sculpting.is_mirrored { count } else { 0 };
         let is_as_shown = stroke.len() == count + twins;
-        self.shape_clay(|clay, _| {
+        self.shape_clay(&sculpting.plate, &sculpting.twin, |clay, _| {
+            // It may not have come out on the other side.
+            if !clay.is_under(&stroke) {
+                clay.take_back();
+                return;
+            }
             if !is_as_shown {
                 clay.redo(&stroke);
             }
@@ -273,8 +309,11 @@ impl Studio {
     }
 
     fn sculpt_point(&mut self, p: Vec3) {
-        if let Some(q) = self.on_mold(p) {
-            let anchors = self.clay.bind(q);
+        let Some(plate) = self.sculpting.as_ref().map(|sculpting| &sculpting.plate) else {
+            return;
+        };
+        if let Some(q) = self.on_mold(plate.as_deref(), p) {
+            let anchors = self.clay_on(plate.as_deref()).bind(q);
             if let Some(scar) = self.strokes.last_mut().and_then(|stroke| stroke.last_mut()) {
                 scar.extend(anchors);
             }
@@ -302,53 +341,123 @@ impl Studio {
         // Without all of its points, the other side has to wait for the end.
         let twin = twin.filter(|twin| twin.points().len() == count);
         sculpting.is_mirrored &= twin.is_some();
-        self.shape_clay(|clay, _| {
+        let on = [sculpting.plate.clone(), sculpting.twin.clone()];
+        self.shape_clay(&on[0], &on[1], |clay, _| {
             clay.sculpt(&scar, new.clone());
-            if let Some(twin) = twin {
-                clay.sculpt(&twin, new);
+            if let Some(twin) = &twin {
+                clay.sculpt(twin, new.clone());
             }
         });
     }
 
     /// Pulls what is in hand this far from where it was.
     fn move_lump(&mut self, q: Vec3, way: Vec3) {
-        let way = Coat::new(self.clay.clone(), &self.flesh).turn_to_mold(q, way);
+        let Some(sculpting) = &self.sculpting else {
+            return;
+        };
+        let on = [sculpting.plate.clone(), sculpting.twin.clone()];
+        let way = match on[0].as_ref().map(|plate| self.flesh.plate(plate)) {
+            None => Coat::new(self.clay.clone(), &self.flesh).turn_to_mold(q, way),
+            Some(plate) => plate.map_or(way, |plate| plate.turn.inverse() * way),
+        };
+        let mut scar = sculpting.blank.clone();
+        let clay = self.clay_on(on[0].as_deref());
+        scar.extend(clay.bind(q));
+        scar.extend(clay.bind(q + way));
         let (Some(sculpting), Some(stroke)) = (&mut self.sculpting, self.strokes.last_mut()) else {
             return;
         };
-        let mut scar = sculpting.blank.clone();
-        scar.extend(self.clay.bind(q));
-        scar.extend(self.clay.bind(q + way));
         *stroke = vec![scar.clone()];
         let twin = scar.twin(&self.armature).filter(|_| self.mirror);
         sculpting.is_mirrored = twin.is_some();
         let both: Vec<_> = [Some(scar), twin].into_iter().flatten().collect();
-        self.shape_clay(|clay, _| clay.redo(&both));
+        self.shape_clay(&on[0], &on[1], |clay, _| clay.redo(&both));
     }
 
-    /// Where a point near the skin is on the body that the clay was put on.
-    fn on_mold(&self, p: Vec3) -> Option<Vec3> {
+    /// The plate that shows at a point of the surface.
+    fn sculpted_plate(&self, p: Vec3) -> Option<Arc<str>> {
+        self.flesh.plate_at(p).map(|plate| plate.name.clone())
+    }
+
+    /// The clay of a plate, or that on the skin.
+    fn clay_on(&self, plate: Option<&str>) -> &Clay {
+        let on_it = |clay: &&Arc<Clay>| clay.plate().map(|name| &**name) == plate;
+        let shell = self.shells.iter().find(on_it);
+        shell.unwrap_or(&self.clay)
+    }
+
+    /// Where a point near the skin is on the body that the clay was put on, or in the
+    /// frame of a plate.
+    fn on_mold(&self, plate: Option<&str>, p: Vec3) -> Option<Vec3> {
+        if let Some(plate) = plate {
+            return Some(self.flesh.plate(plate)?.inside(p));
+        }
         let coat = Coat::new(self.clay.clone(), &self.flesh);
         coat.to_mold(p, self.flesh.bare_skin(p))
     }
 
-    /// Changes the clay on the creature.
-    fn shape_clay(&mut self, work: impl FnOnce(&mut Clay, &[Vec<Scar>])) {
+    /// Changes the clay on a plate and on the one on the other side, or that on the skin.
+    fn shape_clay(
+        &mut self,
+        plate: &Option<Arc<str>>,
+        twin: &Option<Arc<str>>,
+        work: impl Fn(&mut Clay, &[Vec<Scar>]),
+    ) {
         // Nobody else may hold it, or all of it would be copied.
-        self.flesh.set_clay(None);
-        work(Arc::make_mut(&mut self.clay), &self.strokes);
-        self.flesh.set_clay(Some(self.clay.clone()));
+        if plate.is_none() {
+            self.flesh.set_clay(None);
+            work(Arc::make_mut(&mut self.clay), &self.strokes);
+            self.flesh.set_clay(Some(self.clay.clone()));
+            return;
+        }
+        self.flesh.set_shells(&[]);
+        for clay in &mut self.shells {
+            if clay.plate() == plate.as_ref() || clay.plate() == twin.as_ref() {
+                work(Arc::make_mut(clay), &self.strokes);
+            }
+        }
+        self.flesh.set_shells(&self.shells);
     }
 
     /// Puts the clay on flesh that has just been made, after bringing it up to date with
-    /// the strokes that there are.
+    /// the strokes.
     pub(super) fn wear_clay(&mut self) {
-        if self.sculpting.is_none() && !self.clay.holds(&self.strokes) {
-            let rest = self.armature.compile().expect("the armature is valid");
-            self.shape_clay(|clay, strokes| clay.follow(&rest, strokes));
-        } else {
-            self.flesh.set_clay(Some(self.clay.clone()));
+        if self.sculpting.is_none() {
+            if !self.clay.holds(&self.strokes) {
+                let rest = self.armature.compile().expect("the armature is valid");
+                self.shape_clay(&None, &None, |clay, strokes| clay.follow(&rest, strokes));
+            }
+            self.follow_plates();
         }
+        self.flesh.set_clay(Some(self.clay.clone()));
+        self.flesh.set_shells(&self.shells);
+    }
+
+    /// Brings the clay of all plates up to date with the strokes.
+    fn follow_plates(&mut self) {
+        let sculpted = self.flesh.plates().iter().filter_map(|plate| {
+            let mut anchors = self
+                .strokes
+                .iter()
+                .flatten()
+                .filter(|scar| scar.brush().is_some())
+                .filter_map(|scar| scar.points().first()?.first());
+            if !anchors.any(|anchor| anchor.bone == plate.name) {
+                return None;
+            }
+            let shell = self.shells.iter();
+            let mut shell = shell.filter(|clay| clay.plate() == Some(&plate.name));
+            let shell = shell.next().cloned();
+            Some(shell.unwrap_or_else(|| Arc::new(Clay::on_plate(plate))))
+        });
+        let mut shells: Vec<_> = sculpted.collect();
+        self.shells.clear();
+        for clay in &mut shells {
+            if !clay.holds(&self.strokes) || !clay.fits(&self.flesh) {
+                Arc::make_mut(clay).follow(&self.flesh, &self.strokes);
+            }
+        }
+        self.shells = shells;
     }
 }
 
@@ -478,6 +587,88 @@ mod tests {
         // Numbers in the file are rounded.
         let gap = gap(studio.flesh(), again.flesh());
         assert!(gap < 2e-3, "{gap}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn plates_are_sculpted_on_both_sides_and_saved() {
+        let (mut studio, camera, path) = beast("sculpt-plates");
+        let place = |i: usize| {
+            let (sin, cos) = (i as f32 * 0.105).sin_cos();
+            camera.locate(Vec3::new(0.07 + 0.035 * cos, 0.02 + 0.035 * sin, 0.12))
+        };
+        assert!(studio.plate_press(&camera, place(0)));
+        (1..60).for_each(|i| studio.plate_drag(&camera, place(i)));
+        studio.plate_release();
+        assert_eq!(studio.flesh().plates().len(), 2);
+        let bare = studio.flesh().clone();
+        let front = |flesh: &Field, x: f32| flesh.raycast(Vec3::new(x, 0.02, 5.0), -Vec3::Z);
+        assert!(bare.plate_at(front(&bare, 0.07).unwrap()).is_some());
+
+        let [from, to] = [0.05, 0.09].map(|x| Vec3::new(x, 0.02, 0.12));
+        stroke(&mut studio, &camera, from, to, false);
+        assert_eq!(studio.strokes.last().unwrap().len(), 2);
+        // Only the plates have clay, and that is the same on both.
+        let raised = studio.flesh().clone();
+        assert!(raised.coat().is_none());
+        assert_eq!(raised.shells().iter().flatten().count(), 2);
+        let [left, right] = [0.07, -0.07].map(|x| front(&raised, x).unwrap());
+        assert!(left.z > front(&bare, 0.07).unwrap().z + 0.05 * studio.sculpt_width());
+        assert!(left.distance(mirrored(right)) < 1e-3, "{left} {right}");
+
+        // It never slides off the plate.
+        let far = Vec3::new(0.0, 0.02, 0.15);
+        stroke(&mut studio, &camera, to, far, false);
+        assert!(studio.flesh().coat().is_none());
+        studio.undo();
+        assert!((front(studio.flesh(), 0.07).unwrap().z - left.z).abs() < 1e-5);
+
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert!(!again.is_unsaved());
+        for x in [0.055, 0.07, 0.085, -0.07] {
+            let [a, b] = [studio.flesh(), again.flesh()].map(|flesh| front(flesh, x).unwrap());
+            assert!(a.distance(b) < 1e-3, "{a} {b}");
+        }
+        studio.undo();
+        assert!(studio.flesh().shells().iter().all(Option::is_none));
+
+        // Bone does not wrinkle.
+        let mut brushes = studio.brushes();
+        brushes.picked = Brush::Folds;
+        studio.set_brushes(brushes);
+        let [x, y] = camera.locate(from);
+        assert!(!studio.sculpt_press(&camera, camera.ray(x, y), false, false));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_crooked_plate_across_the_middle_is_sculpted_evenly() {
+        let (mut studio, camera, path) = beast("sculpt-middle");
+        let place = |i: usize| {
+            let (sin, cos) = (i as f32 * 0.105).sin_cos();
+            let (x, y) = (0.06 * cos, 0.035 * sin);
+            camera.locate(Vec3::new(0.004 + x - 0.3 * y, y + 0.3 * x, 0.13))
+        };
+        assert!(studio.plate_press(&camera, place(0)));
+        (1..60).for_each(|i| studio.plate_drag(&camera, place(i)));
+        studio.plate_release();
+        assert_eq!(studio.flesh().plates().len(), 1);
+        let bare = studio.flesh().clone();
+        let front = |flesh: &Field, x: f32| flesh.raycast(Vec3::new(x, 0.0, 5.0), -Vec3::Z);
+        let [from, to] = [-0.02, 0.02].map(|y| Vec3::new(0.03, y, 0.13));
+        stroke(&mut studio, &camera, from, to, false);
+        for x in [0.029, 0.03, 0.031] {
+            let raised = [x, -x].map(|x| {
+                let [a, b] = [&bare, studio.flesh()].map(|flesh| front(flesh, x).unwrap().z);
+                b - a
+            });
+            assert!(raised[0] > 0.1 * studio.sculpt_width(), "{raised:?}");
+            assert!(
+                (raised[0] - raised[1]).abs() < 0.3 * raised[0],
+                "{raised:?}"
+            );
+        }
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
