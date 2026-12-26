@@ -178,6 +178,7 @@ pub enum Action {
     Browse,
     Save,
     SaveAs,
+    Export,
     /// Goes on without saving.
     Discard,
     /// Stays with the creature after all.
@@ -585,6 +586,13 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     press(save, format!("{command}+S"), Action::Save);
                     let more = format!("Carry on under another name (Shift+{command}+S)");
                     press(Button::new("Save as"), more, Action::SaveAs);
+                    if ui
+                        .button("Export")
+                        .on_hover_text("Quads and bones for Blender and game engines")
+                        .clicked()
+                    {
+                        actions.push(Action::Export);
+                    }
                     ui.label(RichText::new(desk.name).strong());
                     let (text, color, more) = match desk.saved {
                         Saved::Yes => ("saved", DIM, "Everything is on disk"),

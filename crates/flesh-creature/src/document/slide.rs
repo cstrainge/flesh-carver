@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 
-use flesh_kernel::{Armature, Quat, Vec3};
+use flesh_kernel::{Armature, Field, Quat, Vec3};
 
-use super::{Document, Drag, shift};
+use super::{Document, Drag, shift, tuple};
+use crate::Handle;
 
 /// How far anything may land from where it should, in meters.
 const SLACK: f32 = 1e-3;
@@ -82,7 +83,12 @@ impl Document {
                 (&*h.joint, goal)
             })
             .collect();
+        let flesh = before.compile().ok()?;
         for limb in limbs {
+            if let Some(front) = self.turned_front(limb, &before, &flesh, slide) {
+                self.write_lines(&limb.kind, &limb.spline, Some(vec![("front", front)]))
+                    .then_some(())?;
+            }
             let points = self.build().points;
             let own: Vec<_> = points.iter().filter(|h| h.spline == limb.spline).collect();
             let by = own
@@ -92,7 +98,7 @@ impl Document {
             self.set_tree(shift(self.tree(), &self.name, own.first()?, &by)?);
         }
         let body = self.build();
-        let is_there = |h: &crate::Handle| {
+        let is_there = |h: &Handle| {
             let goal = goals.get(&*h.joint);
             goal.is_some_and(|goal| goal.distance(h.position) < SLACK)
         };
@@ -100,6 +106,47 @@ impl Document {
             return None;
         }
         self.bring_along(&before, &body.armature?, slide, &is_moving)
+    }
+
+    /// Which way the front of a limb has to face, so that its flat sides turn along with
+    /// it. `None` if they do already.
+    fn turned_front(
+        &self,
+        limb: &Handle,
+        before: &Armature,
+        flesh: &Field,
+        slide: &Slide<'_>,
+    ) -> Option<String> {
+        let points = 1..;
+        let bones = points.map_while(|i| {
+            let joint = before.find(&format!("{}.{i}", limb.spline))?;
+            flesh.part(before.name(joint))
+        });
+        // Where each bone and its front go.
+        let bones: Vec<_> = bones
+            .map(|bone| bone.rest.frame().map(|way| slide.turn * way))
+            .collect();
+        // One that runs along the front takes any side, so a single front may not do for
+        // all of them. The best one is the one with the least error.
+        let error = |front: Vec3| {
+            let errors = bones.iter().map(|[_, axis, goal]| {
+                let front = front.reject_from_normalized(*axis);
+                match front.length() > 0.05 {
+                    true => front.normalize().distance(*goal),
+                    false => 2.0,
+                }
+            });
+            errors.fold(0.0, f32::max)
+        };
+        let first = before.find(&format!("{}.1", limb.spline))?;
+        let old = before.bone(first)?.front;
+        if error(old) < SLACK {
+            return None;
+        }
+        let ways = bones.iter().map(|[_, _, front]| *front);
+        let ways = [slide.turn * old].into_iter().chain(ways);
+        let best = ways.min_by(|a, b| error(*a).total_cmp(&error(*b)))?;
+        Some(tuple(best))
     }
 
     /// Puts what is on the limb where it was on it. The bones may have turned another

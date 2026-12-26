@@ -5,6 +5,7 @@ use flesh_viewport::{Frame, Gpu, Tool, snapshot};
 use shelf::Creature;
 
 mod app;
+mod export;
 #[cfg(target_os = "macos")]
 mod mac;
 mod screen;
@@ -19,6 +20,8 @@ exist yet starts out as a bare torso.
 
   --set NAME=VALUE Move one of the creature's sliders. Can be repeated
   --shot FILE.png  Write an image instead of opening a window
+  --export FILE    Write a mesh instead: .fbx with bones for Blender and game engines,
+                   or .obj with the quads alone
   --size WxH       Image size (default 1600x1000)
   --yaw DEGREES    Camera angle around the creature
   --pitch DEGREES  Camera angle above it
@@ -34,6 +37,7 @@ struct Options {
     creature: Option<PathBuf>,
     sliders: Vec<(String, f64)>,
     shot: Option<PathBuf>,
+    export: Option<PathBuf>,
     size: [u32; 2],
     view: View,
     bend: f32,
@@ -56,6 +60,7 @@ impl Options {
             creature: None,
             sliders: Vec::new(),
             shot: None,
+            export: None,
             size: [1600, 1000],
             view: View::default(),
             bend: 0.0,
@@ -71,6 +76,7 @@ impl Options {
             match flag.as_str() {
                 "-h" | "--help" => return Ok(None),
                 "--shot" => options.shot = Some(value()?.into()),
+                "--export" => options.export = Some(value()?.into()),
                 "--size" => {
                     let text = value()?;
                     options.size = text
@@ -151,6 +157,22 @@ fn load(options: &Options) -> Result<Creature, Box<dyn Error>> {
 }
 
 fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
+    if let Some(path) = &options.export {
+        if let Some(fat) = options.fat {
+            creature.studio.set_fat(fat);
+        }
+        let name = creature.path.as_deref().map_or("arm".into(), shelf::name);
+        println!(
+            "{}",
+            export::export(
+                &name,
+                creature.studio.armature(),
+                &creature.studio.resting_flesh(),
+                path
+            )?
+        );
+        return Ok(());
+    }
     let mut camera = app::first_view(&creature.studio, creature.is_new);
     camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
     camera.pitch = options.view.pitch.unwrap_or(camera.pitch);

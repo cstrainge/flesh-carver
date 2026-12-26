@@ -292,6 +292,17 @@ impl Studio {
         Some(studio)
     }
 
+    /// The creature at rest with all that was sculpted on it.
+    pub fn resting_flesh(&self) -> Field {
+        let mut flesh = self.armature.compile().expect("the armature is valid");
+        flesh.set_clay(Some(self.clay.clone()));
+        flesh
+    }
+
+    pub fn armature(&self) -> &Armature {
+        &self.armature
+    }
+
     /// Whether this creature can be saved. The demo arm has no file to go in.
     pub fn can_save(&self) -> bool {
         self.document.is_some()

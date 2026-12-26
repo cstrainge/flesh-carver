@@ -93,6 +93,7 @@ impl Segment {
     /// parts touch.
     pub fn all(field: &Field) -> Vec<Self> {
         let mut folds = field.folds().to_vec();
+        let mut has_bone = vec![false; field.parts().len()];
         let mut segments = Vec::new();
         for (group, members) in (0..).zip(field.groups()) {
             for member in members {
@@ -102,7 +103,8 @@ impl Segment {
                 segment.group = group;
                 segment.span = member.span;
                 segment.strand = field.strands()[member.part];
-                segment.is_muscle |= u32::from(group > 0);
+                let is_repeat = std::mem::replace(&mut has_bone[member.part], true);
+                segment.is_muscle |= u32::from(is_repeat);
                 segments.push(segment);
             }
         }
