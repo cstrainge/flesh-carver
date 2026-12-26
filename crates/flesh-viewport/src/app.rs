@@ -40,11 +40,14 @@ const LONGEST_FRAME: f32 = 0.1;
 /// How long a message stays.
 const MESSAGE_SECONDS: u64 = 6;
 
-/// A file that was picked in one of the system's dialogs.
+/// What was picked outside the window: a file in one of the system's dialogs, or Quit.
 #[derive(Debug)]
 pub enum Picked {
     Open(PathBuf),
     SaveAs(PathBuf),
+    /// From the Dock, or by logging out.
+    #[cfg(target_os = "macos")]
+    Quit,
 }
 
 /// What to do once nothing can be lost by putting the creature away.
@@ -1418,6 +1421,8 @@ impl ApplicationHandler<Picked> for App {
             Ok(screen) => self.screen = Some(screen),
             Err(error) => self.fail(events, error),
         }
+        #[cfg(target_os = "macos")]
+        crate::mac::catch_quit(self.dialogs.clone());
         self.redraw();
     }
 
@@ -1425,6 +1430,15 @@ impl ApplicationHandler<Picked> for App {
         match picked {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
+            #[cfg(target_os = "macos")]
+            Picked::Quit => {
+                self.put_away(Next::Quit);
+                // The window may be behind others or in the Dock, and it has a question.
+                if let (Some(_), Some(screen)) = (&self.next, &self.screen) {
+                    screen.window.set_minimized(false);
+                    screen.window.focus_window();
+                }
+            }
         }
         if self.is_done {
             events.exit();
