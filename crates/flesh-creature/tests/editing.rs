@@ -808,13 +808,13 @@ fn an_arm_is_copied_to_the_other_side() {
     without = without.replace("    arm.radius[2] += reach * 0.01\n", "");
     let (mut plain, _) = open("across-plain", &[("lopsided.flesh", &without)]);
     // A line that reacts for one arm only would leave the other one thinner.
-    assert!(document.copy_across("arm", Side::Right).is_none());
+    assert!(document.copy_across("arm", Side::Left).is_none());
     document.release();
     document.save().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), LOPSIDED);
 
-    let named = plain.copy_across("arm", Side::Right).unwrap();
-    assert_eq!(named["arm"], "arm_right");
+    let named = plain.copy_across("arm", Side::Left).unwrap();
+    assert_eq!(named["arm"], "arm_left");
     assert_eq!(named.len(), 3);
     plain.release();
     plain.save().unwrap();
@@ -828,13 +828,13 @@ fn an_arm_is_copied_to_the_other_side() {
         let tie = ties.iter().find(|tie| &*tie.name == name).unwrap();
         tie.to.iter().map(|to| to.to_string()).collect::<Vec<_>>()
     };
-    assert_eq!(to("tug_right"), ["guard_right"]);
     assert_eq!(to("tug_left"), ["guard_left"]);
-    assert_eq!(to("breath"), ["guard_right", "rib", "guard_left"]);
-    assert_eq!(lone(&body, "finger_left.1"), None);
-    let right = at(&plain, "finger_right.1");
-    assert_near(at(&plain, "finger_left.1"), mirrored(right));
-    assert!(plain.muscle("arm_left.2") == Some(1.2));
+    assert_eq!(to("tug_right"), ["guard_right"]);
+    assert_eq!(to("breath"), ["guard_left", "rib", "guard_right"]);
+    assert_eq!(lone(&body, "finger_right.1"), None);
+    let left = at(&plain, "finger_left.1");
+    assert_near(at(&plain, "finger_right.1"), mirrored(left));
+    assert!(plain.muscle("arm_right.2") == Some(1.2));
 
     assert!(plain.undo());
     plain.save().unwrap();
@@ -864,13 +864,13 @@ fn a_muscle_is_copied_with_its_arm() {
         one.release();
         one.save().unwrap();
     }
-    let named = one.copy_across("arm", Side::Right).unwrap();
+    let named = one.copy_across("arm", Side::Left).unwrap();
     assert_eq!(named.len(), 3, "{named:?}");
     assert_eq!(straps(&one).len(), 4);
     for name in ["muscle1", "muscle2"] {
-        let [right, left] = ["_right", "_left"].map(|end| pieces(&one, &format!("{name}{end}")));
-        assert_eq!(right.len(), left.len());
-        for (a, b) in right.iter().zip(&left) {
+        let [left, right] = ["_left", "_right"].map(|end| pieces(&one, &format!("{name}{end}")));
+        assert_eq!(left.len(), right.len());
+        for (a, b) in left.iter().zip(&right) {
             assert_near(mirrored(*a), *b);
         }
     }

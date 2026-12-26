@@ -290,5 +290,6 @@ mirrored.
 
 A part whose name ends in `_left` belongs with the one of the same name that ends in
 `_right`. While the viewport's mirror is on, it changes both together. Nothing else ties
-them, so a file can make them as different as it likes. Left is where x is lower, which is
-on the left of a creature seen from the front. A part in the middle needs no such name.
+them, so a file can make them as different as it likes. Left is the
+creature's own left, as in other 3D tools: where x is higher, since it faces +z. Seen from
+the front, that is on the right. A part in the middle needs no such name.

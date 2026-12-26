@@ -163,6 +163,12 @@ impl Studio {
         self.picked_strap = None;
     }
 
+    /// What the plate or strung muscle that was selected last is called.
+    pub fn selected_part(&self) -> Option<&Arc<str>> {
+        let strap = || self.picked_strap().map(|strap| &strap.name);
+        self.picked().or_else(strap)
+    }
+
     /// Lets go of the plate only.
     pub fn deselect_plate(&mut self) {
         self.picked = None;

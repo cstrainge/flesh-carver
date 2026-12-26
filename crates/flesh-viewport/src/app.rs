@@ -497,6 +497,9 @@ impl App {
                 .map(|h| self.studio.tone(h)),
             fat: self.studio.fat(),
             fattens_spot: self.studio.fattens_spot(),
+            can_copy: self
+                .to_copy()
+                .is_some_and(|name| self.studio.can_copy_across(&name)),
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
             dials: match self.tool {
@@ -543,6 +546,7 @@ impl App {
             Action::Redo => self.undo(true),
             Action::ShowBones(show) => self.show_bones = show,
             Action::Mirror(on) => self.set_mirror(on),
+            Action::CopyAcross => self.copy_across(),
             Action::ResetView => self.reset_view(),
             Action::Play => self.toggle_playing(),
             Action::Relax => {
@@ -778,6 +782,28 @@ impl App {
             Tool::Select | Tool::Stretch | Tool::Grow => Some(handle),
             Tool::Pose | Tool::Muscle => self.studio.folding(handle),
             Tool::Fat | Tool::Plate | Tool::String | Tool::Scar | Tool::Cut => None,
+        }
+    }
+
+    /// What the Select tool holds.
+    fn to_copy(&self) -> Option<String> {
+        if self.tool != Tool::Select {
+            return None;
+        }
+        let part = self.studio.selected_part().map(|part| part.to_string());
+        part.or_else(|| Some(self.studio.handle_name(self.selected()?).to_owned()))
+    }
+
+    fn copy_across(&mut self) {
+        self.stop_playing();
+        let Some(name) = self.to_copy() else {
+            return;
+        };
+        match self.studio.copy_across(&name) {
+            // The copy gave it another name.
+            Some(name) if self.selected.is_some() => self.selected = Some(name),
+            Some(_) => {}
+            None => self.say("Something else in the creature's file keeps this from being copied."),
         }
     }
 

@@ -1,7 +1,8 @@
 //! The two sides of a creature.
 //!
 //! What is on both sides is two parts, `arm_left` and `arm_right`, that only their
-//! names pair up. Left is where x is below the root's. A part without a side in its
+//! names pair up. Left is the creature's own left as it faces +z, where x is above the
+//! root's. A part without a side in its
 //! name is its own twin if it is in the middle, and has none anywhere else.
 
 use std::sync::Arc;
@@ -24,6 +25,11 @@ pub enum Side {
 }
 
 impl Side {
+    /// The side of what is this far from the middle along x.
+    pub fn at(off: f32) -> Self {
+        if off > 0.0 { Self::Left } else { Self::Right }
+    }
+
     /// The side that the name of a part, joint or bone tells.
     pub fn of(name: &str) -> Option<Self> {
         let part = name.split('.').next()?;
@@ -236,11 +242,7 @@ impl Strap {
                     (side * end.offset.x + front * end.offset.z).x
                 })
             });
-            if aside.sum::<f32>() < 0.0 {
-                Side::Left
-            } else {
-                Side::Right
-            }
+            Side::at(aside.sum())
         })
     }
 }
