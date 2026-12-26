@@ -70,6 +70,10 @@ pub enum Look {
     Between,
     /// Letting go removes it.
     Doomed,
+    /// Two limbs touch here.
+    Touching,
+    /// Two limbs are melted together here.
+    Fused,
 }
 
 /// The gizmo, in pixels of the window.
@@ -318,8 +322,33 @@ fn dots(ui: &Ui, desk: &Desk<'_>) {
             Look::Between if dot.is_hot => (3.5, BONE, Stroke::new(1.5, PANEL)),
             Look::Between => (2.5, BONE.gamma_multiply(0.55), Stroke::new(1.0, PANEL)),
             Look::Doomed => (6.0, ALARM, Stroke::new(2.0, BONE)),
+            Look::Touching | Look::Fused => {
+                meeting(painter, at, dot);
+                continue;
+            }
         };
         painter.circle(at, size + more, fill, edge);
+    }
+}
+
+/// Two drops side by side, or one that both ran into.
+fn meeting(painter: &egui::Painter, at: egui::Pos2, dot: &Dot) {
+    let size = if dot.is_hot { 8.0 } else { 6.5 };
+    let edge = Stroke::new(2.0, PANEL);
+    if dot.look == Look::Fused {
+        let drop = egui::Rect::from_center_size(at, vec2(3.6 * size, 2.0 * size));
+        let round = CornerRadius::same(size as u8);
+        painter.rect(
+            drop,
+            round,
+            OXBLOOD,
+            Stroke::new(2.0, BONE),
+            egui::StrokeKind::Middle,
+        );
+        return;
+    }
+    for side in [-1.0, 1.0] {
+        painter.circle(at + vec2(side * (size + 1.0), 0.0), size, BONE, edge);
     }
 }
 
@@ -592,11 +621,11 @@ fn tool_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         .show(context, |ui| {
             panel().show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                for (i, tool) in Tool::ALL.into_iter().enumerate() {
+                for tool in Tool::ALL {
                     let card = tool.card();
                     let button = tool_button(ui, card.label, &card.icon, tool == desk.tool);
                     if button
-                        .on_hover_text(format!("{} ({})", card.hint, (i + 1) % 10))
+                        .on_hover_text(format!("{} ({})", card.hint, tool.key()))
                         .clicked()
                     {
                         actions.push(Action::Pick(tool));
@@ -876,6 +905,12 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         }
         Tool::Cut => {
             ui.label(RichText::new("Undo brings it back.").color(DIM));
+        }
+        Tool::Fuse => {
+            if desk.dots.is_empty() && !desk.is_playing {
+                let hint = "Nothing touches yet. Pose two parts against each other first.";
+                ui.label(RichText::new(hint).color(DIM));
+            }
         }
     }
 }

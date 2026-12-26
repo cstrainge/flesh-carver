@@ -8,6 +8,7 @@ use flesh_kernel::{
 
 use crate::{Dial, OrbitCamera, Tool, fat::Kneading, muscles::Flexing};
 
+mod fuse;
 mod group;
 mod joints;
 mod mirror;

@@ -244,3 +244,34 @@ fn a_scar_does_not_cross_to_flesh_that_only_touches() {
         assert!(scar.push(&field, on(0.09, -0.35 + i as f32 * 0.02)), "{i}");
     }
 }
+
+#[test]
+fn limbs_that_meet_are_found_fused_or_not() {
+    let (mut body, _) = legs(-0.03);
+    let apart = body.compile().unwrap().meetings();
+    let [meeting] = &apart[..] else {
+        panic!("{apart:?}");
+    };
+    assert_eq!(
+        meeting.limbs.each_ref().map(|limb| &**limb),
+        ["leg_left", "leg_right"]
+    );
+    assert!(
+        !meeting.is_fused && meeting.at.x.abs() < 0.01,
+        "{meeting:?}"
+    );
+    body.set_fused("leg_left", "leg_right", true);
+    let fused = body.compile().unwrap().meetings();
+    assert!(fused.len() == 1 && fused[0].is_fused && fused[0].at == meeting.at);
+
+    assert!(legs(0.1).0.compile().unwrap().meetings().is_empty());
+
+    // The twin of the two legs is the same two.
+    assert_eq!(body.twin_fuse(["leg_left", "leg_right"]), None);
+    let twin = body.twin_fuse(["body", "leg_left"]).unwrap();
+    assert_eq!(twin.each_ref().map(|limb| &**limb), ["body", "leg_right"]);
+
+    let leg = body.find("leg_left.0").unwrap();
+    assert!(body.remove(leg));
+    assert!(body.fuses().is_empty());
+}
