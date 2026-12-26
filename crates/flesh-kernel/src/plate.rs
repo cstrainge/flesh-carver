@@ -607,6 +607,16 @@ impl PosedPlate {
         p.with_z(p.z + domed(self.dome, p))
     }
 
+    /// The points of the [`path`](Self::path) that are its corners, and those halfway
+    /// from each to the next.
+    pub fn corners(&self) -> [Vec<Vec3>; 2] {
+        let at = |first: usize| {
+            let points = self.path.iter().skip(first).step_by(ROUNDING);
+            points.map(|p| self.outside(self.on_sheet(*p))).collect()
+        };
+        [at(0), at(ROUNDING / 2)]
+    }
+
     /// Where a point is in the plate's own frame.
     pub fn inside(&self, p: Vec3) -> Vec3 {
         self.turn.inverse() * (p - self.origin)

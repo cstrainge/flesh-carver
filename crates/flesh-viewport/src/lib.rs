@@ -16,5 +16,7 @@ pub use camera::OrbitCamera;
 pub use demo::clawed_arm;
 pub use renderer::{FIELD_SHADER, Frame, Gpu, PlateBuffers, Renderer, ScarBuffers, Segment};
 pub use snapshot::snapshot;
-pub use studio::{Handle, HungBeat, HungString, Knot, Strung, Studio, Tied};
+pub use studio::{
+    CornerDot, Gizmo, Grip, Handle, HungBeat, HungString, Knot, Strung, Studio, Tied,
+};
 pub use tools::{Card, Dial, Icon, Markers, Tool};

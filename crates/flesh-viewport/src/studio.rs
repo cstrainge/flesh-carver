@@ -11,11 +11,14 @@ use crate::{Dial, OrbitCamera, Tool, fat::Kneading, muscles::Flexing};
 mod joints;
 mod mirror;
 mod plates;
+mod select;
 mod straps;
 mod strings;
 
 use mirror::{held_in_middle, stretch_twin};
 use plates::PlateGrab;
+use select::SelectGrab;
+pub use select::{CornerDot, Gizmo, Grip};
 use straps::StrapGrab;
 pub use straps::{Knot, Strung};
 use strings::StringGrab;
@@ -158,6 +161,7 @@ pub struct Studio {
     sway: Sway,
     string_grab: Option<StringGrab>,
     strap_grab: Option<StrapGrab>,
+    select_grab: Option<SelectGrab>,
     /// Where a plate is being drawn.
     sketch: Option<Strand>,
     /// What is being drawn, on the other side.
@@ -212,6 +216,7 @@ impl Studio {
             sway: Sway::default(),
             string_grab: None,
             strap_grab: None,
+            select_grab: None,
             sketch: None,
             reflection: Vec::new(),
             picked: None,

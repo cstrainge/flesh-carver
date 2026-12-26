@@ -7,9 +7,9 @@ use super::{Body, Change, Studio};
 use crate::{Dial, OrbitCamera};
 
 /// How far a plate goes for a drag as long as the window is high, in thicknesses.
-const PUSH: f32 = 14.0;
+pub(super) const PUSH: f32 = 14.0;
 /// How far under the skin a plate can still be grabbed, in thicknesses.
-const FEEL: f32 = 7.0;
+pub(super) const FEEL: f32 = 7.0;
 /// As thick as the slider makes a plate, in meters. Half of it, to be exact.
 const THICKEST: f32 = 0.03;
 /// Width of the line that shows where a plate is being drawn, in meters.
@@ -132,8 +132,7 @@ impl Studio {
         self.plate_grab = Some(grab);
     }
 
-    /// Lets go of a plate, or makes one of what was drawn. A line makes a rib. Saves the creature if it has a file. The change stands even if that
-    /// fails.
+    /// Lets go of a plate, or makes one of what was drawn. A line makes a rib.
     pub fn plate_release(&mut self) -> Result<(), SaveError> {
         let Some(grab) = self.plate_grab.take() else {
             return Ok(());
@@ -152,14 +151,21 @@ impl Studio {
                 return Ok(());
             }
             self.picked = added;
-        } else if self.armature.plates() == grab.before.armature.plates() {
+        }
+        self.keep_plates(grab.before)
+    }
+
+    /// Makes what happened to plates one step to undo, and saves it. Nothing may have
+    /// happened.
+    pub(super) fn keep_plates(&mut self, before: Body) -> Result<(), SaveError> {
+        if self.armature.plates() == before.armature.plates() {
             if let Some(document) = &mut self.document {
                 document.cancel();
             }
             return Ok(());
         }
         self.changes
-            .push((self.strokes.len(), Change::Shape(grab.before)));
+            .push((self.strokes.len(), Change::Shape(before)));
         self.undone.clear();
         let saved = self.document.as_mut().map_or(Ok(()), Document::release);
         saved.and(self.save_carving())
@@ -250,7 +256,7 @@ impl Studio {
         self.picked_plate().map(|plate| &plate.name)
     }
 
-    fn picked_plate(&self) -> Option<&Plate> {
+    pub(super) fn picked_plate(&self) -> Option<&Plate> {
         self.plate_named(self.picked.as_deref()?)
     }
 
@@ -312,7 +318,7 @@ impl Studio {
         plates.find(|plate| &*plate.name == name)
     }
 
-    fn set_plate(&mut self, plate: &Plate) {
+    pub(super) fn set_plate(&mut self, plate: &Plate) {
         self.set_plates(vec![plate.clone()]);
     }
 

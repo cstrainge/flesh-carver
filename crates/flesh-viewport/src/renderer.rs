@@ -387,7 +387,11 @@ impl Renderer {
                 Markers::None => 3,
             },
             fold_height: self.fold_height,
-            show_plates: matches!(frame.tool, Tool::Plate | Tool::String | Tool::Cut).into(),
+            show_plates: matches!(
+                frame.tool,
+                Tool::Select | Tool::Plate | Tool::String | Tool::Cut
+            )
+            .into(),
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
