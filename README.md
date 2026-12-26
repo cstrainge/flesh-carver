@@ -15,7 +15,7 @@ Pick **New monster** to get a ball of clay to pull limbs out of. Creatures go in
 `FleshCarver` folder in your documents, and are saved as you work. You can also open one
 from anywhere, or drop its `.flesh` file on the window.
 
-![The demo arm with the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
+![A monster with a flexed arm and a bone plate, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
 
 Pick a tool from the bar, then drag on the creature. The same tools work on every
 creature, and any part of it will do: you do not have to hit a joint.
@@ -27,6 +27,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   comes along, unless you turn that off. Click a joint to set its thickness.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
+- **Muscle** bulks up a limb. Drag it outward for more and inward for less. Closing the
+  joint beyond makes it bunch up.
 - **Plate** puts something hard in the body. Draw a loop for a plate of bone, or a line
   for a rib. Then drag it down and it goes under the skin, which closes over it. Drag it
   up and it tears back out.
@@ -65,7 +67,7 @@ Everything has a button. These are quicker:
 | Drag beside the creature, right-drag or Alt-drag | Turn it |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
-| `1` to `7` | Pick a tool |
+| `1` to `8` | Pick a tool |
 | `[` and `]` | Thinner or thicker, for the selected joint or the next scar |
 | `Space` while growing | Leave a joint and keep pulling |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |

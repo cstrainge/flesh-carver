@@ -327,6 +327,9 @@ struct Scarring {
     gouged: f32,
 }
 
+// The most links that a chunk has. The same as `CHUNK` in scar.rs.
+const CHUNK_LINKS = 8u;
+
 fn scarring(p: vec3f) -> Scarring {
     var most = Scarring(0.0, 0.0, 0.0, 0.0, 0.0);
     if arrayLength(&scar_points) < 2u {
@@ -337,7 +340,13 @@ fn scarring(p: vec3f) -> Scarring {
         if distance(p, chunk.center) >= chunk.radius {
             continue;
         }
-        for (var j = chunk.first; j < chunk.first + chunk.links; j++) {
+        // Counting to a fixed number, because some scars sent CPU Vulkan round and round
+        // forever when this went by the chunk alone.
+        for (var link = 0u; link < CHUNK_LINKS; link++) {
+            if link >= chunk.links {
+                break;
+            }
+            let j = chunk.first + link;
             let a = scar_points[j];
             let b = scar_points[j + 1u];
             let along = b.xyz - a.xyz;

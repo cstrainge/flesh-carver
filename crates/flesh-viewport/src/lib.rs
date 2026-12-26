@@ -5,6 +5,7 @@
 
 mod camera;
 mod demo;
+mod muscles;
 mod renderer;
 mod snapshot;
 mod studio;

@@ -154,7 +154,7 @@ impl Studio {
             saved = document.release();
         }
         self.armature.remove_plate(name);
-        let change = Change::Cut(before, self.pose.clone(), self.strokes.clone());
+        let change = Change::Bones(before, self.pose.clone(), self.strokes.clone());
         self.changes.push((self.strokes.len(), change));
         self.undone.clear();
         let rest = self.armature.compile_posed(&self.pose);
@@ -471,5 +471,47 @@ mod tests {
         let handle = studio.handles().iter().position(|h| h.joint == joint);
         assert!(studio.delete(handle.unwrap()).unwrap());
         assert_eq!(studio.flesh().plates().len(), 1);
+    }
+
+    #[test]
+    fn a_plate_stays_put_when_its_limb_gets_a_muscle() {
+        let folder = std::env::temp_dir().join(format!("flesh-muscled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("arm.flesh");
+        std::fs::write(
+            &path,
+            "creature arm { anatomy { bone limb {
+                points = [(0, 0, 0), (0.4, 0, 0), (0.5, 0.3, 0)]
+                radius = 0.06
+            } } }",
+        )
+        .unwrap();
+        let mut studio = reopen(&path);
+        let camera = camera(&studio);
+        let at = |x: f32| camera.locate(Vec3::new(x, 0.0, 0.0));
+        oval(&mut studio, at(0.28), [0.02, 0.02]);
+        let origin = |studio: &Studio, i: usize| studio.flesh().plates()[i].origin;
+        let first = origin(&studio, 0);
+        assert!(studio.press_muscle(&camera, camera.ray(at(0.2)[0], at(0.2)[1])));
+        studio.release_muscle().unwrap();
+        assert!(studio.flesh().parts().iter().any(|part| part.is_muscle));
+        // It rides on the skin, which is a little thinner there now.
+        assert!(origin(&studio, 0).distance(first) < 0.01);
+        // One on each half of the bone that the muscle divided.
+        for x in [0.1, 0.36] {
+            let hit = studio
+                .flesh()
+                .raycast(camera.eye(), camera.ray(at(x)[0], at(x)[1]));
+            oval(&mut studio, at(x), [0.02, 0.02]);
+            let last = studio.flesh().plates().last().unwrap();
+            assert!(last.center.distance(hit.unwrap()) < 0.04, "{x}");
+        }
+        assert_eq!(studio.flesh().plates().len(), 3);
+        let again = reopen(&path);
+        for i in 0..3 {
+            assert!(origin(&again, i).distance(origin(&studio, i)) < 5e-4);
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

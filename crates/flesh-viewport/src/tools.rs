@@ -12,6 +12,8 @@ pub enum Tool {
     Stretch,
     /// Pulls new limbs out of the body.
     Grow,
+    /// Puts muscles on limbs.
+    Muscle,
     /// Makes plates move when something else does.
     String,
     /// Carves scars into the skin.
@@ -47,10 +49,11 @@ pub enum Markers {
 
 impl Tool {
     /// In the order of the bar. The number keys go by this too.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Pose,
         Self::Stretch,
         Self::Grow,
+        Self::Muscle,
         Self::Plate,
         Self::String,
         Self::Scar,
@@ -97,6 +100,27 @@ impl Tool {
                         ],
                         &[[12.0, 15.0], [12.0, 3.0]],
                         &[[8.0, 7.0], [12.0, 3.0], [16.0, 7.0]],
+                    ],
+                    dots: &[],
+                },
+            },
+            Self::Muscle => Card {
+                label: "Muscle",
+                hint: "Drag a limb outward to put muscle on it, or inward to take it off. It \
+                       bunches up when the next joint closes.",
+                icon: Icon {
+                    lines: &[
+                        &[[2.0, 17.0], [22.0, 17.0]],
+                        &[
+                            [3.0, 17.0],
+                            [6.0, 12.0],
+                            [9.5, 8.0],
+                            [13.0, 7.0],
+                            [16.5, 9.0],
+                            [19.0, 13.0],
+                            [21.0, 17.0],
+                        ],
+                        &[[9.0, 13.0], [12.0, 11.0], [15.0, 13.0]],
                     ],
                     dots: &[],
                 },
@@ -168,7 +192,7 @@ impl Tool {
             Self::Pose | Self::String => Markers::Rings,
             Self::Stretch | Self::Cut => Markers::Squares,
             Self::Grow => Markers::Pluses,
-            Self::Plate | Self::Scar => Markers::None,
+            Self::Muscle | Self::Plate | Self::Scar => Markers::None,
         }
     }
 }

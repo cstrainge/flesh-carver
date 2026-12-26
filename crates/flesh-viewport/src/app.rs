@@ -124,6 +124,7 @@ fn is_ball(studio: &Studio) -> bool {
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
     Joint,
+    Muscle,
     Paint,
     Plate,
     String,
@@ -223,6 +224,7 @@ impl App {
         }
         match self.drag {
             Some((_, Drag::Joint)) => self.pull(),
+            Some((_, Drag::Muscle)) => self.pull_muscle(),
             Some(_) => {}
             None => self.point(),
         }
@@ -526,7 +528,7 @@ impl App {
     /// The joint that the tool would take hold of here. Any flesh will do.
     fn joint_under_cursor(&self) -> Option<usize> {
         match self.tool {
-            Tool::Scar | Tool::Plate => None,
+            Tool::Muscle | Tool::Scar | Tool::Plate => None,
             // New limbs come out of the flesh itself.
             Tool::Grow => self.marker_under_cursor(),
             Tool::Pose | Tool::Stretch | Tool::String | Tool::Cut => {
@@ -626,7 +628,7 @@ impl App {
         };
         if self.hovered.is_some() || is_on_flesh() {
             self.pointer = match self.tool {
-                Tool::Pose | Tool::Stretch => CursorIcon::Move,
+                Tool::Pose | Tool::Stretch | Tool::Muscle => CursorIcon::Move,
                 Tool::Grow => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
                 Tool::Plate | Tool::Scar | Tool::Cut => CursorIcon::Crosshair,
@@ -651,6 +653,17 @@ impl App {
                 self.hovered = handle;
                 self.grabbed_at = self.cursor;
                 Some(Drag::Joint)
+            }
+            Tool::Muscle => {
+                if self.studio.press_muscle(&self.camera, ray) {
+                    return Some(Drag::Muscle);
+                }
+                self.studio.flesh().raycast(eye, ray)?;
+                self.say(
+                    "Muscles go on limbs with straight bones, like the ones you pull out with \
+                     Grow.",
+                );
+                Some(Drag::Done)
             }
             Tool::Plate => {
                 let screen = self.screen.as_ref()?;
@@ -716,6 +729,12 @@ impl App {
         self.changed = true;
     }
 
+    fn pull_muscle(&mut self) {
+        let ray = self.ray(self.cursor);
+        self.studio.pull_muscle(self.camera.eye(), ray);
+        self.changed = true;
+    }
+
     fn moved(&mut self, to: PhysicalPosition<f64>) {
         let from = std::mem::replace(&mut self.cursor, to);
         let (Some(screen), Some((_, drag))) = (&self.screen, self.drag) else {
@@ -727,8 +746,8 @@ impl App {
         match drag {
             Drag::Orbit => self.camera.orbit(turn[0], turn[1]),
             Drag::Pan => self.camera.pan(turn[0], turn[1]),
-            // Drawing moves the joint, so a fast mouse costs nothing extra.
-            Drag::Joint | Drag::Done => {}
+            // Drawing moves what is in hand, so a fast mouse costs nothing extra.
+            Drag::Joint | Drag::Muscle | Drag::Done => {}
             Drag::String => {
                 self.studio
                     .string_drag(&self.camera, Self::place(screen, to));
@@ -786,6 +805,10 @@ impl App {
                     self.select(Some(held));
                 }
                 self.studio.drop_joint()
+            }
+            Some((_, Drag::Muscle)) => {
+                self.pull_muscle();
+                self.studio.release_muscle()
             }
             Some((_, Drag::Paint)) => self.studio.release(),
             Some((_, Drag::Plate)) => self.studio.plate_release(),

@@ -358,7 +358,15 @@ impl Studio {
 
     /// What a string would be tied to here. Any flesh of a limb will do for its joint.
     fn end_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<End> {
-        let joint = |handle: usize| End::Joint(self.handle_name(handle).into());
+        let joint = |handle: usize| {
+            // A pose never turns the belly of a muscle, so the bone that it is on has to
+            // do.
+            let joint = self.handles[handle].joint;
+            let parent = self.armature.parent_of(joint);
+            let is_belly = self.armature.is_belly(joint);
+            let joint = parent.filter(|_| is_belly).unwrap_or(joint);
+            End::Joint(self.armature.name(joint).into())
+        };
         let ray = camera.ray(at[0], at[1]);
         self.handle_near(camera, at, reach)
             .map(joint)
@@ -710,11 +718,16 @@ mod tests {
         let (arm, joints) = clawed_arm();
         let mut studio = Studio::new(arm, joints);
         let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
-        let at = |i: usize| camera.locate(studio.handles()[i].position);
-        let (a, b) = (at(1), at(3));
+        let at = |studio: &Studio, i: usize| camera.locate(studio.handles()[i].position);
+        let (a, b) = (at(&studio, 1), at(&studio, 3));
         assert_eq!(drag(&mut studio, &camera, a, b), Tied::NoPlate);
         assert_eq!(drag(&mut studio, &camera, a, [0.49, 0.49]), Tied::Fine);
         assert!(!studio.string_press(&camera, [0.49, 0.49], REACH));
         assert!(studio.changes.is_empty() && studio.strings(&camera).is_empty());
+        let belly = |h: &crate::Handle| studio.armature.is_belly(h.joint);
+        let belly = studio.handles().iter().position(belly).unwrap();
+        let end = studio.end_near(&camera, at(&studio, belly), REACH).unwrap();
+        let joint = studio.armature.find(end.name()).unwrap();
+        assert!(!studio.armature.is_belly(joint));
     }
 }

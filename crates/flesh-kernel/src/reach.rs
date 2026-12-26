@@ -89,15 +89,18 @@ impl Armature {
         let mut pivots = Vec::new();
         let mut at = joint.0;
         while let Some(parent) = self.parent(at) {
+            // A muscle never turns. What sprouts from one does not make it a fork.
+            if self.is_belly(JointId(parent)) {
+                at = parent;
+                continue;
+            }
             if self.children(parent) > 1 && !pivots.is_empty() {
                 break;
             }
-            if !self.is_belly(JointId(parent)) {
-                pivots.push(Pivot {
-                    index: parent,
-                    hinge: joints.hinges.iter().copied().find(|h| h.joint.0 == parent),
-                });
-            }
+            pivots.push(Pivot {
+                index: parent,
+                hinge: joints.hinges.iter().copied().find(|h| h.joint.0 == parent),
+            });
             // A limb on the side of the body swings from where it starts.
             if self.children(parent) > 1 || self.is_sprout(JointId(parent)) {
                 break;

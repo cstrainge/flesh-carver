@@ -6,7 +6,7 @@ use flesh_kernel::{
     ScarRelief, Strand, Vec3,
 };
 
-use crate::{Dial, OrbitCamera, Tool};
+use crate::{Dial, OrbitCamera, Tool, muscles::Flexing};
 
 mod plates;
 mod strings;
@@ -31,8 +31,8 @@ enum Edit {
 /// What to put back to undo or redo a pull on a joint.
 enum Change {
     Shape(Body),
-    /// Something was cut off, and its pose and scars went with it.
-    Cut(Body, Pose, Vec<Vec<Scar>>),
+    /// The bones are different ones, so the pose and the scars changed too.
+    Bones(Body, Pose, Vec<Vec<Scar>>),
     Pose(Pose),
     /// A scar was wiped off.
     Scars(Vec<Vec<Scar>>),
@@ -41,17 +41,17 @@ enum Change {
 impl Change {
     /// Whether the creature's own file changed too.
     fn reshapes(&self) -> bool {
-        matches!(self, Change::Shape(_) | Change::Cut(..))
+        matches!(self, Change::Shape(_) | Change::Bones(..))
     }
 }
 
 /// A body and what is known about its joints.
 #[derive(Clone)]
-struct Body {
-    armature: Armature,
+pub(crate) struct Body {
+    pub(crate) armature: Armature,
     /// The joints that can be grabbed.
-    points: Vec<JointId>,
-    joints: Joints,
+    pub(crate) points: Vec<JointId>,
+    pub(crate) joints: Joints,
 }
 
 /// Where a new piece of limb comes out.
@@ -111,17 +111,17 @@ struct Grab {
 /// A creature on the table: its body, its pose, its scars, and the hand that
 /// changes them.
 pub struct Studio {
-    armature: Armature,
+    pub(crate) armature: Armature,
     /// The creature's file. It takes the same moves as the armature.
-    document: Option<Document>,
+    pub(crate) document: Option<Document>,
     /// The joints that can be grabbed.
     points: Vec<JointId>,
     joints: Joints,
-    pose: Pose,
-    flesh: Field,
+    pub(crate) pose: Pose,
+    pub(crate) flesh: Field,
     /// One entry per stroke. A stroke that slips off the flesh and lands
     /// elsewhere leaves several scars.
-    strokes: Vec<Vec<Scar>>,
+    pub(crate) strokes: Vec<Vec<Scar>>,
     /// How many strokes the creature came with. Undo stops there.
     opened: usize,
     /// What each pull on a joint replaced, with the number of strokes there were by
@@ -134,6 +134,8 @@ pub struct Studio {
     strands: Vec<Vec<Strand>>,
     scars: ScarRelief,
     brush: f32,
+    /// A muscle in the hand.
+    pub(crate) flexing: Option<Flexing>,
     /// The pose to go back to after playing.
     resting: Option<Pose>,
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
@@ -177,6 +179,7 @@ impl Studio {
             strands: Vec::new(),
             scars: ScarRelief::default(),
             brush: Self::BRUSH,
+            flexing: None,
             resting: None,
             touch: None,
             plate_grab: None,
@@ -209,7 +212,7 @@ impl Studio {
     }
 
     /// Saves the scars and the pose, if the creature has a file.
-    fn save_carving(&mut self) -> Result<(), SaveError> {
+    pub(crate) fn save_carving(&mut self) -> Result<(), SaveError> {
         let Some(document) = &mut self.document else {
             return Ok(());
         };
@@ -347,7 +350,7 @@ impl Studio {
         }
     }
 
-    fn body(&self) -> Body {
+    pub(crate) fn body(&self) -> Body {
         Body {
             armature: self.armature.clone(),
             points: self.points.clone(),
@@ -519,7 +522,7 @@ impl Studio {
         self.repose();
     }
 
-    fn set_body(&mut self, body: Body) {
+    pub(crate) fn set_body(&mut self, body: Body) {
         self.armature = body.armature;
         self.points = body.points;
         self.joints = body.joints;
@@ -618,7 +621,7 @@ impl Studio {
         let pose = std::mem::replace(&mut self.pose, pose);
         let strokes = self.strokes.clone();
         self.changes
-            .push((self.strokes.len(), Change::Cut(before, pose, strokes)));
+            .push((self.strokes.len(), Change::Bones(before, pose, strokes)));
         self.undone.clear();
         self.set_body(body);
         let rest = self.armature.compile_posed(&self.pose);
@@ -653,6 +656,13 @@ impl Studio {
         };
         let points = self.strands[stroke].iter().flat_map(Strand::points);
         points.map(|point| point.position).collect()
+    }
+
+    /// Makes a change to the bones one step to undo, given what there was before.
+    pub(crate) fn remember_bones(&mut self, body: Body, pose: Pose, strokes: Vec<Vec<Scar>>) {
+        let change = Change::Bones(body, pose, strokes);
+        self.changes.push((self.strokes.len(), change));
+        self.undone.clear();
     }
 
     /// Wipes off the scar under a ray. Returns false if there is none.
@@ -745,7 +755,7 @@ impl Studio {
     }
 
     /// Brings everything up to date with the body and its pose.
-    fn repose(&mut self) {
+    pub(crate) fn repose(&mut self) {
         self.flesh = self
             .armature
             .compile_posed(&self.pose)
@@ -957,10 +967,10 @@ impl Studio {
                 self.set_body(body);
                 Change::Shape(old)
             }
-            Change::Cut(body, pose, strokes) => {
+            Change::Bones(body, pose, strokes) => {
                 let old = self.body();
                 self.set_body(body);
-                Change::Cut(
+                Change::Bones(
                     old,
                     std::mem::replace(&mut self.pose, pose),
                     std::mem::replace(&mut self.strokes, strokes),
@@ -1091,7 +1101,7 @@ impl Body {
 }
 
 /// The points an artist placed, not the bones that fill in the curves.
-fn own_points(body: &flesh_creature::Body) -> Vec<JointId> {
+pub(crate) fn own_points(body: &flesh_creature::Body) -> Vec<JointId> {
     let Some(armature) = &body.armature else {
         return Vec::new();
     };
@@ -1869,5 +1879,105 @@ mod tests {
         assert_eq!(slider(&studio).value, low);
         assert!(everything(&studio) == fed);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// Pulls on the flesh halfway between two joints, across the image.
+    fn flex_between(studio: &mut Studio, joints: [&str; 2], by: [f32; 2], camera: &OrbitCamera) {
+        let [a, b] = joints.map(|name| studio.handles()[handle(studio, name)].position);
+        let [x, y] = camera.locate(a.lerp(b, 0.6));
+        assert!(studio.press_muscle(camera, camera.ray(x, y)));
+        for i in 0..=10 {
+            let t = i as f32 / 10.0;
+            studio.pull_muscle(camera.eye(), camera.ray(x + by[0] * t, y + by[1] * t));
+        }
+        studio.release_muscle().unwrap();
+    }
+
+    #[test]
+    fn a_limb_that_was_grown_gets_a_muscle() {
+        let path = file("muscle", "");
+        let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        camera.zoom(-1.3);
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+        sprout(&mut studio, Vec3::X * 0.05, [0.35, 0.0], &camera);
+        studio.plant().unwrap();
+        let elbow = camera.locate(studio.handles()[handle(&studio, "limb.1")].position);
+        tow(&mut studio, elbow, [0.1, 0.2], &camera);
+        studio.drop_joint().unwrap();
+        // A hand on the forearm, to see that things stay where they are attached.
+        let place = |studio: &Studio, name: &str| studio.handles()[handle(studio, name)].position;
+        let arm = [place(&studio, "limb.0"), place(&studio, "limb.1")];
+        sprout(&mut studio, arm[0].lerp(arm[1], 0.8), [0.0, -0.2], &camera);
+        studio.drop_joint().unwrap();
+        let [a, b] = [0.45, 0.75].map(|t| camera.locate(arm[0].lerp(arm[1], t)));
+        assert!(studio.press(camera.eye(), camera.ray(a[0], a[1] + 0.02)));
+        for i in 0..60 {
+            let t = i as f32 / 60.0;
+            let ray = camera.ray(a[0] + (b[0] - a[0]) * t, a[1] + 0.02);
+            studio.drag(camera.eye(), ray);
+        }
+        studio.release().unwrap();
+        let slim = everything(&studio);
+        let source = std::fs::read_to_string(&path).unwrap();
+        assert!(slim.1.len() > 5);
+
+        flex_between(&mut studio, ["limb.0", "limb.1"], [0.0, 0.05], &camera);
+        let size = |studio: &Studio| studio.document.as_ref().unwrap().muscle("limb.1").unwrap();
+        assert!(size(&studio) > 1.2, "{}", size(&studio));
+        assert_eq!(studio.handles().len(), slim.0.len());
+        for (now, then) in studio.handles().iter().zip(&slim.0) {
+            assert!(now.position.distance(then.position) < 1e-5);
+        }
+        for (now, then) in studio.scars().points().iter().zip(&slim.1) {
+            assert!(studio.flesh().distance(now.position).value.abs() < 2e-3);
+            assert!(now.position.distance(then.position) < 0.08);
+        }
+        assert_same(&studio, &reopen(&path));
+
+        // Closing the arm makes it swell, and the hand comes along.
+        let thickest = |studio: &Studio| {
+            let muscles = studio.flesh().parts().iter().filter(|part| part.is_muscle);
+            muscles
+                .flat_map(|part| part.posed.radii())
+                .fold(0.0, f32::max)
+        };
+        let open = thickest(&studio);
+        let big = everything(&studio);
+        swing(&mut studio, "limb.2", [-0.12, 0.05]);
+        assert!(thickest(&studio) > 1.05 * open);
+        assert_same(&studio, &reopen(&path));
+        studio.undo().unwrap();
+        assert!(everything(&studio) == big);
+        studio.undo().unwrap();
+        assert!(everything(&studio) == slim);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        studio.redo().unwrap();
+        assert!(everything(&studio) == big);
+
+        // Pushing it back in takes it off, and a click brings one back.
+        flex_between(&mut studio, ["limb.0", "limb.1"], [0.0, -0.05], &camera);
+        flex_between(&mut studio, ["limb.0", "limb.1"], [0.0, -0.05], &camera);
+        if size(&studio) == 0.0 {
+            assert_eq!(studio.flesh().parts().len(), slim.2.len());
+        }
+        flex_between(&mut studio, ["limb.1", "limb.2"], [0.0, 0.0], &camera);
+        let forearm = studio.document.as_ref().unwrap().muscle("limb.2");
+        assert_eq!(forearm, Some(1.25));
+        // A joint that is cut off takes its muscle along.
+        assert!(studio.delete(handle(&studio, "limb.2")).unwrap());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("1.25"));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn muscles_of_the_demo_arm_can_grow_too() {
+        let mut studio = studio();
+        let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        let before = everything(&studio);
+        flex_between(&mut studio, ["shoulder", "elbow"], [-0.03, -0.04], &camera);
+        assert!(everything(&studio) != before);
+        studio.undo().unwrap();
+        assert!(everything(&studio) == before);
     }
 }
