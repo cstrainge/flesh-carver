@@ -15,10 +15,12 @@ const TOLERANCE: f32 = 2e-4;
 
 mod across;
 mod points;
+mod slide;
 mod webs;
 
 pub use across::lone;
 pub use points::Renumbered;
+pub use slide::Slide;
 pub use webs::{Fan, FanNames, FanSide, FanSkin, Ray};
 
 /// A creature open for editing, and the file it is saved in.
@@ -71,6 +73,48 @@ pub struct Shoot<'a> {
     pub softness: f32,
     /// What to call it if it starts a limb.
     pub called: Called<'a>,
+}
+
+/// What a new creature starts as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clay {
+    /// A round ball.
+    Ball,
+    /// Hips, a waist, a chest and the start of a neck, to put limbs on.
+    Torso,
+}
+
+impl Clay {
+    fn body(self) -> &'static str {
+        match self {
+            Clay::Ball => {
+                "    bone body {
+      points   = [(0, 0, 0)]
+      radius   = 0.15
+      softness = 0.08
+    }
+"
+            }
+            // From the hips up: hips, waist, chest, neck.
+            Clay::Torso => {
+                "    bone body {
+      points   = [(0, 0, 0), (0, 0.2, 0.02), (0, 0.42, 0), (0, 0.64, -0.02)]
+      radius   = [0.145, 0.115, 0.165, 0.06]
+      aspect   = [1.55, 1.4, 1.6, 1]
+      softness = 0.08
+    }
+"
+            }
+        }
+    }
+}
+
+/// How thick the flesh is at a point and how wide it is for its depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shape {
+    pub radius: f32,
+    /// See [`CrossSection::aspect`](flesh_kernel::CrossSection::aspect).
+    pub aspect: f32,
 }
 
 struct Drag {
@@ -131,6 +175,11 @@ impl Document {
     /// Starts a new creature as a single ball of clay. Nothing is written until it is
     /// saved.
     pub fn create(path: &Path) -> Result<Self, LoadError> {
+        Self::create_from(path, Clay::Ball)
+    }
+
+    /// The same, from a lump of clay that may already have a shape.
+    pub fn create_from(path: &Path, clay: Clay) -> Result<Self, LoadError> {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
         let is_word = |c: char| c.is_alphanumeric() || c == '_';
         let mut name: String = stem
@@ -140,15 +189,11 @@ impl Document {
         if !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
             name.insert(0, '_');
         }
+        let body = clay.body();
         let source = format!(
             "creature {name} {{
   anatomy {{
-    bone body {{
-      points   = [(0, 0, 0)]
-      radius   = 0.15
-      softness = 0.08
-    }}
-  }}
+{body}  }}
 }}
 "
         );
@@ -383,37 +428,112 @@ impl Document {
     pub fn set_radius(&mut self, joint: &str, radius: f32) -> bool {
         let drag = self.start(joint);
         self.drag = Some(drag);
-        let before = self.tree().clone();
-        let find = |document: &Self| {
-            let points = document.build().points;
-            points.into_iter().find(|h| h.joint == joint)
+        self.adjust_to("radius", |h| h.radius, &[(joint, radius)])
+    }
+
+    /// Sets how thick the flesh is at one or more points of the same limb, and how wide
+    /// it is for its depth. See [`CrossSection`](flesh_kernel::CrossSection). Works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_shape(&mut self, shapes: &[(String, Shape)]) -> bool {
+        let joints: Vec<_> = shapes.iter().map(|(joint, _)| &**joint).collect();
+        let drag = self.start(&format!("shape {}", joints.join(" ")));
+        self.set_tree(drag.before.clone());
+        let list = |of: fn(&Shape) -> f32| -> Vec<(&str, f32)> {
+            let shapes = shapes.iter();
+            shapes.map(|(joint, shape)| (&**joint, of(shape))).collect()
         };
-        let Some(handle) = find(self) else {
+        let aspects = list(|shape| shape.aspect);
+        let changed = self.has_aspect(&drag, &aspects)
+            && self.adjust_to("aspect", |h| h.aspect, &aspects)
+            && self.adjust_to("radius", |h| h.radius, &list(|shape| shape.radius));
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
+    /// Makes sure that the limb with these points says how wide it is, if that is about to
+    /// change. Returns false if there is no such limb.
+    fn has_aspect(&mut self, drag: &Drag, aspects: &[(&str, f32)]) -> bool {
+        let Some((joint, _)) = aspects.first() else {
             return false;
         };
+        let Some(limb) = drag.points.iter().find(|h| h.joint == *joint) else {
+            return false;
+        };
+        let creature = self.creature();
+        let mut parts = creature.parts.iter().filter(|p| p.name == limb.spline);
+        let is_said = parts.any(|part| part.properties.iter().any(|p| p.name == "aspect"));
+        if is_said || aspects.iter().all(|(_, aspect)| *aspect == 1.0) {
+            return true;
+        }
+        let points = drag.points.iter().filter(|h| h.spline == limb.spline);
+        let round: Vec<f32> = points.map(|h| h.aspect).collect();
+        let Some(tree) = self.with_list(drag, limb, "aspect", &round) else {
+            return false;
+        };
+        self.set_tree(tree);
+        true
+    }
+
+    /// Changes a number at some points of one limb to these. Returns false, and leaves
+    /// everything as it was, if something in the creature keeps them from changing.
+    fn adjust_to(
+        &mut self,
+        property: &str,
+        read: fn(&Handle) -> f32,
+        goals: &[(&str, f32)],
+    ) -> bool {
+        let before = self.tree().clone();
         let points = self.build().points;
-        let count = points.iter().filter(|h| h.spline == handle.spline).count();
-        // A trait can scale the thickness too. See what comes out, and correct.
-        let mut by = f64::from(radius - handle.radius);
-        for _ in 0..6 {
+        let find = |points: &[Handle], joint: &str| -> Option<Handle> {
+            points.iter().find(|h| h.joint == joint).cloned()
+        };
+        let old: Option<Vec<_>> = goals
+            .iter()
+            .map(|(joint, _)| find(&points, joint))
+            .collect();
+        let Some(old) = old.filter(|old| !old.is_empty()) else {
+            return false;
+        };
+        let limb = &old[0];
+        if old.iter().any(|h| h.spline != limb.spline) {
+            return false;
+        }
+        let count = points.iter().filter(|h| h.spline == limb.spline).count();
+        // A trait can scale it too. See what comes out, and correct.
+        let by = goals.iter().zip(&old);
+        let mut by: Vec<f64> = by.map(|((_, to), h)| f64::from(to - read(h))).collect();
+        'tries: for _ in 0..6 {
             let mut along = vec![[0.0]; count];
-            along[handle.index] = [by];
-            let Some(tree) = adjust(&before, &self.name, &handle, "radius", &along) else {
+            for (handle, by) in old.iter().zip(&by) {
+                along[handle.index] = [*by];
+            }
+            let Some(tree) = adjust(&before, &self.name, limb, property, &along) else {
                 break;
             };
             self.set_tree(tree);
-            let Some(now) = find(self).map(|h| h.radius) else {
-                break;
-            };
-            let missed = f64::from(radius - now);
-            if missed.abs() <= 1e-4 {
+            let points = self.build().points;
+            let mut is_there = true;
+            for ((handle, (joint, goal)), by) in old.iter().zip(goals).zip(&mut by) {
+                let Some(now) = find(&points, joint) else {
+                    break 'tries;
+                };
+                let missed = f64::from(goal - read(&now));
+                if missed.abs() <= 1e-4 {
+                    continue;
+                }
+                is_there = false;
+                let gain = f64::from(read(&now) - read(handle)) / *by;
+                if !gain.is_finite() || gain.abs() < 1e-3 {
+                    break 'tries;
+                }
+                *by += missed / gain;
+            }
+            if is_there {
                 return true;
             }
-            let gain = f64::from(now - handle.radius) / by;
-            if !gain.is_finite() || gain.abs() < 1e-3 {
-                break;
-            }
-            by += missed / gain;
         }
         self.set_tree(before);
         false

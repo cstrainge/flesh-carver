@@ -184,7 +184,8 @@ The specification's example leaves these open:
    `bone` takes the same properties and runs straight from point to point, with a
    joint at each. Limbs pulled out in the viewport are bones.
 2. `radius`, `aspect`, `pinch` and `flatten` take one number for the whole limb
-   or a list spread evenly along it. The list need not match the points.
+   or a list spread evenly along it. The list need not match the points. `aspect` is
+   width over depth: above 1 is wide and flat, below 1 deep and narrow.
 3. Without a `parent`, the points are positions in the world. With one, they are
    offsets from it. `spine` is where the parent starts, `spine.tip` is its end,
    and `spine.points[1]` is a point along it. `spine.points[1.5]` is halfway from

@@ -57,14 +57,14 @@ impl Studio {
     }
 
     /// It counts as reshaping the first joint, and is saved and undone like that.
-    fn hold_all(&mut self) {
+    pub(crate) fn hold_all(&mut self) {
         if self.grab.is_none() {
             let at = self.armature.joint_at_rest(Armature::ROOT).position;
             self.grab = Some(self.hold(Armature::ROOT, Tool::Stretch, at, Vec3::Z));
         }
     }
 
-    fn reshaped(&mut self) {
+    pub(crate) fn reshaped(&mut self) {
         if let Some(grab) = &mut self.grab {
             grab.moved = true;
         }
@@ -103,7 +103,7 @@ impl Studio {
 
     /// The points on either side of a place on the bone that leads to `end`, and how much
     /// each goes along with it.
-    fn around(&self, end: &str, hit: Vec3) -> Option<Vec<(JointId, f32, f32)>> {
+    pub(crate) fn around(&self, end: &str, hit: Vec3) -> Option<Vec<(JointId, f32)>> {
         let armature = &self.armature;
         let joints = armature.joints(&self.pose);
         let is_point = |joint: &JointId| self.points.contains(joint);
@@ -125,9 +125,8 @@ impl Studio {
             let limb = |joint: JointId| armature.name(joint).split('.').next();
             before = before.filter(|joint| limb(*joint) == limb(after));
         }
-        let was = |joint: JointId| armature.joint_at_rest(joint).fat;
         let Some(before) = before else {
-            return Some(vec![(after, 1.0, was(after))]);
+            return Some(vec![(after, 1.0)]);
         };
         let place = |joint: JointId| joints.iter().find(|(j, _)| *j == joint).map(|(_, at)| *at);
         let (from, to) = (place(before)?, place(after)?);
@@ -136,10 +135,7 @@ impl Studio {
         let t = (at.dot(along) / along.length_squared().max(1e-12)).clamp(0.0, 1.0);
         // So that the place itself changes by all of it.
         let all = t * t + (1.0 - t) * (1.0 - t);
-        Some(vec![
-            (before, (1.0 - t) / all, was(before)),
-            (after, t / all, was(after)),
-        ])
+        Some(vec![(before, (1.0 - t) / all), (after, t / all)])
     }
 
     /// Takes hold of the flesh under a ray. Returns false if there is none.
@@ -156,8 +152,12 @@ impl Studio {
         let [_, _, facing] = camera.axes();
         let (_, size) = self.flesh.bounding_sphere();
         let [a, b] = part.posed.radii();
+        let was = |(joint, share)| (joint, share, self.armature.joint_at_rest(joint).fat);
         let spot = match self.fattens_spot {
-            true => Some(self.around(&part.name, hit)?),
+            true => {
+                let spot = self.around(&part.name, hit)?;
+                Some(spot.into_iter().map(was).collect())
+            }
             false => None,
         };
         Some(Kneading {

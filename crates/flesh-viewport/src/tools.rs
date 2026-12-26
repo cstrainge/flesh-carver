@@ -12,6 +12,8 @@ pub enum Tool {
     Pose,
     /// Reshapes the body: the bones at the joint grow and shrink.
     Stretch,
+    /// Makes the body wide, flat, deep or narrow.
+    Shape,
     /// Pulls new limbs out of the body.
     Grow,
     /// Puts muscles on limbs.
@@ -55,10 +57,11 @@ pub enum Markers {
 
 impl Tool {
     /// In the order of the bar. The number keys go by this too.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Select,
         Self::Pose,
         Self::Stretch,
+        Self::Shape,
         Self::Grow,
         Self::Muscle,
         Self::Fat,
@@ -74,6 +77,7 @@ impl Tool {
         match Self::ALL.iter().position(|tool| *tool == self) {
             // On the keyboard, 0 comes after 9.
             Some(place @ 0..10) => char::from(b"1234567890"[place]),
+            _ if self == Self::Cut => 'X',
             _ => 'F',
         }
     }
@@ -120,6 +124,29 @@ impl Tool {
                         &[[17.0, 7.0], [21.0, 12.0], [17.0, 17.0]],
                     ],
                     dots: &[[12.0, 12.0]],
+                },
+            },
+            Self::Shape => Card {
+                label: "Shape",
+                hint: "Pull the side of a body to make it wider, or its front to make it \
+                       deeper. Push it in to go the other way. Turn the view to reach the \
+                       other side.",
+                icon: Icon {
+                    lines: &[
+                        &[
+                            [5.0, 4.0],
+                            [19.0, 4.0],
+                            [20.0, 9.0],
+                            [16.0, 14.0],
+                            [17.5, 21.0],
+                            [6.5, 21.0],
+                            [8.0, 14.0],
+                            [4.0, 9.0],
+                            [5.0, 4.0],
+                        ],
+                        &[[9.0, 9.0], [15.0, 9.0]],
+                    ],
+                    dots: &[],
                 },
             },
             Self::Grow => Card {
@@ -278,7 +305,7 @@ impl Tool {
             Self::Pose | Self::String | Self::Muscle => Markers::Rings,
             Self::Select | Self::Stretch | Self::Cut => Markers::Squares,
             Self::Grow => Markers::Pluses,
-            Self::Fat | Self::Plate | Self::Scar | Self::Fuse => Markers::None,
+            Self::Shape | Self::Fat | Self::Plate | Self::Scar | Self::Fuse => Markers::None,
         }
     }
 }

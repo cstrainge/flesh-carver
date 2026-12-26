@@ -117,11 +117,16 @@ fn tortured() -> Field {
     let shaped = CrossSection::new;
     let across = [shaped(2.0, 1.0, 0.0), shaped(0.5, 0.2, 1.0)];
     let upright = [CrossSection::ROUND, shaped(1.5, 0.6, 0.5)];
+    let ends = [Vec3::new(-0.5, -0.4, 0.1), Vec3::new(-0.3, -0.7, -0.1)];
+    let level = [shaped(2.2, 0.0, 0.0), shaped(0.6, 0.0, 0.0)];
+    let level = TaperedCapsule::curved(ends[0], ends[1], [0.16, 0.08], [0.0; 2], Vec3::Z, level)
+        .swollen(0.03);
     let ball = TaperedCapsule::sphere(Vec3::splat(0.4), 0.2);
     Field::new(vec![
         part("across", bone(Vec3::X, across), 0.0),
         part("upright", bone(Vec3::Y, upright), 0.25),
         part("ball", ball, 0.0),
+        part("level", level, 0.1),
     ])
 }
 

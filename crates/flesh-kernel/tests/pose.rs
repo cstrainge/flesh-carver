@@ -41,6 +41,7 @@ fn shaped() -> Bone {
             CrossSection::new(0.7, 0.1, 0.6),
         ],
         elasticity: 1.0,
+        ..Bone::default()
     }
 }
 
