@@ -390,6 +390,10 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 }
             }
         }
+        Tool::Muscle => {
+            let hint = "A click puts on a muscle of a middling size.";
+            ui.label(RichText::new(hint).color(DIM));
+        }
         Tool::Scar => {
             ui.label("Width");
             let [narrow, wide] = Studio::BRUSHES;

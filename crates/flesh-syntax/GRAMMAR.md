@@ -193,3 +193,7 @@ The specification's example leaves these open:
 4. One limb without a parent is the root, and every other needs a parent.
 5. A `bone` with a parent has its own thickness from the first point on. A
    `spline` tapers from its parent's thickness to its own first point.
+6. `muscle` puts a muscle on each bone of a `bone`, relative to the thickness of the
+   limb: `[1.25, 0]` is a bulky first bone and a plain second one. Bones past the end of
+   the list have none, and one number goes for all. Each muscle pulls on the bone after
+   its own, and bunches up when that one closes. Curves cannot have any yet.

@@ -357,6 +357,67 @@ impl Document {
         false
     }
 
+    /// How big the muscle on the bone that ends at a point is. `None` if there cannot be
+    /// one. See [`Handle::muscle`].
+    pub fn muscle(&self, joint: &str) -> Option<f32> {
+        let points = self.build().points;
+        points.into_iter().find(|h| h.joint == joint)?.muscle
+    }
+
+    /// Puts a muscle on the bone that ends at a point, relative to the thickness of the
+    /// limb. 0 takes it off. Call this for every move of the pointer, as with
+    /// [`drag`](Self::drag).
+    ///
+    /// Returns false, and leaves the creature as it was, if no muscle fits there.
+    pub fn set_muscle(&mut self, joint: &str, size: f32) -> bool {
+        // Not the same drag as one that moves the joint.
+        let drag = self.start(&format!("muscle {joint}"));
+        self.set_tree(drag.before.clone());
+        let tree = self.with_muscle(&drag, joint, size);
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.and_then(|h| h.muscle)
+                .is_some_and(|now| (now - size).abs() < 1e-3)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
+    fn with_muscle(&self, drag: &Drag, joint: &str, size: f32) -> Option<Tree> {
+        let target = drag.points.iter().find(|h| h.joint == joint)?;
+        target.muscle?;
+        let (kind, part) = (&target.kind, &target.spline);
+        let limb = drag.points.iter().filter(|h| h.spline == *part);
+        let mut sizes: Vec<f32> = limb.filter_map(|h| h.muscle).collect();
+        *sizes.get_mut(target.index - 1)? = size;
+        while sizes.len() > 1 && sizes.last() == Some(&0.0) {
+            sizes.pop();
+        }
+        let sizes = sizes.into_iter().map(|size| {
+            let size = (f64::from(size) * 1e3).round() / 1e3;
+            Num::from(size).to_string()
+        });
+        let list = format!("[{}]", sizes.collect::<Vec<_>>().join(", "));
+        let edit = match own_block(&drag.before, &self.name, kind, part) {
+            Some(block) => match last_line(block, "muscle") {
+                Some(line) if line.op() == Some(AssignOp::Set) => {
+                    Edit::replace(line.value()?, list)?
+                }
+                _ => Edit::add_line(block.node(), &format!("muscle = {list}"))?,
+            },
+            None => {
+                let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
+                Edit::add_primitive(view, kind, part, &[("muscle", &list)])?
+            }
+        };
+        drag.before.apply(vec![edit]).ok()
+    }
+
     /// Pulls a new piece of limb out of the body, and returns the name of its joint.
     /// Call this for every move of the pointer, as with [`drag`](Self::drag). Each
     /// call replaces the piece from the one before.
@@ -586,13 +647,28 @@ impl Document {
             for line in block.properties() {
                 let target = line.target().map(|t| t.text());
                 let per_point = ["points", "radius", "aspect", "pinch", "flatten"];
-                if target.is_some_and(|t| per_point.contains(&&*t))
+                if target.as_deref().is_some_and(|t| per_point.contains(&t))
                     && let Some(Expr::List(items)) = line.value()?.expr()
                     && items.len() == count
                 {
                     let list = line.value()?;
                     let end = items[keep - 1].span().end - list.span().start;
                     edits.push(Edit::replace(list, format!("{}]", &list.text()[..end]))?);
+                }
+                // Or the next joint to grow there would find the old muscle.
+                if target.as_deref() == Some("muscle")
+                    && let Some(Expr::List(items)) = line.value()?.expr()
+                    && items.len() >= keep
+                {
+                    let list = line.value()?;
+                    let kept = match keep {
+                        1 => "[0]".to_owned(),
+                        _ => {
+                            let end = items[keep - 2].span().end - list.span().start;
+                            format!("{}]", &list.text()[..end])
+                        }
+                    };
+                    edits.push(Edit::replace(list, kept)?);
                 }
             }
         }
