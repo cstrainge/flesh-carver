@@ -467,7 +467,7 @@ impl Studio {
             }
             Work::Walk { way, pull } => pattern.walk(skin, *way * dot(by, *pull)),
             Work::Push { depth, pull } => {
-                let [deepest, highest] = Plate::DEPTHS;
+                let [deepest, highest] = old.depths();
                 let depth = *depth + dot(by, *pull) / old.thickness;
                 return Some(Plate {
                     depth: depth.clamp(deepest, highest),
@@ -523,6 +523,9 @@ impl Studio {
     /// Lets go. The whole drag is one step to undo.
     pub fn select_release(&mut self) {
         if let Some(grab) = self.select_grab.take() {
+            if matches!(grab.work, Work::Push { .. }) {
+                self.close_skin(&grab.before, &grab.name);
+            }
             self.keep_plates(grab.before);
         }
     }

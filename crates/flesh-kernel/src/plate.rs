@@ -13,6 +13,9 @@ const BED: f32 = 0.55;
 const BARE: f32 = 1.45;
 /// How much further the skin blends out for every thickness that it inflates.
 const SPREAD: f32 = 1.0;
+/// How much further the skin blends out for every thickness that it is lifted. Below 2 it
+/// comes off the body around the plate instead of running down to it.
+const TENT: f32 = 2.0;
 /// Anything deeper than this counts as under the skin, in thicknesses.
 const BURIED: f32 = 0.7;
 /// How far the torn edge of the skin strays, in thicknesses.
@@ -47,6 +50,9 @@ pub struct Plate {
     /// How far it stands out from where it was drawn, in thicknesses. Below zero it
     /// is under the skin.
     pub depth: f32,
+    /// Whether the skin stretches over it however far it is pulled out, like a tent.
+    /// Otherwise it tears, and the plate comes out bare.
+    pub stretches: bool,
     /// How torn the skin is where the plate breaks through. 0 is a clean, tight
     /// edge and 1 is raw.
     pub raw: f32,
@@ -65,11 +71,25 @@ const ROUND: [f32; 2] = [0.1, 0.4];
 impl Plate {
     /// As deep as a plate goes, and as far out.
     pub const DEPTHS: [f32; 2] = [-3.5, 1.5];
+    /// As far out as it goes under skin that stretches.
+    pub const HIGHEST: f32 = 6.0;
     /// The most that a plate inflates the skin, in thicknesses.
     pub const FULLEST: f32 = 4.0;
 
-    pub(crate) fn is_buried(&self) -> bool {
-        self.depth < BURIED
+    /// As deep as this one goes, and as far out.
+    pub fn depths(&self) -> [f32; 2] {
+        let [deepest, highest] = Self::DEPTHS;
+        let highest = if self.stretches {
+            Self::HIGHEST
+        } else {
+            highest
+        };
+        [deepest, highest]
+    }
+
+    /// Whether there is skin over it.
+    pub fn is_buried(&self) -> bool {
+        self.stretches || self.depth < BURIED
     }
 
     /// The part of a stroke on the surface of `flesh` that is the edge of a plate. The
@@ -163,6 +183,7 @@ impl Plate {
             is_rod,
             thickness,
             depth: Self::DEPTHS[1],
+            stretches: false,
             raw: 1.0,
             // Ribs fill out the skin that they are under.
             swell: if is_rod { 1.0 } else { 0.0 },
@@ -216,7 +237,9 @@ impl Plate {
             .fat
             .plate_depth(self.depth + shift.rise, cover.limb / r, BARE)
             .max(deepest);
-        let shown = (depth / BARE).clamp(0.0, 1.0);
+        let lifted = (depth / BARE).clamp(0.0, 1.0);
+        let shown = if self.stretches { 0.0 } else { lifted };
+        let tent = if self.stretches { depth.max(0.0) } else { 0.0 };
         // Where flesh swells or thins in this pose, what lies on it comes along.
         let height = |p: Vec3, place: &dyn Fn(&Part) -> TaperedCapsule| {
             let heights = near.iter().map(|part| place(part).distance(p).value);
@@ -229,7 +252,7 @@ impl Plate {
                     - height(posed.outside(p), &|part| part.posed)
             }
         };
-        let rise = |swell: f32| swell * shown + r * (depth - BED);
+        let rise = |swell: f32| swell * lifted + r * (depth - BED);
         let normal = |p: Vec3| rest.turn.inverse() * flesh.normal_at_rest(rest.outside(p));
         let settle = |p: Vec3| rest.inside(flesh.settle_at_rest(rest.outside(p)));
 
@@ -307,7 +330,8 @@ impl Plate {
             radius,
             thickness: r,
             peel: r * (1.27 * shown - 0.36 - swollen),
-            softness: r * (2.9 - 1.8 * shown + SPREAD * swollen),
+            softness: r * (2.9 - 1.8 * shown + SPREAD * swollen + TENT * tent),
+            height: r * tent,
             torn,
             home,
         }
@@ -524,6 +548,8 @@ pub struct PosedPlate {
     pub peel: f32,
     /// How broadly the skin drapes over its edge.
     pub softness: f32,
+    /// How far it lifts the skin off the body.
+    height: f32,
     /// How ragged and raw the skin's edge is, from 0 to 1.
     pub torn: f32,
     /// Where it would be if it did not swing. Only for a loose one.
@@ -584,7 +610,7 @@ impl PosedPlate {
 
     /// The skin over it is never further out than this, or further in.
     pub(crate) fn cover(&self) -> f32 {
-        4.0 * self.thickness + 0.25 * self.softness - self.peel.min(0.0)
+        4.0 * self.thickness + self.height + 0.25 * self.softness - self.peel.min(0.0)
     }
 
     pub fn slope(&self) -> f32 {

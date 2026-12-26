@@ -42,11 +42,14 @@ const LONGEST_FRAME: f32 = 0.1;
 /// How long a message stays.
 const MESSAGE_SECONDS: u64 = 6;
 
-/// A file that was picked in one of the system's dialogs.
+/// What was picked outside the window: a file in one of the system's dialogs, or Quit.
 #[derive(Debug)]
 pub enum Picked {
     Open(PathBuf),
     SaveAs(PathBuf),
+    /// From the Dock, or by logging out.
+    #[cfg(target_os = "macos")]
+    Quit,
 }
 
 /// What to do once nothing can be lost by putting the creature away.
@@ -459,6 +462,7 @@ impl App {
             dots,
             gizmo,
             draws_ribs: self.studio.draws_ribs(),
+            skin_stretches: self.studio.skin_stretches(),
             sketch: self.studio.plate_edge().iter().map(pixels).collect(),
             strings: strings.collect(),
             tool: self.tool,
@@ -564,6 +568,10 @@ impl App {
             Action::Brush(width) => self.studio.set_brush(width),
             Action::FattenSpot(only) => self.studio.fatten_spot(only),
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
+            Action::StretchSkin(stretches) => {
+                self.studio.stretch_skin(stretches);
+                self.studio.finish_dial();
+            }
             Action::Dial(index, value) => {
                 self.tuning = Some(Tuning::Dial);
                 match self.tool {
@@ -1359,8 +1367,9 @@ impl App {
         // Turning the view keeps what is selected. A click on nothing does not.
         if self.tool == Tool::Select
             && matches!(self.drag, Some((MouseButton::Left, Drag::Orbit)))
-            && self.cursor == self.grabbed_at
+            && (self.cursor.x - self.grabbed_at.x).hypot(self.cursor.y - self.grabbed_at.y) < 4.0
         {
+            self.changed = true;
             self.studio.deselect();
             self.select(None);
         }
@@ -1566,6 +1575,8 @@ impl ApplicationHandler<Picked> for App {
             Ok(screen) => self.screen = Some(screen),
             Err(error) => self.fail(events, error),
         }
+        #[cfg(target_os = "macos")]
+        crate::mac::catch_quit(self.dialogs.clone());
         self.redraw();
     }
 
@@ -1573,6 +1584,15 @@ impl ApplicationHandler<Picked> for App {
         match picked {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
+            #[cfg(target_os = "macos")]
+            Picked::Quit => {
+                self.put_away(Next::Quit);
+                // The window may be behind others or in the Dock, and it has a question.
+                if let (Some(_), Some(screen)) = (&self.next, &self.screen) {
+                    screen.window.set_minimized(false);
+                    screen.window.focus_window();
+                }
+            }
         }
         if self.is_done {
             events.exit();

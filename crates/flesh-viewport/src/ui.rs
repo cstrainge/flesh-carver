@@ -116,6 +116,8 @@ pub struct Desk<'a> {
     pub gizmo: Option<Handles>,
     /// Whether the plate tool draws ribs.
     pub draws_ribs: bool,
+    /// Whether the skin over the plate in hand stretches or tears.
+    pub skin_stretches: Option<bool>,
     /// The edge of the plate that is being drawn, in pixels of the window.
     pub sketch: Vec<[f32; 2]>,
     /// What a click would cut off, in pixels of the window.
@@ -171,6 +173,7 @@ pub enum Action {
     LimbFollows(bool),
     Brush(f32),
     DrawRibs(bool),
+    StretchSkin(bool),
     Dial(usize, f32),
     Slider(String, f32),
 }
@@ -699,6 +702,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         Tool::Select if !desk.dials.is_empty() => {
             let hint = "Delete takes it out. Escape lets go of it.";
             ui.label(RichText::new(hint).color(DIM));
+            skin_choice(ui, desk, actions);
         }
         Tool::Select if desk.thickness.is_none() => {
             let hint = "Click a plate, rib, muscle or joint.";
@@ -792,6 +796,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 let hint = "Click one on the creature to tune it.";
                 ui.label(RichText::new(hint).color(DIM));
             }
+            skin_choice(ui, desk, actions);
         }
         Tool::String => {
             play_button(ui, desk, actions);
@@ -811,6 +816,31 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         }
         Tool::Cut => {
             ui.label(RichText::new("Undo brings it back.").color(DIM));
+        }
+    }
+}
+
+/// What the skin does over the plate in hand.
+fn skin_choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    if let Some(stretches) = desk.skin_stretches {
+        ui.separator();
+        ui.label("Skin");
+        for (choice, label, more) in [
+            (
+                true,
+                "Stretches",
+                "Pull it up, and the skin stays over it like a tent.",
+            ),
+            (
+                false,
+                "Tears",
+                "Pull it up, and it breaks out through the skin.",
+            ),
+        ] {
+            let button = ui.selectable_label(stretches == choice, label);
+            if button.on_hover_text(more).clicked() {
+                actions.push(Action::StretchSkin(choice));
+            }
         }
     }
 }

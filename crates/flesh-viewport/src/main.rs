@@ -5,6 +5,8 @@ use flesh_viewport::{Frame, Gpu, Tool, snapshot};
 use shelf::Creature;
 
 mod app;
+#[cfg(target_os = "macos")]
+mod mac;
 mod screen;
 mod shelf;
 mod ui;
