@@ -1275,6 +1275,9 @@ impl App {
                         None => CursorIcon::Copy,
                     }
                 }
+                Tool::Fan if self.studio.nose_under(self.camera.eye(), ray).is_some() => {
+                    CursorIcon::Move
+                }
                 Tool::Fan if self.studio.is_on_fan(self.camera.eye(), ray) => CursorIcon::Move,
                 Tool::Grow | Tool::Fan => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
@@ -1470,6 +1473,11 @@ impl App {
                 self.grabbed_at = self.cursor;
                 let has_hold = self.studio.eye_press(&self.camera, ray);
                 has_hold.then_some(Drag::Eye)
+            }
+            Tool::Fan if let Some(nose) = self.studio.nose_under(eye, ray) => {
+                self.studio.grab(nose, &self.camera, ray, Tool::Stretch);
+                self.grabbed_at = self.cursor;
+                Some(Drag::Joint)
             }
             Tool::Fan => {
                 let (at, _) = self.touch()?;
@@ -2077,7 +2085,7 @@ impl App {
 
     /// Scrolling brings the creature closer, or thickens what is in hand.
     fn scroll(&mut self, amount: f32) {
-        if matches!(self.drag, Some((_, Drag::Joint))) {
+        if matches!(self.drag, Some((_, Drag::Joint))) && self.tool != Tool::Fan {
             self.studio.thicken(amount.exp());
             self.changed = true;
         } else if matches!(self.drag, Some((_, Drag::Eye))) {
@@ -2093,7 +2101,7 @@ impl App {
 
     /// Makes what the tool works with bigger or smaller.
     fn resize(&mut self, factor: f32) {
-        if matches!(self.drag, Some((_, Drag::Joint))) {
+        if matches!(self.drag, Some((_, Drag::Joint))) && self.tool != Tool::Fan {
             self.studio.thicken(factor);
         } else if matches!(self.drag, Some((_, Drag::Eye))) {
             self.studio.eye_wheel(factor);
