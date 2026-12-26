@@ -57,11 +57,11 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
     let result = output(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
     let readback = output(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
     let scars = ScarBuffers::new(device, scars);
-    let plates = PlateBuffers::new(device, field.plates());
+    let plates = PlateBuffers::new(device, field);
     let webs = web_buffer(device, field);
     let heads = head_buffer(device, field);
     let mut clay = ClayBuffer::new(device);
-    clay.update(device, &gpu.queue, field.coat());
+    clay.update(device, &gpu.queue, field);
     let segments = input(bytemuck::cast_slice(&segments));
     let points_in = input(bytemuck::cast_slice(points));
     let group = |index, buffers: &[(u32, &wgpu::Buffer)]| {

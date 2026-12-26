@@ -45,7 +45,9 @@ mod wrinkle;
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;
 pub use capsule::{Coords, TaperedCapsule};
-pub use clay::{Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, NODES, PAGE, PULL, TRIES};
+pub use clay::{
+    Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, TRIES,
+};
 pub use contact::{Meeting, Member};
 pub use distance::{Blend, Distance, smooth_min};
 pub use eye::{Eye, PosedEye, Pupil};
