@@ -9,15 +9,17 @@
 //!    connected melts together. Where other parts touch, a crease stays between them.
 //! 4. Push the flesh out where joints [`Fold`] shut and where parts touch.
 //! 5. Drape that skin over each [`Plate`], or tear it open around one.
-//! 6. Subtract detail that spans joints, such as [`Scar`]s, from the skin or from
+//! 6. Subtract the sculpted [`Clay`] from the skin.
+//! 7. Subtract detail that spans joints, such as [`Scar`]s, from the skin or from
 //!    the plates.
 //!
-//! Voids will follow as step 7. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
+//! Voids will follow as step 8. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
 //! into a shader, and its tests check that both sides agree.
 
 mod armature;
 mod beat;
 mod capsule;
+mod clay;
 mod contact;
 mod distance;
 mod fat;
@@ -36,6 +38,7 @@ mod tie;
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;
 pub use capsule::{Coords, TaperedCapsule};
+pub use clay::{Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, NODES, PAGE, PULL, TRIES};
 pub use contact::{Meeting, Member};
 pub use distance::{Blend, Distance, smooth_min};
 pub use field::{Detail, Field, Part};

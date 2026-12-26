@@ -179,3 +179,23 @@ fn a_scar_stays_on_the_skin() {
         }
     }
 }
+
+#[test]
+fn the_belly_of_a_muscle_shows_no_ring() {
+    for fat in [-1.0, 0.0, 0.5, 1.0] {
+        let flesh = with_fat(arm(true).0, fat);
+        for way in [Vec3::Z, -Vec3::Z, Vec3::new(0.0, 0.6, 0.8)] {
+            let heights: Vec<f32> = (0..=40)
+                .map(|i| {
+                    let at = Vec3::new(0.11 + 0.002 * i as f32, 0.0, 0.0);
+                    (flesh.raycast(at + way, -way).unwrap() - at).dot(way)
+                })
+                .collect();
+            // A ring makes the surface cave in on both sides of it. A muscle only
+            // curves away from its belly.
+            let bends = heights.windows(3).map(|w| w[0] - 2.0 * w[1] + w[2]);
+            let hollow = bends.fold(0.0, f32::max);
+            assert!(hollow < 2e-6, "{hollow} at {fat} toward {way}");
+        }
+    }
+}

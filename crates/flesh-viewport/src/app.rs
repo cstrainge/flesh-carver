@@ -157,6 +157,7 @@ enum Drag {
     Fat,
     Shape,
     Paint,
+    Sculpt,
     Plate,
     /// Something that the select tool moves.
     Part,
@@ -182,6 +183,8 @@ enum Target {
     Joint(usize),
     /// A corner of the selected plate.
     Corner(usize),
+    /// A hole in the selected plate.
+    Hole(usize),
 }
 
 /// A slider in hand. What it does is one step to undo when it is let go.
@@ -214,8 +217,9 @@ struct App {
     grabbed_at: PhysicalPosition<f64>,
     /// The button that started the drag, and what it does.
     drag: Option<(MouseButton, Drag)>,
-    /// The corner that was clicked last, and when. A second click makes it sharp.
-    clicked: Option<(Grip, Instant)>,
+    /// What was clicked last, where and when. A second click makes a corner sharp, or a
+    /// hole in a plate.
+    clicked: Option<(Option<Grip>, [f32; 2], Instant)>,
     /// The bone, by the joint it ends at, that a click would put a joint on.
     splits: Option<usize>,
     /// The part of the gizmo in hand, or the one a click would grab.
@@ -312,6 +316,7 @@ impl App {
             Some((_, Drag::Shape)) => self.pull_shape(),
             Some((_, Drag::Part)) => self.pull_part(),
             Some((_, Drag::Group)) => self.pull_group(),
+            Some((_, Drag::Sculpt)) => self.pull_lump(),
             Some(_) => {}
             None => self.point(),
         }
@@ -499,8 +504,26 @@ impl App {
         };
         let marks = marks.iter().map(|mark| mark.iter().map(pixels).collect());
         let corner = |at: PhysicalPosition<f64>| [at.x as f32, at.y as f32];
+        // How wide the brush is on the skin under the pointer.
+        let ring = (is_working && self.tool == Tool::Sculpt && !self.is_over_panel())
+            .then(|| {
+                let [x, y] = Self::place(screen, self.cursor);
+                let ray = self.camera.ray(x, y);
+                let hit = self.studio.flesh().raycast(self.camera.eye(), ray)?;
+                let [right, _, _] = self.camera.axes();
+                let edge = pixels(&(hit + right * self.studio.sculpt_width()));
+                let middle = pixels(&hit);
+                Some((middle, (edge[0] - middle[0]).hypot(edge[1] - middle[1])))
+            })
+            .flatten();
         Desk {
+            ring,
             marks: marks.collect(),
+            can_join: self.studio.can_join(),
+            cut: self
+                .studio
+                .cut_in_hand()
+                .map(|ends| ends.each_ref().map(pixels)),
             frame: matches!(self.drag, Some((_, Drag::Box)))
                 .then(|| [self.grabbed_at, self.cursor].map(corner)),
             hearts: beats.collect(),
@@ -543,6 +566,7 @@ impl App {
                 && selected.is_some_and(|handle| self.studio.starts_limb(handle)),
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
+            brushes: self.studio.brushes(),
             dials: match self.tool {
                 Tool::Select if self.tunes_strap() => self.studio.strap_dials(),
                 Tool::Select | Tool::Plate => self.studio.dials(),
@@ -588,6 +612,13 @@ impl App {
             Action::ShowBones(show) => self.show_bones = show,
             Action::Mirror(on) => self.set_mirror(on),
             Action::CopyAcross => self.copy_across(),
+            Action::Join => {
+                if self.studio.join() {
+                    self.changed = true;
+                } else {
+                    self.say("These two are too far apart to join.");
+                }
+            }
             Action::ResetView => self.reset_view(),
             Action::Play => self.toggle_playing(),
             Action::Relax => {
@@ -617,6 +648,7 @@ impl App {
             }
             Action::LimbFollows(follows) => self.limb_follows = follows,
             Action::Brush(width) => self.studio.set_brush(width),
+            Action::Sculpt(brushes) => self.studio.set_brushes(brushes),
             Action::FattenSpot(only) => self.studio.fatten_spot(only),
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
             Action::StretchSkin(stretches) => {
@@ -828,6 +860,7 @@ impl App {
             | Tool::String
             | Tool::Scar
             | Tool::Cut
+            | Tool::Sculpt
             | Tool::Fuse => None,
         }
     }
@@ -948,7 +981,7 @@ impl App {
     /// The joint that the tool would take hold of here. Any flesh will do.
     fn joint_under_cursor(&self) -> Option<usize> {
         match self.tool {
-            Tool::Shape | Tool::Fat | Tool::Scar | Tool::Plate | Tool::Fuse => None,
+            Tool::Shape | Tool::Fat | Tool::Scar | Tool::Sculpt | Tool::Plate | Tool::Fuse => None,
             // New limbs come out of the flesh itself, and muscles go on it.
             Tool::Select | Tool::Grow | Tool::Muscle => self.marker_under_cursor(),
             Tool::Pose | Tool::Stretch | Tool::String | Tool::Cut => {
@@ -1134,7 +1167,7 @@ impl App {
                 }
                 Tool::Grow => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
-                Tool::Select | Tool::Plate | Tool::Scar | Tool::Cut | Tool::Fuse => {
+                Tool::Select | Tool::Plate | Tool::Scar | Tool::Sculpt | Tool::Cut | Tool::Fuse => {
                     CursorIcon::Crosshair
                 }
             };
@@ -1185,17 +1218,32 @@ impl App {
         let Some((at, reach)) = self.touch() else {
             return false;
         };
-        let Some(grip @ Grip::Corner(index)) = self.studio.corner_near(&self.camera, at, reach)
-        else {
+        let grip = self.studio.corner_near(&self.camera, at, reach);
+        // The gizmo's arrows and ring lie over the plate too.
+        let is_on_plate = grip.is_none()
+            && self.tool == Tool::Select
+            && self.studio.grip_near(&self.camera, at, reach).is_none()
+            && self.plate_under_cursor().is_some();
+        if !is_on_plate && !matches!(grip, Some(Grip::Corner(_))) {
             return false;
-        };
-        let is_second = before.is_some_and(|(last, when)| last == grip && now - when < DOUBLE);
+        }
+        let is_second = before.is_some_and(|(last, place, when)| {
+            let away = (place[0] - at[0]).hypot(place[1] - at[1]);
+            last == grip && away < reach && now - when < DOUBLE
+        });
         if !is_second {
-            self.clicked = Some((grip, now));
+            self.clicked = Some((grip, at, now));
             return false;
         }
         self.changed = true;
-        self.studio.sharpen_corner(index)
+        if let Some(Grip::Corner(index)) = grip {
+            return self.studio.sharpen_corner(index);
+        }
+        let is_punched = self.studio.punch_hole(&self.camera, at);
+        if !is_punched {
+            self.say("There is no room for a hole here.");
+        }
+        is_punched
     }
 
     /// Uses the tool on what is under the cursor. Returns `None` if there is nothing.
@@ -1321,6 +1369,16 @@ impl App {
                 has_hold.then_some(Drag::String)
             }
             Tool::Scar => self.studio.press(eye, ray).then_some(Drag::Paint),
+            Tool::Sculpt => {
+                let [smooths, digs] = [self.modifiers.shift_key(), self.modifiers.alt_key()];
+                if self.studio.sculpt_press(&self.camera, ray, smooths, digs) {
+                    return Some(Drag::Sculpt);
+                }
+                // The flesh is there, so what is in the way is bone.
+                self.studio.flesh().raycast(eye, ray)?;
+                self.say("Clay sticks to skin and not to bare plates. Carve those with Scar.");
+                Some(Drag::Done)
+            }
             Tool::Fuse => {
                 let meeting = self.meeting_under_cursor()?;
                 if !self.studio.toggle_fuse(&meeting) {
@@ -1377,6 +1435,7 @@ impl App {
                 self.studio.remove_corner(index),
                 "It needs at least this many corners.",
             ),
+            Target::Hole(hole) => (self.studio.close_hole(hole), ""),
         };
         if !removed && !why_not.is_empty() {
             self.say(why_not);
@@ -1396,6 +1455,12 @@ impl App {
                 && let Some(Grip::Corner(index)) = self.studio.corner_near(&self.camera, at, reach)
             {
                 return Some(Target::Corner(index));
+            }
+            if let Some((at, _)) = self.touch()
+                && self.tool == Tool::Select
+                && let Some(hole) = self.studio.hole_near(&self.camera, at)
+            {
+                return Some(Target::Hole(hole));
             }
             if shows_joints && let Some(handle) = self.marker_under_cursor() {
                 return Some(Target::Joint(handle));
@@ -1563,6 +1628,16 @@ impl App {
         self.changed = true;
     }
 
+    /// Brings the lump that is being moved to the cursor, if there is one.
+    fn pull_lump(&mut self) {
+        if self.studio.is_moving_lump() && self.cursor != self.grabbed_at {
+            let ray = self.ray(self.cursor);
+            self.studio.sculpt_drag(self.camera.eye(), ray);
+            self.grabbed_at = self.cursor;
+            self.changed = true;
+        }
+    }
+
     fn pull_muscle(&mut self) {
         let ray = self.ray(self.cursor);
         self.studio.pull_muscle(self.camera.eye(), ray);
@@ -1621,7 +1696,8 @@ impl App {
             | Drag::Group
             | Drag::Box
             | Drag::Done => {}
-            Drag::Paint | Drag::Plate | Drag::String => {
+            Drag::Sculpt if self.studio.is_moving_lump() => {}
+            Drag::Paint | Drag::Sculpt | Drag::Plate | Drag::String => {
                 // A fast hand skips pixels. Fill in the path it took.
                 let steps = (dx.hypot(dy) / height * 250.0).ceil().max(1.0);
                 for i in 1..=steps as usize {
@@ -1630,6 +1706,8 @@ impl App {
                     let is_last = i == steps as usize;
                     if drag == Drag::Paint {
                         self.studio.drag(self.camera.eye(), self.ray(at));
+                    } else if drag == Drag::Sculpt {
+                        self.studio.sculpt_drag(self.camera.eye(), self.ray(at));
                     } else if drag == Drag::String {
                         // Only a new string needs all of the path.
                         if self.studio.is_pulling_string() || is_last {
@@ -1654,6 +1732,10 @@ impl App {
                     MouseButton::Left if self.modifiers.shift_key() && self.add_part() => {
                         Drag::Done
                     }
+                    // Beside the creature these turn and slide the view as ever.
+                    MouseButton::Left if self.tool == Tool::Sculpt && self.is_on_skin() => {
+                        self.press().unwrap_or(Drag::Orbit)
+                    }
                     _ if self.modifiers.shift_key() => Drag::Pan,
                     MouseButton::Left if self.modifiers.alt_key() => Drag::Orbit,
                     MouseButton::Left => self.press().unwrap_or(Drag::Orbit),
@@ -1671,6 +1753,12 @@ impl App {
             (ElementState::Released, Some((held, _))) if held == button => self.let_go(),
             _ => {}
         }
+    }
+
+    fn is_on_skin(&self) -> bool {
+        let ray = self.ray(self.cursor);
+        let flesh = self.studio.flesh();
+        flesh.raycast(self.camera.eye(), ray).is_some()
     }
 
     /// Finishes the drag that is going on, if any.
@@ -1713,6 +1801,10 @@ impl App {
                 }
             }
             Some((_, Drag::Paint)) => self.studio.release(),
+            Some((_, Drag::Sculpt)) => {
+                self.pull_lump();
+                self.studio.sculpt_release();
+            }
             Some((_, Drag::Part)) => {
                 self.pull_part();
                 if !self.studio.joint_grip_release() && !self.studio.limb_release() {
@@ -1796,6 +1888,10 @@ impl App {
             self.studio.thicken(factor);
         } else if self.tool == Tool::Scar {
             self.studio.set_brush(self.studio.brush() * factor);
+        } else if self.tool == Tool::Sculpt {
+            let mut brushes = self.studio.brushes();
+            brushes.set_width(brushes.width() * factor);
+            self.studio.set_brushes(brushes);
         } else if let Some(handle) = self.selected().filter(|_| self.sets_thickness()) {
             let thickness = self.studio.thickness(handle) * factor;
             self.studio.set_thickness(handle, thickness);

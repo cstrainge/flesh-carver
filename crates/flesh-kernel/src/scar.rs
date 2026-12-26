@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use glam::Vec3;
 
-use crate::{Coords, Detail, Field, Part, PosedPlate, TaperedCapsule};
+use crate::{Brush, Coords, Detail, Field, Part, PosedPlate, TaperedCapsule};
 
 /// How far a scar's relief reaches from its center line, in widths.
 const REACH: f32 = 2.0;
@@ -16,18 +16,20 @@ const TAPER: f32 = 6.0;
 /// Links that share one bounding sphere.
 const CHUNK: usize = 8;
 
-/// A scar painted on a creature.
+/// A stroke on a creature: a scar painted on it, or some [sculpting](Self::sculpting).
 ///
 /// Every point remembers its place on the bones around it, so the scar follows
 /// the flesh through any pose and stays in one piece across a joint.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Scar {
     width: f32,
+    /// What it was sculpted with and how strongly. None for a scar.
+    brush: Option<(Brush, f32)>,
     points: Vec<Vec<Anchor>>,
 }
 
 /// One bone's say in where a point goes.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Anchor {
     pub bone: Arc<str>,
     /// Where the bone puts the point.
@@ -39,15 +41,41 @@ pub struct Anchor {
 impl Scar {
     /// `width` runs from the center line to the crest of the lips.
     pub fn new(width: f32) -> Self {
+        Self::from_points(width, Vec::new())
+    }
+
+    /// A stroke of sculpting. `width` runs from the middle of the brush to its edge, and
+    /// `strength` from 0 to 1. Below zero it digs instead of adding.
+    pub fn sculpting(brush: Brush, width: f32, strength: f32) -> Self {
         Self {
-            width,
-            points: Vec::new(),
+            brush: Some((brush, strength)),
+            ..Self::new(width)
         }
+    }
+
+    /// What it was sculpted with and how strongly, or `None` for a scar.
+    pub fn brush(&self) -> Option<(Brush, f32)> {
+        self.brush
+    }
+
+    /// The same stroke somewhere else.
+    pub fn with_points(&self, points: Vec<Vec<Anchor>>) -> Self {
+        Self { points, ..*self }
+    }
+
+    /// Continues some sculpting to a point that [`Clay::bind`](crate::Clay::bind) gave.
+    /// All that [`Brush::Move`] needs is where it took hold and where it let go.
+    pub fn extend(&mut self, anchors: Vec<Anchor>) {
+        self.points.push(anchors);
     }
 
     /// A scar that was painted before, from what [`points`](Self::points) gave.
     pub fn from_points(width: f32, points: Vec<Vec<Anchor>>) -> Self {
-        Self { width, points }
+        Self {
+            width,
+            brush: None,
+            points,
+        }
     }
 
     pub fn width(&self) -> f32 {
@@ -96,9 +124,13 @@ impl Scar {
         fits
     }
 
-    /// A scar needs two points before there is anything to see.
+    /// A scar needs two points before there is anything to see, and so does what was
+    /// moved.
     pub fn is_visible(&self) -> bool {
-        self.points.len() > 1
+        match self.brush {
+            Some((Brush::Move, _)) | None => self.points.len() > 1,
+            Some(_) => !self.points.is_empty(),
+        }
     }
 
     /// Forgets bones and plates that no longer exist, and points that were mostly on those. A
@@ -173,7 +205,8 @@ impl Scar {
     }
 }
 
-fn bind(flesh: &Field, p: Vec3) -> Vec<Anchor> {
+/// Which bones hold a point near the body, and where.
+pub(crate) fn bind(flesh: &Field, p: Vec3) -> Vec<Anchor> {
     let strongest = |weights: &[(&Part, f32)]| {
         let (part, _) = weights
             .iter()
@@ -202,7 +235,7 @@ fn bind(flesh: &Field, p: Vec3) -> Vec<Anchor> {
 }
 
 /// Whether two bones share a joint.
-fn touches(a: &TaperedCapsule, b: &TaperedCapsule) -> bool {
+pub(crate) fn touches(a: &TaperedCapsule, b: &TaperedCapsule) -> bool {
     [a.start(), a.end()]
         .iter()
         .any(|p| [b.start(), b.end()].iter().any(|q| p.distance(*q) < 1e-5))
@@ -242,7 +275,7 @@ fn place(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
 }
 
 /// The path of one scar in one pose.
-#[derive(Clone, Debug)]
+#[derive(Default, Clone, Debug)]
 pub struct Strand {
     points: Vec<ScarPoint>,
     on_plate: bool,

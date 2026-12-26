@@ -10,7 +10,8 @@ use egui::{
     Layout, Margin, Order, Pos2, RichText, Sense, Slider, Stroke, Ui, Vec2, pos2, vec2,
 };
 use flesh_creature::Clay;
-use flesh_viewport::{Dial, Grip, Icon, Studio, Tool};
+use flesh_kernel::Brush;
+use flesh_viewport::{Brushes, Dial, Grip, Icon, Studio, Tool};
 
 use crate::shelf;
 
@@ -117,6 +118,9 @@ pub struct Desk<'a> {
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
     pub brush: f32,
+    pub brushes: Brushes,
+    /// The brush on the skin: where, and how wide it is.
+    pub ring: Option<([f32; 2], f32)>,
     pub dials: Vec<Dial>,
     pub sliders: Vec<Dial>,
     pub notices: &'a [String],
@@ -127,6 +131,10 @@ pub struct Desk<'a> {
     pub gizmo: Option<Handles>,
     /// The edges of all parts that are selected together, or one point for a joint.
     pub marks: Vec<Vec<[f32; 2]>>,
+    /// Whether two plates are selected that could be one.
+    pub can_join: bool,
+    /// Where a plate is about to be cut in two.
+    pub cut: Option<[[f32; 2]; 2]>,
     /// The corners of the box that is being dragged.
     pub frame: Option<[[f32; 2]; 2]>,
     /// Whether the plate tool draws ribs.
@@ -180,6 +188,8 @@ pub enum Action {
     Mirror(bool),
     /// Makes a twin of what is selected.
     CopyAcross,
+    /// Makes one plate of the two that are selected.
+    Join,
     ResetView,
     Play,
     Relax,
@@ -189,6 +199,7 @@ pub enum Action {
     FattenSpot(bool),
     LimbFollows(bool),
     Brush(f32),
+    Sculpt(Brushes),
     DrawRibs(bool),
     StretchSkin(bool),
     Dial(usize, f32),
@@ -248,6 +259,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     marks(ui, desk);
     gizmo(ui, desk);
     dots(ui, desk);
+    ring(ui, desk);
     sketch(ui, desk);
     if !over_panel {
         context.set_cursor_icon(desk.cursor);
@@ -297,6 +309,15 @@ fn strings(ui: &Ui, desk: &Desk<'_>) {
         if let Some(bead) = line.bead {
             painter.circle(place(bead), 7.5, color, Stroke::new(2.0, PANEL));
         }
+    }
+}
+
+fn ring(ui: &Ui, desk: &Desk<'_>) {
+    let scale = ui.ctx().pixels_per_point();
+    if let Some(([x, y], radius)) = desk.ring {
+        let stroke = Stroke::new(1.2, BONE.gamma_multiply(0.7));
+        ui.painter()
+            .circle_stroke(pos2(x / scale, y / scale), radius / scale, stroke);
     }
 }
 
@@ -371,6 +392,11 @@ fn marks(ui: &Ui, desk: &Desk<'_>) {
                     painter.line(edge.iter().map(|at| place(*at)).collect(), stroke);
                 }
             }
+        }
+    }
+    if let Some(cut) = desk.cut {
+        for (width, color) in [(6.0, PANEL), (3.0, ALARM)] {
+            painter.line_segment(cut.map(place), Stroke::new(width, color));
         }
     }
     if let Some([from, to]) = desk.frame {
@@ -789,7 +815,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             );
         }
         Tool::Select if !desk.dials.is_empty() => {
-            let hint = "Double-click a dot for a sharp corner.";
+            let hint = "Double-click a plate for a hole, or a dot for a sharp corner.";
             ui.label(RichText::new(hint).color(DIM));
             skin_choice(ui, desk, actions);
             copy_button(ui, desk, actions);
@@ -805,6 +831,14 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 count => format!("{count} parts. Drag one and they all go. Delete takes them out."),
             };
             ui.label(RichText::new(hint).color(DIM));
+            if desk.can_join
+                && ui
+                    .button("Join")
+                    .on_hover_text("Make one plate of these two")
+                    .clicked()
+            {
+                actions.push(Action::Join);
+            }
         }
         Tool::Select | Tool::Stretch | Tool::Grow => {
             match desk.thickness {
@@ -919,6 +953,43 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             let slider = Slider::new(&mut width, narrow..=wide).show_value(false);
             if ui.add(slider).on_hover_text("[ and ]").changed() {
                 actions.push(Action::Brush(width));
+            }
+        }
+        Tool::Sculpt => {
+            let mut brushes = desk.brushes;
+            for brush in Brushes::ALL {
+                let (label, more) = match brush {
+                    Brush::Clay => ("Clay", "Builds up in flat strips. Alt digs."),
+                    Brush::Crease => ("Crease", "Cuts a sharp line. Alt raises a ridge."),
+                    Brush::Smooth => ("Smooth", "Melts sculpting away."),
+                    Brush::Move => ("Move", "Grabs a lump and pulls it along."),
+                };
+                let choice = ui.selectable_label(brushes.picked == brush, label);
+                if choice.on_hover_text(more).clicked() {
+                    brushes.picked = brush;
+                }
+            }
+            ui.separator();
+            ui.label("Size");
+            let [narrow, wide] = Brushes::WIDTHS;
+            let mut width = brushes.width();
+            let slider = Slider::new(&mut width, narrow..=wide)
+                .logarithmic(true)
+                .show_value(false);
+            if ui.add(slider).on_hover_text("[ and ]").changed() {
+                brushes.set_width(width);
+            }
+            // What moves goes where the hand goes.
+            if brushes.picked != Brush::Move {
+                ui.label("Strength");
+                let mut strength = brushes.strength();
+                let slider = Slider::new(&mut strength, 0.0..=1.0).show_value(false);
+                if ui.add(slider).changed() {
+                    brushes.set_strength(strength);
+                }
+            }
+            if brushes != desk.brushes {
+                actions.push(Action::Sculpt(brushes));
             }
         }
         Tool::Cut => {

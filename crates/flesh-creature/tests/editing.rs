@@ -1120,3 +1120,102 @@ fn a_fused_limb_is_fused_on_the_other_side_too() {
     document.release();
     assert!(!document.text().contains("fuse"));
 }
+
+#[test]
+fn a_plate_keeps_its_holes_in_the_file() {
+    let text = "creature beast { anatomy {
+        bone body {
+            points = [(0, 0, 0), (0, 0.4, 0)]
+            radius = 0.1
+        }
+        plate shell {
+            parent = body.points[0.5]
+            outline = [(-0.05, -0.05, 0.08), (0.05, -0.05, 0.08), (0.05, 0.05, 0.08), (-0.05, 0.05, 0.08)]
+        }
+    } }";
+    let (mut beast, path) = open("holes", &[("beast.flesh", text)]);
+    let plate = |document: &Document| document.build().armature.unwrap().plates()[0].clone();
+    let mut shell = plate(&beast);
+    let hole: Vec<_> = shell.outline.iter().map(|p| *p * 0.4).collect();
+    shell.outline.extend(hole);
+    shell.holes = vec![4];
+    assert!(beast.set_plate(&shell));
+    beast.release();
+    beast.save().unwrap();
+    let again = Document::open(&path).unwrap();
+    assert_eq!(plate(&again).holes, [4]);
+    assert_eq!(plate(&again).outline.len(), 8);
+
+    // Two corners go around nothing.
+    let bad = again.text().replace("[4]", "[6]");
+    let (beast, _) = open("bad-holes", &[("beast.flesh", &bad)]);
+    let body = beast.build();
+    assert!(body.armature.unwrap().plates().is_empty());
+    assert!(
+        body.notices[0].to_string().contains("every hole"),
+        "{}",
+        body.notices[0]
+    );
+}
+
+#[test]
+fn a_flat_limb_keeps_its_flat_side_when_it_slides() {
+    // The second one points straight ahead, where its front is anyone's guess.
+    for points in [
+        "(0.1, 0, 0), (0.3, 0, 0), (0.45, 0.15, 0.05)",
+        "(0, 0, 0.1), (0, 0, 0.3), (0, 0, 0.5)",
+    ] {
+        let text = format!(
+            "creature beast {{ anatomy {{
+                bone body {{
+                    points = [(0, 0, 0), (0, 0.8, 0)]
+                    radius = 0.1
+                }}
+                bone arm_left {{
+                    parent = body.points[0.5]
+                    points = [{points}]
+                    radius = 0.05
+                    aspect = 2.5
+                    pinch = 0.4
+                }}
+            }} }}"
+        );
+        let (mut beast, _) = open("flat", &[("beast.flesh", &text)]);
+        let flesh = |beast: &Document| beast.build().armature.unwrap().compile().unwrap();
+        let old = flesh(&beast);
+        let middle = at(&beast, "arm_left.1");
+        let from = middle.with_y(0.4) * Vec3::new(0.3, 1.0, 0.3);
+        let slide = |turn: f32, to: Vec3| Slide {
+            limb: "arm_left.0",
+            home: "body.1",
+            along: 0.7,
+            from,
+            to,
+            turn: Quat::from_rotation_y(turn) * Quat::from_rotation_x(0.4),
+        };
+        let slides = [(0.9, 0.1), (-1.57, 0.0), (3.0, -0.1)];
+        for (turn, x) in slides {
+            let slide = slide(turn, Vec3::new(x, 0.55, 0.09));
+            assert!(beast.slide(&slide));
+            let new = flesh(&beast);
+            // Out at the arm, where the body has no say.
+            for i in 0..60 {
+                let (sin, cos) = (i as f32 * 0.7).sin_cos();
+                let p = middle + 0.09 * Vec3::new(cos * 0.5, sin, cos);
+                let there = slide.to + slide.turn * (p - slide.from);
+                let part = |flesh: &flesh_kernel::Field, p| {
+                    flesh.part("arm_left.1").unwrap().rest.distance(p).value
+                };
+                let [a, b] = [part(&old, p), part(&new, there)];
+                assert!((a - b).abs() < 1e-3, "{points} {turn}: {a} became {b}");
+            }
+        }
+        beast.release();
+        // The copy for the other side is flat the other way around.
+        assert!(beast.text().contains("front = ("));
+        beast.copy_across("arm_left", Side::Left).unwrap();
+        let body = beast.build().armature.unwrap();
+        let front = |name: &str| body.bone(body.find(name).unwrap()).unwrap().front;
+        assert!(front("arm_right.1").distance(mirrored(front("arm_left.1"))) < 1e-4);
+    }
+}

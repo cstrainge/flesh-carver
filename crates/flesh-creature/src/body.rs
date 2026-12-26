@@ -139,6 +139,8 @@ struct Spline<'a> {
     muscle: Vec<f64>,
     softness: f64,
     elasticity: f64,
+    /// Which way the front of its sections faces.
+    front: Vec3,
 }
 
 #[derive(Clone, Copy)]
@@ -431,15 +433,18 @@ fn plate(
     let outline = outline
         .ok_or_else(|| fail("needs an outline written like `[(0, 0, 0), (0, 1, 0), (1, 1, 0)]`"))?;
     let (home, along) = seat(properties, "parent", armature, lengths).map_err(|e| fail(&e))?;
-    let sharp = match properties.get("sharp") {
+    let indexes = |property: &str| match properties.get(property) {
         None => Some(Vec::new()),
         Some(Value::List(corners)) => {
             let index = |corner: &Value| corner.number().map(|i| i as usize);
-            corners.iter().map(index).collect()
+            corners.iter().map(index).collect::<Option<Vec<_>>>()
         }
         Some(_) => None,
     };
+    let sharp = indexes("sharp");
     let sharp = sharp.ok_or_else(|| fail("needs its sharp corners written like `[0, 2]`"))?;
+    let holes = indexes("holes");
+    let holes = holes.ok_or_else(|| fail("needs its holes written like `[5, 9]`"))?;
     let stretches = number("stretch", 0.0)? > 0.5;
     let [_, bare] = Plate::DEPTHS;
     let mut plate = Plate {
@@ -448,6 +453,7 @@ fn plate(
         along,
         outline,
         sharp,
+        holes,
         dome: number("dome", 0.0)?.clamp(-1.0, 1.0),
         is_rod,
         thickness: number("thickness", 0.008)?.max(MIN_RADIUS as f32),
@@ -457,6 +463,11 @@ fn plate(
         swell: number("swell", 0.0)?.clamp(0.0, Plate::FULLEST),
         loose: number("loose", 0.0)?.clamp(0.0, 1.0),
     };
+    if !plate.has_sound_holes() {
+        return Err(fail(
+            "needs three corners or more for its rim and every hole",
+        ));
+    }
     let [deepest, highest] = plate.depths();
     plate.depth = plate.depth.clamp(deepest, highest);
     Ok(plate)
@@ -690,6 +701,13 @@ impl<'a> Spline<'a> {
         let Some(elasticity) = number("elasticity", 0.0) else {
             return fail("needs a number for `elasticity`");
         };
+        let front = match properties.get("front") {
+            None => Some(Bone::default().front),
+            Some(value) => position(value).filter(|front| front.length() > 1e-3),
+        };
+        let Some(front) = front else {
+            return fail("needs its `front` written like `(0, 0, 1)`");
+        };
         let bones = positions.len() - 1;
         let muscle = match properties.get("muscle") {
             // Curves have no single bone for a muscle to lie on.
@@ -732,6 +750,7 @@ impl<'a> Spline<'a> {
             muscle,
             softness: softness.max(0.0),
             elasticity: elasticity.max(0.0),
+            front: front.normalize(),
         })
     }
 
@@ -933,6 +952,7 @@ fn grow<'a>(
         let at = offset + first.position;
         let section = section(&first);
         let bone = Bone {
+            front: spline.front,
             sections: [section; 2],
             elasticity: spline.elasticity as f32,
             ..Bone::default()
@@ -985,11 +1005,11 @@ fn extend(
     for (name, point) in joints {
         let sections = [section(&previous), section(&point)];
         let bone = Bone {
+            front: spline.front,
             sections,
             // The steps of a curve are too short to level off at each.
             is_level: spline.kind == "bone" && sections != [CrossSection::ROUND; 2],
             elasticity: spline.elasticity as f32,
-            ..Bone::default()
         };
         let at = offset + point.position;
         parent = armature.grow(parent, name.clone(), joint(&point, at, spline), bone);

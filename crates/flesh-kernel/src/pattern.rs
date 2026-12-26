@@ -1,4 +1,8 @@
-use std::{f32::consts::FRAC_PI_2, sync::Arc};
+use std::{
+    f32::consts::{FRAC_PI_2, TAU},
+    ops::Range,
+    sync::Arc,
+};
 
 use glam::{Quat, Vec3};
 
@@ -14,6 +18,9 @@ const OVERHANG: f32 = 0.2;
 /// The fewest corners of a plate, and of a rod.
 const FEWEST: [usize; 2] = [3, 2];
 const MOST: usize = 32;
+const MOST_HOLES: usize = 12;
+/// The corners of a new hole.
+const ROUND: usize = 6;
 
 /// A plate that has been lifted off the skin like a sewing pattern, to lay it down
 /// somewhere else.
@@ -24,6 +31,8 @@ const MOST: usize = 32;
 pub struct Pattern {
     plate: Plate,
     corners: Vec<Corner>,
+    /// Where each hole starts among the corners.
+    holes: Vec<usize>,
     /// Where the middle is on the resting skin.
     middle: Vec3,
     /// From the pattern's frame to the world. There, z is out of the body.
@@ -49,6 +58,7 @@ impl Pattern {
             middle: seat.outside(bed.middle),
             frame: (seat.turn * bed.frame).normalize(),
             corners: Vec::new(),
+            holes: plate.holes.clone(),
             plate: plate.clone(),
         };
         let corners = plate.outline.iter().enumerate().map(|(i, corner)| Corner {
@@ -152,26 +162,242 @@ impl Pattern {
     /// Puts a new corner before the one that is at `index` now. Returns false if there
     /// are enough.
     pub fn add_corner(&mut self, flesh: &Field, index: usize, at: Vec3) -> bool {
-        if self.corners.len() >= MOST || index > self.corners.len() {
+        let part = self.loop_of(index.saturating_sub(1));
+        if part.len() >= MOST || index > self.corners.len() {
             return false;
         }
         let corner = self.corner_at(flesh, flesh.settle_at_rest(at));
         self.corners.insert(index, corner);
+        // It goes with the one before it.
+        let later = self.holes.iter_mut().filter(|start| **start >= index);
+        later.for_each(|start| *start += 1);
         true
     }
 
-    /// Whether there would be enough corners left without one.
-    pub fn can_lose_corner(&self) -> bool {
-        self.corners.len() > FEWEST[usize::from(self.plate.is_rod)]
+    /// Whether there would be enough corners left without this one. A hole can always
+    /// lose one, because in the end it closes.
+    pub fn can_lose_corner(&self, index: usize) -> bool {
+        let part = self.loop_of(index);
+        part.start > 0 || part.len() > FEWEST[usize::from(self.plate.is_rod)]
     }
 
     /// Returns false if the rest would be too few.
     pub fn remove_corner(&mut self, index: usize) -> bool {
-        let can = self.can_lose_corner() && index < self.corners.len();
-        if can {
-            self.corners.remove(index);
+        if !self.can_lose_corner(index) || index >= self.corners.len() {
+            return false;
         }
-        can
+        let part = self.loop_of(index);
+        if part.start > 0 && part.len() <= FEWEST[0] {
+            let hole = self.holes.iter().position(|start| *start == part.start);
+            return hole.is_some_and(|hole| self.close_hole(hole));
+        }
+        self.corners.remove(index);
+        let later = self.holes.iter_mut().filter(|start| **start > index);
+        later.for_each(|start| *start -= 1);
+        true
+    }
+
+    /// The corners around the same hole as this one, or around the rim.
+    fn loop_of(&self, index: usize) -> Range<usize> {
+        let start = self.holes.iter().rev().find(|start| **start <= index);
+        let end = self.holes.iter().find(|start| **start > index);
+        start.copied().unwrap_or(0)..end.copied().unwrap_or(self.corners.len())
+    }
+
+    /// Makes a round hole with its middle at a point of the plate, in the plate's frame.
+    /// Returns false if there is no room for one.
+    pub fn punch(&mut self, at: Vec3) -> bool {
+        if self.plate.is_rod || self.holes.len() >= MOST_HOLES {
+            return false;
+        }
+        let at = at.with_z(0.0);
+        let edges = self.edges();
+        let room = edges.iter().map(|(_, [a, b])| {
+            let along = *b - *a;
+            let t = (at - *a).dot(along) / along.length_squared().max(1e-12);
+            at.distance(*a + along * t.clamp(0.0, 1.0))
+        });
+        let rim = &self.corners[self.loop_of(0)];
+        let size = rim.iter().map(|corner| corner.way.length()).sum::<f32>() / rim.len() as f32;
+        let radius = (0.55 * room.fold(f32::INFINITY, f32::min)).min(0.35 * size);
+        // Anything smaller is filled in by the round edge of the plate.
+        if radius < 1.5 * self.plate.thickness || !self.is_on_plate(at) {
+            return false;
+        }
+        self.holes.push(self.corners.len());
+        self.corners.extend((0..ROUND).map(|i| {
+            let turn = Quat::from_rotation_z(i as f32 * TAU / ROUND as f32);
+            Corner {
+                way: at + turn * Vec3::X * radius,
+                off: Vec3::ZERO,
+                is_sharp: false,
+            }
+        }));
+        true
+    }
+
+    /// Cuts a plate in two, straight from one corner of the rim to another. `None` if they
+    /// are next to each other, or if the cut would leave the plate or go into a hole.
+    pub fn split(&self, from: usize, to: usize) -> Option<[Self; 2]> {
+        let rim = self.loop_of(0);
+        let (a, b) = (from.min(to), from.max(to));
+        if self.plate.is_rod || b >= rim.end || b - a < 2 || a + rim.end - b < 2 {
+            return None;
+        }
+        let cut = [self.corners[a].way, self.corners[b].way];
+        let along = (cut[1] - cut[0]).normalize_or(Vec3::Y);
+        // Whatever starts at an end of the cut only touches it.
+        let inner = [cut[0].lerp(cut[1], 0.01), cut[1].lerp(cut[0], 0.01)];
+        let edges = self.edges();
+        if !self.is_on_plate(cut[0].midpoint(cut[1]))
+            || edges
+                .iter()
+                .any(|(_, edge)| crossing(inner, *edge).is_some())
+        {
+            return None;
+        }
+        let area = around(&self.corners[rim.clone()]).map(|[a, b]| a.cross(b).z);
+        let turns = area.sum::<f32>().signum();
+        // The edge of a plate is round and as thick as the plate, so both step back.
+        let aside = Vec3::Z.cross(along) * turns * 1.3 * self.plate.thickness;
+        let piece = |own: Vec<usize>, aside: Vec3| {
+            let mut corners: Vec<_> = own.iter().map(|i| self.corners[*i]).collect();
+            let last = corners.len() - 1;
+            for end in [0, last] {
+                corners[end].way += aside;
+                corners[end].is_sharp = true;
+            }
+            let mut piece = Self {
+                corners,
+                holes: Vec::new(),
+                ..self.clone()
+            };
+            let rim = piece.corners.clone();
+            for start in &self.holes {
+                let hole = self.loop_of(*start);
+                if is_within(around(&rim), self.corners[*start].way) {
+                    piece.holes.push(piece.corners.len());
+                    piece.corners.extend_from_slice(&self.corners[hole]);
+                }
+            }
+            piece
+        };
+        // Going around, the first is on the right of the cut and the second on the left.
+        let first = piece((a..=b).collect(), -aside);
+        let second = piece((b..rim.end).chain(0..=a).collect(), aside);
+        let are_sound = [&first, &second]
+            .iter()
+            .all(|piece| is_simple(&piece.corners[piece.loop_of(0)]) && piece.has_sound_holes());
+        are_sound.then_some([first, second])
+    }
+
+    /// Makes one plate of this and another that lies over it or beside it. It keeps the
+    /// looks of this one. `None` if they are too far apart.
+    pub fn joined(&self, flesh: &Field, other: &Self) -> Option<Self> {
+        if self.plate.is_rod || other.plate.is_rod {
+            return None;
+        }
+        let corners = (0..other.corners.len()).map(|i| {
+            let at = other.corner(flesh, i)?;
+            Some(Corner {
+                is_sharp: other.corners[i].is_sharp,
+                ..self.corner_at(flesh, at)
+            })
+        });
+        let corners: Vec<_> = corners.collect::<Option<_>>()?;
+        let own = counterclockwise(self.corners[self.loop_of(0)].to_vec());
+        let added = counterclockwise(corners[other.loop_of(0)].to_vec());
+        let near = 4.0 * self.plate.thickness.max(other.plate.thickness);
+        let mut rim = union(&own, &added).or_else(|| bridged(&own, &added, near))?;
+        while rim.len() > MOST {
+            let matters = |i: &usize| {
+                let n = rim.len();
+                let [before, at, after] = [i + n - 1, *i, i + 1].map(|i| rim[i % n].way);
+                (before - at).cross(after - at).length()
+            };
+            let least = (0..rim.len()).min_by(|a, b| matters(a).total_cmp(&matters(b)));
+            rim.remove(least?);
+        }
+        if !is_simple(&rim) {
+            return None;
+        }
+        let mut joined = Self {
+            corners: rim,
+            holes: Vec::new(),
+            ..self.clone()
+        };
+        let holes = self
+            .holes
+            .iter()
+            .map(|start| &self.corners[self.loop_of(*start)]);
+        let more = other
+            .holes
+            .iter()
+            .map(|start| &corners[other.loop_of(*start)]);
+        for hole in holes.chain(more).take(MOST_HOLES) {
+            joined.holes.push(joined.corners.len());
+            joined.corners.extend_from_slice(hole);
+        }
+        joined.has_sound_holes().then_some(joined)
+    }
+
+    /// Fills a hole in. Returns false if there is none by that number.
+    pub fn close_hole(&mut self, hole: usize) -> bool {
+        let Some(start) = self.holes.get(hole).copied() else {
+            return false;
+        };
+        let part = self.loop_of(start);
+        self.holes.remove(hole);
+        let later = self.holes.iter_mut().skip(hole);
+        later.for_each(|start| *start -= part.len());
+        self.corners.drain(part);
+        true
+    }
+
+    /// Moves a hole in the plate, in the plate's frame.
+    pub fn move_hole(&mut self, hole: usize, by: Vec3) {
+        if let Some(start) = self.holes.get(hole) {
+            let part = self.loop_of(*start);
+            for corner in &mut self.corners[part] {
+                corner.way += by.with_z(0.0);
+            }
+        }
+    }
+
+    /// Whether every hole is all inside the rim, and none runs into another.
+    pub fn has_sound_holes(&self) -> bool {
+        if self.holes.is_empty() {
+            return true;
+        }
+        let edges = self.edges();
+        let is_apart = edges.iter().enumerate().all(|(i, (one, edge))| {
+            let rest = edges[i + 1..].iter().filter(|(other, _)| other != one);
+            rest.into_iter()
+                .all(|(_, other)| crossing(*edge, *other).is_none())
+        });
+        is_apart
+            && self.holes.iter().all(|start| {
+                let at = self.corners[*start].way;
+                let own = self.loop_of(*start).start;
+                let others = edges.iter().filter(|(part, _)| *part != own);
+                is_within(others.map(|(_, edge)| *edge), at)
+            })
+    }
+
+    /// Whether a point in the plate's frame is on the plate, and not beside it or in a
+    /// hole.
+    fn is_on_plate(&self, at: Vec3) -> bool {
+        is_within(self.edges().into_iter().map(|(_, edge)| edge), at)
+    }
+
+    /// The edges in the plate's frame, each with the first corner of its loop.
+    fn edges(&self) -> Vec<(usize, [Vec3; 2])> {
+        let edge = |i: usize| {
+            let part = self.loop_of(i);
+            let next = if i + 1 == part.end { part.start } else { i + 1 };
+            (part.start, [i, next].map(|i| self.corners[i].way))
+        };
+        (0..self.corners.len()).map(edge).collect()
     }
 
     /// The plate where the pattern is now, on the nearest bone. `flesh` is `body`,
@@ -194,6 +420,7 @@ impl Pattern {
             sharp: (0..self.corners.len())
                 .filter(|i| self.corners[*i].is_sharp)
                 .collect(),
+            holes: self.holes.clone(),
             ..self.plate.clone()
         })
     }
@@ -241,6 +468,148 @@ impl Pattern {
             is_sharp: false,
         }
     }
+}
+
+/// Whether two edges cross, seen from above, and how far along both.
+fn crossing([a, b]: [Vec3; 2], [c, d]: [Vec3; 2]) -> Option<[f32; 2]> {
+    let (one, other) = (b - a, d - c);
+    let turn = one.cross(other).z;
+    let t = (c - a).cross(other).z / turn;
+    let s = (c - a).cross(one).z / turn;
+    (0.0..1.0).contains(&t).then_some(())?;
+    (0.0..1.0).contains(&s).then_some([t, s])
+}
+
+/// The edges around some corners.
+fn around(corners: &[Corner]) -> impl Iterator<Item = [Vec3; 2]> + '_ {
+    let next = corners.iter().cycle().skip(1);
+    corners.iter().zip(next).map(|(a, b)| [a.way, b.way])
+}
+
+/// Puts corners in counterclockwise order.
+fn counterclockwise(mut corners: Vec<Corner>) -> Vec<Corner> {
+    let area: f32 = around(&corners).map(|[a, b]| a.cross(b).z).sum();
+    if area < 0.0 {
+        corners.reverse();
+    }
+    corners
+}
+
+/// The outline of two that overlap, both counterclockwise. `None` if they do not, or if
+/// it is a mess.
+fn union(one: &[Corner], other: &[Corner]) -> Option<Vec<Corner>> {
+    let both = [one, other];
+    let overlap = around(one).any(|a| around(other).any(|b| crossing(a, b).is_some()))
+        || is_within(around(one), other[0].way)
+        || is_within(around(other), one[0].way);
+    if !overlap {
+        return None;
+    }
+    // The one that is farthest out to a side is on the edge for sure.
+    let all = (0..2).flat_map(|which| (0..both[which].len()).map(move |i| (which, i)));
+    let first = all.max_by(|a, b| {
+        let side = |(which, i): (usize, usize)| both[which][i].way.x;
+        side(*a).total_cmp(&side(*b))
+    })?;
+    let (mut which, mut index) = first;
+    // How far along the edge from that corner it is already.
+    let mut gone = 0.0;
+    let mut outline = vec![both[which][index]];
+    for _ in 0..4 * (one.len() + other.len()) {
+        let corners = both[which];
+        let next = (index + 1) % corners.len();
+        let edge = [corners[index].way, corners[next].way];
+        let crossings = around(both[1 - which]).enumerate();
+        let crossings = crossings.filter_map(|(i, there)| Some((i, crossing(edge, there)?)));
+        let ahead = crossings.filter(|(_, [t, _])| *t > gone + 1e-4);
+        if let Some((i, [t, s])) = ahead.min_by(|a, b| a.1[0].total_cmp(&b.1[0])) {
+            // From here on, the other one is outside.
+            outline.push(Corner {
+                way: edge[0].lerp(edge[1], t),
+                off: corners[index].off.lerp(corners[next].off, t),
+                is_sharp: false,
+            });
+            (which, index, gone) = (1 - which, i, s);
+            continue;
+        }
+        if (which, next) == first {
+            return Some(outline);
+        }
+        outline.push(corners[next]);
+        (index, gone) = (next, 0.0);
+    }
+    None
+}
+
+/// One outline around two that lie side by side, both counterclockwise. Corners closer
+/// than `near` become one.
+fn bridged(one: &[Corner], other: &[Corner], near: f32) -> Option<Vec<Corner>> {
+    let [n, m] = [one.len(), other.len()];
+    let gap = |i: usize, j: usize| one[i % n].way.distance(other[j % m].way);
+    // The edges that face each other, by the corners that they start from.
+    let pairs = (0..n).flat_map(|i| (0..m).map(move |j| (i, j)));
+    let apart = |&(i, j): &(usize, usize)| gap(i, j + 1) + gap(i + 1, j);
+    let (i, j) = pairs.min_by(|a, b| apart(a).total_cmp(&apart(b)))?;
+    let ends = [gap(i, j + 1), gap(i + 1, j)];
+    let size = around(one).chain(around(other));
+    let size: f32 = size.map(|[a, b]| a.distance(b)).sum();
+    if ends[0] + ends[1] > 0.5 * size {
+        return None;
+    }
+    // Where the sides go on facing each other, the gap between them is closed too.
+    let faces = |last: f32, next: f32| next < 1.5 * last.max(near);
+    // How many corners go on either side of the bridge.
+    let (mut after, mut before) = (0, 0);
+    let is_left = |gone: usize| gone + 2 < n.min(m);
+    let after_gap = |k: usize| gap(i + 1 + k, j + m - k);
+    while is_left(after + before) && faces(after_gap(after), after_gap(after + 1)) {
+        after += 1;
+    }
+    let before_gap = |k: usize| gap(i + n - k, j + 1 + k);
+    while is_left(after + before) && faces(before_gap(before), before_gap(before + 1)) {
+        before += 1;
+    }
+    let ends = [before_gap(before), after_gap(after)];
+    let first = (after..n - before).map(|k| one[(i + 1 + k) % n]);
+    let second = (before..m - after).map(|k| other[(j + 1 + k) % m]);
+    let count = n - before - after;
+    let mut outline: Vec<_> = first.chain(second).collect();
+    let middle = |a: Corner, b: Corner| Corner {
+        way: a.way.midpoint(b.way),
+        off: a.off.midpoint(b.off),
+        is_sharp: false,
+    };
+    if ends[1] < near {
+        let last = outline.pop()?;
+        outline[0] = middle(outline[0], last);
+    }
+    if ends[0] < near {
+        let next = outline.remove(count);
+        outline[count - 1] = middle(outline[count - 1], next);
+    }
+    Some(outline)
+}
+
+/// Whether an outline does not run over itself.
+fn is_simple(corners: &[Corner]) -> bool {
+    let edges: Vec<_> = around(corners).collect();
+    let n = edges.len();
+    n >= 3
+        && (0..n).all(|i| {
+            // Edges next to each other share a corner.
+            let rest = (i + 2..n).filter(|j| (j + 1) % n != i);
+            rest.into_iter()
+                .all(|j| crossing(edges[i], edges[j]).is_none())
+        })
+}
+
+/// Whether a line from a point crosses the edges an odd number of times.
+fn is_within(edges: impl Iterator<Item = [Vec3; 2]>, at: Vec3) -> bool {
+    let crossed = edges.filter(|[a, b]| {
+        let t = (at.y - a.y) / (b.y - a.y);
+        (a.y > at.y) != (b.y > at.y) && at.x < a.x + (b.x - a.x) * t
+    });
+    crossed.count() % 2 == 1
 }
 
 /// Goes straight ahead over the resting skin.

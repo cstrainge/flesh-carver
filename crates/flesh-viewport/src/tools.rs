@@ -24,6 +24,8 @@ pub enum Tool {
     String,
     /// Carves scars into the skin.
     Scar,
+    /// Pushes the flesh around like clay.
+    Sculpt,
     /// Puts hard pieces in the body: plates of bone, and ribs.
     Plate,
     /// Takes limbs, plates and scars off.
@@ -57,7 +59,7 @@ pub enum Markers {
 
 impl Tool {
     /// In the order of the bar. The number keys go by this too.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Select,
         Self::Pose,
         Self::Stretch,
@@ -70,6 +72,7 @@ impl Tool {
         Self::Scar,
         Self::Cut,
         Self::Fuse,
+        Self::Sculpt,
     ];
 
     /// The key that picks it.
@@ -78,6 +81,7 @@ impl Tool {
             // On the keyboard, 0 comes after 9.
             Some(place @ 0..10) => char::from(b"1234567890"[place]),
             _ if self == Self::Cut => 'X',
+            _ if self == Self::Sculpt => 'S',
             _ => 'F',
         }
     }
@@ -87,8 +91,8 @@ impl Tool {
             Self::Select => Card {
                 label: "Select",
                 hint: "Click a part, then drag it over the body. The arrows, ring and square \
-                       do one thing at a time. Drag a plate's dots to reshape it, or drop one \
-                       on the next to remove it.",
+                       do one thing at a time. Drag a plate's dots to reshape it. Drop \
+                       one on the next to remove it, or on one across to cut the plate.",
                 icon: Icon {
                     lines: &[&[
                         [6.0, 3.0],
@@ -269,6 +273,26 @@ impl Tool {
                     dots: &[[5.0, 5.0], [5.0, 19.0]],
                 },
             },
+            Self::Sculpt => Card {
+                label: "Sculpt",
+                hint: "Drag over the skin to work it like clay. Hold Shift to smooth, or Alt \
+                       to dig in instead of building up.",
+                icon: Icon {
+                    lines: &[
+                        &[[20.0, 3.0], [11.0, 12.0]],
+                        &[
+                            [11.0, 12.0],
+                            [7.5, 12.0],
+                            [5.0, 15.0],
+                            [8.5, 18.5],
+                            [12.0, 16.0],
+                            [11.0, 12.0],
+                        ],
+                        &[[2.0, 21.0], [8.0, 21.0], [14.0, 20.0], [22.0, 21.0]],
+                    ],
+                    dots: &[],
+                },
+            },
             Self::Fuse => Card {
                 label: "Fuse",
                 hint: "Click a mark where two parts touch, and their flesh melts together. \
@@ -305,7 +329,9 @@ impl Tool {
             Self::Pose | Self::String | Self::Muscle => Markers::Rings,
             Self::Select | Self::Stretch | Self::Cut => Markers::Squares,
             Self::Grow => Markers::Pluses,
-            Self::Shape | Self::Fat | Self::Plate | Self::Scar | Self::Fuse => Markers::None,
+            Self::Shape | Self::Fat | Self::Plate | Self::Scar | Self::Sculpt | Self::Fuse => {
+                Markers::None
+            }
         }
     }
 }

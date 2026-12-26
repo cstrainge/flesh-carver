@@ -108,6 +108,10 @@ impl Studio {
             hangs_from(&self.armature, bone, twin).then_some(true)
         };
         let cut = |scar: &Scar| {
+            // Sculpting is held by the bones of the limb, which take it along.
+            if scar.brush().is_some() {
+                return vec![Piece::Stays(scar.clone())];
+            }
             let sides = scar.points().iter().map(|anchors| {
                 let most = anchors.iter().max_by(|a, b| a.weight.total_cmp(&b.weight));
                 most.and_then(|anchor| side(&anchor.bone))

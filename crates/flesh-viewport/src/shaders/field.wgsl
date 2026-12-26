@@ -39,6 +39,8 @@ struct Segment {
     fold_along: vec3f,
     // The piece of the bone that counts, from 0 to 1.
     span: vec2f,
+    // The same for all pieces of a muscle, and 0 for a bone.
+    strand: u32,
 }
 
 struct ScarChunk {
@@ -82,8 +84,13 @@ struct Plate {
 // cannot be empty.
 @group(0) @binding(3) var<storage, read> scar_points: array<vec4f>;
 @group(0) @binding(5) var<storage, read> plates: array<Plate>;
+// The last number is which corner comes next, counted from the plate's first.
 // Without plates there is one unused corner and one unused plate.
 @group(0) @binding(6) var<storage, read> corners: array<vec4f>;
+
+// The sculpted clay, all in one: a head, the bones, and the grid. ClayBuffer in clay.rs
+// says what is where. Without clay there is only the head, and that is 0.
+@group(0) @binding(8) var<storage, read> clay_data: array<u32>;
 
 // Segments to look at, one bit each. Any past the last bit always count. A ray
 // only has to look at those that it passes close to.
@@ -122,7 +129,18 @@ fn start_ball(index: u32, p: vec3f) -> f32 {
     let q = in_frame(index, p);
     let away = length(q);
     let n = select(vec3f(0.0, 0.0, 1.0), q / max(away, 1e-20), away > 0.0);
-    return away - (*s).radii.x * section_reach((*s).section0, n);
+    return away - (*s).radii.x * section_reach((*s).section0, n) / (1.0 - cap_slope(index, 0.0) * n.y);
+}
+
+// How fast the radius of a cap changes along the bone. Only a curved bone's do.
+fn cap_slope(index: u32, t: f32) -> f32 {
+    let bend = segments[index].bend;
+    if all(bend == vec2f(0.0)) {
+        return 0.0;
+    }
+    let curve = bend.x * (1.0 - t) * (1.0 - 3.0 * t) - bend.y * t * (2.0 - 3.0 * t);
+    let rise = segments[index].radii.y - segments[index].radii.x + curve;
+    return clamp(rise * segments[index].inv_length, -0.5, 0.5);
 }
 
 fn segment_distance(index: u32, p: vec3f) -> f32 {
@@ -135,7 +153,8 @@ fn segment_distance(index: u32, p: vec3f) -> f32 {
     let section = mix((*s).section0, (*s).section1, t * t * (3.0 - 2.0 * t));
     let curve = t * (1.0 - t) * ((*s).bend.x * (1.0 - t) - (*s).bend.y * t);
     let hump = 4.0 * t * (1.0 - t);
-    return away - (mix((*s).radii.x, (*s).radii.y, t) + curve + (*s).swell * hump * hump) * section_reach(section, n);
+    return away - (mix((*s).radii.x, (*s).radii.y, t) + curve + (*s).swell * hump * hump) * section_reach(section, n)
+        / (1.0 - cap_slope(index, t) * n.y);
 }
 
 // Mostly fills the crook between the shapes. `ball` is the joint they share.
@@ -166,8 +185,7 @@ fn plate_distance(index: u32, q: vec3f) -> f32 {
     let is_rod = plates[index].is_rod != 0u;
     for (var i = 0u; i < count - plates[index].is_rod; i++) {
         let a = corners[first + i].xyz;
-        let next = select(i + 1u, 0u, i + 1u == count);
-        let along = corners[first + next].xyz - a;
+        let along = corners[first + u32(corners[first + i].w)].xyz - a;
         var offset = q - a;
         if !is_rod {
             offset.z = 0.0;
@@ -246,6 +264,243 @@ fn plated(p: vec3f, flesh: f32, slope: f32) -> Layers {
     return layers;
 }
 
+// Where things are in the head of the clay.
+const CLAY_STATE = 0u;
+const CLAY_BONES = 1u;
+const CLAY_INDEX = 2u;
+const CLAY_CELLS = 3u;
+const CLAY_PAGES = 4u;
+const CLAY_SLOPE = 5u;
+const CLAY_REACH = 6u;
+const CLAY_VOXEL = 7u;
+const CLAY_LOW = 8u;
+const CLAY_SIZE = 12u;
+const CLAY_HEAD = 16u;
+// The words of one bone, of one cell and of one page.
+const BONE_WORDS = 32u;
+const CELL_WORDS = 66u;
+const PAGE_WORDS = 365u;
+// The same as in clay.rs of the kernel.
+const CLAY_TRIES = 4;
+const CLAY_PULL = 2.0;
+
+// While a normal is measured, the grid is looked at more broadly around this place on the
+// mold than the flesh is, or its facets would show. The numbers say how much more.
+var<private> clay_middle: vec3f;
+var<private> clay_spread: vec2f = vec2f(1.0);
+
+fn clay_number(i: u32) -> f32 {
+    return bitcast<f32>(clay_data[i]);
+}
+
+fn clay_vector(i: u32) -> vec4f {
+    return vec4f(clay_number(i), clay_number(i + 1u), clay_number(i + 2u), clay_number(i + 3u));
+}
+
+// A bone as far as clay is concerned: a frame, a length, and a radius at each end.
+struct ClayBone {
+    start: vec4f,
+    side: vec4f,
+    axis: vec4f,
+    front: vec4f,
+}
+
+// `word` is where it starts. The bone as it is now comes first, and then as it was.
+fn clay_bone(word: u32) -> ClayBone {
+    return ClayBone(
+        clay_vector(word),
+        clay_vector(word + 4u),
+        clay_vector(word + 8u),
+        clay_vector(word + 12u),
+    );
+}
+
+fn clay_radius(bone: ClayBone, t: f32) -> f32 {
+    return mix(bone.start.w, bone.side.w, t);
+}
+
+// How far along the bone the closest place is, and the distance to it in radii.
+fn clay_away(bone: ClayBone, p: vec3f) -> vec2f {
+    let offset = p - bone.start.xyz;
+    let t = clamp(dot(offset, bone.axis.xyz) / max(bone.axis.w, 1e-9), 0.0, 1.0);
+    return vec2f(t, length(offset - bone.axis.xyz * (t * bone.axis.w)));
+}
+
+// Takes a point along from one shape of a bone to another.
+fn clay_carry(before: ClayBone, after: ClayBone, p: vec3f) -> vec3f {
+    let offset = p - before.start.xyz;
+    let y = dot(offset, before.axis.xyz);
+    let t = clamp(y / max(before.axis.w, 1e-9), 0.0, 1.0);
+    let scale = clay_radius(after, t) / max(clay_radius(before, t), 1e-6);
+    return after.start.xyz
+        + after.side.xyz * (dot(offset, before.side.xyz) * scale)
+        + after.front.xyz * (dot(offset, before.front.xyz) * scale)
+        + after.axis.xyz * (t * after.axis.w + (y - t * before.axis.w) * scale);
+}
+
+fn clay_node(page: u32, at: vec3u) -> f32 {
+    let i = at.x + 9u * (at.y + 9u * at.z);
+    let pair = unpack2x16float(clay_data[clay_data[CLAY_PAGES] + page * PAGE_WORDS + i / 2u]);
+    return select(pair.x, pair.y, (i & 1u) != 0u);
+}
+
+// What a page holds at a place in it, in voxels, and how it changes per voxel. Pages
+// count from 1.
+fn clay_page(page: u32, at: vec3f) -> vec4f {
+    let corner = clamp(floor(at), vec3f(0.0), vec3f(7.0));
+    let t = at - corner;
+    let c = vec3u(corner);
+    let e = vec2u(0u, 1u);
+    let i = page - 1u;
+    let near = vec4f(
+        clay_node(i, c),
+        clay_node(i, c + e.xyx),
+        clay_node(i, c + e.xxy),
+        clay_node(i, c + e.xyy),
+    );
+    let far = vec4f(
+        clay_node(i, c + e.yxx),
+        clay_node(i, c + e.yyx),
+        clay_node(i, c + e.yxy),
+        clay_node(i, c + e.yyy),
+    );
+    let x = mix(near, far, t.x);
+    let y = mix(x.xz, x.yw, t.y);
+    let dx = mix(far.xz - near.xz, far.yw - near.yw, t.y);
+    let dy = x.yw - x.xz;
+    return vec4f(mix(y.x, y.y, t.z), mix(dx.x, dx.y, t.z), mix(dy.x, dy.y, t.z), y.y - y.x);
+}
+
+// The cell of the coarse brick at a place on the mold, given in bricks, or 0 for none.
+fn clay_cell(at: vec3f) -> u32 {
+    let size = vec3u(clay_data[CLAY_SIZE], clay_data[CLAY_SIZE + 1u], clay_data[CLAY_SIZE + 2u]);
+    let brick = floor(at);
+    if any(brick < vec3f(0.0)) || any(brick >= vec3f(size)) {
+        return 0u;
+    }
+    let b = vec3u(brick);
+    let cell = clay_data[clay_data[CLAY_INDEX] + b.x + size.x * (b.y + size.y * b.z)];
+    if cell == 0u {
+        return 0u;
+    }
+    return clay_data[CLAY_CELLS] + (cell - 1u) * CELL_WORDS;
+}
+
+fn clay_bricks(q: vec3f) -> vec3f {
+    return (q - clay_vector(CLAY_LOW).xyz) / (8.0 * clay_number(CLAY_VOXEL));
+}
+
+fn clay_coarse(q: vec3f) -> f32 {
+    let at = clay_bricks(q);
+    let cell = clay_cell(at);
+    if cell == 0u {
+        return 0.0;
+    }
+    return clay_page(clay_data[cell + 1u], fract(at) * 8.0).x;
+}
+
+fn clay_fine(q: vec3f) -> f32 {
+    // In fine bricks.
+    let at = clay_bricks(q) * 4.0;
+    let brick = floor(at);
+    let cell = clay_cell((brick + 0.5) / 4.0);
+    if cell == 0u {
+        return 0.0;
+    }
+    let b = vec3u(brick) % 4u;
+    let page = clay_data[cell + 2u + b.x + 4u * (b.y + 4u * b.z)];
+    if page == 0u {
+        return 0.0;
+    }
+    return clay_page(page, (at - brick) * 8.0).x;
+}
+
+// Where a point near the skin was on the mold, and 1, or 0 if the mold does not have that
+// part of the body.
+fn clay_to_mold(p: vec3f, skin: f32) -> vec4f {
+    if clay_data[CLAY_STATE] == 1u {
+        return vec4f(p, 1.0);
+    }
+    var owner = 0u;
+    var nearest = 1e6;
+    for (var i = 0u; i < clay_data[CLAY_BONES]; i++) {
+        let word = CLAY_HEAD + i * BONE_WORDS;
+        let bone = clay_bone(word);
+        let from_axis = clay_away(bone, p);
+        let away = from_axis.y - clay_radius(bone, from_axis.x);
+        // It says how many bones pull on its skin.
+        if away < nearest && clay_data[word + 15u] > 0u {
+            nearest = away;
+            owner = word;
+        }
+    }
+    if owner == 0u {
+        return vec4f(0.0);
+    }
+    var q = clay_carry(clay_bone(owner), clay_bone(owner + 16u), p);
+    let first = clay_data[owner + 31u];
+    let count = clay_data[owner + 15u];
+    for (var step = 0; step < CLAY_TRIES; step++) {
+        var back = vec4f(0.0);
+        for (var i = 0u; i < count; i++) {
+            let word = CLAY_HEAD + clay_data[first + i] * BONE_WORDS;
+            let now = clay_bone(word);
+            let mold = clay_bone(word + 16u);
+            let from_axis = clay_away(mold, q);
+            let away = from_axis.y / max(clay_radius(mold, from_axis.x), 1e-6);
+            let weight = exp(-CLAY_PULL * away * away) + 1e-12;
+            let off = p - clay_carry(mold, now, q);
+            let turned = mold.side.xyz * dot(off, now.side.xyz)
+                + mold.axis.xyz * dot(off, now.axis.xyz)
+                + mold.front.xyz * dot(off, now.front.xyz);
+            back += vec4f(turned, 1.0) * weight;
+        }
+        q += back.xyz / back.w;
+    }
+    // The flesh may be fuller here than it was there.
+    for (var step = 0; step < 2; step++) {
+        let at = clay_bricks(q);
+        let cell = clay_cell(at);
+        if cell == 0u {
+            break;
+        }
+        let base = clay_page(clay_data[cell], fract(at) * 8.0);
+        let slope = base.yzw / clay_number(CLAY_VOXEL);
+        q -= slope * ((base.x - skin) / max(dot(slope, slope), 0.25));
+    }
+    return vec4f(q, 1.0);
+}
+
+// How much the clay stands out at a point that is `skin` away from the skin.
+fn clay_height(p: vec3f, skin: f32) -> f32 {
+    let place = clay_to_mold(p, skin);
+    if place.w == 0.0 {
+        return 0.0;
+    }
+    let offset = place.xyz - clay_middle;
+    if clay_spread.x == 1.0 && clay_spread.y == 1.0 {
+        return clay_coarse(place.xyz) + clay_fine(place.xyz);
+    }
+    return clay_coarse(clay_middle + offset * clay_spread.x) / clay_spread.x
+        + clay_fine(clay_middle + offset * clay_spread.y) / clay_spread.y;
+}
+
+// Gets ready to measure a normal at `p` from points this far from it. Until
+// `clay_measured`, distances are only good for comparing them with each other.
+fn clay_measure(p: vec3f, reach: f32) {
+    if clay_data[CLAY_STATE] == 0u {
+        return;
+    }
+    let skin = flesh_near(p, 1.0).skin;
+    clay_middle = clay_to_mold(p, skin + clay_height(p, skin)).xyz;
+    let voxel = clay_number(CLAY_VOXEL);
+    clay_spread = max(vec2f(0.6 * voxel, 0.15 * voxel) / reach, vec2f(1.0));
+}
+
+fn clay_measured() {
+    clay_spread = vec2f(1.0);
+}
+
 struct Flesh {
     distance: f32,
     // The two that the distance is the least of: the skin, and any plate.
@@ -267,6 +522,9 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     var nearest_group = 1e6;
     var group = 0u;
     var d = 1e6;
+    // What the muscle at hand lies on. All of its pieces melt into that.
+    var under = 1e6;
+    var strand = 0u;
     var pressed = 0.0;
     var steepest = slope;
     var relief = 0.0;
@@ -333,20 +591,39 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
             group = segments[i].group;
             nearest_group = min(nearest_group, d);
             d = 1e6;
+            strand = 0u;
+        }
+        if segments[i].strand == 0u || segments[i].strand != strand {
+            strand = segments[i].strand;
+            under = d;
         }
         let softness = segments[i].softness;
         // Too far beyond the flesh so far to change the blend.
         if length(p - segments[i].center) - segments[i].reach >= min(d + softness, nearest_group + 2.0 * softness) {
             continue;
         }
-        d = smooth_min(d, segment_distance(i, p), softness, start_ball(i, p));
+        var ball = 1e6;
+        if strand == 0u {
+            ball = start_ball(i, p);
+        }
+        d = min(d, smooth_min(under, segment_distance(i, p), softness, ball));
     }
     d = min(d, nearest_group) - relief - sqrt(sqrt(pressed));
     height += sqrt(sqrt(contact_height));
     steepest += sqrt(sqrt(contact_slope));
     // A fold cannot matter before the bones are closer than it is high.
-    let horizon_from_here = max(horizon + 1e-4, (d - height) / steepest);
-    let layers = plated(p, d, steepest);
+    var horizon_from_here = max(horizon + 1e-4, (d - height) / steepest);
+    var layers = plated(p, d, steepest);
+    if clay_data[CLAY_STATE] != 0u {
+        let gap = layers.skin - clay_number(CLAY_REACH);
+        if gap < 0.0 {
+            layers.skin -= clay_height(p, layers.skin);
+            layers.slope += clay_number(CLAY_SLOPE);
+        } else {
+            // It cannot matter before the skin is closer.
+            horizon_from_here = min(horizon_from_here, gap / layers.slope + 1e-4);
+        }
+    }
     let nearest = min(layers.skin, layers.hard);
     return Flesh(
         nearest,
