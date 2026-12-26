@@ -187,9 +187,7 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
             if let Some(p) = hit(x, 0.1 - 0.02 * i as f32 - 0.7 * (x + 0.3)) {
                 sculpt.extend(clay.bind(p));
                 if brush == Brush::Move {
-                    sculpt
-                        .points
-                        .push(clay.bind(p + Vec3::new(0.0, 0.01, 0.05)));
+                    sculpt.extend(clay.bind(p + Vec3::new(0.0, 0.01, 0.05)));
                 }
             }
         }

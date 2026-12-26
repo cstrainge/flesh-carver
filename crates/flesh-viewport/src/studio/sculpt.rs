@@ -323,3 +323,166 @@ impl Studio {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use flesh_creature::Document;
+    use flesh_kernel::{Field, Follow, mirrored};
+
+    use super::*;
+    use crate::{Tool, clawed_arm};
+
+    /// A ball of clay with an arm on either side, seen from the front.
+    fn beast(name: &str) -> (Studio, OrbitCamera, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("flesh-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("beast.flesh");
+        let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
+        studio.set_mirror(true);
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        camera.zoom(-1.0);
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+        let [x, y] = camera.locate(Vec3::X * 0.1);
+        assert!(studio.grab_flesh(&camera, camera.ray(x, y)));
+        for i in 1..=10 {
+            let ray = camera.ray(x + 0.02 * i as f32, y);
+            studio.pull(camera.eye(), ray, Follow::Limb);
+        }
+        studio.drop_joint();
+        (studio, camera, path)
+    }
+
+    fn stroke(studio: &mut Studio, camera: &OrbitCamera, from: Vec3, to: Vec3, digs: bool) {
+        let [a, b] = [from, to].map(|p| camera.locate(p));
+        let ray = |t: f32| camera.ray(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+        assert!(studio.sculpt_press(camera, ray(0.0), false, digs));
+        for i in 1..=40 {
+            studio.sculpt_drag(camera.eye(), ray(i as f32 / 40.0));
+        }
+        studio.sculpt_release();
+    }
+
+    /// Where the skin is, looking from the front.
+    fn depths(flesh: &Field) -> Vec<Option<f32>> {
+        let (center, radius) = flesh.bounding_sphere();
+        let place = |i: i32| (i as f32 / 20.0 - 1.0) * 0.9 * radius;
+        let places = (0..41 * 41).map(|i| center + Vec3::new(place(i % 41), place(i / 41), 0.0));
+        let hits = places.map(|p| flesh.raycast(p + Vec3::Z * 2.0 * radius, -Vec3::Z));
+        hits.map(|hit| Some(hit?.z)).collect()
+    }
+
+    /// The most that the skin of two bodies differs.
+    fn gap(a: &Field, b: &Field) -> f32 {
+        let places = a.parts().iter().flat_map(|part| {
+            (0..400).filter_map(|i| {
+                let turn = i as f32 * 2.4;
+                let along = part.posed.start().lerp(part.posed.end(), i as f32 / 400.0);
+                let out = Vec3::new(turn.cos(), turn.sin(), 0.5 * (turn * 1.7).sin()).normalize();
+                a.raycast(along + out, -out)
+            })
+        });
+        places
+            .map(|p| b.distance(p).value.abs())
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn strokes_show_and_come_undone() {
+        let (mut studio, camera, path) = beast("sculpt-undo");
+        let bare = studio.flesh().clone();
+        stroke(&mut studio, &camera, Vec3::X * 0.02, Vec3::X * 0.08, false);
+        let raised = studio.flesh().clone();
+        let lift = raised.coat().unwrap().clay().high();
+        assert!(lift > 0.05 * studio.sculpt_width(), "{lift}");
+        stroke(&mut studio, &camera, Vec3::Y * 0.05, Vec3::Y * -0.05, true);
+        assert!(studio.flesh().coat().unwrap().clay().depth() > 0.0);
+        let both = studio.flesh().clone();
+        studio.undo();
+        assert!(gap(studio.flesh(), &raised) < 1e-4);
+        let front = |flesh: &Field| flesh.raycast(Vec3::Z * 5.0, -Vec3::Z).unwrap().z;
+        assert!(front(studio.flesh()) > front(&both) + 0.05 * studio.sculpt_width());
+        studio.redo();
+        assert!(gap(studio.flesh(), &both) < 1e-4);
+        studio.undo();
+        studio.undo();
+        assert!(gap(studio.flesh(), &bare) < 1e-4);
+        assert!(studio.flesh().coat().is_none());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn both_sides_are_sculpted_and_saved() {
+        let (mut studio, camera, path) = beast("sculpt-save");
+        for brush in Brushes::ALL {
+            let mut brushes = studio.brushes();
+            brushes.picked = brush;
+            studio.set_brushes(brushes);
+            let from = Vec3::new(0.04, 0.02, 0.0);
+            stroke(
+                &mut studio,
+                &camera,
+                from,
+                Vec3::new(0.14, 0.01, 0.0),
+                false,
+            );
+            assert_eq!(studio.strokes.last().unwrap().len(), 2, "{brush:?}");
+        }
+        // One along the middle is there once.
+        stroke(&mut studio, &camera, Vec3::Y * 0.05, Vec3::Y * -0.05, false);
+        assert_eq!(studio.strokes.last().unwrap().len(), 1);
+        let flesh = studio.flesh();
+        let front = |x: f32| flesh.raycast(Vec3::new(x, 0.015, 5.0), -Vec3::Z);
+        for i in 1..40 {
+            let x = i as f32 * 0.004;
+            let (Some(a), Some(b)) = (front(x), front(-x)) else {
+                continue;
+            };
+            assert!(a.distance(mirrored(b)) < 2e-3, "{a} {b}");
+        }
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert_eq!(again.strokes.len(), 5);
+        assert!(!again.is_unsaved());
+        // Numbers in the file are rounded.
+        let gap = gap(studio.flesh(), again.flesh());
+        assert!(gap < 2e-3, "{gap}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn clay_goes_along_with_the_flesh() {
+        let (armature, joints) = clawed_arm();
+        let mut studio = Studio::new(armature, joints);
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+        let part = |studio: &Studio, name: &str| studio.flesh().part(name).unwrap().posed;
+        let elbow = part(&studio, "elbow").end();
+        // Over the elbow, while it is shut.
+        studio.set_flex(0.7);
+        let made_at = part(&studio, "elbow").end();
+        assert!(made_at.distance(elbow) < 1e-4);
+        stroke(
+            &mut studio,
+            &camera,
+            made_at - Vec3::X * 0.1 + Vec3::Y * 0.06,
+            made_at,
+            false,
+        );
+        let clay = studio.flesh().coat().unwrap().clay().clone();
+        assert!(clay.high() > 0.003);
+        let made = clay.made();
+        for flex in [0.0, 0.3, 1.0] {
+            studio.set_flex(flex);
+            assert!(depths(studio.flesh()).iter().flatten().count() > 20);
+        }
+        // Posing and pulling on it a little never starts it over.
+        let hand = studio.handle_named("wrist").unwrap();
+        let [x, y] = camera.locate(studio.handles()[hand].position);
+        studio.grab(hand, &camera, camera.ray(x, y), Tool::Stretch);
+        studio.pull(camera.eye(), camera.ray(x + 0.01, y), Follow::Limb);
+        studio.drop_joint();
+        assert_eq!(studio.flesh().coat().unwrap().clay().made(), made);
+    }
+}

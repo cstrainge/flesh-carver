@@ -95,6 +95,8 @@ pub struct Clay {
     /// For each coarse brick, its cell, counted from 1.
     index: Vec<u32>,
     cells: Vec<Cell>,
+    // Boxed, so that growing and swapping them does not copy what they hold.
+    #[allow(clippy::vec_box)]
     pages: Vec<Box<Page>>,
     /// The highest, the lowest and the steepest on each page, and when it last changed.
     highs: Vec<f32>,
@@ -202,11 +204,12 @@ impl Clay {
 
     /// Whether there is nothing on the skin.
     pub fn is_bare(&self) -> bool {
-        self.pages.is_empty()
+        self.slope == 0.0
     }
 
     /// Whether this clay can go on a body, which has to be at rest. It can if the bones
-    /// are the same and not much longer or thicker.
+    /// are the same, not much longer or thicker, and in much the same place next to each
+    /// other.
     pub fn fits(&self, rest: &Field) -> bool {
         let bones = rest.parts().iter().filter(|part| !part.is_muscle);
         let near = |a: f32, b: f32| (a - b).abs() <= STRETCH * a.max(b);
@@ -214,8 +217,21 @@ impl Clay {
             let [a, b] = [&part.rest, &bone.rest].map(|bone| (bone.length(), bone.radii()));
             part.name == bone.name && near(a.0, b.0) && near(a.1[0], b.1[0]) && near(a.1[1], b.1[1])
         };
-        bones.clone().count() == self.bones.len()
-            && bones.zip(&self.bones).all(|(part, bone)| fits(part, bone))
+        let bones: Vec<_> = bones.collect();
+        let is_near = |(i, bone): (usize, &Bone)| {
+            bone.around.iter().all(|j| {
+                let then = self.bones[*j].rest.start() - bone.rest.start();
+                let now = bones[*j].rest.start() - bones[i].rest.start();
+                let size = then.length().max(bone.rest.radii()[0]);
+                then.distance(now) <= 2.0 * STRETCH * size
+            })
+        };
+        bones.len() == self.bones.len()
+            && bones
+                .iter()
+                .zip(&self.bones)
+                .all(|(part, bone)| fits(part, bone))
+            && self.bones.iter().enumerate().all(is_near)
     }
 
     /// Whether these strokes, and no others, are in it. Scars do not count.
@@ -737,7 +753,7 @@ impl Clay {
         for _ in 0..3 {
             let rows = values.len() / NEAR;
             let mut next = vec![0.0; rows * NODES];
-            for (row, near) in values.chunks_exact(NEAR).enumerate() {
+            for (row, near) in values.as_chunks::<NEAR>().0.iter().enumerate() {
                 for (i, shares) in shares.iter().enumerate() {
                     let value = near.iter().zip(shares).map(|(a, b)| a * b).sum();
                     next[row + rows * i] = value;

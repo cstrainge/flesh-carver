@@ -30,7 +30,7 @@ pub fn snapshot(
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    Renderer::new(&gpu, FORMAT, studio).draw(gpu, &texture.create_view(&Default::default()), frame);
+    Renderer::new(gpu, FORMAT, studio).draw(gpu, &texture.create_view(&Default::default()), frame);
 
     let row = width * 4;
     let padded_row = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
