@@ -9,7 +9,10 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
-use crate::{Armature, Hook, JointId, Lesson, Plate, Root, Scar, Strap, Tie, Web, scar::Anchor};
+use crate::{
+    Armature, Hook, JointId, Lesson, Plate, Root, Scar, Strap, Tie, Web, scar::Anchor,
+    scar::bind_to_plate,
+};
 
 /// How far off the middle a joint or a plate can be and still count as there, relative
 /// to its size.
@@ -276,6 +279,21 @@ impl Scar {
     /// The same scar on the other side of `body`. Points on parts that have no twin are
     /// left out. `None` if that leaves nothing to see.
     pub fn twin(&self, body: &Armature) -> Option<Self> {
+        // A plate across the middle is its own twin, but need not lie straight.
+        let holder = self.points().first().and_then(|anchors| anchors.first());
+        let across = holder.map(|anchor| &anchor.bone).filter(|name| {
+            let is_plate = body.plates().iter().any(|plate| plate.name == **name);
+            is_plate && body.twin(name).as_ref() == Some(name)
+        });
+        if let Some(name) = across {
+            let flesh = body.compile().ok()?;
+            let plate = flesh.plate(name)?;
+            let points = self.points().iter().flatten().map(|anchor| {
+                let there = plate.outside(anchor.coords.direction * anchor.coords.height);
+                vec![bind_to_plate(plate, mirrored(there))]
+            });
+            return Some(self.with_points(points.collect()));
+        }
         let points = self.points().iter().filter_map(|anchors| {
             let twins = anchors.iter().filter_map(|anchor| {
                 let mut twin = Anchor {

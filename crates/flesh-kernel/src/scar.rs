@@ -256,7 +256,7 @@ pub(crate) fn touches(a: &TaperedCapsule, b: &TaperedCapsule) -> bool {
 }
 
 /// Remembers a point of a plate in the plate's own frame.
-fn bind_to_plate(plate: &PosedPlate, p: Vec3) -> Anchor {
+pub(crate) fn bind_to_plate(plate: &PosedPlate, p: Vec3) -> Anchor {
     let from = plate.inside(p);
     Anchor {
         bone: plate.name.clone(),

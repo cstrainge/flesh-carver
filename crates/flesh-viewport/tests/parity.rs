@@ -341,6 +341,26 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
     Arc::new(clay)
 }
 
+/// Strokes over the bare plates, each of which has clay of its own.
+fn sculpted_plates(plated: &Field) -> Field {
+    let brushes = [Brush::Clay, Brush::Edge, Brush::Crease, Brush::Clay];
+    let mut shells = Vec::new();
+    for (plate, brush) in plated.plates().iter().zip(brushes) {
+        let mut clay = Clay::on_plate(plate);
+        let mut sculpt = Scar::sculpting(brush, 0.4 * plate.radius, 0.9);
+        for k in 0..20 {
+            let at = Vec3::new((k as f32 - 10.0) * 0.06 * plate.radius, 0.0, 0.0);
+            sculpt.extend(clay.bind(plate.on_sheet(at)));
+        }
+        clay.add(&[sculpt]);
+        assert!(!clay.is_bare());
+        shells.push(Arc::new(clay));
+    }
+    let mut flesh = plated.clone();
+    flesh.set_shells(&shells);
+    flesh
+}
+
 #[test]
 fn shader_and_kernel_agree() {
     let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
@@ -397,6 +417,11 @@ fn shader_and_kernel_agree() {
     let [mut carved, mut carved_shut] = [arm.clone(), folded.clone()];
     carved.set_clay(Some(clay.clone()));
     carved_shut.set_clay(Some(clay));
+    // With and without clay on the skin next to them.
+    let hard = sculpted_plates(&plated);
+    let mut both = hard.clone();
+    both.set_clay(Some(sculpted(&arm)));
+    assert!(both.coat().is_some() && both.shells().iter().flatten().count() == 4);
     assert!(carved.coat().unwrap().is_still());
     assert!(!carved_shut.coat().unwrap().is_still());
     let [open, closing] = webbed();
@@ -409,6 +434,8 @@ fn shader_and_kernel_agree() {
         (open, smooth()),
         (closing, smooth()),
         (carved, smooth()),
+        (hard, smooth()),
+        (both, smooth()),
         (carved_shut, smooth()),
         (plated.clone(), smooth()),
         (plated, gouged),
@@ -440,6 +467,17 @@ fn shader_and_kernel_agree() {
                 let p = field.raycast(Vec3::new(x, y, 1.0), -Vec3::Z)?;
                 Some((p + Vec3::Z * 0.01 * turn.sin()).extend(0.0).into())
             });
+        let on_plates = field.plates().iter().zip(field.shells());
+        let on_plates = on_plates.filter(|(_, clay)| clay.is_some());
+        let on_plates = on_plates.flat_map(|(plate, _)| {
+            (0..1500).map(move |i| {
+                let [x, y, z] = [0.8191725, 0.6710436, 0.5497005]
+                    .map(|step: f64| (i as f64 * step).fract() as f32 - 0.5);
+                let at = plate.on_sheet(Vec3::new(x, y, 0.0) * 2.0 * plate.radius);
+                let p = plate.outside(at + Vec3::Z * z * 0.4 * plate.radius);
+                p.extend(0.0).into()
+            })
+        });
         let in_mouths = field.heads().iter().flat_map(|head| {
             let place = head.posed;
             (0..8000).map(move |i| {
@@ -460,6 +498,7 @@ fn shader_and_kernel_agree() {
             })
             .chain(on_scars)
             .chain(on_clay)
+            .chain(on_plates)
             .chain(in_mouths)
             .collect();
         let distances = shader_distances(&gpu, &field, &scars, &points);

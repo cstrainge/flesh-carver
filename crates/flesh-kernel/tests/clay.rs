@@ -25,7 +25,7 @@ fn along_rim(clay: &Clay, strength: f32) -> Scar {
     let mut stroke = Scar::sculpting(Brush::Edge, 0.03, strength);
     for i in 0..60 {
         let from = Vec3::new(-0.13 + i as f32 * 0.0045, 0.4, 0.006);
-        let p = clay.mold().raycast(from, -Vec3::Y).expect("it is below");
+        let p = blade().raycast(from, -Vec3::Y).expect("it is below");
         stroke.extend(clay.bind(p));
     }
     stroke
@@ -33,7 +33,7 @@ fn along_rim(clay: &Clay, strength: f32) -> Scar {
 
 /// Where the top of the rim is, and how thick it is a little below that.
 fn rim(clay: &Clay) -> (f32, f32) {
-    let mut body = clay.mold().clone();
+    let mut body = blade();
     body.set_clay(Some(Arc::new(clay.clone())));
     let is_in = |y: f32, z: f32| body.distance(Vec3::new(0.0, y, z)).value < 0.0;
     let steps = |n: i32| (-n..n).map(|i| i as f32 * 0.0002);
