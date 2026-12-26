@@ -64,6 +64,8 @@ pub enum Look {
     End,
     /// A bulge, or a corner.
     Bulge,
+    /// A sharp corner.
+    Point,
     /// A place for one more.
     Between,
     /// Letting go removes it.
@@ -288,9 +290,22 @@ fn dots(ui: &Ui, desk: &Desk<'_>) {
     for dot in &desk.dots {
         let at = pos2(dot.at[0] / scale, dot.at[1] / scale);
         let more = if dot.is_hot { 1.5 } else { 0.0 };
+        if dot.look == Look::Point {
+            let size = 5.5 + more;
+            let ends = [
+                vec2(size, 0.0),
+                vec2(0.0, size),
+                vec2(-size, 0.0),
+                vec2(0.0, -size),
+            ];
+            let ends = ends.map(|end| at + end).to_vec();
+            let edge = Stroke::new(1.5, PANEL);
+            painter.add(egui::Shape::convex_polygon(ends, BONE, edge));
+            continue;
+        }
         let (size, fill, edge) = match dot.look {
             Look::End => (5.5, OXBLOOD, Stroke::new(2.0, BONE)),
-            Look::Bulge => (4.0, BONE, Stroke::new(1.5, PANEL)),
+            Look::Bulge | Look::Point => (4.0, BONE, Stroke::new(1.5, PANEL)),
             Look::Between if dot.is_hot => (3.5, BONE, Stroke::new(1.5, PANEL)),
             Look::Between => (2.5, BONE.gamma_multiply(0.55), Stroke::new(1.0, PANEL)),
             Look::Doomed => (6.0, ALARM, Stroke::new(2.0, BONE)),
@@ -700,7 +715,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             );
         }
         Tool::Select if !desk.dials.is_empty() => {
-            let hint = "Delete takes it out. Escape lets go of it.";
+            let hint = "Double-click a dot for a sharp corner.";
             ui.label(RichText::new(hint).color(DIM));
             skin_choice(ui, desk, actions);
         }

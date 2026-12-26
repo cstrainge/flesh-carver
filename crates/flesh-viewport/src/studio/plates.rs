@@ -301,6 +301,11 @@ impl Studio {
         let thickest = plate.thickness.max(THICKEST);
         let mut dials = vec![
             dial("Thickness", plate.thickness, [0.001, thickest]),
+            dial(
+                if plate.is_rod { "Arch" } else { "Dome" },
+                plate.dome,
+                [-1.0, 1.0],
+            ),
             dial("Swollen skin", plate.swell, [0.0, Plate::FULLEST]),
             dial("Loose", plate.loose, [0.0, 1.0]),
         ];
@@ -319,6 +324,7 @@ impl Studio {
         self.tune(|plate| match &*dial.label {
             "Thickness" => plate.thickness = value.max(0.001),
             "Torn skin" => plate.raw = value.clamp(0.0, 1.0),
+            "Dome" | "Arch" => plate.dome = value.clamp(-1.0, 1.0),
             "Swollen skin" => plate.swell = value.clamp(0.0, Plate::FULLEST),
             _ => plate.loose = value.clamp(0.0, 1.0),
         });

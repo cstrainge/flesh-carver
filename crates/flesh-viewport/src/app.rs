@@ -32,6 +32,8 @@ use crate::{
 /// How close to a joint counts as on it, in pixels of a window 900 high. The
 /// markers are drawn at the same scale.
 const HANDLE_REACH: f32 = 12.0;
+/// The second click has to come this soon to count with the first.
+const DOUBLE: Duration = Duration::from_millis(500);
 
 /// How long it takes to play a movement, there and back.
 const PLAY_SECONDS: f32 = 4.0;
@@ -98,6 +100,7 @@ pub fn run(
         cursor: PhysicalPosition::default(),
         grabbed_at: PhysicalPosition::default(),
         drag: None,
+        clicked: None,
         grip: None,
         hovered: None,
         doomed: Vec::new(),
@@ -212,6 +215,8 @@ struct App {
     grabbed_at: PhysicalPosition<f64>,
     /// The button that started the drag, and what it does.
     drag: Option<(MouseButton, Drag)>,
+    /// The corner that was clicked last, and when. A second click makes it sharp.
+    clicked: Option<(Grip, Instant)>,
     /// The part of the gizmo in hand, or the one a click would grab.
     grip: Option<Grip>,
     /// The joint in hand, or the one a click would grab.
@@ -440,6 +445,7 @@ impl App {
                 look: match dot.grip {
                     _ if dot.is_doomed => Look::Doomed,
                     Grip::Between(_) => Look::Between,
+                    _ if dot.is_sharp => Look::Point,
                     _ => Look::Bulge,
                 },
                 is_hot: self.grip == Some(dot.grip),
@@ -1034,6 +1040,26 @@ impl App {
         }
     }
 
+    /// Makes a corner a point, or smooth again, if this is the second click on it.
+    fn double_click(&mut self) -> bool {
+        let now = Instant::now();
+        let before = self.clicked.take();
+        let Some((at, reach)) = self.touch() else {
+            return false;
+        };
+        let Some(grip @ Grip::Corner(index)) = self.studio.corner_near(&self.camera, at, reach)
+        else {
+            return false;
+        };
+        let is_second = before.is_some_and(|(last, when)| last == grip && now - when < DOUBLE);
+        if !is_second {
+            self.clicked = Some((grip, now));
+            return false;
+        }
+        self.changed = true;
+        self.studio.sharpen_corner(index)
+    }
+
     /// Uses the tool on what is under the cursor. Returns `None` if there is nothing.
     fn press(&mut self) -> Option<Drag> {
         // What swings on its own is hard to work on.
@@ -1041,6 +1067,9 @@ impl App {
         if self.swung.take().is_some() {
             self.studio.steady();
             self.changed = true;
+        }
+        if matches!(self.tool, Tool::Select | Tool::Plate) && self.double_click() {
+            return Some(Drag::Done);
         }
         let (eye, ray) = (self.camera.eye(), self.ray(self.cursor));
         match self.tool {

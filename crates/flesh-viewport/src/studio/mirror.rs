@@ -912,6 +912,19 @@ mod tests {
         (1..100).for_each(|i| studio.plate_drag(&camera, place(i)));
         studio.plate_release();
         assert_plates_even(&studio);
+        // Dragged over the body, reshaped and sharpened, they are still a pair.
+        let old = studio.armature.plates()[0].outline.clone();
+        let from = studio.gizmo(&camera).unwrap().middle;
+        assert!(studio.select_press(&camera, from, 0.01));
+        for i in 1..=10 {
+            studio.select_drag(&camera, [from[0], from[1] + 0.01 * i as f32]);
+        }
+        studio.select_release();
+        assert_ne!(studio.armature.plates()[0].outline, old);
+        assert_plates_even(&studio);
+        assert!(studio.remove_corner(1) && studio.sharpen_corner(2));
+        assert_plates_even(&studio);
+        assert!(studio.armature.plates().iter().all(|p| p.sharp == [2]));
         studio.stretch_skin(true);
         studio.finish_dial();
         studio.save().unwrap();

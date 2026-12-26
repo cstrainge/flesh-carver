@@ -878,11 +878,13 @@ impl Document {
         let plate = plate.clone().reseated(along, length);
         let kind = if plate.is_rod { "rod" } else { "plate" };
         let name = self.fresh_name(kind, called)?;
-        let [thickness, depth, stretch, raw, swell, loose] =
+        let [thickness, depth, stretch, raw, swell, loose, dome] =
             plate_numbers(&plate).map(|n| n.to_string());
-        let lines = [
+        let outline = corners(&plate.outline);
+        let sharp = indexes(&plate.sharp);
+        let mut lines = vec![
             ("parent", &*parent),
-            ("outline", &*corners(&plate.outline)),
+            ("outline", &*outline),
             ("thickness", &*thickness),
             ("depth", &*depth),
             ("stretch", &*stretch),
@@ -890,6 +892,13 @@ impl Document {
             ("swell", &*swell),
             ("loose", &*loose),
         ];
+        // Most have neither.
+        if plate.dome != 0.0 {
+            lines.push(("dome", &*dome));
+        }
+        if !plate.sharp.is_empty() {
+            lines.push(("sharp", &*sharp));
+        }
         let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
         let edit = Edit::add_primitive(view, kind, &name, &lines)?;
         Some((drag.before.apply(vec![edit]).ok()?, name))
@@ -942,13 +951,24 @@ impl Document {
             let old = self.plate(&plate.name);
             let changed = old.and_then(|old| {
                 let numbers = plate_numbers(plate).into_iter().zip(plate_numbers(&old));
-                let named = ["thickness", "depth", "stretch", "raw", "swell", "loose"]
-                    .into_iter()
-                    .zip(numbers);
+                let named = [
+                    "thickness",
+                    "depth",
+                    "stretch",
+                    "raw",
+                    "swell",
+                    "loose",
+                    "dome",
+                ]
+                .into_iter()
+                .zip(numbers);
                 let changed = named.filter(|(_, (new, old))| new.value != old.value);
                 let mut lines: Vec<_> = changed
                     .map(|(name, (new, _))| (name, new.to_string()))
                     .collect();
+                if plate.sharp != old.sharp {
+                    lines.push(("sharp", indexes(&plate.sharp)));
+                }
                 let place = |plate: &Plate| (plate.home.clone(), plate.along);
                 if place(plate) != place(&old) || plate.outline != old.outline {
                     let drag = self.drag.as_ref()?;
@@ -1318,7 +1338,7 @@ fn beat_lines(beat: &Beat) -> Vec<(&'static str, String)> {
 }
 
 /// The numbers of a plate as they are written down.
-fn plate_numbers(plate: &Plate) -> [Num; 6] {
+fn plate_numbers(plate: &Plate) -> [Num; 7] {
     [
         (plate.thickness, 1e5),
         (plate.depth, 1e2),
@@ -1326,6 +1346,7 @@ fn plate_numbers(plate: &Plate) -> [Num; 6] {
         (plate.raw, 1e2),
         (plate.swell, 1e2),
         (plate.loose, 1e2),
+        (plate.dome, 1e2),
     ]
     .map(|(x, per_unit): (f32, f64)| Num::from((f64::from(x) * per_unit).round() / per_unit))
 }
@@ -1479,6 +1500,11 @@ fn append(line: Assignment<'_>, count: usize, item: &str) -> Option<Edit> {
 /// To a tenth of a millimeter, like every number a drag leaves in the file.
 fn rounded(x: f32) -> f64 {
     (f64::from(x) * 1e4).round() / 1e4
+}
+
+fn indexes(list: &[usize]) -> String {
+    let list: Vec<_> = list.iter().map(usize::to_string).collect();
+    format!("[{}]", list.join(", "))
 }
 
 fn corners(outline: &[Vec3]) -> String {
