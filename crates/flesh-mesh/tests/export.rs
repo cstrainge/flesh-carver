@@ -127,6 +127,32 @@ fn feelers_are_not_lost() {
 }
 
 #[test]
+fn a_head_stays_on_however_small_its_teeth_are() {
+    let joint = |x, y, z, radius| Joint::new(Vec3::new(x, y, z), radius, 0.02);
+    let mut body = Armature::new("hips", joint(0.0, 0.0, 0.0, 0.15));
+    let mut grow =
+        |from: JointId, name: String, joint| body.grow(from, name, joint, Bone::default());
+    let back = grow(Armature::ROOT, "tail".into(), joint(0.0, 0.0, -1.2, 0.05));
+    grow(back, "end".into(), joint(0.0, 0.1, -1.6, 0.03));
+    let neck = grow(Armature::ROOT, "neck".into(), joint(0.0, 0.5, 0.2, 0.06));
+    let head = grow(neck, "head".into(), joint(0.0, 0.55, 0.35, 0.05));
+    for i in 0..3 {
+        for (side, x) in [("left", 1.0), ("right", -1.0)] {
+            let tooth = joint(0.03 * x, 0.46, 0.31 + 0.03 * i as f32, 0.004);
+            grow(head, format!("tooth{i}_{side}"), tooth);
+        }
+    }
+    let field = body.compile().unwrap();
+    let model = Model::new("creature", &body, &field).unwrap();
+    for shape in &model.pieces[0].versions {
+        let points = shape.mesh.points.iter();
+        let nearest = points.map(|p| p.distance(Vec3::new(0.0, 0.55, 0.40)));
+        let nearest = nearest.fold(1.0, f32::min);
+        assert!(nearest < 0.05, "the head is {nearest} m away");
+    }
+}
+
+#[test]
 fn claws_stay_sharp() {
     let model = model();
     let points = &model.pieces[0].versions[0].mesh.points;
