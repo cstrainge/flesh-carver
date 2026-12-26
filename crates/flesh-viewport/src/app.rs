@@ -101,6 +101,7 @@ pub fn run(
         grabbed_at: PhysicalPosition::default(),
         drag: None,
         clicked: None,
+        splits: None,
         grip: None,
         hovered: None,
         doomed: Vec::new(),
@@ -221,6 +222,8 @@ struct App {
     drag: Option<(MouseButton, Drag)>,
     /// The corner that was clicked last, and when. A second click makes it sharp.
     clicked: Option<(Grip, Instant)>,
+    /// The bone, by the joint it ends at, that a click would put a joint on.
+    splits: Option<usize>,
     /// The part of the gizmo in hand, or the one a click would grab.
     grip: Option<Grip>,
     /// The joint in hand, or the one a click would grab.
@@ -454,6 +457,19 @@ impl App {
                     _ => Look::Bulge,
                 },
                 is_hot: self.grip == Some(dot.grip),
+            }));
+        }
+        if is_working
+            && self.drag.is_none()
+            && let Some(limb) = self.limb_to_split()
+        {
+            let places = self
+                .studio
+                .joint_places(limb, &self.camera, Self::reach(screen));
+            dots.extend(places.iter().map(|(end, at)| ui::Dot {
+                at: pixels(at),
+                look: Look::Between,
+                is_hot: self.splits == Some(*end),
             }));
         }
         let gizmo = (is_working && self.tool == Tool::Select)
@@ -967,6 +983,7 @@ impl App {
     fn point(&mut self) {
         self.hovered = None;
         self.grip = None;
+        self.splits = None;
         self.doomed.clear();
         self.pointer = CursorIcon::Grab;
         if self.is_steering() || self.playing.is_some() || self.is_over_panel() {
@@ -1043,6 +1060,11 @@ impl App {
                 return;
             }
         }
+        self.splits = self.split_under_cursor();
+        if self.splits.is_some() {
+            self.pointer = CursorIcon::Copy;
+            return;
+        }
         if self.tool == Tool::Select && self.plate_under_cursor().is_some() {
             self.pointer = CursorIcon::Move;
             return;
@@ -1080,6 +1102,38 @@ impl App {
         }
     }
 
+    /// A joint of the limb that shows places for more joints.
+    fn limb_to_split(&self) -> Option<usize> {
+        let shows = matches!(self.tool, Tool::Select | Tool::Stretch) && self.show_bones;
+        self.selected().filter(|_| shows)
+    }
+
+    fn split_under_cursor(&self) -> Option<usize> {
+        let limb = self.limb_to_split()?;
+        let (at, reach) = self.touch()?;
+        // A joint that is there already comes first.
+        if self.marker_under_cursor().is_some() {
+            return None;
+        }
+        self.studio.joint_place_near(limb, &self.camera, at, reach)
+    }
+
+    /// Puts a new joint in the bone under the cursor, and takes hold of it.
+    fn press_split(&mut self) -> Option<Drag> {
+        let end = self.split_under_cursor()?;
+        let Some(new) = self.studio.split(end) else {
+            self.say("This limb cannot get another joint. Its bones are curved, or it comes from another creature.");
+            return Some(Drag::Done);
+        };
+        self.changed = true;
+        let ray = self.ray(self.cursor);
+        self.studio.grab(new, &self.camera, ray, Tool::Stretch);
+        self.select(Some(new));
+        self.hovered = Some(new);
+        self.grabbed_at = self.cursor;
+        Some(Drag::Joint)
+    }
+
     /// Makes a corner a point, or smooth again, if this is the second click on it.
     fn double_click(&mut self) -> bool {
         let now = Instant::now();
@@ -1107,6 +1161,9 @@ impl App {
         if self.swung.take().is_some() {
             self.studio.steady();
             self.changed = true;
+        }
+        if let Some(drag) = self.press_split() {
+            return Some(drag);
         }
         if matches!(self.tool, Tool::Select | Tool::Plate) && self.double_click() {
             return Some(Drag::Done);

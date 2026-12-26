@@ -1,9 +1,10 @@
 //! Taking joints out of the middle of limbs, and putting new ones in.
 
 use flesh_creature::{Document, Renumbered};
-use flesh_kernel::{Armature, Field, Pose, Scar};
+use flesh_kernel::{Armature, Field, Pose, Scar, Vec3};
 
 use super::{Body, Studio, own_points};
+use crate::OrbitCamera;
 
 impl Studio {
     /// Takes a joint out and lets the limb close up. At the end of a limb that makes it
@@ -13,6 +14,56 @@ impl Studio {
         let name = self.handle_name(handle).to_owned();
         self.renumber(&name, |document, joint| document.dissolve(joint))
             || (self.is_end(handle) && self.delete(handle))
+    }
+
+    /// The places for a new joint on the limb of a joint, halfway along its bones, each
+    /// with the joint that the bone ends at. `reach` is how big a dot is on the image.
+    /// Bones with no room for one are left out.
+    pub fn joint_places(
+        &self,
+        handle: usize,
+        camera: &OrbitCamera,
+        reach: f32,
+    ) -> Vec<(usize, Vec3)> {
+        let limb = self.handle_name(handle).rsplit_once('.');
+        let Some((limb, _)) = limb.filter(|_| self.document.is_some()) else {
+            return Vec::new();
+        };
+        let point = |i: usize| self.handle_named(&format!("{limb}.{i}"));
+        let bones = (1..).map_while(|i| Some([point(i - 1)?, point(i)?]));
+        let places = bones.filter_map(|[from, to]| {
+            let ends = [from, to].map(|end| self.handles[end].position);
+            let [a, b] = ends.map(|end| camera.locate(end));
+            let long = (a[0] - b[0]).hypot(a[1] - b[1]);
+            (long > 4.0 * reach).then(|| (to, ends[0].midpoint(ends[1])))
+        });
+        places.collect()
+    }
+
+    /// The bone, by the joint it ends at, whose place for a new joint is at a point of
+    /// the image.
+    pub fn joint_place_near(
+        &self,
+        handle: usize,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> Option<usize> {
+        let mut places = self.joint_places(handle, camera, reach).into_iter();
+        let place = places.find(|(_, place)| {
+            let [x, y] = camera.locate(*place);
+            (x - at[0]).hypot(y - at[1]) < reach
+        });
+        place.map(|(end, _)| end)
+    }
+
+    /// Puts a joint in the middle of the bone that ends at a joint. The limb keeps its
+    /// shape. Returns the new one, or `None` if the creature's file cannot do that.
+    pub fn split(&mut self, handle: usize) -> Option<usize> {
+        let name = self.handle_name(handle).to_owned();
+        let is_split = self.renumber(&name, |document, joint| document.split(joint, 0.5));
+        // It has the place of the old one now, and so the name.
+        is_split.then(|| self.handle_named(&name)).flatten()
     }
 
     /// Whether a joint is the first or the last of its limb.
@@ -111,8 +162,7 @@ fn relay(scar: &mut Scar, [old, new]: [&Field; 2], changes: &[Renumbered]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::OrbitCamera;
-    use flesh_kernel::{Quat, Vec3};
+    use flesh_kernel::Quat;
 
     const ARMS: &str = "creature arms {
     anatomy {
@@ -132,6 +182,42 @@ mod tests {
         }
     }
 }";
+
+    #[test]
+    fn a_new_joint_changes_nothing_until_it_is_moved() {
+        let folder = std::env::temp_dir().join(format!("flesh-split-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("arms.flesh");
+        std::fs::write(&path, ARMS).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        studio.set_mirror(true);
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+        let turn = Quat::from_rotation_z(0.4);
+        let elbow = studio.armature.find("arm_left.1").unwrap();
+        studio.pose.bend(elbow, turn);
+        studio.repose();
+        let place = |studio: &Studio, name: &str| {
+            studio.handles()[studio.handle_named(name).unwrap()].position
+        };
+        let old = ["arm_left.2", "arm_left.3", "arm_right.3"].map(|name| place(&studio, name));
+
+        let any = studio.handle_named("arm_left.0").unwrap();
+        let places = studio.joint_places(any, &camera, 0.01);
+        assert_eq!(places.len(), 3);
+        let (end, middle) = places[2];
+        let at = camera.locate(middle);
+        assert_eq!(studio.joint_place_near(any, &camera, at, 0.01), Some(end));
+        let new = studio.split(end).unwrap();
+        assert_eq!(studio.handles().len(), 12);
+        assert!(studio.handles()[new].position.distance(middle) < 1e-3);
+        for (name, old) in ["arm_left.2", "arm_left.4", "arm_right.4"].iter().zip(old) {
+            assert!(place(&studio, name).distance(old) < 1e-3, "{name}");
+        }
+        studio.undo();
+        assert_eq!(studio.handles().len(), 10);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn a_joint_goes_from_both_arms_and_the_rest_stays() {

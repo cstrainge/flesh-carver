@@ -38,6 +38,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   and whips, like a tail or a tentacle.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
   comes along, unless you turn that off. Click a joint to set its thickness.
+  The limb of a selected joint has a small dot halfway along each bone. Click or drag one
+  for another joint there.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
 - **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on
