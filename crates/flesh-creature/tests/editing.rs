@@ -937,7 +937,7 @@ fn a_limb_closes_up_around_a_joint_and_keeps_what_is_on_it() {
         assert_eq!(beast.text(), TENTACLE);
     }
     let change = beast.dissolve("arm.2").unwrap();
-    beast.release().unwrap();
+    beast.release();
     assert_eq!(change.name("arm.3").as_deref(), Some("arm.2"));
     assert_eq!(change.name("arm.1").as_deref(), Some("arm.1"));
     assert_eq!(change.name("body.1").as_deref(), Some("body.1"));
@@ -950,7 +950,7 @@ fn a_limb_closes_up_around_a_joint_and_keeps_what_is_on_it() {
     }
     assert_eq!(&*string(&beast, "pull").unwrap().from, "arm.2");
     assert!(beast.text().contains("muscle = [0, 1.2]"));
-    beast.undo().unwrap();
+    beast.undo();
     assert_eq!(beast.text(), TENTACLE);
 }
 

@@ -1093,17 +1093,17 @@ impl App {
         match self.target_of_delete() {
             None => self.say("Point at a joint, plate, string or scar to delete it."),
             // The limb closes up. Cut takes off all that is beyond too.
-            Some(Target::Joint(handle)) => match self.studio.dissolve(handle) {
-                Ok(false) => self.say(
-                    "This joint has to stay. The body starts there, or it comes from another \
-                     creature.",
-                ),
-                dissolved => {
-                    self.report(dissolved.map(|_| ()));
+            Some(Target::Joint(handle)) => {
+                if self.studio.dissolve(handle) {
                     self.hovered = None;
                     self.changed = true;
+                } else {
+                    self.say(
+                        "This joint has to stay. The body starts there, or it comes from another \
+                         creature.",
+                    );
                 }
-            },
+            }
             Some(target) => self.remove(target),
         }
     }

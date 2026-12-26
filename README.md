@@ -15,7 +15,7 @@ Pick **New monster** to get a ball of clay to pull limbs out of. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
 `.flesh` file on the window.
 
-![A monster with a flexed arm and a bone plate, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
+![A monster with bone plates and unsaved changes, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
 
 Pick a tool from the bar, then drag on the creature. The same tools work on every
 creature, and any part of it will do: you do not have to hit a joint.
