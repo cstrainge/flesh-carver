@@ -48,7 +48,7 @@ mod twins;
 mod unwrap;
 
 pub use bake::{Texture, bake};
-pub use bends::Bend;
+pub use bends::{Bend, Moves};
 pub use cage::{Density, Mesh, MeshError, mesh};
 pub use fbx::write_fbx;
 pub use model::{Joint, Kind, Model, Piece, Role, Shape};

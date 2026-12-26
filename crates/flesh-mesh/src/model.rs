@@ -6,7 +6,7 @@ use rayon::prelude::*;
 
 use crate::{
     Bend, Density, Mesh, MeshError, Surface,
-    bends::bends,
+    bends::{bends, plate_shares},
     bits::{ball, teeth},
     mesh,
     pack::pack,
@@ -150,12 +150,15 @@ impl Model {
             versions: skin,
         }];
         let mut notices = Vec::new();
+        let stiff = armature.without_strings();
         let plates = field.plates().par_iter().enumerate().map(|(i, plate)| {
             let home = armature.plates().iter().find(|p| p.name == plate.name);
             let joint = home.map_or(0, |plate| skeleton.mover(armature, &plate.home));
+            let (places, joints) = (&skeleton.places, &skeleton.joints);
+            let shares = plate_shares(&stiff, places, joints, joint, &plate.name);
             (
                 plate,
-                versions(Surface::plate(field, i), density, |_| vec![(joint, 1.0)]),
+                versions(Surface::plate(field, i), density, |_| shares.clone()),
             )
         });
         for (plate, versions) in plates.collect::<Vec<_>>() {
@@ -207,13 +210,7 @@ impl Model {
         Ok(Self {
             name: name.to_owned(),
             blink: blink.collect(),
-            bends: bends(
-                armature,
-                field,
-                &skeleton.joints,
-                &skeleton.places,
-                &pieces[0].versions,
-            ),
+            bends: bends(armature, field, &skeleton.joints, &skeleton.places, &pieces),
             joints: skeleton.joints,
             pieces,
             notices,

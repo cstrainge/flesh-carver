@@ -6,7 +6,7 @@ use fbxcel::{
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
-use crate::{Bend, Kind, Model, Piece, Shape, bake::file};
+use crate::{Kind, Model, Moves, Shape, bake::file};
 
 /// FBX files are in centimeters.
 const SCALE: f32 = 100.0;
@@ -47,7 +47,7 @@ struct Scene<W: Write + Seek> {
     links: Vec<(i64, i64)>,
     /// Which object drives which property of another.
     drives: Vec<(i64, i64, &'static str)>,
-    /// The strength of each bend, for every version of the skin.
+    /// The strength of each bend, for every version of the pieces that it shapes.
     channels: Vec<Vec<i64>>,
 }
 
@@ -133,8 +133,9 @@ impl<W: Write + Seek> Scene<W> {
         }
         let joints = self.skeleton(model)?;
         let mut meshes = Vec::new();
-        for piece in &model.pieces {
-            meshes.extend(self.piece(model, piece, &joints, materials[piece.kind as usize])?);
+        self.channels = vec![Vec::new(); model.bends.len()];
+        for (index, piece) in model.pieces.iter().enumerate() {
+            meshes.extend(self.piece(model, index, &joints, materials[piece.kind as usize])?);
         }
         self.bind_pose(model, &joints, &meshes)?;
         if clip_length(model) > 0 {
@@ -197,10 +198,15 @@ impl<W: Write + Seek> Scene<W> {
         let shapes: usize = versions.sum();
         let clusters = shapes * model.joints.len();
         let skins = model.pieces.first().map_or(0, |skin| skin.versions.len());
-        let targets = skins * model.bends.len();
+        let targets = model
+            .bends
+            .iter()
+            .map(|bend| skins * (1 + bend.plates.len()));
+        let targets = targets.sum::<usize>();
         let bending = bending_joints(model).len();
         let clips = usize::from(clip_length(model) > 0);
-        let blends = skins * usize::from(targets > 0);
+        let with_shapes = |i: &usize| shapes_of(model, *i).next().is_some();
+        let blends = skins * (0..model.pieces.len()).filter(with_shapes).count();
         let pictures = used_kinds(model).map(|kind| match kind {
             Kind::Skin | Kind::Plate => 2,
             Kind::Eye | Kind::Tooth => 1,
@@ -341,10 +347,11 @@ impl<W: Write + Seek> Scene<W> {
     fn piece(
         &mut self,
         model: &Model,
-        piece: &Piece,
+        index: usize,
         joints: &[i64],
         material: i64,
     ) -> Result<Vec<i64>, Error> {
+        let piece = &model.pieces[index];
         let attribute = self.object("NodeAttribute", &piece.name, ["NodeAttribute", "LodGroup"])?;
         self.node("TypeFlags", &[Text("LodGroup")])?;
         self.close()?;
@@ -368,17 +375,14 @@ impl<W: Write + Seek> Scene<W> {
                 (material, mesh),
                 (skin, geometry),
             ]);
-            if piece.kind == Kind::Skin && !model.bends.is_empty() {
+            if shapes_of(model, index).next().is_some() {
                 let shapes = self.object("Deformer", &name, ["Deformer", "BlendShape"])?;
                 self.node("Version", &[Int(100)])?;
                 self.close()?;
                 self.links.push((shapes, geometry));
-                for (which, bend) in model.bends.iter().enumerate() {
-                    let channel = self.bend(bend, i)?;
+                for (which, name, versions) in shapes_of(model, index) {
+                    let channel = self.bend(name, &versions[i])?;
                     self.links.push((channel, shapes));
-                    if self.channels.len() <= which {
-                        self.channels.push(Vec::new());
-                    }
                     self.channels[which].push(channel);
                 }
             }
@@ -456,19 +460,18 @@ impl<W: Write + Seek> Scene<W> {
         Ok(id)
     }
 
-    /// A shape that is added to one version of the skin, with its strength.
-    fn bend(&mut self, bend: &Bend, version: usize) -> Result<i64, Error> {
-        let moves = &bend.moves[version];
+    /// A shape that is added to one version of a piece, with its strength.
+    fn bend(&mut self, name: &str, moves: &Moves) -> Result<i64, Error> {
         let ways: Vec<Vec3> = moves.iter().map(|(_, way, _)| *way).collect();
         let normals: Vec<Vec3> = moves.iter().map(|(_, _, normal)| *normal).collect();
-        let shape = self.object("Geometry", &bend.name, ["Geometry", "Shape"])?;
+        let shape = self.object("Geometry", name, ["Geometry", "Shape"])?;
         self.node("Version", &[Int(100)])?;
         let points = moves.iter().map(|(i, ..)| *i as i32).collect();
         self.node("Indexes", &[Ints(points)])?;
         self.node("Vertices", &[Doubles(numbers(&ways, SCALE))])?;
         self.node("Normals", &[Doubles(numbers(&normals, 1.0))])?;
         self.close()?;
-        let channel = self.object("Deformer", &bend.name, ["SubDeformer", "BlendShapeChannel"])?;
+        let channel = self.object("Deformer", name, ["SubDeformer", "BlendShapeChannel"])?;
         self.node("Version", &[Int(100)])?;
         self.node("DeformPercent", &[Double(0.0)])?;
         self.node("FullWeights", &[Doubles(vec![100.0])])?;
@@ -646,6 +649,19 @@ fn euler(turn: Quat, last: Option<Vec3>) -> Vec3 {
 fn used_kinds(model: &Model) -> impl Iterator<Item = Kind> {
     let all = [Kind::Skin, Kind::Plate, Kind::Eye, Kind::Tooth].into_iter();
     all.filter(|kind| model.pieces.iter().any(|piece| piece.kind == *kind))
+}
+
+/// The shapes of a piece: which bend each belongs to, its name, and what it does with every
+/// version.
+fn shapes_of(model: &Model, piece: usize) -> impl Iterator<Item = (usize, &str, &[Moves])> {
+    let bends = model.bends.iter().enumerate();
+    bends.filter_map(move |(which, bend)| {
+        let versions = match piece {
+            0 => &bend.moves,
+            _ => &bend.plates.iter().find(|(plate, _)| *plate == piece)?.1,
+        };
+        Some((which, bend.name.as_str(), versions.as_slice()))
+    })
 }
 
 /// How many moves the clip shows, one each second.

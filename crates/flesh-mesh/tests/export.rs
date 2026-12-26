@@ -536,3 +536,50 @@ fn eyes_have_lids_that_shut() {
         assert!(gap(&shut) < 0.12, "{}", gap(&shut));
     }
 }
+
+#[test]
+fn a_kneecap_turns_halfway_and_stays_stiff() {
+    let joint = |y, z, radius| Joint::new(Vec3::new(0.0, y, z), radius, 0.03);
+    let mut leg = Armature::new("hip", joint(0.8, 0.0, 0.08));
+    let knee = leg.grow(
+        Armature::ROOT,
+        "knee",
+        joint(0.4, 0.02, 0.055),
+        Bone::default(),
+    );
+    leg.grow(knee, "ankle", joint(0.0, 0.0, 0.04), Bone::default());
+    let flesh = leg.compile().unwrap();
+    let ring = (0..24).map(|i| {
+        let (sin, cos) = (i as f32 * std::f32::consts::TAU / 24.0).sin_cos();
+        Surface::skin(&flesh).settle(Vec3::new(0.04 * cos, 0.4 + 0.05 * sin, 0.09))
+    });
+    let ring: Vec<Vec3> = ring.collect();
+    leg.add_plate(Plate::drawn("kneecap", &flesh, &ring).unwrap());
+    let rest = leg.compile().unwrap();
+    let model = Model::new("leg", &leg, &rest).unwrap();
+    let piece = model.pieces.iter().position(|p| p.name == "kneecap");
+    let piece = piece.unwrap();
+    let bend = model.bends.iter().find(|bend| bend.name == "knee_bend");
+    let bend = bend.unwrap();
+    let shape = &model.pieces[piece].versions[0];
+    let share = |i: usize| -> f32 {
+        let along = shape.weights[i].iter().filter(|(j, _)| *j >= bend.joint);
+        along.map(|(_, share)| share).sum()
+    };
+    assert!((0.35..0.65).contains(&share(0)), "{}", share(0));
+
+    let mut pose = flesh_kernel::Pose::default();
+    pose.bend(knee, bend.turn);
+    let posed = leg.compile_posed(&pose).unwrap();
+    let (_, versions) = bend.plates.iter().find(|(i, _)| *i == piece).unwrap();
+    let mut points = shape.mesh.points.clone();
+    for (i, way, _) in &versions[0] {
+        points[*i as usize] += *way;
+    }
+    let pivot = model.joints[bend.joint].position;
+    for (i, p) in points.iter().enumerate() {
+        let p = p.lerp(pivot + bend.turn * (*p - pivot), share(i));
+        let before = rest.plate_distance(0, shape.mesh.points[i]);
+        assert!((posed.plate_distance(0, p) - before).abs() < 1e-3);
+    }
+}

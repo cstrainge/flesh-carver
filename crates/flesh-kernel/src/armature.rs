@@ -1498,6 +1498,15 @@ impl Armature {
         self.plates.iter_mut().find(|plate| &*plate.name == name)
     }
 
+    /// The same creature with no strings on its plates, which go only where bones take them.
+    pub fn without_strings(&self) -> Self {
+        Self {
+            ties: Vec::new(),
+            beats: Vec::new(),
+            ..self.clone()
+        }
+    }
+
     /// Takes a plate out, with its strings. Returns false if there is none by that name.
     pub fn remove_plate(&mut self, name: &str) -> bool {
         let before = self.plates.len();

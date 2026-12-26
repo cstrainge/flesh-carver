@@ -1,7 +1,7 @@
 use flesh_kernel::{Armature, Field, JointId, Pose, Quat, Vec3};
 use rayon::prelude::*;
 
-use crate::{Joint, Shape, Surface};
+use crate::{Joint, Kind, Piece, Shape, Surface};
 
 /// How far a joint is bent for its shape, in radians.
 const BENT: f32 = std::f32::consts::FRAC_PI_2;
@@ -29,10 +29,15 @@ pub struct Bend {
     pub joint: usize,
     /// How it is turned where the whole shape counts, from rest.
     pub turn: Quat,
-    /// For each version of the skin, the points that move and how they and their normals
-    /// change.
-    pub moves: Vec<Vec<(u32, Vec3, Vec3)>>,
+    /// For each version of the skin.
+    pub moves: Vec<Moves>,
+    /// The same for plates that do not simply go along with the skeleton, by their place
+    /// among the pieces of the model.
+    pub plates: Vec<(usize, Vec<Moves>)>,
 }
+
+/// The points that a shape moves, and how they and their normals change.
+pub type Moves = Vec<(u32, Vec3, Vec3)>;
 
 /// The shapes of every joint that folds. `ids` tells the armature's joints from the
 /// model's.
@@ -41,8 +46,9 @@ pub(crate) fn bends(
     rest: &Field,
     joints: &[Joint],
     ids: &[(JointId, usize)],
-    skin: &[Shape],
+    pieces: &[Piece],
 ) -> Vec<Bend> {
+    let skin = &pieces[0].versions;
     let near: Vec<_> = skin.iter().map(|shape| shape.mesh.neighbors()).collect();
     let folding = ids.iter().filter(|(id, _)| armature.folds(*id));
     let turns = folding.flat_map(|(id, joint)| {
@@ -58,6 +64,7 @@ pub(crate) fn bends(
         let posed = armature.compile_posed(&pose).ok()?;
         let bent = Bent {
             rest: Surface::skin(rest),
+            fields: [rest, &posed],
             pivot: joints[joint].position,
             turn,
             posed: Surface::skin(&posed),
@@ -68,13 +75,17 @@ pub(crate) fn bends(
         };
         let moves = skin.iter().zip(&near);
         let moves: Vec<_> = moves.map(|(shape, near)| bent.moves(shape, near)).collect();
+        let plates = pieces.iter().enumerate();
+        let plates = plates.filter_map(|(i, piece)| Some((i, bent.plate(piece)?)));
+        let plates: Vec<_> = plates.collect();
         let most = moves[0].iter().map(|(_, way, _)| way.length());
         let most = most.fold(0.0, f32::max);
-        (most > SEEN * bent.thick).then(|| Bend {
+        (most > SEEN * bent.thick || !plates.is_empty()).then(|| Bend {
             name: format!("{}_{name}", joints[joint].name),
             joint,
             turn,
             moves,
+            plates,
         })
     });
     bends.collect()
@@ -118,6 +129,8 @@ fn turns(joints: &[Joint], joint: usize) -> impl Iterator<Item = (&'static str, 
 struct Bent<'a> {
     /// The skin as it is before.
     rest: Surface<'a>,
+    /// The creature before and after.
+    fields: [&'a Field; 2],
     pivot: Vec3,
     turn: Quat,
     posed: Surface<'a>,
@@ -145,16 +158,55 @@ impl Bent<'_> {
         None
     }
 
-    fn moves(&self, shape: &Shape, near: &[Vec<u32>]) -> Vec<(u32, Vec3, Vec3)> {
+    /// How much of the turn each point of a shape gets from its joints.
+    fn shares(&self, shape: &Shape) -> Vec<f32> {
+        let shares = shape.weights.iter().map(|weights| {
+            let along = weights.iter().filter(|(joint, _)| self.moved[*joint]);
+            along.map(|(_, share)| share).sum()
+        });
+        shares.collect()
+    }
+
+    /// What the skeleton does with what it gives a share of the turn, as a matrix.
+    fn linear(&self, share: f32) -> glam::Mat3 {
+        glam::Mat3::from_quat(self.turn) * share
+            + glam::Mat3::from_diagonal(Vec3::splat(1.0 - share))
+    }
+
+    /// How a plate stays stiff and goes where it belongs, if the skeleton alone gets that
+    /// wrong.
+    fn plate(&self, piece: &Piece) -> Option<Vec<Moves>> {
+        if piece.kind != Kind::Plate {
+            return None;
+        }
+        let [rest, posed] = self.fields.map(|field| {
+            let mut plates = field.plates().iter();
+            plates.find(|plate| *plate.name == *piece.name)
+        });
+        let (rest, posed) = (rest?, posed?);
+        let turn = posed.turn * rest.turn.inverse();
+        let mut most: f32 = 0.0;
+        let versions = piece.versions.iter().map(|shape| {
+            let points = shape.mesh.points.iter().zip(self.shares(shape));
+            let points = points.zip(&shape.normals).enumerate();
+            let moves = points.map(|(i, ((p, share), normal))| {
+                let linear = self.linear(share);
+                let there = posed.origin + turn * (*p - rest.origin);
+                let away = there - (self.pivot + linear * (*p - self.pivot));
+                most = most.max(away.length());
+                let own = Quat::IDENTITY.slerp(self.turn, share);
+                let normal = own.inverse() * turn * *normal - *normal;
+                (i as u32, linear.inverse() * away, normal)
+            });
+            moves.collect()
+        });
+        let versions: Vec<Moves> = versions.collect();
+        (most > SEEN * self.thick).then_some(versions)
+    }
+
+    fn moves(&self, shape: &Shape, near: &[Vec<u32>]) -> Moves {
         let points = &shape.mesh.points;
-        let shares: Vec<f32> = shape
-            .weights
-            .iter()
-            .map(|weights| {
-                let along = weights.iter().filter(|(joint, _)| self.moved[*joint]);
-                along.map(|(_, share)| share).sum()
-            })
-            .collect();
+        let shares = self.shares(shape);
         let bent = |i: usize| {
             let turned = self.pivot + self.turn * (points[i] - self.pivot);
             points[i].lerp(turned, shares[i])
@@ -193,10 +245,7 @@ impl Bent<'_> {
             }
             // The skeleton will turn it, so that is taken back first.
             let away = turn(i) * shape.normals[i] * heights[i];
-            let share = shares[i];
-            let linear = glam::Mat3::from_quat(self.turn) * share
-                + glam::Mat3::from_diagonal(Vec3::splat(1.0 - share));
-            let way = linear.inverse() * away;
+            let way = self.linear(shares[i]).inverse() * away;
             let there = bent(i) + away;
             let normal = match found[i] {
                 Some(_) => self.posed.gradient(there).normalize_or(Vec3::Y),
@@ -207,4 +256,50 @@ impl Bent<'_> {
         });
         moves.collect()
     }
+}
+
+/// The joints that move a plate, with their shares. One that reaches over a joint turns only
+/// part of the way when that bends, which is measured here.
+pub(crate) fn plate_shares(
+    armature: &Armature,
+    ids: &[(JointId, usize)],
+    joints: &[Joint],
+    mover: usize,
+    name: &str,
+) -> Vec<(usize, f32)> {
+    let turn_of = |field: &Field| {
+        let mut plates = field.plates().iter();
+        plates.find(|plate| *plate.name == *name).map(|p| p.turn)
+    };
+    let rest = armature.compile().ok().and_then(|field| turn_of(&field));
+    let share = |joint: usize| -> Option<f32> {
+        let (id, _) = ids.iter().find(|(_, place)| *place == joint)?;
+        if !armature.folds(*id) {
+            return None;
+        }
+        let (_, turn) = turns(joints, joint).next()?;
+        let mut pose = Pose::default();
+        pose.bend(*id, turn);
+        let turn = armature.settled(&pose).rotation(*id);
+        let posed = turn_of(&armature.compile_posed(&pose).ok()?)?;
+        let axis = turn.to_scaled_axis();
+        let own = (posed * rest?.inverse()).to_scaled_axis();
+        Some((own.dot(axis) / axis.length_squared().max(1e-9)).clamp(0.0, 1.0))
+    };
+    let mut shares = Vec::new();
+    let mut left = 1.0;
+    if let (Some(parent), Some(share)) = (joints[mover].parent, share(mover)) {
+        shares.push((parent, 1.0 - share));
+        left = share;
+    }
+    let children = (0..joints.len()).filter(|i| joints[*i].parent == Some(mover));
+    for (child, share) in children.filter_map(|child| Some((child, share(child)?))) {
+        shares.push((child, share.min(left)));
+        left -= share.min(left);
+    }
+    shares.push((mover, left));
+    shares.retain(|(_, share)| *share > 0.01);
+    let sum: f32 = shares.iter().map(|(_, share)| share).sum();
+    shares.iter_mut().for_each(|(_, share)| *share /= sum);
+    shares
 }
