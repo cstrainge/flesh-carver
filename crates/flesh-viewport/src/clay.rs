@@ -1,4 +1,4 @@
-use flesh_kernel::{Coat, PAGE, TaperedCapsule};
+use flesh_kernel::{Coat, Field, PAGE, TaperedCapsule};
 use half::f16;
 
 /// Words of the head, of a bone, of a cell and of a page. The same as in `field.wgsl`.
@@ -44,8 +44,8 @@ impl ClayBuffer {
     }
 
     /// Copies what has changed. The buffer may be another one afterwards.
-    pub fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, coat: Option<&Coat>) {
-        let Some(coat) = coat else {
+    pub fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, flesh: &Field) {
+        let Some(coat) = flesh.coat() else {
             queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&[0u32; HEAD]));
             return;
         };
@@ -94,6 +94,7 @@ impl ClayBuffer {
         head[7] = clay.voxel().to_bits();
         head[8..11].copy_from_slice(&low.to_array().map(f32::to_bits));
         head[12..15].copy_from_slice(&size.map(|n| n as u32));
+        head[15] = coat.rises(flesh).others.to_bits();
         write(0, &head);
         write(HEAD, &bones);
         if is_new || self.clock != clay.clock() {

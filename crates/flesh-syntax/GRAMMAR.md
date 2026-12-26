@@ -232,6 +232,66 @@ place where a limb leaves the body. Everywhere else it only touches. `fuse fuse1
 too. A limb can be fused with itself, and cutting off either of the two takes the `fuse`
 away.
 
+## Skin between limbs
+
+A `tarp` with two sides is thin skin that hangs between two limbs, like that of a fin or a
+bat's wing. The viewport writes one for each gap between the bones of a hand or fin, which
+are `bone`s like any others.
+
+1. `from` and `to` are its two sides. Each is a pair of places on one limb, such as
+   `[ray1.points[0], ray1.points[1.8]]`, and follows that limb from the first to the second.
+2. `thickness` is half of how thick it is at the start, in meters.
+3. `hollow` is how far its free edge is scooped out between the limbs, from 0 to 1.
+4. Skin ends where a limb was cut, and goes when nothing is left of one of its sides.
+
+A `tarp` without `from` cannot be drawn yet.
+
+## Heads
+
+A `head` puts one smooth skin over a straight limb, such as a `bone` with two points. The
+nose is at the limb's end, and the neck melts into the back.
+
+```
+bone snout {
+  parent = neck.points[1]
+  points = [(0, 0, 0), (0, -0.02, 0.25)]
+  radius = 0.02
+}
+head face { parent = snout.points[1] }
+```
+
+1. `parent` is the end of the limb that it covers. Its length sets the size of the head.
+2. `shape` is the animal that it starts from. So far there is only `deer`.
+3. `up` is which way the top of the head faces at rest, `(0, 1, 0)` unless it says so.
+4. `softness` is how broadly the neck melts into it, relative to the length of the head.
+   It is 0.12 unless it says so.
+5. `pulls` is what the Shape tool did to it: 60 numbers, 10 rows from the back of the head
+   to the nose with 6 each from the top to the bottom. 0 leaves the skin where it was, and
+   0.1 puts it about a tenth further out. They go from -0.9 to 0.9.
+
+## Eyes
+
+An `eye` opens in the skin, which flows into its lids. It stays on the skin when that
+changes shape.
+
+```
+eye eye1_left {
+  parent = snout.points[0.4]
+  toward = (0.9, 0, 0.4)
+  size = 0.02
+  open = 0.8
+  tilt = 0.2
+  pupil = slit
+}
+```
+
+1. `parent` is a place on a limb, and `toward` is which way the eye is from there. It is in
+   the bone's own frame, like a plate's `outline`: side, along, front.
+2. `size` is the radius of the ball in meters.
+3. `open` goes from 0 for shut to 1 for wide open. It is 0.75 unless it says so.
+4. `tilt` turns the front corner down, in radians, which looks angry. Below 0 looks sad.
+5. `pupil` is `round`, `slit` or `bar`.
+
 ## Fat
 
 `layer fat { amount = 0.4 }` sets how plump the whole creature is, from -1 for skin and

@@ -323,3 +323,29 @@ fn fat_is_for_the_whole_creature_and_can_react() {
     assert!(creature.set_slider("hunger", 1.0));
     assert_eq!(fat(&creature.build()), -1.0);
 }
+
+#[test]
+fn a_head_covers_the_end_of_a_limb() {
+    let creature = |head: &str| {
+        let neck = stick("neck", "");
+        let snout = "bone snout {\n parent = neck.points[1]\n points = [(0, 0, 0), (0, 0, 0.3)]\n radius = 0.02\n }";
+        build(
+            &format!("creature a {{ anatomy {{ {neck} {snout}\n {head}\n }} }}"),
+            "a",
+        )
+    };
+    let body = creature("head face { parent = snout.points[1] }");
+    assert_eq!(messages(&body), [""; 0]);
+    let armature = body.armature.unwrap();
+    assert_eq!(&*armature.heads()[0].home, "snout.1");
+    let field = armature.compile().unwrap();
+    // The cheeks are much wider than the bone.
+    assert!(field.distance(Vec3::new(0.05, 1.0, 0.1)).value < 0.0);
+
+    let body = creature("head face { parent = tail.points[1] }");
+    let message = "`face` cannot find its parent `tail.points[1]`, so it is not drawn";
+    assert_eq!(messages(&body), [message]);
+    let body = creature("head face {\n parent = snout.points[1]\n shape = 3\n }");
+    let message = "`face` needs `deer` for its `shape`, so it is not drawn";
+    assert_eq!(messages(&body), [message]);
+}

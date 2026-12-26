@@ -82,6 +82,28 @@ struct Plate {
     rise: f32,
 }
 
+// A piece of the thin skin between two bones.
+struct Web {
+    // At the start and the free end on the first bone, then the same on the second.
+    a0: vec3f,
+    thick0: f32,
+    a1: vec3f,
+    thick1: f32,
+    b0: vec3f,
+    // How high its pleats stand at the start and at the free end.
+    pleat0: f32,
+    b1: vec3f,
+    pleat1: f32,
+    // Sphere around it all.
+    center: vec3f,
+    radius: f32,
+    // The segments that it melts into.
+    bones: vec4u,
+    hang: f32,
+    steep: f32,
+    softness: f32,
+}
+
 @group(0) @binding(0) var<storage, read> segments: array<Segment>;
 @group(0) @binding(2) var<storage, read> scar_chunks: array<ScarChunk>;
 // Position and width. Without scars there is one unused point, since buffers
@@ -92,6 +114,8 @@ struct Plate {
 // Without plates there is one unused corner and one unused plate.
 @group(0) @binding(6) var<storage, read> corners: array<vec4f>;
 
+// Without webs there is one that is infinitely far away.
+@group(0) @binding(7) var<storage, read> webs: array<Web>;
 // The sculpted clay, all in one: a head, the bones, and the grid. ClayBuffer in clay.rs
 // says what is where. Without clay there is only the head, and that is 0.
 @group(0) @binding(8) var<storage, read> clay_data: array<u32>;
@@ -148,9 +172,14 @@ fn cap_slope(index: u32, t: f32) -> f32 {
 }
 
 fn segment_distance(index: u32, p: vec3f) -> f32 {
+    return segment_within(index, p, segments[index].span);
+}
+
+// Distance to the piece of a segment between two places along the bone.
+fn segment_within(index: u32, p: vec3f, span: vec2f) -> f32 {
     let s = &segments[index];
     let q = in_frame(index, p);
-    let t = clamp((q.y + length(q.xz) * (*s).lean) * (*s).inv_length, (*s).span.x, (*s).span.y);
+    let t = clamp((q.y + length(q.xz) * (*s).lean) * (*s).inv_length, span.x, span.y);
     let from_bone = vec3f(q.x, q.y - t * (*s).length, q.z);
     let away = length(from_bone);
     let n = select(vec3f(0.0, 0.0, 1.0), from_bone / max(away, 1e-20), away > 0.0);
@@ -169,6 +198,76 @@ fn smooth_min(a: f32, b: f32, softness: f32, ball: f32) -> f32 {
     let reach = softness * sqrt((crook + 0.02 * softness) / max(crook + 0.5 * softness, 1e-20));
     let overlap = max(reach - abs(a - b), 0.0);
     return min(a, b) - overlap * overlap / (4.0 * max(reach, 1e-20));
+}
+
+// The most rounds of closing in on the nearest point of a web, as in web.rs.
+const WEB_ROUNDS = 5;
+const WEB_TURNS = 12.566370614;
+
+struct OnWeb {
+    at: vec3f,
+    // How the place moves toward the other bone and outward.
+    du: vec3f,
+    dv: vec3f,
+}
+
+fn on_web(index: u32, u: f32, v: f32) -> OnWeb {
+    let a0 = webs[index].a0;
+    let along = webs[index].a1 - a0;
+    let across = webs[index].b0 - a0;
+    let twist = webs[index].b1 - webs[index].b0 - along;
+    let hang = webs[index].hang;
+    let edge = 1.0 - hang * 4.0 * u * (1.0 - u);
+    let bend = -hang * 4.0 * (1.0 - 2.0 * u);
+    let w = v * edge;
+    let out = along + twist * u;
+    return OnWeb(a0 + across * u + out * w, across + twist * w + out * (v * bend), out * edge);
+}
+
+fn web_from(index: u32, p: vec3f, start: f32) -> f32 {
+    var u = start;
+    var v = 0.5;
+    for (var i = 0; i < WEB_ROUNDS; i++) {
+        let here = on_web(index, u, v);
+        let gap = p - here.at;
+        let uu = dot(here.du, here.du);
+        let uv = dot(here.du, here.dv);
+        let vv = dot(here.dv, here.dv);
+        let gu = dot(gap, here.du);
+        let gv = dot(gap, here.dv);
+        let area = max(uu * vv - uv * uv, 1e-6 * uu * vv + 1e-20);
+        let first = clamp(u + (gu * vv - gv * uv) / area, 0.0, 1.0);
+        let next = clamp(v + (gv - uv * (first - u)) / max(vv, 1e-20), 0.0, 1.0);
+        u = clamp(u + (gu - uv * (next - v)) / max(uu, 1e-20), 0.0, 1.0);
+        v = next;
+    }
+    let here = on_web(index, u, v);
+    let wave = mix(webs[index].pleat0, webs[index].pleat1, v) * sin(WEB_TURNS * u);
+    let normal = cross(here.du, here.dv);
+    let raised = normal * (wave / max(length(normal), 1e-20));
+    return length(p - here.at - raised) / webs[index].steep - mix(webs[index].thick0, webs[index].thick1, v);
+}
+
+// Distance to a web, melted into the bones it hangs on.
+fn web_distance(index: u32, p: vec3f) -> f32 {
+    var thin = 0.0;
+    if webs[index].hang > 0.0 {
+        thin = min(web_from(index, p, 0.2), web_from(index, p, 0.8));
+    } else {
+        thin = web_from(index, p, 0.5);
+    }
+    let whole = vec2f(0.0, 1.0);
+    let bones = webs[index].bones;
+    var bone = min(segment_within(bones.x, p, whole), segment_within(bones.y, p, whole));
+    if bones.z != bones.x {
+        bone = min(bone, segment_within(bones.z, p, whole));
+    }
+    if bones.w != bones.y && bones.w != bones.z {
+        bone = min(bone, segment_within(bones.w, p, whole));
+    }
+    let softness = webs[index].softness;
+    let near = max(softness - abs(thin - bone), 0.0);
+    return min(thin, bone) - near * near / (4.0 * softness);
 }
 
 fn in_plate(index: u32, p: vec3f) -> vec3f {
@@ -280,6 +379,7 @@ const CLAY_VOXEL = 7u;
 const CLAY_LOW = 8u;
 const CLAY_STRETCH = 11u;
 const CLAY_SIZE = 12u;
+const CLAY_OTHERS = 15u;
 const CLAY_HEAD = 16u;
 // The words of one bone, of one cell and of one page.
 const BONE_WORDS = 32u;
@@ -531,6 +631,181 @@ fn clay_measured() {
     clay_spread = vec2f(1.0);
 }
 
+// How many heads there are, then HEAD_SIZE numbers for each, and then their maps, as
+// `head_buffer` in renderer.rs lays them out.
+@group(0) @binding(9) var<storage, read> head_data: array<f32>;
+// The numbers for each eye, and what the lids look like. See `eye.rs` in the kernel.
+const EYE_SIZE = 16u;
+const EYE_LIDS = 1.13;
+const EYE_SOCKET = 0.55;
+const EYE_CORNER = 0.95;
+const EYE_UPPER = 0.8;
+const EYE_LOWER = 0.55;
+const EYE_RIM = 0.09;
+const EYE_REACH = 1.6;
+const EYE_SLOPE = 1.35;
+const HEAD_SIZE = 20u;
+// The same as in head.rs.
+const HEAD_ROWS = 64u;
+const HEAD_SPOKES = 33u;
+const HEAD_BLUNT = 2.4;
+const HEAD_CORE = vec2f(0.2, 0.8);
+
+fn head_vector(at: u32) -> vec3f {
+    return vec3f(head_data[at], head_data[at + 1u], head_data[at + 2u]);
+}
+
+fn curve_weights(t: f32) -> vec4f {
+    let s = 1.0 - t;
+    return vec4f(
+        s * s * s,
+        3.0 * t * t * t - 6.0 * t * t + 4.0,
+        3.0 * s * s * s - 6.0 * s * s + 4.0,
+        t * t * t,
+    ) / 6.0;
+}
+
+// How far the skin of a head is from the line through it.
+fn head_radius(map: u32, along: f32, around: f32) -> f32 {
+    let row = clamp(along, 0.0, 1.0) * f32(HEAD_ROWS - 1u);
+    let spoke = clamp(around, 0.0, 1.0) * f32(HEAD_SPOKES - 1u);
+    let first_row = min(u32(row), HEAD_ROWS - 2u);
+    let first_spoke = min(u32(spoke), HEAD_SPOKES - 2u);
+    let across = curve_weights(row - f32(first_row));
+    let down = curve_weights(spoke - f32(first_spoke));
+    // What goes over the top or under the bottom comes back on the other side.
+    let before = select(first_spoke - 1u, 1u, first_spoke == 0u);
+    let after = select(first_spoke + 2u, HEAD_SPOKES - 2u, first_spoke + 2u == HEAD_SPOKES);
+    var radius = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let start = map + clamp(first_row + i, 1u, HEAD_ROWS) * HEAD_SPOKES - HEAD_SPOKES;
+        let four = vec4f(
+            head_data[start + before],
+            head_data[start + first_spoke],
+            head_data[start + first_spoke + 1u],
+            head_data[start + after],
+        );
+        radius += across[i] * dot(down, four);
+    }
+    return radius;
+}
+
+// Distance to the skin of a head of length 1, from a place in its own frame.
+fn head_height(map: u32, ends: vec2f, q: vec3f) -> f32 {
+    let away = length(q.xy);
+    // Straight ahead of the nose there is no angle.
+    let around = atan2(abs(q.x), select(q.y, 1.0, away == 0.0)) / 3.14159265;
+    let radius = head_radius(map, q.z, around);
+    let end = select(ends.y, ends.x, q.z < 0.5);
+    let past = (end - min(q.z, 1.0 - q.z)) / end;
+    if past <= 0.0 {
+        return away - radius;
+    }
+    let share = away / radius;
+    let deep = pow(pow(share, HEAD_BLUNT) + pow(past, HEAD_BLUNT), 1.0 / HEAD_BLUNT) - 1.0;
+    let sideways = share * share;
+    let ahead = past * past;
+    return deep * (sideways * radius + ahead * end) / (sideways + ahead);
+}
+
+// See `PosedEye` in the kernel.
+struct Eye {
+    center: vec3f,
+    size: f32,
+    turn: mat3x3f,
+    open: f32,
+    pupil: f32,
+}
+
+fn eye_at(i: u32) -> Eye {
+    let at = u32(head_data[2]) + i * EYE_SIZE;
+    return Eye(
+        head_vector(at),
+        head_data[at + 3u],
+        mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u)),
+        head_data[at + 13u],
+        head_data[at + 14u],
+    );
+}
+
+// Distance to the opening between the lids, relative to the size of the eye.
+fn eye_slot(open: f32, q: vec3f, away: f32) -> f32 {
+    let across = min(abs(q.x / EYE_CORNER), 1.5);
+    let lid = select(EYE_LOWER, EYE_UPPER, q.y > 0.0);
+    let steep = 2.0 * open * lid * across / EYE_CORNER;
+    let arch = open * (1.0 - across * across);
+    let gap = (abs(q.y) - lid * arch) / sqrt(1.0 + steep * steep) - 0.02;
+    return max(max(gap, 0.2 - q.z), away - EYE_REACH);
+}
+
+struct Eyed {
+    skin: f32,
+    // Distance to the nearest ball, and which one it is.
+    ball: f32,
+    index: u32,
+}
+
+fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
+    var eyed = Eyed(flesh, 1e6, 0u);
+    let count = u32(head_data[1]);
+    for (var i = 0u; i < count; i++) {
+        let at = u32(head_data[2]) + i * EYE_SIZE;
+        let size = head_data[at + 3u];
+        let away = distance(p, head_vector(at)) / size;
+        let ball = (away - 1.0) * size;
+        if ball < eyed.ball {
+            eyed.ball = ball;
+            eyed.index = i;
+        }
+        var skin = eyed.skin / size;
+        if away - EYE_REACH >= max(skin + EYE_SOCKET, EYE_RIM - skin) {
+            continue;
+        }
+        let eye = eye_at(i);
+        let q = (p - eye.center) * eye.turn / size;
+        let socket = away - EYE_LIDS;
+        let flows = max(EYE_SOCKET - abs(skin - socket), 0.0);
+        skin = min(skin, socket) - flows * flows / (4.0 * EYE_SOCKET);
+        let slot = eye_slot(eye.open, q, away);
+        let rim = max(EYE_RIM - abs(skin + slot), 0.0);
+        eyed.skin = (max(skin, -slot) + rim * rim / (4.0 * EYE_RIM)) * size;
+    }
+    return eyed;
+}
+
+struct Melted {
+    distance: f32,
+    slope: f32,
+}
+
+// Melts heads into the flesh.
+fn with_heads(p: vec3f, flesh: f32, slope: f32) -> Melted {
+    var melted = Melted(flesh, slope);
+    let count = u32(head_data[0]);
+    for (var i = 0u; i < count; i++) {
+        let at = 3u + i * HEAD_SIZE;
+        let size = head_data[at + 3u];
+        let softness = head_data[at + 13u];
+        let offset = p - head_vector(at);
+        let q = vec3f(
+            dot(offset, head_vector(at + 4u)),
+            dot(offset, head_vector(at + 7u)),
+            dot(offset, head_vector(at + 10u)),
+        );
+        let core = clamp(q.z, HEAD_CORE.x * size, HEAD_CORE.y * size);
+        // Further away than this it does not reach past the flesh.
+        if length(vec3f(q.xy, q.z - core)) - head_data[at + 15u] >= melted.distance + softness {
+            continue;
+        }
+        let ends = vec2f(head_data[at + 16u], head_data[at + 17u]);
+        let head = head_height(u32(head_data[at + 18u]), ends, q / size) * size;
+        let near = max(softness - abs(melted.distance - head), 0.0);
+        melted.distance = min(melted.distance, head) - near * near / (4.0 * softness);
+        melted.slope = max(melted.slope, head_data[at + 14u]);
+    }
+    return melted;
+}
+
 struct Flesh {
     distance: f32,
     // The two that the distance is the least of: the skin, and any plate.
@@ -563,6 +838,8 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     var contact_slope = 0.0;
     var horizon = 1e6;
     let count = arrayLength(&segments);
+    // Counted up here, because CPU Vulkan crashed when the loop below did that itself.
+    let web_count = arrayLength(&webs);
     var word = 0u;
     var bits = nearby[0];
     var past = MASK_WORDS * 32u;
@@ -638,12 +915,28 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
         }
         d = min(d, smooth_min(under, segment_distance(i, p), softness, ball));
     }
-    d = min(d, nearest_group) - relief - sqrt(sqrt(pressed));
+    d = min(d, nearest_group);
+    for (var i = 0u; i < web_count; i++) {
+        // Further away than this it does not reach past the flesh.
+        let away = (distance(p, webs[i].center) - webs[i].radius) / webs[i].steep;
+        if away < d + webs[i].softness {
+            d = min(d, web_distance(i, p));
+        }
+    }
+    let melted = with_heads(p, d, steepest);
+    d = melted.distance - relief - sqrt(sqrt(pressed));
+    steepest = melted.slope;
     height += sqrt(sqrt(contact_height));
     steepest += sqrt(sqrt(contact_slope));
     // A fold cannot matter before the bones are closer than it is high.
     var horizon_from_here = max(horizon + 1e-4, (d - height) / steepest);
     var layers = plated(p, d, steepest);
+    if head_data[1] > 0.0 {
+        let eyed = with_eyes(p, layers.skin);
+        layers.skin = eyed.skin;
+        layers.hard = min(layers.hard, eyed.ball);
+        layers.slope = max(layers.slope, EYE_SLOPE);
+    }
     if clay_data[CLAY_STATE] != 0u {
         let gap = layers.skin - min(clay_number(CLAY_REACH), clay_reach);
         // What is known about the clay at a place holds for at least a brick around it.

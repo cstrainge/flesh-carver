@@ -3,7 +3,8 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Field, Fold, Part, Plate, Side, Strap, Sway, TaperedCapsule, Tie,
+    Beat, CrossSection, Eye, Field, Fold, Head, Hook, Part, Plate, Side, Strap, Sway,
+    TaperedCapsule, Tie, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -12,6 +13,7 @@ use crate::{
     side::twin_name,
     strap::{Bend, RootSeat, StrapBed, bunching},
     tie::Place,
+    web::Stop,
 };
 
 /// A control point: a ball of clay that bones grow out of.
@@ -159,6 +161,9 @@ pub struct Armature {
     limbs: Vec<Limb>,
     plates: Vec<Plate>,
     straps: Vec<Strap>,
+    webs: Vec<Web>,
+    heads: Vec<Head>,
+    eyes: Vec<Eye>,
     pub(crate) ties: Vec<Tie>,
     pub(crate) beats: Vec<Beat>,
     fuses: Vec<[Arc<str>; 2]>,
@@ -276,6 +281,9 @@ impl Armature {
             limbs: Vec::new(),
             plates: Vec::new(),
             straps: Vec::new(),
+            webs: Vec::new(),
+            heads: Vec::new(),
+            eyes: Vec::new(),
             ties: Vec::new(),
             beats: Vec::new(),
             fuses: Vec::new(),
@@ -394,6 +402,7 @@ impl Armature {
             kept += usize::from(stays);
             places.push(stays.then_some(kept));
         }
+        let whole = (!self.webs.is_empty()).then(|| self.clone());
         let mut index = 0;
         self.limbs.retain_mut(|limb| {
             index += 1;
@@ -418,9 +427,19 @@ impl Armature {
         let mut plates = std::mem::take(&mut self.plates);
         plates.retain(|plate| self.find(&plate.home).is_some());
         self.plates = plates;
+        let mut heads = std::mem::take(&mut self.heads);
+        heads.retain(|head| self.find(&head.home).is_some());
+        self.heads = heads;
+        let mut eyes = std::mem::take(&mut self.eyes);
+        eyes.retain(|eye| self.find(&eye.home).is_some());
+        self.eyes = eyes;
         let mut straps = std::mem::take(&mut self.straps);
         straps.retain(|strap| strap.ends.iter().all(|end| self.find(&end.home).is_some()));
         self.straps = straps;
+        if let Some(whole) = whole {
+            let webs = whole.webs.iter();
+            self.webs = webs.filter_map(|web| web.kept(&whole, self)).collect();
+        }
         let mut fuses = std::mem::take(&mut self.fuses);
         fuses.retain(|pair| pair.iter().all(|limb| self.has_limb(limb)));
         self.fuses = fuses;
@@ -1213,6 +1232,45 @@ impl Armature {
                 });
             }
         }
+        for web in &self.webs {
+            let problem = if names.insert(&web.name) {
+                web.problem()
+            } else {
+                Some("name is used twice")
+            };
+            if let Some(problem) = problem {
+                return Err(ArmatureError {
+                    joint: web.name.to_string(),
+                    problem,
+                });
+            }
+        }
+        for head in &self.heads {
+            let problem = if names.insert(&head.name) {
+                head.problem()
+            } else {
+                Some("name is used twice")
+            };
+            if let Some(problem) = problem {
+                return Err(ArmatureError {
+                    joint: head.name.to_string(),
+                    problem,
+                });
+            }
+        }
+        for eye in &self.eyes {
+            let problem = if names.insert(&eye.name) {
+                eye.problem()
+            } else {
+                Some("name is used twice")
+            };
+            if let Some(problem) = problem {
+                return Err(ArmatureError {
+                    joint: eye.name.to_string(),
+                    problem,
+                });
+            }
+        }
         for plate in &self.plates {
             let problem = if names.insert(&plate.name) {
                 plate.problem()
@@ -1247,6 +1305,149 @@ impl Armature {
         let before = self.straps.len();
         self.straps.retain(|strap| &*strap.name != name);
         self.straps.len() < before
+    }
+
+    pub fn eyes(&self) -> &[Eye] {
+        &self.eyes
+    }
+
+    pub fn add_eye(&mut self, eye: Eye) {
+        self.eyes.push(eye);
+    }
+
+    pub fn eye_mut(&mut self, name: &str) -> Option<&mut Eye> {
+        self.eyes.iter_mut().find(|eye| &*eye.name == name)
+    }
+
+    /// Takes out an eye. Returns false if there is none by that name.
+    pub fn remove_eye(&mut self, name: &str) -> bool {
+        let before = self.eyes.len();
+        self.eyes.retain(|eye| &*eye.name != name);
+        self.eyes.len() < before
+    }
+
+    /// The heads, each on the bone that it covers.
+    pub fn heads(&self) -> &[Head] {
+        &self.heads
+    }
+
+    pub fn add_head(&mut self, head: Head) {
+        self.heads.push(head);
+    }
+
+    pub fn head_mut(&mut self, name: &str) -> Option<&mut Head> {
+        self.heads.iter_mut().find(|head| &*head.name == name)
+    }
+
+    /// Takes a head off its bone. Returns false if there is none by that name.
+    pub fn remove_head(&mut self, name: &str) -> bool {
+        let before = self.heads.len();
+        self.heads.retain(|head| &*head.name != name);
+        self.heads.len() < before
+    }
+
+    /// The thin skin between limbs.
+    pub fn webs(&self) -> &[Web] {
+        &self.webs
+    }
+
+    pub fn add_web(&mut self, web: Web) {
+        self.webs.push(web);
+    }
+
+    pub fn web_mut(&mut self, name: &str) -> Option<&mut Web> {
+        self.webs.iter_mut().find(|web| &*web.name == name)
+    }
+
+    /// Takes a web off. Returns false if there is none by that name.
+    pub fn remove_web(&mut self, name: &str) -> bool {
+        let before = self.webs.len();
+        self.webs.retain(|web| &*web.name != name);
+        self.webs.len() < before
+    }
+
+    /// The bones from one spot to another, and which piece of each the way takes.
+    fn way(&self, [from, to]: &[Hook; 2]) -> Option<Vec<(usize, [f32; 2])>> {
+        let (a, b) = (self.find(&from.home)?.0, self.find(&to.home)?.0);
+        let line = |from: usize| {
+            let line = std::iter::successors(Some(from), |joint| self.parent(*joint));
+            line.collect::<Vec<_>>()
+        };
+        let (up, down) = (line(a), line(b));
+        let mut way: Vec<(usize, [f32; 2])> = Vec::new();
+        if a == b {
+            way.push((a, [from.along, to.along]));
+        } else if down.contains(&a) {
+            way.push((a, [from.along, 1.0]));
+            let after = down.iter().rev().filter(|bone| !up.contains(bone));
+            way.extend(after.map(|bone| (*bone, [0.0, 1.0])));
+        } else {
+            let before = up.iter().filter(|bone| !down.contains(bone));
+            way.extend(before.map(|bone| (*bone, [1.0, 0.0])));
+            way[0].1[0] = from.along;
+            let after = down.iter().rev().filter(|bone| !up.contains(bone));
+            way.extend(after.map(|bone| (*bone, [0.0, 1.0])));
+            if up.contains(&b) {
+                way.push((b, [1.0, 0.0]));
+            }
+        }
+        way.last_mut()?.1[1] = to.along;
+        Some(way)
+    }
+
+    /// The pieces of a web, or nothing if a bone it hangs on is gone.
+    fn lay_web(&self, web: &Web, parts: &[Part]) -> Vec<WebPanel> {
+        let part_of = |bone: usize| {
+            let name = self.joint(bone).0;
+            parts.iter().position(|part| part.name == *name)
+        };
+        let mut thick = (0.0, 0.0);
+        let mut side = |spots: &[Hook; 2]| {
+            let way = self.way(spots)?;
+            // What it comes out of: the bone that a limb sprouts from, or grows on.
+            let first = way[0].0;
+            let hip = match self.sprout_at(first) {
+                Some(_) => first,
+                None => self.parent(first)?,
+            };
+            let host = match self.sprout_at(hip) {
+                Some(sprout) => sprout.next.or(self.parent(hip))?,
+                None => hip,
+            };
+            let mut before = part_of(host).or(part_of(first));
+            let mut stops: Vec<Stop> = Vec::new();
+            for (bone, [from, to]) in way {
+                // The root has no flesh of its own once something grows from it.
+                let Some(index) = part_of(bone) else {
+                    continue;
+                };
+                let part = &parts[index];
+                let [r0, r1] = part.rest.radii();
+                thick.0 += 0.5 * (r0 + r1);
+                thick.1 += 1.0;
+                let bones = [index, before.unwrap_or(index)];
+                let stop = |t: f32| Stop {
+                    rest: part.rest.start().lerp(part.rest.end(), t),
+                    posed: part.posed.start().lerp(part.posed.end(), t),
+                    bones,
+                };
+                for stop in [stop(from), stop(to)] {
+                    let is_new = |last: &Stop| last.rest.distance(stop.rest) > 1e-5;
+                    if stops.last().is_none_or(is_new) {
+                        stops.push(stop);
+                    }
+                }
+                // A side can start at the very end of a bone.
+                if (to - from).abs() * part.rest.length() > 1e-5 {
+                    before = Some(index);
+                }
+            }
+            (stops.len() > 1).then_some(stops)
+        };
+        let (Some(a), Some(b)) = (side(&web.sides[0]), side(&web.sides[1])) else {
+            return Vec::new();
+        };
+        web.panels([&a, &b], thick.0 / thick.1)
     }
 
     /// The plates and rods in the body.
@@ -1450,6 +1651,23 @@ impl Armature {
         let folds = folds.collect();
         field.set_folds(folds);
         field.set_anatomy(fleshed.anatomy(&owners, field.parts(), &frames));
+        let webs = self.webs.iter();
+        let webs = webs.flat_map(|web| self.lay_web(web, field.parts()));
+        let webs = webs.collect();
+        field.set_webs(webs);
+        let heads = self.heads.iter().filter_map(|head| {
+            let mut parts = field.parts().iter();
+            let bone = parts.find(|part| part.name == head.home && !part.is_muscle)?;
+            head.placed(&bone.rest, &bone.posed)
+        });
+        let heads = heads.collect();
+        field.set_heads(heads);
+        let eyes = self.eyes.iter().filter_map(|eye| {
+            let ends = self.ends_of(&eye.home, eye.along, &field, &frames)?;
+            Some(eye.placed(&field, ends[0], ends[1]))
+        });
+        let eyes = eyes.collect();
+        field.set_eyes(eyes);
         let seat = |plate| self.seat_plate(plate, &field, &owners, &frames);
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
         Ok(BodyInPose {
@@ -1473,6 +1691,20 @@ impl Armature {
         })
     }
 
+    /// A place on a bone at rest and in the pose. `None` if there is no such bone.
+    fn ends_of(
+        &self,
+        home: &str,
+        along: f32,
+        field: &Field,
+        frames: &[(Vec3, Quat)],
+    ) -> Option<[Seat; 2]> {
+        let rest = self.seat_at_rest(field, home, along)?;
+        let (at, turn) = frames[0];
+        let posed = field.part(home).map(|part| Seat::on(&part.posed, along));
+        Some([rest, posed.unwrap_or(Seat { at, turn })])
+    }
+
     /// Where a plate belongs, or `None` if its bone is gone.
     fn seat_plate(
         &self,
@@ -1485,21 +1717,12 @@ impl Armature {
         let near: Vec<usize> = (0..owners.len())
             .filter(|i| self.lies_on(owners[*i], bone))
             .collect();
-        let mut parts = near.iter().map(|i| &field.parts()[*i]);
-        let ends = match parts.find(|part| part.name == plate.home) {
-            Some(home) => [home.rest, home.posed].map(|bone| Seat::on(&bone, plate.along)),
-            // The root is a ball of its own only until something grows from it.
-            None => {
-                let rest = Seat {
-                    at: self.root.position,
-                    turn: Quat::IDENTITY,
-                };
-                let (at, turn) = frames[0];
-                [rest, Seat { at, turn }]
-            }
-        };
+        let mut ends = self.ends_of(&plate.home, plate.along, field, frames)?;
         let [rest, _] = ends;
         let bed = plate.bed(field, rest);
+        let reach = plate.rim().iter().map(|p| rest.outside(*p));
+        let reach: Vec<Vec3> = reach.collect();
+        ends[1] = self.over_joints(bone, ends[1], rest.outside(bed.middle), &reach, frames);
         let away = plate.outline.iter().map(|p| p.distance(bed.middle));
         let place = Place {
             reach: away.fold(0.0, f32::max),
@@ -1526,6 +1749,59 @@ impl Armature {
             cover,
         };
         Some((seat, place))
+    }
+
+    /// Turns the posed seat of a plate that reaches over a joint, so that it does not stick
+    /// to one bone when the joint bends. One that sits right on the joint turns halfway,
+    /// like a kneecap. The less it reaches over, the less it turns.
+    fn over_joints(
+        &self,
+        bone: usize,
+        seat: Seat,
+        middle: Vec3,
+        rim: &[Vec3],
+        frames: &[(Vec3, Quat)],
+    ) -> Seat {
+        let Some(start) = self.parent(bone) else {
+            return seat;
+        };
+        // A muscle's belly lies on a bone and divides it only in the list.
+        let first = match self.is_belly(JointId(start)) {
+            true => self.parent(start).unwrap_or(start),
+            false => start,
+        };
+        let muscle = self.limbs[bone - 1].muscle;
+        let last = muscle.map_or(bone, |muscle| muscle.next);
+        let own = frames[start].1;
+        let is_sprout = self.sprout_at(bone).is_some() || self.sprout_at(start).is_some();
+        let before = self.parent(first).filter(|_| !is_sprout);
+        let after = self.folds(JointId(last)).then_some(frames[last].1);
+        let sides = [
+            (first, before.map(|before| frames[before].1)),
+            (last, after),
+        ];
+        let places = [first, last].map(|joint| self.joint(joint).1.position);
+        let axis = (places[1] - places[0]).normalize_or_zero();
+        let mut seat = seat;
+        for ((joint, turn), axis) in sides.into_iter().zip([-axis, axis]) {
+            let Some(turn) = turn else {
+                continue;
+            };
+            let far = (self.joint(joint).1.position - middle).dot(axis).max(0.0);
+            let reach = rim.iter().map(|p| (*p - middle).dot(axis));
+            let reach = reach.fold(0.0, f32::max);
+            if reach <= far {
+                continue;
+            }
+            let share = 0.5 * (1.0 - far / reach);
+            let turn = Quat::IDENTITY.slerp((turn * own.inverse()).normalize(), share);
+            let at = frames[joint].0;
+            seat = Seat {
+                at: at + turn * (seat.at - at),
+                turn: (turn * seat.turn).normalize(),
+            };
+        }
+        seat
     }
 
     /// The pieces of a strap, with their depth and the joint whose bone each is on.

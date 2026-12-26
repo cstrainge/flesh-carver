@@ -1,5 +1,9 @@
-use flesh_creature::{Called, Document, SaveError, Shape, Shoot, Slide, lone};
-use flesh_kernel::{Beat, Bulge, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, mirrored};
+use flesh_creature::{
+    Called, Document, Fan, FanNames, FanSide, FanSkin, Ray, SaveError, Shape, Shoot, Slide, lone,
+};
+use flesh_kernel::{
+    Beat, Bulge, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, Web, mirrored,
+};
 use std::fs;
 use std::path::PathBuf;
 
@@ -971,6 +975,133 @@ fn a_new_joint_changes_nothing_until_it_is_pulled() {
     }
     let radii: Vec<_> = beast.build().points.iter().map(|p| p.radius).collect();
     assert!((radii[5] - 0.0275).abs() < 1e-4, "{radii:?}");
+}
+
+const BODY: &str = "creature fish {
+  anatomy {
+    bone body {
+      points = [(0, 0, 0), (0, 0.5, 0), (0, 1, 0)]
+      radius = 0.1
+    }
+  }
+}
+";
+
+fn fan(side: f32) -> Fan {
+    let ray = |i: usize| {
+        let turn = 0.6 - 0.4 * i as f32;
+        let out = |far: f32| Vec3::new(side * far * turn.cos(), 0.7 + far * turn.sin(), 0.0);
+        Ray {
+            from: "body.1".into(),
+            toward: Some(("body.2".into(), 0.4)),
+            points: vec![(out(0.08), 0.02), (out(0.3), 0.015), (out(0.5), 0.01)],
+        }
+    };
+    Fan {
+        rays: (0..4).map(ray).collect(),
+        softness: 0.01,
+        skin: Some(FanSkin {
+            reach: 0.9,
+            thickness: 0.003,
+            hollow: 0.25,
+        }),
+        heads: None,
+    }
+}
+
+fn webs(document: &Document) -> Vec<Web> {
+    document.build().armature.unwrap().webs().to_vec()
+}
+
+#[test]
+fn a_fan_and_its_skin_live_in_the_file() {
+    let (mut fish, path) = open("fan", &[("fish.flesh", BODY)]);
+    let none = FanNames::default();
+    let names = fish.add_fan(&fan(1.0), FanSide::On(Side::Left), &none);
+    let names = names.unwrap();
+    assert_eq!(names.rays[0], "ray1_left");
+    assert_eq!(names.webs, ["skin1_left", "skin2_left", "skin3_left"]);
+    let twins = fish.also(|fish| {
+        let side = FanSide::TwinOf(&names);
+        fish.add_fan(&fan(-1.0), side, &none).unwrap()
+    });
+    assert_eq!(twins.webs[2], "skin3_right");
+    fish.release();
+    fish.save().unwrap();
+    let again = Document::open(&path).unwrap();
+    assert!(again.build().notices.is_empty());
+    assert_eq!(webs(&again), webs(&fish));
+    let body = again.build().armature.unwrap();
+    let web = webs(&again).remove(0);
+    let twin = web.twin(&body).unwrap();
+    assert_eq!(twin.sides, webs(&again)[3].sides);
+    assert_eq!(*web.sides[0][1].home, *"ray1_left.2");
+    assert!((web.sides[0][1].along - 0.8).abs() < 1e-3);
+
+    // The skin can be changed on its own.
+    let mut lower = web.clone();
+    lower.hollow = 0.7;
+    lower.sides[1][1].along = 0.3;
+    assert!(fish.set_web(&lower));
+    fish.release();
+    assert_eq!(webs(&fish)[0].hollow, 0.7);
+    assert!((webs(&fish)[0].sides[1][1].along - 0.3).abs() < 1e-3);
+    fish.undo();
+    assert_eq!(webs(&fish)[0], web);
+
+    // Without the tip of a ray, it ends at what is left, and goes with the whole ray.
+    assert!(fish.delete("ray2_left.2"));
+    fish.release();
+    assert_eq!(webs(&fish).len(), 6);
+    assert_eq!(*webs(&fish)[0].sides[1][1].home, *"ray2_left.1");
+    assert!(fish.delete("ray2_left.1"));
+    fish.release();
+    assert_eq!(webs(&fish).len(), 4);
+    assert!(!fish.text().contains("skin1_left"));
+    assert!(fish.delete_web("skin3_left"));
+    fish.release();
+    assert_eq!(webs(&fish).len(), 3);
+    for _ in 0..4 {
+        fish.undo();
+    }
+    assert_eq!(fish.text(), BODY);
+}
+
+#[test]
+fn a_fan_is_copied_to_the_other_side_with_its_skin() {
+    let (mut fish, _) = open("fan_across", &[("fish.flesh", BODY)]);
+    fish.add_fan(&fan(1.0), FanSide::Alone, &FanNames::default())
+        .unwrap();
+    fish.release();
+    // One ray at a time, and skin only once both of its rays are there.
+    for i in 1..=4 {
+        let ray = format!("ray{i}");
+        assert!(fish.copy_across(&ray, Side::Left).is_some(), "{ray}");
+        fish.release();
+    }
+    let body = fish.build().armature.unwrap();
+    assert_eq!(body.webs().len(), 6);
+    assert!(body.webs().iter().all(|web| web.twin(&body).is_some()));
+}
+
+#[test]
+fn a_joint_partway_along_a_ray_leaves_the_skin_where_it_is() {
+    let (mut fish, _) = open("fan_joint", &[("fish.flesh", BODY)]);
+    fish.add_fan(&fan(1.0), FanSide::Alone, &FanNames::default())
+        .unwrap();
+    fish.release();
+    let end = |fish: &Document| {
+        let body = fish.build().armature.unwrap();
+        let spot = body.webs()[0].sides[0][1].clone();
+        let flesh = body.compile().unwrap();
+        let bone = flesh.part(&spot.home).unwrap().rest;
+        bone.start().lerp(bone.end(), spot.along)
+    };
+    let before = end(&fish);
+    assert!(fish.split("ray1.1", 0.5).is_some());
+    fish.release();
+    assert_eq!(webs(&fish).len(), 3);
+    assert_near(end(&fish), before);
 }
 
 #[test]

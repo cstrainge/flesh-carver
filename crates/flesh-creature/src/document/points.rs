@@ -222,6 +222,7 @@ impl Document {
         let body = after.armature?;
         let is_whole = body.plates().len() == before.plates().len()
             && body.straps().len() == before.straps().len()
+            && body.webs().len() == before.webs().len()
             && body.ties().len() == before.ties().len();
         (stays && gained && is_whole).then_some(())
     }

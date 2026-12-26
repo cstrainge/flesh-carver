@@ -2,8 +2,8 @@ use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source};
 use flesh_kernel::{
-    Armature, Beat, Bone, Bulge, CrossSection, Joint, JointId, Lesson, Plate, Root, Shift, Strap,
-    Tie, Vec3,
+    Armature, Beat, Bone, Bulge, CrossSection, Eye, Head, HeadMap, Hook, Joint, JointId, Lesson,
+    Plate, Pupil, Root, Shift, Strap, Tie, Vec3, Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
@@ -29,6 +29,21 @@ pub(crate) fn has_outline(part: &Part<'_>) -> bool {
 /// be drawn yet.
 pub(crate) fn is_strung(part: &Part<'_>) -> bool {
     part.kind == "muscle" && part.properties.iter().any(|p| p.name == "from")
+}
+
+pub(crate) fn is_eye(kind: &str) -> bool {
+    kind == "eye"
+}
+
+/// Whether a part is a head on a limb.
+pub(crate) fn is_head(kind: &str) -> bool {
+    kind == "head"
+}
+
+/// Whether a part is thin skin between two limbs. A tarp without two sides cannot be drawn
+/// yet.
+pub(crate) fn is_web(part: &Part<'_>) -> bool {
+    part.kind == "tarp" && part.properties.iter().any(|p| p.name == "from")
 }
 
 /// Whether a kind of part makes others move.
@@ -165,6 +180,9 @@ impl Creature<'_> {
             let is_known = is_limb(part.kind)
                 || has_outline(part)
                 || is_strung(part)
+                || is_web(part)
+                || is_head(part.kind)
+                || is_eye(part.kind)
                 || is_motion(part.kind)
                 || is_fuse(part.kind)
                 || is_fat(part.kind, part.name);
@@ -223,6 +241,30 @@ impl Creature<'_> {
             for (part, properties) in straps {
                 match strap(part, properties, &armature, &lengths) {
                     Ok(strap) => armature.add_strap(strap),
+                    Err(notice) => notices.push(notice),
+                }
+            }
+            let (heads, plates): (Vec<_>, Vec<_>) =
+                plates.into_iter().partition(|(part, _)| is_head(part.kind));
+            for (part, properties) in heads {
+                match head(part, properties, &armature, &lengths) {
+                    Ok(head) => armature.add_head(head),
+                    Err(notice) => notices.push(notice),
+                }
+            }
+            let (eyes, plates): (Vec<_>, Vec<_>) =
+                plates.into_iter().partition(|(part, _)| is_eye(part.kind));
+            for (part, properties) in eyes {
+                match eye(part, properties, &armature, &lengths) {
+                    Ok(eye) => armature.add_eye(eye),
+                    Err(notice) => notices.push(notice),
+                }
+            }
+            let (webs, plates): (Vec<_>, Vec<_>) =
+                plates.into_iter().partition(|(part, _)| is_web(part));
+            for (part, properties) in webs {
+                match web(part, properties, &armature, &lengths) {
+                    Ok(web) => armature.add_web(web),
                     Err(notice) => notices.push(notice),
                 }
             }
@@ -310,6 +352,63 @@ impl Creature<'_> {
     }
 }
 
+/// Works out the thin skin between two limbs.
+fn web(
+    part: &Part<'_>,
+    properties: &Properties<'_>,
+    armature: &Armature,
+    lengths: &Lengths<'_>,
+) -> Result<Web, Notice> {
+    let name = part.name;
+    let fail = |problem: &str| {
+        let message = format!("`{name}` {problem}, so it is not drawn");
+        part.source.notice(message)
+    };
+    let number = |property: &str, default: f32| match properties.get(property) {
+        None => Ok(default),
+        Some(value) => match value.number() {
+            Some(number) => Ok(number as f32),
+            None => Err(fail(&format!("needs a number for `{property}`"))),
+        },
+    };
+    let side = |property: &str| {
+        let places = match properties.get(property) {
+            Some(Value::List(places)) if places.len() == 2 => places,
+            _ => {
+                let need = format!("needs two places for `{property}`, where it starts and ends");
+                return Err(fail(&need));
+            }
+        };
+        let spot = |place: &Value| {
+            let Value::Path(place) = place else {
+                return Err(fail(&format!("needs names of parts for `{property}`")));
+            };
+            let (home, along) = spot(place, armature, lengths)
+                .ok_or_else(|| fail(&format!("cannot find `{place}`")))?;
+            Ok(Hook {
+                home: home.into(),
+                along,
+            })
+        };
+        Ok([spot(&places[0])?, spot(&places[1])?])
+    };
+    let [thin, thick] = Web::THICKNESS;
+    Ok(Web {
+        name: name.into(),
+        sides: [side("from")?, side("to")?],
+        thickness: number("thickness", 0.003)?.clamp(thin, thick),
+        hollow: number("hollow", 0.0)?.clamp(0.0, 1.0),
+    })
+}
+
+/// The bone that a place such as `arm.points[0.3]` is on, and how far along it that is.
+fn spot(place: &str, armature: &Armature, lengths: &Lengths<'_>) -> Option<(String, f32)> {
+    let is_there = |joint: &str| armature.find(joint).is_some();
+    let seat = Seat::find(place, lengths)?.beside_muscle(is_there);
+    let bone = seat.next.unwrap_or((seat.joint, 1.0));
+    Some(bone).filter(|(home, _)| is_there(home))
+}
+
 /// Finds the bone that a property refers to a place on, and how far along it that is.
 fn seat(
     properties: &Properties<'_>,
@@ -320,10 +419,7 @@ fn seat(
     let Some(Value::Path(place)) = properties.get(property) else {
         return Err(format!("needs the name of a part for `{property}`"));
     };
-    let is_there = |joint: &str| armature.find(joint).is_some();
-    let seat = Seat::find(place, lengths).map(|seat| seat.beside_muscle(is_there));
-    let bone = seat.map(|seat| seat.next.unwrap_or((seat.joint, 1.0)));
-    let found = bone.filter(|(home, _)| is_there(home));
+    let found = spot(place, armature, lengths);
     let what = if property == "parent" {
         "parent"
     } else {
@@ -401,6 +497,101 @@ fn bulge(value: &Value) -> Option<Bulge> {
     Some(Bulge {
         at: at.number()? as f32,
         radius: radius.number()? as f32,
+    })
+}
+
+/// The head that a part describes.
+fn head(
+    part: &Part<'_>,
+    properties: &Properties<'_>,
+    armature: &Armature,
+    lengths: &Lengths<'_>,
+) -> Result<Head, Notice> {
+    let name = part.name;
+    let fail = |problem: &str| {
+        let message = format!("`{name}` {problem}, so it is not drawn");
+        part.source.notice(message)
+    };
+    let (home, _) = seat(properties, "parent", armature, lengths).map_err(|e| fail(&e))?;
+    let map = match properties.get("shape") {
+        None => HeadMap::deer(),
+        Some(Value::Path(shape)) if shape == "deer" => HeadMap::deer(),
+        Some(_) => return Err(fail("needs `deer` for its `shape`")),
+    };
+    let count = HeadMap::PULL_ROWS * HeadMap::PULL_SPOKES;
+    let pulls = match properties.get("pulls") {
+        None => Some(Vec::new()),
+        Some(Value::List(pulls)) => {
+            let pulls = pulls.iter().map(|pull| Some(pull.number()? as f32));
+            pulls.collect::<Option<Vec<_>>>()
+        }
+        Some(_) => None,
+    };
+    let pulls = pulls.filter(|pulls| pulls.is_empty() || pulls.len() == count);
+    let pulls = pulls.ok_or_else(|| fail(&format!("needs {count} numbers for its `pulls`")))?;
+    let map = map.with_pulls(&pulls);
+    let up = match properties.get("up") {
+        None => Some(Vec3::Y),
+        Some(value) => position(value),
+    };
+    let up = up.ok_or_else(|| fail("needs its `up` written like `(0, 1, 0)`"))?;
+    let softness = match properties.get("softness").map(Value::number) {
+        None => Head::SOFTNESS,
+        Some(Some(softness)) => (softness as f32).clamp(0.01, 0.5),
+        Some(None) => return Err(fail("needs a number for `softness`")),
+    };
+    Ok(Head {
+        name: name.into(),
+        home: home.into(),
+        map,
+        up,
+        softness,
+    })
+}
+
+/// The eye that a part describes.
+fn eye(
+    part: &Part<'_>,
+    properties: &Properties<'_>,
+    armature: &Armature,
+    lengths: &Lengths<'_>,
+) -> Result<Eye, Notice> {
+    let name = part.name;
+    let fail = |problem: &str| {
+        let message = format!("`{name}` {problem}, so it is not drawn");
+        part.source.notice(message)
+    };
+    let number = |property: &str, default: f32, [low, high]: [f32; 2]| {
+        let number = properties.get(property).map(Value::number);
+        match number {
+            None => Ok(default),
+            Some(Some(number)) => Ok((number as f32).clamp(low, high)),
+            Some(None) => Err(fail(&format!("needs a number for `{property}`"))),
+        }
+    };
+    let (home, along) = seat(properties, "parent", armature, lengths).map_err(|e| fail(&e))?;
+    let toward = properties.get("toward").and_then(position);
+    let toward = toward.filter(|toward| toward.length() > 1e-3);
+    let toward = toward.ok_or_else(|| fail("needs a `toward` written like `(1, 0, 0)`"))?;
+    let pupil = match properties.get("pupil") {
+        None => Some(Pupil::Round),
+        Some(Value::Path(pupil)) => match pupil.to_string().as_str() {
+            "round" => Some(Pupil::Round),
+            "slit" => Some(Pupil::Slit),
+            "bar" => Some(Pupil::Bar),
+            _ => None,
+        },
+        Some(_) => None,
+    };
+    Ok(Eye {
+        name: name.into(),
+        home: home.into(),
+        along,
+        toward,
+        size: number("size", 0.02, [0.001, 1.0])?,
+        open: number("open", 0.75, [0.0, 1.0])?,
+        tilt: number("tilt", 0.0, [-1.0, 1.0])?,
+        pupil: pupil.ok_or_else(|| fail("needs `round`, `slit` or `bar` for its `pupil`"))?,
     })
 }
 

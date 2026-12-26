@@ -81,6 +81,15 @@ pub struct Heap {
     pub height: f32,
 }
 
+/// How far clay stands out at most, see [`Coat::rises`].
+#[derive(Clone, Debug, Default)]
+pub struct Rises {
+    pub parts: Vec<f32>,
+    pub plates: Vec<f32>,
+    /// From all webs and heads.
+    pub others: f32,
+}
+
 /// Which bone is where on the mold.
 #[derive(Clone, Debug)]
 struct Bone {
@@ -1183,7 +1192,7 @@ impl Coat {
 
     /// How far the clay on it can stand out from each part of the flesh and from each plate.
     /// `field` is the creature that wears it.
-    pub fn rises(&self, field: &Field) -> [Vec<f32>; 2] {
+    pub fn rises(&self, field: &Field) -> Rises {
         let mold = &self.clay.mold;
         let heaps = self.clay.heaps();
         // Being carried between the mold and the flesh is not exact.
@@ -1210,7 +1219,23 @@ impl Coat {
                 rise(there.center, reach)
             })
         });
-        [parts.collect(), plates.collect()]
+        // Webs and heads are few, so they share one number. They have to be the same ones.
+        let is_same =
+            field.webs().len() == mold.webs().len() && field.heads().len() == mold.heads().len();
+        let webs = mold.webs().iter().map(|web| {
+            let reach = web.panel.radius + web.softness;
+            rise(web.panel.center, reach)
+        });
+        let heads = mold.heads().iter().map(|head| {
+            let reach = 1.0 + head.map.reach() + head.softness;
+            rise(head.posed.origin, reach * head.posed.length)
+        });
+        let others = webs.chain(heads).fold(0.0, f32::max);
+        Rises {
+            parts: parts.collect(),
+            plates: plates.collect(),
+            others: if is_same { others } else { self.clay.high },
+        }
     }
 
     /// How far from the skin the clay can still matter.
