@@ -1330,6 +1330,7 @@ impl Armature {
                 softness: 0.0,
                 detail: None,
                 is_muscle: false,
+                continues: false,
             };
             parts.push((0, 0, part));
         }
@@ -1387,14 +1388,26 @@ impl Armature {
                 let out = (to - from).normalize_or_zero();
                 (0.5 + 0.5 * into.dot(out)).clamp(0.0, 1.0)
             });
+            // The two halves of a muscled limb already meet without a step at the belly.
+            // Melting would only raise a ring there, so they do that as far as the
+            // limb bends at the belly.
+            let before = before.filter(|_| {
+                let muscle = self.limbs[limb.parent - 1].muscle;
+                muscle.is_some_and(|muscle| muscle.next == index)
+            });
+            let seamless = before.map_or(1.0, |before| {
+                let into = (from - frames[before].0).normalize_or_zero();
+                into.cross((to - from).normalize_or_zero()).length()
+            });
             let crease = FOLDED_SOFTNESS + (1.0 - FOLDED_SOFTNESS) * fold.powf(1.5);
             let part = Part {
                 name: limb.name.clone(),
                 rest,
                 posed,
-                softness: start_joint.softness * crease,
+                softness: start_joint.softness * crease * seamless,
                 detail: None,
                 is_muscle: false,
+                continues: false,
             };
             parts.push((limb.depth, index, part));
         }
@@ -1417,6 +1430,7 @@ impl Armature {
                         * self.fat_at(index).muscle_softness(),
                     detail: None,
                     is_muscle: true,
+                    continues: half.ends_with("/end"),
                 };
                 // After the limb it lies on, and before whatever comes next.
                 parts.push((limb.depth + 1, index, part));
@@ -1638,6 +1652,7 @@ impl Armature {
                 softness,
                 detail: None,
                 is_muscle: true,
+                continues: i > 0,
             };
             (depth, owner.unwrap_or(0), part)
         });

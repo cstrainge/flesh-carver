@@ -75,7 +75,8 @@ pub struct Segment {
     fold_along: [f32; 3],
     pad: f32,
     span: [f32; 2],
-    pad2: [f32; 2],
+    strand: u32,
+    pad2: u32,
 }
 
 impl Segment {
@@ -91,6 +92,7 @@ impl Segment {
                 let mut segment = Self::new(part, folds[member.part].take());
                 segment.group = group;
                 segment.span = member.span;
+                segment.strand = field.strands()[member.part];
                 segment.is_muscle |= u32::from(group > 0);
                 segments.push(segment);
             }
@@ -147,7 +149,8 @@ impl Segment {
             fold_along: fold.along.into(),
             pad: 0.0,
             span: [0.0, 1.0],
-            pad2: [0.0; 2],
+            strand: 0,
+            pad2: 0,
         }
     }
 }

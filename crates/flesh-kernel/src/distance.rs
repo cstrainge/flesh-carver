@@ -31,6 +31,9 @@ const CROOK_DEPTH: f32 = 0.5;
 /// sections do not quite match at a joint would show a seam without it. It costs
 /// a swelling of a twentieth of the softness.
 const SEAM: f32 = 0.02;
+/// Stands in for the distance to the joint where two shapes share none, as with a
+/// muscle that lies on a bone. All of what is between them counts as a crook.
+pub(crate) const NO_BALL: f32 = 1e6;
 /// Upper bound on how much steeper a blend can be than its inputs. The steepest
 /// found at 1.5 million random points around random joints was 1.12.
 pub(crate) const BLEND_SLOPE: f32 = 1.25;
