@@ -1,0 +1,699 @@
+use std::{
+    f32::consts::{FRAC_1_SQRT_2, PI, TAU},
+    sync::Arc,
+};
+
+use flesh_kernel::{Field, Pattern, Plate, PosedPlate, Vec3};
+
+use super::{Body, Studio, plates::FEEL};
+use crate::OrbitCamera;
+
+/// How long the gizmo's arrows are, in window heights.
+const ARROW: f32 = 0.085;
+/// Points on an arrow that follows the skin.
+const BENDS: usize = 8;
+/// The smallest that the ring gets, in window heights, and how far it stays off the plate.
+const RING: f32 = 0.115;
+const ROOM: f32 = 1.2;
+/// The ring stays on the screen when the plate does not.
+const WIDEST: f32 = 0.4;
+/// An arrow that points at the eye or away still moves things at this rate, compared
+/// with one seen from the side.
+const FLATTEST: f32 = 0.35;
+/// The pointer has to go this far before anything moves, in window heights. A click
+/// only selects.
+const SHAKE: f32 = 0.004;
+/// How much bigger or smaller one drag makes a plate.
+const SIZES: [f32; 2] = [0.1, 10.0];
+
+/// A part of the gizmo that can be grabbed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grip {
+    /// Moves it over the skin, along the limb.
+    Along,
+    /// Moves it over the skin, around the limb.
+    Around,
+    /// Pulls it out of the body or pushes it in.
+    Out,
+    Turn,
+    Size,
+    /// Moves one corner of the outline.
+    Corner(usize),
+    /// Puts a new corner between this one and the next.
+    Between(usize),
+}
+
+/// What to grab for exact moves, on the image: in window heights from its middle.
+#[derive(Clone, Debug)]
+pub struct Gizmo {
+    pub middle: [f32; 2],
+    /// Along, around and out. Each starts in the middle.
+    pub arrows: [(Grip, Vec<[f32; 2]>); 3],
+    pub ring: f32,
+    /// The knob on the ring that sizes it.
+    pub knob: [f32; 2],
+}
+
+/// A corner of the selected plate, or a place for a new one.
+#[derive(Clone, Copy, Debug)]
+pub struct CornerDot {
+    pub grip: Grip,
+    pub at: [f32; 2],
+    /// Whether letting go removes it.
+    pub is_doomed: bool,
+}
+
+/// The selected plate, in the hand.
+pub(super) struct SelectGrab {
+    before: Body,
+    name: Arc<str>,
+    work: Work,
+    /// As it was at first. It changes only while it slides.
+    pattern: Pattern,
+    /// The body without plates, to drag things over.
+    skin: Field,
+    from: [f32; 2],
+    /// From the pointer to what it holds.
+    hold: [f32; 2],
+    has_moved: bool,
+    grip: Option<Grip>,
+    /// Where a corner that is about to go is held.
+    doomed: Option<[f32; 2]>,
+}
+
+enum Work {
+    Slide,
+    /// Along the skin. `way` is a unit vector at rest, and `pull` says how many meters
+    /// a drag goes.
+    Walk {
+        way: Vec3,
+        pull: [f32; 2],
+    },
+    Push {
+        depth: f32,
+        pull: [f32; 2],
+    },
+    Turn {
+        last: f32,
+        turned: f32,
+    },
+    Size,
+    Corner {
+        index: usize,
+        is_new: bool,
+        /// Where the corners next to it are.
+        neighbors: [[f32; 2]; 2],
+        reach: f32,
+    },
+}
+
+fn minus(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn plus(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    [a[0] + b[0], a[1] + b[1]]
+}
+
+fn dot(a: [f32; 2], b: [f32; 2]) -> f32 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn length(a: [f32; 2]) -> f32 {
+    a[0].hypot(a[1])
+}
+
+fn angle(a: [f32; 2]) -> f32 {
+    a[1].atan2(a[0])
+}
+
+/// How far a point is from a line through points.
+fn away(line: &[[f32; 2]], at: [f32; 2]) -> f32 {
+    let spans = line.windows(2).map(|ends| {
+        let (span, to) = (minus(ends[1], ends[0]), minus(at, ends[0]));
+        let t = (dot(to, span) / dot(span, span).max(1e-12)).clamp(0.0, 1.0);
+        length(minus(to, [span[0] * t, span[1] * t]))
+    });
+    spans.fold(f32::INFINITY, f32::min)
+}
+
+/// Meters at a point for one window height.
+fn height_at(camera: &OrbitCamera, p: Vec3) -> f32 {
+    2.0 * OrbitCamera::HALF_HEIGHT * (p - camera.eye()).dot(camera.axes()[2]).max(1e-3)
+}
+
+/// Multiplies a drag to get how far it goes along an arrow, in meters.
+fn pull_along(camera: &OrbitCamera, at: Vec3, arrow: &[[f32; 2]]) -> [f32; 2] {
+    let (Some(first), Some(next)) = (arrow.first(), arrow.get(1)) else {
+        return [0.0; 2];
+    };
+    let span = minus(*next, *first);
+    let long = length(span).max(1e-6);
+    // It is this much shorter than seen from the side.
+    let flat = long * (arrow.len() - 1) as f32 / ARROW;
+    let rate = height_at(camera, at) / flat.clamp(FLATTEST, 1.0) / long;
+    [span[0] * rate, span[1] * rate]
+}
+
+impl Studio {
+    /// Lets go of the plate or strung muscle that was selected last.
+    pub fn deselect(&mut self) {
+        self.picked = None;
+        self.picked_strap = None;
+    }
+
+    /// Lets go of the plate only.
+    pub fn deselect_plate(&mut self) {
+        self.picked = None;
+    }
+
+    /// Whether a strung muscle can be taken hold of here. The ends of the one selected
+    /// last count from a bit farther.
+    pub fn strap_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        let ray = camera.ray(at[0], at[1]);
+        self.is_on_strap_end(camera, at, reach) || self.strap_under(camera.eye(), ray).is_some()
+    }
+
+    /// The part of the gizmo that is being dragged, as it is called now.
+    pub fn grip_in_hand(&self) -> Option<Grip> {
+        self.select_grab.as_ref()?.grip
+    }
+
+    fn picked_pattern(&self) -> Option<(&Plate, &PosedPlate, Pattern)> {
+        let plate = self.picked_plate()?;
+        let posed = self.flesh.plate(&plate.name)?;
+        let pattern = Pattern::of(&self.armature, &self.flesh, plate)?;
+        Some((plate, posed, pattern))
+    }
+
+    /// The gizmo of the selected plate. `None` if that is on the far side.
+    pub fn gizmo(&self, camera: &OrbitCamera) -> Option<Gizmo> {
+        let (_, posed, pattern) = self.picked_pattern()?;
+        let origin = posed.origin;
+        let to_eye = (camera.eye() - origin).normalize_or_zero();
+        if posed.out().dot(to_eye) < 0.0 {
+            return None;
+        }
+        let middle = camera.locate(origin);
+        let long = ARROW * height_at(camera, origin);
+        // It starts on the plate, wherever that is above or under the skin.
+        let lift = origin - self.flesh.in_pose(pattern.middle());
+        let over_skin = |way: Vec3| {
+            let path = pattern.path(&self.flesh, way * long, BENDS);
+            let points = path.iter().map(|p| self.flesh.in_pose(*p) + lift);
+            points.map(|p| camera.locate(p)).collect()
+        };
+        let [along, around] = pattern.ways(&self.flesh);
+        let out = minus(camera.locate(origin + posed.out() * long), middle);
+        // Seen from straight above it would only be a dot.
+        let out = if length(out) < FLATTEST * ARROW {
+            [ARROW * FRAC_1_SQRT_2; 2]
+        } else {
+            out
+        };
+        let far = posed.path.iter().map(|p| {
+            let corner = posed.outside(posed.on_sheet(*p));
+            length(minus(camera.locate(corner), middle))
+        });
+        let ring = (ROOM * far.fold(0.0, f32::max)).clamp(RING, WIDEST);
+        let side = ring * FRAC_1_SQRT_2;
+        Some(Gizmo {
+            middle,
+            arrows: [
+                (Grip::Along, over_skin(along)),
+                (Grip::Around, over_skin(around)),
+                (Grip::Out, vec![middle, plus(middle, out)]),
+            ],
+            ring,
+            knob: plus(middle, [side, -side]),
+        })
+    }
+
+    /// The corners of the selected plate that can be seen, and the places between them
+    /// for new ones. `reach` is how big a dot is.
+    pub fn corner_dots(&self, camera: &OrbitCamera, reach: f32) -> Vec<CornerDot> {
+        let Some(posed) = self.picked().and_then(|name| self.flesh.plate(name)) else {
+            return Vec::new();
+        };
+        let eye = camera.eye();
+        let [corners, between] = posed.corners();
+        let is_seen = |p: Vec3| {
+            let hit = self.flesh.raycast(eye, (p - eye).normalize());
+            hit.is_none_or(|hit| eye.distance(hit) + FEEL * posed.thickness > eye.distance(p))
+        };
+        let in_hand = self.select_grab.as_ref().map(|grab| (&grab.work, grab));
+        if let Some((work, grab)) = in_hand
+            && !matches!(work, Work::Corner { .. })
+            && grab.has_moved
+        {
+            return Vec::new();
+        }
+        let ends: Vec<_> = corners.iter().map(|p| camera.locate(*p)).collect();
+        let mut dots = Vec::new();
+        for (i, p) in between.iter().enumerate() {
+            let next = ends[(i + 1) % ends.len()];
+            // With no room it would only be in the way.
+            if self.select_grab.is_none()
+                && length(minus(next, ends[i])) > 3.0 * reach
+                && is_seen(*p)
+            {
+                dots.push(CornerDot {
+                    grip: Grip::Between(i),
+                    at: camera.locate(*p),
+                    is_doomed: false,
+                });
+            }
+        }
+        for (i, p) in corners.iter().enumerate().filter(|(_, p)| is_seen(**p)) {
+            dots.push(CornerDot {
+                grip: Grip::Corner(i),
+                at: camera.locate(*p),
+                is_doomed: false,
+            });
+        }
+        if let Some((_, grab)) = in_hand
+            && let Some(at) = grab.doomed
+        {
+            dots.push(CornerDot {
+                grip: Grip::Corner(usize::MAX),
+                at,
+                is_doomed: true,
+            });
+        }
+        dots
+    }
+
+    /// The corner dot at a point of the image.
+    pub fn corner_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<Grip> {
+        let dots = self.corner_dots(camera, reach);
+        let near = dots.iter().filter_map(|dot| {
+            let gap = length(minus(dot.at, at));
+            // A real corner comes before a place for one.
+            let rank = matches!(dot.grip, Grip::Between(_));
+            (gap < reach).then_some((rank, gap, dot.grip))
+        });
+        let nearest = near.min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        nearest.map(|(_, _, grip)| grip)
+    }
+
+    /// The part of the gizmo at a point of the image, or the corner dot.
+    pub fn grip_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<Grip> {
+        let gizmo = self.gizmo(camera);
+        if let Some(gizmo) = &gizmo {
+            if length(minus(gizmo.knob, at)) < reach {
+                return Some(Grip::Size);
+            }
+            // The tip of an arrow comes before a corner that happens to be there.
+            let tip = gizmo.arrows.iter().find(|(_, line)| {
+                line.last()
+                    .is_some_and(|tip| length(minus(*tip, at)) < reach)
+            });
+            if let Some((grip, _)) = tip {
+                return Some(*grip);
+            }
+        }
+        if let Some(corner) = self.corner_near(camera, at, reach) {
+            return Some(corner);
+        }
+        let gizmo = gizmo?;
+        // Right in the middle, all of them meet. That is for a loose drag.
+        if length(minus(gizmo.middle, at)) < reach {
+            return None;
+        }
+        let near = gizmo.arrows.iter().find(|(_, line)| {
+            // The rest of the plate is for a loose drag too.
+            away(line, at) < 0.5 * reach
+        });
+        if let Some((grip, _)) = near {
+            return Some(*grip);
+        }
+        let from_ring = length(minus(gizmo.middle, at)) - gizmo.ring;
+        (from_ring.abs() < 0.6 * reach).then_some(Grip::Turn)
+    }
+
+    /// Takes hold of a corner of the plate selected last. Returns false if there is none
+    /// here.
+    pub fn corner_press(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        let grip = self.corner_near(camera, at, reach);
+        grip.is_some_and(|grip| self.take(camera, at, reach, Some(grip)))
+    }
+
+    /// Takes hold of the gizmo, or selects the plate that is here and takes hold of that.
+    /// Returns false if there is none.
+    pub fn select_press(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        let grip = self.grip_near(camera, at, reach);
+        if grip.is_none() {
+            let Some(name) = self.plate_near(camera, at) else {
+                return false;
+            };
+            self.picked = Some(name);
+        }
+        self.picked_strap = None;
+        self.take(camera, at, reach, grip)
+    }
+
+    fn take(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32, grip: Option<Grip>) -> bool {
+        let gizmo = self.gizmo(camera);
+        let Some((plate, posed, pattern)) = self.picked_pattern() else {
+            return false;
+        };
+        let pull = |grip: Grip| {
+            let arrows = gizmo.iter().flat_map(|gizmo| &gizmo.arrows);
+            let line = arrows.filter(|(other, _)| *other == grip);
+            line.map(|(_, line)| pull_along(camera, posed.origin, line))
+                .next()
+                .unwrap_or_default()
+        };
+        let middle = camera.locate(posed.origin);
+        let [along, around] = pattern.ways(&self.flesh);
+        let mut held = self.flesh.in_pose(pattern.middle());
+        let work = match grip {
+            None => Work::Slide,
+            Some(Grip::Along) => Work::Walk {
+                way: along,
+                pull: pull(Grip::Along),
+            },
+            Some(Grip::Around) => Work::Walk {
+                way: around,
+                pull: pull(Grip::Around),
+            },
+            Some(Grip::Out) => Work::Push {
+                depth: plate.depth,
+                pull: pull(Grip::Out),
+            },
+            Some(Grip::Turn) => Work::Turn {
+                last: angle(minus(at, middle)),
+                turned: 0.0,
+            },
+            Some(Grip::Size) => Work::Size,
+            Some(Grip::Corner(index) | Grip::Between(index)) => {
+                let is_new = matches!(grip, Some(Grip::Between(_)));
+                let [corners, between] = posed.corners();
+                let count = corners.len();
+                let last = if is_new {
+                    index
+                } else {
+                    (index + count - 1) % count
+                };
+                let next = (index + 1) % count;
+                held = if is_new {
+                    let place = self.flesh.at_rest(between[index]);
+                    self.flesh.in_pose(place)
+                } else {
+                    let corner = pattern.corner(&self.flesh, index).unwrap_or_default();
+                    self.flesh.in_pose(corner)
+                };
+                Work::Corner {
+                    index: index + usize::from(is_new),
+                    is_new,
+                    neighbors: [last, next].map(|i| camera.locate(corners[i])),
+                    reach,
+                }
+            }
+        };
+        self.select_grab = Some(SelectGrab {
+            name: plate.name.clone(),
+            work,
+            skin: self.flesh.bare(),
+            from: at,
+            hold: minus(camera.locate(held), at),
+            has_moved: false,
+            // A new corner counts as one from the start.
+            grip: match grip {
+                Some(Grip::Between(index)) => Some(Grip::Corner(index + 1)),
+                grip => grip,
+            },
+            doomed: None,
+            pattern,
+            before: self.body(),
+        });
+        true
+    }
+
+    /// Moves what [`select_press`](Self::select_press) took hold of.
+    pub fn select_drag(&mut self, camera: &OrbitCamera, at: [f32; 2]) {
+        let Some(mut grab) = self.select_grab.take() else {
+            return;
+        };
+        grab.has_moved |= length(minus(at, grab.from)) > SHAKE;
+        if grab.has_moved
+            && let Some(plate) = self.dragged(&mut grab, camera, at)
+        {
+            self.set_plate(&plate);
+        }
+        self.select_grab = Some(grab);
+    }
+
+    /// What the plate in hand becomes with the pointer at a point of the image. `None` if
+    /// there is no place for it there.
+    fn dragged(&self, grab: &mut SelectGrab, camera: &OrbitCamera, at: [f32; 2]) -> Option<Plate> {
+        let by = minus(at, grab.from);
+        let skin = &grab.skin;
+        let under_pointer = || {
+            let [x, y] = plus(at, grab.hold);
+            let hit = skin.raycast(camera.eye(), camera.ray(x, y))?;
+            Some(skin.at_rest(hit))
+        };
+        let old = self.plate_named(&grab.name)?;
+        let middle = || {
+            let posed = self.flesh.plate(&grab.name)?;
+            Some(camera.locate(posed.origin))
+        };
+        let mut pattern = grab.pattern.clone();
+        match &mut grab.work {
+            Work::Slide => {
+                grab.pattern.slide_to(skin, under_pointer()?);
+                pattern = grab.pattern.clone();
+            }
+            Work::Walk { way, pull } => pattern.walk(skin, *way * dot(by, *pull)),
+            Work::Push { depth, pull } => {
+                let [deepest, highest] = old.depths();
+                let depth = *depth + dot(by, *pull) / old.thickness;
+                return Some(Plate {
+                    depth: depth.clamp(deepest, highest),
+                    ..old.clone()
+                });
+            }
+            Work::Turn { last, turned } => {
+                let now = angle(minus(at, middle()?));
+                *turned += (now - *last + PI).rem_euclid(TAU) - PI;
+                *last = now;
+                pattern.turn(*turned);
+            }
+            Work::Size => {
+                let middle = middle()?;
+                let [now, first] = [at, grab.from].map(|at| length(minus(at, middle)));
+                pattern.scale((now / first.max(1e-3)).clamp(SIZES[0], SIZES[1]));
+            }
+            Work::Corner {
+                index,
+                is_new,
+                neighbors,
+                reach,
+            } => {
+                let is_on = |other: &[f32; 2]| length(minus(at, *other)) < 0.7 * *reach;
+                let is_dropped = neighbors.iter().any(is_on);
+                grab.doomed = None;
+                // A new corner that ends up on another one was never there.
+                if is_dropped && (*is_new || pattern.can_lose_corner()) {
+                    grab.doomed = Some(at);
+                    if !*is_new {
+                        pattern.remove_corner(*index);
+                    }
+                } else {
+                    let to = under_pointer()?;
+                    if *is_new {
+                        pattern.add_corner(skin, *index, to);
+                    } else {
+                        pattern.move_corner(skin, *index, to);
+                    }
+                }
+            }
+        }
+        let laid = pattern.laid(&self.armature, skin)?;
+        // What the pattern does not know may have changed since.
+        Some(Plate {
+            home: laid.home,
+            along: laid.along,
+            outline: laid.outline,
+            ..old.clone()
+        })
+    }
+
+    /// Lets go. The whole drag is one step to undo.
+    pub fn select_release(&mut self) {
+        if let Some(grab) = self.select_grab.take() {
+            if matches!(grab.work, Work::Push { .. }) {
+                self.close_skin(&grab.before, &grab.name);
+            }
+            self.keep_plates(grab.before);
+        }
+    }
+
+    /// Takes a corner off the selected plate. Returns false if the rest would be too few,
+    /// or if the creature's file inherits it.
+    pub fn remove_corner(&mut self, index: usize) -> bool {
+        let Some((_, _, mut pattern)) = self.picked_pattern() else {
+            return false;
+        };
+        if !pattern.remove_corner(index) {
+            return false;
+        }
+        let Some(plate) = pattern.laid(&self.armature, &self.flesh) else {
+            return false;
+        };
+        let before = self.body();
+        self.set_plate(&plate);
+        let has_changed = self.armature.plates() != before.armature.plates();
+        self.keep_plates(before);
+        has_changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clawed_arm;
+
+    const REACH: f32 = 0.013;
+
+    /// The demo arm with an oval on its shoulder, and the image of its middle.
+    fn oval() -> (Studio, OrbitCamera, [f32; 2]) {
+        let (arm, joints) = clawed_arm();
+        let mut studio = Studio::new(arm, joints);
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        camera.target = Vec3::new(-0.36, 0.14, -0.03);
+        camera.distance *= 0.6;
+        let at = |i: usize| {
+            let (sin, cos) = (i as f32 * 0.063).sin_cos();
+            [0.06 * cos, 0.05 * sin]
+        };
+        assert!(studio.plate_press(&camera, at(0)));
+        (1..100).for_each(|i| studio.plate_drag(&camera, at(i)));
+        studio.plate_release();
+        let middle = studio.gizmo(&camera).unwrap().middle;
+        (studio, camera, middle)
+    }
+
+    fn drag(studio: &mut Studio, camera: &OrbitCamera, from: [f32; 2], to: [f32; 2]) {
+        assert!(studio.select_press(camera, from, REACH));
+        for i in 1..=20 {
+            let t = i as f32 / 20.0;
+            let by = minus(to, from);
+            studio.select_drag(camera, [from[0] + by[0] * t, from[1] + by[1] * t]);
+        }
+        studio.select_release();
+    }
+
+    fn corners(studio: &Studio) -> usize {
+        studio.armature.plates()[0].outline.len()
+    }
+
+    #[test]
+    fn a_click_selects_and_a_loose_drag_brings_the_plate_along() {
+        let (mut studio, camera, from) = oval();
+        studio.deselect();
+        assert!(studio.gizmo(&camera).is_none());
+        let undos = studio.changes.len();
+        drag(&mut studio, &camera, from, from);
+        assert!(studio.picked().is_some());
+        assert_eq!(studio.changes.len(), undos, "a click changes nothing");
+
+        let to = plus(from, [0.12, -0.03]);
+        drag(&mut studio, &camera, from, to);
+        let now = studio.gizmo(&camera).unwrap().middle;
+        assert!(length(minus(now, to)) < 0.02, "{now:?} is not {to:?}");
+        studio.undo();
+        let back = studio.gizmo(&camera).unwrap().middle;
+        assert!(length(minus(back, from)) < 1e-4);
+    }
+
+    #[test]
+    fn every_grip_does_one_thing() {
+        let (mut studio, camera, middle) = oval();
+        let gizmo = studio.gizmo(&camera).unwrap();
+        let first = studio.armature.plates()[0].clone();
+        for (grip, line) in &gizmo.arrows {
+            let tip = *line.last().unwrap();
+            assert_eq!(studio.grip_near(&camera, tip, REACH), Some(*grip));
+            // A new plate is all the way out already.
+            let way = if *grip == Grip::Out { -1.0 } else { 1.0 };
+            let by = minus(tip, middle).map(|side| side * way);
+            drag(&mut studio, &camera, tip, plus(tip, by));
+            let plate = studio.armature.plates()[0].clone();
+            let now = studio.gizmo(&camera).unwrap().middle;
+            match grip {
+                Grip::Out => {
+                    assert!(plate.depth < first.depth);
+                    assert_eq!(plate.outline, first.outline);
+                }
+                _ => {
+                    assert_eq!(plate.depth, first.depth);
+                    let went = minus(now, middle);
+                    assert!(dot(went, minus(tip, middle)) > 0.0, "{grip:?}");
+                    assert!(length(went) > 0.03, "{grip:?} went {went:?}");
+                }
+            }
+            studio.undo();
+        }
+        let wide = |studio: &Studio| studio.flesh.plates()[0].radius;
+        let before = wide(&studio);
+        let far = plus(gizmo.knob, minus(gizmo.knob, middle));
+        drag(&mut studio, &camera, gizmo.knob, far);
+        assert!((wide(&studio) / before - 2.0).abs() < 0.25);
+        studio.undo();
+
+        // A quarter turn on the ring.
+        let start = plus(middle, [0.0, gizmo.ring]);
+        assert_eq!(studio.grip_near(&camera, start, REACH), Some(Grip::Turn));
+        drag(
+            &mut studio,
+            &camera,
+            start,
+            plus(middle, [-gizmo.ring, 0.0]),
+        );
+        assert!((wide(&studio) / before - 1.0).abs() < 0.1);
+        let turned = &studio.armature.plates()[0];
+        assert!(turned.outline[0].distance(first.outline[0]) > 0.01);
+        assert_eq!(turned.depth, first.depth);
+    }
+
+    #[test]
+    fn corners_come_move_and_go() {
+        let (mut studio, camera, middle) = oval();
+        let count = corners(&studio);
+        let find = |studio: &Studio, grip: Grip| {
+            let dots = studio.corner_dots(&camera, 0.001);
+            dots.iter().find(|dot| dot.grip == grip).unwrap().at
+        };
+        let between = find(&studio, Grip::Between(1));
+        let to = plus(between, minus(between, middle).map(|side| side * 0.5));
+        assert!(studio.corner_press(&camera, between, 0.003));
+        studio.select_drag(&camera, to);
+        studio.select_release();
+        assert_eq!(corners(&studio), count + 1);
+        let new = find(&studio, Grip::Corner(2));
+        assert!(length(minus(new, to)) < 0.02, "{new:?} is not {to:?}");
+
+        // Dropped on its neighbor, it is gone.
+        let neighbor = find(&studio, Grip::Corner(1));
+        assert!(studio.corner_press(&camera, new, 0.003));
+        studio.select_drag(&camera, neighbor);
+        assert!(
+            studio
+                .corner_dots(&camera, REACH)
+                .iter()
+                .any(|d| d.is_doomed)
+        );
+        studio.select_release();
+        assert_eq!(corners(&studio), count);
+
+        for left in (3..count).rev() {
+            assert!(studio.remove_corner(0));
+            assert_eq!(corners(&studio), left);
+        }
+        assert!(!studio.remove_corner(0));
+        (3..count).for_each(|_| studio.undo());
+        assert_eq!(corners(&studio), count);
+    }
+}

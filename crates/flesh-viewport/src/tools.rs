@@ -5,6 +5,8 @@
 /// window's `App::press` what a drag with it does. The bar draws itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
+    /// Picks parts, and moves, turns, sizes and reshapes them.
+    Select,
     /// Poses the creature: the limb turns at its joints, like a real one.
     #[default]
     Pose,
@@ -51,7 +53,8 @@ pub enum Markers {
 
 impl Tool {
     /// In the order of the bar. The number keys go by this too.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
+        Self::Select,
         Self::Pose,
         Self::Stretch,
         Self::Grow,
@@ -65,6 +68,25 @@ impl Tool {
 
     pub fn card(self) -> Card {
         match self {
+            Self::Select => Card {
+                label: "Select",
+                hint: "Click a part, then drag it over the body. The arrows, ring and square \
+                       do one thing at a time. Drag a plate's dots to reshape it, or drop one \
+                       on the next to remove it.",
+                icon: Icon {
+                    lines: &[&[
+                        [6.0, 3.0],
+                        [6.0, 19.0],
+                        [10.5, 15.0],
+                        [13.5, 21.0],
+                        [16.0, 20.0],
+                        [13.0, 14.0],
+                        [19.0, 14.0],
+                        [6.0, 3.0],
+                    ]],
+                    dots: &[],
+                },
+            },
             Self::Pose => Card {
                 label: "Pose",
                 hint: "Drag any part of a limb to move it. Bones keep their length.",
@@ -153,7 +175,7 @@ impl Tool {
             Self::Plate => Card {
                 label: "Plate",
                 hint: "Draw a shape on the skin, and it fills in with bone. Then drag it down \
-                       to push it under the skin, or up to pull it out.",
+                       to push it under the skin, or up to pull it out. Its dots reshape it.",
                 icon: Icon {
                     lines: &[
                         &[
@@ -215,7 +237,7 @@ impl Tool {
     pub fn markers(self) -> Markers {
         match self {
             Self::Pose | Self::String | Self::Muscle => Markers::Rings,
-            Self::Stretch | Self::Cut => Markers::Squares,
+            Self::Select | Self::Stretch | Self::Cut => Markers::Squares,
             Self::Grow => Markers::Pluses,
             Self::Fat | Self::Plate | Self::Scar => Markers::None,
         }

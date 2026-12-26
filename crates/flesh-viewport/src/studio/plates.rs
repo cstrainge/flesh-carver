@@ -7,9 +7,9 @@ use super::{Body, Change, Studio};
 use crate::{Dial, OrbitCamera};
 
 /// How far a plate goes for a drag as long as the window is high, in thicknesses.
-const PUSH: f32 = 14.0;
+pub(super) const PUSH: f32 = 14.0;
 /// How far under the skin a plate can still be grabbed, in thicknesses.
-const FEEL: f32 = 7.0;
+pub(super) const FEEL: f32 = 7.0;
 /// As thick as the slider makes a plate, in meters. Half of it, to be exact.
 const THICKEST: f32 = 0.03;
 /// Width of the line that shows where a plate is being drawn, in meters.
@@ -151,29 +151,34 @@ impl Studio {
             }
             self.picked = added;
         } else if let Work::Push { name, .. } = &grab.work {
-            // Skin that has closed over a plate stays closed when it comes up again.
-            let was_buried = grab
-                .before
-                .armature
-                .plates()
-                .iter()
-                .any(|plate| plate.name == *name && plate.is_buried());
-            if let Some(mut plate) = self.plate_named(name).cloned()
-                && !was_buried
-                && plate.is_buried()
-            {
-                plate.stretches = true;
-                self.set_plate(&plate);
-            }
+            self.close_skin(&grab.before, name);
         }
-        if self.armature.plates() == grab.before.armature.plates() {
+        self.keep_plates(grab.before);
+    }
+
+    /// Skin that has closed over a plate stays closed when it comes up again.
+    pub(super) fn close_skin(&mut self, before: &Body, name: &str) {
+        let mut plates = before.armature.plates().iter();
+        let was_buried = plates.any(|plate| &*plate.name == name && plate.is_buried());
+        if let Some(mut plate) = self.plate_named(name).cloned()
+            && !was_buried
+            && plate.is_buried()
+        {
+            plate.stretches = true;
+            self.set_plate(&plate);
+        }
+    }
+
+    /// Makes what happened to plates one step to undo. Nothing may have happened.
+    pub(super) fn keep_plates(&mut self, before: Body) {
+        if self.armature.plates() == before.armature.plates() {
             if let Some(document) = &mut self.document {
                 document.cancel();
             }
             return;
         }
         self.changes
-            .push((self.strokes.len(), Change::Shape(grab.before)));
+            .push((self.strokes.len(), Change::Shape(before)));
         self.undone.clear();
         if let Some(document) = &mut self.document {
             document.release();
@@ -264,7 +269,7 @@ impl Studio {
         self.picked_plate().map(|plate| &plate.name)
     }
 
-    fn picked_plate(&self) -> Option<&Plate> {
+    pub(super) fn picked_plate(&self) -> Option<&Plate> {
         self.plate_named(self.picked.as_deref()?)
     }
 
@@ -348,7 +353,7 @@ impl Studio {
         plates.find(|plate| &*plate.name == name)
     }
 
-    fn set_plate(&mut self, plate: &Plate) {
+    pub(super) fn set_plate(&mut self, plate: &Plate) {
         self.set_plates(vec![plate.clone()]);
     }
 

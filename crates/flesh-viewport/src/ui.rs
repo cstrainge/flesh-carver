@@ -9,7 +9,7 @@ use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Id,
     Layout, Margin, Order, Pos2, RichText, Sense, Slider, Stroke, Ui, Vec2, pos2, vec2,
 };
-use flesh_viewport::{Dial, Icon, Studio, Tool};
+use flesh_viewport::{Dial, Grip, Icon, Studio, Tool};
 
 use crate::shelf;
 
@@ -20,6 +20,10 @@ const OXBLOOD: Color32 = Color32::from_rgb(0x7A, 0x23, 0x2D);
 const BONE: Color32 = Color32::from_rgb(0xF7, 0xF5, 0xF0);
 const DIM: Color32 = Color32::from_rgb(0xA9, 0xAD, 0xB6);
 const ALARM: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x7A);
+/// The gizmo's arrows. None of them looks like flesh or bone.
+const ALONG: Color32 = Color32::from_rgb(0x8F, 0xD1, 0x5A);
+const AROUND: Color32 = Color32::from_rgb(0x5A, 0xB4, 0xF0);
+const OUT: Color32 = Color32::from_rgb(0xF2, 0xC1, 0x4E);
 
 /// How far the panels stay from the edges of the window.
 const GAP: f32 = 12.0;
@@ -46,11 +50,34 @@ pub struct Heart {
     pub is_spare: bool,
 }
 
-/// A dot on the muscle in hand, in pixels of the window.
+/// A dot on the muscle or plate in hand, in pixels of the window.
 pub struct Dot {
     pub at: [f32; 2],
-    /// Whether it holds an end, and not a bulge.
-    pub is_end: bool,
+    pub look: Look,
+    /// Whether it is in hand, or a click would take hold of it.
+    pub is_hot: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// Holds an end of a muscle.
+    End,
+    /// A bulge, or a corner.
+    Bulge,
+    /// A place for one more.
+    Between,
+    /// Letting go removes it.
+    Doomed,
+}
+
+/// The gizmo, in pixels of the window.
+pub struct Handles {
+    pub middle: [f32; 2],
+    pub arrows: [(Grip, Vec<[f32; 2]>); 3],
+    pub ring: f32,
+    pub knob: [f32; 2],
+    /// The one in hand, or that a click would take hold of.
+    pub hot: Option<Grip>,
 }
 
 /// What the panels show.
@@ -86,6 +113,7 @@ pub struct Desk<'a> {
     pub strings: Vec<Line>,
     pub hearts: Vec<Heart>,
     pub dots: Vec<Dot>,
+    pub gizmo: Option<Handles>,
     /// Whether the plate tool draws ribs.
     pub draws_ribs: bool,
     /// Whether the skin over the plate in hand stretches or tears.
@@ -200,6 +228,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         .is_some_and(|at| covers(&context, at));
     strings(ui, desk);
     hearts(ui, desk);
+    gizmo(ui, desk);
     dots(ui, desk);
     sketch(ui, desk);
     if !over_panel {
@@ -258,12 +287,66 @@ fn dots(ui: &Ui, desk: &Desk<'_>) {
     let painter = ui.painter();
     for dot in &desk.dots {
         let at = pos2(dot.at[0] / scale, dot.at[1] / scale);
-        if dot.is_end {
-            painter.circle(at, 5.5, OXBLOOD, Stroke::new(2.0, BONE));
-        } else {
-            painter.circle(at, 4.0, BONE, Stroke::new(1.5, PANEL));
+        let more = if dot.is_hot { 1.5 } else { 0.0 };
+        let (size, fill, edge) = match dot.look {
+            Look::End => (5.5, OXBLOOD, Stroke::new(2.0, BONE)),
+            Look::Bulge => (4.0, BONE, Stroke::new(1.5, PANEL)),
+            Look::Between if dot.is_hot => (3.5, BONE, Stroke::new(1.5, PANEL)),
+            Look::Between => (2.5, BONE.gamma_multiply(0.55), Stroke::new(1.0, PANEL)),
+            Look::Doomed => (6.0, ALARM, Stroke::new(2.0, BONE)),
+        };
+        painter.circle(at, size + more, fill, edge);
+    }
+}
+
+/// The arrows, the ring and the square for exact moves.
+fn gizmo(ui: &Ui, desk: &Desk<'_>) {
+    let Some(gizmo) = &desk.gizmo else {
+        return;
+    };
+    let scale = ui.ctx().pixels_per_point();
+    let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
+    let painter = ui.painter();
+    let paint = |grip: Grip, color: Color32| match gizmo.hot {
+        Some(hot) if hot == grip => (3.5, Color32::WHITE),
+        _ => (2.5, color),
+    };
+    let middle = place(gizmo.middle);
+    let (width, color) = paint(Grip::Turn, BONE);
+    for (width, color) in [(width + 2.0, PANEL), (width - 1.0, color)] {
+        painter.circle_stroke(middle, gizmo.ring / scale, Stroke::new(width, color));
+    }
+    for (grip, line) in &gizmo.arrows {
+        let color = match grip {
+            Grip::Along => ALONG,
+            Grip::Around => AROUND,
+            _ => OUT,
+        };
+        let (width, color) = paint(*grip, color);
+        let points: Vec<Pos2> = line.iter().map(|at| place(*at)).collect();
+        let [.., before, tip] = &points[..] else {
+            continue;
+        };
+        let way = (*tip - *before).normalized();
+        let side = way.rot90();
+        for (more, color) in [(2.0, PANEL), (0.0, color)] {
+            painter.line(points.clone(), Stroke::new(width + more, color));
+            let head = [
+                *tip + way * (9.0 + more),
+                *tip + side * (6.0 + more) - way * (3.0 + more),
+                *tip - side * (6.0 + more) - way * (3.0 + more),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                head.to_vec(),
+                color,
+                Stroke::NONE,
+            ));
         }
     }
+    let (width, color) = paint(Grip::Size, BONE);
+    let knob = egui::Rect::from_center_size(place(gizmo.knob), vec2(1.0, 1.0) * (width + 9.5));
+    painter.rect_filled(knob.expand(1.5), 2.0, PANEL);
+    painter.rect_filled(knob, 1.0, color);
 }
 
 fn hearts(ui: &Ui, desk: &Desk<'_>) {
@@ -463,7 +546,7 @@ fn tool_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     let card = tool.card();
                     let button = tool_button(ui, card.label, &card.icon, tool == desk.tool);
                     if button
-                        .on_hover_text(format!("{} ({})", card.hint, i + 1))
+                        .on_hover_text(format!("{} ({})", card.hint, (i + 1) % 10))
                         .clicked()
                     {
                         actions.push(Action::Pick(tool));
@@ -616,7 +699,16 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 actions,
             );
         }
-        Tool::Stretch | Tool::Grow => {
+        Tool::Select if !desk.dials.is_empty() => {
+            let hint = "Delete takes it out. Escape lets go of it.";
+            ui.label(RichText::new(hint).color(DIM));
+            skin_choice(ui, desk, actions);
+        }
+        Tool::Select if desk.thickness.is_none() => {
+            let hint = "Click a plate, rib, muscle or joint.";
+            ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Select | Tool::Stretch | Tool::Grow => {
             match desk.thickness {
                 Some(thickness) => {
                     ui.label("Thickness");
@@ -704,27 +796,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 let hint = "Click one on the creature to tune it.";
                 ui.label(RichText::new(hint).color(DIM));
             }
-            if let Some(stretches) = desk.skin_stretches {
-                ui.separator();
-                ui.label("Skin");
-                for (choice, label, more) in [
-                    (
-                        true,
-                        "Stretches",
-                        "Pull it up, and the skin stays over it like a tent.",
-                    ),
-                    (
-                        false,
-                        "Tears",
-                        "Pull it up, and it breaks out through the skin.",
-                    ),
-                ] {
-                    let button = ui.selectable_label(stretches == choice, label);
-                    if button.on_hover_text(more).clicked() {
-                        actions.push(Action::StretchSkin(choice));
-                    }
-                }
-            }
+            skin_choice(ui, desk, actions);
         }
         Tool::String => {
             play_button(ui, desk, actions);
@@ -744,6 +816,31 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         }
         Tool::Cut => {
             ui.label(RichText::new("Undo brings it back.").color(DIM));
+        }
+    }
+}
+
+/// What the skin does over the plate in hand.
+fn skin_choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    if let Some(stretches) = desk.skin_stretches {
+        ui.separator();
+        ui.label("Skin");
+        for (choice, label, more) in [
+            (
+                true,
+                "Stretches",
+                "Pull it up, and the skin stays over it like a tent.",
+            ),
+            (
+                false,
+                "Tears",
+                "Pull it up, and it breaks out through the skin.",
+            ),
+        ] {
+            let button = ui.selectable_label(stretches == choice, label);
+            if button.on_hover_text(more).clicked() {
+                actions.push(Action::StretchSkin(choice));
+            }
         }
     }
 }

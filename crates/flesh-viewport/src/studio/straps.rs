@@ -113,6 +113,11 @@ impl Studio {
         true
     }
 
+    /// Whether one of the ends of the muscle selected last can be taken hold of here.
+    pub fn is_on_strap_end(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        self.grab_end(camera, at, reach, false).is_some()
+    }
+
     fn grab_end(
         &self,
         camera: &OrbitCamera,

@@ -20,6 +20,12 @@ saved until you press **Save**. You can also open a creature from anywhere, or d
 Pick a tool from the bar, then drag on the creature. The same tools work on every
 creature, and any part of it will do: you do not have to hit a joint.
 
+- **Select** picks up a plate, rib, strung muscle or joint. Drag a plate and it slides over
+  the body, around the back or onto another limb. For exact moves it has a gizmo: the
+  green arrow goes along the limb, the blue one goes around it, and both follow the skin.
+  The yellow arrow pulls it out or pushes it in, the ring turns it and the square sizes
+  it. The dots are its corners. Drag one to reshape it, drag a small one between them to
+  add a corner, and drop one on the next to remove it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
   turn to follow. Pull a fingertip and only that finger does. *Play* shows the movement
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
@@ -41,7 +47,8 @@ creature, and any part of it will do: you do not have to hit a joint.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up
-  again and the skin stretches over it like a tent, or pick *Tears* and it breaks out. *Swollen skin* sets how much the skin inflates around it.
+  again and the skin stretches over it like a tent, or pick *Tears* and it breaks out. *Swollen skin* sets how much the skin
+  inflates around it. The dots on its edge reshape it here too.
 - **String** makes a plate move when something else does. Drag from a joint to a plate, or
   from one plate to another that it should go along with. Slide the bead for how much;
   past the middle the plate does the opposite. To show it what you want, pose the
@@ -57,6 +64,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   plate slides under them, and gouges ride the plate.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
   crossed out before you click.
+
+![A plate pulled into a jagged shape by the dots on its edge, with the gizmo around it](docs/select.png)
 
 *Mirror*, under the tools, does everything on both sides at once: grow one arm and get
 two, draw one rib and get a pair. New monsters start with it on. What comes out of the
@@ -105,7 +114,7 @@ Everything has a button. These are quicker:
 | Drag beside the creature, right-drag or Alt-drag | Turn it |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
-| `1` to `9` | Pick a tool |
+| `1` to `9`, `0` | Pick a tool |
 | `[` and `]` | Thinner or thicker, for the selected joint or the next scar |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |
