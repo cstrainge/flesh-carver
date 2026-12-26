@@ -120,7 +120,7 @@ pub struct Studio {
     /// The creature's file. It takes the same moves as the armature.
     pub(crate) document: Option<Document>,
     /// The joints that can be grabbed.
-    points: Vec<JointId>,
+    pub(crate) points: Vec<JointId>,
     joints: Joints,
     pub(crate) pose: Pose,
     /// Whether what is done on one side happens on the other too.
@@ -145,6 +145,7 @@ pub struct Studio {
     pub(crate) flexing: Option<Flexing>,
     /// The flesh in the hand, to make the creature bonier or plumper.
     pub(crate) kneading: Option<Kneading>,
+    pub(crate) fattens_spot: bool,
     /// The pose to go back to after playing.
     resting: Option<Pose>,
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
@@ -202,6 +203,7 @@ impl Studio {
             brush: Self::BRUSH,
             flexing: None,
             kneading: None,
+            fattens_spot: false,
             resting: None,
             touch: None,
             plate_grab: None,

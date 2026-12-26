@@ -226,6 +226,9 @@ they are. Plates and rods under the skin show more on a bony creature and sink i
 one, without a change to their `depth`. The viewport writes this too, and a slider can
 drive it: `fat.amount -= starvation`.
 
+A limb's own `fat` goes on top of that, as one number or a list spread along it like
+`radius`: `fat = [0, 1.2, 0]` is a big belly.
+
 No other kind of `layer` can be drawn yet.
 
 ## Plates and rods
