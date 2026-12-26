@@ -35,6 +35,16 @@ pub struct Root {
     pub offset: Vec3,
 }
 
+impl Root {
+    /// The same place, counted from another point along its bone, which is `length`
+    /// long.
+    pub fn reseated(mut self, along: f32, length: f32) -> Self {
+        self.offset.y += (self.along - along) * length;
+        self.along = along;
+        self
+    }
+}
+
 /// How thick a strap is somewhere.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bulge {
@@ -291,11 +301,9 @@ impl Strap {
         let ((from, out_from), (to, out_to)) = (from, to);
         let chord = to - from;
         let place = |s: f32| {
+            // Square to the line, so that how far along it a point is stays the same.
             let out = out_from.lerp(out_to, s).try_normalize();
-            (
-                from + chord * s,
-                out.unwrap_or_else(|| square(out_from, chord)),
-            )
+            (from + chord * s, square(out.unwrap_or(out_from), chord))
         };
         // How far the straight line passes under a joint that it should go around.
         let under = bed.bends.iter().map(|bend| {

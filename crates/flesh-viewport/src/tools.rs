@@ -106,8 +106,9 @@ impl Tool {
             },
             Self::Muscle => Card {
                 label: "Muscle",
-                hint: "Drag a limb outward to put muscle on it, or inward to take it off. It \
-                       bunches up when the next joint closes.",
+                hint: "Drag from a joint to anywhere on the body to string a muscle. Drag its \
+                       flesh out to beef it up, or along to move the bulk. Drag a bare limb \
+                       to swell all of it.",
                 icon: Icon {
                     lines: &[
                         &[[2.0, 17.0], [22.0, 17.0]],
@@ -189,10 +190,10 @@ impl Tool {
     /// The marks on the joints while this tool is in hand.
     pub fn markers(self) -> Markers {
         match self {
-            Self::Pose | Self::String => Markers::Rings,
+            Self::Pose | Self::String | Self::Muscle => Markers::Rings,
             Self::Stretch | Self::Cut => Markers::Squares,
             Self::Grow => Markers::Pluses,
-            Self::Muscle | Self::Plate | Self::Scar => Markers::None,
+            Self::Plate | Self::Scar => Markers::None,
         }
     }
 }

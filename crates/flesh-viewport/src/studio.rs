@@ -9,9 +9,12 @@ use flesh_kernel::{
 use crate::{Dial, OrbitCamera, Tool, muscles::Flexing};
 
 mod plates;
+mod straps;
 mod strings;
 
 use plates::PlateGrab;
+use straps::StrapGrab;
+pub use straps::{Knot, Strung};
 use strings::StringGrab;
 pub use strings::{HungBeat, HungString, Tied};
 
@@ -142,12 +145,15 @@ pub struct Studio {
     touch: Option<(Vec3, Vec3)>,
     plate_grab: Option<PlateGrab>,
     string_grab: Option<StringGrab>,
+    strap_grab: Option<StrapGrab>,
     /// Where a plate is being drawn.
     sketch: Option<Strand>,
     /// The plate that was in hand last.
     picked: Option<Arc<str>>,
     /// Or the beat.
     picked_beat: Option<Arc<str>>,
+    /// The strung muscle that was in hand last.
+    picked_strap: Option<Arc<str>>,
 }
 
 impl Studio {
@@ -186,9 +192,11 @@ impl Studio {
             touch: None,
             plate_grab: None,
             string_grab: None,
+            strap_grab: None,
             sketch: None,
             picked: None,
             picked_beat: None,
+            picked_strap: None,
         };
         studio.handles = studio.find_handles(&Pose::default());
         studio

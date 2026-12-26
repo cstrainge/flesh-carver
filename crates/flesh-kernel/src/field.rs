@@ -433,6 +433,39 @@ impl Field {
         })
     }
 
+    /// The line that a strap runs along in the pose: how far along it, from 0 to 1, and
+    /// where that is. Empty if there is no such strap.
+    pub fn strap_line(&self, name: &str) -> Vec<(f32, Vec3)> {
+        let pieces: Vec<_> = self.strap(name).collect();
+        let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
+            return Vec::new();
+        };
+        let from = first.rest.start();
+        let chord = last.rest.end() - from;
+        let along = |p: Vec3| (p - from).dot(chord) / chord.length_squared().max(1e-12);
+        let ends = pieces
+            .iter()
+            .map(|piece| (along(piece.rest.end()), piece.posed.end()));
+        std::iter::once((0.0, first.posed.start()))
+            .chain(ends)
+            .collect()
+    }
+
+    /// The strap whose flesh a point on the surface belongs to, and how far along the
+    /// strap that is.
+    pub fn strap_at(&self, p: Vec3) -> Option<(&str, f32)> {
+        let away = |part: &Part| part.posed.distance(p).value;
+        let nearest = self
+            .parts
+            .iter()
+            .min_by(|a, b| away(a).total_cmp(&away(b)))?;
+        let (name, piece) = nearest.name.split_once("/strap/")?;
+        let line = self.strap_line(name);
+        let piece: usize = piece.parse().ok()?;
+        let (from, to) = (line.get(piece)?.0, line.get(piece + 1)?.0);
+        Some((name, from + (to - from) * nearest.posed.coords(p).t))
+    }
+
     /// Center and radius of a sphere that contains the whole surface.
     pub fn bounding_sphere(&self) -> (Vec3, f32) {
         (self.center, self.radius)

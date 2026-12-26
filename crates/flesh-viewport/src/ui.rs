@@ -46,6 +46,13 @@ pub struct Heart {
     pub is_spare: bool,
 }
 
+/// A dot on the muscle in hand, in pixels of the window.
+pub struct Dot {
+    pub at: [f32; 2],
+    /// Whether it holds an end, and not a bulge.
+    pub is_end: bool,
+}
+
 /// What the panels show.
 pub struct Desk<'a> {
     pub tool: Tool,
@@ -69,6 +76,7 @@ pub struct Desk<'a> {
     pub message: Option<&'a str>,
     pub strings: Vec<Line>,
     pub hearts: Vec<Heart>,
+    pub dots: Vec<Dot>,
     /// What a click would cut off, in pixels of the window.
     pub doomed: Vec<[f32; 2]>,
     /// The pointer to show over the creature.
@@ -163,6 +171,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         .is_some_and(|at| covers(&context, at));
     strings(ui, desk);
     hearts(ui, desk);
+    dots(ui, desk);
     if !over_panel {
         context.set_cursor_icon(desk.cursor);
         cross_out(ui, desk);
@@ -207,6 +216,19 @@ fn strings(ui: &Ui, desk: &Desk<'_>) {
         }
         if let Some(bead) = line.bead {
             painter.circle(place(bead), 7.5, color, Stroke::new(2.0, PANEL));
+        }
+    }
+}
+
+fn dots(ui: &Ui, desk: &Desk<'_>) {
+    let scale = ui.ctx().pixels_per_point();
+    let painter = ui.painter();
+    for dot in &desk.dots {
+        let at = pos2(dot.at[0] / scale, dot.at[1] / scale);
+        if dot.is_end {
+            painter.circle(at, 5.5, OXBLOOD, Stroke::new(2.0, BONE));
+        } else {
+            painter.circle(at, 4.0, BONE, Stroke::new(1.5, PANEL));
         }
     }
 }

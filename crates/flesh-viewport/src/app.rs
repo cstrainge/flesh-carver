@@ -11,7 +11,7 @@ use std::{
 use egui::CursorIcon;
 use flesh_creature::SaveError;
 use flesh_kernel::{Follow, Vec3};
-use flesh_viewport::{Frame, HungString, OrbitCamera, Studio, Tied, Tool};
+use flesh_viewport::{Frame, HungString, OrbitCamera, Strung, Studio, Tied, Tool};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalPosition,
@@ -125,6 +125,7 @@ fn is_ball(studio: &Studio) -> bool {
 enum Drag {
     Joint,
     Muscle,
+    Strap,
     Paint,
     Plate,
     String,
@@ -226,6 +227,7 @@ impl App {
         match self.drag {
             Some((_, Drag::Joint)) => self.pull(),
             Some((_, Drag::Muscle)) => self.pull_muscle(),
+            Some((_, Drag::Strap)) => self.pull_strap(),
             Some(_) => {}
             None => self.point(),
         }
@@ -315,8 +317,17 @@ impl App {
             is_held: beat.is_held,
             is_spare: beat.is_spare,
         });
+        let knots = match self.tool {
+            Tool::Muscle if self.playing.is_none() => self.studio.knots(),
+            _ => Vec::new(),
+        };
+        let dots = knots.iter().map(|knot| ui::Dot {
+            at: pixels(&knot.at),
+            is_end: knot.is_end,
+        });
         Desk {
             hearts: beats.collect(),
+            dots: dots.collect(),
             strings: strings.collect(),
             tool: self.tool,
             name: self.name(),
@@ -342,6 +353,7 @@ impl App {
             dials: match self.tool {
                 Tool::Plate => self.studio.dials(),
                 Tool::String => self.studio.string_dials(),
+                Tool::Muscle => self.studio.strap_dials(),
                 _ => Vec::new(),
             },
             sliders: self.studio.sliders(),
@@ -399,6 +411,7 @@ impl App {
             Action::Dial(index, value) => {
                 match self.tool {
                     Tool::String => self.studio.set_string_dial(index, value),
+                    Tool::Muscle => self.studio.set_strap_dial(index, value),
                     _ => self.studio.set_dial(index, value),
                 }
                 self.tuning = Some(Tuning::Dial);
@@ -423,6 +436,7 @@ impl App {
         let saved = match self.tuning.take() {
             Some(Tuning::Joint) => self.studio.drop_joint(),
             Some(Tuning::Dial) if self.tool == Tool::String => self.studio.finish_string_dial(),
+            Some(Tuning::Dial) if self.tool == Tool::Muscle => self.studio.finish_strap_dial(),
             Some(Tuning::Dial) => self.studio.finish_dial(),
             None => return,
         };
@@ -573,9 +587,9 @@ impl App {
     /// The joint that the tool would take hold of here. Any flesh will do.
     fn joint_under_cursor(&self) -> Option<usize> {
         match self.tool {
-            Tool::Muscle | Tool::Scar | Tool::Plate => None,
-            // New limbs come out of the flesh itself.
-            Tool::Grow => self.marker_under_cursor(),
+            Tool::Scar | Tool::Plate => None,
+            // New limbs come out of the flesh itself, and muscles go on it.
+            Tool::Grow | Tool::Muscle => self.marker_under_cursor(),
             Tool::Pose | Tool::Stretch | Tool::String | Tool::Cut => {
                 self.marker_under_cursor().or_else(|| {
                     let ray = self.ray(self.cursor);
@@ -610,6 +624,15 @@ impl App {
         let screen = self.screen.as_ref()?;
         let at = Self::place(screen, self.cursor);
         self.studio.plate_near(&self.camera, at)
+    }
+
+    /// The strung muscle that a cut here would take off. A scar on it comes first.
+    fn strap_under_cursor(&self) -> Option<Arc<str>> {
+        if self.tool != Tool::Cut || self.marker_under_cursor().is_some() {
+            return None;
+        }
+        self.studio
+            .strap_under(self.camera.eye(), self.ray(self.cursor))
     }
 
     /// Works out what a drag from here would do, to show it.
@@ -660,6 +683,11 @@ impl App {
             self.pointer = CursorIcon::Crosshair;
             return;
         }
+        if let Some(strap) = self.strap_under_cursor() {
+            self.doomed = self.studio.strap_line(&strap);
+            self.pointer = CursorIcon::Crosshair;
+            return;
+        }
         if self.tool == Tool::Plate && self.plate_under_cursor().is_some() {
             self.pointer = CursorIcon::ResizeVertical;
             return;
@@ -677,6 +705,7 @@ impl App {
         };
         if self.hovered.is_some() || is_on_flesh() {
             self.pointer = match self.tool {
+                Tool::Muscle if self.hovered.is_some() => CursorIcon::Alias,
                 Tool::Pose | Tool::Stretch | Tool::Muscle => CursorIcon::Move,
                 Tool::Grow => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
@@ -704,6 +733,16 @@ impl App {
                 Some(Drag::Joint)
             }
             Tool::Muscle => {
+                let joint = self.joint_under_cursor();
+                if let Some((at, reach)) = self.touch()
+                    && self
+                        .studio
+                        .strap_press(&self.camera, at, reach, joint.is_some())
+                {
+                    self.select(None);
+                    self.grabbed_at = self.cursor;
+                    return Some(Drag::Strap);
+                }
                 if self.studio.press_muscle(&self.camera, ray) {
                     self.select(self.studio.muscle_end());
                     return Some(Drag::Muscle);
@@ -742,6 +781,11 @@ impl App {
                 {
                     match self.studio.plate_delete(&plate) {
                         Ok(false) => self.say("This plate comes from another creature."),
+                        cut => self.report(cut.map(|_| ())),
+                    }
+                } else if let Some(strap) = self.strap_under_cursor() {
+                    match self.studio.strap_delete(&strap) {
+                        Ok(false) => self.say("This muscle comes from another creature."),
                         cut => self.report(cut.map(|_| ())),
                     }
                 } else {
@@ -785,6 +829,16 @@ impl App {
         self.changed = true;
     }
 
+    fn pull_strap(&mut self) {
+        if self.cursor == self.grabbed_at {
+            return;
+        }
+        if let Some((at, _)) = self.touch() {
+            self.studio.strap_drag(&self.camera, at);
+            self.changed = true;
+        }
+    }
+
     fn moved(&mut self, to: PhysicalPosition<f64>) {
         let from = std::mem::replace(&mut self.cursor, to);
         let (Some(screen), Some((_, drag))) = (&self.screen, self.drag) else {
@@ -797,7 +851,7 @@ impl App {
             Drag::Orbit => self.camera.orbit(turn[0], turn[1]),
             Drag::Pan => self.camera.pan(turn[0], turn[1]),
             // Drawing moves what is in hand, so a fast mouse costs nothing extra.
-            Drag::Joint | Drag::Muscle | Drag::Done => {}
+            Drag::Joint | Drag::Muscle | Drag::Strap | Drag::Done => {}
             Drag::Paint | Drag::Plate | Drag::String => {
                 // A fast hand skips pixels. Fill in the path it took.
                 let steps = (dx.hypot(dy) / height * 250.0).ceil().max(1.0);
@@ -862,6 +916,15 @@ impl App {
             Some((_, Drag::Muscle)) => {
                 self.pull_muscle();
                 self.studio.release_muscle()
+            }
+            Some((_, Drag::Strap)) => {
+                self.pull_strap();
+                self.studio.strap_release().map(|strung| match strung {
+                    Strung::Fine => {}
+                    Strung::TooShort => {
+                        self.say("Drag it to another place on the body to string a muscle.");
+                    }
+                })
             }
             Some((_, Drag::Paint)) => self.studio.release(),
             Some((_, Drag::Plate)) => self.studio.plate_release(),

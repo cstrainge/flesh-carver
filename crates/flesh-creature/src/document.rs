@@ -2,7 +2,7 @@ use crate::body::{has_outline, is_limb, parent_place, place, steps};
 use crate::carving::CarveFile;
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
-use flesh_kernel::{Armature, Beat, Plate, Tie, Vec3};
+use flesh_kernel::{Armature, Beat, Bulge, Plate, Root, Strap, Tie, Vec3};
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
 use std::collections::HashMap;
@@ -742,29 +742,8 @@ impl Document {
     }
 
     fn with_plate(&self, drag: &Drag, plate: &Plate) -> Option<(Tree, String)> {
-        let (limb, end) = place(&plate.home)?;
-        let (parent, plate) = if end == 0.0 {
-            // This bone joins its limb to the body, and only its end has a number.
-            let armature = self.build().armature?;
-            let field = armature.compile().ok()?;
-            let length = field
-                .part(&plate.home)
-                .map_or(0.0, |part| part.rest.length());
-            (0.0, plate.clone().reseated(1.0, length))
-        } else {
-            let creature = self.creature();
-            let host = creature.parts.iter().find(|part| part.name == limb)?;
-            // A muscle divides its bone in two.
-            let point = format!("{limb}.{}", end.ceil());
-            let muscle = drag.points.iter().find(|h| h.joint == point);
-            let is_halved = muscle.and_then(|h| h.muscle).is_some_and(|size| size > 0.0);
-            let bones = if is_halved { 2 } else { steps(host.kind) };
-            let start = end - 1.0 / bones as f64;
-            (
-                start + (end - start) * f64::from(plate.along),
-                plate.clone(),
-            )
-        };
+        let (parent, along, length) = self.seat(drag, &plate.home, plate.along)?;
+        let plate = plate.clone().reseated(along, length);
         let creature = self.creature();
         // A gouge from a plate that is gone must not turn up on a new one.
         let taken = |name: &str| {
@@ -774,11 +753,10 @@ impl Document {
         let name = (1..)
             .map(|i| format!("{kind}{i}"))
             .find(|name| !taken(name))?;
-        let parent = (parent * 1e5).round() / 1e5;
         let corners: Vec<_> = plate.outline.iter().map(|corner| tuple(*corner)).collect();
         let [thickness, depth, raw, swell] = plate_numbers(&plate).map(|n| n.to_string());
         let lines = [
-            ("parent", &*format!("{limb}.points[{}]", Num::from(parent))),
+            ("parent", &*parent),
             ("outline", &*format!("[{}]", corners.join(", "))),
             ("thickness", &*thickness),
             ("depth", &*depth),
@@ -788,6 +766,31 @@ impl Document {
         let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
         let edit = Edit::add_primitive(view, kind, &name, &lines)?;
         Some((drag.before.apply(vec![edit]).ok()?, name))
+    }
+
+    /// A place on a bone as it is written down, how far along the bone that is, and how
+    /// long the bone is.
+    fn seat(&self, drag: &Drag, home: &str, along: f32) -> Option<(String, f32, f32)> {
+        let (limb, end) = place(home)?;
+        let armature = self.build().armature?;
+        let field = armature.compile().ok()?;
+        let length = field.part(home).map_or(0.0, |part| part.rest.length());
+        let (at, along) = if end == 0.0 {
+            // This bone joins its limb to the body, and only its end has a number.
+            (0.0, 1.0)
+        } else {
+            let creature = self.creature();
+            let host = creature.parts.iter().find(|part| part.name == limb)?;
+            // A muscle divides its bone in two.
+            let point = format!("{limb}.{}", end.ceil());
+            let muscle = drag.points.iter().find(|h| h.joint == point);
+            let is_halved = muscle.and_then(|h| h.muscle).is_some_and(|size| size > 0.0);
+            let bones = if is_halved { 2 } else { steps(host.kind) };
+            let start = end - 1.0 / bones as f64;
+            (start + (end - start) * f64::from(along), along)
+        };
+        let at = Num::from((at * 1e5).round() / 1e5);
+        Some((format!("{limb}.points[{at}]"), along, length))
     }
 
     fn plate(&self, name: &str) -> Option<Plate> {
@@ -836,6 +839,90 @@ impl Document {
         }
         self.set_tree(tree);
         lines.is_some()
+    }
+
+    /// Strings a muscle between two bones, and returns its name. The one that it comes
+    /// with does not matter. Finish with [`release`](Self::release) or
+    /// [`cancel`](Self::cancel).
+    ///
+    /// Returns `None`, and leaves the creature as it was, if it cannot be there.
+    pub fn add_strap(&mut self, strap: &Strap) -> Option<String> {
+        self.cancel();
+        let creature = self.creature();
+        let taken = |name: &str| creature.parts.iter().any(|p| p.name == name);
+        let name = (1..)
+            .map(|i| format!("muscle{i}"))
+            .find(|name| !taken(name))?;
+        let drag = self.start("");
+        let lines = self.strap_lines(&drag, strap);
+        let tree = lines.and_then(|lines| {
+            let lines: Vec<_> = lines.iter().map(|(name, text)| (*name, &**text)).collect();
+            let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
+            let edit = Edit::add_primitive(view, "muscle", &name, &lines)?;
+            drag.before.apply(vec![edit]).ok()
+        });
+        let mut added = false;
+        if let Some(tree) = tree {
+            self.set_tree(tree);
+            added = self.strap(&name).is_some();
+            if !added {
+                self.set_tree(drag.before.clone());
+            }
+        }
+        self.drag = Some(drag);
+        added.then_some(name)
+    }
+
+    fn strap(&self, name: &str) -> Option<Strap> {
+        let armature = self.build().armature?;
+        let mut straps = armature.straps().iter();
+        straps.find(|strap| &*strap.name == name).cloned()
+    }
+
+    /// Changes the ends and the shape of a muscle to those of `strap`, which has the same
+    /// name. Call this for every move of the pointer, as with [`drag`](Self::drag).
+    /// Returns false if there is no such muscle.
+    pub fn set_strap(&mut self, strap: &Strap) -> bool {
+        let drag = self.start(&strap.name);
+        let lines = self.strap(&strap.name).and_then(|old| {
+            let old = self.strap_lines(&drag, &old)?;
+            let new = self.strap_lines(&drag, strap)?.into_iter();
+            Some(new.filter(|line| !old.contains(line)).collect())
+        });
+        self.drag = Some(drag);
+        self.set_lines("muscle", &strap.name, lines)
+    }
+
+    /// A muscle as it is written down.
+    fn strap_lines(&self, drag: &Drag, strap: &Strap) -> Option<Vec<(&'static str, String)>> {
+        let end = |root: &Root| {
+            let (at, along, length) = self.seat(drag, &root.home, root.along)?;
+            Some((at, tuple(root.clone().reseated(along, length).offset)))
+        };
+        let [from, to] = &strap.ends;
+        let ((from, from_offset), (to, to_offset)) = (end(from)?, end(to)?);
+        let bulge = |bulge: &Bulge| {
+            let [at, radius] = [to_nearest(bulge.at, 1e3), to_nearest(bulge.radius, 1e5)];
+            format!("({at}, {radius})")
+        };
+        let bulges: Vec<_> = strap.bulges.iter().map(bulge).collect();
+        Some(vec![
+            ("from", from),
+            ("from_offset", from_offset),
+            ("to", to),
+            ("to_offset", to_offset),
+            ("thickness", to_nearest(strap.thickness, 1e5)),
+            ("shape", format!("[{}]", bulges.join(", "))),
+            ("flat", to_nearest(strap.flat, 1e2)),
+            ("tone", to_nearest(strap.tone, 1e2)),
+        ])
+    }
+
+    /// Takes a muscle that is strung between bones off the creature. Finish with
+    /// [`release`](Self::release) or [`cancel`](Self::cancel). Returns false for one
+    /// that it inherits.
+    pub fn delete_strap(&mut self, name: &str) -> bool {
+        self.remove_part(name) && self.strap(name).is_none()
     }
 
     /// Ties a string to its plates, and returns its name. The one that it comes with does
@@ -974,8 +1061,8 @@ impl Document {
         tree.map(|tree| self.set_tree(tree)).is_some()
     }
 
-    /// Clears up strings that have just lost an end, and beats that nothing listens to
-    /// anymore. `before` is the body from before that. What did nothing already is left
+    /// Clears up strings and muscles that have just lost an end, and beats that nothing
+    /// listens to anymore. `before` is the body from before that. What did nothing already is left
     /// alone.
     fn tidy_strings(&mut self, before: Option<&Armature>) {
         let after = self.build().armature;
@@ -996,6 +1083,11 @@ impl Document {
                 Some(left) if left.to != tie.to => Edit::set_property(block, "to", names(&left.to)),
                 Some(_) => None,
             }));
+        }
+        for strap in before.straps() {
+            if after.straps().iter().all(|left| left.name != strap.name) {
+                edits.extend(block("muscle", &strap.name).map(Edit::remove));
+            }
         }
         for beat in before.beats() {
             let is_heard = |armature: &Armature| {
