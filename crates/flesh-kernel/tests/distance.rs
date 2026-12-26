@@ -214,7 +214,12 @@ fn field_steps_never_cross_the_surface() {
                 let radii = [random.within(0.05, 0.3), random.within(0.05, 0.3)];
                 let front = random.point(1.0);
                 let sections = [random.section(), random.section()];
-                let capsule = TaperedCapsule::new(start, end, radii[0], radii[1], front, sections);
+                let capsule = if random.unit() < 0.5 {
+                    TaperedCapsule::new(start, end, radii[0], radii[1], front, sections)
+                } else {
+                    TaperedCapsule::curved(start, end, radii, [0.0; 2], front, sections)
+                };
+                let capsule = capsule.swollen(random.within(-0.3, 0.3) * radii[0].min(radii[1]));
                 Part {
                     name: format!("bone {i}").into(),
                     rest: capsule,
@@ -322,4 +327,58 @@ fn bad_armatures_are_refused() {
         bone,
     );
     assert!(arm.compile().is_err());
+}
+
+/// Hips, a waist and a chest that are wider than deep.
+fn torso() -> Armature {
+    let joint = |y: f32, radius| Joint::new(Vec3::new(0.0, y, 0.0), radius, 0.08);
+    let mut body = Armature::new("hips", joint(0.0, 0.145));
+    let waist = body.grow(Armature::ROOT, "waist", joint(0.2, 0.115), Bone::default());
+    let chest = body.grow(waist, "chest", joint(0.42, 0.165), Bone::default());
+    for (joint, aspect) in [(Armature::ROOT, 1.55), (waist, 1.4), (chest, 1.6)] {
+        body.set_aspect(joint, aspect);
+        assert_eq!(body.aspect(joint), aspect);
+    }
+    body
+}
+
+#[test]
+fn wide_bones_meet_without_a_ring() {
+    let flesh = torso().compile().unwrap();
+    for way in [Vec3::X, Vec3::Z, Vec3::new(0.6, 0.0, 0.8)] {
+        let skin = |y: f32| {
+            let from = way + Vec3::Y * y;
+            1.0 - from.distance(flesh.raycast(from, -way).unwrap())
+        };
+        // How sharply the outline turns, right across the waist.
+        let step = 0.004;
+        for i in 0..80 {
+            let y = 0.04 + i as f32 * step;
+            let turn = skin(y - step) + skin(y + step) - 2.0 * skin(y);
+            assert!((turn / step).abs() < 0.12, "{} at {y}, {way}", turn / step);
+        }
+    }
+}
+
+#[test]
+fn limbs_keep_their_place_on_a_body_that_widens() {
+    let mut body = torso();
+    let chest = body.find("chest").unwrap();
+    let waist = body.find("waist").unwrap();
+    let joint = |x, y, z| Joint::new(Vec3::new(x, y, z), 0.05, 0.03);
+    let arm = body.sprout(chest, None, "arm", joint(0.18, 0.44, 0.02));
+    body.grow(arm, "hand", joint(0.5, 0.3, 0.0), Bone::default());
+    let half = body.sprout(waist, Some((chest, 0.5)), "half", joint(0.1, 0.31, 0.0));
+    let before = body.clone();
+    assert!(body.reseated(&before).is_empty());
+
+    // Twice as wide and just as deep.
+    let Joint { radius, .. } = body.joint_at_rest(chest);
+    body.set_radius(chest, radius * 2f32.sqrt());
+    body.set_aspect(chest, 3.2);
+    let seats = body.reseated(&before);
+    assert_eq!(seats.len(), 2);
+    let to = |joint| seats.iter().find(|(j, _)| *j == joint).unwrap().1;
+    assert!(to(arm).distance(Vec3::new(0.36, 0.44, 0.02)) < 1e-4);
+    assert!(to(half).x > 0.13 && to(half).x < 0.2);
 }

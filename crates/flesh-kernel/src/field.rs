@@ -349,7 +349,7 @@ impl Field {
     }
 
     /// Distance to the resting body, without plates and detail.
-    pub(crate) fn body_at_rest(&self, p: Vec3) -> f32 {
+    pub fn body_at_rest(&self, p: Vec3) -> f32 {
         let mut total = Distance {
             value: 1e6,
             slope: 1.0,
@@ -375,7 +375,8 @@ impl Field {
         descend(p, |p| self.body(p))
     }
 
-    pub(crate) fn settle_at_rest(&self, p: Vec3) -> Vec3 {
+    /// The closest point of the resting skin.
+    pub fn settle_at_rest(&self, p: Vec3) -> Vec3 {
         descend(p, |p| self.body_at_rest(p))
     }
 
@@ -383,7 +384,8 @@ impl Field {
         gradient(p, |p| self.body(p)).normalize_or(Vec3::Y)
     }
 
-    pub(crate) fn normal_at_rest(&self, p: Vec3) -> Vec3 {
+    /// The way out of the resting body.
+    pub fn normal_at_rest(&self, p: Vec3) -> Vec3 {
         gradient(p, |p| self.body_at_rest(p)).normalize_or(Vec3::Y)
     }
 

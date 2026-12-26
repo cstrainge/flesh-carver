@@ -15,7 +15,7 @@ Usage: flesh-viewport [CREATURE.flesh] [options]
 
 Opens a window with everything in it: start a creature, open one, and pick a tool
 from the bar on the left. Naming a file skips the first question. One that does not
-exist yet starts out as a ball of clay.
+exist yet starts out as a bare torso.
 
   --set NAME=VALUE Move one of the creature's sliders. Can be repeated
   --shot FILE.png  Write an image instead of opening a window
@@ -151,7 +151,7 @@ fn load(options: &Options) -> Result<Creature, Box<dyn Error>> {
 }
 
 fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
-    let mut camera = app::first_view(&creature.studio);
+    let mut camera = app::first_view(&creature.studio, creature.is_new);
     camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
     camera.pitch = options.view.pitch.unwrap_or(camera.pitch);
     camera.zoom(options.view.zoom);

@@ -1,6 +1,6 @@
 use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     Beat, CrossSection, Field, Fold, Part, Plate, Side, Strap, Sway, TaperedCapsule, Tie,
@@ -58,6 +58,9 @@ pub struct Bone {
     pub front: Vec3,
     /// Sections at the parent's end and at the joint's own end.
     pub sections: [CrossSection; 2],
+    /// Whether the thickness levels off at both ends instead of changing evenly along the
+    /// bone. Bones that do this meet without a ring, whatever their sections are.
+    pub is_level: bool,
     /// How much the flesh thins when the bone is stretched and thickens when it
     /// is squashed. 0 is rigid, 1 keeps its volume, more exaggerates.
     pub elasticity: f32,
@@ -68,6 +71,7 @@ impl Default for Bone {
         Self {
             front: Vec3::Z,
             sections: [CrossSection::ROUND; 2],
+            is_level: false,
             elasticity: 0.0,
         }
     }
@@ -591,6 +595,87 @@ impl Armature {
             }
         }
         held
+    }
+
+    /// How wide the flesh at a joint is for its depth. See [`CrossSection::aspect`].
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn aspect(&self, joint: JointId) -> f32 {
+        self.section(joint.0).aspect
+    }
+
+    /// Makes the flesh at a joint wide and flat above 1, or deep and narrow below, on
+    /// the bones on both sides. A root that nothing grows from stays a ball.
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn set_aspect(&mut self, joint: JointId, aspect: f32) {
+        if joint.0 > 0 {
+            let bone = &mut self.limbs[joint.0 - 1].bone;
+            bone.sections[1].aspect = aspect;
+            bone.is_level = true;
+        }
+        for limb in &mut self.limbs {
+            if limb.parent == joint.0 && limb.sprout.is_none() {
+                limb.bone.sections[0].aspect = aspect;
+                limb.bone.is_level = true;
+            }
+        }
+    }
+
+    /// The section at a joint, as the bones beyond it start.
+    fn section(&self, index: usize) -> CrossSection {
+        let mut beyond = self.limbs.iter();
+        let beyond = beyond.find(|limb| limb.parent == index && limb.sprout.is_none());
+        match beyond {
+            Some(limb) => limb.bone.sections[0],
+            None if index > 0 => self.limbs[index - 1].bone.sections[1],
+            None => CrossSection::ROUND,
+        }
+    }
+
+    /// Where limbs on the side of the body have to start at rest to keep their place on
+    /// it, now that it is thicker, wider or deeper than it was in `before`. Only those
+    /// that have to move are listed.
+    ///
+    /// `before` must have the same joints in the same places.
+    pub fn reseated(&self, before: &Self) -> Vec<(JointId, Vec3)> {
+        // Half of the width and depth.
+        let girth = |body: &Self, index: usize| {
+            let flat = body.section(index).aspect.sqrt();
+            let radius = body.joint(index).1.radius;
+            Vec2::new(radius * flat, radius / flat)
+        };
+        let seats = (1..).zip(&self.limbs).filter_map(|(index, limb)| {
+            let Sprout { next, t } = limb.sprout?;
+            let ends = [limb.parent, next.unwrap_or(limb.parent)];
+            let across = |body: &Self| girth(body, ends[0]).lerp(girth(body, ends[1]), t);
+            let grown = across(self) / across(before);
+            // The bone it sits on, or one that meets the joint it sits on. A ball has none.
+            let beyond = || {
+                let mut limbs = (1..).zip(&self.limbs);
+                limbs.find(|(_, l)| l.parent == limb.parent && l.sprout.is_none())
+            };
+            let bone = next
+                .or_else(|| beyond().map(|(index, _)| index))
+                .unwrap_or(limb.parent);
+            let off = limb.joint.position - self.anchor(index);
+            let shift = if bone == 0 {
+                off * (grown.x - 1.0)
+            } else {
+                let leads = &self.limbs[bone - 1];
+                let axis = (leads.joint.position - self.anchor(bone)).try_normalize()?;
+                let front = square_front(leads.bone.front, axis);
+                let side = axis.cross(front);
+                side * (off.dot(side) * (grown.x - 1.0))
+                    + front * (off.dot(front) * (grown.y - 1.0))
+            };
+            (shift.length() > 1e-5).then(|| (JointId(index), limb.joint.position + shift))
+        });
+        seats.collect()
     }
 
     /// Pairs of limbs that melt together wherever they meet, by the first part of their
@@ -1275,15 +1360,15 @@ impl Armature {
                     front,
                     sections,
                 ),
-                None => TaperedCapsule::new(
-                    from,
-                    to,
-                    start_joint.radius * thickness,
-                    end.radius * thickness,
-                    front,
-                    sections,
-                )
-                .swollen(swell * thickness),
+                None => {
+                    let radii = [start_joint.radius, end.radius].map(|r| r * thickness);
+                    let bone = if limb.bone.is_level {
+                        TaperedCapsule::curved(from, to, radii, [0.0; 2], front, sections)
+                    } else {
+                        TaperedCapsule::new(from, to, radii[0], radii[1], front, sections)
+                    };
+                    bone.swollen(swell * thickness)
+                }
             };
             // Settled at rest: a front that runs along the bone picks an arbitrary
             // side, and the pose has to turn that same choice.

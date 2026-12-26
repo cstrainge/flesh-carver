@@ -1,5 +1,5 @@
-use flesh_creature::{Called, Document, SaveError, Shoot, lone};
-use flesh_kernel::{Beat, Bulge, Lesson, Plate, Shift, Side, Strap, Tie, Vec3, mirrored};
+use flesh_creature::{Called, Document, SaveError, Shape, Shoot, Slide, lone};
+use flesh_kernel::{Beat, Bulge, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, mirrored};
 use std::fs;
 use std::path::PathBuf;
 
@@ -971,6 +971,126 @@ fn a_new_joint_changes_nothing_until_it_is_pulled() {
     }
     let radii: Vec<_> = beast.build().points.iter().map(|p| p.radius).collect();
     assert!((radii[5] - 0.0275).abs() < 1e-4, "{radii:?}");
+}
+
+#[test]
+fn a_shape_goes_around_formulas_and_traits() {
+    let source = "creature beast : lean {
+  params { girth = 0.1 [0 .. 1] }
+  anatomy {
+    bone trunk {
+      points = [(0, 0, 0), (0, 0.4, 0), (0, 0.8, 0)]
+      radius = [girth, girth * 2, 0.1]
+    }
+  }
+}
+trait lean { anatomy { bone trunk { radius *= 0.5 } } }
+";
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("shapes");
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("beast.flesh");
+    fs::write(&path, source).unwrap();
+    let mut beast = Document::open(&path).unwrap();
+    let shapes = |document: &Document| -> Vec<(f32, f32)> {
+        let points = document.build().points.into_iter();
+        points.map(|point| (point.radius, point.aspect)).collect()
+    };
+    let before = shapes(&beast);
+    assert_eq!(before[1], (0.1, 1.0));
+    let shape = |radius, aspect| Shape { radius, aspect };
+    let set = |beast: &mut Document, width: f32| {
+        let goals = [("trunk.0", 0.06), ("trunk.1", 0.13)];
+        let goals = goals.map(|(joint, radius)| (joint.to_owned(), shape(radius, width)));
+        assert!(beast.set_shape(&goals));
+    };
+    for width in [1.2, 3.0, 1.75] {
+        set(&mut beast, width);
+    }
+    beast.release();
+    let after = shapes(&beast);
+    for (now, goal) in after.iter().zip([(0.06, 1.75), (0.13, 1.75), before[2]]) {
+        assert!(
+            (now.0 - goal.0).abs() < 2e-4 && (now.1 - goal.1).abs() < 2e-4,
+            "{now:?}"
+        );
+    }
+    // The slider still works.
+    assert!(beast.text().contains("girth * 2"), "{}", beast.text());
+    beast.undo();
+    assert_eq!(beast.text(), source);
+    assert!(!beast.set_shape(&[("nothing.0".to_owned(), shape(0.1, 1.0))]));
+}
+
+#[test]
+fn a_whole_limb_slides_with_all_that_is_on_it() {
+    let (mut base, _) = open(
+        "slide",
+        &[(
+            "beast.flesh",
+            "creature beast { anatomy {
+                bone body {
+                    points = [(0, 0, 0), (0, 0.4, 0), (0, 0.8, 0)]
+                    radius = 0.1
+                }
+                bone finger {
+                    parent = arm.points[1.5]
+                    points = [(0, 0.05, 0), (0, 0.15, 0)]
+                    radius = 0.02
+                }
+                bone arm {
+                    parent = body.points[0.5]
+                    points = [(0.1, 0, 0), (0.3, 0, 0), (0.5, 0.1, 0)]
+                    radius = 0.04
+                }
+                plate shield {
+                    parent = arm.points[0.5]
+                    outline = [(-0.02, -0.02, 0.04), (0.02, -0.02, 0.04), (0, 0.03, 0.04)]
+                    thickness = 0.005
+                }
+            } }",
+        )],
+    );
+    let shield = |document: &Document| -> Vec<Vec3> {
+        let armature = document.build().armature.unwrap();
+        let flesh = armature.compile().unwrap();
+        let plate = &armature.plates()[0];
+        let seat = armature.seat_at_rest(&flesh, &plate.home, plate.along);
+        let seat = seat.unwrap();
+        plate.outline.iter().map(|p| seat.outside(*p)).collect()
+    };
+    let joints = ["arm.0", "arm.2", "finger.0", "finger.1"];
+    let old = joints.map(|joint| at(&base, joint));
+    let old_shield = shield(&base);
+    let neck = at(&base, "body.2");
+    let text = base.text();
+    let mut slide = Slide {
+        limb: "arm.0",
+        home: "body.2",
+        along: 0.75,
+        from: Vec3::new(0.1, 0.2, 0.0),
+        to: Vec3::new(0.0, 0.7, 0.1),
+        turn: Quat::from_rotation_y(-1.0),
+    };
+    assert!(base.slide(&slide));
+    // Every move starts over.
+    slide.turn = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+    assert!(base.slide(&slide));
+    let moved = |p: Vec3| slide.to + slide.turn * (p - slide.from);
+    for (joint, old) in joints.iter().zip(old) {
+        assert!(at(&base, joint).distance(moved(old)) < 1e-3, "{joint}");
+    }
+    for (new, old) in shield(&base).into_iter().zip(old_shield) {
+        assert!(new.distance(moved(old)) < 2e-3);
+    }
+    assert_eq!(at(&base, "body.2"), neck);
+    assert!(base.text().contains("parent = body.points[1.75]"));
+
+    // A limb cannot sit on itself, and the body has nowhere to go.
+    slide.home = "finger.1";
+    assert!(!base.slide(&slide));
+    assert_eq!(base.text(), text);
+    slide.limb = "body.0";
+    assert!(!base.slide(&slide));
 }
 
 #[test]

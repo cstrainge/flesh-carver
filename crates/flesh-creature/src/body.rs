@@ -101,6 +101,8 @@ pub struct Handle {
     pub position: Vec3,
     /// How thick the flesh is there.
     pub radius: f32,
+    /// How wide it is for its depth. See [`CrossSection::aspect`].
+    pub aspect: f32,
     /// The muscle on the bone that ends here, relative to the thickness of the limb. 0
     /// is none. `None` if there cannot be one.
     pub muscle: Option<f32>,
@@ -742,6 +744,7 @@ impl<'a> Spline<'a> {
                 joint: format!("{}.{index}", self.name),
                 position: offset + point.position,
                 radius: point.radius as f32,
+                aspect: point.aspect as f32,
                 muscle: (self.kind == "bone" && index > 0)
                     .then(|| self.muscle_on(index - 1).unwrap_or(0.0) as f32),
                 tone: point.tone as f32,
@@ -980,8 +983,11 @@ fn extend(
     joints: impl Iterator<Item = (String, Point)>,
 ) {
     for (name, point) in joints {
+        let sections = [section(&previous), section(&point)];
         let bone = Bone {
-            sections: [section(&previous), section(&point)],
+            sections,
+            // The steps of a curve are too short to level off at each.
+            is_level: spline.kind == "bone" && sections != [CrossSection::ROUND; 2],
             elasticity: spline.elasticity as f32,
             ..Bone::default()
         };

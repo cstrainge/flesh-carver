@@ -171,15 +171,13 @@ impl TaperedCapsule {
     /// The same capsule, but this much thicker halfway along, or thinner below zero.
     /// The ends stay as they are, and level where they meet the caps. A single sphere
     /// does not change.
-    ///
-    /// The capsule must not be [`curved`](Self::curved).
     pub fn swollen(mut self, swell: f32) -> Self {
-        debug_assert_eq!(self.bend, [0.0; 2], "only one thing can curve a capsule");
         if self.inv_length == 0.0 || swell == 0.0 {
             return self;
         }
         self.swell = swell;
-        self.slope_bound = if self.sections == [CrossSection::ROUND; 2] {
+        let is_plain = self.sections == [CrossSection::ROUND; 2] && self.bend == [0.0; 2];
+        self.slope_bound = if is_plain {
             // This goes along the cone, and the slope of the cone goes out of it.
             let along = SWELL_SLOPE * swell * self.inv_length * self.lean.hypot(1.0);
             along.hypot(1.0)
