@@ -130,7 +130,7 @@ impl Studio {
             name.split('.').next() == Some(limb)
         });
         let aside: f32 = on_it.map(|(_, at)| at.x - self.armature.middle()).sum();
-        if aside < 0.0 { Side::Left } else { Side::Right }
+        Side::at(aside)
     }
 
     /// The part on the other side that goes along with this one. `None` if the mirror is
@@ -198,7 +198,7 @@ impl Studio {
     /// The side of the body that a plate on a bone in the middle is on.
     fn side_of(&self, plate: &Plate) -> Side {
         let middle = self.armature.middle();
-        let is_left = self.flesh.part(&plate.home).is_some_and(|part| {
+        let off = self.flesh.part(&plate.home).map_or(0.0, |part| {
             let sides = plate.outline.iter().map(|corner| corner.x);
             let aside = Vec3::X * sides.sum::<f32>().signum();
             let coords = flesh_kernel::Coords {
@@ -206,9 +206,9 @@ impl Studio {
                 direction: aside,
                 height: 0.0,
             };
-            part.rest.point(coords).x < middle
+            part.rest.point(coords).x - middle
         });
-        if is_left { Side::Left } else { Side::Right }
+        Side::at(off)
     }
 
     /// The scars of a stroke for the other side. None if the mirror is off, or if the
@@ -420,13 +420,13 @@ mod tests {
         studio.drop_joint();
     }
 
-    /// Pulls an arm with an elbow out of the right side of the ball.
+    /// Pulls an arm with an elbow out of the left side of the ball.
     fn grow_arm(studio: &mut Studio, camera: &OrbitCamera) {
         let from = camera.locate(Vec3::X * 0.1);
         assert!(studio.grab_flesh(camera, camera.ray(from[0], from[1])));
         pull(studio, camera, from, [0.12, 0.05]);
         studio.plant();
-        let elbow = camera.locate(at(studio, "limb_right.1"));
+        let elbow = camera.locate(at(studio, "limb_left.1"));
         pull(studio, camera, elbow, [0.14, -0.06]);
         studio.drop_joint();
     }
@@ -481,13 +481,19 @@ mod tests {
         haul(
             &mut studio,
             &camera,
-            "limb_right.1",
+            "limb_left.1",
             [0.02, 0.06],
             Tool::Stretch,
         );
         assert_even(&studio);
         history.push(look(&studio));
-        haul(&mut studio, &camera, "limb_left.2", [0.05, 0.1], Tool::Pose);
+        haul(
+            &mut studio,
+            &camera,
+            "limb_right.2",
+            [0.05, 0.1],
+            Tool::Pose,
+        );
         assert!(studio.is_posed());
         assert_even(&studio);
         history.push(look(&studio));
@@ -495,19 +501,19 @@ mod tests {
         haul(
             &mut studio,
             &camera,
-            "limb_left.1",
+            "limb_right.1",
             [-0.03, 0.02],
             Tool::Stretch,
         );
         assert_even(&studio);
         history.push(look(&studio));
-        let elbow = studio.handle_named("limb_left.1").unwrap();
+        let elbow = studio.handle_named("limb_right.1").unwrap();
         studio.set_thickness(elbow, 0.08);
         studio.drop_joint();
         assert!(studio.set_tone(elbow, 0.8));
         studio.drop_joint();
         assert_even(&studio);
-        let twin = studio.handle_named("limb_right.1").unwrap();
+        let twin = studio.handle_named("limb_left.1").unwrap();
         assert!((studio.thickness(twin) - 0.08).abs() < 1e-3);
         assert_eq!(studio.tone(twin), 0.8);
         for loose in [0.3, 0.9] {
@@ -522,7 +528,7 @@ mod tests {
         assert_eq!(studio.loose(twin), 0.0);
 
         // Fat in one place goes on the same place of the other side, and nowhere else.
-        let [from, to] = ["limb_left.1", "limb_left.2"].map(|name| {
+        let [from, to] = ["limb_right.1", "limb_right.2"].map(|name| {
             let handle = studio.handle_named(name).unwrap();
             studio.handles()[handle].position
         });
@@ -538,9 +544,9 @@ mod tests {
             let joint = studio.armature.find(name).unwrap();
             studio.armature.joint_at_rest(joint).fat
         };
-        assert!(fat("limb_left.1") > 0.1 && fat("limb_left.2") > 0.1);
-        assert_eq!(fat("limb_left.1"), fat("limb_right.1"));
-        assert_eq!([fat("limb_left.0"), fat("body.0"), studio.fat()], [0.0; 3]);
+        assert!(fat("limb_right.1") > 0.1 && fat("limb_right.2") > 0.1);
+        assert_eq!(fat("limb_right.1"), fat("limb_left.1"));
+        assert_eq!([fat("limb_right.0"), fat("body.0"), studio.fat()], [0.0; 3]);
         for _ in 0..3 {
             studio.undo();
         }
@@ -559,7 +565,7 @@ mod tests {
         assert!(again.is_mirrored());
         assert_even(&again);
 
-        let hand = studio.handle_named("limb_left.2").unwrap();
+        let hand = studio.handle_named("limb_right.2").unwrap();
         assert_eq!(studio.beyond(hand).len(), 2);
         assert!(studio.delete(hand));
         assert_eq!(studio.handles().len(), 5);
@@ -586,8 +592,8 @@ mod tests {
         assert!(studio.grab_flesh(&camera, camera.ray(neck[0], neck[1] - 0.02)));
         pull(&mut studio, &camera, neck, [-0.15, 0.1]);
         studio.drop_joint();
-        assert!(studio.handle_named("limb2_left.1").is_some());
-        assert!(at(&studio, "limb2_left.1").x < 0.0);
+        assert!(studio.handle_named("limb2_right.1").is_some());
+        assert!(at(&studio, "limb2_right.1").x < 0.0);
         assert_even(&studio);
         clean_up(path);
     }
@@ -599,39 +605,39 @@ mod tests {
         studio.set_mirror(false);
         studio.save().unwrap();
         assert!(!reopened(&path).is_mirrored());
-        let other = at(&studio, "limb_left.2");
+        let other = at(&studio, "limb_right.2");
         haul(
             &mut studio,
             &camera,
-            "limb_right.2",
+            "limb_left.2",
             [0.1, 0.0],
             Tool::Stretch,
         );
-        assert_eq!(at(&studio, "limb_left.2"), other);
+        assert_eq!(at(&studio, "limb_right.2"), other);
         // The difference stays when both go on together.
         let gap =
-            |studio: &Studio| mirrored(at(studio, "limb_right.2")) - at(studio, "limb_left.2");
+            |studio: &Studio| mirrored(at(studio, "limb_left.2")) - at(studio, "limb_right.2");
         let before = gap(&studio);
         studio.set_mirror(true);
         haul(
             &mut studio,
             &camera,
-            "limb_left.2",
+            "limb_right.2",
             [0.0, 0.08],
             Tool::Stretch,
         );
         assert!(gap(&studio).distance(before) < 4e-4);
-        assert!(at(&studio, "limb_left.2").distance(other) > 0.05);
+        assert!(at(&studio, "limb_right.2").distance(other) > 0.05);
 
         // A new limb never pairs up with one that was left behind.
         studio.set_mirror(false);
-        let shoulder = studio.handle_named("limb_left.1").unwrap();
+        let shoulder = studio.handle_named("limb_right.1").unwrap();
         assert!(studio.delete(shoulder));
         studio.set_mirror(true);
         haul(
             &mut studio,
             &camera,
-            "limb_right.2",
+            "limb_left.2",
             [0.0, 0.05],
             Tool::Stretch,
         );
@@ -639,12 +645,12 @@ mod tests {
         assert!(studio.grab_flesh(&camera, camera.ray(from[0], from[1])));
         pull(&mut studio, &camera, from, [-0.1, -0.15]);
         studio.drop_joint();
-        assert!(studio.handle_named("limb2_right.1").is_some());
+        assert!(studio.handle_named("limb2_left.1").is_some());
         clean_up(path);
     }
 
     fn arm_muscle(studio: &mut Studio, camera: &OrbitCamera) {
-        let ends = ["limb_right.1", "limb_right.2"].map(|name| at(studio, name));
+        let ends = ["limb_left.1", "limb_left.2"].map(|name| at(studio, name));
         let [x, y] = camera.locate(ends[0].midpoint(ends[1]));
         assert!(studio.press_muscle(camera, camera.ray(x, y)));
         studio.pull_muscle(camera.eye(), camera.ray(x, y + 0.03));
@@ -675,7 +681,7 @@ mod tests {
     fn scars_and_muscles_come_in_pairs() {
         let (mut studio, camera, path) = ball("mirror-scars");
         grow_arm(&mut studio, &camera);
-        let [a, b] = ["limb_right.1", "limb_right.2"].map(|name| at(&studio, name));
+        let [a, b] = ["limb_left.1", "limb_left.2"].map(|name| at(&studio, name));
         scar(&mut studio, &camera, Vec3::X * 0.08, a.lerp(b, 0.7));
         assert_scars_even(&studio);
         arm_muscle(&mut studio, &camera);
@@ -685,7 +691,7 @@ mod tests {
         haul(
             &mut studio,
             &camera,
-            "limb_right.2",
+            "limb_left.2",
             [-0.03, 0.15],
             Tool::Pose,
         );
@@ -709,8 +715,8 @@ mod tests {
         let [x, y] = camera.locate(points[points.len() / 4].position);
         let ray = camera.ray(x, y);
         assert!(studio.erase(camera.eye(), ray));
-        let left = studio.scars().points();
-        assert!(!left.is_empty() && left.iter().all(|point| point.position.x < 0.0));
+        let kept = studio.scars().points();
+        assert!(!kept.is_empty() && kept.iter().all(|point| point.position.x < 0.0));
         studio.undo();
         studio.set_mirror(true);
         assert!(studio.erase(camera.eye(), ray));
@@ -751,14 +757,14 @@ mod tests {
         };
         assert_eq!(
             names(&studio),
-            ["rod1_right", "rod1_left", "rod2_right", "rod2_left"]
+            ["rod1_left", "rod1_right", "rod2_left", "rod2_right"]
         );
         assert_plates_even(&studio);
 
         // Push one under and both go, and the skin comes up over both.
         let on_it =
             |studio: &Studio, name: &str| camera.locate(studio.flesh().plate(name).unwrap().origin);
-        for name in ["rod1_left", "rod2_right"] {
+        for name in ["rod1_right", "rod2_left"] {
             let [x, y] = on_it(&studio, name);
             assert!(studio.plate_press(&camera, [x, y]));
             studio.plate_drag(&camera, [x, y - 0.15]);
@@ -777,10 +783,10 @@ mod tests {
         // One pull of a string from a heart across the right side does all four.
         let heart = studio.beats()[0].at;
         assert!(studio.string_press(&camera, heart, REACH));
-        for name in ["rod1_right", "rod2_right"] {
+        for name in ["rod1_left", "rod2_left"] {
             studio.string_drag(&camera, on_it(&studio, name));
         }
-        let end = on_it(&studio, "rod2_right");
+        let end = on_it(&studio, "rod2_left");
         studio.string_release(&camera, end, REACH);
         let ties = studio.armature.ties();
         assert_eq!(ties.len(), 1);
@@ -795,8 +801,8 @@ mod tests {
         studio.stop_playing();
         assert_eq!(studio.flesh().bounding_sphere(), rest);
 
-        assert!(studio.plate_delete("rod1_left"));
-        assert_eq!(names(&studio), ["rod2_right", "rod2_left"]);
+        assert!(studio.plate_delete("rod1_right"));
+        assert_eq!(names(&studio), ["rod2_left", "rod2_right"]);
         studio.save().unwrap();
         assert_eq!(names(&reopened(&path)), names(&studio));
         studio.undo();
@@ -828,10 +834,10 @@ mod tests {
 
         assert!(studio.copy_across("limb.2"));
         assert_eq!(studio.handles().len(), 7);
-        assert!(!studio.can_copy_across("limb_right.2"));
+        assert!(!studio.can_copy_across("limb_left.2"));
         assert_even(&studio);
         assert_scars_even(&studio);
-        let elbow = studio.handle_named("limb_left.1").unwrap();
+        let elbow = studio.handle_named("limb_right.1").unwrap();
         assert_eq!(studio.tone(elbow), 0.8);
         let paired = look(&studio);
         assert_eq!(paired.1, 2 * single.1);
@@ -847,7 +853,7 @@ mod tests {
         assert!(look(&studio) == paired);
         // From now on they go together.
         studio.set_mirror(true);
-        haul(&mut studio, &camera, "limb_left.2", [0.0, 0.1], Tool::Pose);
+        haul(&mut studio, &camera, "limb_right.2", [0.0, 0.1], Tool::Pose);
         assert_even(&studio);
         clean_up(path);
     }
@@ -939,8 +945,8 @@ mod tests {
         }
 
         let blade =
-            |studio: &Studio| camera.locate(studio.flesh().plate("plate1_right").unwrap().origin);
-        let elbow = camera.locate(at(&studio, "limb_right.1"));
+            |studio: &Studio| camera.locate(studio.flesh().plate("plate1_left").unwrap().origin);
+        let elbow = camera.locate(at(&studio, "limb_left.1"));
         assert!(studio.string_press(&camera, elbow, REACH));
         studio.string_drag(&camera, blade(&studio));
         let end = blade(&studio);
@@ -951,8 +957,8 @@ mod tests {
                 .collect()
         };
         let pairs = [
-            ("limb_right.1", "plate1_right"),
             ("limb_left.1", "plate1_left"),
+            ("limb_right.1", "plate1_right"),
         ];
         assert_eq!(
             ends(&studio),
@@ -962,14 +968,14 @@ mod tests {
         haul(
             &mut studio,
             &camera,
-            "limb_right.2",
+            "limb_left.2",
             [-0.04, 0.16],
             Tool::Pose,
         );
         assert_plates_even(&studio);
         // Show one where it belongs, and the other learns it too.
         let from = blade(&studio);
-        assert!(studio.can_teach("plate1_right"));
+        assert!(studio.can_teach("plate1_left"));
         assert!(studio.string_press(&camera, from, REACH));
         let to = [from[0] + 0.01, from[1] + 0.02];
         studio.string_drag(&camera, to);
@@ -984,7 +990,7 @@ mod tests {
         assert_plates_even(&studio);
         studio.save().unwrap();
         assert_plates_even(&reopened(&path));
-        assert!(studio.string_delete("string1_left"));
+        assert!(studio.string_delete("string1_right"));
         assert!(studio.armature.ties().is_empty());
         clean_up(path);
     }

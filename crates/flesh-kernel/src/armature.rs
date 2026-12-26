@@ -1351,7 +1351,7 @@ impl Armature {
             is_left: match Side::of(&plate.name) {
                 Some(side) => side == Side::Left,
                 // A little off the middle is still the front.
-                None => (rest.turn * bed.frame * Vec3::Z).x < -LEFT,
+                None => (rest.turn * bed.frame * Vec3::Z).x > LEFT,
             },
             is_buried: plate.is_buried(),
             carrier: self.parent(bone).unwrap_or(0),

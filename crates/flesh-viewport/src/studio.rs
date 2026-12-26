@@ -1468,11 +1468,7 @@ fn shoot_and_twin<'a>(body: &Armature, mut shoot: Shoot<'a>) -> (Shoot<'a>, Opti
             return (shoot, None);
         }
     }
-    let side = Side::of(shoot.from).unwrap_or(if shoot.tip.x < middle {
-        Side::Left
-    } else {
-        Side::Right
-    });
+    let side = Side::of(shoot.from).unwrap_or(Side::at(shoot.tip.x - middle));
     shoot.called = Called::On(side);
     // From where it is on the bone, so that it fits a lopsided body too.
     let place = |from: &str, toward: Option<(&str, f32)>| {

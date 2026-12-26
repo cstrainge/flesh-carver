@@ -666,8 +666,8 @@ mod tests {
             &path,
             "creature two { anatomy {
                 bone body { points = [(0, 0, 0)]  radius = 0.1 }
-                bone leg_right { parent = body  points = [(0.1, 0, 0), (0.5, 0, 0)]  radius = 0.05 }
-                bone leg_left { parent = body  points = [(-0.1, 0, 0), (-0.5, 0, 0)]  radius = 0.05 }
+                bone leg_left { parent = body  points = [(0.1, 0, 0), (0.5, 0, 0)]  radius = 0.05 }
+                bone leg_right { parent = body  points = [(-0.1, 0, 0), (-0.5, 0, 0)]  radius = 0.05 }
             } }"
             .replace("  ", "\n"),
         )
@@ -680,9 +680,9 @@ mod tests {
             let straps = studio.armature.straps().iter();
             straps.map(|strap| strap.name.to_string()).collect()
         };
-        assert_eq!(names(&studio), ["muscle1_right", "muscle1_left"]);
+        assert_eq!(names(&studio), ["muscle1_left", "muscle1_right"]);
         let assert_even = |studio: &Studio| {
-            let lines = ["muscle1_right", "muscle1_left"].map(|name| studio.strap_line(name));
+            let lines = ["muscle1_left", "muscle1_right"].map(|name| studio.strap_line(name));
             assert!(lines[0].len() > 2);
             for (a, b) in lines[0].iter().zip(&lines[1]) {
                 assert!(flesh_kernel::mirrored(*a).distance(*b) < 5e-4, "{a} {b}");
@@ -692,7 +692,7 @@ mod tests {
         };
         assert_even(&studio);
         // Either of them can be kneaded.
-        let belly = studio.strap_line("muscle1_left")[1];
+        let belly = studio.strap_line("muscle1_right")[1];
         drag(&mut studio, belly, belly + Vec3::new(-0.05, 0.04, 0.0));
         assert_even(&studio);
         assert!(size(&studio.armature.straps()[0]) > 0.04);
@@ -706,7 +706,7 @@ mod tests {
         studio.undo();
         assert!(size(&studio.armature.straps()[1]) < 0.03);
         assert_even(&studio);
-        assert!(studio.strap_delete("muscle1_left"));
+        assert!(studio.strap_delete("muscle1_right"));
         studio.save().unwrap();
         assert!(reopen(&path).armature.straps().is_empty());
         studio.undo();

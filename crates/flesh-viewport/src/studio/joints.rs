@@ -120,12 +120,12 @@ mod tests {
             points = [(0, 0, 0), (0, 0.4, 0)]
             radius = 0.1
         }
-        bone arm_right {
+        bone arm_left {
             parent = body.points[0.5]
             points = [(0.1, 0, 0), (0.3, 0, 0), (0.4, 0, 0), (0.6, 0, 0)]
             radius = 0.05
         }
-        bone arm_left {
+        bone arm_right {
             parent = body.points[0.5]
             points = [(-0.1, 0, 0), (-0.3, 0, 0), (-0.4, 0, 0), (-0.6, 0, 0)]
             radius = 0.05
@@ -152,17 +152,17 @@ mod tests {
         (1..130).for_each(|i| studio.drag(camera.eye(), ray(i)));
         studio.release();
         let turn = Quat::from_rotation_z(0.3);
-        let wrist = studio.armature.find("arm_right.2").unwrap();
+        let wrist = studio.armature.find("arm_left.2").unwrap();
         studio.pose.bend(wrist, turn);
         studio.repose();
         let line = |studio: &Studio| studio.scars().points().len();
         let before = line(&studio);
 
-        let handle = studio.handle_named("arm_right.2").unwrap();
+        let handle = studio.handle_named("arm_left.2").unwrap();
         assert!(studio.dissolve(handle));
         assert_eq!(studio.handles().len(), 8);
         // The rest of the arm is still turned as it was.
-        let hand = studio.armature.find("arm_right.2").unwrap();
+        let hand = studio.armature.find("arm_left.2").unwrap();
         assert!(studio.pose.rotation(hand).angle_between(turn) < 1e-3);
         assert!(line(&studio) + 12 > before, "{} of {before}", line(&studio));
         studio.undo();
@@ -171,10 +171,10 @@ mod tests {
         assert_eq!(studio.handles().len(), 8);
 
         // The end only makes it shorter, and the start takes all of it.
-        let handle = studio.handle_named("arm_left.2").unwrap();
+        let handle = studio.handle_named("arm_right.2").unwrap();
         assert!(studio.dissolve(handle));
         assert_eq!(studio.handles().len(), 6);
-        let handle = studio.handle_named("arm_left.0").unwrap();
+        let handle = studio.handle_named("arm_right.0").unwrap();
         assert!(studio.dissolve(handle));
         assert_eq!(studio.handles().len(), 2);
         let handle = studio.handle_named("body.0").unwrap();
