@@ -241,10 +241,12 @@ cargo run --release -p flesh-viewport -- monster.flesh --export monster.fbx
 ```
 
 Plates that came through the skin, eyeballs and teeth are pieces of their own. A head with a
-mouth has loops along its lips and gets a jaw bone, and an eye gets three: one to look around and one for each lid. Turn
-them around their x axis to bite and blink. For every joint that folds there are two shapes, such as `elbow_bend` and `elbow_back`, which bunch up its muscles
-and roll its flesh. Fade one in as far as the joint is bent. A clip in the file bends one
-joint after the other and does just that, then blinks, so press play in Blender to see it.
+mouth has loops along its lips and gets a jaw bone, and an eye gets three: one to look
+around and one for each lid. Turn them around their x axis to bite and blink. For every
+joint that folds there are two shapes, such as `elbow_bend` and `elbow_back`, which bunch up
+its muscles and roll its flesh. Fade one in as far as the joint is bent. A clip in the file
+bends one joint after the other and does just that, then blinks, so press play in Blender to
+see it.
 
 All skin is laid out flat for textures, with seams where they show least, and all versions
 share that layout. Next to the `.fbx` you get a folder of textures, and Blender shows the
