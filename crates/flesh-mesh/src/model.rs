@@ -1,7 +1,7 @@
-use flesh_kernel::{Armature, Field, JointId, Quat, Vec3};
+use flesh_kernel::{Armature, Field, JointId, PosedEye, Quat, Vec3};
 use rayon::prelude::*;
 
-use crate::{Density, Mesh, MeshError, Surface, mesh};
+use crate::{Bend, Density, Mesh, MeshError, Surface, bends::bends, mesh};
 
 /// How long the edges around a limb are in the lightest version, relative to the size of
 /// the creature.
@@ -19,8 +19,10 @@ pub struct Model {
     pub name: String,
     /// Parents come before their children.
     pub joints: Vec<Joint>,
-    /// The skin first, then every plate that shows.
+    /// The skin first, then every plate that shows and the eyeballs.
     pub pieces: Vec<Piece>,
+    /// What the skin does besides following the skeleton when a joint bends.
+    pub bends: Vec<Bend>,
     /// Plates that could not be turned into a mesh, and why.
     pub notices: Vec<String>,
 }
@@ -35,11 +37,19 @@ pub struct Joint {
     pub turn: Quat,
 }
 
+/// What a piece is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Skin,
+    Plate,
+    Eye,
+}
+
 /// Something with a surface of its own.
 #[derive(Clone, Debug)]
 pub struct Piece {
     pub name: String,
-    pub is_plate: bool,
+    pub kind: Kind,
     /// The same thing from the finest to the lightest.
     pub versions: Vec<Shape>,
 }
@@ -67,7 +77,7 @@ impl Model {
         let shares = |p: Vec3| skeleton.shares(field, p);
         let mut pieces = vec![Piece {
             name: "skin".into(),
-            is_plate: false,
+            kind: Kind::Skin,
             versions: versions(skin, density, shares)?,
         }];
         let mut notices = Vec::new();
@@ -89,7 +99,7 @@ impl Model {
                     if points.iter().any(shows) {
                         pieces.push(Piece {
                             name: plate.name.to_string(),
-                            is_plate: true,
+                            kind: Kind::Plate,
                             versions,
                         });
                     }
@@ -97,8 +107,22 @@ impl Model {
                 Err(MeshError(why)) => notices.push(format!("{} is missing: {why}", plate.name)),
             }
         }
+        for eye in field.eyes() {
+            let joint = skeleton.mover(armature, &eye.home);
+            pieces.push(Piece {
+                name: eye.name.to_string(),
+                kind: Kind::Eye,
+                versions: (0..=CUTS).map(|cut| ball(eye, CUTS - cut, joint)).collect(),
+            });
+        }
         Ok(Self {
             name: name.to_owned(),
+            bends: bends(
+                armature,
+                &skeleton.joints,
+                &skeleton.places,
+                &pieces[0].versions,
+            ),
             joints: skeleton.joints,
             pieces,
             notices,
@@ -136,6 +160,51 @@ fn versions(
         }
     };
     Ok(meshes.map(shape).collect())
+}
+
+/// An eyeball, as a cube whose sides are cut in four so many times and blown up. One side
+/// is where it looks.
+fn ball(eye: &PosedEye, cuts: usize, joint: usize) -> Shape {
+    let count = 2 << cuts;
+    let mut places = std::collections::HashMap::new();
+    let mut normals = Vec::new();
+    let mut quads = Vec::new();
+    for (out, right) in [
+        (glam::IVec3::Z, glam::IVec3::X),
+        (-glam::IVec3::Z, -glam::IVec3::X),
+        (glam::IVec3::X, -glam::IVec3::Z),
+        (-glam::IVec3::X, glam::IVec3::Z),
+        (glam::IVec3::Y, glam::IVec3::X),
+        (-glam::IVec3::Y, glam::IVec3::X),
+    ] {
+        let up = out.cross(right);
+        let mut point = |x: i32, y: i32| {
+            let spot = out * count + right * (2 * x - count) + up * (2 * y - count);
+            *places.entry(spot).or_insert_with(|| {
+                // Even steps on the cube would crowd at its corners on the ball.
+                let spread = spot.as_vec3() / count as f32;
+                let spread = (spread * std::f32::consts::FRAC_PI_4).map(f32::tan);
+                normals.push(eye.turn * spread.normalize());
+                normals.len() as u32 - 1
+            })
+        };
+        for y in 0..count {
+            for x in 0..count {
+                let corners = [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)];
+                quads.push(corners.map(|(x, y)| point(x, y)));
+            }
+        }
+    }
+    let points = normals.iter().map(|out| eye.center + *out * eye.size);
+    Shape {
+        mesh: Mesh {
+            points: points.collect(),
+            quads,
+            ..Mesh::default()
+        },
+        weights: vec![vec![(joint, 1.0)]; normals.len()],
+        normals,
+    }
 }
 
 struct Skeleton {

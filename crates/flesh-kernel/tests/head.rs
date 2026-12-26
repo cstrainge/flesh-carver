@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Eye, Field, Head, HeadMap, Joint, Mouth, Pose, PosedHead, Quat, Vec3,
+    Armature, Bone, Brush, Clay, Eye, Field, Head, HeadMap, Joint, Mouth, Pose, PosedHead, Quat,
+    Scar, Vec3,
 };
 
 /// A neck with a deer's head on it.
@@ -331,4 +332,95 @@ fn a_mouth_goes_where_it_is_put() {
         ..Mouth::default()
     });
     assert!(armature.compile().unwrap().heads()[0].mouth.is_none());
+}
+
+#[test]
+fn a_pose_opens_jaws_and_eyes() {
+    let mut armature = neck();
+    let mouth = Mouth {
+        open: 0.1,
+        ..Mouth::default()
+    };
+    armature.head_mut("head").unwrap().mouth = Some(mouth);
+    let rest = armature.compile().unwrap();
+    let cheek = rest.raycast(Vec3::new(1.0, 0.33, 0.2), -Vec3::X).unwrap();
+    armature.add_eye(Eye::on("eye", &rest, cheek, 0.015).unwrap());
+    let mut pose = Pose::default();
+    pose.open("head", Some(0.8)).open("eye", Some(0.0));
+    let posed = armature.compile_posed(&pose).unwrap();
+    // It is the same as a head that is shaped that way.
+    let mut shaped = armature.clone();
+    shaped.head_mut("head").unwrap().mouth = Some(Mouth { open: 0.8, ..mouth });
+    shaped.eye_mut("eye").unwrap().open = 0.0;
+    let shaped = shaped.compile().unwrap();
+    let points = || points(&posed.heads()[0]);
+    for p in points() {
+        assert!((posed.distance(p).value - shaped.distance(p).value).abs() < 1e-5);
+    }
+    // Back to rest.
+    pose.open("head", None).open("eye", None);
+    let back = armature.compile_posed(&pose).unwrap();
+    let rest = armature.compile().unwrap();
+    assert!(points().all(|p| back.distance(p).value == rest.distance(p).value));
+    // Neither goes further than it can.
+    pose.open("head", Some(9.0)).open("eye", Some(f32::NAN));
+    let most = armature.compile_posed(&pose).unwrap();
+    assert_eq!(most.heads()[0].mouth.unwrap().open, Mouth::WIDEST);
+    assert_eq!(pose.opening("eye"), None);
+    // What is gone is forgotten.
+    pose.open("ghost", Some(1.0));
+    assert_eq!(pose.carried(&armature, &armature).openings().len(), 1);
+}
+
+#[test]
+fn clay_goes_along_with_the_jaw() {
+    for open in [0.0, 0.3] {
+        let mut armature = neck();
+        let mouth = Mouth {
+            open,
+            teeth: 0,
+            ..Mouth::default()
+        };
+        armature.head_mut("head").unwrap().mouth = Some(mouth);
+        let mold = armature.compile().unwrap();
+        let place = mold.heads()[0].posed;
+        // On the side of the jaw when that is shut, and where that is at some opening.
+        let turned = |q: Vec3, open: f32| {
+            let from = Vec3::new(0.0, q.y + 0.05, q.z - 0.27);
+            let to = Quat::from_rotation_x(open) * from;
+            let q = Vec3::new(q.x, to.y - 0.05, to.z + 0.27);
+            place.origin + place.turn * q * place.length
+        };
+        let on_skin = |open: f32| {
+            let [from, to] = [1.0, 0.0].map(|x| turned(Vec3::new(x, -0.14, 0.7), open));
+            (from, (to - from).normalize())
+        };
+        let (from, way) = on_skin(open);
+        let spot = mold.raycast(from, way).unwrap();
+        let mut clay = Clay::new(mold.clone());
+        let mut lump = Scar::sculpting(Brush::Clay, 0.02, 1.0);
+        lump.extend(clay.bind(spot));
+        lump.extend(clay.bind(spot + place.turn * Vec3::Z * 0.004));
+        clay.add(&[lump]);
+        let clay = Arc::new(clay);
+        let height = |field: &Field, open: f32| {
+            let (from, way) = on_skin(open);
+            let bare = field.raycast(from, way).unwrap();
+            let mut field = field.clone();
+            field.set_clay(Some(clay.clone()));
+            field.raycast(from, way).unwrap().distance(bare)
+        };
+        let high = height(&mold, open);
+        assert!(high > 0.001, "{high}");
+        for wide in [0.0, 0.5, 1.0] {
+            let mut pose = Pose::default();
+            pose.open("head", Some(wide));
+            let posed = armature.compile_posed(&pose).unwrap();
+            let there = height(&posed, wide);
+            assert!(
+                (there - high).abs() < 0.15 * high,
+                "{there} {high} at {wide}"
+            );
+        }
+    }
 }

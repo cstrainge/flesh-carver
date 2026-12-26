@@ -164,6 +164,8 @@ enum Drag {
     Fan,
     Eye,
     Jaw,
+    /// A jaw or an eyelid that is being posed.
+    Face,
     Paint,
     Sculpt,
     Plate,
@@ -330,6 +332,7 @@ impl App {
             Some((_, Drag::Fan)) => self.pull_fan(),
             Some((_, Drag::Eye)) => self.pull_eye(),
             Some((_, Drag::Jaw)) => self.pull_jaw(),
+            Some((_, Drag::Face)) => self.pull_face(),
             Some((_, Drag::Part)) => self.pull_part(),
             Some((_, Drag::Group)) => self.pull_group(),
             Some((_, Drag::Row)) => self.pull_row(),
@@ -1086,6 +1089,11 @@ impl App {
             Tool::Pose | Tool::Stretch | Tool::String | Tool::Cut => {
                 self.marker_under_cursor().or_else(|| {
                     let ray = self.ray(self.cursor);
+                    if self.tool == Tool::Pose
+                        && self.studio.face_under(&self.camera, ray).is_some()
+                    {
+                        return None;
+                    }
                     let is_cutting = self.tool == Tool::Cut;
                     self.studio.handle_under(self.camera.eye(), ray, is_cutting)
                 })
@@ -1453,6 +1461,10 @@ impl App {
                 let handle = self.joint_under_cursor();
                 if let Some(handle) = handle {
                     self.studio.grab(handle, &self.camera, ray, self.tool);
+                } else if self.tool == Tool::Pose && self.studio.face_press(&self.camera, ray) {
+                    self.select(None);
+                    self.grabbed_at = self.cursor;
+                    return Some(Drag::Face);
                 } else if self.tool != Tool::Grow || !self.studio.grab_flesh(&self.camera, ray) {
                     return None;
                 }
@@ -1877,6 +1889,14 @@ impl App {
         }
     }
 
+    fn pull_face(&mut self) {
+        if self.cursor != self.grabbed_at {
+            let ray = self.ray(self.cursor);
+            self.studio.face_drag(self.camera.eye(), ray);
+            self.changed = true;
+        }
+    }
+
     fn pull_jaw(&mut self) {
         if self.cursor != self.grabbed_at {
             let ray = self.ray(self.cursor);
@@ -1921,6 +1941,7 @@ impl App {
             | Drag::Fan
             | Drag::Eye
             | Drag::Jaw
+            | Drag::Face
             | Drag::Part
             | Drag::Group
             | Drag::Row
@@ -2027,6 +2048,10 @@ impl App {
             Some((_, Drag::Eye)) => {
                 self.pull_eye();
                 self.studio.eye_release();
+            }
+            Some((_, Drag::Face)) => {
+                self.pull_face();
+                self.studio.face_release();
             }
             Some((_, Drag::Jaw)) => {
                 self.pull_jaw();

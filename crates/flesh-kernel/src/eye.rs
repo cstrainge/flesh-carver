@@ -107,7 +107,14 @@ impl Eye {
     }
 
     /// Puts it in the skin of `flesh`, whose seats for it are `rest` and `posed`.
-    pub(crate) fn placed(&self, flesh: &Field, rest: Seat, posed: Seat) -> PosedEye {
+    /// Its lids are as far open as `open`, or else as they are at rest.
+    pub(crate) fn placed(
+        &self,
+        flesh: &Field,
+        rest: Seat,
+        posed: Seat,
+        open: Option<f32>,
+    ) -> PosedEye {
         let way = rest.turn * self.toward.normalize();
         let skin = leave(flesh, rest.at, way);
         let h = 0.5 * self.size;
@@ -132,7 +139,7 @@ impl Eye {
             center: posed.at + carry * (center - rest.at),
             turn: (carry * turn).normalize(),
             size: self.size,
-            open: self.open.clamp(0.0, 1.0),
+            open: open.unwrap_or(self.open).clamp(0.0, 1.0),
             pupil: self.pupil,
         }
     }

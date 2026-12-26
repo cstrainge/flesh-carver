@@ -13,7 +13,8 @@ use std::{collections::HashMap, num::NonZero, ops::Range, sync::Arc, thread};
 use glam::{Quat, Vec3};
 
 use crate::{
-    Anchor, Field, Part, PosedPlate, Scar, TaperedCapsule, scar, wound::wound, wrinkle::Wrinkles,
+    Anchor, Field, Part, PosedHead, PosedPlate, Scar, TaperedCapsule, scar, wound::wound,
+    wrinkle::Wrinkles,
 };
 
 /// Voxels along each side of a brick.
@@ -1449,6 +1450,8 @@ impl Clay {
 pub struct Coat {
     clay: Arc<Clay>,
     bones: Vec<CoatBone>,
+    /// Those whose jaws are not as they are at rest.
+    jaws: Vec<PosedHead>,
     /// Whether everything is where it was on the mold.
     is_still: bool,
     /// Whether to show the clay as it was when the last stroke began.
@@ -1490,9 +1493,11 @@ impl Coat {
         });
         let bones: Vec<_> = bones.collect();
         let is_still = clay.mold.body().is_some_and(|mold| field.is_still(mold));
+        let jaws = field.heads().iter().filter(|head| !head.is_jaw_at_rest());
         Self {
             clay,
             bones,
+            jaws: jaws.cloned().collect(),
             is_still,
             is_before: false,
         }
@@ -1597,6 +1602,7 @@ impl Coat {
         if self.is_still {
             return Some(p);
         }
+        let p = self.jaws.iter().fold(p, |p, head| head.relaxed(p));
         let near = |bone: &CoatBone| {
             let (t, away) = axis(&bone.now, p);
             away - radius(&bone.now, t)
@@ -1639,6 +1645,7 @@ impl Coat {
         if self.is_still {
             return v;
         }
+        let v = self.jaws.iter().fold(v, |v, head| head.relaxed_way(q, v));
         let bones = self.bones.iter().filter(|bone| !bone.around.is_empty());
         let near = |bone: &CoatBone| {
             let (t, away) = axis(&bone.mold, q);

@@ -46,6 +46,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
   to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
   and whips, like a tail or a tentacle.
+  Pull a lower jaw to open it, or an eyelid to shut it. In Play eyes blink, and a creature
+  that has no pose bites.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
   comes along, unless you turn that off. Click a joint to set its thickness.
   The limb of a selected joint has a small dot halfway along each bone. Click or drag one
@@ -70,8 +72,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   drag for a bigger one, and set how wide, how angry and what pupil below. With the mirror
   on you get two, or one in the middle of a face.
   *Mouth* cuts a mouth into a head where you click. Drag a jaw to open it. The sliders set
-  how wide the mouth is, its smile, and its teeth and fangs. The jaw opens by itself and not
-  with a pose, so clay on it does not come along.
+  how wide the mouth is, its smile, and its teeth and fangs. Pose moves the jaw and
+  the eyelids too, and clay on the jaw comes along.
 - **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on
   the body. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
@@ -236,8 +238,11 @@ has the quads alone. Without the window:
 cargo run --release -p flesh-viewport -- monster.flesh --export monster.fbx
 ```
 
-Plates that came through the skin are pieces of their own. Scars, UVs, textures and the way
-muscles bulge are not exported yet. How it works is in
+Plates that came through the skin and eyeballs are pieces of their own. For every joint that
+folds there are two shapes, such as `elbow_bend` and `elbow_back`, which bunch up its muscles
+and roll its flesh. Fade one in as far as the joint is bent. A clip in the file bends one
+joint after the other and does just that, so press play in Blender to see it. Scars, UVs and
+textures are not exported yet. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)

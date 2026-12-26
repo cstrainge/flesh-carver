@@ -830,7 +830,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             play_button(ui, desk, actions);
             let button = ui
                 .add_enabled(desk.is_posed, Button::new("Relax"))
-                .on_hover_text("Let every limb go back to rest")
+                .on_hover_text("Let everything go back to rest")
                 .on_disabled_hover_text("It is at rest");
             if button.clicked() {
                 actions.push(Action::Relax);
@@ -839,7 +839,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             tone_setting(
                 ui,
                 desk,
-                "Click a joint to set how firm or floppy it is.",
+                "Drag a limb, jaw or eyelid. Click a joint to set how firm or floppy it is.",
                 actions,
             );
         }

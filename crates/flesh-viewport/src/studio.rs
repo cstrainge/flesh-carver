@@ -14,6 +14,7 @@ use crate::{
 };
 
 mod eyes;
+mod faces;
 mod fan;
 mod fuse;
 mod group;
@@ -31,6 +32,7 @@ mod straps;
 mod strings;
 
 use eyes::EyeGrab;
+use faces::FaceGrab;
 pub use fan::FanKind;
 use fan::{FanGrab, Made, Shape};
 use group::GroupGrab;
@@ -209,6 +211,7 @@ pub struct Studio {
     /// What the next one is.
     feature: Option<Feature>,
     jaw_grab: Option<JawGrab>,
+    face_grab: Option<FaceGrab>,
     /// The head whose mouth was in hand last.
     mouth_in_hand: Option<Arc<str>>,
     eye_grab: Option<EyeGrab>,
@@ -293,6 +296,7 @@ impl Studio {
             fan_found: Cell::default(),
             feature: None,
             jaw_grab: None,
+            face_grab: None,
             mouth_in_hand: None,
             eye_grab: None,
             eye_in_hand: None,
@@ -330,6 +334,9 @@ impl Studio {
             if let Some(joint) = studio.armature.find(joint) {
                 studio.pose.bend(joint, *turn);
             }
+        }
+        for (name, to) in &carving.openings {
+            studio.pose.open(name, Some(*to));
         }
         studio.strokes = carving.strokes.clone();
         studio.opened = studio.strokes.len();
@@ -402,9 +409,12 @@ impl Studio {
             let name = self.armature.name(joint).to_owned();
             (name, pose.rotation(joint))
         });
+        let openings = pose.openings().iter();
+        let openings = openings.map(|(name, to)| (name.to_string(), *to));
         Carving {
             mirror: self.mirror,
             turns: turns.filter(|(_, turn)| *turn != Quat::IDENTITY).collect(),
+            openings: openings.collect(),
             strokes: self.strokes.clone(),
         }
     }
@@ -992,13 +1002,13 @@ impl Studio {
         true
     }
 
-    /// Whether any joint is turned from rest.
+    /// Whether any joint is turned from rest, or a jaw or an eye opened or shut.
     pub fn is_posed(&self) -> bool {
         let pose = self.resting.as_ref().unwrap_or(&self.pose);
         let joints = self.armature.joints(pose);
-        joints
-            .iter()
-            .any(|(joint, _)| pose.rotation(*joint) != Quat::IDENTITY)
+        let mut joints = joints.iter();
+        !pose.openings().is_empty()
+            || joints.any(|(joint, _)| pose.rotation(*joint) != Quat::IDENTITY)
     }
 
     /// Turns every joint back to rest.
@@ -1015,7 +1025,7 @@ impl Studio {
 
     /// Whether there is a movement to [`play`](Self::play).
     pub fn can_play(&self) -> bool {
-        self.is_posed() || self.hinge().is_some() || self.has_beats()
+        self.is_posed() || self.hinge().is_some() || self.has_beats() || self.has_face()
     }
 
     fn has_beats(&self) -> bool {
@@ -1024,17 +1034,19 @@ impl Studio {
 
     /// Shows the creature on its way from rest, at 0, to its pose, at 1, with its beats
     /// going for so many seconds. One that is at rest and has no beats bends its hinge,
-    /// if it has one. Nothing of this is saved.
+    /// if it has one, or else bites. Eyes blink. Nothing of this is saved.
     pub fn play(&mut self, amount: f32, seconds: f32) {
         let moves = self.is_posed() || self.has_beats();
         let goal = self.resting.get_or_insert_with(|| self.pose.clone());
-        if moves {
+        if moves || self.joints.hinges.is_empty() {
+            let goal = goal.clone();
             let mut pose = goal.clone();
             for beat in self.armature.beats() {
                 pose.hold(&beat.name, false);
             }
             pose.run(seconds);
-            for (joint, _) in self.armature.joints(goal) {
+            self.play_face(&mut pose, &goal, amount, seconds, !moves);
+            for (joint, _) in self.armature.joints(&goal) {
                 pose.bend(joint, Quat::IDENTITY.slerp(goal.rotation(joint), amount));
             }
             self.pose = pose;

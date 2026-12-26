@@ -4,12 +4,8 @@ use std::sync::Arc;
 
 use flesh_kernel::{Mouth, Vec3, twin_name};
 
-use super::Studio;
+use super::{Studio, faces::Pull};
 use crate::{Dial, OrbitCamera};
-
-/// A jaw that is seen turning by less than this, relative to how much it does, goes by up
-/// and down on the screen instead.
-const LEAST_SEEN: f32 = 0.3;
 
 /// What a click on a head with the Hand, head tool puts there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,11 +17,7 @@ pub enum Feature {
 /// A jaw in the hand.
 pub(crate) struct JawGrab {
     head: Arc<str>,
-    /// Where the pointer took hold, and the way the camera faced.
-    hit: Vec3,
-    facing: Vec3,
-    /// Where that goes for each radian that the jaw opens, as seen from the camera.
-    way: Vec3,
+    pull: Pull,
     /// The mouth as it was.
     from: Mouth,
 }
@@ -62,24 +54,9 @@ impl Studio {
                 let corner = Mouth::default().corner;
                 Mouth { corner, ..last }.through(at)
             });
-            let [_, up, facing] = camera.axes();
-            // Either jaw can be pulled away from the other.
-            let is_lower = head.mouth.is_none() || from.is_on_jaw(at);
-            let way = head.posed.turn * from.turning(at) * head.posed.length;
-            let down = -up * way.length();
-            let seen = way.reject_from_normalized(facing);
-            let seen = if seen.length() < LEAST_SEEN * way.length() {
-                down
-            } else {
-                seen
-            };
-            Some(JawGrab {
-                head: head.name.clone(),
-                hit,
-                facing,
-                way: if is_lower { seen } else { -seen },
-                from,
-            })
+            let pull = Pull::jaw(camera, head, from, hit, true)?;
+            let head = head.name.clone();
+            Some(JawGrab { head, pull, from })
         });
         let Some(grab) = grab else {
             return false;
@@ -92,21 +69,24 @@ impl Studio {
             return false;
         }
         self.mouth_in_hand = Some(grab.head.clone());
+        if self.is_face_posed(&grab.head) {
+            // How it is at rest would not show.
+            self.hold_face(grab.head, grab.pull);
+            return true;
+        }
         self.jaw_grab = Some(grab);
         true
     }
 
     /// Opens or shuts the jaw in hand, to follow the pointer.
     pub fn jaw_drag(&mut self, origin: Vec3, ray: Vec3) {
+        self.face_drag(origin, ray);
         let Some(grab) = &self.jaw_grab else {
             return;
         };
-        let ahead = (grab.hit - origin).dot(grab.facing) / ray.dot(grab.facing);
-        if !(ahead.is_finite() && ahead > 0.0) {
+        let Some(by) = grab.pull.by(origin, ray) else {
             return;
-        }
-        let pull = origin + ray * ahead - grab.hit;
-        let by = pull.dot(grab.way) / grab.way.length_squared();
+        };
         let mouth = Mouth {
             open: grab.from.open + by,
             ..grab.from
@@ -118,6 +98,7 @@ impl Studio {
     /// Lets go of a jaw or its dials, as one step to undo.
     pub fn jaw_release(&mut self) {
         self.jaw_grab = None;
+        self.face_release();
         self.drop_joint();
     }
 
@@ -156,7 +137,7 @@ impl Studio {
     }
 
     pub fn mouth_dials(&self) -> Vec<Dial> {
-        let Some((_, mouth)) = self.tuned_mouth() else {
+        let Some((head, mouth)) = self.tuned_mouth() else {
             return Vec::new();
         };
         let dial = |label: &str, value, range| Dial {
@@ -165,7 +146,7 @@ impl Studio {
             range,
         };
         vec![
-            dial("Open", mouth.open, [0.0, Mouth::WIDEST]),
+            dial("Open", self.opening(&head), [0.0, Mouth::WIDEST]),
             dial("Wide", 1.0 - mouth.corner, [1.0 - Mouth::NONE, 0.6]),
             dial("Low", mouth.line, [-0.2, 0.4]),
             dial("Smile", mouth.smile, [-1.0, 1.0]),
@@ -179,6 +160,9 @@ impl Studio {
         let Some((head, mut mouth)) = self.tuned_mouth() else {
             return;
         };
+        if index == 0 && self.is_face_posed(&head) {
+            return self.turn_face(&head, value);
+        }
         match index {
             0 => mouth.open = value,
             1 => mouth.corner = 1.0 - value,
@@ -242,6 +226,7 @@ mod tests {
         let is_seen = |head: &&flesh_kernel::PosedHead| Side::of(&head.name) == Some(Side::Left);
         let head = studio.flesh.heads().iter().find(is_seen).unwrap();
         let place = head.posed;
+        let head_name = head.name.clone();
         let at = |up: f32| {
             let p = place.origin + place.turn * Vec3::new(0.0, up, 0.75) * place.length;
             let [x, y] = camera.locate(p);
@@ -293,6 +278,45 @@ mod tests {
         let teeth = |mouth: &Option<Mouth>| mouth.unwrap().teeth;
         assert!(mouths(&studio).iter().all(|mouth| teeth(mouth) == 12));
         assert_eq!(studio.flesh.heads()[0].teeth.len(), 24);
+
+        // Posing the jaw leaves the shape alone, and takes the other one along.
+        let shape = text(&studio);
+        let name = head_name.clone();
+        assert!(studio.face_press(&camera, at(-0.44)));
+        studio.face_drag(camera.eye(), at(0.3));
+        studio.face_release();
+        assert_eq!(text(&studio), shape);
+        let jaws = |studio: &Studio| -> Vec<f32> {
+            let heads = studio.flesh.heads().iter();
+            heads.map(|head| head.mouth.unwrap().open).collect()
+        };
+        assert_eq!(jaws(&studio), [0.0, 0.0]);
+        assert!(studio.is_posed() && studio.is_face_posed(&name));
+        // Now that is what the Mouth tool changes.
+        assert_eq!(studio.mouth_dials()[0].value, 0.0);
+        studio.set_mouth_dial(0, 0.2);
+        studio.jaw_release();
+        assert_eq!(jaws(&studio), [0.2, 0.2]);
+        assert_eq!(text(&studio), shape);
+        // Play goes there from rest and back.
+        let rest = mouths(&studio)[0].unwrap().open;
+        studio.play(0.0, 0.0);
+        assert!((jaws(&studio)[0] - rest).abs() < 1e-5);
+        studio.play(1.0, 1.0);
+        assert!(jaws(&studio).iter().all(|open| (open - 0.2).abs() < 1e-5));
+        studio.stop_playing();
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert_eq!(jaws(&again), jaws(&studio));
+        studio.undo();
+        studio.undo();
+        assert!(!studio.is_posed());
+        // At rest it bites.
+        assert!(studio.can_play());
+        studio.play(1.0, 1.0);
+        assert!((jaws(&studio)[0] - rest).abs() > 0.2);
+        studio.stop_playing();
+        assert_eq!(jaws(&studio)[0], rest);
 
         // It is all in the file.
         studio.save().unwrap();

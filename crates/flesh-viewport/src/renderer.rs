@@ -403,7 +403,7 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
         if let Some(mouth) = head.mouth {
             numbers.extend([1.0, mouth.line, mouth.corner, mouth.open, mouth.smile]);
             numbers.extend([teeth, head.teeth.len()].map(|n| n as f32));
-            numbers.push(head.overbite());
+            numbers.extend([head.overbite(), head.rest_open]);
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
