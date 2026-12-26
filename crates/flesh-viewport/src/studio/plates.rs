@@ -300,24 +300,19 @@ impl Studio {
         self.sketch.as_ref()
     }
 
-    fn plate_named(&self, name: &str) -> Option<&Plate> {
+    pub(super) fn plate_named(&self, name: &str) -> Option<&Plate> {
         let mut plates = self.armature.plates().iter();
         plates.find(|plate| &*plate.name == name)
     }
 
     /// Brings the body up to date with a changed plate.
     fn set_plate(&mut self, plate: &Plate) {
-        let twin = self.other(&plate.name);
+        let twin = self.twin_of_changed(plate);
         if let Some(document) = &mut self.document {
             if !document.set_plate(plate) {
                 return;
             }
-            if let Some(name) = twin {
-                // What it looks like is all that this changes.
-                let twin = Plate {
-                    name,
-                    ..plate.clone()
-                };
+            if let Some(twin) = twin {
                 document.also(|document| document.set_plate(&twin));
             }
             let Some(armature) = document.build().armature else {
