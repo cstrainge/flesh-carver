@@ -14,7 +14,9 @@ mod tools;
 
 pub use camera::OrbitCamera;
 pub use demo::clawed_arm;
-pub use renderer::{FIELD_SHADER, Frame, Gpu, PlateBuffers, Renderer, ScarBuffers, Segment};
+pub use renderer::{
+    FIELD_SHADER, Frame, Gpu, PlateBuffers, Renderer, ScarBuffers, Segment, web_buffer,
+};
 pub use snapshot::snapshot;
 pub use studio::{
     CornerDot, Gizmo, Grip, Handle, HungBeat, HungString, Knot, Part, Strung, Studio, Tied,

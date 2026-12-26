@@ -3,9 +3,12 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    CrossSection, Field, Part, Plate, Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3,
+    Armature, Bone, CrossSection, Field, Joint, Part, Plate, Pose, Quat, Scar, ScarRelief, Spot,
+    TaperedCapsule, Vec3, Web,
 };
-use flesh_viewport::{FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm};
+use flesh_viewport::{
+    FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, web_buffer,
+};
 use wgpu::util::DeviceExt;
 
 const PROBE_SHADER: &str = "
@@ -54,6 +57,7 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
     let readback = output(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
     let scars = ScarBuffers::new(device, scars);
     let plates = PlateBuffers::new(device, field.plates());
+    let webs = web_buffer(device, field);
     let segments = input(bytemuck::cast_slice(&segments));
     let points_in = input(bytemuck::cast_slice(points));
     let group = |index, buffers: &[(u32, &wgpu::Buffer)]| {
@@ -78,6 +82,7 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
             (3, &scars.points),
             (5, &plates.plates),
             (6, &plates.corners),
+            (7, &webs),
         ],
     );
     let probe = group(1, &[(0, &points_in), (1, &result)]);
@@ -158,6 +163,34 @@ fn plated() -> (Field, ScarRelief) {
     (flesh, relief)
 }
 
+/// Two fingers with skin between them, apart and half shut.
+fn webbed() -> [Field; 2] {
+    let palm = Joint::new(Vec3::ZERO, 0.08, 0.05);
+    let mut armature = Armature::new("palm", palm);
+    let fingers = [-1.0, 1.0].map(|side| {
+        let joint = |x: f32, y: f32| Joint::new(Vec3::new(side * x, y, 0.0), 0.02, 0.01);
+        let name = |i: u32| format!("finger{side}.{i}");
+        let base = armature.sprout(Armature::ROOT, None, name(0), joint(0.04, 0.03));
+        let knuckle = armature.grow(base, name(1), joint(0.1, 0.18), Bone::default());
+        armature.grow(knuckle, name(2), joint(0.15, 0.3), Bone::default());
+        base
+    });
+    armature.add_web(Web {
+        name: "skin".into(),
+        sides: [-1.0, 1.0].map(|side| {
+            [(1, 0.0), (2, 0.9)].map(|(i, along)| Spot {
+                home: format!("finger{side}.{i}").into(),
+                along,
+            })
+        }),
+        thickness: 0.004,
+        hollow: 0.6,
+    });
+    let mut shut = Pose::default();
+    shut.bend(fingers[0], Quat::from_rotation_z(-0.3));
+    [Pose::default(), shut].map(|pose| armature.compile_posed(&pose).unwrap())
+}
+
 #[test]
 fn shader_and_kernel_agree() {
     let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
@@ -210,7 +243,11 @@ fn shader_and_kernel_agree() {
     let scarred = ScarRelief::new(&strands);
     let smooth = ScarRelief::default;
     let (plated, gouged) = plated();
+    let [open, closing] = webbed();
+    assert_eq!(open.webs().len(), 2);
     for (mut field, scars) in [
+        (open, smooth()),
+        (closing, smooth()),
         (plated.clone(), smooth()),
         (plated, gouged),
         (arm.clone(), smooth()),

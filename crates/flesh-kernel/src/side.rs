@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
-use crate::{Armature, JointId, Lesson, Plate, Root, Scar, Strap, Tie, scar::Anchor};
+use crate::{Armature, JointId, Lesson, Plate, Root, Scar, Spot, Strap, Tie, Web, scar::Anchor};
 
 /// How far off the middle a joint or a plate can be and still count as there, relative
 /// to its size.
@@ -106,7 +106,8 @@ impl Armature {
         if let Some(twin) = twin_name(name) {
             let is_there = self.find(&twin).is_some()
                 || plate(&twin).is_some()
-                || self.straps().iter().any(|strap| *strap.name == *twin);
+                || self.straps().iter().any(|strap| *strap.name == *twin)
+                || self.webs().iter().any(|web| *web.name == *twin);
             return is_there.then(|| twin.into());
         }
         let is_in_middle = match (plate(name), self.find(name)) {
@@ -243,6 +244,27 @@ impl Strap {
                 })
             });
             Side::at(aside.sum())
+        })
+    }
+}
+
+impl Web {
+    /// The same skin on the other side of `body`. `None` if that is this one, or if a bone
+    /// that it hangs on has no twin. Name it before use.
+    pub fn twin(&self, body: &Armature) -> Option<Self> {
+        let spot = |spot: &Spot| {
+            Some(Spot {
+                home: body.twin(&spot.home)?,
+                along: spot.along,
+            })
+        };
+        let side = |[from, to]: &[Spot; 2]| Some([spot(from)?, spot(to)?]);
+        let [a, b] = &self.sides;
+        let sides = [side(a)?, side(b)?];
+        let is_same = sides == self.sides || [&sides[1], &sides[0]] == [a, b];
+        (!is_same).then(|| Self {
+            sides,
+            ..self.clone()
         })
     }
 }
