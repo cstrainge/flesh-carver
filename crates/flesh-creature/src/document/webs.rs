@@ -1,6 +1,8 @@
 //! Fans of limbs and the thin skin between them, in the creature's file.
 
-use flesh_kernel::{Armature, Spot, Vec3, Web};
+use std::sync::Arc;
+
+use flesh_kernel::{Armature, Side, Spot, Vec3, Web};
 use flesh_syntax::Edit;
 
 use super::{Called, Document, to_nearest, tuple};
@@ -9,17 +11,57 @@ use crate::library::creatures;
 
 /// Several limbs that leave the body side by side, such as fingers or the rays of a fin.
 #[derive(Debug, Clone)]
-pub struct Fan<'a> {
-    /// The joint they grow from.
-    pub from: &'a str,
-    /// The joint after that and how far along the way there, from 0 to 1, if they come
-    /// out of the side of a bone.
-    pub toward: Option<(&'a str, f32)>,
-    /// The points of each limb at rest and how thick it is there.
-    pub rays: Vec<Vec<(Vec3, f32)>>,
+pub struct Fan {
+    pub rays: Vec<Ray>,
     pub softness: f32,
     /// What is between each limb and the next.
     pub skin: Option<FanSkin>,
+}
+
+/// One limb of a [`Fan`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ray {
+    /// The joint it grows from.
+    pub from: Arc<str>,
+    /// The joint after that and how far along the way there, from 0 to 1, if it comes out
+    /// of the side of a bone.
+    pub toward: Option<(Arc<str>, f32)>,
+    /// Its points at rest and how thick it is there.
+    pub points: Vec<(Vec3, f32)>,
+}
+
+/// How to name the parts of a [`Fan`], so that they find their twins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FanSide<'a> {
+    /// They have none.
+    Alone,
+    /// All of it is on this side.
+    On(Side),
+    /// It is the twin of this one.
+    TwinOf(&'a FanNames),
+    /// It is spread across the middle. The first limb is on this side and the last one is
+    /// its twin.
+    Across(Side),
+}
+
+impl FanSide<'_> {
+    /// How to name number `i` of `count` limbs, or webs, after those that have `names`.
+    fn call<'a>(
+        self,
+        i: usize,
+        count: usize,
+        names: &'a [String],
+        twins: &'a [String],
+    ) -> Option<Called<'a>> {
+        let other = count - 1 - i;
+        Some(match self {
+            Self::On(side) => Called::On(side),
+            Self::TwinOf(_) => Called::TwinOf(twins.get(i)?),
+            Self::Across(side) if i < other => Called::On(side),
+            Self::Across(_) if i > other => Called::TwinOf(names.get(other)?),
+            Self::Alone | Self::Across(_) => Called::Alone,
+        })
+    }
 }
 
 /// The skin of a [`Fan`]. See [`Web`].
@@ -39,32 +81,28 @@ pub struct FanNames {
 }
 
 impl Document {
-    /// Adds limbs that leave the body side by side, with the skin between them. With
-    /// `twin_of` they go by the names on the other side. Finish with
-    /// [`release`](Self::release) or [`cancel`](Self::cancel).
+    /// Adds limbs that leave the body side by side, with the skin between them, in place of
+    /// those called `old`. Finish with [`release`](Self::release) or
+    /// [`cancel`](Self::cancel).
     ///
     /// Returns `None`, and leaves the creature as it was, if they cannot be there.
-    pub fn add_fan(
-        &mut self,
-        fan: &Fan<'_>,
-        called: Called<'_>,
-        twin_of: Option<&FanNames>,
-    ) -> Option<FanNames> {
+    pub fn add_fan(&mut self, fan: &Fan, side: FanSide<'_>, old: &FanNames) -> Option<FanNames> {
         self.cancel();
         let drag = self.start("");
-        let names = self.try_fan(fan, called, twin_of);
+        let names = self.try_fan(fan, side, old);
         let is_there = names.as_ref().is_some_and(|names| {
             let body = self.build();
             let find = |joint: &str| body.points.iter().find(|h| h.joint == joint);
-            let rays = names.rays.iter().zip(&fan.rays);
-            let landed = rays.into_iter().all(|(name, points)| {
-                points.iter().enumerate().all(|(i, (at, radius))| {
+            let mut rays = names.rays.iter().zip(&fan.rays);
+            let landed = rays.all(|(name, ray)| {
+                ray.points.iter().enumerate().all(|(i, (at, radius))| {
                     find(&format!("{name}.{i}")).is_some_and(|point| {
                         point.position.distance(*at) < 1e-3 && (point.radius - radius).abs() < 1e-3
                     })
                 })
             });
-            let intact = drag.points.iter().all(|old| {
+            let mut others = drag.points.iter().filter(|h| !old.rays.contains(&h.spline));
+            let intact = others.all(|old| {
                 find(&old.joint).is_some_and(|new| new.position.distance(old.position) < 1e-4)
             });
             let skin = body.armature.iter().flat_map(Armature::webs);
@@ -78,39 +116,46 @@ impl Document {
         names.filter(|_| is_there)
     }
 
-    fn try_fan(
-        &mut self,
-        fan: &Fan<'_>,
-        called: Called<'_>,
-        twin_of: Option<&FanNames>,
-    ) -> Option<FanNames> {
+    fn try_fan(&mut self, fan: &Fan, side: FanSide<'_>, old: &FanNames) -> Option<FanNames> {
+        let view = creatures(self.tree()).find(|c| c.name() == Some(&self.name))?;
+        let is_old = |name: &str| old.rays.iter().chain(&old.webs).any(|old| old == name);
+        let blocks = view.primitives();
+        let blocks = blocks.filter(|block| block.name().is_some_and(is_old));
+        let edits: Vec<_> = blocks.map(|block| Edit::remove(block.node())).collect();
+        if edits.len() != old.rays.len() + old.webs.len() {
+            // Some of it is inherited.
+            return None;
+        }
+        let tree = self.tree().apply(edits).ok()?;
+        self.set_tree(tree);
+
+        let nothing = FanNames::default();
+        let twins = match side {
+            FanSide::TwinOf(twins) => twins,
+            _ => &nothing,
+        };
         let mut names = FanNames::default();
+        let count = fan.rays.len();
         for (i, ray) in fan.rays.iter().enumerate() {
-            let called = match twin_of {
-                Some(twins) => Called::TwinOf(twins.rays.get(i)?),
-                None => called,
-            };
+            let called = side.call(i, count, &names.rays, &twins.rays)?;
             let name = self.fresh_name("ray", called)?;
-            let lines = self.limb_lines(fan.from, fan.toward, ray, fan.softness)?;
+            let toward = ray.toward.as_ref().map(|(next, t)| (&**next, *t));
+            let lines = self.limb_lines(&ray.from, toward, &ray.points, fan.softness)?;
             self.add_block("bone", &name, &lines)?;
             names.rays.push(name);
         }
         let Some(skin) = fan.skin else {
             return Some(names);
         };
-        for i in 1..fan.rays.len() {
-            let called = match twin_of {
-                Some(twins) => Called::TwinOf(twins.webs.get(i - 1)?),
-                None => called,
-            };
+        for i in 1..count {
+            let called = side.call(i - 1, count - 1, &names.webs, &twins.webs)?;
             let name = self.fresh_name("skin", called)?;
-            let side = |i: usize| {
-                let (ray, bones) = (&names.rays[i], fan.rays[i].len() - 1);
+            let end = |i: usize| {
+                let (ray, bones) = (&names.rays[i], fan.rays[i].points.len() - 1);
                 let end = to_nearest(skin.reach * bones as f32, 1e4);
                 format!("[{ray}.points[0], {ray}.points[{end}]]")
             };
-            let [from, to] = [side(i - 1), side(i)];
-            let mut lines = vec![("from", from), ("to", to)];
+            let mut lines = vec![("from", end(i - 1)), ("to", end(i))];
             lines.extend(look(skin.thickness, skin.hollow));
             self.add_block("tarp", &name, &lines)?;
             names.webs.push(name);

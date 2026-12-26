@@ -19,7 +19,7 @@ mod webs;
 
 pub use across::lone;
 pub use points::Renumbered;
-pub use webs::{Fan, FanNames, FanSkin};
+pub use webs::{Fan, FanNames, FanSide, FanSkin, Ray};
 
 /// A creature open for editing, and the file it is saved in.
 ///

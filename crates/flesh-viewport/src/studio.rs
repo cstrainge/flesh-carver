@@ -8,6 +8,7 @@ use flesh_kernel::{
 
 use crate::{Dial, OrbitCamera, Tool, fat::Kneading, muscles::Flexing};
 
+mod fan;
 mod fuse;
 mod group;
 mod joint_gizmo;
@@ -18,6 +19,8 @@ mod select;
 mod straps;
 mod strings;
 
+pub use fan::FanKind;
+use fan::{FanGrab, Made, Shape};
 use group::GroupGrab;
 pub use group::Part;
 use joint_gizmo::JointGrab;
@@ -169,6 +172,12 @@ pub struct Studio {
     sway: Sway,
     string_grab: Option<StringGrab>,
     strap_grab: Option<StrapGrab>,
+    fan_grab: Option<FanGrab>,
+    /// Every fan that was made since the creature was opened, in each shape that it had.
+    fans: Vec<Made>,
+    /// What the next one is.
+    fan_kind: FanKind,
+    fan_shape: Shape,
     select_grab: Option<SelectGrab>,
     joint_grab: Option<JointGrab>,
     /// The parts that are selected together, if there are several.
@@ -229,6 +238,10 @@ impl Studio {
             sway: Sway::default(),
             string_grab: None,
             strap_grab: None,
+            fan_grab: None,
+            fans: Vec::new(),
+            fan_kind: FanKind::default(),
+            fan_shape: FanKind::default().shape(),
             select_grab: None,
             joint_grab: None,
             group: Vec::new(),

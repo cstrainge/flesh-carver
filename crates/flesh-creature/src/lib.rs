@@ -44,7 +44,9 @@ mod value;
 
 pub use body::{Body, Handle};
 pub use carving::Carving;
-pub use document::{Called, Document, Fan, FanNames, FanSkin, Renumbered, SaveError, Shoot, lone};
+pub use document::{
+    Called, Document, Fan, FanNames, FanSide, FanSkin, Ray, Renumbered, SaveError, Shoot, lone,
+};
 pub use layers::{Creature, Slider, SliderSetting};
 pub use library::{Library, LoadError};
 

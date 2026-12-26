@@ -1,4 +1,6 @@
-use flesh_creature::{Called, Document, Fan, FanSkin, SaveError, Shoot, lone};
+use flesh_creature::{
+    Called, Document, Fan, FanNames, FanSide, FanSkin, Ray, SaveError, Shoot, lone,
+};
 use flesh_kernel::{Beat, Bulge, Lesson, Plate, Shift, Side, Strap, Tie, Vec3, Web, mirrored};
 use std::fs;
 use std::path::PathBuf;
@@ -983,15 +985,17 @@ const BODY: &str = "creature fish {
 }
 ";
 
-fn fan(side: f32) -> Fan<'static> {
+fn fan(side: f32) -> Fan {
     let ray = |i: usize| {
         let turn = 0.6 - 0.4 * i as f32;
         let out = |far: f32| Vec3::new(side * far * turn.cos(), 0.7 + far * turn.sin(), 0.0);
-        vec![(out(0.08), 0.02), (out(0.3), 0.015), (out(0.5), 0.01)]
+        Ray {
+            from: "body.1".into(),
+            toward: Some(("body.2".into(), 0.4)),
+            points: vec![(out(0.08), 0.02), (out(0.3), 0.015), (out(0.5), 0.01)],
+        }
     };
     Fan {
-        from: "body.1",
-        toward: Some(("body.2", 0.4)),
         rays: (0..4).map(ray).collect(),
         softness: 0.01,
         skin: Some(FanSkin {
@@ -1009,14 +1013,14 @@ fn webs(document: &Document) -> Vec<Web> {
 #[test]
 fn a_fan_and_its_skin_live_in_the_file() {
     let (mut fish, path) = open("fan", &[("fish.flesh", BODY)]);
-    let names = fish
-        .add_fan(&fan(1.0), Called::On(Side::Left), None)
-        .unwrap();
+    let none = FanNames::default();
+    let names = fish.add_fan(&fan(1.0), FanSide::On(Side::Left), &none);
+    let names = names.unwrap();
     assert_eq!(names.rays[0], "ray1_left");
     assert_eq!(names.webs, ["skin1_left", "skin2_left", "skin3_left"]);
     let twins = fish.also(|fish| {
-        let called = Called::On(Side::Right);
-        fish.add_fan(&fan(-1.0), called, Some(&names)).unwrap()
+        let side = FanSide::TwinOf(&names);
+        fish.add_fan(&fan(-1.0), side, &none).unwrap()
     });
     assert_eq!(twins.webs[2], "skin3_right");
     fish.release();
@@ -1063,7 +1067,8 @@ fn a_fan_and_its_skin_live_in_the_file() {
 #[test]
 fn a_fan_is_copied_to_the_other_side_with_its_skin() {
     let (mut fish, _) = open("fan_across", &[("fish.flesh", BODY)]);
-    fish.add_fan(&fan(1.0), Called::Alone, None).unwrap();
+    fish.add_fan(&fan(1.0), FanSide::Alone, &FanNames::default())
+        .unwrap();
     fish.release();
     // One ray at a time, and skin only once both of its rays are there.
     for i in 1..=4 {
@@ -1079,7 +1084,8 @@ fn a_fan_is_copied_to_the_other_side_with_its_skin() {
 #[test]
 fn a_joint_partway_along_a_ray_leaves_the_skin_where_it_is() {
     let (mut fish, _) = open("fan_joint", &[("fish.flesh", BODY)]);
-    fish.add_fan(&fan(1.0), Called::Alone, None).unwrap();
+    fish.add_fan(&fan(1.0), FanSide::Alone, &FanNames::default())
+        .unwrap();
     fish.release();
     let end = |fish: &Document| {
         let body = fish.build().armature.unwrap();
