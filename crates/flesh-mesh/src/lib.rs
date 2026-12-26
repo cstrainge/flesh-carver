@@ -14,10 +14,12 @@ mod cage;
 mod dense;
 mod fbx;
 mod flow;
+mod iron;
 mod limbs;
 mod model;
 mod obj;
 mod surface;
+mod twins;
 
 pub use cage::{Density, Mesh, MeshError, mesh};
 pub use fbx::write_fbx;

@@ -31,16 +31,9 @@ pub(crate) struct Limbs {
 
 impl Limbs {
     pub fn new(flow: &Flow) -> Result<Self, String> {
-        let count = flow.height.len() as u32;
-        let mut order: Vec<u32> = (0..count).collect();
-        order.sort_unstable_by(|a, b| {
-            let (ha, hb) = (flow.height[*a as usize], flow.height[*b as usize]);
-            ha.total_cmp(&hb).then(a.cmp(b))
-        });
         // Levels right under and right over each special point.
-        let height = |k: usize| flow.height[order[k] as usize];
         let mut special = Vec::new();
-        for (k, i) in order.iter().enumerate() {
+        for (k, i) in flow.order.iter().enumerate() {
             let (up, down) = (flow.sides(*i, true), flow.sides(*i, false));
             if up.len() == 1 && down.len() == 1 {
                 continue;
@@ -48,17 +41,7 @@ impl Limbs {
             if up.len() > 2 || down.len() > 2 {
                 return Err(format!("{} limbs part in one point", up.len()));
             }
-            let under = if k == 0 {
-                height(k) - 1.0
-            } else {
-                0.5 * (height(k - 1) + height(k))
-            };
-            let last = k + 1 == order.len();
-            let over = if last {
-                height(k) + 1.0
-            } else {
-                0.5 * (height(k) + height(k + 1))
-            };
+            let (under, over) = (k as f64 - 0.5, k as f64 + 0.5);
             special.push((*i, under, over, up, down));
         }
 

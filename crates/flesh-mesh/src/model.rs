@@ -63,7 +63,7 @@ impl Model {
             cuts: CUTS,
         };
 
-        let skin = Surface::Skin(field);
+        let skin = Surface::skin(field);
         let shares = |p: Vec3| skeleton.shares(field, p);
         let mut pieces = vec![Piece {
             name: "skin".into(),
@@ -76,7 +76,9 @@ impl Model {
             let joint = home.map_or(0, |plate| skeleton.mover(armature, &plate.home));
             (
                 plate,
-                versions(Surface::Plate(plate), density, |_| vec![(joint, 1.0)]),
+                versions(Surface::plate(plate, field), density, |_| {
+                    vec![(joint, 1.0)]
+                }),
             )
         });
         for (plate, versions) in plates.collect::<Vec<_>>() {
