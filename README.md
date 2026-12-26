@@ -75,6 +75,12 @@ creature, and any part of it will do: you do not have to hit a joint.
   plate slides under them, and gouges ride the plate.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
   crossed out before you click.
+- **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
+  thighs press flat against each other, with a crease between them. With this tool in hand
+  there is a mark wherever two parts touch. Click it and they run into one, click again and
+  they come apart.
+
+![Thighs and an arm that press against the body with a crease, and the same melted together with Fuse](docs/fuse.png)
 
 ![A plate pulled into a jagged shape by the dots on its edge, with the gizmo around it](docs/select.png)
 
@@ -126,6 +132,7 @@ Everything has a button. These are quicker:
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
+| `F` | Pick Fuse |
 | `[` and `]` | Thinner or thicker, for the selected joint or the next scar |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |

@@ -10,7 +10,7 @@ use std::{
 
 use egui::CursorIcon;
 use flesh_creature::SaveError;
-use flesh_kernel::{Follow, Vec3};
+use flesh_kernel::{Follow, Meeting, Vec3};
 use flesh_viewport::{
     Dial, Frame, Grip, HungString, Markers, OrbitCamera, Part, Strung, Studio, Tied, Tool,
 };
@@ -472,6 +472,17 @@ impl App {
                 is_hot: self.splits == Some(*end),
             }));
         }
+        if is_working && self.tool == Tool::Fuse {
+            let hot = self.meeting_under_cursor().map(|meeting| meeting.limbs);
+            dots.extend(self.studio.meetings().iter().map(|meeting| ui::Dot {
+                at: pixels(&meeting.at),
+                look: match meeting.is_fused {
+                    true => Look::Fused,
+                    false => Look::Touching,
+                },
+                is_hot: hot.as_ref() == Some(&meeting.limbs),
+            }));
+        }
         let gizmo = (is_working && self.tool == Tool::Select)
             .then(|| {
                 let joint = || Some(self.studio.joint_gizmo(self.selected()?, &self.camera));
@@ -816,7 +827,7 @@ impl App {
         match self.tool {
             Tool::Select | Tool::Stretch | Tool::Grow => Some(handle),
             Tool::Pose | Tool::Muscle => self.studio.folding(handle),
-            Tool::Fat | Tool::Plate | Tool::String | Tool::Scar | Tool::Cut => None,
+            Tool::Fat | Tool::Plate | Tool::String | Tool::Scar | Tool::Cut | Tool::Fuse => None,
         }
     }
 
@@ -936,7 +947,7 @@ impl App {
     /// The joint that the tool would take hold of here. Any flesh will do.
     fn joint_under_cursor(&self) -> Option<usize> {
         match self.tool {
-            Tool::Fat | Tool::Scar | Tool::Plate => None,
+            Tool::Fat | Tool::Scar | Tool::Plate | Tool::Fuse => None,
             // New limbs come out of the flesh itself, and muscles go on it.
             Tool::Select | Tool::Grow | Tool::Muscle => self.marker_under_cursor(),
             Tool::Pose | Tool::Stretch | Tool::String | Tool::Cut => {
@@ -984,6 +995,15 @@ impl App {
             .strap_under(self.camera.eye(), self.ray(self.cursor))
     }
 
+    /// The place where two limbs meet that a click here would melt or part.
+    fn meeting_under_cursor(&self) -> Option<Meeting> {
+        if self.tool != Tool::Fuse {
+            return None;
+        }
+        let (at, reach) = self.touch()?;
+        self.studio.meeting_near(&self.camera, at, reach)
+    }
+
     /// Works out what a drag from here would do, to show it.
     fn point(&mut self) {
         self.hovered = None;
@@ -1026,6 +1046,12 @@ impl App {
                 };
                 return;
             }
+        }
+        if self.tool == Tool::Fuse {
+            if self.meeting_under_cursor().is_some() {
+                self.pointer = CursorIcon::PointingHand;
+            }
+            return;
         }
         if let Some(scar) = self.scar_under_cursor() {
             self.doomed = scar;
@@ -1105,7 +1131,9 @@ impl App {
                 Tool::Pose | Tool::Stretch | Tool::Muscle | Tool::Fat => CursorIcon::Move,
                 Tool::Grow => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
-                Tool::Select | Tool::Plate | Tool::Scar | Tool::Cut => CursorIcon::Crosshair,
+                Tool::Select | Tool::Plate | Tool::Scar | Tool::Cut | Tool::Fuse => {
+                    CursorIcon::Crosshair
+                }
             };
         }
     }
@@ -1286,6 +1314,14 @@ impl App {
                 has_hold.then_some(Drag::String)
             }
             Tool::Scar => self.studio.press(eye, ray).then_some(Drag::Paint),
+            Tool::Fuse => {
+                let meeting = self.meeting_under_cursor()?;
+                if !self.studio.toggle_fuse(&meeting) {
+                    self.say("These two are fused in another creature.");
+                }
+                self.changed = true;
+                Some(Drag::Done)
+            }
             Tool::Cut => {
                 let target = if let Some(name) = self.string_under_cursor().and_then(|s| s.name) {
                     Target::String(name)
@@ -1807,14 +1843,12 @@ impl App {
             Key::Character("m" | "M") => self.set_mirror(!self.studio.is_mirrored()),
             Key::Character("r" | "R") => self.reset_view(),
             Key::Character("p" | "P") => self.toggle_playing(),
-            Key::Character(digit) => {
-                let place = digit.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
-                // On the keyboard, 0 comes after 9.
-                let place = if digit == "0" { Some(9) } else { place };
-                let Some(tool) = place.and_then(|i| Tool::ALL.get(i)) else {
+            Key::Character(key) => {
+                let is_it = |tool: &Tool| key.eq_ignore_ascii_case(&tool.key().to_string());
+                let Some(tool) = Tool::ALL.into_iter().find(is_it) else {
                     return;
                 };
-                self.pick(*tool);
+                self.pick(tool);
             }
             Key::Named(NamedKey::Escape) => {
                 self.stop_playing();

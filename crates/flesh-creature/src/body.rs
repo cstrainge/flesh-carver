@@ -41,6 +41,11 @@ pub(crate) fn is_fat(kind: &str, name: &str) -> bool {
     (kind, name) == ("layer", "fat")
 }
 
+/// Whether a part melts two limbs together.
+pub(crate) fn is_fuse(kind: &str) -> bool {
+    kind == "fuse"
+}
+
 /// How many bones run from one point to the next.
 pub(crate) fn steps(kind: &str) -> usize {
     if kind == "spline" { STEPS } else { 1 }
@@ -157,6 +162,7 @@ impl Creature<'_> {
                 || has_outline(part)
                 || is_strung(part)
                 || is_motion(part.kind)
+                || is_fuse(part.kind)
                 || is_fat(part.kind, part.name);
             if is_known {
                 splines.push((part, properties(part, &sliders, &mut notices)));
@@ -178,6 +184,8 @@ impl Creature<'_> {
         let (ties, plates): (Vec<_>, Vec<_>) = plates
             .into_iter()
             .partition(|(part, _)| is_motion(part.kind));
+        let (fuses, plates): (Vec<_>, Vec<_>) =
+            plates.into_iter().partition(|(part, _)| is_fuse(part.kind));
         let (layers, plates): (Vec<_>, Vec<_>) = plates
             .into_iter()
             .partition(|(part, _)| is_fat(part.kind, part.name));
@@ -198,6 +206,12 @@ impl Creature<'_> {
                         notices.push(part.source.notice(message));
                     }
                     None => {}
+                }
+            }
+            for (part, properties) in fuses {
+                match fused(part, properties, &armature) {
+                    Ok([a, b]) => armature.set_fused(a, b, true),
+                    Err(notice) => notices.push(notice),
                 }
             }
             let (straps, plates): (Vec<_>, Vec<_>) =
@@ -464,6 +478,30 @@ fn beat(part: &Part<'_>, properties: &Properties<'_>) -> Result<Beat, Notice> {
         every: number("every", 3.0)?.clamp(fastest, slowest),
         nerves: number("nerves", 0.0)?.clamp(0.0, 1.0),
     })
+}
+
+/// Works out which two limbs a `fuse` melts together.
+fn fused<'a>(
+    part: &Part<'_>,
+    properties: &'a Properties<'_>,
+    armature: &Armature,
+) -> Result<[&'a str; 2], Notice> {
+    let fail = |problem: String| {
+        let message = format!("`{}` {problem}, so it melts nothing", part.name);
+        part.source.notice(message)
+    };
+    let limbs = match properties.get("parts") {
+        Some(Value::List(limbs)) => &limbs[..],
+        _ => &[],
+    };
+    let [Value::Path(a), Value::Path(b)] = limbs else {
+        let problem = "needs two limbs for `parts`, such as `[arm, leg]`";
+        return Err(fail(problem.to_owned()));
+    };
+    match [a, b].into_iter().find(|limb| !armature.has_limb(limb)) {
+        Some(limb) => Err(fail(format!("cannot find a limb called `{limb}`"))),
+        None => Ok([a, b]),
+    }
 }
 
 /// Works out a string and ties it to its plates.
