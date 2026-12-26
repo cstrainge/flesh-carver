@@ -889,6 +889,8 @@ mod tests {
 
     fn open(name: &str) -> (Studio, OrbitCamera, std::path::PathBuf) {
         let folder = std::env::temp_dir().join(format!("flesh-{name}-{}", std::process::id()));
+        // An older run can have had the same number, and left its scars and pose here.
+        let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("back.flesh");
         std::fs::write(&path, BACK).unwrap();
