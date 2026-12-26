@@ -456,6 +456,23 @@ impl Studio {
         })
     }
 
+    /// How far out of the middle a fan starts that is pulled from the flank of the body.
+    fn fan_flank(
+        &self,
+        end: flesh_kernel::JointId,
+        bone: &flesh_kernel::TaperedCapsule,
+        on_bone: Vec3,
+        hit: Vec3,
+        facing: Vec3,
+    ) -> Vec3 {
+        let way = self.flank(end, bone, on_bone, hit, facing);
+        // A back has one fin, often pulled from a little below its edge, and a body has one
+        // head in front.
+        let is_low = |way: &Vec3| hit.y - on_bone.y < 0.4 * way.length();
+        let way = way.filter(|way| self.fan_kind != FanKind::Head && is_low(way));
+        way.map_or(Vec3::ZERO, |way| 0.6 * way)
+    }
+
     fn start_fan(&self, hit: Vec3, facing: Vec3) -> Option<FanGrab> {
         let weights = self.flesh.weights(hit, 0.0);
         let bones = weights
@@ -477,9 +494,15 @@ impl Studio {
                 let aside = hit - on_bone;
                 let aside = aside - facing * aside.dot(facing);
                 let aside = aside.clamp_length_max(0.6 * thick);
+                let aside = aside + self.fan_flank(end, &bone, on_bone, hit, facing);
                 (parent, Some((name(end), t)), on_bone + aside)
             }
-            _ => (end, None, bone.end()),
+            // The end of a tail or a limb. A ball of clay has nothing but its root.
+            _ if end != Armature::ROOT => (end, None, bone.end()),
+            _ => {
+                let aside = self.fan_flank(end, &bone, bone.end(), hit, facing);
+                (end, None, bone.end() + aside)
+            }
         };
         let seat = Seat {
             from: name(from),
@@ -842,7 +865,8 @@ impl Plan {
         }
         let is_middle = hosts.iter().all(|host| twin(host).as_ref() == Some(*host));
         let off = seat.center.x - body.middle();
-        if !is_middle || seat.out.x.abs() > CENTERED {
+        let is_aside = off.abs() > 0.5 * seat.thick;
+        if !is_middle || is_aside || seat.out.x.abs() > CENTERED {
             let side = Side::of(&seat.from);
             let side = side.unwrap_or(Side::at(off + self.length * seat.out.x));
             return Halves::Twins(side);
