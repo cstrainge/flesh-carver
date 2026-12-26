@@ -5,7 +5,7 @@ use glam::Vec3;
 use crate::{
     Blend, Distance, Fold, Meeting, Member, PosedPlate, TaperedCapsule,
     contact::{Anatomy, Layout},
-    distance::BLEND_SLOPE,
+    distance::{BLEND_SLOPE, NO_BALL},
     smooth_min,
 };
 
@@ -42,6 +42,10 @@ pub struct Part {
     /// Whether this is a muscle that lies on a bone. Skin slides over it, so it
     /// has no share in [`Field::weights`].
     pub is_muscle: bool,
+    /// Whether this is the next piece of the same muscle as the part before it. The
+    /// pieces melt into the body as one shape. One by one they would melt in twice
+    /// where they meet, and show a ring there.
+    pub continues: bool,
 }
 
 impl Part {
@@ -72,9 +76,13 @@ impl Part {
         }
     }
 
-    /// Adds this bone to the flesh it grows from.
+    /// Adds this bone to the flesh it grows from, or this muscle to what it lies on.
     fn melt_into(&self, flesh: Distance, p: Vec3, softness: f32, span: [f32; 2]) -> Blend {
-        let ball = self.posed.start_ball(p);
+        let ball = if self.is_muscle {
+            NO_BALL
+        } else {
+            self.posed.start_ball(p)
+        };
         smooth_min(flesh, self.distance_within(p, span), softness, ball)
     }
 
@@ -111,6 +119,8 @@ impl Part {
 #[derive(Clone, Debug)]
 pub struct Field {
     parts: Vec<Part>,
+    /// One for each part: 0 for a bone, and the same number for all pieces of a muscle.
+    strands: Vec<u32>,
     /// What melts with what, and where the rest touches.
     layout: Layout,
     /// One for each part, of the bones that fold against the one before them.
@@ -132,7 +142,16 @@ impl Field {
     /// If `parts` is empty.
     pub fn new(parts: Vec<Part>) -> Self {
         assert!(!parts.is_empty(), "a field needs at least one part");
+        let mut strands: Vec<u32> = Vec::with_capacity(parts.len());
+        for (i, part) in (1..).zip(&parts) {
+            strands.push(match strands.last() {
+                _ if !part.is_muscle => 0,
+                Some(before) if part.continues && *before > 0 => *before,
+                _ => i,
+            });
+        }
         let mut field = Self {
+            strands,
             layout: Layout::melted(parts.len()),
             folds: vec![None; parts.len()],
             parts,
@@ -159,6 +178,11 @@ impl Field {
     pub(crate) fn set_anatomy(&mut self, anatomy: Anatomy) {
         self.layout = Layout::new(anatomy, &self.parts);
         self.measure();
+    }
+
+    /// Which muscle each part is a piece of. Bones have 0.
+    pub fn strands(&self) -> &[u32] {
+        &self.strands
     }
 
     /// What melts together. The body is whatever is nearest of all groups.
@@ -326,12 +350,22 @@ impl Field {
 
     /// Distance to the resting body, without plates and detail.
     pub(crate) fn body_at_rest(&self, p: Vec3) -> f32 {
-        let mut parts = self.parts.iter();
-        let first = parts.next().expect("a field has parts");
-        let mut total = first.rest.distance(p);
-        for part in parts {
-            let ball = part.rest.start_ball(p);
-            total = smooth_min(total, part.rest.distance(p), part.softness, ball).distance;
+        let mut total = Distance {
+            value: 1e6,
+            slope: 1.0,
+        };
+        let mut under = total;
+        for part in &self.parts {
+            if !part.continues {
+                under = total;
+            }
+            let ball = if part.is_muscle {
+                NO_BALL
+            } else {
+                part.rest.start_ball(p)
+            };
+            let melted = smooth_min(under, part.rest.distance(p), part.softness, ball);
+            total.value = total.value.min(melted.distance.value);
         }
         total.value
     }
@@ -426,7 +460,15 @@ impl Field {
             slope: 1.0,
         };
         let mut is_first = true;
+        // What the muscle at hand lies on. Its pieces all melt into that, and the
+        // nearest of the results is the whole muscle melted in once.
+        let mut under = total;
+        let mut strand = 0;
         for Member { part, span } in members {
+            let next = self.strands[part];
+            if next == 0 || next != strand {
+                (under, strand) = (total, next);
+            }
             let part = &self.parts[part];
             let softness = part.softness.max(width);
             // A bone this far beyond the flesh so far cannot change the blend.
@@ -443,8 +485,11 @@ impl Field {
                 joined(part, 1.0);
                 continue;
             }
-            let blend = part.melt_into(total, p, softness, span);
-            total = blend.distance;
+            let blend = part.melt_into(under, p, softness, span);
+            total = Distance {
+                value: blend.distance.value.min(total.value),
+                slope: blend.distance.slope.max(total.slope),
+            };
             joined(part, blend.share);
         }
         total

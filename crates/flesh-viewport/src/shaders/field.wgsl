@@ -39,6 +39,8 @@ struct Segment {
     fold_along: vec3f,
     // The piece of the bone that counts, from 0 to 1.
     span: vec2f,
+    // The same for all pieces of a muscle, and 0 for a bone.
+    strand: u32,
 }
 
 struct ScarChunk {
@@ -122,7 +124,18 @@ fn start_ball(index: u32, p: vec3f) -> f32 {
     let q = in_frame(index, p);
     let away = length(q);
     let n = select(vec3f(0.0, 0.0, 1.0), q / max(away, 1e-20), away > 0.0);
-    return away - (*s).radii.x * section_reach((*s).section0, n);
+    return away - (*s).radii.x * section_reach((*s).section0, n) / (1.0 - cap_slope(index, 0.0) * n.y);
+}
+
+// How fast the radius of a cap changes along the bone. Only a curved bone's do.
+fn cap_slope(index: u32, t: f32) -> f32 {
+    let bend = segments[index].bend;
+    if all(bend == vec2f(0.0)) {
+        return 0.0;
+    }
+    let curve = bend.x * (1.0 - t) * (1.0 - 3.0 * t) - bend.y * t * (2.0 - 3.0 * t);
+    let rise = segments[index].radii.y - segments[index].radii.x + curve;
+    return clamp(rise * segments[index].inv_length, -0.5, 0.5);
 }
 
 fn segment_distance(index: u32, p: vec3f) -> f32 {
@@ -135,7 +148,8 @@ fn segment_distance(index: u32, p: vec3f) -> f32 {
     let section = mix((*s).section0, (*s).section1, t * t * (3.0 - 2.0 * t));
     let curve = t * (1.0 - t) * ((*s).bend.x * (1.0 - t) - (*s).bend.y * t);
     let hump = 4.0 * t * (1.0 - t);
-    return away - (mix((*s).radii.x, (*s).radii.y, t) + curve + (*s).swell * hump * hump) * section_reach(section, n);
+    return away - (mix((*s).radii.x, (*s).radii.y, t) + curve + (*s).swell * hump * hump) * section_reach(section, n)
+        / (1.0 - cap_slope(index, t) * n.y);
 }
 
 // Mostly fills the crook between the shapes. `ball` is the joint they share.
@@ -267,6 +281,9 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     var nearest_group = 1e6;
     var group = 0u;
     var d = 1e6;
+    // What the muscle at hand lies on. All of its pieces melt into that.
+    var under = 1e6;
+    var strand = 0u;
     var pressed = 0.0;
     var steepest = slope;
     var relief = 0.0;
@@ -333,13 +350,22 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
             group = segments[i].group;
             nearest_group = min(nearest_group, d);
             d = 1e6;
+            strand = 0u;
+        }
+        if segments[i].strand == 0u || segments[i].strand != strand {
+            strand = segments[i].strand;
+            under = d;
         }
         let softness = segments[i].softness;
         // Too far beyond the flesh so far to change the blend.
         if length(p - segments[i].center) - segments[i].reach >= min(d + softness, nearest_group + 2.0 * softness) {
             continue;
         }
-        d = smooth_min(d, segment_distance(i, p), softness, start_ball(i, p));
+        var ball = 1e6;
+        if strand == 0u {
+            ball = start_ball(i, p);
+        }
+        d = min(d, smooth_min(under, segment_distance(i, p), softness, ball));
     }
     d = min(d, nearest_group) - relief - sqrt(sqrt(pressed));
     height += sqrt(sqrt(contact_height));

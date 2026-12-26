@@ -222,6 +222,7 @@ fn field_steps_never_cross_the_surface() {
                     softness: random.within(0.0, 0.3),
                     detail: None,
                     is_muscle: false,
+                    continues: false,
                 }
             })
             .collect();
