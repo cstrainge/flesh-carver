@@ -1661,7 +1661,7 @@ impl Armature {
             .filter(|i| self.lies_on(owners[*i], bone))
             .collect();
         let mut parts = near.iter().map(|i| &field.parts()[*i]);
-        let ends = match parts.find(|part| part.name == plate.home) {
+        let mut ends = match parts.find(|part| part.name == plate.home) {
             Some(home) => [home.rest, home.posed].map(|bone| Seat::on(&bone, plate.along)),
             // The root is a ball of its own only until something grows from it.
             None => {
@@ -1675,6 +1675,9 @@ impl Armature {
         };
         let [rest, _] = ends;
         let bed = plate.bed(field, rest);
+        let reach = plate.rim().iter().map(|p| rest.outside(*p));
+        let reach: Vec<Vec3> = reach.collect();
+        ends[1] = self.over_joints(bone, ends[1], rest.outside(bed.middle), &reach, frames);
         let away = plate.outline.iter().map(|p| p.distance(bed.middle));
         let place = Place {
             reach: away.fold(0.0, f32::max),
@@ -1701,6 +1704,59 @@ impl Armature {
             cover,
         };
         Some((seat, place))
+    }
+
+    /// Turns the posed seat of a plate that reaches over a joint, so that it does not stick
+    /// to one bone when the joint bends. One that sits right on the joint turns halfway,
+    /// like a kneecap. The less it reaches over, the less it turns.
+    fn over_joints(
+        &self,
+        bone: usize,
+        seat: Seat,
+        middle: Vec3,
+        rim: &[Vec3],
+        frames: &[(Vec3, Quat)],
+    ) -> Seat {
+        let Some(start) = self.parent(bone) else {
+            return seat;
+        };
+        // A muscle's belly lies on a bone and divides it only in the list.
+        let first = match self.is_belly(JointId(start)) {
+            true => self.parent(start).unwrap_or(start),
+            false => start,
+        };
+        let muscle = self.limbs[bone - 1].muscle;
+        let last = muscle.map_or(bone, |muscle| muscle.next);
+        let own = frames[start].1;
+        let is_sprout = self.sprout_at(bone).is_some() || self.sprout_at(start).is_some();
+        let before = self.parent(first).filter(|_| !is_sprout);
+        let after = self.folds(JointId(last)).then_some(frames[last].1);
+        let sides = [
+            (first, before.map(|before| frames[before].1)),
+            (last, after),
+        ];
+        let places = [first, last].map(|joint| self.joint(joint).1.position);
+        let axis = (places[1] - places[0]).normalize_or_zero();
+        let mut seat = seat;
+        for ((joint, turn), axis) in sides.into_iter().zip([-axis, axis]) {
+            let Some(turn) = turn else {
+                continue;
+            };
+            let far = (self.joint(joint).1.position - middle).dot(axis).max(0.0);
+            let reach = rim.iter().map(|p| (*p - middle).dot(axis));
+            let reach = reach.fold(0.0, f32::max);
+            if reach <= far {
+                continue;
+            }
+            let share = 0.5 * (1.0 - far / reach);
+            let turn = Quat::IDENTITY.slerp((turn * own.inverse()).normalize(), share);
+            let at = frames[joint].0;
+            seat = Seat {
+                at: at + turn * (seat.at - at),
+                turn: (turn * seat.turn).normalize(),
+            };
+        }
+        seat
     }
 
     /// The pieces of a strap, with their depth and the joint whose bone each is on.
