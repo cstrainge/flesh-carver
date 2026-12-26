@@ -26,6 +26,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   The yellow arrow pulls it out or pushes it in, the ring turns it and the square sizes
   it. The dots are its corners. Drag one to reshape it, drag a small one between them to
   add a corner, and drop one on the next to remove it.
+  A part with nothing like it on the other side has a *Copy to other side* button, which
+  takes along all that is on it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
   turn to follow. Pull a fingertip and only that finger does. *Play* shows the movement
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint

@@ -104,6 +104,8 @@ pub struct Desk<'a> {
     pub fat: f32,
     /// Whether a drag only fattens one place.
     pub fattens_spot: bool,
+    /// Whether what is selected could be on the other side too, but is not.
+    pub can_copy: bool,
     pub limb_follows: bool,
     pub brush: f32,
     pub dials: Vec<Dial>,
@@ -163,6 +165,8 @@ pub enum Action {
     Redo,
     ShowBones(bool),
     Mirror(bool),
+    /// Makes a twin of what is selected.
+    CopyAcross,
     ResetView,
     Play,
     Relax,
@@ -703,6 +707,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             let hint = "Delete takes it out. Escape lets go of it.";
             ui.label(RichText::new(hint).color(DIM));
             skin_choice(ui, desk, actions);
+            copy_button(ui, desk, actions);
         }
         Tool::Select if desk.thickness.is_none() => {
             let hint = "Click a plate, rib, muscle or joint.";
@@ -725,6 +730,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     ui.label(RichText::new(hint).color(DIM));
                 }
             }
+            copy_button(ui, desk, actions);
             if desk.tool == Tool::Stretch {
                 let mut follows = desk.limb_follows;
                 let more = "Whether the limb beyond a joint comes along, or stays where it is";
@@ -816,6 +822,21 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         }
         Tool::Cut => {
             ui.label(RichText::new("Undo brings it back.").color(DIM));
+        }
+    }
+}
+
+fn copy_button(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    if desk.can_copy {
+        ui.separator();
+        let more = "Makes the same on the other side, with all that is on it. From then on \
+                    the mirror changes both.";
+        if ui
+            .button("Copy to other side")
+            .on_hover_text(more)
+            .clicked()
+        {
+            actions.push(Action::CopyAcross);
         }
     }
 }

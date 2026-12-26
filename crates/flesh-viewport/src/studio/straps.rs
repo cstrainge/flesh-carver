@@ -425,7 +425,7 @@ impl Studio {
         strap.twin(&self.armature).filter(|_| self.is_mirrored())
     }
 
-    fn picked_strap(&self) -> Option<&Strap> {
+    pub(super) fn picked_strap(&self) -> Option<&Strap> {
         self.strap_named(self.picked_strap.as_deref()?)
     }
 

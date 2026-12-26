@@ -30,37 +30,36 @@ impl Studio {
         self.mirror = on && self.can_mirror();
     }
 
-    /// Whether a joint or a plate has no twin, but could get one.
+    /// Whether a joint, a plate or a strung muscle has no twin, but could get one.
     pub fn can_copy_across(&self, name: &str) -> bool {
         self.document.is_some() && lone(&self.armature, name).is_some()
     }
 
-    /// Gives a joint or a plate a twin: its limb and all that is on it are made again on
-    /// the other side, scars and pose too. Works with the mirror off as well. Returns
-    /// false if something in the creature keeps it from being copied.
+    /// Gives a joint, a plate or a strung muscle a twin: its limb and all that is on it are made again on
+    /// the other side, scars and pose too. Works with the mirror off as well.
     ///
-    /// The parts get new names, because only their names pair them up.
-    pub fn copy_across(&mut self, name: &str) -> bool {
-        let Some(part) = lone(&self.armature, name) else {
-            return false;
-        };
-        let side = match self.plate_named(&part) {
-            Some(plate) => self.side_of(plate),
-            None => self.side_of_limb(&part),
+    /// The parts get new names, because only their names pair them up. Returns the new
+    /// name of this one, or `None` if something in the creature keeps it from being
+    /// copied.
+    pub fn copy_across(&mut self, name: &str) -> Option<String> {
+        let part = lone(&self.armature, name)?;
+        let mut straps = self.armature.straps().iter();
+        let side = match (self.plate_named(&part), straps.find(|s| *s.name == *part)) {
+            (Some(plate), _) => self.side_of(plate),
+            (None, Some(strap)) => strap.side(&self.armature),
+            (None, None) => self.side_of_limb(&part),
         };
         let before = self.body();
-        let Some(document) = &mut self.document else {
-            return false;
-        };
+        let document = self.document.as_mut()?;
         let Some(named) = document.copy_across(&part, side) else {
             document.cancel();
-            return false;
+            return None;
         };
         let built = document.build();
         let points = own_points(&built);
         let Some(armature) = built.armature else {
             document.cancel();
-            return false;
+            return None;
         };
         document.release();
         let new_name = |name: &str| {
@@ -85,10 +84,11 @@ impl Studio {
         let change = Change::Bones(before, pose, self.strokes.clone());
         self.changes.push((self.strokes.len(), change));
         self.undone.clear();
-        self.picked = self.picked.take().map(|picked| match new_name(&picked) {
-            Some(name) => name.into(),
-            None => picked,
-        });
+        for picked in [&mut self.picked, &mut self.picked_strap] {
+            if let Some(name) = picked.as_deref().and_then(new_name) {
+                *picked = Some(name.into());
+            }
+        }
         self.set_body(Body {
             armature,
             points,
@@ -119,7 +119,7 @@ impl Studio {
             }
         }
         self.repose();
-        true
+        Some(new_name(name).unwrap_or_else(|| name.to_owned()))
     }
 
     /// The side of the body that most of a limb is on.
@@ -832,7 +832,7 @@ mod tests {
         assert!(!studio.can_copy_across("body.0"));
         assert!(studio.can_copy_across("limb.2"));
 
-        assert!(studio.copy_across("limb.2"));
+        assert_eq!(studio.copy_across("limb.2").as_deref(), Some("limb_left.2"));
         assert_eq!(studio.handles().len(), 7);
         assert!(!studio.can_copy_across("limb_left.2"));
         assert_even(&studio);
@@ -866,9 +866,31 @@ mod tests {
         assert_eq!(studio.armature.plates().len(), 1);
         let name = studio.armature.plates()[0].name.clone();
         assert!(studio.can_copy_across(&name));
-        assert!(studio.copy_across(&name));
+        assert!(studio.copy_across(&name).is_some());
+        assert!(Side::of(studio.picked().unwrap()).is_some());
         assert_eq!(studio.armature.plates().len(), 2);
         assert_plates_even(&studio);
+        assert_even(&studio);
+        clean_up(path);
+    }
+
+    #[test]
+    fn a_strung_muscle_gets_a_twin() {
+        let (mut studio, _, path) = ball("mirror-copy-muscle");
+        let flesh = studio.flesh();
+        let on = |x: f32, y: f32| flesh.raycast(Vec3::new(x, y, 1.0), Vec3::NEG_Z).unwrap();
+        let ends = [on(0.06, -0.09), on(0.06, 0.09)];
+        let strap = flesh_kernel::Strap::between("new", flesh, ends).unwrap();
+        let document = studio.document.as_mut().unwrap();
+        let name = document.add_strap(&strap, Called::Alone).unwrap();
+        document.release();
+        studio.armature = document.build().armature.unwrap();
+        studio.repose();
+        assert!(studio.can_copy_across(&name));
+        let new = studio.copy_across(&name).unwrap();
+        assert_eq!(Side::of(&new), Some(Side::Left));
+        assert_eq!(studio.armature.straps().len(), 2);
+        assert!(!studio.can_copy_across(&new));
         assert_even(&studio);
         clean_up(path);
     }
