@@ -329,3 +329,47 @@ fn skin_that_stretches_never_lets_the_plate_out() {
         }
     }
 }
+
+/// How far a plate drawn around `x` in front stands off the skin at most, and how deep it
+/// is in it, with the elbow bent.
+fn off_the_skin(x: f32, angle: f32) -> [f32; 2] {
+    let (mut arm, elbow) = arm();
+    let flesh = arm.compile().unwrap();
+    let stroke: Vec<Vec3> = (0..60)
+        .map(|i| {
+            let (sin, cos) = (i as f32 * 0.105).sin_cos();
+            hit(&flesh, x + 0.06 * cos, 0.025 * sin)
+        })
+        .collect();
+    let mut plate = Plate::drawn("plate1", &flesh, &stroke).unwrap();
+    plate.depth = 1.0;
+    arm.add_plate(plate);
+    let mut pose = Pose::default();
+    // Away from the front, so that the plate is on the outside.
+    pose.bend(elbow, Quat::from_rotation_y(angle));
+    let flesh = arm.compile_posed(&pose).unwrap();
+    let body = flesh.bare();
+    let plate = &flesh.plates()[0];
+    let away = plate
+        .path
+        .iter()
+        .map(|p| body.distance(plate.outside(*p)).value);
+    away.fold([f32::NEG_INFINITY, f32::INFINITY], |[high, low], d| {
+        [high.max(d), low.min(d)]
+    })
+}
+
+#[test]
+fn a_plate_over_a_joint_turns_like_a_kneecap() {
+    // Stuck to one bone, it stood off by 3 cm on the outside of the bend and was 3.8 cm deep
+    // on the inside.
+    for x in [-0.05, -0.02, -0.001, 0.001, 0.02, 0.05] {
+        for angle in [0.8, -0.8] {
+            let [high, low] = off_the_skin(x, angle);
+            assert!(high < 0.021 && low > -0.021, "{x} {angle}: {high} {low}");
+        }
+    }
+    // It does not jump when it is drawn on the other bone.
+    let sides = [-0.001, 0.001].map(|x| off_the_skin(x, 0.8));
+    assert!((sides[0][0] - sides[1][0]).abs() < 2e-3, "{sides:?}");
+}

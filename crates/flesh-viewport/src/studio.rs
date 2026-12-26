@@ -1,18 +1,20 @@
-use std::{path::Path, sync::Arc};
+use std::{cell::Cell, path::Path, sync::Arc};
 
 use flesh_creature::{Called, Carving, Document, SaveError, Shoot};
 use flesh_kernel::{
-    Armature, Bone, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Joints, Pose, Quat,
-    Scar, ScarRelief, Side, Strand, Sway, Vec3, mirrored,
+    Armature, Bone, Brush, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Joints, Pose,
+    Quat, Scar, ScarRelief, Side, Strand, Sway, Vec3, mirrored,
 };
 
 use crate::{
     Dial, OrbitCamera, Tool,
     fat::Kneading,
     muscles::Flexing,
-    shape::{Molding, reach},
+    shape::{Molding, Pinch, reach},
 };
 
+mod eyes;
+mod fan;
 mod fuse;
 mod group;
 mod join;
@@ -21,17 +23,22 @@ mod joints;
 mod limbs;
 mod mirror;
 mod plates;
+mod rows;
 mod sculpt;
 mod select;
 mod straps;
 mod strings;
 
+use eyes::EyeGrab;
+pub use fan::FanKind;
+use fan::{FanGrab, Made, Shape};
 use group::GroupGrab;
 pub use group::Part;
 use joint_gizmo::JointGrab;
 use limbs::LimbGrab;
 use mirror::{held_in_middle, stretch_twin};
 use plates::PlateGrab;
+use rows::Row;
 pub use sculpt::Brushes;
 use sculpt::Sculpting;
 use select::SelectGrab;
@@ -177,6 +184,7 @@ pub struct Studio {
     pub(crate) fattens_spot: bool,
     /// The side of a body in the hand, to make it wider or deeper.
     pub(crate) molding: Option<Molding>,
+    pub(crate) pinch: Option<Pinch>,
     /// The pose to go back to after playing.
     resting: Option<Pose>,
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
@@ -188,9 +196,26 @@ pub struct Studio {
     sway: Sway,
     string_grab: Option<StringGrab>,
     strap_grab: Option<StrapGrab>,
+    fan_grab: Option<FanGrab>,
+    /// Every fan that was made since the creature was opened, in each shape that it had.
+    fans: Vec<Made>,
+    /// Which of them can be tuned, and after which change that was.
+    fan_found: Cell<(Option<[usize; 3]>, Option<usize>)>,
+    /// What the next one is.
+    draws_eyes: bool,
+    eye_grab: Option<EyeGrab>,
+    /// The eye that was in hand last.
+    eye_in_hand: Option<Arc<str>>,
+    fan_kind: FanKind,
+    fan_shape: Shape,
+    /// Whether the dials are for that, and not for the last one.
+    fan_is_next: bool,
     select_grab: Option<SelectGrab>,
     joint_grab: Option<JointGrab>,
     limb_grab: Option<LimbGrab>,
+    row: Option<Row>,
+    /// Whether the next drag with Select pulls out a row.
+    pulls_row: bool,
     /// The parts that are selected together, if there are several.
     group: Vec<Part>,
     group_grab: Option<GroupGrab>,
@@ -246,6 +271,7 @@ impl Studio {
             kneading: None,
             fattens_spot: false,
             molding: None,
+            pinch: None,
             resting: None,
             touch: None,
             plate_grab: None,
@@ -253,9 +279,20 @@ impl Studio {
             sway: Sway::default(),
             string_grab: None,
             strap_grab: None,
+            fan_grab: None,
+            fans: Vec::new(),
+            fan_found: Cell::default(),
+            draws_eyes: false,
+            eye_grab: None,
+            eye_in_hand: None,
+            fan_kind: FanKind::default(),
+            fan_shape: FanKind::default().shape(),
+            fan_is_next: false,
             select_grab: None,
             joint_grab: None,
             limb_grab: None,
+            row: None,
+            pulls_row: false,
             group: Vec::new(),
             group_grab: None,
             sketch: None,
@@ -459,6 +496,13 @@ impl Studio {
     pub fn grab(&mut self, handle: usize, camera: &OrbitCamera, ray: Vec3, tool: Tool) {
         let Handle { joint, position } = self.handles[handle];
         let [_, _, facing] = camera.axes();
+        // The marker is drawn on the skin, and from the side a hip comes out of that.
+        if tool == Tool::Grow
+            && joint_is_inside(&self.armature, joint)
+            && self.grab_flank(camera, ray)
+        {
+            return;
+        }
         let mut grab = self.hold(joint, tool, position, facing);
         grab.offset = position - grab.under(camera.eye(), ray).unwrap_or(position);
         if tool == Tool::Grow {
@@ -529,7 +573,14 @@ impl Studio {
             _ => self.bud_at(end),
         };
         let [_, _, facing] = camera.axes();
-        // It comes out level with the bone, so the limb is as long as it looks.
+        // It comes out level with the bone, so the limb is as long as it looks. But one
+        // that is pulled out of a flank comes out level with that.
+        let flank = self.flank(end, &bone, from, hit, facing);
+        let flank = flank.filter(|_| !bud.extend);
+        let from = from + flank.map_or(Vec3::ZERO, |thick| inside(thick, bud.radius));
+        if flank.is_some() {
+            bud.base = Some(from);
+        }
         let mut grab = self.hold(bud.from, Tool::Grow, from, facing);
         // A hip belongs at the side of a wide body and not in its middle.
         if !bud.extend
@@ -545,6 +596,43 @@ impl Studio {
         grab.bud = Some(bud);
         self.grab = Some(grab);
         true
+    }
+
+    /// Takes hold of the flank of the body under the pointer. Returns false if that is not
+    /// what is there.
+    fn grab_flank(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
+        if !self.grab_flesh(camera, ray) {
+            return false;
+        }
+        let [_, _, facing] = camera.axes();
+        let is_flank = self.grab.as_ref().is_some_and(|grab| {
+            let middle = grab.before.armature.middle();
+            let base = grab.bud.and_then(|bud| bud.base);
+            is_sideways(facing) && base.is_some_and(|base| (base.x - middle).abs() > 1e-4)
+        });
+        if !is_flank {
+            self.grab = None;
+        }
+        is_flank
+    }
+
+    /// The way from a bone in the middle of the body out to the flank that the pointer is
+    /// on, seen from the side. `None` for the back, the belly and any other view.
+    pub(crate) fn flank(
+        &self,
+        end: JointId,
+        bone: &flesh_kernel::TaperedCapsule,
+        on_bone: Vec3,
+        hit: Vec3,
+        facing: Vec3,
+    ) -> Option<Vec3> {
+        if !is_sideways(facing) || !self.armature.is_in_middle(end) {
+            return None;
+        }
+        let way = Vec3::X * (hit.x - on_bone.x).signum();
+        let thick = reach(bone, on_bone, way);
+        // Pulls near the edge of what the camera sees are for tails, crests and snouts.
+        ((hit.x - on_bone.x).abs() > 0.6 * thick).then_some(way * thick)
     }
 
     /// What grows out of a joint: more of the limb that ends there, or a new one.
@@ -883,7 +971,11 @@ impl Studio {
         let wiped = self.wiped(stroke, scar);
         self.strokes[stroke].drain(wiped.clone());
         self.strands[stroke].drain(wiped);
-        self.settle();
+        if self.clay.holds(&self.strokes) {
+            self.settle();
+        } else {
+            self.repose();
+        }
         true
     }
 
@@ -1312,7 +1404,11 @@ impl Studio {
 
     fn trace(&self, stroke: &[Scar]) -> Vec<Strand> {
         let strand = |scar: &Scar| match scar.brush() {
-            // It is in the clay.
+            // It is in the clay, and this is only to find it by.
+            Some((Brush::Scar, _)) => {
+                let points = scar.points().to_vec();
+                Scar::from_points(scar.width() / sculpt::WOUND, points).strand(&self.flesh)
+            }
             Some(_) => Strand::default(),
             None => scar.strand(&self.flesh),
         };
@@ -1335,10 +1431,12 @@ impl Studio {
     }
 
     fn settle(&mut self) {
+        let strokes = self.strokes.iter().zip(&self.strands);
+        let scars = strokes.flat_map(|(stroke, strands)| stroke.iter().zip(strands));
+        let scars = scars.filter(|(scar, _)| scar.brush().is_none());
         self.scars = ScarRelief::new(
-            self.strands
-                .iter()
-                .flatten()
+            scars
+                .map(|(_, strand)| strand)
                 .chain(self.sketch())
                 .chain(self.reflection()),
         );
@@ -1379,6 +1477,21 @@ pub(crate) fn own_points(body: &flesh_creature::Body) -> Vec<JointId> {
     };
     let names = body.points.iter().map(|point| &point.joint);
     names.filter_map(|name| armature.find(name)).collect()
+}
+
+/// Whether the camera sees the creature more from the side than from the front or above.
+fn is_sideways(facing: Vec3) -> bool {
+    facing.x.abs() > std::f32::consts::FRAC_1_SQRT_2
+}
+
+/// Whether a joint is not the end of a limb, which only gets longer.
+fn joint_is_inside(body: &Armature, joint: JointId) -> bool {
+    body.is_in_middle(joint) && (joint == Armature::ROOT || !body.is_tip(joint))
+}
+
+/// Shortens the way out to the skin, so that something this thick starts inside of it.
+fn inside(way: Vec3, radius: f32) -> Vec3 {
+    way.clamp_length_max((way.length() - radius).max(0.0))
 }
 
 /// The body with a limb that reaches from the bud to where the pointer is, and the

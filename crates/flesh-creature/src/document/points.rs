@@ -222,6 +222,7 @@ impl Document {
         let body = after.armature?;
         let is_whole = body.plates().len() == before.plates().len()
             && body.straps().len() == before.straps().len()
+            && body.webs().len() == before.webs().len()
             && body.ties().len() == before.ties().len();
         (stays && gained && is_whole).then_some(())
     }
@@ -241,9 +242,12 @@ impl Document {
             )?;
             let outline: Vec<_> = old.outline.iter().map(|p| move_over(*p)).collect();
             let is_there = outline.iter().zip(&plate.outline);
-            if is_there.into_iter().any(|(a, b)| a.distance(*b) > 2e-4) {
+            let lift = move_over(old.lift) - move_over(Vec3::ZERO);
+            let is_there = is_there.into_iter().all(|(a, b)| a.distance(*b) < 2e-4);
+            if !is_there || lift.distance(plate.lift) > 1e-3 {
                 let plate = Plate {
                     outline,
+                    lift,
                     ..plate.clone()
                 };
                 self.also(|document| document.set_plate(&plate))

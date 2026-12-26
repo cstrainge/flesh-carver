@@ -147,7 +147,7 @@ impl Studio {
     }
 
     /// Where a limb comes out of the rest of the body, on the resting skin.
-    fn way_out(&self, handle: usize, skin: &Field) -> Vec3 {
+    pub(super) fn way_out(&self, handle: usize, skin: &Field) -> Vec3 {
         let name = self.handle_name(handle);
         let limb = name.strip_suffix(".0").unwrap_or(name);
         let points = (0..).map_while(|i| {
@@ -175,10 +175,10 @@ impl Studio {
         };
         grab.has_moved |= length(minus(at, grab.from)) > SHAKE;
         let [x, y] = plus(at, grab.hold);
-        // Off the body, it waits at the edge.
-        if grab.has_moved
-            && let Some(hit) = grab.skin.raycast(camera.eye(), camera.ray(x, y))
-        {
+        if grab.has_moved {
+            // Limbs come out right at the edge of what the camera sees, so with the pointer
+            // off the body, this follows the edge.
+            let hit = grab.skin.closest_on_ray(camera.eye(), camera.ray(x, y));
             self.slide_limb(&mut grab, hit);
         }
         self.limb_grab = Some(grab);
@@ -345,7 +345,7 @@ fn turned_pose(grab: &LimbGrab, armature: &Armature, twin: Option<&str>) -> Pose
 }
 
 /// The bone that a place on the skin belongs to, and how far along it is.
-fn seat(body: &Armature, skin: &Field, at: Vec3) -> Option<(Arc<str>, f32)> {
+pub(super) fn seat(body: &Armature, skin: &Field, at: Vec3) -> Option<(Arc<str>, f32)> {
     let home = skin.bone_at_rest(at);
     let bone = skin.part(&home);
     let along = bone.map_or(0.0, |bone| bone.rest.coords(at).t.clamp(0.0, 1.0));
@@ -461,5 +461,26 @@ mod tests {
         assert!(!studio.can_undo());
         let body = studio.handle_named("body.0").unwrap();
         assert!(!studio.limb_press(body, &camera, from));
+    }
+
+    #[test]
+    fn an_arm_follows_the_edge_of_the_body() {
+        let file = format!("flesh-limb-edge-{}.flesh", std::process::id());
+        let path = std::env::temp_dir().join(file);
+        std::fs::write(&path, BEAST).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+        let handle = studio.handle_named("arm_left.0").unwrap();
+        let old = studio.handles[handle].position;
+        let from = camera.locate(old);
+        assert!(studio.limb_press(handle, &camera, from));
+        // Down, and well outside of the body.
+        let to = camera.locate(old + Vec3::new(0.1, -0.3, 0.0));
+        assert!(studio.limb_drag(&camera, to));
+        assert!(studio.limb_release());
+        let now = place(&studio, "arm_left.0");
+        assert!((old.y - now.y - 0.3).abs() < 0.03, "{old} {now}");
     }
 }

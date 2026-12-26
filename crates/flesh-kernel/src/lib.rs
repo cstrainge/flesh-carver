@@ -7,6 +7,7 @@
 //! 2. Subtract that bone's own [`Detail`], looked up in its rest shape.
 //! 3. Blend the bones with a polynomial smooth minimum, parents first. Only what is
 //!    connected melts together. Where other parts touch, a crease stays between them.
+//!    Then hang the skin of each [`Web`] between the bones that hold it.
 //! 4. Push the flesh out where joints [`Fold`] shut and where parts touch.
 //! 5. Drape that skin over each [`Plate`], or tear it open around one.
 //! 6. Subtract the sculpted [`Clay`] from the skin.
@@ -22,18 +23,24 @@ mod capsule;
 mod clay;
 mod contact;
 mod distance;
+mod eye;
 mod fat;
 mod field;
 mod fold;
+mod head;
 mod pattern;
 mod plate;
 mod reach;
+mod row;
 mod scar;
 mod section;
 mod side;
 mod strap;
 mod sway;
 mod tie;
+mod web;
+mod wound;
+mod wrinkle;
 
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;
@@ -41,15 +48,19 @@ pub use capsule::{Coords, TaperedCapsule};
 pub use clay::{Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, NODES, PAGE, PULL, TRIES};
 pub use contact::{Meeting, Member};
 pub use distance::{Blend, Distance, smooth_min};
+pub use eye::{Eye, PosedEye, Pupil};
 pub use field::{Detail, Field, Part};
 pub use fold::Fold;
 pub use glam::{Quat, Vec3};
+pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
 pub use pattern::Pattern;
 pub use plate::{Plate, PosedPlate, Seat};
 pub use reach::{Hinge, Joints};
+pub use row::{Row, Spacing, Spot};
 pub use scar::{Anchor, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;
 pub use side::{Side, mirrored, mirrored_turn, twin_name};
 pub use strap::{Bulge, Root, Strap};
 pub use sway::Sway;
 pub use tie::{Lesson, Shift, Tie};
+pub use web::{Hook, Panel, Web, WebPanel};
