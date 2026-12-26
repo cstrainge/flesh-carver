@@ -3,7 +3,7 @@ use std::{fmt::Debug, sync::Arc};
 use glam::Vec3;
 
 use crate::{
-    Blend, Distance, Fold, Meeting, Member, PosedPlate, TaperedCapsule,
+    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedPlate, TaperedCapsule,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL},
     smooth_min,
@@ -126,6 +126,7 @@ pub struct Field {
     /// One for each part, of the bones that fold against the one before them.
     folds: Vec<Option<Fold>>,
     plates: Vec<PosedPlate>,
+    coat: Option<Coat>,
     joint_detail: Option<Arc<dyn Detail>>,
     flesh_slope: f32,
     slope_bound: f32,
@@ -156,6 +157,7 @@ impl Field {
             folds: vec![None; parts.len()],
             parts,
             plates: Vec::new(),
+            coat: None,
             joint_detail: None,
             flesh_slope: 1.0,
             slope_bound: 1.0,
@@ -240,6 +242,44 @@ impl Field {
         self.plates.iter().find(|plate| &*plate.name == name)
     }
 
+    /// Puts sculpted clay on the skin, or takes it off. This finds out how the bones have
+    /// moved since, so the clay has to be put on again when they do.
+    pub fn set_clay(&mut self, clay: Option<Arc<Clay>>) {
+        self.coat = None;
+        self.coat = clay
+            .filter(|clay| !clay.is_bare())
+            .map(|clay| Coat::new(clay, self));
+        self.measure();
+    }
+
+    /// Shows the clay as it was before the stroke that is being made, or as it is.
+    pub fn look_back(&mut self, is_before: bool) {
+        if let Some(coat) = &mut self.coat {
+            coat.look_back(is_before);
+        }
+    }
+
+    pub fn coat(&self) -> Option<&Coat> {
+        self.coat.as_ref()
+    }
+
+    /// Whether the skin of this body, as it is now, is the same as that of `mold`, which is
+    /// at rest.
+    pub(crate) fn is_still(&self, mold: &Self) -> bool {
+        let same = |(a, b): (&Part, &Part)| {
+            a.name == b.name && a.softness == b.softness && a.posed.is_like(&b.posed)
+        };
+        self.parts.len() == mold.parts.len()
+            && self.parts.iter().zip(&mold.parts).all(same)
+            && self.folds == mold.folds
+            && self.plates.len() == mold.plates.len()
+            && self
+                .plates
+                .iter()
+                .zip(&mold.plates)
+                .all(|(a, b)| a.is_like(b))
+    }
+
     /// Replaces the sculpting that spans joints. It works in posed space, after
     /// the bones have blended, so it must be rebuilt whenever its joints move.
     pub fn set_joint_detail(&mut self, detail: Option<Arc<dyn Detail>>) {
@@ -275,12 +315,20 @@ impl Field {
         let body = reach + swell + rolls;
         let plates = self.plates.iter();
         let plates = plates.map(|plate| plate.center.distance(center) + plate.reach());
-        self.radius = plates.fold(body, f32::max) + max_relief(joint_detail);
+        self.radius = plates.fold(body, f32::max)
+            + max_relief(joint_detail)
+            + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
         self.flesh_slope = steepest;
         let body = steepest + self.most_from_folds(Fold::slope);
         let plates = self.plates.iter().map(PosedPlate::slope);
+        // The clay is stretched and squeezed a little on its way.
+        let clay = self.coat.as_ref();
+        let clay = clay.map_or(0.0, |coat| match coat.is_still() {
+            true => coat.clay().slope(),
+            false => 1.3 * coat.clay().slope(),
+        });
         self.slope_bound =
-            plates.fold(body, f32::max) + joint_detail.map_or(0.0, |detail| detail.slope());
+            plates.fold(body, f32::max) + clay + joint_detail.map_or(0.0, |detail| detail.slope());
     }
 
     /// The most of `value` that everything that pushes flesh out in one place comes to.
@@ -317,8 +365,17 @@ impl Field {
         nearest - self.squeezed(p)
     }
 
-    /// Distance to the skin, draped over the plates or torn open around them.
-    pub(crate) fn skin(&self, p: Vec3) -> f32 {
+    /// Distance to the skin with the clay on it.
+    fn skin(&self, p: Vec3) -> f32 {
+        let skin = self.bare_skin(p);
+        match &self.coat {
+            Some(coat) => skin - coat.height(p, skin),
+            None => skin,
+        }
+    }
+
+    /// Distance to the skin without clay, draped over the plates or torn open around them.
+    pub fn bare_skin(&self, p: Vec3) -> f32 {
         let mut skin = self.body(p);
         for plate in &self.plates {
             // Further away than this it neither lifts the skin nor shows through.
@@ -395,16 +452,18 @@ impl Field {
             let away = p.distance(plate.center);
             away < plate.reach() + plate.softness
         });
-        let high = near.map(PosedPlate::cover).fold(0.0, f32::max);
-        if high == 0.0 {
+        let clay = self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
+        let high = near.map(PosedPlate::cover).fold(0.0, f32::max) + clay;
+        if high == 0.0 && self.coat.is_none() {
             return p;
         }
         let out = gradient(p, |p| self.body(p)).normalize_or_zero();
         // From outside in, so that it lands on the top of a bump.
         let mut above = high;
+        let low = high.max(self.coat.as_ref().map_or(0.0, |coat| coat.clay().depth()));
         for _ in 0..48 {
             let gap = self.skin(p + out * above);
-            if gap < 2e-5 || above < -high {
+            if gap < 2e-5 || above < -low {
                 break;
             }
             above -= gap / self.slope_bound;

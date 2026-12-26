@@ -24,6 +24,8 @@
 //!   for points on its round caps. A point that several bones hold gives the share
 //!   of each. A gouge in a plate has the plate's name there and is measured from
 //!   the plate's middle.
+//! - `clay`, `crease`, `smooth` and `move` are strokes of sculpting, written like a scar.
+//!   The strength of the brush comes after its width, and is negative if it dug.
 //! - `lift` goes on with the same stroke elsewhere, where the brush left the flesh.
 //! - `bone` and `spline` tell where the points of a limb were, as its `points` in the
 //!   creature's file. Bones go by the number of a point, so when the file has gained
@@ -35,7 +37,7 @@
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::document::save_text;
 use crate::{Body, LoadError, Notice, SaveError};
-use flesh_kernel::{Anchor, Armature, Coords, Quat, Scar, Vec3};
+use flesh_kernel::{Anchor, Armature, Brush, Coords, Quat, Scar, Vec3};
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -204,10 +206,18 @@ impl CarveFile {
             }
         }
         for stroke in carving.strokes.iter().chain(&self.lost.strokes) {
-            let mut word = "scar";
-            for scar in stroke.iter().filter(|scar| scar.is_visible()) {
-                let _ = writeln!(text, "{word} {}", number(scar.width(), 1e5));
-                word = "lift";
+            for (i, scar) in stroke.iter().filter(|scar| scar.is_visible()).enumerate() {
+                let brush = scar.brush();
+                let word = match brush {
+                    _ if i > 0 => "lift",
+                    None => "scar",
+                    Some((brush, _)) => word_for(brush),
+                };
+                let _ = write!(text, "{word} {}", number(scar.width(), 1e5));
+                if let Some((_, strength)) = brush {
+                    let _ = write!(text, " {}", number(strength, 1e3));
+                }
+                text += "\n";
                 for anchors in scar.points() {
                     let _ = writeln!(text, "  {}", point(anchors));
                 }
@@ -295,8 +305,19 @@ struct Contents {
     notices: Vec<Notice>,
 }
 
-/// The width and the points of a scar that is still being read.
-type Stretch = (f32, Vec<Vec<Anchor>>);
+/// A scar that is still being read, and its points.
+type Stretch = (Scar, Vec<Vec<Anchor>>);
+
+const BRUSHES: [Brush; 4] = [Brush::Clay, Brush::Crease, Brush::Smooth, Brush::Move];
+
+fn word_for(brush: Brush) -> &'static str {
+    match brush {
+        Brush::Clay => "clay",
+        Brush::Crease => "crease",
+        Brush::Smooth => "smooth",
+        Brush::Move => "move",
+    }
+}
 
 fn read(text: &str, file: &str) -> Contents {
     let mut contents = Contents {
@@ -326,7 +347,7 @@ fn read(text: &str, file: &str) -> Contents {
     }
     let strokes = strokes.into_iter().map(|stroke| {
         let scars = stroke.into_iter();
-        let scars = scars.map(|(width, points)| Scar::from_points(width, points));
+        let scars = scars.map(|(scar, points)| scar.with_points(points));
         scars.filter(Scar::is_visible).collect::<Vec<_>>()
     });
     contents.carving.strokes = strokes.filter(|stroke| !stroke.is_empty()).collect();
@@ -342,11 +363,27 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
     let (word, rest) = line.trim_end().split_once(' ')?;
     match word {
         "scar" | "lift" => {
-            let width = read_number(rest).filter(|width| *width > 0.0)?;
-            if word == "scar" {
+            let mut numbers = rest.split_whitespace().map(read_number);
+            let width = numbers.next()?.filter(|width| *width > 0.0)?;
+            let scar = if word == "scar" {
                 strokes.push(Vec::new());
-            }
-            strokes.last_mut()?.push((width, Vec::new()));
+                Scar::new(width)
+            } else {
+                let (first, _) = strokes.last()?.first()?;
+                match (first.brush(), numbers.next()) {
+                    (Some((brush, _)), Some(strength)) => Scar::sculpting(brush, width, strength?),
+                    (None, None) => Scar::new(width),
+                    _ => return None,
+                }
+            };
+            strokes.last_mut()?.push((scar, Vec::new()));
+        }
+        "clay" | "crease" | "smooth" | "move" => {
+            let brush = BRUSHES.into_iter().find(|brush| word_for(*brush) == word)?;
+            let (width, strength) = rest.split_once(' ')?;
+            let width = read_number(width).filter(|width| *width > 0.0)?;
+            let strength = read_number(strength)?.clamp(-1.0, 1.0);
+            strokes.push(vec![(Scar::sculpting(brush, width, strength), Vec::new())]);
         }
         "mirror" if rest == "on" => contents.carving.mirror = true,
         "turn" => {
@@ -467,7 +504,7 @@ impl<'a> Renumbering<'a> {
                 anchors.iter().map(|a| a.weight).sum::<f32>() > 0.5 * total
             });
             whole &= points.len() == scar.points().len();
-            *scar = Scar::from_points(scar.width(), points);
+            *scar = scar.with_points(points);
         }
         for stroke in &mut carving.strokes {
             stroke.retain(Scar::is_visible);

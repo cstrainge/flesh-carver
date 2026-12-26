@@ -649,6 +649,19 @@ pub struct PosedPlate {
 }
 
 impl PosedPlate {
+    /// Whether the skin around two of them is the same, give or take what rounding does.
+    pub(crate) fn is_like(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.origin.distance_squared(other.origin) < 1e-11
+            && self.turn.dot(other.turn).abs() > 1.0 - 1e-6
+            && self.path == other.path
+            && self.dome == other.dome
+            && self.thickness == other.thickness
+            && self.peel == other.peel
+            && self.softness == other.softness
+            && self.height == other.height
+    }
+
     /// Which way is out of the body in the middle of the plate.
     pub fn out(&self) -> Vec3 {
         self.turn * Vec3::Z

@@ -320,6 +320,22 @@ impl TaperedCapsule {
         (self.start + self.axis * half, half + reach)
     }
 
+    /// Whether two of them are the same, give or take what rounding does.
+    pub(crate) fn is_like(&self, other: &Self) -> bool {
+        let near = |a: Vec3, b: Vec3| a.distance_squared(b) < 1e-11;
+        near(self.start(), other.start())
+            && near(self.end(), other.end())
+            && self
+                .frame()
+                .iter()
+                .zip(other.frame())
+                .all(|(a, b)| near(*a, b))
+            && self.radii() == other.radii()
+            && self.sections() == other.sections()
+            && self.swell() == other.swell()
+            && self.bend() == other.bend()
+    }
+
     pub fn length(&self) -> f32 {
         if self.inv_length > 0.0 {
             1.0 / self.inv_length
