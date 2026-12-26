@@ -118,6 +118,10 @@ pub struct Desk<'a> {
     pub hearts: Vec<Heart>,
     pub dots: Vec<Dot>,
     pub gizmo: Option<Handles>,
+    /// The edges of all parts that are selected together, or one point for a joint.
+    pub marks: Vec<Vec<[f32; 2]>>,
+    /// The corners of the box that is being dragged.
+    pub frame: Option<[[f32; 2]; 2]>,
     /// Whether the plate tool draws ribs.
     pub draws_ribs: bool,
     /// Whether the skin over the plate in hand stretches or tears.
@@ -234,6 +238,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         .is_some_and(|at| covers(&context, at));
     strings(ui, desk);
     hearts(ui, desk);
+    marks(ui, desk);
     gizmo(ui, desk);
     dots(ui, desk);
     sketch(ui, desk);
@@ -315,6 +320,32 @@ fn dots(ui: &Ui, desk: &Desk<'_>) {
             Look::Doomed => (6.0, ALARM, Stroke::new(2.0, BONE)),
         };
         painter.circle(at, size + more, fill, edge);
+    }
+}
+
+/// Shows what is selected together, and the box that selects.
+fn marks(ui: &Ui, desk: &Desk<'_>) {
+    let scale = ui.ctx().pixels_per_point();
+    let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
+    let painter = ui.painter();
+    for mark in &desk.marks {
+        for (width, color) in [(5.0, PANEL), (2.5, OUT)] {
+            let stroke = Stroke::new(width, color);
+            match &mark[..] {
+                [joint] => {
+                    painter.circle_stroke(place(*joint), 11.0, stroke);
+                }
+                edge => {
+                    painter.line(edge.iter().map(|at| place(*at)).collect(), stroke);
+                }
+            }
+        }
+    }
+    if let Some([from, to]) = desk.frame {
+        let frame = egui::Rect::from_two_pos(place(from), place(to));
+        painter.rect_filled(frame, 0.0, OUT.gamma_multiply(0.12));
+        let stroke = Stroke::new(1.5, OUT);
+        painter.rect_stroke(frame, 0.0, stroke, egui::StrokeKind::Middle);
     }
 }
 
@@ -725,7 +756,15 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             copy_button(ui, desk, actions);
         }
         Tool::Select if desk.thickness.is_none() => {
-            let hint = "Click a plate, rib, muscle or joint.";
+            let key = if cfg!(target_os = "macos") {
+                "Cmd"
+            } else {
+                "Ctrl"
+            };
+            let hint = match desk.marks.len() {
+                0 => format!("Shift-click to pick several, or {key}-drag a box around them."),
+                count => format!("{count} parts. Drag one and they all go. Delete takes them out."),
+            };
             ui.label(RichText::new(hint).color(DIM));
         }
         Tool::Select | Tool::Stretch | Tool::Grow => {

@@ -27,6 +27,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   it. The dots are its corners. Drag one to reshape it, drag a small one between them to
   add a corner, and drop one on the next to remove it. Double-click one for a
   sharp point. *Dome* puffs a plate up or hollows it out, and *Arch* bows a rib.
+  `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
+  held. Then drag one and they all go: a row of plates, or two whole fingers.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder

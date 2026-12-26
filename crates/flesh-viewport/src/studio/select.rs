@@ -22,7 +22,7 @@ const WIDEST: f32 = 0.4;
 const FLATTEST: f32 = 0.35;
 /// The pointer has to go this far before anything moves, in window heights. A click
 /// only selects.
-const SHAKE: f32 = 0.004;
+pub(super) const SHAKE: f32 = 0.004;
 /// How much bigger or smaller one drag makes a plate.
 const SIZES: [f32; 2] = [0.1, 10.0];
 
@@ -157,8 +157,15 @@ fn pull_along(camera: &OrbitCamera, at: Vec3, arrow: &[[f32; 2]]) -> [f32; 2] {
 }
 
 impl Studio {
-    /// Lets go of the plate or strung muscle that was selected last.
+    /// Selects a plate that is there.
+    pub fn pick_plate(&mut self, name: Arc<str>) {
+        self.picked = Some(name);
+        self.picked_strap = None;
+    }
+
+    /// Lets go of what was selected last, except for a joint.
     pub fn deselect(&mut self) {
+        self.group.clear();
         self.picked = None;
         self.picked_strap = None;
     }
@@ -167,6 +174,12 @@ impl Studio {
     pub fn selected_part(&self) -> Option<&Arc<str>> {
         let strap = || self.picked_strap().map(|strap| &strap.name);
         self.picked().or_else(strap)
+    }
+
+    /// Lets go of what was selected alone, and not of several parts.
+    pub fn deselect_alone(&mut self) {
+        self.picked = None;
+        self.picked_strap = None;
     }
 
     /// Lets go of the plate only.

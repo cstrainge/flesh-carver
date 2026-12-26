@@ -12,7 +12,7 @@ use egui::CursorIcon;
 use flesh_creature::SaveError;
 use flesh_kernel::{Follow, Vec3};
 use flesh_viewport::{
-    Dial, Frame, Grip, HungString, Markers, OrbitCamera, Strung, Studio, Tied, Tool,
+    Dial, Frame, Grip, HungString, Markers, OrbitCamera, Part, Strung, Studio, Tied, Tool,
 };
 use winit::{
     application::ApplicationHandler,
@@ -165,6 +165,10 @@ enum Drag {
     Plate,
     /// Something that the select tool moves.
     Part,
+    /// Several of them.
+    Group,
+    /// A box around what to select.
+    Box,
     String,
     Orbit,
     Pan,
@@ -309,6 +313,7 @@ impl App {
             Some((_, Drag::Strap)) => self.pull_strap(),
             Some((_, Drag::Fat)) => self.pull_fat(),
             Some((_, Drag::Part)) => self.pull_part(),
+            Some((_, Drag::Group)) => self.pull_group(),
             Some(_) => {}
             None => self.point(),
         }
@@ -463,7 +468,16 @@ impl App {
             knob: on_window(gizmo.knob),
             hot: self.grip,
         });
+        let marks = match self.tool {
+            Tool::Select if is_working => self.studio.group_marks(),
+            _ => Vec::new(),
+        };
+        let marks = marks.iter().map(|mark| mark.iter().map(pixels).collect());
+        let corner = |at: PhysicalPosition<f64>| [at.x as f32, at.y as f32];
         Desk {
+            marks: marks.collect(),
+            frame: matches!(self.drag, Some((_, Drag::Box)))
+                .then(|| [self.grabbed_at, self.cursor].map(corner)),
             hearts: beats.collect(),
             dots,
             gizmo,
@@ -1102,6 +1116,18 @@ impl App {
             Tool::Select => {
                 let (at, reach) = self.touch()?;
                 self.grabbed_at = self.cursor;
+                if self.modifiers.control_key() || self.modifiers.super_key() {
+                    return Some(Drag::Box);
+                }
+                if !self.studio.group().is_empty() {
+                    let marked = self.show_bones.then_some(reach);
+                    if self.studio.group_press(&self.camera, at, marked) {
+                        return Some(Drag::Group);
+                    }
+                    // Turning the view keeps them.
+                    self.studio.part_at(&self.camera, at, marked)?;
+                    self.studio.ungroup();
+                }
                 if self.studio.select_press(&self.camera, at, reach) {
                     self.grip = self.studio.grip_in_hand();
                     self.select(None);
@@ -1280,6 +1306,16 @@ impl App {
 
     fn delete(&mut self) {
         self.stop_playing();
+        if self.tool == Tool::Select && !self.studio.group().is_empty() {
+            if !self.studio.delete_group() {
+                self.say(
+                    "Some of it has to stay. The body starts there, or it comes from another \
+                     creature.",
+                );
+            }
+            self.changed = true;
+            return;
+        }
         match self.target_of_delete() {
             None => self.say("Point at a joint, plate, string or scar to delete it."),
             // The limb closes up. Cut takes off all that is beyond too.
@@ -1295,6 +1331,85 @@ impl App {
                 }
             }
             Some(target) => self.remove(target),
+        }
+    }
+
+    /// Selects one part alone, or nothing.
+    fn pick_part(&mut self, part: Option<Part>) {
+        self.studio.deselect();
+        self.selected = None;
+        match part {
+            Some(Part::Plate(name)) => self.studio.pick_plate(name),
+            Some(Part::Joint(name)) => self.selected = Some(name.to_string()),
+            None => {}
+        }
+        self.changed = true;
+    }
+
+    /// Adds what is under the cursor to what is selected, or takes it out. Returns false
+    /// if nothing is there, or with another tool in hand.
+    fn add_part(&mut self) -> bool {
+        if self.tool != Tool::Select {
+            return false;
+        }
+        let Some((at, reach)) = self.touch() else {
+            return false;
+        };
+        let marked = self.show_bones.then_some(reach);
+        let Some(part) = self.studio.part_at(&self.camera, at, marked) else {
+            return false;
+        };
+        self.stop_playing();
+        let last = match (self.studio.picked(), &self.selected) {
+            (Some(plate), _) => Some(Part::Plate(plate.clone())),
+            (None, Some(joint)) => Some(Part::Joint(joint.as_str().into())),
+            (None, None) => None,
+        };
+        let alone = self.studio.toggle_part(part, last);
+        self.settle_group(alone);
+        true
+    }
+
+    fn select_box(&mut self) {
+        let Some(screen) = &self.screen else {
+            return;
+        };
+        let corners = [self.grabbed_at, self.cursor].map(|at| Self::place(screen, at));
+        let alone = self
+            .studio
+            .select_box(&self.camera, corners, self.show_bones);
+        self.settle_group(alone);
+    }
+
+    /// Lets go of what was selected alone, now that there may be several.
+    fn settle_group(&mut self, alone: Option<Part>) {
+        if self.studio.group().is_empty() {
+            self.pick_part(alone);
+        } else {
+            self.studio.deselect_alone();
+            self.selected = None;
+        }
+        self.changed = true;
+    }
+
+    /// Whether the limb beyond a joint comes along. A key switches that around.
+    fn follow(&self) -> Follow {
+        let is_switched = self.modifiers.control_key() || self.modifiers.super_key();
+        if self.limb_follows != is_switched {
+            Follow::Limb
+        } else {
+            Follow::Nothing
+        }
+    }
+
+    /// Brings all selected parts along with the cursor.
+    fn pull_group(&mut self) {
+        if self.cursor == self.grabbed_at {
+            return;
+        }
+        if let Some((at, _)) = self.touch() {
+            self.studio.group_drag(&self.camera, at, self.follow());
+            self.changed = true;
         }
     }
 
@@ -1314,12 +1429,7 @@ impl App {
         if self.cursor == self.grabbed_at {
             return;
         }
-        let is_switched = self.modifiers.control_key() || self.modifiers.super_key();
-        let follow = if self.limb_follows != is_switched {
-            Follow::Limb
-        } else {
-            Follow::Nothing
-        };
+        let follow = self.follow();
         let ray = self.ray(self.cursor);
         self.studio.pull(self.camera.eye(), ray, follow);
         self.hovered = self.studio.held();
@@ -1367,7 +1477,14 @@ impl App {
             Drag::Orbit => self.camera.orbit(turn[0], turn[1]),
             Drag::Pan => self.camera.pan(turn[0], turn[1]),
             // Drawing moves what is in hand, so a fast mouse costs nothing extra.
-            Drag::Joint | Drag::Muscle | Drag::Strap | Drag::Fat | Drag::Part | Drag::Done => {}
+            Drag::Joint
+            | Drag::Muscle
+            | Drag::Strap
+            | Drag::Fat
+            | Drag::Part
+            | Drag::Group
+            | Drag::Box
+            | Drag::Done => {}
             Drag::Paint | Drag::Plate | Drag::String => {
                 // A fast hand skips pixels. Fill in the path it took.
                 let steps = (dx.hypot(dy) / height * 250.0).ceil().max(1.0);
@@ -1398,6 +1515,9 @@ impl App {
         match (state, self.drag) {
             (ElementState::Pressed, None) if !self.is_over_panel() => {
                 let drag = match button {
+                    MouseButton::Left if self.modifiers.shift_key() && self.add_part() => {
+                        Drag::Done
+                    }
                     _ if self.modifiers.shift_key() => Drag::Pan,
                     MouseButton::Left if self.modifiers.alt_key() => Drag::Orbit,
                     MouseButton::Left => self.press().unwrap_or(Drag::Orbit),
@@ -1457,6 +1577,13 @@ impl App {
                 self.pull_part();
                 self.studio.select_release()
             }
+            Some((_, Drag::Group)) => {
+                self.pull_group();
+                if let Some(part) = self.studio.group_release() {
+                    self.pick_part(Some(part));
+                }
+            }
+            Some((_, Drag::Box)) => self.select_box(),
             Some((_, Drag::Plate)) => self.studio.plate_release(),
             Some((_, Drag::String)) => self.tie_string(),
             _ => return,
