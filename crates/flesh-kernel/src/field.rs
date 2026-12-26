@@ -3,7 +3,7 @@ use std::{fmt::Debug, sync::Arc};
 use glam::Vec3;
 
 use crate::{
-    Blend, Distance, Fold, Member, PosedPlate, TaperedCapsule,
+    Blend, Distance, Fold, Meeting, Member, PosedPlate, TaperedCapsule,
     contact::{Anatomy, Layout},
     distance::BLEND_SLOPE,
     smooth_min,
@@ -169,6 +169,11 @@ impl Field {
     /// Where parts touch that do not melt, and squeeze flesh out.
     pub fn contacts(&self) -> &[Fold] {
         &self.layout.contacts
+    }
+
+    /// Where limbs run into each other, whether they melt there or only touch.
+    pub fn meetings(&self) -> Vec<Meeting> {
+        self.layout.meetings(&self.parts)
     }
 
     /// Everything that pushes flesh out.

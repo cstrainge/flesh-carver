@@ -221,6 +221,14 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
 6. Cutting off a limb takes the muscles on it away too.
 
+## Fusing
+
+Flesh melts where it is connected: around the joint that two bones share, and near the
+place where a limb leaves the body. Everywhere else it only touches. `fuse fuse1 { parts =
+[arm_left, body] }` melts two limbs together wherever they meet. The viewport writes this
+too. A limb can be fused with itself, and cutting off either of the two takes the `fuse`
+away.
+
 ## Fat
 
 `layer fat { amount = 0.4 }` sets how plump the whole creature is, from -1 for skin and

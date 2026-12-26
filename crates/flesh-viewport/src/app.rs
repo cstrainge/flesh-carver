@@ -10,7 +10,7 @@ use std::{
 
 use egui::CursorIcon;
 use flesh_creature::{Clay, SaveError};
-use flesh_kernel::{Follow, Vec3};
+use flesh_kernel::{Follow, Meeting, Vec3};
 use flesh_viewport::{
     Dial, Frame, Grip, HungString, Markers, OrbitCamera, Part, Strung, Studio, Tied, Tool,
 };
@@ -467,15 +467,29 @@ impl App {
                 is_hot: self.splits == Some(*end),
             }));
         }
+        if is_working && self.tool == Tool::Fuse {
+            let hot = self.meeting_under_cursor().map(|meeting| meeting.limbs);
+            dots.extend(self.studio.meetings().iter().map(|meeting| ui::Dot {
+                at: pixels(&meeting.at),
+                look: match meeting.is_fused {
+                    true => Look::Fused,
+                    false => Look::Touching,
+                },
+                is_hot: hot.as_ref() == Some(&meeting.limbs),
+            }));
+        }
         let gizmo = (is_working && self.tool == Tool::Select)
-            .then(|| self.studio.gizmo(&self.camera))
+            .then(|| {
+                let joint = || Some(self.studio.joint_gizmo(self.selected()?, &self.camera));
+                self.studio.gizmo(&self.camera).or_else(joint)
+            })
             .flatten();
         let gizmo = gizmo.map(|gizmo| ui::Handles {
             middle: on_window(gizmo.middle),
             arrows: gizmo
                 .arrows
                 .map(|(grip, line)| (grip, line.into_iter().map(on_window).collect())),
-            ring: gizmo.ring * height,
+            ring: gizmo.ring.map(|ring| ring * height),
             knob: on_window(gizmo.knob),
             hot: self.grip,
         });
@@ -806,7 +820,13 @@ impl App {
         match self.tool {
             Tool::Select | Tool::Stretch | Tool::Grow => Some(handle),
             Tool::Pose | Tool::Muscle => self.studio.folding(handle),
-            Tool::Shape | Tool::Fat | Tool::Plate | Tool::String | Tool::Scar | Tool::Cut => None,
+            Tool::Shape
+            | Tool::Fat
+            | Tool::Plate
+            | Tool::String
+            | Tool::Scar
+            | Tool::Cut
+            | Tool::Fuse => None,
         }
     }
 
@@ -926,7 +946,7 @@ impl App {
     /// The joint that the tool would take hold of here. Any flesh will do.
     fn joint_under_cursor(&self) -> Option<usize> {
         match self.tool {
-            Tool::Shape | Tool::Fat | Tool::Scar | Tool::Plate => None,
+            Tool::Shape | Tool::Fat | Tool::Scar | Tool::Plate | Tool::Fuse => None,
             // New limbs come out of the flesh itself, and muscles go on it.
             Tool::Select | Tool::Grow | Tool::Muscle => self.marker_under_cursor(),
             Tool::Pose | Tool::Stretch | Tool::String | Tool::Cut => {
@@ -974,6 +994,15 @@ impl App {
             .strap_under(self.camera.eye(), self.ray(self.cursor))
     }
 
+    /// The place where two limbs meet that a click here would melt or part.
+    fn meeting_under_cursor(&self) -> Option<Meeting> {
+        if self.tool != Tool::Fuse {
+            return None;
+        }
+        let (at, reach) = self.touch()?;
+        self.studio.meeting_near(&self.camera, at, reach)
+    }
+
     /// Works out what a drag from here would do, to show it.
     fn point(&mut self) {
         self.hovered = None;
@@ -1017,6 +1046,12 @@ impl App {
                 return;
             }
         }
+        if self.tool == Tool::Fuse {
+            if self.meeting_under_cursor().is_some() {
+                self.pointer = CursorIcon::PointingHand;
+            }
+            return;
+        }
         if let Some(scar) = self.scar_under_cursor() {
             self.doomed = scar;
             self.pointer = CursorIcon::Crosshair;
@@ -1039,9 +1074,17 @@ impl App {
             self.pointer = CursorIcon::Crosshair;
             return;
         }
+        self.splits = self.split_under_cursor();
+        if self.splits.is_some() {
+            self.pointer = CursorIcon::Copy;
+            return;
+        }
         if let Some((at, reach)) = self.touch() {
             self.grip = match self.tool {
-                Tool::Select => self.studio.grip_near(&self.camera, at, reach),
+                Tool::Select => self.studio.grip_near(&self.camera, at, reach).or_else(|| {
+                    let joint = self.selected()?;
+                    self.studio.joint_grip_near(joint, &self.camera, at, reach)
+                }),
                 Tool::Plate => self.studio.corner_near(&self.camera, at, reach),
                 _ => None,
             };
@@ -1054,11 +1097,6 @@ impl App {
                 };
                 return;
             }
-        }
-        self.splits = self.split_under_cursor();
-        if self.splits.is_some() {
-            self.pointer = CursorIcon::Copy;
-            return;
         }
         if self.tool == Tool::Select && self.plate_under_cursor().is_some() {
             self.pointer = CursorIcon::Move;
@@ -1094,7 +1132,9 @@ impl App {
                 }
                 Tool::Grow => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
-                Tool::Select | Tool::Plate | Tool::Scar | Tool::Cut => CursorIcon::Crosshair,
+                Tool::Select | Tool::Plate | Tool::Scar | Tool::Cut | Tool::Fuse => {
+                    CursorIcon::Crosshair
+                }
             };
         }
     }
@@ -1108,8 +1148,13 @@ impl App {
     fn split_under_cursor(&self) -> Option<usize> {
         let limb = self.limb_to_split()?;
         let (at, reach) = self.touch()?;
-        // A joint that is there already comes first.
-        if self.marker_under_cursor().is_some() {
+        // A joint that is there already comes first, and so do the arrows.
+        let is_on_gizmo = self.tool == Tool::Select
+            && self
+                .studio
+                .joint_grip_near(limb, &self.camera, at, reach)
+                .is_some();
+        if is_on_gizmo || self.marker_under_cursor().is_some() {
             return None;
         }
         self.studio.joint_place_near(limb, &self.camera, at, reach)
@@ -1181,6 +1226,12 @@ impl App {
                     // Turning the view keeps them.
                     self.studio.part_at(&self.camera, at, marked)?;
                     self.studio.ungroup();
+                }
+                if let Some(joint) = self.selected()
+                    && self.studio.joint_grip_press(joint, &self.camera, at, reach)
+                {
+                    self.grip = self.studio.joint_grip_in_hand();
+                    return Some(Drag::Part);
                 }
                 if self.studio.select_press(&self.camera, at, reach) {
                     self.grip = self.studio.grip_in_hand();
@@ -1264,6 +1315,14 @@ impl App {
                 has_hold.then_some(Drag::String)
             }
             Tool::Scar => self.studio.press(eye, ray).then_some(Drag::Paint),
+            Tool::Fuse => {
+                let meeting = self.meeting_under_cursor()?;
+                if !self.studio.toggle_fuse(&meeting) {
+                    self.say("These two are fused in another creature.");
+                }
+                self.changed = true;
+                Some(Drag::Done)
+            }
             Tool::Cut => {
                 let target = if let Some(name) = self.string_under_cursor().and_then(|s| s.name) {
                     Target::String(name)
@@ -1477,7 +1536,9 @@ impl App {
             return;
         }
         if let Some((at, _)) = self.touch() {
-            self.studio.select_drag(&self.camera, at);
+            if !self.studio.joint_grip_drag(at, self.follow()) {
+                self.studio.select_drag(&self.camera, at);
+            }
             self.changed = true;
         }
     }
@@ -1646,7 +1707,9 @@ impl App {
             Some((_, Drag::Paint)) => self.studio.release(),
             Some((_, Drag::Part)) => {
                 self.pull_part();
-                self.studio.select_release()
+                if !self.studio.joint_grip_release() {
+                    self.studio.select_release();
+                }
             }
             Some((_, Drag::Group)) => {
                 self.pull_group();
@@ -1792,14 +1855,12 @@ impl App {
             Key::Character("m" | "M") => self.set_mirror(!self.studio.is_mirrored()),
             Key::Character("r" | "R") => self.reset_view(),
             Key::Character("p" | "P") => self.toggle_playing(),
-            Key::Character(digit) => {
-                let place = digit.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
-                // On the keyboard, 0 comes after 9.
-                let place = if digit == "0" { Some(9) } else { place };
-                let Some(tool) = place.and_then(|i| Tool::ALL.get(i)) else {
+            Key::Character(key) => {
+                let is_it = |tool: &Tool| key.eq_ignore_ascii_case(&tool.key().to_string());
+                let Some(tool) = Tool::ALL.into_iter().find(is_it) else {
                     return;
                 };
-                self.pick(*tool);
+                self.pick(tool);
             }
             Key::Named(NamedKey::Escape) => {
                 self.stop_playing();

@@ -120,12 +120,22 @@ impl Anatomy {
     }
 
     fn bond(&self, [a, b]: [usize; 2], ways: &[Vec<Mount>]) -> Bond {
-        let limbs = [&self.limbs[a], &self.limbs[b]];
-        let pieces = limbs.map(|limb| limb.piece_of);
-        let is_fused = |pair: &[usize; 2]| *pair == pieces || [pair[1], pair[0]] == pieces;
-        if self.fused.iter().any(is_fused) {
+        if self.is_fused([a, b]) {
             return Bond::Melts;
         }
+        self.grown([a, b], ways)
+    }
+
+    /// Whether the limbs of two bones melt because the artist says so.
+    fn is_fused(&self, bones: [usize; 2]) -> bool {
+        let pieces = bones.map(|bone| self.limbs[bone].piece_of);
+        let is_it = |pair: &[usize; 2]| *pair == pieces || [pair[1], pair[0]] == pieces;
+        self.fused.iter().any(is_it)
+    }
+
+    /// How two bones are connected before anything is fused.
+    fn grown(&self, [a, b]: [usize; 2], ways: &[Vec<Mount>]) -> Bond {
+        let limbs = [&self.limbs[a], &self.limbs[b]];
         // Stubs are inside the body, so getting past one takes no room.
         let length = |mount: &Mount| {
             let is_stub = self.limbs[mount.bone].is_stub;
@@ -406,6 +416,39 @@ impl Layout {
         }
     }
 
+    /// Where limbs run into each other, once for each two.
+    pub fn meetings(&self, parts: &[Part]) -> Vec<Meeting> {
+        let Some(kin) = &self.kin else {
+            return Vec::new();
+        };
+        let limb = |bone: usize| -> Arc<str> {
+            let piece = kin.anatomy.limbs[bone].piece_of;
+            let is_own = |(owners, part): &(&Vec<usize>, &Part)| {
+                kin.anatomy.limbs[owners[0]].piece_of == piece && !part.is_muscle
+            };
+            let mut own = kin.anatomy.owners.iter().zip(parts).filter(is_own);
+            let name = own.next().map_or("", |(_, part)| &*part.name);
+            name.split('.').next().unwrap_or_default().into()
+        };
+        let mut found: Vec<(Meeting, f32)> = Vec::new();
+        for (bones, fold) in presses(kin, &Bounds::new(parts), parts, |_| false) {
+            let mut limbs = bones.map(limb);
+            limbs.sort();
+            let meeting = Meeting {
+                at: fold.center,
+                limbs,
+                is_fused: kin.anatomy.is_fused(bones),
+            };
+            let size = fold.reach();
+            match found.iter_mut().find(|(m, _)| m.limbs == meeting.limbs) {
+                Some(known) if known.1 < size => *known = (meeting, size),
+                Some(_) => {}
+                None => found.push((meeting, size)),
+            }
+        }
+        found.into_iter().map(|(meeting, _)| meeting).collect()
+    }
+
     /// Whether skin runs on from one part to the other. Two limbs that leave the body side
     /// by side melt there, but neither carries the skin of the other along.
     pub fn is_skin_shared(&self, a: usize, b: usize) -> bool {
@@ -644,8 +687,33 @@ impl Side<'_> {
     }
 }
 
+/// Where two limbs run into each other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Meeting {
+    /// Inside the flesh, in the middle of where they do.
+    pub at: Vec3,
+    /// The first part of their joints' names, as in
+    /// [`Armature::fuses`](crate::Armature::fuses).
+    pub limbs: [Arc<str>; 2],
+    /// Whether they melt there. If not, they only touch.
+    pub is_fused: bool,
+}
+
 /// Finds where bones touch that do not melt, and what that squeezes out.
 fn contacts(kin: &Kin, bounds: &Bounds, parts: &[Part]) -> Vec<Fold> {
+    let melts = |bones: [usize; 2]| kin.anatomy.is_fused(bones);
+    let found = presses(kin, bounds, parts, melts);
+    found.into_iter().map(|(_, fold)| fold).collect()
+}
+
+/// Finds where bones run into each other that would not melt by themselves. Those that
+/// `skip` picks out are left out.
+fn presses(
+    kin: &Kin,
+    bounds: &Bounds,
+    parts: &[Part],
+    skip: impl Fn([usize; 2]) -> bool,
+) -> Vec<([usize; 2], Fold)> {
     let anatomy = &kin.anatomy;
     let bones = 0..anatomy.limbs.len();
     let of = |bone: usize| (0..parts.len()).filter(move |part| anatomy.owners[*part][0] == bone);
@@ -672,8 +740,8 @@ fn contacts(kin: &Kin, bounds: &Bounds, parts: &[Part]) -> Vec<Fold> {
             if !members[a].iter().any(meet) {
                 continue;
             }
-            let bond = kin.between(a, b);
-            if matches!(bond, Bond::Melts | Bond::May) {
+            let bond = kin.anatomy.grown([a, b], &kin.ways);
+            if matches!(bond, Bond::Melts | Bond::May) || skip([a, b]) {
                 continue;
             }
             let sides = [side(a), side(b)];
@@ -681,7 +749,7 @@ fn contacts(kin: &Kin, bounds: &Bounds, parts: &[Part]) -> Vec<Fold> {
                 continue;
             }
             let give = 0.5 * (anatomy.limbs[a].give + anatomy.limbs[b].give);
-            found.extend(contact(&sides, bond, give));
+            found.extend(contact(&sides, bond, give).map(|fold| ([a, b], fold)));
         }
     }
     found

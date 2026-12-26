@@ -28,6 +28,8 @@ pub enum Tool {
     Plate,
     /// Takes limbs, plates and scars off.
     Cut,
+    /// Melts limbs together that would only touch.
+    Fuse,
 }
 
 /// How a tool looks on the bar.
@@ -55,7 +57,7 @@ pub enum Markers {
 
 impl Tool {
     /// In the order of the bar. The number keys go by this too.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Select,
         Self::Pose,
         Self::Stretch,
@@ -67,7 +69,18 @@ impl Tool {
         Self::String,
         Self::Scar,
         Self::Cut,
+        Self::Fuse,
     ];
+
+    /// The key that picks it.
+    pub fn key(self) -> char {
+        match Self::ALL.iter().position(|tool| *tool == self) {
+            // On the keyboard, 0 comes after 9.
+            Some(place @ 0..10) => char::from(b"1234567890"[place]),
+            _ if self == Self::Cut => 'X',
+            _ => 'F',
+        }
+    }
 
     pub fn card(self) -> Card {
         match self {
@@ -256,6 +269,33 @@ impl Tool {
                     dots: &[[5.0, 5.0], [5.0, 19.0]],
                 },
             },
+            Self::Fuse => Card {
+                label: "Fuse",
+                hint: "Click a mark where two parts touch, and their flesh melts together. \
+                       Click it again and they come apart.",
+                icon: Icon {
+                    lines: &[&[
+                        [12.0, 8.5],
+                        [9.5, 6.0],
+                        [6.0, 6.0],
+                        [3.0, 9.0],
+                        [2.0, 12.0],
+                        [3.0, 15.0],
+                        [6.0, 18.0],
+                        [9.5, 18.0],
+                        [12.0, 15.5],
+                        [14.5, 18.0],
+                        [18.0, 18.0],
+                        [21.0, 15.0],
+                        [22.0, 12.0],
+                        [21.0, 9.0],
+                        [18.0, 6.0],
+                        [14.5, 6.0],
+                        [12.0, 8.5],
+                    ]],
+                    dots: &[],
+                },
+            },
         }
     }
 
@@ -265,7 +305,7 @@ impl Tool {
             Self::Pose | Self::String | Self::Muscle => Markers::Rings,
             Self::Select | Self::Stretch | Self::Cut => Markers::Squares,
             Self::Grow => Markers::Pluses,
-            Self::Shape | Self::Fat | Self::Plate | Self::Scar => Markers::None,
+            Self::Shape | Self::Fat | Self::Plate | Self::Scar | Self::Fuse => Markers::None,
         }
     }
 }
