@@ -553,7 +553,8 @@ fn clay_to_mold(p: vec3f, skin: f32) -> vec4f {
             owner = word;
         }
     }
-    if owner == 0u {
+    // The highest bit says that there is no clay near it.
+    if owner == 0u || (clay_data[owner + 31u] >> 31u) != 0u {
         return vec4f(0.0);
     }
     var q = clay_carry(clay_bone(owner), clay_bone(owner + 16u), p);
@@ -574,7 +575,12 @@ fn clay_to_mold(p: vec3f, skin: f32) -> vec4f {
                 + mold.front.xyz * dot(off, now.front.xyz);
             back += vec4f(turned, 1.0) * weight;
         }
-        q += back.xyz / back.w;
+        let back_step = back.xyz / back.w;
+        q += back_step;
+        // Where all the bones moved as one, the first guess was right.
+        if length(back_step) < 0.01 * clay_number(CLAY_VOXEL) {
+            break;
+        }
     }
     // The flesh may be fuller here than it was there.
     for (var step = 0; step < 2; step++) {
