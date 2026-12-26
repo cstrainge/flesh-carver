@@ -24,6 +24,73 @@ pub trait Detail: Debug + Send + Sync {
     fn max_relief(&self) -> f32;
 }
 
+/// Which parts can matter where, in a grid around the whole creature.
+#[derive(Debug)]
+struct Shortcuts {
+    low: Vec3,
+    /// Side of a cell.
+    cell: f32,
+    /// How many numbers there are for each cell. Every part has a bit in them.
+    words: usize,
+    near: Vec<u64>,
+}
+
+impl Shortcuts {
+    /// Blocks along each side, and cells along each side of a block.
+    const BLOCKS: usize = 8;
+    const CELLS: usize = 5;
+    const SIDE: usize = Self::BLOCKS * Self::CELLS;
+
+    fn new(field: &Field) -> Self {
+        let radius = 1.05 * field.radius;
+        let cell = 2.0 * radius / Self::SIDE as f32;
+        let block = cell * Self::CELLS as f32;
+        let low = field.center - Vec3::splat(radius);
+        let words = field.parts.len().div_ceil(64);
+        let mut near = vec![0; Self::SIDE.pow(3) * words];
+        let all: Vec<usize> = (0..field.parts.len()).collect();
+        for i in 0..Self::BLOCKS.pow(3) {
+            let first = spot(i, Self::BLOCKS);
+            let corner = low + Vec3::from(first.map(|v| v as f32)) * block;
+            // What does not matter in all of a block does not matter in its cells.
+            let some = field.reaching(&all, corner, block);
+            for j in 0..Self::CELLS.pow(3) {
+                let own = spot(j, Self::CELLS);
+                let corner = corner + Vec3::from(own.map(|v| v as f32)) * cell;
+                let at = std::array::from_fn(|k| first[k] * Self::CELLS + own[k]);
+                let bits = Self::place(at) * words;
+                for part in field.reaching(&some, corner, cell) {
+                    near[bits + part / 64] |= 1 << (part % 64);
+                }
+            }
+        }
+        Self {
+            low,
+            cell,
+            words,
+            near,
+        }
+    }
+
+    fn place([x, y, z]: [usize; 3]) -> usize {
+        (z * Self::SIDE + y) * Self::SIDE + x
+    }
+
+    fn near(&self, p: Vec3) -> Option<&[u64]> {
+        let at = ((p - self.low) / self.cell).floor();
+        if at.min_element() < 0.0 || at.max_element() >= Self::SIDE as f32 {
+            return None;
+        }
+        let first = Self::place(at.to_array().map(|v| v as usize)) * self.words;
+        Some(&self.near[first..first + self.words])
+    }
+}
+
+/// The place of the `i`th cell of a cube with so many along each side.
+fn spot(i: usize, side: usize) -> [usize; 3] {
+    [i % side, i / side % side, i / side / side]
+}
+
 /// One bone's flesh.
 #[derive(Clone, Debug)]
 pub struct Part {
@@ -137,6 +204,7 @@ pub struct Field {
     /// Whether to show that as it was before the stroke in hand.
     is_looking_back: bool,
     joint_detail: Option<Arc<dyn Detail>>,
+    shortcuts: Option<Arc<Shortcuts>>,
     flesh_slope: f32,
     slope_bound: f32,
     center: Vec3,
@@ -173,6 +241,7 @@ impl Field {
             shells: Vec::new(),
             is_looking_back: false,
             joint_detail: None,
+            shortcuts: None,
             flesh_slope: 1.0,
             slope_bound: 1.0,
             center: Vec3::ZERO,
@@ -507,6 +576,39 @@ impl Field {
         self.squeezes().map(around).fold(0.0, f32::max)
     }
 
+    /// The same flesh, which is quicker to measure from now on. It takes a moment to find
+    /// out what is near where, so it is worth it only for something that measures a lot.
+    pub fn with_shortcuts(mut self) -> Self {
+        self.shortcuts = Some(Arc::new(Shortcuts::new(&self)));
+        self
+    }
+
+    /// Those of some parts that can matter to the skin anywhere in a cube.
+    fn reaching(&self, some: &[usize], corner: Vec3, side: f32) -> Vec<usize> {
+        let middle = corner + 0.5 * side;
+        let around = 0.5 * side * 3.0f32.sqrt();
+        let mut skin = f32::INFINITY;
+        let least = some.iter().map(|i| {
+            let part = &self.parts[*i];
+            let away = part.posed.distance(middle);
+            let change = away.slope * around;
+            skin = skin.min(away.value + change);
+            (*i, away.value - change - part.max_relief())
+        });
+        let least: Vec<(usize, f32)> = least.collect();
+        // What is out of reach of the flesh can still pull on something that is not.
+        let soft = least
+            .iter()
+            .map(|(i, least)| (self.parts[*i].softness, least));
+        let near = soft.filter(|(soft, least)| **least < skin + 2.0 * soft);
+        let most = near.map(|(soft, _)| soft).fold(0.0, f32::max);
+        let reaching = least.into_iter().filter(|(i, least)| {
+            let soft = self.parts[*i].softness.max(most);
+            *least < skin + 2.0 * soft
+        });
+        reaching.map(|(i, _)| i).collect()
+    }
+
     pub fn distance(&self, p: Vec3) -> Distance {
         let (mut skin, mut hard) = (self.skin(p), self.hard(p));
         if let Some(detail) = &self.joint_detail {
@@ -726,7 +828,13 @@ impl Field {
         // nearest of the results is the whole muscle melted in once.
         let mut under = total;
         let mut strand = 0;
+        // Wider blends than those of the flesh reach further than it says.
+        let shortcuts = self.shortcuts.as_ref().filter(|_| width == 0.0);
+        let near = shortcuts.and_then(|shortcuts| shortcuts.near(p));
         for Member { part, span } in members {
+            if near.is_some_and(|near| near[part / 64] & (1 << (part % 64)) == 0) {
+                continue;
+            }
             let next = self.strands[part];
             if next == 0 || next != strand {
                 (under, strand) = (total, next);

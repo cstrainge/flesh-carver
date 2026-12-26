@@ -503,7 +503,11 @@ fn smooth(levels: &[Net], residual: &[f64]) -> Vec<f64> {
             whole[*group as usize] += rest[i];
         }
     }
-    let lift = smooth(&levels[1..], &whole);
+    let mut lift = smooth(&levels[1..], &whole);
+    // Twice, because it is cheap there and saves many rounds.
+    let mut rest = levels[1].apply(&lift);
+    rest.iter_mut().zip(&whole).for_each(|(a, r)| *a = r - *a);
+    add(&mut lift, 1.0, &smooth(&levels[1..], &rest));
     // Groups move as one, which is too stiff, so they go a bit further.
     for (x, group) in x.iter_mut().zip(&net.group) {
         if *group != u32::MAX {

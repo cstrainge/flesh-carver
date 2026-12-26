@@ -106,7 +106,7 @@ impl Shape {
 impl Model {
     /// `flesh` is the armature's own at rest, with whatever was sculpted on it.
     pub fn new(name: &str, armature: &Armature, flesh: &Field) -> Result<Self, MeshError> {
-        let field = flesh;
+        let field = &flesh.clone().with_shortcuts();
         let skeleton = Skeleton::new(armature, field);
         let density = Density {
             edge: EDGE * field.bounding_sphere().1,

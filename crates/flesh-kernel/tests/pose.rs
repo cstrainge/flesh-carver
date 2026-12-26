@@ -1004,3 +1004,35 @@ fn a_pulled_limb_jams_and_comes_loose_at_once() {
     let pose = arm.reach(&Pose::default(), wrist, goal, &joints, Vec3::Z);
     assert!(arm.joints(&pose)[2].1.distance(goal) < 1e-3);
 }
+
+#[test]
+fn shortcuts_change_nothing() {
+    let joint = |x, y, z, radius| Joint::new(Vec3::new(x, y, z), radius, 0.05);
+    let mut body = Armature::new("hips", joint(0.0, 0.0, 0.0, 0.14));
+    let grow = |body: &mut Armature, from, name: &str, joint| {
+        body.grow(from, name.to_owned(), joint, Bone::default())
+    };
+    let chest = grow(
+        &mut body,
+        Armature::ROOT,
+        "chest",
+        joint(0.0, 0.5, 0.0, 0.15),
+    );
+    for (side, x) in [("left", 1.0), ("right", -1.0)] {
+        let elbow = joint(0.4 * x, 0.45, 0.0, 0.06);
+        let elbow = grow(&mut body, chest, &format!("elbow_{side}"), elbow);
+        let hand = joint(0.6 * x, 0.2, 0.1, 0.04);
+        grow(&mut body, elbow, &format!("hand_{side}"), hand);
+    }
+    let field = body.compile().unwrap();
+    let quick = field.clone().with_shortcuts();
+    for i in 0..20_000 {
+        // All over a box around the body, and a bit beyond it.
+        let part = |step: f32| (i as f32 * step).fract() * 2.4 - 1.2;
+        let p = Vec3::new(part(0.754_877), 0.25 + part(0.569_84), part(0.362_519));
+        assert!(
+            (field.whole_skin(p) - quick.whole_skin(p)).abs() < 1e-5,
+            "{p}"
+        );
+    }
+}
