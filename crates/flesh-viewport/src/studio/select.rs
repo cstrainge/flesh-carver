@@ -3,7 +3,6 @@ use std::{
     sync::Arc,
 };
 
-use flesh_creature::SaveError;
 use flesh_kernel::{Field, Pattern, Plate, PosedPlate, Vec3};
 
 use super::{Body, Studio, plates::FEEL};
@@ -522,29 +521,29 @@ impl Studio {
     }
 
     /// Lets go. The whole drag is one step to undo.
-    pub fn select_release(&mut self) -> Result<(), SaveError> {
-        match self.select_grab.take() {
-            Some(grab) => self.keep_plates(grab.before),
-            None => Ok(()),
+    pub fn select_release(&mut self) {
+        if let Some(grab) = self.select_grab.take() {
+            self.keep_plates(grab.before);
         }
     }
 
     /// Takes a corner off the selected plate. Returns false if the rest would be too few,
     /// or if the creature's file inherits it.
-    pub fn remove_corner(&mut self, index: usize) -> Result<bool, SaveError> {
+    pub fn remove_corner(&mut self, index: usize) -> bool {
         let Some((_, _, mut pattern)) = self.picked_pattern() else {
-            return Ok(false);
+            return false;
         };
         if !pattern.remove_corner(index) {
-            return Ok(false);
+            return false;
         }
         let Some(plate) = pattern.laid(&self.armature, &self.flesh) else {
-            return Ok(false);
+            return false;
         };
         let before = self.body();
         self.set_plate(&plate);
         let has_changed = self.armature.plates() != before.armature.plates();
-        self.keep_plates(before).map(|()| has_changed)
+        self.keep_plates(before);
+        has_changed
     }
 }
 
@@ -568,7 +567,7 @@ mod tests {
         };
         assert!(studio.plate_press(&camera, at(0)));
         (1..100).for_each(|i| studio.plate_drag(&camera, at(i)));
-        studio.plate_release().unwrap();
+        studio.plate_release();
         let middle = studio.gizmo(&camera).unwrap().middle;
         (studio, camera, middle)
     }
@@ -580,7 +579,7 @@ mod tests {
             let by = minus(to, from);
             studio.select_drag(camera, [from[0] + by[0] * t, from[1] + by[1] * t]);
         }
-        studio.select_release().unwrap();
+        studio.select_release();
     }
 
     fn corners(studio: &Studio) -> usize {
@@ -601,7 +600,7 @@ mod tests {
         drag(&mut studio, &camera, from, to);
         let now = studio.gizmo(&camera).unwrap().middle;
         assert!(length(minus(now, to)) < 0.02, "{now:?} is not {to:?}");
-        studio.undo().unwrap();
+        studio.undo();
         let back = studio.gizmo(&camera).unwrap().middle;
         assert!(length(minus(back, from)) < 1e-4);
     }
@@ -632,14 +631,14 @@ mod tests {
                     assert!(length(went) > 0.03, "{grip:?} went {went:?}");
                 }
             }
-            studio.undo().unwrap();
+            studio.undo();
         }
         let wide = |studio: &Studio| studio.flesh.plates()[0].radius;
         let before = wide(&studio);
         let far = plus(gizmo.knob, minus(gizmo.knob, middle));
         drag(&mut studio, &camera, gizmo.knob, far);
         assert!((wide(&studio) / before - 2.0).abs() < 0.25);
-        studio.undo().unwrap();
+        studio.undo();
 
         // A quarter turn on the ring.
         let start = plus(middle, [0.0, gizmo.ring]);
@@ -668,7 +667,7 @@ mod tests {
         let to = plus(between, minus(between, middle).map(|side| side * 0.5));
         assert!(studio.corner_press(&camera, between, 0.003));
         studio.select_drag(&camera, to);
-        studio.select_release().unwrap();
+        studio.select_release();
         assert_eq!(corners(&studio), count + 1);
         let new = find(&studio, Grip::Corner(2));
         assert!(length(minus(new, to)) < 0.02, "{new:?} is not {to:?}");
@@ -683,15 +682,15 @@ mod tests {
                 .iter()
                 .any(|d| d.is_doomed)
         );
-        studio.select_release().unwrap();
+        studio.select_release();
         assert_eq!(corners(&studio), count);
 
         for left in (3..count).rev() {
-            assert!(studio.remove_corner(0).unwrap());
+            assert!(studio.remove_corner(0));
             assert_eq!(corners(&studio), left);
         }
-        assert!(!studio.remove_corner(0).unwrap());
-        (3..count).for_each(|_| studio.undo().unwrap());
+        assert!(!studio.remove_corner(0));
+        (3..count).for_each(|_| studio.undo());
         assert_eq!(corners(&studio), count);
     }
 }

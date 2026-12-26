@@ -1,6 +1,5 @@
 //! Pulling muscles out of limbs.
 
-use flesh_creature::SaveError;
 use flesh_kernel::{Armature, Field, JointId, Pose, Scar, Vec3};
 
 use crate::{OrbitCamera, Studio, studio::Body};
@@ -132,27 +131,25 @@ impl Studio {
         self.set_muscle(size);
     }
 
-    /// Lets go of the muscle in hand, and saves the creature if it has a file.
-    pub fn release_muscle(&mut self) -> Result<(), SaveError> {
+    /// Lets go of the muscle in hand.
+    pub fn release_muscle(&mut self) {
         let is_click = self.flexing.as_ref().is_some_and(|f| f.now == f.size);
         if is_click && self.flexing.as_ref().is_some_and(|f| f.size == 0.0) {
             self.set_muscle(MIDDLING);
         }
         let Some(flexing) = self.flexing.take() else {
-            return Ok(());
+            return;
         };
         if flexing.now == flexing.size {
             if let Some(document) = &mut self.document {
                 document.cancel();
             }
-            return Ok(());
+            return;
         }
-        let saved = match &mut self.document {
-            Some(document) => document.release(),
-            None => Ok(()),
-        };
+        if let Some(document) = &mut self.document {
+            document.release();
+        }
         self.remember_bones(flexing.before, flexing.pose, flexing.strokes);
-        saved.and(self.save_carving())
     }
 
     fn set_muscle(&mut self, size: f32) {

@@ -46,7 +46,7 @@ impl Screen {
     ) -> Result<Self, Box<dyn Error>> {
         let attributes = WindowAttributes::default()
             .with_title("FleshCarver")
-            .with_min_inner_size(LogicalSize::new(820, 600))
+            .with_min_inner_size(LogicalSize::new(820, 720))
             .with_inner_size(LogicalSize::new(1280, 800));
         let window = Arc::new(events.create_window(attributes)?);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(

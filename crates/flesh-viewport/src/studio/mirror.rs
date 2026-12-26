@@ -12,7 +12,7 @@ use flesh_kernel::{
     mirrored_turn, twin_name,
 };
 
-use super::{Body, Change, SaveError, Studio, own_points};
+use super::{Body, Change, Studio, own_points};
 
 impl Studio {
     /// Whether what is done on one side of the body happens on the other too.
@@ -25,14 +25,9 @@ impl Studio {
         self.document.is_some()
     }
 
-    /// Turns the mirror on or off, and remembers that with the creature. One that has
-    /// no file yet gets it with the first change to its body.
-    pub fn set_mirror(&mut self, on: bool) -> Result<(), SaveError> {
+    /// Turns the mirror on or off. That is saved with the creature.
+    pub fn set_mirror(&mut self, on: bool) {
         self.mirror = on && self.can_mirror();
-        match &self.document {
-            Some(document) if document.path().exists() => self.save_carving(),
-            _ => Ok(()),
-        }
     }
 
     /// Whether a joint or a plate has no twin, but could get one.
@@ -45,9 +40,9 @@ impl Studio {
     /// false if something in the creature keeps it from being copied.
     ///
     /// The parts get new names, because only their names pair them up.
-    pub fn copy_across(&mut self, name: &str) -> Result<bool, SaveError> {
+    pub fn copy_across(&mut self, name: &str) -> bool {
         let Some(part) = lone(&self.armature, name) else {
-            return Ok(false);
+            return false;
         };
         let side = match self.plate_named(&part) {
             Some(plate) => self.side_of(plate),
@@ -55,19 +50,19 @@ impl Studio {
         };
         let before = self.body();
         let Some(document) = &mut self.document else {
-            return Ok(false);
+            return false;
         };
         let Some(named) = document.copy_across(&part, side) else {
             document.cancel();
-            return Ok(false);
+            return false;
         };
         let built = document.build();
         let points = own_points(&built);
         let Some(armature) = built.armature else {
             document.cancel();
-            return Ok(false);
+            return false;
         };
-        let saved = document.release();
+        document.release();
         let new_name = |name: &str| {
             let part = name.split('.').next()?;
             Some(format!("{}{}", named.get(part)?, &name[part.len()..]))
@@ -124,7 +119,7 @@ impl Studio {
             }
         }
         self.repose();
-        saved.and(self.save_carving()).map(|()| true)
+        true
     }
 
     /// The side of the body that most of a limb is on.
@@ -391,7 +386,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("beast.flesh");
         let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
-        studio.set_mirror(true).unwrap();
+        studio.set_mirror(true);
         assert!(!path.exists());
         let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         camera.zoom(-1.5);
@@ -422,7 +417,7 @@ mod tests {
         let handle = studio.handle_named(joint).unwrap();
         studio.grab(handle, camera, camera.ray(from[0], from[1]), tool);
         pull(studio, camera, from, by);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
     }
 
     /// Pulls an arm with an elbow out of the right side of the ball.
@@ -430,10 +425,10 @@ mod tests {
         let from = camera.locate(Vec3::X * 0.1);
         assert!(studio.grab_flesh(camera, camera.ray(from[0], from[1])));
         pull(studio, camera, from, [0.12, 0.05]);
-        studio.plant().unwrap();
+        studio.plant();
         let elbow = camera.locate(at(studio, "limb_right.1"));
         pull(studio, camera, elbow, [0.14, -0.06]);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
     }
 
     fn assert_even(studio: &Studio) {
@@ -469,9 +464,9 @@ mod tests {
         Studio::open(Document::open(path).unwrap()).unwrap()
     }
 
-    fn look(studio: &Studio, path: &std::path::Path) -> (Vec<Vec3>, usize, String) {
+    fn look(studio: &Studio) -> (Vec<Vec3>, usize, String) {
         let handles = studio.handles().iter().map(|handle| handle.position);
-        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let [text, _] = studio.contents().unwrap();
         (handles.collect(), studio.scars().points().len(), text)
     }
 
@@ -481,7 +476,7 @@ mod tests {
         grow_arm(&mut studio, &camera);
         assert_eq!(studio.handles().len(), 7);
         assert_even(&studio);
-        let mut history = vec![look(&studio, &path)];
+        let mut history = vec![look(&studio)];
 
         haul(
             &mut studio,
@@ -491,11 +486,11 @@ mod tests {
             Tool::Stretch,
         );
         assert_even(&studio);
-        history.push(look(&studio, &path));
+        history.push(look(&studio));
         haul(&mut studio, &camera, "limb_left.2", [0.05, 0.1], Tool::Pose);
         assert!(studio.is_posed());
         assert_even(&studio);
-        history.push(look(&studio, &path));
+        history.push(look(&studio));
         // And in that pose.
         haul(
             &mut studio,
@@ -505,12 +500,12 @@ mod tests {
             Tool::Stretch,
         );
         assert_even(&studio);
-        history.push(look(&studio, &path));
+        history.push(look(&studio));
         let elbow = studio.handle_named("limb_left.1").unwrap();
         studio.set_thickness(elbow, 0.08);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         assert!(studio.set_tone(elbow, 0.8));
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         assert_even(&studio);
         let twin = studio.handle_named("limb_right.1").unwrap();
         assert!((studio.thickness(twin) - 0.08).abs() < 1e-3);
@@ -518,11 +513,12 @@ mod tests {
         for loose in [0.3, 0.9] {
             assert!(studio.set_loose(elbow, loose));
         }
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
+        studio.save().unwrap();
         for studio in [&studio, &reopened(&path)] {
             assert_eq!([elbow, twin].map(|h| studio.loose(h)), [0.9; 2]);
         }
-        studio.undo().unwrap();
+        studio.undo();
         assert_eq!(studio.loose(twin), 0.0);
 
         // Fat in one place goes on the same place of the other side, and nowhere else.
@@ -536,7 +532,7 @@ mod tests {
         for by in [0.4, 0.05] {
             assert!(studio.pull_fat(camera.eye(), camera.ray(at[0] + by, at[1] + by)));
         }
-        studio.release_fat().unwrap();
+        studio.release_fat();
         assert_even(&studio);
         let fat = |name: &str| {
             let joint = studio.armature.find(name).unwrap();
@@ -546,28 +542,29 @@ mod tests {
         assert_eq!(fat("limb_left.1"), fat("limb_right.1"));
         assert_eq!([fat("limb_left.0"), fat("body.0"), studio.fat()], [0.0; 3]);
         for _ in 0..3 {
-            studio.undo().unwrap();
+            studio.undo();
         }
 
         // Every step was one step.
         for past in history.iter().rev().skip(1) {
-            studio.undo().unwrap();
-            assert!(look(&studio, &path) == *past);
+            studio.undo();
+            assert!(look(&studio) == *past);
         }
         for next in &history[1..] {
-            studio.redo().unwrap();
-            assert!(look(&studio, &path) == *next);
+            studio.redo();
+            assert!(look(&studio) == *next);
         }
+        studio.save().unwrap();
         let again = reopened(&path);
         assert!(again.is_mirrored());
         assert_even(&again);
 
         let hand = studio.handle_named("limb_left.2").unwrap();
         assert_eq!(studio.beyond(hand).len(), 2);
-        assert!(studio.delete(hand).unwrap());
+        assert!(studio.delete(hand));
         assert_eq!(studio.handles().len(), 5);
         assert_even(&studio);
-        studio.undo().unwrap();
+        studio.undo();
         assert_even(&studio);
         clean_up(path);
     }
@@ -578,7 +575,7 @@ mod tests {
         let from = camera.locate(Vec3::new(0.01, 0.1, 0.0));
         assert!(studio.grab_flesh(&camera, camera.ray(from[0], from[1])));
         pull(&mut studio, &camera, from, [0.01, 0.15]);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         assert_eq!(studio.handles().len(), 2 + 1);
         assert_eq!(at(&studio, "limb.1").x, 0.0);
         haul(&mut studio, &camera, "limb.1", [0.1, 0.05], Tool::Grow);
@@ -588,7 +585,7 @@ mod tests {
         let neck = camera.locate(at(&studio, "limb.1"));
         assert!(studio.grab_flesh(&camera, camera.ray(neck[0], neck[1] - 0.02)));
         pull(&mut studio, &camera, neck, [-0.15, 0.1]);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         assert!(studio.handle_named("limb2_left.1").is_some());
         assert!(at(&studio, "limb2_left.1").x < 0.0);
         assert_even(&studio);
@@ -599,7 +596,8 @@ mod tests {
     fn one_side_can_be_changed_alone() {
         let (mut studio, camera, path) = ball("mirror-lopsided");
         grow_arm(&mut studio, &camera);
-        studio.set_mirror(false).unwrap();
+        studio.set_mirror(false);
+        studio.save().unwrap();
         assert!(!reopened(&path).is_mirrored());
         let other = at(&studio, "limb_left.2");
         haul(
@@ -614,7 +612,7 @@ mod tests {
         let gap =
             |studio: &Studio| mirrored(at(studio, "limb_right.2")) - at(studio, "limb_left.2");
         let before = gap(&studio);
-        studio.set_mirror(true).unwrap();
+        studio.set_mirror(true);
         haul(
             &mut studio,
             &camera,
@@ -626,10 +624,10 @@ mod tests {
         assert!(at(&studio, "limb_left.2").distance(other) > 0.05);
 
         // A new limb never pairs up with one that was left behind.
-        studio.set_mirror(false).unwrap();
+        studio.set_mirror(false);
         let shoulder = studio.handle_named("limb_left.1").unwrap();
-        assert!(studio.delete(shoulder).unwrap());
-        studio.set_mirror(true).unwrap();
+        assert!(studio.delete(shoulder));
+        studio.set_mirror(true);
         haul(
             &mut studio,
             &camera,
@@ -640,7 +638,7 @@ mod tests {
         let from = camera.locate(Vec3::new(-0.1, -0.05, 0.0));
         assert!(studio.grab_flesh(&camera, camera.ray(from[0], from[1])));
         pull(&mut studio, &camera, from, [-0.1, -0.15]);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         assert!(studio.handle_named("limb2_right.1").is_some());
         clean_up(path);
     }
@@ -650,7 +648,7 @@ mod tests {
         let [x, y] = camera.locate(ends[0].midpoint(ends[1]));
         assert!(studio.press_muscle(camera, camera.ray(x, y)));
         studio.pull_muscle(camera.eye(), camera.ray(x, y + 0.03));
-        studio.release_muscle().unwrap();
+        studio.release_muscle();
     }
 
     fn scar(studio: &mut Studio, camera: &OrbitCamera, from: Vec3, to: Vec3) {
@@ -658,7 +656,7 @@ mod tests {
         let ray = |t: f32| camera.ray(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
         assert!(studio.press(camera.eye(), ray(0.0)));
         (1..=100).for_each(|i| studio.drag(camera.eye(), ray(i as f32 / 100.0)));
-        studio.release().unwrap();
+        studio.release();
     }
 
     fn assert_scars_even(studio: &Studio) {
@@ -692,6 +690,7 @@ mod tests {
             Tool::Pose,
         );
         assert_scars_even(&studio);
+        studio.save().unwrap();
         let again = reopened(&path);
         assert_scars_even(&again);
         assert_eq!(again.strokes.len(), 1);
@@ -700,21 +699,21 @@ mod tests {
         let count = studio.scars().points().len();
         scar(&mut studio, &camera, Vec3::Y * 0.08, Vec3::Y * -0.08);
         assert_eq!(studio.strokes[1].len(), 1);
-        studio.undo().unwrap();
+        studio.undo();
         assert_eq!(studio.scars().points().len(), count);
 
         // With the mirror off, one side heals.
         let mut studio = again;
-        studio.set_mirror(false).unwrap();
+        studio.set_mirror(false);
         let points = studio.scars().points();
         let [x, y] = camera.locate(points[points.len() / 4].position);
         let ray = camera.ray(x, y);
-        assert!(studio.erase(camera.eye(), ray).unwrap());
+        assert!(studio.erase(camera.eye(), ray));
         let left = studio.scars().points();
         assert!(!left.is_empty() && left.iter().all(|point| point.position.x < 0.0));
-        studio.undo().unwrap();
-        studio.set_mirror(true).unwrap();
-        assert!(studio.erase(camera.eye(), ray).unwrap());
+        studio.undo();
+        studio.set_mirror(true);
+        assert!(studio.erase(camera.eye(), ray));
         assert!(studio.scars().points().is_empty());
         clean_up(path);
     }
@@ -726,7 +725,7 @@ mod tests {
         };
         assert!(studio.plate_press(camera, place(0)));
         (1..50).for_each(|i| studio.plate_drag(camera, place(i)));
-        studio.plate_release().unwrap();
+        studio.plate_release();
     }
 
     fn assert_plates_even(studio: &Studio) {
@@ -763,7 +762,7 @@ mod tests {
             let [x, y] = on_it(&studio, name);
             assert!(studio.plate_press(&camera, [x, y]));
             studio.plate_drag(&camera, [x, y - 0.15]);
-            studio.plate_release().unwrap();
+            studio.plate_release();
         }
         assert!(
             studio
@@ -782,7 +781,7 @@ mod tests {
             studio.string_drag(&camera, on_it(&studio, name));
         }
         let end = on_it(&studio, "rod2_right");
-        studio.string_release(&camera, end, REACH).unwrap();
+        studio.string_release(&camera, end, REACH);
         let ties = studio.armature.ties();
         assert_eq!(ties.len(), 1);
         assert_eq!(ties[0].to.len(), 4);
@@ -796,10 +795,11 @@ mod tests {
         studio.stop_playing();
         assert_eq!(studio.flesh().bounding_sphere(), rest);
 
-        assert!(studio.plate_delete("rod1_left").unwrap());
+        assert!(studio.plate_delete("rod1_left"));
         assert_eq!(names(&studio), ["rod2_right", "rod2_left"]);
+        studio.save().unwrap();
         assert_eq!(names(&reopened(&path)), names(&studio));
-        studio.undo().unwrap();
+        studio.undo();
         assert_eq!(studio.armature.ties()[0].to.len(), 4);
         clean_up(path);
     }
@@ -807,45 +807,46 @@ mod tests {
     #[test]
     fn a_limb_from_before_the_mirror_gets_a_twin() {
         let (mut studio, camera, path) = ball("mirror-copy");
-        studio.set_mirror(false).unwrap();
+        studio.set_mirror(false);
         let from = camera.locate(Vec3::X * 0.1);
         assert!(studio.grab_flesh(&camera, camera.ray(from[0], from[1])));
         pull(&mut studio, &camera, from, [0.12, 0.05]);
-        studio.plant().unwrap();
+        studio.plant();
         let elbow = camera.locate(at(&studio, "limb.1"));
         pull(&mut studio, &camera, elbow, [0.14, -0.06]);
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         // Something on the arm that has to come along.
         let [a, b] = ["limb.1", "limb.2"].map(|joint| at(&studio, joint));
         scar(&mut studio, &camera, a.lerp(b, 0.3), a.lerp(b, 0.7));
         let elbow = studio.handle_named("limb.1").unwrap();
         assert!(studio.set_tone(elbow, 0.8));
-        studio.drop_joint().unwrap();
+        studio.drop_joint();
         haul(&mut studio, &camera, "limb.2", [0.05, 0.1], Tool::Pose);
-        let single = look(&studio, &path);
+        let single = look(&studio);
         assert!(!studio.can_copy_across("body.0"));
         assert!(studio.can_copy_across("limb.2"));
 
-        assert!(studio.copy_across("limb.2").unwrap());
+        assert!(studio.copy_across("limb.2"));
         assert_eq!(studio.handles().len(), 7);
         assert!(!studio.can_copy_across("limb_right.2"));
         assert_even(&studio);
         assert_scars_even(&studio);
         let elbow = studio.handle_named("limb_left.1").unwrap();
         assert_eq!(studio.tone(elbow), 0.8);
-        let paired = look(&studio, &path);
+        let paired = look(&studio);
         assert_eq!(paired.1, 2 * single.1);
-        let again = look(&reopened(&path), &path);
+        studio.save().unwrap();
+        let again = look(&reopened(&path));
         assert_eq!((again.1, &again.2), (paired.1, &paired.2));
         let gaps = again.0.iter().zip(&paired.0).map(|(a, b)| a.distance(*b));
         assert!(gaps.fold(0.0, f32::max) < 1e-3);
 
-        studio.undo().unwrap();
-        assert!(look(&studio, &path) == single);
-        studio.redo().unwrap();
-        assert!(look(&studio, &path) == paired);
+        studio.undo();
+        assert!(look(&studio) == single);
+        studio.redo();
+        assert!(look(&studio) == paired);
         // From now on they go together.
-        studio.set_mirror(true).unwrap();
+        studio.set_mirror(true);
         haul(&mut studio, &camera, "limb_left.2", [0.0, 0.1], Tool::Pose);
         assert_even(&studio);
         clean_up(path);
@@ -854,12 +855,12 @@ mod tests {
     #[test]
     fn a_rib_from_before_the_mirror_gets_a_twin() {
         let (mut studio, camera, path) = ball("mirror-copy-rib");
-        studio.set_mirror(false).unwrap();
+        studio.set_mirror(false);
         rib(&mut studio, &camera, 0.0);
         assert_eq!(studio.armature.plates().len(), 1);
         let name = studio.armature.plates()[0].name.clone();
         assert!(studio.can_copy_across(&name));
-        assert!(studio.copy_across(&name).unwrap());
+        assert!(studio.copy_across(&name));
         assert_eq!(studio.armature.plates().len(), 2);
         assert_plates_even(&studio);
         assert_even(&studio);
@@ -894,7 +895,7 @@ mod tests {
         let flipped: Vec<_> = changed.outline.iter().map(|p| mirrored(*p)).collect();
         assert_eq!(after.name, twin.name);
         assert_eq!((after.outline, after.depth), (flipped, -1.0));
-        studio.set_mirror(false).unwrap();
+        studio.set_mirror(false);
         assert_eq!(studio.twin_of_changed(&changed), None);
         clean_up(path);
     }
@@ -909,13 +910,14 @@ mod tests {
         };
         assert!(studio.plate_press(&camera, place(0)));
         (1..100).for_each(|i| studio.plate_drag(&camera, place(i)));
-        studio.plate_release().unwrap();
+        studio.plate_release();
         assert_plates_even(&studio);
         let loose = studio.dials().iter().position(|dial| dial.label == "Loose");
         for value in [0.2, 0.5] {
             studio.set_dial(loose.unwrap(), value);
         }
-        studio.finish_dial().unwrap();
+        studio.finish_dial();
+        studio.save().unwrap();
         for studio in [&studio, &reopened(&path)] {
             assert!(
                 studio
@@ -932,7 +934,7 @@ mod tests {
         assert!(studio.string_press(&camera, elbow, REACH));
         studio.string_drag(&camera, blade(&studio));
         let end = blade(&studio);
-        studio.string_release(&camera, end, REACH).unwrap();
+        studio.string_release(&camera, end, REACH);
         let ends = |studio: &Studio| -> Vec<(String, String)> {
             let ties = studio.armature.ties().iter();
             ties.map(|tie| (tie.from.to_string(), tie.to.join(" ")))
@@ -961,7 +963,7 @@ mod tests {
         assert!(studio.string_press(&camera, from, REACH));
         let to = [from[0] + 0.01, from[1] + 0.02];
         studio.string_drag(&camera, to);
-        studio.string_release(&camera, to, REACH).unwrap();
+        studio.string_release(&camera, to, REACH);
         assert!(
             studio
                 .armature
@@ -970,8 +972,9 @@ mod tests {
                 .all(|tie| tie.lesson.is_some())
         );
         assert_plates_even(&studio);
+        studio.save().unwrap();
         assert_plates_even(&reopened(&path));
-        assert!(studio.string_delete("string1_left").unwrap());
+        assert!(studio.string_delete("string1_left"));
         assert!(studio.armature.ties().is_empty());
         clean_up(path);
     }

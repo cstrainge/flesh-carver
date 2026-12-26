@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use flesh_creature::{Called, Document, SaveError};
+use flesh_creature::Called;
 use flesh_kernel::{Bulge, Field, Strap, Vec3};
 
 use super::{Body, Change, Studio};
@@ -213,19 +213,18 @@ impl Studio {
         self.strap_grab = Some(grab);
     }
 
-    /// Lets go of a muscle, and saves the creature if it has a file. The change stands
-    /// even if that fails.
-    pub fn strap_release(&mut self) -> Result<Strung, SaveError> {
+    /// Lets go of a muscle.
+    pub fn strap_release(&mut self) -> Strung {
         let Some(grab) = self.strap_grab.take() else {
-            return Ok(Strung::Fine);
+            return Strung::Fine;
         };
         let is_new = matches!(grab.work, Work::Draw { .. });
         if self.armature.straps() == grab.before.armature.straps() {
-            return Ok(if is_new {
+            return if is_new {
                 Strung::TooShort
             } else {
                 Strung::Fine
-            });
+            };
         }
         let kept = if is_new {
             self.keep_new_strap()
@@ -238,15 +237,17 @@ impl Studio {
             }
             self.set_body(grab.before);
             self.repose();
-            return Ok(Strung::Fine);
+            return Strung::Fine;
         }
         self.picked_strap = kept;
         self.repose();
         self.changes
             .push((self.strokes.len(), Change::Shape(grab.before)));
         self.undone.clear();
-        let saved = self.document.as_mut().map_or(Ok(()), Document::release);
-        saved.map(|()| Strung::Fine)
+        if let Some(document) = &mut self.document {
+            document.release();
+        }
+        Strung::Fine
     }
 
     /// Gives the muscle that was just strung a name of its own, in the file too.
@@ -294,22 +295,21 @@ impl Studio {
 
     /// Takes a strung muscle off the creature. Returns false if there is none by that
     /// name, or if the creature's file inherits it.
-    pub fn strap_delete(&mut self, name: &str) -> Result<bool, SaveError> {
+    pub fn strap_delete(&mut self, name: &str) -> bool {
         if self.strap_named(name).is_none() {
-            return Ok(false);
+            return false;
         }
         let before = self.body();
         let twin = self.other(name);
-        let mut saved = Ok(());
         if let Some(document) = &mut self.document {
             if !document.delete_strap(name) {
                 document.cancel();
-                return Ok(false);
+                return false;
             }
             if let Some(twin) = &twin {
                 document.also(|document| document.delete_strap(twin));
             }
-            saved = document.release();
+            document.release();
         }
         self.armature.remove_strap(name);
         if let Some(twin) = &twin {
@@ -319,7 +319,7 @@ impl Studio {
             .push((self.strokes.len(), Change::Shape(before)));
         self.undone.clear();
         self.repose();
-        saved.map(|()| true)
+        true
     }
 
     /// The strung muscle whose flesh a ray hits first.
@@ -410,9 +410,9 @@ impl Studio {
         self.show_strap(&strap);
     }
 
-    /// Makes what a dial did one step to undo, and saves it.
-    pub fn finish_strap_dial(&mut self) -> Result<(), SaveError> {
-        self.strap_release().map(|_| ())
+    /// Makes what a dial did one step to undo.
+    pub fn finish_strap_dial(&mut self) {
+        self.strap_release();
     }
 
     fn strap_named(&self, name: &str) -> Option<&Strap> {
@@ -541,6 +541,8 @@ fn kneaded(strap: &Strap, at: f32, along: f32, out: f32) -> Strap {
 
 #[cfg(test)]
 mod tests {
+    use flesh_creature::Document;
+
     use super::*;
     use crate::clawed_arm;
     use std::path::Path;
@@ -571,7 +573,7 @@ mod tests {
             let at = [0, 1].map(|k| a[k] + (b[k] - a[k]) * t);
             studio.strap_drag(camera, at);
         }
-        Some(studio.strap_release().unwrap())
+        Some(studio.strap_release())
     }
 
     fn open(name: &str) -> (Studio, std::path::PathBuf) {
@@ -617,18 +619,22 @@ mod tests {
         drag(&mut studio, second, second + Vec3::X * 0.25);
         assert_eq!(studio.armature.straps()[0].bulges.len(), 1);
 
+        studio.save().unwrap();
         assert_eq!(reopen(&path).armature.straps(), studio.armature.straps());
-        studio.undo().unwrap();
-        studio.undo().unwrap();
+        studio.undo();
+        studio.undo();
         assert_eq!(studio.armature.straps()[0], beefy);
-        studio.undo().unwrap();
-        studio.undo().unwrap();
+        studio.undo();
+        studio.undo();
         assert!(studio.armature.straps().is_empty());
+        studio.save().unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), ARM);
-        studio.redo().unwrap();
+        studio.redo();
         assert_eq!(studio.armature.straps(), [first]);
+        studio.save().unwrap();
         assert_eq!(reopen(&path).armature.straps(), studio.armature.straps());
-        assert!(studio.strap_delete("muscle1").unwrap());
+        assert!(studio.strap_delete("muscle1"));
+        studio.save().unwrap();
         assert!(reopen(&path).armature.straps().is_empty());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -645,14 +651,15 @@ mod tests {
         for value in [0.5, 0.7, 1.0] {
             studio.set_strap_dial(1, value);
         }
-        studio.finish_strap_dial().unwrap();
+        studio.finish_strap_dial();
         studio.set_strap_dial(0, 2.0 * dials[0].value);
-        studio.finish_strap_dial().unwrap();
+        studio.finish_strap_dial();
+        studio.save().unwrap();
         let again = reopen(&path);
         assert_eq!(again.armature.straps()[0].flat, 1.0);
         assert!((size(&again.armature.straps()[0]) - 2.0 * dials[0].value).abs() < 2e-5);
-        studio.undo().unwrap();
-        studio.undo().unwrap();
+        studio.undo();
+        studio.undo();
         assert_eq!(studio.strap_dials(), dials);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -671,7 +678,7 @@ mod tests {
         )
         .unwrap();
         let mut studio = reopen(&path);
-        studio.set_mirror(true).unwrap();
+        studio.set_mirror(true);
         let ends = [Vec3::X * 0.1, Vec3::new(0.4, 0.01, 0.0)];
         assert_eq!(drag(&mut studio, ends[0], ends[1]), Some(Strung::Fine));
         let names = |studio: &Studio| -> Vec<_> {
@@ -697,19 +704,21 @@ mod tests {
         let end = studio.knots().last().unwrap().at;
         drag(&mut studio, end, end + Vec3::X * 0.05);
         assert_even(&studio);
+        studio.save().unwrap();
         assert_eq!(reopen(&path).armature.straps(), studio.armature.straps());
 
-        studio.undo().unwrap();
-        studio.undo().unwrap();
+        studio.undo();
+        studio.undo();
         assert!(size(&studio.armature.straps()[1]) < 0.03);
         assert_even(&studio);
-        assert!(studio.strap_delete("muscle1_left").unwrap());
+        assert!(studio.strap_delete("muscle1_left"));
+        studio.save().unwrap();
         assert!(reopen(&path).armature.straps().is_empty());
-        studio.undo().unwrap();
+        studio.undo();
         assert_eq!(names(&studio).len(), 2);
 
         // One across the middle is its own other side.
-        studio.undo().unwrap();
+        studio.undo();
         let ends = [Vec3::X * -0.1, Vec3::X * 0.1];
         let mut front = camera(&studio);
         (front.yaw, front.pitch) = (0.0, 0.0);
