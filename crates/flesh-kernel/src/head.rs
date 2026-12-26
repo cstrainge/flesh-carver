@@ -195,6 +195,9 @@ pub struct Head {
 }
 
 impl Head {
+    /// The [`softness`](Self::softness) of a neck that nobody has changed.
+    pub const SOFTNESS: f32 = 0.12;
+
     pub(crate) fn problem(&self) -> Option<&'static str> {
         if !self.up.is_finite() {
             Some("up must be finite")

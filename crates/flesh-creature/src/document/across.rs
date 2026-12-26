@@ -206,6 +206,10 @@ fn on_part(body: &Body, part: &str) -> HashSet<String> {
     {
         parts.insert(plate.name.to_string());
     }
+    let heads = body.armature.iter().flat_map(|body| body.heads());
+    let heads = heads.filter(|head| parts.contains(&part_of(&head.home)));
+    let heads: Vec<_> = heads.map(|head| head.name.to_string()).collect();
+    parts.extend(heads);
     // A muscle to a limb that is on this side only has nothing to hold on to over there.
     let straps = body.armature.iter().flat_map(|armature| {
         let is_copied = |home: &str| parts.contains(&part_of(home));

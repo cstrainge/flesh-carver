@@ -1160,6 +1160,51 @@ mod tests {
     }
 
     #[test]
+    fn a_head_is_pulled_out_and_aimed() {
+        let (mut studio, mut camera, path) = ball("heads");
+        let bare = studio.document.as_ref().unwrap().text();
+        studio.set_fan_kind(FanKind::Head);
+        // From the side, out of the front.
+        camera.yaw = std::f32::consts::FRAC_PI_2;
+        let front = camera.locate(Vec3::Z * 0.09);
+        let nose = camera.locate(Vec3::Z * 0.4);
+        let by = [nose[0] - front[0], nose[1] - front[1]];
+        pull_fan(&mut studio, &camera, front, by);
+        assert_eq!(studio.armature.heads().len(), 1);
+        assert_eq!(studio.flesh.heads().len(), 1);
+        assert_even(&studio);
+        let nose = |studio: &Studio| {
+            let head = studio.flesh.heads()[0].posed;
+            head.origin + head.turn * Vec3::Z * head.length
+        };
+        let there = nose(&studio);
+        assert!(there.distance(Vec3::Z * 0.4) < 0.03, "{there}");
+        assert!((studio.flesh.heads()[0].posed.turn * Vec3::Y).y > 0.9);
+
+        // A pull on the snout aims it, and it stays the same head.
+        let name = studio.armature.heads()[0].name.clone();
+        pull_fan(&mut studio, &camera, camera.locate(there), [0.0, 0.1]);
+        assert!(nose(&studio).y > there.y + 0.02);
+        assert_eq!(studio.armature.heads().len(), 1);
+        assert_eq!(studio.armature.heads()[0].name, name);
+        studio.undo();
+
+        // Two of them, and back.
+        assert_eq!(studio.fan_dials().len(), 2);
+        turn_dial(&mut studio, 0, 2.0);
+        assert_eq!(studio.armature.heads().len(), 2);
+        assert_even(&studio);
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert_eq!(again.armature.heads(), studio.armature.heads());
+        studio.undo();
+        studio.undo();
+        assert_eq!(studio.document.as_ref().unwrap().text(), bare);
+        assert!(studio.armature.heads().is_empty());
+        clean_up(path);
+    }
+
+    #[test]
     fn fins_on_the_middle_stay_there_and_skin_can_go() {
         let (mut studio, mut camera, path) = ball("fins");
         studio.set_fan_kind(FanKind::Fin);

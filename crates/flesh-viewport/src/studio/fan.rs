@@ -1,4 +1,4 @@
-//! Fans: hands, paws, hoofs, fins and wings, pulled out of the body in one drag.
+//! Fans: hands, paws, hoofs, fins, wings and heads, pulled out of the body in one drag.
 //!
 //! They are all the same thing, some limbs side by side with skin between them. Once a
 //! fan is there, its limbs and its skin are like any others. The studio only remembers
@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use flesh_creature::{Document, Fan, FanNames, FanSide, FanSkin, Ray};
 use flesh_kernel::{
-    Armature, Bone, Field, Hook, Joint, Joints, Pose, Quat, Side, Vec3, Web, WebPanel, mirrored,
-    mirrored_turn, twin_name,
+    Armature, Bone, Field, Head, HeadMap, Hook, Joint, Joints, Pose, Quat, Side, Vec3, Web,
+    WebPanel, mirrored, mirrored_turn, twin_name,
 };
 
 use super::{Body, Change, Studio, own_points};
@@ -25,6 +25,7 @@ pub enum FanKind {
     Hoof,
     Fin,
     Wing,
+    Head,
 }
 
 /// The most bones side by side, and the most joints in each.
@@ -68,10 +69,19 @@ pub(super) struct Shape {
     pub(super) skin: f32,
     /// How hollow its edge is.
     hollow: f32,
+    /// Whether there is a head on each bone.
+    has_heads: bool,
 }
 
 impl FanKind {
-    pub const ALL: [Self; 5] = [Self::Hand, Self::Paw, Self::Hoof, Self::Fin, Self::Wing];
+    pub const ALL: [Self; 6] = [
+        Self::Hand,
+        Self::Paw,
+        Self::Hoof,
+        Self::Fin,
+        Self::Wing,
+        Self::Head,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -80,6 +90,7 @@ impl FanKind {
             Self::Hoof => "Hoof",
             Self::Fin => "Fin",
             Self::Wing => "Wing",
+            Self::Head => "Head",
         }
     }
 
@@ -96,6 +107,7 @@ impl FanKind {
                 root: 0.46,
                 skin: PALM,
                 hollow: 0.15,
+                has_heads: false,
             },
             Self::Paw => Shape {
                 rays: 4,
@@ -108,6 +120,7 @@ impl FanKind {
                 root: 0.7,
                 skin: PALM,
                 hollow: 0.15,
+                has_heads: false,
             },
             Self::Hoof => Shape {
                 rays: 2,
@@ -120,6 +133,7 @@ impl FanKind {
                 root: 0.5,
                 skin: 0.0,
                 hollow: 0.5,
+                has_heads: false,
             },
             Self::Fin => Shape {
                 rays: 9,
@@ -132,6 +146,7 @@ impl FanKind {
                 root: 0.4,
                 skin: 0.96,
                 hollow: 0.12,
+                has_heads: false,
             },
             Self::Wing => Shape {
                 rays: 4,
@@ -144,6 +159,20 @@ impl FanKind {
                 root: 0.1,
                 skin: 0.98,
                 hollow: 0.45,
+                has_heads: false,
+            },
+            Self::Head => Shape {
+                rays: 1,
+                bones: 1,
+                spread: 0.9,
+                thick: 0.08,
+                taper: 0.5,
+                round: 0.0,
+                slant: 0.0,
+                root: 0.3,
+                skin: 0.0,
+                hollow: 0.0,
+                has_heads: true,
             },
         }
     }
@@ -710,6 +739,7 @@ impl Studio {
             None => self.fan_to_tune(),
         };
         let shape = plan.map_or(self.fan_shape, |plan| plan.shape);
+        let what = if shape.has_heads { "head" } else { "bone" };
         let dial = |label: &str, value: f32, range| Dial {
             label: label.to_owned(),
             value,
@@ -719,9 +749,9 @@ impl Studio {
             1 => format!("1 {what}"),
             n => format!("{n} {what}s"),
         };
-        vec![
+        let mut dials = vec![
             dial(
-                &count("bone", shape.rays),
+                &count(what, shape.rays),
                 shape.rays as f32,
                 [1.0, MOST_RAYS as f32],
             ),
@@ -735,7 +765,12 @@ impl Studio {
                 shape.bones as f32,
                 [1.0, MOST_BONES as f32],
             ),
-        ]
+        ];
+        if shape.has_heads {
+            // The rest does not show.
+            dials.truncate(2);
+        }
+        dials
     }
 
     /// Turns a dial. Finish with [`fan_release`](Self::fan_release).
@@ -1029,6 +1064,18 @@ impl Plan {
         base.min(most * self.seat.thick).max(0.001)
     }
 
+    /// Which way up its heads are.
+    fn heads(&self) -> Option<Vec3> {
+        let out = self.seat.out;
+        // The forehead of a head that looks up is at its back.
+        let up = if out.y.abs() > 0.9 {
+            Vec3::NEG_Z * out.y.signum()
+        } else {
+            Vec3::Y
+        };
+        self.shape.has_heads.then_some(up)
+    }
+
     fn skin(&self) -> Option<FanSkin> {
         let shape = self.shape;
         let thin = (0.012 * self.length).clamp(0.0008, 0.05);
@@ -1084,6 +1131,7 @@ fn build(
         rays,
         softness: plan.shape.thick * plan.length * SOFTNESS,
         skin: plan.skin(),
+        heads: plan.heads(),
     };
     let twin = match halves {
         Halves::Twins(_) => twins(&bare.armature, &rays),
@@ -1106,6 +1154,7 @@ fn names(body: &Armature, plan: &Plan, halves: Halves, old: &[FanNames; 2]) -> [
         ends.iter().all(|name| {
             body.find(&format!("{name}.0")).is_none()
                 && body.webs().iter().all(|web| *web.name != **name)
+                && body.heads().iter().all(|head| *head.name != **name)
         })
     };
     let side = |i: usize, count: usize| match halves {
@@ -1149,12 +1198,17 @@ fn names(body: &Armature, plan: &Plan, halves: Halves, old: &[FanNames; 2]) -> [
     let own = FanNames {
         rays: first(list("ray", count), &old[0].rays),
         webs: first(list("skin", webs), &old[0].webs),
+        heads: first(
+            list("head", plan.heads().map_or(0, |_| count)),
+            &old[0].heads,
+        ),
     };
     let twin = |names: &[String]| names.iter().filter_map(|name| twin_name(name)).collect();
     let twins = match halves {
         Halves::Twins(_) => FanNames {
             rays: twin(&own.rays),
             webs: twin(&own.webs),
+            heads: twin(&own.heads),
         },
         _ => FanNames::default(),
     };
@@ -1178,6 +1232,15 @@ fn add(body: &mut Body, fan: &Fan, names: &FanNames) -> Option<()> {
             };
             body.points.push(from);
         }
+    }
+    for ((name, ray), limb) in names.heads.iter().zip(&fan.rays).zip(&names.rays) {
+        armature.add_head(Head {
+            name: name.as_str().into(),
+            home: format!("{limb}.{}", ray.points.len() - 1).into(),
+            map: HeadMap::deer(),
+            up: fan.heads?,
+            softness: Head::SOFTNESS,
+        });
     }
     let Some(skin) = fan.skin else {
         return Some(());
@@ -1249,7 +1312,9 @@ impl Made {
         let joints = joints * (self.plan.shape.bones + 1);
         let count = |body: &Armature| body.joints(&Pose::default()).len();
         // Muscles, plates and limbs on it would be lost.
+        let heads = self.names.heads.len() + self.twins.heads.len();
         let is_bare = bare.webs().len() + webs == body.webs().len()
+            && bare.heads().len() + heads == body.heads().len()
             && bare.plates().len() == body.plates().len()
             && bare.straps().len() == body.straps().len()
             && count(&bare) + joints == count(body);
