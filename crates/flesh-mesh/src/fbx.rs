@@ -6,7 +6,7 @@ use fbxcel::{
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
-use crate::{Bend, Kind, Model, Piece, Shape};
+use crate::{Bend, Kind, Model, Piece, Shape, bake::file};
 
 /// FBX files are in centimeters.
 const SCALE: f32 = 100.0;
@@ -30,9 +30,10 @@ enum Value<'a> {
 use Value::{Bool, Double, Doubles, Floats, Int, Ints, Long, Longs, Text};
 
 /// Writes a creature as a binary FBX file: its quads, its skeleton with weights, and all
-/// its versions in groups that game engines switch between by distance.
-pub fn write_fbx(model: &Model, to: impl Write + Seek) -> io::Result<()> {
-    let written = Scene::new(to).and_then(|scene| scene.write(model));
+/// its versions in groups that game engines switch between by distance. If its textures are
+/// in a folder next to the file, its materials show them.
+pub fn write_fbx(model: &Model, textures: Option<&str>, to: impl Write + Seek) -> io::Result<()> {
+    let written = Scene::new(to).and_then(|scene| scene.write(model, textures));
     written.map_err(|error| match error {
         Error::Io(error) => error,
         error => io::Error::other(error.to_string()),
@@ -112,8 +113,8 @@ impl<W: Write + Seek> Scene<W> {
         Ok(id)
     }
 
-    fn write(mut self, model: &Model) -> Result<(), Error> {
-        self.header(model)?;
+    fn write(mut self, model: &Model, textures: Option<&str>) -> Result<(), Error> {
+        self.header(model, textures.is_some())?;
         self.open("Objects", &[])?;
         let materials = [
             self.material("flesh", [0.45, 0.13, 0.11])?,
@@ -121,6 +122,15 @@ impl<W: Write + Seek> Scene<W> {
             self.material("eye", [0.85, 0.78, 0.55])?,
             self.material("tooth", [0.85, 0.8, 0.68])?,
         ];
+        if let Some(folder) = textures {
+            for kind in used_kinds(model) {
+                let material = materials[kind as usize];
+                self.texture(folder, &file(kind, "color"), material, "DiffuseColor")?;
+                if matches!(kind, Kind::Skin | Kind::Plate) {
+                    self.texture(folder, &file(kind, "normal"), material, "NormalMap")?;
+                }
+            }
+        }
         let joints = self.skeleton(model)?;
         let mut meshes = Vec::new();
         for piece in &model.pieces {
@@ -144,7 +154,7 @@ impl<W: Write + Seek> Scene<W> {
         Ok(())
     }
 
-    fn header(&mut self, model: &Model) -> Result<(), Error> {
+    fn header(&mut self, model: &Model, is_painted: bool) -> Result<(), Error> {
         self.open("FBXHeaderExtension", &[])?;
         self.node("FBXHeaderVersion", &[Int(1003)])?;
         self.node("FBXVersion", &[Int(7400)])?;
@@ -190,7 +200,14 @@ impl<W: Write + Seek> Scene<W> {
         let targets = skins * model.bends.len();
         let bending = bending_joints(model).len();
         let clips = usize::from(targets > 0);
+        let pictures = used_kinds(model).map(|kind| match kind {
+            Kind::Skin | Kind::Plate => 2,
+            Kind::Eye | Kind::Tooth => 1,
+        });
+        let pictures = pictures.sum::<usize>() * usize::from(is_painted);
         let counts = [
+            ("Texture", pictures),
+            ("Video", pictures),
             ("GlobalSettings", 1),
             ("Model", shapes + model.joints.len() + model.pieces.len()),
             ("Geometry", shapes + targets),
@@ -228,6 +245,43 @@ impl<W: Write + Seek> Scene<W> {
         self.close()?;
         self.close()?;
         Ok(id)
+    }
+
+    /// A picture from a file that sets a property of a material.
+    fn texture(
+        &mut self,
+        folder: &str,
+        file: &str,
+        material: i64,
+        property: &'static str,
+    ) -> Result<(), Error> {
+        let path = format!("{folder}/{file}");
+        let name = file.trim_end_matches(".png");
+        let video = self.object("Video", name, ["Video", "Clip"])?;
+        self.node("Type", &[Text("Clip")])?;
+        self.open("Properties70", &[])?;
+        self.property("Path", ["KString", "XRefUrl", ""], vec![Text(&path)])?;
+        self.close()?;
+        self.node("UseMipMap", &[Int(0)])?;
+        self.node("Filename", &[Text(&path)])?;
+        self.node("RelativeFilename", &[Text(&path)])?;
+        self.close()?;
+        let texture = self.object("Texture", name, ["Texture", ""])?;
+        self.node("Type", &[Text("TextureVideoClip")])?;
+        self.node("Version", &[Int(202)])?;
+        self.node("TextureName", &[Text(&format!("{name}\0\u{1}Texture"))])?;
+        self.open("Properties70", &[])?;
+        self.property("UVSet", ["KString", "", ""], vec![Text("UVMap")])?;
+        self.property("UseMaterial", ["bool", "", ""], vec![Int(1)])?;
+        self.close()?;
+        self.node("Media", &[Text(&format!("{name}\0\u{1}Video"))])?;
+        self.node("FileName", &[Text(&path)])?;
+        self.node("RelativeFilename", &[Text(&path)])?;
+        self.node("Texture_Alpha_Source", &[Text("None")])?;
+        self.close()?;
+        self.links.push((video, texture));
+        self.drives.push((texture, material, property));
+        Ok(())
     }
 
     /// An object with a place in the scene.
@@ -582,6 +636,11 @@ fn euler(turn: Quat, last: Option<Vec3>) -> Vec3 {
     } else {
         b
     }
+}
+
+fn used_kinds(model: &Model) -> impl Iterator<Item = Kind> {
+    let all = [Kind::Skin, Kind::Plate, Kind::Eye, Kind::Tooth].into_iter();
+    all.filter(|kind| model.pieces.iter().any(|piece| piece.kind == *kind))
 }
 
 /// The joints that have shapes for when they bend.

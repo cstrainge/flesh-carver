@@ -63,7 +63,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
   the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.
   Then pull a finger aside to make it a thumb, or pull the skin out toward the tips. The
-  sliders change the last one, or the one you click. After that its bones are limbs like any
+  sliders change the last one, or the one you click. Wings and fins lie on the skin where you
+  grab it. After that its bones are limbs like any
   others.
   *Head* pulls a head out of a neck, with its nose at the pointer. It is one skin,
   measured on the skull of a deer, and every head starts from that so far. Pull the snout
@@ -243,9 +244,21 @@ Plates that came through the skin, eyeballs and teeth are pieces of their own, a
 a mouth gets a jaw bone. For every joint that
 folds there are two shapes, such as `elbow_bend` and `elbow_back`, which bunch up its muscles
 and roll its flesh. Fade one in as far as the joint is bent. A clip in the file bends one
-joint after the other and does just that, so press play in Blender to see it. All skin is laid
-out flat for textures, with seams where they show least, and so are the plates, eyes and teeth.
-All versions share that layout. Scars and textures are not exported yet. How it works is in
+joint after the other and does just that, so press play in Blender to see it.
+
+All skin is laid out flat for textures, with seams where they show least, and all versions
+share that layout. Next to the `.fbx` you get a folder of textures, and Blender shows the
+color and the normals by itself. For the skin these are:
+
+| File | What it shows |
+| --- | --- |
+| `skin_color` | flesh, redder over muscle and paler over buried bone, with its scars |
+| `skin_normal` | everything finer than the quads, scars included; green points up (OpenGL) |
+| `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it |
+| `skin_id` | a color for each limb |
+| `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
+
+In Unreal, turn on Flip Green Channel for the normals. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)

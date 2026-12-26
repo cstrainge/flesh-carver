@@ -355,6 +355,11 @@ impl Studio {
         flesh
     }
 
+    /// All scars and sculpting, one stroke of the hand after the other.
+    pub fn strokes(&self) -> &[Vec<Scar>] {
+        &self.strokes
+    }
+
     pub fn armature(&self) -> &Armature {
         &self.armature
     }
