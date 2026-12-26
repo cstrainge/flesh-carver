@@ -15,6 +15,7 @@ use crate::{
 
 mod fuse;
 mod group;
+mod join;
 mod joint_gizmo;
 mod joints;
 mod limbs;

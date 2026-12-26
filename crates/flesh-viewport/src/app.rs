@@ -519,6 +519,11 @@ impl App {
         Desk {
             ring,
             marks: marks.collect(),
+            can_join: self.studio.can_join(),
+            cut: self
+                .studio
+                .cut_in_hand()
+                .map(|ends| ends.each_ref().map(pixels)),
             frame: matches!(self.drag, Some((_, Drag::Box)))
                 .then(|| [self.grabbed_at, self.cursor].map(corner)),
             hearts: beats.collect(),
@@ -607,6 +612,13 @@ impl App {
             Action::ShowBones(show) => self.show_bones = show,
             Action::Mirror(on) => self.set_mirror(on),
             Action::CopyAcross => self.copy_across(),
+            Action::Join => {
+                if self.studio.join() {
+                    self.changed = true;
+                } else {
+                    self.say("These two are too far apart to join.");
+                }
+            }
             Action::ResetView => self.reset_view(),
             Action::Play => self.toggle_playing(),
             Action::Relax => {
