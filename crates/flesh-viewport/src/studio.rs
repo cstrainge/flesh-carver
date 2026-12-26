@@ -10,7 +10,7 @@ use crate::{
     Dial, OrbitCamera, Tool,
     fat::Kneading,
     muscles::Flexing,
-    shape::{Molding, reach},
+    shape::{Molding, Pinch, reach},
 };
 
 mod fan;
@@ -182,6 +182,7 @@ pub struct Studio {
     pub(crate) fattens_spot: bool,
     /// The side of a body in the hand, to make it wider or deeper.
     pub(crate) molding: Option<Molding>,
+    pub(crate) pinch: Option<Pinch>,
     /// The pose to go back to after playing.
     resting: Option<Pose>,
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
@@ -264,6 +265,7 @@ impl Studio {
             kneading: None,
             fattens_spot: false,
             molding: None,
+            pinch: None,
             resting: None,
             touch: None,
             plate_grab: None,

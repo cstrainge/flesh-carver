@@ -1130,6 +1130,20 @@ mod tests {
         assert_eq!(studio.armature.heads()[0].name, name);
         studio.undo();
 
+        // It keeps the shape that it was pulled into.
+        let brow = camera.locate(Vec3::new(0.0, 0.07, 0.25));
+        assert!(studio.press_shape(&camera, camera.ray(brow[0], brow[1])));
+        let ray = camera.ray(brow[0], brow[1] + 0.1);
+        assert!(studio.pull_shape(camera.eye(), ray));
+        studio.release_shape();
+        let shape = studio.armature.heads()[0].map.pulls().to_vec();
+        assert!(shape.iter().any(|pull| *pull > 0.1));
+        pull_fan(&mut studio, &camera, camera.locate(there), [0.0, 0.1]);
+        assert_eq!(studio.armature.heads().len(), 1);
+        assert_eq!(studio.armature.heads()[0].map.pulls(), shape);
+        studio.undo();
+        studio.undo();
+
         // Two of them, and back.
         assert_eq!(studio.fan_dials().len(), 2);
         turn_dial(&mut studio, 0, 2.0);

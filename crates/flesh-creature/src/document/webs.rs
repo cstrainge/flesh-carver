@@ -5,7 +5,7 @@ use std::sync::Arc;
 use flesh_kernel::{Armature, Hook, Side, Vec3, Web};
 use flesh_syntax::Edit;
 
-use super::{Called, Document, to_nearest, tuple};
+use super::{Called, Document, pulls, to_nearest, tuple};
 use crate::body::{place, steps};
 use crate::library::creatures;
 
@@ -138,6 +138,14 @@ impl Document {
             // Some of it is inherited.
             return None;
         }
+        // Heads keep the shape that they were pulled into. New ones look like the last.
+        let body = self.build().armature;
+        let shape = |name: &String| {
+            let mut heads = body.iter().flat_map(Armature::heads);
+            let head = heads.find(|head| *head.name == **name);
+            head.map_or(Vec::new(), |head| head.map.pulls().to_vec())
+        };
+        let shapes: Vec<_> = old.heads.iter().map(shape).collect();
         let tree = self.tree().apply(edits).ok()?;
         self.set_tree(tree);
 
@@ -166,6 +174,10 @@ impl Document {
             // The file leaves out what goes without saying.
             if let Some(up) = fan.heads.filter(|up| *up != Vec3::Y) {
                 lines.push(("up", tuple(up)));
+            }
+            let shape = shapes.get(i).or(shapes.last());
+            if let Some(shape) = shape.filter(|shape| !shape.is_empty()) {
+                lines.push(("pulls", pulls(shape)));
             }
             self.add_block("head", &name, &lines)?;
             names.heads.push(name);

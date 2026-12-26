@@ -265,6 +265,9 @@ head face { parent = snout.points[1] }
 3. `up` is which way the top of the head faces at rest, `(0, 1, 0)` unless it says so.
 4. `softness` is how broadly the neck melts into it, relative to the length of the head.
    It is 0.12 unless it says so.
+5. `pulls` is what the Shape tool did to it: 60 numbers, 10 rows from the back of the head
+   to the nose with 6 each from the top to the bottom. 0 leaves the skin where it was, and
+   0.1 puts it about a tenth further out. They go from -0.9 to 0.9.
 
 ## Fat
 

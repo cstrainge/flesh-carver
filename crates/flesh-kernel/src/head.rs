@@ -1,4 +1,4 @@
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use glam::{Quat, Vec3};
 
@@ -10,8 +10,16 @@ const SLOPE_MARGIN: f32 = 1.05;
 const BLUNT: f32 = 2.4;
 
 /// How finely a head is looked over to measure it.
-const ALONG: usize = 256;
-const AROUND: usize = 96;
+const ALONG: usize = 128;
+const AROUND: usize = 64;
+
+/// How far a pull reaches, along the head and around it. It is broad, so that what it
+/// moves still flows into the rest.
+const PULL_WIDTH: [f32; 2] = [0.13, 0.2];
+/// The most that a pull changes how far the skin is from the line, as a logarithm.
+const FURTHEST: f32 = 0.9;
+/// How many pulled heads are kept, so that nothing is worked out twice during a drag.
+const KEPT: usize = 8;
 
 /// The shape of a head as one skin, without seams between brow, cheek and jaw.
 ///
@@ -27,6 +35,14 @@ pub struct HeadMap {
     slope: f32,
     /// The furthest that the skin is from the [`CORE`].
     reach: f32,
+    pulled: Option<Pulled>,
+}
+
+/// What a head was before it was pulled into another shape, and the pulls.
+#[derive(Clone, Debug, PartialEq)]
+struct Pulled {
+    start: Arc<HeadMap>,
+    pulls: Vec<f32>,
 }
 
 /// The piece of the line that a simple shape around the whole head is built on.
@@ -35,6 +51,9 @@ pub(crate) const CORE: [f32; 2] = [0.2, 0.8];
 impl HeadMap {
     pub const ROWS: usize = 64;
     pub const SPOKES: usize = 33;
+    /// The same for the pulls, which are much coarser.
+    pub const PULL_ROWS: usize = 10;
+    pub const PULL_SPOKES: usize = 6;
 
     /// The head of a deer, measured on a real skull.
     pub fn deer() -> Arc<Self> {
@@ -59,6 +78,7 @@ impl HeadMap {
             ends,
             slope: 1.0,
             reach: 0.0,
+            pulled: None,
         };
         let skin = (0..=ALONG).flat_map(|i| (0..=AROUND).map(move |j| (i, j)));
         let away = skin.map(|(i, j)| {
@@ -68,6 +88,82 @@ impl HeadMap {
         map.reach = away.fold(0.0, f32::max) * 1.01;
         map.slope = map.sample_slope() * SLOPE_MARGIN;
         map
+    }
+
+    /// This head before any pulls.
+    fn start(self: &Arc<Self>) -> &Arc<Self> {
+        self.pulled.as_ref().map_or(self, |pulled| &pulled.start)
+    }
+
+    /// How far each part of the skin has been pulled, row by row from the back to the front
+    /// and each from the top to the bottom. They are logarithms: 0 is as it was. Empty if
+    /// nothing has been pulled.
+    pub fn pulls(&self) -> &[f32] {
+        self.pulled.as_ref().map_or(&[], |pulled| &pulled.pulls)
+    }
+
+    /// The same head with these [`pulls`](Self::pulls) and no others.
+    ///
+    /// # Panics
+    ///
+    /// If there are not [`PULL_ROWS`](Self::PULL_ROWS) times
+    /// [`PULL_SPOKES`](Self::PULL_SPOKES) of them, and not none either.
+    pub fn with_pulls(self: &Arc<Self>, pulls: &[f32]) -> Arc<Self> {
+        static LAST: Mutex<Vec<Arc<HeadMap>>> = Mutex::new(Vec::new());
+        let start = self.start();
+        if pulls.is_empty() {
+            return start.clone();
+        }
+        assert_eq!(pulls.len(), Self::PULL_ROWS * Self::PULL_SPOKES);
+        let limited = |pull: &f32| if pull.is_finite() { *pull } else { 0.0 };
+        let limited = |pull| limited(pull).clamp(-FURTHEST, FURTHEST);
+        let pulls: Vec<f32> = pulls.iter().map(limited).collect();
+        let is_same = |map: &&Arc<HeadMap>| {
+            let pulled = map.pulled.as_ref();
+            pulled.is_some_and(|old| old.pulls == pulls && old.start == *start)
+        };
+        let mut last = LAST.lock().unwrap_or_else(|broken| broken.into_inner());
+        if let Some(map) = last.iter().find(is_same) {
+            return map.clone();
+        }
+        let mut radii = start.radii.clone();
+        for (i, radius) in radii.iter_mut().enumerate() {
+            let along = (i / Self::SPOKES) as f32 / (Self::ROWS - 1) as f32;
+            let around = (i % Self::SPOKES) as f32 / (Self::SPOKES - 1) as f32;
+            *radius *= sample(&pulls, Self::PULL_SPOKES, along, around).exp();
+        }
+        let mut map = Self::new(radii, start.ends);
+        map.pulled = Some(Pulled {
+            start: start.clone(),
+            pulls,
+        });
+        let map = Arc::new(map);
+        if last.len() == KEPT {
+            last.remove(0);
+        }
+        last.push(map.clone());
+        map
+    }
+
+    /// The [`pulls`](Self::pulls) after one more, that makes the skin at a place `by` times
+    /// as far from the line. See [`radius`](Self::radius) for the place.
+    pub fn pull(&self, along: f32, around: f32, by: f32) -> Vec<f32> {
+        let count = Self::PULL_ROWS * Self::PULL_SPOKES;
+        let place = [along.clamp(0.0, 1.0), around.clamp(0.0, 1.0)];
+        let bump = |i: usize| {
+            let row = (i / Self::PULL_SPOKES) as f32 / (Self::PULL_ROWS - 1) as f32;
+            let spoke = (i % Self::PULL_SPOKES) as f32 / (Self::PULL_SPOKES - 1) as f32;
+            let away = [row - place[0], spoke - place[1]];
+            let [a, b] = [0, 1].map(|k| away[k] / PULL_WIDTH[k]);
+            (-0.5 * (a * a + b * b)).exp()
+        };
+        let bumps: Vec<f32> = (0..count).map(bump).collect();
+        // So that the skin at the place itself goes all the way.
+        let peak = sample(&bumps, Self::PULL_SPOKES, place[0], place[1]);
+        let by = by.max(1e-3).ln() / peak;
+        let old = self.pulls().iter().copied().chain(std::iter::repeat(0.0));
+        let pulls = bumps.iter().zip(old).map(|(bump, old)| old + by * bump);
+        pulls.map(|pull| pull.clamp(-FURTHEST, FURTHEST)).collect()
     }
 
     pub fn radii(&self) -> &[f32] {
@@ -92,20 +188,7 @@ impl HeadMap {
     /// How far the skin is from the line, `along` it from 0 to 1 and `around` it from 0
     /// at the top to 1 at the bottom, before the ends round off.
     pub fn radius(&self, along: f32, around: f32) -> f32 {
-        let (row, across) = cell(along, Self::ROWS);
-        let (spoke, down) = cell(around, Self::SPOKES);
-        let mut radius = 0.0;
-        for (i, a) in weights(across).into_iter().enumerate() {
-            let row = (row + i).saturating_sub(1).min(Self::ROWS - 1);
-            for (j, b) in weights(down).into_iter().enumerate() {
-                // What goes over the top or under the bottom comes back on the other side.
-                let last = Self::SPOKES as isize - 1;
-                let spoke = (spoke as isize + j as isize - 1).abs();
-                let spoke = last - (last - spoke).abs();
-                radius += a * b * self.radii[row * Self::SPOKES + spoke as usize];
-            }
-        }
-        radius
+        sample(&self.radii, Self::SPOKES, along, around)
     }
 
     /// Distance to the skin of a head of length 1. It runs along z from the origin, with
@@ -155,6 +238,26 @@ impl HeadMap {
         }
         steepest
     }
+}
+
+/// The value of a smooth sheet over a grid of numbers. It has `spokes` numbers from the top
+/// of the head to the bottom, and rows of those from the back to the front.
+fn sample(grid: &[f32], spokes: usize, along: f32, around: f32) -> f32 {
+    let rows = grid.len() / spokes;
+    let (row, across) = cell(along, rows);
+    let (spoke, down) = cell(around, spokes);
+    let mut value = 0.0;
+    for (i, a) in weights(across).into_iter().enumerate() {
+        let row = (row + i).saturating_sub(1).min(rows - 1);
+        for (j, b) in weights(down).into_iter().enumerate() {
+            // What goes over the top or under the bottom comes back on the other side.
+            let last = spokes as isize - 1;
+            let spoke = (spoke as isize + j as isize - 1).abs();
+            let spoke = last - (last - spoke).abs();
+            value += a * b * grid[row * spokes + spoke as usize];
+        }
+    }
+    value
 }
 
 /// Which cell of a row of `count` numbers a place from 0 to 1 is in, and where in it.
@@ -239,6 +342,18 @@ impl Head {
     }
 }
 
+/// Where on a head something is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeadSpot {
+    /// See [`HeadMap::radius`].
+    pub along: f32,
+    pub around: f32,
+    /// Straight out from the line through the head.
+    pub out: Vec3,
+    /// How far it is from that line.
+    pub away: f32,
+}
+
 /// Where a head is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeadPlace {
@@ -263,6 +378,19 @@ pub struct PosedHead {
 impl PosedHead {
     pub fn distance(&self, p: Vec3) -> Distance {
         self.distance_at(&self.posed, p)
+    }
+
+    /// Where on the head a point is, in this pose.
+    pub fn spot(&self, p: Vec3) -> HeadSpot {
+        let place = &self.posed;
+        let q = place.turn.inverse() * (p - place.origin) / place.length;
+        let flat = Vec3::new(q.x, q.y, 0.0);
+        HeadSpot {
+            along: q.z.clamp(0.0, 1.0),
+            around: q.x.abs().atan2(q.y) / std::f32::consts::PI,
+            out: place.turn * flat.normalize_or(Vec3::Y),
+            away: flat.length() * place.length,
+        }
     }
 
     fn distance_at(&self, place: &HeadPlace, p: Vec3) -> Distance {

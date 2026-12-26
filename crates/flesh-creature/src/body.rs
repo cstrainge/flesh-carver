@@ -505,6 +505,18 @@ fn head(
         Some(Value::Path(shape)) if shape == "deer" => HeadMap::deer(),
         Some(_) => return Err(fail("needs `deer` for its `shape`")),
     };
+    let count = HeadMap::PULL_ROWS * HeadMap::PULL_SPOKES;
+    let pulls = match properties.get("pulls") {
+        None => Some(Vec::new()),
+        Some(Value::List(pulls)) => {
+            let pulls = pulls.iter().map(|pull| Some(pull.number()? as f32));
+            pulls.collect::<Option<Vec<_>>>()
+        }
+        Some(_) => None,
+    };
+    let pulls = pulls.filter(|pulls| pulls.is_empty() || pulls.len() == count);
+    let pulls = pulls.ok_or_else(|| fail(&format!("needs {count} numbers for its `pulls`")))?;
+    let map = map.with_pulls(&pulls);
     let up = match properties.get("up") {
         None => Some(Vec3::Y),
         Some(value) => position(value),

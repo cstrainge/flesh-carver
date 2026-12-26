@@ -53,7 +53,8 @@ creature, and any part of it will do: you do not have to hit a joint.
 - **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
   broader; turn the view and pull its front and it gets deeper. Push to go the other way.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep
-  their place on the skin.
+  their place on the skin. On a head, pull out a brow, cheek, jaw or snout, or push it in.
+  Skin that faces you comes out with a pull up. Both sides of the head go along.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
 - **Hand, head** pulls out a whole hand, paw, hoof, fin or wing in one drag. They are all

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use flesh_kernel::{Armature, Bone, Field, Head, HeadMap, Joint, Pose, PosedHead, Quat, Vec3};
 
 /// A neck with a deer's head on it, that nods by `nod`.
@@ -122,4 +124,36 @@ fn melts_into_the_neck() {
         let there = field.distance(p + Vec3::Y * 1e-3).value;
         assert!((there - here.value).abs() / 1e-3 <= here.slope + 1e-3);
     }
+}
+
+#[test]
+fn a_pull_takes_the_skin_along_and_leaves_the_rest() {
+    let deer = HeadMap::deer();
+    // The brow, the cheek, the top of the snout and the chin, both ways.
+    for (along, around) in [(0.45, 0.25), (0.4, 0.6), (0.8, 0.0), (0.85, 1.0)] {
+        for by in [0.75, 1.4] {
+            let pulled = deer.with_pulls(&deer.pull(along, around, by));
+            let grown = |along, around| pulled.radius(along, around) / deer.radius(along, around);
+            assert!((grown(along, around) - by).abs() < 0.03, "{along} {around}");
+            let far = if along < 0.6 { 1.0 } else { 0.0 };
+            assert!((grown(far, 1.0 - around) - 1.0).abs() < 0.03);
+            // Pulling it back again makes it the deer that it was.
+            let back = pulled.with_pulls(&pulled.pull(along, around, 1.0 / by));
+            assert!((back.radius(along, around) / deer.radius(along, around) - 1.0).abs() < 0.03);
+            assert!(pulled.slope() < 3.0, "{}", pulled.slope());
+        }
+    }
+    assert!(Arc::ptr_eq(&deer.with_pulls(&[]), &deer));
+}
+
+#[test]
+fn no_pull_turns_a_head_inside_out() {
+    let mut map = HeadMap::deer();
+    for i in 0..12 {
+        let by = if i % 2 == 0 { 0.0 } else { 100.0 };
+        let around = (i % 5) as f32 / 4.0;
+        map = map.with_pulls(&map.pull(i as f32 / 11.0, around, by));
+    }
+    assert!(map.radii().iter().all(|radius| *radius > 0.0));
+    assert!(map.slope() < 8.0, "{}", map.slope());
 }

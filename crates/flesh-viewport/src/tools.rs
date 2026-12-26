@@ -146,8 +146,8 @@ impl Tool {
             Self::Shape => Card {
                 label: "Shape",
                 hint: "Pull the side of a body to make it wider, or its front to make it \
-                       deeper. Push it in to go the other way. Turn the view to reach the \
-                       other side.",
+                       deeper. Push it in to go the other way. On a head, pull the brow, \
+                       cheeks, jaw or snout.",
                 icon: Icon {
                     lines: &[
                         &[
