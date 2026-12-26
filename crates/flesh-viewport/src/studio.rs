@@ -10,6 +10,7 @@ use crate::{Dial, OrbitCamera, Tool, fat::Kneading, muscles::Flexing};
 
 mod fuse;
 mod group;
+mod joint_gizmo;
 mod joints;
 mod mirror;
 mod plates;
@@ -19,6 +20,7 @@ mod strings;
 
 use group::GroupGrab;
 pub use group::Part;
+use joint_gizmo::JointGrab;
 use mirror::{held_in_middle, stretch_twin};
 use plates::PlateGrab;
 use select::SelectGrab;
@@ -168,6 +170,7 @@ pub struct Studio {
     string_grab: Option<StringGrab>,
     strap_grab: Option<StrapGrab>,
     select_grab: Option<SelectGrab>,
+    joint_grab: Option<JointGrab>,
     /// The parts that are selected together, if there are several.
     group: Vec<Part>,
     group_grab: Option<GroupGrab>,
@@ -227,6 +230,7 @@ impl Studio {
             string_grab: None,
             strap_grab: None,
             select_grab: None,
+            joint_grab: None,
             group: Vec::new(),
             group_grab: None,
             sketch: None,

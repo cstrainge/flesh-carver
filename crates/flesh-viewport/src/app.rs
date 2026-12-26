@@ -484,14 +484,17 @@ impl App {
             }));
         }
         let gizmo = (is_working && self.tool == Tool::Select)
-            .then(|| self.studio.gizmo(&self.camera))
+            .then(|| {
+                let joint = || Some(self.studio.joint_gizmo(self.selected()?, &self.camera));
+                self.studio.gizmo(&self.camera).or_else(joint)
+            })
             .flatten();
         let gizmo = gizmo.map(|gizmo| ui::Handles {
             middle: on_window(gizmo.middle),
             arrows: gizmo
                 .arrows
                 .map(|(grip, line)| (grip, line.into_iter().map(on_window).collect())),
-            ring: gizmo.ring * height,
+            ring: gizmo.ring.map(|ring| ring * height),
             knob: on_window(gizmo.knob),
             hot: self.grip,
         });
@@ -1070,9 +1073,17 @@ impl App {
             self.pointer = CursorIcon::Crosshair;
             return;
         }
+        self.splits = self.split_under_cursor();
+        if self.splits.is_some() {
+            self.pointer = CursorIcon::Copy;
+            return;
+        }
         if let Some((at, reach)) = self.touch() {
             self.grip = match self.tool {
-                Tool::Select => self.studio.grip_near(&self.camera, at, reach),
+                Tool::Select => self.studio.grip_near(&self.camera, at, reach).or_else(|| {
+                    let joint = self.selected()?;
+                    self.studio.joint_grip_near(joint, &self.camera, at, reach)
+                }),
                 Tool::Plate => self.studio.corner_near(&self.camera, at, reach),
                 _ => None,
             };
@@ -1085,11 +1096,6 @@ impl App {
                 };
                 return;
             }
-        }
-        self.splits = self.split_under_cursor();
-        if self.splits.is_some() {
-            self.pointer = CursorIcon::Copy;
-            return;
         }
         if self.tool == Tool::Select && self.plate_under_cursor().is_some() {
             self.pointer = CursorIcon::Move;
@@ -1139,8 +1145,13 @@ impl App {
     fn split_under_cursor(&self) -> Option<usize> {
         let limb = self.limb_to_split()?;
         let (at, reach) = self.touch()?;
-        // A joint that is there already comes first.
-        if self.marker_under_cursor().is_some() {
+        // A joint that is there already comes first, and so do the arrows.
+        let is_on_gizmo = self.tool == Tool::Select
+            && self
+                .studio
+                .joint_grip_near(limb, &self.camera, at, reach)
+                .is_some();
+        if is_on_gizmo || self.marker_under_cursor().is_some() {
             return None;
         }
         self.studio.joint_place_near(limb, &self.camera, at, reach)
@@ -1212,6 +1223,12 @@ impl App {
                     // Turning the view keeps them.
                     self.studio.part_at(&self.camera, at, marked)?;
                     self.studio.ungroup();
+                }
+                if let Some(joint) = self.selected()
+                    && self.studio.joint_grip_press(joint, &self.camera, at, reach)
+                {
+                    self.grip = self.studio.joint_grip_in_hand();
+                    return Some(Drag::Part);
                 }
                 if self.studio.select_press(&self.camera, at, reach) {
                     self.grip = self.studio.grip_in_hand();
@@ -1512,7 +1529,9 @@ impl App {
             return;
         }
         if let Some((at, _)) = self.touch() {
-            self.studio.select_drag(&self.camera, at);
+            if !self.studio.joint_grip_drag(at, self.follow()) {
+                self.studio.select_drag(&self.camera, at);
+            }
             self.changed = true;
         }
     }
@@ -1668,7 +1687,9 @@ impl App {
             Some((_, Drag::Paint)) => self.studio.release(),
             Some((_, Drag::Part)) => {
                 self.pull_part();
-                self.studio.select_release()
+                if !self.studio.joint_grip_release() {
+                    self.studio.select_release();
+                }
             }
             Some((_, Drag::Group)) => {
                 self.pull_group();
