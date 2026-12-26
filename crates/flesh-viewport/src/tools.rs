@@ -88,7 +88,7 @@ impl Tool {
                 label: "Select",
                 hint: "Click a part, then drag it over the body. The arrows, ring and square \
                        do one thing at a time. Drag a plate's dots to reshape it. Drop \
-                 one on the next to remove it, or on one across to cut the plate.",
+                       one on the next to remove it, or on one across to cut the plate.",
                 icon: Icon {
                     lines: &[&[
                         [6.0, 3.0],
