@@ -24,6 +24,9 @@ pub struct Joint {
     /// it squashes. Beyond [`TONE`](Self::TONE) it also stops the bend, sooner where
     /// the limb is thick and short.
     pub tone: f32,
+    /// How much what is beyond it lags behind and swings when it is moved, from 0 for
+    /// fixed to 1. See [`Sway`].
+    pub loose: f32,
     /// How much plumper the flesh is around here than the whole creature, or bonier
     /// below zero. See [`Armature::set_fat`].
     pub fat: f32,
@@ -40,6 +43,7 @@ impl Joint {
             radius,
             softness,
             tone: Self::TONE,
+            loose: 0.0,
             fat: 0.0,
         }
     }
@@ -463,6 +467,34 @@ impl Armature {
             0 => self.root.tone = tone,
             i => self.limbs[i - 1].joint.tone = tone,
         }
+    }
+
+    /// Makes the limb that a joint is in this loose, from where it leaves the body to its
+    /// end. Limbs that sprout from it stay as they are. See [`Joint::loose`].
+    pub fn set_loose(&mut self, joint: JointId, loose: f32) {
+        let mut base = joint.0;
+        while base > 0 && self.limbs[base - 1].sprout.is_none() {
+            base = self.limbs[base - 1].parent;
+        }
+        let mut is_in = vec![false; self.limbs.len() + 1];
+        is_in[base] = true;
+        for index in 1..is_in.len() {
+            let limb = &self.limbs[index - 1];
+            is_in[index] |= limb.sprout.is_none() && is_in[limb.parent];
+        }
+        let limbs = self.limbs.iter_mut().map(|limb| &mut limb.joint);
+        let joints = std::iter::once(&mut self.root).chain(limbs);
+        for (joint, _) in joints.zip(is_in).filter(|(_, is_in)| *is_in) {
+            joint.loose = loose;
+        }
+    }
+
+    /// The far ends of the bones that turn with a joint.
+    pub(crate) fn ends_beyond(&self, joint: usize) -> impl Iterator<Item = usize> {
+        let limbs = (1..).zip(&self.limbs);
+        let limbs = limbs.filter(move |(_, limb)| limb.parent == joint && limb.sprout.is_none());
+        // A belly lies on its bone, so it is no end.
+        limbs.map(|(index, limb)| limb.muscle.map_or(index, |muscle| muscle.next))
     }
 
     /// Whether flesh can fold at a joint, so that its [tone](Joint::tone) matters. It
@@ -981,6 +1013,9 @@ impl Armature {
             if !(0.0..=1.0).contains(&joint.tone) {
                 return fail("tone must be within 0 to 1");
             }
+            if !(0.0..=1.0).contains(&joint.loose) {
+                return fail("loose must be within 0 to 1");
+            }
             if !joint.fat.is_finite() {
                 return fail("fat must be finite");
             }
@@ -1098,8 +1133,10 @@ impl Armature {
         self.compile_swaying(pose, &Sway::default())
     }
 
-    /// The same, with its loose plates in the middle of a swing.
+    /// The same, with what is loose in the middle of a swing.
     pub fn compile_swaying(&self, pose: &Pose, sway: &Sway) -> Result<Field, ArmatureError> {
+        self.check(pose)?;
+        let pose = &sway.pose(self, pose);
         let BodyInPose {
             mut field,
             seats,

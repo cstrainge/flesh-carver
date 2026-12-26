@@ -124,3 +124,19 @@ pub fn name(path: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_name_gets_the_ending() {
+        for (typed, path) in [
+            ("a/fang", "a/fang.flesh"),
+            ("a/fang.flesh", "a/fang.flesh"),
+            ("a/mr. fang", "a/mr. fang.flesh"),
+        ] {
+            assert_eq!(with_ending(Path::new(typed)), Path::new(path));
+        }
+    }
+}

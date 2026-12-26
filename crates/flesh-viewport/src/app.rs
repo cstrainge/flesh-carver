@@ -11,7 +11,7 @@ use std::{
 use egui::CursorIcon;
 use flesh_creature::SaveError;
 use flesh_kernel::{Follow, Vec3};
-use flesh_viewport::{Frame, HungString, OrbitCamera, Strung, Studio, Tied, Tool};
+use flesh_viewport::{Dial, Frame, HungString, Markers, OrbitCamera, Strung, Studio, Tied, Tool};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalPosition,
@@ -159,6 +159,17 @@ enum Drag {
     Pan,
     /// The press did it all.
     Done,
+}
+
+/// Something that can be taken off the creature.
+enum Target {
+    String(Arc<str>),
+    /// The one under the cursor.
+    Scar,
+    Plate(Arc<str>),
+    /// A strung muscle.
+    Strap(Arc<str>),
+    Joint(usize),
 }
 
 /// A slider in hand. What it does is one step to undo when it is let go.
@@ -346,12 +357,16 @@ impl App {
         });
     }
 
-    /// Lets loose plates swing while the body moves, and after that until they are still.
+    /// Lets what is loose swing while the body moves, and after that until they are still.
     fn swing(&mut self, now: Instant) {
         let is_posing = self.tool == Tool::Pose && matches!(self.drag, Some((_, Drag::Joint)));
         let is_moving = self.playing.is_some() || is_posing;
         if !is_moving && self.swung.is_none() {
             return;
+        }
+        if self.swung.is_none() {
+            // Where everything was the last time does not matter anymore.
+            self.studio.steady();
         }
         let since = self.swung.map_or(0.0, |then| (now - then).as_secs_f32());
         let swings = self.studio.sway(since.min(LONGEST_FRAME));
@@ -435,6 +450,11 @@ impl App {
             dials: match self.tool {
                 Tool::Plate => self.studio.dials(),
                 Tool::String => self.studio.string_dials(),
+                Tool::Pose => self
+                    .limb()
+                    .map(|limb| self.loose_dial(limb))
+                    .into_iter()
+                    .collect(),
                 Tool::Muscle => self.studio.strap_dials(),
                 _ => Vec::new(),
             },
@@ -502,12 +522,13 @@ impl App {
             Action::FattenSpot(only) => self.studio.fatten_spot(only),
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
             Action::Dial(index, value) => {
+                self.tuning = Some(Tuning::Dial);
                 match self.tool {
+                    Tool::Pose => self.loosen(value),
                     Tool::String => self.studio.set_string_dial(index, value),
                     Tool::Muscle => self.studio.set_strap_dial(index, value),
                     _ => self.studio.set_dial(index, value),
                 }
-                self.tuning = Some(Tuning::Dial);
             }
             Action::Slider(name, value) => {
                 self.stop_playing();
@@ -676,7 +697,7 @@ impl App {
             Ok(()) => {
                 self.is_new = false;
                 self.save_error = None;
-                self.say("Saved.");
+                self.message = None;
                 self.go_on();
             }
             Err(error) => {
@@ -701,6 +722,29 @@ impl App {
             Tool::Pose | Tool::Muscle => self.studio.folding(handle),
             Tool::Fat | Tool::Plate | Tool::String | Tool::Scar | Tool::Cut => None,
         }
+    }
+
+    /// A joint of the limb that was touched last.
+    fn limb(&self) -> Option<usize> {
+        self.studio.handle_named(self.selected.as_ref()?)
+    }
+
+    fn loose_dial(&self, limb: usize) -> Dial {
+        Dial {
+            label: "Loose limb".to_owned(),
+            value: self.studio.loose(limb),
+            range: [0.0, 1.0],
+        }
+    }
+
+    fn loosen(&mut self, loose: f32) {
+        self.stop_playing();
+        if let Some(limb) = self.limb()
+            && !self.studio.set_loose(limb, loose)
+        {
+            self.say("Something else in the creature's file sets how loose this is.");
+        }
+        self.tuning = Some(Tuning::Joint);
     }
 
     /// Whether the tool in hand sets how thick the selected joint is, and not its tone.
@@ -902,7 +946,7 @@ impl App {
     fn press(&mut self) -> Option<Drag> {
         // What swings on its own is hard to work on.
         self.stop_playing();
-        if self.tool != Tool::Pose && self.swung.take().is_some() {
+        if self.swung.take().is_some() {
             self.studio.steady();
             self.changed = true;
         }
@@ -960,36 +1004,98 @@ impl App {
             }
             Tool::Scar => self.studio.press(eye, ray).then_some(Drag::Paint),
             Tool::Cut => {
-                if let Some(name) = self.string_under_cursor().and_then(|string| string.name) {
-                    if !self.studio.string_delete(&name) {
-                        self.say("This string comes from another creature.");
-                    }
+                let target = if let Some(name) = self.string_under_cursor().and_then(|s| s.name) {
+                    Target::String(name)
                 } else if self.scar_under_cursor().is_some() {
-                    self.studio.erase(eye, ray);
+                    Target::Scar
                 } else if self.marker_under_cursor().is_none()
                     && let Some(plate) = self.plate_under_cursor()
                 {
-                    if !self.studio.plate_delete(&plate) {
-                        self.say("This plate comes from another creature.");
-                    }
+                    Target::Plate(plate)
                 } else if let Some(strap) = self.strap_under_cursor() {
-                    if !self.studio.strap_delete(&strap) {
-                        self.say("This muscle comes from another creature.");
-                    }
+                    Target::Strap(strap)
                 } else {
-                    let handle = self.joint_under_cursor()?;
-                    if !self.studio.delete(handle) {
-                        self.say(
-                            "This part has to stay. The body starts there, or it comes from \
-                             another creature.",
-                        );
-                    }
-                }
-                self.doomed.clear();
-                self.hovered = None;
-                self.changed = true;
+                    Target::Joint(self.joint_under_cursor()?)
+                };
+                self.remove(target);
                 Some(Drag::Done)
             }
+        }
+    }
+
+    /// Takes something off the creature.
+    fn remove(&mut self, target: Target) {
+        let (removed, why_not) = match target {
+            Target::String(name) => (
+                self.studio.string_delete(&name),
+                "This string comes from another creature.",
+            ),
+            Target::Scar => {
+                let ray = self.ray(self.cursor);
+                (self.studio.erase(self.camera.eye(), ray), "")
+            }
+            Target::Plate(name) => (
+                self.studio.plate_delete(&name),
+                "This plate comes from another creature.",
+            ),
+            Target::Strap(name) => (
+                self.studio.strap_delete(&name),
+                "This muscle comes from another creature.",
+            ),
+            Target::Joint(handle) => (
+                self.studio.delete(handle),
+                "This part has to stay. The body starts there, or it comes from another \
+                 creature.",
+            ),
+        };
+        if !removed && !why_not.is_empty() {
+            self.say(why_not);
+        }
+        self.doomed.clear();
+        self.hovered = None;
+        self.changed = true;
+    }
+
+    /// What the Delete key takes off, whatever tool is in hand: what the pointer is on,
+    /// or else what was picked last. Bare skin is no reason to lose a limb.
+    fn target_of_delete(&self) -> Option<Target> {
+        let shows_joints = self.tool.markers() != Markers::None;
+        if !self.is_over_panel() {
+            if shows_joints && let Some(handle) = self.marker_under_cursor() {
+                return Some(Target::Joint(handle));
+            }
+            if matches!(self.tool, Tool::String | Tool::Cut)
+                && let Some((at, reach)) = self.touch()
+                && let Some(string) = self.studio.string_near(&self.camera, at, 0.6 * reach)
+                && let Some(name) = string.name
+            {
+                return Some(Target::String(name));
+            }
+            let ray = self.ray(self.cursor);
+            if !self.studio.scar_at(self.camera.eye(), ray).is_empty() {
+                return Some(Target::Scar);
+            }
+            if let Some(plate) = self.plate_under_cursor() {
+                return Some(Target::Plate(plate));
+            }
+            if let Some(strap) = self.studio.strap_under(self.camera.eye(), ray) {
+                return Some(Target::Strap(strap));
+            }
+        }
+        match self.tool {
+            Tool::Plate | Tool::String => self.studio.picked().cloned().map(Target::Plate),
+            _ => self.selected().map(Target::Joint),
+        }
+    }
+
+    fn delete(&mut self) {
+        self.stop_playing();
+        match self.target_of_delete() {
+            None => self.say("Point at a joint, plate, string or scar to delete it."),
+            Some(Target::Joint(handle)) if self.studio.beyond(handle).len() > 1 => {
+                self.say("There is more limb after this joint. Cut chops off all of it.");
+            }
+            Some(target) => self.remove(target),
         }
     }
 
@@ -1260,6 +1366,7 @@ impl App {
             }
             Key::Character("s") if is_command => self.act(Action::Save),
             _ if is_command => return,
+            Key::Named(NamedKey::Delete | NamedKey::Backspace) => self.delete(),
             Key::Character("b" | "B") => self.show_bones = !self.show_bones,
             Key::Character("m" | "M") => self.set_mirror(!self.studio.is_mirrored()),
             Key::Character("r" | "R") => self.reset_view(),
