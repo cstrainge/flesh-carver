@@ -1440,7 +1440,7 @@ impl App {
             return;
         }
         match self.target_of_delete() {
-            None => self.say("Point at a joint, plate, string or scar to delete it."),
+            None => self.say("Point at a joint, plate, muscle, string or scar to delete it."),
             // The limb closes up. Cut takes off all that is beyond too.
             Some(Target::Joint(handle)) => {
                 if self.studio.dissolve(handle) {
