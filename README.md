@@ -36,6 +36,9 @@ creature, and any part of it will do: you do not have to hit a joint.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
   With two plates picked, *Join* makes them one.
+  *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
+  overlapping armor, ribs, spines, teeth. Go back to make the row shorter. Its dials then
+  set how close they are and how big the last one is.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder

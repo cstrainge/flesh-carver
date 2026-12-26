@@ -183,20 +183,24 @@ impl Studio {
     pub(super) fn twin_of_changed(&self, plate: &Plate) -> Option<Plate> {
         let name = self.other(&plate.name)?;
         let (old, twin) = (self.plate_named(&plate.name)?, self.plate_named(&name)?);
-        let seat = |plate: &Plate| (plate.home.clone(), plate.along, plate.outline.clone());
+        let seat = |plate: &Plate| {
+            let outline = plate.outline.clone();
+            (plate.home.clone(), plate.along, outline, plate.lift)
+        };
         let moved = (seat(plate) != seat(old)).then(|| plate.twin(&self.armature));
-        let (home, along, outline) = seat(moved.flatten().as_ref().unwrap_or(twin));
+        let (home, along, outline, lift) = seat(moved.flatten().as_ref().unwrap_or(twin));
         Some(Plate {
             name,
             home,
             along,
             outline,
+            lift,
             ..plate.clone()
         })
     }
 
     /// The side of the body that a plate on a bone in the middle is on.
-    fn side_of(&self, plate: &Plate) -> Side {
+    pub(super) fn side_of(&self, plate: &Plate) -> Side {
         let middle = self.armature.middle();
         let off = self.flesh.part(&plate.home).map_or(0.0, |part| {
             let sides = plate.outline.iter().map(|corner| corner.x);
