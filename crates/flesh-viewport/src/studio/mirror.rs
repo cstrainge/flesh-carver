@@ -183,20 +183,24 @@ impl Studio {
     pub(super) fn twin_of_changed(&self, plate: &Plate) -> Option<Plate> {
         let name = self.other(&plate.name)?;
         let (old, twin) = (self.plate_named(&plate.name)?, self.plate_named(&name)?);
-        let seat = |plate: &Plate| (plate.home.clone(), plate.along, plate.outline.clone());
+        let seat = |plate: &Plate| {
+            let outline = plate.outline.clone();
+            (plate.home.clone(), plate.along, outline, plate.lift)
+        };
         let moved = (seat(plate) != seat(old)).then(|| plate.twin(&self.armature));
-        let (home, along, outline) = seat(moved.flatten().as_ref().unwrap_or(twin));
+        let (home, along, outline, lift) = seat(moved.flatten().as_ref().unwrap_or(twin));
         Some(Plate {
             name,
             home,
             along,
             outline,
+            lift,
             ..plate.clone()
         })
     }
 
     /// The side of the body that a plate on a bone in the middle is on.
-    fn side_of(&self, plate: &Plate) -> Side {
+    pub(super) fn side_of(&self, plate: &Plate) -> Side {
         let middle = self.armature.middle();
         let off = self.flesh.part(&plate.home).map_or(0.0, |part| {
             let sides = plate.outline.iter().map(|corner| corner.x);
@@ -374,6 +378,7 @@ pub(super) fn stretch_twin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::studio::{FanKind, fan::Halves};
     use crate::{OrbitCamera, Tool};
     use flesh_kernel::Follow;
     use std::path::PathBuf;
@@ -1028,6 +1033,145 @@ mod tests {
         assert_plates_even(&reopened(&path));
         assert!(studio.string_delete("string1_right"));
         assert!(studio.armature.ties().is_empty());
+        clean_up(path);
+    }
+
+    fn pull_fan(studio: &mut Studio, camera: &OrbitCamera, from: [f32; 2], by: [f32; 2]) {
+        assert!(studio.fan_press(camera, from), "nothing at {from:?}");
+        for i in 1..=5 {
+            let t = i as f32 / 5.0;
+            studio.fan_drag(camera, [from[0] + by[0] * t, from[1] + by[1] * t]);
+        }
+        assert!(studio.fan_release());
+    }
+
+    fn turn_dial(studio: &mut Studio, index: usize, value: f32) {
+        studio.set_fan_dial(index, value);
+        assert!(studio.fan_release());
+    }
+
+    #[test]
+    fn hands_come_in_pairs_with_thumbs_and_can_be_tuned() {
+        let (mut studio, camera, path) = ball("hands");
+        grow_arm(&mut studio, &camera);
+        let bare = studio.document.as_ref().unwrap().text();
+        let wrist = camera.locate(at(&studio, "limb_left.2"));
+        pull_fan(&mut studio, &camera, wrist, [0.1, -0.03]);
+        assert_even(&studio);
+        assert_eq!(studio.fans.last().unwrap().names.rays.len(), 5);
+        let hand = studio.document.as_ref().unwrap().text();
+
+        // One more finger, on both sides, and the thumb stays one.
+        let thumb = |studio: &Studio| {
+            let nudges = &studio.fans.last().unwrap().plan.nudges;
+            nudges.iter().position(|nudge| nudge.stretch < 1.0)
+        };
+        let is_last = thumb(&studio) == Some(4);
+        turn_dial(&mut studio, 0, 6.0);
+        assert_eq!(thumb(&studio), Some(if is_last { 5 } else { 0 }));
+        assert_even(&studio);
+        assert_eq!(studio.armature.webs().len(), 10);
+        turn_dial(&mut studio, 2, 0.0);
+        assert!(studio.armature.webs().is_empty());
+        assert_even(&studio);
+        studio.undo();
+        assert_eq!(studio.armature.webs().len(), 10);
+        studio.undo();
+        assert_eq!(studio.document.as_ref().unwrap().text(), hand);
+        assert_eq!(studio.fan_dials()[0].value, 5.0);
+
+        // Picking a fin leaves the hand alone.
+        studio.set_fan_kind(FanKind::Fin);
+        assert_eq!(studio.document.as_ref().unwrap().text(), hand);
+        assert_eq!(studio.fan_dials()[0].value, 9.0);
+        studio.undo();
+        assert_eq!(studio.document.as_ref().unwrap().text(), bare);
+        studio.redo();
+        assert_even(&studio);
+
+        // A finger of its own swings, and so does its twin.
+        let names = studio.fans.last().unwrap().names.rays.clone();
+        let count = studio.handles().len();
+        let tip = at(&studio, &format!("{}.2", studio.fans[0].names.rays[2]));
+        pull_fan(&mut studio, &camera, camera.locate(tip), [0.02, 0.06]);
+        assert!(!names.is_empty());
+        assert_eq!(studio.handles().len(), count);
+        assert_even(&studio);
+        clean_up(path);
+    }
+
+    #[test]
+    fn fins_on_the_middle_stay_there_and_skin_can_go() {
+        let (mut studio, mut camera, path) = ball("fins");
+        studio.set_fan_kind(FanKind::Fin);
+        // From the side, on top.
+        camera.yaw = std::f32::consts::FRAC_PI_2;
+        let top = camera.locate(Vec3::Y * 0.09);
+        pull_fan(&mut studio, &camera, top, [0.02, 0.2]);
+        let made = studio.fans.last().unwrap().clone();
+        assert_eq!(made.halves, Halves::Alone);
+        assert_eq!(studio.armature.webs().len(), 8);
+        for ray in &made.names.rays {
+            assert!(at(&studio, &format!("{ray}.2")).x.abs() < 1e-3);
+        }
+        assert_even(&studio);
+
+        // From the front it goes across, like a tail or a crest.
+        studio.undo();
+        camera.yaw = 0.0;
+        let top = camera.locate(Vec3::Y * 0.09);
+        pull_fan(&mut studio, &camera, top, [0.0, 0.2]);
+        let made = studio.fans.last().unwrap().clone();
+        assert!(
+            matches!(made.halves, Halves::Across(_)),
+            "{:?}",
+            made.halves
+        );
+        assert_even(&studio);
+        assert_eq!(studio.armature.webs().len(), 8);
+
+        // Skin is pulled in by hand, on both sides.
+        let on_skin = |studio: &Studio, web: usize| {
+            let name = &studio.fans.last().unwrap().names.webs[web];
+            let mut webs = studio.flesh.webs().iter().rev();
+            let web = webs.find(|web| *web.web == **name).unwrap();
+            camera.locate(web.panel.point(0.5, 0.9))
+        };
+        let from = on_skin(&studio, 3);
+        pull_fan(&mut studio, &camera, from, [0.0, -0.06]);
+        let plan = &studio.fans.last().unwrap().plan;
+        assert!(plan.shape.skin < 0.9, "{plan:?}");
+        assert_even(&studio);
+        let from = on_skin(&studio, 3);
+        let name = studio.web_under(camera.eye(), camera.ray(from[0], from[1]));
+        assert!(studio.web_delete(&name.unwrap()));
+        assert_eq!(studio.armature.webs().len(), 6);
+        assert_even(&studio);
+        studio.undo();
+        assert_eq!(studio.armature.webs().len(), 8);
+
+        // What was saved is what comes back.
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert_eq!(again.armature.webs(), studio.armature.webs());
+        clean_up(path);
+    }
+
+    #[test]
+    fn a_click_on_a_fan_changes_nothing() {
+        let (mut studio, camera, path) = ball("fan-click");
+        let side = camera.locate(Vec3::X * 0.09);
+        assert!(studio.fan_press(&camera, side));
+        assert!(!studio.fan_release());
+        assert!(!studio.can_undo());
+        pull_fan(&mut studio, &camera, side, [0.15, 0.02]);
+        let text = studio.document.as_ref().unwrap().text();
+        let tip = at(&studio, &format!("{}.2", studio.fans[0].names.rays[2]));
+        assert!(studio.fan_press(&camera, camera.locate(tip)));
+        assert!(studio.fan_release());
+        assert_eq!(studio.document.as_ref().unwrap().text(), text);
+        studio.undo();
+        assert!(!studio.can_undo());
         clean_up(path);
     }
 }

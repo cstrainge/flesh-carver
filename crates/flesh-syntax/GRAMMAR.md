@@ -232,6 +232,20 @@ place where a limb leaves the body. Everywhere else it only touches. `fuse fuse1
 too. A limb can be fused with itself, and cutting off either of the two takes the `fuse`
 away.
 
+## Skin between limbs
+
+A `tarp` with two sides is thin skin that hangs between two limbs, like that of a fin or a
+bat's wing. The viewport writes one for each gap between the bones of a hand or fin, which
+are `bone`s like any others.
+
+1. `from` and `to` are its two sides. Each is a pair of places on one limb, such as
+   `[ray1.points[0], ray1.points[1.8]]`, and follows that limb from the first to the second.
+2. `thickness` is half of how thick it is at the start, in meters.
+3. `hollow` is how far its free edge is scooped out between the limbs, from 0 to 1.
+4. Skin ends where a limb was cut, and goes when nothing is left of one of its sides.
+
+A `tarp` without `from` cannot be drawn yet.
+
 ## Fat
 
 `layer fat { amount = 0.4 }` sets how plump the whole creature is, from -1 for skin and
@@ -272,6 +286,9 @@ without an `outline`, cannot be drawn yet.
 11. `holes` says where each hole of a plate starts among the corners of the `outline`.
     With 14 corners, `[5, 10]` is a rim of 5 corners, a hole of 5 and a hole of 4. All
     need 3 or more.
+12. `lift` raises one edge of a plate off the skin, so that it lies over the next one like
+    a shingle. It points at that edge in the bone's own directions, like the corners do,
+    and its length is how steep the plate stands. The edge across from it stays down.
 
 ## Strings
 

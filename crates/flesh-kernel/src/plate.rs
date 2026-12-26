@@ -28,6 +28,8 @@ const ROUNDING: usize = 4;
 const STEEPEST: f32 = 1.4;
 /// How steep the fullest dome is at its edge.
 const BULGE: f32 = 1.2;
+/// How steep a plate can stand up from the skin.
+const HIGHEST_LIFT: f32 = 1.0;
 /// How high the highest arch of a rod is, compared with its length.
 const ARCH: f32 = 0.35;
 
@@ -54,6 +56,10 @@ pub struct Plate {
     /// How much it bulges out in the middle, more than the skin that it was drawn on,
     /// from -1 for a dish to 1. A rod arches.
     pub dome: f32,
+    /// Which edge stands up from the skin, so that it can lie over the next plate like a
+    /// shingle. It points at that edge in the frame of the seat, and is as long as the
+    /// plate is steep. The edge across from it stays down. Rods have none.
+    pub lift: Vec3,
     /// Whether the outline is a rod's path and not the edge of a plate.
     pub is_rod: bool,
     /// Half of how thick it is, in meters.
@@ -194,6 +200,7 @@ impl Plate {
             sharp: Vec::new(),
             holes: Vec::new(),
             dome: 0.0,
+            lift: Vec3::ZERO,
             is_rod,
             thickness,
             depth: Self::DEPTHS[1],
@@ -330,6 +337,19 @@ impl Plate {
             rounded(&path[part], &sharp, !self.is_rod)
         });
         let path = loops.collect::<Vec<_>>().concat();
+        let lift = (frame.inverse() * self.lift).with_z(0.0);
+        let mut stand = Quat::IDENTITY;
+        if !self.is_rod && lift.length() > 1e-4 {
+            let way = lift.normalize();
+            let angle = lift.length().min(HIGHEST_LIFT).atan();
+            stand = Quat::from_axis_angle(way.cross(Vec3::Z), angle);
+            let lowest = path
+                .iter()
+                .map(|p| p.dot(way))
+                .fold(f32::INFINITY, f32::min);
+            let hinge = way * lowest;
+            origin += turned * (hinge - stand * hinge);
+        }
 
         let on_it = |p: &Vec3| *p + Vec3::Z * domed(dome, *p);
         let points = || path.iter().map(on_it).chain([Vec3::ZERO]);
@@ -345,7 +365,7 @@ impl Plate {
         // It appears as the skin starts to give, and calms down once all is out.
         let give = ((shown - 0.25) / 0.35).clamp(0.0, 1.0);
         let torn = self.raw * give * give * (3.0 - 2.0 * give) * (1.0 - 0.35 * shown);
-        let turn = posed.turn * turned;
+        let turn = posed.turn * turned * stand;
         let origin = posed.outside(origin);
         PosedPlate {
             name: self.name.clone(),
@@ -400,7 +420,9 @@ impl Plate {
         let numbers = [
             self.along, self.depth, self.dome, self.raw, self.swell, self.loose,
         ];
-        if self.outline.len() < fewest || !self.outline.iter().all(|p| p.is_finite()) {
+        if !self.lift.is_finite() {
+            Some("lift must be finite")
+        } else if self.outline.len() < fewest || !self.outline.iter().all(|p| p.is_finite()) {
             Some("needs an outline")
         } else if !self.has_sound_holes() {
             Some("needs three corners for every hole")

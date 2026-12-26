@@ -2,8 +2,8 @@ use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source};
 use flesh_kernel::{
-    Armature, Beat, Bone, Bulge, CrossSection, Joint, JointId, Lesson, Plate, Root, Shift, Strap,
-    Tie, Vec3,
+    Armature, Beat, Bone, Bulge, CrossSection, Hook, Joint, JointId, Lesson, Plate, Root, Shift,
+    Strap, Tie, Vec3, Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
@@ -29,6 +29,12 @@ pub(crate) fn has_outline(part: &Part<'_>) -> bool {
 /// be drawn yet.
 pub(crate) fn is_strung(part: &Part<'_>) -> bool {
     part.kind == "muscle" && part.properties.iter().any(|p| p.name == "from")
+}
+
+/// Whether a part is thin skin between two limbs. A tarp without two sides cannot be drawn
+/// yet.
+pub(crate) fn is_web(part: &Part<'_>) -> bool {
+    part.kind == "tarp" && part.properties.iter().any(|p| p.name == "from")
 }
 
 /// Whether a kind of part makes others move.
@@ -165,6 +171,7 @@ impl Creature<'_> {
             let is_known = is_limb(part.kind)
                 || has_outline(part)
                 || is_strung(part)
+                || is_web(part)
                 || is_motion(part.kind)
                 || is_fuse(part.kind)
                 || is_fat(part.kind, part.name);
@@ -223,6 +230,14 @@ impl Creature<'_> {
             for (part, properties) in straps {
                 match strap(part, properties, &armature, &lengths) {
                     Ok(strap) => armature.add_strap(strap),
+                    Err(notice) => notices.push(notice),
+                }
+            }
+            let (webs, plates): (Vec<_>, Vec<_>) =
+                plates.into_iter().partition(|(part, _)| is_web(part));
+            for (part, properties) in webs {
+                match web(part, properties, &armature, &lengths) {
+                    Ok(web) => armature.add_web(web),
                     Err(notice) => notices.push(notice),
                 }
             }
@@ -310,6 +325,63 @@ impl Creature<'_> {
     }
 }
 
+/// Works out the thin skin between two limbs.
+fn web(
+    part: &Part<'_>,
+    properties: &Properties<'_>,
+    armature: &Armature,
+    lengths: &Lengths<'_>,
+) -> Result<Web, Notice> {
+    let name = part.name;
+    let fail = |problem: &str| {
+        let message = format!("`{name}` {problem}, so it is not drawn");
+        part.source.notice(message)
+    };
+    let number = |property: &str, default: f32| match properties.get(property) {
+        None => Ok(default),
+        Some(value) => match value.number() {
+            Some(number) => Ok(number as f32),
+            None => Err(fail(&format!("needs a number for `{property}`"))),
+        },
+    };
+    let side = |property: &str| {
+        let places = match properties.get(property) {
+            Some(Value::List(places)) if places.len() == 2 => places,
+            _ => {
+                let need = format!("needs two places for `{property}`, where it starts and ends");
+                return Err(fail(&need));
+            }
+        };
+        let spot = |place: &Value| {
+            let Value::Path(place) = place else {
+                return Err(fail(&format!("needs names of parts for `{property}`")));
+            };
+            let (home, along) = spot(place, armature, lengths)
+                .ok_or_else(|| fail(&format!("cannot find `{place}`")))?;
+            Ok(Hook {
+                home: home.into(),
+                along,
+            })
+        };
+        Ok([spot(&places[0])?, spot(&places[1])?])
+    };
+    let [thin, thick] = Web::THICKNESS;
+    Ok(Web {
+        name: name.into(),
+        sides: [side("from")?, side("to")?],
+        thickness: number("thickness", 0.003)?.clamp(thin, thick),
+        hollow: number("hollow", 0.0)?.clamp(0.0, 1.0),
+    })
+}
+
+/// The bone that a place such as `arm.points[0.3]` is on, and how far along it that is.
+fn spot(place: &str, armature: &Armature, lengths: &Lengths<'_>) -> Option<(String, f32)> {
+    let is_there = |joint: &str| armature.find(joint).is_some();
+    let seat = Seat::find(place, lengths)?.beside_muscle(is_there);
+    let bone = seat.next.unwrap_or((seat.joint, 1.0));
+    Some(bone).filter(|(home, _)| is_there(home))
+}
+
 /// Finds the bone that a property refers to a place on, and how far along it that is.
 fn seat(
     properties: &Properties<'_>,
@@ -320,10 +392,7 @@ fn seat(
     let Some(Value::Path(place)) = properties.get(property) else {
         return Err(format!("needs the name of a part for `{property}`"));
     };
-    let is_there = |joint: &str| armature.find(joint).is_some();
-    let seat = Seat::find(place, lengths).map(|seat| seat.beside_muscle(is_there));
-    let bone = seat.map(|seat| seat.next.unwrap_or((seat.joint, 1.0)));
-    let found = bone.filter(|(home, _)| is_there(home));
+    let found = spot(place, armature, lengths);
     let what = if property == "parent" {
         "parent"
     } else {
@@ -445,6 +514,11 @@ fn plate(
     let sharp = sharp.ok_or_else(|| fail("needs its sharp corners written like `[0, 2]`"))?;
     let holes = indexes("holes");
     let holes = holes.ok_or_else(|| fail("needs its holes written like `[5, 9]`"))?;
+    let lift = match properties.get("lift") {
+        None => Some(Vec3::ZERO),
+        Some(value) => position(value),
+    };
+    let lift = lift.ok_or_else(|| fail("needs its `lift` written like `(0, 0.2, 0)`"))?;
     let stretches = number("stretch", 0.0)? > 0.5;
     let [_, bare] = Plate::DEPTHS;
     let mut plate = Plate {
@@ -455,6 +529,7 @@ fn plate(
         sharp,
         holes,
         dome: number("dome", 0.0)?.clamp(-1.0, 1.0),
+        lift,
         is_rod,
         thickness: number("thickness", 0.008)?.max(MIN_RADIUS as f32),
         depth: number("depth", bare)?,

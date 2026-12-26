@@ -24,7 +24,9 @@
 //!   for points on its round caps. A point that several bones hold gives the share
 //!   of each. A gouge in a plate has the plate's name there and is measured from
 //!   the plate's middle.
-//! - `clay`, `crease`, `smooth` and `move` are strokes of sculpting, written like a scar.
+//! - `clay`, `crease`, `smooth`, `move`, `folds` and `wound` are strokes of sculpting,
+//!   written like a scar. A `wound` is what the Scar tool leaves in skin, and `scar` is
+//!   the older kind, and a gouge in a plate.
 //!   The strength of the brush comes after its width, and is negative if it dug.
 //! - `lift` goes on with the same stroke elsewhere, where the brush left the flesh.
 //! - `bone` and `spline` tell where the points of a limb were, as its `points` in the
@@ -308,7 +310,14 @@ struct Contents {
 /// A scar that is still being read, and its points.
 type Stretch = (Scar, Vec<Vec<Anchor>>);
 
-const BRUSHES: [Brush; 4] = [Brush::Clay, Brush::Crease, Brush::Smooth, Brush::Move];
+const BRUSHES: [Brush; 6] = [
+    Brush::Clay,
+    Brush::Crease,
+    Brush::Smooth,
+    Brush::Move,
+    Brush::Folds,
+    Brush::Scar,
+];
 
 fn word_for(brush: Brush) -> &'static str {
     match brush {
@@ -316,6 +325,8 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Crease => "crease",
         Brush::Smooth => "smooth",
         Brush::Move => "move",
+        Brush::Folds => "folds",
+        Brush::Scar => "wound",
     }
 }
 
@@ -378,7 +389,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             };
             strokes.last_mut()?.push((scar, Vec::new()));
         }
-        "clay" | "crease" | "smooth" | "move" => {
+        "clay" | "crease" | "smooth" | "move" | "folds" | "wound" => {
             let brush = BRUSHES.into_iter().find(|brush| word_for(*brush) == word)?;
             let (width, strength) = rest.split_once(' ')?;
             let width = read_number(width).filter(|width| *width > 0.0)?;

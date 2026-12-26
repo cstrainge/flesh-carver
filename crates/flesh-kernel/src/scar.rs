@@ -114,7 +114,7 @@ impl Scar {
         };
         // Flesh that only touches comes apart again, and would tear the scar in half.
         let is_whole = |last: &[Anchor]| match (holder(last), holder(&anchors)) {
-            (Some(a), Some(b)) => flesh.is_whole(&a, &b, p),
+            (Some(a), Some(b)) => flesh.is_whole(&a, &b, p) || flesh.web_at(p).is_some(),
             _ => true,
         };
         let fits = last.is_none_or(|last| plate(last) == plate(&anchors) && is_whole(last));
@@ -207,6 +207,20 @@ impl Scar {
 
 /// Which bones hold a point near the body, and where.
 pub(crate) fn bind(flesh: &Field, p: Vec3) -> Vec<Anchor> {
+    // The skin between two bones goes along with both, most with the nearer one.
+    if let Some(web) = flesh.web_at(p) {
+        let [u, _] = web.panel.coords(p);
+        let bones = web.bones.iter().zip([1.0 - u, u]);
+        let anchors = bones.map(|(bone, weight)| {
+            let part = &flesh.parts()[*bone];
+            Anchor {
+                bone: part.name.clone(),
+                coords: part.posed.coords(p),
+                weight,
+            }
+        });
+        return anchors.collect();
+    }
     let strongest = |weights: &[(&Part, f32)]| {
         let (part, _) = weights
             .iter()

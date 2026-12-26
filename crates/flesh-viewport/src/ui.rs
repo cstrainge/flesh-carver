@@ -11,7 +11,7 @@ use egui::{
 };
 use flesh_creature::Clay;
 use flesh_kernel::Brush;
-use flesh_viewport::{Brushes, Dial, Grip, Icon, Studio, Tool};
+use flesh_viewport::{Brushes, Dial, FanKind, Grip, Icon, Studio, Tool};
 
 use crate::shelf;
 
@@ -114,10 +114,18 @@ pub struct Desk<'a> {
     pub fattens_spot: bool,
     /// Whether what is selected could be on the other side too, but is not.
     pub can_copy: bool,
+    /// Whether what is selected can be repeated in a row.
+    pub can_row: bool,
+    /// Whether the next drag pulls out a row.
+    pub pulls_row: bool,
+    /// Whether the dials are for the last row.
+    pub tunes_row: bool,
     pub limb_follows: bool,
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
     pub brush: f32,
+    /// What the next fan is.
+    pub fan: FanKind,
     pub brushes: Brushes,
     /// The brush on the skin: where, and how wide it is.
     pub ring: Option<([f32; 2], f32)>,
@@ -178,6 +186,7 @@ pub enum Action {
     Browse,
     Save,
     SaveAs,
+    Export,
     /// Goes on without saving.
     Discard,
     /// Stays with the creature after all.
@@ -190,6 +199,8 @@ pub enum Action {
     CopyAcross,
     /// Makes one plate of the two that are selected.
     Join,
+    /// Lets the next drag repeat what is selected, or not.
+    Row(bool),
     ResetView,
     Play,
     Relax,
@@ -202,6 +213,7 @@ pub enum Action {
     Sculpt(Brushes),
     DrawRibs(bool),
     StretchSkin(bool),
+    Fan(FanKind),
     Dial(usize, f32),
     Slider(String, f32),
 }
@@ -585,6 +597,13 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     press(save, format!("{command}+S"), Action::Save);
                     let more = format!("Carry on under another name (Shift+{command}+S)");
                     press(Button::new("Save as"), more, Action::SaveAs);
+                    if ui
+                        .button("Export")
+                        .on_hover_text("Quads and bones for Blender and game engines")
+                        .clicked()
+                    {
+                        actions.push(Action::Export);
+                    }
                     ui.label(RichText::new(desk.name).strong());
                     let (text, color, more) = match desk.saved {
                         Saved::Yes => ("saved", DIM, "Everything is on disk"),
@@ -705,7 +724,7 @@ fn mirror_switch(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
 }
 
 fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 42.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 40.0), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::RadioButton, true, is_picked, label)
     });
@@ -818,7 +837,17 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 actions,
             );
         }
+        Tool::Select if desk.pulls_row => {
+            row_button(ui, desk, actions);
+            let hint = "Now drag over the body. Go back to make it shorter.";
+            ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Select if desk.tunes_row => {
+            let hint = format!("A row of {}. Drag one and they all go.", desk.marks.len());
+            ui.label(RichText::new(hint).color(DIM));
+        }
         Tool::Select if !desk.dials.is_empty() => {
+            row_button(ui, desk, actions);
             let hint = "Double-click a plate for a hole, or a dot for a sharp corner.";
             ui.label(RichText::new(hint).color(DIM));
             skin_choice(ui, desk, actions);
@@ -861,6 +890,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     ui.label(RichText::new(hint).color(DIM));
                 }
             }
+            row_button(ui, desk, actions);
             copy_button(ui, desk, actions);
             if desk.starts_limb {
                 let hint = "Drag it and the whole limb slides over the body.";
@@ -881,6 +911,15 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         Tool::Shape => {
             let hint = "Only the place you pull changes. Try a broad chest and a narrow waist.";
             ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Fan => {
+            for kind in FanKind::ALL {
+                let choice = ui.selectable_label(desk.fan == kind, kind.label());
+                let more = "What your next drag pulls out. Click one on the creature to tune that.";
+                if choice.on_hover_text(more).clicked() {
+                    actions.push(Action::Fan(kind));
+                }
+            }
         }
         Tool::Muscle => {
             let hint = "A click puts on a muscle of a middling size.";
@@ -967,6 +1006,9 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     Brush::Crease => ("Crease", "Cuts a sharp line. Alt raises a ridge."),
                     Brush::Smooth => ("Smooth", "Melts sculpting away."),
                     Brush::Move => ("Move", "Grabs a lump and pulls it along."),
+                    Brush::Folds => ("Folds", "Wrinkles the skin, most of all at the joints."),
+                    // It is a tool of its own.
+                    Brush::Scar => continue,
                 };
                 let choice = ui.selectable_label(brushes.picked == brush, label);
                 if choice.on_hover_text(more).clicked() {
@@ -1005,6 +1047,18 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 ui.label(RichText::new(hint).color(DIM));
             }
         }
+    }
+}
+
+fn row_button(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    if !desk.can_row {
+        return;
+    }
+    let button = ui
+        .add(Button::new("Row").selected(desk.pulls_row))
+        .on_hover_text("Repeat it along a line that you drag: armor, ribs, spines or teeth");
+    if button.clicked() {
+        actions.push(Action::Row(!desk.pulls_row));
     }
 }
 
