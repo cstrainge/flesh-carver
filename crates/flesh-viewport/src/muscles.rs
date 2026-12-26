@@ -184,10 +184,15 @@ impl Studio {
     fn with_muscle(&mut self, flexing: &Flexing, size: f32) -> Option<Body> {
         match &flexing.on {
             Place::Point(joint) => {
+                let twin = self.other(joint);
                 let document = self.document.as_mut()?;
-                document
-                    .set_muscle(joint, size)
-                    .then(|| Body::of(document.build()))?
+                if !document.set_muscle(joint, size) {
+                    return None;
+                }
+                if let Some(twin) = twin {
+                    document.also(|document| document.set_muscle(&twin, size));
+                }
+                Body::of(document.build())
             }
             Place::Belly(belly, radius) => {
                 let mut body = flexing.before.clone();
@@ -208,9 +213,11 @@ impl Studio {
             Place::Point(joint) => joint,
             Place::Belly(..) => return,
         };
+        let twin = self.other(end);
+        let is_end = |bone: &str| bone == end || twin.as_deref() == Some(bone);
         for scar in self.strokes.iter_mut().flatten() {
             let mut anchors = scar.points().iter().flatten();
-            if anchors.all(|anchor| is_there(&anchor.bone) && *anchor.bone != **end) {
+            if anchors.all(|anchor| is_there(&anchor.bone) && !is_end(&anchor.bone)) {
                 continue;
             }
             let strand = scar.strand(&flexing.flesh);

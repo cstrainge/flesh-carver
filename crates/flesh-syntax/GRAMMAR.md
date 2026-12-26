@@ -245,3 +245,10 @@ on a beat, the first number of `when` is how full the beat is, and not an angle.
 
 What a string was shown is for plates on the right side of the body. On the left it is
 mirrored.
+
+## Two sides
+
+A part whose name ends in `_left` belongs with the one of the same name that ends in
+`_right`. While the viewport's mirror is on, it changes both together. Nothing else ties
+them, so a file can make them as different as it likes. Left is where x is lower, which is
+on the left of a creature seen from the front. A part in the middle needs no such name.

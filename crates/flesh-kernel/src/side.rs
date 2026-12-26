@@ -1,0 +1,205 @@
+//! The two sides of a creature.
+//!
+//! What is on both sides is two parts, `arm_left` and `arm_right`, that only their
+//! names pair up. Left is where x is below the root's. A part without a side in its
+//! name is its own twin if it is in the middle, and has none anywhere else.
+
+use std::sync::Arc;
+
+use glam::{Quat, Vec3};
+
+use crate::{Armature, JointId, Lesson, Plate, Scar, Tie, scar::Anchor};
+
+/// How far off the middle a joint or a plate can be and still count as there, relative
+/// to its size.
+const OFF_JOINT: f32 = 0.1;
+const OFF_PLATE: f32 = 0.25;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    /// The side that the name of a part, joint or bone tells.
+    pub fn of(name: &str) -> Option<Self> {
+        let part = name.split('.').next()?;
+        let sides = [Self::Left, Self::Right].into_iter();
+        let mut sides = sides.filter(|side| part.len() > side.ending().len());
+        sides.find(|side| part.ends_with(side.ending()))
+    }
+
+    pub fn ending(self) -> &'static str {
+        match self {
+            Self::Left => "_left",
+            Self::Right => "_right",
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
+/// What a part, joint or bone is called on the other side. `None` if its name has no
+/// side.
+pub fn twin_name(name: &str) -> Option<String> {
+    let side = Side::of(name)?;
+    let part = name.split('.').next()?;
+    let stem = part.strip_suffix(side.ending())?;
+    let rest = &name[part.len()..];
+    Some(format!("{stem}{}{rest}", side.other().ending()))
+}
+
+/// A direction or an offset, as seen in a mirror that stands in the middle.
+pub fn mirrored(v: Vec3) -> Vec3 {
+    v * Vec3::new(-1.0, 1.0, 1.0)
+}
+
+/// An axis to turn about, as seen in that mirror.
+fn mirrored_axis(axis: Vec3) -> Vec3 {
+    -mirrored(axis)
+}
+
+/// A turn, as seen in that mirror.
+pub fn mirrored_turn(turn: Quat) -> Quat {
+    let axis = mirrored_axis(turn.xyz());
+    Quat::from_xyzw(axis.x, axis.y, axis.z, turn.w)
+}
+
+impl Armature {
+    /// Where the middle is that divides the sides, as an x at rest.
+    pub fn middle(&self) -> f32 {
+        self.joint_at_rest(Self::ROOT).position.x
+    }
+
+    /// Whether a joint and all before it are in the middle.
+    pub fn is_in_middle(&self, joint: JointId) -> bool {
+        let mut at = Some(joint);
+        while let Some(joint) = at {
+            let place = self.joint_at_rest(joint);
+            let off = (place.position.x - self.middle()).abs();
+            if Side::of(self.name(joint)).is_some() || off > OFF_JOINT * place.radius {
+                return false;
+            }
+            at = self.parent_of(joint);
+        }
+        true
+    }
+
+    /// The name of the joint, plate or beat on the other side that belongs with this
+    /// one. That is the thing itself if it is in the middle. `None` if there is none.
+    pub fn twin(&self, name: &str) -> Option<Arc<str>> {
+        let plate = |name: &str| self.plates().iter().find(|plate| *plate.name == *name);
+        if let Some(twin) = twin_name(name) {
+            let is_there = self.find(&twin).is_some() || plate(&twin).is_some();
+            return is_there.then(|| twin.into());
+        }
+        let is_in_middle = match (plate(name), self.find(name)) {
+            (Some(plate), _) => self
+                .find(&plate.home)
+                .is_some_and(|home| self.is_in_middle(home) && plate.is_centered()),
+            (None, Some(joint)) => self.is_in_middle(joint),
+            (None, None) => self.beats().iter().any(|beat| *beat.name == *name),
+        };
+        is_in_middle.then(|| name.into())
+    }
+
+    /// The same string for the other side. `None` if that is this one, or if nothing on
+    /// that side belongs with its ends.
+    ///
+    /// One that listens to a beat has none either. Its plates' twins go on it instead,
+    /// see [`both_sides`](Self::both_sides).
+    pub fn twin_tie(&self, tie: &Tie) -> Option<Tie> {
+        let from = self.twin(&tie.from)?;
+        if self.beats().iter().any(|beat| beat.name == from) {
+            return None;
+        }
+        let twins = tie.to.iter().filter_map(|to| self.twin(to));
+        // A plate cannot be tied to the same thing twice.
+        let to: Vec<_> = twins
+            .filter(|to| from != tie.from || !tie.to.contains(to))
+            .collect();
+        // The turn of a joint is told as it is. All else is told for the right side.
+        let is_joint = self.find(&from).is_some();
+        let lesson = tie.lesson.map(|lesson| Lesson {
+            when: if is_joint {
+                mirrored_axis(lesson.when)
+            } else {
+                lesson.when
+            },
+            ..lesson
+        });
+        (!to.is_empty()).then(|| Tie {
+            name: twin_name(&tie.name).map_or_else(|| tie.name.clone(), Into::into),
+            from,
+            to,
+            lesson,
+            ..tie.clone()
+        })
+    }
+
+    /// Plates, with those of their twins that are not among them at the end.
+    pub fn both_sides(&self, plates: &[Arc<str>]) -> Vec<Arc<str>> {
+        let twins = plates.iter().filter_map(|plate| self.twin(plate));
+        let twins = twins.filter(|twin| !plates.contains(twin));
+        plates.iter().cloned().chain(twins).collect()
+    }
+}
+
+impl Plate {
+    /// Whether it is as much on one side of its bone as on the other.
+    fn is_centered(&self) -> bool {
+        let sides = self.outline.iter().map(|corner| corner.x);
+        let [low, high] = sides.fold([f32::INFINITY, f32::NEG_INFINITY], |[low, high], x| {
+            [low.min(x), high.max(x)]
+        });
+        // Something thin right on the line has no width to speak of.
+        let size = (high - low).max(self.thickness);
+        (low + high).abs() * 0.5 <= OFF_PLATE * size
+    }
+
+    /// The same plate on the other side of `body`. `None` if it is in the middle, or if
+    /// the bone that it is on has no twin. Name it before use.
+    pub fn twin(&self, body: &Armature) -> Option<Self> {
+        let home = body.twin(&self.home)?;
+        if home == self.home && self.is_centered() {
+            return None;
+        }
+        Some(Self {
+            home,
+            outline: self
+                .outline
+                .iter()
+                .map(|corner| mirrored(*corner))
+                .collect(),
+            ..self.clone()
+        })
+    }
+}
+
+impl Scar {
+    /// The same scar on the other side of `body`. Points on parts that have no twin are
+    /// left out. `None` if that leaves nothing to see.
+    pub fn twin(&self, body: &Armature) -> Option<Self> {
+        let points = self.points().iter().filter_map(|anchors| {
+            let twins = anchors.iter().filter_map(|anchor| {
+                let mut twin = Anchor {
+                    bone: body.twin(&anchor.bone)?,
+                    ..anchor.clone()
+                };
+                twin.coords.direction = mirrored(twin.coords.direction);
+                Some(twin)
+            });
+            let twins: Vec<_> = twins.collect();
+            let weight: f32 = twins.iter().map(|anchor| anchor.weight).sum();
+            (weight > 0.5).then_some(twins)
+        });
+        let twin = Self::from_points(self.width(), points.collect());
+        twin.is_visible().then_some(twin)
+    }
+}

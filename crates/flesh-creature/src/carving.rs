@@ -4,6 +4,7 @@
 //! lines and nothing else:
 //!
 //! ```text
+//! mirror on
 //! bone limb (0, 0, 0) (0, 0.4, 0) (0.1, 0.7, 0)
 //! turn limb.1 (0, 0, -35.5)
 //! scar 0.0065
@@ -13,6 +14,8 @@
 //!   limb.2 0.2 88.1 0
 //! ```
 //!
+//! - `mirror on` is there while what is done on one side of the creature happens on the
+//!   other too.
 //! - `turn` is a joint and how far it is turned from rest: an axis, as long as the
 //!   angle in degrees.
 //! - `scar` starts a stroke and gives its width. Each line under it is a point: a
@@ -44,6 +47,8 @@ const HEADER: &str = "// Scars and pose. FleshCarver keeps this file up to date.
 /// What was done to a creature on top of shaping it.
 #[derive(Clone, Debug, Default)]
 pub struct Carving {
+    /// Whether what is done on one side happens on the other too.
+    pub mirror: bool,
     /// How joints are turned from rest, by name, starting from the root.
     pub turns: Vec<(String, Quat)>,
     /// One entry per stroke, with a scar for each stretch between lifts.
@@ -124,8 +129,13 @@ impl CarveFile {
         Ok(Self {
             path,
             saved,
-            opened: Carving { turns, strokes },
+            opened: Carving {
+                mirror: carving.mirror,
+                turns,
+                strokes,
+            },
             lost: Carving {
+                mirror: false,
                 turns: lost_turns,
                 strokes: lost_strokes,
             },
@@ -174,6 +184,9 @@ impl CarveFile {
         limbs.retain(|name, _| used.contains(&**name));
 
         let mut text = HEADER.to_owned();
+        if carving.mirror {
+            text += "mirror on\n";
+        }
         for (name, limb) in &limbs {
             text += &format!("{} {name}", limb.kind);
             for point in &limb.points {
@@ -334,6 +347,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             }
             strokes.last_mut()?.push((width, Vec::new()));
         }
+        "mirror" if rest == "on" => contents.carving.mirror = true,
         "turn" => {
             let (joint, turn) = rest.split_once(' ')?;
             let [turn] = read_tuples(turn)?[..] else {

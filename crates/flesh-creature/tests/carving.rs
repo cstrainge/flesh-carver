@@ -1,7 +1,7 @@
 //! Scars and poses have to find their bones again, whatever happened to the
 //! creature's file in the meantime.
 
-use flesh_creature::{Carving, Document, SaveError, Shoot};
+use flesh_creature::{Called, Carving, Document, SaveError, Shoot};
 use flesh_kernel::{Field, Pose, Quat, Scar, Vec3};
 use std::fs;
 use std::path::PathBuf;
@@ -79,6 +79,7 @@ fn scarred(folder: &str, kind: &str) -> PathBuf {
     let flesh = posed(&document, &[]);
     let front = Vec3::Z * 0.12;
     let carving = Carving {
+        mirror: false,
         turns: vec![("spine.2".into(), Quat::from_rotation_z(0.6))],
         strokes: vec![
             paint(
@@ -224,6 +225,7 @@ fn a_new_limb_does_not_take_the_scars_of_one_that_is_gone() {
         tip: Vec3::new(-0.4, 0.4, 0.0),
         radii: [0.05, 0.04],
         softness: 0.03,
+        called: Called::Alone,
     });
     assert_eq!(grown.as_deref(), Some("limb2.1"));
 }
