@@ -21,6 +21,7 @@ mod joints;
 mod limbs;
 mod mirror;
 mod plates;
+mod rows;
 mod sculpt;
 mod select;
 mod straps;
@@ -32,6 +33,7 @@ use joint_gizmo::JointGrab;
 use limbs::LimbGrab;
 use mirror::{held_in_middle, stretch_twin};
 use plates::PlateGrab;
+use rows::Row;
 pub use sculpt::Brushes;
 use sculpt::Sculpting;
 use select::SelectGrab;
@@ -191,6 +193,9 @@ pub struct Studio {
     select_grab: Option<SelectGrab>,
     joint_grab: Option<JointGrab>,
     limb_grab: Option<LimbGrab>,
+    row: Option<Row>,
+    /// Whether the next drag with Select pulls out a row.
+    pulls_row: bool,
     /// The parts that are selected together, if there are several.
     group: Vec<Part>,
     group_grab: Option<GroupGrab>,
@@ -256,6 +261,8 @@ impl Studio {
             select_grab: None,
             joint_grab: None,
             limb_grab: None,
+            row: None,
+            pulls_row: false,
             group: Vec::new(),
             group_grab: None,
             sketch: None,

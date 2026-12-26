@@ -114,6 +114,12 @@ pub struct Desk<'a> {
     pub fattens_spot: bool,
     /// Whether what is selected could be on the other side too, but is not.
     pub can_copy: bool,
+    /// Whether what is selected can be repeated in a row.
+    pub can_row: bool,
+    /// Whether the next drag pulls out a row.
+    pub pulls_row: bool,
+    /// Whether the dials are for the last row.
+    pub tunes_row: bool,
     pub limb_follows: bool,
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
@@ -190,6 +196,8 @@ pub enum Action {
     CopyAcross,
     /// Makes one plate of the two that are selected.
     Join,
+    /// Lets the next drag repeat what is selected, or not.
+    Row(bool),
     ResetView,
     Play,
     Relax,
@@ -814,7 +822,17 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 actions,
             );
         }
+        Tool::Select if desk.pulls_row => {
+            row_button(ui, desk, actions);
+            let hint = "Now drag over the body. Go back to make it shorter.";
+            ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Select if desk.tunes_row => {
+            let hint = format!("A row of {}. Drag one and they all go.", desk.marks.len());
+            ui.label(RichText::new(hint).color(DIM));
+        }
         Tool::Select if !desk.dials.is_empty() => {
+            row_button(ui, desk, actions);
             let hint = "Double-click a plate for a hole, or a dot for a sharp corner.";
             ui.label(RichText::new(hint).color(DIM));
             skin_choice(ui, desk, actions);
@@ -857,6 +875,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     ui.label(RichText::new(hint).color(DIM));
                 }
             }
+            row_button(ui, desk, actions);
             copy_button(ui, desk, actions);
             if desk.starts_limb {
                 let hint = "Drag it and the whole limb slides over the body.";
@@ -1001,6 +1020,18 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 ui.label(RichText::new(hint).color(DIM));
             }
         }
+    }
+}
+
+fn row_button(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    if !desk.can_row {
+        return;
+    }
+    let button = ui
+        .add(Button::new("Row").selected(desk.pulls_row))
+        .on_hover_text("Repeat it along a line that you drag: armor, ribs, spines or teeth");
+    if button.clicked() {
+        actions.push(Action::Row(!desk.pulls_row));
     }
 }
 

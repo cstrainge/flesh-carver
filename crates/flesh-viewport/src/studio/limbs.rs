@@ -147,7 +147,7 @@ impl Studio {
     }
 
     /// Where a limb comes out of the rest of the body, on the resting skin.
-    fn way_out(&self, handle: usize, skin: &Field) -> Vec3 {
+    pub(super) fn way_out(&self, handle: usize, skin: &Field) -> Vec3 {
         let name = self.handle_name(handle);
         let limb = name.strip_suffix(".0").unwrap_or(name);
         let points = (0..).map_while(|i| {
@@ -345,7 +345,7 @@ fn turned_pose(grab: &LimbGrab, armature: &Armature, twin: Option<&str>) -> Pose
 }
 
 /// The bone that a place on the skin belongs to, and how far along it is.
-fn seat(body: &Armature, skin: &Field, at: Vec3) -> Option<(Arc<str>, f32)> {
+pub(super) fn seat(body: &Armature, skin: &Field, at: Vec3) -> Option<(Arc<str>, f32)> {
     let home = skin.bone_at_rest(at);
     let bone = skin.part(&home);
     let along = bone.map_or(0.0, |bone| bone.rest.coords(at).t.clamp(0.0, 1.0));

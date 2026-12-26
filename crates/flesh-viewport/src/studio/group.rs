@@ -236,6 +236,7 @@ impl Studio {
                         home: laid.home,
                         along: laid.along,
                         outline: laid.outline,
+                        lift: laid.lift,
                         ..old.clone()
                     });
                 }

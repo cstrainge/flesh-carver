@@ -6,7 +6,7 @@ use std::{
 
 use glam::{Quat, Vec3};
 
-use crate::{Armature, Field, Plate, capsule::square_front};
+use crate::{Armature, Field, Plate, Spot, capsule::square_front};
 
 /// Steps from the middle of a plate to a corner.
 const STEPS: usize = 8;
@@ -37,6 +37,8 @@ pub struct Pattern {
     middle: Vec3,
     /// From the pattern's frame to the world. There, z is out of the body.
     frame: Quat,
+    /// The plate's lift in that frame.
+    lift: Vec3,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -57,6 +59,7 @@ impl Pattern {
         let mut pattern = Self {
             middle: seat.outside(bed.middle),
             frame: (seat.turn * bed.frame).normalize(),
+            lift: bed.frame.inverse() * plate.lift,
             corners: Vec::new(),
             holes: plate.holes.clone(),
             plate: plate.clone(),
@@ -125,6 +128,30 @@ impl Pattern {
     /// Turns it on the spot, counterclockwise as seen from outside.
     pub fn turn(&mut self, angle: f32) {
         self.frame = (self.frame * Quat::from_rotation_z(angle)).normalize();
+    }
+
+    /// How long it is in a direction of the world, edge to edge.
+    pub fn extent(&self, way: Vec3) -> f32 {
+        let way = (self.frame.inverse() * way)
+            .with_z(0.0)
+            .normalize_or(Vec3::Y);
+        let along = self.corners.iter().map(|corner| corner.way.dot(way));
+        let [low, high] = along.fold([f32::INFINITY, f32::NEG_INFINITY], |[low, high], x| {
+            [low.min(x), high.max(x)]
+        });
+        high - low + 2.0 * self.plate.thickness
+    }
+
+    /// The same plate at another place of a [`Row`](crate::Row). `first` is the place of
+    /// this one. `lift` is how steep its far edge stands up.
+    pub fn repeated(&self, first: &Spot, spot: &Spot, lift: f32) -> Self {
+        let mut pattern = self.clone();
+        pattern.middle = spot.at;
+        pattern.frame = (spot.turn * first.turn.inverse() * self.frame).normalize();
+        pattern.scale(spot.size);
+        pattern.plate.thickness *= spot.size;
+        pattern.lift = pattern.frame.inverse() * (spot.turn * Vec3::Y * lift);
+        pattern
     }
 
     /// Makes the outline bigger or smaller. The thickness stays.
@@ -421,6 +448,7 @@ impl Pattern {
                 .filter(|i| self.corners[*i].is_sharp)
                 .collect(),
             holes: self.holes.clone(),
+            lift: seat.turn.inverse() * (self.frame * self.lift),
             ..self.plate.clone()
         })
     }
