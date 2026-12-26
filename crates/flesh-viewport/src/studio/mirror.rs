@@ -1310,6 +1310,46 @@ mod tests {
     }
 
     #[test]
+    fn wings_lie_on_the_back_where_they_are_pulled() {
+        let folder = std::env::temp_dir().join(format!("flesh-wings-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("beast.flesh");
+        let document = Document::create_from(&path, flesh_creature::Clay::Torso).unwrap();
+        let mut studio = Studio::open(document).unwrap();
+        studio.set_mirror(true);
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        (camera.yaw, camera.pitch) = (std::f32::consts::PI, 0.0);
+        let (middle, radius) = studio.flesh().bounding_sphere();
+        let place = middle + Vec3::new(0.12 * radius, 0.2 * radius, 0.0);
+        let from = camera.locate(place - Vec3::Z * radius);
+        let ray = camera.ray(from[0], from[1]);
+        let skin = studio.flesh().raycast(camera.eye(), ray).unwrap();
+        studio.set_fan_kind(FanKind::Wing);
+        let side = (camera.locate(Vec3::X)[0] - camera.locate(Vec3::ZERO)[0]).signum();
+        pull_fan(&mut studio, &camera, from, [0.25 * side, 0.1]);
+        let made = studio.fans.last().unwrap().clone();
+        assert!(matches!(made.halves, Halves::Twins(_)), "{:?}", made.halves);
+        for ray in &made.names.rays {
+            // Not through the body, and not off it either.
+            let tip = at(&studio, &format!("{ray}.2"));
+            assert!((tip.z - skin.z).abs() < 0.1 * radius, "{tip} and {skin}");
+        }
+        assert_even(&studio);
+
+        // The outer bones get shorter, and the middle ones stay.
+        let length = |studio: &Studio, ray: usize| {
+            let ray = &studio.fans.last().unwrap().names.rays[ray];
+            at(studio, &format!("{ray}.0")).distance(at(studio, &format!("{ray}.2")))
+        };
+        let before = [0, 1].map(|ray| length(&studio, ray));
+        turn_dial(&mut studio, 7, 0.6);
+        let after = [0, 1].map(|ray| length(&studio, ray));
+        assert!(after[0] < 0.6 * before[0] && after[1] > 0.9 * before[1]);
+        assert_even(&studio);
+        clean_up(path);
+    }
+
+    #[test]
     fn a_click_on_a_fan_changes_nothing() {
         let (mut studio, camera, path) = ball("fan-click");
         let side = camera.locate(Vec3::X * 0.09);

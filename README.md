@@ -63,7 +63,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
   the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.
   Then pull a finger aside to make it a thumb, or pull the skin out toward the tips. The
-  sliders change the last one, or the one you click. After that its bones are limbs like any
+  sliders change the last one, or the one you click. Wings and fins lie on the skin where you
+  grab it. After that its bones are limbs like any
   others.
   *Head* pulls a head out of a neck, with its nose at the pointer. It is one skin,
   measured on the skull of a deer, and every head starts from that so far. Pull the snout
