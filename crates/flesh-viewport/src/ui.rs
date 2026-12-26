@@ -9,6 +9,7 @@ use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Id,
     Layout, Margin, Order, Pos2, RichText, Sense, Slider, Stroke, Ui, Vec2, pos2, vec2,
 };
+use flesh_creature::Clay;
 use flesh_viewport::{Dial, Grip, Icon, Studio, Tool};
 
 use crate::shelf;
@@ -151,7 +152,7 @@ pub enum Action {
     /// Lists the creatures to choose from.
     Choose,
     GoBack,
-    New,
+    New(Clay),
     Demo,
     Open(PathBuf),
     Browse,
@@ -550,7 +551,10 @@ fn tool_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     let card = tool.card();
                     let button = tool_button(ui, card.label, &card.icon, tool == desk.tool);
                     if button
-                        .on_hover_text(format!("{} ({})", card.hint, (i + 1) % 10))
+                        .on_hover_text(match i {
+                            0..10 => format!("{} ({})", card.hint, (i + 1) % 10),
+                            _ => card.hint.to_owned(),
+                        })
                         .clicked()
                     {
                         actions.push(Action::Pick(tool));
@@ -742,6 +746,10 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     actions.push(Action::LimbFollows(follows));
                 }
             }
+        }
+        Tool::Shape => {
+            let hint = "Only the place you pull changes. Try a broad chest and a narrow waist.";
+            ui.label(RichText::new(hint).color(DIM));
         }
         Tool::Muscle => {
             let hint = "A click puts on a muscle of a middling size.";
@@ -961,7 +969,10 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
             ui.add_sized([ui.available_width(), 44.0], button).clicked()
         };
         if wide(ui, RichText::new("New monster").size(18.0), OXBLOOD) {
-            actions.push(Action::New);
+            actions.push(Action::New(Clay::Torso));
+        }
+        if wide(ui, RichText::new("Start from a ball of clay"), RAISED) {
+            actions.push(Action::New(Clay::Ball));
         }
         if !choices.is_empty() {
             ui.add_space(6.0);

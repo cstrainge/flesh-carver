@@ -6,7 +6,12 @@ use flesh_kernel::{
     ScarRelief, Side, Strand, Sway, Vec3, mirrored,
 };
 
-use crate::{Dial, OrbitCamera, Tool, fat::Kneading, muscles::Flexing};
+use crate::{
+    Dial, OrbitCamera, Tool,
+    fat::Kneading,
+    muscles::Flexing,
+    shape::{Molding, reach},
+};
 
 mod joints;
 mod mirror;
@@ -93,7 +98,7 @@ pub(crate) struct Grab {
     tool: Tool,
     /// The body and pose when it was grabbed. Every pull starts over from here, so the
     /// result depends on where the joint is and not on the way there.
-    before: Body,
+    pub(crate) before: Body,
     pose: Pose,
     /// The flesh of that body in that pose.
     flesh: Field,
@@ -152,6 +157,8 @@ pub struct Studio {
     /// The flesh in the hand, to make the creature bonier or plumper.
     pub(crate) kneading: Option<Kneading>,
     pub(crate) fattens_spot: bool,
+    /// The side of a body in the hand, to make it wider or deeper.
+    pub(crate) molding: Option<Molding>,
     /// The pose to go back to after playing.
     resting: Option<Pose>,
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
@@ -212,6 +219,7 @@ impl Studio {
             flexing: None,
             kneading: None,
             fattens_spot: false,
+            molding: None,
             resting: None,
             touch: None,
             plate_grab: None,
@@ -482,11 +490,11 @@ impl Studio {
         // It comes out level with the bone, so the limb is as long as it looks.
         let mut grab = self.hold(bud.from, Tool::Grow, from, facing);
         // A hip belongs at the side of a wide body and not in its middle.
-        let [a, b] = bone.radii();
-        let thick = a + (b - a) * t;
         if !bud.extend
             && let Some(under) = grab.under(camera.eye(), ray)
         {
+            let way = (under - from).normalize_or_zero();
+            let thick = reach(&bone, from, way);
             let aside = (under - from).clamp_length_max((thick - bud.radius).max(0.0));
             if aside.length() > 0.2 * thick {
                 bud.base = Some(from + aside);

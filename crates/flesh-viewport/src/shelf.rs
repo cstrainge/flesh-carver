@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use flesh_creature::Document;
+use flesh_creature::{Clay, Document};
 use flesh_viewport::{Studio, clawed_arm};
 
 /// A creature that is ready to work on.
@@ -32,12 +32,20 @@ impl Creature {
         }
     }
 
-    /// Opens a creature's file. One that does not exist yet starts out as a ball of
-    /// clay, and only gets there when it is saved.
+    /// Opens a creature's file. One that does not exist yet starts out as a torso, and
+    /// only gets there when it is saved.
     pub fn open(path: &Path, sliders: &[(String, f64)]) -> Result<Self, Box<dyn Error>> {
+        Self::open_or_start(path, sliders, Clay::Torso)
+    }
+
+    fn open_or_start(
+        path: &Path,
+        sliders: &[(String, f64)],
+        clay: Clay,
+    ) -> Result<Self, Box<dyn Error>> {
         let is_new = !path.exists() && path.extension() == Some(OsStr::new("flesh"));
         let mut document = if is_new {
-            Document::create(path)?
+            Document::create_from(path, clay)?
         } else {
             Document::open(path)?
         };
@@ -69,8 +77,8 @@ impl Creature {
         })
     }
 
-    /// Starts a ball of clay, with a name that is still free on the shelf.
-    pub fn start() -> Result<Self, Box<dyn Error>> {
+    /// Starts a new creature, with a name that is still free on the shelf.
+    pub fn start(clay: Clay) -> Result<Self, Box<dyn Error>> {
         let shelf = shelf();
         let path = (1..)
             .map(|i| match i {
@@ -79,7 +87,7 @@ impl Creature {
             })
             .find(|path| !path.exists() && !path.with_extension("carve").exists())
             .expect("there is always a higher number");
-        Self::open(&path, &[])
+        Self::open_or_start(&path, &[], clay)
     }
 }
 
