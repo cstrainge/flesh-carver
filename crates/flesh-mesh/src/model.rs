@@ -38,6 +38,8 @@ pub struct Model {
     pub bends: Vec<Bend>,
     /// Plates that could not be turned into a mesh, and why.
     pub notices: Vec<String>,
+    /// The creature with its mouths open, for looking at its lips.
+    pub(crate) open: Field,
 }
 
 /// A joint of the skeleton. It turns everything after it.
@@ -78,6 +80,8 @@ pub struct Shape {
     /// Where the corners of each quad are in the textures, from 0 to 1. Pieces of the same
     /// [`Kind`] share one square, and all versions of a piece share one layout.
     pub uvs: Vec<[Vec2; 4]>,
+    /// Where the points of the skin are with its mouths open, if it has any.
+    pub(crate) open: Vec<Vec3>,
 }
 
 impl Shape {
@@ -117,10 +121,13 @@ impl Model {
             let closed: Vec<Vec3> = closed.collect();
             let old = std::mem::replace(&mut shape.mesh.points, closed);
             let normals = shape.mesh.normals();
-            for (i, p) in old.into_iter().enumerate() {
-                if shape.mesh.points[i] != p {
+            for (i, p) in old.iter().enumerate() {
+                if shape.mesh.points[i] != *p {
                     shape.normals[i] = normals[i];
                 }
+            }
+            if !ajar.heads().is_empty() {
+                shape.open = old;
             }
         }
         let mut pieces = vec![Piece {
@@ -187,6 +194,7 @@ impl Model {
             joints: skeleton.joints,
             pieces,
             notices,
+            open: ajar,
         })
     }
 
@@ -218,6 +226,7 @@ fn versions(
             normals: normals.collect(),
             weights: points.map(|p| shares(*p)).collect(),
             uvs: Vec::new(),
+            open: Vec::new(),
             mesh,
         }
     };
@@ -264,7 +273,7 @@ fn lay_out(pieces: &mut [Piece], joints: &[Joint], field: &Field) {
 
 /// The first joint of the limb that each joint is in. A new limb starts where a skeleton
 /// forks, and a jaw is one of its own.
-fn limbs(joints: &[Joint]) -> Vec<usize> {
+pub(crate) fn limbs(joints: &[Joint]) -> Vec<usize> {
     let is_jaw = |i: usize| joints[i].name.ends_with("_jaw");
     let mut limbs: Vec<usize> = Vec::new();
     for (i, joint) in joints.iter().enumerate() {

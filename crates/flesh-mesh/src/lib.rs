@@ -19,8 +19,12 @@
 //! with as little stretching as it can, and `pack` puts them next to each other in a square
 //! for textures. All versions share that layout, so one set of textures fits them all.
 //!
-//! `bends` then finds what bones alone get wrong when a joint bends, and keeps it as shapes
+//! `bake` then paints them: every point of a texture is looked up on the real surface, with
+//! everything that lies under it.
+//!
+//! `bends` finds what bones alone get wrong when a joint bends, and keeps it as shapes
 //! that other tools add.
+mod bake;
 mod bends;
 mod bits;
 mod cage;
@@ -38,6 +42,7 @@ mod surface;
 mod twins;
 mod unwrap;
 
+pub use bake::{Texture, bake};
 pub use bends::Bend;
 pub use cage::{Density, Mesh, MeshError, mesh};
 pub use fbx::write_fbx;

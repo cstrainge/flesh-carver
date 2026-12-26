@@ -168,6 +168,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
                 &name,
                 creature.studio.armature(),
                 &creature.studio.resting_flesh(),
+                creature.studio.strokes(),
                 path
             )?
         );

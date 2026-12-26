@@ -911,9 +911,10 @@ impl App {
         self.say("Turning flesh into quads...");
         let (name, armature) = (self.name().to_owned(), self.studio.armature().clone());
         let flesh = self.studio.resting_flesh();
+        let scars = self.studio.strokes().to_vec();
         let events = self.dialogs.clone();
         std::thread::spawn(move || {
-            let told = crate::export::export(&name, &armature, &flesh, &path);
+            let told = crate::export::export(&name, &armature, &flesh, &scars, &path);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
             // It fails if the window is gone, and then nobody needs the answer.
             let _ = events.send_event(Picked::Exported(told));

@@ -3,7 +3,7 @@ use std::{collections::HashMap, io::Cursor, sync::Arc};
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Head, HeadMap, Joint, JointId, Mouth, Plate, Scar, Vec3,
 };
-use flesh_mesh::{Model, Surface, write_fbx, write_obj};
+use flesh_mesh::{Model, Surface, Texture, bake, write_fbx, write_obj};
 
 /// A body with two arms, one of which ends in two claws.
 fn creature() -> Armature {
@@ -397,6 +397,39 @@ fn every_quad_has_its_own_place_in_the_textures() {
 }
 
 #[test]
+fn textures_show_what_is_in_the_skin() {
+    const SIDE: usize = 256;
+    let armature = creature();
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    // A cut down the chest.
+    let mut scar = Scar::new(0.03);
+    for i in 0..12 {
+        let p = Vec3::new(0.0, 0.15 + 0.02 * i as f32, 0.3);
+        scar.push(&field, Surface::skin(&field).settle(p));
+    }
+    let bare = bake(&model, [], SIDE);
+    let cut = bake(&model, [&scar], SIDE);
+    let find = |all: &[Texture], shows: &str| -> Vec<u8> {
+        let texture = all.iter().find(|texture| texture.shows == shows).unwrap();
+        assert_eq!(texture.pixels.len(), SIDE * SIDE * texture.channels);
+        texture.pixels.clone()
+    };
+    assert_eq!(cut.len(), 8);
+    assert!(find(&bare, "scar").iter().all(|v| *v == 0));
+    assert!(find(&cut, "scar").iter().filter(|v| **v > 200).count() > 20);
+    // The body is smooth, so the bare normals point straight out nearly everywhere, and only
+    // the scar changes that.
+    let steep = |all: &[Texture]| {
+        let normals = find(all, "normal");
+        normals.chunks(3).filter(|normal| normal[2] < 235).count()
+    };
+    let (before, after) = (steep(&bare), steep(&cut));
+    assert!(before < SIDE * SIDE / 50, "{before}");
+    assert!(after > before + 20, "{before} to {after}");
+}
+
+#[test]
 fn claws_stay_sharp() {
     let model = model();
     let points = &model.pieces[0].versions[0].mesh.points;
@@ -443,6 +476,6 @@ fn files_hold_the_quads() {
     let faces = obj.lines().filter(|line| line.starts_with("f "));
     assert_eq!(faces.count(), model.sizes()[2]);
     let mut fbx = Cursor::new(Vec::new());
-    write_fbx(&model, &mut fbx).unwrap();
+    write_fbx(&model, None, &mut fbx).unwrap();
     assert!(fbx.get_ref().starts_with(b"Kaydara FBX Binary"));
 }

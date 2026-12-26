@@ -399,6 +399,15 @@ impl ScarRelief {
     /// of those in plates.
     fn relief_on(&self, p: Vec3, plates: bool) -> [f32; 2] {
         let (mut raised, mut carved) = (0.0f32, 0.0f32);
+        self.links_near(p, plates, |away, width| {
+            raised = raised.max(width * swelling(away));
+            carved = carved.max(width * wound(away));
+        });
+        [raised, carved]
+    }
+
+    /// How far each link near `p` is, relative to its width there, and that width.
+    fn links_near(&self, p: Vec3, plates: bool, mut see: impl FnMut(f32, f32)) {
         let chunks = self.chunks.iter().filter(|chunk| chunk.on_plate == plates);
         for chunk in chunks {
             if p.distance(chunk.center) >= chunk.radius {
@@ -413,12 +422,23 @@ impl ScarRelief {
                 let width = a.width + (b.width - a.width) * t;
                 let away = (from - along * t).length() / width;
                 if away < REACH {
-                    raised = raised.max(width * swelling(away));
-                    carved = carved.max(width * wound(away));
+                    see(away, width);
                 }
             }
         }
-        [raised, carved]
+    }
+}
+
+impl ScarRelief {
+    /// How much a point of the skin belongs to a scar: to its healed lips and to its open
+    /// middle, each from 0 to 1.
+    pub fn marks(&self, p: Vec3) -> [f32; 2] {
+        let mut marks = [0.0f32; 2];
+        self.links_near(p, false, |away, _| {
+            marks[0] = marks[0].max(swelling(away) / LIP);
+            marks[1] = marks[1].max(wound(away) / (LIP + DEPTH));
+        });
+        marks
     }
 }
 

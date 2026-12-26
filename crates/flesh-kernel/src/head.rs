@@ -468,6 +468,15 @@ impl PosedHead {
         (1.0 - away).clamp(0.0, 1.0) * mouth.jaw_share(self.inside(p))
     }
 
+    /// How far a point is from the hollow of the mouth, relative to the length of the head.
+    pub fn from_mouth(&self, p: Vec3) -> f32 {
+        let Some(mouth) = self.mouth else {
+            return f32::INFINITY;
+        };
+        let q = self.inside(p);
+        mouth.hollow(q, self.map.height(mouth.shut(q)))
+    }
+
     pub(crate) fn is_jaw_at_rest(&self) -> bool {
         self.mouth.is_none_or(|mouth| mouth.open == self.rest_open)
     }

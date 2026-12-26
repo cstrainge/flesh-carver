@@ -15,6 +15,7 @@ flesh-mesh = { path = "../flesh-mesh" }
 glam = "0.34"
 half = "2"
 png = "0.18"
+rayon = "1"
 pollster = "1"
 wgpu = "30"
 winit = "0.30"
