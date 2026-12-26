@@ -1,9 +1,10 @@
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Eye, Head, HeadMap, Joint, JointId, Mouth, Plate, Scar, Vec3,
+    Armature, Bone, Brush, Clay, Eye, Head, HeadMap, Hook, Joint, JointId, Mouth, Plate, Scar,
+    Vec3, Web,
 };
-use flesh_mesh::{Model, Surface, Texture, bake, write_fbx, write_obj};
+use flesh_mesh::{Density, Model, Surface, Texture, bake, write_fbx, write_obj};
 
 /// A body with two arms, one of which ends in two claws.
 fn creature() -> Armature {
@@ -581,5 +582,67 @@ fn a_kneecap_turns_halfway_and_stays_stiff() {
         let p = p.lerp(pivot + bend.turn * (*p - pivot), share(i));
         let before = rest.plate_distance(0, shape.mesh.points[i]);
         assert!((posed.plate_distance(0, p) - before).abs() < 1e-3);
+    }
+}
+
+/// A round body with a fin of three rays on both sides. `meat` is how thick the skin between
+/// those is, relative to them.
+fn finned(meat: f32) -> Armature {
+    let joint = |p, radius| Joint::new(p, radius, 0.01);
+    let mut body = Armature::new("body", joint(Vec3::ZERO, 0.15));
+    for (side, x) in [("left", 1.0), ("right", -1.0)] {
+        for (ray, turn) in [-0.5_f32, 0.0, 0.5].into_iter().enumerate() {
+            let way = Vec3::new(x * turn.cos(), turn.sin(), 0.0);
+            let mut from = Armature::ROOT;
+            for (i, far) in [0.05, 0.25, 0.4].into_iter().enumerate() {
+                let name = format!("ray{ray}_{side}.{i}");
+                from = body.grow(from, name, joint(way * far, 0.012), Bone::default());
+            }
+        }
+        let hook = |ray: usize, i: usize, along| Hook {
+            home: format!("ray{ray}_{side}.{i}").into(),
+            along,
+        };
+        let webs = [0, 1].map(|first| Web {
+            name: format!("skin{first}_{side}").into(),
+            sides: [first, first + 1].map(|ray| [hook(ray, 1, 0.0), hook(ray, 2, 0.9)]),
+            thickness: 0.012 * meat,
+            hollow: 0.2,
+        });
+        webs.into_iter().for_each(|web| body.add_web(web));
+    }
+    body
+}
+
+#[test]
+fn fins_have_straight_rows_and_palms_are_flesh() {
+    for (meat, is_skin) in [(0.2, true), (0.8, false)] {
+        let body = finned(meat);
+        let field = body.compile().unwrap();
+        let density = Density {
+            edge: 0.03,
+            cuts: 1,
+        };
+        let meshes = flesh_mesh::mesh(Surface::skin(&field), density).unwrap();
+        for mesh in &meshes {
+            let mut sides = HashMap::new();
+            for quad in &mesh.quads {
+                for k in 0..4 {
+                    *sides.entry((quad[k], quad[(k + 1) % 4])).or_insert(0) += 1;
+                }
+            }
+            for ((a, b), count) in &sides {
+                assert_eq!((*count, sides.get(&(*b, *a))), (1, Some(&1)));
+            }
+            // Each fin is two pillows of skin next to the body, or one with it.
+            let round = mesh.points.len() + mesh.quads.len() - sides.len() / 2;
+            assert_eq!(round, if is_skin { 10 } else { 2 });
+        }
+        let points = &meshes[0].points;
+        for p in points {
+            let across = Vec3::new(-p.x, p.y, p.z);
+            let has_twin = points.iter().any(|q| q.distance(across) < 1e-3);
+            assert!(has_twin, "nothing opposite {p}");
+        }
     }
 }

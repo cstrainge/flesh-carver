@@ -14,6 +14,7 @@ use crate::{
     sheet::sheet,
     twins::{Meets, Place, Sides},
     unwrap::Flat,
+    webs,
 };
 
 /// Quads, counterclockwise from outside.
@@ -32,6 +33,20 @@ pub struct Mesh {
     pub(crate) middle: f32,
     /// Where every quad lies when it is laid flat, if that is known from how it was made.
     pub(crate) flats: Vec<Flat>,
+    /// Points on the rims of thin skin, in order. Light falls on its two sides separately.
+    pub(crate) rims: Vec<u32>,
+    /// Points of thin skin, which move with the limbs on either side of it.
+    pub(crate) hung: Vec<Hung>,
+}
+
+/// A point of thin skin between two limbs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hung {
+    pub point: u32,
+    /// Places in the limbs at the same height.
+    pub between: [Vec3; 2],
+    /// How far it is from the first to the second, from 0 to 1.
+    pub across: f32,
 }
 
 /// Why there are no quads yet.
@@ -110,6 +125,11 @@ pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> 
                 points.for_each(|p| *p = surface.settle(*p));
             }
         }
+        return Ok(meshes);
+    }
+    if let Some(plain) = surface.without_webs() {
+        let mut meshes = mesh(surface.on(&plain), density)?;
+        webs::add(surface, &mut meshes, density);
         return Ok(meshes);
     }
     // Eyes and mouths are sewn into the smooth skin later.
@@ -1254,6 +1274,8 @@ impl Mesh {
             lips,
             middle: self.middle,
             flats: Vec::new(),
+            rims: self.rims.clone(),
+            hung: self.hung.clone(),
         }
     }
 
@@ -1271,13 +1293,18 @@ impl Mesh {
         }
     }
 
-    fn append(&mut self, other: &Self) {
+    pub(crate) fn append(&mut self, other: &Self) {
         let first = self.points.len() as u32;
         self.points.extend(&other.points);
         let quads = other.quads.iter().map(|quad| quad.map(|i| i + first));
         self.quads.extend(quads);
         self.fixed.extend(other.fixed.iter().map(|i| i + first));
         self.twin.extend(other.twin.iter().map(|i| i + first));
+        self.rims.extend(other.rims.iter().map(|i| i + first));
+        self.hung.extend(other.hung.iter().map(|hung| Hung {
+            point: hung.point + first,
+            ..*hung
+        }));
     }
 
     /// The same on the other side.

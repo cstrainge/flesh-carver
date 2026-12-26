@@ -1,4 +1,4 @@
-use flesh_kernel::{Field, PosedEye, PosedHead, PosedPlate, Vec3};
+use flesh_kernel::{Field, PosedEye, PosedHead, PosedPlate, Vec3, WebPanel};
 
 /// What is turned into a mesh.
 #[derive(Clone, Copy)]
@@ -20,6 +20,10 @@ enum Of<'a> {
     Plate(&'a Field, usize),
 }
 
+/// Half of how thick skin between limbs is, relative to those, when it is more like flesh.
+const FLESHY: f32 = 0.55;
+/// How many steps, of a quarter of how thick thin skin is, to look for its other side.
+const FACING: usize = 12;
 /// How far the two sides of a mirrored creature may differ, relative to its size.
 const LOPSIDED: f32 = 1.5e-3;
 
@@ -96,6 +100,33 @@ impl<'a> Surface<'a> {
             Of::Skin(field) => Some(field),
             Of::Plate(..) => None,
         }
+    }
+
+    /// The thin skin between limbs. A fleshy palm is a part of the body like any other.
+    pub(crate) fn webs(self) -> Vec<&'a WebPanel> {
+        let Some(field) = self.field() else {
+            return Vec::new();
+        };
+        let is_fleshy = |web: &WebPanel| {
+            let limbs = web.bones[..2].iter().map(|bone| {
+                let [a, b] = field.parts()[*bone].posed.radii();
+                a.max(b)
+            });
+            let limb = limbs.fold(0.0, f32::max);
+            web.panel.thick[0].max(web.panel.thick[1]) > FLESHY * limb
+        };
+        // All panels of a web go together.
+        let fleshy: Vec<_> = field.webs().iter().filter(|web| is_fleshy(web)).collect();
+        let webs = field.webs().iter();
+        webs.filter(|web| fleshy.iter().all(|other| other.web != web.web))
+            .collect()
+    }
+
+    /// The creature without that, if it has any.
+    pub(crate) fn without_webs(self) -> Option<Field> {
+        let webs = self.webs();
+        let field = self.field().filter(|_| !webs.is_empty());
+        field.map(|field| field.without_webs(|web| webs.iter().any(|gone| gone.web == web.web)))
     }
 
     pub(crate) fn heads(self) -> &'a [PosedHead] {
@@ -268,6 +299,23 @@ impl<'a> Surface<'a> {
     /// Moves a point that is near the surface onto it.
     pub fn settle(self, p: Vec3) -> Vec3 {
         self.settle_within(p, 1e-5)
+    }
+
+    /// The same as [`settle`](Self::settle), but on the side of `thin` skin that faces `out`.
+    /// Stays put if that is not near.
+    pub(crate) fn settle_facing(self, p: Vec3, out: Vec3, thin: f32) -> Vec3 {
+        let mut q = p;
+        for _ in 0..FACING {
+            let slope = self.gradient(q);
+            if slope.dot(out) >= 0.0 {
+                let on = self.settle(q);
+                if self.gradient(on).dot(out) >= 0.0 {
+                    return on;
+                }
+            }
+            q += out * (0.5 * thin);
+        }
+        p
     }
 
     /// The same, but no closer than it has to be.

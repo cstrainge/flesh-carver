@@ -392,6 +392,14 @@ impl Field {
         self.measure();
     }
 
+    /// The same creature without some of its [`webs`](Self::webs).
+    pub fn without_webs(&self, is_gone: impl Fn(&WebPanel) -> bool) -> Self {
+        let mut field = self.clone();
+        let kept = self.webs.iter().filter(|web| !is_gone(web));
+        field.set_webs(kept.cloned().collect());
+        field
+    }
+
     /// The pieces of every [`Web`](crate::Web).
     pub fn webs(&self) -> &[WebPanel] {
         &self.webs

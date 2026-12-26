@@ -102,6 +102,21 @@ pub struct Shape {
 }
 
 impl Shape {
+    /// Which way the skin faces at a corner of a quad. That is the normal of its point, except
+    /// at the rim of thin skin, where each side has its own.
+    pub(crate) fn normal(&self, quad: usize, corner: usize) -> Vec3 {
+        let mesh = &self.mesh;
+        let is_rim = |i: &u32| mesh.rims.binary_search(i).is_ok();
+        let quad = &mesh.quads[quad];
+        let own = self.normals[quad[corner] as usize];
+        if !is_rim(&quad[corner]) {
+            return own;
+        }
+        let inside = quad.iter().filter(|i| !is_rim(i));
+        let side: Vec3 = inside.map(|i| self.normals[*i as usize]).sum();
+        side.normalize_or(own)
+    }
+
     /// All places in the textures, each once, and which of them every corner of every quad
     /// has.
     pub(crate) fn places(&self) -> (Vec<Vec2>, Vec<u32>) {
@@ -319,9 +334,27 @@ fn versions(
         let normals = points
             .clone()
             .map(|p| surface.gradient(*p).normalize_or(Vec3::Y));
+        let mut weights: Vec<_> = points.map(|p| shares(*p)).collect();
+        // Skin stretches evenly from limb to limb.
+        for hung in &mesh.hung {
+            let mut all: Vec<(usize, f32)> = Vec::new();
+            for (place, part) in hung
+                .between
+                .into_iter()
+                .zip([1.0 - hung.across, hung.across])
+            {
+                for (joint, share) in shares(place) {
+                    match all.iter_mut().find(|(other, _)| *other == joint) {
+                        Some((_, sum)) => *sum += share * part,
+                        None => all.push((joint, share * part)),
+                    }
+                }
+            }
+            weights[hung.point as usize] = strongest(all);
+        }
         Shape {
             normals: normals.collect(),
-            weights: points.map(|p| shares(*p)).collect(),
+            weights,
             uvs: Vec::new(),
             open: Vec::new(),
             mesh,
@@ -556,16 +589,21 @@ impl Skeleton {
                 }
             }
         }
-        shares.sort_by(|a, b| b.1.total_cmp(&a.1));
-        shares.truncate(MOST);
-        shares.retain(|(_, share)| *share > 0.005);
-        let sum: f32 = shares.iter().map(|(_, share)| share).sum();
-        if shares.is_empty() {
-            return vec![(0, 1.0)];
-        }
-        shares.iter_mut().for_each(|(_, share)| *share /= sum);
-        shares
+        strongest(shares)
     }
+}
+
+/// The few that a game engine has room for, made to add up to 1 again.
+fn strongest(mut shares: Vec<(usize, f32)>) -> Vec<(usize, f32)> {
+    shares.sort_by(|a, b| b.1.total_cmp(&a.1));
+    shares.truncate(MOST);
+    shares.retain(|(_, share)| *share > 0.005);
+    let sum: f32 = shares.iter().map(|(_, share)| share).sum();
+    if shares.is_empty() {
+        return vec![(0, 1.0)];
+    }
+    shares.iter_mut().for_each(|(_, share)| *share /= sum);
+    shares
 }
 
 fn place(places: &[(JointId, usize)], joint: JointId) -> usize {

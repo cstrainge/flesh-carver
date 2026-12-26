@@ -233,7 +233,7 @@ impl<'a> Patch<'a> {
         let tangents = corners.map(|k| self.tangents.corners[quad][k]);
         Spot {
             p: mix(places),
-            normal: mix(points.map(|i| self.shape.normals[i])),
+            normal: mix(corners.map(|k| self.shape.normal(quad, k))),
             tangent: mix(tangents.map(|(way, _)| way)),
             hand: tangents[0].1,
             light: [light(0), light(1)],
@@ -266,7 +266,7 @@ impl Geometry for Tangents<'_> {
     }
 
     fn normal(&self, face: usize, corner: usize) -> [f32; 3] {
-        self.shape.normals[self.shape.mesh.quads[face][corner] as usize].to_array()
+        self.shape.normal(face, corner).to_array()
     }
 
     fn tex_coord(&self, face: usize, corner: usize) -> [f32; 2] {

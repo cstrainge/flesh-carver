@@ -240,7 +240,8 @@ has the quads alone. Without the window:
 cargo run --release -p flesh-viewport -- monster.flesh --export monster.fbx
 ```
 
-Plates that came through the skin, eyeballs and teeth are pieces of their own. A head with a
+Plates that came through the skin, eyeballs and teeth are pieces of their own. The thin
+skin of a fin or wing runs in straight rows from bone to bone. A head with a
 mouth has loops along its lips and gets a jaw bone, and an eye gets three: one to look
 around and one for each lid. Turn them around their x axis to bite and blink. For every
 joint that folds there are two shapes, such as `elbow_bend` and `elbow_back`, which bunch up

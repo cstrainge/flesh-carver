@@ -411,12 +411,8 @@ impl<W: Write + Seek> Scene<W> {
         self.node("Name", &[Text("")])?;
         self.node("MappingInformationType", &[Text("ByPolygonVertex")])?;
         self.node("ReferenceInformationType", &[Text("Direct")])?;
-        let normals = shape
-            .mesh
-            .quads
-            .iter()
-            .flatten()
-            .map(|i| shape.normals[*i as usize]);
+        let normals = (0..shape.mesh.quads.len())
+            .flat_map(|quad| (0..4).map(move |corner| shape.normal(quad, corner)));
         self.node(
             "Normals",
             &[Doubles(numbers(&normals.collect::<Vec<_>>(), 1.0))],
