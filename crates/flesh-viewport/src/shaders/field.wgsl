@@ -536,10 +536,11 @@ fn clay_fine(q: vec3f) -> f32 {
 
 // Where a point near the skin was on the mold, and 1, or 0 if the mold does not have that
 // part of the body.
-fn clay_to_mold(p: vec3f, skin: f32) -> vec4f {
+fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     if clay_data[CLAY_STATE] == 1u {
-        return vec4f(p, 1.0);
+        return vec4f(posed, 1.0);
     }
+    let p = jaws_relaxed(posed);
     var owner = 0u;
     var nearest = 1e6;
     for (var i = 0u; i < clay_data[CLAY_BONES]; i++) {
@@ -656,6 +657,7 @@ const HEAD_ROWS = 64u;
 const HEAD_SPOKES = 33u;
 const HEAD_BLUNT = 2.4;
 const HEAD_CORE = vec2f(0.2, 0.8);
+const HEAD_OWNED = vec2f(0.08, 0.25);
 
 fn head_vector(at: u32) -> vec3f {
     return vec3f(head_data[at], head_data[at + 1u], head_data[at + 2u]);
@@ -859,6 +861,45 @@ fn mouth_carve(flesh: f32, hollow: f32) -> f32 {
 
 fn mouth_of(at: u32) -> Mouth {
     return Mouth(head_data[at + 20u], head_data[at + 21u], head_data[at + 22u], head_data[at + 23u]);
+}
+
+// Where a point near the skin would be if only the jaws were as they are at rest.
+fn jaws_relaxed(posed: vec3f) -> vec3f {
+    var p = posed;
+    let count = u32(head_data[0]);
+    for (var i = 0u; i < count; i++) {
+        let at = 3u + i * HEAD_SIZE;
+        let mouth = mouth_of(at);
+        let rest = head_data[at + 27u];
+        if mouth.open == rest {
+            continue;
+        }
+        let offset = p - head_vector(at);
+        let axes = mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u));
+        let q = (offset * axes) / head_data[at + 3u];
+        let on_line = turned(q.zy - MOUTH_HINGE, mouth.line);
+        let below = -atan2(on_line.y, on_line.x);
+        if below <= 0.0 {
+            continue;
+        }
+        let throat = 3.14159265 - MOUTH_THROAT;
+        let shut = below - mouth.open * (1.0 - max((below - MOUTH_THROAT) / throat, 0.0));
+        let relaxed = select(
+            (shut + rest * 3.14159265 / throat) / (1.0 + rest / throat),
+            shut + rest,
+            shut <= MOUTH_THROAT - rest,
+        );
+        var turn = below - relaxed;
+        if below < mouth.open {
+            turn = (mouth.open - rest) * below / mouth.open;
+        }
+        let ends = vec2f(head_data[at + 16u], head_data[at + 17u]);
+        let skin = head_height(u32(head_data[at + 18u]), ends, mouth_shut(mouth, q));
+        turn *= 1.0 - smoothstep(HEAD_OWNED.x, HEAD_OWNED.y, abs(skin));
+        let to = turned(q.zy - MOUTH_HINGE, turn) + MOUTH_HINGE;
+        p = head_vector(at) + axes * vec3f(q.x, to.y, to.x) * head_data[at + 3u];
+    }
+    return p;
 }
 
 // Distance to the nearest tooth of the head at `at`, relative to its length.

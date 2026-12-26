@@ -81,6 +81,7 @@ fn scarred(folder: &str, kind: &str) -> PathBuf {
     let carving = Carving {
         mirror: false,
         turns: vec![("spine.2".into(), Quat::from_rotation_z(0.6))],
+        openings: Vec::new(),
         strokes: vec![
             paint(
                 &flesh,
@@ -228,6 +229,29 @@ fn a_new_limb_does_not_take_the_scars_of_one_that_is_gone() {
         called: Called::Alone,
     });
     assert_eq!(grown.as_deref(), Some("limb2.1"));
+}
+
+#[test]
+fn an_open_jaw_is_kept_until_its_head_is_back() {
+    let head = "head face {\n parent = arm.points[1]\n mouth_open = 0.1\n }";
+    let whole = beast("bone", SPINE, &format!("{ARM}\n{head}"));
+    let path = write("jaw", &whole);
+    let mut document = Document::open(&path).unwrap();
+    assert!(document.build().armature.unwrap().opens("face"));
+    let openings = vec![("face".to_owned(), 0.75)];
+    let carving = Carving {
+        openings: openings.clone(),
+        ..Carving::default()
+    };
+    document.save_carving(&carving).unwrap();
+    assert!(carve(&path).contains("open face 0.75\n"));
+    fs::write(&path, beast("bone", SPINE, ARM)).unwrap();
+    let mut document = Document::open(&path).unwrap();
+    assert!(document.carving().openings.is_empty());
+    document.save_carving(&Carving::default()).unwrap();
+    fs::write(&path, whole).unwrap();
+    let document = Document::open(&path).unwrap();
+    assert_eq!(document.carving().openings, openings);
 }
 
 #[test]

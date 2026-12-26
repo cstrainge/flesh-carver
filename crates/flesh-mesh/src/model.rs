@@ -86,9 +86,14 @@ impl Model {
         let shares = |p: Vec3| skeleton.shares(&ajar, p);
         let mut skin = versions(Surface::skin(&ajar), density, shares)?;
         for shape in &mut skin {
-            for (p, normal) in shape.mesh.points.iter_mut().zip(&mut shape.normals) {
-                let (closed, turn) = ajar.closed(*p);
-                (*p, *normal) = (closed, turn * *normal);
+            let closed = shape.mesh.points.iter().map(|p| ajar.closed(*p));
+            let closed: Vec<Vec3> = closed.collect();
+            let old = std::mem::replace(&mut shape.mesh.points, closed);
+            let normals = shape.mesh.normals();
+            for (i, p) in old.into_iter().enumerate() {
+                if shape.mesh.points[i] != p {
+                    shape.normals[i] = normals[i];
+                }
             }
         }
         let mut pieces = vec![Piece {

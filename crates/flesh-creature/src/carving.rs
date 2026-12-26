@@ -55,6 +55,8 @@ pub struct Carving {
     pub mirror: bool,
     /// How joints are turned from rest, by name, starting from the root.
     pub turns: Vec<(String, Quat)>,
+    /// How far jaws and eyes are open that are not at rest, by the name of the head or eye.
+    pub openings: Vec<(String, f32)>,
     /// One entry per stroke, with a scar for each stretch between lifts.
     pub strokes: Vec<Vec<Scar>>,
 }
@@ -125,6 +127,12 @@ impl CarveFile {
 
         let is_lost = |joint: &str| missing.contains(limb_of(joint));
         let (lost_turns, turns) = carving.turns.into_iter().partition(|(j, _)| is_lost(j));
+        let opens = |name: &str| {
+            let armature = body.armature.as_ref();
+            armature.is_some_and(|armature| armature.opens(name))
+        };
+        let openings = carving.openings.into_iter();
+        let (openings, lost_openings) = openings.partition(|(name, _)| opens(name));
         // A stroke with one foot on the creature stays there.
         let (lost_strokes, strokes) = carving.strokes.into_iter().partition(|stroke| {
             let mut anchors = stroke.iter().flat_map(Scar::points).flatten();
@@ -136,11 +144,13 @@ impl CarveFile {
             opened: Carving {
                 mirror: carving.mirror,
                 turns,
+                openings,
                 strokes,
             },
             lost: Carving {
                 mirror: false,
                 turns: lost_turns,
+                openings: lost_openings,
                 strokes: lost_strokes,
             },
             limbs,
@@ -206,6 +216,9 @@ impl CarveFile {
             if turn != "(0, 0, 0)" {
                 text += &format!("turn {joint} {turn}\n");
             }
+        }
+        for (name, to) in carving.openings.iter().chain(&self.lost.openings) {
+            text += &format!("open {name} {}\n", number(*to, 1e3));
         }
         for stroke in carving.strokes.iter().chain(&self.lost.strokes) {
             for (i, scar) in stroke.iter().filter(|scar| scar.is_visible()).enumerate() {
@@ -406,6 +419,11 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             };
             let turn = Quat::from_scaled_axis(turn * 1f32.to_radians()).normalize();
             contents.carving.turns.push((joint.to_owned(), turn));
+        }
+        "open" => {
+            let (name, to) = rest.split_once(' ')?;
+            let to = read_number(to)?;
+            contents.carving.openings.push((name.to_owned(), to));
         }
         kind if is_limb(kind) => {
             let (name, points) = rest.split_once(' ')?;

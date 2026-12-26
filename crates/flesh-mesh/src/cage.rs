@@ -1238,6 +1238,18 @@ impl Mesh {
         }
     }
 
+    /// Which way is out at each point, by the quads around it.
+    pub(crate) fn normals(&self) -> Vec<Vec3> {
+        let mut normals = vec![Vec3::ZERO; self.points.len()];
+        for quad in &self.quads {
+            let [a, b, c, d] = quad.map(|i| self.points[i as usize]);
+            let out = (c - a).cross(d - b);
+            quad.iter().for_each(|i| normals[*i as usize] += out);
+        }
+        let units = normals.into_iter().map(|out| out.normalize_or(Vec3::Y));
+        units.collect()
+    }
+
     pub(crate) fn neighbors(&self) -> Vec<Vec<u32>> {
         let mut near = vec![Vec::new(); self.points.len()];
         for quad in &self.quads {

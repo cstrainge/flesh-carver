@@ -100,14 +100,6 @@ pub(crate) fn teeth(head: &PosedHead, count: usize, joints: [usize; 2]) -> Shape
         let moved = cube.iter().map(|_| vec![(joint, 1.0)]);
         shape.weights.extend(moved);
     }
-    shape.normals = vec![Vec3::ZERO; shape.mesh.points.len()];
-    for quad in &shape.mesh.quads {
-        let [a, b, c, d] = quad.map(|i| shape.mesh.points[i as usize]);
-        let out = (c - a).cross(d - b);
-        quad.iter().for_each(|i| shape.normals[*i as usize] += out);
-    }
-    for normal in &mut shape.normals {
-        *normal = normal.normalize_or(Vec3::Y);
-    }
+    shape.normals = shape.mesh.normals();
     shape
 }

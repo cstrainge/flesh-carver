@@ -1,6 +1,6 @@
 use std::{fmt::Debug, sync::Arc};
 
-use glam::{Quat, Vec3};
+use glam::Vec3;
 
 use crate::{
     Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate,
@@ -132,8 +132,6 @@ pub struct Field {
     eyes: Vec<PosedEye>,
     plates: Vec<PosedPlate>,
     coat: Option<Coat>,
-    /// How much further each head's jaw is open than where the coat was laid on.
-    ajar: Vec<f32>,
     joint_detail: Option<Arc<dyn Detail>>,
     flesh_slope: f32,
     slope_bound: f32,
@@ -168,7 +166,6 @@ impl Field {
             eyes: Vec::new(),
             plates: Vec::new(),
             coat: None,
-            ajar: Vec::new(),
             joint_detail: None,
             flesh_slope: 1.0,
             slope_bound: 1.0,
@@ -252,36 +249,16 @@ impl Field {
     /// The same with every mouth at least this far open, so that its lips do not touch.
     pub fn with_mouths_open(&self, least: f32) -> Self {
         let mut open = self.clone();
-        let jaws = open.heads.iter_mut().map(|head| match &mut head.mouth {
-            Some(mouth) => {
-                let more = (least - mouth.open).max(0.0);
-                mouth.open += more;
-                more
-            }
-            None => 0.0,
-        });
-        open.ajar = jaws.collect();
+        let mouths = open.heads.iter_mut().filter_map(|head| head.mouth.as_mut());
+        mouths.for_each(|mouth| mouth.open = mouth.open.max(least));
         open.measure();
         open
     }
 
-    /// Where a point goes when the mouths [opened](Self::with_mouths_open) for it close
-    /// again, and how it turns.
-    pub fn closed(&self, p: Vec3) -> (Vec3, Quat) {
-        let jaws = self
-            .heads
-            .iter()
-            .zip(&self.ajar)
-            .filter(|(_, more)| **more > 0.0);
-        jaws.fold((p, Quat::IDENTITY), |(p, turn), (head, more)| {
-            let share = head.jaw_share(p);
-            let hinge = head
-                .mouth
-                .map_or(p, |mouth| head.posed.outside(mouth.hinge()));
-            let axis = head.posed.turn * Vec3::X;
-            let back = Quat::from_axis_angle(axis, -more * share);
-            (hinge + back * (p - hinge), back * turn)
-        })
+    /// Where a point of the skin goes when the mouths [opened](Self::with_mouths_open) for
+    /// it are at rest again.
+    pub fn closed(&self, p: Vec3) -> Vec3 {
+        self.heads.iter().fold(p, |p, head| head.relaxed(p))
     }
 
     /// The head whose skin is at a point of the surface, and not a neck or a horn.
@@ -391,6 +368,7 @@ impl Field {
             && self.folds == mold.folds
             && self.webs.len() == mold.webs.len()
             && self.heads.len() == mold.heads.len()
+            && self.heads.iter().all(PosedHead::is_jaw_at_rest)
             && self.eyes.len() == mold.eyes.len()
             && self.plates.len() == mold.plates.len()
             && self
@@ -536,7 +514,7 @@ impl Field {
 
     fn coated(&self, p: Vec3, skin: f32) -> f32 {
         match &self.coat {
-            Some(coat) => skin - coat.height(self.closed(p).0, skin),
+            Some(coat) => skin - coat.height(p, skin),
             None => skin,
         }
     }

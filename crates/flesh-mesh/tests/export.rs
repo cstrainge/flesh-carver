@@ -1,6 +1,6 @@
 use std::{collections::HashMap, io::Cursor};
 
-use flesh_kernel::{Armature, Bone, Joint, JointId, Plate, Vec3};
+use flesh_kernel::{Armature, Bone, Head, HeadMap, Joint, JointId, Mouth, Plate, Vec3};
 use flesh_mesh::{Model, Surface, write_fbx, write_obj};
 
 /// A body with two arms, one of which ends in two claws.
@@ -246,6 +246,54 @@ fn muscles_bulge_when_a_joint_bends() {
         assert!(before[most] > 0.004, "{}", before[most]);
         assert!(after[most] < 0.001, "{}", after[most]);
     }
+}
+
+#[test]
+fn a_shut_mouth_opens_on_its_jaw() {
+    let joint = |y, z, radius| Joint::new(Vec3::new(0.0, y, z), radius, 0.03);
+    let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.07));
+    let neck = joint(0.3, 0.1, 0.045);
+    let neck = armature.grow(Armature::ROOT, "neck", neck, Bone::default());
+    armature.grow(neck, "nose", joint(0.28, 0.35, 0.02), Bone::default());
+    armature.add_head(Head {
+        name: "head".into(),
+        home: "nose".into(),
+        map: HeadMap::deer(),
+        up: Vec3::Y,
+        softness: 0.12,
+        mouth: Some(Mouth::default()),
+    });
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    let jaw = model
+        .joints
+        .iter()
+        .position(|joint| joint.name == "head_jaw");
+    let jaw = jaw.unwrap();
+    assert_eq!(model.joints[model.joints[jaw].parent.unwrap()].name, "neck");
+    let teeth = model.pieces.iter().find(|piece| piece.name == "head_teeth");
+    let lower = teeth.unwrap().versions[0].weights.iter();
+    let lower = lower.filter(|shares| shares[0].0 == jaw).count();
+    assert_eq!(lower * 2, teeth.unwrap().versions[0].mesh.points.len());
+
+    // Opened with the bone, no quad of the skin spans the mouth.
+    let shape = &model.pieces[0].versions[0];
+    let axis = model.joints[jaw].turn * Vec3::X;
+    let turn = flesh_kernel::Quat::from_axis_angle(axis, 0.5);
+    let pivot = model.joints[jaw].position;
+    let points = shape.mesh.points.iter().zip(&shape.weights);
+    let open: Vec<Vec3> = points
+        .map(|(p, shares)| {
+            let share = shares.iter().find(|(joint, _)| *joint == jaw);
+            p.lerp(pivot + turn * (*p - pivot), share.map_or(0.0, |s| s.1))
+        })
+        .collect();
+    let sides = shape.mesh.quads.iter().flat_map(|q| {
+        let ends = [(q[0], q[1]), (q[1], q[2])];
+        ends.map(|(a, b)| open[a as usize].distance(open[b as usize]))
+    });
+    let longest = sides.fold(0.0, f32::max);
+    assert!(longest < 0.04, "{longest}");
 }
 
 #[test]
