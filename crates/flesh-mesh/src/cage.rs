@@ -10,6 +10,7 @@ use crate::{
     iron::iron,
     lids::{self, Lid},
     limbs::{Kind, Limbs, Tube},
+    lips::{self, Lip},
     sheet::sheet,
     twins::{Meets, Place, Sides},
     unwrap::Flat,
@@ -26,6 +27,8 @@ pub struct Mesh {
     pub(crate) twin: Vec<u32>,
     /// Points on the lids of eyes, which stay where they were put as well.
     pub(crate) lids: Vec<Lid>,
+    /// The same on the lips of mouths.
+    pub(crate) lips: Vec<Lip>,
     pub(crate) middle: f32,
     /// Where every quad lies when it is laid flat, if that is known from how it was made.
     pub(crate) flats: Vec<Flat>,
@@ -109,10 +112,29 @@ pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> 
         }
         return Ok(meshes);
     }
-    // Eyes are sewn into the smooth skin later.
-    let whole = surface;
-    let smooth = whole.without_eyes();
-    let surface = smooth.as_ref().map_or(whole, |field| whole.of(field));
+    // Eyes and mouths are sewn into the smooth skin later.
+    if let Some(smooth) = surface.without_openings() {
+        let whole = surface.beside(&smooth);
+        if let Some(meshes) = grow(whole.smooth(), whole, density)? {
+            return Ok(meshes);
+        }
+        // There was no room for a mouth, so the loops have to find their way through it.
+        let smooth = surface.without_eyes();
+        let whole = surface.beside(&smooth);
+        let meshes = grow(whole.smooth(), whole, density)?;
+        return meshes.ok_or_else(|| MeshError("a mouth is in the way".into()));
+    }
+    let meshes = grow(surface, surface, density)?;
+    Ok(meshes.unwrap_or_default())
+}
+
+/// The meshes of a creature whose cage is that of a smoother `surface`. `None` if one of its
+/// mouths does not fit in.
+fn grow(
+    surface: Surface,
+    whole: Surface,
+    density: Density,
+) -> Result<Option<Vec<Mesh>>, MeshError> {
     let thinnest = surface.thinnest();
     let (_, size) = surface.bounds();
     let cell = (0.45 * thinnest).clamp(size / 260.0, size / 60.0);
@@ -216,9 +238,24 @@ pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> 
     cage.middle = surface.middle().unwrap_or(0.0);
     ease(surface, &mut cage, &[], 12);
     iron(surface, &mut cage, &[]);
+    let needs_mouths = surface.is_filled();
     let surface = whole;
+    if needs_mouths {
+        if !lips::sew(surface, &mut cage) {
+            return Ok(None);
+        }
+        // The corners of a mouth pull the cheeks along, which has to spread out.
+        let eyeless = surface.without_eyes();
+        let eyeless = surface.on(&eyeless);
+        for _ in 0..3 {
+            ease(eyeless, &mut cage, &[], 20);
+            iron(eyeless, &mut cage, &[]);
+        }
+    }
     if !surface.eyes().is_empty() {
         lids::sew(surface, &mut cage);
+    }
+    if !cage.lids.is_empty() || !cage.lips.is_empty() {
         ease(surface, &mut cage, &[], 12);
         iron(surface, &mut cage, &[]);
     }
@@ -233,10 +270,11 @@ pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> 
         let points = mesh.points.par_iter_mut();
         points.for_each(|p| *p = surface.settle(*p));
         lids::place(surface, mesh);
+        lips::place(surface, mesh);
         mesh.even_out();
         iron(surface, mesh, &pins);
     }
-    Ok(meshes)
+    Ok(Some(meshes))
 }
 
 /// Where a point on a bare plate comes out of what was sculpted over it.
@@ -1161,7 +1199,8 @@ impl Mesh {
     /// The points that must not be moved.
     pub(crate) fn held(&self) -> impl Iterator<Item = u32> {
         let lids = self.lids.iter().map(|lid| lid.point);
-        self.fixed.iter().copied().chain(lids)
+        let lips = self.lips.iter().map(|lip| lip.point);
+        self.fixed.iter().copied().chain(lids).chain(lips)
     }
 
     /// Cuts every quad in four.
@@ -1185,6 +1224,7 @@ impl Mesh {
             }
         }
         let lids = lids::cut(&self.lids, &middles, &self.quads, |i| quads[4 * i][2]);
+        let lips = lips::cut(&self.lips, &middles, &self.quads, |i| quads[4 * i][2]);
         let mut twin = self.twin.clone();
         if !twin.is_empty() {
             let twin_of = |quad: &[u32; 4]| quad.map(|i| self.twin[i as usize]);
@@ -1211,6 +1251,7 @@ impl Mesh {
             twin,
             fixed: self.fixed.clone(),
             lids,
+            lips,
             middle: self.middle,
             flats: Vec::new(),
         }
@@ -1363,6 +1404,7 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
         .par_iter_mut()
         .for_each(|p| *p = surface.settle(*p));
     lids::place(surface, mesh);
+    lips::place(surface, mesh);
     for i in mesh.held() {
         free[i as usize] = false;
     }

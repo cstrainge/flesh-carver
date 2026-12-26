@@ -6,7 +6,7 @@ const HINGE: Vec2 = Vec2::new(-0.05, 0.27);
 /// Shut lips still show a line this wide.
 const LINE: f32 = 0.005;
 /// How round the lips are.
-const LIP: f32 = 0.014;
+pub(crate) const LIP: f32 = 0.014;
 /// How thick the lips are before the mouth gets higher than its opening, how fast it does,
 /// and by how much at most.
 const THICK: f32 = 0.026;

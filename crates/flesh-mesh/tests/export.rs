@@ -278,6 +278,17 @@ fn a_shut_mouth_opens_on_its_jaw() {
     let lower = lower.filter(|shares| shares[0].0 == jaw).count();
     assert_eq!(lower * 2, teeth.unwrap().versions[0].mesh.points.len());
 
+    for shape in &model.pieces[0].versions {
+        let quads = shape.mesh.quads.iter();
+        let sides = quads.flat_map(|q| (0..4).map(|k| (q[k], q[(k + 1) % 4])));
+        let sides: std::collections::HashSet<_> = sides.collect();
+        assert_eq!(sides.len(), 4 * shape.mesh.quads.len());
+        assert!(sides.iter().all(|(a, b)| sides.contains(&(*b, *a))));
+        // One piece without handles, however the mouth was sewn in.
+        let points = shape.mesh.points.len() + shape.mesh.quads.len();
+        assert_eq!(points - sides.len() / 2, 2);
+    }
+
     // Opened with the bone, no quad of the skin spans the mouth.
     let shape = &model.pieces[0].versions[0];
     let axis = model.joints[jaw].turn * Vec3::X;

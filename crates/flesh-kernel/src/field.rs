@@ -363,6 +363,18 @@ impl Field {
         field
     }
 
+    /// The same creature with smooth skin where its eyes and its mouths are. Its jaws stay
+    /// where they are.
+    pub fn without_openings(&self) -> Self {
+        let mut field = self.clone();
+        field
+            .heads
+            .iter_mut()
+            .for_each(|head| head.is_filled = true);
+        field.set_eyes(Vec::new());
+        field
+    }
+
     /// Whether the surface at a point is a plate, an eye or a tooth, and not skin.
     pub fn is_hard_at(&self, p: Vec3) -> bool {
         self.hard(p) < self.skin(p)

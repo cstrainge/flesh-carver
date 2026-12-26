@@ -2,7 +2,11 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use glam::{Quat, Vec3};
 
-use crate::{Distance, Mouth, TaperedCapsule, Tooth, capsule::square_front, mouth::RISE};
+use crate::{
+    Distance, Mouth, TaperedCapsule, Tooth,
+    capsule::square_front,
+    mouth::{LIP, RISE},
+};
 
 /// Headroom on the slope, which is measured on the surface and not proven.
 const SLOPE_MARGIN: f32 = 1.05;
@@ -357,6 +361,7 @@ impl Head {
             softness: self.softness,
             mouth,
             rest_open,
+            is_filled: false,
             teeth: mouth.map_or(Vec::new(), |mouth| mouth.grow_teeth(|q| self.map.height(q))),
         })
     }
@@ -412,6 +417,8 @@ pub struct PosedHead {
     pub mouth: Option<Mouth>,
     /// How far the jaw is open at rest.
     pub rest_open: f32,
+    /// Whether flesh fills the mouth, for a look at the skin without it.
+    pub(crate) is_filled: bool,
     /// Those on the left. The right has the same.
     pub teeth: Vec<Tooth>,
 }
@@ -444,8 +451,8 @@ impl PosedHead {
         let q = place.inside(p);
         let skin = self.map.height(self.shut(q));
         let value = match self.mouth {
-            Some(mouth) => mouth.carve(skin, mouth.hollow(q, skin)),
-            None => skin,
+            Some(mouth) if !self.is_filled => mouth.carve(skin, mouth.hollow(q, skin)),
+            _ => skin,
         };
         Distance {
             value: value * place.length,
@@ -466,6 +473,16 @@ impl PosedHead {
         // Other flesh may lie under the jaw.
         let away = self.distance(p).value / (NEAR_JAW * self.posed.length);
         (1.0 - away).clamp(0.0, 1.0) * mouth.jaw_share(self.inside(p))
+    }
+
+    /// Whether it has a mouth that is filled with flesh.
+    pub fn is_filled(&self) -> bool {
+        self.is_filled && self.mouth.is_some()
+    }
+
+    /// How round the lips are, in meters.
+    pub fn lip(&self) -> f32 {
+        LIP * self.posed.length
     }
 
     /// How far a point is from the hollow of the mouth, relative to the length of the head.
@@ -567,6 +584,7 @@ impl PosedHead {
         let near = (softness - (flesh - head).abs()).max(0.0);
         let melted = flesh.min(head) - near * near / (4.0 * softness);
         // The mouth goes through the bone inside the head too.
+        let mouth = mouth.filter(|_| !self.is_filled);
         mouth.map_or(melted, |mouth| {
             mouth.carve(melted / place.length, mouth.hollow(q, skin)) * place.length
         })

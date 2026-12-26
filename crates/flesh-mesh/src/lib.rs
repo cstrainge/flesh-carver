@@ -12,7 +12,8 @@
 //!    Cutting all of its quads in four gives the next.
 //! 5. `iron`: what folded over in a narrow crease is pulled flat and laid down again.
 //!
-//! `lids` cuts holes for the eyes and sews in rings of quads that end at the lids.
+//! `lids` cuts holes for the eyes and sews in rings of quads that end at the lids. `lips` does
+//! the same for mouths, and lays a palate and a floor inside.
 //!
 //! On a mirrored creature only one side is made, and the other copies it (`twins`). Plates
 //! need none of this, because their shape is known: `sheet` lays their quads like tiles.
@@ -37,6 +38,7 @@ mod flow;
 mod iron;
 mod lids;
 mod limbs;
+mod lips;
 mod model;
 mod obj;
 mod pack;

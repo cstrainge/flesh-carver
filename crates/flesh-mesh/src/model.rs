@@ -25,6 +25,11 @@ const STRETCH: f32 = 1.5;
 /// Lips that touch would grow together. So a mouth is at least this far open while its skin
 /// is made, in radians, and closes again afterwards.
 const AJAR: f32 = 0.5;
+/// Skin that shrinks to less than this when a mouth shuts is spread out again, with so many
+/// rings of quads around it, in so many rounds.
+const SQUASHED: f32 = 0.6;
+const CHEEK: usize = 4;
+const SPREAD: usize = 60;
 
 /// A creature at rest, ready for other tools.
 #[derive(Clone, Debug)]
@@ -128,16 +133,13 @@ impl Model {
         let ajar = field.with_mouths_open(AJAR);
         let shares = |p: Vec3| skeleton.shares(&ajar, p);
         let mut skin = versions(Surface::skin(&ajar), density, shares)?;
+        let shut = field.without_openings();
         for shape in &mut skin {
             let closed = shape.mesh.points.iter().map(|p| ajar.closed(*p));
             let closed: Vec<Vec3> = closed.collect();
             let old = std::mem::replace(&mut shape.mesh.points, closed);
-            let normals = shape.mesh.normals();
-            for (i, p) in old.iter().enumerate() {
-                if shape.mesh.points[i] != *p {
-                    shape.normals[i] = normals[i];
-                }
-            }
+            spread_cheeks(shape, &old, &ajar, Surface::skin(&shut));
+            close_normals(shape, &old, &ajar);
             if !ajar.heads().is_empty() {
                 shape.open = old;
             }
@@ -229,6 +231,83 @@ impl Model {
             quads.sum()
         };
         (0..=CUTS).map(size).collect()
+    }
+}
+
+/// The area of the quads around each point.
+fn areas(quads: &[[u32; 4]], points: &[Vec3]) -> Vec<f32> {
+    let mut areas = vec![0.0; points.len()];
+    for quad in quads {
+        let [a, b, c, d] = quad.map(|i| points[i as usize]);
+        let area = (c - a).cross(d - b).length();
+        quad.iter().for_each(|i| areas[*i as usize] += area);
+    }
+    areas
+}
+
+/// Shut jaws squash the cheeks behind the corners of the mouth to a line. This spreads the
+/// points there evenly over the `shut` skin. They keep their weights, so the cheeks still
+/// stretch when the jaw opens.
+fn spread_cheeks(shape: &mut Shape, open: &[Vec3], ajar: &Field, shut: Surface) {
+    let mesh = &mut shape.mesh;
+    let (before, after) = (areas(&mesh.quads, open), areas(&mesh.quads, &mesh.points));
+    let is_outside = |i: usize| {
+        let heads = ajar.heads().iter();
+        heads
+            .map(|head| head.from_mouth(open[i]) * head.posed.length / head.lip())
+            .all(|away| away > 1.2)
+    };
+    let mut is_loose: Vec<bool> = (0..open.len())
+        .map(|i| mesh.points[i] != open[i] && after[i] < SQUASHED * before[i])
+        .collect();
+    let near = mesh.neighbors();
+    for _ in 0..CHEEK {
+        let around = |i: usize| near[i].iter().any(|n| is_loose[*n as usize]);
+        let next = (0..open.len()).map(|i| is_loose[i] || around(i) && is_outside(i));
+        is_loose = next.collect();
+    }
+    let loose: Vec<usize> = (0..open.len()).filter(|i| is_loose[*i]).collect();
+    for _ in 0..SPREAD {
+        let moved = loose.par_iter().map(|i| {
+            let p = mesh.points[*i];
+            let around = near[*i].iter().map(|n| mesh.points[*n as usize]);
+            let middle = around.sum::<Vec3>() / near[*i].len() as f32;
+            let p = p.lerp(middle, 0.7);
+            // The corners themselves have no skin of their own while they are shut.
+            if is_outside(*i) { shut.settle(p) } else { p }
+        });
+        let moved: Vec<Vec3> = moved.collect();
+        for (i, p) in loose.iter().zip(moved) {
+            mesh.points[*i] = p;
+        }
+    }
+}
+
+/// Turns the normals of a skin whose mouths were just closed. `open` is where its points were.
+fn close_normals(shape: &mut Shape, open: &[Vec3], ajar: &Field) {
+    let mesh = &shape.mesh;
+    let normals = mesh.normals();
+    let (before, after) = (areas(&mesh.quads, open), areas(&mesh.quads, &mesh.points));
+    for (i, was) in open.iter().enumerate() {
+        let now = mesh.points[i];
+        if now == *was {
+            continue;
+        }
+        // Skin that is squashed between shut jaws has no good normal of its own. It gets the
+        // one that the jaw turns into the right one when it opens.
+        let turned = ajar.heads().iter().fold(shape.normals[i], |normal, head| {
+            let Some(mouth) = head.mouth else {
+                return normal;
+            };
+            let hinge = head.posed.outside(mouth.hinge());
+            let axis = head.posed.turn * Vec3::X;
+            let [from, to] = [*was, now].map(|p| (p - hinge).reject_from_normalized(axis));
+            let angle = from.cross(to).dot(axis).atan2(from.dot(to));
+            Quat::from_axis_angle(axis, angle) * normal
+        });
+        let left = after[i] / before[i].max(1e-12);
+        let own = ((left - 0.3) / 0.4).clamp(0.0, 1.0);
+        shape.normals[i] = turned.lerp(normals[i], own).normalize_or(turned);
     }
 }
 

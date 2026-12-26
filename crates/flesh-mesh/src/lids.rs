@@ -177,7 +177,7 @@ pub(crate) fn sew(surface: Surface, mesh: &mut Mesh) {
 }
 
 /// The quads around every point.
-fn faces(mesh: &Mesh) -> Vec<Vec<usize>> {
+pub(crate) fn faces(mesh: &Mesh) -> Vec<Vec<usize>> {
     let mut faces = vec![Vec::new(); mesh.points.len()];
     for (i, quad) in mesh.quads.iter().enumerate() {
         quad.iter().for_each(|p| faces[*p as usize].push(i));
@@ -186,7 +186,7 @@ fn faces(mesh: &Mesh) -> Vec<Vec<usize>> {
 }
 
 /// The same quad on the other side, for each. Empty if the mesh has no sides.
-fn other_quads(mesh: &Mesh) -> Vec<usize> {
+pub(crate) fn other_quads(mesh: &Mesh) -> Vec<usize> {
     if mesh.twin.is_empty() {
         return Vec::new();
     }
@@ -263,35 +263,42 @@ impl Hole<'_> {
         if quads.iter().any(|quad| self.gone[*quad]) {
             return None;
         }
-        let sides: HashSet<(u32, u32)> = quads
-            .iter()
-            .flat_map(|quad| {
-                let quad = self.mesh.quads[*quad];
-                (0..4).map(move |k| (quad[k], quad[(k + 1) % 4]))
-            })
-            .collect();
-        let edge = sides.iter().filter(|(a, b)| !sides.contains(&(*b, *a)));
-        let mut next = HashMap::new();
-        let mut count = 0;
-        for (a, b) in edge {
-            count += 1;
-            next.insert(*a, *b);
-        }
-        // Always the same one, whatever order they came in.
-        let first = *next.keys().min()?;
-        let mut line = vec![first];
-        while let Some(p) = next.get(&line[line.len() - 1]).filter(|p| **p != first) {
-            line.push(*p);
-            if line.len() > count {
-                return None;
-            }
-        }
-        // One edge all around, and nothing but quads within.
-        let points: HashSet<u32> = sides.iter().map(|side| side.0).collect();
-        let edges = (sides.len() + count) / 2;
-        let is_disc = points.len() + quads.len() == edges + 1;
-        (line.len() == count && is_disc).then_some((quads, line))
+        let edge = edge(self.mesh, &quads)?;
+        Some((quads, edge))
     }
+}
+
+/// The points around some quads, counterclockwise. `None` unless those are one patch without
+/// holes.
+pub(crate) fn edge(mesh: &Mesh, quads: &HashSet<usize>) -> Option<Vec<u32>> {
+    let sides: HashSet<(u32, u32)> = quads
+        .iter()
+        .flat_map(|quad| {
+            let quad = mesh.quads[*quad];
+            (0..4).map(move |k| (quad[k], quad[(k + 1) % 4]))
+        })
+        .collect();
+    let edge = sides.iter().filter(|(a, b)| !sides.contains(&(*b, *a)));
+    let mut next = HashMap::new();
+    let mut count = 0;
+    for (a, b) in edge {
+        count += 1;
+        next.insert(*a, *b);
+    }
+    // Always the same one, whatever order they came in.
+    let first = *next.keys().min()?;
+    let mut line = vec![first];
+    while let Some(p) = next.get(&line[line.len() - 1]).filter(|p| **p != first) {
+        line.push(*p);
+        if line.len() > count {
+            return None;
+        }
+    }
+    // One edge all around, and nothing but quads within.
+    let points: HashSet<u32> = sides.iter().map(|side| side.0).collect();
+    let edges = (sides.len() + count) / 2;
+    let is_disc = points.len() + quads.len() == edges + 1;
+    (line.len() == count && is_disc).then_some(line)
 }
 
 /// Which way each point on the edge of a hole is from the eye. Two of them get its corners,
@@ -391,7 +398,7 @@ impl Patch {
 }
 
 /// Adds a point, which has no twin yet.
-fn push(mesh: &mut Mesh, p: Vec3) -> u32 {
+pub(crate) fn push(mesh: &mut Mesh, p: Vec3) -> u32 {
     let point = mesh.points.len() as u32;
     mesh.points.push(p);
     if !mesh.twin.is_empty() {
@@ -401,7 +408,7 @@ fn push(mesh: &mut Mesh, p: Vec3) -> u32 {
 }
 
 /// Leaves out quads, and the points that only they had.
-fn tidy(mesh: &mut Mesh, gone: &[bool]) {
+pub(crate) fn tidy(mesh: &mut Mesh, gone: &[bool]) {
     let mut index = 0..;
     mesh.quads.retain(|_| {
         let i = index.next().unwrap_or(usize::MAX);
@@ -428,6 +435,9 @@ fn tidy(mesh: &mut Mesh, gone: &[bool]) {
     mesh.quads.iter_mut().flatten().for_each(|p| *p = name(*p));
     mesh.fixed.retain(|p| name(*p) != NONE);
     mesh.fixed.iter_mut().for_each(|p| *p = name(*p));
+    mesh.lips
+        .iter_mut()
+        .for_each(|lip| lip.point = name(lip.point));
     mesh.lids
         .iter_mut()
         .for_each(|lid| lid.point = name(lid.point));

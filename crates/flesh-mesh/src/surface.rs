@@ -1,4 +1,4 @@
-use flesh_kernel::{Field, PosedEye, PosedPlate, Vec3};
+use flesh_kernel::{Field, PosedEye, PosedHead, PosedPlate, Vec3};
 
 /// What is turned into a mesh.
 #[derive(Clone, Copy)]
@@ -9,6 +9,8 @@ pub struct Surface<'a> {
     /// How much thicker everything is.
     swell: f32,
     middle: Option<f32>,
+    /// The same creature without eyes and mouths, if it has any.
+    smooth: Option<&'a Field>,
 }
 
 #[derive(Clone, Copy)]
@@ -38,6 +40,7 @@ impl<'a> Surface<'a> {
             least: 0.0,
             swell: 0.0,
             middle: None,
+            smooth: None,
         };
         if surface.is_mirrored(middle) {
             surface.middle = Some(middle);
@@ -45,29 +48,62 @@ impl<'a> Surface<'a> {
         surface
     }
 
-    /// The skin of another creature that has the same sides.
-    pub(crate) fn of(self, field: &Field) -> Surface<'_> {
-        Surface {
-            of: Of::Skin(field),
-            least: self.least,
-            swell: self.swell,
-            middle: self.middle,
+    /// The creature as if it had no eyes and no mouths, if it has any.
+    pub(crate) fn without_openings(self) -> Option<Field> {
+        let has_mouths = self.heads().iter().any(|head| head.mouth.is_some());
+        let field = self
+            .field()
+            .filter(|_| has_mouths || !self.eyes().is_empty());
+        field.map(Field::without_openings)
+    }
+
+    pub(crate) fn without_eyes(self) -> Field {
+        let field = self.field().expect("only skin has eyes");
+        field.without_eyes()
+    }
+
+    /// Whether there are mouths that are filled with flesh.
+    pub(crate) fn is_filled(self) -> bool {
+        self.heads().iter().any(PosedHead::is_filled)
+    }
+
+    /// The same with that to compare with.
+    pub(crate) fn beside(self, smooth: &'a Field) -> Self {
+        let smooth = Some(smooth);
+        Self { smooth, ..self }
+    }
+
+    /// The skin of another creature with the same sides.
+    pub(crate) fn on(self, field: &'a Field) -> Self {
+        let of = Of::Skin(field);
+        Self { of, ..self }
+    }
+
+    /// The skin without eyes and mouths.
+    pub(crate) fn smooth(self) -> Self {
+        match self.smooth {
+            Some(field) => Self {
+                of: Of::Skin(field),
+                smooth: None,
+                ..self
+            },
+            None => self,
         }
     }
 
-    /// The skin as if it had no eyes, if it has any.
-    pub(crate) fn without_eyes(self) -> Option<Field> {
+    fn field(self) -> Option<&'a Field> {
         match self.of {
-            Of::Skin(field) if !field.eyes().is_empty() => Some(field.without_eyes()),
-            _ => None,
+            Of::Skin(field) => Some(field),
+            Of::Plate(..) => None,
         }
+    }
+
+    pub(crate) fn heads(self) -> &'a [PosedHead] {
+        self.field().map_or(&[], Field::heads)
     }
 
     pub(crate) fn eyes(self) -> &'a [PosedEye] {
-        match self.of {
-            Of::Skin(field) => field.eyes(),
-            Of::Plate(..) => &[],
-        }
+        self.field().map_or(&[], Field::eyes)
     }
 
     /// Whether both sides of a plane across x are the same.
