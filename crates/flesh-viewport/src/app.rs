@@ -11,7 +11,7 @@ use std::{
 use egui::CursorIcon;
 use flesh_creature::SaveError;
 use flesh_kernel::{Follow, Vec3};
-use flesh_viewport::{Frame, HungString, OrbitCamera, Studio, Tied, Tool};
+use flesh_viewport::{Dial, Frame, HungString, OrbitCamera, Studio, Tied, Tool};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalPosition,
@@ -297,12 +297,16 @@ impl App {
         });
     }
 
-    /// Lets loose plates swing while the body moves, and after that until they are still.
+    /// Lets what is loose swing while the body moves, and after that until they are still.
     fn swing(&mut self, now: Instant) {
         let is_posing = self.tool == Tool::Pose && matches!(self.drag, Some((_, Drag::Joint)));
         let is_moving = self.playing.is_some() || is_posing;
         if !is_moving && self.swung.is_none() {
             return;
+        }
+        if self.swung.is_none() {
+            // Where everything was the last time does not matter anymore.
+            self.studio.steady();
         }
         let since = self.swung.map_or(0.0, |then| (now - then).as_secs_f32());
         let swings = self.studio.sway(since.min(LONGEST_FRAME));
@@ -373,6 +377,11 @@ impl App {
             dials: match self.tool {
                 Tool::Plate => self.studio.dials(),
                 Tool::String => self.studio.string_dials(),
+                Tool::Pose => self
+                    .limb()
+                    .map(|limb| self.loose_dial(limb))
+                    .into_iter()
+                    .collect(),
                 _ => Vec::new(),
             },
             sliders: self.studio.sliders(),
@@ -436,11 +445,12 @@ impl App {
             Action::Brush(width) => self.studio.set_brush(width),
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
             Action::Dial(index, value) => {
+                self.tuning = Some(Tuning::Dial);
                 match self.tool {
+                    Tool::Pose => self.loosen(value),
                     Tool::String => self.studio.set_string_dial(index, value),
                     _ => self.studio.set_dial(index, value),
                 }
-                self.tuning = Some(Tuning::Dial);
             }
             Action::Slider(name, value) => {
                 self.stop_playing();
@@ -566,6 +576,29 @@ impl App {
             Tool::Pose | Tool::Muscle => self.studio.folding(handle),
             Tool::Fat | Tool::Plate | Tool::String | Tool::Scar | Tool::Cut => None,
         }
+    }
+
+    /// A joint of the limb that was touched last.
+    fn limb(&self) -> Option<usize> {
+        self.studio.handle_named(self.selected.as_ref()?)
+    }
+
+    fn loose_dial(&self, limb: usize) -> Dial {
+        Dial {
+            label: "Loose limb".to_owned(),
+            value: self.studio.loose(limb),
+            range: [0.0, 1.0],
+        }
+    }
+
+    fn loosen(&mut self, loose: f32) {
+        self.stop_playing();
+        if let Some(limb) = self.limb()
+            && !self.studio.set_loose(limb, loose)
+        {
+            self.say("Something else in the creature's file sets how loose this is.");
+        }
+        self.tuning = Some(Tuning::Joint);
     }
 
     /// Whether the tool in hand sets how thick the selected joint is, and not its tone.
@@ -748,7 +781,7 @@ impl App {
     fn press(&mut self) -> Option<Drag> {
         // What swings on its own is hard to work on.
         self.stop_playing();
-        if self.tool != Tool::Pose && self.swung.take().is_some() {
+        if self.swung.take().is_some() {
             self.studio.steady();
             self.changed = true;
         }

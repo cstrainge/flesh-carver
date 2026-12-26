@@ -837,10 +837,51 @@ impl Studio {
         }
     }
 
-    /// Lets loose plates swing after the body for so many seconds. Returns whether any of
+    /// How loose the limb of a handle is, from 0 to 1.
+    pub fn loose(&self, handle: usize) -> f32 {
+        self.armature
+            .joint_at_rest(self.handles[handle].joint)
+            .loose
+    }
+
+    /// Makes the whole limb of a handle this loose. Returns false if the creature's file
+    /// keeps it from changing. Finish with [`drop_joint`](Self::drop_joint).
+    pub fn set_loose(&mut self, handle: usize, loose: f32) -> bool {
+        let Handle { joint, position } = self.handles[handle];
+        if self.grab.is_none() {
+            self.grab = Some(self.hold(joint, Tool::Stretch, position, Vec3::Z));
+        }
+        let loose = (loose.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        let twin = self.other(self.armature.name(joint));
+        if let Some(document) = &mut self.document {
+            if !document.set_loose(self.armature.name(joint), loose) {
+                return false;
+            }
+            if let Some(twin) = twin {
+                document.also(|document| document.set_loose(&twin, loose));
+            }
+            let Some(armature) = document.build().armature else {
+                return false;
+            };
+            self.armature = armature;
+        } else {
+            self.armature.set_loose(joint, loose);
+        }
+        if let Some(grab) = &mut self.grab {
+            grab.moved = true;
+        }
+        self.repose();
+        true
+    }
+
+    /// Lets loose limbs and plates swing after the body for so many seconds. Returns whether any of
     /// them still moves.
     pub fn sway(&mut self, seconds: f32) -> bool {
-        let is_moving = self.sway.advance(&self.armature, &self.flesh, seconds);
+        let posing = self.grab.as_ref().filter(|grab| grab.tool == Tool::Pose);
+        let held = posing.map(|grab| grab.joint);
+        let is_moving = self
+            .sway
+            .advance(&self.armature, &self.pose, &self.flesh, held, seconds);
         // Playing puts it in the next pose anyway.
         if is_moving && self.resting.is_none() {
             self.repose();
@@ -848,7 +889,7 @@ impl Studio {
         is_moving
     }
 
-    /// Puts loose plates back where they belong, to work on them.
+    /// Puts what is loose back where it belongs, to work on it.
     pub fn steady(&mut self) {
         self.sway.stop();
         self.repose();
@@ -892,7 +933,7 @@ impl Studio {
             .armature
             .compile_swaying(&self.pose, &self.sway)
             .expect("moving joints keeps an armature valid");
-        self.handles = self.find_handles(&self.pose);
+        self.handles = self.find_handles(&self.sway.pose(&self.armature, &self.pose));
         self.strands = self.strokes.iter().map(|s| self.trace(s)).collect();
         self.settle();
     }

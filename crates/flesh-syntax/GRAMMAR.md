@@ -200,6 +200,8 @@ The specification's example leaves these open:
 7. `tone` is how firm the flesh is that folds at each point, from 0 to 1. One number
    goes for all, and a list is spread along the limb like `radius`. Soft flesh squashes
    into rolls. Past 0.5, which is the default, it also stops the bend.
+8. `loose` is how much a limb lags behind and whips when the body moves, from 0, which it
+   is without this, to 1. A list makes some of its points looser than others.
 
 ## Fat
 

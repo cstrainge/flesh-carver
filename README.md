@@ -23,7 +23,8 @@ creature, and any part of it will do: you do not have to hit a joint.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
   turn to follow. Pull a fingertip and only that finger does. *Play* shows the movement
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
-  to set its *tone*.
+  to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
+  and whips, like a tail or a tentacle.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
   comes along, unless you turn that off. Click a joint to set its thickness.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`

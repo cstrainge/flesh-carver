@@ -547,7 +547,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 actions.push(Action::Relax);
             }
             ui.separator();
-            tone_setting(ui, desk, "Click a joint to set its muscle tone.", actions);
+            tone_setting(ui, desk, "Click a joint to set how firm or floppy it is.", actions);
         }
         Tool::Stretch | Tool::Grow => {
             match desk.thickness {

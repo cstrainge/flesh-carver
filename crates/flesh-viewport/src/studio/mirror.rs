@@ -405,7 +405,15 @@ mod tests {
         let twin = studio.handle_named("limb_right.1").unwrap();
         assert!((studio.thickness(twin) - 0.08).abs() < 1e-3);
         assert_eq!(studio.tone(twin), 0.8);
-        assert!(studio.undo().is_ok() && studio.undo().is_ok());
+        for loose in [0.3, 0.9] {
+            assert!(studio.set_loose(elbow, loose));
+        }
+        studio.drop_joint().unwrap();
+        for studio in [&studio, &reopened(&path)] {
+            assert_eq!([elbow, twin].map(|h| studio.loose(h)), [0.9; 2]);
+        }
+        (0..3).for_each(|_| studio.undo().unwrap());
+        assert_eq!(studio.loose(twin), 0.0);
 
         // Every step was one step.
         for past in history.iter().rev().skip(1) {
