@@ -31,6 +31,14 @@ struct Segment {
     fold_height: f32,
     fold_width: f32,
     fold_slope: f32,
+    // Segments of one group melt together, and groups only touch.
+    group: u32,
+    // 1 for a place where parts touch, which has a fold and no flesh of its own.
+    is_contact: u32,
+    // From the center of the fold to either end of it.
+    fold_along: vec3f,
+    // The piece of the bone that counts, from 0 to 1.
+    span: vec2f,
 }
 
 struct ScarChunk {
@@ -79,9 +87,12 @@ struct Plate {
 
 // Segments to look at, one bit each. Any past the last bit always count. A ray
 // only has to look at those that it passes close to.
-const MASK_WORDS = 4u;
+const MASK_WORDS = 8u;
 var<private> nearby: array<u32, MASK_WORDS> =
-    array<u32, MASK_WORDS>(0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
+    array<u32, MASK_WORDS>(
+        0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+        0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+    );
 
 // The same for plates.
 const PLATE_WORDS = 2u;
@@ -117,7 +128,7 @@ fn start_ball(index: u32, p: vec3f) -> f32 {
 fn segment_distance(index: u32, p: vec3f) -> f32 {
     let s = &segments[index];
     let q = in_frame(index, p);
-    let t = clamp((q.y + length(q.xz) * (*s).lean) * (*s).inv_length, 0.0, 1.0);
+    let t = clamp((q.y + length(q.xz) * (*s).lean) * (*s).inv_length, (*s).span.x, (*s).span.y);
     let from_bone = vec3f(q.x, q.y - t * (*s).length, q.z);
     let away = length(from_bone);
     let n = select(vec3f(0.0, 0.0, 1.0), from_bone / max(away, 1e-20), away > 0.0);
@@ -252,10 +263,16 @@ struct Flesh {
 // The blended bones, what their folds push out, and plates, without scars. `slope` is that
 // of the bones. Folds are steeper, but only slow a ray that is inside one.
 fn flesh_near(p: vec3f, slope: f32) -> Flesh {
+    // The nearest of the groups before, and the one that is being melted together.
+    var nearest_group = 1e6;
+    var group = 0u;
     var d = 1e6;
+    var pressed = 0.0;
     var steepest = slope;
     var relief = 0.0;
     var height = 0.0;
+    var contact_height = 0.0;
+    var contact_slope = 0.0;
     var horizon = 1e6;
     let count = arrayLength(&segments);
     var word = 0u;
@@ -278,7 +295,10 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
             break;
         }
         if segments[i].fold_height > 0.0 {
-            let from_fold = p - segments[i].fold_center;
+            let line = segments[i].fold_along;
+            let from_center = p - segments[i].fold_center;
+            let on_line = clamp(dot(from_center, line) / max(dot(line, line), 1e-20), -1.0, 1.0);
+            let from_fold = from_center - line * on_line;
             let radius = segments[i].fold_radius;
             let away = length(from_fold);
             if away < radius {
@@ -286,21 +306,44 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
                 let across = dot(from_fold, segments[i].fold_normal) / segments[i].fold_width;
                 let q = across * across;
                 let profile = 2.0137 * (0.3 + q) * exp(-q);
-                relief += segments[i].fold_height * profile * near * near;
-                steepest += segments[i].fold_slope;
+                let pushed = segments[i].fold_height * profile * near * near;
+                if segments[i].is_contact != 0u {
+                    // Those that share a crease do not pile up.
+                    pressed += pushed * pushed * pushed * pushed;
+                    let steep = segments[i].fold_slope;
+                    contact_slope += steep * steep * steep * steep;
+                } else {
+                    relief += pushed;
+                    steepest += segments[i].fold_slope;
+                }
             } else {
                 horizon = min(horizon, away - radius);
-                height += segments[i].fold_height;
+                let high = segments[i].fold_height;
+                if segments[i].is_contact != 0u {
+                    contact_height += high * high * high * high;
+                } else {
+                    height += high;
+                }
             }
+        }
+        if segments[i].is_contact != 0u {
+            continue;
+        }
+        if segments[i].group != group {
+            group = segments[i].group;
+            nearest_group = min(nearest_group, d);
+            d = 1e6;
         }
         let softness = segments[i].softness;
         // Too far beyond the flesh so far to change the blend.
-        if length(p - segments[i].center) - segments[i].reach >= d + softness {
+        if length(p - segments[i].center) - segments[i].reach >= min(d + softness, nearest_group + 2.0 * softness) {
             continue;
         }
         d = smooth_min(d, segment_distance(i, p), softness, start_ball(i, p));
     }
-    d -= relief;
+    d = min(d, nearest_group) - relief - sqrt(sqrt(pressed));
+    height += sqrt(sqrt(contact_height));
+    steepest += sqrt(sqrt(contact_slope));
     // A fold cannot matter before the bones are closer than it is high.
     let horizon_from_here = max(horizon + 1e-4, (d - height) / steepest);
     let layers = plated(p, d, steepest);

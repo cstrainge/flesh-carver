@@ -67,8 +67,9 @@ impl Scar {
     /// Continues the scar to a point on or near the surface. `flesh` can be in
     /// any pose, but must not carry the scars themselves.
     ///
-    /// A scar is either in the skin or in one plate. Returns false, and leaves the
-    /// point out, if it is somewhere else than the points before it.
+    /// A scar is either in the skin or in one plate, and does not cross over to flesh
+    /// that only touches. Returns false, and leaves the point out, if it is somewhere
+    /// else than the points before it.
     pub fn push(&mut self, flesh: &Field, p: Vec3) -> bool {
         let anchors = match flesh.plate_at(p) {
             Some(plate) => vec![bind_to_plate(plate, p)],
@@ -78,8 +79,17 @@ impl Scar {
             let plate = flesh.plate(&anchors.first()?.bone);
             plate.map(|plate| plate.name.clone())
         };
-        let first = self.points.first();
-        let fits = first.is_none_or(|first| plate(first) == plate(&anchors));
+        let last = self.points.last();
+        let holder = |anchors: &[Anchor]| {
+            let most = anchors.iter().max_by(|a, b| a.weight.total_cmp(&b.weight));
+            most.map(|anchor| anchor.bone.clone())
+        };
+        // Flesh that only touches comes apart again, and would tear the scar in half.
+        let is_whole = |last: &[Anchor]| match (holder(last), holder(&anchors)) {
+            (Some(a), Some(b)) => flesh.is_whole(&a, &b, p),
+            _ => true,
+        };
+        let fits = last.is_none_or(|last| plate(last) == plate(&anchors) && is_whole(last));
         if fits {
             self.points.push(anchors);
         }
@@ -145,8 +155,7 @@ impl Scar {
     fn bridge(&self, flesh: &Field, from: ScarPoint, to: ScarPoint, points: &mut Vec<ScarPoint>) {
         let gaps = (from.position.distance(to.position) / (1.2 * self.width)).ceil();
         let middle = from.position.midpoint(to.position);
-        let mut folds = flesh.folds().iter().flatten();
-        let bulging = folds.any(|fold| fold.relief(middle) > 0.0);
+        let bulging = flesh.squeezes().any(|fold| fold.relief(middle) > 0.0);
         // Points further apart have lost what was between them.
         if !bulging || gaps > 6.0 {
             return;

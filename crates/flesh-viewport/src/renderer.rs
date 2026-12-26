@@ -70,20 +70,44 @@ pub struct Segment {
     fold_height: f32,
     fold_width: f32,
     fold_slope: f32,
-    pad3: [f32; 2],
+    group: u32,
+    is_contact: u32,
+    fold_along: [f32; 3],
+    pad: f32,
+    span: [f32; 2],
+    pad2: [f32; 2],
 }
 
 impl Segment {
-    /// Every part of a field, in blend order.
+    /// Every part of a field, in blend order, group by group, and then the places where
+    /// parts touch.
     pub fn all(field: &Field) -> Vec<Self> {
-        let parts = field.parts().iter().zip(field.folds());
-        parts.map(|(part, fold)| Self::new(part, *fold)).collect()
+        let mut folds = field.folds().to_vec();
+        let mut segments = Vec::new();
+        for (group, members) in (0..).zip(field.groups()) {
+            for member in members {
+                let part = &field.parts()[member.part];
+                // A part that is in several groups has its bone and its fold once.
+                let mut segment = Self::new(part, folds[member.part].take());
+                segment.group = group;
+                segment.span = member.span;
+                segment.is_muscle |= u32::from(group > 0);
+                segments.push(segment);
+            }
+        }
+        segments.extend(field.contacts().iter().map(|contact| Self {
+            is_muscle: 1,
+            is_contact: 1,
+            ..Self::new(&field.parts()[0], Some(*contact))
+        }));
+        segments
     }
 
     fn new(part: &Part, fold: Option<Fold>) -> Self {
         let slope = fold.map_or(0.0, |fold| fold.slope());
         let fold = fold.unwrap_or(Fold {
             center: Vec3::ZERO,
+            along: Vec3::ZERO,
             radius: 0.0,
             normal: Vec3::ZERO,
             height: 0.0,
@@ -118,7 +142,12 @@ impl Segment {
             fold_height: fold.height,
             fold_width: fold.width,
             fold_slope: slope,
-            pad3: [0.0; 2],
+            group: 0,
+            is_contact: 0,
+            fold_along: fold.along.into(),
+            pad: 0.0,
+            span: [0.0, 1.0],
+            pad2: [0.0; 2],
         }
     }
 }

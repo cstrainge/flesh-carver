@@ -182,6 +182,18 @@ fn shader_and_kernel_agree() {
         armature.set_fat(fat);
         armature.compile_posed(&shut).unwrap()
     });
+    // Fingers that curl into each other and against the arm.
+    let mut fist = Pose::default();
+    for (i, joint) in armature.joints(&Pose::default()).iter().enumerate() {
+        let turn = Quat::from_rotation_z(0.4 * (i as f32).sin());
+        if armature.name(joint.0).ends_with("knuckle") {
+            fist.bend(joint.0, turn);
+        }
+    }
+    let mut thick = armature.clone();
+    thick.set_fat(0.8);
+    let touching = thick.compile_posed(&fist).unwrap();
+    assert!(touching.groups().len() > 1 && !touching.contacts().is_empty());
     let mut scars = [Scar::new(0.02), Scar::new(0.012)];
     for i in 0..40 {
         let t = i as f32 / 40.0;
@@ -206,6 +218,7 @@ fn shader_and_kernel_agree() {
         (folded, smooth()),
         (bony, smooth()),
         (plump, smooth()),
+        (touching, smooth()),
         (arm, scarred),
     ] {
         let (center, radius) = field.bounding_sphere();

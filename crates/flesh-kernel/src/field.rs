@@ -2,7 +2,12 @@ use std::{fmt::Debug, sync::Arc};
 
 use glam::Vec3;
 
-use crate::{Blend, Distance, Fold, PosedPlate, TaperedCapsule, distance::BLEND_SLOPE, smooth_min};
+use crate::{
+    Blend, Distance, Fold, Member, PosedPlate, TaperedCapsule,
+    contact::{Anatomy, Layout},
+    distance::BLEND_SLOPE,
+    smooth_min,
+};
 
 /// Sculpted relief that sits on top of the smooth flesh.
 pub trait Detail: Debug + Send + Sync {
@@ -52,7 +57,12 @@ impl Part {
 
     /// Distance to this bone alone, with its detail.
     pub fn distance(&self, p: Vec3) -> Distance {
-        let mut value = self.posed.distance(p).value;
+        self.distance_within(p, [0.0, 1.0])
+    }
+
+    /// Distance to the piece of it between two places along the bone.
+    fn distance_within(&self, p: Vec3, span: [f32; 2]) -> Distance {
+        let mut value = self.posed.distance_within(p, span);
         if let Some(detail) = &self.detail {
             value -= detail.relief(self.to_rest(p));
         }
@@ -63,9 +73,9 @@ impl Part {
     }
 
     /// Adds this bone to the flesh it grows from.
-    fn melt_into(&self, flesh: Distance, p: Vec3, softness: f32) -> Blend {
+    fn melt_into(&self, flesh: Distance, p: Vec3, softness: f32, span: [f32; 2]) -> Blend {
         let ball = self.posed.start_ball(p);
-        smooth_min(flesh, self.distance(p), softness, ball)
+        smooth_min(flesh, self.distance_within(p, span), softness, ball)
     }
 
     fn slope(&self) -> f32 {
@@ -101,6 +111,8 @@ impl Part {
 #[derive(Clone, Debug)]
 pub struct Field {
     parts: Vec<Part>,
+    /// What melts with what, and where the rest touches.
+    layout: Layout,
     /// One for each part, of the bones that fold against the one before them.
     folds: Vec<Option<Fold>>,
     plates: Vec<PosedPlate>,
@@ -113,7 +125,7 @@ pub struct Field {
 
 impl Field {
     /// Parts blend in order, so the order affects the surface wherever three or
-    /// more of them meet.
+    /// more of them meet. All of them melt together.
     ///
     /// # Panics
     ///
@@ -121,6 +133,7 @@ impl Field {
     pub fn new(parts: Vec<Part>) -> Self {
         assert!(!parts.is_empty(), "a field needs at least one part");
         let mut field = Self {
+            layout: Layout::melted(parts.len()),
             folds: vec![None; parts.len()],
             parts,
             plates: Vec::new(),
@@ -140,6 +153,43 @@ impl Field {
         debug_assert_eq!(folds.len(), self.parts.len());
         self.folds = folds;
         self.measure();
+    }
+
+    /// Lets parts that are not connected touch instead of melt.
+    pub(crate) fn set_anatomy(&mut self, anatomy: Anatomy) {
+        self.layout = Layout::new(anatomy, &self.parts);
+        self.measure();
+    }
+
+    /// What melts together. The body is whatever is nearest of all groups.
+    pub fn groups(&self) -> &[Vec<Member>] {
+        &self.layout.groups
+    }
+
+    /// Where parts touch that do not melt, and squeeze flesh out.
+    pub fn contacts(&self) -> &[Fold] {
+        &self.layout.contacts
+    }
+
+    /// Everything that pushes flesh out.
+    pub(crate) fn squeezes(&self) -> impl Iterator<Item = &Fold> {
+        self.folds.iter().flatten().chain(self.contacts())
+    }
+
+    /// How far flesh is pushed out at `p`. Contacts that share a crease do not pile up.
+    fn squeezed(&self, p: Vec3) -> f32 {
+        let folds: f32 = self.folds.iter().flatten().map(|fold| fold.relief(p)).sum();
+        let contacts = self.contacts().iter().map(|fold| fold.relief(p).powi(4));
+        folds + contacts.sum::<f32>().sqrt().sqrt()
+    }
+
+    /// Whether two parts are one piece of flesh around `p`, and do not just touch there.
+    pub(crate) fn is_whole(&self, a: &str, b: &str, p: Vec3) -> bool {
+        let find = |name: &str| self.parts.iter().position(|part| &*part.name == name);
+        match (find(a), find(b)) {
+            (Some(a), Some(b)) => self.layout.is_whole(&self.parts, a, b, p),
+            _ => true,
+        }
     }
 
     /// Where flesh is squeezed out, for each of the [`parts`](Self::parts).
@@ -204,17 +254,17 @@ impl Field {
             plates.fold(body, f32::max) + joint_detail.map_or(0.0, |detail| detail.slope());
     }
 
-    /// The largest sum of `value` that folds can add up to in one place.
+    /// The most of `value` that everything that pushes flesh out in one place comes to.
     fn most_from_folds(&self, value: impl Fn(&Fold) -> f32) -> f32 {
         let around = |fold: &Fold| {
-            let near = self
-                .folds
-                .iter()
-                .flatten()
-                .filter(|other| fold.touches(other));
-            near.map(&value).sum()
+            let near = |other: &&Fold| fold.touches(other);
+            let folds = self.folds.iter().flatten().filter(near).map(&value);
+            // Adds up the way that the relief does, and so does its slope at most.
+            let contacts = self.contacts().iter().filter(near);
+            let contacts = contacts.map(|fold| value(fold).powi(4));
+            folds.sum::<f32>() + contacts.sum::<f32>().sqrt().sqrt()
         };
-        self.folds.iter().flatten().map(around).fold(0.0, f32::max)
+        self.squeezes().map(around).fold(0.0, f32::max)
     }
 
     pub fn distance(&self, p: Vec3) -> Distance {
@@ -232,9 +282,10 @@ impl Field {
 
     /// Distance to the body as it is without plates and detail.
     pub(crate) fn body(&self, p: Vec3) -> f32 {
-        let folds = self.folds.iter().flatten();
-        let rolls: f32 = folds.map(|fold| fold.relief(p)).sum();
-        self.blend(self.parts.iter(), p, 0.0, |_, _| {}).value - rolls
+        let nearest = self.groups().iter().fold(f32::INFINITY, |nearest, group| {
+            nearest.min(self.group_height(group, p, nearest))
+        });
+        nearest - self.squeezed(p)
     }
 
     /// Distance to the skin, draped over the plates or torn open around them.
@@ -329,11 +380,17 @@ impl Field {
     /// as a stroke, needs at least twice the bone's radius.
     pub fn weights(&self, p: Vec3, width: f32) -> Vec<(&Part, f32)> {
         let mut weights = Vec::new();
-        let mut bones = self.parts.iter().filter(|part| !part.is_muscle).peekable();
-        if bones.peek().is_none() {
+        let bones = (0..self.parts.len()).filter(|i| !self.parts[*i].is_muscle);
+        let away = |i: usize| self.parts[i].distance(p).value;
+        let nearest = bones.clone().min_by(|a, b| away(*a).total_cmp(&away(*b)));
+        let Some(nearest) = nearest else {
             return weights;
-        }
-        self.blend(bones, p, width, |part, share| {
+        };
+        // Flesh that only touches has no share. This goes by the anatomy and not by the
+        // pose, or the shares could jump on the way along a limb.
+        let bones = bones.filter(|i| self.layout.is_skin_shared(nearest, *i));
+        let bones = bones.map(Member::whole);
+        self.blend(bones, p, width, f32::INFINITY, |part, share| {
             for (_, weight) in &mut weights {
                 *weight *= 1.0 - share;
             }
@@ -343,29 +400,45 @@ impl Field {
         weights
     }
 
-    /// Blends the bones around `p`, reporting each one's share as it joins.
+    /// Distance to one group, or something above `nearest` if it is further than that.
+    fn group_height(&self, group: &[Member], p: Vec3, nearest: f32) -> f32 {
+        self.blend(group.iter().copied(), p, 0.0, nearest, |_, _| {})
+            .value
+    }
+
+    /// Blends the bones around `p`, reporting each one's share as it joins. Those that
+    /// only matter further away than `nearest` may be left out.
     fn blend<'a>(
-        &self,
-        mut parts: impl Iterator<Item = &'a Part>,
+        &'a self,
+        members: impl Iterator<Item = Member>,
         p: Vec3,
         width: f32,
+        nearest: f32,
         mut joined: impl FnMut(&'a Part, f32),
     ) -> Distance {
-        let first = parts.next().expect("checked by the caller");
-        let mut total = first.distance(p);
-        joined(first, 1.0);
-        for part in parts {
+        let mut total = Distance {
+            value: 1e6,
+            slope: 1.0,
+        };
+        let mut is_first = true;
+        for Member { part, span } in members {
+            let part = &self.parts[part];
             let softness = part.softness.max(width);
             // A bone this far beyond the flesh so far cannot change the blend.
             // Comparing with the running result keeps skipping exact. Comparing
             // with the nearest bone overall would drop bones that still matter
             // to a blend further down the chain.
             let (center, radius) = part.posed.bounding_sphere();
-            let nearest = p.distance(center) - radius - part.max_relief();
-            if nearest >= total.value + softness {
+            let at_least = p.distance(center) - radius - part.max_relief();
+            if at_least >= (total.value + softness).min(nearest + 2.0 * softness) {
                 continue;
             }
-            let blend = part.melt_into(total, p, softness);
+            if std::mem::take(&mut is_first) {
+                total = part.distance_within(p, span);
+                joined(part, 1.0);
+                continue;
+            }
+            let blend = part.melt_into(total, p, softness, span);
             total = blend.distance;
             joined(part, blend.share);
         }
