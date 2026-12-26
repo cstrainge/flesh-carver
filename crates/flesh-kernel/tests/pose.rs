@@ -865,7 +865,12 @@ fn removing_a_joint_takes_what_grows_from_it() {
 
 /// A plain limb with its middle joint bent, and what that squeezes out.
 fn squeezed(angle: f32) -> (Field, Option<flesh_kernel::Fold>) {
-    let (arm, elbow, _) = arm(0.04, Bone::default());
+    squeezed_at(Joint::TONE, angle)
+}
+
+fn squeezed_at(tone: f32, angle: f32) -> (Field, Option<flesh_kernel::Fold>) {
+    let (mut arm, elbow, _) = arm(0.04, Bone::default());
+    arm.set_tone(elbow, tone);
     let pose = elbow_at(elbow, angle);
     let field = arm.compile_posed(&pose).unwrap();
     let fold = field.folds().iter().flatten().next().copied();
@@ -908,8 +913,8 @@ fn folding_a_limb_squeezes_its_flesh_out() {
 
 #[test]
 fn steps_stay_safe_in_folds() {
-    for angle in [1.8, 2.3, 2.7] {
-        let (field, _) = squeezed(angle);
+    for (tone, angle) in [(0.5, 1.8), (0.0, 2.3), (0.5, 2.7)] {
+        let (field, _) = squeezed_at(tone, angle);
         for p in grid(&field, 30) {
             let distance = field.distance(p);
             for i in 0..60 {
@@ -924,4 +929,76 @@ fn steps_stay_safe_in_folds() {
             }
         }
     }
+}
+
+/// How far apart the two sides of the middle joint of a plain limb are, in radians,
+/// when it is bent as far as it goes, and what that squeezes out.
+fn jammed(tone: f32, thickness: f32) -> (f32, f32) {
+    let (mut arm, elbow, wrist) = arm(0.04, Bone::default());
+    arm.set_tone(elbow, tone);
+    arm.set_radius(elbow, thickness);
+    let pose = elbow_at(elbow, 2.6);
+    let at = arm.joints(&pose);
+    let place = |joint: JointId| at.iter().find(|(j, _)| *j == joint).unwrap().1;
+    let [shoulder, middle, end] = [Armature::ROOT, elbow, wrist].map(place);
+    let field = arm.compile_posed(&pose).unwrap();
+    let apart = (shoulder - middle).angle_between(end - middle);
+    (apart, field.fold_height())
+}
+
+#[test]
+fn firm_flesh_bulges_less_and_stops_the_bend() {
+    let free = std::f32::consts::PI - 2.6;
+    let mut last = jammed(0.0, 0.045);
+    assert_near(last.0, free, 1e-3);
+    for i in 1..=20 {
+        let next = jammed(i as f32 / 20.0, 0.045);
+        assert!(next.0 >= last.0 - 1e-4 && next.1 < last.1 + 1e-6, "{i}");
+        if i <= 10 {
+            assert_near(next.0, free, 1e-3);
+        }
+        last = next;
+    }
+    assert!(last.0 > 0.9, "{}", last.0);
+    // More meat gets in the way sooner.
+    assert!(jammed(0.9, 0.07).0 > jammed(0.9, 0.045).0 + 0.1);
+
+    // A limb that is made folded stays as it was made.
+    let joint = |x, y| Joint::new(Vec3::new(x, y, 0.0), 0.04, 0.0);
+    let mut leg = Armature::new("hip", joint(0.0, 0.0));
+    let knee = leg.grow(Armature::ROOT, "knee", joint(0.4, 0.0), Bone::default());
+    leg.grow(knee, "foot", joint(0.05, 0.1), Bone::default());
+    leg.set_tone(knee, 1.0);
+    let rest = leg.joints(&Pose::default());
+    assert!(rest[2].1.distance(Vec3::new(0.05, 0.1, 0.0)) < 1e-6);
+    let mut closer = Pose::default();
+    closer.bend(knee, Quat::from_rotation_z(0.2));
+    let held = leg.settled(&closer).rotation(knee);
+    assert!(held.angle_between(Quat::IDENTITY) < 1e-3);
+    let mut open = Pose::default();
+    open.bend(knee, Quat::from_rotation_z(-0.7));
+    let held = leg.settled(&open).rotation(knee);
+    assert!(held.angle_between(open.rotation(knee)) < 1e-3);
+}
+
+#[test]
+fn a_pulled_limb_jams_and_comes_loose_at_once() {
+    let (mut arm, elbow, wrist) = arm(0.04, Bone::default());
+    arm.set_tone(elbow, 1.0);
+    // Pushed right into the shoulder, it stops short of it.
+    let goal = Vec3::new(-0.28, 0.08, 0.0);
+    let joints = Default::default();
+    let pose = arm.reach(&Pose::default(), wrist, goal, &joints, Vec3::Z);
+    let apart = |pose: &Pose| {
+        let at = arm.joints(pose);
+        at[0].1.distance(at[2].1)
+    };
+    assert!(apart(&pose) > 0.25, "{}", apart(&pose));
+    // The pose is one the arm can take, so the next pull has no slack to take up.
+    let kept = arm.settled(&pose).rotation(elbow);
+    assert!(kept.angle_between(pose.rotation(elbow)) < 1e-3);
+    // Without tone it would have got there.
+    arm.set_tone(elbow, 0.5);
+    let pose = arm.reach(&Pose::default(), wrist, goal, &joints, Vec3::Z);
+    assert!(arm.joints(&pose)[2].1.distance(goal) < 1e-3);
 }

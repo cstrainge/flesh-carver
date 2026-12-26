@@ -22,7 +22,8 @@ creature, and any part of it will do: you do not have to hit a joint.
 
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
   turn to follow. Pull a fingertip and only that finger does. *Play* shows the movement
-  from rest to the pose and back, and *Relax* puts every limb at rest.
+  from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
+  to set its *tone*.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
   comes along, unless you turn that off. Click a joint to set its thickness.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
@@ -46,6 +47,12 @@ its flesh creases instead of melting together. Folded past a right angle, any jo
 squeezes its flesh out in rolls on both sides of the crease.
 
 ![A plain limb bending further and further, until its flesh bulges out of the crease](docs/folding.png)
+
+*Tone* sets how firm a joint is. Soft flesh squashes into bigger rolls. Past the middle of
+the slider it squashes less and less and stops the bend, sooner on a thick limb than on a
+skinny one.
+
+![The same bend with soft, ordinary, firm and dense flesh, which stops it sooner and sooner](docs/tone.png)
 
 ![The arm at rest, with its elbow stretched down, opened, and closed with a bulging biceps](docs/muscle.png)
 

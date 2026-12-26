@@ -136,7 +136,7 @@ enum Drag {
 /// A slider in hand. What it does is saved when it is let go.
 #[derive(Clone, Copy, PartialEq)]
 enum Tuning {
-    Thickness,
+    Joint,
     Dial,
 }
 
@@ -280,7 +280,7 @@ impl App {
 
     fn desk(&self, screen: &Screen) -> Desk<'_> {
         let [width, height] = screen.size().map(|side| side as f32);
-        let selected = self.selected().map(|handle| self.studio.thickness(handle));
+        let selected = self.selected();
         let doomed = self.doomed.iter().map(|at| {
             let [x, y] = self.camera.locate(*at);
             [0.5 * width + x * height, (0.5 - y) * height]
@@ -299,7 +299,12 @@ impl App {
             can_play: self.studio.can_play(),
             is_playing: self.playing.is_some(),
             is_posed: self.studio.is_posed(),
-            thickness: selected,
+            thickness: selected
+                .filter(|_| self.sets_thickness())
+                .map(|h| self.studio.thickness(h)),
+            tone: selected
+                .filter(|_| !self.sets_thickness())
+                .map(|h| self.studio.tone(h)),
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
             dials: match self.tool {
@@ -344,7 +349,16 @@ impl App {
             Action::Thickness(thickness) => {
                 if let Some(handle) = self.selected() {
                     self.studio.set_thickness(handle, thickness);
-                    self.tuning = Some(Tuning::Thickness);
+                    self.tuning = Some(Tuning::Joint);
+                }
+            }
+            Action::Tone(tone) => {
+                if let Some(handle) = self.selected() {
+                    self.stop_playing();
+                    if !self.studio.set_tone(handle, tone) {
+                        self.say("Something else in the creature's file sets this tone.");
+                    }
+                    self.tuning = Some(Tuning::Joint);
                 }
             }
             Action::LimbFollows(follows) => self.limb_follows = follows,
@@ -369,7 +383,7 @@ impl App {
 
     fn finish_tuning(&mut self) {
         let saved = match self.tuning.take() {
-            Some(Tuning::Thickness) => self.studio.drop_joint(),
+            Some(Tuning::Joint) => self.studio.drop_joint(),
             Some(Tuning::Dial) => self.studio.finish_dial(),
             None => return,
         };
@@ -454,9 +468,17 @@ impl App {
     }
 
     fn selected(&self) -> Option<usize> {
-        let has_thickness = matches!(self.tool, Tool::Stretch | Tool::Grow);
-        let name = self.selected.as_ref().filter(|_| has_thickness)?;
-        self.studio.handle_named(name)
+        let handle = self.studio.handle_named(self.selected.as_ref()?)?;
+        match self.tool {
+            Tool::Stretch | Tool::Grow => Some(handle),
+            Tool::Pose | Tool::Muscle => self.studio.folding(handle),
+            Tool::Plate | Tool::Scar | Tool::Cut => None,
+        }
+    }
+
+    /// Whether the tool in hand sets how thick the selected joint is, and not its tone.
+    fn sets_thickness(&self) -> bool {
+        matches!(self.tool, Tool::Stretch | Tool::Grow)
     }
 
     fn select(&mut self, handle: Option<usize>) {
@@ -600,6 +622,7 @@ impl App {
             }
             Tool::Muscle => {
                 if self.studio.press_muscle(&self.camera, ray) {
+                    self.select(self.studio.muscle_end());
                     return Some(Drag::Muscle);
                 }
                 self.studio.flesh().raycast(eye, ray)?;
@@ -730,7 +753,8 @@ impl App {
             Some((_, Drag::Joint)) => {
                 self.pull();
                 // The end of a new limb is what to work on next.
-                if let Some(held) = self.studio.held() {
+                // After a pose it is the joint that bent, to set its tone.
+                if let Some(held) = self.studio.most_bent().or(self.studio.held()) {
                     self.select(Some(held));
                 }
                 self.studio.drop_joint()
@@ -797,7 +821,7 @@ impl App {
             self.studio.thicken(factor);
         } else if self.tool == Tool::Scar {
             self.studio.set_brush(self.studio.brush() * factor);
-        } else if let Some(handle) = self.selected() {
+        } else if let Some(handle) = self.selected().filter(|_| self.sets_thickness()) {
             let thickness = self.studio.thickness(handle) * factor;
             self.studio.set_thickness(handle, thickness);
             let saved = self.studio.drop_joint();

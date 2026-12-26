@@ -15,14 +15,23 @@ pub struct Joint {
     /// How broadly the bones that leave this joint melt into the body. Zero is a
     /// hard crease. The more a joint folds, the less of it applies.
     pub softness: f32,
+    /// How firm the flesh is that folds here, from 0 to 1. The firmer it is, the less
+    /// it squashes. Beyond [`TONE`](Self::TONE) it also stops the bend, sooner where
+    /// the limb is thick and short.
+    pub tone: f32,
 }
 
 impl Joint {
+    /// The tone of flesh that nobody has made softer or firmer.
+    pub const TONE: f32 = 0.5;
+
+    /// A joint of ordinary tone.
     pub const fn new(position: Vec3, radius: f32, softness: f32) -> Self {
         Self {
             position,
             radius,
             softness,
+            tone: Self::TONE,
         }
     }
 }
@@ -71,6 +80,14 @@ const FOLDED_SOFTNESS: f32 = 0.1;
 /// far from the crease, relative to the thickness of the flesh that meets there.
 const ROLL_HEIGHT: f32 = 0.95;
 const ROLL_WIDTH: f32 = 0.62;
+/// How much of that is left in the softest and the firmest flesh.
+const ROLL_SOFT: f32 = 1.8;
+const ROLL_FIRM: f32 = 0.25;
+/// How close the sides of a joint get in the firmest flesh, as the sine of half the
+/// angle between them: relative to how thick the limb is for its length, and at least
+/// and at most.
+const FIRM_STOP: f32 = 3.5;
+const FIRM_STOPS: [f32; 2] = [0.5, 0.87];
 
 /// Turns a joint partway along a limb into the belly of a muscle.
 #[derive(Clone, Copy)]
@@ -346,6 +363,93 @@ impl Armature {
         }
     }
 
+    /// Makes the flesh at a joint softer or firmer. See [`Joint::tone`].
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn set_tone(&mut self, joint: JointId, tone: f32) {
+        match joint.0 {
+            0 => self.root.tone = tone,
+            i => self.limbs[i - 1].joint.tone = tone,
+        }
+    }
+
+    /// Whether flesh can fold at a joint, so that its [tone](Joint::tone) matters. It
+    /// needs a bone on both sides.
+    pub fn folds(&self, joint: JointId) -> bool {
+        joint.0 > 0 && !self.is_belly(joint) && !self.is_sprout(joint) && self.children(joint.0) > 0
+    }
+
+    /// The pose as the body can take it. Firm flesh stops some joints short.
+    ///
+    /// Everything that takes a pose allows for this by itself.
+    pub fn settled(&self, pose: &Pose) -> Pose {
+        let mut settled = pose.clone();
+        for (index, (bend, _)) in settled.joints.iter_mut().enumerate() {
+            if index <= self.limbs.len() {
+                *bend = self.held(index, *bend);
+            }
+        }
+        settled
+    }
+
+    /// Opens a joint again as far as its flesh is too firm to bend.
+    pub(crate) fn held(&self, index: usize, bend: Quat) -> Quat {
+        let joint = *self.joint(index).1;
+        let firm = (2.0 * (joint.tone - Joint::TONE)).max(0.0).sqrt();
+        if firm <= 0.0 || bend == Quat::IDENTITY || !self.folds(JointId(index)) {
+            return bend;
+        }
+        // Muscles count as part of the bone they lie on.
+        let place = |i: usize| self.joint(i).1.position - joint.position;
+        let before = self.limbs[index - 1].parent;
+        let (back, thick) = if self.is_belly(JointId(before)) {
+            let start = self.limbs[before - 1].parent;
+            (place(start), self.joint(before).1.radius)
+        } else {
+            (place(before), 0.0)
+        };
+        let Some(up) = back.try_normalize() else {
+            return bend;
+        };
+        let mut held = bend;
+        // Opening one side of a fork can close another. Go round until it settles.
+        for _ in 0..4 {
+            let last = held;
+            for (child, limb) in (1..).zip(&self.limbs) {
+                if limb.parent != index || limb.sprout.is_some() {
+                    continue;
+                }
+                let (ahead, muscle) = match limb.muscle {
+                    Some(muscle) => (place(muscle.next), limb.joint.radius),
+                    None => (place(child), 0.0),
+                };
+                let Some(out) = ahead.try_normalize() else {
+                    continue;
+                };
+                let thick = thick.max(muscle).max(joint.radius);
+                let [least, most] = FIRM_STOPS;
+                let length = back.length().min(ahead.length());
+                let half = (FIRM_STOP * thick / length).clamp(least, most).asin();
+                // A limb that is made folded can stay that way.
+                let stop = (2.0 * half * firm).min(out.angle_between(up));
+                let now = held * out;
+                let short = stop - now.angle_between(up);
+                if short > 1e-6 {
+                    let axis = up.cross(now).try_normalize();
+                    let axis = axis.or_else(|| up.cross(out).try_normalize());
+                    let axis = axis.unwrap_or_else(|| up.any_orthonormal_vector());
+                    held = (Quat::from_axis_angle(axis, short) * held).normalize();
+                }
+            }
+            if held == last {
+                break;
+            }
+        }
+        held
+    }
+
     /// The bone that leads to a joint. The root has none.
     pub fn bone(&self, joint: JointId) -> Option<Bone> {
         Some(self.limbs.get(joint.0.checked_sub(1)?)?.bone)
@@ -577,6 +681,7 @@ impl Armature {
             let (from, turn) = frames[limb.parent];
             let along = self.posed_anchor(index, pose) - parent.position;
             let bone = limb.joint.position - self.anchor(index);
+            let bend = self.held(index, bend);
             frames.push((from + turn * (along + bone * stretch), turn * bend));
         }
         frames
@@ -732,6 +837,9 @@ impl Armature {
             }
             if !(joint.softness.is_finite() && joint.softness >= 0.0) {
                 return fail("softness must be zero or more");
+            }
+            if !(0.0..=1.0).contains(&joint.tone) {
+                return fail("tone must be within 0 to 1");
             }
             let (rotation, stretch) = pose.at(index);
             if !(rotation.is_finite() && rotation.is_normalized()) {
@@ -1038,6 +1146,13 @@ impl Armature {
             }
             way = Quat::from_axis_angle(axis, 0.5 * (low + high)) * from;
         }
+        // Ordinary flesh gives as much as it does, and the rest is relative to that.
+        let tone = self.joint(joint).1.tone / Joint::TONE;
+        let give = if tone < 1.0 {
+            ROLL_SOFT + (1.0 - ROLL_SOFT) * tone
+        } else {
+            1.0 + (ROLL_FIRM - 1.0) * (tone - 1.0)
+        };
         let thick = (reach * (0.5 * angle).sin()).min(self.joint(joint).1.radius * 1.6);
         (reach > 0.0).then(|| Fold {
             center: at + way * reach * 0.85,
@@ -1045,7 +1160,7 @@ impl Armature {
             // tight, not squeezed.
             radius: 0.85 * reach + 0.3 * self.joint(joint).1.radius,
             normal: axis.cross(way),
-            height: thick * ROLL_HEIGHT * squeeze,
+            height: thick * ROLL_HEIGHT * give * squeeze,
             width: thick * ROLL_WIDTH,
         })
     }

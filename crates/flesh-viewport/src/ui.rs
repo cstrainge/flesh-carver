@@ -37,6 +37,8 @@ pub struct Desk<'a> {
     pub is_posed: bool,
     /// How thick the selected joint is.
     pub thickness: Option<f32>,
+    /// How firm the flesh is at the selected joint.
+    pub tone: Option<f32>,
     pub limb_follows: bool,
     pub brush: f32,
     pub dials: Vec<Dial>,
@@ -80,6 +82,7 @@ pub enum Action {
     Play,
     Relax,
     Thickness(f32),
+    Tone(f32),
     LimbFollows(bool),
     Brush(f32),
     Dial(usize, f32),
@@ -363,6 +366,8 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             if button.clicked() {
                 actions.push(Action::Relax);
             }
+            ui.separator();
+            tone_setting(ui, desk, "Click a joint to set its muscle tone.", actions);
         }
         Tool::Stretch | Tool::Grow => {
             match desk.thickness {
@@ -395,7 +400,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         }
         Tool::Muscle => {
             let hint = "A click puts on a muscle of a middling size.";
-            ui.label(RichText::new(hint).color(DIM));
+            tone_setting(ui, desk, hint, actions);
         }
         Tool::Plate => {
             let hint = "Click a plate to set how thick it is and how torn its edge.";
@@ -414,6 +419,23 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             ui.label(RichText::new("Undo brings it back.").color(DIM));
         }
     }
+}
+
+/// How firm the selected joint is, or a hint if there is none.
+fn tone_setting(ui: &mut Ui, desk: &Desk<'_>, hint: &str, actions: &mut Vec<Action>) {
+    let Some(mut tone) = desk.tone else {
+        ui.label(RichText::new(hint).color(DIM));
+        return;
+    };
+    let more = "How firm the flesh is where this joint folds. Soft flesh squashes into rolls. \
+                Past the middle it stops the bend, sooner on a thick limb.";
+    ui.label("Tone").on_hover_text(more);
+    ui.label(RichText::new("soft").color(DIM));
+    let slider = Slider::new(&mut tone, 0.0..=1.0).show_value(false);
+    if ui.add(slider).on_hover_text(more).changed() {
+        actions.push(Action::Tone(tone));
+    }
+    ui.label(RichText::new("dense").color(DIM));
 }
 
 /// A slider for something. Returns the value if it moved.

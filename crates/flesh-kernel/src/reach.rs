@@ -59,7 +59,8 @@ impl Armature {
         let Some(base) = pivots.last() else {
             return pose.clone();
         };
-        let (pose, missed) = self.turn(pose.clone(), &pivots, joint, to);
+        // From where the joints are, not from where firm flesh kept them from going.
+        let (pose, missed) = self.turn(self.settled(pose), &pivots, joint, to);
 
         let at = self.joints(&pose);
         let reach = at[joint.0].1.distance(at[base.index].1);
@@ -184,7 +185,7 @@ impl Armature {
             }
             None => (Quat::from_scaled_axis(turn) * now).normalize(),
         };
-        pose.bend(joint, next);
+        pose.bend(joint, self.held(pivot.index, next));
     }
 
     /// How a joint is turned before its own bend.
