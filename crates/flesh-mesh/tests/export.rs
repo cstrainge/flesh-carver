@@ -340,6 +340,63 @@ fn what_is_sculpted_on_a_plate_comes_along() {
 }
 
 #[test]
+fn every_quad_has_its_own_place_in_the_textures() {
+    let mut armature = creature();
+    let flesh = armature.compile().unwrap();
+    let around = (0..24).map(|i| (i as f32 * std::f32::consts::TAU / 24.0).sin_cos());
+    let ring = around.map(|(sin, cos)| Vec3::new(0.08 * cos, 0.25 + 0.11 * sin, 0.2));
+    let ring: Vec<Vec3> = ring.map(|p| Surface::skin(&flesh).settle(p)).collect();
+    armature.add_plate(Plate::drawn("shell", &flesh, &ring).unwrap());
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    for piece in &model.pieces {
+        for shape in &piece.versions {
+            const SIDE: f32 = 1000.0;
+            assert_eq!(shape.uvs.len(), shape.mesh.quads.len());
+            let mut taken = HashMap::new();
+            let mut twice = 0;
+            let mut scales = Vec::new();
+            for (quad, corners) in shape.mesh.quads.iter().zip(&shape.uvs) {
+                let [a, b, c, d] = *corners;
+                assert!(
+                    corners
+                        .iter()
+                        .all(|p| p.min_element() > 0.0 && p.max_element() < 1.0)
+                );
+                let flat = 0.5 * (c - a).perp_dot(d - b);
+                assert!(flat > 0.0, "a quad of {} lies face down", piece.name);
+                // Its middle has to be free, and so have places near its corners.
+                let middle = (a + b + c + d) * 0.25;
+                for corner in [a, b, c, d] {
+                    let at = (middle.lerp(corner, 0.5) * SIDE).as_ivec2();
+                    let other = taken.insert(at, quad);
+                    twice += usize::from(other.is_some_and(|other| other != quad));
+                }
+                let [a, b, c, d] = quad.map(|i| shape.mesh.points[i as usize]);
+                scales.push(flat / (0.5 * (c - a).cross(d - b).length()));
+            }
+            assert!(twice * 50 < taken.len(), "{twice} of {}", taken.len());
+            scales.sort_by(f32::total_cmp);
+            let [low, high] =
+                [0.05, 0.95].map(|part| scales[(part * scales.len() as f32) as usize]);
+            assert!(high < 2.5 * low, "{} from {low} to {high}", piece.name);
+        }
+        // Lighter versions use the same places.
+        let corners = |shape: &flesh_mesh::Shape| -> Vec<_> {
+            let corners = shape.uvs.iter().flatten();
+            corners.map(|p| (*p * 1e4).round().as_ivec2()).collect()
+        };
+        let finest: std::collections::HashSet<_> =
+            corners(&piece.versions[0]).into_iter().collect();
+        assert!(
+            corners(&piece.versions[2])
+                .iter()
+                .all(|p| finest.contains(p))
+        );
+    }
+}
+
+#[test]
 fn claws_stay_sharp() {
     let model = model();
     let points = &model.pieces[0].versions[0].mesh.points;

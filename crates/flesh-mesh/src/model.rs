@@ -1,4 +1,7 @@
+use std::collections::HashMap;
+
 use flesh_kernel::{Armature, Field, JointId, Quat, Vec3};
+use glam::Vec2;
 use rayon::prelude::*;
 
 use crate::{
@@ -6,6 +9,8 @@ use crate::{
     bends::bends,
     bits::{ball, teeth},
     mesh,
+    pack::pack,
+    unwrap::{Flat, unwrap},
 };
 
 /// How long the edges around a limb are in the lightest version, relative to the size of
@@ -70,6 +75,28 @@ pub struct Shape {
     pub normals: Vec<Vec3>,
     /// The joints that move each point, with shares that add up to 1.
     pub weights: Vec<Vec<(usize, f32)>>,
+    /// Where the corners of each quad are in the textures, from 0 to 1. Pieces of the same
+    /// [`Kind`] share one square, and all versions of a piece share one layout.
+    pub uvs: Vec<[Vec2; 4]>,
+}
+
+impl Shape {
+    /// All places in the textures, each once, and which of them every corner of every quad
+    /// has.
+    pub(crate) fn places(&self) -> (Vec<Vec2>, Vec<u32>) {
+        let mut places = Vec::new();
+        let mut names = HashMap::new();
+        let corners = self.uvs.iter().flatten().map(|p| {
+            // Corners that meet differ by rounding at most.
+            let name = (*p * 65536.0).round().as_ivec2();
+            *names.entry(name).or_insert_with(|| {
+                places.push(*p);
+                places.len() as u32 - 1
+            })
+        });
+        let corners = corners.collect();
+        (places, corners)
+    }
 }
 
 impl Model {
@@ -147,6 +174,7 @@ impl Model {
                     .collect(),
             });
         }
+        lay_out(&mut pieces, &skeleton.joints, &ajar);
         Ok(Self {
             name: name.to_owned(),
             bends: bends(
@@ -189,10 +217,87 @@ fn versions(
         Shape {
             normals: normals.collect(),
             weights: points.map(|p| shares(*p)).collect(),
+            uvs: Vec::new(),
             mesh,
         }
     };
     Ok(meshes.map(shape).collect())
+}
+
+/// Gives all pieces their places in the textures.
+fn lay_out(pieces: &mut [Piece], joints: &[Joint], field: &Field) {
+    let limbs = limbs(joints);
+    for kind in [Kind::Skin, Kind::Plate, Kind::Eye, Kind::Tooth] {
+        let same = pieces.par_iter_mut().filter(|piece| piece.kind == kind);
+        let mut same: Vec<&mut Piece> = same.collect();
+        let flats = same.par_iter_mut().map(|piece| -> Vec<Vec<Flat>> {
+            let versions = &mut piece.versions;
+            if !versions[0].mesh.flats.is_empty() {
+                let flats = versions.iter_mut().map(|shape| &mut shape.mesh.flats);
+                return flats.map(std::mem::take).collect();
+            }
+            let coarsest = &versions[versions.len() - 1];
+            let limb = |quad: &[u32; 4]| -> u32 {
+                let mut sums = vec![0.0; joints.len()];
+                for (joint, share) in quad.iter().flat_map(|i| &coarsest.weights[*i as usize]) {
+                    sums[limbs[*joint]] += share;
+                }
+                let most = (0..sums.len()).max_by(|a, b| sums[*a].total_cmp(&sums[*b]));
+                most.unwrap_or(0) as u32
+            };
+            let parts: Vec<u32> = coarsest.mesh.quads.iter().map(limb).collect();
+            let shown = shown(coarsest, field);
+            let meshes = versions.iter().rev().map(|shape| shape.mesh.clone());
+            let mut flats = unwrap(&meshes.collect::<Vec<_>>(), &parts, &shown);
+            flats.reverse();
+            flats
+        });
+        let mut flats: Vec<Vec<Vec<Flat>>> = flats.collect();
+        pack(&mut flats);
+        for (piece, flats) in same.into_iter().zip(flats) {
+            for (shape, flats) in piece.versions.iter_mut().zip(flats) {
+                shape.uvs = flats.iter().map(|flat| flat.corners).collect();
+            }
+        }
+    }
+}
+
+/// The first joint of the limb that each joint is in. A new limb starts where a skeleton
+/// forks, and a jaw is one of its own.
+fn limbs(joints: &[Joint]) -> Vec<usize> {
+    let is_jaw = |i: usize| joints[i].name.ends_with("_jaw");
+    let mut limbs: Vec<usize> = Vec::new();
+    for (i, joint) in joints.iter().enumerate() {
+        let on = joint.parent.filter(|parent| {
+            let children = (0..joints.len()).filter(|j| joints[*j].parent == Some(*parent));
+            !is_jaw(i) && children.filter(|j| !is_jaw(*j)).count() == 1
+        });
+        limbs.push(on.map_or(i, |parent| limbs[parent]));
+    }
+    limbs
+}
+
+/// How much each point of the skin is seen, for seams to go where it is little: in creases,
+/// underneath, behind, and on the inside of limbs.
+fn shown(shape: &Shape, field: &Field) -> Vec<f32> {
+    let surface = Surface::skin(field);
+    let (_, size) = field.bounding_sphere();
+    let middle = field.parts()[0].posed.start().x;
+    let points = shape.mesh.points.par_iter().zip(&shape.normals);
+    let shown = points.map(|(p, out)| {
+        let free = [0.02, 0.05, 0.12, 0.25].map(|far| {
+            let far = far * size;
+            (surface.distance(*p + *out * far) / far).clamp(0.0, 1.0)
+        });
+        let free = 0.25 * free.iter().sum::<f32>();
+        let aside = (p.x - middle) / size;
+        let outward = out.x * (10.0 * aside).clamp(-1.0, 1.0);
+        let toward = 1.0 + 0.45 * out.y + 0.3 * out.z + 0.45 * outward;
+        // The line down the middle is a fine place for a seam.
+        let place = if aside.abs() < 1e-4 { 0.6 } else { 1.0 };
+        0.15 + free * free * toward.max(0.1) * place
+    });
+    shown.collect()
 }
 
 struct Skeleton {

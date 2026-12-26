@@ -364,6 +364,18 @@ impl<W: Write + Seek> Scene<W> {
         )?;
         self.close()?;
 
+        let (places, corners) = shape.places();
+        self.open("LayerElementUV", &[Int(0)])?;
+        self.node("Version", &[Int(101)])?;
+        self.node("Name", &[Text("UVMap")])?;
+        self.node("MappingInformationType", &[Text("ByPolygonVertex")])?;
+        self.node("ReferenceInformationType", &[Text("IndexToDirect")])?;
+        let numbers = places.iter().flat_map(|p| [p.x.into(), p.y.into()]);
+        self.node("UV", &[Doubles(numbers.collect())])?;
+        let corners = corners.into_iter().map(|i| i as i32);
+        self.node("UVIndex", &[Ints(corners.collect())])?;
+        self.close()?;
+
         self.open("LayerElementMaterial", &[Int(0)])?;
         self.node("Version", &[Int(101)])?;
         self.node("Name", &[Text("")])?;
@@ -374,7 +386,11 @@ impl<W: Write + Seek> Scene<W> {
 
         self.open("Layer", &[Int(0)])?;
         self.node("Version", &[Int(100)])?;
-        for kind in ["LayerElementNormal", "LayerElementMaterial"] {
+        for kind in [
+            "LayerElementNormal",
+            "LayerElementUV",
+            "LayerElementMaterial",
+        ] {
             self.open("LayerElement", &[])?;
             self.node("Type", &[Text(kind)])?;
             self.node("TypedIndex", &[Int(0)])?;
