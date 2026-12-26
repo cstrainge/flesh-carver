@@ -36,6 +36,7 @@ mod strap;
 mod sway;
 mod tie;
 mod web;
+mod wrinkle;
 
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;

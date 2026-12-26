@@ -87,7 +87,9 @@ creature, and any part of it will do: you do not have to hit a joint.
 - **Scar** carves the skin, or gouges a plate. Skin scars stay where they are while a
   plate slides under them, and gouges ride the plate.
 - **Sculpt** works the skin like clay. *Clay* builds it up, *Crease* cuts a sharp fold,
-  *Smooth* irons it out and *Move* pulls a whole lump along. Hold Shift to smooth with any
+  *Smooth* irons it out and *Move* pulls a whole lump along. *Folds* wrinkles the skin
+  and knows the body: the wrinkles run across the limb, crowd at the joints and part
+  around a plate under the skin, like a kneecap. Hold Shift to smooth with any
   brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. It works on skin,
   not on bare plates.
@@ -145,6 +147,8 @@ skinny one.
 ![Four ribs under the skin on a string to a heart, and the skin swelling over them as they breathe in](docs/breathing.png)
 
 ![An arm with strands of muscle, creases and two spikes sculpted on it, and the same arm with its hand bent up](docs/sculpt.png)
+
+![Wrinkles at the elbow, the wrist and a finger, and how they bunch up as the wrist bends](docs/folds.png)
 
 ![Two crossed scars on an elbow, still whole with the arm opened, at rest and closed](docs/scar.png)
 
