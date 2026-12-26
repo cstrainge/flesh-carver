@@ -344,6 +344,7 @@ impl App {
                 .filter(|_| !self.sets_thickness())
                 .map(|h| self.studio.tone(h)),
             fat: self.studio.fat(),
+            fattens_spot: self.studio.fattens_spot(),
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
             dials: match self.tool {
@@ -410,6 +411,7 @@ impl App {
             }
             Action::LimbFollows(follows) => self.limb_follows = follows,
             Action::Brush(width) => self.studio.set_brush(width),
+            Action::FattenSpot(only) => self.studio.fatten_spot(only),
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
             Action::Dial(index, value) => {
                 match self.tool {
@@ -833,7 +835,7 @@ impl App {
 
     fn check_fat(&mut self, has_changed: bool) {
         if !has_changed {
-            self.say("Something else in the creature's file sets how plump it is.");
+            self.say("Something else in the creature's file sets how plump this is.");
         }
     }
 

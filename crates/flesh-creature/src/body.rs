@@ -94,6 +94,8 @@ pub struct Handle {
     pub muscle: Option<f32>,
     /// How firm the flesh is that folds here. See [`Joint::tone`].
     pub tone: f32,
+    /// How much plumper it is here than the whole creature. See [`Joint::fat`].
+    pub fat: f32,
     pub(crate) spline: String,
     pub(crate) kind: String,
     /// What the positions in the file are relative to.
@@ -131,6 +133,7 @@ struct Point {
     pinch: f64,
     flatten: f64,
     tone: f64,
+    fat: f64,
 }
 
 impl Creature<'_> {
@@ -511,6 +514,9 @@ impl<'a> Spline<'a> {
         let Some(tone) = spread("tone", f64::from(Joint::TONE)) else {
             return fail("needs numbers for `tone`");
         };
+        let Some(fat) = spread("fat", 0.0) else {
+            return fail("needs numbers for `fat`");
+        };
         let Some(softness) = number("softness", 0.0) else {
             return fail("needs a number for `softness`");
         };
@@ -546,6 +552,7 @@ impl<'a> Spline<'a> {
                 pinch: along(&pinch, t).clamp(0.0, 1.0),
                 flatten: along(&flatten, t).clamp(0.0, 1.0),
                 tone: along(&tone, t).clamp(0.0, 1.0),
+                fat: along(&fat, t).clamp(-2.0, 2.0),
             }
         });
         Ok(Spline {
@@ -572,6 +579,7 @@ impl<'a> Spline<'a> {
                 muscle: (self.kind == "bone" && index > 0)
                     .then(|| self.muscle_on(index - 1).unwrap_or(0.0) as f32),
                 tone: point.tone as f32,
+                fat: point.fat as f32,
                 kind: self.kind.to_owned(),
                 offset,
                 spline: self.name.to_owned(),
@@ -602,6 +610,7 @@ impl<'a> Spline<'a> {
                     pinch: middle(|p| p.pinch),
                     flatten: middle(|p| p.flatten),
                     tone: middle(|p| p.tone),
+                    fat: middle(|p| p.fat),
                 };
                 joints.push((belly_name(name, span), belly));
             }
@@ -689,6 +698,7 @@ fn curve(points: &[Point], span: usize, t: f32) -> Point {
         pinch: value(|p| p.pinch),
         flatten: value(|p| p.flatten),
         tone: value(|p| p.tone),
+        fat: value(|p| p.fat),
     }
 }
 
@@ -830,6 +840,7 @@ fn extend(
 fn joint(point: &Point, position: Vec3, spline: &Spline<'_>) -> Joint {
     Joint {
         tone: point.tone as f32,
+        fat: point.fat as f32,
         ..Joint::new(position, point.radius as f32, spline.softness as f32)
     }
 }

@@ -496,6 +496,43 @@ impl Document {
         changed
     }
 
+    /// Makes one or more points of the same limb plumper or bonier than the whole creature.
+    /// See [`Joint::fat`](flesh_kernel::Joint::fat). Works like
+    /// [`set_fat`](Self::set_fat).
+    pub fn set_fat_at(&mut self, spots: &[(String, f32)]) -> bool {
+        let joints: Vec<_> = spots.iter().map(|(joint, _)| &**joint).collect();
+        let drag = self.start(&format!("fat {}", joints.join(" ")));
+        self.set_tree(drag.before.clone());
+        let target = drag
+            .points
+            .iter()
+            .find(|h| Some(&*h.joint) == joints.first().copied());
+        let tree = target.and_then(|target| {
+            let limb = drag.points.iter().filter(|h| h.spline == target.spline);
+            let mut fats: Vec<f32> = limb.map(|h| h.fat).collect();
+            for (joint, fat) in spots {
+                let spot = drag.points.iter().find(|h| h.joint == *joint);
+                let spot = spot.filter(|h| h.spline == target.spline)?;
+                *fats.get_mut(spot.index)? = *fat;
+            }
+            self.with_list(&drag, target, "fat", &fats)
+        });
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let is_there = |(joint, fat): &(String, f32)| {
+                let now = points.iter().find(|h| h.joint == *joint);
+                now.is_some_and(|now| (now.fat - fat).abs() < 1e-3)
+            };
+            spots.iter().all(is_there)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
     /// The file from before a drag with a list of numbers written to a limb.
     fn with_list(
         &self,
@@ -605,7 +642,7 @@ impl Document {
                 Edit::replace(radius.value()?, format!("[{}]", all.join(", ")))?
             }
         });
-        for shape in ["aspect", "pinch", "flatten", "tone"] {
+        for shape in ["aspect", "pinch", "flatten", "tone", "fat"] {
             if let Some(line) = last_line(block, shape)
                 && let Some(Expr::List(items)) = line.value()?.expr()
                 && items.len() > 1
@@ -746,7 +783,9 @@ impl Document {
             let count = count(block.name()?);
             for line in block.properties() {
                 let target = line.target().map(|t| t.text());
-                let per_point = ["points", "radius", "aspect", "pinch", "flatten", "tone"];
+                let per_point = [
+                    "points", "radius", "aspect", "pinch", "flatten", "tone", "fat",
+                ];
                 if target.as_deref().is_some_and(|t| per_point.contains(&t))
                     && let Some(Expr::List(items)) = line.value()?.expr()
                     && items.len() == count

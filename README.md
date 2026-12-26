@@ -32,7 +32,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   joint beyond makes it bunch up.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
   use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
-  them and crease at the joints.
+  them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
+  big belly on skinny legs.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up and it tears back

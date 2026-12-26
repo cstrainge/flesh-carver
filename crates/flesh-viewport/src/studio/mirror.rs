@@ -405,7 +405,30 @@ mod tests {
         let twin = studio.handle_named("limb_right.1").unwrap();
         assert!((studio.thickness(twin) - 0.08).abs() < 1e-3);
         assert_eq!(studio.tone(twin), 0.8);
-        assert!(studio.undo().is_ok() && studio.undo().is_ok());
+
+        // Fat in one place goes on the same place of the other side, and nowhere else.
+        let [from, to] = ["limb_left.1", "limb_left.2"].map(|name| {
+            let handle = studio.handle_named(name).unwrap();
+            studio.handles()[handle].position
+        });
+        let at = camera.locate(from.midpoint(to));
+        studio.fatten_spot(true);
+        assert!(studio.press_fat(&camera, camera.ray(at[0], at[1])));
+        for by in [0.4, 0.05] {
+            assert!(studio.pull_fat(camera.eye(), camera.ray(at[0] + by, at[1] + by)));
+        }
+        studio.release_fat().unwrap();
+        assert_even(&studio);
+        let fat = |name: &str| {
+            let joint = studio.armature.find(name).unwrap();
+            studio.armature.joint_at_rest(joint).fat
+        };
+        assert!(fat("limb_left.1") > 0.1 && fat("limb_left.2") > 0.1);
+        assert_eq!(fat("limb_left.1"), fat("limb_right.1"));
+        assert_eq!([fat("limb_left.0"), fat("body.0"), studio.fat()], [0.0; 3]);
+        for _ in 0..3 {
+            studio.undo().unwrap();
+        }
 
         // Every step was one step.
         for past in history.iter().rev().skip(1) {

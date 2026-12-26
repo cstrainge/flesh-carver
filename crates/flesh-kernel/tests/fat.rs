@@ -138,6 +138,28 @@ fn ribs_come_up_under_thin_skin_and_drown_in_fat() {
 }
 
 #[test]
+fn fat_in_one_place_stays_there() {
+    let (mut arm, elbow) = arm(false);
+    let heights = |arm: &Armature| {
+        let flesh = arm.compile().unwrap();
+        [-0.3, -0.15, 0.0, 0.15, 0.3].map(|x| height(&flesh, x))
+    };
+    let before = heights(&arm);
+    arm.set_fat_at(elbow, 1.0);
+    let after = heights(&arm);
+    for i in 1..4 {
+        assert!(after[i] > 1.2 * before[i], "{before:?} {after:?}");
+    }
+    for i in [0, 4] {
+        assert!((after[i] - before[i]).abs() < 0.1 * before[i], "{after:?}");
+    }
+    // It adds to that of the whole creature.
+    arm.set_fat(-1.0);
+    let mixed = heights(&arm);
+    assert!(mixed[4] < 0.8 * before[4] && (mixed[2] - before[2]).abs() < 0.1 * before[2]);
+}
+
+#[test]
 fn a_scar_stays_on_the_skin() {
     let (mut arm, _) = arm(true);
     let flesh = arm.compile().unwrap();

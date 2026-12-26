@@ -1,7 +1,7 @@
-//! Making the whole creature bonier or plumper.
+//! Making the whole creature, or a part of it, bonier or plumper.
 
 use flesh_creature::SaveError;
-use flesh_kernel::{Armature, Vec3};
+use flesh_kernel::{Armature, JointId, Vec3};
 
 use crate::{OrbitCamera, Studio, Tool, muscles::away_from};
 
@@ -21,6 +21,9 @@ pub(crate) struct Kneading {
     reach: f32,
     /// How plump the creature was.
     fat: f32,
+    /// For fat in one place, the points around it, how much each goes along, and how much
+    /// plumper each was than the creature.
+    spot: Option<Vec<(JointId, f32, f32)>>,
 }
 
 impl Studio {
@@ -34,22 +37,110 @@ impl Studio {
     pub fn set_fat(&mut self, fat: f32) -> bool {
         let fat = if fat.abs() < MIDDLE { 0.0 } else { fat };
         let fat = (fat.clamp(-1.0, 1.0) * 100.0).round() / 100.0;
-        if self.grab.is_none() {
-            // It counts as reshaping the first joint, and is saved and undone like that.
-            let at = self.armature.joint_at_rest(Armature::ROOT).position;
-            self.grab = Some(self.hold(Armature::ROOT, Tool::Stretch, at, Vec3::Z));
-        }
+        self.hold_all();
         if let Some(document) = &mut self.document
             && !document.set_fat(fat)
         {
             return false;
         }
         self.armature.set_fat(fat);
+        self.reshaped();
+        true
+    }
+
+    /// Whether a drag only fattens the place that it takes hold of.
+    pub fn fattens_spot(&self) -> bool {
+        self.fattens_spot
+    }
+
+    pub fn fatten_spot(&mut self, only: bool) {
+        self.fattens_spot = only;
+    }
+
+    /// It counts as reshaping the first joint, and is saved and undone like that.
+    fn hold_all(&mut self) {
+        if self.grab.is_none() {
+            let at = self.armature.joint_at_rest(Armature::ROOT).position;
+            self.grab = Some(self.hold(Armature::ROOT, Tool::Stretch, at, Vec3::Z));
+        }
+    }
+
+    fn reshaped(&mut self) {
         if let Some(grab) = &mut self.grab {
             grab.moved = true;
         }
         self.repose();
+    }
+
+    /// Makes each of these joints so much plumper than the whole creature, and their twins
+    /// if the mirror is on.
+    fn set_fat_at(&mut self, spots: &[(JointId, f32)]) -> bool {
+        self.hold_all();
+        let name = |joint: JointId| self.armature.name(joint).to_owned();
+        let named: Vec<_> = spots.iter().map(|(at, fat)| (name(*at), *fat)).collect();
+        let twins = named
+            .iter()
+            .map(|(at, fat)| Some((self.other(at)?.to_string(), *fat)));
+        let twins: Option<Vec<_>> = twins.collect();
+        if let Some(document) = &mut self.document {
+            if !document.set_fat_at(&named) {
+                return false;
+            }
+            if let Some(twins) = twins {
+                document.also(|document| document.set_fat_at(&twins));
+            }
+            let Some(armature) = document.build().armature else {
+                return false;
+            };
+            self.armature = armature;
+        } else {
+            for (joint, fat) in spots {
+                self.armature.set_fat_at(*joint, *fat);
+            }
+        }
+        self.reshaped();
         true
+    }
+
+    /// The points on either side of a place on the bone that leads to `end`, and how much
+    /// each goes along with it.
+    fn around(&self, end: &str, hit: Vec3) -> Option<Vec<(JointId, f32, f32)>> {
+        let armature = &self.armature;
+        let joints = armature.joints(&self.pose);
+        let is_point = |joint: &JointId| self.points.contains(joint);
+        let bone = armature.find(end)?;
+        // Curves and muscles have joints that are not points.
+        let mut after = bone;
+        while !is_point(&after) {
+            let mut next = joints.iter().map(|(joint, _)| *joint);
+            after = next.find(|joint| {
+                armature.parent_of(*joint) == Some(after) && !armature.is_sprout(*joint)
+            })?;
+        }
+        let mut before = armature.parent_of(bone);
+        while let Some(joint) = before.filter(|joint| !is_point(joint)) {
+            before = armature.parent_of(joint);
+        }
+        if self.document.is_some() {
+            // What it grows from is another limb.
+            let limb = |joint: JointId| armature.name(joint).split('.').next();
+            before = before.filter(|joint| limb(*joint) == limb(after));
+        }
+        let was = |joint: JointId| armature.joint_at_rest(joint).fat;
+        let Some(before) = before else {
+            return Some(vec![(after, 1.0, was(after))]);
+        };
+        let place = |joint: JointId| joints.iter().find(|(j, _)| *j == joint).map(|(_, at)| *at);
+        let (from, to) = (place(before)?, place(after)?);
+        let along = to - from;
+        let at = hit - from;
+        let t = (at.dot(along) / along.length_squared().max(1e-12)).clamp(0.0, 1.0);
+        // So that the place itself changes by all of it.
+        let all = t * t + (1.0 - t) * (1.0 - t);
+        Some(vec![
+            (before, (1.0 - t) / all, was(before)),
+            (after, t / all, was(after)),
+        ])
     }
 
     /// Takes hold of the flesh under a ray. Returns false if there is none.
@@ -66,12 +157,17 @@ impl Studio {
         let [_, _, facing] = camera.axes();
         let (_, size) = self.flesh.bounding_sphere();
         let [a, b] = part.posed.radii();
+        let spot = match self.fattens_spot {
+            true => Some(self.around(&part.name, hit)?),
+            false => None,
+        };
         Some(Kneading {
             bone,
             facing,
             from: away_from(bone, facing, camera.eye(), ray)?,
             reach: a.max(b).max(REACH * size),
             fat: self.fat(),
+            spot,
         })
     }
 
@@ -89,8 +185,18 @@ impl Studio {
         if self.grab.is_none() && by.abs() < 0.03 {
             return true;
         }
-        let fat = kneading.fat + by;
-        self.set_fat(fat)
+        let whole = kneading.fat;
+        let Some(spot) = &kneading.spot else {
+            return self.set_fat(whole + by);
+        };
+        let spots = spot.iter().map(|(joint, share, was)| {
+            // More than there can be would take a long drag to get rid of again.
+            let fat = (whole + was + by * share).clamp(-1.0, 1.0) - whole;
+            let fat = if fat.abs() < MIDDLE { 0.0 } else { fat };
+            (*joint, (fat * 100.0).round() / 100.0)
+        });
+        let spots: Vec<_> = spots.collect();
+        self.set_fat_at(&spots)
     }
 
     /// Lets go of the flesh, and saves the creature if it has a file.
