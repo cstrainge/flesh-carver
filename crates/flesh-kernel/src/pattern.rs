@@ -36,6 +36,7 @@ struct Corner {
     way: Vec3,
     /// From where that ends to the corner. It is nothing for one that lies on the skin.
     off: Vec3,
+    is_sharp: bool,
 }
 
 impl Pattern {
@@ -50,9 +51,9 @@ impl Pattern {
             corners: Vec::new(),
             plate: plate.clone(),
         };
-        let corners = plate.outline.iter().map(|corner| {
-            let corner = seat.outside(*corner);
-            pattern.corner_at(flesh, corner)
+        let corners = plate.outline.iter().enumerate().map(|(i, corner)| Corner {
+            is_sharp: plate.sharp.contains(&i),
+            ..pattern.corner_at(flesh, seat.outside(*corner))
         });
         pattern.corners = corners.collect();
         Some(pattern)
@@ -134,7 +135,17 @@ impl Pattern {
     pub fn move_corner(&mut self, flesh: &Field, index: usize, to: Vec3) {
         let corner = self.corner_at(flesh, flesh.settle_at_rest(to));
         if let Some(old) = self.corners.get_mut(index) {
-            *old = corner;
+            *old = Corner {
+                is_sharp: old.is_sharp,
+                ..corner
+            };
+        }
+    }
+
+    /// Makes a corner a point, or smooth again.
+    pub fn sharpen(&mut self, index: usize) {
+        if let Some(corner) = self.corners.get_mut(index) {
+            corner.is_sharp = !corner.is_sharp;
         }
     }
 
@@ -180,6 +191,9 @@ impl Pattern {
             home,
             along,
             outline: self.corners.iter().map(place).collect(),
+            sharp: (0..self.corners.len())
+                .filter(|i| self.corners[*i].is_sharp)
+                .collect(),
             ..self.plate.clone()
         })
     }
@@ -221,7 +235,11 @@ impl Pattern {
                 break;
             }
         }
-        Corner { way, off }
+        Corner {
+            way,
+            off,
+            is_sharp: false,
+        }
     }
 }
 

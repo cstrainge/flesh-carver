@@ -26,6 +26,10 @@ const TATTER_SLOPE: f32 = 1.12;
 const ROUNDING: usize = 4;
 /// The steepest that a plate gets where it curves around a limb.
 const STEEPEST: f32 = 1.4;
+/// How steep the fullest dome is at its edge.
+const BULGE: f32 = 1.2;
+/// How high the highest arch of a rod is, compared with its length.
+const ARCH: f32 = 0.35;
 
 /// A hard piece in a creature's body: a plate of bone or a rod.
 ///
@@ -43,6 +47,11 @@ pub struct Plate {
     /// The corners as they were drawn on the skin at rest, from the seat, in the
     /// bone's frame: side, along, front.
     pub outline: Vec<Vec3>,
+    /// Which corners are points. The curve goes smoothly through the others.
+    pub sharp: Vec<usize>,
+    /// How much it bulges out in the middle, more than the skin that it was drawn on,
+    /// from -1 for a dish to 1. A rod arches.
+    pub dome: f32,
     /// Whether the outline is a rod's path and not the edge of a plate.
     pub is_rod: bool,
     /// Half of how thick it is, in meters.
@@ -180,6 +189,8 @@ impl Plate {
             home: home.name.clone(),
             along,
             outline,
+            sharp: Vec::new(),
+            dome: 0.0,
             is_rod,
             thickness,
             depth: Self::DEPTHS[1],
@@ -274,7 +285,7 @@ impl Plate {
         };
         let carry = |p: Vec3| moved + turned * (frame.inverse() * (p - middle));
 
-        let (origin, mut path, dome);
+        let (mut origin, mut path, mut dome);
         if self.is_rod {
             // It bends with the skin that it is pushed through, like a rib.
             origin = moved;
@@ -283,6 +294,7 @@ impl Plate {
                 turned.inverse() * (p + normal(p) * rise(swell(p)) - origin)
             });
             path = laid.collect::<Vec<_>>();
+            arch(&mut path, self.dome * ARCH);
             dome = [0.0; 3];
         } else {
             // The limb may have been made thicker or thinner since.
@@ -299,8 +311,13 @@ impl Plate {
             }
             dome = curvature(&path);
             path.iter_mut().for_each(|p| p.z = 0.0);
+            let flat = dome;
+            dome = bulging(dome, self.dome, &path);
+            // Its edge stays where it was, and the middle comes out.
+            let fall = |dome| path.iter().map(|p| domed(dome, *p)).sum::<f32>() / count;
+            origin += turned * Vec3::Z * (fall(flat) - fall(dome));
         }
-        let path = rounded(&path, !self.is_rod);
+        let path = rounded(&path, &self.sharp, !self.is_rod);
 
         let on_it = |p: &Vec3| *p + Vec3::Z * domed(dome, *p);
         let points = || path.iter().map(on_it).chain([Vec3::ZERO]);
@@ -349,13 +366,15 @@ impl Plate {
 
     pub(crate) fn problem(&self) -> Option<&'static str> {
         let fewest = if self.is_rod { 2 } else { 3 };
-        let numbers = [self.along, self.depth, self.raw, self.swell, self.loose];
+        let numbers = [
+            self.along, self.depth, self.dome, self.raw, self.swell, self.loose,
+        ];
         if self.outline.len() < fewest || !self.outline.iter().all(|p| p.is_finite()) {
             Some("needs an outline")
         } else if !(self.thickness.is_finite() && self.thickness > 0.0) {
             Some("thickness must be positive")
         } else if !numbers.iter().all(|n| n.is_finite()) {
-            Some("depth, raw, swell, loose and place must be finite")
+            Some("depth, dome, raw, swell, loose and place must be finite")
         } else {
             None
         }
@@ -382,8 +401,8 @@ fn simplified(stroke: &[Vec3], most: usize, closed: bool) -> Vec<Vec3> {
     corners
 }
 
-/// A smooth curve through corners, closed or not.
-fn rounded(corners: &[Vec3], closed: bool) -> Vec<Vec3> {
+/// A smooth curve through corners, closed or not. It has a kink at the `sharp` ones.
+fn rounded(corners: &[Vec3], sharp: &[usize], closed: bool) -> Vec<Vec3> {
     let n = corners.len();
     let at = |i: isize| match closed {
         true => corners[i.rem_euclid(n as isize) as usize],
@@ -393,9 +412,15 @@ fn rounded(corners: &[Vec3], closed: bool) -> Vec<Vec3> {
     let mut curve = Vec::with_capacity(spans * ROUNDING + 1);
     for span in 0..spans as isize {
         let [a, b, c, d] = [-1, 0, 1, 2].map(|i| at(span + i));
+        let is_sharp = |i: isize| sharp.contains(&(i.rem_euclid(n as isize) as usize));
+        let leaving = if is_sharp(span) { c - b } else { (c - a) * 0.4 };
+        let arriving = if is_sharp(span + 1) {
+            c - b
+        } else {
+            (d - b) * 0.4
+        };
         for step in 0..ROUNDING {
             let t = step as f32 / ROUNDING as f32;
-            let (leaving, arriving) = ((c - a) * 0.4, (d - b) * 0.4);
             curve.push(
                 b.lerp(c, t * t * (3.0 - 2.0 * t)) + leaving * (t * (1.0 - t) * (1.0 - t))
                     - arriving * (t * t * (1.0 - t)),
@@ -428,6 +453,31 @@ fn curvature(corners: &[Vec3]) -> [f32; 3] {
     let dome = (squares.inverse() * heights / far).to_array();
     let steepest = corners.iter().map(|p| tilt(dome, *p)).fold(0.0, f32::max);
     dome.map(|bend| bend * (STEEPEST / steepest.max(STEEPEST)))
+}
+
+/// The same curves with more of a bulge, from -1 to 1.
+fn bulging(dome: [f32; 3], more: f32, path: &[Vec3]) -> [f32; 3] {
+    if more == 0.0 {
+        return dome;
+    }
+    let far = path.iter().map(|p| p.length()).fold(1e-6, f32::max);
+    let bend = more * BULGE / far;
+    let dome = [dome[0] - bend, dome[1], dome[2] - bend];
+    let steepest = path.iter().map(|p| tilt(dome, *p)).fold(0.0, f32::max);
+    dome.map(|bend| bend * (STEEPEST / steepest.max(STEEPEST)))
+}
+
+/// Lifts the middle of a path by a part of its length.
+fn arch(path: &mut [Vec3], by: f32) {
+    let length = length_of(path);
+    let mut gone = 0.0;
+    let mut last = path.first().copied().unwrap_or_default();
+    for p in path {
+        gone += p.distance(last);
+        last = *p;
+        let t = gone / length.max(1e-9);
+        p.z += by * length * 4.0 * t * (1.0 - t);
+    }
 }
 
 /// How high a curved plate is over the plane through its middle.

@@ -6,6 +6,7 @@ use crate::{
     Beat, CrossSection, Field, Fold, Part, Plate, Side, Strap, Sway, TaperedCapsule, Tie,
     beat::Rhythm,
     capsule::square_front,
+    contact::{Anatomy, Limb as Piece, Mount},
     fat::Fat,
     plate::{Bed, Cover, Seat},
     strap::{Bend, RootSeat, StrapBed, bunching},
@@ -108,6 +109,9 @@ const ROLL_FIRM: f32 = 0.25;
 const FIRM_STOP: f32 = 3.5;
 const FIRM_STOPS: [f32; 2] = [0.5, 0.87];
 
+/// How far along a limb to look which way it leaves the body, relative to its radius.
+const START: f32 = 0.3;
+
 /// A plate that faces sideways more than this is the mirror image of one on the other
 /// side.
 const LEFT: f32 = 0.1;
@@ -156,6 +160,7 @@ pub struct Armature {
     straps: Vec<Strap>,
     pub(crate) ties: Vec<Tie>,
     pub(crate) beats: Vec<Beat>,
+    fuses: Vec<[Arc<str>; 2]>,
     fat: Fat,
 }
 
@@ -272,6 +277,7 @@ impl Armature {
             straps: Vec::new(),
             ties: Vec::new(),
             beats: Vec::new(),
+            fuses: Vec::new(),
             fat: Fat::default(),
         }
     }
@@ -666,6 +672,22 @@ impl Armature {
             (shift.length() > 1e-5).then(|| (JointId(index), limb.joint.position + shift))
         });
         seats.collect()
+    }
+
+    /// Pairs of limbs that melt together wherever they meet, by the first part of their
+    /// joints' names: `arm` for `arm.0` and `arm.1`. All other flesh that is not
+    /// connected only touches. A limb can be fused with itself, too.
+    pub fn fuses(&self) -> &[[Arc<str>; 2]] {
+        &self.fuses
+    }
+
+    /// Fuses two limbs, or lets them come apart again.
+    pub fn set_fused(&mut self, a: &str, b: &str, is_fused: bool) {
+        self.fuses
+            .retain(|[x, y]| !(**x == *a && **y == *b || **x == *b && **y == *a));
+        if is_fused {
+            self.fuses.push([a.into(), b.into()]);
+        }
     }
 
     /// The bone that leads to a joint. The root has none.
@@ -1380,6 +1402,7 @@ impl Armature {
         });
         let folds = folds.collect();
         field.set_folds(folds);
+        field.set_anatomy(fleshed.anatomy(&owners, field.parts(), &frames));
         let seat = |plate| self.seat_plate(plate, &field, &owners, &frames);
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
         Ok(BodyInPose {
@@ -1595,6 +1618,133 @@ impl Armature {
         owner == bone || owner > 0 && muscle(owner).is_some_and(|muscle| muscle.next == bone)
     }
 
+    /// How much the flesh at a joint gives when it is squeezed, next to ordinary flesh.
+    fn give(&self, joint: usize) -> f32 {
+        let tone = self.joint(joint).1.tone / Joint::TONE;
+        let give = if tone < 1.0 {
+            ROLL_SOFT + (1.0 - ROLL_SOFT) * tone
+        } else {
+            1.0 + (ROLL_FIRM - 1.0) * (tone - 1.0)
+        };
+        give * self.fat_at(joint).roll()
+    }
+
+    /// What each part belongs to and how that is connected, which decides what melts.
+    fn anatomy(&self, owners: &[usize], parts: &[Part], frames: &[(Vec3, Quat)]) -> Anatomy {
+        // A belly is no joint: the bones on either side of it are one.
+        let whole = |index: usize| match self.parent(index) {
+            Some(belly) if belly > 0 && self.is_next(belly, index) => belly,
+            _ => index,
+        };
+        let at = |index: usize| self.joint(index).1.position;
+        let limb_of = |index: usize| {
+            let name: &str = self.joint(index).0;
+            name.split_once('.').map_or(name, |(limb, _)| limb)
+        };
+        let first = |name: &str| (0..=self.limbs.len()).find(|i| limb_of(*i) == name);
+        // Where a place that is `t` of the way to joint `index` is along its bone.
+        let along = |index: usize, t: f32| {
+            let bone = whole(index);
+            let start = self.anchor(bone);
+            let from = self.anchor(index);
+            from.distance(start) + from.distance(at(index)) * t
+        };
+        let mount = |index: usize| {
+            let limb = self.limbs.get(index.checked_sub(1)?)?;
+            let (host, t) = match limb.sprout {
+                Some(Sprout {
+                    next: Some(next),
+                    t,
+                }) => (next, t),
+                _ => (limb.parent, 1.0),
+            };
+            // Nothing comes before the bones that leave the root.
+            (host > 0 || self.children(0) == 0).then(|| Mount {
+                bone: whole(host),
+                at: if host > 0 { along(host, t) } else { 0.0 },
+            })
+        };
+        let limbs = (0..=self.limbs.len()).map(|index| {
+            let end = match self.limbs.get(index.wrapping_sub(1)).and_then(|l| l.muscle) {
+                Some(muscle) => at(muscle.next),
+                None => at(index),
+            };
+            let (start, is_stub) = match index {
+                0 => (at(0), false),
+                _ => (self.anchor(index), self.sprout_at(index).is_some()),
+            };
+            let from = if is_stub {
+                index
+            } else {
+                self.parent(index).unwrap_or(0)
+            };
+            let root = self.parent(index).and_then(|hip| {
+                let sprout = self.sprout_at(hip)?;
+                let host = sprout.next.or(self.parent(hip))?;
+                let bones = owners.iter().zip(parts);
+                let mut bones = bones.filter(|(owner, part)| **owner == host && !part.is_muscle);
+                let (_, host) = bones.next()?;
+                let from = frames[hip].0;
+                let way = (frames[index].0 - from).normalize_or_zero();
+                // A little further along, because it can start right on the bone.
+                let radius = self.joint(hip).1.radius;
+                let p = from + way * START * radius;
+                let bone = &host.posed;
+                let out = p - bone.start().lerp(bone.end(), bone.coords(p).t);
+                let buried = (-bone.distance(from).value).max(0.0);
+                Some((buried, out.normalize_or_zero().dot(way)))
+            });
+            let (buried, out) = root.unwrap_or_default();
+            Piece {
+                out,
+                buried,
+                mount: mount(index),
+                is_stub,
+                start,
+                axis: (end - start).normalize_or_zero(),
+                radius: self.joint(from).1.radius,
+                softness: self.joint(from).1.softness,
+                give: 0.5 * (self.give(from) + self.give(index)),
+                piece_of: first(limb_of(index)).unwrap_or(index),
+            }
+        });
+        let straps = |part: &Part| {
+            let strap = part.name.split_once("/strap/")?.0;
+            let pieces = owners.iter().zip(parts);
+            let pieces = pieces.filter(move |(_, part)| {
+                part.name
+                    .split_once("/strap/")
+                    .is_some_and(|(name, _)| name == strap)
+            });
+            Some(pieces.map(|(owner, _)| whole(*owner)).collect::<Vec<_>>())
+        };
+        let owned = owners.iter().zip(parts).map(|(owner, part)| {
+            let mut bones = vec![whole(*owner)];
+            for bone in straps(part).into_iter().flatten() {
+                if !bones.contains(&bone) {
+                    bones.push(bone);
+                }
+            }
+            bones
+        });
+        Anatomy {
+            limbs: limbs.collect(),
+            owners: owned.collect(),
+            fused: self
+                .fuses
+                .iter()
+                .filter_map(|[a, b]| Some([first(a)?, first(b)?]))
+                .collect(),
+        }
+    }
+
+    /// Whether the muscle with this belly ends at a joint.
+    fn is_next(&self, belly: usize, joint: usize) -> bool {
+        self.limbs[belly - 1]
+            .muscle
+            .is_some_and(|muscle| muscle.next == joint)
+    }
+
     /// The flesh that is squeezed out where the bone leading to a joint folds
     /// against the one before it. `owners` tells which joint each part belongs to.
     fn fold(
@@ -1668,20 +1818,16 @@ impl Armature {
             way = Quat::from_axis_angle(axis, 0.5 * (low + high)) * from;
         }
         // Ordinary flesh gives as much as it does, and the rest is relative to that.
-        let tone = self.joint(joint).1.tone / Joint::TONE;
-        let give = if tone < 1.0 {
-            ROLL_SOFT + (1.0 - ROLL_SOFT) * tone
-        } else {
-            1.0 + (ROLL_FIRM - 1.0) * (tone - 1.0)
-        };
+        let give = self.give(joint);
         let thick = (reach * (0.5 * angle).sin()).min(self.joint(joint).1.radius * 1.6);
         (reach > 0.0).then(|| Fold {
             center: at + way * reach * 0.85,
+            along: Vec3::ZERO,
             // Fades out by the middle of the joint. The outside of the bend is pulled
             // tight, not squeezed.
             radius: 0.85 * reach + 0.3 * self.joint(joint).1.radius,
             normal: axis.cross(way),
-            height: thick * ROLL_HEIGHT * give * fat.roll() * squeeze,
+            height: thick * ROLL_HEIGHT * give * squeeze,
             width: thick * ROLL_WIDTH,
         })
     }

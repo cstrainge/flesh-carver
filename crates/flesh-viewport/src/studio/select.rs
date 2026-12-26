@@ -22,7 +22,7 @@ const WIDEST: f32 = 0.4;
 const FLATTEST: f32 = 0.35;
 /// The pointer has to go this far before anything moves, in window heights. A click
 /// only selects.
-const SHAKE: f32 = 0.004;
+pub(super) const SHAKE: f32 = 0.004;
 /// How much bigger or smaller one drag makes a plate.
 const SIZES: [f32; 2] = [0.1, 10.0];
 
@@ -61,6 +61,7 @@ pub struct CornerDot {
     pub at: [f32; 2],
     /// Whether letting go removes it.
     pub is_doomed: bool,
+    pub is_sharp: bool,
 }
 
 /// The selected plate, in the hand.
@@ -156,8 +157,15 @@ fn pull_along(camera: &OrbitCamera, at: Vec3, arrow: &[[f32; 2]]) -> [f32; 2] {
 }
 
 impl Studio {
-    /// Lets go of the plate or strung muscle that was selected last.
+    /// Selects a plate that is there.
+    pub fn pick_plate(&mut self, name: Arc<str>) {
+        self.picked = Some(name);
+        self.picked_strap = None;
+    }
+
+    /// Lets go of what was selected last, except for a joint.
     pub fn deselect(&mut self) {
+        self.group.clear();
         self.picked = None;
         self.picked_strap = None;
     }
@@ -166,6 +174,12 @@ impl Studio {
     pub fn selected_part(&self) -> Option<&Arc<str>> {
         let strap = || self.picked_strap().map(|strap| &strap.name);
         self.picked().or_else(strap)
+    }
+
+    /// Lets go of what was selected alone, and not of several parts.
+    pub fn deselect_alone(&mut self) {
+        self.picked = None;
+        self.picked_strap = None;
     }
 
     /// Lets go of the plate only.
@@ -238,9 +252,13 @@ impl Studio {
     /// The corners of the selected plate that can be seen, and the places between them
     /// for new ones. `reach` is how big a dot is.
     pub fn corner_dots(&self, camera: &OrbitCamera, reach: f32) -> Vec<CornerDot> {
-        let Some(posed) = self.picked().and_then(|name| self.flesh.plate(name)) else {
+        let Some(plate) = self.picked_plate() else {
             return Vec::new();
         };
+        let Some(posed) = self.flesh.plate(&plate.name) else {
+            return Vec::new();
+        };
+        let sharp = &plate.sharp;
         let eye = camera.eye();
         let [corners, between] = posed.corners();
         let is_seen = |p: Vec3| {
@@ -267,6 +285,7 @@ impl Studio {
                     grip: Grip::Between(i),
                     at: camera.locate(*p),
                     is_doomed: false,
+                    is_sharp: false,
                 });
             }
         }
@@ -275,6 +294,7 @@ impl Studio {
                 grip: Grip::Corner(i),
                 at: camera.locate(*p),
                 is_doomed: false,
+                is_sharp: sharp.contains(&i),
             });
         }
         if let Some((_, grab)) = in_hand
@@ -284,6 +304,7 @@ impl Studio {
                 grip: Grip::Corner(usize::MAX),
                 at,
                 is_doomed: true,
+                is_sharp: false,
             });
         }
         dots
@@ -522,6 +543,7 @@ impl Studio {
             home: laid.home,
             along: laid.along,
             outline: laid.outline,
+            sharp: laid.sharp,
             ..old.clone()
         })
     }
@@ -539,10 +561,23 @@ impl Studio {
     /// Takes a corner off the selected plate. Returns false if the rest would be too few,
     /// or if the creature's file inherits it.
     pub fn remove_corner(&mut self, index: usize) -> bool {
+        self.reshape(|pattern| pattern.remove_corner(index))
+    }
+
+    /// Makes a corner of the selected plate a point, or smooth again.
+    pub fn sharpen_corner(&mut self, index: usize) -> bool {
+        self.reshape(|pattern| {
+            pattern.sharpen(index);
+            true
+        })
+    }
+
+    /// Changes the selected plate at once, as one step to undo. Returns whether it did.
+    fn reshape(&mut self, change: impl FnOnce(&mut Pattern) -> bool) -> bool {
         let Some((_, _, mut pattern)) = self.picked_pattern() else {
             return false;
         };
-        if !pattern.remove_corner(index) {
+        if !change(&mut pattern) {
             return false;
         }
         let Some(plate) = pattern.laid(&self.armature, &self.flesh) else {
@@ -662,6 +697,33 @@ mod tests {
         let turned = &studio.armature.plates()[0];
         assert!(turned.outline[0].distance(first.outline[0]) > 0.01);
         assert_eq!(turned.depth, first.depth);
+    }
+
+    #[test]
+    fn a_corner_can_be_a_point_and_a_plate_a_dome() {
+        let (mut studio, camera, _) = oval();
+        let round = studio.flesh.plates()[0].clone();
+        assert!(studio.sharpen_corner(1));
+        assert_eq!(studio.armature.plates()[0].sharp, [1]);
+        // It stays that corner when one before it goes.
+        assert!(studio.remove_corner(0));
+        assert_eq!(studio.armature.plates()[0].sharp, [0]);
+        assert!(
+            studio
+                .corner_dots(&camera, REACH)
+                .iter()
+                .any(|dot| dot.is_sharp)
+        );
+        studio.undo();
+        assert!(studio.sharpen_corner(1));
+        assert!(studio.armature.plates()[0].sharp.is_empty());
+
+        let dome = studio.dials().iter().position(|dial| dial.label == "Dome");
+        studio.set_dial(dome.unwrap(), 1.0);
+        studio.finish_dial();
+        let full = &studio.flesh.plates()[0];
+        assert!((full.origin - round.origin).dot(round.out()) > 0.2 * round.radius);
+        assert!(full.corners()[0][0].distance(round.corners()[0][0]) < 0.2 * round.radius);
     }
 
     #[test]

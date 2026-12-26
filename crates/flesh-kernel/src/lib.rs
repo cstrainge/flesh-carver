@@ -5,19 +5,20 @@
 //!
 //! 1. Measure each bone live, as a shaped tapered capsule.
 //! 2. Subtract that bone's own [`Detail`], looked up in its rest shape.
-//! 3. Blend the bones with a polynomial smooth minimum, parents first.
-//! 4. Push the flesh out where joints [`Fold`] shut.
+//! 3. Blend the bones with a polynomial smooth minimum, parents first. Only what is
+//!    connected melts together. Where other parts touch, a crease stays between them.
+//! 4. Push the flesh out where joints [`Fold`] shut and where parts touch.
 //! 5. Drape that skin over each [`Plate`], or tear it open around one.
 //! 6. Subtract detail that spans joints, such as [`Scar`]s, from the skin or from
 //!    the plates.
 //!
-//! Contact between unconnected limbs and then voids will follow as steps 7 and
-//! 8. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
+//! Voids will follow as step 7. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
 //! into a shader, and its tests check that both sides agree.
 
 mod armature;
 mod beat;
 mod capsule;
+mod contact;
 mod distance;
 mod fat;
 mod field;
@@ -35,6 +36,7 @@ mod tie;
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;
 pub use capsule::{Coords, TaperedCapsule};
+pub use contact::Member;
 pub use distance::{Blend, Distance, smooth_min};
 pub use field::{Detail, Field, Part};
 pub use fold::Fold;

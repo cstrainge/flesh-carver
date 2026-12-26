@@ -13,6 +13,7 @@ use crate::{
     shape::{Molding, reach},
 };
 
+mod group;
 mod joints;
 mod mirror;
 mod plates;
@@ -20,6 +21,8 @@ mod select;
 mod straps;
 mod strings;
 
+use group::GroupGrab;
+pub use group::Part;
 use mirror::{held_in_middle, stretch_twin};
 use plates::PlateGrab;
 use select::SelectGrab;
@@ -171,6 +174,9 @@ pub struct Studio {
     string_grab: Option<StringGrab>,
     strap_grab: Option<StrapGrab>,
     select_grab: Option<SelectGrab>,
+    /// The parts that are selected together, if there are several.
+    group: Vec<Part>,
+    group_grab: Option<GroupGrab>,
     /// Where a plate is being drawn.
     sketch: Option<Strand>,
     /// What is being drawn, on the other side.
@@ -228,6 +234,8 @@ impl Studio {
             string_grab: None,
             strap_grab: None,
             select_grab: None,
+            group: Vec::new(),
+            group_grab: None,
             sketch: None,
             reflection: Vec::new(),
             picked: None,

@@ -25,7 +25,10 @@ creature, and any part of it will do: you do not have to hit a joint.
   green arrow goes along the limb, the blue one goes around it, and both follow the skin.
   The yellow arrow pulls it out or pushes it in, the ring turns it and the square sizes
   it. The dots are its corners. Drag one to reshape it, drag a small one between them to
-  add a corner, and drop one on the next to remove it.
+  add a corner, and drop one on the next to remove it. Double-click one for a
+  sharp point. *Dome* puffs a plate up or hollows it out, and *Arch* bows a rib.
+  `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
+  held. Then drag one and they all go: a row of plates, or two whole fingers.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
@@ -35,6 +38,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   and whips, like a tail or a tentacle.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
   comes along, unless you turn that off. Click a joint to set its thickness.
+  The limb of a selected joint has a small dot halfway along each bone. Click or drag one
+  for another joint there.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
 - **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on

@@ -301,6 +301,11 @@ impl Studio {
         let thickest = plate.thickness.max(THICKEST);
         let mut dials = vec![
             dial("Thickness", plate.thickness, [0.001, thickest]),
+            dial(
+                if plate.is_rod { "Arch" } else { "Dome" },
+                plate.dome,
+                [-1.0, 1.0],
+            ),
             dial("Swollen skin", plate.swell, [0.0, Plate::FULLEST]),
             dial("Loose", plate.loose, [0.0, 1.0]),
         ];
@@ -319,6 +324,7 @@ impl Studio {
         self.tune(|plate| match &*dial.label {
             "Thickness" => plate.thickness = value.max(0.001),
             "Torn skin" => plate.raw = value.clamp(0.0, 1.0),
+            "Dome" | "Arch" => plate.dome = value.clamp(-1.0, 1.0),
             "Swollen skin" => plate.swell = value.clamp(0.0, Plate::FULLEST),
             _ => plate.loose = value.clamp(0.0, 1.0),
         });
@@ -359,7 +365,16 @@ impl Studio {
 
     /// Brings the body up to date with changed plates, and does the same on the other
     /// side.
-    pub(super) fn set_plates(&mut self, mut plates: Vec<Plate>) {
+    pub(super) fn set_plates(&mut self, plates: Vec<Plate>) {
+        self.write_plates(plates, false);
+    }
+
+    /// The same, on top of what the drag that goes on did to the creature's file.
+    pub(super) fn set_plates_too(&mut self, plates: Vec<Plate>) {
+        self.write_plates(plates, true);
+    }
+
+    fn write_plates(&mut self, mut plates: Vec<Plate>, too: bool) {
         for i in 0..plates.len() {
             if let Some(twin) = self.twin_of_changed(&plates[i])
                 && plates.iter().all(|plate| plate.name != twin.name)
@@ -368,7 +383,12 @@ impl Studio {
             }
         }
         if let Some(document) = &mut self.document {
-            if !document.set_plates(&plates) {
+            let is_set = if too {
+                document.also(|document| document.set_plates(&plates))
+            } else {
+                document.set_plates(&plates)
+            };
+            if !is_set {
                 return;
             }
             let Some(armature) = document.build().armature else {

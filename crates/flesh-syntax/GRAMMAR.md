@@ -253,6 +253,10 @@ without an `outline`, cannot be drawn yet.
    6. Without it that is 0, and the skin tears.
 8. `loose` is how much it lags behind and swings when it is moved, from 0, which it is
    without this, to 1.
+9. `sharp` lists the corners that are points, counted from 0, such as `[0, 3]`. The edge
+   goes smoothly through the others.
+10. `dome` is how much a plate bulges out in the middle, or a rod arches, from -1 to 1.
+    Without it that is 0, and a plate curves like the skin it was drawn on.
 
 ## Strings
 

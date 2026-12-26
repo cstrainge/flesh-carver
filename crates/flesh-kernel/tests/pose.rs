@@ -92,12 +92,13 @@ fn shares_add_up_and_split_evenly_at_the_joint() {
 #[test]
 fn skipping_far_bones_changes_nothing() {
     // A chain of nearby bones, each soft enough to reach well past the next.
-    let mut armature = Armature::new("0", Joint::new(Vec3::ZERO, 0.05, 0.2));
+    let mut armature = Armature::new("0.0", Joint::new(Vec3::ZERO, 0.05, 0.2));
+    armature.set_fused("0", "0", true);
     let mut last = Armature::ROOT;
     for i in 1..9 {
         let at = Vec3::new(i as f32 * 0.1, (i % 2) as f32 * 0.12, (i % 3) as f32 * 0.08);
         let joint = Joint::new(at, 0.05, 0.02 * (i % 4) as f32);
-        last = armature.grow(last, i.to_string(), joint, shaped());
+        last = armature.grow(last, format!("0.{i}"), joint, shaped());
     }
     let field = armature.compile().unwrap();
     for p in grid(&field, 24) {

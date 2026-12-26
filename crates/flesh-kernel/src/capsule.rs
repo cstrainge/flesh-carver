@@ -205,6 +205,12 @@ impl TaperedCapsule {
         }
     }
 
+    /// Distance to the piece of the capsule between two places along the bone.
+    pub(crate) fn distance_within(&self, p: Vec3, span: [f32; 2]) -> f32 {
+        let (t, away, n) = self.project_within(p, span);
+        away - self.surface(t, n)
+    }
+
     /// Distance to the ball of flesh that the bone starts from.
     pub fn start_ball(&self, p: Vec3) -> f32 {
         let q = self.in_frame(p);
@@ -345,9 +351,13 @@ impl TaperedCapsule {
     /// Position along the bone of the sphere closest to `p`, the distance from
     /// that sphere's center to `p`, and the direction in the bone's frame.
     fn project(&self, p: Vec3) -> (f32, f32, Vec3) {
+        self.project_within(p, [0.0, 1.0])
+    }
+
+    fn project_within(&self, p: Vec3, [from, to]: [f32; 2]) -> (f32, f32, Vec3) {
         let Vec3 { x, y, z } = self.in_frame(p);
         let off_axis = (x * x + z * z).sqrt();
-        let t = ((y + off_axis * self.lean) * self.inv_length).clamp(0.0, 1.0);
+        let t = ((y + off_axis * self.lean) * self.inv_length).clamp(from, to);
         let q = Vec3::new(x, y - t * self.length(), z);
         let away = q.length();
         (t, away, if away > 0.0 { q / away } else { Vec3::Z })
