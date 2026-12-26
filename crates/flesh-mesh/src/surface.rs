@@ -14,7 +14,8 @@ pub struct Surface<'a> {
 #[derive(Clone, Copy)]
 enum Of<'a> {
     Skin(&'a Field),
-    Plate(&'a PosedPlate),
+    /// One of the plates of a creature, by its place among them.
+    Plate(&'a Field, usize),
 }
 
 /// How far the two sides of a mirrored creature may differ, relative to its size.
@@ -26,9 +27,9 @@ impl<'a> Surface<'a> {
         Self::new(Of::Skin(field), field.parts()[0].posed.start().x)
     }
 
-    /// One plate or rod of a creature.
-    pub fn plate(plate: &'a PosedPlate, field: &Field) -> Self {
-        Self::new(Of::Plate(plate), field.parts()[0].posed.start().x)
+    /// One of the [plates](Field::plates) of a creature, with what was sculpted on it.
+    pub fn plate(field: &'a Field, index: usize) -> Self {
+        Self::new(Of::Plate(field, index), field.parts()[0].posed.start().x)
     }
 
     fn new(of: Of<'a>, middle: f32) -> Self {
@@ -114,7 +115,7 @@ impl<'a> Surface<'a> {
     fn own_distance(self, p: Vec3) -> f32 {
         match self.of {
             Of::Skin(field) => field.whole_skin(p),
-            Of::Plate(plate) => plate.distance(p),
+            Of::Plate(field, index) => field.plate_distance(index, p),
         }
     }
 
@@ -122,14 +123,22 @@ impl<'a> Surface<'a> {
     pub(crate) fn parts(self) -> &'a [flesh_kernel::Part] {
         match self.of {
             Of::Skin(field) => field.parts(),
-            Of::Plate(_) => &[],
+            Of::Plate(..) => &[],
         }
     }
 
     pub(crate) fn as_plate(self) -> Option<&'a PosedPlate> {
         match self.of {
             Of::Skin(_) => None,
-            Of::Plate(plate) => Some(plate),
+            Of::Plate(field, index) => Some(&field.plates()[index]),
+        }
+    }
+
+    /// The most that the clay on a plate stands out, or `None` if nothing was sculpted on it.
+    pub(crate) fn relief(self) -> Option<f32> {
+        match self.of {
+            Of::Skin(_) => None,
+            Of::Plate(field, index) => field.shells()[index].as_ref().map(|clay| clay.high()),
         }
     }
 
@@ -144,7 +153,8 @@ impl<'a> Surface<'a> {
                 });
                 ends.collect()
             }
-            Of::Plate(plate) => {
+            Of::Plate(field, index) => {
+                let plate = &field.plates()[index];
                 let p = self.settle(plate.origin);
                 let out = self.gradient(p).normalize_or_zero();
                 vec![(p - out * (0.4 * plate.thickness), plate.thickness)]
@@ -156,7 +166,7 @@ impl<'a> Surface<'a> {
     pub(crate) fn thinnest(self) -> f32 {
         let field = match self.of {
             Of::Skin(field) => field,
-            Of::Plate(plate) => return plate.thickness,
+            Of::Plate(field, index) => return field.plates()[index].thickness,
         };
         let bones = field.parts().iter().filter(|part| !part.is_muscle);
         let radii = bones.map(|part| {
@@ -170,7 +180,11 @@ impl<'a> Surface<'a> {
     pub(crate) fn bounds(self) -> (Vec3, f32) {
         match self.of {
             Of::Skin(field) => field.bounding_sphere(),
-            Of::Plate(plate) => (plate.center, plate.radius + plate.thickness),
+            Of::Plate(field, index) => {
+                let plate = &field.plates()[index];
+                let high = self.relief().unwrap_or(0.0);
+                (plate.center, plate.radius + plate.thickness + high)
+            }
         }
     }
 

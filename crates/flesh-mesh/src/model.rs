@@ -102,14 +102,12 @@ impl Model {
             versions: skin,
         }];
         let mut notices = Vec::new();
-        let plates = field.plates().par_iter().map(|plate| {
+        let plates = field.plates().par_iter().enumerate().map(|(i, plate)| {
             let home = armature.plates().iter().find(|p| p.name == plate.name);
             let joint = home.map_or(0, |plate| skeleton.mover(armature, &plate.home));
             (
                 plate,
-                versions(Surface::plate(plate, field), density, |_| {
-                    vec![(joint, 1.0)]
-                }),
+                versions(Surface::plate(field, i), density, |_| vec![(joint, 1.0)]),
             )
         });
         for (plate, versions) in plates.collect::<Vec<_>>() {

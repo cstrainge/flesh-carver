@@ -1,6 +1,6 @@
 use std::f32::consts::TAU;
 
-use flesh_kernel::Vec3;
+use flesh_kernel::{PosedPlate, Vec3};
 use rayon::prelude::*;
 
 use crate::{
@@ -81,13 +81,26 @@ const SQUARE_ENOUGH: f32 = 0.6;
 const STUB: f32 = 0.8;
 /// Rounds of looking for places where no quad is folded over.
 const UNFOLD: i32 = 8;
+/// Rounds of evening out the quads of a sculpted plate.
+const SPREAD: usize = 40;
 /// How far a limb may turn from one row to the next, in radians.
 const TURN: f32 = 0.5;
 
 /// Meshes from the coarsest to the finest. Every one has four times the quads of the one
 /// before it.
 pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> {
-    if let Some(meshes) = surface.as_plate().and_then(|plate| sheet(plate, density)) {
+    let tiles = surface.as_plate().and_then(|plate| sheet(plate, density));
+    if let Some(mut meshes) = tiles {
+        if let (Some(high), Some(plate)) = (surface.relief(), surface.as_plate()) {
+            // Up onto what was sculpted, and spread out over its flanks.
+            for mesh in &mut meshes {
+                let points = mesh.points.par_iter_mut();
+                points.for_each(|p| *p = lifted(surface, plate, high, *p));
+                ease(surface, mesh, &[], SPREAD);
+                let points = mesh.points.par_iter_mut();
+                points.for_each(|p| *p = surface.settle(*p));
+            }
+        }
         return Ok(meshes);
     }
     let thinnest = surface.thinnest();
@@ -207,6 +220,37 @@ pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> 
         iron(surface, mesh, &pins);
     }
     Ok(meshes)
+}
+
+/// Where a point on a bare plate comes out of what was sculpted over it.
+fn lifted(surface: Surface, plate: &PosedPlate, high: f32, p: Vec3) -> Vec3 {
+    const STEPS: usize = 32;
+    const HALVINGS: usize = 16;
+    if surface.distance(p) >= 0.0 {
+        return p;
+    }
+    const H: f32 = 1e-4;
+    let slope = [Vec3::X, Vec3::Y, Vec3::Z]
+        .map(|way| plate.distance(p + way * H) - plate.distance(p - way * H));
+    let out = Vec3::from(slope).normalize_or_zero();
+    let step = 1.1 * high / STEPS as f32;
+    let far = (1..=STEPS).map(|i| i as f32 * step);
+    let Some(mut to) = far
+        .into_iter()
+        .find(|t| surface.distance(p + out * *t) > 0.0)
+    else {
+        return p;
+    };
+    let mut from = to - step;
+    for _ in 0..HALVINGS {
+        let half = 0.5 * (from + to);
+        if surface.distance(p + out * half) > 0.0 {
+            to = half;
+        } else {
+            from = half;
+        }
+    }
+    p + out * to
 }
 
 /// Points of the mesh where limbs end. The flow starts at the first. Claws are thinner

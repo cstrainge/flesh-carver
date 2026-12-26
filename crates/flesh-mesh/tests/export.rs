@@ -1,6 +1,8 @@
-use std::{collections::HashMap, io::Cursor};
+use std::{collections::HashMap, io::Cursor, sync::Arc};
 
-use flesh_kernel::{Armature, Bone, Head, HeadMap, Joint, JointId, Mouth, Plate, Vec3};
+use flesh_kernel::{
+    Armature, Bone, Brush, Clay, Head, HeadMap, Joint, JointId, Mouth, Plate, Scar, Vec3,
+};
 use flesh_mesh::{Model, Surface, write_fbx, write_obj};
 
 /// A body with two arms, one of which ends in two claws.
@@ -294,6 +296,47 @@ fn a_shut_mouth_opens_on_its_jaw() {
     });
     let longest = sides.fold(0.0, f32::max);
     assert!(longest < 0.04, "{longest}");
+}
+
+#[test]
+fn what_is_sculpted_on_a_plate_comes_along() {
+    let mut armature = creature();
+    let mut field = armature.compile().unwrap();
+    let around = (0..24).map(|i| (i as f32 * std::f32::consts::TAU / 24.0).sin_cos());
+    let ring = around.map(|(sin, cos)| Vec3::new(0.08 * cos, 0.25 + 0.11 * sin, 0.2));
+    let ring: Vec<Vec3> = ring.map(|p| Surface::skin(&field).settle(p)).collect();
+    armature.add_plate(Plate::drawn("shell", &field, &ring).unwrap());
+    field = armature.compile().unwrap();
+    let plate = &field.plates()[0];
+    let mut clay = Clay::on_plate(plate);
+    for _ in 0..6 {
+        let mut lump = Scar::sculpting(Brush::Clay, 0.4 * plate.radius, 1.0);
+        for k in -3..=3 {
+            let at = Vec3::new(k as f32 * 0.05 * plate.radius, 0.0, 0.0);
+            lump.extend(clay.bind(plate.on_sheet(at)));
+        }
+        clay.add(&[lump]);
+    }
+    let (plate, high) = (plate.clone(), clay.high());
+    assert!(high > 0.5 * plate.thickness, "{high}");
+    field.set_shells(&[Arc::new(clay)]);
+
+    let model = Model::new("creature", &armature, &field).unwrap();
+    let piece = model.pieces.iter().find(|piece| piece.name == "shell");
+    for shape in &piece.unwrap().versions {
+        let points = &shape.mesh.points;
+        for p in points {
+            let away = p.distance(Surface::plate(&field, 0).settle(*p));
+            assert!(away < 1e-3, "{away}");
+        }
+        let top = points.iter().map(|p| plate.distance(*p));
+        assert!(top.fold(0.0, f32::max) > 0.7 * high);
+        for quad in &shape.mesh.quads {
+            let [a, b, c, d] = quad.map(|i| points[i as usize]);
+            let out: Vec3 = quad.iter().map(|i| shape.normals[*i as usize]).sum();
+            assert!((c - a).cross(d - b).dot(out) > 0.0, "a folded quad at {a}");
+        }
+    }
 }
 
 #[test]
