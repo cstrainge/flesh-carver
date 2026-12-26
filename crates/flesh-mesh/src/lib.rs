@@ -10,6 +10,10 @@
 //! 4. `cage`: every tube gets rows of quads, closer together where it bends, and tubes
 //!    meet in seams with as few odd corners as there can be. That is the lightest version.
 //!    Cutting all of its quads in four gives the next.
+//! 5. `iron`: what folded over in a narrow crease is pulled flat and laid down again.
+//!
+//! On a mirrored creature only one side is made, and the other copies it (`twins`). Plates
+//! need none of this, because their shape is known: `sheet` lays their quads like tiles.
 mod cage;
 mod dense;
 mod fbx;
@@ -18,6 +22,7 @@ mod iron;
 mod limbs;
 mod model;
 mod obj;
+mod sheet;
 mod surface;
 mod twins;
 

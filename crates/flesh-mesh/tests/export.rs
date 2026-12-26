@@ -1,7 +1,7 @@
 use std::{collections::HashMap, io::Cursor};
 
-use flesh_kernel::{Armature, Bone, Joint, JointId, Vec3};
-use flesh_mesh::{Model, write_fbx, write_obj};
+use flesh_kernel::{Armature, Bone, Joint, JointId, Plate, Vec3};
+use flesh_mesh::{Model, Surface, write_fbx, write_obj};
 
 /// A body with two arms, one of which ends in two claws.
 fn creature() -> Armature {
@@ -149,6 +149,56 @@ fn a_head_stays_on_however_small_its_teeth_are() {
         let nearest = points.map(|p| p.distance(Vec3::new(0.0, 0.55, 0.40)));
         let nearest = nearest.fold(1.0, f32::min);
         assert!(nearest < 0.05, "the head is {nearest} m away");
+    }
+}
+
+#[test]
+fn plates_keep_their_shape_even_around_a_hole() {
+    let mut armature = creature();
+    let flesh = armature.compile().unwrap();
+    let ring = |far: f32| -> Vec<Vec3> {
+        let around = (0..24).map(|i| (i as f32 * std::f32::consts::TAU / 24.0).sin_cos());
+        around
+            .map(|(sin, cos)| {
+                Surface::skin(&flesh).settle(Vec3::new(far * cos, 0.25 + 1.4 * far * sin, 0.2))
+            })
+            .collect()
+    };
+    let mut plate = Plate::drawn("shell", &flesh, &ring(0.08)).unwrap();
+    plate.dome = 0.5;
+    let mut holed = plate.clone();
+    holed.name = "holed".into();
+    let hole = Plate::drawn("hole", &flesh, &ring(0.03)).unwrap();
+    holed.holes = vec![holed.outline.len()];
+    holed.outline.extend(hole.outline);
+    armature.add_plate(plate);
+    armature.add_plate(holed);
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    assert_eq!(model.notices, [""; 0]);
+    for (name, round) in [("shell", 2), ("holed", 0)] {
+        let piece = model.pieces.iter().find(|piece| piece.name == name);
+        let plate = field.plates().iter().find(|p| &*p.name == name).unwrap();
+        for shape in &piece.unwrap().versions {
+            let mesh = &shape.mesh;
+            for p in &mesh.points {
+                assert!(plate.distance(*p).abs() < 0.1 * plate.thickness);
+            }
+            let mut sides = HashMap::new();
+            for quad in &mesh.quads {
+                for k in 0..4 {
+                    *sides.entry((quad[k], quad[(k + 1) % 4])).or_insert(0) += 1;
+                }
+                let [a, b, c, d] = quad.map(|i| mesh.points[i as usize]);
+                let out: Vec3 = quad.iter().map(|i| shape.normals[*i as usize]).sum();
+                assert!((c - a).cross(d - b).dot(out) > 0.0, "a folded quad at {a}");
+            }
+            for ((a, b), count) in &sides {
+                assert_eq!((*count, sides.get(&(*b, *a))), (1, Some(&1)));
+            }
+            let count = mesh.points.len() + mesh.quads.len();
+            assert_eq!(count - sides.len() / 2, round);
+        }
     }
 }
 

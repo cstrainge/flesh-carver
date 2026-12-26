@@ -9,6 +9,7 @@ use crate::{
     flow::{Flow, Loop, distances},
     iron::iron,
     limbs::{Kind, Limbs, Tube},
+    sheet::sheet,
     twins::{Meets, Place, Sides},
 };
 
@@ -83,9 +84,12 @@ const UNFOLD: i32 = 8;
 /// How far a limb may turn from one row to the next, in radians.
 const TURN: f32 = 0.5;
 
-/// Meshes from the coarsest to the finest. Every one holds the points of the one before
-/// it, in the same order.
+/// Meshes from the coarsest to the finest. Every one has four times the quads of the one
+/// before it.
 pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> {
+    if let Some(meshes) = surface.as_plate().and_then(|plate| sheet(plate, density)) {
+        return Ok(meshes);
+    }
     let thinnest = surface.thinnest();
     let (_, size) = surface.bounds();
     let cell = (0.45 * thinnest).clamp(size / 260.0, size / 60.0);
