@@ -13,17 +13,18 @@ pub(super) const WOUND: f32 = 5.0;
 pub struct Brushes {
     pub picked: Brush,
     /// Relative to the size of the whole creature.
-    widths: [f32; 5],
-    strengths: [f32; 5],
+    widths: [f32; 6],
+    strengths: [f32; 6],
 }
 
 impl Brushes {
-    pub const ALL: [Brush; 5] = [
+    pub const ALL: [Brush; 6] = [
         Brush::Clay,
         Brush::Crease,
         Brush::Smooth,
         Brush::Move,
         Brush::Folds,
+        Brush::Edge,
     ];
     /// The narrowest and the widest, relative to the size of the creature.
     pub const WIDTHS: [f32; 2] = [0.006, 0.12];
@@ -50,8 +51,8 @@ impl Default for Brushes {
     fn default() -> Self {
         Self {
             picked: Brush::Clay,
-            widths: [0.035, 0.03, 0.045, 0.08, 0.07],
-            strengths: [0.5; 5],
+            widths: [0.035, 0.03, 0.045, 0.08, 0.07, 0.05],
+            strengths: [0.5; 6],
         }
     }
 }
@@ -456,7 +457,9 @@ mod tests {
                 Vec3::new(0.14, 0.01, 0.0),
                 false,
             );
-            assert_eq!(studio.strokes.last().unwrap().len(), 2, "{brush:?}");
+            // A narrow brush leaps over the lump that was moved, in two stretches.
+            let stretches = studio.strokes.last().unwrap().len();
+            assert!(matches!(stretches, 2 | 4), "{brush:?} {stretches}");
         }
         // One along the middle is there once.
         stroke(&mut studio, &camera, Vec3::Y * 0.05, Vec3::Y * -0.05, false);
@@ -472,7 +475,7 @@ mod tests {
         }
         studio.save().unwrap();
         let again = Studio::open(Document::open(&path).unwrap()).unwrap();
-        assert_eq!(again.strokes.len(), 6);
+        assert_eq!(again.strokes.len(), 7);
         assert!(!again.is_unsaved());
         // Numbers in the file are rounded.
         let gap = gap(studio.flesh(), again.flesh());

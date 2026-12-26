@@ -1034,6 +1034,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     Brush::Smooth => ("Smooth", "Melts sculpting away."),
                     Brush::Move => ("Move", "Grabs a lump and pulls it along."),
                     Brush::Folds => ("Folds", "Wrinkles the skin, most of all at the joints."),
+                    Brush::Edge => ("Edge", "Sharpens a rim into a blade. Alt cuts it flat."),
                     // It is a tool of its own.
                     Brush::Scar => continue,
                 };
