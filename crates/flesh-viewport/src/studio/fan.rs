@@ -412,11 +412,28 @@ impl Studio {
             return false;
         };
         let [_, _, facing] = camera.axes();
-        let grabbed = self
-            .grab_fan(hit, facing)
+        // On a head that is there, anything but another head is something new.
+        let is_new = self.fan_kind != FanKind::Head && self.flesh.head_at(hit).is_some();
+        let grabbed = (!is_new)
+            .then(|| self.grab_fan(hit, facing))
+            .flatten()
             .or_else(|| self.start_fan(hit, facing));
         self.fan_grab = grabbed;
         self.fan_grab.is_some()
+    }
+
+    /// The nose of the head under a ray, if a pull there is to aim that head and it cannot
+    /// be made anew. That is so once it has eyes, or when it comes from a file.
+    pub fn nose_under(&self, origin: Vec3, ray: Vec3) -> Option<usize> {
+        let hit = self.flesh.raycast(origin, ray)?;
+        let head = self.flesh.head_at(hit)?;
+        let is_as_made = || {
+            let limb = self.limb_at(hit);
+            limb.is_some_and(|limb| self.made_of(&limb, false).is_some())
+        };
+        (self.fan_kind == FanKind::Head && !is_as_made())
+            .then(|| self.handle_named(&head.home))
+            .flatten()
     }
 
     fn grab_fan(&self, hit: Vec3, facing: Vec3) -> Option<FanGrab> {
@@ -1242,6 +1259,7 @@ fn add(body: &mut Body, fan: &Fan, names: &FanNames) -> Option<()> {
             map: HeadMap::deer(),
             up: fan.heads?,
             softness: Head::SOFTNESS,
+            mouth: None,
         });
     }
     let Some(skin) = fan.skin else {

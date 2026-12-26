@@ -269,6 +269,22 @@ head face { parent = snout.points[1] }
    to the nose with 6 each from the top to the bottom. 0 leaves the skin where it was, and
    0.1 puts it about a tenth further out. They go from -0.9 to 0.9.
 
+A head has a mouth as soon as one of these is there. Lengths are relative to the length of
+the head, and angles are in radians.
+
+1. `mouth_line` is how far the line of the mouth goes down from the hinge of the jaw to the
+   nose. It is 0.03 unless it says so.
+2. `mouth_corner` is how far along the head its corners are, from 0.4 to 0.95, which leaves
+   no mouth. It is 0.58 unless it says so.
+3. `mouth_open` is how far the jaw is open, from 0 to 1.1.
+4. `mouth_smile` bends the front of the lips down below the corners, from 0 for straight to
+   1. Below 0 bends it up.
+5. `teeth_count` is how many teeth each side of each jaw has, from 0 to 20. It is 9 unless
+   it says so.
+6. `teeth_length` is how long they are, 0.035 unless it says so.
+7. `teeth_fangs` is how much longer the fangs are than the rest, from 0 to 1. It is 0.5
+   unless it says so.
+
 ## Eyes
 
 An `eye` opens in the skin, which flows into its lids. It stays on the skin when that

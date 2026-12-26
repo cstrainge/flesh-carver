@@ -69,6 +69,9 @@ creature, and any part of it will do: you do not have to hit a joint.
   *Eye* opens an eye anywhere on the skin with a click. Drag it to move it, scroll while you
   drag for a bigger one, and set how wide, how angry and what pupil below. With the mirror
   on you get two, or one in the middle of a face.
+  *Mouth* cuts a mouth into a head where you click. Drag a jaw to open it. The sliders set
+  how wide the mouth is, its smile, and its teeth and fangs. The jaw opens by itself and not
+  with a pose, so clay on it does not come along.
 - **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on
   the body. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts

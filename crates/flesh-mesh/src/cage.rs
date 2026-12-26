@@ -9,6 +9,7 @@ use crate::{
     flow::{Flow, Loop, distances},
     iron::iron,
     limbs::{Kind, Limbs, Tube},
+    sheet::sheet,
     twins::{Meets, Place, Sides},
 };
 
@@ -25,9 +26,11 @@ pub struct Mesh {
 }
 
 /// Why there are no quads yet.
-enum Trouble {
+pub(crate) enum Trouble {
     /// These tips are on things too small to have quads of their own.
     Short(Vec<u32>),
+    /// Too many limbs start at this one point.
+    Crowded(u32),
     Other(String),
 }
 
@@ -81,9 +84,12 @@ const UNFOLD: i32 = 8;
 /// How far a limb may turn from one row to the next, in radians.
 const TURN: f32 = 0.5;
 
-/// Meshes from the coarsest to the finest. Every one holds the points of the one before
-/// it, in the same order.
+/// Meshes from the coarsest to the finest. Every one has four times the quads of the one
+/// before it.
 pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> {
+    if let Some(meshes) = surface.as_plate().and_then(|plate| sheet(plate, density)) {
+        return Ok(meshes);
+    }
     let thinnest = surface.thinnest();
     let (_, size) = surface.bounds();
     let cell = (0.45 * thinnest).clamp(size / 260.0, size / 60.0);
@@ -110,14 +116,47 @@ pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> 
         let mut tips = tips(surface, &mut dense, cell);
         let mut attempt = 0;
         let mut dropped: Vec<u32> = Vec::new();
+        let mut kept: Vec<u32> = Vec::new();
+        let mut given_up: Vec<u32> = Vec::new();
         let shell = loop {
             attempt += 1;
             let flow = Flow::new(&dense, &tips);
-            let shell = match Weaver::weave(&flow, surface, density.edge, cell) {
+            let shell = match Weaver::weave(&flow, surface, density.edge, cell, &kept) {
                 Ok(shell) => shell,
                 Err(Trouble::Short(short)) => {
                     tips.retain(|tip| !short.contains(tip));
+                    // Two teeth side by side may be all that marks the end of a head. One
+                    // tip between them does as well.
+                    let place = |tip: u32| dense.points[tip as usize];
+                    let pairs = short.iter().filter(|tip| dense.twin(**tip) > **tip);
+                    let between = pairs.filter_map(|tip| {
+                        let p = place(*tip);
+                        let near = |i: &u32| place(*i).distance(p);
+                        let middle = (0..dense.points.len() as u32)
+                            .filter(|i| dense.twin(*i) == *i)
+                            .min_by(|a, b| near(a).total_cmp(&near(b)))?;
+                        let is_marked = tips.iter().any(|tip| near(tip) < 3.0 * density.edge);
+                        (near(&middle) < density.edge && !is_marked).then_some(middle)
+                    });
+                    let between: Vec<u32> = between.collect();
+                    tips.extend(between);
                     dropped.extend(short);
+                    continue;
+                }
+                Err(Trouble::Crowded(point)) => {
+                    let place = dense.points[point as usize];
+                    let away = |tip: &u32| dense.points[*tip as usize].distance_squared(place);
+                    let others = tips.iter().skip(1).copied();
+                    let nearest = others.min_by(|a, b| away(a).total_cmp(&away(b)));
+                    let Some(nearest) = nearest.filter(|_| tips.len() > 2) else {
+                        if which > 0 {
+                            break Mesh::default();
+                        }
+                        return Err(MeshError("too many limbs start in one place".into()));
+                    };
+                    let gone = [nearest, dense.twin(nearest)];
+                    tips.retain(|tip| !gone.contains(tip));
+                    given_up.extend(gone);
                     continue;
                 }
                 // Whatever small thing it is, the creature is better off with the rest.
@@ -126,14 +165,18 @@ pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> 
             };
             // Nothing pulls the loops into a horn that is no bone, so it has to be found.
             let (missed, away) = shell.farthest(&dense);
-            let is_known = tips.contains(&missed) || dropped.contains(&missed);
-            if away < MISSED * density.edge || attempt > 12 || is_known {
+            let is_hopeless = tips.contains(&missed) || given_up.contains(&missed);
+            if away < MISSED * density.edge || attempt > 40 || is_hopeless {
                 break shell;
             }
-            tips.push(missed);
             let twin = dense.twin(missed);
+            tips.push(missed);
             if twin != missed {
                 tips.push(twin);
+            }
+            // Something was too short next to others that are gone now too.
+            if dropped.contains(&missed) {
+                kept.extend([missed, twin]);
             }
         };
         pins.extend(tips.iter().map(|tip| dense.points[*tip as usize]));
@@ -272,7 +315,13 @@ pub(crate) struct Weaver<'a> {
 }
 
 impl<'a> Weaver<'a> {
-    fn weave(flow: &'a Flow<'a>, surface: Surface, edge: f32, cell: f32) -> Result<Mesh, Trouble> {
+    fn weave(
+        flow: &'a Flow<'a>,
+        surface: Surface,
+        edge: f32,
+        cell: f32,
+        kept: &[u32],
+    ) -> Result<Mesh, Trouble> {
         let limbs = Limbs::new(flow)?;
         let sides = surface.middle().filter(|_| !flow.dense.twin.is_empty());
         let sides = sides.map(|middle| Sides::new(&limbs, flow, middle));
@@ -289,7 +338,7 @@ impl<'a> Weaver<'a> {
                 }
             })
             .collect();
-        let mut short = Vec::new();
+        let mut short: Vec<(f32, u32)> = Vec::new();
         for (tube, slices) in limbs.tubes.iter().zip(&slices) {
             let tips = tube.ends.map(|end| &limbs.ends[end]);
             let tip = tips.iter().find(|end| end.kind == Kind::Tip);
@@ -298,12 +347,25 @@ impl<'a> Weaver<'a> {
             if let (Some(tip), Some((long, _)), true) = (tip, slices.last(), is_limb)
                 && *long < STUB * edge
                 && tip.point != flow.order[0]
+                && !kept.contains(&tip.point)
             {
-                short.extend([tip.point, flow.dense.twin(tip.point)]);
+                short.push((*long, tip.point));
             }
         }
-        if !short.is_empty() {
-            return Err(Trouble::Short(short));
+        // Next to each other only the shortest goes at a time, or a head would lose all its
+        // tips with its teeth.
+        short.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let place = |tip: u32| flow.dense.points[tip as usize];
+        let mut gone: Vec<u32> = Vec::new();
+        for (_, tip) in short {
+            let twin = flow.dense.twin(tip);
+            let is_near = |other: &u32| place(*other).distance(place(tip)) < 3.0 * edge;
+            if !gone.iter().any(is_near) {
+                gone.extend([tip, twin]);
+            }
+        }
+        if !gone.is_empty() {
+            return Err(Trouble::Short(gone));
         }
         let around = around(&limbs, &slices, edge, sides.as_ref())?;
         let mut weaver = Self {

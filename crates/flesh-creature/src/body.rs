@@ -3,7 +3,7 @@ use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source};
 use flesh_kernel::{
     Armature, Beat, Bone, Bulge, CrossSection, Eye, Head, HeadMap, Hook, Joint, JointId, Lesson,
-    Plate, Pupil, Root, Shift, Strap, Tie, Vec3, Web,
+    Mouth, Plate, Pupil, Root, Shift, Strap, Tie, Vec3, Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
@@ -540,12 +540,31 @@ fn head(
         Some(Some(softness)) => (softness as f32).clamp(0.01, 0.5),
         Some(None) => return Err(fail("needs a number for `softness`")),
     };
+    let shut = Mouth::default();
+    let mut mouth = None;
+    for (property, set) in [
+        ("mouth_line", (|m, x| m.line = x) as fn(&mut Mouth, f32)),
+        ("mouth_corner", |m, x| m.corner = x),
+        ("mouth_open", |m, x| m.open = x),
+        ("mouth_smile", |m, x| m.smile = x),
+        ("teeth_count", |m, x| m.teeth = x.round() as usize),
+        ("teeth_length", |m, x| m.long = x),
+        ("teeth_fangs", |m, x| m.fangs = x),
+    ] {
+        let Some(value) = properties.get(property) else {
+            continue;
+        };
+        let number = value.number();
+        let number = number.ok_or_else(|| fail(&format!("needs a number for `{property}`")))?;
+        set(mouth.get_or_insert(shut), number as f32);
+    }
     Ok(Head {
         name: name.into(),
         home: home.into(),
         map,
         up,
         softness,
+        mouth: mouth.map(Mouth::limited),
     })
 }
 

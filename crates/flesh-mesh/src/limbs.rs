@@ -1,4 +1,7 @@
-use crate::flow::{Crossing, Flow, Loop};
+use crate::{
+    cage::Trouble,
+    flow::{Crossing, Flow, Loop},
+};
 
 /// A stretch of the body between two places where something ends or parts.
 pub(crate) struct Tube {
@@ -30,7 +33,7 @@ pub(crate) struct Limbs {
 }
 
 impl Limbs {
-    pub fn new(flow: &Flow) -> Result<Self, String> {
+    pub fn new(flow: &Flow) -> Result<Self, Trouble> {
         // Levels right under and right over each special point.
         let mut special = Vec::new();
         for (k, i) in flow.order.iter().enumerate() {
@@ -39,7 +42,7 @@ impl Limbs {
                 continue;
             }
             if up.len() > 2 || down.len() > 2 {
-                return Err(format!("{} limbs part in one point", up.len()));
+                return Err(Trouble::Crowded(*i));
             }
             let (under, over) = (k as f64 - 0.5, k as f64 + 0.5);
             special.push((*i, under, over, up, down));
@@ -55,7 +58,7 @@ impl Limbs {
                 match (above.holds((*point, up[1])), below.holds((down[1], *point))) {
                     (false, true) => Kind::Split,
                     (true, false) => Kind::Join,
-                    _ => return Err("limbs part and join in one point".into()),
+                    _ => return Err(Trouble::Crowded(*point)),
                 }
             };
             ends.push(End {
@@ -90,7 +93,7 @@ impl Limbs {
                     }
                     false
                 });
-                let to = to.ok_or("a limb has no end")?;
+                let to = to.ok_or_else(|| Trouble::Other("a limb has no end".into()))?;
                 tubes.push(Tube {
                     ends: [from, to],
                     inside,

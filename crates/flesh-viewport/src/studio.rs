@@ -22,6 +22,7 @@ mod joint_gizmo;
 mod joints;
 mod limbs;
 mod mirror;
+mod mouths;
 mod plates;
 mod rows;
 mod sculpt;
@@ -37,6 +38,8 @@ pub use group::Part;
 use joint_gizmo::JointGrab;
 use limbs::LimbGrab;
 use mirror::{held_in_middle, stretch_twin};
+pub use mouths::Feature;
+use mouths::JawGrab;
 use plates::PlateGrab;
 use rows::Row;
 pub use sculpt::Brushes;
@@ -202,7 +205,10 @@ pub struct Studio {
     /// Which of them can be tuned, and after which change that was.
     fan_found: Cell<(Option<[usize; 3]>, Option<usize>)>,
     /// What the next one is.
-    draws_eyes: bool,
+    feature: Option<Feature>,
+    jaw_grab: Option<JawGrab>,
+    /// The head whose mouth was in hand last.
+    mouth_in_hand: Option<Arc<str>>,
     eye_grab: Option<EyeGrab>,
     /// The eye that was in hand last.
     eye_in_hand: Option<Arc<str>>,
@@ -282,7 +288,9 @@ impl Studio {
             fan_grab: None,
             fans: Vec::new(),
             fan_found: Cell::default(),
-            draws_eyes: false,
+            feature: None,
+            jaw_grab: None,
+            mouth_in_hand: None,
             eye_grab: None,
             eye_in_hand: None,
             fan_kind: FanKind::default(),

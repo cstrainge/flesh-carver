@@ -126,6 +126,13 @@ impl<'a> Surface<'a> {
         }
     }
 
+    pub(crate) fn as_plate(self) -> Option<&'a PosedPlate> {
+        match self.of {
+            Of::Skin(_) => None,
+            Of::Plate(plate) => Some(plate),
+        }
+    }
+
     /// Points in the middle of it, with how thick it is there.
     pub(crate) fn places(self) -> Vec<(Vec3, f32)> {
         match self.of {
@@ -184,7 +191,7 @@ impl<'a> Surface<'a> {
     }
 
     /// Moves a point that is near the surface onto it.
-    pub(crate) fn settle(self, p: Vec3) -> Vec3 {
+    pub fn settle(self, p: Vec3) -> Vec3 {
         self.settle_within(p, 1e-5)
     }
 

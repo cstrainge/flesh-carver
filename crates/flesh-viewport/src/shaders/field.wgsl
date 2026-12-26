@@ -650,7 +650,7 @@ const EYE_LOWER = 0.55;
 const EYE_RIM = 0.09;
 const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
-const HEAD_SIZE = 20u;
+const HEAD_SIZE = 28u;
 // The same as in head.rs.
 const HEAD_ROWS = 64u;
 const HEAD_SPOKES = 33u;
@@ -779,14 +779,143 @@ fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
     return eyed;
 }
 
+// The same as in mouth.rs.
+const MOUTH_HINGE = vec2f(0.27, -0.05);
+const MOUTH_LINE = 0.005;
+const MOUTH_LIP = 0.014;
+const MOUTH_THICK = 0.026;
+const MOUTH_RISE = 0.5;
+const MOUTH_HOLLOW = 0.04;
+const MOUTH_CHEEK = 0.9;
+const MOUTH_ROUND = 0.09;
+const TOOTH_SIZE = 8u;
+const TOOTH_HOOK = 0.22;
+const TOOTH_STEP = 0.7;
+const MOUTH_AHEAD = 0.02;
+const MOUTH_THROAT = 1.9;
+
+struct Mouth {
+    line: f32,
+    corner: f32,
+    open: f32,
+    smile: f32,
+}
+
+fn turned(v: vec2f, angle: f32) -> vec2f {
+    let c = cos(angle);
+    let s = sin(angle);
+    return vec2f(c * v.x - s * v.y, s * v.x + c * v.y);
+}
+
+// Where the skin at `q` is while the mouth is shut.
+fn mouth_shut(mouth: Mouth, q: vec3f) -> vec3f {
+    let hinged = q.zy - MOUTH_HINGE;
+    let on_line = turned(hinged, mouth.line);
+    if on_line.y >= 0.0 || mouth.open == 0.0 {
+        return q;
+    }
+    let below = -atan2(on_line.y, on_line.x);
+    let back = max((below - MOUTH_THROAT) / (3.14159265 - MOUTH_THROAT), 0.0);
+    let turn = min(mouth.open * (1.0 - back), below);
+    let shut = turned(hinged, turn) + MOUTH_HINGE;
+    return vec3f(q.x, shut.y, shut.x);
+}
+
+fn round_max(a: f32, b: f32, round: f32) -> f32 {
+    let near = max(round - abs(a - b), 0.0);
+    return max(a, b) + near * near / (4.0 * round);
+}
+
+fn mouth_bend(mouth: Mouth, along: f32) -> f32 {
+    let corner = mouth.corner - MOUTH_HINGE.x;
+    let ahead = clamp((along - corner) / (1.0 - mouth.corner), 0.0, 1.2);
+    return -0.05 * mouth.smile * ahead * ahead;
+}
+
+// How far a point is from between the jaws.
+fn mouth_gap(mouth: Mouth, q: vec3f) -> f32 {
+    let upper = turned(q.zy - MOUTH_HINGE, mouth.line);
+    let lower = turned(upper, mouth.open);
+    return max(upper.y - mouth_bend(mouth, upper.x), mouth_bend(mouth, lower.x) - lower.y);
+}
+
+// Distance to the hollow of the mouth, where the skin of the head is `skin` away.
+fn mouth_hollow(mouth: Mouth, q: vec3f, skin: f32) -> f32 {
+    let upper = turned(q.zy - MOUTH_HINGE, mouth.line);
+    let lower = turned(upper, mouth.open);
+    let above = upper.y - mouth_bend(mouth, upper.x);
+    let below = mouth_bend(mouth, lower.x) - lower.y;
+    let gap = max(above, below) - MOUTH_LINE;
+    let rise = clamp(MOUTH_RISE * (-skin - MOUTH_THICK), 0.0, MOUTH_HOLLOW);
+    let between = min(round_max(above, below, MOUTH_ROUND), 0.0);
+    let corner = mouth.corner - MOUTH_HINGE.x - max(upper.x, lower.x) + MOUTH_CHEEK * between;
+    let back = (corner - 2.0 * rise) / (1.0 + MOUTH_CHEEK);
+    return max(round_max(gap - rise, back, 0.3 * MOUTH_ROUND), skin - MOUTH_AHEAD);
+}
+
+fn mouth_carve(flesh: f32, hollow: f32) -> f32 {
+    return round_max(flesh, -hollow, MOUTH_LIP);
+}
+
+fn mouth_of(at: u32) -> Mouth {
+    return Mouth(head_data[at + 20u], head_data[at + 21u], head_data[at + 22u], head_data[at + 23u]);
+}
+
+// Distance to the nearest tooth of the head at `at`, relative to its length.
+fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
+    let upper = vec3f(abs(q.x), q.yz);
+    let shut = turned(q.zy - MOUTH_HINGE, mouth.open) + MOUTH_HINGE;
+    let lower = vec3f(upper.x, shut.y, shut.x);
+    let start = u32(head_data[at + 24u]);
+    let count = u32(head_data[at + 25u]);
+    var nearest = 1e6;
+    for (var i = 0u; i < count; i++) {
+        let tooth = start + i * TOOTH_SIZE;
+        let here = select(upper, lower, head_data[tooth + 7u] > 0.0);
+        let root = head_vector(tooth);
+        let long = head_vector(tooth + 4u) - root;
+        let square = dot(long, long);
+        let t = clamp(dot(here - root, long) / square, 0.0, 1.0);
+        let on = root + long * t - vec3f(0.0, 0.0, TOOTH_HOOK * sqrt(square) * t * t);
+        nearest = min(nearest, distance(here, on) - head_data[tooth + 3u] * (1.0 - 0.94 * t) * min(0.4 + 3.0 * t, 1.0));
+    }
+    return nearest * TOOTH_STEP;
+}
+
+// Distance to the nearest hollow of a mouth, relative to the length of its head.
+fn mouth_near(p: vec3f) -> f32 {
+    var nearest = 1e6;
+    let count = u32(head_data[0]);
+    for (var i = 0u; i < count; i++) {
+        let at = 3u + i * HEAD_SIZE;
+        if head_data[at + 19u] <= 0.0 {
+            continue;
+        }
+        let offset = p - head_vector(at);
+        let q = vec3f(
+            dot(offset, head_vector(at + 4u)),
+            dot(offset, head_vector(at + 7u)),
+            dot(offset, head_vector(at + 10u)),
+        ) / head_data[at + 3u];
+        let mouth = mouth_of(at);
+        let ends = vec2f(head_data[at + 16u], head_data[at + 17u]);
+        let skin = head_height(u32(head_data[at + 18u]), ends, mouth_shut(mouth, q));
+        nearest = min(nearest, mouth_hollow(mouth, q, skin));
+    }
+    return nearest;
+}
+
 struct Melted {
     distance: f32,
     slope: f32,
+    // Distance to the nearest tooth, and how far off one can be that was left out.
+    hard: f32,
+    horizon: f32,
 }
 
 // Melts heads into the flesh.
 fn with_heads(p: vec3f, flesh: f32, slope: f32) -> Melted {
-    var melted = Melted(flesh, slope);
+    var melted = Melted(flesh, slope, 1e6, 1e6);
     let count = u32(head_data[0]);
     for (var i = 0u; i < count; i++) {
         let at = 3u + i * HEAD_SIZE;
@@ -804,9 +933,29 @@ fn with_heads(p: vec3f, flesh: f32, slope: f32) -> Melted {
             continue;
         }
         let ends = vec2f(head_data[at + 16u], head_data[at + 17u]);
-        let head = head_height(u32(head_data[at + 18u]), ends, q / size) * size;
+        let has_mouth = head_data[at + 19u] > 0.0;
+        let mouth = mouth_of(at);
+        var shut = q / size;
+        if has_mouth {
+            shut = mouth_shut(mouth, shut);
+        }
+        let skin = head_height(u32(head_data[at + 18u]), ends, shut);
+        let head = skin * size;
         let near = max(softness - abs(melted.distance - head), 0.0);
         melted.distance = min(melted.distance, head) - near * near / (4.0 * softness);
+        if has_mouth {
+            // Teeth stay this close to the skin.
+            let overbite = head_data[at + 26u];
+            let clear = max(skin - 1.5 * overbite, mouth_gap(mouth, q / size) - 1.2 * overbite);
+            // Not right at the edge, or a ray along it would never get anywhere.
+            if clear > 0.03 {
+                melted.horizon = min(melted.horizon, clear * size / head_data[at + 14u] + 1e-4);
+            } else {
+                melted.hard = min(melted.hard, head_teeth(at, mouth, q / size) * size);
+            }
+            let hollow = mouth_hollow(mouth, q / size, skin);
+            melted.distance = mouth_carve(melted.distance / size, hollow) * size;
+        }
         melted.slope = max(melted.slope, head_data[at + 14u]);
     }
     return melted;
@@ -937,6 +1086,8 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     // A fold cannot matter before the bones are closer than it is high.
     var horizon_from_here = max(horizon + 1e-4, (d - height) / steepest);
     var layers = plated(p, d, steepest);
+    layers.hard = min(layers.hard, melted.hard);
+    horizon_from_here = min(horizon_from_here, melted.horizon);
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, layers.skin);
         layers.skin = eyed.skin;

@@ -1197,13 +1197,47 @@ mod tests {
         studio.release_shape();
         let shape = studio.armature.heads()[0].map.pulls().to_vec();
         assert!(shape.iter().any(|pull| *pull > 0.1));
+        // And its mouth.
+        let lip = camera.locate(Vec3::new(0.0, -0.02, 0.33));
+        assert!(studio.jaw_press(&camera, camera.ray(lip[0], lip[1])));
+        studio.jaw_release();
+        let mouth = studio.armature.heads()[0].mouth;
+        assert!(mouth.is_some());
         pull_fan(&mut studio, &camera, camera.locate(there), [0.0, 0.1]);
         assert_eq!(studio.armature.heads().len(), 1);
         assert_eq!(studio.armature.heads()[0].map.pulls(), shape);
+        assert_eq!(studio.armature.heads()[0].mouth, mouth);
+        studio.undo();
+        studio.undo();
+        studio.undo();
+
+        // With an eye on it, a pull still aims it and does not grow another.
+        let eye_and_ray = |at: Vec3| {
+            let at = camera.locate(at);
+            (camera.eye(), camera.ray(at[0], at[1]))
+        };
+        let (eye, cheek) = eye_and_ray(Vec3::new(0.0, 0.03, 0.22));
+        assert!(studio.nose_under(eye, cheek).is_none());
+        assert!(studio.eye_press(&camera, cheek));
+        studio.eye_release();
+        let (_, snout) = eye_and_ray(there - Vec3::Z * 0.02);
+        let handle = studio.nose_under(eye, snout).unwrap();
+        studio.grab(handle, &camera, snout, crate::Tool::Stretch);
+        let (_, higher) = eye_and_ray(there + Vec3::new(0.0, 0.08, -0.02));
+        studio.pull(eye, higher, flesh_kernel::Follow::Limb);
+        studio.drop_joint();
+        assert!((nose(&studio).y - there.y - 0.08).abs() < 0.01);
+        assert_eq!(studio.armature.heads().len(), 1);
+        assert_eq!(studio.armature.eyes().len(), 2);
+        // A fin on the head is something new.
+        studio.set_fan_kind(FanKind::Fin);
+        assert!(studio.nose_under(eye, snout).is_none());
+        studio.set_fan_kind(FanKind::Head);
         studio.undo();
         studio.undo();
 
         // Two of them, and back.
+        studio.fan_is_next = false;
         assert_eq!(studio.fan_dials().len(), 2);
         turn_dial(&mut studio, 0, 2.0);
         assert_eq!(studio.armature.heads().len(), 2);

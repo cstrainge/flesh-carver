@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use flesh_kernel::{Armature, Bone, Eye, Field, Head, HeadMap, Joint, Pose, PosedHead, Quat, Vec3};
+use flesh_kernel::{
+    Armature, Bone, Eye, Field, Head, HeadMap, Joint, Mouth, Pose, PosedHead, Quat, Vec3,
+};
 
 /// A neck with a deer's head on it.
 fn neck() -> Armature {
@@ -19,6 +21,7 @@ fn neck() -> Armature {
         map: HeadMap::deer(),
         up: Vec3::Y,
         softness: 0.12,
+        mouth: None,
     });
     armature
 }
@@ -33,6 +36,34 @@ fn on_a_neck(nod: f32) -> Field {
 
 fn deer() -> PosedHead {
     on_a_neck(0.4).heads()[0].clone()
+}
+
+/// The same with a mouth, from shut to wide open, and as odd as they get.
+fn mouths() -> Vec<(Mouth, Field)> {
+    let usual = Mouth::default();
+    let odd = Mouth {
+        line: 0.2,
+        corner: 0.42,
+        open: Mouth::WIDEST,
+        smile: 1.0,
+        teeth: Mouth::MOST_TEETH,
+        long: 0.08,
+        fangs: 1.0,
+    };
+    let open = |open: f32| Mouth { open, ..usual };
+    let mouths = [
+        usual,
+        open(0.3),
+        open(0.9),
+        odd,
+        Mouth { smile: -1.0, ..odd },
+    ];
+    let with = |mouth: Mouth| {
+        let mut armature = neck();
+        armature.head_mut("head").unwrap().mouth = Some(mouth);
+        (mouth, armature.compile().unwrap())
+    };
+    mouths.map(with).into()
 }
 
 /// Points around a head, the same every time.
@@ -222,4 +253,82 @@ fn no_ray_steps_through_an_eye() {
             }
         }
     }
+}
+
+#[test]
+fn a_mouth_keeps_distances_honest() {
+    for (mouth, field) in mouths() {
+        let head = &field.heads()[0];
+        let (center, radius) = field.bounding_sphere();
+        for p in points(head) {
+            let here = field.distance(p);
+            assert!(
+                here.value > 0.0 || p.distance(center) <= radius,
+                "{mouth:?}"
+            );
+            let q = head.inside(p) * Vec3::new(-1.0, 1.0, 1.0);
+            let other = head.posed.origin + head.posed.turn * q * head.posed.length;
+            assert!((here.value - field.distance(other).value).abs() < 1e-5);
+            // No ray ever goes deep inside.
+            if here.value < -0.005 {
+                continue;
+            }
+            for e in [Vec3::X, Vec3::Y, Vec3::Z] {
+                let there = field.distance(p + e * 1e-3).value;
+                let steep = (there - here.value).abs() / 1e-3;
+                let q = head.inside(p);
+                assert!(
+                    steep <= here.slope + 0.01,
+                    "{steep} > {} at {q}, {mouth:?}",
+                    here.slope
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_jaw_opens_on_its_hinge() {
+    let shut = &mouths()[0].1;
+    let open = &mouths()[2].1;
+    let head = &open.heads()[0];
+    let toothless = neck().compile().unwrap();
+    let at = |q: Vec3| head.posed.origin + head.posed.turn * q * head.posed.length;
+    // Between the jaws, near the front.
+    let between = at(Vec3::new(0.0, -0.4, 0.8));
+    assert!(shut.distance(at(Vec3::new(0.0, -0.13, 0.8))).value < 0.0);
+    assert!(open.distance(at(Vec3::new(0.0, -0.28, 0.8))).value > 0.0);
+    assert!(shut.distance(between).value > 0.0);
+    // The brow and the back of the neck stay where they were.
+    for q in [Vec3::new(0.0, 0.3, 0.4), Vec3::new(0.0, 0.0, -0.3)] {
+        assert!((shut.distance(at(q)).value - open.distance(at(q)).value).abs() < 1e-3);
+    }
+    // Each jaw has its teeth on both sides, and the skin is hard there.
+    assert_eq!(head.teeth.len(), 18);
+    for tooth in &head.teeth {
+        // The root is inside the gum of the shut head.
+        let root = head.posed.origin + head.posed.turn * tooth.root * head.posed.length;
+        assert!(toothless.heads()[0].distance(root).value < -0.01 * head.posed.length);
+    }
+    let upper = head.teeth.iter().find(|tooth| !tooth.is_lower).unwrap();
+    assert!(open.is_hard_at(at(upper.tip)));
+}
+
+#[test]
+fn a_mouth_goes_where_it_is_put() {
+    let (_, field) = &mouths()[0];
+    let head = &field.heads()[0];
+    let spot = Vec3::new(0.1, -0.1, 0.75);
+    let mouth = Mouth::default().through(spot);
+    assert!(!mouth.is_on_jaw(spot + Vec3::Y * 0.03));
+    assert!(mouth.is_on_jaw(spot - Vec3::Y * 0.03));
+    assert!(mouth.turning(spot).y < 0.0);
+    assert!(head.mouth.is_some());
+    // Without room for one there is none.
+    let mut armature = neck();
+    armature.head_mut("head").unwrap().mouth = Some(Mouth {
+        corner: Mouth::NONE,
+        ..Mouth::default()
+    });
+    assert!(armature.compile().unwrap().heads()[0].mouth.is_none());
 }

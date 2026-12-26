@@ -266,6 +266,11 @@ impl Field {
         &self.eyes
     }
 
+    /// Whether the surface at a point is a plate, an eye or a tooth, and not skin.
+    pub fn is_hard_at(&self, p: Vec3) -> bool {
+        self.hard(p) < self.skin(p)
+    }
+
     /// The eyeball that shows at a point of the surface. `None` on skin or a plate.
     pub fn eye_at(&self, p: Vec3) -> Option<&PosedEye> {
         let nearest = self.eyes.iter().map(|eye| (eye, eye.ball(p)));
@@ -525,6 +530,8 @@ impl Field {
                 hard = hard.min(plate.distance(p));
             }
         }
+        let heads = self.heads.iter();
+        let hard = heads.fold(hard, |hard, head| hard.min(head.bite(p)));
         let eyes = self.eyes.iter();
         eyes.fold(hard, |hard, eye| hard.min(eye.ball(p)))
     }
