@@ -11,7 +11,7 @@ use egui::{
 };
 use flesh_creature::Clay;
 use flesh_kernel::Brush;
-use flesh_viewport::{Brushes, Dial, Grip, Icon, Studio, Tool};
+use flesh_viewport::{Brushes, Dial, FanKind, Grip, Icon, Studio, Tool};
 
 use crate::shelf;
 
@@ -124,6 +124,8 @@ pub struct Desk<'a> {
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
     pub brush: f32,
+    /// What the next fan is.
+    pub fan: FanKind,
     pub brushes: Brushes,
     /// The brush on the skin: where, and how wide it is.
     pub ring: Option<([f32; 2], f32)>,
@@ -211,6 +213,7 @@ pub enum Action {
     Sculpt(Brushes),
     DrawRibs(bool),
     StretchSkin(bool),
+    Fan(FanKind),
     Dial(usize, f32),
     Slider(String, f32),
 }
@@ -669,7 +672,8 @@ fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
 
 fn tool_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     Area::new(Id::unique("tools"))
-        .anchor(Align2::LEFT_CENTER, vec2(GAP, 0.0))
+        // In the middle of what the file bar leaves.
+        .anchor(Align2::LEFT_CENTER, vec2(GAP, 26.0))
         .show(context, |ui| {
             panel().show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -720,7 +724,7 @@ fn mirror_switch(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
 }
 
 fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 46.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 40.0), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::RadioButton, true, is_picked, label)
     });
@@ -736,7 +740,7 @@ fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::
     } else {
         DIM
     };
-    let corner = rect.center_top() + vec2(-12.0, 4.0);
+    let corner = rect.center_top() + vec2(-12.0, 2.0);
     let place = |at: &[f32; 2]| corner + Vec2::from(*at);
     for line in icon.lines {
         let points = line.iter().map(place).collect();
@@ -746,10 +750,10 @@ fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::
         painter.circle_filled(place(dot), 2.8, color);
     }
     painter.text(
-        rect.center_bottom() - vec2(0.0, 3.0),
+        rect.center_bottom() - vec2(0.0, 1.0),
         Align2::CENTER_BOTTOM,
         label,
-        FontId::proportional(13.0),
+        FontId::proportional(12.0),
         color,
     );
     response
@@ -757,7 +761,10 @@ fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::
 
 /// What the tool in hand does, and what can be set about it.
 fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
-    let shown = Area::new(Id::unique("tray"))
+    let id = Id::unique("tray");
+    let size = || context.memory(|memory| memory.area_rect(id).map(|rect| rect.size()));
+    let last_size = size();
+    Area::new(id)
         .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -GAP))
         .show(context, |ui| {
             if let Some(message) = desk.message {
@@ -775,7 +782,7 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                         ui.label(RichText::new(card.label).strong());
                         ui.label(RichText::new(card.hint).color(DIM));
                     });
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.set_min_height(30.0);
                         tool_settings(ui, desk, actions);
                     });
@@ -794,9 +801,9 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     ui.label(RichText::new(hint).color(DIM).size(12.0));
                 });
         });
-    // It has just grown, and only finds its place the next time.
-    if shown.response.rect.bottom() > context.content_rect().bottom() {
-        context.request_repaint();
+    // It is placed by the size it had last, so after a change it has to be laid out again.
+    if size() != last_size {
+        context.request_discard("the tray changed its size");
     }
 }
 
@@ -904,6 +911,15 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         Tool::Shape => {
             let hint = "Only the place you pull changes. Try a broad chest and a narrow waist.";
             ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Fan => {
+            for kind in FanKind::ALL {
+                let choice = ui.selectable_label(desk.fan == kind, kind.label());
+                let more = "What your next drag pulls out. Click one on the creature to tune that.";
+                if choice.on_hover_text(more).clicked() {
+                    actions.push(Action::Fan(kind));
+                }
+            }
         }
         Tool::Muscle => {
             let hint = "A click puts on a muscle of a middling size.";

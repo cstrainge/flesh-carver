@@ -7,6 +7,7 @@
 //! 2. Subtract that bone's own [`Detail`], looked up in its rest shape.
 //! 3. Blend the bones with a polynomial smooth minimum, parents first. Only what is
 //!    connected melts together. Where other parts touch, a crease stays between them.
+//!    Then hang the skin of each [`Web`] between the bones that hold it.
 //! 4. Push the flesh out where joints [`Fold`] shut and where parts touch.
 //! 5. Drape that skin over each [`Plate`], or tear it open around one.
 //! 6. Subtract the sculpted [`Clay`] from the skin.
@@ -35,6 +36,7 @@ mod side;
 mod strap;
 mod sway;
 mod tie;
+mod web;
 mod wound;
 mod wrinkle;
 
@@ -57,3 +59,4 @@ pub use side::{Side, mirrored, mirrored_turn, twin_name};
 pub use strap::{Bulge, Root, Strap};
 pub use sway::Sway;
 pub use tie::{Lesson, Shift, Tie};
+pub use web::{Hook, Panel, Web, WebPanel};

@@ -2,7 +2,9 @@ use crate::body::{has_outline, is_limb, parent_place, place, steps};
 use crate::carving::CarveFile;
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
-use flesh_kernel::{Armature, Beat, Bulge, Field, Plate, Root, Side, Strap, Tie, Vec3, twin_name};
+use flesh_kernel::{
+    Armature, Beat, Bulge, Field, Hook, Plate, Root, Side, Strap, Tie, Vec3, twin_name,
+};
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
 use std::collections::HashMap;
@@ -17,11 +19,13 @@ mod across;
 mod points;
 mod row;
 mod slide;
+mod webs;
 
 pub use across::lone;
 pub use points::Renumbered;
 pub use row::{LimbCopy, New, Twin};
 pub use slide::Slide;
+pub use webs::{Fan, FanNames, FanSide, FanSkin, Ray};
 
 /// A creature open for editing, and the file it is saved in.
 ///
@@ -826,46 +830,59 @@ impl Document {
 
     /// Adds a part to the file that starts a limb of its own.
     fn sprouted(&self, drag: &Drag, shoot: &Shoot<'_>) -> Option<(Tree, String)> {
-        let (part, mut at) = place(shoot.from)?;
-        let body = self.build();
-        let armature = body.armature?;
+        let name = self.fresh_name("limb", shoot.called)?;
+        let [base, tip] = shoot.radii;
+        let points = [(shoot.base, base), (shoot.tip, tip)];
+        let lines = self.limb_lines(shoot.from, shoot.toward, &points, shoot.softness)?;
+        let lines: Vec<_> = lines.iter().map(|(name, text)| (*name, &**text)).collect();
+        let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
+        let edit = Edit::add_primitive(view, "bone", &name, &lines)?;
+        let tree = drag.before.apply(vec![edit]).ok()?;
+        Some((tree, format!("{name}.1")))
+    }
+
+    /// A new limb as it is written down, with how thick it is at each point.
+    fn limb_lines(
+        &self,
+        from: &str,
+        toward: Option<(&str, f32)>,
+        points: &[(Vec3, f32)],
+        softness: f32,
+    ) -> Option<Vec<(&'static str, String)>> {
+        let (part, mut at) = place(from)?;
+        let armature = self.build().armature?;
         let position = |joint: &str| {
             let joint = armature.find(joint)?;
             Some(armature.joint_at_rest(joint).position)
         };
-        let mut start = position(shoot.from)?;
-        if let Some((next, t)) = shoot.toward {
+        let mut start = position(from)?;
+        if let Some((next, t)) = toward {
             let (next_part, next_at) = place(next)?;
             start = start.lerp(position(next)?, t);
             if next_part == part {
                 at += (next_at - at) * f64::from(t);
             }
         }
-
-        let creature = self.creature();
-        let name = self.fresh_name("limb", shoot.called)?;
-        let parent = format!("{part}.points[{}]", Num::from(at));
-        let [first, last] = [shoot.base, shoot.tip].map(|at| tuple(at - start));
-        let points = format!("[{first}, {last}]");
-        let [base, tip] = shoot.radii.map(|r| Num::from(rounded(r)));
-        let radius = format!("[{base}, {tip}]");
-        let softness = Num::from(rounded(shoot.softness)).to_string();
+        let places = points.iter().map(|(at, _)| *at);
+        let radii = points
+            .iter()
+            .map(|(_, r)| Num::from(rounded(*r)).to_string());
+        let mut lines = vec![
+            ("parent", format!("{part}.points[{}]", Num::from(at))),
+            ("points", webs::offsets(places, start)),
+            (
+                "radius",
+                format!("[{}]", radii.collect::<Vec<_>>().join(", ")),
+            ),
+            ("softness", Num::from(rounded(softness)).to_string()),
+        ];
         // The same skin as what it grows out of.
+        let creature = self.creature();
         let host = creature.parts.iter().find(|p| p.name == part)?;
         let skin = host.properties.iter().find(|p| p.name == "material");
         let skin = skin.and_then(|p| Some(p.steps.last()?.1.node.text()));
-
-        let mut lines = vec![
-            ("parent", &*parent),
-            ("points", &points),
-            ("radius", &radius),
-            ("softness", &softness),
-        ];
-        lines.extend(skin.as_deref().map(|skin| ("material", skin)));
-        let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
-        let edit = Edit::add_primitive(view, "bone", &name, &lines)?;
-        let tree = drag.before.apply(vec![edit]).ok()?;
-        Some((tree, format!("{name}.1")))
+        lines.extend(skin.map(|skin| ("material", skin)));
+        Some(lines)
     }
 
     /// Takes a joint off the creature with everything that grows from it. Parts that
@@ -1465,6 +1482,26 @@ impl Document {
         for strap in before.straps() {
             if after.straps().iter().all(|left| left.name != strap.name) {
                 edits.extend(block("muscle", &strap.name).map(Edit::remove));
+            }
+        }
+        for web in before.webs() {
+            if after.webs().iter().any(|left| left.name == web.name) {
+                continue;
+            }
+            let Some(block) = block("tarp", &web.name) else {
+                continue;
+            };
+            let sides = web.kept(before, &after).and_then(|web| {
+                let side = |[from, to]: &[Hook; 2]| {
+                    Some(format!("[{}, {}]", self.spot(from)?, self.spot(to)?))
+                };
+                let [from, to] = [side(&web.sides[0])?, side(&web.sides[1])?];
+                let from = Edit::set_property(block, "from", from)?;
+                Some([from, Edit::set_property(block, "to", to)?])
+            });
+            match sides {
+                Some(sides) => edits.extend(sides),
+                None => edits.push(Edit::remove(block)),
             }
         }
         for block in blocks.iter().filter(|b| b.kind() == Some("fuse")) {

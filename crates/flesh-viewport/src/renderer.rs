@@ -8,7 +8,8 @@ use crate::{ClayBuffer, Markers, OrbitCamera, Studio, Tool};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
-/// [`PlateBuffers`] at bindings 5 and 6, and [`ClayBuffer`] at binding 8.
+/// [`PlateBuffers`] at bindings 5 and 6, [`web_buffer`] at binding 7, and [`ClayBuffer`]
+/// at binding 8.
 pub const FIELD_SHADER: &str = include_str!("shaders/field.wgsl");
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
@@ -285,6 +286,69 @@ impl PlateBuffers {
     }
 }
 
+/// `Web` in `field.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct WebShape {
+    a0: [f32; 3],
+    thick0: f32,
+    a1: [f32; 3],
+    thick1: f32,
+    b0: [f32; 3],
+    pleat0: f32,
+    b1: [f32; 3],
+    pleat1: f32,
+    center: [f32; 3],
+    radius: f32,
+    bones: [u32; 4],
+    hang: f32,
+    steep: f32,
+    softness: f32,
+    pad: f32,
+}
+
+/// The skin between the bones of a [`Field`], laid out for the shader next to
+/// [`Segment::all`] of the same field.
+pub fn web_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
+    let members: Vec<usize> = field.groups().iter().flatten().map(|m| m.part).collect();
+    let segment = |part: usize| members.iter().position(|member| *member == part);
+    let webs = field.webs().iter().filter_map(|web| {
+        let panel = &web.panel;
+        let [a0, a1, b0, b1] = panel.corners.map(<[f32; 3]>::from);
+        let mut bones = [0; 4];
+        for (bone, part) in bones.iter_mut().zip(web.bones) {
+            *bone = segment(part)? as u32;
+        }
+        Some(WebShape {
+            a0,
+            thick0: panel.thick[0],
+            a1,
+            thick1: panel.thick[1],
+            b0,
+            pleat0: panel.pleat[0],
+            b1,
+            pleat1: panel.pleat[1],
+            center: panel.center.into(),
+            radius: panel.radius,
+            bones,
+            hang: panel.hang,
+            steep: panel.steep,
+            softness: web.softness,
+            pad: 0.0,
+        })
+    });
+    let mut webs: Vec<_> = webs.collect();
+    // Buffers cannot be empty.
+    if webs.is_empty() {
+        webs.push(WebShape {
+            radius: -1e9,
+            steep: 1.0,
+            ..WebShape::zeroed()
+        });
+    }
+    storage(device, "webs", bytemuck::cast_slice(&webs))
+}
+
 fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer {
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
@@ -497,6 +561,7 @@ fn bind(
         .collect();
     let handles = storage(device, "handles", bytemuck::cast_slice(&handles));
     let plates = PlateBuffers::new(device, studio.flesh().plates());
+    let webs = web_buffer(device, studio.flesh());
     let entries = [
         (0, &segments),
         (1, view),
@@ -505,6 +570,7 @@ fn bind(
         (4, &handles),
         (5, &plates.plates),
         (6, &plates.corners),
+        (7, &webs),
         (8, clay.buffer()),
     ]
     .map(|(binding, buffer)| wgpu::BindGroupEntry {

@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::{cell::Cell, path::Path, sync::Arc};
 
 use flesh_creature::{Called, Carving, Document, SaveError, Shoot};
 use flesh_kernel::{
@@ -13,6 +13,7 @@ use crate::{
     shape::{Molding, reach},
 };
 
+mod fan;
 mod fuse;
 mod group;
 mod join;
@@ -27,6 +28,8 @@ mod select;
 mod straps;
 mod strings;
 
+pub use fan::FanKind;
+use fan::{FanGrab, Made, Shape};
 use group::GroupGrab;
 pub use group::Part;
 use joint_gizmo::JointGrab;
@@ -190,6 +193,16 @@ pub struct Studio {
     sway: Sway,
     string_grab: Option<StringGrab>,
     strap_grab: Option<StrapGrab>,
+    fan_grab: Option<FanGrab>,
+    /// Every fan that was made since the creature was opened, in each shape that it had.
+    fans: Vec<Made>,
+    /// Which of them can be tuned, and after which change that was.
+    fan_found: Cell<(Option<[usize; 3]>, Option<usize>)>,
+    /// What the next one is.
+    fan_kind: FanKind,
+    fan_shape: Shape,
+    /// Whether the dials are for that, and not for the last one.
+    fan_is_next: bool,
     select_grab: Option<SelectGrab>,
     joint_grab: Option<JointGrab>,
     limb_grab: Option<LimbGrab>,
@@ -258,6 +271,12 @@ impl Studio {
             sway: Sway::default(),
             string_grab: None,
             strap_grab: None,
+            fan_grab: None,
+            fans: Vec::new(),
+            fan_found: Cell::default(),
+            fan_kind: FanKind::default(),
+            fan_shape: FanKind::default().shape(),
+            fan_is_next: false,
             select_grab: None,
             joint_grab: None,
             limb_grab: None,

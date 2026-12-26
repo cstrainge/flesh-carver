@@ -3,7 +3,7 @@ use std::{fmt::Debug, sync::Arc};
 use glam::Vec3;
 
 use crate::{
-    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedPlate, TaperedCapsule,
+    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedPlate, TaperedCapsule, WebPanel,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL},
     smooth_min,
@@ -125,6 +125,8 @@ pub struct Field {
     layout: Layout,
     /// One for each part, of the bones that fold against the one before them.
     folds: Vec<Option<Fold>>,
+    /// The thin skin between bones.
+    webs: Vec<WebPanel>,
     plates: Vec<PosedPlate>,
     coat: Option<Coat>,
     joint_detail: Option<Arc<dyn Detail>>,
@@ -156,6 +158,7 @@ impl Field {
             layout: Layout::melted(parts.len()),
             folds: vec![None; parts.len()],
             parts,
+            webs: Vec::new(),
             plates: Vec::new(),
             coat: None,
             joint_detail: None,
@@ -228,6 +231,36 @@ impl Field {
         &self.folds
     }
 
+    /// Replaces the skin that hangs between bones, in posed space.
+    pub(crate) fn set_webs(&mut self, webs: Vec<WebPanel>) {
+        self.webs = webs;
+        self.measure();
+    }
+
+    /// The pieces of every [`Web`](crate::Web).
+    pub fn webs(&self) -> &[WebPanel] {
+        &self.webs
+    }
+
+    /// The piece of a web that a point on the surface belongs to, if it is not on a bone.
+    pub fn web_at(&self, p: Vec3) -> Option<&WebPanel> {
+        let near = self.webs.iter().map(|web| (web, web.panel.distance(p)));
+        let (web, away) = near.min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let is_nearest = |part: &Part| away < part.distance(p).value;
+        self.parts.iter().all(is_nearest).then_some(web)
+    }
+
+    /// Distance to a piece of a web, melted into the bones it hangs on. The rest of the
+    /// body only touches it.
+    fn web_height(&self, web: &WebPanel, p: Vec3) -> f32 {
+        let thin = web.panel.distance(p);
+        let bones = web.bones.iter();
+        let bones = bones.map(|bone| self.parts[*bone].distance(p).value);
+        let bone = bones.fold(f32::INFINITY, f32::min);
+        let near = (web.softness - (thin - bone).abs()).max(0.0);
+        thin.min(bone) - near * near / (4.0 * web.softness)
+    }
+
     /// Replaces the plates in the body, in posed space.
     pub(crate) fn set_plates(&mut self, plates: Vec<PosedPlate>) {
         self.plates = plates;
@@ -272,6 +305,7 @@ impl Field {
         self.parts.len() == mold.parts.len()
             && self.parts.iter().zip(&mold.parts).all(same)
             && self.folds == mold.folds
+            && self.webs.len() == mold.webs.len()
             && self.plates.len() == mold.plates.len()
             && self
                 .plates
@@ -313,6 +347,11 @@ impl Field {
         self.center = center;
         let rolls = self.fold_height();
         let body = reach + swell + rolls;
+        let webs = self
+            .webs
+            .iter()
+            .map(|web| web.panel.center.distance(center) + web.panel.radius + web.softness * 0.25);
+        let body = webs.fold(body, |body, web| body.max(web + rolls));
         let plates = self.plates.iter();
         let plates = plates.map(|plate| plate.center.distance(center) + plate.reach());
         self.radius = plates.fold(body, f32::max)
@@ -369,6 +408,13 @@ impl Field {
     pub(crate) fn body(&self, p: Vec3) -> f32 {
         let nearest = self.groups().iter().fold(f32::INFINITY, |nearest, group| {
             nearest.min(self.group_height(group, p, nearest))
+        });
+        let nearest = self.webs.iter().fold(nearest, |nearest, web| {
+            // Further away than this it does not reach past the flesh.
+            if web.panel.at_least(p) >= nearest + web.softness {
+                return nearest;
+            }
+            nearest.min(self.web_height(web, p))
         });
         nearest - self.squeezed(p)
     }
@@ -593,6 +639,31 @@ impl Field {
             t += distance.step();
         }
         None
+    }
+
+    /// The point of a ray that comes closest to the surface, or where it meets it.
+    /// `ray` must have unit length.
+    pub fn closest_on_ray(&self, origin: Vec3, ray: Vec3) -> Vec3 {
+        if let Some(hit) = self.raycast(origin, ray) {
+            return hit;
+        }
+        const STEPS: usize = 48;
+        let middle = (self.center - origin).dot(ray);
+        let away = |t: f32| self.distance(origin + ray * t).value;
+        let at = |i: usize| middle + self.radius * (2.0 * i as f32 / STEPS as f32 - 1.0);
+        let nearest = (0..=STEPS).map(at);
+        let nearest = nearest.min_by(|a, b| away(*a).total_cmp(&away(*b)));
+        let mut nearest = nearest.unwrap_or(middle);
+        let mut step = self.radius / STEPS as f32;
+        for _ in 0..10 {
+            let around = [nearest, nearest - step, nearest + step];
+            let best = around
+                .into_iter()
+                .min_by(|a, b| away(*a).total_cmp(&away(*b)));
+            nearest = best.unwrap_or(nearest);
+            step *= 0.5;
+        }
+        origin + ray * nearest
     }
 
     pub fn parts(&self) -> &[Part] {
