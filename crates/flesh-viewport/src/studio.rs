@@ -143,6 +143,8 @@ pub struct Studio {
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
     touch: Option<(Vec3, Vec3)>,
     plate_grab: Option<PlateGrab>,
+    /// Whether the plate tool draws ribs only.
+    draws_ribs: bool,
     string_grab: Option<StringGrab>,
     /// Where a plate is being drawn.
     sketch: Option<Strand>,
@@ -188,6 +190,7 @@ impl Studio {
             resting: None,
             touch: None,
             plate_grab: None,
+            draws_ribs: false,
             string_grab: None,
             sketch: None,
             picked: None,

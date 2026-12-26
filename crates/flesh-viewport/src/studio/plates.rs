@@ -70,6 +70,28 @@ impl Studio {
         true
     }
 
+    pub fn draws_ribs(&self) -> bool {
+        self.draws_ribs
+    }
+
+    /// Whether to draw ribs from now on, or plates. Lets go of the plate picked last,
+    /// which this does not change.
+    pub fn draw_ribs(&mut self, ribs: bool) {
+        self.draws_ribs = ribs;
+        self.picked = None;
+    }
+
+    /// The edge that the plate being drawn would get if it was let go now. Empty if it
+    /// would be a rib.
+    pub fn plate_edge(&self) -> &[Vec3] {
+        match self.plate_grab.as_ref().map(|grab| &grab.work) {
+            Some(Work::Draw { stroke, .. }) if !self.draws_ribs => {
+                Plate::edge(&self.flesh, stroke).unwrap_or_default()
+            }
+            _ => &[],
+        }
+    }
+
     /// Whether a new plate is being drawn. Its line needs every point of the way.
     pub fn is_drawing_plate(&self) -> bool {
         let grab = self.plate_grab.as_ref();
@@ -109,8 +131,7 @@ impl Studio {
         self.plate_grab = Some(grab);
     }
 
-    /// Lets go of a plate, or makes one of what was drawn: a plate of a loop and a rod
-    /// of a line. Saves the creature if it has a file. The change stands even if that
+    /// Lets go of a plate, or makes one of what was drawn. A line makes a rib. Saves the creature if it has a file. The change stands even if that
     /// fails.
     pub fn plate_release(&mut self) -> Result<(), SaveError> {
         let Some(grab) = self.plate_grab.take() else {
@@ -118,8 +139,12 @@ impl Studio {
         };
         if let Work::Draw { stroke, .. } = &grab.work {
             self.sketch = None;
-            let added =
-                Plate::drawn("new", &self.flesh, stroke).and_then(|plate| self.add_plate(plate));
+            let plate = if self.draws_ribs {
+                Plate::rod("new", &self.flesh, stroke)
+            } else {
+                Plate::drawn("new", &self.flesh, stroke)
+            };
+            let added = plate.and_then(|plate| self.add_plate(plate));
             self.repose();
             if added.is_none() {
                 return Ok(());
@@ -317,6 +342,41 @@ mod tests {
         assert!(studio.plate_press(&camera, at(0)));
         (1..100).for_each(|i| studio.plate_drag(&camera, at(i)));
         studio.plate_release().unwrap();
+    }
+
+    #[test]
+    fn it_shows_what_letting_go_would_make() {
+        let (arm, joints) = clawed_arm();
+        let mut studio = Studio::new(arm, joints);
+        let camera = camera(&studio);
+        let eye = studio.flesh().bounding_sphere().0;
+        let [x, y] = camera.locate(eye);
+        let mut draw = |ribs: bool| {
+            studio.draw_ribs(ribs);
+            let mut press = None;
+            // The first spot around the middle of the picture that is on the body.
+            for i in 0..100 {
+                let at = [x, y - 0.3 + 0.006 * i as f32];
+                if studio.plate_near(&camera, at).is_none() && studio.plate_press(&camera, at) {
+                    press = Some(at);
+                    break;
+                }
+            }
+            let [x, y] = press.unwrap();
+            let mut filled = Vec::new();
+            for i in 1..=60 {
+                let (sin, cos) = (i as f32 * 0.08).sin_cos();
+                studio.plate_drag(&camera, [x + 0.03 * sin, y + 0.03 * (1.0 - cos)]);
+                filled.push(!studio.plate_edge().is_empty());
+            }
+            studio.plate_release().unwrap();
+            assert!(studio.plate_edge().is_empty());
+            (filled, studio.armature.plates().last().unwrap().is_rod)
+        };
+        let (filled, is_rod) = draw(false);
+        assert!(!filled[1] && filled[59] && !is_rod);
+        let (filled, is_rod) = draw(true);
+        assert!(!filled[59] && is_rod);
     }
 
     fn push(studio: &mut Studio, at: [f32; 2], by: f32) {

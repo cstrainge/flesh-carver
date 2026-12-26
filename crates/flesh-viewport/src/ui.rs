@@ -71,6 +71,10 @@ pub struct Desk<'a> {
     pub message: Option<&'a str>,
     pub strings: Vec<Line>,
     pub hearts: Vec<Heart>,
+    /// Whether the plate tool draws ribs.
+    pub draws_ribs: bool,
+    /// The edge of the plate that is being drawn, in pixels of the window.
+    pub sketch: Vec<[f32; 2]>,
     /// What a click would cut off, in pixels of the window.
     pub doomed: Vec<[f32; 2]>,
     /// The pointer to show over the creature.
@@ -112,6 +116,7 @@ pub enum Action {
     Fat(f32),
     LimbFollows(bool),
     Brush(f32),
+    DrawRibs(bool),
     Dial(usize, f32),
     Slider(String, f32),
 }
@@ -166,6 +171,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         .is_some_and(|at| covers(&context, at));
     strings(ui, desk);
     hearts(ui, desk);
+    sketch(ui, desk);
     if !over_panel {
         context.set_cursor_icon(desk.cursor);
         cross_out(ui, desk);
@@ -243,6 +249,52 @@ fn hearts(ui: &Ui, desk: &Desk<'_>) {
             }
         }
     }
+}
+
+/// Fills in the plate that letting go would make.
+fn sketch(ui: &Ui, desk: &Desk<'_>) {
+    let [Some(first), Some(last)] = [desk.sketch.first(), desk.sketch.last()] else {
+        return;
+    };
+    let scale = ui.ctx().pixels_per_point();
+    let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
+    let painter = ui.painter();
+    let mut fill = egui::Mesh::default();
+    for [from, to] in rows(&desk.sketch) {
+        let row = egui::Rect::from_min_max(place(from), place(to));
+        fill.add_colored_rect(row, BONE.gamma_multiply(0.45));
+    }
+    painter.add(fill);
+    let close = [place(*last), place(*first)];
+    painter.extend(egui::Shape::dashed_line(
+        &close,
+        Stroke::new(2.0, BONE),
+        6.0,
+        5.0,
+    ));
+}
+
+/// Cuts a closed shape into flat boxes, given by their corners.
+fn rows(edge: &[[f32; 2]]) -> Vec<[[f32; 2]; 2]> {
+    const HIGH: f32 = 2.0;
+    let heights = || edge.iter().map(|at| at[1]);
+    let top = heights().fold(f32::INFINITY, f32::min);
+    let bottom = heights().fold(f32::NEG_INFINITY, f32::max);
+    let count = ((bottom - top) / HIGH).clamp(0.0, 4000.0) as usize;
+    let mut rows = Vec::new();
+    for row in 0..count {
+        let y = top + row as f32 * HIGH;
+        let middle = y + 0.5 * HIGH;
+        let sides = edge.iter().zip(edge.iter().cycle().skip(1));
+        let crossed = sides.filter(|(a, b)| (a[1] > middle) != (b[1] > middle));
+        let mut crossings: Vec<f32> = crossed
+            .map(|(a, b)| a[0] + (b[0] - a[0]) * (middle - a[1]) / (b[1] - a[1]))
+            .collect();
+        crossings.sort_by(f32::total_cmp);
+        let (pairs, _) = crossings.as_chunks();
+        rows.extend(pairs.iter().map(|[a, b]| [[*a, y], [*b, y + HIGH]]));
+    }
+    rows
 }
 
 fn cross_out(ui: &Ui, desk: &Desk<'_>) {
@@ -415,13 +467,10 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                         ui.label(RichText::new(card.label).strong());
                         ui.label(RichText::new(card.hint).color(DIM));
                     });
-                    // The dials take the place of the tool's own settings.
-                    if desk.dials.is_empty() || desk.tool == Tool::String {
-                        ui.horizontal(|ui| {
-                            ui.set_min_height(30.0);
-                            tool_settings(ui, desk, actions);
-                        });
-                    }
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(30.0);
+                        tool_settings(ui, desk, actions);
+                    });
                     // Two in a row, so that they do not cover the creature.
                     for (row, dials) in desk.dials.chunks(2).enumerate() {
                         ui.horizontal(|ui| {
@@ -509,8 +558,24 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             ui.label("Plump");
         }
         Tool::Plate => {
-            let hint = "Click a plate to set how thick it is and how torn its edge.";
-            ui.label(RichText::new(hint).color(DIM));
+            ui.label("Draw a");
+            for (ribs, label, more) in [
+                (
+                    false,
+                    "Plate",
+                    "Draw around it. The end joins the start by itself.",
+                ),
+                (true, "Rib", "Draw along it."),
+            ] {
+                let choice = ui.selectable_label(desk.draws_ribs == ribs, label);
+                if choice.on_hover_text(more).clicked() {
+                    actions.push(Action::DrawRibs(ribs));
+                }
+            }
+            if desk.dials.is_empty() {
+                let hint = "Click one on the creature to tune it.";
+                ui.label(RichText::new(hint).color(DIM));
+            }
         }
         Tool::String => {
             play_button(ui, desk, actions);
