@@ -212,6 +212,8 @@ without an `outline`, cannot be drawn yet.
 4. `depth` counts in thicknesses. At 1.5 it lies on top, at 0 its face is just under
    the skin, and at -3.5 it is out of sight.
 5. `raw` is how torn the skin is where it breaks through, from 0 to 1.
+6. `swell` is how much the skin around it inflates while it is under there, in
+   thicknesses. Without it that is 0.
 
 ## Strings
 
@@ -224,12 +226,13 @@ too.
    with a notice.
 2. `pull` is how much it moves. 1 is all the way, 0 not at all, and below that is the
    opposite. It stops at 1.5 either way.
-3. `when`, `slide`, `turn` and `rise` are what it was shown. When the other end does
-   `when`, the plate slides over the skin by `slide`, in meters, turns by `turn` and
-   comes out by `rise`, in thicknesses. In between it goes part of the way. `when` and
-   `turn` are axes as long as the angle, in degrees.
+3. `when`, `slide`, `turn`, `rise` and `swell` are what it was shown. When the other end
+   does `when`, the plate slides over the skin by `slide`, in meters, turns by `turn`,
+   comes out by `rise` and inflates the skin by `swell`, both in thicknesses. In between
+   it goes part of the way. `when` and `turn` are axes as long as the angle, in degrees.
 4. Without `when`, the plate goes along as if it were fixed to what it listens to, but
-   not farther than about its own size. A beat pushes it out.
+   not farther than about its own size. A beat pushes it out, or
+   inflates the skin that it is under.
 5. `ripple` is how much later each plate of the list hears a beat than the one before, in
    seconds.
 

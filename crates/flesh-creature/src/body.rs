@@ -293,6 +293,7 @@ fn plate(
         thickness: number("thickness", 0.008)?.max(MIN_RADIUS as f32),
         depth: number("depth", highest)?.clamp(deepest, highest),
         raw: number("raw", 1.0)?.clamp(0.0, 1.0),
+        swell: number("swell", 0.0)?.clamp(0.0, Plate::FULLEST),
     })
 }
 
@@ -384,6 +385,7 @@ fn tie(
                 slide: triple("slide")?.unwrap_or_default(),
                 turn: triple("turn")?.unwrap_or_default() * 1f32.to_radians(),
                 rise: number("rise", 0.0)?,
+                swell: number("swell", 0.0)?,
             },
         }),
     };

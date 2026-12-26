@@ -299,7 +299,7 @@ impl Field {
             let away = p.distance(plate.center);
             away < plate.reach() + plate.softness
         });
-        let high = near.map(|plate| 4.0 * plate.thickness).fold(0.0, f32::max);
+        let high = near.map(PosedPlate::cover).fold(0.0, f32::max);
         if high == 0.0 {
             return p;
         }

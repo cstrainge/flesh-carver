@@ -135,6 +135,7 @@ fn plated() -> (Field, ScarRelief) {
         });
         let mut plate = Plate::drawn(format!("plate{i}"), &bare, &around.collect::<Vec<_>>());
         plate.as_mut().unwrap().depth = depth;
+        plate.as_mut().unwrap().swell = i as f32;
         armature.add_plate(plate.unwrap());
     }
     let line = (0..40).filter_map(|i| hit(0.05 + 0.003 * i as f32, 0.03 + 0.0028 * i as f32));

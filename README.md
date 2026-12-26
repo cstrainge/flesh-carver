@@ -31,7 +31,7 @@ creature, and any part of it will do: you do not have to hit a joint.
   joint beyond makes it bunch up.
 - **Plate** puts something hard in the body. Draw a loop for a plate of bone, or a line
   for a rib. Then drag it down and it goes under the skin, which closes over it. Drag it
-  up and it tears back out.
+  up and it tears back out. *Swollen skin* sets how much the skin inflates around it.
 - **String** makes a plate move when something else does. Drag from a joint to a plate, or
   from one plate to another that it should go along with. Slide the bead for how much;
   past the middle the plate does the opposite. To show it what you want, pose the
@@ -41,6 +41,7 @@ creature, and any part of it will do: you do not have to hit a joint.
   the other. A click on the heart holds the breath, to show a rib where it belongs when
   full; the rest copy it, mirrored on the other side. *Play* sets everything going.
   *Nerves* makes it twitch.
+  Ribs under the skin inflate it as they breathe.
 - **Scar** carves the skin, or gouges a plate. Skin scars stay where they are while a
   plate slides under them, and gouges ride the plate.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
@@ -62,7 +63,7 @@ squeezes its flesh out in rolls on both sides of the crease.
 
 ![A blade under the skin on a string to the elbow: at rest, gliding along with the raised arm, and where it was dragged to](docs/strings.png)
 
-![Four ribs on a string to a heart, and the breath going through them, out of the skin and back](docs/breathing.png)
+![Four ribs under the skin on a string to a heart, and the skin swelling over them as they breathe in](docs/breathing.png)
 
 ![Two crossed scars on an elbow, still whole with the arm opened, at rest and closed](docs/scar.png)
 

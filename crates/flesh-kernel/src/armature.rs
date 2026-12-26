@@ -1025,6 +1025,7 @@ impl Armature {
             reach: away.fold(0.0, f32::max),
             // A little off the middle is still the front.
             is_left: (rest.turn * bed.frame * Vec3::Z).x < -LEFT,
+            is_buried: plate.is_buried(),
             carrier: self.parent(bone).unwrap_or(0),
             middle: rest.outside(bed.middle),
             frame: rest.turn * bed.frame,

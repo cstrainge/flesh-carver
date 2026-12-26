@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use flesh_creature::{Document, SaveError};
-use flesh_kernel::{Beat, PosedPlate, Shift, Tie, Vec3};
+use flesh_kernel::{Beat, Plate, PosedPlate, Shift, Tie, Vec3};
 
 use super::{Body, Change, Studio};
 use crate::{Dial, OrbitCamera};
@@ -126,6 +126,7 @@ enum Work {
 /// What a dial is for.
 enum Knob {
     Rise,
+    Swell,
     Ripple(Arc<str>),
     Every(Arc<str>),
     Nerves(Arc<str>),
@@ -581,18 +582,16 @@ impl Studio {
 
     /// What the dials are for: the beat that was picked, or how the picked plate moves.
     fn knobs(&self) -> Vec<(Knob, Dial)> {
-        let dial = |label: &str, value, range| Dial {
-            label: label.to_owned(),
-            value,
-            range,
-        };
         let mut knobs = Vec::new();
         // While it plays, a plate is never where it could be shown something.
         if self.resting.is_none()
             && let Some((_, shift)) = self.pupil()
         {
-            let dial = dial("Sink or rise", shift.rise, [-RISE, RISE]);
-            knobs.push((Knob::Rise, dial));
+            let rise = dial("Sink or rise", shift.rise, [-RISE, RISE]);
+            knobs.push((Knob::Rise, rise));
+            let most = Plate::FULLEST;
+            let swell = dial("Swell", shift.swell, [-most, most]);
+            knobs.push((Knob::Swell, swell));
         }
         let picked = self.picked.as_ref();
         let ties = self.armature.ties().iter();
@@ -603,8 +602,8 @@ impl Studio {
         for beat in self.armature.beats() {
             let ties: Vec<_> = ties.clone().filter(|tie| tie.from == beat.name).collect();
             for tie in ties.iter().filter(|tie| tie.to.len() > 1) {
-                let dial = dial("Ripple", tie.ripple, [0.0, Tie::SLOWEST_RIPPLE]);
-                knobs.push((Knob::Ripple(tie.name.clone()), dial));
+                let ripple = dial("Ripple", tie.ripple, [0.0, Tie::SLOWEST_RIPPLE]);
+                knobs.push((Knob::Ripple(tie.name.clone()), ripple));
             }
             if !ties.is_empty() {
                 let every = dial("Slower", beat.every, Beat::PACE);
@@ -635,10 +634,13 @@ impl Studio {
         }
         let value = value.clamp(dial.range[0], dial.range[1]);
         match knob {
-            Knob::Rise => {
-                if let (Some((tie, shift)), Some(plate)) = (self.pupil(), self.picked.clone()) {
-                    let rise = value;
-                    self.teach(&tie, &plate, Shift { rise, ..shift });
+            Knob::Rise | Knob::Swell => {
+                if let (Some((tie, mut shift)), Some(plate)) = (self.pupil(), self.picked.clone()) {
+                    match knob {
+                        Knob::Rise => shift.rise = value,
+                        _ => shift.swell = value,
+                    }
+                    self.teach(&tie, &plate, shift);
                 }
             }
             Knob::Ripple(name) => {
@@ -736,6 +738,14 @@ impl Studio {
         beat.into_iter()
             .for_each(|beat| self.armature.add_beat(beat));
         self.armature.add_tie(tie)
+    }
+}
+
+fn dial(label: &str, value: f32, range: [f32; 2]) -> Dial {
+    Dial {
+        label: label.to_owned(),
+        value,
+        range,
     }
 }
 
@@ -910,7 +920,7 @@ mod tests {
         let rim = camera.locate(rim);
         drag(&mut studio, &camera, rim, [rim[0] + 0.03, rim[1]]);
         assert!(turn(&studio).angle_between(before) > 0.2);
-        assert_eq!(studio.string_dials().len(), 1);
+        assert_eq!(studio.string_dials().len(), 2);
         studio.set_string_dial(0, -1.5);
         studio.finish_string_dial().unwrap();
         assert!((studio.string_dials()[0].value + 1.5).abs() < 1e-2);

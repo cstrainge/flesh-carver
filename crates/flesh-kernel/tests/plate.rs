@@ -71,8 +71,10 @@ fn it_shows_when_it_is_out_and_bulges_when_it_is_under() {
 
 #[test]
 fn a_step_never_crosses_the_surface() {
-    for depth in [1.5, 0.8, 0.0, -1.0] {
-        let flesh = plated(depth).0.compile().unwrap();
+    for (depth, swell) in [(1.5, 0.0), (0.8, 2.0), (0.0, 0.0), (-1.0, 4.0)] {
+        let mut arm = plated(depth).0;
+        arm.plate_mut("plate1").unwrap().swell = swell;
+        let flesh = arm.compile().unwrap();
         let bound = flesh.slope_bound();
         let mut steepest = 0.0f32;
         for i in 0..40_000u32 {
@@ -204,4 +206,32 @@ fn a_ball_keeps_its_plate_when_a_limb_grows_from_it() {
     assert!(before.distance(after) < 5e-3, "{before} to {after}");
     ball.remove(limb);
     assert_eq!(ball.plates().len(), 1);
+}
+
+#[test]
+fn a_buried_plate_inflates_the_skin_with_its_scars() {
+    let (mut arm, _) = plated(-0.6);
+    let scars = paint(&arm.compile().unwrap());
+    let mut last = 0.0;
+    for swell in [0.0, 1.0, 2.5, Plate::FULLEST] {
+        arm.plate_mut("plate1").unwrap().swell = swell;
+        let flesh = arm.compile().unwrap();
+        let top = hit(&flesh, -0.15, 0.0);
+        assert!(flesh.plate_at(top).is_none(), "the skin stays whole");
+        assert!(top.z > last + 1e-3, "{} after {last}", top.z);
+        last = top.z;
+        let strand = scars[0].strand(&flesh);
+        for link in strand.points().windows(2) {
+            let [a, b] = [link[0].position, link[1].position];
+            assert!(a.distance(b) < 0.007, "{}", a.distance(b));
+            assert!(flesh.distance(a).value.abs() < 1e-4, "off the skin");
+        }
+    }
+    // A bare one has no skin to inflate.
+    let bare = |swell| {
+        let mut arm = plated(1.5).0;
+        arm.plate_mut("plate1").unwrap().swell = swell;
+        hit(&arm.compile().unwrap(), -0.15, 0.0)
+    };
+    assert_eq!(bare(0.0), bare(4.0));
 }

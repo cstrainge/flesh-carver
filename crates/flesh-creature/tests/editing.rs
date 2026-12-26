@@ -496,6 +496,7 @@ fn strings_are_saved_and_go_with_what_they_hang_on() {
             slide: Vec3::new(0.01, -0.02, 0.0),
             turn: Vec3::Z * 0.3,
             rise: 0.5,
+            swell: 1.0,
         },
     });
     assert!(base.set_tie(&tie));

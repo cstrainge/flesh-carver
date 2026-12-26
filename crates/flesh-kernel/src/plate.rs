@@ -11,6 +11,10 @@ const ROD_CORNERS: usize = 6;
 const BED: f32 = 0.55;
 /// The depth at which nothing holds the skin on any more, in thicknesses.
 const BARE: f32 = 1.45;
+/// How much further the skin blends out for every thickness that it inflates.
+const SPREAD: f32 = 1.0;
+/// Anything deeper than this counts as under the skin, in thicknesses.
+const BURIED: f32 = 0.7;
 /// How far the torn edge of the skin strays, in thicknesses.
 const TATTER: f32 = 0.6;
 /// The most that [`tatter`] changes per unit travelled.
@@ -46,11 +50,19 @@ pub struct Plate {
     /// How torn the skin is where the plate breaks through. 0 is a clean, tight
     /// edge and 1 is raw.
     pub raw: f32,
+    /// How much the skin around it inflates while it is under there, in thicknesses.
+    pub swell: f32,
 }
 
 impl Plate {
     /// As deep as a plate goes, and as far out.
     pub const DEPTHS: [f32; 2] = [-3.5, 1.5];
+    /// The most that a plate inflates the skin, in thicknesses.
+    pub const FULLEST: f32 = 4.0;
+
+    pub(crate) fn is_buried(&self) -> bool {
+        self.depth < BURIED
+    }
 
     /// A plate from a stroke on the surface of `flesh`, in any pose. A stroke that
     /// ends near its start is the edge of a plate, and any other the path of a rod.
@@ -97,6 +109,8 @@ impl Plate {
             thickness,
             depth: Self::DEPTHS[1],
             raw: 1.0,
+            // Ribs fill out the skin that they are under.
+            swell: if is_rod { 1.0 } else { 0.0 },
         })
     }
 
@@ -202,6 +216,9 @@ impl Plate {
         let radius = points().map(|p| p.distance(bounds)).fold(0.0, f32::max) * 1.02 + r;
         let steepest = path.iter().map(|p| tilt(dome, *p)).fold(0.0, f32::max);
 
+        // Once it is out, there is no skin over it to inflate.
+        let swollen = (self.swell + shift.swell).clamp(0.0, Self::FULLEST) * (1.0 - shown);
+
         // It appears as the skin starts to give, and calms down once all is out.
         let give = ((shown - 0.25) / 0.35).clamp(0.0, 1.0);
         let torn = self.raw * give * give * (3.0 - 2.0 * give) * (1.0 - 0.35 * shown);
@@ -218,8 +235,8 @@ impl Plate {
             center: origin + turn * bounds,
             radius,
             thickness: r,
-            peel: r * (1.27 * shown - 0.36),
-            softness: r * (2.9 - 1.8 * shown),
+            peel: r * (1.27 * shown - 0.36 - swollen),
+            softness: r * (2.9 - 1.8 * shown + SPREAD * swollen),
             torn,
         }
     }
@@ -236,13 +253,13 @@ impl Plate {
 
     pub(crate) fn problem(&self) -> Option<&'static str> {
         let fewest = if self.is_rod { 2 } else { 3 };
-        let numbers = [self.along, self.depth, self.raw];
+        let numbers = [self.along, self.depth, self.raw, self.swell];
         if self.outline.len() < fewest || !self.outline.iter().all(|p| p.is_finite()) {
             Some("needs an outline")
         } else if !(self.thickness.is_finite() && self.thickness > 0.0) {
             Some("thickness must be positive")
         } else if !numbers.iter().all(|n| n.is_finite()) {
-            Some("depth, raw and place must be finite")
+            Some("depth, raw, swell and place must be finite")
         } else {
             None
         }
@@ -475,6 +492,11 @@ impl PosedPlate {
     /// How far around its [`center`](Self::center) it can move the skin.
     pub fn reach(&self) -> f32 {
         self.radius + (0.25 * self.softness - self.peel + self.stray()).max(0.0)
+    }
+
+    /// The skin over it is never further out than this, or further in.
+    pub(crate) fn cover(&self) -> f32 {
+        4.0 * self.thickness + 0.25 * self.softness - self.peel.min(0.0)
     }
 
     pub fn slope(&self) -> f32 {

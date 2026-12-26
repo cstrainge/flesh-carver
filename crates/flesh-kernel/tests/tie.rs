@@ -105,6 +105,7 @@ fn it_goes_where_it_was_shown() {
         slide: Vec3::new(0.03, 0.02, 0.0),
         turn: Vec3::Z * 0.5,
         rise: 0.7,
+        swell: 0.4,
     };
     assert_eq!(back.body.pupil(&Pose::default(), "blade").unwrap(), None);
     let pupil = back.body.pupil(&up, "blade").unwrap().unwrap();
@@ -119,6 +120,7 @@ fn it_goes_where_it_was_shown() {
     let same = |a: Shift, b: Shift| {
         assert!(a.slide.distance(b.slide) < 1e-5, "{a:?} is not {b:?}");
         assert!(a.turn.distance(b.turn) < 1e-5 && (a.rise - b.rise).abs() < 1e-5);
+        assert!((a.swell - b.swell).abs() < 1e-5);
     };
     let now = |back: &Back, pose: &Pose| back.body.shift(pose, "blade").unwrap().unwrap();
     assert!(back.body.teach(&up, &pupil, "blade", wanted).unwrap());
@@ -127,6 +129,7 @@ fn it_goes_where_it_was_shown() {
         slide: wanted.slide * 0.5,
         turn: wanted.turn * 0.5,
         rise: wanted.rise * 0.5,
+        swell: wanted.swell * 0.5,
     };
     same(now(&back, &raised(&back, 0.5)), half);
 
@@ -208,6 +211,7 @@ fn a_breath_goes_from_rib_to_rib_and_is_mirrored() {
         slide: Vec3::new(0.02, 0.01, 0.0),
         turn: Vec3::Z * 0.4,
         rise: 0.0,
+        swell: 0.0,
     };
     let string = "breath to blade";
     assert!(back.body.teach(&pose, string, "other", wanted).unwrap());

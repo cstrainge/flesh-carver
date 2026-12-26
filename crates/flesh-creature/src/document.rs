@@ -736,13 +736,14 @@ impl Document {
             .find(|name| !taken(name))?;
         let parent = (parent * 1e5).round() / 1e5;
         let corners: Vec<_> = plate.outline.iter().map(|corner| tuple(*corner)).collect();
-        let [thickness, depth, raw] = plate_numbers(&plate).map(|n| n.to_string());
+        let [thickness, depth, raw, swell] = plate_numbers(&plate).map(|n| n.to_string());
         let lines = [
             ("parent", &*format!("{limb}.points[{}]", Num::from(parent))),
             ("outline", &*format!("[{}]", corners.join(", "))),
             ("thickness", &*thickness),
             ("depth", &*depth),
             ("raw", &*raw),
+            ("swell", &*swell),
         ];
         let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
         let edit = Edit::add_primitive(view, kind, &name, &lines)?;
@@ -755,14 +756,16 @@ impl Document {
         plates.iter().find(|plate| &*plate.name == name).cloned()
     }
 
-    /// Changes the thickness, depth and rawness of a plate to those of `plate`, which
+    /// Changes the thickness, depth, rawness and swelling of a plate to those of `plate`, which
     /// has the same name. Call this for every move of the pointer, as with
     /// [`drag`](Self::drag). Returns false if there is no such plate.
     pub fn set_plate(&mut self, plate: &Plate) -> bool {
         let old = self.plate(&plate.name);
         let changed = old.map(|old| {
             let numbers = plate_numbers(plate).into_iter().zip(plate_numbers(&old));
-            let named = ["thickness", "depth", "raw"].into_iter().zip(numbers);
+            let named = ["thickness", "depth", "raw", "swell"]
+                .into_iter()
+                .zip(numbers);
             let changed = named.filter(|(_, (new, old))| new.value != old.value);
             changed
                 .map(|(name, (new, _))| (name, new.to_string()))
@@ -893,6 +896,7 @@ impl Document {
                 ("slide", triple(lesson.shift.slide, 1e4)),
                 ("turn", triple(lesson.shift.turn * degrees, 1e1)),
                 ("rise", to_nearest(lesson.shift.rise, 1e2)),
+                ("swell", to_nearest(lesson.shift.swell, 1e2)),
             ]);
         }
         lines
@@ -1038,10 +1042,15 @@ fn beat_lines(beat: &Beat) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The thickness, depth and rawness of a plate as they are written down.
-fn plate_numbers(plate: &Plate) -> [Num; 3] {
-    [(plate.thickness, 1e5), (plate.depth, 1e2), (plate.raw, 1e2)]
-        .map(|(x, per_unit): (f32, f64)| Num::from((f64::from(x) * per_unit).round() / per_unit))
+/// The thickness, depth, rawness and swelling of a plate as they are written down.
+fn plate_numbers(plate: &Plate) -> [Num; 4] {
+    [
+        (plate.thickness, 1e5),
+        (plate.depth, 1e2),
+        (plate.raw, 1e2),
+        (plate.swell, 1e2),
+    ]
+    .map(|(x, per_unit): (f32, f64)| Num::from((f64::from(x) * per_unit).round() / per_unit))
 }
 
 /// Writes a file, unless it no longer holds what was last `saved` there.

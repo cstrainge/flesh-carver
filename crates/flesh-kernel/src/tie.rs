@@ -12,8 +12,11 @@ const OVERSHOOT: f32 = 1.6;
 /// per meter it slides.
 const SLIDE_COUNTS: f32 = 8.0;
 
-/// How far out a beat pushes a plate that was not shown anything, in thicknesses.
-const SWELL: f32 = 1.5;
+/// How far out a beat pushes a plate that was not shown anything, in thicknesses, when
+/// it lies bare and when it is under the skin.
+const HEAVE: [f32; 2] = [1.5, 0.4];
+/// How much it inflates the skin over one that is under there.
+const SWELL: f32 = 2.5;
 
 /// A string that makes plates move when something else does.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +65,8 @@ pub struct Shift {
     pub turn: Vec3,
     /// Out of the body, in thicknesses.
     pub rise: f32,
+    /// How much more the skin around it inflates, in thicknesses.
+    pub swell: f32,
 }
 
 impl Shift {
@@ -70,6 +75,7 @@ impl Shift {
             slide: self.slide + other.slide * times,
             turn: self.turn + other.turn * times,
             rise: self.rise + other.rise * times,
+            swell: self.swell + other.swell * times,
         }
     }
 
@@ -83,6 +89,7 @@ impl Shift {
             slide: self.slide * Vec3::new(-1.0, 1.0, 1.0),
             turn: self.turn * Vec3::new(1.0, -1.0, -1.0),
             rise: self.rise,
+            swell: self.swell,
         }
     }
 
@@ -96,7 +103,7 @@ impl Shift {
         Vec3::new(
             slide.x + self.turn.x,
             slide.y + self.turn.y,
-            self.turn.z + self.rise,
+            self.turn.z + self.rise + self.swell,
         )
     }
 }
@@ -107,6 +114,7 @@ pub(crate) struct Place {
     /// The joint whose turning carries its bone.
     pub carrier: usize,
     pub is_left: bool,
+    pub is_buried: bool,
     pub middle: Vec3,
     /// From the plate's frame to the world.
     pub frame: Quat,
@@ -332,7 +340,8 @@ impl Armature {
                 let step = tie.to.iter().position(|to| &**to == plate).unwrap_or(0);
                 let full = pose.rhythm.of(beat, step as f32 * tie.ripple);
                 let shift = Shift {
-                    rise: SWELL * full,
+                    rise: HEAVE[usize::from(place.is_buried)] * full,
+                    swell: if place.is_buried { SWELL * full } else { 0.0 },
                     ..Shift::default()
                 };
                 (Vec3::X * full, shift)
@@ -379,6 +388,7 @@ impl Armature {
             slide,
             turn: Vec3::Z * swivel,
             rise: 0.0,
+            swell: 0.0,
         };
         (reading, shift)
     }

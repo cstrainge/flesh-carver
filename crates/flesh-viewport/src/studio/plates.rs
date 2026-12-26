@@ -220,6 +220,7 @@ impl Studio {
         vec![
             dial("Thickness", plate.thickness, [0.001, thickest]),
             dial("Torn skin", plate.raw, [0.0, 1.0]),
+            dial("Swollen skin", plate.swell, [0.0, Plate::FULLEST]),
         ]
     }
 
@@ -227,7 +228,8 @@ impl Studio {
     pub fn set_dial(&mut self, index: usize, value: f32) {
         self.tune(|plate| match index {
             0 => plate.thickness = value.max(0.001),
-            _ => plate.raw = value.clamp(0.0, 1.0),
+            1 => plate.raw = value.clamp(0.0, 1.0),
+            _ => plate.swell = value.clamp(0.0, Plate::FULLEST),
         });
     }
 
