@@ -51,7 +51,9 @@ pub fn clawed_arm() -> (Armature, Joints) {
     let back_of_hand = Vec3::new(-0.20, 0.0, 1.0)
         .reject_from_normalized(ahead)
         .normalize();
-    let across = ahead.cross(back_of_hand);
+    // From the pinky to the thumb, which sits on the biceps' side of the arm. With
+    // its back to +Z, that makes this a right hand.
+    let across = back_of_hand.cross(ahead);
     // Curl bends each finger away from the back of the hand.
     let towards = |spread: f32, curl: f32| {
         (ahead * curl.cos() - back_of_hand * curl.sin() + across * spread).normalize()
