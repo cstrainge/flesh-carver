@@ -2,7 +2,7 @@ use crate::body::{has_outline, is_limb, parent_place, place, steps};
 use crate::carving::CarveFile;
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
-use flesh_kernel::{Armature, Beat, Plate, Tie, Vec3};
+use flesh_kernel::{Armature, Beat, Plate, Side, Tie, Vec3, twin_name};
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
 use std::collections::HashMap;
@@ -32,6 +32,18 @@ pub struct Document {
     carve: CarveFile,
 }
 
+/// How to name a new part, so that it finds its twin on the other side of the body. The
+/// two are only paired by their names. See [`twin_name`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Called<'a> {
+    /// It has no twin: `limb2`.
+    Alone,
+    /// It is the first of two: `limb2_left`.
+    On(Side),
+    /// It is the twin of this part, or of the part that this joint is on.
+    TwinOf(&'a str),
+}
+
 /// A new piece of limb, pulled out of the body.
 #[derive(Debug, Clone, Copy)]
 pub struct Shoot<'a> {
@@ -49,6 +61,8 @@ pub struct Shoot<'a> {
     /// How thick the flesh is where it starts and at the new joint.
     pub radii: [f32; 2],
     pub softness: f32,
+    /// What to call it if it starts a limb.
+    pub called: Called<'a>,
 }
 
 struct Drag {
@@ -300,6 +314,42 @@ impl Document {
         }
         self.drag = Some(drag);
         moved
+    }
+
+    /// Makes one more edit in the same drag, such as the same thing on the other side of
+    /// the body. `edit` finds the creature as the drag has left it so far, and can use
+    /// everything that takes part in a drag. Every move of the drag starts over without
+    /// it, so it has to be made again each time.
+    pub fn also<T>(&mut self, edit: impl FnOnce(&mut Self) -> T) -> T {
+        let drag = self.drag.take();
+        let result = edit(self);
+        // One of its own would start over from the wrong place.
+        self.drag = drag.or(self.drag.take());
+        result
+    }
+
+    /// A name for a new part that no other has.
+    fn fresh_name(&self, kind: &str, called: Called<'_>) -> Option<String> {
+        let creature = self.creature();
+        // Scars of a part that is gone must not turn up on a new one.
+        let is_free = |name: &str| {
+            !creature.parts.iter().any(|p| p.name == name) && !self.carve.is_missing(name)
+        };
+        if let Called::TwinOf(name) = called {
+            let part = name.split('.').next()?;
+            return twin_name(part).filter(|name| is_free(name));
+        }
+        let endings = ["", Side::Left.ending(), Side::Right.ending()];
+        let mut stems = (1..).map(|i| match (kind, i) {
+            ("limb", 1) => kind.to_owned(),
+            _ => format!("{kind}{i}"),
+        });
+        // A new twin needs a free name too.
+        let stem = stems.find(|stem| endings.iter().all(|end| is_free(&format!("{stem}{end}"))))?;
+        Some(match called {
+            Called::On(side) => stem + side.ending(),
+            _ => stem,
+        })
     }
 
     /// The drag that is going on, or a new one.
@@ -586,16 +636,7 @@ impl Document {
         }
 
         let creature = self.creature();
-        // Scars of a limb that is gone must not turn up on a new one.
-        let taken = |name: &str| {
-            creature.parts.iter().any(|p| p.name == name) || self.carve.is_missing(name)
-        };
-        let name = (1..)
-            .map(|i| match i {
-                1 => "limb".to_owned(),
-                i => format!("limb{i}"),
-            })
-            .find(|name| !taken(name))?;
+        let name = self.fresh_name("limb", shoot.called)?;
         let parent = format!("{part}.points[{}]", Num::from(at));
         let [first, last] = [shoot.base, shoot.tip].map(|at| tuple(at - start));
         let points = format!("[{first}, {last}]");
@@ -741,11 +782,11 @@ impl Document {
     /// [`cancel`](Self::cancel).
     ///
     /// Returns `None`, and leaves the creature as it was, if it cannot be there.
-    pub fn add_plate(&mut self, plate: &Plate) -> Option<String> {
+    pub fn add_plate(&mut self, plate: &Plate, called: Called<'_>) -> Option<String> {
         self.cancel();
         let drag = self.start("");
         let mut added = None;
-        if let Some((tree, name)) = self.with_plate(&drag, plate) {
+        if let Some((tree, name)) = self.with_plate(&drag, plate, called) {
             self.set_tree(tree);
             if self.plate(&name).is_some() {
                 added = Some(name);
@@ -757,7 +798,7 @@ impl Document {
         added
     }
 
-    fn with_plate(&self, drag: &Drag, plate: &Plate) -> Option<(Tree, String)> {
+    fn with_plate(&self, drag: &Drag, plate: &Plate, called: Called<'_>) -> Option<(Tree, String)> {
         let (limb, end) = place(&plate.home)?;
         let (parent, plate) = if end == 0.0 {
             // This bone joins its limb to the body, and only its end has a number.
@@ -781,15 +822,8 @@ impl Document {
                 plate.clone(),
             )
         };
-        let creature = self.creature();
-        // A gouge from a plate that is gone must not turn up on a new one.
-        let taken = |name: &str| {
-            creature.parts.iter().any(|p| p.name == name) || self.carve.is_missing(name)
-        };
         let kind = if plate.is_rod { "rod" } else { "plate" };
-        let name = (1..)
-            .map(|i| format!("{kind}{i}"))
-            .find(|name| !taken(name))?;
+        let name = self.fresh_name(kind, called)?;
         let parent = (parent * 1e5).round() / 1e5;
         let corners: Vec<_> = plate.outline.iter().map(|corner| tuple(*corner)).collect();
         let [thickness, depth, raw, swell] = plate_numbers(&plate).map(|n| n.to_string());
@@ -860,13 +894,14 @@ impl Document {
     ///
     /// Returns `None`, and leaves the creature as it was, if the ends cannot be tied.
     /// See [`Armature::add_tie`].
-    pub fn add_tie(&mut self, tie: &Tie, beat: Option<&Beat>) -> Option<String> {
+    pub fn add_tie(
+        &mut self,
+        tie: &Tie,
+        beat: Option<&Beat>,
+        called: Called<'_>,
+    ) -> Option<String> {
         self.cancel();
-        let creature = self.creature();
-        let taken = |name: &str| creature.parts.iter().any(|p| p.name == name);
-        let name = (1..)
-            .map(|i| format!("string{i}"))
-            .find(|name| !taken(name))?;
+        let name = self.fresh_name("string", called)?;
         let from = match place(&tie.from) {
             Some((limb, at)) => format!("{limb}.points[{}]", Num::from(at)),
             None => tie.from.to_string(),

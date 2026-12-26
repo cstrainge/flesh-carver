@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use flesh_creature::{Document, SaveError};
+use flesh_creature::{Called, Document, SaveError};
 use flesh_kernel::{Plate, PosedPlate, Scar, Strand, Vec3};
 
 use super::{Body, Change, Studio};
@@ -115,6 +115,7 @@ impl Studio {
                     stroke.push(hit);
                     line.push(&self.flesh, hit);
                     self.sketch = Some(line.strand(&self.flesh));
+                    self.reflect(std::slice::from_ref(line));
                     self.settle();
                 }
             }
@@ -139,6 +140,7 @@ impl Studio {
         };
         if let Work::Draw { stroke, .. } = &grab.work {
             self.sketch = None;
+            self.reflection.clear();
             let plate = if self.draws_ribs {
                 Plate::rod("new", &self.flesh, stroke)
             } else {
@@ -170,15 +172,22 @@ impl Studio {
             return Ok(false);
         }
         let before = self.body();
+        let twin = self.other(name);
         let mut saved = Ok(());
         if let Some(document) = &mut self.document {
             if !document.delete_plate(name) {
                 document.cancel();
                 return Ok(false);
             }
+            if let Some(twin) = &twin {
+                document.also(|document| document.delete_plate(twin));
+            }
             saved = document.release();
         }
         self.armature.remove_plate(name);
+        if let Some(twin) = &twin {
+            self.armature.remove_plate(twin);
+        }
         let change = Change::Bones(before, self.pose.clone(), self.strokes.clone());
         self.changes.push((self.strokes.len(), change));
         self.undone.clear();
@@ -217,8 +226,17 @@ impl Studio {
         nearest.map(|(_, name)| name.clone())
     }
 
-    /// A few points along the edge of a plate.
+    /// A few points along the edge of a plate, and of the one that a cut takes out with
+    /// it on the other side.
     pub fn plate_outline(&self, name: &str) -> Vec<Vec3> {
+        let twin = self.other(name);
+        let twin = twin.map(|twin| self.edge_of(&twin));
+        let mut points = self.edge_of(name);
+        points.extend(twin.into_iter().flatten());
+        points
+    }
+
+    fn edge_of(&self, name: &str) -> Vec<Vec3> {
         let Some(plate) = self.flesh.plate(name) else {
             return Vec::new();
         };
@@ -289,9 +307,18 @@ impl Studio {
 
     /// Brings the body up to date with a changed plate.
     fn set_plate(&mut self, plate: &Plate) {
+        let twin = self.other(&plate.name);
         if let Some(document) = &mut self.document {
             if !document.set_plate(plate) {
                 return;
+            }
+            if let Some(name) = twin {
+                // What it looks like is all that this changes.
+                let twin = Plate {
+                    name,
+                    ..plate.clone()
+                };
+                document.also(|document| document.set_plate(&twin));
             }
             let Some(armature) = document.build().armature else {
                 return;
@@ -305,8 +332,12 @@ impl Studio {
 
     /// Puts a new plate in the body under a name of its own.
     fn add_plate(&mut self, mut plate: Plate) -> Option<Arc<str>> {
+        let (called, twin) = self.plate_and_twin(&plate);
         if let Some(document) = &mut self.document {
-            let name = document.add_plate(&plate)?;
+            let name = document.add_plate(&plate, called)?;
+            if let Some(twin) = twin {
+                document.also(|document| document.add_plate(&twin, Called::TwinOf(&name)));
+            }
             self.armature = document.build().armature?;
             return Some(name.into());
         }

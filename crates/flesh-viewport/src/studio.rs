@@ -1,16 +1,18 @@
 use std::{path::Path, sync::Arc};
 
-use flesh_creature::{Carving, Document, SaveError, Shoot};
+use flesh_creature::{Called, Carving, Document, SaveError, Shoot};
 use flesh_kernel::{
     Armature, Bone, CrossSection, Field, Follow, Hinge, Joint, JointId, Joints, Pose, Quat, Scar,
-    ScarRelief, Strand, Vec3,
+    ScarRelief, Side, Strand, Vec3, mirrored,
 };
 
 use crate::{Dial, OrbitCamera, Tool, fat::Kneading, muscles::Flexing};
 
+mod mirror;
 mod plates;
 mod strings;
 
+use mirror::{held_in_middle, stretch_twin};
 use plates::PlateGrab;
 use strings::StringGrab;
 pub use strings::{HungBeat, HungString, Tied};
@@ -118,6 +120,8 @@ pub struct Studio {
     points: Vec<JointId>,
     joints: Joints,
     pub(crate) pose: Pose,
+    /// Whether what is done on one side happens on the other too.
+    mirror: bool,
     pub(crate) flesh: Field,
     /// One entry per stroke. A stroke that slips off the flesh and lands
     /// elsewhere leaves several scars.
@@ -148,6 +152,8 @@ pub struct Studio {
     string_grab: Option<StringGrab>,
     /// Where a plate is being drawn.
     sketch: Option<Strand>,
+    /// What is being drawn, on the other side.
+    reflection: Vec<Strand>,
     /// The plate that was in hand last.
     picked: Option<Arc<str>>,
     /// Or the beat.
@@ -175,6 +181,7 @@ impl Studio {
             points,
             joints,
             pose: Pose::default(),
+            mirror: false,
             flesh,
             strokes: Vec::new(),
             opened: 0,
@@ -193,6 +200,7 @@ impl Studio {
             draws_ribs: false,
             string_grab: None,
             sketch: None,
+            reflection: Vec::new(),
             picked: None,
             picked_beat: None,
         };
@@ -215,6 +223,7 @@ impl Studio {
         }
         studio.strokes = carving.strokes.clone();
         studio.opened = studio.strokes.len();
+        studio.mirror = carving.mirror;
         studio.document = Some(document);
         studio.repose();
         Some(studio)
@@ -231,6 +240,7 @@ impl Studio {
             (name, self.pose.rotation(joint))
         });
         document.save_carving(&Carving {
+            mirror: self.mirror,
             turns: turns.filter(|(_, turn)| *turn != Quat::IDENTITY).collect(),
             strokes: self.strokes.clone(),
         })
@@ -309,7 +319,11 @@ impl Studio {
         if from == Armature::ROOT {
             return Vec::new();
         }
-        let gone = |h: &&Handle| self.leads_to(from, h.joint);
+        let twin = self.other(self.armature.name(from));
+        let twin = twin.and_then(|twin| self.armature.find(&twin));
+        let gone = |h: &&Handle| {
+            self.leads_to(from, h.joint) || twin.is_some_and(|twin| self.leads_to(twin, h.joint))
+        };
         self.handles
             .iter()
             .filter(gone)
@@ -532,9 +546,13 @@ impl Studio {
             self.grab = Some(self.hold(joint, Tool::Stretch, position, Vec3::Z));
         }
         let tone = (tone.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        let twin = self.other(self.armature.name(joint));
         if let Some(document) = &mut self.document {
             if !document.set_tone(self.armature.name(joint), tone) {
                 return false;
+            }
+            if let Some(twin) = twin {
+                document.also(|document| document.set_tone(&twin, tone));
             }
             let Some(armature) = document.build().armature else {
                 return false;
@@ -562,7 +580,7 @@ impl Studio {
         };
         let before = &grab.before;
         if let Some(bud) = grab.bud {
-            let shape = grow_limb(self.document.as_mut(), &grab, bud);
+            let shape = grow_limb(self.document.as_mut(), &grab, bud, self.mirror);
             grab.grown = shape.as_ref().map(|(_, tip)| *tip);
             // Not out of the body yet. Letting go now leaves it as it was.
             let body = shape.map_or_else(|| before.clone(), |(body, _)| body);
@@ -573,10 +591,12 @@ impl Studio {
                 before
                     .armature
                     .reach(&grab.pose, grab.joint, grab.to, &self.joints, grab.facing);
+            self.mirror_pose(&grab.pose);
         } else {
             let radius = before.armature.joint_at_rest(grab.joint).radius * grab.thicker;
             if let Some(document) = &mut self.document {
-                let Some(armature) = stretch_file(document, &grab, radius, follow) else {
+                let Some(armature) = stretch_file(document, &grab, radius, follow, self.mirror)
+                else {
                     self.grab = Some(grab);
                     return;
                 };
@@ -663,11 +683,15 @@ impl Studio {
             return Ok(false);
         }
         let before = self.body();
+        let twin = self.other(before.armature.name(joint));
         let mut saved = Ok(());
         let body = if let Some(document) = &mut self.document {
             if !document.delete(before.armature.name(joint)) {
                 document.cancel();
                 return Ok(false);
+            }
+            if let Some(twin) = twin {
+                document.also(|document| document.delete(&twin));
             }
             let built = document.build();
             let points = own_points(&built);
@@ -704,28 +728,33 @@ impl Studio {
         saved.and(self.save_carving()).map(|()| true)
     }
 
-    /// The stroke under a ray.
-    fn scar_under(&self, origin: Vec3, ray: Vec3) -> Option<usize> {
+    /// The stroke under a ray, and which of its scars.
+    fn scar_under(&self, origin: Vec3, ray: Vec3) -> Option<(usize, usize)> {
         let hit = self.flesh.raycast(origin, ray)?;
-        let away = |strands: &Vec<Strand>| {
-            let points = strands.iter().flat_map(Strand::points);
+        let away = |strand: &Strand| {
+            let points = strand.points().iter();
             points
                 .map(|point| point.position.distance(hit) / point.width)
                 .fold(f32::INFINITY, f32::min)
         };
-        let nearest = self.strands.iter().map(away).enumerate();
-        let (stroke, _) = nearest
+        let strokes = self.strands.iter().enumerate();
+        let scars = strokes.flat_map(|(stroke, strands)| {
+            let scars = strands.iter().enumerate();
+            scars.map(move |(scar, strand)| ((stroke, scar), away(strand)))
+        });
+        let (nearest, _) = scars
             .filter(|(_, away)| *away < 2.0)
             .min_by(|a, b| a.1.total_cmp(&b.1))?;
-        Some(stroke)
+        Some(nearest)
     }
 
     /// Where the scar under a ray runs. Empty if there is none.
     pub fn scar_at(&self, origin: Vec3, ray: Vec3) -> Vec<Vec3> {
-        let Some(stroke) = self.scar_under(origin, ray) else {
+        let Some((stroke, scar)) = self.scar_under(origin, ray) else {
             return Vec::new();
         };
-        let points = self.strands[stroke].iter().flat_map(Strand::points);
+        let wiped = &self.strands[stroke][self.wiped(stroke, scar)];
+        let points = wiped.iter().flat_map(Strand::points);
         points.map(|point| point.position).collect()
     }
 
@@ -738,15 +767,16 @@ impl Studio {
 
     /// Wipes off the scar under a ray. Returns false if there is none.
     pub fn erase(&mut self, origin: Vec3, ray: Vec3) -> Result<bool, SaveError> {
-        let Some(stroke) = self.scar_under(origin, ray) else {
+        let Some((stroke, scar)) = self.scar_under(origin, ray) else {
             return Ok(false);
         };
         let change = Change::Scars(self.strokes.clone());
         self.changes.push((self.strokes.len(), change));
         self.undone.clear();
         // Its place stays, because undo goes by the number of strokes.
-        self.strokes[stroke].clear();
-        self.strands[stroke].clear();
+        let wiped = self.wiped(stroke, scar);
+        self.strokes[stroke].drain(wiped.clone());
+        self.strands[stroke].drain(wiped);
         self.settle();
         self.save_carving().map(|()| true)
     }
@@ -973,8 +1003,11 @@ impl Studio {
     /// left its first spot leaves no scar.
     pub fn release(&mut self) -> Result<(), SaveError> {
         self.lift();
+        self.reflection.clear();
+        let twins = self.strokes.last().map(|stroke| self.twin_scars(stroke));
         if let Some(stroke) = self.strokes.last_mut() {
             stroke.retain(Scar::is_visible);
+            stroke.extend(twins.into_iter().flatten());
             if stroke.is_empty() {
                 self.strokes.pop();
             } else {
@@ -1147,11 +1180,20 @@ impl Studio {
             strands.truncate(stroke.len() - 1);
             strands.push(scar.strand(&self.flesh));
         }
+        if self.mirror {
+            self.reflect(&self.strokes[self.strokes.len() - 1].clone());
+        }
         self.settle();
     }
 
     fn settle(&mut self) {
-        self.scars = ScarRelief::new(self.strands.iter().flatten().chain(self.sketch()));
+        self.scars = ScarRelief::new(
+            self.strands
+                .iter()
+                .flatten()
+                .chain(self.sketch())
+                .chain(self.reflection()),
+        );
     }
 }
 
@@ -1193,7 +1235,12 @@ pub(crate) fn own_points(body: &flesh_creature::Body) -> Vec<JointId> {
 
 /// The body with a limb that reaches from the bud to where the pointer is, and the
 /// joint at its end. `None` while that is still inside the body.
-fn grow_limb(document: Option<&mut Document>, grab: &Grab, bud: Bud) -> Option<(Body, JointId)> {
+fn grow_limb(
+    document: Option<&mut Document>,
+    grab: &Grab,
+    bud: Bud,
+    mirror: bool,
+) -> Option<(Body, JointId)> {
     let old = &grab.before.armature;
     // A limb that carries on keeps its thickness where it is.
     let base = bud.radius * if bud.extend { 1.0 } else { grab.thicker };
@@ -1231,7 +1278,7 @@ fn grow_limb(document: Option<&mut Document>, grab: &Grab, bud: Bud) -> Option<(
             document.cancel();
             return None;
         }
-        let grown = document.grow(&Shoot {
+        let shoot = Shoot {
             from: old.name(bud.from),
             toward: bud.toward.map(|(next, t)| (old.name(next), t)),
             extend: bud.extend,
@@ -1239,7 +1286,16 @@ fn grow_limb(document: Option<&mut Document>, grab: &Grab, bud: Bud) -> Option<(
             tip,
             radii: [base, radius],
             softness,
-        })?;
+            called: Called::Alone,
+        };
+        let (shoot, twin) = match mirror {
+            true => shoot_and_twin(old, shoot),
+            false => (shoot, None),
+        };
+        let grown = document.grow(&shoot)?;
+        if let Some(twin) = twin {
+            document.also(|document| twin.grow(document, &shoot, &grown));
+        }
         let built = document.build();
         let points = own_points(&built);
         let armature = built.armature?;
@@ -1279,6 +1335,78 @@ fn grow_limb(document: Option<&mut Document>, grab: &Grab, bud: Bud) -> Option<(
     Some((body, grown))
 }
 
+/// Where the twin of a new piece of limb goes.
+struct TwinShoot {
+    from: Arc<str>,
+    toward: Option<(Arc<str>, f32)>,
+    base: Vec3,
+    tip: Vec3,
+}
+
+impl TwinShoot {
+    fn grow(&self, document: &mut Document, first: &Shoot<'_>, grown: &str) {
+        document.grow(&Shoot {
+            from: &self.from,
+            toward: self.toward.as_ref().map(|(next, t)| (&**next, *t)),
+            base: self.base,
+            tip: self.tip,
+            called: Called::TwinOf(grown),
+            ..*first
+        });
+    }
+}
+
+/// Gives a new piece of limb a twin on the other side. One that comes out of the middle
+/// of the body and stays there has none, and is put right in the middle.
+fn shoot_and_twin<'a>(body: &Armature, mut shoot: Shoot<'a>) -> (Shoot<'a>, Option<TwinShoot>) {
+    let alone = (shoot, None);
+    let Some(from) = body.twin(shoot.from) else {
+        return alone;
+    };
+    let toward = match shoot.toward {
+        None => None,
+        Some((next, t)) => match body.twin(next) {
+            Some(next) => Some((next, t)),
+            None => return alone,
+        },
+    };
+    let middle = body.middle();
+    if *from == *shoot.from {
+        let off = |at: Vec3| (at.x - middle).abs();
+        if shoot.extend || off(shoot.base) < shoot.radii[0] && off(shoot.tip) < shoot.radii[1] {
+            shoot.base.x = middle;
+            shoot.tip.x = middle;
+            return (shoot, None);
+        }
+    }
+    let side = Side::of(shoot.from).unwrap_or(if shoot.tip.x < middle {
+        Side::Left
+    } else {
+        Side::Right
+    });
+    shoot.called = Called::On(side);
+    // From where it is on the bone, so that it fits a lopsided body too.
+    let place = |from: &str, toward: Option<(&str, f32)>| {
+        let at = |joint: &str| Some(body.joint_at_rest(body.find(joint)?).position);
+        let start = at(from)?;
+        Some(match toward {
+            Some((next, t)) if !shoot.extend => start.lerp(at(next)?, t),
+            _ => start,
+        })
+    };
+    let twin_place = place(&from, toward.as_ref().map(|(next, t)| (&**next, *t)));
+    let (Some(here), Some(there)) = (place(shoot.from, shoot.toward), twin_place) else {
+        return alone;
+    };
+    let twin = TwinShoot {
+        from,
+        toward,
+        base: there + mirrored(shoot.base - here),
+        tip: there + mirrored(shoot.tip - here),
+    };
+    (shoot, Some(twin))
+}
+
 /// Pulls a point in the creature's file so that it gets to where the pointer is in
 /// the pose, and makes it `radius` thick.
 fn stretch_file(
@@ -1286,9 +1414,13 @@ fn stretch_file(
     grab: &Grab,
     radius: f32,
     follow: Follow,
+    mirror: bool,
 ) -> Option<Armature> {
     let before = &grab.before.armature;
-    let (name, to) = (before.name(grab.joint), grab.to);
+    let (name, mut to) = (before.name(grab.joint), grab.to);
+    if mirror && before.is_in_middle(grab.joint) {
+        to = held_in_middle(before, &grab.pose, grab.joint, to);
+    }
     let mut goal = before.rest_position(&grab.pose, grab.joint, to);
     let mut armature = None;
     // Bent curves change shape along the way, so see where the point lands and
@@ -1308,10 +1440,16 @@ fn stretch_file(
             break;
         }
     }
-    if grab.thicker != 1.0 && document.set_radius(name, radius) {
+    let radius = (grab.thicker != 1.0).then_some(radius);
+    if radius.is_some_and(|radius| document.set_radius(name, radius)) {
         armature = document.build().armature;
     }
-    armature
+    let after = armature?;
+    let bodies = [before, &after];
+    if mirror && stretch_twin(document, bodies, grab.joint, radius, follow == Follow::Limb) {
+        return document.build().armature;
+    }
+    Some(after)
 }
 
 #[cfg(test)]

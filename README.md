@@ -51,6 +51,13 @@ creature, and any part of it will do: you do not have to hit a joint.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
   crossed out before you click.
 
+*Mirror*, under the tools, does everything on both sides at once: grow one arm and get
+two, draw one rib and get a pair. New monsters start with it on. What comes out of the
+middle, like a neck, stays there and stays single. Turn it off to change one side alone.
+The sides keep their differences when you turn it on again.
+
+![A monster that was only worked on from one side: its arms, horns, legs, muscles, scars and ribs are all in pairs](docs/mirror.png)
+
 ![A ball of clay, then with a neck and arms pulled out of it, then a long-armed creature with antlers and fingers](docs/growing.png)
 
 Muscles follow either way. Stretch to a new elbow and the middle of the biceps comes
@@ -90,6 +97,7 @@ Everything has a button. These are quicker:
 | `[` and `]` | Thinner or thicker, for the selected joint or the next scar |
 | `Space` while growing | Leave a joint and keep pulling |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
+| `M` | Turn mirroring on or off |
 | `P` | Play or stop |
 | `B`, `R` | Hide the bones, show the whole creature |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |

@@ -1,0 +1,710 @@
+//! Doing on one side of the body what is done on the other.
+//!
+//! Both sides are there for real, and either can be changed alone while the mirror is
+//! off. While it is on, what a tool did on one side is done again on the other, by as
+//! much as it changed there. A lopsided creature stays lopsided that way.
+
+use std::{ops::Range, sync::Arc};
+
+use flesh_creature::{Called, Document};
+use flesh_kernel::{
+    Armature, Field, JointId, Plate, Pose, Scar, Side, Strand, Tie, Vec3, mirrored, mirrored_turn,
+    twin_name,
+};
+
+use super::{SaveError, Studio};
+
+impl Studio {
+    /// Whether what is done on one side of the body happens on the other too.
+    pub fn is_mirrored(&self) -> bool {
+        self.mirror
+    }
+
+    /// The demo arm has no other side, and no file to keep one in.
+    pub fn can_mirror(&self) -> bool {
+        self.document.is_some()
+    }
+
+    /// Turns the mirror on or off, and remembers that with the creature. One that has
+    /// no file yet gets it with the first change to its body.
+    pub fn set_mirror(&mut self, on: bool) -> Result<(), SaveError> {
+        self.mirror = on && self.can_mirror();
+        match &self.document {
+            Some(document) if document.path().exists() => self.save_carving(),
+            _ => Ok(()),
+        }
+    }
+
+    /// The part on the other side that goes along with this one. `None` if the mirror is
+    /// off or the part is in the middle.
+    pub(crate) fn other(&self, name: &str) -> Option<Arc<str>> {
+        let twin = self.armature.twin(name).filter(|_| self.mirror)?;
+        (*twin != *name).then_some(twin)
+    }
+
+    /// The string on the other side that goes along with this one, if the mirror is on.
+    pub fn other_string(&self, name: &str) -> Option<Arc<str>> {
+        let twin = twin_name(name).filter(|_| self.mirror)?;
+        let mut ties = self.armature.ties().iter();
+        ties.find(|tie| *tie.name == *twin)
+            .map(|tie| tie.name.clone())
+    }
+
+    /// Turns the other side by as much as this one has turned since `before`.
+    pub(super) fn mirror_pose(&mut self, before: &Pose) {
+        if !self.mirror {
+            return;
+        }
+        let mut pose = self.pose.clone();
+        for (joint, _) in self.armature.joints(before) {
+            let turn = self.pose.rotation(joint) * before.rotation(joint).inverse();
+            let twin = self.other(self.armature.name(joint));
+            if let Some(twin) = twin.and_then(|twin| self.armature.find(&twin))
+                && self.pose.rotation(joint) != before.rotation(joint)
+            {
+                let turned = mirrored_turn(turn) * before.rotation(twin);
+                pose.bend(twin, turned.normalize());
+            }
+        }
+        self.pose = pose;
+    }
+
+    /// What to call a new plate, and the one to put on the other side with it.
+    pub(super) fn plate_and_twin(&self, plate: &Plate) -> (Called<'static>, Option<Plate>) {
+        let twin = plate.twin(&self.armature).filter(|_| self.mirror);
+        let called = match Side::of(&plate.home) {
+            _ if twin.is_none() => Called::Alone,
+            Some(side) => Called::On(side),
+            None => Called::On(self.side_of(plate)),
+        };
+        (called, twin)
+    }
+
+    /// The side of the body that a plate on a bone in the middle is on.
+    fn side_of(&self, plate: &Plate) -> Side {
+        let middle = self.armature.middle();
+        let is_left = self.flesh.part(&plate.home).is_some_and(|part| {
+            let sides = plate.outline.iter().map(|corner| corner.x);
+            let aside = Vec3::X * sides.sum::<f32>().signum();
+            let coords = flesh_kernel::Coords {
+                t: plate.along,
+                direction: aside,
+                height: 0.0,
+            };
+            part.rest.point(coords).x < middle
+        });
+        if is_left { Side::Left } else { Side::Right }
+    }
+
+    /// The scars of a stroke for the other side. None if the mirror is off, or if the
+    /// stroke runs along the middle, where its twin would only lie on top of it.
+    pub(super) fn twin_scars(&self, stroke: &[Scar]) -> Vec<Scar> {
+        if !self.mirror {
+            return Vec::new();
+        }
+        let twins = stroke.iter().filter_map(|scar| {
+            let twin = scar.twin(&self.armature)?;
+            (!lies_on(&self.flesh, scar, &twin)).then_some(twin)
+        });
+        twins.collect()
+    }
+
+    /// Shows on the other side what is being drawn.
+    pub(super) fn reflect(&mut self, stroke: &[Scar]) {
+        let twins = self.twin_scars(stroke);
+        self.reflection = self.trace(&twins);
+    }
+
+    pub(super) fn reflection(&self) -> &[Strand] {
+        &self.reflection
+    }
+
+    /// The scars of a stroke that go when one of them is wiped off: all, or with the
+    /// mirror off, those on the same side.
+    pub(super) fn wiped(&self, stroke: usize, scar: usize) -> Range<usize> {
+        let scars = &self.strokes[stroke];
+        let half = scars.len() / 2;
+        let are_twins = scars.len().is_multiple_of(2)
+            && half > 0
+            && (0..half).all(|i| is_twin(&scars[i], &scars[half + i]));
+        match are_twins && !self.mirror {
+            true if scar < half => 0..half,
+            true => half..scars.len(),
+            false => 0..scars.len(),
+        }
+    }
+
+    /// Where a new string goes, with the one for the other side.
+    pub(super) fn tie_and_twin(&self, mut tie: Tie) -> (Tie, Called<'static>, Option<Tie>) {
+        if !self.mirror {
+            return (tie, Called::Alone, None);
+        }
+        if self.beats().iter().any(|beat| beat.name == tie.from) {
+            // One heart beats for both sides.
+            let ties = self.armature.ties().iter();
+            let old = ties.filter(|old| old.from == tie.from);
+            let old: Vec<_> = old.flat_map(|old| &old.to).collect();
+            let mut to = self.armature.both_sides(&tie.to);
+            to.retain(|to| !old.contains(&to));
+            tie.to = to;
+            return (tie, Called::Alone, None);
+        }
+        let twin = self.armature.twin_tie(&tie);
+        let names = tie.to.iter().chain([&tie.from]);
+        let side = names.filter_map(|name| Side::of(name)).next();
+        match (side, twin) {
+            (Some(side), Some(twin)) => (tie, Called::On(side), Some(twin)),
+            _ => (tie, Called::Alone, None),
+        }
+    }
+
+    /// The string on the other side, after this one has changed.
+    pub(super) fn retied(&self, tie: &Tie) -> Option<Tie> {
+        if !self.mirror {
+            return None;
+        }
+        let find = |name: &str| self.armature.ties().iter().find(|tie| *tie.name == *name);
+        let old = find(&tie.name)?;
+        let twin = find(&twin_name(&tie.name)?)?;
+        let mut twin = Tie {
+            pull: tie.pull,
+            ripple: tie.ripple,
+            ..twin.clone()
+        };
+        if tie.lesson != old.lesson {
+            twin.lesson = self.armature.twin_tie(tie)?.lesson;
+        }
+        Some(twin)
+    }
+}
+
+/// Whether two scars are so close that they look like one.
+fn lies_on(flesh: &Field, a: &Scar, b: &Scar) -> bool {
+    let [a_strand, b_strand] = [a, b].map(|scar| scar.strand(flesh));
+    let near = |point: Vec3| {
+        let points = b_strand.points().iter();
+        let gaps = points.map(|other| other.position.distance(point));
+        gaps.fold(f32::INFINITY, f32::min) < a.width()
+    };
+    a_strand.points().iter().all(|point| near(point.position))
+}
+
+/// Whether two scars are in the same place on either side.
+fn is_twin(a: &Scar, b: &Scar) -> bool {
+    let ends = |scar: &Scar| {
+        let anchor = |point: &Vec<flesh_kernel::Anchor>| point.first().cloned();
+        let points = scar.points();
+        [
+            points.first().and_then(anchor),
+            points.last().and_then(anchor),
+        ]
+    };
+    ends(a).into_iter().zip(ends(b)).all(|ends| {
+        let (Some(a), Some(b)) = ends else {
+            return false;
+        };
+        let bone = twin_name(&a.bone);
+        bone.as_deref().unwrap_or(&a.bone) == &*b.bone
+            && (a.coords.t - b.coords.t).abs() < 1e-3
+            && mirrored(a.coords.direction).distance(b.coords.direction) < 1e-2
+    })
+}
+
+/// Where a joint in the middle goes when it is pulled to `to`, if it is to stay in the
+/// middle.
+pub(super) fn held_in_middle(body: &Armature, pose: &Pose, joint: JointId, to: Vec3) -> Vec3 {
+    let at_rest = body.rest_position(pose, joint, to);
+    let off = body.joint_at_rest(joint).position.x - at_rest.x;
+    // The way in the pose that is sideways at rest.
+    let aside = Vec3::AXES.map(|axis| {
+        let step = body.rest_position(pose, joint, to + axis) - at_rest;
+        step.x
+    });
+    to + Vec3::from_array(aside) * off
+}
+
+/// Pulls the twin of a joint that has been pulled, and makes it as thick if `radius` is
+/// given. Returns whether anything changed.
+pub(super) fn stretch_twin(
+    document: &mut Document,
+    [before, after]: [&Armature; 2],
+    joint: JointId,
+    radius: Option<f32>,
+    limb: bool,
+) -> bool {
+    let name = before.name(joint);
+    let Some(twin) = before.twin(name).filter(|twin| **twin != *name) else {
+        return false;
+    };
+    let (Some(from), Some(landed)) = (before.find(&twin), after.find(name)) else {
+        return false;
+    };
+    let at_rest = |body: &Armature, joint| body.joint_at_rest(joint).position;
+    let by = mirrored(at_rest(after, landed) - at_rest(before, joint));
+    let to = at_rest(before, from) + by;
+    document.also(|document| {
+        let moved = document.drag(&twin, to, limb);
+        let thicker = radius.is_some_and(|radius| document.set_radius(&twin, radius));
+        moved || thicker
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{OrbitCamera, Tool};
+    use flesh_kernel::{Follow, Quat};
+    use std::path::PathBuf;
+
+    const REACH: f32 = 0.014;
+
+    /// A new ball of clay with the mirror on, seen straight from the front.
+    fn ball(name: &str) -> (Studio, OrbitCamera, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("flesh-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("beast.flesh");
+        let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
+        studio.set_mirror(true).unwrap();
+        assert!(!path.exists());
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        camera.zoom(-1.5);
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+        (studio, camera, path)
+    }
+
+    fn clean_up(path: PathBuf) {
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    fn at(studio: &Studio, joint: &str) -> Vec3 {
+        let handle = studio.handle_named(joint);
+        studio.handles()[handle.unwrap_or_else(|| panic!("no {joint}"))].position
+    }
+
+    fn pull(studio: &mut Studio, camera: &OrbitCamera, from: [f32; 2], by: [f32; 2]) {
+        for i in 1..=10 {
+            let t = i as f32 / 10.0;
+            let ray = camera.ray(from[0] + by[0] * t, from[1] + by[1] * t);
+            studio.pull(camera.eye(), ray, Follow::Limb);
+        }
+    }
+
+    /// Uses a tool on a joint.
+    fn haul(studio: &mut Studio, camera: &OrbitCamera, joint: &str, by: [f32; 2], tool: Tool) {
+        let from = camera.locate(at(studio, joint));
+        let handle = studio.handle_named(joint).unwrap();
+        studio.grab(handle, camera, camera.ray(from[0], from[1]), tool);
+        pull(studio, camera, from, by);
+        studio.drop_joint().unwrap();
+    }
+
+    /// Pulls an arm with an elbow out of the right side of the ball.
+    fn grow_arm(studio: &mut Studio, camera: &OrbitCamera) {
+        let from = camera.locate(Vec3::X * 0.1);
+        assert!(studio.grab_flesh(camera, camera.ray(from[0], from[1])));
+        pull(studio, camera, from, [0.12, 0.05]);
+        studio.plant().unwrap();
+        let elbow = camera.locate(at(studio, "limb_right.1"));
+        pull(studio, camera, elbow, [0.14, -0.06]);
+        studio.drop_joint().unwrap();
+    }
+
+    fn assert_even(studio: &Studio) {
+        for handle in studio.handles() {
+            let name = studio.armature.name(handle.joint);
+            let twin = studio.armature.twin(name);
+            let twin = at(studio, &twin.unwrap_or_else(|| panic!("{name} is alone")));
+            let gap = mirrored(handle.position).distance(twin);
+            assert!(gap < 4e-4, "{name} is {gap} off");
+        }
+        // What can be seen of it, from all around.
+        let flesh = studio.flesh();
+        let (center, radius) = flesh.bounding_sphere();
+        let mut seen = 0;
+        for i in 0..400 {
+            let up = i as f32 / 200.0 - 1.0;
+            let way = Quat::from_rotation_y(i as f32 * 2.4) * Vec3::X * (1.0 - up * up).sqrt();
+            let from = center + (way + Vec3::Y * up) * 2.0 * radius;
+            let ray = (center * Vec3::Y - from + Vec3::X * 0.05).normalize();
+            let hits = [(from, ray), (mirrored(from), mirrored(ray))];
+            let [a, b] = hits.map(|(from, ray)| flesh.raycast(from, ray));
+            if let (Some(a), Some(b)) = (a, b) {
+                let off = flesh.distance(mirrored(a)).value.abs();
+                // Where ribs crowd together, it matters a little in which order they melt.
+                assert!(off < 2.5e-3, "{off} at {a}, {b}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 50, "{seen}");
+    }
+
+    fn reopened(path: &std::path::Path) -> Studio {
+        Studio::open(Document::open(path).unwrap()).unwrap()
+    }
+
+    fn look(studio: &Studio, path: &std::path::Path) -> (Vec<Vec3>, usize, String) {
+        let handles = studio.handles().iter().map(|handle| handle.position);
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        (handles.collect(), studio.scars().points().len(), text)
+    }
+
+    #[test]
+    fn limbs_grow_stretch_and_move_on_both_sides() {
+        let (mut studio, camera, path) = ball("mirror-limbs");
+        grow_arm(&mut studio, &camera);
+        assert_eq!(studio.handles().len(), 7);
+        assert_even(&studio);
+        let mut history = vec![look(&studio, &path)];
+
+        haul(
+            &mut studio,
+            &camera,
+            "limb_right.1",
+            [0.02, 0.06],
+            Tool::Stretch,
+        );
+        assert_even(&studio);
+        history.push(look(&studio, &path));
+        haul(&mut studio, &camera, "limb_left.2", [0.05, 0.1], Tool::Pose);
+        assert!(studio.is_posed());
+        assert_even(&studio);
+        history.push(look(&studio, &path));
+        // And in that pose.
+        haul(
+            &mut studio,
+            &camera,
+            "limb_left.1",
+            [-0.03, 0.02],
+            Tool::Stretch,
+        );
+        assert_even(&studio);
+        history.push(look(&studio, &path));
+        let elbow = studio.handle_named("limb_left.1").unwrap();
+        studio.set_thickness(elbow, 0.08);
+        studio.drop_joint().unwrap();
+        assert!(studio.set_tone(elbow, 0.8));
+        studio.drop_joint().unwrap();
+        assert_even(&studio);
+        let twin = studio.handle_named("limb_right.1").unwrap();
+        assert!((studio.thickness(twin) - 0.08).abs() < 1e-3);
+        assert_eq!(studio.tone(twin), 0.8);
+        assert!(studio.undo().is_ok() && studio.undo().is_ok());
+
+        // Every step was one step.
+        for past in history.iter().rev().skip(1) {
+            studio.undo().unwrap();
+            assert!(look(&studio, &path) == *past);
+        }
+        for next in &history[1..] {
+            studio.redo().unwrap();
+            assert!(look(&studio, &path) == *next);
+        }
+        let again = reopened(&path);
+        assert!(again.is_mirrored());
+        assert_even(&again);
+
+        let hand = studio.handle_named("limb_left.2").unwrap();
+        assert_eq!(studio.beyond(hand).len(), 2);
+        assert!(studio.delete(hand).unwrap());
+        assert_eq!(studio.handles().len(), 5);
+        assert_even(&studio);
+        studio.undo().unwrap();
+        assert_even(&studio);
+        clean_up(path);
+    }
+
+    #[test]
+    fn what_starts_in_the_middle_stays_there() {
+        let (mut studio, camera, path) = ball("mirror-middle");
+        let from = camera.locate(Vec3::new(0.01, 0.1, 0.0));
+        assert!(studio.grab_flesh(&camera, camera.ray(from[0], from[1])));
+        pull(&mut studio, &camera, from, [0.01, 0.15]);
+        studio.drop_joint().unwrap();
+        assert_eq!(studio.handles().len(), 2 + 1);
+        assert_eq!(at(&studio, "limb.1").x, 0.0);
+        haul(&mut studio, &camera, "limb.1", [0.1, 0.05], Tool::Grow);
+        haul(&mut studio, &camera, "limb.1", [0.1, 0.05], Tool::Stretch);
+        assert!(at(&studio, "limb.1").x.abs() < 1e-4);
+        // Horns come out of the neck in pairs.
+        let neck = camera.locate(at(&studio, "limb.1"));
+        assert!(studio.grab_flesh(&camera, camera.ray(neck[0], neck[1] - 0.02)));
+        pull(&mut studio, &camera, neck, [-0.15, 0.1]);
+        studio.drop_joint().unwrap();
+        assert!(studio.handle_named("limb2_left.1").is_some());
+        assert!(at(&studio, "limb2_left.1").x < 0.0);
+        assert_even(&studio);
+        clean_up(path);
+    }
+
+    #[test]
+    fn one_side_can_be_changed_alone() {
+        let (mut studio, camera, path) = ball("mirror-lopsided");
+        grow_arm(&mut studio, &camera);
+        studio.set_mirror(false).unwrap();
+        assert!(!reopened(&path).is_mirrored());
+        let other = at(&studio, "limb_left.2");
+        haul(
+            &mut studio,
+            &camera,
+            "limb_right.2",
+            [0.1, 0.0],
+            Tool::Stretch,
+        );
+        assert_eq!(at(&studio, "limb_left.2"), other);
+        // The difference stays when both go on together.
+        let gap =
+            |studio: &Studio| mirrored(at(studio, "limb_right.2")) - at(studio, "limb_left.2");
+        let before = gap(&studio);
+        studio.set_mirror(true).unwrap();
+        haul(
+            &mut studio,
+            &camera,
+            "limb_left.2",
+            [0.0, 0.08],
+            Tool::Stretch,
+        );
+        assert!(gap(&studio).distance(before) < 4e-4);
+        assert!(at(&studio, "limb_left.2").distance(other) > 0.05);
+
+        // A new limb never pairs up with one that was left behind.
+        studio.set_mirror(false).unwrap();
+        let shoulder = studio.handle_named("limb_left.1").unwrap();
+        assert!(studio.delete(shoulder).unwrap());
+        studio.set_mirror(true).unwrap();
+        haul(
+            &mut studio,
+            &camera,
+            "limb_right.2",
+            [0.0, 0.05],
+            Tool::Stretch,
+        );
+        let from = camera.locate(Vec3::new(-0.1, -0.05, 0.0));
+        assert!(studio.grab_flesh(&camera, camera.ray(from[0], from[1])));
+        pull(&mut studio, &camera, from, [-0.1, -0.15]);
+        studio.drop_joint().unwrap();
+        assert!(studio.handle_named("limb2_right.1").is_some());
+        clean_up(path);
+    }
+
+    fn arm_muscle(studio: &mut Studio, camera: &OrbitCamera) {
+        let ends = ["limb_right.1", "limb_right.2"].map(|name| at(studio, name));
+        let [x, y] = camera.locate(ends[0].midpoint(ends[1]));
+        assert!(studio.press_muscle(camera, camera.ray(x, y)));
+        studio.pull_muscle(camera.eye(), camera.ray(x, y + 0.03));
+        studio.release_muscle().unwrap();
+    }
+
+    fn scar(studio: &mut Studio, camera: &OrbitCamera, from: Vec3, to: Vec3) {
+        let [a, b] = [from, to].map(|p| camera.locate(p));
+        let ray = |t: f32| camera.ray(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+        assert!(studio.press(camera.eye(), ray(0.0)));
+        (1..=100).for_each(|i| studio.drag(camera.eye(), ray(i as f32 / 100.0)));
+        studio.release().unwrap();
+    }
+
+    fn assert_scars_even(studio: &Studio) {
+        let points = studio.scars().points();
+        assert!(!points.is_empty());
+        for point in points {
+            let gaps = points
+                .iter()
+                .map(|other| other.position.distance(mirrored(point.position)));
+            let gap = gaps.fold(f32::INFINITY, f32::min);
+            assert!(gap < 1.5e-3, "{gap}");
+        }
+    }
+
+    #[test]
+    fn scars_and_muscles_come_in_pairs() {
+        let (mut studio, camera, path) = ball("mirror-scars");
+        grow_arm(&mut studio, &camera);
+        let [a, b] = ["limb_right.1", "limb_right.2"].map(|name| at(&studio, name));
+        scar(&mut studio, &camera, Vec3::X * 0.08, a.lerp(b, 0.7));
+        assert_scars_even(&studio);
+        arm_muscle(&mut studio, &camera);
+        assert_even(&studio);
+        assert_scars_even(&studio);
+        // They stay even on limbs that are raised.
+        haul(
+            &mut studio,
+            &camera,
+            "limb_right.2",
+            [-0.03, 0.15],
+            Tool::Pose,
+        );
+        assert_scars_even(&studio);
+        let again = reopened(&path);
+        assert_scars_even(&again);
+        assert_eq!(again.strokes.len(), 1);
+
+        // One down the middle is only there once.
+        let count = studio.scars().points().len();
+        scar(&mut studio, &camera, Vec3::Y * 0.08, Vec3::Y * -0.08);
+        assert_eq!(studio.strokes[1].len(), 1);
+        studio.undo().unwrap();
+        assert_eq!(studio.scars().points().len(), count);
+
+        // With the mirror off, one side heals.
+        let mut studio = again;
+        studio.set_mirror(false).unwrap();
+        let points = studio.scars().points();
+        let [x, y] = camera.locate(points[points.len() / 4].position);
+        let ray = camera.ray(x, y);
+        assert!(studio.erase(camera.eye(), ray).unwrap());
+        let left = studio.scars().points();
+        assert!(!left.is_empty() && left.iter().all(|point| point.position.x < 0.0));
+        studio.undo().unwrap();
+        studio.set_mirror(true).unwrap();
+        assert!(studio.erase(camera.eye(), ray).unwrap());
+        assert!(studio.scars().points().is_empty());
+        clean_up(path);
+    }
+
+    fn rib(studio: &mut Studio, camera: &OrbitCamera, y: f32) {
+        let place = |i: usize| {
+            let x = 0.03 + i as f32 * 0.0015;
+            camera.locate(Vec3::new(x, y - 0.2 * x, 0.12))
+        };
+        assert!(studio.plate_press(camera, place(0)));
+        (1..50).for_each(|i| studio.plate_drag(camera, place(i)));
+        studio.plate_release().unwrap();
+    }
+
+    fn assert_plates_even(studio: &Studio) {
+        for plate in studio.flesh().plates() {
+            let twin = studio.armature.twin(&plate.name).unwrap();
+            let twin = studio.flesh().plate(&twin).unwrap();
+            assert_eq!(plate.path.len(), twin.path.len());
+            for (a, b) in plate.path.iter().zip(&twin.path) {
+                let [a, b] = [plate.outside(*a), twin.outside(*b)];
+                assert!(mirrored(a).distance(b) < 1e-3, "{a} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn ribs_on_both_sides_breathe_together() {
+        let (mut studio, camera, path) = ball("mirror-ribs");
+        rib(&mut studio, &camera, 0.05);
+        rib(&mut studio, &camera, 0.0);
+        let names = |studio: &Studio| -> Vec<String> {
+            let plates = studio.armature.plates().iter();
+            plates.map(|plate| plate.name.to_string()).collect()
+        };
+        assert_eq!(
+            names(&studio),
+            ["rod1_right", "rod1_left", "rod2_right", "rod2_left"]
+        );
+        assert_plates_even(&studio);
+
+        // Push one under and both go, and the skin comes up over both.
+        let on_it =
+            |studio: &Studio, name: &str| camera.locate(studio.flesh().plate(name).unwrap().origin);
+        for name in ["rod1_left", "rod2_right"] {
+            let [x, y] = on_it(&studio, name);
+            assert!(studio.plate_press(&camera, [x, y]));
+            studio.plate_drag(&camera, [x, y - 0.15]);
+            studio.plate_release().unwrap();
+        }
+        assert!(
+            studio
+                .armature
+                .plates()
+                .iter()
+                .all(|plate| plate.depth < 0.0)
+        );
+        assert_plates_even(&studio);
+        assert_even(&studio);
+
+        // One pull of a string from a heart across the right side does all four.
+        let heart = studio.beats()[0].at;
+        assert!(studio.string_press(&camera, heart, REACH));
+        for name in ["rod1_right", "rod2_right"] {
+            studio.string_drag(&camera, on_it(&studio, name));
+        }
+        let end = on_it(&studio, "rod2_right");
+        studio.string_release(&camera, end, REACH).unwrap();
+        let ties = studio.armature.ties();
+        assert_eq!(ties.len(), 1);
+        assert_eq!(ties[0].to.len(), 4);
+        studio.rest_beats();
+        let rest = studio.flesh().bounding_sphere();
+        for seconds in [0.4, 1.0, 1.7] {
+            studio.play(0.0, seconds);
+            assert_plates_even(&studio);
+            assert_even(&studio);
+        }
+        studio.stop_playing();
+        assert_eq!(studio.flesh().bounding_sphere(), rest);
+
+        assert!(studio.plate_delete("rod1_left").unwrap());
+        assert_eq!(names(&studio), ["rod2_right", "rod2_left"]);
+        assert_eq!(names(&reopened(&path)), names(&studio));
+        studio.undo().unwrap();
+        assert_eq!(studio.armature.ties()[0].to.len(), 4);
+        clean_up(path);
+    }
+
+    #[test]
+    fn strings_from_arms_come_in_pairs() {
+        let (mut studio, camera, path) = ball("mirror-strings");
+        grow_arm(&mut studio, &camera);
+        let place = |i: usize| {
+            let (sin, cos) = (i as f32 * 0.063).sin_cos();
+            camera.locate(Vec3::new(0.05 + 0.02 * cos, 0.03 * sin - 0.07, 0.11))
+        };
+        assert!(studio.plate_press(&camera, place(0)));
+        (1..100).for_each(|i| studio.plate_drag(&camera, place(i)));
+        studio.plate_release().unwrap();
+        assert_plates_even(&studio);
+
+        let blade =
+            |studio: &Studio| camera.locate(studio.flesh().plate("plate1_right").unwrap().origin);
+        let elbow = camera.locate(at(&studio, "limb_right.1"));
+        assert!(studio.string_press(&camera, elbow, REACH));
+        studio.string_drag(&camera, blade(&studio));
+        let end = blade(&studio);
+        studio.string_release(&camera, end, REACH).unwrap();
+        let ends = |studio: &Studio| -> Vec<(String, String)> {
+            let ties = studio.armature.ties().iter();
+            ties.map(|tie| (tie.from.to_string(), tie.to.join(" ")))
+                .collect()
+        };
+        let pairs = [
+            ("limb_right.1", "plate1_right"),
+            ("limb_left.1", "plate1_left"),
+        ];
+        assert_eq!(
+            ends(&studio),
+            pairs.map(|(from, to)| (from.to_owned(), to.to_owned()))
+        );
+
+        haul(
+            &mut studio,
+            &camera,
+            "limb_right.2",
+            [-0.04, 0.16],
+            Tool::Pose,
+        );
+        assert_plates_even(&studio);
+        // Show one where it belongs, and the other learns it too.
+        let from = blade(&studio);
+        assert!(studio.can_teach("plate1_right"));
+        assert!(studio.string_press(&camera, from, REACH));
+        let to = [from[0] + 0.01, from[1] + 0.02];
+        studio.string_drag(&camera, to);
+        studio.string_release(&camera, to, REACH).unwrap();
+        assert!(
+            studio
+                .armature
+                .ties()
+                .iter()
+                .all(|tie| tie.lesson.is_some())
+        );
+        assert_plates_even(&studio);
+        assert_plates_even(&reopened(&path));
+        assert!(studio.string_delete("string1_left").unwrap());
+        assert!(studio.armature.ties().is_empty());
+        clean_up(path);
+    }
+}
