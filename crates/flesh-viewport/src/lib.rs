@@ -9,6 +9,7 @@ mod demo;
 mod fat;
 mod muscles;
 mod renderer;
+mod shape;
 mod snapshot;
 mod studio;
 mod tools;

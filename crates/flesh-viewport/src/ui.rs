@@ -9,6 +9,7 @@ use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Id,
     Layout, Margin, Order, Pos2, RichText, Sense, Slider, Stroke, Ui, Vec2, pos2, vec2,
 };
+use flesh_creature::Clay;
 use flesh_viewport::{Dial, Grip, Icon, Studio, Tool};
 
 use crate::shelf;
@@ -113,6 +114,8 @@ pub struct Desk<'a> {
     /// Whether what is selected could be on the other side too, but is not.
     pub can_copy: bool,
     pub limb_follows: bool,
+    /// Whether the selected joint takes its whole limb over the body.
+    pub starts_limb: bool,
     pub brush: f32,
     pub dials: Vec<Dial>,
     pub sliders: Vec<Dial>,
@@ -161,7 +164,7 @@ pub enum Action {
     /// Lists the creatures to choose from.
     Choose,
     GoBack,
-    New,
+    New(Clay),
     Demo,
     Open(PathBuf),
     Browse,
@@ -627,7 +630,7 @@ fn tool_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         .anchor(Align2::LEFT_CENTER, vec2(GAP, 0.0))
         .show(context, |ui| {
             panel().show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.spacing_mut().item_spacing.y = 2.0;
                 for tool in Tool::ALL {
                     let card = tool.card();
                     let button = tool_button(ui, card.label, &card.icon, tool == desk.tool);
@@ -675,7 +678,7 @@ fn mirror_switch(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
 }
 
 fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 54.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 46.0), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::RadioButton, true, is_picked, label)
     });
@@ -691,7 +694,7 @@ fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::
     } else {
         DIM
     };
-    let corner = rect.center_top() + vec2(-12.0, 6.0);
+    let corner = rect.center_top() + vec2(-12.0, 4.0);
     let place = |at: &[f32; 2]| corner + Vec2::from(*at);
     for line in icon.lines {
         let points = line.iter().map(place).collect();
@@ -701,7 +704,7 @@ fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::
         painter.circle_filled(place(dot), 2.8, color);
     }
     painter.text(
-        rect.center_bottom() - vec2(0.0, 4.0),
+        rect.center_bottom() - vec2(0.0, 3.0),
         Align2::CENTER_BOTTOM,
         label,
         FontId::proportional(13.0),
@@ -821,6 +824,10 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 }
             }
             copy_button(ui, desk, actions);
+            if desk.starts_limb {
+                let hint = "Drag it and the whole limb slides over the body.";
+                ui.label(RichText::new(hint).color(DIM));
+            }
             if desk.tool == Tool::Stretch {
                 let mut follows = desk.limb_follows;
                 let more = "Whether the limb beyond a joint comes along, or stays where it is";
@@ -832,6 +839,10 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     actions.push(Action::LimbFollows(follows));
                 }
             }
+        }
+        Tool::Shape => {
+            let hint = "Only the place you pull changes. Try a broad chest and a narrow waist.";
+            ui.label(RichText::new(hint).color(DIM));
         }
         Tool::Muscle => {
             let hint = "A click puts on a muscle of a middling size.";
@@ -1057,7 +1068,10 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
             ui.add_sized([ui.available_width(), 44.0], button).clicked()
         };
         if wide(ui, RichText::new("New monster").size(18.0), OXBLOOD) {
-            actions.push(Action::New);
+            actions.push(Action::New(Clay::Torso));
+        }
+        if wide(ui, RichText::new("Start from a ball of clay"), RAISED) {
+            actions.push(Action::New(Clay::Ball));
         }
         if !choices.is_empty() {
             ui.add_space(6.0);
