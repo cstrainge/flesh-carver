@@ -63,6 +63,7 @@ impl Tool {
     /// In the order of the bar.
     pub const ALL: [Self; 14] = [
         Self::Select,
+        Self::Sculpt,
         Self::Pose,
         Self::Stretch,
         Self::Shape,
@@ -75,7 +76,6 @@ impl Tool {
         Self::Scar,
         Self::Cut,
         Self::Fuse,
-        Self::Sculpt,
     ];
 
     /// The key that picks it.
@@ -312,8 +312,8 @@ impl Tool {
             },
             Self::Sculpt => Card {
                 label: "Sculpt",
-                hint: "Drag over the skin to work it like clay. Hold Shift to smooth, or Alt \
-                       to dig in instead of building up.",
+                hint: "Drag on the creature to add clay right there. Hold Alt to dig in instead, \
+                       or Shift to smooth. Pick another brush below.",
                 icon: Icon {
                     lines: &[
                         &[[20.0, 3.0], [11.0, 12.0]],
