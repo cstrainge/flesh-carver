@@ -206,6 +206,16 @@ The specification's example leaves these open:
 9. `front` is the way that the front of the limb faces, and so which way it is wide when
    `aspect` is not 1. Without it that is `(0, 0, 1)`, straight ahead. The viewport writes
    it when a limb slides to another side of the body.
+10. `turns` is how each point turns: `[free, lock, hinge(0, 0, 140deg), cone(60deg)]`. One
+    goes for all, and points past the end of the list are free.
+    - `hinge(way, open, closed)` bends one way. `open` is 0 or less and `closed` 0 or more,
+      counted from rest. `hinge(way, open, closed, give, twist)` also gives that far to
+      either side, and turns that far about itself.
+    - `cone(width)` swings that far from rest. `cone(width, way, lean)` leans the middle of
+      the cone, and a fourth number limits the twist.
+    - A `way` is an angle around the limb beyond the point, from its front.
+    - Rest is always within the limits. On a `spline`, the curve after a point that is
+      limited or locked is stiff.
 
 ## Muscles between bones
 

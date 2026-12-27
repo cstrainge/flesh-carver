@@ -9,8 +9,8 @@ use crate::Handle;
 use crate::library::creatures;
 
 /// Properties with one number for each point, if the list is that long.
-const PER_POINT: [&str; 7] = [
-    "points", "radius", "aspect", "pinch", "flatten", "tone", "fat",
+const PER_POINT: [&str; 8] = [
+    "points", "radius", "aspect", "pinch", "flatten", "tone", "fat", "turns",
 ];
 /// How far anything else may move, in meters.
 const SLACK: f32 = 1e-3;
@@ -314,6 +314,10 @@ fn renumber_limb(
             _ if property == "points" => return None,
             _ => continue,
         };
+        if property == "turns" {
+            // This one is not spread. What is missing is free.
+            items.resize(own.len(), "free".into());
+        }
         if items.len() != own.len() {
             // It is spread along the limb, however many points that has.
             continue;
@@ -327,6 +331,7 @@ fn renumber_limb(
                 let item = match property {
                     "points" => tuple(position),
                     "radius" => Num::from(rounded(radius)).to_string(),
+                    "turns" => "free".to_owned(),
                     _ => match (between(new - 1), between(new)) {
                         (Some(a), Some(b)) => {
                             Num::from(rounded((0.5 * (a + b)) as f32)).to_string()

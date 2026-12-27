@@ -12,7 +12,8 @@ use egui::CursorIcon;
 use flesh_creature::{Clay, SaveError};
 use flesh_kernel::{Follow, Meeting, Vec3};
 use flesh_viewport::{
-    Dial, Feature, Frame, Grip, HungString, Markers, OrbitCamera, Part, Strung, Studio, Tied, Tool,
+    Dial, Feature, Frame, Grip, HungString, Markers, OrbitCamera, Part, Room, Strung, Studio, Tied,
+    Tool, TurnGrip,
 };
 use winit::{
     application::ApplicationHandler,
@@ -24,6 +25,7 @@ use winit::{
 };
 
 use crate::{
+    limits::Limits,
     screen::Screen,
     shelf::{self, Creature},
     ui::{self, Action, Desk, Look, Saved},
@@ -44,6 +46,8 @@ const PLAY_SECONDS: f32 = 4.0;
 const LONGEST_FRAME: f32 = 0.1;
 
 const FAN_STAYS: &str = "Something else in the creature's file keeps this from changing.";
+
+const TURNING_STAYS: &str = "Something else in the creature's file sets how this turns.";
 
 /// How long a message stays.
 const MESSAGE_SECONDS: u64 = 6;
@@ -113,6 +117,7 @@ pub fn run(
         clicked: None,
         splits: None,
         grip: None,
+        limit: None,
         hovered: None,
         doomed: Vec::new(),
         pointer: CursorIcon::Default,
@@ -178,6 +183,8 @@ enum Drag {
     Part,
     /// Several of them.
     Group,
+    /// How far a joint turns, or which way.
+    Limit,
     /// A row of copies.
     Row,
     /// A box around what to select.
@@ -273,6 +280,8 @@ struct App {
     splits: Option<usize>,
     /// The part of the gizmo in hand, or the one a click would grab.
     grip: Option<Grip>,
+    /// The mark on a joint's limits in hand, or the one a click would grab.
+    limit: Option<TurnGrip>,
     /// The joint in hand, or the one a click would grab.
     hovered: Option<usize>,
     /// What a click would cut off.
@@ -369,6 +378,7 @@ impl App {
             Some((_, Drag::Face)) => self.pull_face(),
             Some((_, Drag::Part)) => self.pull_part(),
             Some((_, Drag::Group)) => self.pull_group(),
+            Some((_, Drag::Limit)) => self.pull_limit(),
             Some((_, Drag::Row)) => self.pull_row(),
             Some((_, Drag::Sculpt)) => self.pull_lump(),
             Some(_) => {}
@@ -580,6 +590,25 @@ impl App {
                 .map(|ends| ends.each_ref().map(pixels)),
             frame: matches!(self.drag, Some((_, Drag::Box)))
                 .then(|| [self.grabbed_at, self.cursor].map(corner)),
+            limits: self.limits_on(on_window),
+            locks: match self.tool {
+                Tool::Select | Tool::Pose | Tool::Stretch if self.show_bones => {
+                    self.studio.locks().iter().map(pixels).collect()
+                }
+                _ => Vec::new(),
+            },
+            turning: self.turned().map(|joint| self.studio.turning_kind(joint)),
+            rooms: [Room::Twist, Room::Aside]
+                .into_iter()
+                .filter_map(|room| Some((room, self.studio.room(self.turned()?, room)?)))
+                .collect(),
+            can_share_turning: self
+                .turned()
+                .is_some_and(|joint| self.studio.can_share_turning(joint)),
+            is_group_locked: match self.tool {
+                Tool::Select => self.studio.is_group_locked(),
+                _ => None,
+            },
             hearts: beats.collect(),
             dots,
             gizmo,
@@ -710,6 +739,37 @@ impl App {
                         self.say("Something else in the creature's file sets this tone.");
                     }
                     self.tuning = Some(Tuning::Joint);
+                }
+            }
+            Action::Turning(kind) => {
+                self.stop_playing();
+                if let Some(joint) = self.turned()
+                    && !self.studio.set_turning_kind(joint, kind)
+                {
+                    self.say(TURNING_STAYS);
+                }
+            }
+            Action::Room(room, angle) => {
+                self.stop_playing();
+                if let Some(joint) = self.turned() {
+                    if !self.studio.set_room(joint, room, angle) {
+                        self.say(TURNING_STAYS);
+                    }
+                    self.tuning = Some(Tuning::Joint);
+                }
+            }
+            Action::ShareTurning => {
+                self.stop_playing();
+                if let Some(joint) = self.turned()
+                    && !self.studio.share_turning(joint)
+                {
+                    self.say(TURNING_STAYS);
+                }
+            }
+            Action::LockGroup(locks) => {
+                self.stop_playing();
+                if !self.studio.lock_group(locks) {
+                    self.say(TURNING_STAYS);
                 }
             }
             Action::Fat(fat) => {
@@ -1029,6 +1089,44 @@ impl App {
         self.studio.handle_named(self.selected.as_ref()?)
     }
 
+    /// The joint whose limits can be set.
+    fn turned(&self) -> Option<usize> {
+        match self.tool {
+            Tool::Pose => self.studio.turning_handle(self.limb()?),
+            Tool::Select | Tool::Stretch => self.limb().filter(|joint| self.studio.turns(*joint)),
+            _ => None,
+        }
+    }
+
+    /// The dial for the limits of the joint in hand.
+    fn limits_on(&self, on_window: impl Fn([f32; 2]) -> [f32; 2]) -> Option<Limits> {
+        if self.tool != Tool::Pose || self.playing.is_some() || !self.show_bones {
+            return None;
+        }
+        let dial = self.studio.turn_dial(self.turned()?, &self.camera)?;
+        let line = |line: Vec<[f32; 2]>| line.into_iter().map(&on_window).collect();
+        let grips = dial.grips.into_iter();
+        Some(Limits {
+            middle: on_window(dial.middle),
+            is_cone: dial.is_cone,
+            edge: line(dial.edge),
+            needle: on_window(dial.needle),
+            ring: line(dial.ring),
+            twist: line(dial.twist),
+            grips: grips.map(|(grip, at)| (grip, on_window(at))).collect(),
+            hot: self.limit,
+        })
+    }
+
+    fn limit_under_cursor(&self) -> Option<TurnGrip> {
+        if self.tool != Tool::Pose || !self.show_bones {
+            return None;
+        }
+        let (at, reach) = self.touch()?;
+        self.studio
+            .turn_grip_near(self.turned()?, &self.camera, at, reach)
+    }
+
     fn loose_dial(&self, limb: usize) -> Dial {
         Dial {
             label: "Loose limb".to_owned(),
@@ -1213,6 +1311,7 @@ impl App {
     fn point(&mut self) {
         self.hovered = None;
         self.grip = None;
+        self.limit = None;
         self.splits = None;
         self.doomed.clear();
         self.pointer = CursorIcon::Grab;
@@ -1285,6 +1384,11 @@ impl App {
         {
             self.doomed = self.studio.web_edge(&web);
             self.pointer = CursorIcon::Crosshair;
+            return;
+        }
+        self.limit = self.limit_under_cursor();
+        if self.limit.is_some() {
+            self.pointer = CursorIcon::Move;
             return;
         }
         self.splits = self.split_under_cursor();
@@ -1535,8 +1639,19 @@ impl App {
                 None
             }
             Tool::Pose | Tool::Stretch | Tool::Grow => {
+                if let Some(limit) = self.limit_under_cursor()
+                    && let (Some(joint), Some((at, reach))) = (self.turned(), self.touch())
+                    && self.studio.turn_press(joint, &self.camera, at, reach)
+                {
+                    self.limit = Some(limit);
+                    self.grabbed_at = self.cursor;
+                    return Some(Drag::Limit);
+                }
                 let handle = self.joint_under_cursor();
                 if let Some(handle) = handle {
+                    if self.tool == Tool::Pose && self.studio.is_stuck(handle) {
+                        self.say("Everything from here to the middle of the body is locked.");
+                    }
                     self.studio.grab(handle, &self.camera, ray, self.tool);
                 } else if self.tool == Tool::Pose && self.studio.face_press(&self.camera, ray) {
                     self.select(None);
@@ -1953,6 +2068,19 @@ impl App {
         }
     }
 
+    /// Brings the mark on a joint's limits to the cursor.
+    fn pull_limit(&mut self) {
+        if self.cursor == self.grabbed_at {
+            return;
+        }
+        if let Some((at, _)) = self.touch() {
+            if !self.studio.turn_drag(&self.camera, at) {
+                self.say(TURNING_STAYS);
+            }
+            self.changed = true;
+        }
+    }
+
     /// Brings the joint in hand to the cursor.
     fn pull(&mut self) {
         if self.is_still() {
@@ -2089,6 +2217,7 @@ impl App {
             | Drag::Jaw
             | Drag::Face
             | Drag::Part
+            | Drag::Limit
             | Drag::Group
             | Drag::Row
             | Drag::Box
@@ -2235,6 +2364,10 @@ impl App {
                 if !self.studio.joint_grip_release() && !self.studio.limb_release() {
                     self.studio.select_release();
                 }
+            }
+            Some((_, Drag::Limit)) => {
+                self.pull_limit();
+                self.studio.turn_release();
             }
             Some((_, Drag::Group)) => {
                 self.pull_group();

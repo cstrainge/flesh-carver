@@ -698,8 +698,8 @@ mod tests {
 
     #[test]
     fn clay_goes_along_with_the_flesh() {
-        let (armature, joints) = clawed_arm();
-        let mut studio = Studio::new(armature, joints);
+        let armature = clawed_arm();
+        let mut studio = Studio::new(armature);
         let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         (camera.yaw, camera.pitch) = (0.0, 0.0);
         let part = |studio: &Studio, name: &str| studio.flesh().part(name).unwrap().posed;
