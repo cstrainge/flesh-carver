@@ -155,8 +155,8 @@ mod tests {
 
     #[test]
     fn every_arrow_moves_a_joint_one_way() {
-        let (arm, joints) = clawed_arm();
-        let mut studio = Studio::new(arm, joints);
+        let arm = clawed_arm();
+        let mut studio = Studio::new(arm);
         let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         camera.distance *= 0.6;
         let joint = studio.armature.find("index.tip").unwrap();

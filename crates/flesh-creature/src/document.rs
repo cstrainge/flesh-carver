@@ -3,8 +3,8 @@ use crate::carving::CarveFile;
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
 use flesh_kernel::{
-    Armature, Beat, Bulge, Field, HeadMap, Hook, Mouth, Plate, Root, Side, Strap, Tie, Vec3,
-    twin_name,
+    Armature, Beat, Bulge, Field, HeadMap, Hook, Mouth, Plate, Root, Side, Strap, Tie, Turning,
+    Vec3, twin_name,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
@@ -622,6 +622,32 @@ impl Document {
         changed
     }
 
+    /// Locks a joint, limits it or lets it go. See
+    /// [`Joint::turning`](flesh_kernel::Joint::turning). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_turning(&mut self, joint: &str, turning: Turning) -> bool {
+        let drag = self.start(&format!("turning {joint}"));
+        self.set_tree(drag.before.clone());
+        let tree = drag.points.iter().find(|h| h.joint == joint);
+        let tree = tree.and_then(|target| {
+            let limb = drag.points.iter().filter(|h| h.spline == target.spline);
+            let mut turns: Vec<_> = limb.map(|h| h.turning).collect();
+            *turns.get_mut(target.index)? = turning;
+            self.with_line(&drag, target, "turns", turns_text(turns))
+        });
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| turning_text(now.turning) == turning_text(turning))
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
     /// Makes the flesh that folds at a point softer or firmer. See
     /// [`Joint::tone`](flesh_kernel::Joint::tone). Call this for every move of the
     /// slider, as with [`drag`](Self::drag).
@@ -859,6 +885,13 @@ impl Document {
                 Edit::replace(radius.value()?, format!("[{}]", all.join(", ")))?
             }
         });
+        // The new end is free, and lists that are too short leave the rest free as well.
+        if let Some(line) = last_line(block, "turns")
+            && let Some(Expr::List(items)) = line.value()?.expr()
+            && items.len() == count
+        {
+            edits.push(append(line, count, "free")?);
+        }
         for shape in ["aspect", "pinch", "flatten", "tone", "fat", "loose"] {
             if let Some(line) = last_line(block, shape)
                 && let Some(Expr::List(items)) = line.value()?.expr()
@@ -1015,6 +1048,7 @@ impl Document {
                 let target = line.target().map(|t| t.text());
                 let per_point = [
                     "points", "radius", "aspect", "pinch", "flatten", "tone", "fat", "loose",
+                    "turns",
                 ];
                 if target.as_deref().is_some_and(|t| per_point.contains(&t))
                     && let Some(Expr::List(items)) = line.value()?.expr()
@@ -1902,4 +1936,48 @@ fn offset_line<const N: usize>(block: Node<'_>, property: &str, by: &[[f64; N]])
     };
     let items: Vec<_> = by.iter().map(item).collect();
     Edit::add_line(block, &format!("{property} += [{}]", items.join(", ")))
+}
+
+/// How all joints of a limb turn, as it is written down.
+fn turns_text(turns: impl IntoIterator<Item = Turning>) -> String {
+    let turns: Vec<_> = turns.into_iter().map(turning_text).collect();
+    format!("[{}]", turns.join(", "))
+}
+
+/// The same for one joint.
+fn turning_text(turning: Turning) -> String {
+    let degrees = |angle: f32| {
+        let angle = (f64::from(angle).to_degrees() * 10.0).round() / 10.0;
+        match angle {
+            0.0 => "0".to_owned(),
+            _ => format!("{}deg", Num::from(angle)),
+        }
+    };
+    let call = |name: &str, angles: &[f32]| {
+        let angles: Vec<_> = angles.iter().map(|angle| degrees(*angle)).collect();
+        format!("{name}({})", angles.join(", "))
+    };
+    match turning {
+        Turning::Free => "free".to_owned(),
+        Turning::Locked => "lock".to_owned(),
+        Turning::Hinge {
+            way,
+            range: [open, closed],
+            give,
+            twist,
+        } => match (give, twist) {
+            (0.0, 0.0) => call("hinge", &[way, open, closed]),
+            _ => call("hinge", &[way, open, closed, give, twist]),
+        },
+        Turning::Cone {
+            width,
+            way,
+            lean,
+            twist,
+        } => match (twist < Turning::FARTHEST, lean) {
+            (true, _) => call("cone", &[width, way, lean, twist]),
+            (false, 0.0) => call("cone", &[width]),
+            (false, _) => call("cone", &[width, way, lean]),
+        },
+    }
 }

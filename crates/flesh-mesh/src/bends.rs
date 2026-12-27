@@ -7,6 +7,10 @@ use crate::{Joint, Kind, Piece, Shape, Surface};
 const BENT: f32 = std::f32::consts::FRAC_PI_2;
 /// Two bones come no closer to each other than this.
 const CLOSEST: f32 = 0.45;
+/// Turns that are asked for but less than this are left out, and so are those that the
+/// joint does not make in the end.
+const LEAST: f32 = 0.3;
+const STILL: f32 = 0.05;
 /// A joint that is straighter than this at rest bends to its front and its back.
 const STRAIGHT: f32 = 0.2;
 /// Shapes that move nothing further than this are left out, relative to the thickness of
@@ -50,17 +54,23 @@ pub(crate) fn bends(
 ) -> Vec<Bend> {
     let skin = &pieces[0].versions;
     let near: Vec<_> = skin.iter().map(|shape| shape.mesh.neighbors()).collect();
-    let folding = ids.iter().filter(|(id, _)| armature.folds(*id));
+    // What is locked never needs a shape.
+    let folding = ids
+        .iter()
+        .filter(|(id, _)| armature.folds(*id) && !armature.is_locked(*id));
     let turns = folding.flat_map(|(id, joint)| {
-        let turns = turns(joints, *joint);
+        let turns = turns(armature, *id, joints, *joint);
         turns.map(|(name, turn)| (*id, *joint, name, turn))
     });
     let turns: Vec<_> = turns.collect();
     let bends = turns.into_par_iter().filter_map(|(id, joint, name, turn)| {
         let mut pose = Pose::default();
         pose.bend(id, turn);
-        // Firm flesh may stop it short.
+        // Its limits and firm flesh may stop it short.
         let turn = armature.settled(&pose).rotation(id);
+        if turn.angle_between(Quat::IDENTITY) < STILL {
+            return None;
+        }
         let posed = armature.compile_posed(&pose).ok()?;
         let bent = Bent {
             rest: Surface::skin(rest),
@@ -102,7 +112,12 @@ fn is_beyond(joints: &[Joint], mut joint: usize, from: usize) -> bool {
 }
 
 /// The ways a joint bends: closing further, or to its front, and the other way.
-fn turns(joints: &[Joint], joint: usize) -> impl Iterator<Item = (&'static str, Quat)> {
+fn turns(
+    armature: &Armature,
+    id: JointId,
+    joints: &[Joint],
+    joint: usize,
+) -> impl Iterator<Item = (&'static str, Quat)> {
     let here = &joints[joint];
     let back = here
         .parent
@@ -115,14 +130,20 @@ fn turns(joints: &[Joint], joint: usize) -> impl Iterator<Item = (&'static str, 
         true => here.turn * Vec3::X,
         false => out.cross(back).normalize_or(here.turn * Vec3::X),
     };
-    let ways = [
-        ("bend", BENT.min(open - CLOSEST)),
-        (
-            "back",
-            -BENT.min(2.0 * std::f32::consts::PI - open - CLOSEST),
-        ),
+    let farthest = [
+        BENT.min(open - CLOSEST),
+        -BENT.min(2.0 * std::f32::consts::PI - open - CLOSEST),
     ];
-    let ways = ways.into_iter().filter(|(_, angle)| angle.abs() > 0.3);
+    let (axis, [close, back]) = match armature.hinge(id) {
+        // It only goes its own way.
+        Some(hinge) => {
+            let [opened, closed] = hinge.range;
+            (hinge.axis, [closed.min(BENT), opened.max(-BENT)])
+        }
+        None => (axis, farthest),
+    };
+    let ways = [("bend", close), ("back", back)];
+    let ways = ways.into_iter().filter(|(_, angle)| angle.abs() > LEAST);
     ways.map(move |(name, angle)| (name, Quat::from_axis_angle(axis, angle)))
 }
 
@@ -277,12 +298,15 @@ pub(crate) fn plate_shares(
         if !armature.folds(*id) {
             return None;
         }
-        let (_, turn) = turns(joints, joint).next()?;
+        let (_, turn) = turns(armature, *id, joints, joint).next()?;
         let mut pose = Pose::default();
         pose.bend(*id, turn);
         let turn = armature.settled(&pose).rotation(*id);
         let posed = turn_of(&armature.compile_posed(&pose).ok()?)?;
         let axis = turn.to_scaled_axis();
+        if axis.length() < STILL {
+            return None;
+        }
         let own = (posed * rest?.inverse()).to_scaled_axis();
         Some((own.dot(axis) / axis.length_squared().max(1e-9)).clamp(0.0, 1.0))
     };

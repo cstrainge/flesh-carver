@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use flesh_creature::{LimbCopy, New, Slide, Twin};
-use flesh_kernel::{Field, Joints, Pattern, Plate, Pose, Scar, Side, Spacing, Vec3};
+use flesh_kernel::{Field, Pattern, Plate, Pose, Scar, Side, Spacing, Vec3};
 
 use super::{
     Body, Dial, Studio,
@@ -250,11 +250,7 @@ impl Studio {
         if let Some(built) = built.filter(|_| parts.is_some()) {
             let points = own_points(&built);
             if let Some(armature) = built.armature {
-                self.set_body(Body {
-                    armature,
-                    points,
-                    joints: Joints::default(),
-                });
+                self.set_body(Body { armature, points });
             }
         }
         self.pose = row.pose.carried(&row.before.armature, &self.armature);

@@ -23,9 +23,9 @@ pub struct Creature {
 
 impl Creature {
     pub fn demo() -> Self {
-        let (arm, joints) = clawed_arm();
+        let arm = clawed_arm();
         Self {
-            studio: Studio::new(arm, joints),
+            studio: Studio::new(arm),
             path: None,
             is_new: false,
             notices: Vec::new(),

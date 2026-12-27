@@ -447,7 +447,6 @@ mod tests {
 
     use super::*;
     use crate::clawed_arm;
-    use flesh_kernel::Joints;
     use std::path::Path;
 
     fn camera(studio: &Studio) -> OrbitCamera {
@@ -468,8 +467,8 @@ mod tests {
 
     #[test]
     fn it_shows_what_letting_go_would_make() {
-        let (arm, joints) = clawed_arm();
-        let mut studio = Studio::new(arm, joints);
+        let arm = clawed_arm();
+        let mut studio = Studio::new(arm);
         let camera = camera(&studio);
         let eye = studio.flesh().bounding_sphere().0;
         let [x, y] = camera.locate(eye);
@@ -511,8 +510,8 @@ mod tests {
     }
 
     fn demo() -> (Studio, [f32; 2]) {
-        let (arm, joints) = clawed_arm();
-        let studio = Studio::new(arm, joints);
+        let arm = clawed_arm();
+        let studio = Studio::new(arm);
         let shoulder = camera(&studio).locate(Vec3::new(-0.36, 0.14, -0.03));
         (studio, shoulder)
     }
@@ -671,8 +670,8 @@ mod tests {
 
     #[test]
     fn joints_without_a_file_keep_their_plates() {
-        let (arm, _) = clawed_arm();
-        let mut studio = Studio::new(arm, Joints::default());
+        let arm = clawed_arm();
+        let mut studio = Studio::new(arm);
         let at = camera(&studio).locate(Vec3::new(-0.36, 0.14, -0.03));
         oval(&mut studio, at, [0.03, 0.03]);
         let joint = studio.armature.find("index.tip").unwrap();

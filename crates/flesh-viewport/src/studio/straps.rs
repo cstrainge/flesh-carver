@@ -729,8 +729,8 @@ mod tests {
 
     #[test]
     fn a_click_or_a_miss_strings_nothing() {
-        let (arm, joints) = clawed_arm();
-        let mut studio = Studio::new(arm, joints);
+        let arm = clawed_arm();
+        let mut studio = Studio::new(arm);
         let elbow = studio.handle_named("elbow").unwrap();
         let elbow = studio.handles()[elbow].position;
         assert_eq!(drag(&mut studio, elbow, elbow), Some(Strung::TooShort));

@@ -1116,8 +1116,8 @@ mod tests {
 
     #[test]
     fn strings_to_nowhere_and_between_joints_leave_nothing() {
-        let (arm, joints) = clawed_arm();
-        let mut studio = Studio::new(arm, joints);
+        let arm = clawed_arm();
+        let mut studio = Studio::new(arm);
         let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         let at = |studio: &Studio, i: usize| camera.locate(studio.handles()[i].position);
         let (a, b) = (at(&studio, 1), at(&studio, 3));

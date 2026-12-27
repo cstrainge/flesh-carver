@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use flesh_creature::{Document, Fan, FanNames, FanSide, FanSkin, Ray};
 use flesh_kernel::{
-    Armature, Bone, Field, Head, HeadMap, Hook, Joint, Joints, Pose, Quat, Side, Vec3, Web,
-    WebPanel, mirrored, mirrored_turn, twin_name,
+    Armature, Bone, Field, Head, HeadMap, Hook, Joint, Pose, Quat, Side, Vec3, Web, WebPanel,
+    mirrored, mirrored_turn, twin_name,
 };
 
 use super::{Body, Change, Studio, own_points};
@@ -1316,7 +1316,6 @@ fn write(
     let body = Body {
         points: own_points(&built),
         armature: built.armature?,
-        joints: Joints::default(),
     };
     Some((body, [names, twins]))
 }
@@ -1352,7 +1351,6 @@ impl Made {
         let bare = Body {
             armature: bare,
             points: Vec::new(),
-            joints: Joints::default(),
         };
         let old = [self.names.clone(), self.twins.clone()];
         let made = build(&bare, &flesh, &self.plan, self.halves, &old);
