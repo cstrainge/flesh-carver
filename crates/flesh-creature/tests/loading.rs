@@ -346,6 +346,47 @@ fn a_head_covers_the_end_of_a_limb() {
     let message = "`face` cannot find its parent `tail.points[1]`, so it is not drawn";
     assert_eq!(messages(&body), [message]);
     let body = creature("head face {\n parent = snout.points[1]\n shape = 3\n }");
-    let message = "`face` needs `deer` for its `shape`, so it is not drawn";
+    let message = "`face` needs the name of a piece for its `shape`, so it is not drawn";
     assert_eq!(messages(&body), [message]);
+    let body = creature("head face {\n parent = snout.points[1]\n shape = unicorn\n }");
+    let message = "`face` needs the piece `unicorn`, so it is not drawn";
+    assert_eq!(messages(&body), [message]);
+}
+
+#[test]
+fn a_head_can_have_any_skin() {
+    let creature = |head: &str| {
+        let neck = stick("neck", "");
+        build(
+            &format!(
+                "creature a {{ anatomy {{ {neck}
+                head face {{ parent = neck.points[1]\n {head}\n }} }} }}"
+            ),
+            "a",
+        )
+    };
+    let skin = "skin = [[0.1, 0.1, 0.2, 0.1], [0.1, 0.1, 0.2, 0.1],
+        [0.1, 0.1, 0.2, 0.1], [0.1, 0.1, 0.2, 0.1], [0.1, 0.1, 0.2, 0.1]]";
+    let body = creature(&format!(
+        "{skin}\n ends = [0.2, 0.1]\n overhang = [0, 0.1]\n teeth_upper = [1, 3]
+        mouth_hinge = [0.1, 0.02]\n mouth_lips = [0, 0.01, 0.02, 0.01]"
+    ));
+    assert_eq!(messages(&body), [""; 0]);
+    let armature = body.armature.unwrap();
+    let head = &armature.heads()[0];
+    assert_eq!([head.map.radii().len(), head.map.spokes()], [20, 4]);
+    assert_eq!(head.map.ends(), [0.2, 0.1]);
+    assert_eq!(head.overhang, [0.0, 0.1]);
+    let mouth = head.mouth.unwrap();
+    assert_eq!(mouth.hinge.to_array(), [0.1, 0.02]);
+    assert_eq!([mouth.bends as f32, mouth.lips[2]], [4.0, 0.02]);
+    // The last number goes for the rest of the teeth.
+    assert_eq!(mouth.longer[0][..3], [1.0, 3.0, 3.0]);
+    assert_eq!(mouth.longer[1][5], 1.0);
+
+    for odd in ["[[1, 2], [1, 2]]", "[1, 2, 3]", "[[1, 1, 1, 1], [1]]", "[]"] {
+        let body = creature(&format!("skin = {odd}"));
+        let message = "`face` needs a `skin` of even rows of numbers above 0, so it is not drawn";
+        assert_eq!(messages(&body), [message]);
+    }
 }

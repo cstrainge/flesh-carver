@@ -13,6 +13,7 @@ use crate::{
     shape::{Molding, Pinch, reach},
 };
 
+mod covers;
 mod eyes;
 mod faces;
 mod fan;
@@ -193,6 +194,9 @@ pub struct Studio {
     /// The flesh in the hand, to make the creature bonier or plumper.
     pub(crate) kneading: Option<Kneading>,
     pub(crate) fattens_spot: bool,
+    /// Whether the Shape tool only changes the skin near the pointer, and how much of it.
+    pub(crate) shapes_spot: bool,
+    pub(crate) pinch_size: f32,
     /// The side of a body in the hand, to make it wider or deeper.
     pub(crate) molding: Option<Molding>,
     pub(crate) pinch: Option<Pinch>,
@@ -288,6 +292,8 @@ impl Studio {
             flexing: None,
             kneading: None,
             fattens_spot: false,
+            shapes_spot: false,
+            pinch_size: crate::shape::PINCH,
             molding: None,
             pinch: None,
             resting: None,

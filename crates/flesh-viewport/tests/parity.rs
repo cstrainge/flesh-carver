@@ -4,13 +4,30 @@ use std::sync::Arc;
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Head, HeadMap, Hook, Joint, Mouth, Part,
-    Plate, Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3, Web,
+    Plate, Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
     ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, head_buffer,
     web_buffer,
 };
 use wgpu::util::DeviceExt;
+
+/// The skin of the deer in `pieces`.
+fn deer_map() -> Arc<HeadMap> {
+    let file = include_str!("../../../pieces/deer.flesh");
+    let list = |name: &str| {
+        let from = file.find(&format!("{name} = [")).unwrap();
+        file[from..].split_once('[').unwrap().1
+    };
+    let numbers = |text: &str| -> Vec<f32> {
+        let numbers = text.split(|c: char| !(c.is_ascii_digit() || c == '.'));
+        numbers.filter_map(|number| number.parse().ok()).collect()
+    };
+    let rows = list("skin").split("ends").next().unwrap();
+    let spokes = numbers(rows.split(']').next().unwrap()).len();
+    let ends = numbers(list("ends").split(']').next().unwrap());
+    HeadMap::new(numbers(rows), spokes, [ends[0], ends[1]]).unwrap()
+}
 
 const PROBE_SHADER: &str = "
 @group(1) @binding(0) var<storage, read> points: array<vec4f>;
@@ -232,14 +249,20 @@ fn headed() -> Field {
     let roar = Mouth {
         open: 0.8,
         teeth: 11,
+        overbite: 1.0,
+        thick: 0.7,
         ..Mouth::default()
     };
+    let mut roar = roar.bent(0.3, 0.03, 0.06).bent(0.7, -0.02, 0.04);
+    roar.hinge = Vec2::new(0.05, 0.02);
+    roar.longer[0][4] = 2.5;
     for ((name, end), mouth) in ends.into_iter().zip([roar, grin]) {
         armature.grow(neck, name, end, Bone::default());
         armature.add_head(Head {
             name: format!("head on {name}").into(),
             home: name.into(),
-            map: HeadMap::deer(),
+            map: deer_map(),
+            overhang: Head::OVERHANG,
             up: Vec3::Y,
             softness: 0.12,
             mouth: Some(mouth),
@@ -281,7 +304,8 @@ fn chewing() -> Field {
     armature.add_head(Head {
         name: "head".into(),
         home: "nose".into(),
-        map: HeadMap::deer(),
+        map: deer_map(),
+        overhang: Head::OVERHANG,
         up: Vec3::Y,
         softness: 0.12,
         mouth: Some(Mouth {
