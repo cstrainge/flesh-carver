@@ -1,7 +1,8 @@
 # FleshCarver
 
-Parametric flesh CAD: a creature modeler where the armature is the rig, the
-surface is a signed distance field, and no vertices exist until export.
+An expressive creature design suite, for a deer as much as a demon. It is parametric
+flesh CAD: the armature is the rig, the surface is a signed distance field, and no
+vertices exist until export.
 
 ![A clawed arm of oxblood clay with its bone-white armature showing](docs/clawed-arm.png)
 
@@ -11,11 +12,11 @@ surface is a signed distance field, and no vertices exist until export.
 cargo run --release -p flesh-viewport
 ```
 
-Pick **New monster** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
+Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
 `.flesh` file on the window.
 
-![A monster with bone plates and unsaved changes, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
+![A creature with bone plates and unsaved changes, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
 
 Pick a tool from the bar, then drag on the creature. The same tools work on every
 creature, and any part of it will do: you do not have to hit a joint.
@@ -104,7 +105,7 @@ creature, and any part of it will do: you do not have to hit a joint.
 - **Scar** leaves an old scar where you drag. It knows which way the limb runs: a cut
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
-- **Sculpt** works the skin like clay. *Clay* builds it up, *Crease* cuts a sharp fold,
+- **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Crease* cuts a sharp fold,
   *Smooth* irons it out and *Move* pulls a whole lump along. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
   around a plate under the skin, like a kneecap. *Edge* finds the rim next to the
@@ -126,14 +127,14 @@ creature, and any part of it will do: you do not have to hit a joint.
 
 ![A plate pulled into a jagged shape by the dots on its edge, with the gizmo around it](docs/select.png)
 
-![A round tube of a body, the torso that a new monster starts from, and the same one with a broader chest and a narrow waist, each from the front, the side and at an angle](docs/torso.png)
+![A round tube of a body, the torso that a new creature starts from, and the same one with a broader chest and a narrow waist, each from the front, the side and at an angle](docs/torso.png)
 
 *Mirror*, under the tools, does everything on both sides at once: grow one arm and get
-two, draw one rib and get a pair. New monsters start with it on. What comes out of the
+two, draw one rib and get a pair. New creatures start with it on. What comes out of the
 middle, like a neck, stays there and stays single. Turn it off to change one side alone.
 The sides keep their differences when you turn it on again.
 
-![A monster that was only worked on from one side: its arms, horns, legs, muscles, scars and ribs are all in pairs](docs/mirror.png)
+![A creature that was only worked on from one side: its arms, horns, legs, muscles, scars and ribs are all in pairs](docs/mirror.png)
 
 ![A ball of clay, then with a neck and arms pulled out of it, then a long-armed creature with antlers and fingers](docs/growing.png)
 
@@ -231,13 +232,13 @@ On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
 ## Take it to Blender or a game engine
 
-**Export** writes the monster at rest as an `.fbx`: quads that loop around every limb, the
+**Export** writes the creature at rest as an `.fbx`: quads that loop around every limb, the
 skeleton with its weights, and two lighter versions for when it is far away. All versions
 share their loops. The lighter ones are hidden when you open the file in Blender. An `.obj`
 has the quads alone. Without the window:
 
 ```sh
-cargo run --release -p flesh-viewport -- monster.flesh --export monster.fbx
+cargo run --release -p flesh-viewport -- creature.flesh --export creature.fbx
 ```
 
 Plates that came through the skin, eyeballs and teeth are pieces of their own. The thin
