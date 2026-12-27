@@ -49,8 +49,10 @@ enum Piece {
 impl Studio {
     /// Whether a joint starts a limb that can slide over the body.
     pub fn starts_limb(&self, handle: usize) -> bool {
+        let joint = self.handles[handle].joint;
+        let host = self.armature.parent_of(joint);
         self.document.is_some()
-            && self.handles[handle].joint != Armature::ROOT
+            && host.is_some_and(|host| !self.armature.is_locked(host))
             && self.handle_name(handle).ends_with(".0")
     }
 
@@ -259,11 +261,7 @@ impl Studio {
                 .map(|stroke| stroke.iter().map(lay).collect())
                 .collect();
         }
-        self.set_body(Body {
-            armature,
-            points,
-            joints: Default::default(),
-        });
+        self.set_body(Body { armature, points });
         self.repose();
     }
 

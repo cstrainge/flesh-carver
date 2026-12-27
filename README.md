@@ -50,6 +50,14 @@ creature, and any part of it will do: you do not have to hit a joint.
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
   to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
   and whips, like a tail or a tentacle.
+  *Turns* sets what a joint can do. *Like a hinge* bends one way: drag the green dots for how
+  far, and the blue one around the limb for which way. *In a cone* swings within the green
+  rim, and the yellow dot leans it. *Locked* does not turn at all. The purple dot twists the
+  limb about itself. *Twist* sets how far that goes, and *Sideways* how much a hinge gives to
+  the side. *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
+  shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
+  move as one piece, and the limbs that start there still swing. Limits hold in Pose and
+  Play, are saved with the creature, and shape the bends in an export.
   Pull a lower jaw to open it, or an eyelid to shut it. In Play eyes blink, and a creature
   that has no pose bites.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
@@ -59,8 +67,9 @@ creature, and any part of it will do: you do not have to hit a joint.
 - **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
   broader; turn the view and pull its front and it gets deeper. Push to go the other way.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep
-  their place on the skin. On a head, pull out a brow, cheek, jaw or snout, or push it in.
-  Skin that faces you comes out with a pull up. Both sides of the head go along.
+  their place on the skin. Pick *Just here* to pull a brow, cheek or snout out of the end of
+  any limb, or push it in, and set how much comes along with *Reach*. Heads always work that
+  way. Skin that faces you comes out with a pull up, and both sides go along.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
 - **Hand, head** pulls out a whole hand, paw, hoof, fin or wing in one drag. They are all
@@ -70,15 +79,16 @@ creature, and any part of it will do: you do not have to hit a joint.
   sliders change the last one, or the one you click. Wings and fins lie on the skin where you
   grab it. After that its bones are limbs like any
   others.
-  *Head* pulls a head out of a neck, with its nose at the pointer. It is one skin,
-  measured on the skull of a deer, and every head starts from that so far. Pull the snout
-  to aim it.
+  *Head* pulls a plain head out of a neck, with its nose at the pointer. It is one skin that
+  the Shape tool can pull into anything. Pull the snout to aim it.
   *Eye* opens an eye anywhere on the skin with a click. Drag it to move it, scroll while you
   drag for a bigger one, and set how wide, how angry and what pupil below. With the mirror
   on you get two, or one in the middle of a face.
-  *Mouth* cuts a mouth into a head where you click. Drag a jaw to open it. The sliders set
-  how wide the mouth is, its smile, and its teeth and fangs. Pose moves the jaw and
-  the eyelids too, and clay on the jaw comes along.
+  *Mouth* cuts a mouth into a head, or into the end of any limb, where you click. Drag a jaw
+  to open it. Drag where the lips meet to bend them, and drag a tooth to make it longer or
+  shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
+  teeth hang over the lip, and all the teeth at once. Pose moves the jaw and the eyelids
+  too, and clay on the jaw comes along.
 - **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on
   the body. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts

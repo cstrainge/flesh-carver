@@ -1,9 +1,11 @@
 //! Adding many parts at once, such as a row of plates or spines.
 
-use flesh_kernel::{Armature, Field, Plate, Side, Vec3, mirrored, mirrored_turn};
+use flesh_kernel::{Armature, Field, Plate, Side, Turning, Vec3, mirrored, mirrored_turn};
 use flesh_syntax::{Edit, Num};
 
-use super::{Called, Document, Drag, Slide, corners, last_line, own_block, rounded, tuple};
+use super::{
+    Called, Document, Drag, Slide, corners, last_line, own_block, rounded, tuple, turns_text,
+};
 use crate::library::creatures;
 
 /// A new part.
@@ -143,6 +145,13 @@ impl Document {
             ("radius", format!("[{}]", radii.join(", "))),
             ("front", tuple(front)),
         ];
+        if own.iter().any(|h| h.turning != Turning::Free) {
+            let turns = own.iter().map(|h| match across {
+                Some(_) => h.turning.mirrored(),
+                None => h.turning,
+            });
+            lines.push(("turns", turns_text(turns)));
+        }
         if let Some(softness) = last_line(block, "softness") {
             let text = softness.value()?.text();
             // A formula stays as it is.

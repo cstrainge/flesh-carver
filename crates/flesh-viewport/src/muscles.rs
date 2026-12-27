@@ -298,10 +298,6 @@ impl Body {
     fn of(built: flesh_creature::Body) -> Option<Self> {
         let points = crate::studio::own_points(&built);
         let armature: Armature = built.armature?;
-        Some(Self {
-            armature,
-            points,
-            joints: Default::default(),
-        })
+        Some(Self { armature, points })
     }
 }

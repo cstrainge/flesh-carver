@@ -1,0 +1,1091 @@
+//! Locks joints, and sets how far they turn and which way.
+
+use std::f32::consts::{FRAC_PI_4, PI, TAU};
+
+use flesh_kernel::{Armature, JointId, Pose, Quat, Turning, Vec3};
+
+use super::{
+    Part, Studio,
+    select::{SHAKE, height_at, length, minus, plus},
+};
+use crate::{OrbitCamera, Tool};
+
+/// How big the dial is, in window heights.
+const DIAL: f32 = 0.12;
+/// How far out the marks are that would lie on each other, relative to that.
+const OPEN: f32 = 0.78;
+const RING: f32 = 0.5;
+/// Where the ring for twisting is on the limb, and how big.
+const TWIST_AT: f32 = 1.3;
+const TWIST: f32 = 0.4;
+/// How far a new cone lets a limb twist.
+const NEW_TWIST: f32 = FRAC_PI_4;
+/// The least that a new cone lets a joint swing, and that a new hinge closes.
+const NEW_CONE: f32 = PI / 3.0;
+const NEW_HINGE: f32 = 140.0 / 180.0 * PI;
+/// How far a joint on the side of the body goes back and forth to begin with.
+const NEW_SWING: [f32; 2] = [-FRAC_PI_4, 2.0 * FRAC_PI_4];
+/// The least bend that tells which way a joint goes.
+const BENT: f32 = 0.15;
+/// How close a direction has to be to straight or diagonal to stick to it.
+const STICKY: f32 = 4.0 / 180.0 * PI;
+/// How much a mark would rather stay on its side of the dial than jump to the other when
+/// that is as close on the image, in window heights per radian.
+const STAY: f32 = 0.01;
+
+/// The ways a joint can turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Free,
+    Cone,
+    Hinge,
+    Locked,
+}
+
+/// A mark on the dial that can be dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnGrip {
+    /// Where a hinge stops when it opens, and when it closes.
+    Open,
+    Closed,
+    /// Which way a hinge bends.
+    Way,
+    /// How wide a cone is.
+    Edge,
+    /// Which way a cone leans.
+    Middle,
+    /// Turns the limb about itself. This changes the pose and not the limits.
+    Twist,
+}
+
+/// What a joint does besides turning the way it is made to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Room {
+    /// How far the limb turns about itself, either way.
+    Twist,
+    /// How far a hinge gives to either side.
+    Aside,
+}
+
+impl Room {
+    /// The most that there can be, in radians.
+    pub fn most(self) -> f32 {
+        match self {
+            Self::Twist => Turning::FARTHEST,
+            Self::Aside => PI / 4.0,
+        }
+    }
+}
+
+/// The limits of a joint on the image, in window heights.
+pub struct TurnDial {
+    pub middle: [f32; 2],
+    pub is_cone: bool,
+    /// Where the tip of the limb can go: from one stop of a hinge to the other, or once
+    /// around the edge of a cone.
+    pub edge: Vec<[f32; 2]>,
+    /// The way that the limb goes now.
+    pub needle: [f32; 2],
+    /// Around the limb, to turn a hinge.
+    pub ring: Vec<[f32; 2]>,
+    /// Around the limb further out, as far as it can twist.
+    pub twist: Vec<[f32; 2]>,
+    pub grips: Vec<(TurnGrip, [f32; 2])>,
+}
+
+/// A mark in the hand.
+pub(super) struct TurnGrab {
+    joint: JointId,
+    grip: TurnGrip,
+    /// The pose to go back to. The limb shows the limit while it is dragged.
+    pose: Pose,
+    from: [f32; 2],
+    /// From the pointer to the mark.
+    hold: [f32; 2],
+    /// Which part of a cone's edge is in the hand.
+    way: f32,
+    has_moved: bool,
+}
+
+/// A joint as the dial sees it.
+struct Pivot<'a> {
+    armature: &'a Armature,
+    joint: JointId,
+    at: Vec3,
+    /// How the body before it is turned.
+    turn: Quat,
+    along: Vec3,
+    camera: &'a OrbitCamera,
+    size: f32,
+}
+
+impl Pivot<'_> {
+    /// The direction at rest that is this far from the limb.
+    fn tilted(&self, way: f32, angle: f32) -> Vec3 {
+        let toward = self.armature.toward(self.joint, way);
+        self.along * angle.cos() + toward * angle.sin()
+    }
+
+    fn place(&self, direction: Vec3, out: f32) -> [f32; 2] {
+        let to = self.at + self.turn * direction * (out * self.size);
+        self.camera.locate(to)
+    }
+
+    /// The mark for the limb twisted `by` further than it is `now`.
+    fn twisted(&self, now: Quat, by: f32) -> [f32; 2] {
+        let front = self.armature.toward(self.joint, 0.0);
+        let out = Quat::from_axis_angle(self.along, by) * front;
+        self.place(now * (TWIST_AT * self.along + TWIST * out), 1.0)
+    }
+
+    /// The angle whose mark is nearest to a point of the image. Starts from the one it
+    /// has, because both sides of a dial can lie on the same spot.
+    fn nearest(
+        &self,
+        to: [f32; 2],
+        now: f32,
+        angles: impl Iterator<Item = f32>,
+        mark: impl Fn(f32) -> [f32; 2],
+    ) -> f32 {
+        let cost = |angle: f32| {
+            let apart = (angle - now).abs();
+            length(minus(mark(angle), to)) + STAY * apart.min((TAU - apart).abs())
+        };
+        let costs = angles.map(|angle| (angle, cost(angle)));
+        let nearest = costs.min_by(|a, b| a.1.total_cmp(&b.1));
+        nearest.map_or(now, |(angle, _)| angle)
+    }
+}
+
+fn degrees(from: i32, to: i32) -> impl Iterator<Item = f32> {
+    (from..=to).map(|angle| (angle as f32).to_radians())
+}
+
+/// Sticks to eighths of a turn.
+fn sticky(way: f32) -> f32 {
+    let eighth = (way / FRAC_PI_4).round() * FRAC_PI_4;
+    if (way - eighth).abs() < STICKY {
+        eighth
+    } else {
+        way
+    }
+}
+
+impl Studio {
+    /// The handle whose limits are to be set when this one was touched: itself, or the one
+    /// before the end of a limb. `None` if nothing turns there.
+    pub fn turning_handle(&self, handle: usize) -> Option<usize> {
+        let mut joint = self.handles.get(handle)?.joint;
+        while !self.armature.turns(joint) || !self.points.contains(&joint) {
+            joint = self.armature.parent_of(joint)?;
+        }
+        self.handles.iter().position(|h| h.joint == joint)
+    }
+
+    /// Whether a handle's joint has anything beyond it that it turns.
+    pub fn turns(&self, handle: usize) -> bool {
+        self.armature.turns(self.handles[handle].joint)
+    }
+
+    pub fn turning(&self, handle: usize) -> Turning {
+        self.armature.turning(self.handles[handle].joint)
+    }
+
+    pub fn turning_kind(&self, handle: usize) -> Kind {
+        match self.turning(handle) {
+            Turning::Free => Kind::Free,
+            Turning::Locked => Kind::Locked,
+            Turning::Hinge { .. } => Kind::Hinge,
+            Turning::Cone { .. } => Kind::Cone,
+        }
+    }
+
+    /// Where the locked joints are.
+    pub fn locks(&self) -> Vec<Vec3> {
+        let locked = self.handles.iter();
+        let locked = locked.filter(|handle| {
+            self.armature.is_locked(handle.joint) && self.armature.turns(handle.joint)
+        });
+        locked.map(|handle| handle.position).collect()
+    }
+
+    /// Whether pulling a handle with Pose cannot move it, because all before it is locked.
+    pub fn is_stuck(&self, handle: usize) -> bool {
+        let joint = self.handles[handle].joint;
+        joint != Armature::ROOT && !self.armature.can_reach(joint)
+    }
+
+    /// Makes a joint turn in another way, with limits that fit how the limb is bent.
+    /// Returns false if the creature's file keeps it from changing.
+    pub fn set_turning_kind(&mut self, handle: usize, kind: Kind) -> bool {
+        let joint = self.handles[handle].joint;
+        let turning = match kind {
+            Kind::Free => Turning::Free,
+            Kind::Locked => Turning::Locked,
+            Kind::Hinge => self.new_hinge(joint),
+            Kind::Cone => {
+                let [along, _] = self.armature.limb_beyond(joint);
+                let bent = (self.pose.rotation(joint) * along).angle_between(along);
+                let width = NEW_CONE.max(bent + 0.1);
+                Turning::Cone {
+                    width,
+                    way: 0.0,
+                    lean: 0.0,
+                    twist: NEW_TWIST.max(self.twist(joint).abs()),
+                }
+            }
+        };
+        let changed = self.set_turnings(&[(joint, turning)]);
+        self.drop_joint();
+        changed
+    }
+
+    /// A hinge that bends the way that the limb is posed, or else further the way that it is
+    /// bent at rest.
+    fn new_hinge(&self, joint: JointId) -> Turning {
+        let body = &self.armature;
+        let [along, _] = body.limb_beyond(joint);
+        let posed = self.pose.rotation(joint) * along;
+        let angle = posed.angle_between(along);
+        let hinge = |way: f32, range: [f32; 2]| Turning::Hinge {
+            way,
+            range,
+            give: 0.0,
+            twist: 0.0,
+        };
+        if angle > BENT {
+            let way = sticky(body.way_toward(joint, posed));
+            return hinge(way, [0.0, NEW_HINGE.max(angle + 0.1)]);
+        }
+        if body.is_sprout(joint) {
+            return hinge(0.0, NEW_SWING);
+        }
+        let at = |joint| body.joint_at_rest(joint).position;
+        let back = body.parent_of(joint).map(|parent| at(parent) - at(joint));
+        let back = back.and_then(Vec3::try_normalize).unwrap_or(-along);
+        let bent = PI - back.angle_between(along);
+        if bent > BENT {
+            let range = [-bent, (NEW_HINGE - bent).max(0.5)];
+            return hinge(body.way_toward(joint, back), range);
+        }
+        hinge(0.0, [0.0, NEW_HINGE])
+    }
+
+    /// How far a limb is twisted about itself in the pose.
+    fn twist(&self, joint: JointId) -> f32 {
+        let turn = self.armature.settled(&self.pose).rotation(joint);
+        self.armature.twist(joint, turn)
+    }
+
+    /// How much room a joint has, if it has any limits.
+    pub fn room(&self, handle: usize, room: Room) -> Option<f32> {
+        match (self.turning(handle), room) {
+            (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, Room::Twist) => {
+                Some(twist)
+            }
+            (Turning::Hinge { give, .. }, Room::Aside) => Some(give),
+            _ => None,
+        }
+    }
+
+    /// Gives a joint more or less room. Finish with [`drop_joint`](Self::drop_joint).
+    /// Returns false if the creature's file keeps it from changing.
+    pub fn set_room(&mut self, handle: usize, room: Room, angle: f32) -> bool {
+        let mut turning = self.turning(handle);
+        match (&mut turning, room) {
+            (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, Room::Twist) => {
+                *twist = angle;
+            }
+            (Turning::Hinge { give, .. }, Room::Aside) => *give = angle,
+            _ => return true,
+        }
+        self.set_turnings(&[(self.handles[handle].joint, turning)])
+    }
+
+    /// The other joints of a limb that turn, as the artist placed them.
+    fn rest_of_limb(&self, handle: usize) -> Vec<JointId> {
+        let Some((limb, _)) = self.handle_name(handle).rsplit_once('.') else {
+            return Vec::new();
+        };
+        let is_other = |other: &usize| {
+            let name = self.handle_name(*other).rsplit_once('.');
+            *other != handle
+                && name.is_some_and(|(other, _)| other == limb)
+                && self.turns(*other)
+                && self.handles[*other].joint != Armature::ROOT
+        };
+        let others = (0..self.handles.len()).filter(is_other);
+        others.map(|other| self.handles[other].joint).collect()
+    }
+
+    /// Whether the other joints of the limb turn in another way than this one.
+    pub fn can_share_turning(&self, handle: usize) -> bool {
+        let turning = self.turning(handle);
+        let others = self.rest_of_limb(handle);
+        others
+            .iter()
+            .any(|joint| self.armature.turning(*joint) != turning)
+    }
+
+    /// Makes all joints of a limb turn like this one. Returns false if the creature's file
+    /// keeps them from changing.
+    pub fn share_turning(&mut self, handle: usize) -> bool {
+        let turning = self.turning(handle);
+        let others = self.rest_of_limb(handle).into_iter();
+        let turnings: Vec<_> = others.map(|joint| (joint, turning)).collect();
+        let changed = self.set_turnings(&turnings);
+        self.drop_joint();
+        changed
+    }
+
+    /// Changes how joints turn, on both sides if the mirror is on. All of them, or none if
+    /// the creature's file keeps one from changing. Finish with
+    /// [`drop_joint`](Self::drop_joint).
+    fn set_turnings(&mut self, turnings: &[(JointId, Turning)]) -> bool {
+        let Some((first, _)) = turnings.first() else {
+            return false;
+        };
+        if self.grab.is_none() {
+            self.grab = Some(self.hold(*first, Tool::Stretch, Vec3::ZERO, Vec3::Z));
+        }
+        let name = |joint: JointId| self.armature.name(joint).to_owned();
+        let named: Vec<_> = turnings.iter().map(|(j, t)| (name(*j), t.tidy())).collect();
+        let twins = named.iter().filter_map(|(joint, turning)| {
+            let twin = self.other(joint)?.to_string();
+            let is_new = !named.iter().any(|(other, _)| *other == twin);
+            is_new.then(|| (twin, turning.mirrored()))
+        });
+        let twins: Vec<_> = twins.collect();
+        if let Some(document) = &mut self.document {
+            let mut named = named.iter();
+            let Some((first, turning)) = named.next() else {
+                return false;
+            };
+            let changed = document.set_turning(first, *turning)
+                && named.all(|(joint, turning)| {
+                    document.also(|document| document.set_turning(joint, *turning))
+                });
+            if !changed {
+                document.cancel();
+                return false;
+            }
+            for (twin, turning) in &twins {
+                document.also(|document| document.set_turning(twin, *turning));
+            }
+            let Some(armature) = document.build().armature else {
+                document.cancel();
+                return false;
+            };
+            self.armature = armature;
+        } else {
+            for (joint, turning) in named.iter().chain(&twins) {
+                if let Some(joint) = self.armature.find(joint) {
+                    self.armature.set_turning(joint, *turning);
+                }
+            }
+        }
+        if let Some(grab) = &mut self.grab {
+            grab.moved = true;
+        }
+        self.repose();
+        true
+    }
+
+    /// The joints that have to be locked to make one piece of those that are selected.
+    fn joints_to_lock(&self) -> Vec<JointId> {
+        let joints = self.group.iter().filter_map(|part| match part {
+            Part::Joint(name) => self.armature.find(name),
+            Part::Plate(_) => None,
+        });
+        let joints: Vec<_> = joints.collect();
+        let mut between = self.armature.joints_between(&joints);
+        // Curves bend at the points that the artist placed.
+        between.retain(|joint| self.points.contains(joint));
+        between
+    }
+
+    /// Whether the selected joints are locked into one piece. `None` if there are not
+    /// several.
+    pub fn is_group_locked(&self) -> Option<bool> {
+        let joints = self.joints_to_lock();
+        let is_locked = joints.iter().all(|joint| self.armature.is_locked(*joint));
+        (!joints.is_empty()).then_some(is_locked)
+    }
+
+    /// Makes one solid piece of the selected joints, or lets them turn again. Returns false
+    /// if the creature's file keeps them from changing.
+    pub fn lock_group(&mut self, locks: bool) -> bool {
+        let turning = if locks {
+            Turning::Locked
+        } else {
+            Turning::Free
+        };
+        let joints = self.joints_to_lock().into_iter();
+        let turnings: Vec<_> = joints.map(|joint| (joint, turning)).collect();
+        let changed = self.set_turnings(&turnings);
+        self.drop_joint();
+        changed
+    }
+
+    fn pivot<'a>(&'a self, handle: usize, camera: &'a OrbitCamera) -> Pivot<'a> {
+        let joint = self.handles[handle].joint;
+        let at = self.handles[handle].position;
+        let [along, _] = self.armature.limb_beyond(joint);
+        Pivot {
+            armature: &self.armature,
+            joint,
+            at,
+            turn: self.armature.turn_before(&self.pose, joint),
+            along,
+            camera,
+            size: DIAL * height_at(camera, at),
+        }
+    }
+
+    /// The limits of a joint to look at and drag. `None` if it is locked.
+    pub fn turn_dial(&self, handle: usize, camera: &OrbitCamera) -> Option<TurnDial> {
+        let pivot = self.pivot(handle, camera);
+        let all_around = || (0..=48).map(|i| TAU * i as f32 / 48.0);
+        let (edge, ring, mut grips): (Vec<_>, Vec<_>, Vec<_>) = match self.turning(handle) {
+            Turning::Locked => return None,
+            Turning::Free => Default::default(),
+            Turning::Hinge {
+                way,
+                range: [open, closed],
+                ..
+            } => {
+                let mark = |angle: f32, out: f32| pivot.place(pivot.tilted(way, angle), out);
+                let steps = (0..=32).map(|i| open + (closed - open) * i as f32 / 32.0);
+                let around = all_around().map(|way| self.armature.toward(pivot.joint, way));
+                let toward = self.armature.toward(pivot.joint, way);
+                (
+                    steps.map(|angle| mark(angle, 1.0)).collect(),
+                    around.map(|toward| pivot.place(toward, RING)).collect(),
+                    vec![
+                        (TurnGrip::Way, pivot.place(toward, RING)),
+                        (TurnGrip::Open, mark(open, OPEN)),
+                        (TurnGrip::Closed, mark(closed, 1.0)),
+                    ],
+                )
+            }
+            Turning::Cone {
+                width, way, lean, ..
+            } => {
+                let rim = all_around().map(|side| self.on_rim(&pivot, [width, way, lean], side));
+                let rim: Vec<_> = rim.map(|at| pivot.place(at, 1.0)).collect();
+                let middle = pivot.place(pivot.tilted(way, lean), 1.0);
+                // Where it is easiest to take hold of.
+                let away = |at: &[f32; 2]| length(minus(*at, middle));
+                let far = rim.iter().max_by(|a, b| away(a).total_cmp(&away(b)));
+                let far = far.copied().unwrap_or(middle);
+                let grips = vec![(TurnGrip::Middle, middle), (TurnGrip::Edge, far)];
+                (rim, Vec::new(), grips)
+            }
+        };
+        let now = self.armature.settled(&self.pose).rotation(pivot.joint);
+        let mut twist = Vec::new();
+        if let Some([least, most]) = self.twist_left(&pivot) {
+            let steps = (0..=48).map(|i| least + (most - least) * i as f32 / 48.0);
+            twist = steps.map(|by| pivot.twisted(now, by)).collect();
+            grips.push((TurnGrip::Twist, pivot.twisted(now, 0.0)));
+        }
+        if grips.is_empty() {
+            return None;
+        }
+        Some(TurnDial {
+            twist,
+            middle: camera.locate(pivot.at),
+            is_cone: ring.is_empty() && !edge.is_empty(),
+            edge,
+            needle: pivot.place(now * pivot.along, 1.0),
+            ring,
+            grips,
+        })
+    }
+
+    /// How much further a limb can twist about itself, each way. `None` if it cannot.
+    fn twist_left(&self, pivot: &Pivot<'_>) -> Option<[f32; 2]> {
+        // The body turns with the view, not by twisting its first joint.
+        if pivot.joint == Armature::ROOT {
+            return None;
+        }
+        let room = match self.armature.turning(pivot.joint) {
+            Turning::Free => return Some([-PI, PI]),
+            Turning::Locked => return None,
+            Turning::Hinge { twist, .. } | Turning::Cone { twist, .. } => twist,
+        };
+        let now = self.twist(pivot.joint);
+        (room > 0.0).then_some([-room - now, room - now].map(|by| by.clamp(-TAU, TAU)))
+    }
+
+    /// A direction on the edge of a cone, at rest.
+    fn on_rim(&self, pivot: &Pivot<'_>, [width, way, lean]: [f32; 3], side: f32) -> Vec3 {
+        let toward = self.armature.toward(pivot.joint, way);
+        let axis = pivot.along.cross(toward);
+        Quat::from_axis_angle(axis.normalize(), lean) * pivot.tilted(way + side, width)
+    }
+
+    pub fn turn_grip_near(
+        &self,
+        handle: usize,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> Option<TurnGrip> {
+        let dial = self.turn_dial(handle, camera)?;
+        let away = |(_, mark): &&(TurnGrip, [f32; 2])| length(minus(*mark, at));
+        let near = dial.grips.iter().filter(|grip| away(grip) < reach);
+        let near = near.min_by(|a, b| away(a).total_cmp(&away(b)));
+        let rim = || {
+            let mut rim = dial.edge.iter().filter(|_| dial.is_cone);
+            let is_on_rim = rim.any(|mark| length(minus(*mark, at)) < 0.7 * reach);
+            is_on_rim.then_some(TurnGrip::Edge)
+        };
+        near.map(|(grip, _)| *grip).or_else(rim)
+    }
+
+    /// Takes hold of a mark on the dial of a joint. Returns false if there is none here.
+    pub fn turn_press(
+        &mut self,
+        handle: usize,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> bool {
+        let grip = self.turn_grip_near(handle, camera, at, reach);
+        let Some((grip, dial)) = grip.zip(self.turn_dial(handle, camera)) else {
+            return false;
+        };
+        let turning = self.turning(handle);
+        let pivot = self.pivot(handle, camera);
+        let mut mark = dial.grips.iter().find(|(other, _)| *other == grip);
+        let mut way = 0.0;
+        let mut on_rim = (grip, at);
+        if let (
+            TurnGrip::Edge,
+            Turning::Cone {
+                width,
+                way: to,
+                lean,
+                ..
+            },
+        ) = (grip, turning)
+        {
+            let mark_at = |side: f32| {
+                let at = self.on_rim(&pivot, [width, to, lean], side);
+                pivot.place(at, 1.0)
+            };
+            let away = |side: f32| length(minus(mark_at(side), at));
+            let sides = degrees(-180, 179);
+            let nearest = sides.min_by(|a, b| away(*a).total_cmp(&away(*b)));
+            way = nearest.unwrap_or(0.0);
+            on_rim.1 = mark_at(way);
+            mark = Some(&on_rim);
+        }
+        let hold = mark.map_or([0.0; 2], |(_, mark)| minus(*mark, at));
+        let joint = self.handles[handle].joint;
+        self.turn_grab = Some(TurnGrab {
+            joint,
+            grip,
+            pose: self.pose.clone(),
+            from: at,
+            hold,
+            way,
+            has_moved: false,
+        });
+        true
+    }
+
+    /// Moves the mark in hand. The limb goes along to show what that means. Returns false if
+    /// the creature's file keeps the limit from changing.
+    pub fn turn_drag(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
+        let Some(held) = &mut self.turn_grab else {
+            return true;
+        };
+        held.has_moved |= length(minus(at, held.from)) > SHAKE;
+        if !held.has_moved {
+            return true;
+        }
+        let (joint, grip, side) = (held.joint, held.grip, held.way);
+        let to = plus(at, held.hold);
+        let Some(handle) = self.handles.iter().position(|h| h.joint == joint) else {
+            return true;
+        };
+        let pivot = self.pivot(handle, camera);
+        let mark = |way: f32, angle: f32, out: f32| pivot.place(pivot.tilted(way, angle), out);
+        if grip == TurnGrip::Twist {
+            self.twist_to(camera, handle, to);
+            return true;
+        }
+        // Each move goes on from the last one, so that a mark can go around the back.
+        let mut turning = self.turning(handle);
+        match (&mut turning, grip) {
+            (Turning::Hinge { way, range, .. }, TurnGrip::Open) => {
+                let angles = degrees(-175, 0);
+                range[0] = pivot.nearest(to, range[0], angles, |a| mark(*way, a, OPEN));
+            }
+            (Turning::Hinge { way, range, .. }, TurnGrip::Closed) => {
+                let angles = degrees(0, 175);
+                range[1] = pivot.nearest(to, range[1], angles, |a| mark(*way, a, 1.0));
+            }
+            (Turning::Hinge { way, .. }, TurnGrip::Way) => {
+                let place = |way: f32| pivot.place(self.armature.toward(joint, way), RING);
+                *way = sticky(pivot.nearest(to, *way, degrees(-180, 179), place));
+            }
+            (
+                Turning::Cone {
+                    width, way, lean, ..
+                },
+                TurnGrip::Edge,
+            ) => {
+                let place = |width: f32| {
+                    let at = self.on_rim(&pivot, [width, *way, *lean], side);
+                    pivot.place(at, 1.0)
+                };
+                let least = lean.to_degrees().ceil().max(3.0) as i32;
+                *width = pivot.nearest(to, *width, degrees(least, 175), place);
+            }
+            (
+                Turning::Cone {
+                    width, way, lean, ..
+                },
+                TurnGrip::Middle,
+            ) => {
+                let last = pivot.tilted(*way, *lean);
+                let most = width.to_degrees().floor() as i32;
+                let spots = degrees(0, most).step_by(2).flat_map(|lean| {
+                    let ways = degrees(-180, 179).step_by(4);
+                    ways.map(move |way| (way, lean))
+                });
+                let cost = |(way, lean): (f32, f32)| {
+                    let spot = pivot.tilted(way, lean);
+                    length(minus(pivot.place(spot, 1.0), to)) + STAY * spot.angle_between(last)
+                };
+                let spots = spots.map(|spot| (spot, cost(spot)));
+                let nearest = spots.min_by(|a, b| a.1.total_cmp(&b.1));
+                (*way, *lean) = nearest.map_or((*way, *lean), |(spot, _)| spot);
+            }
+            _ => {}
+        }
+        let shown = match turning {
+            Turning::Hinge { way, range, .. } => {
+                let angle = match grip {
+                    TurnGrip::Open => range[0],
+                    TurnGrip::Closed => range[1],
+                    _ => (0.6 * range[1]).max(0.3),
+                };
+                pivot.tilted(way, angle)
+            }
+            Turning::Cone {
+                width, way, lean, ..
+            } if grip == TurnGrip::Edge => self.on_rim(&pivot, [width, way, lean], side),
+            Turning::Cone { way, lean, .. } => pivot.tilted(way, lean),
+            Turning::Free | Turning::Locked => pivot.along,
+        };
+        let axis = pivot.along.cross(shown).try_normalize();
+        let angle = pivot.along.angle_between(shown);
+        let turn = axis.map_or(Quat::IDENTITY, |axis| Quat::from_axis_angle(axis, angle));
+        if !self.set_turnings(&[(joint, turning)]) {
+            return false;
+        }
+        let before = self.pose.clone();
+        self.pose.bend(joint, turn);
+        self.mirror_pose(&before);
+        self.repose();
+        true
+    }
+
+    /// Twists a limb about itself until its mark is nearest to a point of the image.
+    fn twist_to(&mut self, camera: &OrbitCamera, handle: usize, to: [f32; 2]) {
+        let pivot = self.pivot(handle, camera);
+        let (joint, along) = (pivot.joint, pivot.along);
+        let Some([least, most]) = self.twist_left(&pivot) else {
+            return;
+        };
+        let now = self.armature.settled(&self.pose).rotation(joint);
+        let steps = ((most - least).to_degrees().ceil() as usize).max(1);
+        let turns = (0..=steps).map(|i| least + (most - least) * i as f32 / steps as f32);
+        let by = pivot.nearest(to, 0.0, turns, |by| pivot.twisted(now, by));
+        if self.grab.is_none() {
+            self.grab = Some(self.hold(joint, Tool::Pose, Vec3::ZERO, Vec3::Z));
+        }
+        if let Some(grab) = &mut self.grab {
+            grab.moved = true;
+        }
+        let before = self.pose.clone();
+        let turn = now * Quat::from_axis_angle(along, by);
+        self.pose.bend(joint, turn.normalize());
+        self.mirror_pose(&before);
+        self.repose();
+    }
+
+    /// Lets go of the mark, and puts the limb back. Returns false if none was in hand.
+    pub fn turn_release(&mut self) -> bool {
+        let Some(held) = self.turn_grab.take() else {
+            return false;
+        };
+        if held.has_moved {
+            if held.grip != TurnGrip::Twist {
+                self.pose = held.pose;
+            }
+            self.drop_joint();
+            self.repose();
+        }
+        true
+    }
+
+    pub fn turn_grip_in_hand(&self) -> Option<TurnGrip> {
+        self.turn_grab.as_ref().map(|grab| grab.grip)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flesh_creature::Document;
+    use flesh_kernel::Follow;
+    use std::path::PathBuf;
+
+    const REACH: f32 = 0.014;
+    const BEAST: &str = "creature beast {
+    anatomy {
+        bone body {
+            points = [(0, 0, 0), (0, 0.4, 0), (0, 0.8, 0)]
+            radius = 0.08
+        }
+        bone arm_left {
+            parent = body.points[1]
+            points = [(0.1, 0.1, 0), (0.3, 0.1, 0), (0.55, 0.1, 0), (0.8, 0.1, 0)]
+            radius = 0.05
+        }
+        bone arm_right {
+            parent = body.points[1]
+            points = [(-0.1, 0.1, 0), (-0.3, 0.1, 0), (-0.55, 0.1, 0), (-0.8, 0.1, 0)]
+            radius = 0.05
+        }
+    }
+}";
+
+    fn beast(name: &str) -> (Studio, OrbitCamera, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("flesh-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("beast.flesh");
+        std::fs::write(&path, BEAST).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        studio.set_mirror(true);
+        studio.set_clean();
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+        (studio, camera, folder)
+    }
+
+    fn handle(studio: &Studio, name: &str) -> usize {
+        studio.handle_named(name).unwrap()
+    }
+
+    fn place(studio: &Studio, name: &str) -> Vec3 {
+        studio.handles()[handle(studio, name)].position
+    }
+
+    /// Pulls a joint this far with a tool, as seen from the front.
+    fn pull(studio: &mut Studio, camera: &OrbitCamera, name: &str, by: Vec3, tool: Tool) {
+        let at = place(studio, name);
+        let ray = |p: Vec3| (p - camera.eye()).normalize();
+        studio.grab(handle(studio, name), camera, ray(at), tool);
+        studio.pull(camera.eye(), ray(at + by), Follow::Limb);
+        studio.drop_joint();
+    }
+
+    fn group(studio: &mut Studio, names: &[&str]) {
+        let parts = names.iter().map(|name| Part::Joint((*name).into()));
+        studio.group = parts.collect();
+    }
+
+    #[test]
+    fn a_locked_shoulder_is_one_piece() {
+        let (mut studio, camera, folder) = beast("lock-group");
+        assert_eq!(studio.is_group_locked(), None);
+        group(&mut studio, &["body.1", "arm_left.0", "arm_left.1"]);
+        assert_eq!(studio.is_group_locked(), Some(false));
+        assert!(studio.lock_group(true));
+        assert_eq!(studio.is_group_locked(), Some(true));
+        // The other side too, and nothing that would keep the arms from swinging.
+        let mut locks = studio.locks();
+        locks.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let locked = ["arm_right.0", "body.1", "arm_left.0"].map(|name| place(&studio, name));
+        assert_eq!(locks, locked);
+
+        // Pose: the shoulder takes the chest along, and the elbow does not.
+        let names = [
+            "body.1",
+            "body.2",
+            "arm_left.0",
+            "arm_left.1",
+            "arm_right.1",
+        ];
+        let at = |studio: &Studio| names.map(|name| place(studio, name));
+        let shape = |at: [Vec3; 5]| at.map(|a| at.map(|b| a.distance(b)));
+        let same = |a: [[f32; 5]; 5], b: [[f32; 5]; 5]| {
+            let mut both = a.iter().flatten().zip(b.iter().flatten());
+            both.all(|(a, b)| (a - b).abs() < 1e-3)
+        };
+        let before = at(&studio);
+        let up = Vec3::new(-0.05, 0.12, 0.0);
+        pull(&mut studio, &camera, "arm_left.1", up, Tool::Pose);
+        assert!(place(&studio, "body.2").distance(before[1]) > 0.02);
+        assert!(same(shape(at(&studio)), shape(before)));
+        studio.undo();
+        pull(&mut studio, &camera, "arm_left.2", up, Tool::Pose);
+        assert!(place(&studio, "body.2").distance(before[1]) < 1e-5);
+        studio.undo();
+
+        // Stretch: all of it moves by as much.
+        let up = Vec3::new(0.0, 0.1, 0.0);
+        pull(&mut studio, &camera, "arm_left.1", up, Tool::Stretch);
+        let after = at(&studio);
+        assert!(after[3].distance(before[3] + up) < 2e-3, "{}", after[3]);
+        assert!(same(shape(after), shape(before)));
+        assert!(place(&studio, "body.0").length() < 1e-5);
+        studio.undo();
+
+        assert!(studio.lock_group(false));
+        assert!(studio.locks().is_empty());
+        studio.undo();
+        studio.undo();
+        assert!(studio.locks().is_empty() && !studio.is_unsaved());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_limb_does_not_slide_off_a_locked_piece() {
+        let (mut studio, camera, folder) = beast("lock-slide");
+        let arm = handle(&studio, "arm_left.0");
+        assert!(studio.starts_limb(arm));
+        let chest = handle(&studio, "body.1");
+        assert!(studio.set_turning_kind(chest, Kind::Locked));
+        let arm = handle(&studio, "arm_left.0");
+        assert!(!studio.starts_limb(arm));
+        // Thickness is still that of the joint itself.
+        studio.set_thickness(arm, 0.07);
+        studio.drop_joint();
+        assert!((studio.thickness(arm) - 0.07).abs() < 1e-3);
+        assert!((studio.thickness(handle(&studio, "body.1")) - 0.08).abs() < 1e-3);
+        for name in ["body.0", "body.1"] {
+            assert!(studio.set_turning_kind(handle(&studio, name), Kind::Locked));
+        }
+        assert!(studio.is_stuck(handle(&studio, "body.2")));
+        assert!(!studio.is_stuck(handle(&studio, "arm_left.1")));
+        let _ = camera;
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_new_hinge_bends_the_way_it_is_posed() {
+        let (mut studio, camera, folder) = beast("new-hinge");
+        let up = Vec3::new(-0.12, 0.2, 0.0);
+        let elbow = handle(&studio, "arm_left.2");
+        pull(&mut studio, &camera, "arm_left.3", up, Tool::Pose);
+        let joint = studio.handles[elbow].joint;
+        let turn = studio.pose.rotation(joint);
+        assert!(turn.angle_between(Quat::IDENTITY) > 0.2);
+        assert!(studio.set_turning_kind(elbow, Kind::Hinge));
+        let posed = studio.armature.settled(&studio.pose).rotation(joint);
+        assert!(posed.angle_between(turn) < 0.08, "{posed} {turn}");
+        let Turning::Hinge { way, .. } = studio.turning(elbow) else {
+            panic!("it is a hinge");
+        };
+        assert!(studio.armature.toward(joint, way).y > 0.99);
+        let twin = handle(&studio, "arm_right.2");
+        let Turning::Hinge { way: other, .. } = studio.turning(twin) else {
+            panic!("so is the other");
+        };
+        let toward = studio.armature.toward(studio.handles[twin].joint, other);
+        assert!(toward.y > 0.99);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn limits_are_dragged_on_the_dial_and_the_limb_shows_them() {
+        let (mut studio, mut camera, folder) = beast("dial");
+        let elbow = handle(&studio, "arm_left.2");
+        // What is free has nothing to drag but the ring to twist it.
+        let free = studio.turn_dial(elbow, &camera).unwrap();
+        assert!(free.edge.is_empty() && free.grips.len() == 1);
+        assert!(studio.set_turning_kind(elbow, Kind::Hinge));
+        let grip = |studio: &Studio, camera: &OrbitCamera, grip: TurnGrip| {
+            let dial = studio.turn_dial(elbow, camera).unwrap();
+            let mark = dial.grips.iter().find(|(other, _)| *other == grip);
+            mark.unwrap().1
+        };
+        // From above, the arm closes to the front, which is down on the image.
+        camera.pitch = 1.5;
+        let from = grip(&studio, &camera, TurnGrip::Closed);
+        let middle = studio.turn_dial(elbow, &camera).unwrap().middle;
+        assert!(studio.turn_press(elbow, &camera, from, REACH));
+        let to = plus(middle, [0.0, -0.11]);
+        assert!(studio.turn_drag(&camera, to));
+        // It is shown on both sides while it is dragged, and then all is as before.
+        let front = |studio: &Studio, name: &str| place(studio, name).z;
+        assert!(front(&studio, "arm_left.3") > 0.2);
+        assert!(front(&studio, "arm_right.3") > 0.2);
+        assert!(studio.turn_release());
+        assert!(front(&studio, "arm_left.3").abs() < 1e-5 && !studio.is_posed());
+        let hinge = |studio: &Studio| match studio.turning(elbow) {
+            Turning::Hinge { way, range, .. } => (way, range),
+            _ => panic!("it is a hinge"),
+        };
+        let (way, [open, closed]) = hinge(&studio);
+        assert!((closed - 0.5 * PI).abs() < 0.1, "{closed}");
+        assert_eq!((way, open), (0.0, 0.0));
+
+        // From outside, along the arm, the blue mark goes around it.
+        (camera.yaw, camera.pitch) = (0.5 * PI, 0.0);
+        let from = grip(&studio, &camera, TurnGrip::Way);
+        let middle = studio.turn_dial(elbow, &camera).unwrap().middle;
+        assert!(studio.turn_press(elbow, &camera, from, REACH));
+        for i in 1..=6 {
+            let t = i as f32 / 6.0;
+            let side = minus(from, middle)[0] * (1.0 - t);
+            assert!(studio.turn_drag(&camera, plus(middle, [side, 0.06 * t])));
+        }
+        assert!(studio.turn_release());
+        let joint = studio.handles[elbow].joint;
+        let toward = studio.armature.toward(joint, hinge(&studio).0);
+        assert!(toward.y > 0.99, "{toward}");
+        studio.undo();
+        assert_eq!(hinge(&studio).0, 0.0);
+        studio.redo();
+
+        // It holds, and comes back from the file.
+        camera.yaw = 0.0;
+        let up = Vec3::new(-0.3, 0.4, 0.0);
+        pull(&mut studio, &camera, "arm_left.3", up, Tool::Pose);
+        let angle = |studio: &Studio| {
+            let hinge = studio.armature.hinge(joint).unwrap();
+            hinge.angle(studio.pose.rotation(joint))
+        };
+        assert!(angle(&studio) <= closed + 1e-3);
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&folder.join("beast.flesh")).unwrap()).unwrap();
+        assert_eq!(again.turning_kind(elbow), Kind::Hinge);
+        assert!((angle(&again) - angle(&studio)).abs() < 1e-3);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_cone_gets_wider_and_leans() {
+        let (mut studio, camera, folder) = beast("cone");
+        let shoulder = handle(&studio, "arm_left.1");
+        assert!(studio.set_turning_kind(shoulder, Kind::Cone));
+        let cone = |studio: &Studio| match studio.turning(shoulder) {
+            Turning::Cone {
+                width, way, lean, ..
+            } => (width, way, lean),
+            _ => panic!("it is a cone"),
+        };
+        assert_eq!(cone(&studio), (NEW_CONE, 0.0, 0.0));
+        let dial = studio.turn_dial(shoulder, &camera).unwrap();
+        // The top of the rim, dragged down toward the limb.
+        let top = dial.edge.iter().max_by(|a, b| a[1].total_cmp(&b[1]));
+        let top = *top.unwrap();
+        assert!(studio.turn_press(shoulder, &camera, top, REACH));
+        let to = plus(dial.middle, [0.1, 0.06]);
+        assert!(studio.turn_drag(&camera, to));
+        assert!(studio.turn_release());
+        let (width, ..) = cone(&studio);
+        assert!((width - 0.54).abs() < 0.06, "{width}");
+        // The yellow dot tips it up, but never so far that rest is left out.
+        let dial = studio.turn_dial(shoulder, &camera).unwrap();
+        let (_, dot) = dial.grips[0];
+        assert!(studio.turn_press(shoulder, &camera, dot, REACH));
+        assert!(studio.turn_drag(&camera, plus(dial.middle, [0.0, 0.12])));
+        assert!(studio.turn_release());
+        let (same, way, lean) = cone(&studio);
+        assert!((same - width).abs() < 1e-3 && lean <= width && lean > width - 0.1);
+        let joint = studio.handles[shoulder].joint;
+        assert!(studio.armature.toward(joint, way).y > 0.9);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn play_leaves_what_is_locked_as_it_is_posed() {
+        let (mut studio, camera, folder) = beast("play-lock");
+        let up = Vec3::new(-0.12, 0.2, 0.0);
+        pull(&mut studio, &camera, "arm_left.3", up, Tool::Pose);
+        let elbow = handle(&studio, "arm_left.2");
+        let joint = studio.handles[elbow].joint;
+        let turn = studio.pose.rotation(joint);
+        assert!(studio.set_turning_kind(elbow, Kind::Locked));
+        studio.play(0.0, 0.0);
+        assert_eq!(studio.pose.rotation(joint), turn);
+        studio.stop_playing();
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_limb_twists_as_far_as_it_has_room() {
+        let (mut studio, mut camera, folder) = beast("twist");
+        // Along the arm, so that the ring is a circle.
+        camera.yaw = 1.2;
+        let elbow = handle(&studio, "arm_left.2");
+        let joint = studio.handles[elbow].joint;
+        let wrist = place(&studio, "arm_left.3");
+        assert!(studio.set_turning_kind(elbow, Kind::Cone));
+        assert!(studio.set_room(elbow, Room::Twist, 0.8));
+        studio.drop_joint();
+        let twist_by = |studio: &mut Studio, by: f32| {
+            let pivot = studio.pivot(elbow, &camera);
+            let now = studio.pose.rotation(joint);
+            let to = pivot.twisted(now, by);
+            let dial = studio.turn_dial(elbow, &camera).unwrap();
+            let grips = &dial.grips;
+            let (_, dot) = *grips.iter().find(|(g, _)| *g == TurnGrip::Twist).unwrap();
+            assert!(studio.turn_press(elbow, &camera, dot, REACH));
+            assert!(studio.turn_drag(&camera, to));
+            assert!(studio.turn_release());
+        };
+        twist_by(&mut studio, 0.5);
+        assert!((studio.twist(joint) - 0.5).abs() < 0.03);
+        assert!(place(&studio, "arm_left.3").distance(wrist) < 1e-4);
+        // The other arm does the same, mirrored.
+        let twin = studio.armature.find("arm_right.2").unwrap();
+        assert!((studio.twist(twin) + 0.5).abs() < 0.03);
+        twist_by(&mut studio, 1.0);
+        assert!((studio.twist(joint) - 0.8).abs() < 0.03);
+        studio.undo();
+        assert!((studio.twist(joint) - 0.5).abs() < 0.03);
+        // An elbow does not twist until it is given room.
+        assert!(studio.set_turning_kind(elbow, Kind::Hinge));
+        let has_twist = |studio: &Studio| {
+            let dial = studio.turn_dial(elbow, &camera).unwrap();
+            dial.grips.iter().any(|(grip, _)| *grip == TurnGrip::Twist)
+        };
+        assert!(!has_twist(&studio));
+        assert!(studio.set_room(elbow, Room::Twist, 0.2));
+        studio.drop_joint();
+        assert!(has_twist(&studio));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_whole_limb_can_turn_like_one_joint() {
+        let (mut studio, _, folder) = beast("share");
+        let elbow = handle(&studio, "arm_left.1");
+        assert!(!studio.can_share_turning(elbow));
+        assert!(studio.set_turning_kind(elbow, Kind::Cone));
+        assert!(studio.can_share_turning(elbow));
+        assert!(studio.share_turning(elbow));
+        assert!(!studio.can_share_turning(elbow));
+        for name in ["arm_left.0", "arm_left.2", "arm_right.0", "arm_right.2"] {
+            let joint = handle(&studio, name);
+            assert_eq!(studio.turning_kind(joint), Kind::Cone, "{name}");
+        }
+        assert_eq!(studio.turning_kind(handle(&studio, "body.1")), Kind::Free);
+        studio.undo();
+        assert_eq!(
+            studio.turning_kind(handle(&studio, "arm_left.2")),
+            Kind::Free
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}
