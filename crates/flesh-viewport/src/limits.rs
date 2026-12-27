@@ -102,7 +102,8 @@ pub fn choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         return;
     };
     ui.end_row();
-    ui.label("Turns");
+    // As tall as the buttons, so that it is level with them.
+    ui.add_sized([36.0, 28.0], egui::Label::new("Turns"));
     for (kind, label, more) in [
         (Kind::Free, "Freely", "Any way, as far as it likes."),
         (
@@ -130,17 +131,24 @@ pub fn choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     if desk.can_share_turning {
         let more = "Makes every joint of this limb turn like this one. Good for spines, necks \
                     and tails.";
-        if ui.button("Whole limb").on_hover_text(more).clicked() {
+        if ui
+            .button("Copy to whole limb")
+            .on_hover_text(more)
+            .clicked()
+        {
             actions.push(Action::ShareTurning);
         }
     }
-    ui.end_row();
+    if !desk.rooms.is_empty() {
+        ui.end_row();
+    }
     let hint = match turning {
         Kind::Locked => return,
-        Kind::Free => "Drag the purple dot to twist it.",
-        Kind::Cone => "Drag the rim, or the yellow dot.",
-        Kind::Hinge => "Drag the green dots, or the blue one.",
+        Kind::Free => "Purple dot: twist it.",
+        Kind::Cone => "Drag the rim or yellow dot.",
+        Kind::Hinge => "Drag the green or blue dots.",
     };
+    ui.spacing_mut().slider_width = 90.0;
     for (room, label, more) in [
         (
             Room::Twist,
@@ -156,7 +164,8 @@ pub fn choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         let Some(&(_, mut angle)) = desk.rooms.iter().find(|(other, _)| *other == room) else {
             continue;
         };
-        ui.label(label);
+        let width = 7.0 * label.len() as f32;
+        ui.add_sized([width, 28.0], egui::Label::new(label));
         let slider = Slider::new(&mut angle, 0.0..=room.most()).show_value(false);
         if ui.add(slider).on_hover_text(more).changed() {
             actions.push(Action::Room(room, angle));

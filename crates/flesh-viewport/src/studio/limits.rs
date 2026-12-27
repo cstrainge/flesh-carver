@@ -908,7 +908,9 @@ mod tests {
     fn limits_are_dragged_on_the_dial_and_the_limb_shows_them() {
         let (mut studio, mut camera, folder) = beast("dial");
         let elbow = handle(&studio, "arm_left.2");
-        assert!(studio.turn_dial(elbow, &camera).is_none());
+        // What is free has nothing to drag but the ring to twist it.
+        let free = studio.turn_dial(elbow, &camera).unwrap();
+        assert!(free.edge.is_empty() && free.grips.len() == 1);
         assert!(studio.set_turning_kind(elbow, Kind::Hinge));
         let grip = |studio: &Studio, camera: &OrbitCamera, grip: TurnGrip| {
             let dial = studio.turn_dial(elbow, camera).unwrap();

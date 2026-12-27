@@ -827,6 +827,7 @@ impl Studio {
                 Follow::Limb if grab.to != grab.from => piece_in_hand(&grab),
                 _ => (grab.joint, grab.to),
             };
+            let to = aimed(&grab, lead, to, follow);
             if let Some(document) = &mut self.document {
                 let radius = (grab.thicker != 1.0 && lead == grab.joint).then_some(radius);
                 let stretched =
@@ -1699,6 +1700,30 @@ fn piece_in_hand(grab: &Grab) -> (JointId, Vec3) {
         true => (lead, grab.to),
         false => (lead, start + grab.to - grab.from),
     }
+}
+
+/// Where to ask for a joint so that it ends up at `to`. A limb that gets another shape can
+/// bend in another way, because its limits go along with it.
+fn aimed(grab: &Grab, lead: JointId, to: Vec3, follow: Follow) -> Vec3 {
+    let mut goal = to;
+    let mut best = (to, f32::INFINITY);
+    for _ in 0..8 {
+        let mut body = grab.before.armature.clone();
+        body.move_joint(&grab.pose, lead, goal, follow);
+        let mut joints = body.joints(&grab.pose).into_iter();
+        let Some((_, at)) = joints.find(|(joint, _)| *joint == lead) else {
+            break;
+        };
+        let missed = to - at;
+        if missed.length() < best.1 {
+            best = (goal, missed.length());
+        }
+        if missed.length() < 1e-5 {
+            break;
+        }
+        goal += missed;
+    }
+    best.0
 }
 
 /// Pulls a point in the creature's file so that it gets to where the pointer is in
