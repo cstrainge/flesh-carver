@@ -65,7 +65,7 @@ impl Creature {
         let mut studio =
             Studio::open(document).ok_or_else(|| format!("{name} has nothing to draw yet"))?;
         if is_new {
-            // Most monsters have two sides that match.
+            // Most creatures have two sides that match.
             studio.set_mirror(true);
             studio.set_clean();
         }
@@ -82,8 +82,8 @@ impl Creature {
         let shelf = shelf();
         let path = (1..)
             .map(|i| match i {
-                1 => shelf.join("monster.flesh"),
-                i => shelf.join(format!("monster{i}.flesh")),
+                1 => shelf.join("creature.flesh"),
+                i => shelf.join(format!("creature{i}.flesh")),
             })
             .find(|path| !path.exists() && !path.with_extension("carve").exists())
             .expect("there is always a higher number");

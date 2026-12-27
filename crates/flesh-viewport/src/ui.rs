@@ -718,7 +718,7 @@ fn mirror_switch(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         dots: &[],
     };
     let more = if !desk.can_mirror {
-        "The demo arm has only one side. Start a new monster to use this."
+        "The demo arm has only one side. Start a new creature to use this."
     } else if desk.is_mirrored {
         "What you do on one side happens on the other too. Turn it off to change just one \
          side. (M)"
@@ -1255,7 +1255,7 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
             let button = Button::new(text).fill(fill);
             ui.add_sized([ui.available_width(), 44.0], button).clicked()
         };
-        if wide(ui, RichText::new("New monster").size(18.0), OXBLOOD) {
+        if wide(ui, RichText::new("New creature").size(18.0), OXBLOOD) {
             actions.push(Action::New(Clay::Torso));
         }
         if wide(ui, RichText::new("Start from a ball of clay"), RAISED) {
