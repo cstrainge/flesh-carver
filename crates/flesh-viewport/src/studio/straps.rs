@@ -109,6 +109,9 @@ impl Studio {
             self.picked_strap = None;
             return false;
         };
+        if let Work::End { strap, .. } = &work {
+            self.picked_strap = Some(strap.name.clone());
+        }
         self.strap_grab = Some(StrapGrab {
             before: self.body(),
             work,
@@ -128,19 +131,24 @@ impl Studio {
         reach: f32,
         on_joint: bool,
     ) -> Option<Work> {
-        let strap = self.picked_strap()?;
-        let line = self.flesh.strap_line(&strap.name);
-        let away = |p: Vec3| {
-            let [x, y] = camera.locate(p);
-            (x - at[0]).hypot(y - at[1])
-        };
-        let ends = [line.first()?.1, line.last()?.1].map(away);
-        let end = usize::from(ends[1] < ends[0]);
+        let picked = self.strap_end_near(self.picked_strap(), camera, at, reach);
+        let (strap, end, near) = picked.or_else(|| {
+            // One that is not selected only counts where its own flesh is under the pointer.
+            let hit = self
+                .flesh
+                .raycast(camera.eye(), camera.ray(at[0], at[1]))
+                .filter(|_| !on_joint)?;
+            let (name, _) = self.flesh.strap_at(hit)?;
+            self.strap_end_near(self.strap_named(name), camera, at, reach)
+        })?;
         let joint = self
             .handle_near(camera, at, reach)
             .filter(|_| on_joint)
-            .map_or(f32::INFINITY, |joint| away(self.handles[joint].position));
-        if ends[end] > reach || joint < ends[end] {
+            .map_or(f32::INFINITY, |joint| {
+                let [x, y] = camera.locate(self.handles[joint].position);
+                (x - at[0]).hypot(y - at[1])
+            });
+        if joint < near {
             return None;
         }
         let mut bare = self.armature.clone();
@@ -152,13 +160,61 @@ impl Studio {
         })
     }
 
+    /// The end of a muscle that is close enough to a place in the image, and how close.
+    fn strap_end_near<'a>(
+        &self,
+        strap: Option<&'a Strap>,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> Option<(&'a Strap, usize, f32)> {
+        let strap = strap?;
+        let line = self.flesh.strap_line(&strap.name);
+        let away = |p: Vec3| {
+            let [x, y] = camera.locate(p);
+            (x - at[0]).hypot(y - at[1])
+        };
+        let ends = [line.first()?.1, line.last()?.1].map(away);
+        let end = usize::from(ends[1] < ends[0]);
+        (ends[end] <= reach).then_some((strap, end, ends[end]))
+    }
+
+    /// Whether [`strap_press`](Self::strap_press) would take hold of a muscle here, and
+    /// not string a new one.
+    pub fn is_on_strap(
+        &self,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+        on_joint: bool,
+    ) -> bool {
+        let under = || self.strap_under(camera.eye(), camera.ray(at[0], at[1]));
+        self.grab_end(camera, at, reach, on_joint).is_some()
+            || under().is_some_and(|name| !on_joint || self.picked_strap.as_ref() == Some(&name))
+    }
+
+    pub fn picked_strap_name(&self) -> Option<Arc<str>> {
+        self.picked_strap().map(|strap| strap.name.clone())
+    }
+
+    pub fn has_picked_strap(&self) -> bool {
+        self.picked_strap().is_some()
+    }
+
+    /// Selects the strung muscle under a ray. Returns false if there is none.
+    pub fn pick_strap_under(&mut self, origin: Vec3, ray: Vec3) -> bool {
+        self.picked_strap = self.strap_under(origin, ray);
+        self.picked_strap.is_some()
+    }
+
     fn grab_belly(&mut self, camera: &OrbitCamera, at: [f32; 2], on_joint: bool) -> Option<Work> {
-        if on_joint {
-            return None;
-        }
         let ray = camera.ray(at[0], at[1]);
         let hit = self.flesh.raycast(camera.eye(), ray)?;
         let (name, along) = self.flesh.strap_at(hit)?;
+        // From a joint a new one starts, unless this is what is being worked on.
+        if on_joint && self.picked_strap.as_deref() != Some(name) {
+            return None;
+        }
         let strap = self.strap_named(name)?.clone();
         let hold = Hold::new(&self.flesh, name, along, hit, at, camera)?;
         self.picked_strap = Some(strap.name.clone());
@@ -594,6 +650,36 @@ mod tests {
 
     fn reopen(path: &Path) -> Studio {
         Studio::open(Document::open(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_click_picks_a_muscle_up_and_makes_no_other() {
+        let (mut studio, _) = open("picked-up");
+        drag(&mut studio, Vec3::ZERO, Vec3::new(0.55, 0.01, 0.0));
+        let camera = camera(&studio);
+        let name = studio.picked_strap.clone().unwrap();
+        let line = studio.strap_line(&name);
+        // A press on a joint that goes nowhere.
+        studio.deselect();
+        let joint = camera.locate(Vec3::ZERO);
+        assert!(studio.strap_press(&camera, joint, REACH, true));
+        assert_eq!(studio.strap_release(), Strung::TooShort);
+        assert_eq!(studio.armature.straps().len(), 1);
+        // An end can be taken hold of without selecting the muscle first.
+        let end = camera.locate(*line.last().unwrap());
+        let ray = camera.ray(end[0], end[1]);
+        assert!(studio.pick_strap_under(camera.eye(), ray));
+        studio.deselect();
+        assert!(studio.strap_press(&camera, end, REACH, false));
+        let grab = studio.strap_grab.as_ref().unwrap();
+        assert!(matches!(grab.work, Work::End { end: 1, .. }));
+        assert_eq!(studio.picked_strap, Some(name));
+        studio.strap_release();
+        // Where it passes a joint, the one that is selected moves.
+        let middle = camera.locate(line[line.len() / 2]);
+        assert!(studio.is_on_strap(&camera, middle, REACH, true));
+        studio.deselect();
+        assert!(!studio.is_on_strap(&camera, middle, REACH, true));
     }
 
     #[test]

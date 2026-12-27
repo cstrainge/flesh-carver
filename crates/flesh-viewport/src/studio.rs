@@ -210,6 +210,8 @@ pub struct Studio {
     fans: Vec<Made>,
     /// Which of them can be tuned, and after which change that was.
     fan_found: Cell<(Option<[usize; 3]>, Option<usize>)>,
+    /// How big the muscle of the selected limb is, and which limb that was.
+    pub(crate) muscle_found: Cell<(Option<usize>, Option<f32>)>,
     /// What the next one is.
     feature: Option<Feature>,
     jaw_grab: Option<JawGrab>,
@@ -301,6 +303,7 @@ impl Studio {
             fan_grab: None,
             fans: Vec::new(),
             fan_found: Cell::default(),
+            muscle_found: Cell::default(),
             feature: None,
             jaw_grab: None,
             face_grab: None,
@@ -1163,6 +1166,7 @@ impl Studio {
 
     /// Brings everything up to date with the body and its pose.
     pub(crate) fn repose(&mut self) {
+        self.muscle_found.take();
         self.flesh = self
             .armature
             .compile_swaying(&self.pose, &self.sway)
@@ -2622,15 +2626,28 @@ mod tests {
         studio.redo();
         assert!(everything(&studio) == big);
 
-        // Pushing it back in takes it off, and a click brings one back.
+        // Pushing it back in takes it off.
         flex_between(&mut studio, ["limb.0", "limb.1"], [0.0, -0.05], &camera);
         flex_between(&mut studio, ["limb.0", "limb.1"], [0.0, -0.05], &camera);
         if size(&studio) == 0.0 {
             assert_eq!(studio.flesh().parts().len(), slim.2.len());
         }
         flex_between(&mut studio, ["limb.1", "limb.2"], [0.0, 0.0], &camera);
-        let forearm = studio.document.as_ref().unwrap().muscle("limb.2");
-        assert_eq!(forearm, Some(1.25));
+        // A click makes none. The dial does.
+        let forearm = |studio: &Studio| studio.document.as_ref().unwrap().muscle("limb.2");
+        assert_eq!(forearm(&studio), Some(0.0));
+        let end = handle(&studio, "limb.2");
+        assert_eq!(studio.limb_muscle_dial(end).unwrap().value, 0.0);
+        for size in [0.9, 1.1, 1.25] {
+            studio.set_limb_muscle(end, size);
+        }
+        studio.release_muscle();
+        assert_eq!(forearm(&studio), Some(1.25));
+        let end = handle(&studio, "limb.2");
+        assert_eq!(studio.limb_muscle_dial(end).unwrap().value, 1.25);
+        studio.undo();
+        assert_eq!(studio.limb_muscle_dial(end).unwrap().value, 0.0);
+        studio.redo();
         // A joint that is cut off takes its muscle along.
         assert!(studio.delete(handle(&studio, "limb.2")));
         studio.save().unwrap();
