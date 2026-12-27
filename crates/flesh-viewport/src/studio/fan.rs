@@ -436,6 +436,25 @@ impl Studio {
             .flatten()
     }
 
+    /// Selects the hand or fin under a ray, to tune it. Returns false if there is none, or
+    /// if something else has changed it since it was made.
+    pub fn pick_fan(&mut self, origin: Vec3, ray: Vec3) -> bool {
+        let made = self.flesh.raycast(origin, ray).and_then(|hit| {
+            let web = self.flesh.web_at(hit);
+            let (made, ..) = match web {
+                Some(web) => self.made_of(&web.web, true)?,
+                None => self.made_of(&self.limb_at(hit)?, false)?,
+            };
+            Some(made.clone())
+        });
+        let Some(made) = made else {
+            return false;
+        };
+        self.fans.push(made);
+        self.fan_is_next = false;
+        true
+    }
+
     fn grab_fan(&self, hit: Vec3, facing: Vec3) -> Option<FanGrab> {
         let (made, work) = if let Some(web) = self.flesh.web_at(hit) {
             let (made, i, is_twin) = self.made_of(&web.web, true)?;

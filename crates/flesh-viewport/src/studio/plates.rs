@@ -700,7 +700,8 @@ mod tests {
         oval(&mut studio, at(0.28), [0.02, 0.02]);
         let origin = |studio: &Studio, i: usize| studio.flesh().plates()[i].origin;
         let first = origin(&studio, 0);
-        assert!(studio.press_muscle(&camera, camera.ray(at(0.2)[0], at(0.2)[1])));
+        let end = studio.handle_named("limb.1").unwrap();
+        studio.set_limb_muscle(end, 1.25);
         studio.release_muscle();
         assert!(studio.flesh().parts().iter().any(|part| part.is_muscle));
         // It rides on the skin, which is a little thinner there now.

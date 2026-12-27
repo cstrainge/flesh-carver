@@ -14,6 +14,11 @@ pub enum Feature {
     Mouth,
 }
 
+/// Whether it shows. A mouth without a corner is only there in the file.
+fn is_cut(mouth: Mouth) -> bool {
+    mouth.corner < Mouth::NONE - 1e-3
+}
+
 /// A jaw in the hand.
 pub(crate) struct JawGrab {
     head: Arc<str>,
@@ -40,7 +45,18 @@ impl Studio {
     /// The head under a ray, and whether it has a mouth.
     pub fn mouth_under(&self, origin: Vec3, ray: Vec3) -> Option<bool> {
         let hit = self.flesh.raycast(origin, ray)?;
-        Some(self.flesh.head_at(hit)?.mouth.is_some())
+        Some(self.flesh.head_at(hit)?.mouth.is_some_and(is_cut))
+    }
+
+    /// Selects the mouth of the head under a ray, to tune it. Returns false if there is none.
+    pub fn pick_mouth(&mut self, origin: Vec3, ray: Vec3) -> bool {
+        let hit = self.flesh.raycast(origin, ray);
+        let head = hit.and_then(|hit| self.flesh.head_at(hit));
+        let Some(head) = head.filter(|head| head.mouth.is_some_and(is_cut)) else {
+            return false;
+        };
+        self.mouth_in_hand = Some(head.name.clone());
+        true
     }
 
     /// Takes hold of the jaw under a ray. A head without a mouth gets one there first.
@@ -49,11 +65,14 @@ impl Studio {
         let grab = self.flesh.raycast(camera.eye(), ray).and_then(|hit| {
             let head = self.flesh.head_at(hit)?;
             let at = head.inside(hit);
-            let from = head.mouth.unwrap_or_else(|| {
-                let last = self.mouth_of(&head.name).unwrap_or_default();
-                let corner = Mouth::default().corner;
-                Mouth { corner, ..last }.through(at)
-            });
+            let from = head
+                .mouth
+                .filter(|mouth| is_cut(*mouth))
+                .unwrap_or_else(|| {
+                    let last = self.mouth_of(&head.name).unwrap_or_default();
+                    let corner = Mouth::default().corner;
+                    Mouth { corner, ..last }.through(at)
+                });
             let pull = Pull::jaw(camera, head, from, hit, true)?;
             let head = head.name.clone();
             Some(JawGrab { head, pull, from })
@@ -63,7 +82,7 @@ impl Studio {
         };
         let is_there = self.flesh.heads().iter();
         let mut is_there = is_there.filter(|head| head.name == grab.head);
-        let is_new = is_there.all(|head| head.mouth.is_none());
+        let is_new = is_there.all(|head| !head.mouth.is_some_and(is_cut));
         if is_new && !self.set_mouth(&grab.head, grab.from) {
             self.drop_joint();
             return false;
@@ -76,6 +95,22 @@ impl Studio {
         }
         self.jaw_grab = Some(grab);
         true
+    }
+
+    /// Closes up the mouth that was in hand last, as if it was never cut. Returns false if
+    /// there is none, or if the creature's file keeps it.
+    pub fn mouth_delete(&mut self) -> bool {
+        let Some((head, mouth)) = self.tuned_mouth() else {
+            return false;
+        };
+        let gone = Mouth {
+            corner: Mouth::NONE,
+            open: 0.0,
+            ..mouth
+        };
+        let is_gone = self.set_mouth(&head, gone);
+        self.drop_joint();
+        is_gone
     }
 
     /// Opens or shuts the jaw in hand, to follow the pointer.
@@ -133,7 +168,10 @@ impl Studio {
         let last = self.mouth_in_hand.as_ref();
         let last = last.and_then(|head| Some((head.clone(), self.mouth_of(head)?)));
         let mut heads = self.armature.heads().iter();
-        last.or_else(|| heads.find_map(|head| Some((head.name.clone(), head.mouth?))))
+        let last = last.filter(|(_, mouth)| is_cut(*mouth));
+        last.or_else(|| {
+            heads.find_map(|head| Some((head.name.clone(), head.mouth.filter(|m| is_cut(*m))?)))
+        })
     }
 
     pub fn mouth_dials(&self) -> Vec<Dial> {
@@ -278,6 +316,24 @@ mod tests {
         let teeth = |mouth: &Option<Mouth>| mouth.unwrap().teeth;
         assert!(mouths(&studio).iter().all(|mouth| teeth(mouth) == 12));
         assert_eq!(studio.flesh.heads()[0].teeth.len(), 24);
+
+        // A mouth can be taken off again, on both sides, and cut anew.
+        let toothy = text(&studio);
+        let shown = |studio: &Studio| {
+            let mouths = mouths(studio).into_iter().flatten();
+            mouths.filter(|mouth| is_cut(*mouth)).count()
+        };
+        assert!(studio.mouth_delete());
+        assert_eq!(shown(&studio), 0);
+        assert!(studio.mouth_dials().is_empty());
+        let [x, y] = camera.locate(place.origin);
+        assert!(!studio.pick_mouth(camera.eye(), camera.ray(x, y)));
+        assert!(studio.jaw_press(&camera, at(-0.05)));
+        studio.jaw_release();
+        assert_eq!(shown(&studio), 2);
+        studio.undo();
+        studio.undo();
+        assert_eq!(text(&studio), toothy);
 
         // Posing the jaw leaves the shape alone, and takes the other one along.
         let shape = text(&studio);

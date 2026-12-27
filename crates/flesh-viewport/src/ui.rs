@@ -14,6 +14,7 @@ use flesh_kernel::{Brush, Pupil};
 use flesh_viewport::{Brushes, Dial, FanKind, Feature, Grip, Icon, Kind, Room, Studio, Tool};
 
 use crate::{
+    app::Tunes,
     limits::{self, Limits},
     shelf,
 };
@@ -136,6 +137,8 @@ pub struct Desk<'a> {
     pub brushes: Brushes,
     /// The brush on the skin: where, and how wide it is.
     pub ring: Option<([f32; 2], f32)>,
+    /// What the dials are for.
+    pub tunes: Tunes,
     pub dials: Vec<Dial>,
     pub sliders: Vec<Dial>,
     pub notices: &'a [String],
@@ -867,6 +870,19 @@ fn play_button(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     }
 }
 
+fn pupil_choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    for (pupil, label) in [
+        (Pupil::Round, "Round"),
+        (Pupil::Slit, "Slit"),
+        (Pupil::Bar, "Goat"),
+    ] {
+        let choice = ui.selectable_label(desk.pupil == Some(pupil), label);
+        if choice.clicked() {
+            actions.push(Action::Pupil(pupil));
+        }
+    }
+}
+
 fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     match desk.tool {
         Tool::Pose => {
@@ -896,13 +912,29 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             let hint = format!("A row of {}. Drag one and they all go.", desk.marks.len());
             ui.label(RichText::new(hint).color(DIM));
         }
-        Tool::Select if !desk.dials.is_empty() => {
+        Tool::Select if desk.tunes == Tunes::Strap && !desk.dials.is_empty() => {
+            let hint = "Drag an end to move it, or the flesh between for another bulge.";
+            ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Select if desk.tunes == Tunes::Eye && !desk.dials.is_empty() => {
+            pupil_choice(ui, desk, actions);
+        }
+        Tool::Select if desk.tunes == Tunes::Mouth => {
+            let hint = "Click a joint of the head to move that instead.";
+            ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Select if desk.tunes == Tunes::Fan => {
+            let hint = "Click a finger to change that one alone.";
+            ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Select if desk.tunes == Tunes::Plate && !desk.dials.is_empty() => {
             row_button(ui, desk, actions);
             let hint = "Double-click a plate for a hole, or a dot for a sharp corner.";
             ui.label(RichText::new(hint).color(DIM));
             skin_choice(ui, desk, actions);
             copy_button(ui, desk, actions);
         }
+        // Without a part there is no thickness either.
         Tool::Select if desk.thickness.is_none() => {
             let key = if cfg!(target_os = "macos") {
                 "Cmd"
@@ -991,20 +1023,11 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 ui.label(RichText::new(eye).color(DIM));
             } else if desk.feature.is_some() {
                 ui.end_row();
-                for (pupil, label) in [
-                    (Pupil::Round, "Round"),
-                    (Pupil::Slit, "Slit"),
-                    (Pupil::Bar, "Goat"),
-                ] {
-                    let choice = ui.selectable_label(desk.pupil == Some(pupil), label);
-                    if choice.clicked() {
-                        actions.push(Action::Pupil(pupil));
-                    }
-                }
+                pupil_choice(ui, desk, actions);
             }
         }
         Tool::Muscle => {
-            let hint = "A click puts on a muscle of a middling size.";
+            let hint = "Click a muscle to tune it.";
             // A strung muscle has a tone of its own.
             if desk.dials.is_empty() {
                 tone_setting(ui, desk, hint, actions);
