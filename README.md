@@ -108,7 +108,7 @@ creature, and any part of it will do: you do not have to hit a joint.
 - **Scar** leaves an old scar where you drag. It knows which way the limb runs: a cut
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
-- **Sculpt** works the skin like clay. *Clay* builds it up, *Crease* cuts a sharp fold,
+- **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Crease* cuts a sharp fold,
   *Smooth* irons it out and *Move* pulls a whole lump along. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
   around a plate under the skin, like a kneecap. *Edge* finds the rim next to the
