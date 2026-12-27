@@ -731,7 +731,7 @@ impl App {
 
     fn set_mirror(&mut self, on: bool) {
         if !self.studio.can_mirror() {
-            return self.say("The demo arm has only one side. Start a new monster to mirror.");
+            return self.say("The demo arm has only one side. Start a new creature to mirror.");
         }
         self.stop_playing();
         self.studio.set_mirror(on);
@@ -862,7 +862,7 @@ impl App {
     fn ask_where_to_save(&mut self) {
         if !self.studio.can_save() {
             return self
-                .say("The demo arm cannot be saved. Start a new monster to keep your work.");
+                .say("The demo arm cannot be saved. Start a new creature to keep your work.");
         }
         let name = if self.is_new {
             // The dialog cannot start in a folder that is not there.
