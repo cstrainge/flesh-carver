@@ -20,7 +20,10 @@ saved until you press **Save**. You can also open a creature from anywhere, or d
 Pick a tool from the bar, then drag on the creature. The same tools work on every
 creature, and any part of it will do: you do not have to hit a joint.
 
-- **Select** picks up a plate, rib, strung muscle or joint. Drag a plate and it slides over
+- **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
+  A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone.
+  `Delete` removes what is picked. No tool makes a muscle, plate or limb from a click: that takes
+  a drag. Drag a plate and it slides over
   the body, around the back or onto another limb. For exact moves it has a gizmo: the
   green arrow goes along the limb, the blue one goes around it, and both follow the skin.
   The yellow arrow pulls it out or pushes it in, the ring turns it and the square sizes
