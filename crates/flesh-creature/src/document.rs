@@ -3,8 +3,7 @@ use crate::carving::CarveFile;
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
 use flesh_kernel::{
-    Armature, Beat, Bulge, Field, HeadMap, Hook, Mouth, Plate, Root, Side, Strap, Tie, Vec3,
-    twin_name,
+    Armature, Beat, Bulge, Field, Hook, Plate, Root, Side, Strap, Tie, Vec3, twin_name,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
@@ -18,6 +17,7 @@ const TOLERANCE: f32 = 2e-4;
 
 mod across;
 mod eyes;
+mod heads;
 mod points;
 mod row;
 mod slide;
@@ -649,47 +649,6 @@ impl Document {
         }
         self.drag = Some(drag);
         changed
-    }
-
-    /// Pulls a head into another shape, as a move in a drag. See
-    /// [`HeadMap::pulls`](flesh_kernel::HeadMap::pulls). Returns false if there is no such
-    /// head, or if the file keeps it from changing.
-    pub fn set_pulls(&mut self, head: &str, to: &[f32]) -> bool {
-        let written = self.set_lines("head", head, Some(vec![("pulls", pulls(to))]));
-        let armature = self.build().armature;
-        let changed = armature.is_some_and(|armature| {
-            let mut heads = armature.heads().iter();
-            let now = heads.find(|now| *now.name == *head);
-            now.is_some_and(|now| {
-                let mut both = now.map.pulls().iter().zip(to);
-                now.map.pulls().len() == to.len() && both.all(|(a, b)| (a - b).abs() < 1e-3)
-            })
-        });
-        if !(written && changed)
-            && let Some(before) = self.drag.as_ref().map(|drag| drag.before.clone())
-        {
-            self.set_tree(before);
-            return false;
-        }
-        written && changed
-    }
-
-    /// Gives a head this mouth, as a move in a drag. Returns false if there is no such head,
-    /// or if the file keeps it from changing.
-    pub fn set_mouth(&mut self, head: &str, mouth: &Mouth) -> bool {
-        let written = self.set_lines("head", head, Some(mouth_lines(mouth)));
-        let armature = self.build().armature;
-        let now = armature.as_ref().and_then(|armature| {
-            let mut heads = armature.heads().iter();
-            heads.find(|now| *now.name == *head)?.mouth
-        });
-        let changed = now.is_some_and(|now| mouth_lines(&now) == mouth_lines(mouth));
-        if !(written && changed)
-            && let Some(before) = self.drag.as_ref().map(|drag| drag.before.clone())
-        {
-            self.set_tree(before);
-        }
-        written && changed
     }
 
     /// Makes the whole creature bonier or plumper, from -1 to 1. Call this for every move
@@ -1828,28 +1787,6 @@ fn indexes(list: &[usize]) -> String {
 fn corners(outline: &[Vec3]) -> String {
     let corners: Vec<_> = outline.iter().map(|corner| tuple(*corner)).collect();
     format!("[{}]", corners.join(", "))
-}
-
-/// A mouth as it is written in a head.
-fn mouth_lines(mouth: &Mouth) -> Vec<(&'static str, String)> {
-    vec![
-        ("mouth_line", to_nearest(mouth.line, 1e3)),
-        ("mouth_corner", to_nearest(mouth.corner, 1e3)),
-        ("mouth_open", to_nearest(mouth.open, 1e3)),
-        ("mouth_smile", to_nearest(mouth.smile, 1e2)),
-        ("teeth_count", mouth.teeth.to_string()),
-        ("teeth_length", to_nearest(mouth.long, 1e4)),
-        ("teeth_fangs", to_nearest(mouth.fangs, 1e2)),
-    ]
-}
-
-/// The pulls on a head, with a line for each step from the back to the nose.
-fn pulls(pulls: &[f32]) -> String {
-    let rows = pulls.chunks(HeadMap::PULL_SPOKES).map(|row| {
-        let row: Vec<_> = row.iter().map(|pull| to_nearest(*pull, 1e3)).collect();
-        format!("\n      {},", row.join(", "))
-    });
-    format!("[{}\n    ]", rows.collect::<String>())
 }
 
 fn tuple(v: Vec3) -> String {

@@ -112,6 +112,7 @@ pub struct Desk<'a> {
     pub fat: f32,
     /// Whether a drag only fattens one place.
     pub fattens_spot: bool,
+    pub shapes_spot: bool,
     /// Whether what is selected could be on the other side too, but is not.
     pub can_copy: bool,
     /// Whether what is selected can be repeated in a row.
@@ -212,6 +213,7 @@ pub enum Action {
     Tone(f32),
     Fat(f32),
     FattenSpot(bool),
+    ShapeSpot(bool),
     LimbFollows(bool),
     Brush(f32),
     Sculpt(Brushes),
@@ -915,7 +917,28 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             }
         }
         Tool::Shape => {
-            let hint = "Only the place you pull changes. Try a broad chest and a narrow waist.";
+            for (spot, label, more) in [
+                (
+                    false,
+                    "All around",
+                    "A pull makes the body wider or deeper there.",
+                ),
+                (
+                    true,
+                    "Just here",
+                    "A pull only takes the skin near it along, at the end of any limb.",
+                ),
+            ] {
+                let choice = ui.selectable_label(desk.shapes_spot == spot, label);
+                if choice.on_hover_text(more).clicked() {
+                    actions.push(Action::ShapeSpot(spot));
+                }
+            }
+            let hint = if desk.shapes_spot {
+                "Pull brows, cheeks and snouts out of the end of a limb, or push them in."
+            } else {
+                "Try a broad chest and a narrow waist."
+            };
             ui.label(RichText::new(hint).color(DIM));
         }
         Tool::Fan => {
@@ -928,7 +951,8 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 }
             }
             let eye = "Click anywhere on the skin to open an eye. Drag one to move it.";
-            let mouth = "Click a head to cut a mouth there. Drag a jaw to open it.";
+            let mouth = "Click the end of a limb to cut a mouth. Drag a jaw to open it, its lips to \
+                         bend them, or a tooth to make it longer.";
             for (feature, label, more) in
                 [(Feature::Eye, "Eye", eye), (Feature::Mouth, "Mouth", mouth)]
             {

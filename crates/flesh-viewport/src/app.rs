@@ -579,6 +579,7 @@ impl App {
                 .map(|h| self.studio.tone(h)),
             fat: self.studio.fat(),
             fattens_spot: self.studio.fattens_spot(),
+            shapes_spot: self.studio.shapes_spot(),
             can_copy: self
                 .to_copy()
                 .is_some_and(|name| self.studio.can_copy_across(&name)),
@@ -604,6 +605,7 @@ impl App {
                     .into_iter()
                     .collect(),
                 Tool::Muscle => self.studio.strap_dials(),
+                Tool::Shape => self.studio.shape_dials(),
                 Tool::Fan => match self.studio.feature() {
                     Some(Feature::Eye) => self.studio.eye_dials(),
                     Some(Feature::Mouth) => self.studio.mouth_dials(),
@@ -683,6 +685,7 @@ impl App {
             Action::LimbFollows(follows) => self.limb_follows = follows,
             Action::Brush(width) => self.studio.set_brush(width),
             Action::Sculpt(brushes) => self.studio.set_brushes(brushes),
+            Action::ShapeSpot(only) => self.studio.shape_spot(only),
             Action::FattenSpot(only) => self.studio.fatten_spot(only),
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
             Action::StretchSkin(stretches) => {
@@ -699,6 +702,7 @@ impl App {
                 self.tuning = Some(Tuning::Dial);
                 match self.tool {
                     Tool::Pose => self.loosen(value),
+                    Tool::Shape => self.studio.set_shape_reach(value),
                     Tool::String => self.studio.set_string_dial(index, value),
                     Tool::Fan => match self.studio.feature() {
                         Some(Feature::Eye) => self.studio.set_eye_dial(index, value),
@@ -756,6 +760,7 @@ impl App {
                     self.say(FAN_STAYS);
                 }
             }
+            Some(Tuning::Dial) if self.tool == Tool::Shape => {}
             Some(Tuning::Dial) if self.tool == Tool::String => self.studio.finish_string_dial(),
             Some(Tuning::Dial) if self.tool == Tool::Select && self.studio.tunes_row() => {
                 self.studio.finish_row_dial();
@@ -1496,16 +1501,22 @@ impl App {
                 );
                 Some(Drag::Done)
             }
-            Tool::Shape => self
-                .studio
-                .press_shape(&self.camera, ray)
-                .then_some(Drag::Shape),
+            Tool::Shape => {
+                self.studio.flesh().raycast(eye, ray)?;
+                if self.studio.press_shape(&self.camera, ray) {
+                    return Some(Drag::Shape);
+                }
+                if self.studio.shapes_spot() {
+                    self.say("This only works at the end of a limb. Try All around, or Sculpt.");
+                }
+                Some(Drag::Done)
+            }
             Tool::Fan if self.studio.feature() == Some(Feature::Mouth) => {
                 // Beside the creature it turns the view.
                 self.studio.flesh().raycast(eye, ray)?;
                 self.grabbed_at = self.cursor;
                 if !self.studio.jaw_press(&self.camera, ray) {
-                    self.say("A mouth goes on a head. Pull one out with Head first.");
+                    self.say("A mouth goes on the end of a limb that is thick enough for one.");
                     return Some(Drag::Done);
                 }
                 Some(Drag::Jaw)

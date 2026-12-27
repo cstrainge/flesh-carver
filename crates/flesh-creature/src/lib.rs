@@ -40,6 +40,7 @@ mod carving;
 mod document;
 mod layers;
 mod library;
+pub mod pieces;
 mod value;
 
 pub use body::{Body, Handle};

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flesh_kernel::{Mouth, Vec3, twin_name};
+use flesh_kernel::{Mouth, Quat, Vec3, twin_name};
 
 use super::{Studio, faces::Pull};
 use crate::{Dial, OrbitCamera};
@@ -14,9 +14,25 @@ pub enum Feature {
     Mouth,
 }
 
-/// A jaw in the hand.
+/// This close to where the lips meet, a drag bends them. Relative to the length of the head.
+const LIPS: f32 = 0.012;
+/// How far around that reaches.
+const BEND: f32 = 0.05;
+
+/// What a drag on a mouth changes.
+#[derive(Clone, Copy)]
+enum Hold {
+    Jaw,
+    /// The place from the corner, at 0, to the front, at 1.
+    Lips(f32),
+    /// Which one of the upper or the lower jaw.
+    Tooth(usize, usize),
+}
+
+/// A piece of a mouth in the hand.
 pub(crate) struct JawGrab {
     head: Arc<str>,
+    hold: Hold,
     pull: Pull,
     /// The mouth as it was.
     from: Mouth,
@@ -46,7 +62,23 @@ impl Studio {
     /// Takes hold of the jaw under a ray. A head without a mouth gets one there first.
     /// Returns false if there is no head, or if the creature's file keeps it as it is.
     pub fn jaw_press(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
-        let grab = self.flesh.raycast(camera.eye(), ray).and_then(|hit| {
+        let hit = self.flesh.raycast(camera.eye(), ray);
+        if let Some(hit) = hit.filter(|hit| self.flesh.head_at(*hit).is_none()) {
+            let last = self.tuned_mouth().map(|(_, mouth)| mouth);
+            let open = 0.0;
+            let mouth = Mouth {
+                open,
+                ..last.unwrap_or_default()
+            };
+            let cover = self.cover(hit, Some(mouth));
+            if cover.is_none() {
+                self.drop_joint();
+            }
+            // The next drag opens it.
+            self.mouth_in_hand = cover;
+            return self.mouth_in_hand.is_some();
+        }
+        let grab = hit.and_then(|hit| {
             let head = self.flesh.head_at(hit)?;
             let at = head.inside(hit);
             let from = head.mouth.unwrap_or_else(|| {
@@ -54,9 +86,30 @@ impl Studio {
                 let corner = Mouth::default().corner;
                 Mouth { corner, ..last }.through(at)
             });
-            let pull = Pull::jaw(camera, head, from, hit, true)?;
+            let [ahead, above] = from.from_lips(head.shut_at(hit));
+            let is_shown = head.mouth.is_some();
+            let length = head.posed.length;
+            let (hold, pull) = if let Some(tooth) = head.tooth_at(hit) {
+                let way = tooth.tip - tooth.root;
+                let jaw = usize::from(tooth.is_lower);
+                let now = from.longer[jaw][tooth.index].max(1e-3);
+                let open = if tooth.is_lower { from.open } else { 0.0 };
+                let way = Quat::from_rotation_x(open) * way;
+                let way = head.posed.turn * way * (length / now);
+                (Hold::Tooth(jaw, tooth.index), Pull::along(camera, hit, way))
+            } else if is_shown && above.abs() < LIPS && (0.0..=1.0).contains(&ahead) {
+                let up = head.posed.turn * Vec3::Y * length;
+                (Hold::Lips(ahead), Pull::along(camera, hit, up))
+            } else {
+                (Hold::Jaw, Pull::jaw(camera, head, from, hit, true)?)
+            };
             let head = head.name.clone();
-            Some(JawGrab { head, pull, from })
+            Some(JawGrab {
+                head,
+                hold,
+                pull,
+                from,
+            })
         });
         let Some(grab) = grab else {
             return false;
@@ -69,7 +122,7 @@ impl Studio {
             return false;
         }
         self.mouth_in_hand = Some(grab.head.clone());
-        if self.is_face_posed(&grab.head) {
+        if matches!(grab.hold, Hold::Jaw) && self.is_face_posed(&grab.head) {
             // How it is at rest would not show.
             self.hold_face(grab.head, grab.pull);
             return true;
@@ -87,10 +140,12 @@ impl Studio {
         let Some(by) = grab.pull.by(origin, ray) else {
             return;
         };
-        let mouth = Mouth {
-            open: grab.from.open + by,
-            ..grab.from
-        };
+        let mut mouth = grab.from;
+        match grab.hold {
+            Hold::Jaw => mouth.open += by,
+            Hold::Lips(ahead) => mouth = mouth.bent(ahead, by, BEND),
+            Hold::Tooth(jaw, index) => mouth.longer[jaw][index] += by,
+        }
         let head = grab.head.clone();
         self.set_mouth(&head, mouth.limited());
     }
@@ -147,12 +202,15 @@ impl Studio {
         };
         vec![
             dial("Open", self.opening(&head), [0.0, Mouth::WIDEST]),
-            dial("Wide", 1.0 - mouth.corner, [1.0 - Mouth::NONE, 0.6]),
+            dial("Wide", 1.0 - mouth.corner, [1.0 - Mouth::NONE, 0.9]),
             dial("Low", mouth.line, [-0.2, 0.4]),
             dial("Smile", mouth.smile, [-1.0, 1.0]),
             dial("Teeth", mouth.teeth as f32, [0.0, Mouth::MOST_TEETH as f32]),
             dial("Long", mouth.long, [0.01, 0.1]),
             dial("Fangs", mouth.fangs, [0.0, 1.0]),
+            dial("Thick", mouth.thick, [0.3, 2.0]),
+            dial("Overbite", mouth.overbite, [0.0, 1.0]),
+            dial("Hinge", mouth.hinge.x, [-0.1, 0.5]),
         ]
     }
 
@@ -168,9 +226,12 @@ impl Studio {
             1 => mouth.corner = 1.0 - value,
             2 => mouth.line = value,
             3 => mouth.smile = value,
-            4 => mouth.teeth = value.round() as usize,
+            4 => mouth = mouth.with_teeth(value.round() as usize),
             5 => mouth.long = value,
-            _ => mouth.fangs = value,
+            6 => mouth.fangs = value,
+            7 => mouth.thick = value,
+            8 => mouth.overbite = value,
+            _ => mouth.hinge.x = value,
         }
         self.set_mouth(&head, mouth.limited());
     }
@@ -270,7 +331,7 @@ mod tests {
         assert_eq!(text(&studio), wide);
 
         // The dials change both, as one step.
-        assert_eq!(studio.mouth_dials().len(), 7);
+        assert_eq!(studio.mouth_dials().len(), 10);
         for value in [3.0, 7.4, 12.2] {
             studio.set_mouth_dial(4, value);
         }
@@ -328,6 +389,125 @@ mod tests {
         assert_eq!(text(&studio), cut);
         studio.undo();
         assert_eq!(text(&studio), bare);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Two arms without heads.
+    const ARMS: &str = "creature worm {
+  anatomy {
+    bone chest {
+      points = [(0, 0, 0), (0, 0.3, 0)]
+      radius = [0.1, 0.08]
+    }
+    bone arm_left {
+      parent = chest.points[1]
+      points = [(0.05, 0, 0.05), (0.15, 0.05, 0.15), (0.15, 0.05, 0.5)]
+      radius = [0.07, 0.08, 0.06]
+    }
+    bone arm_right {
+      parent = chest.points[1]
+      points = [(-0.05, 0, 0.05), (-0.15, 0.05, 0.15), (-0.15, 0.05, 0.5)]
+      radius = [0.07, 0.08, 0.06]
+    }
+  }
+}
+";
+
+    #[test]
+    fn any_limb_can_bite() {
+        let folder = std::env::temp_dir().join(format!("flesh-bites-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("worm.flesh");
+        std::fs::write(&path, ARMS).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        studio.set_mirror(true);
+        let text = |studio: &Studio| studio.document.as_ref().unwrap().text();
+        let bare = (text(&studio), studio.flesh.clone());
+        let mut camera = OrbitCamera::framing(studio.flesh.bounding_sphere());
+        (camera.yaw, camera.pitch) = (std::f32::consts::FRAC_PI_2, 0.0);
+        let ray = |p: Vec3| {
+            let [x, y] = camera.locate(p);
+            camera.ray(x, y)
+        };
+
+        // The bone in the middle cannot have a mouth, but the last one can. It keeps the
+        // shape that it has.
+        assert!(!studio.jaw_press(&camera, ray(Vec3::new(0.0, 0.05, 0.0))));
+        assert!(studio.jaw_press(&camera, ray(Vec3::new(0.2, 0.35, 0.4))));
+        studio.jaw_release();
+        assert_eq!(studio.armature.heads().len(), 2);
+        assert_eq!(studio.flesh.heads()[0].teeth.len(), 18);
+        for i in 0..200 {
+            let spread = |step: f32| (i as f32 * step).fract() - 0.5;
+            let p = Vec3::new(
+                spread(0.754),
+                0.7 * spread(0.569) + 0.3,
+                spread(0.438) + 0.3,
+            );
+            let [before, now] = [&bare.1, &studio.flesh.with_mouths_open(0.0)].map(|flesh| {
+                let filled = flesh.without_openings();
+                filled.distance(p).value
+            });
+            if before.abs() < 0.03 {
+                assert!((before - now).abs() < 0.012, "{p} {before} {now}");
+            }
+        }
+        let shut = text(&studio);
+
+        // A drag where the lips meet bends them, on both sides.
+        let mouth = |studio: &Studio| studio.armature.heads()[0].mouth.unwrap();
+        let place = studio.flesh.heads()[0].posed;
+        let at = |ahead: f32, up: f32| {
+            let mouth = mouth(&studio);
+            let along = mouth.corner + ahead * (1.0 - mouth.corner);
+            let q = Vec3::Z * along;
+            let q = q + Vec3::Y * (up - mouth.from_lips(q)[1]);
+            ray(place.origin + place.turn * q * place.length)
+        };
+        let [lip, higher] = [at(0.5, 0.0), at(0.5, 0.03)];
+        let was_shut = mouth(&studio);
+        assert!(studio.jaw_press(&camera, lip));
+        studio.jaw_drag(camera.eye(), higher);
+        studio.jaw_release();
+        let bent = mouth(&studio);
+        assert_eq!(bent.open, 0.0);
+        assert!(bent.lips.iter().any(|lip| *lip > 0.015));
+        assert_eq!(studio.armature.heads()[1].mouth, Some(bent));
+        studio.undo();
+        assert_eq!(mouth(&studio), was_shut);
+
+        // With the mouth open, a drag on a tooth makes it longer.
+        studio.set_mouth_dial(0, 0.6);
+        studio.jaw_release();
+        let head = &studio.flesh.heads()[0];
+        let tooth = *head.teeth.iter().find(|tooth| tooth.index == 5).unwrap();
+        let [tip, further] = [0.6, 1.6].map(|t: f32| {
+            let p = tooth.root + (tooth.tip - tooth.root) * t;
+            ray(head.posed.outside(p))
+        });
+        assert!(studio.jaw_press(&camera, tip));
+        studio.jaw_drag(camera.eye(), further);
+        studio.jaw_release();
+        let longer = mouth(&studio).longer;
+        assert!(longer[0][5] > 1.7, "{:?}", longer[0]);
+        assert_eq!(longer[0][4], 1.0);
+        assert_eq!(longer[1], [1.0; Mouth::MOST_TEETH]);
+
+        // Shape can pull a brow out of it now, and all of it is in the file.
+        studio.shape_spot(true);
+        let before = studio.armature.heads()[0].map.clone();
+        assert!(studio.press_shape(&camera, ray(Vec3::new(0.2, 0.4, 0.3))));
+        assert!(studio.pull_shape(camera.eye(), ray(Vec3::new(0.2, 0.44, 0.3))));
+        studio.release_shape();
+        assert_ne!(studio.armature.heads()[0].map, before);
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert_eq!(again.armature.heads(), studio.armature.heads());
+        while text(&studio) != shut {
+            studio.undo();
+        }
+        studio.undo();
+        assert_eq!(text(&studio), bare.0);
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
