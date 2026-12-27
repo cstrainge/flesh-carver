@@ -244,7 +244,7 @@ impl Studio {
             }
             None
         };
-        let plates = self.flesh.plates().iter();
+        let plates = self.flesh.plates().iter().filter(|plate| !plate.is_limb);
         let plates = plates.filter_map(|plate| Some((reach(plate)?, &plate.name)));
         let nearest = plates.min_by(|a, b| a.0.total_cmp(&b.0));
         nearest.map(|(t, name)| (name.clone(), eye + ray * t))

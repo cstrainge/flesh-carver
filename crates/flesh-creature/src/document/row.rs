@@ -123,10 +123,11 @@ impl Document {
             Some(_) => mirrored(p - Vec3::X * body.middle()) + Vec3::X * body.middle(),
             None => p,
         };
-        let front = match across {
-            Some(_) => mirrored_turn(slide.turn) * mirrored(front),
-            None => slide.turn * front,
+        let turned = |way: Vec3| match across {
+            Some(_) => mirrored_turn(slide.turn) * mirrored(way),
+            None => slide.turn * way,
         };
+        let front = turned(front);
         let own = drag.points.iter().filter(|h| h.spline == first.spline);
         let own: Vec<_> = own.collect();
         let points = own.iter().map(|h| place(copy.moved(h.position)) - seat.at);
@@ -150,6 +151,9 @@ impl Document {
             let scaled = scaled.map(|old| Num::from(rounded(old * copy.size)).to_string());
             lines.push(("softness", scaled.unwrap_or_else(|| text.to_string())));
         }
+        if last_line(block, "hook").is_some() {
+            lines.push(("hook", tuple(turned(first.form.hook))));
+        }
         for same in [
             "aspect",
             "pinch",
@@ -159,6 +163,14 @@ impl Document {
             "tone",
             "fat",
             "loose",
+            "solid",
+            "sharp",
+            "full",
+            "width",
+            "hollow",
+            "cover",
+            "color",
+            "shine",
             "material",
         ] {
             if let Some(line) = last_line(block, same) {

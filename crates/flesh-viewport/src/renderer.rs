@@ -256,7 +256,11 @@ struct PlateShape {
     dome: [f32; 3],
     is_rod: u32,
     rise: f32,
-    pad: [u32; 3],
+    narrow: f32,
+    hollow: f32,
+    shine: f32,
+    color: [f32; 3],
+    pad: u32,
 }
 
 /// The plates of a [`Field`], laid out for the shader.
@@ -288,15 +292,25 @@ impl PlateBuffers {
                 slope: plate.slope(),
                 torn: plate.torn,
                 dome: plate.dome,
-                is_rod: plate.is_rod.into(),
+                is_rod: u32::from(plate.is_rod) + u32::from(plate.is_limb),
                 rise,
-                pad: [0; 3],
+                narrow: plate.narrow,
+                hollow: plate.hollow,
+                shine: plate.shine,
+                color: plate.light().into(),
+                pad: 0,
             });
             let start = corners.len();
             let points = plate.path.iter();
             corners.extend(points.map(|p| <[f32; 4]>::from(p.extend(0.0))));
-            for (i, next) in plate.links() {
-                corners[start + i][3] = next as f32;
+            if plate.is_rod {
+                for (i, corner) in corners[start..].iter_mut().enumerate() {
+                    corner[3] = plate.radius_at(i);
+                }
+            } else {
+                for (i, next) in plate.links() {
+                    corners[start + i][3] = next as f32;
+                }
             }
         }
         // Buffers cannot be empty. The shader takes a single corner for no plates.

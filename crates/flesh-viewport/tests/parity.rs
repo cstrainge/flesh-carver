@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Head, HeadMap, Hook, Joint, Mouth, Part,
-    Plate, Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3, Web,
+    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Form, Head, HeadMap, Hook, Joint, Mouth,
+    Part, Plate, Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3, Web,
 };
 use flesh_viewport::{
     ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, head_buffer,
@@ -182,6 +182,37 @@ fn plated() -> (Field, ScarRelief) {
     let relief = ScarRelief::new(&strands);
     assert!(relief.chunks().iter().any(|chunk| chunk.on_plate));
     (flesh, relief)
+}
+
+/// A finger with a claw that bends a little, and one with skin over its solid end.
+fn solid() -> Field {
+    let mut armature = Armature::new("palm", Joint::new(Vec3::ZERO, 0.08, 0.05));
+    let mut pose = Pose::default();
+    for (i, x) in [-0.05, 0.05].into_iter().enumerate() {
+        let form = Form {
+            sharp: 0.9,
+            width: [0.6, 1.4][i],
+            hollow: 0.6,
+            hook: Vec3::new(0.1, -0.5, 0.0),
+            cover: [0.2, 0.9][i],
+            ..Form::default()
+        };
+        let mut last = Armature::ROOT;
+        for bone in 0..4 {
+            let at = Vec3::new(x, 0.0, 0.1 + 0.08 * bone as f32);
+            let solid = Bone {
+                solid: if bone > 1 { 0.7 } else { 0.0 },
+                form,
+                ..Bone::default()
+            };
+            let joint = Joint::new(at, 0.025, 0.02);
+            last = armature.grow(last, format!("bone{i}.{bone}"), joint, solid);
+            pose.bend(last, Quat::from_rotation_x(0.3));
+        }
+    }
+    let field = armature.compile_posed(&pose).unwrap();
+    assert_eq!(field.plates().iter().filter(|p| p.is_limb).count(), 2);
+    field
 }
 
 /// Two fingers with skin between them, apart and half shut.
@@ -429,6 +460,7 @@ fn shader_and_kernel_agree() {
     let headed = headed();
     assert_eq!(headed.heads().len(), 2);
     for (mut field, scars) in [
+        (solid(), smooth()),
         (headed, smooth()),
         (chewing(), smooth()),
         (open, smooth()),
@@ -468,7 +500,7 @@ fn shader_and_kernel_agree() {
                 Some((p + Vec3::Z * 0.01 * turn.sin()).extend(0.0).into())
             });
         let on_plates = field.plates().iter().zip(field.shells());
-        let on_plates = on_plates.filter(|(_, clay)| clay.is_some());
+        let on_plates = on_plates.filter(|(plate, clay)| plate.is_limb || clay.is_some());
         let on_plates = on_plates.flat_map(|(plate, _)| {
             (0..1500).map(move |i| {
                 let [x, y, z] = [0.8191725, 0.6710436, 0.5497005]
@@ -511,6 +543,9 @@ fn shader_and_kernel_agree() {
             // Under a jaw, looking for the place on the mold rounds a little differently.
             let is_carried = field.coat().is_some() && !field.heads().is_empty();
             let slack = if is_carried { 2e-4 } else { 1e-4 };
+            // Far from a solid limb, rounding can pick another piece of it that is as close.
+            let has_limbs = field.plates().iter().any(|plate| plate.is_limb);
+            let slack = slack + if has_limbs { 0.012 * kernel.abs() } else { 0.0 };
             // Away from a mouth the shader leaves the teeth out, and takes shorter steps.
             let has_teeth = field.heads().iter().any(|head| !head.teeth.is_empty());
             let is_left_out = has_teeth && kernel > 0.002 && shader > kernel;

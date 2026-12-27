@@ -106,6 +106,10 @@ pub struct Desk<'a> {
     pub is_posed: bool,
     /// How thick the selected joint is.
     pub thickness: Option<f32>,
+    /// Whether the dials are those of the limb at the selected joint.
+    pub is_limb: bool,
+    /// What that is colored with, if it is solid.
+    pub solid_color: Option<[f32; 3]>,
     /// How firm the flesh is at the selected joint.
     pub tone: Option<f32>,
     /// How bony or plump the creature is, from -1 to 1.
@@ -221,6 +225,8 @@ pub enum Action {
     Feature(Feature),
     Pupil(Pupil),
     Dial(usize, f32),
+    /// What a solid limb is colored with.
+    SolidColor([f32; 3]),
     Slider(String, f32),
 }
 
@@ -852,7 +858,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             let hint = format!("A row of {}. Drag one and they all go.", desk.marks.len());
             ui.label(RichText::new(hint).color(DIM));
         }
-        Tool::Select if !desk.dials.is_empty() => {
+        Tool::Select if !desk.dials.is_empty() && !desk.is_limb => {
             row_button(ui, desk, actions);
             let hint = "Double-click a plate for a hole, or a dot for a sharp corner.";
             ui.label(RichText::new(hint).color(DIM));
@@ -894,6 +900,12 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 None => {
                     let hint = "Click a joint to set how thick it is.";
                     ui.label(RichText::new(hint).color(DIM));
+                }
+            }
+            if let Some(mut color) = desk.solid_color {
+                ui.label("Color");
+                if ui.color_edit_button_rgb(&mut color).changed() {
+                    actions.push(Action::SolidColor(color));
                 }
             }
             row_button(ui, desk, actions);

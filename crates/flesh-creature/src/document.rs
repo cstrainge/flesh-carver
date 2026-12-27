@@ -3,7 +3,7 @@ use crate::carving::CarveFile;
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
 use flesh_kernel::{
-    Armature, Beat, Bulge, Field, HeadMap, Hook, Mouth, Plate, Root, Side, Strap, Tie, Vec3,
+    Armature, Beat, Bulge, Field, Form, HeadMap, Hook, Mouth, Plate, Root, Side, Strap, Tie, Vec3,
     twin_name,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
@@ -58,6 +58,20 @@ pub enum Called<'a> {
     On(Side),
     /// It is the twin of this part, or of the part that this joint is on.
     TwinOf(&'a str),
+}
+
+/// Where to start making a limb solid from the bone that ends at point `at`: with the first
+/// bone of the solid piece it is in, or with itself. A limb with a single bone is solid
+/// down to where it leaves the body.
+fn first_solid(solid: &[f32], at: usize) -> usize {
+    if at == 1 && solid.len() == 2 {
+        return 0;
+    }
+    let mut first = at;
+    while first > 0 && solid[at] > 0.0 && solid[first - 1] > 0.0 {
+        first -= 1;
+    }
+    first
 }
 
 /// A new piece of limb, pulled out of the body.
@@ -651,6 +665,75 @@ impl Document {
         changed
     }
 
+    /// Makes a bone and all that come after it on its limb solid, or turns a solid piece
+    /// back into flesh at 0, as a move in a drag. `joint` is where the bone ends. `form`
+    /// goes for the whole limb. See [`Bone::solid`](flesh_kernel::Bone::solid).
+    ///
+    /// Returns false, and leaves the creature as it was, if the file keeps it from changing.
+    pub fn set_solid(&mut self, joint: &str, solid: f32, form: &Form) -> bool {
+        let drag = self.start(&format!("solid {joint}"));
+        self.set_tree(drag.before.clone());
+        let written = self.write_solid(&drag, joint, solid, form);
+        if !written {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        written
+    }
+
+    fn write_solid(&mut self, drag: &Drag, joint: &str, solid: f32, form: &Form) -> bool {
+        let Some(target) = drag.points.iter().find(|h| h.joint == joint) else {
+            return false;
+        };
+        let limb = drag.points.iter().filter(|h| h.spline == target.spline);
+        let mut all: Vec<f32> = limb.map(|h| h.solid).collect();
+        let first = first_solid(&all, target.index);
+        all[first..].fill(solid.clamp(0.0, 1.0));
+        let number = |number: f32| Num::from(rounded(number)).to_string();
+        let is_same = all.iter().all(|one| *one == all[0]);
+        let list = match is_same {
+            true => number(all[0]),
+            false => {
+                let all: Vec<_> = all.iter().map(|one| number(*one)).collect();
+                format!("[{}]", all.join(", "))
+            }
+        };
+        let mut lines = vec![("solid", list)];
+        let (old, plain) = (target.form, Form::default());
+        // Only what is not as usual goes in the file, unless there is something to undo.
+        let mut say = |name, new: f32, old: f32, plain: f32| {
+            if new != plain || old != plain {
+                lines.push((name, number(new)));
+            }
+        };
+        say("sharp", form.sharp, old.sharp, plain.sharp);
+        say("full", form.full, old.full, plain.full);
+        say("width", form.width, old.width, plain.width);
+        say("hollow", form.hollow, old.hollow, plain.hollow);
+        say("cover", form.cover, old.cover, plain.cover);
+        say("shine", form.shine, old.shine, plain.shine);
+        if form.hook != plain.hook || old.hook != plain.hook {
+            lines.push(("hook", tuple(form.hook)));
+        }
+        if form.color != plain.color || old.color != plain.color {
+            let color = form.color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0;
+            let [r, g, b] = color.to_array().map(|part| part.round() as u8);
+            lines.push(("color", format!("#{r:02X}{g:02X}{b:02X}")));
+        }
+        let (kind, limb) = (target.kind.clone(), target.spline.clone());
+        if !self.write_lines(&kind, &limb, Some(lines)) {
+            return false;
+        }
+        // Something later in the file, or a formula, can have the last word.
+        let points = self.build().points;
+        let now = points.iter().find(|h| h.joint == joint);
+        now.is_some_and(|now| {
+            (now.solid - all[target.index]).abs() < 2e-3
+                && (now.form.sharp - form.sharp).abs() < 2e-3
+                && now.form.hook.distance(form.hook) < 1e-2
+        })
+    }
+
     /// Pulls a head into another shape, as a move in a drag. See
     /// [`HeadMap::pulls`](flesh_kernel::HeadMap::pulls). Returns false if there is no such
     /// head, or if the file keeps it from changing.
@@ -859,7 +942,9 @@ impl Document {
                 Edit::replace(radius.value()?, format!("[{}]", all.join(", ")))?
             }
         });
-        for shape in ["aspect", "pinch", "flatten", "tone", "fat", "loose"] {
+        for shape in [
+            "aspect", "pinch", "flatten", "tone", "fat", "loose", "solid",
+        ] {
             if let Some(line) = last_line(block, shape)
                 && let Some(Expr::List(items)) = line.value()?.expr()
                 && items.len() > 1
@@ -1015,6 +1100,7 @@ impl Document {
                 let target = line.target().map(|t| t.text());
                 let per_point = [
                     "points", "radius", "aspect", "pinch", "flatten", "tone", "fat", "loose",
+                    "solid",
                 ];
                 if target.as_deref().is_some_and(|t| per_point.contains(&t))
                     && let Some(Expr::List(items)) = line.value()?.expr()

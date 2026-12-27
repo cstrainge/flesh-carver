@@ -184,6 +184,10 @@ impl Bent<'_> {
             plates.find(|plate| *plate.name == *piece.name)
         });
         let (rest, posed) = (rest?, posed?);
+        // The joints move it just as they should.
+        if rest.is_limb {
+            return None;
+        }
         let turn = posed.turn * rest.turn.inverse();
         let mut most: f32 = 0.0;
         let versions = piece.versions.iter().map(|shape| {

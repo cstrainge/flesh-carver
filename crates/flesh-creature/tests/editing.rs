@@ -2,7 +2,7 @@ use flesh_creature::{
     Called, Document, Fan, FanNames, FanSide, FanSkin, Ray, SaveError, Shape, Shoot, Slide, lone,
 };
 use flesh_kernel::{
-    Beat, Bulge, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, Web, mirrored,
+    Beat, Bulge, Form, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, Web, mirrored,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -1349,4 +1349,73 @@ fn a_flat_limb_keeps_its_flat_side_when_it_slides() {
         let front = |name: &str| body.bone(body.find(name).unwrap()).unwrap().front;
         assert!(front("arm_right.1").distance(mirrored(front("arm_left.1"))) < 1e-4);
     }
+}
+
+#[test]
+fn a_limb_becomes_solid_and_flesh_again() {
+    let body = "creature beast {
+  anatomy {
+    bone trunk {
+      points = [(0, 1, 0), (0, 1.5, 0)]
+      radius = 0.2
+    }
+    bone toe_left {
+      parent = trunk.points[1]
+      points = [(0.1, 0, 0.1), (0.2, 0, 0.3), (0.2, -0.1, 0.5), (0.2, -0.1, 0.6)]
+      radius = 0.05
+    }
+  }
+}
+";
+    let (mut beast, _) = open("solid", &[("beast.flesh", body)]);
+    let solids = |beast: &Document| -> Vec<f32> {
+        let points = beast.build().points.into_iter();
+        let toe = points.filter(|p| p.joint.starts_with("toe_left."));
+        toe.map(|p| p.solid).collect()
+    };
+    let form = Form {
+        sharp: 0.9,
+        hook: Vec3::new(0.2, -0.4, 0.0),
+        color: Vec3::new(1.0, 0.0, 0.2),
+        ..Form::default()
+    };
+    // From the joint on, to the end of the limb.
+    assert!(beast.set_solid("toe_left.2", 1.0, &form));
+    beast.release();
+    assert_eq!(solids(&beast), [0.0, 0.0, 1.0, 1.0]);
+    let text = beast.text();
+    assert!(
+        text.contains("= [0, 0, 1, 1]") && text.contains("= #FF0033"),
+        "{text}"
+    );
+    assert!(!text.contains("width"), "only what is not as usual");
+    let flesh = beast.build().armature.unwrap().compile().unwrap();
+    assert_eq!(&*flesh.plates()[0].name, "toe_left.2");
+
+    // The whole piece changes, wherever it is taken hold of.
+    assert!(beast.set_solid("toe_left.3", 0.5, &form));
+    beast.release();
+    assert_eq!(solids(&beast), [0.0, 0.0, 0.5, 0.5]);
+
+    // It stays what it is as joints come and go.
+    let split = beast.split("toe_left.2", 0.5);
+    beast.release();
+    assert!(split.is_some());
+    assert_eq!(solids(&beast), [0.0, 0.0, 0.5, 0.5, 0.5]);
+    assert!(beast.delete("toe_left.4"));
+    beast.release();
+    assert_eq!(solids(&beast), [0.0, 0.0, 0.5, 0.5]);
+
+    // The copy on the other side hooks the other way.
+    assert!(beast.copy_across("toe_left", Side::Left).is_some());
+    beast.release();
+    let points = beast.build().points;
+    let form_of = |joint: &str| points.iter().find(|p| p.joint == joint).unwrap().form;
+    let [left, right] = ["toe_left.3", "toe_right.3"].map(form_of);
+    assert_eq!(mirrored(left.hook), right.hook);
+    assert_eq!(left.sharp, right.sharp);
+
+    assert!(beast.set_solid("toe_left.3", 0.0, &Form::default()));
+    beast.release();
+    assert_eq!(solids(&beast), [0.0; 4]);
 }

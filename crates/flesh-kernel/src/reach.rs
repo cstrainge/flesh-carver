@@ -91,7 +91,7 @@ impl Armature {
         let mut at = joint.0;
         while let Some(parent) = self.parent(at) {
             // A muscle never turns. What sprouts from one does not make it a fork.
-            if self.is_belly(JointId(parent)) {
+            if self.is_belly(JointId(parent)) || self.give_in(parent) == 0.0 {
                 at = parent;
                 continue;
             }
