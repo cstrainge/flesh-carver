@@ -13,7 +13,7 @@ use flesh_creature::Clay;
 use flesh_kernel::{Brush, Pupil};
 use flesh_viewport::{Brushes, Dial, FanKind, Feature, Grip, Icon, Studio, Tool};
 
-use crate::shelf;
+use crate::{app::Tunes, shelf};
 
 const PANEL: Color32 = Color32::from_rgb(0x16, 0x19, 0x1F);
 const RAISED: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x39);
@@ -134,6 +134,8 @@ pub struct Desk<'a> {
     pub brushes: Brushes,
     /// The brush on the skin: where, and how wide it is.
     pub ring: Option<([f32; 2], f32)>,
+    /// What the dials are for.
+    pub tunes: Tunes,
     pub dials: Vec<Dial>,
     pub sliders: Vec<Dial>,
     pub notices: &'a [String],
@@ -678,22 +680,40 @@ fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         });
 }
 
+/// The space that the file bar takes, with the gaps around it.
+const UNDER_FILE_BAR: f32 = 68.0;
+
+/// How many tools stand side by side, so that none is ever below the edge of the window.
+fn tools_abreast(window_height: f32) -> usize {
+    let room = window_height - UNDER_FILE_BAR - GAP;
+    // With the frame, the line and the mirror switch.
+    let height = |abreast: usize| (Tool::ALL.len().div_ceil(abreast) + 1) as f32 * 42.0 + 30.0;
+    (1..4).find(|n| height(*n) <= room).unwrap_or(4)
+}
+
 fn tool_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
-    Area::new(Id::unique("tools"))
-        // In the middle of what the file bar leaves.
-        .anchor(Align2::LEFT_CENTER, vec2(GAP, 26.0))
+    let id = Id::unique("tools");
+    let size = || context.memory(|memory| memory.area_rect(id).map(|rect| rect.size()));
+    let last_size = size();
+    let abreast = tools_abreast(context.content_rect().height());
+    Area::new(id)
+        .anchor(Align2::LEFT_TOP, vec2(GAP, UNDER_FILE_BAR))
         .show(context, |ui| {
             panel().show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for tool in Tool::ALL {
-                    let card = tool.card();
-                    let button = tool_button(ui, card.label, &card.icon, tool == desk.tool);
-                    if button
-                        .on_hover_text(format!("{} ({})", card.hint, tool.key()))
-                        .clicked()
-                    {
-                        actions.push(Action::Pick(tool));
-                    }
+                ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                for row in Tool::ALL.chunks(abreast) {
+                    ui.horizontal(|ui| {
+                        for tool in row.iter().copied() {
+                            let card = tool.card();
+                            let button = tool_button(ui, card.label, &card.icon, tool == desk.tool);
+                            if button
+                                .on_hover_text(format!("{} ({})", card.hint, tool.key()))
+                                .clicked()
+                            {
+                                actions.push(Action::Pick(tool));
+                            }
+                        }
+                    });
                 }
                 // Not one more tool to pick.
                 ui.scope(|ui| {
@@ -703,6 +723,10 @@ fn tool_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 mirror_switch(ui, desk, actions);
             });
         });
+    // Like the tray: placed by its last size, it would cover the file bar.
+    if size() != last_size {
+        context.request_discard("the tool bar changed its size");
+    }
 }
 
 /// A switch and not a tool: it stays on whichever tool is in hand.
@@ -826,6 +850,19 @@ fn play_button(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     }
 }
 
+fn pupil_choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    for (pupil, label) in [
+        (Pupil::Round, "Round"),
+        (Pupil::Slit, "Slit"),
+        (Pupil::Bar, "Goat"),
+    ] {
+        let choice = ui.selectable_label(desk.pupil == Some(pupil), label);
+        if choice.clicked() {
+            actions.push(Action::Pupil(pupil));
+        }
+    }
+}
+
 fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     match desk.tool {
         Tool::Pose => {
@@ -854,13 +891,29 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             let hint = format!("A row of {}. Drag one and they all go.", desk.marks.len());
             ui.label(RichText::new(hint).color(DIM));
         }
-        Tool::Select if !desk.dials.is_empty() => {
+        Tool::Select if desk.tunes == Tunes::Strap && !desk.dials.is_empty() => {
+            let hint = "Drag an end to move it, or the flesh between for another bulge.";
+            ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Select if desk.tunes == Tunes::Eye && !desk.dials.is_empty() => {
+            pupil_choice(ui, desk, actions);
+        }
+        Tool::Select if desk.tunes == Tunes::Mouth => {
+            let hint = "Click a joint of the head to move that instead.";
+            ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Select if desk.tunes == Tunes::Fan => {
+            let hint = "Click a finger to change that one alone.";
+            ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Select if desk.tunes == Tunes::Plate && !desk.dials.is_empty() => {
             row_button(ui, desk, actions);
             let hint = "Double-click a plate for a hole, or a dot for a sharp corner.";
             ui.label(RichText::new(hint).color(DIM));
             skin_choice(ui, desk, actions);
             copy_button(ui, desk, actions);
         }
+        // Without a part there is no thickness either.
         Tool::Select if desk.thickness.is_none() => {
             let key = if cfg!(target_os = "macos") {
                 "Cmd"
@@ -969,20 +1022,11 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 ui.label(RichText::new(eye).color(DIM));
             } else if desk.feature.is_some() {
                 ui.end_row();
-                for (pupil, label) in [
-                    (Pupil::Round, "Round"),
-                    (Pupil::Slit, "Slit"),
-                    (Pupil::Bar, "Goat"),
-                ] {
-                    let choice = ui.selectable_label(desk.pupil == Some(pupil), label);
-                    if choice.clicked() {
-                        actions.push(Action::Pupil(pupil));
-                    }
-                }
+                pupil_choice(ui, desk, actions);
             }
         }
         Tool::Muscle => {
-            let hint = "A click puts on a muscle of a middling size.";
+            let hint = "Click a muscle to tune it.";
             // A strung muscle has a tone of its own.
             if desk.dials.is_empty() {
                 tone_setting(ui, desk, hint, actions);
@@ -1299,5 +1343,18 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
     let outside = shown.backdrop_response.clicked();
     if desk.can_go_back && outside {
         actions.push(Action::GoBack);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tools_stand_in_more_columns_in_a_low_window() {
+        assert_eq!(tools_abreast(800.0), 1);
+        // Full HD at 150%, less the title and task bars.
+        assert_eq!(tools_abreast(640.0), 2);
+        assert_eq!(tools_abreast(560.0), 2);
     }
 }
