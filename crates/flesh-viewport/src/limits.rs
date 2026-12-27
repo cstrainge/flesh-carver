@@ -144,6 +144,8 @@ pub fn choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     }
     let hint = match turning {
         Kind::Locked => return,
+        // There is no space for both.
+        Kind::Free if desk.can_share_turning => return,
         Kind::Free => "Purple dot: twist it.",
         Kind::Cone => "Drag the rim or yellow dot.",
         Kind::Hinge => "Drag the green or blue dots.",
