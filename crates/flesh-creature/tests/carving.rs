@@ -2,7 +2,7 @@
 //! creature's file in the meantime.
 
 use flesh_creature::{Called, Carving, Document, SaveError, Shoot};
-use flesh_kernel::{Field, Pose, Quat, Scar, Vec3};
+use flesh_kernel::{Field, Pose, Quat, Scar, Vec2, Vec3};
 use std::fs;
 use std::path::PathBuf;
 
@@ -81,6 +81,7 @@ fn scarred(folder: &str, kind: &str) -> PathBuf {
     let carving = Carving {
         mirror: false,
         turns: vec![("spine.2".into(), Quat::from_rotation_z(0.6))],
+        glides: vec![("arm.0".to_owned(), Vec2::new(0.03, -0.05))],
         openings: Vec::new(),
         strokes: vec![
             paint(
@@ -116,9 +117,14 @@ fn saving_again_changes_nothing() {
         let path = scarred(&format!("again-{kind}"), kind);
         let text = carve(&path);
         assert!(text.contains("\nturn spine.2 (0, 0, 34.38)\n"), "{text}");
+        assert!(text.contains("\nglide arm.0 0.03 -0.05\n"), "{text}");
         let mut document = Document::open(&path).unwrap();
         assert_eq!(document.carving_notices(), []);
         let carving = document.carving().clone();
+        assert_eq!(
+            carving.glides,
+            [("arm.0".to_owned(), Vec2::new(0.03, -0.05))]
+        );
         document.save_carving(&carving).unwrap();
         assert!(carve(&path) == text);
     }

@@ -8,11 +8,16 @@ use std::{ops::Range, sync::Arc};
 
 use flesh_creature::{Called, Document, lone};
 use flesh_kernel::{
-    Armature, Field, JointId, Plate, Pose, Quat, Scar, Side, Strand, Tie, Vec3, mirrored,
+    Armature, Field, JointId, Plate, Pose, Quat, Scar, Side, Strand, Tie, Vec2, Vec3, mirrored,
     mirrored_turn, twin_name,
 };
 
 use super::{Body, Change, Studio, own_points};
+
+/// How far a limb has glided, as seen in the mirror. Around the body it goes the other way.
+fn mirrored_glide(by: Vec2) -> Vec2 {
+    Vec2::new(by.x, -by.y)
+}
 
 impl Studio {
     /// Whether what is done on one side of the body happens on the other too.
@@ -74,9 +79,11 @@ impl Studio {
                 continue;
             };
             let twin = twin_name(&name).and_then(|twin| armature.find(&twin));
+            let by = self.pose.glided(joint);
             if let (Some(joint), Some(twin)) = (armature.find(&name), twin)
-                && turn != Quat::IDENTITY
+                && (turn != Quat::IDENTITY || by != Vec2::ZERO)
             {
+                pose.glide(joint, by).glide(twin, mirrored_glide(by));
                 pose.bend(joint, turn).bend(twin, mirrored_turn(turn));
             }
         }
@@ -159,6 +166,15 @@ impl Studio {
             {
                 let turned = mirrored_turn(turn) * before.rotation(twin);
                 pose.bend(twin, turned.normalize());
+            }
+        }
+        for (joint, _) in self.armature.joints(before) {
+            let by = self.pose.glided(joint) - before.glided(joint);
+            let twin = self.other(self.armature.name(joint));
+            if let Some(twin) = twin.and_then(|twin| self.armature.find(&twin))
+                && by != Vec2::ZERO
+            {
+                pose.glide(twin, before.glided(twin) + mirrored_glide(by));
             }
         }
         self.pose = pose;
