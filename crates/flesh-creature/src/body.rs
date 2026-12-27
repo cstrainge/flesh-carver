@@ -2,8 +2,8 @@ use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source};
 use flesh_kernel::{
-    Armature, Beat, Bone, Bulge, CrossSection, Eye, Head, HeadMap, Hook, Joint, JointId, Lesson,
-    Mouth, Plate, Pupil, Root, Shift, Strap, Tie, Vec3, Web,
+    Armature, Beat, Bone, Bulge, CrossSection, Eye, Grain, Head, HeadMap, Hide, Hook, Joint,
+    JointId, Lesson, Mouth, Plate, Pupil, Root, Shift, Strap, Tie, Vec3, Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
@@ -33,6 +33,11 @@ pub(crate) fn is_strung(part: &Part<'_>) -> bool {
 
 pub(crate) fn is_eye(kind: &str) -> bool {
     kind == "eye"
+}
+
+/// Whether a part is detail that repeats all over the skin.
+pub(crate) fn is_hide(kind: &str) -> bool {
+    kind == "hide"
 }
 
 /// Whether a part is a head on a limb.
@@ -183,6 +188,7 @@ impl Creature<'_> {
                 || is_web(part)
                 || is_head(part.kind)
                 || is_eye(part.kind)
+                || is_hide(part.kind)
                 || is_motion(part.kind)
                 || is_fuse(part.kind)
                 || is_fat(part.kind, part.name);
@@ -257,6 +263,14 @@ impl Creature<'_> {
             for (part, properties) in eyes {
                 match eye(part, properties, &armature, &lengths) {
                     Ok(eye) => armature.add_eye(eye),
+                    Err(notice) => notices.push(notice),
+                }
+            }
+            let (hides, plates): (Vec<_>, Vec<_>) =
+                plates.into_iter().partition(|(part, _)| is_hide(part.kind));
+            for (part, properties) in hides {
+                match hide(part, properties) {
+                    Ok(hide) => armature.add_hide(hide),
                     Err(notice) => notices.push(notice),
                 }
             }
@@ -613,6 +627,104 @@ fn eye(
         pupil: pupil.ok_or_else(|| fail("needs `round`, `slit` or `bar` for its `pupil`"))?,
     })
 }
+
+/// The hide that a part describes. Most of it is one number for all of the skin, or three
+/// for the upper side, the flanks and the underside.
+fn hide(part: &Part<'_>, properties: &Properties<'_>) -> Result<Hide, Notice> {
+    let name = part.name;
+    let fail = |problem: &str| {
+        let message = format!("`{name}` {problem}, so it is not drawn");
+        part.source.notice(message)
+    };
+    let zones = |property: &str| match properties.get(property) {
+        Some(Value::List(three)) => three.clone(),
+        Some(one) => vec![one.clone(); 3],
+        None => Vec::new(),
+    };
+    let numbers = |property: &str| {
+        let numbers = zones(property).iter().map(Value::number).collect();
+        let numbers: Option<Vec<f64>> = numbers;
+        let numbers = numbers.filter(|numbers| matches!(numbers.len(), 0 | 3));
+        numbers.ok_or_else(|| fail(&format!("needs one or three numbers for `{property}`")))
+    };
+    let mut hide = Hide {
+        name: name.into(),
+        ..Hide::default()
+    };
+    for (property, [low, high], field) in GRAIN {
+        for (zone, number) in hide.zones.iter_mut().zip(numbers(property)?) {
+            *field(zone) = (number as f32).clamp(low, high);
+        }
+    }
+    for (property, field) in GRAIN_COLORS {
+        let colors = zones(property);
+        let colors = colors.iter().map(|color| match color {
+            Value::Color(color) => Some(Vec3::from(*color)),
+            _ => None,
+        });
+        let colors: Option<Vec<Vec3>> = colors.collect();
+        let colors = colors.filter(|colors| matches!(colors.len(), 0 | 3));
+        let problem = || fail(&format!("needs one or three colors for `{property}`"));
+        for (zone, color) in hide.zones.iter_mut().zip(colors.ok_or_else(problem)?) {
+            *field(zone) = color;
+        }
+    }
+    let number = |property: &str, default: f32| match properties.get(property) {
+        None => Ok(default),
+        Some(value) => match value.number() {
+            Some(number) => Ok(number as f32),
+            None => Err(fail(&format!("needs a number for `{property}`"))),
+        },
+    };
+    hide.mark_size = number("mark_size", hide.mark_size)?.max(1e-3);
+    hide.bands = number("bands", hide.bands)?.clamp(0.0, 1.0);
+    match properties.get("edges") {
+        None => {}
+        Some(Value::List(edges)) if edges.len() == 2 => {
+            for (edge, value) in hide.edges.iter_mut().zip(edges) {
+                let value = value.number();
+                *edge = value.ok_or_else(|| fail("needs two numbers for `edges`"))? as f32;
+            }
+        }
+        Some(_) => return Err(fail("needs two numbers for `edges`")),
+    }
+    match properties.get("on") {
+        None => {}
+        Some(Value::List(limbs)) => {
+            for limb in limbs {
+                let Value::Path(limb) = limb else {
+                    return Err(fail("needs a list of limbs for `on`"));
+                };
+                hide.on.push(limb.as_str().into());
+            }
+        }
+        Some(_) => return Err(fail("needs a list of limbs for `on`")),
+    }
+    Ok(hide)
+}
+
+/// The numbers of a [`Grain`], and the least and the most that they can be.
+pub(crate) type GrainNumber = (&'static str, [f32; 2], fn(&mut Grain) -> &mut f32);
+pub(crate) const GRAIN: [GrainNumber; 13] = [
+    ("size", [0.0, 1.0], |grain| &mut grain.size),
+    ("long", [0.2, 5.0], |grain| &mut grain.long),
+    ("square", [0.0, 1.0], |grain| &mut grain.square),
+    ("uneven", [0.0, 1.0], |grain| &mut grain.uneven),
+    ("stagger", [0.0, 0.5], |grain| &mut grain.stagger),
+    ("gap", [0.0, 1.0], |grain| &mut grain.gap),
+    ("relief", [0.0, 1.0], |grain| &mut grain.relief),
+    ("rough", [0.0, 1.0], |grain| &mut grain.rough),
+    ("dome", [0.0, 1.0], |grain| &mut grain.dome),
+    ("ridge", [0.0, 3.0], |grain| &mut grain.ridge),
+    ("lean", [0.0, 1.0], |grain| &mut grain.lean),
+    ("marks", [0.0, 1.0], |grain| &mut grain.marks),
+    ("dirt", [0.0, 1.0], |grain| &mut grain.dirt),
+];
+pub(crate) type GrainColor = (&'static str, fn(&mut Grain) -> &mut Vec3);
+pub(crate) const GRAIN_COLORS: [GrainColor; 2] = [
+    ("color", |grain| &mut grain.color),
+    ("mark", |grain| &mut grain.mark),
+];
 
 /// Works out a plate or a rod, and the bone it is on.
 fn plate(

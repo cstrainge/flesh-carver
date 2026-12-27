@@ -4,12 +4,12 @@ use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{CrossSection, Detail, Field, Fold, HeadMap, Part, Rises, ScarRelief, Vec3};
 use wgpu::util::DeviceExt;
 
-use crate::{ClayBuffer, Markers, OrbitCamera, Studio, Tool};
+use crate::{ClayBuffer, Markers, OrbitCamera, Studio, Tool, hide::hide_words};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
-/// [`PlateBuffers`] at bindings 5 and 6, [`web_buffer`] at binding 7, [`head_buffer`] at binding 9, and [`ClayBuffer`]
-/// at binding 8.
+/// [`PlateBuffers`] at bindings 5 and 6, [`web_buffer`] at binding 7, [`head_buffer`] at binding 9, [`ClayBuffer`]
+/// at binding 8, and [`hide_buffer`] at binding 10.
 pub const FIELD_SHADER: &str = include_str!("shaders/field.wgsl");
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
@@ -428,6 +428,12 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     storage(device, "heads", bytemuck::cast_slice(&numbers))
 }
 
+/// The scales and the like on a [`Field`], laid out for the shader.
+pub fn hide_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
+    let words = hide_words(field.hide());
+    storage(device, "hide", bytemuck::cast_slice(&words))
+}
+
 fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer {
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
@@ -556,7 +562,9 @@ impl Renderer {
     fn measure(&mut self, studio: &Studio) {
         let (flesh, scars) = (studio.flesh(), studio.scars());
         self.flesh_slope = flesh.flesh_slope();
-        self.fold_height = flesh.fold_height();
+        // What the skin wears goes over the bones as folds do.
+        let worn = flesh.hide().map_or(0.0, |hide| hide.high());
+        self.fold_height = flesh.fold_height() + worn;
         self.scar_slope = scars.slope();
         self.scar_height = scars.max_relief();
         let (center, radius) = flesh.bounding_sphere();
@@ -641,6 +649,7 @@ fn bind(
     let plates = PlateBuffers::new(device, studio.flesh());
     let webs = web_buffer(device, studio.flesh());
     let heads = head_buffer(device, studio.flesh());
+    let hide = hide_buffer(device, studio.flesh());
     let entries = [
         (0, &segments),
         (1, view),
@@ -652,6 +661,7 @@ fn bind(
         (7, &webs),
         (8, clay.buffer()),
         (9, &heads),
+        (10, &hide),
     ]
     .map(|(binding, buffer)| wgpu::BindGroupEntry {
         binding,

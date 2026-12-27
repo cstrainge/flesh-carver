@@ -3,8 +3,8 @@ use std::{fmt::Debug, sync::Arc};
 use glam::Vec3;
 
 use crate::{
-    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate,
-    TaperedCapsule, WebPanel,
+    Blend, Clay, Coat, Distance, Fold, Meeting, Member, Pelt, PosedEye, PosedHead, PosedPelt,
+    PosedPlate, TaperedCapsule, WebPanel, Worn,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL},
     eye, smooth_min,
@@ -203,6 +203,7 @@ pub struct Field {
     shells: Vec<Option<Arc<Clay>>>,
     /// Whether to show that as it was before the stroke in hand.
     is_looking_back: bool,
+    hide: Option<PosedPelt>,
     joint_detail: Option<Arc<dyn Detail>>,
     shortcuts: Option<Arc<Shortcuts>>,
     flesh_slope: f32,
@@ -240,6 +241,7 @@ impl Field {
             coat: None,
             shells: Vec::new(),
             is_looking_back: false,
+            hide: None,
             joint_detail: None,
             shortcuts: None,
             flesh_slope: 1.0,
@@ -483,13 +485,39 @@ impl Field {
         }
     }
 
+    /// Puts scales and the like on the skin, or takes them off. They go where the bones are
+    /// now, so they have to be put on again when those move.
+    pub fn set_hide(&mut self, pelt: Option<&Pelt>) {
+        self.hide = pelt.map(|pelt| pelt.posed(self));
+        self.measure();
+    }
+
+    pub fn hide(&self) -> Option<&PosedPelt> {
+        self.hide.as_ref()
+    }
+
+    /// What the skin at a point of the surface wears. There is nothing inside of mouths.
+    pub fn worn(&self, p: Vec3) -> Option<Worn> {
+        let hide = self.hide.as_ref()?;
+        let inside = |head: &PosedHead| {
+            let away = head.from_mouth(p) * head.posed.length;
+            let t = (away / head.lip()).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let share = self.heads.iter().map(inside).fold(1.0, f32::min);
+        let mut worn = hide.at(self.closed(p));
+        worn.height *= share;
+        worn.cover *= share;
+        Some(worn)
+    }
+
     pub fn coat(&self) -> Option<&Coat> {
         self.coat.as_ref()
     }
 
     /// Whether the skin of this body, as it is now, is the same as that of `mold`, which is
     /// at rest.
-    pub(crate) fn is_still(&self, mold: &Self) -> bool {
+    pub fn is_still(&self, mold: &Self) -> bool {
         let same = |(a, b): (&Part, &Part)| {
             a.name == b.name && a.softness == b.softness && a.posed.is_like(&b.posed)
         };
@@ -565,7 +593,8 @@ impl Field {
         });
         self.radius = plates.fold(body, f32::max)
             + max_relief(joint_detail)
-            + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
+            + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high())
+            + self.hide.as_ref().map_or(0.0, PosedPelt::high);
         self.flesh_slope = steepest;
         let steepest = self
             .heads
@@ -586,8 +615,15 @@ impl Field {
             true => coat.clay().slope(),
             false => 1.3 * coat.clay().slope(),
         });
-        self.slope_bound =
-            plates.fold(body, f32::max) + clay + joint_detail.map_or(0.0, |detail| detail.slope());
+        let hide = self.hide.as_ref().map_or(0.0, |hide| {
+            let lips = self.heads.iter().filter(|head| head.mouth.is_some());
+            let lips = lips.map(|head| 1.5 * hide.high() / head.lip());
+            hide.slope() + lips.fold(0.0, f32::max)
+        });
+        self.slope_bound = plates.fold(body, f32::max)
+            + clay
+            + hide
+            + joint_detail.map_or(0.0, |detail| detail.slope());
     }
 
     /// The most of `value` that everything that pushes flesh out in one place comes to.
@@ -676,9 +712,17 @@ impl Field {
         nearest - self.squeezed(p)
     }
 
-    /// Distance to the skin with the clay on it.
+    /// Distance to the skin with the clay on it, and what it wears.
     fn skin(&self, p: Vec3) -> f32 {
-        self.coated(p, self.bare_skin(p))
+        let skin = self.coated(p, self.bare_skin(p));
+        let Some(hide) = &self.hide else {
+            return skin;
+        };
+        // Further out it does not matter which piece is near.
+        if skin > 2.0 * hide.high() {
+            return skin - hide.high();
+        }
+        skin - self.worn(p).map_or(0.0, |worn| worn.height)
     }
 
     fn coated(&self, p: Vec3, skin: f32) -> f32 {

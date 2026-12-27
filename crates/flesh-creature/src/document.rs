@@ -18,6 +18,7 @@ const TOLERANCE: f32 = 2e-4;
 
 mod across;
 mod eyes;
+mod hides;
 mod points;
 mod row;
 mod slide;

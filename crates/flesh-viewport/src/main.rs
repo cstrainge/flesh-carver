@@ -184,6 +184,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
     if let Some(fat) = options.fat {
         creature.studio.set_fat(fat);
     }
+    creature.studio.finish_hide();
     let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
     let frame = Frame {
         camera,

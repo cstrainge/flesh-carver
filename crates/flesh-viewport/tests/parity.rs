@@ -8,7 +8,7 @@ use flesh_kernel::{
 };
 use flesh_viewport::{
     ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, head_buffer,
-    web_buffer,
+    hide_buffer, web_buffer,
 };
 use wgpu::util::DeviceExt;
 
@@ -60,6 +60,7 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
     let plates = PlateBuffers::new(device, field);
     let webs = web_buffer(device, field);
     let heads = head_buffer(device, field);
+    let hide = hide_buffer(device, field);
     let mut clay = ClayBuffer::new(device);
     clay.update(device, &gpu.queue, field);
     let segments = input(bytemuck::cast_slice(&segments));
@@ -89,6 +90,7 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
             (7, &webs),
             (8, clay.buffer()),
             (9, &heads),
+            (10, &hide),
         ],
     );
     let probe = group(1, &[(0, &points_in), (1, &result)]);

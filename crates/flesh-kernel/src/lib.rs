@@ -11,10 +11,11 @@
 //! 4. Push the flesh out where joints [`Fold`] shut and where parts touch.
 //! 5. Drape that skin over each [`Plate`], or tear it open around one.
 //! 6. Subtract the sculpted [`Clay`] from the skin.
-//! 7. Subtract detail that spans joints, such as [`Scar`]s, from the skin or from
+//! 7. Subtract the pieces of the [`Pelt`] that lie on it, such as scales.
+//! 8. Subtract detail that spans joints, such as [`Scar`]s, from the skin or from
 //!    the plates.
 //!
-//! Voids will follow as step 8. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
+//! Voids will follow as step 9. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
 //! into a shader, and its tests check that both sides agree.
 
 mod armature;
@@ -28,6 +29,7 @@ mod fat;
 mod field;
 mod fold;
 mod head;
+mod hide;
 mod mouth;
 mod pattern;
 mod plate;
@@ -56,6 +58,7 @@ pub use field::{Detail, Field, Part};
 pub use fold::Fold;
 pub use glam::{Quat, Vec3};
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
+pub use hide::{Grain, Hide, Look, MOST_NEAR, Pelt, PosedPelt, Tile, Worn};
 pub use mouth::{Mouth, Tooth};
 pub use pattern::Pattern;
 pub use plate::{Plate, PosedPlate, Seat};

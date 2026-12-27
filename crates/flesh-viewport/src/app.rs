@@ -322,6 +322,7 @@ impl App {
             self.changed = true;
         }
         self.swing(now);
+        self.changed |= self.studio.change_hide();
         self.check_unsaved();
         match self.drag {
             Some((_, Drag::Joint)) => self.pull(),

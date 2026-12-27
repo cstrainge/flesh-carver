@@ -3,7 +3,7 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Eye, Field, Fold, Head, Hook, Part, Plate, Side, Strap, Sway,
+    Beat, CrossSection, Eye, Field, Fold, Head, Hide, Hook, Part, Plate, Side, Strap, Sway,
     TaperedCapsule, Tie, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
@@ -164,6 +164,7 @@ pub struct Armature {
     webs: Vec<Web>,
     heads: Vec<Head>,
     eyes: Vec<Eye>,
+    hides: Vec<Hide>,
     pub(crate) ties: Vec<Tie>,
     pub(crate) beats: Vec<Beat>,
     fuses: Vec<[Arc<str>; 2]>,
@@ -319,6 +320,7 @@ impl Armature {
             webs: Vec::new(),
             heads: Vec::new(),
             eyes: Vec::new(),
+            hides: Vec::new(),
             ties: Vec::new(),
             beats: Vec::new(),
             fuses: Vec::new(),
@@ -1367,6 +1369,19 @@ impl Armature {
                 });
             }
         }
+        for hide in &self.hides {
+            let problem = if names.insert(&hide.name) {
+                hide.problem()
+            } else {
+                Some("name is used twice")
+            };
+            if let Some(problem) = problem {
+                return Err(ArmatureError {
+                    joint: hide.name.to_string(),
+                    problem,
+                });
+            }
+        }
         for plate in &self.plates {
             let problem = if names.insert(&plate.name) {
                 plate.problem()
@@ -1401,6 +1416,26 @@ impl Armature {
         let before = self.straps.len();
         self.straps.retain(|strap| &*strap.name != name);
         self.straps.len() < before
+    }
+
+    /// What repeats all over the skin. See [`Pelt::lay`](crate::Pelt::lay).
+    pub fn hides(&self) -> &[Hide] {
+        &self.hides
+    }
+
+    pub fn add_hide(&mut self, hide: Hide) {
+        self.hides.push(hide);
+    }
+
+    pub fn hide_mut(&mut self, name: &str) -> Option<&mut Hide> {
+        self.hides.iter_mut().find(|hide| &*hide.name == name)
+    }
+
+    /// Takes off a hide. Returns false if there is none by that name.
+    pub fn remove_hide(&mut self, name: &str) -> bool {
+        let before = self.hides.len();
+        self.hides.retain(|hide| &*hide.name != name);
+        self.hides.len() < before
     }
 
     pub fn eyes(&self) -> &[Eye] {

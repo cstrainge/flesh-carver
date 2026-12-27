@@ -240,7 +240,12 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     let cut = smoothstep(0.25, 0.75, scar.wound);
     // Wet and dark, down into the throat.
     let inside = 1.0 - smoothstep(0.001, 0.011, mouth_near(p));
-    let bare_tissue = mix(mix(OXBLOOD, RAW, layers.raw), GUM, inside);
+    var outside = OXBLOOD;
+    if hide_data[0] != 0u {
+        let worn = worn_at(p);
+        outside = mix(outside, worn.color, worn.cover);
+    }
+    let bare_tissue = mix(mix(outside, RAW, layers.raw), GUM, inside);
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, 1e6);

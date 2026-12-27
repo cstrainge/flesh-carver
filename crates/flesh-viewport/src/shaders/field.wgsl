@@ -1077,6 +1077,143 @@ fn with_heads(p: vec3f, flesh: f32, slope: f32) -> Melted {
     return melted;
 }
 
+// What lies on the skin: scales and the like, as `hide_words` in hide.rs lays them out.
+@group(0) @binding(10) var<storage, read> hide_data: array<u32>;
+const HIDE_HEAD = 12u;
+const TILE_WORDS = 16u;
+// The same as in hide.rs in the kernel.
+const HIDE_REACH = 1.6;
+const HIDE_END = 1.3;
+const HIDE_SIDE = 1023.0;
+
+struct Worn {
+    height: f32,
+    // 1 on a piece, and 0 where there is none.
+    cover: f32,
+    color: vec3f,
+}
+
+fn hide_number(i: u32) -> f32 {
+    return bitcast<f32>(hide_data[i]);
+}
+
+fn hide_vector(i: u32) -> vec3f {
+    return bitcast<vec3f>(vec3u(hide_data[i], hide_data[i + 1u], hide_data[i + 2u]));
+}
+
+// Where a place is on a piece, in halves of its size, and how far from the middle of it.
+fn on_tile(tile: u32, p: vec3f) -> vec3f {
+    let offset = p - hide_vector(tile);
+    let along = hide_vector(tile + 4u);
+    let out = hide_vector(tile + 8u);
+    let half_size = vec2f(hide_number(tile + 3u), hide_number(tile + 7u));
+    let at = vec2f(dot(offset, cross(along, out)), dot(offset, along)) / half_size;
+    let deep = abs(dot(offset, out)) / min(half_size.x, half_size.y);
+    let square = unpack2x16float(hide_data[tile + 12u]).x;
+    let away = mix(length(at), max(abs(at.x), abs(at.y)), square);
+    return vec3f(at, away + max(deep - 1.0, 0.0));
+}
+
+// What the skin wears near `posed`.
+fn hide_at(posed: vec3f) -> Worn {
+    let around = unpack4x8unorm(hide_data[11]).rgb;
+    let is_whole = hide_data[10] != 0u;
+    let bare = Worn(0.0, select(0.0, 1.0, is_whole), around * around);
+    let p = jaws_relaxed(posed);
+    let cell = floor((p - hide_vector(4u)) / hide_number(7u));
+    if min(cell.x, min(cell.y, cell.z)) < 0.0 || max(cell.x, max(cell.y, cell.z)) >= HIDE_SIDE {
+        return bare;
+    }
+    let at = vec3u(cell);
+    let key = 1u + (at.x | (at.y << 10u) | (at.z << 20u));
+    let mask = hide_data[1];
+    let mixed = key * 0x9E3779B1u;
+    var slot = (mixed ^ (mixed >> 15u)) & mask;
+    var list = 0u;
+    for (var i = 0; i < 64; i++) {
+        let found = hide_data[HIDE_HEAD + 2u * slot];
+        if found == key {
+            list = hide_data[HIDE_HEAD + 2u * slot + 1u];
+            break;
+        }
+        if found == 0u {
+            break;
+        }
+        slot = (slot + 1u) & mask;
+    }
+    let first_tile = hide_data[2] + (list >> 8u);
+    let count = list & 255u;
+    var first = HIDE_REACH;
+    var second = HIDE_REACH;
+    var best = 0u;
+    var spot = vec2f(0.0);
+    for (var i = 0u; i < count; i++) {
+        let tile = hide_data[3] + TILE_WORDS * hide_data[first_tile + i];
+        let on = on_tile(tile, p);
+        if on.z < first {
+            second = first;
+            first = on.z;
+            best = tile;
+            spot = on.xy;
+        } else {
+            second = min(second, on.z);
+        }
+    }
+    if best == 0u {
+        return bare;
+    }
+    let edge = max(min(0.5 * (second - first), HIDE_END - first), 0.0);
+    let dome = unpack2x16float(hide_data[best + 12u]).y;
+    let ridge_lean = unpack2x16float(hide_data[best + 13u]);
+    let gap_dirt = unpack2x16float(hide_data[best + 14u]);
+    let clean = smoothstep(0.0, gap_dirt.x, edge);
+    let y = clamp(spot.y, -1.0, 1.0);
+    let ridge = max(1.0 - 4.0 * spot.x * spot.x, 0.0);
+    let keel = ridge * ridge * (0.65 - 0.35 * y);
+    let last = hide_data[best + 15u];
+    let rough = f32((last >> 24u) & 15u) / 15.0;
+    let turn = 40.0 * f32(last >> 28u) / 15.0;
+    let bend = 0.6 * sin(3.1 * spot.y + turn);
+    let wide = sin(5.3 * spot.x + bend + turn) * sin(4.1 * spot.y + 0.8 * sin(2.7 * spot.x + turn));
+    let fine = sin(11.0 * spot.x + 4.0 * spot.y - turn) * sin(9.0 * spot.y - 5.0 * spot.x + 2.0 * turn);
+    let pits = 0.5 + 0.3 * wide + 0.2 * fine;
+    let top = 1.0 - 0.6 * dome * min(dot(spot, spot), 1.0) + ridge_lean.x * keel
+        - ridge_lean.y * 0.45 * (1.0 + y) - 0.3 * rough * pits;
+    let shade = unpack4x8unorm(last).rgb;
+    let color = shade * shade * (1.0 - gap_dirt.y * (1.0 - clean)) * (1.0 - 0.35 * rough * pits);
+    let cover = smoothstep(0.0, 0.2, HIDE_END - first);
+    let height = hide_number(best + 11u) * clean * max(top, 0.05);
+    if is_whole {
+        return Worn(height, 1.0, mix(bare.color, color, cover));
+    }
+    return Worn(height, cover, color);
+}
+
+// The same, but there is nothing inside of mouths.
+fn worn_at(p: vec3f) -> Worn {
+    var worn = hide_at(p);
+    let count = u32(head_data[0]);
+    for (var i = 0u; i < count; i++) {
+        let at = 3u + i * HEAD_SIZE;
+        if head_data[at + 19u] <= 0.0 {
+            continue;
+        }
+        let offset = p - head_vector(at);
+        let q = vec3f(
+            dot(offset, head_vector(at + 4u)),
+            dot(offset, head_vector(at + 7u)),
+            dot(offset, head_vector(at + 10u)),
+        ) / head_data[at + 3u];
+        let mouth = mouth_of(at);
+        let ends = vec2f(head_data[at + 16u], head_data[at + 17u]);
+        let skin = head_height(u32(head_data[at + 18u]), ends, mouth_shut(mouth, q));
+        let share = smoothstep(0.0, MOUTH_LIP, mouth_hollow(mouth, q, skin));
+        worn.height *= share;
+        worn.cover *= share;
+    }
+    return worn;
+}
+
 struct Flesh {
     distance: f32,
     // The two that the distance is the least of: the skin, and any plate.
@@ -1216,6 +1353,17 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
         layers.skin = coated.distance;
         layers.slope = coated.slope;
         horizon_from_here = min(horizon_from_here, coated.clear);
+    }
+    if hide_data[0] != 0u {
+        let high = hide_number(8u);
+        // Further out it does not matter which piece is near.
+        if layers.skin > 2.0 * high {
+            horizon_from_here = min(horizon_from_here, (layers.skin - high) / layers.slope);
+            layers.skin -= high;
+        } else {
+            layers.skin -= worn_at(p).height;
+            layers.slope += hide_number(9u);
+        }
     }
     let nearest = min(layers.skin, layers.hard);
     return Flesh(

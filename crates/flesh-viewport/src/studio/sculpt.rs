@@ -432,6 +432,7 @@ impl Studio {
         }
         self.flesh.set_clay(Some(self.clay.clone()));
         self.flesh.set_shells(&self.shells);
+        self.wear_hide();
     }
 
     /// Brings the clay of all plates up to date with the strokes.
