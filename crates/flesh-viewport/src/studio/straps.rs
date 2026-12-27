@@ -3,7 +3,10 @@ use std::sync::Arc;
 use flesh_creature::Called;
 use flesh_kernel::{Bulge, Field, Strap, Vec3};
 
-use super::{Body, Change, Studio};
+use super::{
+    Body, Change, Studio,
+    muscle_groups::{step_dials, tuned},
+};
 use crate::{Dial, OrbitCamera};
 
 /// Bulges that are dragged this close to another, along the muscle, melt into it.
@@ -367,6 +370,9 @@ impl Studio {
 
     /// What can be tuned about the muscle that was in hand last.
     pub fn strap_dials(&self) -> Vec<Dial> {
+        if self.muscles().len() > 1 {
+            return self.group_dials();
+        }
         let Some(strap) = self.picked_strap() else {
             return Vec::new();
         };
@@ -383,10 +389,16 @@ impl Studio {
             dial("Flat", strap.flat, [0.0, 1.0]),
             dial("Tone", strap.tone, [0.0, 1.0]),
         ]
+        .into_iter()
+        .chain(step_dials(strap))
+        .collect()
     }
 
     /// Turns a dial. Finish with [`finish_strap_dial`](Self::finish_strap_dial).
     pub fn set_strap_dial(&mut self, index: usize, value: f32) {
+        if self.muscles().len() > 1 {
+            return self.set_group_dial(index, value);
+        }
         let Some(mut strap) = self.picked_strap().cloned() else {
             return;
         };
@@ -396,26 +408,20 @@ impl Studio {
                 work: Work::Tune,
             });
         }
-        match index {
-            0 => {
-                let factor = value.max(0.001) / size(&strap);
-                strap.thickness *= factor;
-                for bulge in &mut strap.bulges {
-                    bulge.radius *= factor;
-                }
-            }
-            1 => strap.flat = value.clamp(0.0, 1.0),
-            _ => strap.tone = value.clamp(0.0, 1.0),
-        }
+        strap = tuned(&strap, index, value.max(0.001) / size(&strap), value);
         self.show_strap(&strap);
     }
 
     /// Makes what a dial did one step to undo.
     pub fn finish_strap_dial(&mut self) {
+        if self.muscles_in_hand() {
+            self.muscles_release();
+            return;
+        }
         self.strap_release();
     }
 
-    fn strap_named(&self, name: &str) -> Option<&Strap> {
+    pub(super) fn strap_named(&self, name: &str) -> Option<&Strap> {
         let mut straps = self.armature.straps().iter();
         straps.find(|strap| &*strap.name == name)
     }
@@ -444,7 +450,7 @@ impl Studio {
 impl Studio {
     /// What becomes of the muscle on the other side when one changes into `strap`. It
     /// looks the same, and only an end that moved here moves there.
-    fn twin_of_reshaped(&self, strap: &Strap) -> Option<Strap> {
+    pub(super) fn twin_of_reshaped(&self, strap: &Strap) -> Option<Strap> {
         let name = self.other(&strap.name)?;
         let (old, twin) = (self.strap_named(&strap.name)?, self.strap_named(&name)?);
         let mut ends = twin.ends.clone();
@@ -458,6 +464,7 @@ impl Studio {
         Some(Strap {
             name,
             ends,
+            group: twin.group.clone(),
             ..strap.clone()
         })
     }
@@ -513,7 +520,7 @@ impl Hold {
 }
 
 /// How thick a muscle is at its thickest.
-fn size(strap: &Strap) -> f32 {
+pub(super) fn size(strap: &Strap) -> f32 {
     let bulges = strap.bulges.iter().map(|bulge| bulge.radius);
     bulges.fold(strap.thickness, f32::max)
 }
