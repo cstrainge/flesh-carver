@@ -676,22 +676,40 @@ fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         });
 }
 
+/// The space that the file bar takes, with the gaps around it.
+const UNDER_FILE_BAR: f32 = 68.0;
+
+/// How many tools stand side by side, so that none is ever below the edge of the window.
+fn tools_abreast(window_height: f32) -> usize {
+    let room = window_height - UNDER_FILE_BAR - GAP;
+    // With the frame, the line and the mirror switch.
+    let height = |abreast: usize| (Tool::ALL.len().div_ceil(abreast) + 1) as f32 * 42.0 + 30.0;
+    (1..4).find(|n| height(*n) <= room).unwrap_or(4)
+}
+
 fn tool_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
-    Area::new(Id::unique("tools"))
-        // In the middle of what the file bar leaves.
-        .anchor(Align2::LEFT_CENTER, vec2(GAP, 26.0))
+    let id = Id::unique("tools");
+    let size = || context.memory(|memory| memory.area_rect(id).map(|rect| rect.size()));
+    let last_size = size();
+    let abreast = tools_abreast(context.content_rect().height());
+    Area::new(id)
+        .anchor(Align2::LEFT_TOP, vec2(GAP, UNDER_FILE_BAR))
         .show(context, |ui| {
             panel().show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for tool in Tool::ALL {
-                    let card = tool.card();
-                    let button = tool_button(ui, card.label, &card.icon, tool == desk.tool);
-                    if button
-                        .on_hover_text(format!("{} ({})", card.hint, tool.key()))
-                        .clicked()
-                    {
-                        actions.push(Action::Pick(tool));
-                    }
+                ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                for row in Tool::ALL.chunks(abreast) {
+                    ui.horizontal(|ui| {
+                        for tool in row.iter().copied() {
+                            let card = tool.card();
+                            let button = tool_button(ui, card.label, &card.icon, tool == desk.tool);
+                            if button
+                                .on_hover_text(format!("{} ({})", card.hint, tool.key()))
+                                .clicked()
+                            {
+                                actions.push(Action::Pick(tool));
+                            }
+                        }
+                    });
                 }
                 // Not one more tool to pick.
                 ui.scope(|ui| {
@@ -701,6 +719,10 @@ fn tool_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 mirror_switch(ui, desk, actions);
             });
         });
+    // Like the tray: placed by its last size, it would cover the file bar.
+    if size() != last_size {
+        context.request_discard("the tool bar changed its size");
+    }
 }
 
 /// A switch and not a tool: it stays on whichever tool is in hand.
@@ -1275,5 +1297,18 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
     let outside = shown.backdrop_response.clicked();
     if desk.can_go_back && outside {
         actions.push(Action::GoBack);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tools_stand_in_more_columns_in_a_low_window() {
+        assert_eq!(tools_abreast(800.0), 1);
+        // Full HD at 150%, less the title and task bars.
+        assert_eq!(tools_abreast(640.0), 2);
+        assert_eq!(tools_abreast(560.0), 2);
     }
 }

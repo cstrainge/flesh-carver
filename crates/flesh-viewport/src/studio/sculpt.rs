@@ -27,7 +27,7 @@ impl Brushes {
         Brush::Edge,
     ];
     /// The narrowest and the widest, relative to the size of the creature.
-    pub const WIDTHS: [f32; 2] = [0.006, 0.12];
+    pub const WIDTHS: [f32; 2] = [0.006, 0.2];
 
     pub fn width(&self) -> f32 {
         self.widths[self.picked as usize]
@@ -51,8 +51,9 @@ impl Default for Brushes {
     fn default() -> Self {
         Self {
             picked: Brush::Clay,
-            widths: [0.035, 0.03, 0.045, 0.08, 0.07, 0.05],
-            strengths: [0.5; 6],
+            // Clay has to show at the first stroke.
+            widths: [0.07, 0.03, 0.06, 0.08, 0.07, 0.05],
+            strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5],
         }
     }
 }
