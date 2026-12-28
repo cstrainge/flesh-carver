@@ -264,7 +264,7 @@ impl Mold {
             Self::Body(body) => body,
             Self::Plate(plate) => {
                 let on_it = anchors.iter().find(|anchor| anchor.bone == plate.name);
-                return on_it.map(|Anchor { coords, .. }| coords.direction * coords.height);
+                return on_it.map(|anchor| plate.held(anchor.coords));
             }
         };
         let mut sum = Vec3::ZERO;

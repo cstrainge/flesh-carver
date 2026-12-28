@@ -85,7 +85,7 @@ pub use distance::{Blend, Distance, smooth_min};
 pub use eye::{Eye, Lid, PosedEye, Pupil, SPOKES as EYE_SPOKES};
 pub use field::{Detail, Field, Part};
 pub use fold::Fold;
-pub use glam::{Quat, Vec2, Vec3};
+pub use glam::{Mat3, Quat, Vec2, Vec3};
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
 pub use mask::{Mask, PosedMask};
 pub use mouth::{Mouth, Tooth};

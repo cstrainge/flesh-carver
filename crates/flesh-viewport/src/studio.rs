@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     ops::Range,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, mpsc},
 };
 
 use flesh_creature::pieces::{FanShape, Ready};
@@ -257,6 +257,8 @@ pub struct Studio {
     shelves: Option<PathBuf>,
     /// New clay that is being made while the old one is still in use.
     remake: Option<Remake>,
+    /// The same for plates that have another shape now.
+    plates_remake: Option<mpsc::Receiver<Vec<Arc<Clay>>>>,
     /// Clay for a slider that moves.
     fade: Option<fades::Fade>,
     surveys: Surveys,
@@ -420,6 +422,7 @@ impl Studio {
             brush: Self::BRUSH,
             clay: Arc::new(Clay::new(flesh.clone())),
             remake: None,
+            plates_remake: None,
             fade: None,
             surveys: Surveys::default(),
             shelving: None,
@@ -2415,6 +2418,8 @@ fn stretch_file(
     Some(after)
 }
 
+#[cfg(test)]
+mod claws;
 #[cfg(test)]
 mod tests {
     use super::*;
