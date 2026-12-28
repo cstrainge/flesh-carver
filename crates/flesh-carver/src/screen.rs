@@ -63,10 +63,7 @@ struct Image {
 }
 
 impl Screen {
-    pub fn open(
-        events: &ActiveEventLoop,
-        context: &egui::Context,
-    ) -> Result<Self, Box<dyn Error>> {
+    pub fn open(events: &ActiveEventLoop, context: &egui::Context) -> Result<Self, Box<dyn Error>> {
         // Scaled up, as laptops and Windows do, even a big screen has few points. A window
         // taller than the screen would have its lower tools below the edge.
         let room = events
@@ -375,7 +372,7 @@ impl Screen {
 
 /// Says over the creature what is going on.
 fn tell(context: &egui::Context, news: &str) {
-    egui::Area::new(egui::Id::new("news").into())
+    egui::Area::new(egui::Id::unique("news"))
         .anchor(egui::Align2::CENTER_TOP, [0.0, 72.0])
         .interactable(false)
         .show(context, |ui| {

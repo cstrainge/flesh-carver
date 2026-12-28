@@ -11,6 +11,7 @@ use crate::{
     Change, ClayBuffer, Ground, Light, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
     change::Shape,
     hair::{self, HairLayer},
+    overlay::{self, Overlay},
     strips::Strips,
 };
 
@@ -674,8 +675,8 @@ struct View {
     ground_square: f32,
     ground_reach: f32,
     bone_strength: f32,
-    // The shader starts what follows at multiples of 16.
-    gap: [u32; 2],
+    tile_side: u32,
+    tile_columns: u32,
     lit_start: [f32; 3],
     pad: u32,
     lit_end: [f32; 3],
@@ -724,6 +725,8 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     view_buffer: wgpu::Buffer,
+    overlay: Overlay,
+    tiles: wgpu::Buffer,
     clay: ClayBuffer,
     map: SpaceMap,
     shape: Shape,
@@ -762,13 +765,19 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let tiles = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tiles"),
+            size: 4 * overlay::WORDS as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let mut clay = ClayBuffer::new(device);
         clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
         let shape = Shape::new(studio.flesh());
         let mut renderer = Self {
             bind_group: bind(
                 gpu,
-                &view_buffer,
+                [&view_buffer, &tiles],
                 &clay,
                 (&mut map, &shape, &Change::all()),
                 studio,
@@ -782,6 +791,8 @@ impl Renderer {
             map,
             pipeline,
             view_buffer,
+            overlay: Overlay::default(),
+            tiles,
             flesh_slope: 1.0,
             scar_slope: 0.0,
             scar_height: 0.0,
@@ -835,7 +846,7 @@ impl Renderer {
         self.parts = parts;
         self.bind_group = bind(
             gpu,
-            &self.view_buffer,
+            [&self.view_buffer, &self.tiles],
             &self.clay,
             (&mut self.map, &self.shape, change),
             studio,
@@ -845,6 +856,7 @@ impl Renderer {
 
     fn measure(&mut self, studio: &Studio) {
         let (flesh, scars) = (studio.flesh(), studio.scars());
+        self.overlay = Overlay::new(studio);
         self.flesh_slope = flesh.flesh_slope();
         self.scar_slope = scars.slope();
         self.scar_height = scars.max_relief();
@@ -942,6 +954,10 @@ impl Renderer {
         let half_height = OrbitCamera::HALF_HEIGHT;
         let (center, radius) = self.bounds;
         let lit = frame.lit_bone.unwrap_or_default();
+        let tiles = self.overlay.tiles(frame);
+        let words = &tiles.words[..tiles.words.len().min(overlay::WORDS)];
+        gpu.queue
+            .write_buffer(&self.tiles, 0, bytemuck::cast_slice(words));
         let view = View {
             eye: frame.camera.eye().into(),
             scar_slope: self.scar_slope,
@@ -978,7 +994,8 @@ impl Renderer {
             ground_square: frame.ground.map_or(1.0, |ground| ground.square),
             ground_reach: frame.ground.map_or(0.0, |ground| ground.reach),
             bone_strength: frame.bone_strength,
-            gap: [0; 2],
+            tile_side: tiles.side,
+            tile_columns: tiles.columns,
             lit_start: lit[0].into(),
             pad: 0,
             lit_end: lit[1].into(),
@@ -1076,7 +1093,7 @@ fn body_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         has_dynamic_offset: false,
         min_binding_size: None,
     };
-    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map(|binding| {
+    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map(|binding| {
         let ty = match binding {
             1 => buffer(wgpu::BufferBindingType::Uniform),
             11 | 12 => wgpu::BindingType::Texture {
@@ -1154,7 +1171,7 @@ fn paint(studio: &Studio) -> Option<(&Mask, Vec3)> {
 
 fn bind(
     gpu: &Gpu,
-    view: &wgpu::Buffer,
+    [view, tiles]: [&wgpu::Buffer; 2],
     clay: &ClayBuffer,
     (map, shape, change): (&mut SpaceMap, &Shape, &Change),
     studio: &Studio,
@@ -1193,7 +1210,7 @@ fn bind(
         &shape,
         change,
     );
-    let rest = [(1, view), (4, &handles), (10, map.buffer())];
+    let rest = [(1, view), (4, &handles), (10, map.buffer()), (14, tiles)];
     let entries = shape.into_iter().chain(rest);
     let entries = entries.map(|(binding, buffer)| wgpu::BindGroupEntry {
         binding,

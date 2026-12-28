@@ -35,6 +35,9 @@ struct View {
     ground_reach: f32,
     // How strongly the bones cover what is behind them, from 0 to 1.
     bone_strength: f32,
+    // How many pixels a tile has along each side, and how many tiles are in a row.
+    tile_side: u32,
+    tile_columns: u32,
     lit_start: vec3f,
     lit_end: vec3f,
 }
@@ -48,6 +51,11 @@ struct View {
 @group(0) @binding(11) var solid: texture_3d<f32>;
 @group(0) @binding(12) var rough: texture_3d<f32>;
 @group(0) @binding(13) var solid_sampler: sampler;
+// The bones and joints that can show in each tile of the image, as overlay.rs sorts them: where
+// each tile starts, what is in it, and the bones. A bone is where its words start, and a joint is
+// its number with `TILE_JOINT`.
+@group(0) @binding(14) var<storage, read> tiles: array<u32>;
+const TILE_JOINT = 0x80000000u;
 
 // Palette from the design specification, converted from sRGB to linear.
 const OXBLOOD = vec3f(0.0685, 0.0075, 0.0110); // #4A151B
@@ -350,50 +358,62 @@ fn lit_cover(ray: vec3f) -> f32 {
     return 1.0 - smoothstep(1.5, 2.5, pixels_away(start + bone * u, ray));
 }
 
-// How much of the primary bones and of the secondary ones covers what is behind them. Those
-// that stay out of the exported skeleton are dashed.
-fn bone_cover(ray: vec3f) -> vec2f {
+// How much of the primary bones and of the secondary ones covers what is behind them, at a
+// place in the image in pixels. Those that stay out of the exported skeleton are dashed.
+fn bone_cover(ray: vec3f, at: vec2f) -> vec2f {
     var cover = vec2f(0.0);
-    for (var i = 0u; i < arrayLength(&segments) && view.show_bones != 0u; i++) {
-        if segments[i].is_muscle != 0u {
+    let spot = vec2u(clamp(at, vec2f(0.0), view.size - 1.0)) / view.tile_side;
+    let tile = spot.x + spot.y * view.tile_columns;
+    for (var j = tiles[tile]; j < tiles[tile + 1u]; j++) {
+        let i = tiles[j] & ~TILE_JOINT;
+        if tiles[j] != i {
+            let kind = u32(handles[i].w);
+            cover = max(cover, of_kind(kind, joint_cover(ray, i)));
             continue;
         }
-        let start = segments[i].start - view.eye;
-        let bone = segments[i].axis * segments[i].length;
+        let start = tile_vector(i) - view.eye;
+        let bone = tile_vector(i + 4u);
         // Closest approach of the ray and the bone.
         let along = dot(bone, ray);
         let spread = dot(bone, bone) - along * along;
         let u = clamp((dot(start, ray) * along - dot(start, bone)) / max(spread, 1e-9), 0.0, 1.0);
         var line = 0.7 * (1.0 - smoothstep(0.5, 1.5, pixels_away(start + bone * u, ray)));
-        let kind = min(segments[i].is_secondary, 1u);
+        let kind = tiles[i + 3u];
         if kind == 1u {
             // As long on the screen for a long bone as for a short one.
             let long = length(bone - ray * along) / (dot(start, ray) * view.pixel * 14.0);
             line *= step(fract(u * max(round(long), 1.0) + 0.25), 0.6);
         }
-        cover[kind] = max(cover[kind], line);
-    }
-    cover *= view.bone_strength;
-    for (var i = 0u; i < arrayLength(&handles) && view.handle_shape != 3u; i++) {
-        if view.show_bones == 0u && i != view.hot_handle {
-            continue;
-        }
-        let away = handle_away(handles[i].xyz - view.eye, ray);
-        let kind = u32(handles[i].w);
-        let strength = select(view.bone_strength, 1.0, i == view.hot_handle);
-        if view.handle_shape == 2u {
-            let edge = select(0.0, 1.5, i == view.hot_handle);
-            cover[kind] = max(cover[kind], strength * (1.0 - smoothstep(edge - 0.5, edge + 0.5, away)));
-        } else if i == view.hot_handle {
-            cover[kind] = max(cover[kind], 1.0 - smoothstep(7.5, 8.5, away));
-        } else {
-            cover[kind] = max(cover[kind], strength * (1.0 - smoothstep(0.6, 1.6, abs(away - 5.0))));
-        }
+        cover = max(cover, of_kind(kind, line * view.bone_strength));
     }
     if view.lights_bone != 0u {
         cover.x = max(cover.x, lit_cover(ray));
     }
     return cover;
+}
+
+// Both numbers at once, because an NVIDIA driver forgot those before when only the one at `kind`
+// was written, round after round.
+fn of_kind(kind: u32, cover: f32) -> vec2f {
+    return select(vec2f(cover, 0.0), vec2f(0.0, cover), kind == 1u);
+}
+
+fn tile_vector(i: u32) -> vec3f {
+    return bitcast<vec3f>(vec3u(tiles[i], tiles[i + 1u], tiles[i + 2u]));
+}
+
+fn joint_cover(ray: vec3f, i: u32) -> f32 {
+    let away = handle_away(handles[i].xyz - view.eye, ray);
+    let is_hot = i == view.hot_handle;
+    let strength = select(view.bone_strength, 1.0, is_hot);
+    if view.handle_shape == 2u {
+        let edge = select(0.0, 1.5, is_hot);
+        return strength * (1.0 - smoothstep(edge - 0.5, edge + 0.5, away));
+    }
+    if is_hot {
+        return 1.0 - smoothstep(7.5, 8.5, away);
+    }
+    return strength * (1.0 - smoothstep(0.6, 1.6, abs(away - 5.0)));
 }
 
 // Like `pixels_away`, but measured so that a ring comes out square if handles are.
@@ -473,14 +493,14 @@ fn shade(uv: vec2f) -> vec4f {
     } else {
         color = mix(color, BONE, ground_cover(ray));
     }
-    return vec4f(min(with_bones(color, ray), vec3f(1.0)), max(t, 0.0) * dot(ray, view.forward));
+    return vec4f(min(with_bones(color, ray, uv), vec3f(1.0)), max(t, 0.0) * dot(ray, view.forward));
 }
 
-fn with_bones(color: vec3f, ray: vec3f) -> vec3f {
+fn with_bones(color: vec3f, ray: vec3f, uv: vec2f) -> vec3f {
     if view.show_bones == 0u && view.lights_bone == 0u && view.hot_handle >= arrayLength(&handles) {
         return color;
     }
-    let cover = bone_cover(ray);
+    let cover = bone_cover(ray, (0.5 + vec2f(0.5, -0.5) * uv) * view.size);
     return mix(mix(color, HELPER, cover.y), BONE, cover.x);
 }
 
@@ -529,7 +549,7 @@ fn quick_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     } else {
         color = mix(color, BONE, ground_cover(ray));
     }
-    return vec4f(min(with_bones(color, ray), vec3f(1.0)), 1.0);
+    return vec4f(min(with_bones(color, ray, uv), vec3f(1.0)), 1.0);
 }
 
 @fragment
