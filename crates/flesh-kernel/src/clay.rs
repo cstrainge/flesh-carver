@@ -123,8 +123,12 @@ pub struct Cell {
     /// Which of the [tables](Clay::tables) says where the finest grid is in here, counted from
     /// 1. For each fine brick that names another table, and that one the pages. 0 is none.
     pub finest: u32,
-    /// How many cells around it there have to be.
+    /// How many cells around it there have to be. Below zero no stroke has got here, and it
+    /// makes no difference to any that this cell is there.
     margin: i32,
+    /// Whether the mold was measured at every node. It is not where that is only good for
+    /// finding the way back from a flexed muscle.
+    is_exact: bool,
 }
 
 /// Some clay that stands out, see [`Clay::heaps`].
@@ -254,7 +258,7 @@ pub struct Clay {
     /// The mask that this is, if it is paint. The heights are then how much of it there is,
     /// from 0 to 1.
     mask: Option<Arc<str>>,
-    mold: Mold,
+    mold: Arc<Mold>,
     bones: Vec<Bone>,
     voxel: f32,
     /// Where brick 0 starts.
@@ -297,6 +301,9 @@ pub struct Clay {
     spared: Vec<TaperedCapsule>,
     /// Where the skin folds, for the stroke in hand and a brush of this width.
     folds: Option<(f32, Folds)>,
+    /// Coarse bricks that so many around them should have a cell for, see
+    /// [`fill_in`](Self::fill_in).
+    owed: Vec<([i32; 3], i32)>,
 }
 
 /// The folds of the skin, and what they are on each page that a brush has been to.
@@ -316,6 +323,8 @@ struct Outcome {
 static MADE: AtomicU64 = AtomicU64::new(1);
 /// How many coarse bricks the grid has places for at most.
 const MOST_BRICKS: usize = 6_000_000;
+/// How many of those a [`Survey`] looks at, more or less.
+const SURVEY: usize = 64;
 
 /// How many of the last strokes can be taken back or changed without making all of the clay
 /// anew, whatever that costs, and how many pages may be kept to make it more.
@@ -428,7 +437,11 @@ impl Clay {
         let (_, radius) = mold.bounding_sphere();
         let mut mold = mold;
         mold.set_clay(None);
-        Self::with_voxel(None, Mold::Body(Box::new(mold)), radius / RESOLUTION)
+        Self::with_voxel(
+            None,
+            Mold::Body(Box::new(mold.with_shortcuts())),
+            radius / RESOLUTION,
+        )
     }
 
     /// Paint for a mask of this name instead of clay, on the same places.
@@ -442,10 +455,11 @@ impl Clay {
         Self::with_voxel(None, Mold::plate(plate), voxel)
     }
 
-    fn with_voxel(mask: Option<Arc<str>>, mold: Mold, voxel: f32) -> Self {
+    fn with_voxel(mask: Option<Arc<str>>, mold: impl Into<Arc<Mold>>, voxel: f32) -> Self {
+        let mold = mold.into();
         let brick = voxel * SIDE as f32;
         // Room for what is pulled out of it.
-        let (low, high) = match &mold {
+        let (low, high) = match &*mold {
             Mold::Body(body) => {
                 let (center, radius) = body.bounding_sphere();
                 let around = Vec3::splat(radius * 1.25);
@@ -494,12 +508,13 @@ impl Clay {
             patch: Patch::default(),
             spared: Vec::new(),
             folds: None,
+            owed: Vec::new(),
         }
     }
 
     /// The plate that it is on, or `None` for the skin.
     pub fn plate(&self) -> Option<&Arc<str>> {
-        match &self.mold {
+        match &*self.mold {
             Mold::Body(_) => None,
             Mold::Plate(plate) => Some(&plate.name),
         }
@@ -530,7 +545,7 @@ impl Clay {
     /// are the same, not much longer or thicker, and in much the same place next to each
     /// other. A plate has to have the same shape, but may be anywhere.
     pub fn fits(&self, rest: &Field) -> bool {
-        if let Mold::Plate(plate) = &self.mold {
+        if let Mold::Plate(plate) = &*self.mold {
             let there = rest.plate(&plate.name);
             return there.is_some_and(|there| plate.has_shape_of(there));
         }
@@ -618,7 +633,7 @@ impl Clay {
             }
             self.add(stroke);
         }
-        true
+        self.fill_in(stop)
     }
 
     /// Whether all strokes from this one on can be taken back.
@@ -706,6 +721,7 @@ impl Clay {
             }
         }
         self.strokes = line;
+        self.fill_in(&|| false);
         self.measure();
         self.limit();
         true
@@ -737,7 +753,7 @@ impl Clay {
     fn renew(&mut self, rest: &Field) {
         let made = self.clock + 1;
         let mask = self.mask.take();
-        *self = match &self.mold {
+        *self = match &*self.mold {
             Mold::Body(_) => Self::new(rest.clone()),
             Mold::Plate(plate) => Self::on_plate(rest.plate(&plate.name).unwrap_or(plate)),
         };
@@ -750,6 +766,7 @@ impl Clay {
         self.begin();
         self.repeat(stroke);
         self.finish(stroke);
+        self.fill_in(&|| false);
     }
 
     /// Does what has not been finished yet once more from the start, as `stroke`.
@@ -803,7 +820,7 @@ impl Clay {
                 *patch = None;
             }
         }
-        let most = match self.mold {
+        let most = match *self.mold {
             Mold::Body(_) => MOST_PAGES,
             Mold::Plate(_) => MOST_ON_PLATE,
         };
@@ -1396,6 +1413,18 @@ impl Clay {
             bricks.retain(|at| self.is_brought(&dab, *at, grid, has_clay));
         }
         self.reserve(&bricks, grid, dab.width);
+        if dab.brush == Brush::Smooth && !fine {
+            // It looks across to what is next to them.
+            let next = bricks.iter().flat_map(|at| {
+                (0..6).map(|k| {
+                    let mut at = *at;
+                    at[k / 2] += if k % 2 == 0 { 1 } else { -1 };
+                    at
+                })
+            });
+            let next: BTreeSet<_> = next.collect();
+            self.measure_mold(&next.into_iter().collect::<Vec<_>>());
+        }
         if dab.brush == Brush::Folds {
             self.fold(&bricks, dab.width, voxel);
         }
@@ -1506,6 +1535,7 @@ impl Clay {
                 brick[axis] = along.div_euclid(side);
                 let page = |page: u32| (page > 0).then(|| &*self.pages[page as usize - 1]);
                 let cell = (!fine).then(|| self.cell_at(brick)).flatten();
+                let cell = cell.filter(|cell| cell.is_exact);
                 let mut corner = first;
                 corner[axis] = along;
                 Ends {
@@ -1794,7 +1824,7 @@ impl Clay {
 
     fn commit(&mut self, outcome: Outcome) {
         for (at, new) in outcome.pages {
-            let cell = (0..outcome.grid).fold(at, |at, _| parent(at).0);
+            let cell = Self::cell_of(at, outcome.grid);
             self.patch.marks.changed.insert(cell);
             self.patch.marks.seen.insert(cell);
             let page = self.page_at(at, outcome.grid);
@@ -1939,64 +1969,156 @@ impl Clay {
         bricks
     }
 
-    /// Finds out where the mold is around some bricks.
+    /// Finds out where the mold is in some bricks. What is around them can wait for
+    /// [`fill_in`](Self::fill_in).
     fn reserve(&mut self, bricks: &[[i32; 3]], grid: usize, width: f32) {
-        if bricks.is_empty() {
-            return;
-        }
         // A flexed muscle carries the skin this far off.
         let margin = (0.5 * width / (self.voxel * SIDE as f32)).ceil().min(2.0) as i32;
-        let mut cells = Vec::new();
-        let mut done = HashSet::new();
-        for brick in bricks {
-            let cell = (0..grid).fold(*brick, |at, _| parent(at).0);
-            let known = self.cell_at(cell).map_or(-1, |cell| cell.margin);
-            if known >= margin || !done.insert(cell) {
+        let cells = bricks.iter().map(|brick| Self::cell_of(*brick, grid));
+        let is_new = |cell: &[i32; 3]| self.cell_at(*cell).is_none_or(|cell| cell.margin < margin);
+        let cells: BTreeSet<_> = cells.filter(is_new).collect();
+        let cells: Vec<_> = cells.into_iter().collect();
+        self.measure_mold(&cells);
+        for at in cells {
+            let Some(slot) = self.slot(at) else {
                 continue;
-            }
-            for i in 0..(2 * margin + 1).pow(3) {
-                let n = 2 * margin + 1;
-                let offset = [i % n - margin, i / n % n - margin, i / n / n - margin];
-                let at = [0, 1, 2].map(|axis| cell[axis] + offset[axis]);
-                if let Some(slot) = self.slot(at)
-                    && self.index[slot] == 0
-                {
-                    // Taken, and filled in below.
-                    self.index[slot] = u32::MAX;
-                    cells.push((slot, at));
+            };
+            let cell = self.index[slot] as usize - 1;
+            self.cells[cell].margin = margin;
+            self.owed.push((at, margin));
+        }
+    }
+
+    /// The coarse brick that a brick of one of the grids is in.
+    fn cell_of(brick: [i32; 3], grid: usize) -> [i32; 3] {
+        (0..grid).fold(brick, |at, _| parent(at).0)
+    }
+
+    /// Gets exact cells for those coarse bricks that have none.
+    fn measure_mold(&mut self, bricks: &[[i32; 3]]) {
+        let bricks = self.unknown(bricks.iter().copied(), true);
+        let known = self.survey(bricks, true).run();
+        self.learn(&known);
+    }
+
+    /// Those coarse bricks that have no cell, or only a rough one if it has to be exact.
+    fn unknown(&self, bricks: impl Iterator<Item = [i32; 3]>, exact: bool) -> Vec<[i32; 3]> {
+        let is_known = |cell: &Cell| cell.is_exact || !exact;
+        let bricks = bricks.filter(|at| self.slot(*at).is_some());
+        bricks
+            .filter(|at| !self.cell_at(*at).is_some_and(is_known))
+            .collect()
+    }
+
+    fn survey(&self, bricks: Vec<[i32; 3]>, is_exact: bool) -> Survey {
+        Survey {
+            mold: self.mold.clone(),
+            low: self.low,
+            voxel: self.voxel,
+            bricks,
+            is_exact,
+        }
+    }
+
+    /// What to find out before a brush that reaches this far gets to `at`, on the mold. It
+    /// makes no difference to the clay, but the brush does not have to wait for it.
+    pub fn survey_ahead(&self, at: Vec3, reach: f32) -> Option<Survey> {
+        let brick = self.voxel * SIDE as f32;
+        let from = (at - self.low) / brick;
+        let reach = reach / brick;
+        let [low, high] = [from - reach, from + reach].map(|at| at.floor().as_ivec3());
+        let mut near = Vec::new();
+        for z in low.z..=high.z {
+            for y in low.y..=high.y {
+                for x in low.x..=high.x {
+                    let corner = Vec3::new(x as f32, y as f32, z as f32);
+                    let away = from.clamp(corner, corner + 1.0).distance(from);
+                    if away < reach {
+                        near.push((away, [x, y, z]));
+                    }
                 }
             }
         }
-        let brick = self.voxel * SIDE as f32;
-        let this = &*self;
-        let bases = spread(&cells, |(_, at)| {
-            let corner = this.low + Vec3::from_array(at.map(|i| i as f32)) * brick;
-            this.mold_page(corner, this.voxel)
-        });
-        for ((slot, _), base) in cells.into_iter().zip(bases) {
-            let base = self.new_page(base.into(), 0);
-            // The mold is no clay.
-            (
-                self.highs[base as usize - 1],
-                self.slopes[base as usize - 1],
-            ) = (0.0, 0.0);
-            self.cells.push(Cell {
-                base,
-                height: 0,
-                fine: [0; CHILDREN],
-                finest: 0,
-                margin: -1,
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut bricks = self.unknown(near.into_iter().map(|(_, at)| at), true);
+        bricks.truncate(SURVEY);
+        (!bricks.is_empty()).then(|| self.survey(bricks, true))
+    }
+
+    /// What to find out, roughly, about the mold around what was sculpted. That only matters
+    /// when the body moves, and a little even then, so it can wait until after a stroke.
+    pub fn survey_around(&mut self) -> Option<Survey> {
+        let mut bricks = BTreeSet::new();
+        while let Some((cell, margin)) = self.owed.last().copied() {
+            let side = 2 * margin + 1;
+            let around = (0..side.pow(3)).map(|i| {
+                let offset = [i % side, i / side % side, i / side / side];
+                [0, 1, 2].map(|axis| cell[axis] + offset[axis] - margin)
             });
-            self.index[slot] = self.cells.len() as u32;
-        }
-        for at in done {
-            if let Some(cell) = self
-                .slot(at)
-                .and_then(|slot| self.index[slot].checked_sub(1))
-            {
-                self.cells[cell as usize].margin = margin;
+            bricks.extend(self.unknown(around, false));
+            if bricks.len() > SURVEY {
+                break;
             }
+            self.owed.pop();
         }
+        (!bricks.is_empty()).then(|| self.survey(bricks.into_iter().collect(), false))
+    }
+
+    /// Takes in what was found out. Returns false if that was about another body.
+    pub fn learn(&mut self, known: &Surveyed) -> bool {
+        let Surveyed { survey, pages } = known;
+        if !Arc::ptr_eq(&survey.mold, &self.mold) || survey.voxel != self.voxel {
+            return false;
+        }
+        for (at, page) in survey.bricks.iter().zip(pages) {
+            let Some(slot) = self.slot(*at) else {
+                continue;
+            };
+            let known = (self.index[slot] as usize).checked_sub(1);
+            let base = if let Some(known) = known {
+                if !survey.is_exact || self.cells[known].is_exact {
+                    continue;
+                }
+                self.clock += 1;
+                self.cells[known].is_exact = true;
+                let base = self.cells[known].base;
+                self.write(base, page.clone());
+                base
+            } else {
+                let base = self.new_page(page.clone(), 0);
+                self.cells.push(Cell {
+                    base,
+                    height: 0,
+                    fine: [0; CHILDREN],
+                    finest: 0,
+                    margin: -1,
+                    is_exact: survey.is_exact,
+                });
+                self.index[slot] = self.cells.len() as u32;
+                base
+            };
+            // The mold is no clay.
+            let i = base as usize - 1;
+            (self.highs[i], self.lows[i], self.slopes[i]) = (0.0, 0.0, 0.0);
+        }
+        true
+    }
+
+    /// Finds out all that there is to find out [around](Self::survey_around) what was
+    /// sculpted. Returns false if `stop` says so before that is done.
+    pub fn fill_in(&mut self, stop: &dyn Fn() -> bool) -> bool {
+        while let Some(survey) = self.survey_around() {
+            if stop() {
+                return false;
+            }
+            self.learn(&survey.run());
+        }
+        true
+    }
+
+    /// Whether there is nothing left to [fill in](Self::fill_in).
+    pub fn is_filled_in(&self) -> bool {
+        self.owed.is_empty()
     }
 
     /// Where the number of a brick's page is kept, if there is a cell for it.
@@ -2069,23 +2191,16 @@ impl Clay {
 
     fn base_node(&self, at: [i32; 3]) -> f32 {
         let side = SIDE as i32;
-        let Some(cell) = self.cell_at(at.map(|i| i.div_euclid(side))) else {
-            let at = Vec3::from_array(at.map(|i| i as f32));
-            return self.mold.distance(self.low + at * self.voxel);
+        let cell = self.cell_at(at.map(|i| i.div_euclid(side)));
+        let Some(cell) = cell.filter(|cell| cell.is_exact) else {
+            return self.measured_at(at);
         };
         let [x, y, z] = at.map(|i| i.rem_euclid(side) as usize);
         self.pages[cell.base as usize - 1][x + NODES * (y + NODES * z)]
     }
 
-    fn mold_page(&self, corner: Vec3, voxel: f32) -> Box<Page> {
-        let mut page = Box::new([0.0; PAGE]);
-        for (i, value) in page.iter_mut().enumerate() {
-            let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
-            *value = self
-                .mold
-                .distance(corner + Vec3::from_array(node.map(|i| i as f32)) * voxel);
-        }
-        page
+    fn measured_at(&self, at: [i32; 3]) -> f32 {
+        node_distance(&self.mold, self.low, self.voxel, at)
     }
 
     fn new_page(&mut self, values: Arc<Page>, grid: usize) -> u32 {
@@ -2237,13 +2352,16 @@ impl Clay {
     }
 
     fn rough_base(&self, q: Vec3) -> f32 {
-        self.base(q)
-            .map_or_else(|| self.mold.distance(q), |(value, _)| value)
+        // What a stroke does must not depend on what happens to be known already.
+        let at = ((q - self.low) / (self.voxel * SIDE as f32)).floor();
+        let cell = self.cell_at(at.to_array().map(|x| x as i32));
+        let base = cell.filter(|cell| cell.margin >= 0).and(self.base(q));
+        base.map_or_else(|| self.mold.distance(q), |(value, _)| value)
     }
 
     /// What a point on or near the mold goes along with.
     pub fn bind(&self, q: Vec3) -> Vec<Anchor> {
-        match &self.mold {
+        match &*self.mold {
             Mold::Body(body) => scar::bind(body, q),
             Mold::Plate(plate) => vec![scar::bind_to_plate(plate, q)],
         }
@@ -2709,11 +2827,89 @@ fn fade(x: f32) -> f32 {
 }
 
 /// Does something to every item, on all processors if there are enough of them.
+/// Some places where a [`Clay`] does not know yet how far its mold is. That can be found out
+/// on another thread.
+pub struct Survey {
+    mold: Arc<Mold>,
+    low: Vec3,
+    voxel: f32,
+    /// Coarse ones.
+    bricks: Vec<[i32; 3]>,
+    is_exact: bool,
+}
+
+/// What came out of a [`Survey`], for [`Clay::learn`].
+pub struct Surveyed {
+    survey: Survey,
+    pages: Vec<Arc<Page>>,
+}
+
+impl Survey {
+    pub fn run(self) -> Surveyed {
+        let measure = |at: &[i32; 3]| match self.is_exact {
+            true => Arc::from(self.exact_page(*at)),
+            false => Arc::from(self.rough_page(*at)),
+        };
+        let pages = share_out(&self.bricks, 2, measure);
+        Surveyed {
+            survey: self,
+            pages,
+        }
+    }
+
+    /// The mold's distance at the nodes of a coarse brick.
+    fn exact_page(&self, brick: [i32; 3]) -> Box<Page> {
+        let mut page = Box::new([0.0; PAGE]);
+        for (i, value) in page.iter_mut().enumerate() {
+            *value = self.measured(brick, [i % NODES, i / NODES % NODES, i / NODES / NODES]);
+        }
+        page
+    }
+
+    /// The same from every other node.
+    fn rough_page(&self, brick: [i32; 3]) -> Box<Page> {
+        let mut page = Box::new([0.0; PAGE]);
+        let place = |[x, y, z]: [usize; 3]| x + NODES * (y + NODES * z);
+        let half = NODES.div_ceil(2);
+        for i in 0..half.pow(3) {
+            let node = [i % half, i / half % half, i / half / half].map(|n| 2 * n);
+            page[place(node)] = self.measured(brick, node);
+        }
+        // One direction after the other, each with what the ones before it filled in.
+        for axis in 0..3 {
+            for i in 0..PAGE {
+                let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
+                if node[axis] % 2 == 1 && node[axis + 1..].iter().all(|n| n % 2 == 0) {
+                    let step = NODES.pow(axis as u32);
+                    page[i] = 0.5 * (page[i - step] + page[i + step]);
+                }
+            }
+        }
+        page
+    }
+
+    fn measured(&self, brick: [i32; 3], node: [usize; 3]) -> f32 {
+        let at = [0, 1, 2].map(|axis| brick[axis] * SIDE as i32 + node[axis] as i32);
+        node_distance(&self.mold, self.low, self.voxel, at)
+    }
+}
+
+/// The mold's distance at a node of the coarse grid.
+fn node_distance(mold: &Mold, low: Vec3, voxel: f32, at: [i32; 3]) -> f32 {
+    mold.distance(low + Vec3::from_array(at.map(|i| i as f32)) * voxel)
+}
+
+/// Does something with each of many small things, on all cores if that is worth it.
 fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    share_out(items, 16, work)
+}
+
+/// The same, on more than one core from this many things on.
+fn share_out<T: Sync, R: Send>(items: &[T], least: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let threads = thread::available_parallelism()
         .map_or(1, NonZero::get)
         .min(8);
-    if threads == 1 || items.len() < 2 * threads {
+    if threads == 1 || items.len() < least {
         return items.iter().map(work).collect();
     }
     let work = &work;

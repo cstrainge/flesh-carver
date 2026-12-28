@@ -29,6 +29,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   slide the limb over the body, the round dot to swing it, the ring to turn which way it
   faces, and the square to size it. *Length* and *Thickness* do only that. So any finger
   makes a thumb, and a hand has as many of them as you like. A click on a joint has only that joint.
+  Drag the skin of a fin or a palm to pull its edge further out or back in. Its sliders set how
+  far it goes, how scalloped and how thick it is. In a fan that you just made, click it twice.
   `Delete` removes what is picked. No tool makes a muscle, plate or limb from a click: that takes
   a drag. Drag a plate and it slides over
   the body, around the back or onto another limb. For exact moves it has a gizmo: the
@@ -317,6 +319,9 @@ for the demo arm:
 ```sh
 cargo run --release -p flesh-viewport -- creature.flesh --bench
 ```
+
+Two of its rows hang hair on the creature, to see what that costs. There is no tool for hair
+yet. `--trial-hair 100000` shows the same hair in an image.
 
 If a creature is too much for the graphics card to draw 60 times a second, the window shows
 it a little softer while something moves, and sharp again as soon as it stops.
