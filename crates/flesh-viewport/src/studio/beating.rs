@@ -524,8 +524,9 @@ impl Places {
         }
         let skin = body.compile_posed(&studio.pose).unwrap().bare();
         let gap = |p: Vec3| skin.distance(p).value;
-        // Plates lie on top of muscles.
-        let whole = studio.flesh().bare();
+        // Plates lie on top of muscles, and under clay.
+        let whole = studio.armature.compile_posed(&studio.pose);
+        let whole = whole.unwrap().bare();
         let gaps = plates
             .iter()
             .map(|(n, p)| (n.clone(), whole.distance(*p).value));
