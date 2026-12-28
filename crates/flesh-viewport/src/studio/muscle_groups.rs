@@ -2,7 +2,7 @@
 //! turning and sizing several at once.
 
 use std::{
-    f32::consts::{FRAC_1_SQRT_2, PI, TAU},
+    f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU},
     sync::Arc,
 };
 
@@ -32,14 +32,20 @@ const SNAPS: f32 = 0.12;
 /// Two muscles are each other's twins if their ends are this close to where the mirror
 /// has them, relative to how thick they are.
 const ALIKE: f32 = 1.5;
+/// How far apart muscles are when one becomes several, relative to how wide it is.
+const BESIDE: f32 = 1.6;
+/// How much thicker the rest of a group gets when it has fewer muscles.
+const FATTER: f32 = 1.5;
 /// The most muscles in a group.
 const MOST: usize = 12;
 
 /// What a drag with the Muscle tool lays on the body. None of them knows what it is on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MuscleKind {
-    /// A single one, strung from a joint.
+    /// Lays none. It swells the flesh of a limb, or strings one from a joint.
     #[default]
+    Swell,
+    /// A single one.
     One,
     /// Side by side, wide where the drag starts and together where it ends.
     Fan,
@@ -72,10 +78,11 @@ const WIDEST: f32 = 0.9;
 const BELLY: f32 = 0.45;
 
 impl MuscleKind {
-    pub const ALL: [Self; 4] = [Self::One, Self::Fan, Self::Sheet, Self::Row];
+    pub const ALL: [Self; 5] = [Self::Swell, Self::One, Self::Fan, Self::Sheet, Self::Row];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Swell => "Swell",
             Self::One => "Single",
             Self::Fan => "Fan",
             Self::Sheet => "Sheet",
@@ -86,7 +93,8 @@ impl MuscleKind {
     /// What it is for, and where to drag.
     pub fn hint(self) -> &'static str {
         match self {
-            Self::One => "Drag from a joint to anywhere on the body.",
+            Self::Swell => "Drag the flesh of a limb to make it thicker or thinner.",
+            Self::One => "Drag from one place that it holds on to, to the other.",
             Self::Fan => "Drag from the wide end to where they all come together.",
             Self::Sheet => "Drag along the fibers. They lie side by side.",
             Self::Row => "Drag along the body. They lie across that, one after the other.",
@@ -95,7 +103,15 @@ impl MuscleKind {
 
     fn recipe(self) -> Option<Recipe> {
         match self {
-            Self::One => None,
+            Self::Swell => None,
+            Self::One => Some(Recipe {
+                count: 1,
+                is_across: false,
+                spread: [0.2, 0.2],
+                fill: 1.0,
+                tendon: 0.4,
+                flat: 0.3,
+            }),
             Self::Fan => Some(Recipe {
                 count: 4,
                 is_across: false,
@@ -126,7 +142,7 @@ impl MuscleKind {
     /// What the group of a new one is called, before its number.
     fn stem(self) -> &'static str {
         match self {
-            Self::One => "group",
+            Self::Swell | Self::One => "group",
             Self::Fan => "fan",
             Self::Sheet => "sheet",
             Self::Row => "row",
@@ -165,8 +181,9 @@ struct Tune {
 struct Moved {
     /// As they were at first.
     straps: Vec<Strap>,
-    /// Their ends, two by two.
+    /// Their ends, two by two. Only their starts or only their ends, if `end` says so.
     pattern: Pattern,
+    end: Option<usize>,
     grip: Option<Grip>,
     how: How,
     /// The one that a click selects alone.
@@ -177,6 +194,11 @@ enum How {
     Slide {
         /// From the pointer to their middle.
         hold: [f32; 2],
+    },
+    /// One end of all, while the other stays.
+    SlideEnd {
+        hold: [f32; 2],
+        far: Vec3,
     },
     Walk {
         way: Vec3,
@@ -441,7 +463,32 @@ impl Studio {
 
     /// The part of the muscles' gizmo at a point of the image.
     pub fn muscle_grip_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<Grip> {
-        self.muscle_gizmo(camera)?.grip_near(at, reach)
+        let away = |(_, end): &(Grip, [f32; 2])| length(minus(*end, at));
+        let ends = self.muscle_ends(camera).into_iter();
+        let end = ends.min_by(|a, b| away(a).total_cmp(&away(b)));
+        end.filter(|end| away(end) < reach)
+            .map(|(grip, _)| grip)
+            .or_else(|| self.muscle_gizmo(camera)?.grip_near(at, reach))
+    }
+
+    /// Where several selected muscles start and where they end, on the image. One that is
+    /// selected alone has its [`knots`](Self::knots).
+    pub fn muscle_ends(&self, camera: &OrbitCamera) -> Vec<(Grip, [f32; 2])> {
+        if self.muscles().len() < 2 {
+            return Vec::new();
+        }
+        let leaders = self.leading_muscles();
+        let lines: Vec<_> = leaders.iter().map(|s| self.strap_line(&s.name)).collect();
+        let ends = [0, 1].map(|end| {
+            let places = lines.iter().filter_map(|line| match end {
+                0 => line.first(),
+                _ => line.last(),
+            });
+            let places: Vec<_> = places.collect();
+            let middle = places.iter().copied().sum::<Vec3>() / places.len().max(1) as f32;
+            (Grip::End(end), camera.locate(middle))
+        });
+        ends.into()
     }
 
     /// Takes hold of the gizmo of the selected muscles. Returns false if it is not here.
@@ -484,11 +531,14 @@ impl Studio {
         let Some(skin) = self.without_straps() else {
             return false;
         };
-        let ends = straps.iter().flat_map(|strap| &strap.ends);
-        let ends: Option<Vec<_>> = ends.map(|end| end.place(&skin)).collect();
-        let Some(pattern) = ends.and_then(|ends| Pattern::over(&skin, &ends)) else {
+        let end = match grip {
+            Some(Grip::End(end)) => Some(end),
+            _ => None,
+        };
+        let Some(pattern) = pattern_of(&skin, &straps, end) else {
             return false;
         };
+        let far = end.and_then(|end| pattern_of(&skin, &straps, Some(1 - end)));
         let middle = skin.in_pose(pattern.middle());
         let [along, around] = pattern.ways(&skin);
         let pull = |grip: Grip| {
@@ -514,6 +564,10 @@ impl Studio {
                 turned: 0.0,
             },
             Some(Grip::Size) => How::Size,
+            Some(Grip::End(_)) => How::SlideEnd {
+                hold: minus(camera.locate(middle), at),
+                far: far.map_or(pattern.middle(), |far| far.middle()),
+            },
             _ => How::Slide {
                 hold: minus(camera.locate(middle), at),
             },
@@ -526,6 +580,7 @@ impl Studio {
             work: Work::Move(Box::new(Moved {
                 straps,
                 pattern,
+                end,
                 grip,
                 how,
                 alone,
@@ -535,9 +590,9 @@ impl Studio {
     }
 
     /// Starts to lay muscles of the picked kind on the flesh that is here. Returns false
-    /// if there is none, or if the kind is a single one.
+    /// if there is none, or if the kind lays nothing.
     pub fn lay_press(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
-        if self.muscle_kind == MuscleKind::One {
+        if self.muscle_kind == MuscleKind::Swell {
             return false;
         }
         let Some(skin) = self.without_straps() else {
@@ -750,17 +805,7 @@ impl Studio {
         }
 
         let stem = self.muscle_kind.stem();
-        let is_free = |group: &str| {
-            old.straps().iter().all(|strap| {
-                let used = strap.group.as_deref();
-                used != Some(group)
-                    && Side::of(used.unwrap_or_default())
-                        .and_then(|side| used?.strip_suffix(side.ending()))
-                        != Some(group)
-            })
-        };
-        let mut groups = (1..).map(|i| format!("{stem}{i}"));
-        let Some(group) = groups.find(|group| is_free(group)) else {
+        let Some(group) = free_group(old, stem) else {
             return Vec::new();
         };
         self.paired(skin, straps, &group)
@@ -830,12 +875,15 @@ impl Studio {
     /// `None` if it is only a part of one, or several.
     fn whole_group(&self) -> Option<(Arc<str>, Vec<Strap>)> {
         let first = self.strap_named(self.muscles().first()?)?;
-        let group = first.group.clone()?;
         let mates = self.mates(&first.name);
         let picked = self.muscles();
         if picked.len() != mates.len() || !mates.iter().all(|mate| picked.contains(mate)) {
             return None;
         }
+        let Some(group) = first.group.clone() else {
+            let group = free_group(&self.armature, MuscleKind::One.stem())?;
+            return Some((group.into(), vec![first.clone()]));
+        };
         let straps = self.armature.straps().iter();
         let straps = straps.filter(|strap| strap.group.as_ref() == Some(&group));
         let middles = straps.filter_map(|strap| {
@@ -852,6 +900,10 @@ impl Studio {
         let way = far(edge)? - edge;
         middles.sort_by(|(a, _), (b, _)| a.dot(way).total_cmp(&b.dot(way)));
         Some((group, middles.into_iter().map(|(_, strap)| strap).collect()))
+    }
+
+    pub(super) fn is_whole_group(&self) -> bool {
+        self.whole_group().is_some()
     }
 
     /// What can be tuned about several muscles at once.
@@ -881,13 +933,16 @@ impl Studio {
             dial("Soft", mean(|strap| strap.soft), [0.0, 1.0]),
         ];
         dials.extend(step_dials(first));
-        if let Some((_, row)) = self.whole_group()
-            && row.len() > 1
-        {
+        if let Some((_, row)) = self.whole_group() {
             let old = was.map_or(&row, |was| &was.row);
+            // One alone has no width yet.
+            let old = if old.len() < 2 { &row } else { old };
             let most = 2.0 * old_width(&self.flesh, old, 0).max(old_width(&self.flesh, old, 1));
+            dials.push(count_dial(row.len()));
+            if row.len() < 2 {
+                return dials;
+            }
             dials.extend([
-                dial("Muscles", row.len() as f32, [2.0, MOST as f32]),
                 dial("Start", old_width(&self.flesh, &row, 0), [0.0, most]),
                 dial("End", old_width(&self.flesh, &row, 1), [0.0, most]),
             ]);
@@ -964,6 +1019,58 @@ impl Studio {
         self.repose();
     }
 
+    /// Turns the selected muscles to run across the way they do now.
+    pub fn turn_muscles(&mut self) -> bool {
+        self.change_muscles(|skin, straps| {
+            let mut pattern = pattern_of(skin, straps, None)?;
+            pattern.turn(FRAC_PI_2);
+            put_ends(skin, straps, &pattern, None);
+            Some(())
+        })
+    }
+
+    /// Makes the selected muscles start where they end, and end where they start. So the
+    /// wide end of a fan comes to the other side.
+    pub fn flip_muscles(&mut self) -> bool {
+        self.change_muscles(|skin, straps| {
+            let [start, end] = [0, 1].map(|end| pattern_of(skin, straps, Some(end)));
+            let mut ends = [start?, end?];
+            let middles = [ends[0].middle(), ends[1].middle()];
+            for (k, pattern) in ends.iter_mut().enumerate() {
+                let [here, there] = [middles[k], middles[1 - k]];
+                bring_end(pattern, skin, there, [there, here]);
+                put_ends(skin, straps, pattern, Some(k));
+            }
+            Some(())
+        })
+    }
+
+    /// Changes the selected muscles as one step to undo. Returns false if there are none.
+    fn change_muscles(&mut self, change: impl FnOnce(&Field, &mut [Strap]) -> Option<()>) -> bool {
+        let straps = self.leading_muscles();
+        let Some(skin) = self.without_straps().filter(|_| !straps.is_empty()) else {
+            return false;
+        };
+        let mut changed = straps.clone();
+        if change(&skin, &mut changed).is_none() {
+            return false;
+        }
+        self.muscles_grab = Some(MusclesGrab {
+            before: self.body(),
+            skin,
+            from: [0.0; 2],
+            has_moved: true,
+            work: Work::Tune(Tune {
+                straps,
+                row: Vec::new(),
+                group: None,
+            }),
+        });
+        self.show_muscles(&changed);
+        self.muscles_release();
+        true
+    }
+
     /// Takes all selected muscles off the creature, as one step to undo. Returns false if
     /// one had to stay.
     pub fn delete_muscles(&mut self) -> bool {
@@ -1005,6 +1112,51 @@ impl Studio {
     }
 }
 
+/// How many muscles there are in a group.
+pub(super) fn count_dial(count: usize) -> Dial {
+    Dial {
+        label: "Muscles".to_owned(),
+        value: count as f32,
+        range: [1.0, MOST as f32],
+    }
+}
+
+/// A name for a group that no muscles of a body have, on neither side.
+fn free_group(body: &Armature, stem: &str) -> Option<String> {
+    let is_free = |group: &str| {
+        body.straps().iter().all(|strap| {
+            let used = strap.group.as_deref();
+            used != Some(group)
+                && Side::of(used.unwrap_or_default())
+                    .and_then(|side| used?.strip_suffix(side.ending()))
+                    != Some(group)
+        })
+    };
+    let mut groups = (1..).map(|i| format!("{stem}{i}"));
+    groups.find(|group| is_free(group))
+}
+
+/// Several side by side like one that is there, all as thick as that.
+fn split_up(skin: &Field, one: &Strap, count: usize) -> Option<Vec<Strap>> {
+    let [a, b] = [one.ends[0].place(skin)?, one.ends[1].place(skin)?];
+    let way = (b - a).normalize_or_zero();
+    let room = BESIDE * size(one) * (1.0 + 2.0 * one.flat).sqrt();
+    let row = (0..count).map(|i| {
+        let off = (i as f32 - 0.5 * (count - 1) as f32) * room;
+        let end = |p: Vec3| {
+            let across = skin.normal_at_rest(p).cross(way).normalize_or_zero();
+            Root::at_rest(skin, skin.walk_at_rest(p, across * off))
+        };
+        Some(Strap {
+            ends: [end(a)?, end(b)?],
+            ..one.clone()
+        })
+    });
+    let mut row = row.collect::<Option<Vec<_>>>()?;
+    widen(skin, &mut row, 1.0);
+    Some(row)
+}
+
 /// How far apart the edges of a group are where its muscles start or end.
 fn old_width(flesh: &Field, row: &[Strap], end: usize) -> f32 {
     let places: Vec<_> = row
@@ -1016,6 +1168,11 @@ fn old_width(flesh: &Field, row: &[Strap], end: usize) -> f32 {
 
 /// A group with another number of muscles, or wider or narrower where they start or end.
 fn respread(skin: &Field, row: &[Strap], what: usize, value: f32) -> Vec<Strap> {
+    if let [one] = row {
+        let count = (value.round().max(1.0) as usize).min(MOST);
+        let several = (what == 0 && count > 1).then(|| split_up(skin, one, count));
+        return several.flatten().unwrap_or_else(|| row.to_vec());
+    }
     let places = |end: usize| -> Vec<Vec3> {
         let places = row.iter().filter_map(|strap| strap.ends[end].place(skin));
         places.collect()
@@ -1028,7 +1185,7 @@ fn respread(skin: &Field, row: &[Strap], what: usize, value: f32) -> Vec<Strap> 
     let mut count = row.len();
     let mut wider = [1.0; 2];
     if what == 0 {
-        count = (value.round().max(2.0) as usize).min(MOST);
+        count = (value.round().max(1.0) as usize).min(MOST);
     } else {
         let places = &mut ends[what - 1];
         let width: f32 = places.windows(2).map(|p| p[0].distance(p[1])).sum();
@@ -1075,7 +1232,8 @@ fn respread(skin: &Field, row: &[Strap], what: usize, value: f32) -> Vec<Strap> 
         Some(Strap {
             ends: [end(&ends[0])?, end(&ends[1])?],
             wide: [wide(0), wide(1)],
-            ..thickened(like, factor)
+            // Few in the room of many would be fat sausages.
+            ..thickened(like, factor.min(FATTER))
         })
     });
     spread.collect()
@@ -1107,6 +1265,12 @@ impl Moved {
                 }
                 pattern = self.pattern.clone();
             }
+            How::SlideEnd { hold, far } => {
+                if let Some(to) = under(plus(at, *hold)) {
+                    bring_end(&mut self.pattern, skin, to, [*far; 2]);
+                }
+                pattern = self.pattern.clone();
+            }
             How::Walk { way, pull } => pattern.walk(skin, *way * dot(by, *pull)),
             How::Thicken { pull } => {
                 let biggest = self.straps.iter().map(size).fold(0.001, f32::max);
@@ -1126,19 +1290,47 @@ impl Moved {
                 pattern.scale(factor);
             }
         }
-        let moved = self.straps.iter().enumerate().map(|(i, strap)| {
-            let mut strap = thickened(strap, factor);
-            for (k, end) in strap.ends.iter_mut().enumerate() {
-                let place = pattern.corner(skin, 2 * i + k);
-                let place = place.map(|place| skin.settle_at_rest(place));
-                if let Some(root) = place.and_then(|place| Root::at_rest(skin, place)) {
-                    *end = root;
-                }
-            }
-            strap
-        });
-        moved.collect()
+        let mut straps = self.straps.clone();
+        for strap in &mut straps {
+            *strap = thickened(strap, factor);
+        }
+        put_ends(skin, &mut straps, &pattern, self.end);
+        straps
     }
+}
+
+/// The places where muscles hold on, two by two, or only one end of each.
+fn pattern_of(skin: &Field, straps: &[Strap], end: Option<usize>) -> Option<Pattern> {
+    let ends = straps.iter().flat_map(|strap| match end {
+        Some(end) => &strap.ends[end..=end],
+        None => &strap.ends[..],
+    });
+    let ends: Option<Vec<_>> = ends.map(|end| end.place(skin)).collect();
+    Pattern::over(skin, &ends?)
+}
+
+/// Lets muscles hold on where the corners of a pattern are now.
+fn put_ends(skin: &Field, straps: &mut [Strap], pattern: &Pattern, end: Option<usize>) {
+    let ends = straps.iter_mut().flat_map(|strap| match end {
+        Some(end) => &mut strap.ends[end..=end],
+        None => &mut strap.ends[..],
+    });
+    for (i, end) in ends.enumerate() {
+        let place = pattern.corner(skin, i);
+        let place = place.map(|place| skin.settle_at_rest(place));
+        if let Some(root) = place.and_then(|place| Root::at_rest(skin, place)) {
+            *end = root;
+        }
+    }
+}
+
+/// Brings one end of muscles to another place, and turns it so that it faces the other end
+/// as it did before. `far` is where the other end was, and where it will be.
+fn bring_end(pattern: &mut Pattern, skin: &Field, to: Vec3, far: [Vec3; 2]) {
+    let before = pattern.heading(pattern.middle() - far[0]);
+    pattern.slide_to(skin, to);
+    let after = pattern.heading(pattern.middle() - far[1]);
+    pattern.turn(after - before);
 }
 
 impl Recipe {
@@ -1448,6 +1640,86 @@ mod tests {
         drag(&mut studio, &camera, at, [at[0], at[1] - 0.08]);
         let moved = studio.strap_line(&name)[1];
         assert!(moved.y < first.y - 0.03, "{first} {moved}");
+        assert_even(&studio);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_wrongly_laid_fan_is_put_right() {
+        let (mut studio, path) = open("wrong");
+        lay(&mut studio, MuscleKind::Fan, FROM, TO);
+        let camera = front(&studio);
+        let ends = |studio: &Studio| {
+            let ends = studio.muscle_ends(&camera);
+            [ends[0].1, ends[1].1]
+        };
+        let widths = |studio: &Studio| {
+            let row = studio.whole_group().unwrap().1;
+            [0, 1].map(|end| old_width(&studio.flesh, &row, end))
+        };
+        let ([start, end], [wide, narrow]) = (ends(&studio), widths(&studio));
+        assert!(wide > 2.0 * narrow);
+
+        // The wide side goes to where the narrow one was, and back.
+        assert!(studio.flip_muscles());
+        let [a, b] = ends(&studio);
+        assert!(length(minus(a, end)) < 0.02 && length(minus(b, start)) < 0.02);
+        let now = widths(&studio);
+        assert!((now[0] / wide - 1.0).abs() < 0.3 && (now[1] / narrow - 1.0).abs() < 0.3);
+        assert_even(&studio);
+        studio.undo();
+        assert_eq!(ends(&studio), [start, end]);
+
+        // One end moves, and the other stays. The strands do not cross.
+        let to = [end[0] - 0.02, end[1] - 0.12];
+        assert_eq!(
+            studio.muscle_grip_near(&camera, end, REACH),
+            Some(Grip::End(1))
+        );
+        assert!(studio.muscle_grip_press(&camera, end, REACH));
+        drag(&mut studio, &camera, end, to);
+        let [a, b] = ends(&studio);
+        assert!(length(minus(a, start)) < 1e-3, "{a:?} {start:?}");
+        assert!(length(minus(b, to)) < 0.02, "{b:?} {to:?}");
+        assert!((widths(&studio)[1] / narrow - 1.0).abs() < 0.3);
+        assert_even(&studio);
+
+        let [a, b] = ends(&studio);
+        assert!(studio.turn_muscles());
+        let [c, d] = ends(&studio);
+        let [was, now] = [minus(b, a), minus(d, c)];
+        assert!(
+            dot(was, now).abs() < 0.4 * length(was) * length(now),
+            "{was:?} {now:?}"
+        );
+        studio.save().unwrap();
+        assert_eq!(reopen(&path).armature.straps(), studio.armature.straps());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_single_one_goes_anywhere_and_becomes_several() {
+        let (mut studio, path) = open("single");
+        assert_eq!(lay(&mut studio, MuscleKind::One, FROM, TO), Strung::Fine);
+        assert_eq!(studio.muscles().len(), 1);
+        assert_eq!(studio.armature.straps().len(), 2);
+        assert_eq!(studio.knots().iter().filter(|knot| knot.is_end).count(), 2);
+        for count in [4, 1, 3, 1] {
+            let dials = studio.strap_dials();
+            let index = dials
+                .iter()
+                .position(|dial| dial.label == "Muscles")
+                .unwrap();
+            for value in [6.0, count as f32] {
+                studio.set_strap_dial(index, value);
+            }
+            studio.finish_strap_dial();
+            assert_eq!(studio.muscles().len(), count);
+            assert_eq!(studio.armature.straps().len(), 2 * count);
+            assert_even(&studio);
+        }
+        assert!(studio.flip_muscles() && studio.turn_muscles());
+        assert_eq!(studio.muscles().len(), 1);
         assert_even(&studio);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }

@@ -70,6 +70,8 @@ enum Edit {
     PullMuscle,
     TuneMuscle,
     StringMuscle,
+    LayMuscles,
+    RerunMuscles,
     MoveEye,
     TuneEye,
     TuneMouth,
@@ -88,7 +90,7 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 35] = [
+const ALL: [Edit; 37] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
@@ -110,6 +112,8 @@ const ALL: [Edit; 35] = [
     Edit::PullMuscle,
     Edit::TuneMuscle,
     Edit::StringMuscle,
+    Edit::LayMuscles,
+    Edit::RerunMuscles,
     Edit::MoveEye,
     Edit::TuneEye,
     Edit::TuneMouth,
@@ -424,6 +428,35 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.strap_release();
             }
         }
+        Edit::LayMuscles => {
+            studio.set_muscle_kind(dice.pick(&MuscleKind::ALL).unwrap());
+            if studio.lay_press(&camera, at) {
+                for at in on_way(at, to, 4) {
+                    studio.muscles_drag(&camera, at);
+                }
+                studio.muscles_release();
+            }
+        }
+        Edit::RerunMuscles => {
+            let Some(strap) = strap else { return name };
+            studio.pick_muscles(&strap);
+            match dice.below(3) {
+                0 => _ = studio.turn_muscles(),
+                1 => _ = studio.flip_muscles(),
+                _ => {
+                    let ends = studio.muscle_ends(&camera);
+                    if let Some((_, from)) = dice.pick(&ends)
+                        && studio.muscle_grip_press(&camera, from, REACH)
+                    {
+                        for at in on_way(from, to, 4) {
+                            studio.muscles_drag(&camera, at);
+                        }
+                        studio.muscles_release();
+                    }
+                }
+            }
+            return strap.to_string();
+        }
         Edit::MoveEye | Edit::TuneEye => {
             let eyes: Vec<_> = studio.flesh().eyes().iter().map(|eye| eye.center).collect();
             let Some(eye) = dice.pick(&eyes) else {
@@ -658,7 +691,11 @@ impl Places {
         // A muscle lifts the plates that it grows under, but never moves them sideways.
         if matches!(
             edit,
-            Edit::PullMuscle | Edit::TuneMuscle | Edit::StringMuscle
+            Edit::PullMuscle
+                | Edit::TuneMuscle
+                | Edit::StringMuscle
+                | Edit::LayMuscles
+                | Edit::RerunMuscles
         ) {
             for (name, was) in &self.plates {
                 let Some(way) = now.plates.get(name).map(|now| *now - *was) else {

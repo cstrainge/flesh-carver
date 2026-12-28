@@ -5,10 +5,12 @@ use flesh_kernel::{Bulge, Field, Strap, Vec3};
 
 use super::{
     Body, Change, Studio,
-    muscle_groups::{step_dials, tuned},
+    muscle_groups::{count_dial, step_dials, tuned},
 };
 use crate::{Dial, OrbitCamera};
 
+/// The dials from here on are about all muscles of a group together.
+const COUNT: usize = 6;
 /// Bulges that are dragged this close to another, along the muscle, melt into it.
 const MELTS: f32 = 0.05;
 /// How far a hand moves before it counts, in window heights. Less is a click.
@@ -457,12 +459,14 @@ impl Studio {
         ]
         .into_iter()
         .chain(step_dials(strap))
+        .chain(self.is_whole_group().then(|| count_dial(1)))
         .collect()
     }
 
     /// Turns a dial. Finish with [`finish_strap_dial`](Self::finish_strap_dial).
     pub fn set_strap_dial(&mut self, index: usize, value: f32) {
-        if self.muscles().len() > 1 {
+        // How many there are changes a group, even if it has only one.
+        if self.muscles().len() > 1 || index >= COUNT {
             return self.set_group_dial(index, value);
         }
         let Some(mut strap) = self.picked_strap().cloned() else {

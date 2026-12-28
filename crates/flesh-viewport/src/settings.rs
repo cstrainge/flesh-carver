@@ -518,6 +518,22 @@ fn fan(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     }
 }
 
+/// For muscles that run the wrong way.
+fn rerun() -> Setting {
+    Setting::Buttons(vec![
+        Press::new(
+            "Quarter turn",
+            "They run across the way they do now",
+            Action::TurnMuscles,
+        ),
+        Press::new(
+            "Swap ends",
+            "What holds on at one end goes to the other, such as the wide side of a fan",
+            Action::FlipMuscles,
+        ),
+    ])
+}
+
 /// What belongs to the part that is selected, besides its dials.
 fn selected(desk: &Desk<'_>) -> Vec<Setting> {
     let mut list = Vec::new();
@@ -532,8 +548,11 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
             list.push(hint(format!("{count} in a row. Drag one and they all go.")));
         }
         (Tool::Select, Tunes::Strap) if !desk.dials.is_empty() => {
-            let text = "The ring turns them. Click one again to have it alone.";
-            list.push(hint(text));
+            list.push(rerun());
+            list.push(hint(
+                "Drag a dot to move where they hold on. The ring turns them. Click one again to \
+                 have it alone.",
+            ));
         }
         (Tool::Select | Tool::Fan, Tunes::Eye) => eye(desk, &mut list),
         (Tool::Select | Tool::Fan, Tunes::Mouth) if !desk.dials.is_empty() => {
@@ -608,8 +627,11 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
             if desk.dials.is_empty() {
                 list.extend(tone(desk));
             } else {
-                let text = "Grab it anywhere between the dots for another bulge or a pinch.";
-                list.push(hint(text));
+                list.push(rerun());
+                list.push(hint(
+                    "Drag a dot to move where it holds on, or anywhere between them for another \
+                     bulge or a pinch.",
+                ));
             }
         }
         _ => {}

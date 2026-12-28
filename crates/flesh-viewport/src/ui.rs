@@ -286,6 +286,10 @@ pub enum Action {
     Mirror(bool),
     /// Makes a twin of what is selected.
     CopyAcross,
+    /// Turns the selected muscles by a quarter.
+    TurnMuscles,
+    /// Swaps where the selected muscles start and where they end.
+    FlipMuscles,
     /// Makes one plate of the two that are selected.
     Join,
     /// Splits the limb of the selected joint in two from there on.
