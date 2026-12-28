@@ -301,6 +301,20 @@ impl Studio {
     /// Drags the brush to where a ray meets the skin. Call it every few pixels of pointer
     /// travel.
     pub fn sculpt_drag(&mut self, origin: Vec3, ray: Vec3) {
+        self.sculpt_along(origin, &[ray]);
+    }
+
+    /// Drags the brush along several rays, and only then changes the clay.
+    pub fn sculpt_along(&mut self, origin: Vec3, rays: &[Vec3]) {
+        for ray in rays {
+            self.sculpt_past(origin, *ray);
+        }
+        if !self.is_moving_lump() {
+            self.spread_clay(false);
+        }
+    }
+
+    fn sculpt_past(&mut self, origin: Vec3, ray: Vec3) {
         let Some(sculpting) = &self.sculpting else {
             return;
         };
@@ -331,7 +345,6 @@ impl Studio {
                 // Trailing behind the pointer takes the shake out of the hand.
                 let tip = tip.lerp(hit, 0.35);
                 self.sculpt_to(hit, tip, end);
-                self.spread_clay(false);
             }
             (Some(hit), _) => {
                 self.sculpt_lift();
@@ -847,6 +860,30 @@ pub(super) mod tests {
         places
             .map(|p| b.distance(p).value.abs())
             .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_stroke_is_the_same_however_few_images_there_are() {
+        let strokes = [1, 7, 40].map(|at_once| {
+            let (mut studio, camera, path) = beast(&format!("sculpt-pace-{at_once}"));
+            let ray = |i: usize| camera.ray(0.02 + 0.002 * i as f32, 0.01 * (0.3 * i as f32).sin());
+            assert!(studio.sculpt_press(&camera, ray(0), false, false));
+            let rays: Vec<Vec3> = (1..=40).map(ray).collect();
+            for rays in rays.chunks(at_once) {
+                studio.sculpt_along(camera.eye(), rays);
+            }
+            studio.sculpt_release();
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+            studio
+        });
+        let [often, sometimes, once] = &strokes;
+        let count = |studio: &Studio| studio.strokes[0][0].points().len();
+        for other in [sometimes, once] {
+            assert_eq!(count(often), count(other));
+            let gap = gap(often.flesh(), other.flesh());
+            // The skin is found to within a bit, and that bit depends on the clay there.
+            assert!(gap < 0.01 * often.sculpt_width(), "{gap}");
+        }
     }
 
     #[test]
