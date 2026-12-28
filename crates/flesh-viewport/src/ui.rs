@@ -1135,7 +1135,10 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 let (label, more) = match brush {
                     Brush::Clay => ("Clay", "Builds up in flat strips. Alt digs."),
                     Brush::Crease => ("Crease", "Cuts a sharp line. Alt raises a ridge."),
-                    Brush::Smooth => ("Smooth", "Melts sculpting away."),
+                    Brush::Inflate => {
+                        ("Inflate", "Swells the flesh straight out. Alt sinks it in.")
+                    }
+                    Brush::Smooth => ("Smooth", "Irons out lumps and creases, in the body too."),
                     Brush::Move => ("Move", "Grabs a lump and pulls it along."),
                     Brush::Folds => ("Folds", "Wrinkles the skin, most of all at the joints."),
                     Brush::Edge => ("Edge", "Sharpens a rim into a blade. Alt cuts it flat."),
