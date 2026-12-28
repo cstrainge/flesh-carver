@@ -32,12 +32,13 @@
 //! shell that can be drawn tight, both on the same skeleton.
 //!
 //! `bends` finds what bones alone get wrong when a joint bends, and keeps it as shapes
-//! that other tools add.
+//! that other tools add. `expressions` makes shapes of what faces can do.
 mod bake;
 mod bends;
 mod bits;
 mod cage;
 mod dense;
+mod expressions;
 mod fbx;
 mod flatten;
 mod flow;
@@ -58,6 +59,7 @@ mod webs;
 pub use bake::{Texture, bake};
 pub use bends::{Bend, Moves};
 pub use cage::{Density, Mesh, MeshError, mesh};
+pub use expressions::Face;
 pub use fbx::write_fbx;
 pub use model::{Joint, Kind, Model, Piece, Role, Shape};
 pub use obj::write_obj;

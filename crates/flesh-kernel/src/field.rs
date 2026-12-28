@@ -449,6 +449,26 @@ impl Field {
         self.pulled(p).at
     }
 
+    /// Where [tugs](crate::Tug) take a point of the skin that would be at `p` without them.
+    /// `is_lower` tells whether it is on the lower lip of one of the [heads](Self::heads).
+    pub fn tugged(&self, p: Vec3, is_lower: impl Fn(usize) -> bool) -> Vec3 {
+        // The way back is known, and tugs never fold it.
+        let mut there = p;
+        for _ in 0..24 {
+            let pulled = self.pulled(there);
+            let from = match pulled.lips {
+                Some((head, lips)) => lips[usize::from(is_lower(head))],
+                None => pulled.at,
+            };
+            let left = p - from;
+            there += left;
+            if left.length_squared() < 1e-14 {
+                break;
+            }
+        }
+        there
+    }
+
     fn pulled(&self, p: Vec3) -> Pulled {
         match self.tugs[..] {
             [] => Pulled { at: p, lips: None },

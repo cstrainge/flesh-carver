@@ -1,8 +1,8 @@
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Eye, Form, Head, HeadMap, Hook, Joint, JointId,
-    Mask, Mouth, Plate, Pose, Scar, Turning, Vec2, Vec3, Web,
+    Armature, Bone, Brush, Clay, CrossSection, Expression, Eye, Form, Head, HeadMap, Hook, Joint,
+    JointId, Mask, Mouth, Plate, Pose, Scar, Tug, Turning, Vec2, Vec3, Web,
 };
 use flesh_mesh::{Density, Model, Surface, Texture, bake, write_fbx, write_obj};
 
@@ -751,6 +751,115 @@ fn eyes_have_lids_that_shut() {
         assert!(gap(&mesh.points) > 0.35, "{}", gap(&mesh.points));
         assert!(gap(&shut) < 0.12, "{}", gap(&shut));
     }
+}
+
+#[test]
+fn expressions_become_shapes() {
+    let joint = |y, z, radius| Joint::new(Vec3::new(0.0, y, z), radius, 0.03);
+    let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.07));
+    let neck = joint(0.3, 0.1, 0.045);
+    let neck = armature.grow(Armature::ROOT, "neck", neck, Bone::default());
+    armature.grow(neck, "nose", joint(0.28, 0.35, 0.02), Bone::default());
+    armature.add_head(Head {
+        name: "head".into(),
+        home: "nose".into(),
+        map: deer_map(),
+        overhang: Head::OVERHANG,
+        up: Vec3::Y,
+        softness: 0.12,
+        mouth: Some(Mouth::default()),
+    });
+    let bald = armature.compile().unwrap();
+    for (name, x) in [("eye_left", 1.0), ("eye_right", -1.0)] {
+        let seat = Vec3::new(0.06 * x, 0.34, 0.2);
+        armature.add_eye(Eye::on(name, &bald, seat, 0.012).unwrap());
+    }
+    let field = armature.compile().unwrap();
+    let expression = |name: &str, openings: &[(&str, f32)]| Expression {
+        name: name.into(),
+        openings: openings
+            .iter()
+            .map(|(name, to)| ((*name).into(), *to))
+            .collect(),
+        ..Expression::default()
+    };
+    armature.set_expression(expression("jawOpen", &[("head", 0.5)]));
+    armature.set_expression(expression(
+        "eyeBlink",
+        &[("eye_left", 0.0), ("eye_right", 0.0)],
+    ));
+    armature.set_expression(expression("eyeLookUp", &[("eye_left.look_up", 0.4)]));
+    armature.set_expression(expression("cheekPuff", &[]));
+    armature.set_expression(expression("snarl", &[("head", 0.3)]));
+    // The skin next to the nose goes up.
+    let cheek = field.head_at(Vec3::new(0.04, 0.3, 0.3));
+    assert!(cheek.is_some());
+    for (name, x) in [("wrinkle_left", 1.0), ("wrinkle_right", -1.0)] {
+        let way = Vec3::new(x, 0.4, 0.0).normalize();
+        let from = Vec3::new(0.0, 0.29, 0.28);
+        let mut far = 0.0;
+        while field.distance(from + way * far).value < 0.0 {
+            far += 0.0005;
+        }
+        let mut tug = Tug::on(name, "snarl", &field, from + way * far).unwrap();
+        tug = tug.pulled(&field, Vec3::new(0.0, 0.008, 0.0)).unwrap();
+        armature.add_tug(tug);
+    }
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    assert_eq!(model.notices, [""; 0]);
+
+    // Capture sends both sides on their own. What does nothing is not there.
+    let names: Vec<&str> = model.faces.iter().map(|face| face.name.as_str()).collect();
+    let expected = [
+        "jawOpen",
+        "eyeBlinkLeft",
+        "eyeBlinkRight",
+        "eyeLookUpLeft",
+        "snarl",
+    ];
+    assert_eq!(names, expected);
+    let moves = |name: &str, piece: &str| {
+        let piece = model.pieces.iter().position(|other| other.name == piece)?;
+        let face = model.faces.iter().find(|face| face.name == name)?;
+        let (_, versions) = face.moves.iter().find(|(other, _)| *other == piece)?;
+        Some((&versions[0], &model.pieces[piece].versions[0]))
+    };
+    let skin = model.pieces[0].name.as_str();
+    for (name, side) in [("eyeBlinkLeft", 1.0), ("eyeBlinkRight", -1.0)] {
+        let (moves, shape) = moves(name, skin).unwrap();
+        assert!(
+            moves
+                .iter()
+                .all(|(i, ..)| shape.mesh.points[*i as usize].x * side > 0.0)
+        );
+    }
+    let (teeth, shape) = moves("jawOpen", "head_teeth").unwrap();
+    assert_eq!(teeth.len() * 2, shape.mesh.points.len());
+    assert!(moves("eyeLookUpLeft", "eye_left").is_some());
+
+    // What the shapes do to the skin is what the creature does.
+    for name in ["jawOpen", "snarl"] {
+        let mut pose = Pose::default();
+        pose.express(name, 1.0);
+        let posed = armature.compile_posed(&pose).unwrap();
+        let posed = Surface::skin(&posed);
+        let (moves, shape) = moves(name, skin).unwrap();
+        let mut away: Vec<f32> = moves
+            .iter()
+            .map(|(i, by, _)| posed.distance(shape.mesh.points[*i as usize] + *by).abs())
+            .collect();
+        away.sort_by(f32::total_cmp);
+        let [half, nearly] = [0.5, 0.95].map(|part| away[(away.len() as f32 * part) as usize]);
+        // Cheeks stretch between the jaw and the skull, as on a bone.
+        assert!(half < 0.0005 && nearly < 0.01, "{name}: {half} {nearly}");
+    }
+
+    let mut file = Cursor::new(Vec::new());
+    write_fbx(&model, None, &mut file).unwrap();
+    let file = file.into_inner();
+    let holds = |name: &str| file.windows(name.len()).any(|part| part == name.as_bytes());
+    assert!(holds("eyeBlinkLeft") && holds("snarl") && !holds("cheekPuff"));
 }
 
 #[test]
