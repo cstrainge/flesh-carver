@@ -375,7 +375,7 @@ impl Tool {
             Self::Sculpt => Card {
                 label: "Sculpt",
                 hint: "Drag on the creature to add clay right there. Hold Shift to smooth, or Alt \
-                       to do the opposite. The ring shows which. Pick a brush on the right.",
+                       to do the opposite. The ring shows which.",
                 icon: Icon {
                     lines: &[
                         &[[20.0, 3.0], [11.0, 12.0]],

@@ -1,7 +1,7 @@
 use gpui::{Entity, FileDropEvent, TestAppContext, TouchPhase, VisualTestContext, point};
 use gpui_component::input::InputState;
 
-use flesh_viewport::Tool;
+use flesh_viewport::{Tool, settings::About};
 
 use super::*;
 
@@ -92,13 +92,14 @@ fn drop_file(path: &std::path::Path, cx: &mut VisualTestContext) {
 
 /// Where two joints of the arm are in the window.
 fn bone(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> [gpui::Point<Pixels>; 2] {
-    shell.update_in(cx, |shell, window, _| {
-        let room = window.viewport_size();
+    shell.update(cx, |shell, _| {
+        let [left, top, width, height] = shell.rooms.view();
         let camera = shell.app.frame().0.camera;
         let handles = shell.app.studio().handles();
         [0, 1].map(|i| {
             let [x, y] = camera.locate(handles[i].position);
-            point(0.5 * room.width + x * room.height, (0.5 - y) * room.height)
+            let across = left + 0.5 * width + x * height;
+            point(px(across), px(top + (0.5 - y) * height))
         })
     })
 }
@@ -160,9 +161,9 @@ fn a_click_beside_the_search_closes_it_and_leaves_the_creature_alone(cx: &mut Te
         |cx: &mut VisualTestContext| shell.update(cx, |shell, _| shell.app.frame().0.camera.yaw);
     let before = yaw(cx);
     cx.simulate_keystrokes(search_keys());
-    drag(point(px(60.0), px(600.0)), point(px(200.0), px(600.0)), cx);
+    drag(point(px(400.0), px(600.0)), point(px(540.0), px(600.0)), cx);
     assert_eq!(yaw(cx), before);
-    cx.simulate_click(point(px(60.0), px(600.0)), Default::default());
+    cx.simulate_click(point(px(300.0), px(600.0)), Default::default());
     assert!(shell.read_with(cx, |shell, _| shell.search.is_none()));
 }
 
@@ -172,11 +173,7 @@ fn the_mouse_turns_and_zooms_the_view(cx: &mut TestAppContext) {
     let camera =
         |cx: &mut VisualTestContext| shell.update(cx, |shell, _| shell.app.frame().0.camera);
     let start = camera(cx);
-    drag(
-        point(px(1100.0), px(200.0)),
-        point(px(900.0), px(200.0)),
-        cx,
-    );
+    drag(point(px(900.0), px(200.0)), point(px(700.0), px(200.0)), cx);
     let turned = camera(cx);
     assert_ne!(turned.yaw, start.yaw);
     let middle = point(px(640.0), px(400.0));
@@ -325,4 +322,113 @@ fn a_file_that_left_the_window_is_forgotten(cx: &mut TestAppContext) {
     cx.simulate_click(position, Default::default());
     let name = shell.read_with(cx, |shell, _| shell.app.desk().name.to_owned());
     assert_eq!(name, "arm");
+}
+
+/// The middle of a tab on the left, and of a row beside the tabs.
+fn on_the_bar(shell: &Entity<Shell>, row: usize, is_tab: bool, cx: &mut VisualTestContext) {
+    let rooms = shell.read_with(cx, |shell, _| shell.rooms);
+    let row = row as f32;
+    let at = if is_tab {
+        point(rooms.tabs / 2.0, rooms.top + 4.0 + 58.0 * (row + 0.5))
+    } else {
+        point(rooms.tabs + 40.0, rooms.top + 6.0 + 41.0 * (row + 0.5))
+    };
+    cx.simulate_click(at.map(px), gpui::Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_slider_follows_the_hand_until_it_lets_go(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    act(&shell, Action::Pick(Tool::Sculpt), cx);
+    let width = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.app.desk().brushes.width())
+    };
+    let held = gpui::Modifiers::default();
+    let rooms = shell.read_with(cx, |shell, _| shell.rooms);
+    let across = px(1280.0 - rooms.side / 2.0);
+    // The first slider from the top.
+    let from = (90..700)
+        .step_by(5)
+        .map(|down| point(across, px(down as f32)));
+    let from = from.into_iter().find(|at| {
+        cx.simulate_mouse_down(*at, MouseButton::Left, held);
+        let is_it = shell.read_with(cx, |shell, _| shell.side.is_pulling());
+        if !is_it {
+            // Somewhere else, so that nothing is clicked.
+            cx.simulate_mouse_up(point(px(640.0), px(790.0)), MouseButton::Left, held);
+        }
+        is_it
+    });
+    let from = from.expect("there is a slider");
+    cx.simulate_mouse_move(from - point(px(60.0), px(0.0)), MouseButton::Left, held);
+    let narrow = width(cx);
+    // Off the slider it still follows.
+    cx.simulate_mouse_move(from + point(px(-300.0), px(200.0)), MouseButton::Left, held);
+    assert!(width(cx) < narrow);
+    let narrowest = width(cx);
+    cx.simulate_mouse_up(from, MouseButton::Left, held);
+    cx.simulate_mouse_move(from + point(px(50.0), px(0.0)), None, held);
+    assert_eq!(width(cx), narrowest);
+}
+
+#[gpui::test]
+fn a_tab_only_changes_the_list(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    act(&shell, Action::Pick(Tool::Pose), cx);
+    // Sculpt is the fourth, and Crease the fourth row of brushes.
+    on_the_bar(&shell, 3, true, cx);
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+    on_the_bar(&shell, 3, false, cx);
+    assert_eq!(tool(&shell, cx), Tool::Sculpt);
+    let picked = shell.read_with(cx, |shell, _| {
+        let entries = crate::bar::entries(&shell.app.desk());
+        let on = entries.into_iter().find(|entry| entry.is_on);
+        on.map(|entry| entry.name)
+    });
+    assert_eq!(picked.as_deref(), Some("Crease"));
+}
+
+#[gpui::test]
+fn a_size_can_be_typed(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    act(&shell, Action::New(Clay::Torso), cx);
+    let height = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.app.desk().height.expect("it has one"))
+    };
+    let type_in = |text: &str, cx: &mut VisualTestContext| {
+        // Drawing the creature measures it.
+        shell.update(cx, |shell, cx| {
+            shell.app.frame();
+            shell.side.open(About::Creature);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        shell.update_in(cx, |shell, window, cx| shell.type_in("Height", window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        cx.simulate_input(text);
+    };
+    type_in("80 m", cx);
+    // The letters are not keys for tools.
+    let before = tool(&shell, cx);
+    cx.simulate_keystrokes("enter");
+    assert!((height(cx) - 80.0).abs() < 0.01, "{}", height(cx));
+    type_in("3 m", cx);
+    cx.simulate_keystrokes("escape");
+    assert!((height(cx) - 80.0).abs() < 0.01, "{}", height(cx));
+    type_in("2 m", cx);
+    assert_eq!(tool(&shell, cx), before);
+    // A press on the creature is the end of it too.
+    cx.simulate_mouse_down(
+        point(px(420.0), px(600.0)),
+        MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    cx.run_until_parked();
+    assert!((height(cx) - 2.0).abs() < 0.01, "{}", height(cx));
 }

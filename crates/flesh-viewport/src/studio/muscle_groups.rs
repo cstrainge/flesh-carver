@@ -437,6 +437,7 @@ impl Studio {
             ring: Some(ring),
             knob: plus(middle, corner),
             aim: None,
+            dots: Vec::new(),
         })
     }
 

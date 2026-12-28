@@ -146,6 +146,12 @@ impl Document {
                 self.write_lines(&limb.kind, &limb.spline, Some(vec![("front", front)]))
                     .then_some(())?;
             }
+            let hook = limb.form.hook;
+            if hook != Vec3::ZERO && slide.turn != Quat::IDENTITY {
+                let hook = vec![("hook", tuple(slide.turn * hook))];
+                self.write_lines(&limb.kind, &limb.spline, Some(hook))
+                    .then_some(())?;
+            }
             let points = self.build().points;
             let own: Vec<_> = points.iter().filter(|h| h.spline == limb.spline).collect();
             let by = own

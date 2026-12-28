@@ -37,8 +37,12 @@ pub enum Grip {
     Out,
     Turn,
     Size,
-    /// Swings a whole limb to where it points.
+    /// Swings a whole limb to where it points. A solid one gets longer or shorter as well.
     Aim,
+    /// Makes a solid limb thicker or thinner.
+    Thick,
+    /// Bends the middle of a solid limb out.
+    Hook,
     /// Moves it wherever the pointer goes.
     Middle,
     /// Moves one corner of the outline.
@@ -63,6 +67,8 @@ pub struct Gizmo {
     pub knob: [f32; 2],
     /// The dot that swings it, if it is a whole limb.
     pub aim: Option<[f32; 2]>,
+    /// More dots, each for a single thing.
+    pub dots: Vec<(Grip, [f32; 2])>,
 }
 
 /// A corner of the selected plate, or a place for a new one.
@@ -201,6 +207,10 @@ impl Gizmo {
             Grip::Middle => Some(self.middle),
             Grip::Aim => self.aim,
             Grip::Size => Some(self.knob),
+            Grip::Thick | Grip::Hook => {
+                let dot = self.dots.iter().find(|(other, _)| *other == grip);
+                dot.map(|(_, at)| *at)
+            }
             Grip::Turn => Some(minus(self.middle, [self.ring?, 0.0])),
             _ => {
                 let (_, line) = self.arrows.iter().find(|(other, _)| *other == grip)?;
@@ -216,6 +226,14 @@ impl Gizmo {
         }
         if self.aim.is_some_and(|aim| length(minus(aim, at)) < reach) {
             return Some(Grip::Aim);
+        }
+        let dots = self
+            .dots
+            .iter()
+            .map(|(grip, dot)| (*grip, away(&[*dot, *dot], at)));
+        let dot = dots.filter(|(_, away)| *away < reach);
+        if let Some((grip, _)) = dot.min_by(|a, b| a.1.total_cmp(&b.1)) {
+            return Some(grip);
         }
         let tip = self.arrows.iter().find(|(_, line)| {
             line.last()
@@ -367,6 +385,7 @@ impl Studio {
             ring: Some(ring),
             knob: plus(middle, [side, -side]),
             aim: None,
+            dots: Vec::new(),
         })
     }
 
@@ -534,7 +553,9 @@ impl Studio {
         let [along, around] = pattern.ways(&self.flesh);
         let mut held = self.flesh.in_pose(pattern.middle());
         let work = match grip {
-            None | Some(Grip::Aim | Grip::Middle | Grip::End(_)) => Work::Slide,
+            None | Some(Grip::Aim | Grip::Thick | Grip::Hook | Grip::Middle | Grip::End(_)) => {
+                Work::Slide
+            }
             Some(Grip::Along) => Work::Walk {
                 way: along,
                 pull: pull(Grip::Along),

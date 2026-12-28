@@ -247,6 +247,45 @@ fn rings_cut_into_a_horn_but_never_overstate_how_near_it_is() {
 }
 
 #[test]
+fn a_claw_that_sprouts_backwards_leaves_no_crack_in_the_skin() {
+    let form = Form {
+        bulge: 1.0,
+        ..claw()
+    };
+    let hard = Bone {
+        solid: 1.0,
+        form,
+        ..Bone::default()
+    };
+    let joint = |y: f32, z: f32| Joint::new(Vec3::new(0.0, y, z), 0.7 * R, 0.02);
+    let mut armature = Armature::new("root", Joint::new(Vec3::ZERO, R, 0.02));
+    let end = Joint::new(Vec3::Z * 0.4, R, 0.02);
+    let end = armature.grow(Armature::ROOT, "end", end, Bone::default());
+    // Back a little and then ahead, so that its middle has a sharp bend near the root.
+    let root = armature.grow(end, "claw", joint(0.3 * R, 0.4 - 0.9 * R), hard.clone());
+    armature.grow(root, "tip", joint(1.5 * R, 0.4 + 4.0 * R), hard);
+    let field = armature.compile().unwrap();
+    let plate = &field.plates()[0];
+    let step = 1e-3 * R;
+    let (mut jumps, mut count) = (0, 0);
+    for i in 0..64_000 {
+        let at = [i % 40, i / 40 % 40, i / 1600].map(|n| n as f32 / 20.0 - 1.0);
+        let p = plate.center + Vec3::from_array(at) * (plate.radius + R);
+        let away = plate.distance(p);
+        if away <= 0.0 || away > 1.2 * R {
+            continue;
+        }
+        count += 1;
+        let next = plate.distance(p + Vec3::Z * step);
+        jumps += usize::from((next - away).abs() > 0.02 * R);
+    }
+    assert!(
+        count > 5000 && jumps == 0,
+        "{jumps} jumps at {count} places"
+    );
+}
+
+#[test]
 fn the_color_runs_into_a_second_one_and_can_have_blotches() {
     let light = |fade: f32, mottle: f32| {
         let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.1, 0.0));
