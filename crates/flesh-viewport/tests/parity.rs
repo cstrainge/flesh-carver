@@ -503,6 +503,8 @@ fn dressed(rest: &Field, field: &Field) -> Field {
         ridge: 1.0,
         lean: 0.4,
         rough: 0.8,
+        marks: 0.6,
+        speckle: 0.7,
         ..Grain::default()
     };
     let hide = Hide {

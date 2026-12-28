@@ -1,5 +1,6 @@
 //! Splits source text into tokens. Every byte ends up in exactly one token.
 
+use crate::Unit;
 use crate::tree::{Kind, TokenData};
 use std::ops::Range;
 
@@ -143,8 +144,10 @@ fn number(rest: &str) -> (Kind, usize, Option<String>) {
     let value = &rest[..len];
     let unit = &rest[len..len + run(&rest[len..], is_word)];
     let total = len + unit.len();
-    if !matches!(unit, "" | "deg") {
-        let message = format!("unknown unit `{unit}` on a number; only `deg` is supported");
+    if !matches!(unit, "" | "deg") && Unit::from_name(unit).is_none() {
+        let message = format!(
+            "unknown unit `{unit}` on a number; there are `deg`, `mm`, `cm`, `m`, `in` and `ft`"
+        );
         (Kind::Invalid, total, Some(message))
     } else if !value.parse::<f64>().is_ok_and(f64::is_finite) {
         (Kind::Invalid, total, Some("number is too large".into()))

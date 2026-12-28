@@ -101,9 +101,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
   broader; turn the view and pull its front and it gets deeper. Push to go the other way.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep
-  their place on the skin. Pick *Just here* to pull a brow, cheek or snout out of the end of
-  any limb, or push it in, and set how much comes along with *Reach*. Heads always work that
-  way. Skin that faces you comes out with a pull up, and both sides go along.
+  their place on the skin. Pick *One side* to pull only the skin near the pointer out of
+  any limb, or push it in: the ball of a thumb, a calf, a brow or a snout. *Reach* sets how
+  much comes along. Where limbs run into each other, select one first and the pull goes to
+  that one. Heads always work this way. Skin that faces you comes out with a pull up.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
@@ -286,6 +287,8 @@ Everything has a button. These are quicker:
 | Click `F`, `B`, `L`, `R`, `T` or `U` on the ball | Look from the front, back, left, right, top or under. Again for the opposite side |
 | `,` | Back to the view before |
 | `G` | Show or hide the ground |
+| `L` | Park the light where it is, to turn the creature under it. Again and it follows your view |
+| Ctrl+L or Cmd+L held, and move the mouse | Swing the light around the creature. It stays parked there |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
@@ -365,6 +368,9 @@ To render an image without a window:
 ```sh
 cargo run --release -p flesh-carver -- --shot arm.png --yaw 200
 ```
+
+The light in an image stays in front of the creature. With `--follow-light` it goes along with
+the camera, as it does in the window.
 
 To time how fast it draws, poses and sculpts on your computer, for a creature of your own or
 for the sample arm:
@@ -470,6 +476,18 @@ my_script | flesh-carver export imp.flesh --variants - --out-dir build
 A script can write JSON instead: `[{"name": "grunt_01", "bulky": 0.3}, ...]`. Several are made
 at once, and `--jobs` sets how many. At the end it compares
 the skeletons, and says so if the variants cannot share animations.
+
+### Real size and units
+
+Type a creature's **Height** under **Size**, such as `80 m`, `12 mm` or `6 ft 2 in`, and all of
+it gets that large. You sculpt a kaiju exactly like a bug, because only its file knows the real
+size. Sizes show in millimeters, or in meters for giants, unless you pick another unit.
+
+Every export has the real size. An `.fbx` is in centimeters and says so, which Blender, Unreal,
+Unity and Godot all read. An `.obj` cannot say what it is in, so it is in meters. For a tool that
+wants another unit there is `flesh-carver export --unit mm`, and `flesh-carver set imp.flesh
+--height 80m --out kaiju.flesh` sets the size without the window. We have measured this in
+Blender only. A resin print is as long as you ask for, whatever the real size is.
 
 ### Bones and flesh apart
 

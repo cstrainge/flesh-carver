@@ -179,6 +179,32 @@ fn draw(ui: &mut Ui, title: &str, setting: &Setting, desk: &Desk<'_>, actions: &
                 actions.push(act(is_on));
             }
         }
+        Setting::Text {
+            label,
+            more,
+            value,
+            act,
+        } => {
+            ui.horizontal(|ui| {
+                ui.label(*label);
+                let id = Id::unique("typed").with((title, label));
+                // What is being typed stays until it is done.
+                let typed = ui.data(|data| data.get_temp::<String>(id));
+                let mut text = typed.unwrap_or_else(|| value.clone());
+                let field = egui::TextEdit::singleline(&mut text).id(id);
+                let field = ui.add(field.desired_width(f32::INFINITY));
+                mark(ui, &field, title, label);
+                if field.has_focus() {
+                    ui.data_mut(|data| data.insert_temp(id, text));
+                } else if field.lost_focus() {
+                    ui.data_mut(|data| data.remove_temp::<String>(id));
+                    if text != *value && !ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                        actions.push(act(text));
+                    }
+                }
+                with_more(field, more);
+            });
+        }
         Setting::Buttons(buttons) => {
             ui.horizontal_wrapped(|ui| {
                 for button in buttons {

@@ -587,7 +587,7 @@ mod tests {
         // Shape can pull a brow out of it now, and all of it is in the file.
         studio.shape_spot(true);
         let before = studio.armature.heads()[0].map.clone();
-        assert!(studio.press_shape(&camera, ray(Vec3::new(0.2, 0.4, 0.3))));
+        assert!(studio.press_shape(&camera, ray(Vec3::new(0.2, 0.4, 0.3)), None));
         assert!(studio.pull_shape(camera.eye(), ray(Vec3::new(0.2, 0.44, 0.3))));
         studio.release_shape();
         assert_ne!(studio.armature.heads()[0].map, before);

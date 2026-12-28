@@ -18,6 +18,9 @@
 //!
 //! A [`Mask`] is painted on the same places as the clay. It changes nothing about the shape.
 //!
+//! The [`Skin`] can hang, ripple and slide over all of that. It only says from where the skin
+//! at a place came, and steps 1 to 8 are done there.
+//!
 //! Voids will follow as step 9. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
 //! into a shader, and its tests check that both sides agree.
 
@@ -50,6 +53,7 @@ mod row;
 mod scar;
 mod section;
 mod side;
+mod skin;
 mod solid;
 mod strap;
 mod sway;
@@ -85,6 +89,7 @@ pub use row::{Row, Spacing, Spot};
 pub use scar::{Anchor, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;
 pub use side::{Side, mirrored, mirrored_turn, twin_name};
+pub use skin::{Drift, Skin};
 pub use solid::Form;
 pub use strap::{Bulge, Root, Strap};
 pub use sway::Sway;

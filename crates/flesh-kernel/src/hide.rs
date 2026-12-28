@@ -67,6 +67,9 @@ pub struct Grain {
     /// The color of the marks, and how many of the pieces have it, from 0 to 1.
     pub mark: Vec3,
     pub marks: f32,
+    /// How much of a mark is fine specks that get denser, from 0 to 1. At 0 whole pieces
+    /// have its color.
+    pub speckle: f32,
     /// How dark the grooves are, from 0 to 1.
     pub dirt: f32,
 }
@@ -88,6 +91,7 @@ impl Default for Grain {
             color: Vec3::new(0.14, 0.12, 0.065),
             mark: Vec3::new(0.02, 0.018, 0.013),
             marks: 0.0,
+            speckle: 0.0,
             dirt: 0.6,
         }
     }
@@ -143,6 +147,7 @@ impl Hide {
                 grain.ridge,
                 grain.lean,
                 grain.marks,
+                grain.speckle,
                 grain.dirt,
             ];
             numbers.iter().all(|x| x.is_finite() && *x >= 0.0)
@@ -194,6 +199,7 @@ impl Hide {
             color: own.color.lerp(next.color, share),
             mark: own.mark.lerp(next.mark, share),
             marks: mix(own.marks, next.marks),
+            speckle: mix(own.speckle, next.speckle),
             dirt: mix(own.dirt, next.dirt),
             ..*own
         }
@@ -278,6 +284,9 @@ pub struct Look {
     /// From 0 to 1, to tell its cracks from those of the others.
     pub seed: f32,
     pub color: Vec3,
+    /// The color of the specks on it, and how much of it they cover, from 0 to 1.
+    pub speck: Vec3,
+    pub specks: f32,
 }
 
 impl Look {
@@ -300,6 +309,18 @@ impl Look {
         let a = (5.3 * x + bend + turn).sin() * (4.1 * y + 0.8 * (2.7 * x + turn).sin()).sin();
         let b = (11.0 * x + 4.0 * y - turn).sin() * (9.0 * y - 5.0 * x + 2.0 * turn).sin();
         0.5 + 0.3 * a + 0.2 * b
+    }
+
+    /// How much of a place has the color of the specks. `index` tells pieces apart.
+    fn specked(&self, [x, y]: [f32; 2], index: u32) -> f32 {
+        if self.specks <= 0.0 {
+            return 0.0;
+        }
+        let long = self.half[1] / self.half[0];
+        // Counted from far off, so that no cell is below 0.
+        let at = |fine: f32| [fine * x + 64.0, fine * long * y + 64.0];
+        let grain = 0.65 * flecks(at(4.0), index) + 0.35 * flecks(at(9.0), index ^ 0x5555);
+        ease((1.1 * self.specks - 0.15 - grain) / 0.16 + 0.5)
     }
 
     /// The most that comes to.
@@ -1130,6 +1151,7 @@ impl<'a> Covering<'a> {
             true => ease((blotch - (1.0 - grain.marks)) / 0.8 + 0.5),
             false => 0.0,
         };
+        let speckle = grain.speckle.min(1.0);
         let shade = 1.0 + 0.35 * grain.uneven.max(0.25) * (d - 0.5);
         let mut look = Look {
             half: [0.5 * width * grow, 0.5 * pitch * grow],
@@ -1142,7 +1164,9 @@ impl<'a> Covering<'a> {
             dirt: grain.dirt.min(1.0),
             rough: sixteenth(grain.rough),
             seed: sixteenth(d),
-            color: grain.color.lerp(grain.mark, marked) * shade,
+            color: grain.color.lerp(grain.mark, marked * (1.0 - speckle)) * shade,
+            speck: grain.mark,
+            specks: (255.0 * marked * speckle).round() / 255.0,
         };
         let steep = steepness(&look);
         look.high *= (STEEPEST / steep.max(1e-6)).min(1.0);
@@ -1212,6 +1236,25 @@ fn dice([a, b, c]: [u32; 3], n: u32) -> f32 {
         h = (h ^ h >> 12).wrapping_mul(0x297A_2D39);
     }
     (h ^ h >> 15) as f32 / u32::MAX as f32
+}
+
+/// Smooth noise on a piece, from 0 to 1. `field.wgsl` has the same.
+fn flecks([x, y]: [f32; 2], seed: u32) -> f32 {
+    let [i, j] = [x, y].map(|v| v.max(0.0).floor());
+    let [s, t] = [ease(x - i), ease(y - j)];
+    let [i, j] = [i, j].map(|v| v as u32);
+    let corner = |i: u32, j: u32| {
+        let mut h = i.wrapping_mul(0x9E37_79B1)
+            ^ j.wrapping_mul(0x85EB_CA77)
+            ^ seed.wrapping_mul(0xC2B2_AE3D);
+        h = (h ^ h >> 15).wrapping_mul(0x2C1B_3C6D);
+        h = (h ^ h >> 12).wrapping_mul(0x297A_2D39);
+        ((h ^ h >> 15) & 0xFFFF) as f32 / 65535.0
+    };
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let near = mix(corner(i, j), corner(i + 1, j), s);
+    let far = mix(corner(i, j + 1), corner(i + 1, j + 1), s);
+    mix(near, far, t)
 }
 
 fn body_normal(body: &Field, p: Vec3) -> Vec3 {
@@ -1422,7 +1465,7 @@ impl PosedPelt {
 
     /// What the skin wears at a place on it or close to it.
     pub fn at(&self, p: Vec3) -> Worn {
-        let mut best: Option<(&Tile, [f32; 3])> = None;
+        let mut best: Option<(&Tile, u32, [f32; 3])> = None;
         let (mut first, mut second) = (REACH, REACH);
         for i in self.near(p) {
             let tile = &self.tiles[*i as usize];
@@ -1430,12 +1473,12 @@ impl PosedPelt {
             let away = tile.away(inside);
             if away < first {
                 (first, second) = (away, first);
-                best = Some((tile, inside));
+                best = Some((tile, *i, inside));
             } else {
                 second = second.min(away);
             }
         }
-        let Some((tile, [x, y, _])) = best else {
+        let Some((tile, index, [x, y, _])) = best else {
             return Worn {
                 height: 0.0,
                 color: self.skin.unwrap_or_default(),
@@ -1446,7 +1489,7 @@ impl PosedPelt {
         let look = &tile.look;
         let clean = ease(edge / look.gap);
         let cover = ease((END - first) / 0.2);
-        let color = look.color
+        let color = look.color.lerp(look.speck, look.specked([x, y], index))
             * (1.0 - look.dirt * (1.0 - clean))
             * (1.0 - 0.35 * look.rough * look.pits([x, y]));
         let height = look.height([x, y], edge);

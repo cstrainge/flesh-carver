@@ -2,7 +2,7 @@ use flesh_kernel::{PosedPelt, Tile, Vec3};
 
 /// Words before the table, and words of a piece. The same as in `field.wgsl`.
 const HEAD: usize = 12;
-const TILE: usize = 16;
+const TILE: usize = 17;
 
 /// A pelt as `field.wgsl` reads it: a head, the table of cells, the lists of what is in
 /// them, and then the pieces.
@@ -61,6 +61,7 @@ fn tile_words(tile: &Tile) -> [u32; TILE] {
         half(look.ridge, look.lean),
         half(look.gap, look.dirt),
         small(look.color) | rough << 24,
+        small(look.speck) | ((255.0 * look.specks).round() as u32) << 24,
     ]
 }
 

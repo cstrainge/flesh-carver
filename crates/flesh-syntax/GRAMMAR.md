@@ -23,6 +23,7 @@ section     = "params"    "{" param* "}"
             | "anatomy"   "{" (NAME NAME block | scatter)* "}"
             | "react"     "{" (path op expr NL)* "}"
             | "sliders"   "{" (NAME "{" (path op expr NL)* "}")* "}"
+            | "size"      "{" property* "}"
 param       = NAME "=" expr ("[" range "]")? ("rand" "(" range ")")? NL   (either order)
 block       = "{" property* "}"
 property    = NAME op expr NL
@@ -42,7 +43,8 @@ args        = "(" (arg ("," arg)* ","?)? ")"
 arg         = (NAME ":")? expr
 
 NAME        = a letter or _, then letters, digits and _
-NUMBER      = (digits ("." digits?)? | "." digits) (("e" | "E") ("+" | "-")? digits)? "deg"?
+NUMBER      = (digits ("." digits?)? | "." digits) (("e" | "E") ("+" | "-")? digits)? UNIT?
+UNIT        = "deg" | "mm" | "cm" | "m" | "in" | "ft"
 COLOR       = "#" and six or three hex digits
 STRING      = '"' and any characters except '"' and a line break '"'
 COMMENT     = "//" to the end of the line
@@ -222,6 +224,24 @@ sliders {
 
 The rest of the file always describes the creature with all of these at 0. Moving a slider
 changes its `value` and nothing else.
+
+## Units and real size
+
+Lengths are in meters. A number can say another unit itself, as in `radius = 12mm`. There are
+`mm`, `cm`, `m`, `in` and `ft`. A tool that changes such a number writes it in meters.
+
+```
+size {
+  scale = 50      // the real creature is 50 times as large as the numbers in this file
+  unit = "ft"     // what the artist sees its size in. Left out, the viewport picks
+}
+```
+
+A creature is always sculpted at about the size of a person, and `scale` makes it a kaiju or a
+bug. So brushes, blends and strokes work the same on all of them, and another size changes one
+line. Exports are at the real size. A unit on a number does not change with `scale`: at a scale
+of 50, `12mm` is 60 cm of kaiju. Sizes far from that of a person belong in `scale`, because
+numbers such as `points = [(0, 0, 0), (0, 80m, 0)]` give blends and brushes that do not fit.
 
 ## Splines and bones
 
@@ -554,6 +574,7 @@ hide hide1 {
      `ridge` up to 3 how high its keel is, and `rough` how cracked it is. `lean` raises the
      far edge, so that it seems to lie over the next.
    - `color` is that of the skin, `mark` that of its spots, and `marks` how many there are.
+     `speckle` turns the spots from whole pieces into fine specks that get denser.
 3. `mark_size` is how large the spots are in meters. `bands` turns them into bands around
    the limb.
 4. `edges = (0.6, -0.6)` says how far up the skin has to face to be the upper side, and
