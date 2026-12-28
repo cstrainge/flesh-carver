@@ -693,10 +693,11 @@ struct View {
     ground_middle: [f32; 2],
     ground_height: f32,
     ground_square: f32,
+    ground_up: [f32; 3],
     ground_reach: f32,
     bone_strength: f32,
     // The shader starts what follows at multiples of 16.
-    gap: [u32; 2],
+    gap: [u32; 3],
     lit_start: [f32; 3],
     pad: u32,
     lit_end: [f32; 3],
@@ -1047,11 +1048,15 @@ impl Renderer {
             .into(),
             lights_bone: frame.lit_bone.is_some().into(),
             ground_middle: frame.ground.map_or([0.0; 2], |ground| ground.middle),
-            ground_height: frame.ground.map_or(0.0, |ground| ground.height),
+            ground_height: frame.ground.map_or(0.0, |ground| ground.floor.height),
             ground_square: frame.ground.map_or(1.0, |ground| ground.square),
+            ground_up: frame
+                .ground
+                .map_or(Vec3::Y, |ground| ground.floor.up())
+                .into(),
             ground_reach: frame.ground.map_or(0.0, |ground| ground.reach),
             bone_strength: frame.bone_strength,
-            gap: [0; 2],
+            gap: [0; 3],
             lit_start: lit[0].into(),
             pad: 0,
             lit_end: lit[1].into(),

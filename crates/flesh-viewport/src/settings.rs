@@ -4,7 +4,7 @@
 //! no layout. Leave out what does not apply right now: the panel shows what helps, not all
 //! there is.
 
-use flesh_kernel::{Brush, Pupil};
+use flesh_kernel::{Brush, Floor, Pupil};
 
 use crate::{
     Brushes, Deed, Dial, Feature, MaskBrush, MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
@@ -203,7 +203,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         (desk.tool.card().label, tool(desk, desk.tool)),
         (selected_title(desk), selected),
     ];
-    let bones = [("Bones", bones(desk))];
+    let bones = [("Bones", bones(desk)), ("Ground", ground(desk))];
     let titled = |(title, settings): (&str, _)| Group {
         title: title.to_owned(),
         settings,
@@ -235,6 +235,43 @@ fn bones(desk: &Desk<'_>) -> Vec<Setting> {
         .then_some(Setting::Slide(slide))
         .into_iter()
         .collect()
+}
+
+/// Only while it shows.
+fn ground(desk: &Desk<'_>) -> Vec<Setting> {
+    let Some(floor) = desk.floor.filter(|_| desk.shows_ground) else {
+        return Vec::new();
+    };
+    let [low, high] = desk.floor_range;
+    let range = [low.min(floor.height), high.max(floor.height)];
+    let height = Slide::new("Height", floor.height, range, move |height| {
+        Action::Floor(Floor { height, ..floor })
+    });
+    let more = "The ground stays where you put it while the creature moves. G hides it.";
+    let tilt = |label, which: usize, more| {
+        let act = move |degrees: f32| {
+            let mut floor = floor;
+            floor.tilt[which] = degrees.to_radians();
+            Action::Floor(floor)
+        };
+        let slide = Slide::new(label, floor.tilt[which].to_degrees(), [-45.0, 45.0], act);
+        Setting::Slide(slide.more(more).between("downhill", "uphill"))
+    };
+    let under = "Makes the ground level and puts it right under the creature as it stands now";
+    vec![
+        Setting::Slide(height.more(more)),
+        tilt("To the front", 0, "In degrees, the way the creature faces"),
+        tilt(
+            "To its left",
+            1,
+            "In degrees, toward the left side of the creature",
+        ),
+        Setting::Buttons(vec![Press::new(
+            "Put under the creature",
+            under,
+            Action::FloorToFeet,
+        )]),
+    ]
 }
 
 fn selected_title(desk: &Desk<'_>) -> &'static str {

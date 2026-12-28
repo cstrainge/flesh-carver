@@ -91,7 +91,7 @@ pub fn show(context: &Context, desk: &Desk<'_>, at: Vec2, actions: &mut Vec<Acti
                 let ground = egui::Button::new(small("Ground"))
                     .min_size(size)
                     .selected(desk.shows_ground);
-                let more = "A grid under the creature that shows level (G)";
+                let more = "A grid under the creature to stand on (G)";
                 if ui.add(ground).on_hover_text(more).clicked() {
                     actions.push(Action::ShowGround(!desk.shows_ground));
                 }
