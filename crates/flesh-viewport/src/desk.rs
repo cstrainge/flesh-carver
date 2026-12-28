@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use flesh_creature::{Clay, MaskLabel};
+use flesh_creature::{Clay, MaskLabel, Unit};
 use flesh_kernel::Pupil;
 use flesh_mesh::Print;
 
@@ -176,6 +176,10 @@ pub struct Desk<'a> {
     pub tunes: Tunes,
     pub dials: Vec<Dial>,
     pub sliders: Vec<OwnSlider>,
+    /// How tall the real creature is at rest, in meters, if it has a file to keep that in.
+    pub height: Option<f64>,
+    /// What the artist picked to see sizes in.
+    pub unit: Option<Unit>,
     /// Whether the creature has a file to keep sliders in.
     pub can_make_sliders: bool,
     /// The slider that the creature is reshaped for, or `Some(None)` for a new one.
@@ -391,6 +395,9 @@ pub enum Action {
     ResetSliders,
     ShuffleSliders,
     /// From now on, all that is reshaped goes into a new slider.
+    /// How tall the creature is, as it was typed.
+    Height(String),
+    Unit(Option<Unit>),
     NewSlider,
     /// The same to change one.
     EditSlider(String),

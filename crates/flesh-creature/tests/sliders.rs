@@ -1,6 +1,6 @@
 //! Sliders that reshape a creature, and how the artist makes them.
 
-use flesh_creature::{Document, Library, Mismatch, Shape};
+use flesh_creature::{Document, Library, Mismatch, Shape, Unit};
 use flesh_kernel::{Scar, Side, Vec3};
 use std::fs;
 use std::path::PathBuf;
@@ -401,4 +401,30 @@ fn all_variants_come_from_the_same_original() {
         arm.set_slider("long", value);
         assert_same(&place(&arm), &before, 1e-6);
     }
+}
+
+#[test]
+fn a_real_size_is_one_line_in_the_file() {
+    let mut arm = arm("size");
+    let before = shape(&arm);
+    assert_eq!((arm.scale(), arm.unit()), (1.0, None));
+    assert!(arm.set_scale(0.0075401));
+    arm.release();
+    assert!(arm.set_unit(Some(Unit::Feet)));
+    arm.release();
+    let text = arm.text();
+    assert!(
+        text.contains("  size {\n    scale = 0.0075401\n    unit = \"ft\"\n  }"),
+        "{text}"
+    );
+    assert_eq!((arm.scale(), arm.unit()), (0.0075401, Some(Unit::Feet)));
+    // Nothing that is sculpted knows about it.
+    assert_same(&shape(&arm), &before, 1e-9);
+    assert!(arm.set_unit(None));
+    assert_eq!(arm.unit(), None);
+    assert!(!arm.set_scale(-1.0));
+    // Another creature that starts from it is as large.
+    let mine = "creature mine : arm {\n}\n";
+    let mine = open("sized", &[("mine.flesh", mine), ("arm.flesh", &arm.text())]);
+    assert_eq!(mine.scale(), 0.0075401);
 }

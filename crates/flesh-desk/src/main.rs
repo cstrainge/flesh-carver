@@ -3,8 +3,8 @@
 //!
 //! Do not run it on a Mac for now. On 28 December 2026 the graphics card of a MacBook with an
 //! A18 Pro restarted 7 times in two runs of it, which took other programs down too. The likely
-//! cause, not proven, is one sharp image that takes the card too long. `flesh-carver` draws
-//! with the same renderer, but nobody has seen it there.
+//! cause, not proven, was one sharp image that took the card too long. Images are drawn in
+//! strips since then, but nobody has tried that on a Mac yet.
 
 #[cfg(all(feature = "check", target_os = "macos"))]
 mod check;
@@ -18,6 +18,8 @@ mod mac;
 mod paint;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod path;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod pen;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod view;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
