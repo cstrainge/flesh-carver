@@ -144,6 +144,48 @@ impl Scar {
         });
     }
 
+    /// The same sculpting on a body whose bones or plates have changed, where it was on the
+    /// creature. Both bodies are at rest and carry no clay. It comes in more than one piece
+    /// if the plate that it was on does.
+    pub fn moved_over(&self, old: &Field, new: &Field) -> Vec<Self> {
+        let is_pull = matches!(self.brush, Some((Brush::Move, _)));
+        let mut pieces: Vec<Self> = Vec::new();
+        let mut last: Option<Arc<str>> = None;
+        let mut shift = Vec3::ZERO;
+        for (i, anchors) in self.points.iter().enumerate() {
+            let Some(p) = place_freely(old, anchors) else {
+                continue;
+            };
+            let is_end = is_pull && i > 0 && !pieces.is_empty();
+            // Where a pull let go is off the skin, and stays as far from where it took hold.
+            let plate = if is_end {
+                last.as_deref().and_then(|name| new.plate(name))
+            } else {
+                let on = old.plate(&anchors[0].bone).map(|plate| plate.settle(p));
+                on.and_then(|p| new.plate_at(p))
+            };
+            let anchors = match plate {
+                Some(plate) => vec![bind_to_plate(plate, p)],
+                None => {
+                    if !is_end {
+                        shift = new.settle(p) - p;
+                    }
+                    bind(new, p + shift)
+                }
+            };
+            let plate = plate.map(|plate| plate.name.clone());
+            if pieces.is_empty() || plate != last {
+                pieces.push(self.with_points(Vec::new()));
+                last = plate;
+            }
+            if let Some(piece) = pieces.last_mut() {
+                piece.points.push(anchors);
+            }
+        }
+        pieces.retain(Self::is_visible);
+        pieces
+    }
+
     /// Where the scar runs in the pose of `flesh`.
     ///
     /// Bones that no longer exist lose their say. A point that has lost all of
@@ -269,12 +311,11 @@ pub(crate) fn bind_to_plate(plate: &PosedPlate, p: Vec3) -> Anchor {
     }
 }
 
-fn place(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
-    if let Some(Anchor { bone, coords, .. }) = anchors.first()
-        && let Some(plate) = flesh.plate(bone)
-    {
-        // It may have been made thicker since.
-        return Some(plate.settle(plate.outside(coords.direction * coords.height)));
+/// Where the bones or the plate hold a point, which need not be on the skin.
+fn place_freely(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
+    let Anchor { bone, coords, .. } = anchors.first()?;
+    if let Some(plate) = flesh.plate(bone) {
+        return Some(plate.outside(coords.direction * coords.height));
     }
     let mut sum = Vec3::ZERO;
     let mut total = 0.0;
@@ -284,8 +325,18 @@ fn place(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
             total += anchor.weight;
         }
     }
+    (total > 0.0).then(|| sum / total)
+}
+
+fn place(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
+    if let Some(Anchor { bone, coords, .. }) = anchors.first()
+        && let Some(plate) = flesh.plate(bone)
+    {
+        // It may have been made thicker since.
+        return Some(plate.settle(plate.outside(coords.direction * coords.height)));
+    }
     // The average cuts the corner of a bent joint, so bring it back to the skin.
-    (total > 0.0).then(|| flesh.lay_down(flesh.settle(sum / total)))
+    place_freely(flesh, anchors).map(|p| flesh.lay_down(flesh.settle(p)))
 }
 
 /// The path of one scar in one pose.
