@@ -1,8 +1,16 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use glam::{Quat, Vec2, Vec3};
 
-use crate::{Bow, CrossSection, Field, TaperedCapsule, capsule::square_front, plate::Seat};
+use crate::{
+    Bow, CrossSection, Field, TaperedCapsule,
+    capsule::square_front,
+    memo::{Digest, Key, Memo},
+    plate::Seat,
+};
+
+/// See [`Strap::shapes`].
+static SHAPES: Memo<Vec<[TaperedCapsule; 2]>, 2048> = Memo::new();
 
 /// How far a strap lifts off the bone inside a bend, relative to how thick it is.
 /// Further and there would be a gap.
@@ -17,6 +25,9 @@ const LOOSE: f32 = 0.7;
 const PULL: f32 = 3.0;
 /// Into how many pieces a taut one is divided, to follow the skin.
 const HELD: usize = 6;
+/// The farthest that a strap runs to the side of the straight way, relative to how long that
+/// is.
+const ASIDE: f32 = 1.0;
 /// How deep the ends sit in the skin, in thicknesses.
 const ROOT: f32 = 0.6;
 /// How much deeper a wide end goes that has swung to the side, relative to half its width.
@@ -97,12 +108,15 @@ pub struct Bulge {
     pub at: f32,
     /// In meters, for the resting body.
     pub radius: f32,
+    /// How far to the side of the straight way between the ends the strap runs here,
+    /// relative to how long that is.
+    pub aside: f32,
 }
 
 /// A muscle strung between any two places on the body.
 ///
-/// It lies on the skin and runs straight from one end to the other, around whatever
-/// is in the way. It thickens when its ends come closer.
+/// It lies on the skin and runs straight from one end to the other, or as far to the side
+/// as its bulges say, around whatever is in the way. It thickens when its ends come closer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Strap {
     /// Unique among everything in a creature that has a name.
@@ -155,6 +169,57 @@ pub(crate) struct StrapBed<'a> {
 }
 
 impl<'a> StrapBed<'a> {
+    /// Stands for all of it.
+    fn digest(&self, digest: &mut Digest) {
+        // The same bones come up again and again.
+        let mut known: HashMap<*const TaperedCapsule, Key> = HashMap::new();
+        let mut put = |digest: &mut Digest, flesh: &[&TaperedCapsule]| {
+            digest.put(flesh.len());
+            for capsule in flesh {
+                let key = known.entry(std::ptr::from_ref(*capsule));
+                digest.put(key.or_insert_with(|| {
+                    let mut own = Digest::new();
+                    capsule.digest(&mut own);
+                    own.key()
+                }));
+            }
+        };
+        let Self {
+            ends,
+            flesh,
+            under,
+            bends,
+            is_off_body,
+        } = self;
+        for RootSeat { seat, flesh } in ends.iter().flatten() {
+            digest.point(seat.at).turn(seat.turn);
+            put(digest, flesh);
+        }
+        for flesh in flesh.iter().chain(under) {
+            put(digest, flesh);
+        }
+        digest.put(bends.len()).put(is_off_body);
+        for bend in *bends {
+            let Bend {
+                joint,
+                radius,
+                ways,
+                turns,
+                flesh,
+            } = bend;
+            for p in joint.iter().chain(ways) {
+                digest.point(*p);
+            }
+            digest.number(*radius);
+            for turn in turns {
+                digest.turn(*turn);
+            }
+            for flesh in flesh.iter().flatten() {
+                put(digest, flesh);
+            }
+        }
+    }
+
     fn all(&self, pose: usize) -> Vec<&'a TaperedCapsule> {
         let flesh = self.flesh[pose].iter().chain(self.under[pose]);
         flesh.copied().collect()
@@ -210,6 +275,7 @@ impl Strap {
             bulges: vec![Bulge {
                 at: 0.5,
                 radius: 1.6 * thickness,
+                aside: 0.0,
             }],
             flat: 0.0,
             wide: [1.0; 2],
@@ -234,18 +300,24 @@ impl Strap {
 
     /// How thick it is at rest, `at` from 0 to 1 along it.
     pub fn profile(&self, at: f32) -> f32 {
-        let end = |at| Bulge {
-            at,
-            radius: self.thickness,
-        };
-        let mut points = vec![end(0.0)];
-        points.extend(&self.bulges);
-        points.push(end(1.0));
-        let next = points.iter().position(|p| p.at > at);
+        self.between_bulges(at, self.thickness, |bulge| bulge.radius)
+    }
+
+    /// How far to the side of the straight way it runs there, see [`Bulge::aside`].
+    fn aside(&self, at: f32) -> f32 {
+        self.between_bulges(at, 0.0, |bulge| bulge.aside)
+    }
+
+    /// Something about its bulges, eased from one to the next. It is `end` at both ends.
+    fn between_bulges(&self, at: f32, end: f32, of: impl Fn(&Bulge) -> f32) -> f32 {
+        let mut points = vec![(0.0, end)];
+        points.extend(self.bulges.iter().map(|bulge| (bulge.at, of(bulge))));
+        points.push((1.0, end));
+        let next = points.iter().position(|p| p.0 > at);
         let next = next.unwrap_or(points.len() - 1).max(1);
         let rise = |i: usize| {
             let (a, b) = (points[i - 1], points[i]);
-            (b.radius - a.radius) / (b.at - a.at).max(1e-4)
+            (b.1 - a.1) / (b.0 - a.0).max(1e-4)
         };
         // Level on every top and bottom, and never past the points on either side.
         let slope = |i: usize| {
@@ -260,14 +332,34 @@ impl Strap {
             }
         };
         let (a, b) = (points[next - 1], points[next]);
-        let long = (b.at - a.at).max(1e-4);
-        let t = ((at - a.at) / long).clamp(0.0, 1.0);
+        let long = (b.0 - a.0).max(1e-4);
+        let t = ((at - a.0) / long).clamp(0.0, 1.0);
         let (from, to) = (slope(next - 1) * long, slope(next) * long);
         let (t2, t3) = (t * t, t * t * t);
-        a.radius * (2.0 * t3 - 3.0 * t2 + 1.0)
+        a.1 * (2.0 * t3 - 3.0 * t2 + 1.0)
             + from * (t3 - 2.0 * t2 + t)
-            + b.radius * (3.0 * t2 - 2.0 * t3)
+            + b.1 * (3.0 * t2 - 2.0 * t3)
             + to * (t3 - t2)
+    }
+
+    /// Steers it over a place on the resting skin of `flesh`, by one of its bulges.
+    pub fn steer(&mut self, index: usize, flesh: &Field, to: Vec3) -> bool {
+        let [Some(from), Some(end)] = [0, 1].map(|end| self.ends[end].place(flesh)) else {
+            return false;
+        };
+        let chord = end - from;
+        let long = chord.length();
+        if long < 1e-4 || index >= self.bulges.len() {
+            return false;
+        }
+        let at = (to - from).dot(chord) / (long * long);
+        let outs = [from, end].map(|p| flesh.normal_at_rest(p));
+        let out = outs[0].lerp(outs[1], at.clamp(0.0, 1.0));
+        let side = chord.cross(square(out, chord)) / long;
+        let aside = (to - from).dot(side) / long;
+        let radius = self.bulges[index].radius;
+        self.set_bulge(index, Bulge { at, radius, aside });
+        true
     }
 
     /// Takes hold of the bulge that is here, or makes one. Returns its place in the
@@ -283,7 +375,8 @@ impl Strap {
         let radius = self.profile(at);
         let next = self.bulges.iter().position(|bulge| bulge.at > at);
         let next = next.unwrap_or(self.bulges.len());
-        self.bulges.insert(next, Bulge { at, radius });
+        let aside = self.aside(at);
+        self.bulges.insert(next, Bulge { at, radius, aside });
         next
     }
 
@@ -298,6 +391,7 @@ impl Strap {
         self.bulges[index] = Bulge {
             at: to.at.clamp(low + APART, (high - APART).max(low + APART)),
             radius: to.radius.clamp(thin, thick),
+            aside: to.aside.clamp(-ASIDE, ASIDE),
         };
     }
 
@@ -307,7 +401,7 @@ impl Strap {
         let is_ordered = self.bulges.iter().all(|bulge| {
             let is_after = bulge.at > at && bulge.at < 1.0;
             at = bulge.at;
-            is_after && bulge.radius.is_finite() && bulge.radius > 0.0
+            is_after && bulge.radius.is_finite() && bulge.radius > 0.0 && bulge.aside.is_finite()
         });
         if !self.ends.iter().all(finite) {
             Some("ends must be finite")
@@ -396,22 +490,32 @@ impl Strap {
         let passed = bed.bends.iter().map(|bend| {
             let at = (bend.joint[0] - from).dot(chord) / chord.length_squared().max(1e-12);
             let radius = self.profile(at);
-            Bulge { at, radius }
+            Bulge {
+                at,
+                radius,
+                aside: 0.0,
+            }
         });
         let mut stations = vec![Bulge {
             at: 0.0,
             radius: self.thickness,
+            aside: 0.0,
         }];
         stations.extend(&self.bulges);
         stations.push(Bulge {
             at: 1.0,
             radius: self.thickness,
+            aside: 0.0,
         });
         // A tendon is held down to the skin all along. In the air it would be a string.
         let held = (1..HELD).map(|i| {
             let at = i as f32 / HELD as f32;
             let radius = self.profile(at);
-            Bulge { at, radius }
+            Bulge {
+                at,
+                radius,
+                aside: 0.0,
+            }
         });
         let held = held.filter(|_| self.taut > 0.0);
         for more in passed.chain(held) {
@@ -434,7 +538,11 @@ impl Strap {
             let cut = (CUT * radius / length.max(1e-6)).min(WIDEST_CUT * long);
             let start = i as f32 * long;
             let ends = [start + cut, start + long - cut];
-            stations.extend(ends.map(|at| Bulge { at, radius }));
+            stations.extend(ends.map(|at| Bulge {
+                at,
+                radius,
+                aside: 0.0,
+            }));
         }
         let [first, last] = [stations[0], stations[stations.len() - 1]];
         stations.insert(0, Bulge { at: 0.0, ..first });
@@ -490,7 +598,8 @@ impl Strap {
         let place = |s: f32| {
             // Square to the line, so that how far along it a point is stays the same.
             let out = out_from.lerp(out_to, s).try_normalize();
-            (from + chord * s, square(out.unwrap_or(out_from), chord))
+            let out = square(out.unwrap_or(out_from), chord);
+            (from + chord * s + chord.cross(out) * self.aside(s), out)
         };
         // How far the straight line passes under a joint that it should go around.
         let under = bed.bends.iter().map(|bend| {
@@ -529,13 +638,7 @@ impl Strap {
             if self.taut > 0.0 {
                 // Where the limb is narrow the straight way misses it, but tendons are
                 // strapped down there.
-                for _ in 0..8 {
-                    let off = gap(&bed, at) - clear;
-                    if off < 1e-5 {
-                        break;
-                    }
-                    at -= square(slant(&bed, at), chord) * off;
-                }
+                at = held_down(&bed, at, clear, chord);
             }
             // It lies flat on what it is on.
             let up = square(slant(&bed, at), chord);
@@ -553,6 +656,8 @@ impl Strap {
         let holds = [0, 1].map(|end| self.hold(end, bed.ends[1][end]));
         let [(from, _), (to, _)] = holds;
         let (rest_from, rest_to) = (rest[0].0, rest[rest.len() - 1].0);
+        // Over several limbs, the joints alone do not keep a tendon on the skin.
+        let strapped = (self.taut > 0.0).then(|| [0, 1].map(|pose| bed.all(pose)));
         let mut straight = Vec::new();
         let mut line = Vec::new();
         for (station, (p, out)) in stations.iter().zip(rest) {
@@ -562,9 +667,12 @@ impl Strap {
                 line.push(holds[end]);
                 continue;
             }
-            let (at, turn) = carried(*p, *out, bed);
+            let (mut at, turn) = carried(*p, *out, bed);
             let out = turn * *out;
             let s = station.at;
+            if let Some([flesh, posed]) = &strapped {
+                at = held_down(posed, at, gap(flesh, *p), to - from);
+            }
             let taut = from.lerp(to, s) + turn * (*p - rest_from.lerp(rest_to, s));
             let lift = (taut - at).dot(out);
             let slack = bed
@@ -621,9 +729,15 @@ impl Strap {
 
     /// Its pieces at rest and in the pose.
     pub(crate) fn shapes(&self, bed: &StrapBed<'_>) -> Vec<[TaperedCapsule; 2]> {
+        let mut digest = Digest::new();
+        bed.digest(digest.printed(self));
+        SHAPES.get(digest.key(), || self.shaped(bed))
+    }
+
+    fn shaped(&self, bed: &StrapBed<'_>) -> Vec<[TaperedCapsule; 2]> {
         let stations = self.stations(bed);
         let rest = self.laid(&stations, bed);
-        let (posed, long) = match bed.is_off_body {
+        let (posed, long) = match bed.is_off_body && self.taut == 0.0 {
             true => self.wrapped(&stations, &rest, bed),
             false => self.posed(&stations, &rest, bed),
         };
@@ -794,6 +908,18 @@ fn carried(p: Vec3, out: Vec3, bed: &StrapBed<'_>) -> (Vec3, Quat) {
     let near = 2.0 * bend.radius;
     let rise = (before + (after - before) * share).clamp(-near, near);
     (at + turn * out * rise, turn)
+}
+
+/// Brings a point on a line that goes `way` down to `clear` above the flesh, if it is higher.
+fn held_down(flesh: &[&TaperedCapsule], mut at: Vec3, clear: f32, way: Vec3) -> Vec3 {
+    for _ in 0..8 {
+        let off = gap(flesh, at) - clear;
+        if off < 1e-5 {
+            break;
+        }
+        at -= square(slant(flesh, at), way) * off;
+    }
+    at
 }
 
 /// How far a point is above some flesh.

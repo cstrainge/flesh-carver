@@ -52,6 +52,7 @@ enum Edit {
     Stretch,
     Pose,
     Thicken,
+    Crease,
     SlideLimb,
     WholeLimb,
     AddJoint,
@@ -97,10 +98,11 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 38] = [
+const ALL: [Edit; 39] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
+    Edit::Crease,
     Edit::SlideLimb,
     Edit::WholeLimb,
     Edit::AddJoint,
@@ -297,6 +299,10 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.set_thickness(handle, thick * dice.between(0.2, 3.0));
             studio.drop_joint();
         }
+        Edit::Crease => {
+            studio.set_crease(handle, dice.between(0.0, 1.0), dice.below(2) == 0);
+            studio.drop_joint();
+        }
         Edit::SlideLimb => {
             let starts: Vec<_> = (0..studio.handles().len())
                 .filter(|handle| studio.starts_limb(*handle))
@@ -430,6 +436,10 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let Some(on) = dice.pick(&line) else {
                 return name;
             };
+            // Its dots only work while it is selected.
+            if dice.below(2) == 0 {
+                studio.pick_muscle(&strap);
+            }
             let from = camera.locate(on);
             if studio.strap_press(&camera, from, REACH, false) {
                 for at in on_way(from, to, 4) {

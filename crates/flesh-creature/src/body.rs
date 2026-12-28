@@ -130,6 +130,8 @@ pub struct Handle {
     pub muscle: Option<f32>,
     /// How firm the flesh is that folds here. See [`Joint::tone`].
     pub tone: f32,
+    /// How deep the skin creases here. See [`Joint::crease`].
+    pub crease: f32,
     /// How much what is beyond it swings. See [`Joint::loose`].
     pub loose: f32,
     /// How far its limb glides over the body, in meters. See [`Joint::glide`].
@@ -193,6 +195,7 @@ struct Point {
     pinch: f64,
     flatten: f64,
     tone: f64,
+    crease: f64,
     loose: f64,
     fat: f64,
     /// Goes for the whole bone that ends here.
@@ -264,7 +267,13 @@ impl Creature<'_> {
             }
             for (part, properties) in fuses {
                 match fused(part, properties, &armature) {
-                    Ok([a, b]) => armature.set_fused(a, b, true),
+                    Ok(limbs) => {
+                        for (i, a) in limbs.iter().enumerate() {
+                            for b in &limbs[i + 1..] {
+                                armature.set_fused(a, b, true);
+                            }
+                        }
+                    }
                     Err(notice) => notices.push(notice),
                 }
             }
@@ -562,17 +571,20 @@ fn strap(
     })
 }
 
-/// Where a muscle is how thick, from a pair of numbers.
+/// Where a muscle is how thick, and how far to the side it runs there.
 fn bulge(value: &Value) -> Option<Bulge> {
     let Value::List(pair) = value else {
         return None;
     };
-    let [at, radius] = &pair[..] else {
-        return None;
+    let (at, radius, aside) = match &pair[..] {
+        [at, radius] => (at, radius, 0.0),
+        [at, radius, aside] => (at, radius, aside.number()? as f32),
+        _ => return None,
     };
     Some(Bulge {
         at: at.number()? as f32,
         radius: radius.number()? as f32,
+        aside,
     })
 }
 
@@ -890,7 +902,7 @@ fn fused<'a>(
     part: &Part<'_>,
     properties: &'a Properties<'_>,
     armature: &Armature,
-) -> Result<[&'a str; 2], Notice> {
+) -> Result<Vec<&'a str>, Notice> {
     let fail = |problem: String| {
         let message = format!("`{}` {problem}, so it melts nothing", part.name);
         part.source.notice(message)
@@ -899,13 +911,18 @@ fn fused<'a>(
         Some(Value::List(limbs)) => &limbs[..],
         _ => &[],
     };
-    let [Value::Path(a), Value::Path(b)] = limbs else {
-        let problem = "needs two limbs for `parts`, such as `[arm, leg]`";
+    let limbs = limbs.iter().map(|limb| match limb {
+        Value::Path(limb) => Some(limb.as_str()),
+        _ => None,
+    });
+    let limbs: Option<Vec<_>> = limbs.collect();
+    let Some(limbs) = limbs.filter(|limbs| limbs.len() > 1) else {
+        let problem = "needs two or more limbs for `parts`, such as `[arm, leg]`";
         return Err(fail(problem.to_owned()));
     };
-    match [a, b].into_iter().find(|limb| !armature.has_limb(limb)) {
+    match limbs.iter().find(|limb| !armature.has_limb(limb)) {
         Some(limb) => Err(fail(format!("cannot find a limb called `{limb}`"))),
-        None => Ok([a, b]),
+        None => Ok(limbs),
     }
 }
 
@@ -1081,6 +1098,9 @@ impl<'a> Spline<'a> {
         let Some(tone) = spread("tone", f64::from(Joint::TONE)) else {
             return fail("needs numbers for `tone`");
         };
+        let Some(crease) = spread("crease", 0.0) else {
+            return fail("needs numbers for `crease`");
+        };
         let Some(loose) = spread("loose", 0.0) else {
             return fail("needs numbers for `loose`");
         };
@@ -1159,6 +1179,7 @@ impl<'a> Spline<'a> {
                 pinch: along(&pinch, t).clamp(0.0, 1.0),
                 flatten: along(&flatten, t).clamp(0.0, 1.0),
                 tone: along(&tone, t).clamp(0.0, 1.0),
+                crease: along(&crease, t).clamp(0.0, 1.0),
                 loose: along(&loose, t).clamp(0.0, 1.0),
                 fat: along(&fat, t).clamp(-2.0, 2.0),
                 solid: along(&solid, t).clamp(0.0, 1.0),
@@ -1195,6 +1216,7 @@ impl<'a> Spline<'a> {
                 muscle: (self.kind == "bone" && index > 0)
                     .then(|| self.muscle_on(index - 1).unwrap_or(0.0) as f32),
                 tone: point.tone as f32,
+                crease: point.crease as f32,
                 loose: point.loose as f32,
                 glide: self.glide as f32,
                 fat: point.fat as f32,
@@ -1234,6 +1256,7 @@ impl<'a> Spline<'a> {
                     pinch: middle(|p| p.pinch),
                     flatten: middle(|p| p.flatten),
                     tone: middle(|p| p.tone),
+                    crease: 0.0,
                     loose: middle(|p| p.loose),
                     fat: middle(|p| p.fat),
                     solid: 0.0,
@@ -1304,6 +1327,13 @@ fn form(properties: &Properties<'_>) -> Result<Form, &'static str> {
             Some(Value::Color(color)) => shown(*color),
             Some(_) => return Err("color"),
         },
+        tip_color: match properties.get("tip_color") {
+            None => plain.tip_color,
+            Some(Value::Color(color)) => shown(*color),
+            Some(_) => return Err("tip_color"),
+        },
+        fade: number("fade", plain.fade, part)?,
+        mottle: number("mottle", plain.mottle, part)?,
         bulge: number("bulge", plain.bulge, part)?,
         ridges: number("ridges", plain.ridges, part)?,
         rings: number("rings", plain.rings, Form::RINGS)?,
@@ -1346,9 +1376,10 @@ fn turns(value: Option<&Value>, count: usize) -> Option<Vec<Turning>> {
             let numbers: Vec<_> = numbers.collect::<Option<_>>()?;
             let turning = match (&**name, &numbers[..]) {
                 ("hinge", &[way, open, closed, ref room @ ..]) => {
-                    let [give, twist] = match *room {
-                        [] => [0.0; 2],
-                        [give, twist] => [give, twist],
+                    let ([give, twist], follows) = match *room {
+                        [] => ([0.0; 2], true),
+                        [give, twist] => ([give, twist], true),
+                        [give, twist, follows] => ([give, twist], follows > 0.5),
                         _ => return None,
                     };
                     Turning::Hinge {
@@ -1356,6 +1387,7 @@ fn turns(value: Option<&Value>, count: usize) -> Option<Vec<Turning>> {
                         range: [open, closed],
                         give,
                         twist,
+                        follows,
                     }
                 }
                 ("cone", &[width, ref lean @ ..]) => {
@@ -1455,6 +1487,8 @@ fn curve(points: &[Point], span: usize, t: f32) -> Point {
         pinch: value(|p| p.pinch),
         flatten: value(|p| p.flatten),
         tone: value(|p| p.tone),
+        // Only at the points themselves, or a curve would be all lines.
+        crease: 0.0,
         loose: value(|p| p.loose),
         fat: value(|p| p.fat),
         solid: c.solid,
@@ -1636,6 +1670,7 @@ fn extend(
 fn joint(point: &Point, position: Vec3, spline: &Spline<'_>) -> Joint {
     Joint {
         tone: point.tone as f32,
+        crease: point.crease as f32,
         loose: point.loose as f32,
         fat: point.fat as f32,
         turning: point.turning,

@@ -2,7 +2,10 @@ use std::{f32::consts::TAU, sync::Arc};
 
 use glam::{Vec2, Vec3};
 
-use crate::head::{cell, weights};
+use crate::{
+    head::{cell, weights},
+    memo::{Digest, Key},
+};
 
 /// The shape of a limb's flesh, all the way around it and all the way along.
 ///
@@ -17,6 +20,8 @@ pub struct Contour {
     /// The mean of each row. The tip of a limb has no angle around it, and is that far out.
     means: Vec<f32>,
     most: f32,
+    /// Stands for all of the above.
+    stamp: Key,
 }
 
 impl Contour {
@@ -41,7 +46,13 @@ impl Contour {
         let out: Vec<f32> = out.iter().map(|n| n.clamp(least, furthest)).collect();
         let rows = out.chunks(spokes);
         let means = rows.map(|row| row.iter().sum::<f32>() / spokes as f32);
+        let mut digest = Digest::new();
+        digest.put(spokes);
+        for n in &out {
+            digest.number(*n);
+        }
         Some(Arc::new(Self {
+            stamp: digest.key(),
             spokes,
             means: means.collect(),
             most: out.iter().copied().fold(0.0, f32::max),
@@ -51,6 +62,10 @@ impl Contour {
 
     pub fn spokes(&self) -> usize {
         self.spokes
+    }
+
+    pub(crate) fn stamp(&self) -> Key {
+        self.stamp
     }
 
     /// Row by row.

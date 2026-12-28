@@ -250,7 +250,9 @@ The specification's example leaves these open:
     goes for all, and points past the end of the list are free.
     - `hinge(way, open, closed)` bends one way. `open` is 0 or less and `closed` 0 or more,
       counted from rest. `hinge(way, open, closed, give, twist)` also gives that far to
-      either side, and turns that far about itself.
+      either side, and turns that far about itself. The bend turns along with that, like a
+      wrist whose hand is turned over. A sixth number, 0, keeps it where it was, like an
+      elbow.
     - `cone(width)` swings that far from rest. `cone(width, way, lean)` leans the middle of
       the cone, and a fourth number limits the twist.
     - A `way` is an angle around the limb beyond the point, from its front.
@@ -264,6 +266,11 @@ The specification's example leaves these open:
     again: over the creature's left on a limb that runs upward. All rows have equally many
     numbers, from 4 to 48, and there are 2 to 64 rows. The flesh is smooth between them, and
     runs across the joints without a seam. `aspect`, `pinch` and `flatten` come on top.
+13. `crease` is how deep the skin creases at each point, from 0, which it is without this, to
+    1. One number goes for all, and a list is spread along the limb like `radius`. Only
+    points that bend something have creases, and which side they are on goes by the point's
+    `turns`, or else by how the limb bends at rest. A straight joint that turns any way has
+    rings.
 
 ### What is exported
 
@@ -291,6 +298,9 @@ blade is a mix of these, and each goes for the whole limb except `solid`.
 7. `ridges` is how deep the grooves around it are, from 0 to 1, and `rings` how many there are
    along it, up to 60. Without `ridges` there are none.
 8. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+9. `fade` is how much of `tip_color` there is at its end, from 0 to 1. `mottle` is how uneven
+   the color is, from 0 for flat to 1 for dark and light blotches. Without them it is one flat
+   color.
 
 ## Pieces
 
@@ -337,7 +347,8 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 2. `thickness` is the radius of its ends, in meters.
 3. `shape` is a list of how thick it is in between: `[(0.3, 0.05), (0.7, 0.02)]` is a
    bulge of 5 cm three tenths of the way along, and 2 cm at seven tenths. It is the
-   radius on the resting body.
+   radius on the resting body. A third number, as in `(0.3, 0.05, 0.2)`, takes the muscle
+   aside there, by a fifth of the way between its ends. That steers it around things.
 4. `flat` goes from 0, a round cord, to 1, a broad band.
 5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
 6. `wide = [3, 0.8]` makes the two ends three times as wide and four fifths as wide as
@@ -358,8 +369,9 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 Flesh melts where it is connected: around the joint that two bones share, and near the
 place where a limb leaves the body. Everywhere else it only touches. `fuse fuse1 { parts =
 [arm_left, body] }` melts two limbs together wherever they meet. The viewport writes this
-too. A limb can be fused with itself, and cutting off either of the two takes the `fuse`
-away.
+too. A limb can be fused with itself. `parts` can hold more than two limbs, and then each of
+them melts with all the others. Cutting off a limb takes it out of the list, and a `fuse` with
+less than two goes away.
 
 ## Skin between limbs
 

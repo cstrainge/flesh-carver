@@ -1,23 +1,35 @@
-//! Sphere-traced viewport for FleshCarver.
+//! FleshCarver without its window.
 //!
-//! The binary opens a window. The pieces live here so tests can run the same
-//! shader without one.
+//! [`App`](app::App) does what the artist asks for, [`desk`] says what there is to show, and
+//! [`Renderer`] draws the creature. The crate `flesh-carver` puts a window around them.
 
+pub mod app;
 mod bench;
 mod camera;
 mod change;
 mod clay;
+pub mod colors;
+pub mod commands;
 mod demo;
+pub mod desk;
+pub mod export;
 mod fat;
 mod ground;
 mod hair;
+pub mod hand;
 mod larder;
 mod look;
 mod map;
+pub mod marks;
 mod muscles;
 mod pace;
+mod prefs;
+pub mod recovery;
 mod renderer;
+pub mod settings;
 mod shape;
+pub mod shelf;
+mod sliders;
 mod snapshot;
 mod studio;
 mod tools;
@@ -41,4 +53,4 @@ pub use studio::{
     Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HungBeat, HungString, Kind, Knot, MaskBrush,
     MuscleKind, OwnSlider, Part, Pull, Pulled, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
-pub use tools::{Card, Dial, Icon, Markers, Tool};
+pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};

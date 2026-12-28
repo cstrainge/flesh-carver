@@ -4,10 +4,14 @@ use std::{
     sync::Arc,
 };
 
-use glam::{Mat3, Quat, Vec2, Vec3, Vec4};
+use glam::{IVec3, Mat3, Quat, Vec2, Vec3, Vec4};
 
 use crate::{
-    Field, Form, Part, Shift, TaperedCapsule, capsule::square_front, fat::Fat, field::descend,
+    Field, Form, Part, Shift, TaperedCapsule,
+    capsule::square_front,
+    fat::Fat,
+    field::descend,
+    memo::{Digest, Key, Memo},
 };
 
 /// The steepest that the grooves around a solid limb are cut.
@@ -233,6 +237,34 @@ impl Plate {
         self
     }
 
+    /// Puts all that it is into a digest.
+    pub(crate) fn digest(&self, digest: &mut Digest) {
+        // Whoever adds something here has to put it in, too.
+        let Self {
+            name,
+            home,
+            along,
+            outline,
+            sharp,
+            holes,
+            dome,
+            lift,
+            is_rod,
+            thickness,
+            depth,
+            stretches,
+            raw,
+            swell,
+            loose,
+        } = self;
+        digest.put((name, home, sharp, holes, is_rod, stretches));
+        digest.numbers([*along, *dome, *thickness, *depth, *raw, *swell, *loose]);
+        digest.point(*lift).put(outline.len());
+        for corner in outline {
+            digest.point(*corner);
+        }
+    }
+
     /// Where its middle is on the resting skin, with the way its own frame is turned.
     /// All in the frame of its seat.
     pub(crate) fn bed(&self, flesh: &Field, rest: Seat) -> Bed {
@@ -252,8 +284,41 @@ impl Plate {
     }
 
     /// Puts it in the body. `near` are the parts whose flesh carries it. It is shifted
-    /// for good, and then some more while it swings.
+    /// for good, and then some more while it swings. `bedded` stands for itself, the resting
+    /// flesh and which of that is `near`.
     pub(crate) fn placed(
+        &self,
+        bedded: Key,
+        flesh: &Field,
+        near: &[&Part],
+        [rest, posed]: [Seat; 2],
+        bed: Bed,
+        cover: Cover,
+        [shift, swing]: [Shift; 2],
+    ) -> PosedPlate {
+        // The resting flesh and its bed on it are in there already.
+        let mut digest = Digest::new();
+        digest.put(bedded).put(near.len());
+        for part in near {
+            part.posed.digest(&mut digest);
+        }
+        digest.point(posed.at).turn(posed.turn);
+        digest.numbers([cover.fat.0, cover.limb]);
+        for Shift {
+            slide,
+            turn,
+            rise,
+            swell,
+        } in [shift, swing]
+        {
+            digest.point(slide).point(turn).numbers([rise, swell]);
+        }
+        PLACED.get(digest.key(), || {
+            self.placed_anew(flesh, near, [rest, posed], bed, cover, [shift, swing])
+        })
+    }
+
+    fn placed_anew(
         &self,
         flesh: &Field,
         near: &[&Part],
@@ -399,6 +464,9 @@ impl Plate {
             home,
             is_limb: false,
             color: Form::BONE,
+            tip_color: Form::DARK,
+            fade: 0.0,
+            mottle: 0.0,
             shine: 0.0,
             radii: Vec::new(),
             narrow: 1.0,
@@ -575,6 +643,9 @@ fn tilt([a, b, c]: [f32; 3], p: Vec3) -> f32 {
     (a * p.x + b * p.y).hypot(b * p.x + c * p.y)
 }
 
+/// See [`Plate::placed`].
+static PLACED: Memo<PosedPlate, 2048> = Memo::new();
+
 /// What is between a plate and the skin besides what the artist put there.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Cover {
@@ -697,6 +768,9 @@ pub struct PosedPlate {
     /// See [`Form`]. Drawn plates are all of bone.
     pub color: Vec3,
     pub shine: f32,
+    pub tip_color: Vec3,
+    pub fade: f32,
+    pub mottle: f32,
     /// How thick a rod is at each point of its path. Empty if it is as thick everywhere.
     pub radii: Vec<f32>,
     /// How much narrower a rod is than deep.
@@ -753,6 +827,9 @@ impl PosedPlate {
             },
             is_limb: true,
             color: Form::BONE,
+            tip_color: Form::DARK,
+            fade: 0.0,
+            mottle: 0.0,
             shine: 0.0,
             radii,
             narrow: 1.0,
@@ -808,12 +885,36 @@ impl PosedPlate {
         self
     }
 
+    pub(crate) fn shaded(mut self, tip_color: Vec3, fade: f32, mottle: f32) -> Self {
+        (self.tip_color, self.fade, self.mottle) = (tip_color, fade, mottle);
+        self
+    }
+
     /// The light that its color stands for, rather than the numbers that a screen shows.
     pub fn light(&self) -> Vec3 {
-        self.color.map(|shown| match shown {
-            dark if dark <= 0.04045 => dark / 12.92,
-            light => ((light + 0.055) / 1.055).powf(2.4),
-        })
+        light(self.color)
+    }
+
+    /// The same for the color at its tip.
+    pub fn tip_light(&self) -> Vec3 {
+        light(self.tip_color)
+    }
+
+    /// The light of a place on it, which can run into another color toward the tip and have
+    /// blotches. Keep it the same as `plate_light` in `field.wgsl`.
+    pub fn light_at(&self, p: Vec3) -> Vec3 {
+        let q = self.turn.inverse() * (p - self.origin);
+        let [first, .., last] = self.path[..] else {
+            return self.light();
+        };
+        let way = last - first;
+        let along = ((q - first).dot(way) / way.length_squared().max(1e-12)).clamp(0.0, 1.0);
+        let along = along * along * (3.0 - 2.0 * along);
+        let plain = self.light().lerp(self.tip_light(), self.fade * along);
+        // Blotches of two sizes, as wide as the limb is thick and a third of it.
+        let q = q / self.thickness.max(1e-6);
+        let spots = 0.65 * blotch(1.7 * q) + 0.35 * blotch(5.3 * q);
+        plain * (1.0 + self.mottle * 1.6 * (spots - 0.5))
     }
 
     /// How thick a rod is at each point of its path.
@@ -915,6 +1016,9 @@ impl PosedPlate {
             && self.height == other.height
             && self.color == other.color
             && self.shine == other.shine
+            && self.tip_color == other.tip_color
+            && self.fade == other.fade
+            && self.mottle == other.mottle
             && self.radii == other.radii
             && self.narrow == other.narrow
             && self.hollow == other.hollow
@@ -1100,4 +1204,34 @@ impl PosedPlate {
 fn tatter(q: Vec3) -> f32 {
     0.6 * (0.5 * q.x + 1.7 * (0.34 * q.y + 1.1).sin() + 0.2 * q.z).sin()
         + 0.4 * (1.05 * q.y + 1.9 * (0.55 * q.x + 0.25 * q.z).sin()).sin()
+}
+
+/// The light that a color on a screen gives off.
+fn light(shown: Vec3) -> Vec3 {
+    shown.map(|shown| match shown {
+        dark if dark <= 0.04045 => dark / 12.92,
+        light => ((light + 0.055) / 1.055).powf(2.4),
+    })
+}
+
+/// Smooth random numbers from 0 to 1, one for each unit cube and mixed in between.
+fn blotch(p: Vec3) -> f32 {
+    let cell = p.floor();
+    let t = p - cell;
+    let t = t * t * (Vec3::splat(3.0) - 2.0 * t);
+    let cell = cell.as_ivec3();
+    let corner = |x, y, z| speck(cell + IVec3::new(x, y, z));
+    let row = |y, z| corner(0, y, z) + (corner(1, y, z) - corner(0, y, z)) * t.x;
+    let side = |z| row(0, z) + (row(1, z) - row(0, z)) * t.y;
+    side(0) + (side(1) - side(0)) * t.z
+}
+
+/// A random number from 0 to 1 that always is the same for the same cube.
+fn speck(cell: IVec3) -> f32 {
+    let [x, y, z] = cell.to_array().map(|n| n as u32);
+    let mut n =
+        x.wrapping_mul(0x8da6_b343) ^ y.wrapping_mul(0xd816_3841) ^ z.wrapping_mul(0xcb1a_b31f);
+    n = (n ^ (n >> 15)).wrapping_mul(0x2c1b_3c6d);
+    n = (n ^ (n >> 12)).wrapping_mul(0x297a_2d39);
+    ((n ^ (n >> 15)) & 0xffff) as f32 / 65535.0
 }

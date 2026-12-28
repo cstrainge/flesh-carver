@@ -338,7 +338,9 @@ pub(crate) struct PlateShape {
     collar: f32,
     ridge: f32,
     rings: f32,
-    pad: u32,
+    fade: f32,
+    tip_color: [f32; 3],
+    mottle: f32,
 }
 
 impl PlateShape {
@@ -411,7 +413,9 @@ pub(crate) fn plate_shapes(field: &Field) -> (Vec<PlateShape>, Vec<[f32; 4]>) {
             collar: plate.collar,
             ridge: plate.ridge,
             rings: plate.rings,
-            pad: 0,
+            fade: plate.fade,
+            tip_color: plate.tip_light().into(),
+            mottle: plate.mottle,
         });
         let start = corners.len();
         let points = plate.path.iter();

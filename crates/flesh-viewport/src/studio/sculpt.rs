@@ -20,17 +20,18 @@ pub(super) const WOUND: f32 = 5.0;
 pub struct Brushes {
     pub picked: Brush,
     /// Relative to the size of the whole creature.
-    widths: [f32; 8],
-    strengths: [f32; 8],
+    widths: [f32; 9],
+    strengths: [f32; 9],
 }
 
 impl Brushes {
-    pub const ALL: [Brush; 7] = [
+    pub const ALL: [Brush; 8] = [
         Brush::Clay,
         Brush::Inflate,
         Brush::Crease,
         Brush::Smooth,
         Brush::Move,
+        Brush::Bone,
         Brush::Folds,
         Brush::Edge,
     ];
@@ -78,8 +79,8 @@ impl Default for Brushes {
         Self {
             picked: Brush::Clay,
             // Clay has to show at the first stroke.
-            widths: [0.07, 0.03, 0.06, 0.08, 0.07, 0.05, 0.12, 0.05],
-            strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.0],
+            widths: [0.07, 0.03, 0.06, 0.08, 0.07, 0.05, 0.12, 0.08, 0.05],
+            strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 1.0],
         }
     }
 }
@@ -235,7 +236,9 @@ impl Studio {
         let brush = blank.brush().map(|(brush, _)| brush);
         let is_hard = self.flesh.is_hard_at(hit);
         // An eye or a tooth, or a plate that is too hard to fold and gets gouges for scars.
-        if is_hard && (plate.is_none() || matches!(brush, Some(Brush::Folds | Brush::Scar))) {
+        if is_hard
+            && (plate.is_none() || matches!(brush, Some(Brush::Folds | Brush::Bone | Brush::Scar)))
+        {
             return false;
         }
         let twin = plate.as_deref().filter(|_| self.mirror);
@@ -567,10 +570,13 @@ impl Studio {
     pub(super) fn wear_clay(&mut self) {
         self.surveys.is_clay_ready = false;
         if self.sculpting.is_none() {
-            if !self.clay.holds(&self.strokes) {
+            let is_creased = self.clay.is_creased_like(&self.flesh);
+            if !self.clay.holds(&self.strokes) || !is_creased {
                 let rest = self.armature.compile().expect("the armature is valid");
                 let behind = self.clay.is_behind(&rest, &self.strokes);
-                if !self.in_background || behind.is_some_and(|behind| behind <= AT_ONCE) {
+                // Creases take long enough to hold up a slider.
+                let is_quick = is_creased && behind.is_some_and(|behind| behind <= AT_ONCE);
+                if !self.in_background || is_quick {
                     self.shape_clay(None, &None, &None, |clay, strokes| {
                         clay.follow(&rest, strokes)
                     });
@@ -639,7 +645,7 @@ impl Studio {
             // The rest goes on from there.
             return has_come;
         }
-        let is_wanted = self.strokes.iter().any(|stroke| self.clay.is_under(stroke));
+        let is_wanted = self.clay.is_wanted(&rest, &self.strokes) || !self.clay.is_bare();
         let behind = self.clay.is_behind(&rest, &self.strokes);
         if !is_wanted || behind == Some(0) {
             self.remake = None;
@@ -676,14 +682,16 @@ impl Studio {
 
     /// Whether a change to an old stroke is on its way and does not show yet.
     pub fn is_catching_up(&self) -> bool {
-        self.remake.is_some() && !self.clay.holds(&self.strokes)
+        let is_current =
+            || self.clay.holds(&self.strokes) && self.clay.is_creased_like(&self.flesh);
+        self.remake.is_some() && !is_current()
     }
 
     /// Waits until all sculpting is up to date.
     pub fn finish_clay(&mut self) {
         self.remake = None;
         let rest = self.armature.compile().expect("the armature is valid");
-        if self.clay.is_bare() && self.strokes.iter().any(|stroke| self.clay.is_under(stroke)) {
+        if self.clay.is_bare() && self.clay.is_wanted(&rest, &self.strokes) {
             let shelf = self.shelf();
             let kept = shelf.and_then(|shelf| shelf.take(&rest, &self.strokes));
             if kept.is_some_and(|clay| self.put_on(clay)) {
@@ -705,7 +713,7 @@ impl Studio {
     pub(super) fn shelve_clay(&mut self) {
         // What is still under way is out of date.
         self.shelving = None;
-        let is_sculpted = self.strokes.iter().any(|stroke| self.clay.is_under(stroke));
+        let is_sculpted = self.clay.is_wanted(&self.flesh, &self.strokes);
         let Some(shelf) = self.shelf().filter(|_| is_sculpted) else {
             return;
         };

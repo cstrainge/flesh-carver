@@ -245,3 +245,45 @@ fn rings_cut_into_a_horn_but_never_overstate_how_near_it_is() {
         assert!(change < a.slope * 1.01, "{change} at {p}, told {}", a.slope);
     }
 }
+
+#[test]
+fn the_color_runs_into_a_second_one_and_can_have_blotches() {
+    let light = |fade: f32, mottle: f32| {
+        let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.1, 0.0));
+        let root = Joint::new(0.1 * Vec3::Y, 0.05, 0.0);
+        let last = body.sprout(Armature::ROOT, None, "horn", root);
+        let form = Form {
+            color: Vec3::splat(0.8),
+            tip_color: Vec3::splat(0.2),
+            fade,
+            mottle,
+            ..Form::default()
+        };
+        body.set_solid(last, 1.0, form);
+        let solid = Bone {
+            solid: 1.0,
+            ..Bone::default()
+        };
+        body.grow(
+            last,
+            "horn_tip",
+            Joint::new(1.1 * Vec3::Y, 0.05, 0.0),
+            solid,
+        );
+        let field = body.compile().unwrap();
+        let horn = field.plates().iter().find(|plate| plate.is_limb).unwrap();
+        (1..=11)
+            .map(|i| horn.light_at(0.1 * i as f32 * Vec3::Y).x)
+            .collect::<Vec<_>>()
+    };
+    let flat = light(0.0, 0.0);
+    assert!(flat.iter().all(|one| *one == flat[0]));
+    let fading = light(1.0, 0.0);
+    assert!(fading.windows(2).all(|two| two[1] <= two[0]));
+    assert!((fading[10] - 0.0331).abs() < 1e-3, "{}", fading[10]);
+    let mottled = light(0.0, 1.0);
+    let [low, high] =
+        [f32::min, f32::max].map(|pick| mottled.iter().copied().reduce(pick).unwrap());
+    assert!(high > 1.1 * low, "{low} to {high}");
+    assert!(low > 0.1 * flat[0] && high < 1.9 * flat[0]);
+}

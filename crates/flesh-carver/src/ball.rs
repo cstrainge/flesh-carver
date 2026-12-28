@@ -3,10 +3,10 @@
 //! from there.
 
 use egui::{
-    Align2, Area, Color32, Context, CursorIcon, FontId, Id, Painter, Pos2, Rect, Sense, Shape,
-    Stroke, Ui, Vec2, pos2, vec2,
+    Align2, Area, Color32, Context, CursorIcon, FontId, Id, Painter, Pos2, Rect, Sense, Stroke, Ui,
+    Vec2, pos2, vec2,
 };
-use flesh_viewport::{Axis, Face, OrbitCamera, bearing};
+use flesh_viewport::{Axis, Face, OrbitCamera, bearing, desk::Spin};
 
 use crate::ui::{Action, BONE, DIM, Desk, OXBLOOD, PANEL};
 
@@ -24,21 +24,6 @@ const RIM_REACH: [f32; 2] = [43.0, 58.0];
 const HIDDEN: f32 = -0.35;
 /// The ball turns once for this many points.
 const PACE: f32 = 1.0 / 55.0;
-
-/// What the ball asks for. A drag tells how far it went in all.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Spin {
-    Start(Axis, f32),
-    By([f32; 2]),
-    End,
-}
-
-/// A turn that is going on, drawn over the creature in pixels of the window.
-pub struct Spindle {
-    pub around: [f32; 2],
-    /// The ends of the axes it turns around.
-    pub axes: Vec<[[f32; 2]; 2]>,
-}
 
 /// A part of the ball.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -209,28 +194,9 @@ fn paint(painter: &Painter, rect: Rect, desk: &Desk<'_>, hot: Option<Part>) {
     painter.galley(at - 0.5 * words.size(), words, BONE);
 }
 
-/// While the view turns: what it turns around, standing in the scene.
-pub fn spindle(ui: &Ui, desk: &Desk<'_>) {
-    let Some(spindle) = &desk.spindle else {
-        return;
-    };
-    let scale = ui.ctx().pixels_per_point();
-    let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
-    let painter = ui.painter();
-    for axis in &spindle.axes {
-        let line = axis.map(place);
-        for (width, color) in [(5.0, PANEL.gamma_multiply(0.5)), (2.2, Color32::WHITE)] {
-            let stroke = Stroke::new(width, color);
-            painter.extend(Shape::dashed_line(&line, stroke, 7.0, 7.0));
-        }
-    }
-    let edge = Stroke::new(1.5, PANEL);
-    painter.circle(place(spindle.around), 5.0, Color32::WHITE, edge);
-}
-
 #[cfg(test)]
 mod tests {
-    use glam::Vec3;
+    use flesh_kernel::Vec3;
 
     use super::*;
 

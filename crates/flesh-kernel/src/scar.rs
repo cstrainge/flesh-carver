@@ -504,7 +504,7 @@ fn turn_of(flesh: &Field, anchors: &[Anchor]) -> Option<Quat> {
         let turned = turn(&part.posed) * turn(&part.rest).inverse() * rest;
         // Both signs are the same turn.
         let sign = if sum.dot(turned) < 0.0 { -1.0 } else { 1.0 };
-        sum = sum + turned * (sign * weight);
+        sum += turned * (sign * weight);
     }
     let long = sum.length();
     (own.is_some() && long > 1e-6).then(|| sum / long)

@@ -11,7 +11,7 @@ use objc2_app_kit::{NSApplication, NSImage};
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSData};
 use winit::event_loop::EventLoopProxy;
 
-use crate::app::Picked;
+use flesh_viewport::app::Picked;
 
 /// `kCoreEventClass` and `kAEQuitApplication`.
 const QUIT: [u32; 2] = [u32::from_be_bytes(*b"aevt"), u32::from_be_bytes(*b"quit")];
