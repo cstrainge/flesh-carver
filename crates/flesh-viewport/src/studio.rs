@@ -55,6 +55,8 @@ mod rows;
 mod sculpt;
 mod select;
 mod sliders;
+mod solid;
+mod solid_gizmo;
 mod solids;
 mod straps;
 mod strings;
@@ -93,6 +95,7 @@ use select::SelectGrab;
 pub use select::{CornerDot, Gizmo, Grip};
 pub use sliders::OwnSlider;
 use sliders::{Mark, Whole};
+use solid::Solid;
 use straps::StrapGrab;
 pub use straps::{Knot, Strung};
 use strings::StringGrab;
@@ -270,6 +273,7 @@ pub struct Studio {
     shells: Vec<Arc<Clay>>,
     brushes: Brushes,
     masks: Masks,
+    solid: Solid,
     hair: Hair,
     sculpting: Option<Sculpting>,
     /// The stroke that was picked to be changed.
@@ -347,6 +351,8 @@ pub struct Studio {
     joint_grab: Option<JointGrab>,
     limb_grab: Option<LimbGrab>,
     limb_grip: Option<Grip>,
+    solid_grab: Option<solid_gizmo::SolidGrab>,
+    open_solid: solid_gizmo::OpenSolid,
     /// Where the selected limb comes out of the body, until something moves.
     limb_root: RefCell<Option<LimbRoot>>,
     limb_measure: RefCell<Option<Measure>>,
@@ -431,6 +437,7 @@ impl Studio {
             shells: Vec::new(),
             brushes: Brushes::default(),
             masks: Masks::default(),
+            solid: Solid::default(),
             hair: Hair::default(),
             sculpting: None,
             picked_stroke: None,
@@ -479,6 +486,8 @@ impl Studio {
             joint_grab: None,
             limb_grab: None,
             limb_grip: None,
+            solid_grab: None,
+            open_solid: None,
             limb_root: RefCell::default(),
             limb_measure: RefCell::default(),
             limb_length: 0.0,
@@ -604,6 +613,7 @@ impl Studio {
     pub fn resting_flesh(&self) -> Field {
         let mut flesh = self.armature.compile().expect("the armature is valid");
         let pelt = self.right_pelt(&flesh);
+        flesh.set_stiff(self.stiff());
         flesh.set_clay(Some(self.clay.clone()));
         flesh.set_shells(&self.shells);
         flesh.set_hide(pelt.as_deref());
@@ -766,6 +776,7 @@ impl Studio {
             .iter()
             .enumerate()
             .filter(|(_, handle)| (handle.position - eye).dot(forward) > 0.0)
+            .filter(|(i, _)| !self.is_tucked(*i))
             .map(|(i, handle)| {
                 let [x, y] = camera.locate(handle.position);
                 (i, (x - at[0]).hypot(y - at[1]))

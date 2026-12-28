@@ -5,7 +5,7 @@ use std::sync::Arc;
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Expression, Eye, Field, Form,
     Grain, Head, HeadMap, Hide, Hook, Joint, Mask, Miter, Mouth, Part, Pelt, Plate, Pose, Quat,
-    Scar, ScarRelief, Shaped, Skin, Strap, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web,
+    Scar, ScarRelief, Shaped, Skin, Stiff, Strap, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
     Change, ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap,
@@ -588,6 +588,34 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
     Arc::new(clay)
 }
 
+/// The same body in another pose with clay, some patches of which keep their shape.
+fn solid_clay(rest: &Field, posed: &Field) -> Field {
+    let clay = sculpted(rest);
+    let mut dabs = Vec::new();
+    for i in 0..60 {
+        let from = Vec3::new(
+            -0.3 + 0.06 * (i % 10) as f32,
+            0.25 - 0.06 * (i / 10) as f32,
+            1.0,
+        );
+        if let Some(p) = rest.raycast(from, -Vec3::Z) {
+            let mut dab = Scar::painting("solid".into(), 0.028, 1.0);
+            dab.extend(clay.bind(p));
+            dab.extend(clay.bind(p + Vec3::X * 0.004));
+            dabs.push(vec![dab]);
+        }
+    }
+    let mask = Mask::over(&clay, None, &"solid".into(), &dabs).unwrap();
+    let stiff = Stiff::new(&mask, clay.high()).unwrap();
+    assert!(stiff.patches().len() > 5, "{}", stiff.patches().len());
+    let mut field = posed.clone();
+    field.set_stiff(Some(Arc::new(stiff)));
+    field.set_clay(Some(clay));
+    let coat = field.coat().unwrap();
+    assert!(coat.stiff().is_some() && coat.stiff_near().iter().any(|near| near.len() > 1));
+    field
+}
+
 /// Paint is looked up in the same place on both sides: on the skin and on plates, next to
 /// clay, at rest and bent.
 #[test]
@@ -625,7 +653,8 @@ fn the_shader_finds_the_same_paint() {
     let mut pose = Pose::default();
     pose.bend(armature.find("elbow").unwrap(), Quat::from_rotation_z(0.7));
     let bent = armature.compile_posed(&pose).unwrap();
-    for field in [&flesh, &bent] {
+    let stiff = solid_clay(&rest, &bent);
+    for field in [&flesh, &bent, &stiff] {
         let posed = mask.on(field);
         let mut points = Vec::new();
         for i in 0..160 * 160 {
@@ -823,6 +852,7 @@ fn shader_and_kernel_agree() {
         (hard, smooth()),
         (both, smooth()),
         (carved_shut, smooth()),
+        (solid_clay(&arm, &folded), smooth()),
         (plated.clone(), smooth()),
         (plated, gouged),
         (arm.clone(), smooth()),
@@ -957,8 +987,12 @@ fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
         let is_carried = field.coat().is_some() && !field.heads().is_empty();
         let slack = if is_carried { 2e-4 } else { 1e-4 };
         // Off the skin, looking for the place under clay rounds a little differently too.
-        let has_coat = field.coat().is_some();
-        let slack = slack + if has_coat { 0.01 * kernel.abs() } else { 0.0 };
+        // Next to solid clay places go by faster there, and so does what is rounded.
+        let coat = field.coat().map_or(0.0, |coat| match coat.stiff() {
+            Some(_) => coat.stretch() / 1.3,
+            None => 1.0,
+        });
+        let slack = slack + 0.01 * coat * kernel.abs();
         // Deep in a cheek, looking for where the skin was with the jaw shut does so as well.
         let is_deep = kernel < -0.01 && field.heads().iter().any(|head| head.mouth.is_some());
         let slack = slack + if is_deep { 0.05 * kernel.abs() } else { 0.0 };
@@ -968,8 +1002,21 @@ fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
         // Away from a mouth the shader leaves the teeth out, and takes shorter steps.
         let has_teeth = field.heads().iter().any(|head| !head.teeth.is_empty());
         let is_left_out = has_teeth && kernel > 0.002 && shader > kernel;
+        // Deep inside of what bends around solid clay, two places on the mold can be as
+        // close, and rounding picks one of them.
+        let is_torn = || {
+            let is_solid = field.coat().is_some_and(|coat| coat.stiff().is_some());
+            let ways = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| [way, -way]);
+            let near = ways.as_flattened().iter().map(|way| {
+                let p = Vec3::new(point[0], point[1], point[2]) + 1e-3 * way;
+                field.distance(p).value
+            });
+            let (low, high) =
+                near.fold((kernel, kernel), |(low, high), d| (low.min(d), high.max(d)));
+            is_solid && kernel < -0.005 && (low - slack..high + slack).contains(&shader)
+        };
         assert!(
-            is_left_out || (kernel - shader).abs() < slack,
+            is_left_out || (kernel - shader).abs() < slack || is_torn(),
             "at {point:?} the kernel says {kernel} and the shader says {shader}"
         );
     }

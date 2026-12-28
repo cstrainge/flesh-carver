@@ -3,7 +3,7 @@
 use crate::{
     Tool,
     desk::{Action, Desk},
-    settings::{Group, Own, Press, Setting, Slide},
+    settings::{About, Group, Own, Press, Setting, Slide},
 };
 
 /// What the panel shows for the expression that is being made.
@@ -26,6 +26,7 @@ pub fn shaping(desk: &Desk<'_>) -> Option<Group> {
     };
     Some(Group {
         title: label(shaped),
+        about: About::Creature,
         settings: vec![
             Setting::Own(Own::ExpressionName),
             Setting::Buttons(vec![done, cancel]),
@@ -80,6 +81,7 @@ pub fn group(desk: &Desk<'_>) -> Option<Group> {
     });
     Some(Group {
         title: "Expressions".to_owned(),
+        about: About::Creature,
         settings: slides.chain([Setting::Own(Own::NewExpression)]).collect(),
     })
 }

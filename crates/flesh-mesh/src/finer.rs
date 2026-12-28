@@ -1,5 +1,4 @@
-use std::collections::HashMap;
-
+use crate::maps::HashMap;
 use flesh_kernel::Vec3;
 use rayon::prelude::*;
 
@@ -127,8 +126,8 @@ impl Mesh {
     /// Cuts every side in three at the ends that are marked, and quads to fit.
     fn cut_around(&mut self, is_fine: &[bool], sheets: &Sheets) -> Vec<usize> {
         let mut from = Vec::new();
-        let mut sides: HashMap<Side, u32> = HashMap::new();
-        let mut insides: HashMap<Inside, u32> = HashMap::new();
+        let mut sides: HashMap<Side, u32> = HashMap::default();
+        let mut insides: HashMap<Inside, u32> = HashMap::default();
         let old = std::mem::take(&mut self.quads);
         for (which, quad) in old.iter().enumerate() {
             // Those of the quad before are all there.

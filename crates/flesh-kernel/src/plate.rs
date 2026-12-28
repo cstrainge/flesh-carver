@@ -39,7 +39,7 @@ const TATTER: f32 = 0.6;
 /// The most that [`tatter`] changes per unit travelled.
 const TATTER_SLOPE: f32 = 1.12;
 /// Points on the curve from one corner to the next.
-const ROUNDING: usize = 4;
+pub(crate) const ROUNDING: usize = 4;
 /// The steepest that a plate gets where it curves around a limb.
 const STEEPEST: f32 = 1.4;
 /// How steep the fullest dome is at its edge.
@@ -48,6 +48,11 @@ const BULGE: f32 = 1.2;
 const HIGHEST_LIFT: f32 = 1.0;
 /// How high the highest arch of a rod is, compared with its length.
 const ARCH: f32 = 0.35;
+
+/// How often the nearest place on the curve of a solid limb is brought closer.
+const LIMB_STEPS: usize = 5;
+/// How far the straight pieces between its points can be from the curve, for how thick it is.
+const STRAIGHT: f32 = 0.1;
 
 /// A hard piece in a creature's body: a plate of bone or a rod.
 ///
@@ -923,9 +928,9 @@ impl PosedPlate {
     }
 
     /// A point on the curve through the points of a solid limb, in its own frame, with how
-    /// thick it is there and which way it goes: `t` of the way along the piece after a
-    /// point of the path.
-    fn curve(&self, piece: usize, t: f32) -> (Vec4, Vec4) {
+    /// thick it is there, which way it goes and how it bends: `t` of the way along the piece
+    /// after a point of the path.
+    fn curve(&self, piece: usize, t: f32) -> (Vec4, Vec4, Vec4) {
         let last = self.path.len() - 1;
         let at = |i: usize| self.path[i].extend(self.radius_at(i));
         let slope = |i: usize| {
@@ -939,7 +944,8 @@ impl PosedPlate {
                 - to * (t * t * s);
         let way =
             (b - a) * (6.0 * t * s) + from * (s * (1.0 - 3.0 * t)) + to * (t * (3.0 * t - 2.0));
-        (spot, way)
+        let bend = (b - a) * (6.0 - 12.0 * t) + from * (6.0 * t - 4.0) + to * (6.0 * t - 2.0);
+        (spot, way, bend)
     }
 
     /// The point of the surface of a solid limb that is `along` it, from 0 to 1, on the
@@ -949,7 +955,7 @@ impl PosedPlate {
         let last = self.path.len() - 1;
         let at = along.clamp(0.0, 1.0) * last as f32;
         let piece = (at as usize).min(last - 1);
-        let (spot, way) = self.curve(piece, at - piece as f32);
+        let (spot, way, _) = self.curve(piece, at - piece as f32);
         let way = way.truncate().normalize_or(Vec3::Y);
         let side = way.cross(Vec3::Z).normalize_or(Vec3::X);
         let front = side.cross(way);
@@ -961,22 +967,25 @@ impl PosedPlate {
     /// Distance to a solid limb, whose path is a curve through its points. The straight
     /// `piece` from one point to the next is closest, `t` of the way along.
     fn off_limb(&self, q: Vec3, mut piece: usize, mut t: f32) -> f32 {
-        let mut least = f32::INFINITY;
+        let mut last = f32::INFINITY;
         // Each step goes to where the limb is closest, counting how fast it gets thinner. If
-        // that is not where every step ends up, the light shows a ring at each point.
-        for _ in 0..5 {
+        // that is not where every step ends up, the light shows a ring at each point. Only
+        // the last one counts, because where the first ones are jumps from place to place.
+        for _ in 0..LIMB_STEPS {
             let from = t.clamp(0.0, 1.0);
-            let (spot, way) = self.curve(piece, from);
+            let (spot, way, bend) = self.curve(piece, from);
             let away = q - spot.truncate();
             let plain = self.off_rod(away, spot.w);
             // It fades out, or the skin around the root would show the grooves too.
             let near = 1.0 - (plain / (GROOVE_FADE * spot.w)).clamp(0.0, 1.0);
-            least = least.min(plain + spot.w * self.groove(piece, from) * near);
+            last = plain + spot.w * self.groove(piece, from) * near;
             let deep = if away.z < 0.0 { self.hollow } else { 1.0 };
             let squash = Vec3::new(self.narrow, 1.0, deep);
             let (round, pace) = (away * squash, way.truncate() * squash);
-            t = from
-                + (round.dot(pace) + round.length() * way.w) / pace.length_squared().max(1e-12);
+            // Outside of a tight bend a longer step would end up far past the place.
+            let slow = (-round.dot(bend.truncate() * squash)).max(0.0);
+            let pull = round.dot(pace) + round.length() * way.w;
+            t = from + pull / (pace.length_squared() + slow).max(1e-12);
             if t > 1.0 && piece + 2 < self.path.len() {
                 piece += 1;
                 t = (t - 1.0).min(1.0);
@@ -987,7 +996,7 @@ impl PosedPlate {
                 break;
             }
         }
-        least
+        last
     }
 
     /// Distance to a rod that is `radius` thick, from a point that is `away` from the
@@ -1082,8 +1091,11 @@ impl PosedPlate {
             }
         }
         if self.is_limb {
-            let (_, piece, t) = least;
-            return self.off_limb(q, piece, t);
+            let (straight, piece, t) = least;
+            // The nearest place of a wide one is not always where its distance is least. Far
+            // away the straight pieces tell that well enough.
+            let straight = straight + STRAIGHT * self.thickness;
+            return self.off_limb(q, piece, t).min(straight);
         }
         if self.is_rod {
             return least.0;

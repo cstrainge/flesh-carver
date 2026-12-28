@@ -1,5 +1,4 @@
-use std::collections::{HashMap, HashSet};
-
+use crate::maps::{HashMap, HashSet};
 use flesh_kernel::Vec3;
 use rayon::prelude::*;
 
@@ -65,7 +64,7 @@ impl Dense {
             }
         }
 
-        let mut ids = HashMap::new();
+        let mut ids = HashMap::default();
         let mut points = Vec::new();
         let faces = found.iter().map(|corners| {
             corners.map(|(edge, p)| {
@@ -97,7 +96,7 @@ impl Dense {
     }
 
     fn from_faces(points: Vec<Vec3>, faces: Vec<[u32; 3]>, twin: Vec<u32>) -> Self {
-        let mut left = HashMap::with_capacity(faces.len() * 3);
+        let mut left = HashMap::with_capacity_and_hasher(faces.len() * 3, Default::default());
         for (i, [a, b, c]) in faces.iter().enumerate() {
             for edge in [(*a, *b), (*b, *c), (*c, *a)] {
                 left.insert(edge, i as u32);
@@ -163,7 +162,7 @@ impl Grid {
             low,
             cell,
             cells: Vec::new(),
-            values: HashMap::new(),
+            values: HashMap::default(),
         };
         let mut open: Vec<[i32; 3]> = Vec::new();
         let far = (2.0 * surface.bounds().1 / cell) as i32 + 4;
@@ -185,7 +184,7 @@ impl Grid {
                 break;
             }
         }
-        let mut seen: HashSet<[i32; 3]> = HashSet::new();
+        let mut seen: HashSet<[i32; 3]> = HashSet::default();
         open.retain(|cube| seen.insert(*cube));
         while !open.is_empty() {
             let mut new: Vec<[i32; 3]> = open.iter().flat_map(|cube| corners(*cube)).collect();

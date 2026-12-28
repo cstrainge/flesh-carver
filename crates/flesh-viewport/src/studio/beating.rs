@@ -23,7 +23,7 @@ const PREPARED: usize = 3;
 const EDITS: usize = 14;
 
 /// Numbers that look random, and are the same every time.
-struct Dice(u64);
+pub(super) struct Dice(pub(super) u64);
 
 impl Dice {
     fn roll(&mut self) -> u64 {
@@ -38,11 +38,11 @@ impl Dice {
         (self.roll() % count.max(1) as u64) as usize
     }
 
-    fn between(&mut self, from: f32, to: f32) -> f32 {
+    pub(super) fn between(&mut self, from: f32, to: f32) -> f32 {
         from + (to - from) * (self.roll() % 10_001) as f32 / 10_000.0
     }
 
-    fn pick<T: Clone>(&mut self, of: &[T]) -> Option<T> {
+    pub(super) fn pick<T: Clone>(&mut self, of: &[T]) -> Option<T> {
         (!of.is_empty()).then(|| of[self.below(of.len())].clone())
     }
 }
@@ -58,6 +58,7 @@ enum Edit {
     Tie,
     SlideLimb,
     WholeLimb,
+    Harden,
     AddJoint,
     Dissolve,
     Split,
@@ -105,7 +106,7 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 44] = [
+const ALL: [Edit; 45] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
@@ -115,6 +116,7 @@ const ALL: [Edit; 44] = [
     Edit::Tie,
     Edit::SlideLimb,
     Edit::WholeLimb,
+    Edit::Harden,
     Edit::AddJoint,
     Edit::Dissolve,
     Edit::Split,
@@ -362,6 +364,16 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
             return format!("{name} to {position}");
         }
+        Edit::Harden => {
+            studio.set_solid_dial(handle, 0, dice.between(0.0, 1.0));
+            studio.drop_joint();
+            let index = dice.below(studio.solid_dials(handle).len());
+            if let Some(dial) = studio.solid_dials(handle).get(index) {
+                let [low, high] = dial.range;
+                studio.set_solid_dial(handle, index, dice.between(low, high));
+                studio.drop_joint();
+            }
+        }
         Edit::AddJoint => {
             studio.split(handle);
         }
@@ -380,6 +392,9 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 Grip::Turn,
                 Grip::Aim,
                 Grip::Size,
+                // Only what is solid has these.
+                Grip::Thick,
+                Grip::Hook,
             ];
             let grip = dice.pick(&grips).unwrap();
             if dice.between(0.0, 1.0) < 0.3 {
@@ -1059,7 +1074,8 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
     let locks = studio.strokes.iter().flatten();
     let locks = locks.filter(|scar| scar.hair().is_some());
     let is_swallowed = locks.map(|lock| {
-        let root = lock.places(&studio.flesh)[0];
+        // One of a limb that was cut off has no places left.
+        let root = lock.places(&studio.flesh).first().copied().flatten();
         root.is_none_or(|root| studio.flesh.distance(root).value < -0.02)
     });
     for ((a, b), is_swallowed) in there.iter().zip(here).zip(is_swallowed) {

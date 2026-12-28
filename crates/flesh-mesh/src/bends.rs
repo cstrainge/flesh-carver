@@ -22,6 +22,10 @@ const SEEN: f32 = 0.04;
 /// Where the lightest version changes less than this, the others are left alone, relative to
 /// the same.
 const SLIGHT: f32 = 5e-3;
+/// Skin that the bend leaves alone is this far from where it was at most, relative to the
+/// same, or in the units of the creature where a limb is so thin that this is no longer sure.
+const SAME: f32 = 1e-3;
+const UNSURE: f32 = 3e-5;
 /// How far a point may go to find the bent skin, relative to the thickness of the limb.
 const FAR: f32 = 0.9;
 /// Rounds of filling in what is hidden in the crease from the skin around it.
@@ -98,17 +102,23 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
         original,
         is_whole,
     } = *of;
+    let posed = |pose: &Pose| {
+        let mut posed = cover.compile_posed(&armature.settled(pose)).ok()?;
+        // Sculpting goes along.
+        posed.set_stiff(rest.stiff().cloned());
+        posed.set_clay(rest.coat().map(|coat| coat.clay().clone()));
+        Some(posed)
+    };
     let (first, first_joints) = match original {
         Some(original) => (original.armature, &*original.joints),
         None => (armature, joints),
     };
-    let posed = |pose: &Pose| cover.compile_posed(&armature.settled(pose)).ok();
     let skin = pieces.iter().filter(|piece| piece.kind == Kind::Skin);
     let skin = skin.flat_map(|piece| &piece.versions);
     let still = Surface::skin(rest);
     let near = skin.map(|shape| {
         let points = shape.mesh.points.par_iter();
-        let off = points.map(|p| still.distance(*p).abs());
+        let off = points.map(|p| still.distance(*p));
         (shape.mesh.neighbors(), off.collect())
     });
     let near: Vec<(Vec<Vec<u32>>, Vec<f32>)> = near.collect();
@@ -504,7 +514,7 @@ impl Bent<'_> {
     }
 
     /// What the points that are open do, and which ones differ from what the skeleton does
-    /// alone. `off` is how far each of them is from the resting skin.
+    /// alone. `off` is how far each of them is outside of the resting skin.
     fn moves(
         &self,
         shape: &Shape,
@@ -525,10 +535,18 @@ impl Bent<'_> {
                 if !is_open[i] {
                     return Some(0.0);
                 }
+                let there = bent(i);
+                // Next to a toe, no quad of the body is exactly where the skin is. What
+                // counts is whether the bend changes that.
+                let is_stiff = shares[i] < 1e-3 || shares[i] > 1.0 - 1e-3;
+                let same = UNSURE.max(SAME * self.thick);
+                if is_stiff && (self.posed.distance(there) - off[i]).abs() < same {
+                    return Some(0.0);
+                }
                 // Lips that touch have no skin of their own there.
-                let is_plain = off[i] < 0.02 * self.thick;
-                let height = self.height(bent(i), turn(i) * shape.normals[i]);
-                height.filter(|_| is_plain)
+                let is_plain = off[i].abs() < 0.02 * self.thick;
+                let height = self.height(there, turn(i) * shape.normals[i]);
+                height.filter(|_| is_plain).map(|height| height + off[i])
             })
             .collect();
         let mut heights: Vec<f32> = found.iter().map(|h| h.unwrap_or(0.0)).collect();
@@ -549,24 +567,38 @@ impl Bent<'_> {
                 heights[i] = height;
             }
         }
+        let coat = self.fields[1].coat();
+        let held = |i: usize| coat.and_then(|coat| coat.held(points[i]));
+        let held: Vec<_> = (0..points.len()).into_par_iter().map(held).collect();
+        // Solid clay goes along as a whole.
+        let hold = |i: usize, there: Vec3| match held[i] {
+            Some((place, _, share)) => there.lerp(place, share),
+            None => there,
+        };
+        let out = |i: usize| turn(i) * shape.normals[i] * heights[i];
+        let goes = |i: usize| hold(i, bent(i) + out(i));
         let moves = (0..points.len()).into_par_iter().filter_map(|i| {
-            if heights[i].abs() < 2e-3 * self.thick {
+            let there = goes(i);
+            if there.distance(bent(i)) < 2e-3 * self.thick {
                 return None;
             }
             // The skeleton will turn it, so that is taken back first.
-            let away = turn(i) * shape.normals[i] * heights[i];
-            let way = self.linear(shares[i]).inverse() * away;
-            let there = bent(i) + away;
+            let way = self.linear(shares[i]).inverse() * (there - bent(i));
             let normal = match found[i] {
                 Some(_) => self.posed.gradient(there).normalize_or(Vec3::Y),
                 None => turn(i) * shape.normals[i],
             };
+            let normal = match held[i] {
+                Some((_, turned, share)) => normal.lerp(turned * shape.normals[i], share),
+                None => normal,
+            };
+            let normal = normal.normalize_or(Vec3::Y);
             let normal = turn(i).inverse() * normal - shape.normals[i];
             Some((i as u32, way, normal))
         });
         let changed = (0..points.len()).map(|i| {
             let is_bent = shares[i] > 1e-3 && shares[i] < 1.0 - 1e-3;
-            is_bent || is_hidden(i) || heights[i].abs() > SLIGHT * self.thick
+            is_bent || is_hidden(i) || goes(i).distance(bent(i)) > SLIGHT * self.thick
         });
         (moves.collect(), changed.collect())
     }
