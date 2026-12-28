@@ -322,7 +322,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     }
 }
 
-fn panel() -> Frame {
+pub fn panel() -> Frame {
     Frame::new()
         .fill(PANEL.gamma_multiply(0.94))
         .stroke(Stroke::new(1.0, EDGE))
