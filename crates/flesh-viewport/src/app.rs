@@ -975,6 +975,7 @@ impl App {
                 .filter(|_| !self.sets_thickness())
                 .map(|h| self.studio.tone(h)),
             crease: selected.and_then(|h| self.studio.crease(h, self.limb_in_hand().is_some())),
+            wring: self.turned().and_then(|joint| self.studio.wring(joint)),
             fat: self.studio.fat(),
             fattens_spot: self.studio.fattens_spot(),
             shapes_spot: self.studio.shapes_spot(),
@@ -1210,6 +1211,15 @@ impl App {
                 self.stop_playing();
                 if let Some(joint) = self.turned() {
                     if !self.studio.set_room(joint, room, angle) {
+                        self.say(TURNING_STAYS);
+                    }
+                    self.tuning = Some(Tuning::Joint);
+                }
+            }
+            Action::Wring(wring) => {
+                self.stop_playing();
+                if let Some(joint) = self.turned() {
+                    if !self.studio.set_wring(joint, wring) {
                         self.say(TURNING_STAYS);
                     }
                     self.tuning = Some(Tuning::Joint);
@@ -1825,7 +1835,10 @@ impl App {
                 &path,
                 &settings,
             );
-            let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
+            let told = told.map_or_else(
+                |error| format!("Nothing was exported: {error}"),
+                |exported| exported.told,
+            );
             Picked::Exported(told)
         })));
     }

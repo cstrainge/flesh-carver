@@ -59,6 +59,7 @@ mod tie;
 mod turning;
 mod web;
 mod wound;
+mod wring;
 mod wrinkle;
 
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
