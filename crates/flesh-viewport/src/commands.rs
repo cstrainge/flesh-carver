@@ -215,8 +215,12 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             Action::Browse,
         )
         .words("load browse"),
-        Command::new("Play with the demo arm", "It cannot be saved", Action::Demo)
-            .words("sample example open"),
+        Command::new(
+            "Try the sample arm",
+            "Something to bend and sculpt on",
+            Action::Demo,
+        )
+        .words("demo example open play"),
         Command {
             run: Vec::new(),
             shows: Some(Sight::About),

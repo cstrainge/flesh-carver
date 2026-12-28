@@ -425,6 +425,10 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             Brush::Inflate => ("Inflate", "Swells the flesh straight out. Alt sinks it in."),
             Brush::Smooth => ("Smooth", "Irons out lumps and creases, in the body too."),
             Brush::Move => ("Move", "Grabs a lump and pulls it along."),
+            Brush::Bone => (
+                "Bone",
+                "Brings out the bones: elbows, knuckles, a spine. Alt buries them.",
+            ),
             Brush::Folds => ("Folds", "Wrinkles the skin, most of all at the joints."),
             Brush::Edge => ("Edge", "Sharpens a rim into a blade. Alt cuts it flat."),
             // They are tools of their own.
@@ -469,6 +473,7 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             let [plain, other] = match brushes.picked {
                 Brush::Crease | Brush::Scar => ["Cut", "Raise"],
                 Brush::Inflate => ["Swell", "Sink"],
+                Brush::Bone => ["Bring out", "Bury"],
                 Brush::Edge => ["Sharpen", "Flatten"],
                 _ => ["Build up", "Dig"],
             };

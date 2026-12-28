@@ -815,7 +815,7 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
         if wide(ui, RichText::new("Open a file"), RAISED) {
             actions.push(Action::Browse);
         }
-        if wide(ui, RichText::new("Play with the demo arm"), RAISED) {
+        if wide(ui, RichText::new("Try the sample arm"), RAISED) {
             actions.push(Action::Demo);
         }
         if let Some(message) = desk.message {

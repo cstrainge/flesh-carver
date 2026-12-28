@@ -38,7 +38,7 @@ exist yet starts out as a bare torso.
   --yaw DEGREES    Camera angle around the creature
   --pitch DEGREES  Camera angle above it
   --zoom FACTOR    2 is twice as close
-  --bend DEGREES   Close the demo arm's elbow, or open it if negative
+  --bend DEGREES   Close the sample arm's elbow, or open it if negative
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
   --mask NAME      Show one of its masks. Only for an image
   --trial-hair N   Hang this many strands of hair on it. Only for an image
@@ -215,7 +215,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         );
         return Ok(());
     }
-    let mut camera = app::first_view(&creature.studio, creature.is_new);
+    let mut camera = app::first_view(&creature.studio, creature.is_new && !creature.is_sample);
     camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
     camera.pitch = options.view.pitch.unwrap_or(camera.pitch);
     camera.zoom(options.view.zoom);
