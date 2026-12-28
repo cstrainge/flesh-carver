@@ -1690,6 +1690,11 @@ impl App {
             }
             Tool::Select if self.studio.picked().is_some() => Tunes::Plate,
             Tool::Select if self.studio.has_picked_strap() => Tunes::Strap,
+            Tool::Select
+                if self.tuned == Some(Tunes::Web) && self.studio.picked_web_name().is_none() =>
+            {
+                Tunes::Nothing
+            }
             Tool::Select if let Some(tuned) = self.tuned => tuned,
             _ if self.sets_thickness() && self.selected.is_some() => Tunes::Limb,
             Tool::Plate => Tunes::Plate,

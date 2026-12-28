@@ -29,6 +29,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   slide the limb over the body, the round dot to swing it, the ring to turn which way it
   faces, and the square to size it. *Length* and *Thickness* do only that. So any finger
   makes a thumb, and a hand has as many of them as you like. A click on a joint has only that joint.
+  Drag the skin of a fin or a palm to pull its edge further out or back in. Its sliders set how
+  far it goes, how scalloped and how thick it is. In a fan that you just made, click it twice.
   `Delete` removes what is picked. No tool makes a muscle, plate or limb from a click: that takes
   a drag. Drag a plate and it slides over
   the body, around the back or onto another limb. For exact moves it has a gizmo: the
