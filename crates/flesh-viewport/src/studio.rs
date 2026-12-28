@@ -1,4 +1,8 @@
-use std::{cell::Cell, path::Path, sync::Arc};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use flesh_creature::pieces::{FanShape, Ready};
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, SaveError, Shoot};
@@ -10,6 +14,7 @@ use flesh_kernel::{
 use crate::{
     Dial, OrbitCamera, Tool,
     fat::Kneading,
+    larder,
     muscles::Flexing,
     shape::{Molding, Pinch, reach},
 };
@@ -58,7 +63,7 @@ pub use muscle_groups::MuscleKind;
 use plates::PlateGrab;
 use rows::Row;
 pub use sculpt::Brushes;
-use sculpt::{Remake, Sculpting};
+use sculpt::{Remake, Sculpting, Shelving};
 use select::SelectGrab;
 pub use select::{CornerDot, Gizmo, Grip};
 use straps::StrapGrab;
@@ -197,6 +202,9 @@ pub struct Studio {
     brush: f32,
     /// All sculpting, in one layer on the skin.
     clay: Arc<Clay>,
+    /// Clay on its way to where it is kept, and the folder for that.
+    shelving: Option<Shelving>,
+    shelves: Option<PathBuf>,
     /// New clay that is being made while the old one is still in use.
     remake: Option<Remake>,
     /// Whether that may take its time. If not, everything waits for the clay.
@@ -316,6 +324,9 @@ impl Studio {
             brush: Self::BRUSH,
             clay: Arc::new(Clay::new(flesh.clone())),
             remake: None,
+            shelving: None,
+            // Tests leave the real one alone.
+            shelves: larder::folder().filter(|_| !cfg!(test)),
             in_background: false,
             is_clay_due: false,
             shells: Vec::new(),
@@ -493,6 +504,7 @@ impl Studio {
             document.save()?;
             document.save_carving(&carving)?;
             self.set_clean();
+            self.shelve_clay();
         }
         Ok(())
     }

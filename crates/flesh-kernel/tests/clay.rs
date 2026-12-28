@@ -220,3 +220,33 @@ fn smooth_irons_a_crease_of_the_body() {
     let [before, after] = [notch(&body), notch(&wearing(&body, &clay))];
     assert!(after < 0.6 * before, "{before} {after}");
 }
+
+#[test]
+fn packed_clay_comes_out_the_same() {
+    let mut clay = Clay::new(blade());
+    let strokes = vec![vec![along_rim(&clay, 0.6)], vec![along_rim(&clay, -0.3)]];
+    for stroke in &strokes {
+        clay.add(stroke);
+    }
+    // This leaves pages that no brick has.
+    clay.begin();
+    clay.sculpt(&strokes[0][0], 0..20);
+    clay.take_back();
+    let pack = |clay: &Clay| -> Vec<_> { (0..clay.pieces()).map(|i| clay.pack(i)).collect() };
+    let pieces = pack(&clay);
+    let get = |i: usize| pieces.get(i).cloned();
+    let again = Clay::unpack(&blade(), &strokes, pieces.len(), get).expect("it fits");
+    assert!(again.holds(&strokes) && again.is_on(&blade()));
+    assert_eq!(again.pages().len(), clay.pages().len());
+    let pages = again.pages().iter().zip(clay.pages());
+    for (a, b) in pages.flat_map(|(a, b)| a.iter().zip(b.iter())) {
+        assert!((a - b).abs() < 2e-6, "{a} {b}");
+    }
+    // Doing it over and over does not wear it out.
+    assert!(pack(&again) == pieces);
+    // A piece is missing, or cut short.
+    let less = |i: usize| get(i).filter(|_| i != 1);
+    assert!(Clay::unpack(&blade(), &strokes, pieces.len(), less).is_none());
+    let short = |i: usize| get(i).map(|piece| piece[..piece.len() / 2].to_vec());
+    assert!(Clay::unpack(&blade(), &strokes, pieces.len(), short).is_none());
+}
