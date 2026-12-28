@@ -7,7 +7,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use flesh_viewport::{
     Tab, Tool,
-    colors::{BONE, DIM, OXBLOOD, PANEL, RAISED},
+    colors::{BONE, Color, DIM, OXBLOOD, PANEL, RAISED},
     desk::{Action, Desk},
     settings::{self, Setting},
 };
@@ -30,6 +30,10 @@ pub struct Entry {
     tool: Tool,
     pub is_on: bool,
     pub actions: Vec<Action>,
+    /// The color that it has on the creature, if it has one.
+    color: Option<Color>,
+    /// Those with the same number belong together, such as a brush and its opposite.
+    pair: Option<usize>,
 }
 
 /// All of them, tab by tab.
@@ -53,6 +57,8 @@ fn plain(tool: Tool, desk: &Desk<'_>) -> Entry {
         tool,
         is_on: desk.tool == tool,
         actions: vec![Action::Pick(tool)],
+        color: None,
+        pair: None,
     }
 }
 
@@ -60,13 +66,12 @@ fn brushes(desk: &Desk<'_>) -> Vec<Entry> {
     let is_sculpting = desk.tool == Tool::Sculpt;
     let choices = settings::brushes(desk).into_iter();
     let brushes = choices.filter_map(|setting| match setting {
-        Setting::Choice {
-            label: "Brush",
-            options,
-        } => Some(options),
+        Setting::Pairs { rows, .. } => Some(rows),
         _ => None,
     });
-    let entries = brushes.flatten().map(|brush| Entry {
+    let rows = brushes.flatten().enumerate();
+    let brushes = rows.flat_map(|(at, row)| row.into_iter().map(move |brush| (at, brush)));
+    let entries = brushes.map(|(at, brush)| Entry {
         name: brush.label,
         hint: brush.more,
         // The key takes the brush that was in hand last.
@@ -75,6 +80,8 @@ fn brushes(desk: &Desk<'_>) -> Vec<Entry> {
         tool: Tool::Sculpt,
         is_on: is_sculpting && brush.is_on,
         actions: vec![Action::Pick(Tool::Sculpt), brush.act],
+        color: brush.color,
+        pair: Some(at),
     });
     entries.collect()
 }
@@ -153,7 +160,7 @@ impl Bar {
 
     fn picture(&mut self, entry: &Entry, side: f32, is_on: bool) -> AnyElement {
         let ball = self.balls.entry(entry.name.clone());
-        match ball.or_insert_with(|| look::clay_ball(&entry.name)) {
+        match ball.or_insert_with(|| look::clay_ball(&entry.name, entry.color)) {
             Some(ball) => img(ball.clone())
                 .flex_none()
                 .size(px(side))
@@ -271,8 +278,12 @@ impl Shell {
         let tab = self.bar.tab;
         let high = if rooms.is_low { 34.0 } else { 40.0 };
         let listed = entries.iter().filter(|entry| entry.tab == tab);
-        let rows: Vec<_> = listed
-            .map(|entry| {
+        let has_room = rooms.tools > 200.0;
+        let mut lines: Vec<(Option<usize>, Vec<AnyElement>)> = Vec::new();
+        for entry in listed {
+            // Two abreast have less room each.
+            let is_half = has_room && entry.pair.is_some();
+            let cell = {
                 let is_pinned = self.bar.pins.contains(&entry.name);
                 let is_last = self.bar.last.get(tab.label()) == Some(&entry.name);
                 let picture = self.bar.picture(entry, high - 12.0, entry.is_on);
@@ -287,6 +298,9 @@ impl Shell {
                     .justify_center()
                     .size(px(24.0))
                     .rounded(px(5.0))
+                    .when(is_half, |pin| {
+                        pin.absolute().right(px(3.0)).bg(tint(RAISED))
+                    })
                     .invisible()
                     .group_hover(name.clone(), |style| style.visible())
                     .hover(|style| style.bg(tint(DEEP)))
@@ -306,6 +320,9 @@ impl Shell {
                 );
                 let row = div()
                     .id(name.clone())
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
                     .group(name.clone())
                     .flex()
                     .flex_none()
@@ -328,8 +345,8 @@ impl Shell {
                     })
                     .child(picture)
                     .child(div().flex_1().min_w_0().truncate().child(name))
-                    .when(rooms.tools > 200.0, |row| row.child(pin))
-                    .children(entry.key.map(|key| {
+                    .when(has_room, |row| row.child(pin))
+                    .children(entry.key.filter(|_| !is_half).map(|key| {
                         div()
                             .flex_none()
                             .text_size(px(13.0))
@@ -339,9 +356,21 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.act_all(actions.clone(), window, cx);
                     }));
-                with_tip(row, entry.hint.clone())
-            })
-            .collect();
+                let hint = match entry.key {
+                    Some(key) if is_half => format!("{}. {} ({key})", entry.name, entry.hint),
+                    _ if is_half => format!("{}. {}", entry.name, entry.hint),
+                    _ => entry.hint.clone(),
+                };
+                with_tip(row, hint).into_any_element()
+            };
+            match lines.last_mut() {
+                Some((pair, cells)) if is_half && *pair == entry.pair => cells.push(cell),
+                _ => lines.push((entry.pair, vec![cell])),
+            }
+        }
+        let lines = lines
+            .into_iter()
+            .map(|(_, cells)| div().flex().flex_none().gap(px(2.0)).children(cells));
         div()
             // So that each tab scrolls by itself.
             .id(SharedString::from(format!("shelf {}", tab.label())))
@@ -352,7 +381,7 @@ impl Shell {
             .gap(px(1.0))
             .p(px(6.0))
             .overflow_y_scroll()
-            .children(rows)
+            .children(lines)
     }
 
     fn strip(

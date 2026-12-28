@@ -107,7 +107,7 @@ impl Studio {
             document.cancel();
             return false;
         };
-        document.release();
+        let is_rounded = document.release();
         let pose = carried(&self.pose, [&before.armature, &armature], &changes);
         let pose = std::mem::replace(&mut self.pose, pose);
         let strokes = self.strokes.clone();
@@ -121,7 +121,11 @@ impl Studio {
         }
         self.remember_bones(before, pose, strokes);
         self.set_body(Body { armature, points });
-        self.repose();
+        if is_rounded {
+            self.rebuild();
+        } else {
+            self.repose();
+        }
         true
     }
 }

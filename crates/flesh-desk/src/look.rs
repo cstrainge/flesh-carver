@@ -122,8 +122,9 @@ pub fn dead_button(id: impl Into<ElementId>, why: impl Into<SharedString>) -> St
     with_tip(button, why)
 }
 
-/// A ball of clay with the mark of a brush on it, as GPUI wants its pictures.
-pub fn clay_ball(name: &str) -> Option<Arc<RenderImage>> {
+/// A ball of clay with the mark of a brush on it, in the color that its ring has, as GPUI wants
+/// its pictures.
+pub fn clay_ball(name: &str, color: Option<Color>) -> Option<Arc<RenderImage>> {
     const SIDE: u32 = 72;
     let height = relief(name)?;
     let surface = |x: f32, y: f32| (1.0 - x * x - y * y).max(0.0001).sqrt() + height(x, y);
@@ -151,7 +152,7 @@ pub fn clay_ball(name: &str) -> Option<Arc<RenderImage>> {
         let clay = if is_masked {
             [70.0, 84.0, 80.0]
         } else {
-            [226.0, 164.0, 138.0]
+            color.map_or([226.0, 164.0, 138.0], |color| color.rgb.map(f32::from))
         };
         let [red, green, blue] =
             clay.map(|part| (part * (0.3 + 0.78 * lit) + 90.0 * shine).min(255.0) as u8);
@@ -190,6 +191,14 @@ fn relief(name: &str) -> Option<fn(f32, f32) -> f32> {
             (gash + stitch) * bell(x / 0.62)
         },
         "Mask" => |_, _| 0.0,
+        "Dig" => |x, y| -0.3 * bell((y + 0.25 * (3.0 * x).sin()) / 0.24) * bell(x / 0.75),
+        "Deflate" => |x, y| -0.45 * bell(x.hypot(y) / 0.4),
+        "Ridge" => |x, y| 0.3 * bell((y + 0.3 * x) / 0.09) * bell(x / 0.7),
+        "Bury" => |x, y| {
+            let knob = |at: f32| bell((x - at).hypot(y) / 0.3);
+            0.1 * (knob(-0.42) + knob(0.42))
+        },
+        "Flatten edge" => |x, y| -0.5 * ((0.3 * x + y + 0.35) * -4.0).clamp(0.0, 1.0) * 0.4,
         _ => return None,
     })
 }

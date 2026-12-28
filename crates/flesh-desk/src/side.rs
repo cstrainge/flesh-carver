@@ -37,6 +37,8 @@ pub struct Side {
     /// What the hand is on.
     pull: Option<Pull>,
     had_selection: bool,
+    /// Whether a slider or an expression was being made.
+    was_shaping: bool,
     /// The tool that the settings were shown for last.
     tool: Option<flesh_viewport::Tool>,
     fields: Vec<Field>,
@@ -64,6 +66,7 @@ impl Default for Side {
             folded: HashSet::new(),
             pull: None,
             had_selection: false,
+            was_shaping: false,
             tool: None,
             fields: Vec::new(),
         }
@@ -86,6 +89,12 @@ impl Side {
             };
         }
         self.had_selection = has_selection;
+        // Everything else waits until that is done.
+        let is_shaping = desk.shaping.is_some() || desk.shaped.is_some();
+        if is_shaping && !self.was_shaping {
+            self.tab = About::Creature;
+        }
+        self.was_shaping = is_shaping;
         // Nothing is ever hidden behind an empty tab.
         if !has(self.tab)
             && let Some((tab, _)) = TABS.iter().find(|(tab, _)| has(*tab))
@@ -342,7 +351,10 @@ impl Shell {
         let is_folded = self.side.folded.contains(&title);
         // The brushes are in the tool bar.
         let is_in_bar = |setting: &Setting| {
-            group.about == About::Tool && matches!(setting, Setting::Choice { label: "Brush", .. })
+            // One for a stroke that is in hand changes that.
+            group.about == About::Tool
+                && !desk.has_stroke
+                && matches!(setting, Setting::Pairs { .. })
         };
         let settings = group.settings.iter().enumerate();
         let settings = settings.filter(|(_, setting)| !is_in_bar(setting));
@@ -423,6 +435,18 @@ impl Shell {
                     }));
                 with_tip(row, more.clone()).into_any_element()
             }
+            Setting::Pairs { label, rows } => {
+                let rows = rows.iter().enumerate();
+                let rows = rows.map(|(i, row)| self.presses(&format!("{id} {i}"), row, cx));
+                let rows: Vec<_> = rows.collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(name(label))
+                    .children(rows)
+                    .into_any_element()
+            }
             Setting::Buttons(presses) => self.presses(id, presses, cx).into_any_element(),
             Setting::Switch {
                 label,
@@ -463,7 +487,15 @@ impl Shell {
                     return dead_button(id, why).child(press.label.clone());
                 }
                 let action = press.act.clone();
+                let dot = press.color.map(|color| {
+                    div()
+                        .flex_none()
+                        .size(px(10.0))
+                        .rounded_full()
+                        .bg(tint(color))
+                });
                 with_tip(button(id, press.is_on), press.more.clone())
+                    .children(dot)
                     .child(press.label.clone())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.act(action.clone(), window, cx);
@@ -661,7 +693,11 @@ impl Shell {
                 let action = Action::LockGroup(!is_locked);
                 self.switch(id, "Locked together", more, is_locked, action, cx)
             }
-            Own::Limits | Own::Masks | Own::SliderForm => div()
+            Own::Limits
+            | Own::Masks
+            | Own::SliderForm
+            | Own::NewExpression
+            | Own::ExpressionName => div()
                 .p_2()
                 .rounded(px(7.0))
                 .bg(tint(RAISED))

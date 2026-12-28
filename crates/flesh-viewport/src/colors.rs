@@ -41,3 +41,20 @@ pub const NOD: Color = Color::new(0xF0, 0x95, 0x5A);
 pub const SWAY: Color = Color::new(0x5A, 0xD1, 0xC4);
 /// Ways that it cannot go.
 pub const STUCK: Color = Color::new(0x7C, 0x82, 0x8E);
+
+/// What the brushes do, each next to its opposite, which is darker.
+pub const SMOOTH: Color = Color::new(0x6B, 0xF2, 0xC4);
+pub const MOVE: Color = Color::new(0xC9, 0xB8, 0xFF);
+pub const CLAY: Color = Color::new(0xFF, 0xE0, 0x7A);
+pub const DIG: Color = Color::new(0xE0, 0xA0, 0x1E);
+pub const INFLATE: Color = Color::new(0xFF, 0xBE, 0xE6);
+pub const DEFLATE: Color = Color::new(0xF0, 0x72, 0xC0);
+pub const CREASE: Color = Color::new(0xA6, 0xE9, 0xFF);
+pub const RIDGE: Color = Color::new(0x3D, 0xB2, 0xE8);
+pub const BONY: Color = Color::new(0xFF, 0xF8, 0xE4);
+pub const BURY: Color = Color::new(0xC2, 0xB0, 0x90);
+pub const KEEN: Color = Color::new(0xD8, 0xFF, 0x8C);
+pub const BLUNT: Color = Color::new(0x93, 0xC8, 0x35);
+pub const FOLDS: Color = Color::new(0xFF, 0xB0, 0x6E);
+pub const PAINT: Color = Color::new(0xB4, 0xCB, 0xFF);
+pub const WIPE: Color = Color::new(0x7F, 0xA0, 0xFA);

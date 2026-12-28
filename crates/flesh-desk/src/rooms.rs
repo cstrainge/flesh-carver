@@ -34,7 +34,7 @@ impl Rooms {
         let [tools, tabs] = if width < 800.0 {
             [168.0, 54.0]
         } else {
-            [222.0, 64.0]
+            [262.0, 64.0]
         };
         let tools = if folds.tools { 0.0 } else { tools };
         let side = 272.0;
