@@ -71,6 +71,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   and whips, like a tail or a tentacle.
   The orange dot bends the limb forward and back, the teal one bends it to the side, and the
   purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
+  To give a joint a limit, turn it as far as it should go and press *Stop bending here*, or
+  the same for leaning and twisting. Then turn it the other way and do that again. At a limit
+  a lock shows up beside the dot, and the button lets the joint go further instead.
   *Set limits* shows how far the joint goes, and is the same for every joint. *Forward and
   back*, *Side to side* and *Twist* each have a *Lock* and a slider, and a dot of the same
   color to drag on the creature. A bend turns along with the twist, so a hand that is turned
@@ -86,6 +89,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   Play, are saved with the creature, and shape the bends in an export.
   Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around. In Play eyes blink, and a creature
   that has no pose bites.
+  *New expression* teaches the creature something to do, such as a snarl. Pick a name, drag the
+  face to where the snarl takes it, and press *Done*. From then on a slider plays it. Jaws,
+  lids, eyes and limbs move as always. Drag a lip, a brow or a cheek and the skin comes along,
+  with a dot where you hold it. Scroll while you drag to take more skin along, and press Delete
+  to let it go. *Pulls skin* does that anywhere on the body. The names in the list are the ones that
+  face capture knows.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
   comes along, unless you turn that off. Click a joint to set its thickness.
   The limb of a selected joint has a small dot halfway along each bone. Click or drag one
@@ -182,8 +191,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   around a plate under the skin, like a kneecap. *Bone* brings out the skeleton where you
   rub: joints knob out of a hollow, shafts show as a ridge, and so does a plate under the
   skin. Alt buries them again. *Edge* finds the rim next to the
-  pointer and sharpens it into a blade; Alt cuts it flat. Hold Shift to smooth with any
-  brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
+  pointer and sharpens it into a blade; Alt cuts it flat. Most brushes have an opposite next
+  to them, such as Inflate and Deflate. Hold Alt for the opposite of the one in hand, and
+  Shift to smooth. The ring shows the size, and has the color of what the brush will do. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds and bones. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
@@ -406,6 +416,12 @@ its muscles and roll its flesh. Fade one in as far as the joint is bent. Plates 
 turn halfway, and the same shapes keep them stiff. A clip in the file bends one joint after
 the other and does just that, then blinks, so press play in Blender to see it.
 
+Every expression becomes a blend shape that holds all it does: skin, jaw, lids, eyes and ears.
+Those with a name that face capture knows are called just what it calls them, so a `noseSneer`
+comes out as `noseSneerLeft` and `noseSneerRight`. Names of your own stay as they are, and what
+a creature has no expression for is left out. Use either the shapes or the bones of a jaw or a
+lid, because the two add up. In Unreal, turn on **Import Morph Targets**. Nanite ignores them.
+
 All skin is laid out flat for textures, with seams where they show least, and all versions
 share that layout. Next to the `.fbx` you get a folder of textures, and Blender shows the
 color and the normals by itself. For the skin these are:
@@ -473,6 +489,18 @@ my_script | flesh-carver export imp.flesh --variants - --out-dir build
 A script can write JSON instead: `[{"name": "grunt_01", "bulky": 0.3}, ...]`. Several are made
 at once, and `--jobs` sets how many. At the end it compares
 the skeletons, and says so if the variants cannot share animations.
+
+### Real size and units
+
+Type a creature's **Height** under **Size**, such as `80 m`, `12 mm` or `6 ft 2 in`, and all of
+it gets that large. You sculpt a kaiju exactly like a bug, because only its file knows the real
+size. Sizes show in millimeters, or in meters for giants, unless you pick another unit.
+
+Every export has the real size. An `.fbx` is in centimeters and says so, which Blender, Unreal,
+Unity and Godot all read. An `.obj` cannot say what it is in, so it is in meters. For a tool that
+wants another unit there is `flesh-carver export --unit mm`, and `flesh-carver set imp.flesh
+--height 80m --out kaiju.flesh` sets the size without the window. We have measured this in
+Blender only. A resin print is as long as you ask for, whatever the real size is.
 
 ### Bones and flesh apart
 

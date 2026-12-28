@@ -29,6 +29,9 @@
 //! - `broken` is a joint that is forced past its limits.
 //! - `pin` is a joint that stays where it is while others are pulled.
 //! - `shift` is how far the whole body has moved from where it is at rest.
+//! - `open` is a jaw, an eye or one of its lids, and how far it is open.
+//! - `express` is an expression and how much of it there is, from 0 to 1. Two numbers are for
+//!   the left and the right.
 //! - `scar` starts a stroke and gives its width. Each line under it is a point: a
 //!   bone, how far along it from 0 to 1, the angle around it from its front in
 //!   degrees, and the height above it. `tilt` is the angle toward the bone's far end,
@@ -90,6 +93,8 @@ pub struct Carving {
     pub shift: Vec3,
     /// How far jaws and eyes are open that are not at rest, by the name of the head or eye.
     pub openings: Vec<(String, f32)>,
+    /// How much of each expression there is on the left and on the right, by name.
+    pub expressions: Vec<(String, [f32; 2])>,
     /// The masks, in the artist's order. Their paint is in the strokes.
     pub masks: Vec<MaskLabel>,
     /// One entry per stroke, with a scar for each stretch between lifts.
@@ -277,6 +282,12 @@ impl Carved {
         };
         let openings = carving.openings.into_iter();
         let (openings, lost_openings) = openings.partition(|(name, _)| opens(name));
+        let expresses = |name: &str| {
+            let armature = body.armature.as_ref();
+            armature.is_some_and(|armature| armature.expression(name).is_some())
+        };
+        let expressions = carving.expressions.into_iter();
+        let (expressions, lost_expressions) = expressions.partition(|(name, _)| expresses(name));
         // A stroke with one foot on the creature stays there.
         let (lost_strokes, strokes) = carving.strokes.into_iter().partition(|stroke| {
             let mut anchors = stroke.iter().flat_map(Scar::points).flatten();
@@ -296,6 +307,7 @@ impl Carved {
                 pins,
                 shift: carving.shift,
                 openings,
+                expressions,
                 masks: carving.masks,
                 strokes,
             },
@@ -308,6 +320,7 @@ impl Carved {
                 pins: lost_pins,
                 shift: Vec3::ZERO,
                 openings: lost_openings,
+                expressions: lost_expressions,
                 masks: Vec::new(),
                 strokes: lost_strokes,
             },
@@ -427,6 +440,14 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
     }
     for (name, to) in &carving.openings {
         set(format!("open {name} {}", number(*to, 1e3)));
+    }
+    for (name, sides) in &carving.expressions {
+        let [left, right] = sides.map(|share| number(share, 1e3));
+        let mut text = format!("express {name} {left}");
+        if left != right {
+            text += &format!(" {right}");
+        }
+        set(text);
     }
     for mask in &carving.masks {
         let kept = if mask.exports { "" } else { " kept" };
@@ -610,6 +631,7 @@ fn example(word: &str) -> Option<String> {
         "broken" | "pin" => format!("{word} limb.1"),
         "shift" => "shift (0, -0.1, 0)".to_owned(),
         "open" => "open jaw 0.5".to_owned(),
+        "express" => "express snarl 0.5".to_owned(),
         "mask" => "mask glow".to_owned(),
         "paint" => "paint glow 0.02 1".to_owned(),
         "scar" => "scar 0.0065".to_owned(),
@@ -863,6 +885,16 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             let (name, to) = rest.split_once(' ')?;
             let to = read_number(to)?;
             contents.carving.openings.push((name.to_owned(), to));
+        }
+        "express" => {
+            let (name, shares) = rest.split_once(' ')?;
+            let sides = match shares.split_once(' ') {
+                Some((left, right)) => [left, right],
+                None => [shares; 2],
+            };
+            let [left, right] = sides.map(|share| read_number(share).map(|x| x.clamp(0.0, 1.0)));
+            let expressions = &mut contents.carving.expressions;
+            expressions.push((name.to_owned(), [left?, right?]));
         }
         kind if is_limb(kind) => {
             let (name, points) = rest.split_once(' ')?;

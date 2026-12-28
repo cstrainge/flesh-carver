@@ -498,9 +498,12 @@ impl Studio {
         };
         if let Some(document) = &mut self.document {
             let has_changed = document.text() != grab.text;
-            document.release();
+            let is_rounded = document.release();
             if has_changed {
                 self.remember_bones(grab.before, grab.pose, grab.strokes);
+            }
+            if is_rounded {
+                self.rebuild();
             }
         }
         true

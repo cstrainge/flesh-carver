@@ -6,8 +6,8 @@ use std::{collections::HashMap, sync::Arc};
 use flesh_kernel::{Clay, Coat, Field, TaperedCapsule, Vec3};
 
 use crate::renderer::{
-    EYE_NUMBERS, HEAD_NUMBERS, HEADS_START, PlateShape, Segment, WebShape, head_numbers,
-    plate_shapes, web_shapes,
+    EYE_NUMBERS, HEAD_NUMBERS, HEADS_START, PlateShape, Segment, TUG_NUMBERS, WebShape,
+    head_numbers, plate_shapes, web_shapes,
 };
 
 /// More places than this are put into one.
@@ -203,6 +203,18 @@ impl Shape {
             if a != b {
                 for eye in [a, b] {
                     change.sphere(Vec3::from_slice(eye), 3.0 * eye[3]);
+                }
+            }
+        }
+        let first_tug = first_eye + eyes * EYE_NUMBERS;
+        for (a, b) in a[first_tug..shapes]
+            .chunks_exact(TUG_NUMBERS)
+            .zip(b[first_tug..shapes].chunks_exact(TUG_NUMBERS))
+        {
+            if a != b {
+                for tug in [a, b] {
+                    let pull = Vec3::from_slice(&tug[4..]).length();
+                    change.sphere(Vec3::from_slice(tug), tug[3] + pull);
                 }
             }
         }

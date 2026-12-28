@@ -23,6 +23,7 @@ section     = "params"    "{" param* "}"
             | "anatomy"   "{" (NAME NAME block | scatter)* "}"
             | "react"     "{" (path op expr NL)* "}"
             | "sliders"   "{" (NAME "{" (path op expr NL)* "}")* "}"
+            | "size"      "{" property* "}"
 param       = NAME "=" expr ("[" range "]")? ("rand" "(" range ")")? NL   (either order)
 block       = "{" property* "}"
 property    = NAME op expr NL
@@ -42,7 +43,8 @@ args        = "(" (arg ("," arg)* ","?)? ")"
 arg         = (NAME ":")? expr
 
 NAME        = a letter or _, then letters, digits and _
-NUMBER      = (digits ("." digits?)? | "." digits) (("e" | "E") ("+" | "-")? digits)? "deg"?
+NUMBER      = (digits ("." digits?)? | "." digits) (("e" | "E") ("+" | "-")? digits)? UNIT?
+UNIT        = "deg" | "mm" | "cm" | "m" | "in" | "ft"
 COLOR       = "#" and six or three hex digits
 STRING      = '"' and any characters except '"' and a line break '"'
 COMMENT     = "//" to the end of the line
@@ -222,6 +224,24 @@ sliders {
 
 The rest of the file always describes the creature with all of these at 0. Moving a slider
 changes its `value` and nothing else.
+
+## Units and real size
+
+Lengths are in meters. A number can say another unit itself, as in `radius = 12mm`. There are
+`mm`, `cm`, `m`, `in` and `ft`. A tool that changes such a number writes it in meters.
+
+```
+size {
+  scale = 50      // the real creature is 50 times as large as the numbers in this file
+  unit = "ft"     // what the artist sees its size in. Left out, the viewport picks
+}
+```
+
+A creature is always sculpted at about the size of a person, and `scale` makes it a kaiju or a
+bug. So brushes, blends and strokes work the same on all of them, and another size changes one
+line. Exports are at the real size. A unit on a number does not change with `scale`: at a scale
+of 50, `12mm` is 60 cm of kaiju. Sizes far from that of a person belong in `scale`, because
+numbers such as `points = [(0, 0, 0), (0, 80m, 0)]` give blends and brushes that do not fit.
 
 ## Splines and bones
 
@@ -522,6 +542,45 @@ eye gill {
 A pose in the `carving` block opens all lids of an eye with `open gill 0.2`, one of them with
 `open gill.lid1 0.2`, and turns its ball with `open eye1_left.look_front 0.3` and
 `look_up`.
+
+## Expressions
+
+An `expression` is something that the creature can do, such as a snarl, a blink or a breath.
+It says what is different when it is fully there. Several can happen at once.
+
+```
+expression noseSneer {
+  open = [(face, 0.35), (eye1_left, 0.4)]
+  bend = [(ear_left.points[1], (0deg, -30deg, 0deg))]
+}
+
+tug tug1_left {
+  of = noseSneer
+  parent = snout.points[0.8]
+  at = (0.09, 0.05, 0.8)
+  reach = 0.16
+  pull = (0, 0.05, -0.01)
+}
+```
+
+1. `open` lists jaws, eyes, single lids and looks by the names that a pose uses, and how far
+   each is open then.
+2. `bend` lists points of limbs and how the limb beyond turns there: an axis, as long as the
+   angle.
+3. A `tug` pulls skin for the expression in `of`. `at` is where it holds the resting skin,
+   `reach` how far around that the skin comes along, and `pull` where it goes. It never goes
+   further than 0.4 of `reach`.
+4. If the limb in `parent` has a `head`, those three are in the head's own frame, relative to
+   its length: side, up, and along from 0 at the back to 1 at the nose. Otherwise they are
+   from the place on the bone, relative to how thick the limb is there: side, along, front.
+5. A tug on a lip leaves the other lip alone. Teeth, eyeballs and plates stay where they are.
+6. What the creature does not have does nothing.
+
+A pose in a `carving` block has `express noseSneer 0.8` for how much of it there is, or two
+numbers for the left and the right.
+
+Programs for face capture look for names such as `eyeBlink`, `jawOpen` and `noseSneer`. Those
+are the ones of ARKit without `Left` and `Right`. The app lists them.
 
 ## Fat
 

@@ -107,7 +107,7 @@ impl Studio {
 
     /// Changes something about the sliders in the file, and the body with it. Returns whether
     /// that was possible.
-    fn edit_sliders(&mut self, edit: impl FnOnce(&mut Document) -> bool) -> bool {
+    pub(crate) fn edit_sliders(&mut self, edit: impl FnOnce(&mut Document) -> bool) -> bool {
         self.stop_playing();
         self.hold_all();
         let Some(document) = &mut self.document else {
@@ -166,6 +166,7 @@ impl Studio {
     /// another shape, and the creature shows what it does all the way up. Returns false if
     /// the creature has no file, or that slider is not in it.
     pub fn start_slider(&mut self, slider: Option<&str>) -> bool {
+        self.finish_expression();
         self.stop_playing();
         self.drop_joint();
         let mark = Mark {
