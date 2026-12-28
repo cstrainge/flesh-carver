@@ -13,8 +13,8 @@ use flesh_mesh::{Print, Size};
 use crate::studio::WHOLE;
 use crate::{
     Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Light, Looks,
-    Markers, MaskBrush, MuscleKind, OrbitCamera, Part, Pulled, Room, Strung, Studio, Tied, Tool,
-    Turn, TurnGrip, commands,
+    Markers, MaskBrush, OrbitCamera, Part, Pulled, Room, Strung, Studio, Tied, Tool, Turn,
+    TurnGrip, commands,
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle, Sun},
     export::{self, Settings, export},
     expressions,
@@ -281,6 +281,8 @@ enum Drag {
     Row,
     /// A box around what to select.
     Box,
+    /// The bare skin, where only a click means something.
+    Bare,
     String,
     Orbit,
     Pan,
@@ -798,14 +800,22 @@ impl App {
             is_spare: beat.is_spare,
         });
         let knots = match self.tool {
-            Tool::Select | Tool::Muscle if self.playing.is_none() => self.studio.knots(),
+            Tool::Select | Tool::Muscle if self.playing.is_none() => {
+                let mut knots = self.studio.knots();
+                knots.extend(self.studio.spare_knots(&self.camera, self.reach()));
+                knots
+            }
             _ => Vec::new(),
         };
         let mut dots: Vec<_> = knots
             .iter()
             .map(|knot| desk::Dot {
                 at: pixels(&knot.at),
-                look: if knot.is_end { Look::End } else { Look::Bulge },
+                look: match (knot.is_end, knot.is_spare) {
+                    (true, _) => Look::End,
+                    (_, true) => Look::Between,
+                    _ => Look::Bulge,
+                },
                 is_hot: self.is_pointing_at(knot.at),
             })
             .collect();
@@ -2484,23 +2494,6 @@ impl App {
                 .is_some_and(|(at, reach)| self.studio.is_near_dot(&[dot], &self.camera, at, reach))
     }
 
-    /// The muscle that is not selected whose dots show here. A joint that is nearer comes
-    /// first, because a new muscle can start there.
-    fn muscle_with_dots(&self, at: [f32; 2], reach: f32) -> Option<Arc<str>> {
-        let name = self.studio.hinted_muscle(&self.camera, at, reach)?;
-        let away = |place: Vec3| {
-            let [x, y] = self.camera.locate(place);
-            (x - at[0]).hypot(y - at[1])
-        };
-        let dots = self.studio.dots_of(&name).into_iter();
-        let nearest = dots.map(away).fold(f32::INFINITY, f32::min);
-        let draws_from_joint = self.studio.muscle_kind() == MuscleKind::Swell;
-        let joint = self.joint_under_cursor().filter(|_| draws_from_joint);
-        let is_nearer =
-            joint.is_some_and(|joint| away(self.studio.handles()[joint].position) < nearest);
-        (!is_nearer).then_some(name)
-    }
-
     /// The place where two limbs meet that a click here would melt or part.
     fn meeting_under_cursor(&self) -> Option<Meeting> {
         if self.tool != Tool::Fuse {
@@ -2629,6 +2622,13 @@ impl App {
             self.pointer = CursorIcon::Move;
             return;
         }
+        if self.tool == Tool::Muscle && self.makes() {
+            self.pointer = match self.is_on_skin() {
+                true => CursorIcon::Copy,
+                false => CursorIcon::Crosshair,
+            };
+            return;
+        }
         if self.tool == Tool::Muscle
             && let Some((at, reach)) = self.touch()
         {
@@ -2636,7 +2636,7 @@ impl App {
                 self.pointer = CursorIcon::Move;
                 return;
             }
-            if let Some(name) = self.muscle_with_dots(at, reach) {
+            if let Some(name) = self.studio.hinted_muscle(&self.camera, at, reach) {
                 self.hinted = self.studio.dots_of(&name);
                 if self
                     .studio
@@ -2711,18 +2711,13 @@ impl App {
                 .is_some()
         };
         if self.hovered.is_some() || is_on_flesh() {
-            let on_joint = self.hovered.is_some();
             let is_on_muscle = self.tool == Tool::Muscle
-                && self.touch().is_some_and(|(at, reach)| {
-                    self.studio.is_on_strap(&self.camera, at, reach, on_joint)
-                });
+                && (self.studio.has_muscle_under(self.camera.eye(), ray)
+                    || self.touch().is_some_and(|(at, reach)| {
+                        self.studio.is_on_strap(&self.camera, at, reach, false)
+                    }));
             self.pointer = match self.tool {
-                Tool::Muscle if is_on_muscle && self.lays_nothing_here() => CursorIcon::Move,
-                Tool::Muscle if self.studio.muscle_kind() != MuscleKind::Swell => CursorIcon::Copy,
-                Tool::Muscle if self.hovered.is_some() => CursorIcon::Alias,
-                Tool::Muscle if !self.studio.has_muscle_under(self.camera.eye(), ray) => {
-                    CursorIcon::Copy
-                }
+                Tool::Muscle if !is_on_muscle => CursorIcon::Default,
                 Tool::Pose | Tool::Stretch | Tool::Shape | Tool::Muscle | Tool::Fat => {
                     CursorIcon::Move
                 }
@@ -2994,57 +2989,58 @@ impl App {
                 self.grabbed_at = self.cursor;
                 Some(Drag::Joint)
             }
-            Tool::Muscle => {
-                let joint = self.joint_under_cursor();
+            Tool::Muscle if self.makes() => {
                 self.grabbed_at = self.cursor;
-                if self.modifiers.control_key() || self.modifiers.super_key() {
+                if !self.is_on_skin() {
                     return Some(Drag::Box);
                 }
-                if let Some((at, reach)) = self.touch() {
-                    self.muscles_before = self.studio.muscles().to_vec();
-                    // A dot always moves what it is on, whatever is picked to lay down.
-                    let is_free = !self.studio.is_on_dot(&self.camera, at, reach);
-                    if is_free
-                        && self
-                            .studio
-                            .muscle_grip_near(&self.camera, at, reach)
-                            .is_none()
-                        && let Some(name) = self.muscle_with_dots(at, reach)
-                    {
-                        self.studio.pick_by_dot(&name, &self.camera, at, reach);
-                    }
-                    if self.studio.is_on_dot(&self.camera, at, reach)
-                        && self.studio.strap_press(&self.camera, at, reach, false)
-                    {
-                        self.select(None);
-                        return Some(Drag::Strap);
-                    }
-                    if self.studio.muscle_grip_press(&self.camera, at, reach) {
-                        self.grip = self.studio.muscle_grip_in_hand();
-                        return Some(Drag::Muscles);
-                    }
-                    if !self.lays_nothing_here() && self.studio.lay_press(&self.camera, at) {
-                        return Some(Drag::Muscles);
-                    }
-                }
-                if let Some((at, reach)) = self.touch()
-                    && self
-                        .studio
-                        .strap_press(&self.camera, at, reach, joint.is_some())
-                {
-                    self.select(None);
-                    return Some(Drag::Strap);
+                if self.studio.lay_press(&self.camera, self.place(self.cursor)) {
+                    return Some(Drag::Muscles);
                 }
                 if self.studio.press_muscle(&self.camera, ray) {
                     self.select(self.studio.muscle_end());
                     return Some(Drag::Muscle);
                 }
-                self.studio.flesh().raycast(eye, ray)?;
                 self.say(
-                    "Muscles go on limbs with straight bones, like the ones you pull out with \
-                     Grow.",
+                    "Swell only works on limbs with straight bones, like the ones you pull out \
+                     with Grow. Try Single.",
                 );
                 Some(Drag::Done)
+            }
+            Tool::Muscle => {
+                self.grabbed_at = self.cursor;
+                let (at, reach) = self.touch()?;
+                self.muscles_before = self.studio.muscles().to_vec();
+                if !self.studio.is_on_dot(&self.camera, at, reach)
+                    && self
+                        .studio
+                        .muscle_grip_near(&self.camera, at, reach)
+                        .is_none()
+                    && let Some(name) = self.studio.hinted_muscle(&self.camera, at, reach)
+                {
+                    self.studio.pick_by_dot(&name, &self.camera, at, reach);
+                }
+                if self.studio.is_on_dot(&self.camera, at, reach)
+                    && self.studio.strap_press(&self.camera, at, reach, false)
+                {
+                    self.select(None);
+                    return Some(Drag::Strap);
+                }
+                if self.studio.muscle_grip_press(&self.camera, at, reach) {
+                    self.grip = self.studio.muscle_grip_in_hand();
+                    return Some(Drag::Muscles);
+                }
+                if self.studio.strap_press(&self.camera, at, reach, false) {
+                    self.select(None);
+                    return Some(Drag::Strap);
+                }
+                if self.studio.has_muscle_under(eye, ray)
+                    && self.studio.press_muscle(&self.camera, ray)
+                {
+                    self.select(self.studio.muscle_end());
+                    return Some(Drag::Muscle);
+                }
+                self.is_on_skin().then_some(Drag::Bare)
             }
             Tool::Shape => {
                 self.studio.flesh().raycast(eye, ray)?;
@@ -3438,13 +3434,9 @@ impl App {
         }
     }
 
-    /// Whether a drag with the Muscle tool from here works on what is there. That is so
-    /// for a selected muscle, and everywhere if there is nothing to lay.
-    fn lays_nothing_here(&self) -> bool {
-        self.studio.muscle_kind() == MuscleKind::Swell
-            || self
-                .touch()
-                .is_some_and(|(at, _)| self.studio.is_on_picked_flesh(&self.camera, at))
+    /// Whether a drag makes something new, and not only picks up and changes what is there.
+    fn makes(&self) -> bool {
+        self.modifiers.control_key() || self.modifiers.super_key()
     }
 
     /// Whether what is in hand should stay where it is.
@@ -3774,6 +3766,7 @@ impl App {
             | Drag::Group
             | Drag::Row
             | Drag::Box
+            | Drag::Bare
             | Drag::Stroke
             | Drag::Done => {}
             Drag::Sculpt if self.studio.is_moving_lump() => {}
@@ -4052,6 +4045,11 @@ impl App {
                 self.studio.row_release();
             }
             Some((_, Drag::Box)) => self.select_box(),
+            Some((_, Drag::Bare)) if self.is_dragged => {
+                let key = desk::command();
+                self.say(format!("Hold {key} and drag to make a muscle here."));
+            }
+            Some((_, Drag::Bare)) => self.pick_muscle(),
             Some((_, Drag::Plate)) => self.studio.plate_release(),
             Some((_, Drag::String)) => self.tie_string(),
             _ => return,
@@ -4557,7 +4555,11 @@ impl App {
     }
 
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
-        self.modifiers = modifiers;
+        if modifiers != self.modifiers {
+            self.modifiers = modifiers;
+            // The pointer tells what a drag would do now.
+            self.redraw();
+        }
         if !modifiers.control_key() && !modifiers.super_key() {
             self.let_light_go();
         }
@@ -4625,6 +4627,7 @@ fn is_for_light(key: &Key) -> bool {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::MuscleKind;
 
     /// A new creature in a window, with no trace of what else runs on this computer.
     pub fn table() -> App {
@@ -4710,8 +4713,18 @@ pub mod tests {
         Point::new(0.5 * width + x * height, (0.5 - y) * height)
     }
 
+    /// A drag with the key held that makes things.
+    fn drag_new(app: &mut App, from: Point, to: Point) {
+        app.set_modifiers(Modifiers {
+            control: true,
+            ..Modifiers::default()
+        });
+        drag(app, from, to);
+        app.set_modifiers(Modifiers::default());
+    }
+
     #[test]
-    fn dots_move_a_muscle_and_a_drag_elsewhere_makes_one() {
+    fn only_with_the_key_does_a_drag_make_a_muscle() {
         let beside = Point::new(150.0, 150.0);
         for kind in [MuscleKind::One, MuscleKind::Fan, MuscleKind::Row] {
             let mut app = table();
@@ -4721,6 +4734,9 @@ pub mod tests {
             let chest = joint(&app, 1);
             let at = |x: f64, y: f64| Point::new(chest.x + x, chest.y + y);
             drag(&mut app, at(-60.0, -40.0), at(40.0, 20.0));
+            assert_eq!(count(&app), 0);
+            assert!(!app.studio.is_unsaved() && app.message.is_some());
+            drag_new(&mut app, at(-60.0, -40.0), at(40.0, 20.0));
             let laid = count(&app);
             assert!(laid > 0, "{kind:?}");
             let name = app.studio.muscles()[0].clone();
@@ -4744,9 +4760,29 @@ pub mod tests {
                     assert!(missed < 12.0, "{kind:?} {dot} {is_picked} {missed}");
                 }
             }
-            drag(&mut app, at(-55.0, 60.0), at(15.0, 90.0));
+            // With the key it makes one on top of the others too, dots or not.
+            let from = spot(&app, app.studio.dots_of(&name)[0]);
+            drag_new(&mut app, from, Point::new(from.x + 50.0, from.y + 60.0));
             assert_eq!(count(&app), 2 * laid, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_drag_from_a_spare_dot_makes_another_bulge() {
+        let mut app = table();
+        app.act(Action::Pick(Tool::Muscle));
+        let chest = joint(&app, 1);
+        let at = |x: f64, y: f64| Point::new(chest.x + x, chest.y + y);
+        drag_new(&mut app, at(-60.0, -40.0), at(60.0, 40.0));
+        let bulges = |app: &App| app.studio.armature().straps()[0].bulges.clone();
+        assert_eq!(bulges(&app).len(), 1);
+        let spare = app.studio.spare_knots(&app.camera, app.reach());
+        assert_eq!(spare.len(), 2);
+        let from = spot(&app, spare[0].at);
+        drag(&mut app, from, from);
+        assert_eq!(bulges(&app).len(), 1);
+        drag(&mut app, from, Point::new(from.x + 8.0, from.y - 12.0));
+        assert_eq!(bulges(&app).len(), 2);
     }
 
     #[test]

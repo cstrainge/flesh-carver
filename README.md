@@ -144,15 +144,13 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
   teeth hang over the lip, the tongue, and all the teeth at once. Pose moves the jaw and the eyelids
   too, and clay on the jaw comes along.
-- **Muscle** strings a muscle between any two places. With *Single*, drag from one to the
-  other. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
-  somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
-  into it. Point at a muscle to see its dots. A drag that starts on a dot moves it, whatever
-  is picked to lay down: the ends move where it holds on, and the middle one moves the bulge
-  along the muscle or steers it around things. *Bulge at* does the first of those too. A drag
-  that starts anywhere else makes a new muscle. *Swell* makes the whole flesh of a limb
-  thicker or thinner instead, and strings a muscle if you drag from a joint.
-  *Fan*, *Sheet* and *Row* lay several at once wherever you drag, on any body: a fan from its
+- **Muscle** strings muscles between any two places. Hold Ctrl (Cmd on a Mac) and drag from one
+  place to the other to make one. Without the key a drag never makes anything: it selects and
+  changes what is there. Drag its flesh out to beef it up, or along to move its bulge. Drag
+  its dots to move the ends, and the one in its middle to move the bulge or steer it around
+  things. The small dots between them make another bulge, and one that is dragged into the
+  next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
+  *Fan*, *Sheet* and *Row* make several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
   the end, into how many blocks they are cut, and which layer they are on. New ones lie on
@@ -162,7 +160,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   drag its dots, or press *Quarter turn* or *Swap ends* to make it run another way. The
   *Muscles* slider turns one into several, or several into one. The arrows, ring and square
   slide, turn and size them all, here and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
-  with Ctrl or Cmd held.
+  from beside the creature with Ctrl or Cmd held.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
   use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
@@ -316,6 +314,7 @@ Everything has a button. These are quicker:
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string, scar or lock of hair under the pointer, with any tool. A limb closes up around a joint that goes |
+| Ctrl or Cmd and drag, with Muscle | Make a new one. Without the key a drag only changes what is there |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
