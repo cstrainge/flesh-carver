@@ -28,6 +28,7 @@ mod armature;
 mod beat;
 mod bony;
 mod capsule;
+mod capture;
 mod clay;
 mod contact;
 mod contour;
@@ -57,6 +58,7 @@ mod solid;
 mod strap;
 mod sway;
 mod tie;
+mod tug;
 mod turning;
 mod web;
 mod wound;
@@ -67,9 +69,10 @@ pub use alike::{Alike, Echo};
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;
 pub use capsule::{Bow, Coords, TaperedCapsule};
+pub use capture::CAPTURED;
 pub use clay::{
-    Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, Survey,
-    Surveyed, TRIES, quantized,
+    Between, Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises,
+    Survey, Surveyed, TRIES, do_same, quantized,
 };
 pub use contact::{Meeting, Member};
 pub use contour::{Contour, Miter, Shaped};
@@ -93,5 +96,6 @@ pub use solid::Form;
 pub use strap::{Bulge, Root, Strap};
 pub use sway::Sway;
 pub use tie::{Lesson, Shift, Tie};
+pub use tug::{Expression, Lip, PosedTug, Tug};
 pub use turning::{Hinge, Turning};
 pub use web::{Hook, Panel, Web, WebPanel};

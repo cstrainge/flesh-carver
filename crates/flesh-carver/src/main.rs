@@ -8,6 +8,7 @@ use flesh_viewport::{
 
 mod about;
 mod ball;
+mod expressions;
 mod icon;
 mod limits;
 #[cfg(target_os = "macos")]

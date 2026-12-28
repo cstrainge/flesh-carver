@@ -120,7 +120,8 @@ impl Studio {
         });
         let courses = scars.filter_map(|(stroke, i, scar)| {
             // The paint of a mask is not clay.
-            scar.brush().filter(|_| scar.mask().is_none())?;
+            scar.brush()
+                .filter(|_| scar.mask().is_none() && scar.dose() != 0.0)?;
             let plate = self.plate_of(scar);
             let points = self.ground(None, plate.as_deref()).course(scar);
             let bound = |pick: fn(Vec3, Vec3) -> Vec3| points.iter().copied().reduce(pick);
