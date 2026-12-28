@@ -2,7 +2,12 @@
 
 use std::{error::Error, path::PathBuf, time::Instant};
 
-use flesh_viewport::OrbitCamera;
+use flesh_viewport::{
+    OrbitCamera,
+    app::{self, App, Errand, Picked},
+    hand::{Key, Modifiers, MouseButton, Point, Sheet},
+    shelf::Creature,
+};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseScrollDelta, StartCause, WindowEvent},
@@ -11,15 +16,7 @@ use winit::{
     window::WindowId,
 };
 
-use crate::{
-    about,
-    app::{self, App, Errand, Picked},
-    hand::{Key, Modifiers, MouseButton, Point, Sheet},
-    recovery,
-    screen::Screen,
-    shelf::Creature,
-    side, ui,
-};
+use crate::{about, screen::Screen, side, ui};
 
 struct Shell {
     app: App,
@@ -83,7 +80,7 @@ impl Shell {
         );
         self.app.set_panels(
             ui::covers(&self.context, at),
-            self.context.egui_wants_keyboard_input(),
+            self.context.egui_wants_keyboard_input() || self.app.searches(),
         );
     }
 
@@ -164,7 +161,7 @@ impl Shell {
         let output = screen.lay_out(|ui| {
             ui::show(ui, &desk, &mut actions);
             let leftover = self.app.leftover();
-            answer = leftover.and_then(|leftover| recovery::ask(ui.ctx(), leftover));
+            answer = leftover.and_then(|leftover| ui::offer(ui.ctx(), leftover));
         });
         let brush = desk.ring.as_ref().map(|ring| ring.at);
         drop(desk);
@@ -249,7 +246,7 @@ impl ApplicationHandler<Picked> for Shell {
         // While a name is being typed, keys are for that, except a few. All others are for the
         // table.
         let is_key = matches!(event, WindowEvent::KeyboardInput { .. });
-        let is_typing = self.context.egui_wants_keyboard_input();
+        let is_typing = self.context.egui_wants_keyboard_input() || self.app.searches();
         if (!is_key || is_typing)
             && let Some(screen) = &mut self.screen
         {

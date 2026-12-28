@@ -425,6 +425,10 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let Some(on) = dice.pick(&line) else {
                 return name;
             };
+            // Its dots only work while it is selected.
+            if dice.below(2) == 0 {
+                studio.pick_muscle(&strap);
+            }
             let from = camera.locate(on);
             if studio.strap_press(&camera, from, REACH, false) {
                 for at in on_way(from, to, 4) {
