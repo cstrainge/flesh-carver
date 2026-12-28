@@ -82,7 +82,7 @@ impl Shell {
         );
         self.app.set_panels(
             ui::covers(&self.context, at),
-            self.context.egui_wants_keyboard_input(),
+            self.context.egui_wants_keyboard_input() || self.app.searches(),
         );
     }
 
@@ -242,7 +242,7 @@ impl ApplicationHandler<Picked> for Shell {
         // While a name is being typed, keys are for that, except a few. All others are for the
         // table.
         let is_key = matches!(event, WindowEvent::KeyboardInput { .. });
-        let is_typing = self.context.egui_wants_keyboard_input();
+        let is_typing = self.context.egui_wants_keyboard_input() || self.app.searches();
         if (!is_key || is_typing)
             && let Some(screen) = &mut self.screen
         {
