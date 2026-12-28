@@ -573,7 +573,6 @@ impl Studio {
     pub fn save(&mut self) -> Result<(), SaveError> {
         let carving = self.carving();
         if let Some(document) = &mut self.document {
-            document.save()?;
             document.save_carving(&carving)?;
             self.set_clean();
             self.shelve_clay();
@@ -587,6 +586,11 @@ impl Studio {
             document.save_as(path)?;
         }
         self.save()
+    }
+
+    /// An older file that is not needed any more. See [`Document::take_merged`].
+    pub fn take_merged(&mut self) -> Option<PathBuf> {
+        self.document.as_mut()?.take_merged()
     }
 
     /// What saving would write, or `None` for the demo arm.
@@ -639,6 +643,13 @@ impl Studio {
     /// The creature in its current pose, without scars.
     pub fn flesh(&self) -> &Field {
         &self.flesh
+    }
+
+    /// The creature as it stands there, with everything that shows on it.
+    pub fn standing_flesh(&self) -> Field {
+        let mut flesh = self.flesh.clone();
+        flesh.set_joint_detail(Some(Arc::new(self.scars.clone())));
+        flesh.with_shortcuts()
     }
 
     pub fn scars(&self) -> &ScarRelief {
@@ -2414,7 +2425,12 @@ mod tests {
     fn moving_a_point_of_a_creature_changes_its_file() {
         let source = STALKER;
         let path = file("moving", source);
-        let read = || std::fs::read_to_string(&path).unwrap();
+        // The shape alone, without what is below it.
+        let read = || {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let shape = text.split("\ncarving {").next().unwrap_or_default();
+            shape.to_owned()
+        };
         let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
         assert!(studio.handles().len() < studio.armature.joints(&Pose::default()).len());
         assert!(over_the_middle(&mut studio));
@@ -2433,7 +2449,7 @@ mod tests {
             assert!(a.position.distance(b.position) < 1e-5);
         }
 
-        // A pose is not part of the body, so that file stays as it is.
+        // A pose is not part of the body, so that text stays as it is.
         let top = studio
             .armature
             .name(*studio.points.last().unwrap())
@@ -2697,10 +2713,13 @@ mod tests {
     #[test]
     fn scars_and_poses_are_there_after_reopening() {
         let path = file("reopen", STALKER);
-        let carve = path.with_extension("carve");
-        let read = || std::fs::read_to_string(&carve).unwrap();
+        let block = || {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let (_, block) = text.split_once("\ncarving {").unwrap();
+            block.to_owned()
+        };
+        let read = || block().trim_end_matches("}\n").to_owned();
         let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
-        assert!(!carve.exists());
         assert!(over_the_middle(&mut studio));
         assert!(studio.scars().points().len() > 5);
         studio.save().unwrap();
@@ -2715,7 +2734,10 @@ mod tests {
         studio.save().unwrap();
         let posed = read();
         // A pose is new lines, and leaves the scars alone.
-        let kept: Vec<_> = posed.lines().filter(|l| !l.starts_with("turn ")).collect();
+        let kept: Vec<_> = posed
+            .lines()
+            .filter(|l| !l.starts_with("  turn "))
+            .collect();
         assert_eq!(kept, scarred.lines().collect::<Vec<_>>());
         assert!(posed != scarred);
         studio.save().unwrap();
@@ -2793,7 +2815,7 @@ mod tests {
         let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
         // Looking is not doing.
         studio.undo();
-        assert!(!path.exists() && !path.with_extension("carve").exists());
+        assert!(!path.exists());
         assert!(stroke(&mut studio, [-0.1, 0.0], [0.1, 0.05]));
         assert!(studio.scars().points().len() > 5);
         studio.save().unwrap();
@@ -3150,8 +3172,7 @@ mod tests {
     #[test]
     fn nothing_is_written_until_it_is_saved() {
         let path = file("choice", STALKER);
-        let carve = path.with_extension("carve");
-        let is_untouched = || std::fs::read_to_string(&path).unwrap() == STALKER && !carve.exists();
+        let is_untouched = || std::fs::read_to_string(&path).unwrap() == STALKER;
         let mut studio = reopen(&path);
         let clean = everything(&studio);
         let name = studio.armature.name(studio.points[1]).to_owned();
@@ -3195,13 +3216,13 @@ mod tests {
         assert!(studio.is_unsaved() && is_untouched());
         studio.redo();
         studio.save().unwrap();
-        assert!(!studio.is_unsaved() && carve.exists());
+        assert!(!studio.is_unsaved() && !is_untouched());
         assert_same(&studio, &reopen(&path));
         // Undo goes back past the save, on the table only.
-        let saved = std::fs::read_to_string(&carve).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
         studio.undo();
         assert!(studio.is_unsaved());
-        assert_eq!(std::fs::read_to_string(&carve).unwrap(), saved);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

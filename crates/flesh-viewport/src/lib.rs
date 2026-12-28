@@ -14,6 +14,7 @@ pub mod commands;
 mod demo;
 pub mod desk;
 pub mod export;
+pub use flesh_mesh::Print;
 mod fat;
 mod ground;
 mod hair;
