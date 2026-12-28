@@ -869,8 +869,21 @@ fn shader_and_kernel_agree() {
             // Away from a mouth the shader leaves the teeth out, and takes shorter steps.
             let has_teeth = field.heads().iter().any(|head| !head.teeth.is_empty());
             let is_left_out = has_teeth && kernel > 0.002 && shader > kernel;
+            // Deep inside of what bends around solid clay, two places on the mold can be as
+            // close, and rounding picks one of them.
+            let is_torn = || {
+                let is_solid = field.coat().is_some_and(|coat| coat.stiff().is_some());
+                let ways = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| [way, -way]);
+                let near = ways.as_flattened().iter().map(|way| {
+                    let p = Vec3::new(point[0], point[1], point[2]) + 1e-3 * way;
+                    field.distance(p).value
+                });
+                let (low, high) =
+                    near.fold((kernel, kernel), |(low, high), d| (low.min(d), high.max(d)));
+                is_solid && kernel < -0.005 && (low - slack..high + slack).contains(&shader)
+            };
             assert!(
-                is_left_out || (kernel - shader).abs() < slack,
+                is_left_out || (kernel - shader).abs() < slack || is_torn(),
                 "at {point:?} the kernel says {kernel} and the shader says {shader}"
             );
         }
