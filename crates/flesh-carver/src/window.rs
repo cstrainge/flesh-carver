@@ -2,7 +2,12 @@
 
 use std::{error::Error, path::PathBuf, time::Instant};
 
-use flesh_viewport::OrbitCamera;
+use flesh_viewport::{
+    OrbitCamera,
+    app::{self, App, Errand, Picked},
+    hand::{Key, Modifiers, MouseButton, Point, Sheet},
+    shelf::Creature,
+};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseScrollDelta, StartCause, WindowEvent},
@@ -11,14 +16,7 @@ use winit::{
     window::WindowId,
 };
 
-use crate::{
-    app::{self, App, Errand, Picked},
-    hand::{Key, Modifiers, MouseButton, Point, Sheet},
-    recovery,
-    screen::Screen,
-    shelf::Creature,
-    ui,
-};
+use crate::{about, screen::Screen, side, ui};
 
 struct Shell {
     app: App,
@@ -82,7 +80,7 @@ impl Shell {
         );
         self.app.set_panels(
             ui::covers(&self.context, at),
-            self.context.egui_wants_keyboard_input(),
+            self.context.egui_wants_keyboard_input() || self.app.searches(),
         );
     }
 
@@ -94,6 +92,9 @@ impl Shell {
                     memory.surrender_focus(field);
                 }
             });
+        }
+        if self.app.unfolds() {
+            side::fold(&self.context, false);
         }
         for errand in self.app.errands() {
             self.run_errand(errand);
@@ -160,7 +161,7 @@ impl Shell {
         let output = screen.lay_out(|ui| {
             ui::show(ui, &desk, &mut actions);
             let leftover = self.app.leftover();
-            answer = leftover.and_then(|leftover| recovery::ask(ui.ctx(), leftover));
+            answer = leftover.and_then(|leftover| ui::offer(ui.ctx(), leftover));
         });
         let brush = desk.ring.as_ref().map(|ring| ring.at);
         drop(desk);
@@ -215,7 +216,10 @@ impl ApplicationHandler<Picked> for Shell {
             Err(error) => self.fail(events, error),
         }
         #[cfg(target_os = "macos")]
-        crate::mac::catch_quit(self.returns.clone());
+        {
+            crate::mac::show_icon();
+            crate::mac::catch_quit(self.returns.clone());
+        }
     }
 
     fn user_event(&mut self, events: &ActiveEventLoop, picked: Picked) {
@@ -242,7 +246,7 @@ impl ApplicationHandler<Picked> for Shell {
         // While a name is being typed, keys are for that, except a few. All others are for the
         // table.
         let is_key = matches!(event, WindowEvent::KeyboardInput { .. });
-        let is_typing = self.context.egui_wants_keyboard_input();
+        let is_typing = self.context.egui_wants_keyboard_input() || self.app.searches();
         if (!is_key || is_typing)
             && let Some(screen) = &mut self.screen
         {
@@ -264,8 +268,22 @@ impl ApplicationHandler<Picked> for Shell {
                     use winit::platform::macos::ActiveEventLoopExtMacOS;
                     return events.hide_application();
                 }
-                if let Some(key) = key(event.logical_key) {
-                    self.app.key(key);
+                match key(event.logical_key) {
+                    // The creature is out of reach behind it, for keys as well.
+                    Some(key) if about::is_open(&self.context) && !self.app.asks_to_save() => {
+                        let quits = (self.held.logo || self.held.control)
+                            && key == Key::Character("q".into());
+                        if quits {
+                            self.app.key(key);
+                        } else if key == Key::Escape {
+                            about::close(&self.context);
+                            if let Some(screen) = &self.screen {
+                                screen.window.request_redraw();
+                            }
+                        }
+                    }
+                    Some(key) => self.app.key(key),
+                    None => {}
                 }
             }
             WindowEvent::Resized(size) => {

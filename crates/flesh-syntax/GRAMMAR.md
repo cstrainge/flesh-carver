@@ -22,6 +22,7 @@ section     = "params"    "{" param* "}"
             | "materials" "{" (NAME block)* "}"
             | "anatomy"   "{" (NAME NAME block | scatter)* "}"
             | "react"     "{" (path op expr NL)* "}"
+            | "sliders"   "{" (NAME "{" (path op expr NL)* "}")* "}"
 param       = NAME "=" expr ("[" range "]")? ("rand" "(" range ")")? NL   (either order)
 block       = "{" property* "}"
 property    = NAME op expr NL
@@ -176,6 +177,45 @@ creature ghoul : base_biped + trait_emaciated {
 10. A base that no loaded file declares is looked for in the same folder, in a
     file with its name. If it is not there, the creature loads without it.
 
+## Sliders
+
+A creature can bring its own sliders, each with a name and what it does to this body. The
+viewport writes them when the artist reshapes the creature and names that, so nobody has to
+type this.
+
+```
+sliders {
+  claws {
+    label = "Long claws"           // what the panel says
+    group = "Hands"                // the title it goes under, if any
+    value = 0.4                    // where it stands
+    range = [-1, 1]
+    index.stretch *= [1, 1, 1.6]   // one per bone
+    index.radius  *= [1, 1, 1, 0.8]
+    index.turn    += [(0, 0, 0), (0, 0, 0), (0, 0, 20deg)]
+    index.start   += (0, 0.01, 0)
+  }
+}
+```
+
+- Each line says what happens at 1. `+=` and `-=` are taken times the value, and `*=` and
+  `/=` to the power of it. So a slider does nothing at 0, half of it and then the other
+  half is the whole, and below 0 it does the opposite. No size ever gets below 0.
+- Sliders add up in any order. They change what `anatomy` says, and `react` comes after them.
+- `stretch`, `turn` and `start` of a limb work on its `points`: how much longer each bone
+  gets, how far it turns with all beyond it, and how far the first point moves. Because they
+  are relative, the limb can be reshaped later and the slider still fits.
+- `label`, `group` and `range` can be left out. The range is `[-1, 1]` then.
+- A slider cannot add or remove parts or joints, or change colors and other things without a
+  number.
+- A name in `sliders` never gets in the way of one in a formula. For a number that formulas
+  use, there is `params`. Those show up as sliders too.
+- A creature that starts from another gets its sliders, and only has to say where they stand:
+  `sliders { claws { value = 1 } }`.
+
+The rest of the file always describes the creature with all of these at 0. Moving a slider
+changes its `value` and nothing else.
+
 ## Splines and bones
 
 The specification's example leaves these open:
@@ -246,7 +286,14 @@ blade is a mix of these, and each goes for the whole limb except `solid`.
    back, from 0 to 1.
 4. `hook` is the way it bends to, and how far, up to a length of 1. The tip stays in place.
 5. `cover` is how far the skin climbs over its root. At 1 all of it is under the skin.
-6. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+6. `bulge` is how far the flesh swells up in a ring around its root, from 0 to 1, with a seam
+   right at it. That is what makes a nail, a claw or a horn look set in the flesh.
+7. `ridges` is how deep the grooves around it are, from 0 to 1, and `rings` how many there are
+   along it, up to 60. Without `ridges` there are none.
+8. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+9. `fade` is how much of `tip_color` there is at its end, from 0 to 1. `mottle` is how uneven
+   the color is, from 0 for flat to 1 for dark and light blotches. Without them it is one flat
+   color.
 
 ## Pieces
 
@@ -293,7 +340,8 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 2. `thickness` is the radius of its ends, in meters.
 3. `shape` is a list of how thick it is in between: `[(0.3, 0.05), (0.7, 0.02)]` is a
    bulge of 5 cm three tenths of the way along, and 2 cm at seven tenths. It is the
-   radius on the resting body.
+   radius on the resting body. A third number, as in `(0.3, 0.05, 0.2)`, takes the muscle
+   aside there, by a fifth of the way between its ends. That steers it around things.
 4. `flat` goes from 0, a round cord, to 1, a broad band.
 5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
 6. `wide = [3, 0.8]` makes the two ends three times as wide and four fifths as wide as
@@ -314,8 +362,9 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 Flesh melts where it is connected: around the joint that two bones share, and near the
 place where a limb leaves the body. Everywhere else it only touches. `fuse fuse1 { parts =
 [arm_left, body] }` melts two limbs together wherever they meet. The viewport writes this
-too. A limb can be fused with itself, and cutting off either of the two takes the `fuse`
-away.
+too. A limb can be fused with itself. `parts` can hold more than two limbs, and then each of
+them melts with all the others. Cutting off a limb takes it out of the list, and a `fuse` with
+less than two goes away.
 
 ## Skin between limbs
 

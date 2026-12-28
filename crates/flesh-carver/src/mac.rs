@@ -1,15 +1,17 @@
-//! Quitting from the Dock, by logging out or by shutting down.
+//! The icon in the Dock, and quitting from there, by logging out or by shutting down.
 //!
-//! macOS asks for these with an Apple event. AppKit answers it by ending the program on
+//! macOS asks for the latter with an Apple event. AppKit answers it by ending the program on
 //! the spot, and winit has no say in that, so the event is taken over here.
 
 use objc2::{
-    AnyThread, DefinedClass, define_class, msg_send, rc::Retained, runtime::NSObject, sel,
+    AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send, rc::Retained,
+    runtime::NSObject, sel,
 };
-use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager};
+use objc2_app_kit::{NSApplication, NSImage};
+use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSData};
 use winit::event_loop::EventLoopProxy;
 
-use crate::app::Picked;
+use flesh_viewport::app::Picked;
 
 /// `kCoreEventClass` and `kAEQuitApplication`.
 const QUIT: [u32; 2] = [u32::from_be_bytes(*b"aevt"), u32::from_be_bytes(*b"quit")];
@@ -28,6 +30,17 @@ define_class!(
         }
     }
 );
+
+/// A program that is not in an app bundle has no icon until it sets one.
+pub fn show_icon() {
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let file = NSData::with_bytes(include_bytes!("../icon/mac.png"));
+    let icon = NSImage::initWithData(NSImage::alloc(), &file);
+    // SAFETY: it is told of an image or of none, and both are allowed.
+    unsafe { NSApplication::sharedApplication(main).setApplicationIconImage(icon.as_deref()) };
+}
 
 /// Sends [`Picked::Quit`] when macOS wants the program to quit, and leaves the quitting to
 /// whoever gets it. A log out waits for that, and is called off if it takes too long.

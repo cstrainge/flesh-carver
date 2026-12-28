@@ -4,14 +4,13 @@
 //! no layout. Leave out what does not apply right now: the panel shows what helps, not all
 //! there is.
 
-use egui::Ui;
 use flesh_kernel::{Brush, Pupil};
-use flesh_viewport::{Brushes, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio, Tool};
 
 use crate::{
+    Brushes, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio, Tool,
     app::Tunes,
-    limits, masks,
-    ui::{Action, Desk, command},
+    desk::{Action, Desk, command},
+    sliders,
 };
 
 /// Settings that belong together, under a title.
@@ -40,8 +39,21 @@ pub enum Setting {
         colors: Vec<(&'static str, [f32; 3])>,
         act: fn(&[[f32; 3]]) -> Action,
     },
-    /// Something that draws itself.
-    Own(fn(&mut Ui, &Desk<'_>, &mut Vec<Action>)),
+    Own(Own),
+}
+
+/// What is not like any other setting, so that it needs a drawing of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Own {
+    /// How far the selected joint turns.
+    Limits,
+    /// Whether it turns at all.
+    Lock,
+    /// Whether several are one solid piece.
+    GroupLock,
+    Masks,
+    /// The name of a slider and the title that it goes under.
+    SliderForm,
 }
 
 pub struct Slide {
@@ -55,6 +67,8 @@ pub struct Slide {
     /// What its two ends mean.
     pub ends: Option<[&'static str; 2]>,
     pub act: Box<dyn Fn(f32) -> Action>,
+    /// What else can be done with it.
+    pub menu: Vec<Press>,
 }
 
 /// Something to click.
@@ -69,7 +83,7 @@ pub struct Press {
 }
 
 impl Press {
-    fn new(label: impl Into<String>, more: impl Into<String>, act: Action) -> Self {
+    pub fn new(label: impl Into<String>, more: impl Into<String>, act: Action) -> Self {
         Self {
             label: label.into(),
             more: more.into(),
@@ -83,7 +97,7 @@ impl Press {
         Self { is_on, ..self }
     }
 
-    fn unless(self, is_blocked: bool, why: &'static str) -> Self {
+    pub fn unless(self, is_blocked: bool, why: &'static str) -> Self {
         Self {
             why_not: is_blocked.then_some(why),
             ..self
@@ -92,7 +106,7 @@ impl Press {
 }
 
 impl Slide {
-    fn new(
+    pub fn new(
         label: impl Into<String>,
         value: f32,
         range: [f32; 2],
@@ -107,10 +121,11 @@ impl Slide {
             counts: false,
             ends: None,
             act: Box::new(act),
+            menu: Vec::new(),
         }
     }
 
-    fn more(self, more: impl Into<String>) -> Self {
+    pub fn more(self, more: impl Into<String>) -> Self {
         let more = more.into();
         Self { more, ..self }
     }
@@ -148,7 +163,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         // Nothing else, so that it is clear what they are about.
         return vec![Group {
             title: "Joint limits".to_owned(),
-            settings: vec![Setting::Own(limits::settings)],
+            settings: vec![Setting::Own(Own::Limits)],
         }];
     }
     let mut selected = selected(desk);
@@ -164,27 +179,23 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     };
     let after = selected.iter().take_while(is_first).count();
     selected.splice(after..after, dials);
-    // What the file of the creature defines.
-    let sliders = desk.sliders.iter().map(|dial| {
-        let name = dial.label.clone();
-        let mut slide = Slide::dial(dial, move |value| Action::Slider(name.clone(), value));
-        slide.label = slide.label.replace('_', " ");
-        slide.more = "It goes back to where it was when you close the creature".to_owned();
-        Setting::Slide(slide)
-    });
-    [
-        (desk.tool.card().label, tool(desk)),
+    let of_tools = [
+        (desk.tool.card().label, tool(desk, desk.tool)),
         (selected_title(desk), selected),
-        ("Try it out", sliders.collect()),
-        ("Bones", bones(desk)),
-    ]
-    .into_iter()
-    .filter(|(_, settings)| !settings.is_empty())
-    .map(|(title, settings)| Group {
+    ];
+    let bones = [("Bones", bones(desk))];
+    let titled = |(title, settings): (&str, _)| Group {
         title: title.to_owned(),
         settings,
-    })
-    .collect()
+    };
+    // A slider that is being made comes first, because everything else goes into it.
+    let shaping = sliders::shaping(desk).into_iter();
+    shaping
+        .chain(of_tools.into_iter().map(titled))
+        .chain(sliders::groups(desk))
+        .chain(bones.into_iter().map(titled))
+        .filter(|group| !group.settings.is_empty())
+        .collect()
 }
 
 /// Only while they show.
@@ -225,10 +236,17 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
     }
 }
 
-/// What belongs to the tool, whatever is selected.
-fn tool(desk: &Desk<'_>) -> Vec<Setting> {
+/// The brushes to sculpt with, also while old strokes are being changed.
+pub fn brushes(desk: &Desk<'_>) -> Vec<Setting> {
     let mut list = Vec::new();
-    match desk.tool {
+    brush(desk, &mut list);
+    list
+}
+
+/// What belongs to a tool, in hand or not, whatever is selected.
+pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
+    let mut list = Vec::new();
+    match tool {
         Tool::Select => {
             if desk.pulls_row {
                 list.push(hint("Now drag over the body. Go back to make it shorter."));
@@ -407,6 +425,10 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             Brush::Inflate => ("Inflate", "Swells the flesh straight out. Alt sinks it in."),
             Brush::Smooth => ("Smooth", "Irons out lumps and creases, in the body too."),
             Brush::Move => ("Move", "Grabs a lump and pulls it along."),
+            Brush::Bone => (
+                "Bone",
+                "Brings out the bones: elbows, knuckles, a spine. Alt buries them.",
+            ),
             Brush::Folds => ("Folds", "Wrinkles the skin, most of all at the joints."),
             Brush::Edge => ("Edge", "Sharpens a rim into a blade. Alt cuts it flat."),
             // They are tools of their own.
@@ -451,6 +473,7 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             let [plain, other] = match brushes.picked {
                 Brush::Crease | Brush::Scar => ["Cut", "Raise"],
                 Brush::Inflate => ["Swell", "Sink"],
+                Brush::Bone => ["Bring out", "Bury"],
                 Brush::Edge => ["Sharpen", "Flatten"],
                 _ => ["Build up", "Dig"],
             };
@@ -465,7 +488,7 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
 }
 
 fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
-    list.push(Setting::Own(masks::list));
+    list.push(Setting::Own(Own::Masks));
     let brush = desk.mask_brush;
     let size = Slide::new("Size", brush.width, Brushes::WIDTHS, move |width| {
         Action::MaskBrush(MaskBrush { width, ..brush })
@@ -562,7 +585,7 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
             list.push(rerun());
             list.push(hint(
                 "Drag a dot to move where they hold on. The ring turns them. Click one again to \
-                 have it alone.",
+                 have it alone, and drag its middle dot to steer it.",
             ));
         }
         (Tool::Select | Tool::Fan, Tunes::Eye) => eye(desk, &mut list),
@@ -608,7 +631,7 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                 )));
             }
             if desk.is_group_locked.is_some() {
-                list.push(Setting::Own(limits::group_lock));
+                list.push(Setting::Own(Own::GroupLock));
             }
             if desk.can_join {
                 let join = Press::new("Join", "Make one plate of these two", Action::Join);
@@ -645,8 +668,8 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
             } else {
                 list.push(rerun());
                 list.push(hint(
-                    "Drag a dot to move where it holds on, or anywhere between them for another \
-                     bulge or a pinch.",
+                    "Drag a dot at an end to move where it holds on, or one in the middle to steer \
+                     it around things. Drag its flesh for another bulge or a pinch.",
                 ));
             }
         }
@@ -670,14 +693,14 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         let slide = Slide::new("Thickness", thickness, [0.002, most], Action::Thickness);
         list.push(Setting::Slide(slide.logarithmic().more("[ and ]")));
     }
-    if let Some(color) = desk.solid_color {
+    if let Some(colors) = desk.solid_colors {
         list.push(Setting::Colors {
-            colors: vec![("Color", color)],
-            act: |colors| Action::SolidColor(colors[0]),
+            colors: ["Color", "Second"].into_iter().zip(colors).collect(),
+            act: |colors| Action::SolidColors([colors[0], colors[1]]),
         });
     }
     if desk.turning.is_some() {
-        list.push(Setting::Own(limits::lock));
+        list.push(Setting::Own(Own::Lock));
         list.extend(set_limits(desk));
     }
     if let Some(is_on) = desk.is_secondary {

@@ -8,22 +8,6 @@ use flesh_viewport::{Kind, Room, TurnGrip};
 
 use crate::ui::{ALONG, AROUND, Action, BONE, DIM, Desk, OUT, OXBLOOD, PANEL};
 
-/// The limits of a joint, in pixels of the window. See
-/// [`TurnDial`](flesh_viewport::TurnDial).
-pub struct Limits {
-    pub middle: [f32; 2],
-    pub is_cone: bool,
-    pub edge: Vec<[f32; 2]>,
-    pub needle: [f32; 2],
-    pub ring: Vec<[f32; 2]>,
-    pub twist: Vec<[f32; 2]>,
-    pub bends: Vec<(TurnGrip, Vec<[f32; 2]>)>,
-    pub stuck: Vec<[f32; 2]>,
-    pub grips: Vec<(TurnGrip, [f32; 2])>,
-    /// The one in hand, or that a click would take hold of.
-    pub hot: Option<TurnGrip>,
-}
-
 /// The ring that turns a limb about itself.
 const TWIST: Color32 = Color32::from_rgb(0xD9, 0x8C, 0xE8);
 /// The handles that bend it forward and back, and to the side.
