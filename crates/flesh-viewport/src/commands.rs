@@ -389,6 +389,21 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .words("hide grid floor plane")
         .keys([plain("g")])
         .on(desk.shows_ground),
+        Command::new(
+            "Park the light",
+            "It stays where it is while you turn the view, or follows you again",
+            Action::ParkLight(desk.parked.is_none()),
+        )
+        .words("lock fix sun lamp shadow follow camera headlight")
+        .keys([plain("l")])
+        .on(desk.parked.is_some()),
+        Command::new(
+            "Move the light",
+            "Hold the keys and move the mouse. From here, click when it is right",
+            Action::MoveLight,
+        )
+        .words("turn rotate swing sun lamp shadow direction")
+        .keys([with_command("l")]),
         Command {
             run: Vec::new(),
             shows: Some(Sight::Settings),
@@ -760,6 +775,8 @@ mod tests {
             ("undo", "Undo"),
             ("symmetry", "Mirror"),
             ("grid", "Show ground"),
+            ("sun", "Park the light"),
+            ("rotate sun", "Move the light"),
             ("horn", "Tool: Pieces"),
             ("export fbx", "Export whole creature"),
             ("lock hip", "Lock together"),

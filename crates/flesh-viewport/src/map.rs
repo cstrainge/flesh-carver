@@ -249,22 +249,27 @@ impl SpaceMap {
             layout: &self.layout,
             entries: &entries,
         });
+        let of_blocks = blocks.map(|n| n.div_ceil(BLOCK) as u32);
+        let of_cells = blocks.map(|n| n as u32);
         let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_bind_group(0, &group, &[]);
-            pass.set_pipeline(&self.blocks);
-            let [x, y, z] = blocks.map(|n| n.div_ceil(BLOCK) as u32);
-            pass.dispatch_workgroups(x, y, z);
-            pass.set_pipeline(&self.touched);
-            pass.dispatch_workgroups(x, y, z);
-            pass.set_pipeline(&self.cells);
-            let [x, y, z] = blocks.map(|n| n as u32);
-            pass.dispatch_workgroups(x, y, z);
-            pass.set_pipeline(&self.near);
-            pass.dispatch_workgroups(x, y, z);
-            pass.set_pipeline(&self.listing);
-            pass.dispatch_workgroups(x, y, z);
+        for (pipeline, [x, y, z]) in [
+            (&self.blocks, of_blocks),
+            (&self.touched, of_blocks),
+            (&self.cells, of_cells),
+            (&self.near, of_cells),
+            (&self.listing, of_cells),
+        ] {
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_bind_group(0, &group, &[]);
+                pass.set_pipeline(pipeline);
+                pass.dispatch_workgroups(x, y, z);
+            }
+            if is_all {
+                // All at once could keep the card busy for longer than it stands.
+                let next = device.create_command_encoder(&Default::default());
+                queue.submit([std::mem::replace(&mut encoder, next).finish()]);
+            }
         }
         encoder.copy_buffer_to_buffer(&self.list, 0, &self.groups, 0, 12);
         {
