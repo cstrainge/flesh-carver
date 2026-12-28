@@ -1,11 +1,20 @@
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::{
+    collections::HashMap,
+    f32::consts::{FRAC_PI_2, PI, TAU},
+    sync::{Arc, LazyLock, Mutex},
+};
 
 use glam::{Quat, Vec2, Vec3};
 
-use crate::{CrossSection, Distance, Miter, Shaped};
+use crate::{Contour, CrossSection, Distance, Miter, Shaped};
 
 /// Headroom on the sampled slope bound. See [`TaperedCapsule::slope_bound`].
 const SLOPE_MARGIN: f32 = 1.05;
+/// See [`TaperedCapsule::measured_slope`]. The numbers of a shape and the address of its
+/// contour, which is kept here so that no other can get the same one.
+type KnownSlopes = HashMap<(Vec<i32>, usize), (Option<Arc<Contour>>, f32)>;
+static KNOWN_SLOPES: LazyLock<Mutex<KnownSlopes>> = LazyLock::new(Default::default);
+const MOST_KNOWN: usize = 10_000;
 /// The steepest that the profile of a swelling gets, for one of height and length 1.
 const SWELL_SLOPE: f32 = 3.0793;
 /// The most that a cap goes on with the slope of a curved bone. Beyond that it would
@@ -212,7 +221,7 @@ impl TaperedCapsule {
             }
         };
         if sections != [CrossSection::ROUND; 2] {
-            capsule.slope_bound = capsule.sample_slope() * SLOPE_MARGIN;
+            capsule.slope_bound = capsule.measured_slope() * SLOPE_MARGIN;
         } else if slopes.is_some() {
             // Out from the bone the distance has a slope of 1, and along it that of
             // the radius.
@@ -237,7 +246,7 @@ impl TaperedCapsule {
             let along = SWELL_SLOPE * swell * self.inv_length * self.lean.hypot(1.0);
             along.hypot(1.0)
         } else {
-            self.sample_slope() * SLOPE_MARGIN
+            self.measured_slope() * SLOPE_MARGIN
         };
         self
     }
@@ -250,7 +259,7 @@ impl TaperedCapsule {
     pub fn shaped(mut self, shaped: Option<Shaped>) -> Self {
         if shaped.is_some() {
             self.shaped = shaped;
-            self.slope_bound = self.sample_slope() * SLOPE_MARGIN;
+            self.slope_bound = self.measured_slope() * SLOPE_MARGIN;
         }
         self
     }
@@ -660,6 +669,76 @@ impl TaperedCapsule {
     /// tapered bone's closest sphere is not straight below the surface.
     fn body_tilt(&self) -> f32 {
         -self.lean.atan()
+    }
+
+    /// The steepest slope that [`sample_slope`](Self::sample_slope) finds. That takes long,
+    /// and a pose turns and moves bones without changing their shape, so it is remembered.
+    ///
+    /// It is measured on a bone of nearly the same shape, always the same one, so that it
+    /// makes no difference what was measured before.
+    fn measured_slope(&self) -> f32 {
+        // Turning a bone changes the last digits of all its numbers.
+        const STEPS: f32 = 16384.0;
+        let mut key = Vec::with_capacity(24);
+        let mut round = |n: f32| {
+            let steps = (n * STEPS).round();
+            key.push(steps as i32);
+            steps / STEPS
+        };
+        // Only its proportions matter.
+        let size = self.length().max(self.r0).max(self.r1);
+        let share = 1.0 / size;
+        if !share.is_finite() {
+            return self.sample_slope();
+        }
+        let miter = self.miter();
+        let length = round(self.length() * share);
+        let shape = Self {
+            start: Vec3::ZERO,
+            side: Vec3::X,
+            axis: Vec3::Y,
+            front: Vec3::Z,
+            inv_length: if length > 0.0 { 1.0 / length } else { 0.0 },
+            lean: round(self.lean),
+            bend: self.bend.map(|n| round(n * share)),
+            swell: round(self.swell * share),
+            bow: Bow {
+                slopes: self.bow.slopes.map(|v| (v * share).map(&mut round)),
+                twist: self.bow.twist.map(&mut round),
+            },
+            r0: round(self.r0 * share),
+            r1: round(self.r1 * share),
+            sections: self.sections.map(|section| CrossSection {
+                aspect: round(section.aspect),
+                pinch: round(section.pinch),
+                flatten: round(section.flatten),
+            }),
+            miter: Miter {
+                slopes: miter.slopes.map(|v| v.map(&mut round)),
+                tip: round(miter.tip),
+            },
+            shaped: self.shaped.as_ref().map(|shaped| Shaped {
+                contour: shaped.contour.clone(),
+                span: shaped.span.map(&mut round),
+            }),
+            slope_bound: 1.0,
+        };
+        let contour = self.shaped.as_ref().map(|shaped| &shaped.contour);
+        let key = (
+            key,
+            contour.map_or(0, |contour| Arc::as_ptr(contour) as usize),
+        );
+        let known = || KNOWN_SLOPES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, slope)) = known().get(&key) {
+            return *slope;
+        }
+        let slope = shape.sample_slope();
+        let mut known = known();
+        if known.len() >= MOST_KNOWN {
+            known.clear();
+        }
+        known.insert(key, (contour.cloned(), slope));
+        slope
     }
 
     fn sample_slope(&self) -> f32 {
