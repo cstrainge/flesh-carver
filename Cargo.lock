@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "flesh-creature"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "flesh-kernel",
  "flesh-syntax",
@@ -686,7 +686,7 @@ dependencies = [
 
 [[package]]
 name = "flesh-kernel"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "glam",
  "rayon",
@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "flesh-mesh"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "bevy_mikktspace",
  "fbxcel",
@@ -705,11 +705,11 @@ dependencies = [
 
 [[package]]
 name = "flesh-syntax"
-version = "0.1.0"
+version = "0.0.0"
 
 [[package]]
 name = "flesh-viewport"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "bytemuck",
  "egui",

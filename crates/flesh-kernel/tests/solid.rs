@@ -183,3 +183,65 @@ fn rays_never_step_through_it() {
         assert!(worst < 0.02, "{worst} too far with width {}", form.width);
     }
 }
+
+#[test]
+fn flesh_swells_up_around_the_root_and_follows_it() {
+    let plain = Form {
+        cover: 0.0,
+        ..claw()
+    };
+    let full = Form {
+        bulge: 1.0,
+        ..plain
+    };
+    // How far out the flesh is on the side, a little before the root.
+    let side = |form: Form, bend: f32| {
+        let (armature, [_, soft, ..]) = finger(1.0, form);
+        let mut pose = Pose::default();
+        pose.bend(soft, Quat::from_rotation_x(bend));
+        let field = armature.compile_posed(&pose).unwrap();
+        let root = field.plates()[0].origin;
+        let at = root + Vec3::Z * -0.03;
+        let hit = field.raycast(at + Vec3::X, -Vec3::X).unwrap();
+        assert!(!field.is_hard_at(hit));
+        hit.x - at.x
+    };
+    let [flat, swollen] = [plain, full].map(|form| side(form, 0.0));
+    assert!(swollen > flat + 0.1 * R, "{flat} and {swollen}");
+    // It is still there when the finger is bent.
+    let [flat, swollen] = [plain, full].map(|form| side(form, 0.6));
+    assert!(swollen > flat + 0.1 * R, "bent: {flat} and {swollen}");
+}
+
+#[test]
+fn rings_cut_into_a_horn_but_never_overstate_how_near_it_is() {
+    let ringed = Form {
+        ridges: 1.0,
+        rings: 9.0,
+        bulge: 1.0,
+        ..claw()
+    };
+    let [plain, cut] = [
+        Form {
+            ridges: 0.0,
+            ..ringed
+        },
+        ringed,
+    ]
+    .map(|form| finger(1.0, form).0.compile().unwrap());
+    let up = |field: &Field, z: f32| radius(field, Vec3::Z * z, Vec3::Y);
+    let steps = || (0..40).map(|i| 0.5 + 0.005 * i as f32);
+    let deepest = steps()
+        .map(|z| up(&plain, z) - up(&cut, z))
+        .fold(0.0, f32::max);
+    assert!(deepest > 0.05 * R, "only {deepest} deep");
+    // No step of a ray may go through the surface.
+    for i in 0..4000 {
+        let spin = |n: f32| (i as f32 * n).fract() - 0.5;
+        let p = Vec3::new(spin(0.618) * 0.3, spin(0.755) * 0.3, 0.6 + spin(0.57) * 0.5);
+        let way = Vec3::new(spin(0.33), spin(0.71), spin(0.91)).normalize_or(Vec3::X) * 1e-3;
+        let [a, b] = [p, p + way].map(|p| cut.distance(p));
+        let change = (a.value - b.value).abs() / 1e-3;
+        assert!(change < a.slope * 1.01, "{change} at {p}, told {}", a.slope);
+    }
+}

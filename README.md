@@ -14,6 +14,8 @@ vertices exist until export.
 cargo run --release -p flesh-viewport
 ```
 
+On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
+
 Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
 `.flesh` file on the window.
@@ -259,6 +261,11 @@ skinny one.
 
 ![Scars across and along an arm, two that cross, and fresh gashes at the wrist and the hand](docs/wounds.png)
 
+Can't find something? Press Ctrl+Shift+P, or Cmd+Shift+P on a Mac, and type what you want to
+do. *Find* at the top opens the same list. It has every tool, brush, setting and command with
+its shortcut, and knows other words for them, such as "horn" or "symmetry". What cannot be
+done yet says what to click first.
+
 Everything has a button. These are quicker:
 
 | Input | Does |
@@ -287,6 +294,7 @@ Everything has a button. These are quicker:
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
 | Ctrl or Cmd with `N`, `O`, `Q` | New creature, open one, quit |
+| Ctrl+Shift+P or Cmd+Shift+P, or Ctrl or Cmd with `K` | Find any tool or command and run it |
 
 Nothing goes to disk until you save. The top bar says when there is something to save,
 and you are asked before you close a creature that has unsaved changes. The first time you
