@@ -9,9 +9,13 @@ const MOST_WORDS: usize = 16 << 20;
 const BLOCK: usize = 4;
 /// The words of the head, and those of a cell before its marks. The same as in `map.wgsl`.
 const HEAD: usize = 16;
-const CELL: usize = 6;
+const CELL: usize = 7;
 /// The same as `CELL_SAMPLES` there.
 const SAMPLES: usize = 4;
+/// The words of the list of cells before the cells. The first of them say how many workgroups
+/// there are, `LIST_ROW` to a row.
+const LIST_HEAD: usize = 4;
+const LIST_ROW: u32 = 256;
 
 /// A map of the space around the creature on the graphics card. It says which parts can
 /// matter where, and where there are none at all, so that rays leap over empty space and
@@ -21,10 +25,16 @@ pub struct SpaceMap {
     layout: wgpu::BindGroupLayout,
     blocks: wgpu::ComputePipeline,
     cells: wgpu::ComputePipeline,
+    near: wgpu::ComputePipeline,
+    listing: wgpu::ComputePipeline,
     samples: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
-    /// Samples of the distance in all of it.
+    /// The cells near the skin.
+    list: wgpu::Buffer,
+    groups: wgpu::Buffer,
+    /// Samples of the distance near the skin, and one for each cell.
     solid: wgpu::TextureView,
+    rough: wgpu::TextureView,
     format: wgpu::TextureFormat,
 }
 
@@ -45,12 +55,12 @@ impl SpaceMap {
             label: Some("map"),
             source: wgpu::ShaderSource::Wgsl((source + &drawing).into()),
         });
-        let buffers = [0, 2, 3, 5, 6, 7, 8, 9, 10].map(|binding| wgpu::BindGroupLayoutEntry {
+        let buffers = [0, 2, 3, 5, 6, 7, 8, 9, 10, 13].map(|binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Storage {
-                    read_only: binding != 10,
+                    read_only: binding < 10,
                 },
                 has_dynamic_offset: false,
                 min_binding_size: None,
@@ -58,8 +68,8 @@ impl SpaceMap {
             count: None,
         });
         let mut entries = buffers.to_vec();
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: 11,
+        entries.extend([11, 12].map(|binding| wgpu::BindGroupLayoutEntry {
+            binding,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::StorageTexture {
                 access: wgpu::StorageTextureAccess::WriteOnly,
@@ -67,7 +77,7 @@ impl SpaceMap {
                 view_dimension: wgpu::TextureViewDimension::D3,
             },
             count: None,
-        });
+        }));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("map"),
             entries: &entries,
@@ -90,10 +100,20 @@ impl SpaceMap {
         Self {
             blocks: pipeline("map_blocks"),
             cells: pipeline("map_cells"),
+            near: pipeline("map_near"),
+            listing: pipeline("map_list"),
             samples: pipeline("map_samples"),
             layout,
             buffer: buffer(device, HEAD),
+            list: buffer(device, LIST_HEAD),
+            groups: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("map groups"),
+                size: 12,
+                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
             solid: solid(device, format, [1; 3]),
+            rough: solid(device, format, [1; 3]),
             format,
         }
     }
@@ -102,10 +122,10 @@ impl SpaceMap {
         &self.buffer
     }
 
-    /// The distance to the flesh in the box of the map, blurred a little. For `solid` in
-    /// `viewport.wgsl`.
-    pub fn solid(&self) -> &wgpu::TextureView {
-        &self.solid
+    /// The distance to the flesh in the box of the map: blurred a little near the skin, and
+    /// roughly everywhere. For `solid` and `rough` in `viewport.wgsl`.
+    pub fn solid(&self) -> [&wgpu::TextureView; 2] {
+        [&self.solid, &self.rough]
     }
 
     /// Draws it anew for a creature that has changed. `shape` has the buffers of that, each
@@ -149,8 +169,14 @@ impl SpaceMap {
         let held = self.solid.texture().size();
         if [held.width, held.height, held.depth_or_array_layers] != sides {
             self.solid = solid(device, self.format, sides);
+            self.rough = solid(device, self.format, cells.map(|n| n as u32));
         }
         let count: usize = blocks.iter().product();
+        let listed = LIST_HEAD + count * BLOCK.pow(3);
+        if self.list.size() < 4 * listed as u64 {
+            self.list = buffer(device, listed + listed / 4);
+        }
+        queue.write_buffer(&self.list, 0, bytemuck::cast_slice(&[LIST_ROW, 0, 1, 0]));
         let first_cell = HEAD + count * words;
         let mut head = [0; HEAD];
         head[..3].copy_from_slice(&low.to_array().map(f32::to_bits));
@@ -162,16 +188,21 @@ impl SpaceMap {
         head[12..15].copy_from_slice(&cells.map(|n| (n as f32 * edge).to_bits()));
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&head));
 
-        let entries = shape.iter().copied().chain([(10, &self.buffer)]);
+        let entries = shape
+            .iter()
+            .copied()
+            .chain([(10, &self.buffer), (13, &self.list)]);
         let entries = entries.map(|(binding, buffer)| wgpu::BindGroupEntry {
             binding,
             resource: buffer.as_entire_binding(),
         });
         let mut entries: Vec<_> = entries.collect();
-        entries.push(wgpu::BindGroupEntry {
-            binding: 11,
-            resource: wgpu::BindingResource::TextureView(&self.solid),
-        });
+        for (binding, view) in [(11, &self.solid), (12, &self.rough)] {
+            entries.push(wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            });
+        }
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("map"),
             layout: &self.layout,
@@ -187,9 +218,17 @@ impl SpaceMap {
             pass.set_pipeline(&self.cells);
             let [x, y, z] = blocks.map(|n| n as u32);
             pass.dispatch_workgroups(x, y, z);
-            pass.set_pipeline(&self.samples);
-            let [x, y, z] = cells.map(|n| n as u32);
+            pass.set_pipeline(&self.near);
             pass.dispatch_workgroups(x, y, z);
+            pass.set_pipeline(&self.listing);
+            pass.dispatch_workgroups(x, y, z);
+        }
+        encoder.copy_buffer_to_buffer(&self.list, 0, &self.groups, 0, 12);
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_pipeline(&self.samples);
+            pass.dispatch_workgroups_indirect(&self.groups, 0);
         }
         queue.submit([encoder.finish()]);
     }
@@ -199,7 +238,9 @@ fn buffer(device: &wgpu::Device, words: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("map"),
         size: 4 * words as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     })
 }

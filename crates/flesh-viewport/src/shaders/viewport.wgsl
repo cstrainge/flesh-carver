@@ -40,9 +40,11 @@ struct View {
 // Joints that can be grabbed.
 @group(0) @binding(4) var<storage, read> handles: array<vec4f>;
 
-// The distance to the flesh in the box of the map, blurred. mapping.wgsl fills it.
+// The distance to the flesh in the box of the map, blurred. mapping.wgsl fills it where it is
+// near the skin, and `rough` everywhere, with a single sample for each cell.
 @group(0) @binding(11) var solid: texture_3d<f32>;
-@group(0) @binding(12) var solid_sampler: sampler;
+@group(0) @binding(12) var rough: texture_3d<f32>;
+@group(0) @binding(13) var solid_sampler: sampler;
 
 // Palette from the design specification, converted from sRGB to linear.
 const OXBLOOD = vec3f(0.0685, 0.0075, 0.0110); // #4A151B
@@ -105,8 +107,12 @@ fn bounds_span(origin: vec3f, ray: vec3f) -> vec2f {
 
 // The distance to the flesh from samples of it, a few to each cell of the map. It costs next to
 // nothing, but small things come out blurred.
-fn solid_distance(p: vec3f) -> f32 {
-    return textureSampleLevel(solid, solid_sampler, (p - map_low()) / map_box(), 0.0).x;
+fn solid_distance(p: vec3f, cell: Cell) -> f32 {
+    let at = (p - map_low()) / map_box();
+    if cell.at != 0u && map[cell.at + CELL_NEAR] != 0u {
+        return textureSampleLevel(solid, solid_sampler, at, 0.0).x;
+    }
+    return textureSampleLevel(rough, solid_sampler, at, 0.0).x;
 }
 
 // Distance to the surface along the ray, or -1 for a miss.
@@ -130,7 +136,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             continue;
         }
         let steep = max(map_number(cell.at + CELL_STEEP), 1.0);
-        let around = solid_distance(p) / steep - blur - view.scar_height;
+        let around = solid_distance(p, cell) / steep - blur - view.scar_height;
         if around > 0.0 {
             t += clamp(around, 0.1 * blur, edge);
             continue;
@@ -173,7 +179,7 @@ fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
             t += cell.room;
             continue;
         }
-        let away = solid_distance(p);
+        let away = solid_distance(p, cell);
         light = min(light, 0.5 + 6.0 * away / t);
         if light <= 0.0 {
             return 0.0;
@@ -188,7 +194,8 @@ fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
     var weight = 1.0;
     for (var i = 1; i <= 5; i++) {
         let reach = 0.018 * f32(i);
-        hidden += weight * max(reach - solid_distance(p + n * reach), 0.0);
+        let there = p + n * reach;
+        hidden += weight * max(reach - solid_distance(there, cell_at(there)), 0.0);
         weight *= 0.7;
     }
     return clamp(1.0 - 7.0 * hidden, 0.0, 1.0);

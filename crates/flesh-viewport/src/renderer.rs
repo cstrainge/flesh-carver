@@ -852,12 +852,14 @@ fn bind(
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
+    for (binding, view) in (11..).zip(map.solid()) {
+        entries.push(wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+    }
     entries.push(wgpu::BindGroupEntry {
-        binding: 11,
-        resource: wgpu::BindingResource::TextureView(map.solid()),
-    });
-    entries.push(wgpu::BindGroupEntry {
-        binding: 12,
+        binding: 13,
         resource: wgpu::BindingResource::Sampler(&sampler),
     });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
