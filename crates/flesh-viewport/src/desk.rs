@@ -528,6 +528,8 @@ pub struct Limits {
     pub grips: Vec<(TurnGrip, [f32; 2])>,
     /// The one in hand, or that a click would take hold of.
     pub hot: Option<TurnGrip>,
+    /// The bones where that one would bring them, while it is not in hand yet.
+    pub ghosts: Vec<[[f32; 2]; 2]>,
 }
 
 /// The key that goes with the letters of shortcuts.

@@ -142,7 +142,9 @@ pub fn panel() -> Frame {
 /// What a drag with the Pose tool does.
 fn pose_hint(pull: Pull) -> &'static str {
     match pull {
-        Pull::Reach => "Drag any part of a limb to move it. Bones keep their length.",
+        Pull::Reach => {
+            "Drag a part to swing it from its joint. Drag a ring to bring the whole limb."
+        }
         Pull::Draw => "Press where the bend starts and draw. The limb lies along your line.",
         Pull::Stretch => "Drag the end of a neck, spine or limb to make it longer or shorter.",
         Pull::Crack => "Drag what is beyond a joint to bend it past where it should stop.",
