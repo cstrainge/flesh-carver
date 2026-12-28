@@ -1,0 +1,104 @@
+//! Skin of shaped limbs that bends as one piece.
+
+use flesh_kernel::{Armature, Bone, Contour, Field, Joint, JointId, Pose, Quat, Shaped, Vec3};
+
+/// A limb along Y whose three bones share one contour, with an oval, uneven outline.
+fn limb() -> (Armature, [JointId; 2]) {
+    let spokes = 12;
+    let numbers = (0..9 * spokes).map(|i| {
+        let around = (i % spokes) as f32 / spokes as f32 * std::f32::consts::TAU;
+        let along = (i / spokes) as f32 / 8.0;
+        1.0 + 0.25 * (2.0 * around).cos() + 0.1 * (6.0 * along).sin()
+    });
+    let contour = Contour::new(numbers.collect(), spokes).unwrap();
+    let joint = |y| Joint::new(Vec3::Y * y, 0.06, 0.0);
+    let bone = |from: f32| Bone {
+        shaped: Some(Shaped {
+            contour: contour.clone(),
+            span: [from / 3.0, (from + 1.0) / 3.0],
+        }),
+        ..Bone::default()
+    };
+    let mut body = Armature::new("hip", joint(0.0));
+    let knee = body.grow(Armature::ROOT, "knee", joint(0.3), bone(0.0));
+    let ankle = body.grow(knee, "ankle", joint(0.6), bone(1.0));
+    body.grow(ankle, "toe", joint(0.8), bone(2.0));
+    (body, [knee, ankle])
+}
+
+fn bent(body: &Armature, joints: [JointId; 2], angles: [f32; 2]) -> Field {
+    let mut pose = Pose::default();
+    for (joint, angle) in joints.into_iter().zip(angles) {
+        pose.bend(joint, Quat::from_rotation_x(angle));
+    }
+    body.compile_posed(&pose).unwrap()
+}
+
+fn volume(field: &Field) -> f32 {
+    let (low, high) = field.bounding_box();
+    let edge = 0.008;
+    let count = ((high - low) / edge).ceil().as_uvec3();
+    let mut inside = 0;
+    for x in 0..count.x {
+        for y in 0..count.y {
+            for z in 0..count.z {
+                let p = low + (Vec3::new(x as f32, y as f32, z as f32) + 0.5) * edge;
+                inside += usize::from(field.distance(p).value < 0.0);
+            }
+        }
+    }
+    inside as f32 * edge.powi(3)
+}
+
+#[test]
+fn only_a_bent_body_needs_it() {
+    let (body, joints) = limb();
+    assert!(body.compile().unwrap().one_skin().is_none());
+    assert!(bent(&body, joints, [0.0, 0.0]).one_skin().is_none());
+    assert!(bent(&body, joints, [0.5, 0.0]).one_skin().is_some());
+}
+
+#[test]
+fn a_bent_limb_keeps_its_flesh() {
+    let (body, joints) = limb();
+    let rest = volume(&body.compile().unwrap());
+    for angles in [[0.6, 0.0], [1.4, -0.7], [2.2, 0.4]] {
+        let now = volume(&bent(&body, joints, angles));
+        assert!(
+            (now / rest - 1.0).abs() < 0.12,
+            "{angles:?}: {now} instead of {rest}"
+        );
+    }
+}
+
+/// Follows lines through the body. Where the distance jumps, the skin has a hole or a flap.
+#[test]
+fn the_skin_has_no_tears() {
+    let (body, joints) = limb();
+    for angles in [[0.6, 0.0], [1.4, -0.7], [2.2, 0.4]] {
+        let field = bent(&body, joints, angles);
+        let (center, radius) = field.bounding_sphere();
+        let step = 0.0005;
+        let mut steepest = (0.0, Vec3::ZERO);
+        for line in 0..150 {
+            let spread = |by: f32| (line as f32 * by).fract() - 0.5;
+            let from = center + Vec3::new(0.15 * spread(0.618), 1.6 * radius * spread(0.755), 0.0);
+            let way = Vec3::new(0.3 * spread(0.57), 0.6 * spread(0.41), 1.0).normalize();
+            let count = (2.0 * radius / step) as usize;
+            let mut before = f32::NAN;
+            for i in 0..count {
+                let p = from + way * (i as f32 * step - radius);
+                let now = field.distance(p).value;
+                // Only what is seen counts.
+                if now.min(before).abs() < 0.01 && now * before <= 0.0 {
+                    let steep = (now - before).abs() / step;
+                    if steep > steepest.0 {
+                        steepest = (steep, p);
+                    }
+                }
+                before = now;
+            }
+        }
+        assert!(steepest.0 < 3.0, "{angles:?}: {steepest:?}");
+    }
+}

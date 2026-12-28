@@ -58,6 +58,8 @@ pub struct Hold {
     pub shift: Vec4,
     /// The bones that have a say around this one, itself included.
     pub around: Vec<usize>,
+    /// The first of the bones that move as one with it. It can be this one.
+    pub kin: usize,
 }
 
 impl Hold {
@@ -89,6 +91,7 @@ impl Hold {
             turn,
             shift: Vec4::from(shift),
             around: Vec::new(),
+            kin: 0,
         }
     }
 
@@ -172,8 +175,11 @@ impl OneSkin {
             near.map(|(i, _)| i).collect::<Vec<_>>()
         };
         let around: Vec<_> = holds.iter().map(around).collect();
-        for (hold, around) in holds.iter_mut().zip(around) {
+        let kin = |a: &Hold| holds.iter().position(|b| a.is_with(b)).unwrap_or(0);
+        let kin: Vec<_> = holds.iter().map(kin).collect();
+        for ((hold, around), kin) in holds.iter_mut().zip(around).zip(kin) {
             hold.around = around;
+            hold.kin = kin;
         }
         let thickest = holds.iter().map(|hold| hold.thick).fold(0.0, f32::max);
         Some(Self {
@@ -316,7 +322,7 @@ impl OneSkin {
             // One is enough of those that move as one.
             let twin = (0..STARTS).find(|k| {
                 let at = starts[*k];
-                at != usize::MAX && self.holds[at].is_with(hold) && hold.around.contains(&at)
+                at != usize::MAX && self.holds[at].kin == hold.kin && hold.around.contains(&at)
             });
             let from = match twin {
                 Some(k) if near[k] <= away => continue,
@@ -405,33 +411,5 @@ impl OneSkin {
     /// The place of the resting body that is at a point of the skin.
     pub(crate) fn to_rest(&self, p: Vec3) -> Option<Vec3> {
         self.back(p).map(|(q, _)| q)
-    }
-
-    // DIAG
-    pub fn diag(&self, p: Vec3) -> String {
-        use std::fmt::Write;
-        let mut o = format!("p {p:.4} value {:.5}\n", self.distance(p));
-        let mut order: Vec<usize> = (0..self.holds.len()).collect();
-        order.sort_by(|a, b| {
-            let f = |i: &usize| self.holds[*i].away_now(p) / self.holds[*i].thick;
-            f(a).total_cmp(&f(b))
-        });
-        for i in order.into_iter().take(14) {
-            let h = &self.holds[i];
-            let (q, off) = self.follow(h, p, h.carried_back(p));
-            let room = self.pull(h, q, self.carry(h, q)).determinant();
-            let mut t: Vec<usize> = (0..self.holds.len()).collect();
-            t.sort_by(|a, b| self.holds[*a].loose(q).total_cmp(&self.holds[*b].loose(q)));
-            let _ = writeln!(
-                o,
-                "  hold {i:3} thick {:.3} near {:.2} -> q {q:.4} off {off:.5} det {room:.3} rest {:.4} tight {} in {}",
-                h.thick,
-                h.away_now(p) / h.thick,
-                self.rest.body(q),
-                t[0],
-                h.around.contains(&t[0])
-            );
-        }
-        o
     }
 }

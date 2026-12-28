@@ -23,7 +23,8 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
     if parent != 0u {
         folds = map_number(parent + CELL_FOLDS);
     }
-    let count = arrayLength(&segments);
+    let count = u32(head_data[4]);
+    let is_whole = is_one_skin();
     let words = map[MAP_SEGMENT_WORDS];
     for (var word = 0u; word < words; word++) {
         var marked = 0u;
@@ -33,6 +34,12 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
                 break;
             }
             if parent != 0u && (map[parent + CELL_MASKS + word] & (1u << bit)) == 0u {
+                continue;
+            }
+            // Skin that bends as one piece can come from any bone.
+            if is_whole {
+                marked |= 1u << bit;
+                rise = max(rise, segments[i].rise);
                 continue;
             }
             if segments[i].fold_height > 0.0 {
@@ -90,6 +97,10 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
         map[to + CELL_MASKS + word] = marked;
     }
     d = min(d, nearest_group);
+    if is_whole {
+        d = one_skin(c);
+        clay = -1e6;
+    }
     map[to + CELL_FOLDS] = bitcast<u32>(folds + sqrt(sqrt(creases)));
 
     // Webs and heads only bring the skin closer, and are always looked at.
@@ -100,7 +111,7 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
             d = min(d, web_distance(i, c));
         }
     }
-    let melted = with_heads(c, d, steepest);
+    let melted = with_heads(c, d, steepest, 0u, u32(head_data[0]));
     var skin = melted.distance;
     let soft_doubt = melted.slope * r;
     let plate_count = arrayLength(&plates);

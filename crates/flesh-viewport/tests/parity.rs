@@ -704,3 +704,96 @@ fn shader_and_kernel_agree() {
         }
     }
 }
+
+/// A shaped arm that is bent hard, with a muscle over the elbow and a head at the end.
+fn stretching() -> Field {
+    let spokes = 9;
+    let numbers = (0..7 * spokes).map(|i| 1.0 + 0.1 * (i as f32 * 0.7).sin());
+    let contour = Contour::new(numbers.collect(), spokes).unwrap();
+    let bone = |from: f32| Bone {
+        shaped: Some(Shaped {
+            contour: contour.clone(),
+            span: [from / 2.0, (from + 1.0) / 2.0],
+        }),
+        ..Bone::default()
+    };
+    let joint = |x: f32, radius| Joint::new(Vec3::X * x, radius, 0.0);
+    let mut arm = Armature::new("shoulder", joint(-0.4, 0.09));
+    let elbow = arm.grow(Armature::ROOT, "elbow", joint(0.0, 0.08), bone(0.0));
+    let wrist = arm.grow(elbow, "wrist", joint(0.4, 0.06), bone(1.0));
+    arm.grow(wrist, "nose", joint(0.6, 0.02), Bone::default());
+    arm.add_head(Head {
+        name: "head".into(),
+        home: "nose".into(),
+        map: deer_map(),
+        overhang: Head::OVERHANG,
+        up: Vec3::Y,
+        softness: 0.12,
+        mouth: None,
+    });
+    let flesh = arm.compile().unwrap();
+    let ends = [-0.3, 0.2].map(|x| flesh.settle_at_rest(Vec3::new(x, 0.0, 0.07)));
+    let mut strap = Strap::between("m", &flesh, ends).unwrap();
+    strap.bulges[0].radius = 0.03;
+    arm.add_strap(strap);
+    let mut pose = Pose::default();
+    pose.bend(elbow, Quat::from_rotation_z(1.7));
+    pose.bend(wrist, Quat::from_rotation_y(0.8));
+    arm.compile_posed(&pose).unwrap()
+}
+
+/// Skin that bends as one piece. The way back to rest is found in small steps, so the two
+/// round a little differently, and where a crease ends they can pick another side of it.
+#[test]
+fn stretched_skin_agrees() {
+    let Ok(gpu) = Gpu::open(&wgpu::Instance::default(), None) else {
+        eprintln!("SKIPPED, no graphics device");
+        return;
+    };
+    let field = stretching();
+    assert!(field.one_skin().is_some());
+    let mut carved = field.clone();
+    let clay = {
+        let (rest, mut stroke) = (field.one_skin().unwrap().rest().clone(), Vec::new());
+        for i in 0..20 {
+            let from = Vec3::new(-0.2 + 0.02 * i as f32, 0.02, 1.0);
+            stroke.extend(rest.raycast(from, -Vec3::Z));
+        }
+        let mut clay = Clay::new(rest);
+        let mut sculpt = Scar::sculpting(Brush::Clay, 0.04, 0.8);
+        for p in stroke {
+            sculpt.extend(clay.bind(p));
+        }
+        clay.add(&[sculpt]);
+        Arc::new(clay)
+    };
+    carved.set_clay(Some(clay));
+    let (center, radius) = field.bounding_sphere();
+    for field in [field, carved] {
+        let points: Vec<[f32; 4]> = (0..12_000)
+            .map(|i| {
+                let spread = |by: f64| (f64::from(i) * by).fract() as f32 * 2.0 - 1.0;
+                let q = Vec3::new(spread(0.8191725), spread(0.6710436), spread(0.5497005));
+                (center + q * radius * Vec3::new(1.0, 1.0, 0.5))
+                    .extend(0.0)
+                    .into()
+            })
+            .collect();
+        let shader = shader_distances(&gpu, &field, &ScarRelief::default(), &points);
+        let mut far_off = Vec::new();
+        for (point, shader) in points.iter().zip(shader) {
+            let kernel = field
+                .distance(Vec3::new(point[0], point[1], point[2]))
+                .value;
+            if (kernel - shader).abs() > 3e-4 + 0.02 * kernel.abs() {
+                far_off.push((point, kernel, shader));
+            }
+        }
+        let share = far_off.len() as f32 / points.len() as f32;
+        assert!(
+            share < 0.003,
+            "{share}: {:?}",
+            &far_off[..far_off.len().min(12)]
+        );
+    }
+}

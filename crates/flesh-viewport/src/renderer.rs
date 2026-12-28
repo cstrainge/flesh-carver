@@ -117,12 +117,27 @@ pub struct Segment {
 
 impl Segment {
     /// Every part of a field, in blend order, group by group, and then the places where
-    /// parts touch.
+    /// parts touch. Where the skin bends as one piece, the bones at rest come after all that.
     pub fn all(field: &Field) -> Vec<Self> {
+        let mut segments = Self::of(field, 0);
+        if let Some(skin) = field.one_skin() {
+            let shaped = field.parts().iter();
+            let shaped = shaped.filter(|part| part.posed.shape().is_some()).count();
+            let resting = Self::of(skin.rest(), shaped as u32);
+            // Only the bones as they are now are to be seen.
+            segments.extend(resting.into_iter().map(|resting| Self {
+                is_muscle: 1,
+                ..resting
+            }));
+        }
+        segments
+    }
+
+    /// `contours` is how many shaped bones there are before these.
+    fn of(field: &Field, mut contours: u32) -> Vec<Self> {
         let rises = rises(field).parts;
         let mut folds = field.folds().to_vec();
         let mut has_bone = vec![false; field.parts().len()];
-        let mut contours = 0;
         let contours = field.parts().iter().map(|part| {
             let is_shaped = part.posed.shape().is_some();
             contours += u32::from(is_shaped);
@@ -450,14 +465,21 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     const TOOTH: usize = 8;
     /// The same as `EYE_SIZE`.
     const EYE: usize = 115;
-    const START: usize = 4;
+    const START: usize = 6;
+    let skin = field.one_skin();
+    // Those that bend with the skin are there once more, at rest.
+    let resting = skin.map_or(&[][..], |skin| skin.rest().heads());
+    let own = heads.len();
+    let heads: Vec<_> = heads.iter().chain(resting).collect();
     let maps = START + heads.len() * SIZE;
     let mut map = maps;
     let mut teeth = maps + heads.iter().map(|head| map_size(&head.map)).sum::<usize>();
     let eyes = teeth + heads.iter().map(|head| head.teeth.len()).sum::<usize>() * TOOTH;
     let contours = eyes + field.eyes().len() * EYE;
-    let counts = [heads.len(), field.eyes().len(), eyes, contours];
+    let counts = [own, field.eyes().len(), eyes, contours];
     let mut numbers = counts.map(|count| count as f32).to_vec();
+    let segments = field.groups().iter().flatten().count() + field.contacts().len();
+    numbers.extend([segments as f32, 0.0]);
     for (i, head) in heads.iter().enumerate() {
         let place = head.posed;
         numbers.extend(place.origin.to_array());
@@ -486,7 +508,7 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
     }
-    for head in heads {
+    for head in &heads {
         let radii = head.map.radii();
         let spokes = head.map.spokes();
         numbers.extend([radii.len() / spokes, spokes].map(|n| n as f32));
@@ -523,7 +545,8 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     // For each shaped bone, where its contour starts and which piece of it the bone has,
     // and how much closer the rows are before and after it. The
     // bones of a limb share one contour.
-    let shapes = field.parts().iter().filter_map(|part| {
+    let resting = skin.map_or(&[][..], |skin| skin.rest().parts());
+    let shapes = field.parts().iter().chain(resting).filter_map(|part| {
         let shaped = part.posed.shape()?;
         Some((shaped, part.posed.miter().paces))
     });
@@ -546,6 +569,36 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
         numbers.extend([contour.means().len(), contour.spokes()].map(|n| n as f32));
         numbers.extend(contour.means());
         numbers.extend(contour.numbers());
+    }
+    if let Some(skin) = skin {
+        /// The same as `HOLD_SIZE`.
+        const HOLD: usize = 27;
+        let start = numbers.len();
+        numbers[5] = start as f32;
+        let holds = skin.holds();
+        numbers.extend([holds.len(), skin.rest().heads().len()].map(|n| n as f32));
+        numbers.push(skin.far());
+        let mut around = start + 3 + holds.len() * HOLD;
+        for hold in holds {
+            for (place, more) in [
+                (hold.start, hold.length),
+                (hold.axis, hold.thick),
+                (hold.posed_start, hold.posed_length),
+                (hold.posed_axis, hold.reach),
+            ] {
+                numbers.extend(place.extend(more).to_array());
+            }
+            numbers.extend(hold.turn.to_array());
+            numbers.extend(hold.shift.to_array());
+            numbers.extend([around, hold.around.len(), hold.kin].map(|n| n as f32));
+            around += hold.around.len();
+        }
+        numbers.extend(
+            holds
+                .iter()
+                .flat_map(|hold| &hold.around)
+                .map(|i| *i as f32),
+        );
     }
     storage(device, "heads", bytemuck::cast_slice(&numbers))
 }
