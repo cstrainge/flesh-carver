@@ -12,14 +12,31 @@ use crate::copied::Copied;
 #[cfg(target_os = "macos")]
 use crate::live::Live;
 
-/// How long nothing has to move before the creature is drawn sharp.
-const REST: Duration = Duration::from_millis(200);
+/// Something that has changed again within this time is moving. Once nothing has for as long,
+/// the creature is drawn sharp.
+const REST: Duration = Duration::from_millis(60);
+/// How long to go on with the sharp image before looking whether the hand has moved again.
+const SPELL: Duration = Duration::from_millis(10);
 
 /// What draws the creature.
 pub struct Engine {
     pub gpu: Gpu,
-    pub creature: Renderer,
-    pub pace: Pace,
+    creature: Renderer,
+    pace: Pace,
+    format: wgpu::TextureFormat,
+    sharp: Option<Sharp>,
+}
+
+/// The sharp image, which takes too long to draw at once. It is drawn out of sight, a few rows
+/// at a time.
+struct Sharp {
+    image: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// What it shows as far as it is done. None if it has to start over.
+    frame: Option<Frame>,
+    /// How many of its rows are done.
+    rows: u32,
+    is_done: bool,
 }
 
 impl Engine {
@@ -62,6 +79,77 @@ impl Engine {
             gpu,
             creature,
             pace,
+            format,
+            sharp: None,
+        }
+    }
+
+    /// Catches up with a creature that has changed.
+    pub fn load(&mut self, studio: &Studio) {
+        self.creature.load(&self.gpu, studio);
+        self.start_over();
+    }
+
+    /// How many of the pixels along each side to draw while something moves.
+    pub fn share(&self) -> f32 {
+        self.pace.share()
+    }
+
+    /// Draws a whole image at once, which has this share of the pixels along each side.
+    pub fn draw(&mut self, target: &wgpu::TextureView, frame: &Frame, share: f32) {
+        // The renderer cannot go on with the sharp one after that.
+        self.start_over();
+        self.creature
+            .draw_at(&self.gpu, target, frame, &mut self.pace, share);
+    }
+
+    /// Goes on with the sharp image for a moment, and returns it once it is done. It can be
+    /// copied from.
+    pub fn sharpen(&mut self, frame: &Frame) -> Option<&wgpu::Texture> {
+        let [width, height] = frame.size;
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let sharp = match self.sharp.take() {
+            Some(sharp) if sharp.image.size() == size => sharp,
+            _ => {
+                let image = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("sharp"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                Sharp {
+                    view: image.create_view(&Default::default()),
+                    image,
+                    frame: None,
+                    rows: 0,
+                    is_done: false,
+                }
+            }
+        };
+        let sharp = self.sharp.insert(sharp);
+        if sharp.frame != Some(*frame) {
+            (sharp.frame, sharp.rows, sharp.is_done) = (Some(*frame), 0, false);
+        }
+        if !sharp.is_done {
+            let until = Some(Instant::now() + SPELL);
+            sharp.is_done =
+                self.creature
+                    .draw_until(&self.gpu, &sharp.view, frame, &mut sharp.rows, until);
+        }
+        sharp.is_done.then_some(&sharp.image)
+    }
+
+    fn start_over(&mut self) {
+        if let Some(sharp) = &mut self.sharp {
+            sharp.frame = None;
         }
     }
 }
@@ -102,68 +190,96 @@ impl View {
     }
 
     /// Shows the creature in this part of the window. Returns whether to call it again soon,
-    /// because it does not show this frame yet.
+    /// because it does not show this image yet.
     pub fn draw(
         &mut self,
-        frame: Frame,
-        share: f32,
+        want: Want,
         area: Bounds<Pixels>,
         window: &mut Window,
     ) -> Result<bool, Box<dyn Error>> {
         match self {
             #[cfg(target_os = "macos")]
-            Self::Live(live) => live.draw(frame, share, window.scale_factor()),
-            Self::Copied(copied) => copied.draw(frame, share, area, window),
+            Self::Live(live) => live.draw(want, window.scale_factor()),
+            Self::Copied(copied) => copied.draw(want, area, window),
         }
+    }
+}
+
+/// Which image of the creature should show now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Want {
+    /// Drawn at once, with this share of the pixels along each side. The frame has as many.
+    Soon(Frame, f32),
+    /// Drawn bit by bit, while the last one still shows.
+    Sharp(Frame),
+}
+
+impl Want {
+    pub fn frame(&self) -> Frame {
+        let (Self::Soon(frame, _) | Self::Sharp(frame)) = self;
+        *frame
     }
 }
 
 /// Decides when the creature is drawn with fewer pixels, to keep up with the hand.
 #[derive(Default)]
 pub struct Sharpness {
-    /// What it was decided for.
-    frame: Option<Frame>,
-    share: f32,
+    /// The frame with all its pixels, and what share of them is enough for now.
+    last: Option<(Frame, f32)>,
     changed_at: Option<Instant>,
+    /// None if it is as sharp as it gets, or about to be.
+    sharpens_at: Option<Instant>,
 }
 
 impl Sharpness {
     /// The creature itself has changed, so the next frame is a new one in any case.
     pub fn reset(&mut self) {
-        self.frame = None;
+        self.last = None;
     }
 
-    /// Returns the frame with as many pixels as it should have, and what share of them that
-    /// is along each side. `pace` is the share that is fast enough, and `is_still` is false
-    /// while something moves for sure.
-    pub fn settle(
-        &mut self,
-        frame: Frame,
-        is_still: bool,
-        pace: f32,
-        now: Instant,
-    ) -> (Frame, f32) {
-        let has_rested = self.changed_at.is_none_or(|at| now >= at + REST);
-        if self.frame != Some(frame) {
-            self.share = if is_still && has_rested { 1.0 } else { pace };
-            self.frame = Some(frame);
-            self.changed_at = Some(now);
-        } else if has_rested {
-            self.share = 1.0;
+    /// `pace` is the share that is fast enough, and `is_still` is false while something moves
+    /// for sure.
+    ///
+    /// A new frame is never drawn sharp at first, however long nothing has moved: a sharp image
+    /// can take so long that the system restarts the graphics card.
+    pub fn settle(&mut self, frame: Frame, is_still: bool, pace: f32, now: Instant) -> Want {
+        let share = match self.last {
+            Some((last, share)) if last == frame => share,
+            _ => {
+                let has_rested = self.changed_at.is_none_or(|at| now >= at + REST);
+                let wait = if is_still && has_rested {
+                    Duration::ZERO
+                } else {
+                    REST
+                };
+                self.last = Some((frame, pace));
+                self.changed_at = Some(now);
+                self.sharpens_at = (pace < 1.0).then_some(now + wait);
+                return Want::Soon(part(frame, pace), pace);
+            }
+        };
+        if self.sharpens_at.is_some_and(|at| now >= at) {
+            self.sharpens_at = None;
         }
-        let share = self.share;
-        let size = frame
-            .size
-            .map(|side| ((side as f32 * share).round() as u32).clamp(1, side.max(1)));
-        (Frame { size, ..frame }, share)
+        if share < 1.0 && self.sharpens_at.is_none() {
+            Want::Sharp(frame)
+        } else {
+            Want::Soon(part(frame, share), share)
+        }
     }
 
-    /// When it gets sharp if nothing else happens.
+    /// When to settle it again if nothing else happens.
     pub fn sharpens_at(&self) -> Option<Instant> {
-        self.changed_at
-            .filter(|_| self.share < 1.0)
-            .map(|at| at + REST)
+        self.sharpens_at
     }
+}
+
+/// The same with this share of the pixels along each side.
+fn part(frame: Frame, share: f32) -> Frame {
+    let size = frame
+        .size
+        .map(|side| ((side as f32 * share).round() as u32).clamp(1, side.max(1)));
+    Frame { size, ..frame }
 }
 
 #[cfg(test)]
@@ -186,30 +302,73 @@ mod tests {
         }
     }
 
+    fn soon(distance: f32, share: f32) -> Want {
+        Want::Soon(part(frame(distance), share), share)
+    }
+
     #[test]
     fn it_is_coarse_while_it_moves_and_sharp_once_it_rests() {
         let mut sharpness = Sharpness::default();
         let start = Instant::now();
         let later = |millis| start + Duration::from_millis(millis);
-        assert_eq!(sharpness.settle(frame(1.0), true, 0.5, start).1, 1.0);
-        assert_eq!(sharpness.sharpens_at(), None);
+        assert_eq!(part(frame(1.0), 0.5).size, [500, 300]);
+        sharpness.settle(frame(1.0), true, 0.5, start);
 
-        let (part, share) = sharpness.settle(frame(1.1), true, 0.5, later(16));
-        assert_eq!((part.size, share), ([500, 300], 0.5));
-        assert_eq!(sharpness.sharpens_at(), Some(later(216)));
-        // The same view again is not a reason to stay coarse, but it has not rested yet.
-        assert_eq!(sharpness.settle(frame(1.1), true, 0.5, later(100)).1, 0.5);
-        let (part, share) = sharpness.settle(frame(1.1), true, 0.5, later(216));
-        assert_eq!((part.size, share), ([1000, 600], 1.0));
+        let want = sharpness.settle(frame(1.1), true, 0.5, later(16));
+        assert_eq!(want, soon(1.1, 0.5));
+        assert_eq!(sharpness.sharpens_at(), Some(later(76)));
+        // The same view again is not a reason to wait longer, but it has not rested yet.
+        let want = sharpness.settle(frame(1.1), true, 0.7, later(50));
+        assert_eq!(want, soon(1.1, 0.5));
+        let want = sharpness.settle(frame(1.1), true, 0.5, later(76));
+        assert_eq!(want, Want::Sharp(frame(1.1)));
         assert_eq!(sharpness.sharpens_at(), None);
+        // It goes on with that until something moves.
+        let want = sharpness.settle(frame(1.1), true, 0.5, later(90));
+        assert_eq!(want, Want::Sharp(frame(1.1)));
+        let want = sharpness.settle(frame(1.2), true, 0.5, later(100));
+        assert_eq!(want, soon(1.2, 0.5));
     }
 
     #[test]
-    fn a_drag_is_coarse_from_its_first_image() {
+    fn a_drag_waits_before_it_is_sharp() {
         let mut sharpness = Sharpness::default();
         let start = Instant::now();
         sharpness.settle(frame(1.0), true, 0.5, start);
-        let much_later = start + Duration::from_secs(5);
-        assert_eq!(sharpness.settle(frame(1.1), false, 0.5, much_later).1, 0.5);
+        let later = start + Duration::from_secs(5);
+        let want = sharpness.settle(frame(1.1), false, 0.5, later);
+        assert_eq!(want, soon(1.1, 0.5));
+        assert_eq!(sharpness.sharpens_at(), Some(later + REST));
+    }
+
+    #[test]
+    fn no_new_image_is_sharp_at_first() {
+        let mut sharpness = Sharpness::default();
+        let start = Instant::now();
+        for (seconds, distance) in [(0, 1.0), (5, 1.1), (10, 1.2)] {
+            let now = start + Duration::from_secs(seconds);
+            let want = sharpness.settle(frame(distance), true, 0.35, now);
+            assert_eq!(want, soon(distance, 0.35));
+            // Nothing was moving, so it does not have to wait.
+            let want = sharpness.settle(frame(distance), true, 0.35, now);
+            assert_eq!(want, Want::Sharp(frame(distance)));
+        }
+        // The same view of a creature that has changed.
+        sharpness.reset();
+        let now = start + Duration::from_secs(15);
+        let want = sharpness.settle(frame(1.2), true, 0.35, now);
+        assert_eq!(want, soon(1.2, 0.35));
+    }
+
+    #[test]
+    fn a_fast_card_has_nothing_to_sharpen() {
+        let mut sharpness = Sharpness::default();
+        let start = Instant::now();
+        for seconds in [0, 5] {
+            let now = start + Duration::from_secs(seconds);
+            let want = sharpness.settle(frame(1.0), true, 1.0, now);
+            assert_eq!(want, Want::Soon(frame(1.0), 1.0));
+            assert_eq!(sharpness.sharpens_at(), None);
+        }
     }
 }

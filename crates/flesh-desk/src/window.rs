@@ -333,8 +333,8 @@ impl Shell {
             view.load(studio);
             self.sharpness.reset();
         }
-        let (part, share) = self.sharpness.settle(frame, is_still, view.share(), now);
-        let is_behind = match view.draw(part, share, area, window) {
+        let want = self.sharpness.settle(frame, is_still, view.share(), now);
+        let is_behind = match view.draw(want, area, window) {
             Ok(is_behind) => is_behind,
             Err(error) => {
                 self.view = None;
