@@ -14,7 +14,14 @@ use crate::library::creatures;
 /// Properties that hold places, and are flipped on the other side.
 const PLACES: [&str; 2] = ["points", "outline"];
 /// The same for properties that hold only one.
-const OFFSETS: [&str; 5] = ["from_offset", "to_offset", "front", "lift", "toward"];
+const OFFSETS: [&str; 6] = [
+    "from_offset",
+    "to_offset",
+    "front",
+    "lift",
+    "toward",
+    "hook",
+];
 /// Properties with names that never stand for a part.
 const NO_PARTS: [&str; 4] = ["material", "inner_material", "mask", "turns"];
 

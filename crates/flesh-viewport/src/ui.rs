@@ -112,6 +112,8 @@ pub struct Desk<'a> {
     pub is_posed: bool,
     /// How thick the selected joint is.
     pub thickness: Option<f32>,
+    /// What that is colored with, if it is solid.
+    pub solid_color: Option<[f32; 3]>,
     /// How firm the flesh is at the selected joint.
     pub tone: Option<f32>,
     /// How bony or plump the creature is, from -1 to 1.
@@ -252,6 +254,8 @@ pub enum Action {
     Feature(Feature),
     Pupil(Pupil),
     Dial(usize, f32),
+    /// What a solid limb is colored with.
+    SolidColor([f32; 3]),
     Slider(String, f32),
 }
 
@@ -846,12 +850,20 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                         ui.set_min_height(30.0);
                         tool_settings(ui, desk, actions);
                     });
-                    // Two in a row, so that they do not cover the creature.
-                    for (row, dials) in desk.dials.chunks(2).enumerate() {
+                    // Side by side, so that they do not cover the creature.
+                    let columns = if desk.dials.len() > 6 { 3 } else { 2 };
+                    for (row, dials) in desk.dials.chunks(columns).enumerate() {
                         ui.horizontal(|ui| {
+                            if columns == 3 {
+                                ui.spacing_mut().slider_width = 90.0;
+                            }
                             for (i, dial) in dials.iter().enumerate() {
+                                if columns == 3 {
+                                    let left = ui.min_rect().left() + 188.0 * i as f32;
+                                    ui.add_space((left - ui.cursor().left()).max(0.0));
+                                }
                                 if let Some(value) = turn(ui, dial) {
-                                    actions.push(Action::Dial(2 * row + i, value));
+                                    actions.push(Action::Dial(columns * row + i, value));
                                 }
                             }
                         });
@@ -979,6 +991,12 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 None => {
                     let hint = "Click a joint to set how thick it is.";
                     ui.label(RichText::new(hint).color(DIM));
+                }
+            }
+            if let Some(mut color) = desk.solid_color {
+                ui.label("Color");
+                if ui.color_edit_button_rgb(&mut color).changed() {
+                    actions.push(Action::SolidColor(color));
                 }
             }
             limits::lock(ui, desk, actions);

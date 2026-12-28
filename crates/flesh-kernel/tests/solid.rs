@@ -1,0 +1,185 @@
+use flesh_kernel::{Armature, Bone, Field, Form, Joint, JointId, Pose, Quat, Vec3};
+
+const R: f32 = 0.05;
+
+/// A finger that is solid from its second bone on, which has a joint in the middle.
+fn finger(solid: f32, form: Form) -> (Armature, [JointId; 4]) {
+    let joint = |z: f32| Joint::new(Vec3::Z * z, R, 0.02);
+    let mut armature = Armature::new("root", joint(0.0));
+    let soft = armature.grow(Armature::ROOT, "soft", joint(0.4), Bone::default());
+    let hard = Bone {
+        solid,
+        form,
+        ..Bone::default()
+    };
+    let first = armature.grow(soft, "first", joint(0.6), hard.clone());
+    let tip = armature.grow(first, "tip", joint(0.8), hard);
+    (armature, [Armature::ROOT, soft, first, tip])
+}
+
+fn claw() -> Form {
+    Form {
+        sharp: 0.9,
+        width: 0.6,
+        hollow: 0.5,
+        hook: -Vec3::Y * 0.6,
+        ..Form::default()
+    }
+}
+
+fn radius(field: &Field, from: Vec3, way: Vec3) -> f32 {
+    let far = from + way;
+    let hit = field.raycast(far, -way).expect("it is there");
+    (hit - from).dot(way)
+}
+
+#[test]
+fn solid_bones_are_one_piece_that_goes_to_the_tip() {
+    let (armature, [_, _, first, tip]) = finger(1.0, claw());
+    let field = armature.compile().unwrap();
+    assert_eq!(field.plates().len(), 1);
+    assert_eq!(&*field.plates()[0].name, "first");
+    assert_eq!(armature.solid_root(tip), Some(first));
+    assert!(field.part("first").is_none() && field.part("soft").is_some());
+    let at = field.raycast(Vec3::Z * 2.0, -Vec3::Z).unwrap();
+    assert!((at.z - 0.8).abs() < 0.01, "the tip is at {at}");
+    // It hooks down, so its middle is above the line.
+    assert!(field.is_hard_at(field.raycast(Vec3::new(0.0, 1.0, 0.65), -Vec3::Y).unwrap()));
+    let [up, down] = [Vec3::Y, -Vec3::Y].map(|way| radius(&field, Vec3::Z * 0.65, way));
+    assert!(up > down + 0.03, "{up} above and {down} below");
+}
+
+#[test]
+fn a_plain_solid_limb_is_as_thick_as_it_was() {
+    let (armature, _) = finger(1.0, Form::default());
+    let field = armature.compile().unwrap();
+    for way in [Vec3::X, Vec3::Y, -Vec3::Y] {
+        assert!((radius(&field, Vec3::Z * 0.7, way) - R).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn the_more_solid_the_less_it_bends() {
+    let turn = Quat::from_rotation_x(0.8);
+    let tip = |solid: f32| {
+        let (armature, [_, _, first, tip]) = finger(solid, claw());
+        let mut pose = Pose::default();
+        pose.bend(first, turn);
+        let field = armature.compile_posed(&pose).unwrap();
+        let plate = &field.plates()[0];
+        let end = plate.outside(*plate.path.last().unwrap());
+        let joint = armature.joints(&pose)[3].1;
+        assert_eq!(armature.name(tip), "tip");
+        assert!(end.distance(joint) < 1e-4, "{end} and not {joint}");
+        end.distance(Vec3::Z * 0.8)
+    };
+    let [stiff, half, little] = [1.0, 0.5, 0.1].map(tip);
+    assert!(stiff < 1e-5);
+    assert!(half > 0.05 && little > half + 0.05, "{half}, {little}");
+}
+
+#[test]
+fn it_turns_with_the_flesh_it_is_on() {
+    let (armature, [_, soft, ..]) = finger(1.0, claw());
+    let mut pose = Pose::default();
+    pose.bend(soft, Quat::from_rotation_x(1.0));
+    let [rest, posed] = [Pose::default(), pose].map(|pose| {
+        let field = armature.compile_posed(&pose).unwrap();
+        field.plates()[0].clone()
+    });
+    // Its shape stays exactly the same.
+    for (a, b) in rest.path.iter().zip(&posed.path) {
+        assert!(a.distance(*b) < 1e-5);
+    }
+    let turned = posed.turn * rest.turn.inverse();
+    assert!(turned.angle_between(Quat::from_rotation_x(1.0)) < 1e-3);
+}
+
+#[test]
+fn skin_climbs_over_it_as_far_as_it_is_covered() {
+    let bare = |cover: f32| {
+        let (armature, _) = finger(1.0, Form { cover, ..claw() });
+        let field = armature.compile().unwrap();
+        let from = (0..40).map(|i| Vec3::new(0.0, 1.0, 0.4 + 0.01 * i as f32));
+        let hits = from.filter_map(|from| field.raycast(from, -Vec3::Y));
+        hits.filter(|p| field.is_hard_at(*p)).count()
+    };
+    let [clean, lip, over] = [0.0, 0.5, 1.0].map(bare);
+    assert!(clean > lip && lip > 0, "{clean} and {lip}");
+    assert_eq!(over, 0);
+}
+
+#[test]
+fn fat_leaves_it_alone() {
+    let (mut armature, _) = finger(1.0, claw());
+    let lean = armature.compile().unwrap();
+    armature.set_fat(1.0);
+    let plump = armature.compile().unwrap();
+    assert_eq!(lean.plates()[0].radii, plump.plates()[0].radii);
+    let wide = |field: &Field| radius(field, Vec3::Z * 0.2, Vec3::X);
+    assert!(wide(&plump) > wide(&lean) + 0.005);
+}
+
+#[test]
+fn a_whole_horn_turns_where_it_sprouts() {
+    let ball = Joint::new(Vec3::ZERO, 0.3, 0.05);
+    let mut armature = Armature::new("ball", ball);
+    let base = Joint::new(Vec3::Y * 0.2, R, 0.02);
+    let base = armature.sprout(Armature::ROOT, None, "base", base);
+    armature.set_solid(base, 1.0, claw());
+    let bone = Bone {
+        solid: 1.0,
+        form: claw(),
+        ..Bone::default()
+    };
+    let end = Joint::new(Vec3::Y * 0.8, R, 0.02);
+    let tip = armature.grow(base, "tip", end, bone);
+    let field = armature.compile().unwrap();
+    assert_eq!((field.parts().len(), field.plates().len()), (1, 1));
+    let mut pose = Pose::default();
+    pose.bend(base, Quat::from_rotation_z(0.5));
+    let posed = armature.compile_posed(&pose).unwrap();
+    let plate = &posed.plates()[0];
+    let end = plate.outside(*plate.path.last().unwrap());
+    let joint = armature.joints(&pose)[tip_index(&armature, tip)].1;
+    assert!(joint.x < -0.2 && end.distance(joint) < 1e-4);
+}
+
+fn tip_index(armature: &Armature, joint: JointId) -> usize {
+    let joints = armature.joints(&Pose::default());
+    joints.iter().position(|(id, _)| *id == joint).unwrap()
+}
+
+#[test]
+fn rays_never_step_through_it() {
+    for form in [
+        claw(),
+        Form {
+            width: 0.15,
+            ..claw()
+        },
+        Form {
+            width: 4.0,
+            hollow: 1.0,
+            ..claw()
+        },
+    ] {
+        let (armature, _) = finger(1.0, form);
+        let field = armature.compile().unwrap();
+        let slope = field.slope_bound();
+        let mut worst = 0.0f32;
+        let of = |i: usize, k: usize| {
+            let step = [0.754_877_7, 0.569_840_3, 0.430_159_7, 0.618_034][k];
+            (i as f64 * step).fract() as f32 - 0.5
+        };
+        for i in 0..60_000 {
+            let p = Vec3::new(of(i, 0) * 0.4, of(i, 1) * 0.4, 0.6 + of(i, 2) * 0.6);
+            let way = Vec3::new(of(i, 3), of(i, 0), of(3 * i, 1)).normalize();
+            let step = field.distance(p).value / slope;
+            if step > 0.0 {
+                worst = worst.max(-field.distance(p + way * step).value / step);
+            }
+        }
+        assert!(worst < 0.02, "{worst} too far with width {}", form.width);
+    }
+}
