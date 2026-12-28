@@ -528,6 +528,7 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
                 "Opens the timeline, to make the creature move from key pose to key pose",
                 Action::Animate(desk.timeline.is_none()),
             )
+            .under(Menu::Pose, 0)
             .words("animation timeline keyframe key move action clip walk")
             .keys([plain("t")])
             .on(desk.timeline.is_some()),
@@ -589,7 +590,8 @@ fn moves(timeline: &Timeline) -> Vec<Command> {
             Action::PickMove(name.clone()),
         )
     }));
-    list
+    let shown = list.into_iter();
+    shown.map(|command| command.under(Menu::Pose, 1)).collect()
 }
 
 /// What the panel on the right draws in its own way, so that it is not in its list.

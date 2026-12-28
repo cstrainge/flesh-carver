@@ -107,7 +107,7 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 45] = [
+const ALL: [Edit; 46] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Key,
