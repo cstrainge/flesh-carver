@@ -150,6 +150,8 @@ pub struct Desk<'a> {
     pub feature: Option<Feature>,
     /// The pupil of the eye that was in hand last.
     pub pupil: Option<Pupil>,
+    /// Whether that eye has a ball, and the colors of its iris and the rest.
+    pub ball: Option<(bool, [[f32; 3]; 2])>,
     pub brushes: Brushes,
     /// The brush on the skin.
     pub ring: Option<Ring>,
@@ -286,6 +288,8 @@ pub enum Action {
     Muscles(MuscleKind),
     Feature(Feature),
     Pupil(Pupil),
+    Ball(bool),
+    EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),
     /// What a solid limb is colored with.
     SolidColor([f32; 3]),
@@ -1123,7 +1127,8 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     actions.push(Action::Fan(kind));
                 }
             }
-            let eye = "Click anywhere on the skin to open an eye. Drag one to move it.";
+            let eye = "Click anywhere on the skin to open an eye. Drag its middle to move it, or its edge \
+                       to shape it.";
             let mouth = "Click the end of a limb to cut a mouth. Drag a jaw to open it, its lips to \
                          bend them, or a tooth to make it longer.";
             for (feature, label, more) in
@@ -1142,7 +1147,31 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 ui.label(RichText::new(eye).color(DIM));
             } else if desk.feature.is_some() {
                 ui.end_row();
-                pupil_choice(ui, desk, actions);
+                let has_ball = desk.ball.is_some_and(|(has_ball, _)| has_ball);
+                let mut fills = has_ball;
+                let more = "An eyeball that turns in the opening. Without one it is a hole.";
+                if ui
+                    .checkbox(&mut fills, "Ball")
+                    .on_hover_text(more)
+                    .changed()
+                {
+                    actions.push(Action::Ball(fills));
+                }
+                if has_ball {
+                    pupil_choice(ui, desk, actions);
+                }
+                if let Some((true, mut colors)) = desk.ball {
+                    let mut has_changed = false;
+                    for (color, label) in colors.iter_mut().zip(["Iris", "White"]) {
+                        has_changed |= ui.color_edit_button_rgb(color).changed();
+                        ui.label(label);
+                    }
+                    if has_changed {
+                        actions.push(Action::EyeColors(colors));
+                    }
+                }
+                let hint = "Drag its edge to shape it.";
+                ui.label(RichText::new(hint).color(DIM));
             }
         }
         Tool::Muscle => {

@@ -348,6 +348,14 @@ fn headed() -> Field {
         let hit = rest.raycast(from, (to - from).normalize()).unwrap();
         let mut eye = Eye::on(format!("eye{i}"), &rest, hit, 0.012 + 0.008 * i as f32).unwrap();
         eye.open = 0.5 * i as f32;
+        if i == 1 {
+            // Shuts like a purse, and looks aside.
+            (eye.lids, eye.bulge, eye.rim) = (5, 1.0, Eye::ring());
+            eye.look = Vec2::new(0.4, -0.3);
+        } else if i == 2 {
+            // A gill.
+            (eye.lids, eye.has_ball, eye.open, eye.depth) = (1, false, 0.4, 1.5);
+        }
         armature.add_eye(eye);
     }
     let mut pose = Pose::default();

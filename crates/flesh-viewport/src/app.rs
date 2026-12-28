@@ -748,6 +748,12 @@ impl App {
             muscles: self.studio.muscle_kind(),
             feature: self.studio.feature(),
             pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
+            ball: self.studio.tuned_eye().map(|eye| {
+                (
+                    eye.has_ball,
+                    [eye.iris, eye.white].map(|color| color.to_array()),
+                )
+            }),
             brushes: self.studio.brushes(),
             tunes: self.tunes(),
             dials: match self.tunes() {
@@ -914,6 +920,11 @@ impl App {
             }
             Action::Feature(feature) => self.studio.set_feature(Some(feature)),
             Action::Pupil(pupil) => self.studio.set_pupil(pupil),
+            Action::Ball(has_ball) => self.studio.set_ball(has_ball),
+            Action::EyeColors(colors) => {
+                self.tuning = Some(Tuning::Dial);
+                self.studio.set_eye_colors(colors);
+            }
             Action::SolidColor(color) => {
                 self.tuning = Some(Tuning::Dial);
                 if let Some(handle) = self.selected()
@@ -1680,6 +1691,9 @@ impl App {
                 }
                 Tool::Fan if self.studio.feature() == Some(Feature::Eye) => {
                     match self.studio.eye_under(self.camera.eye(), ray) {
+                        Some(_) if self.studio.is_on_edge(self.camera.eye(), ray) => {
+                            CursorIcon::Grab
+                        }
                         Some(_) => CursorIcon::Move,
                         None => CursorIcon::Copy,
                     }

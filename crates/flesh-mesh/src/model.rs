@@ -200,13 +200,14 @@ impl Model {
                 Err(MeshError(why)) => notices.push(format!("{} is missing: {why}", plate.name)),
             }
         }
-        for (eye, [joint, ..]) in field.eyes().iter().zip(&skeleton.eyes) {
+        for (eye, joints) in field.eyes().iter().zip(&skeleton.eyes) {
+            let Some(joint) = joints.ball else {
+                continue;
+            };
             pieces.push(Piece {
                 name: eye.name.to_string(),
                 kind: Kind::Eye,
-                versions: (0..=CUTS)
-                    .map(|cut| ball(eye, CUTS - cut, *joint))
-                    .collect(),
+                versions: (0..=CUTS).map(|cut| ball(eye, CUTS - cut, joint)).collect(),
             });
         }
         for (head, jaw) in field.heads().iter().zip(&skeleton.jaws) {
@@ -224,12 +225,7 @@ impl Model {
         }
         lay_out(&mut pieces, &skeleton.joints, &ajar);
         let blink = field.eyes().iter().zip(&skeleton.eyes);
-        let blink = blink.flat_map(|(eye, [_, upper, lower])| {
-            let axis = eye.turn * Vec3::X;
-            let [down, up] = eye.shut_angles();
-            [(*upper, down), (*lower, -up)]
-                .map(|(joint, angle)| (joint, Quat::from_axis_angle(axis, angle)))
-        });
+        let blink = blink.flat_map(|(eye, joints)| joints.lids.iter().copied().zip(eye.shutting()));
         Ok(Self {
             name: name.to_owned(),
             blink: blink.collect(),
@@ -447,6 +443,13 @@ fn shown(shape: &Shape, field: &Field) -> Vec<f32> {
     shown.collect()
 }
 
+/// The joints of an eye.
+struct EyeJoints {
+    /// `None` for an opening without a ball.
+    ball: Option<usize>,
+    lids: Vec<usize>,
+}
+
 struct Skeleton {
     joints: Vec<Joint>,
     /// The place in the skeleton of each joint of the armature, in order. The belly of a
@@ -457,7 +460,7 @@ struct Skeleton {
     /// The joint of the jaw in each head of the field that has a mouth.
     jaws: Vec<Option<usize>>,
     /// The joints of each eye of the field: the ball, the upper and the lower lid.
-    eyes: Vec<[usize; 3]>,
+    eyes: Vec<EyeJoints>,
 }
 
 impl Skeleton {
@@ -532,9 +535,9 @@ impl Skeleton {
                 .iter()
                 .find_map(|side| Some((eye.name.strip_suffix(side)?, *side)))
                 .unwrap_or((&eye.name, ""));
-            let [across, up, out] = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| eye.turn * way);
-            let turn = glam::Mat3::from_cols(across, out, -up);
-            let joints = ["", "_upper_lid", "_lower_lid"].map(|part| {
+            let mut add = |part: &str, turn: Quat| {
+                let [across, up, out] = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| turn * way);
+                let turn = glam::Mat3::from_cols(across, out, -up);
                 skeleton.joints.push(Joint {
                     name: format!("{name}{part}{side}"),
                     role: Role::Eye,
@@ -543,8 +546,16 @@ impl Skeleton {
                     turn: Quat::from_mat3(&turn).normalize(),
                 });
                 skeleton.joints.len() - 1
+            };
+            let ball = eye.has_ball.then(|| add("", eye.gaze));
+            let lids = (1..=eye.lids.len()).map(|i| match (eye.lids.len(), i) {
+                (1, _) => add("_lid", eye.turn),
+                (2, 1) => add("_upper_lid", eye.turn),
+                (2, _) => add("_lower_lid", eye.turn),
+                _ => add(&format!("_lid{i}"), eye.turn),
             });
-            skeleton.eyes.push(joints);
+            let lids = lids.collect();
+            skeleton.eyes.push(EyeJoints { ball, lids });
         }
         skeleton
     }
@@ -622,9 +633,9 @@ impl Skeleton {
                 .for_each(|(_, other)| *other *= 1.0 - share);
             shares.push((*jaw, share));
         }
-        for (eye, [_, upper, lower]) in field.eyes().iter().zip(&self.eyes) {
+        for (eye, joints) in field.eyes().iter().zip(&self.eyes) {
             let lids = eye.lid_shares(p);
-            for (joint, share) in [*upper, *lower].into_iter().zip(lids) {
+            for (joint, share) in joints.lids.iter().copied().zip(lids) {
                 if share > 0.0 {
                     shares
                         .iter_mut()

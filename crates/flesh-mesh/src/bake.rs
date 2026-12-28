@@ -63,9 +63,7 @@ const RAW: Vec3 = Vec3::new(0.27, 0.012, 0.012);
 const PLATE: Vec3 = Vec3::new(0.27, 0.21, 0.135);
 const STAIN: Vec3 = Vec3::new(0.09, 0.018, 0.012);
 const TOOTH: Vec3 = Vec3::new(0.55, 0.47, 0.32);
-const IRIS: Vec3 = Vec3::new(0.72, 0.30, 0.035);
-const IRIS_EDGE: Vec3 = Vec3::new(0.24, 0.055, 0.008);
-const SCLERA: Vec3 = Vec3::new(0.10, 0.045, 0.030);
+const IRIS_EDGE: Vec3 = Vec3::new(0.333, 0.183, 0.229);
 const PUPIL: Vec3 = Vec3::splat(0.003);
 
 /// Pixels around each island that take the color of its edge.
@@ -339,7 +337,7 @@ fn paint(ground: &Ground, pieces: &[Patch], side: usize) -> Vec<Look> {
         color: shades(match pieces[0].kind {
             Kind::Skin => FLESH,
             Kind::Plate => PLATE,
-            Kind::Eye => SCLERA,
+            Kind::Eye => pieces[0].eye.map_or(PUPIL, |eye| eye.white),
             Kind::Tooth => TOOTH,
         }),
         normal: [128, 128, 255],
@@ -535,10 +533,10 @@ fn turned(spot: &Spot, normal: Vec3) -> [u8; 3] {
 
 /// What is painted on an eyeball, as in the window.
 fn iris(eye: &PosedEye, p: Vec3) -> Vec3 {
-    let q = eye.turn.inverse() * (p - eye.center) / eye.size;
+    let q = eye.gaze.inverse() * (p - eye.center) / eye.size;
     let from_middle = q.truncate().length();
     if q.z < 0.0 {
-        return SCLERA;
+        return eye.white;
     }
     let dark = match eye.pupil {
         Pupil::Round => from_middle / 0.3,
@@ -547,8 +545,11 @@ fn iris(eye: &PosedEye, p: Vec3) -> Vec3 {
     };
     let around = q.y.atan2(q.x);
     let fibers = 0.75 + 0.25 * (around * 37.0 + 3.0 * (around * 11.0).sin()).sin();
-    let iris = IRIS.lerp(IRIS_EDGE, smoothstep(0.25, 0.68, from_middle)) * fibers;
-    let color = iris.lerp(SCLERA, smoothstep(0.66, 0.74, from_middle));
+    let iris = eye
+        .iris
+        .lerp(eye.iris * IRIS_EDGE, smoothstep(0.25, 0.68, from_middle))
+        * fibers;
+    let color = iris.lerp(eye.white, smoothstep(0.66, 0.74, from_middle));
     PUPIL.lerp(color, smoothstep(0.92, 1.08, dark))
 }
 
