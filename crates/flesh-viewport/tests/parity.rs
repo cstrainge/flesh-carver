@@ -922,21 +922,24 @@ fn stretched_skin_agrees() {
                     .into()
             })
             .collect();
-        let shader = shader_distances(&card, &field, &ScarRelief::default(), &points);
-        let mut far_off = Vec::new();
-        for (point, shader) in points.iter().zip(shader) {
-            let kernel = field
-                .distance(Vec3::new(point[0], point[1], point[2]))
-                .value;
-            if (kernel - shader).abs() > 3e-4 + 0.02 * kernel.abs() {
-                far_off.push((point, kernel, shader));
+        let scars = ScarRelief::default();
+        for is_mapped in [false, true] {
+            let shader = probe(&card, &field, &scars, &points, is_mapped);
+            let mut far_off = Vec::new();
+            for (point, shader) in points.iter().zip(shader) {
+                let kernel = field
+                    .distance(Vec3::new(point[0], point[1], point[2]))
+                    .value;
+                if (kernel - shader).abs() > 3e-4 + 0.02 * kernel.abs() {
+                    far_off.push((point, kernel, shader));
+                }
             }
+            let share = far_off.len() as f32 / points.len() as f32;
+            assert!(
+                share < 0.003,
+                "map {is_mapped}, {share}: {:?}",
+                &far_off[..far_off.len().min(12)]
+            );
         }
-        let share = far_off.len() as f32 / points.len() as f32;
-        assert!(
-            share < 0.003,
-            "{share}: {:?}",
-            &far_off[..far_off.len().min(12)]
-        );
     }
 }

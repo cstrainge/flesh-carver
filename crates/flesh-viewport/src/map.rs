@@ -9,7 +9,10 @@ const MOST_WORDS: usize = 16 << 20;
 const BLOCK: usize = 4;
 /// The words of the head, and those of a cell before its marks. The same as in `map.wgsl`.
 const HEAD: usize = 16;
-const CELL: usize = 6;
+const CELL: usize = 7;
+/// The same as `WARP_WORDS` there, and the most of those pages.
+const WARP: usize = 256;
+const MOST_WARPS: usize = 60_000;
 /// The same as `CELL_SAMPLES` there.
 const SAMPLES: usize = 4;
 
@@ -21,7 +24,10 @@ pub struct SpaceMap {
     layout: wgpu::BindGroupLayout,
     blocks: wgpu::ComputePipeline,
     cells: wgpu::ComputePipeline,
+    warps: wgpu::ComputePipeline,
     samples: wgpu::ComputePipeline,
+    /// Counts pages.
+    pages: wgpu::Buffer,
     buffer: wgpu::Buffer,
     /// Samples of the distance in all of it.
     solid: wgpu::TextureView,
@@ -45,12 +51,12 @@ impl SpaceMap {
             label: Some("map"),
             source: wgpu::ShaderSource::Wgsl((source + &drawing).into()),
         });
-        let buffers = [0, 2, 3, 5, 6, 7, 8, 9, 10].map(|binding| wgpu::BindGroupLayoutEntry {
+        let buffers = [0, 2, 3, 5, 6, 7, 8, 9, 10, 12].map(|binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Storage {
-                    read_only: binding != 10,
+                    read_only: binding < 10,
                 },
                 has_dynamic_offset: false,
                 min_binding_size: None,
@@ -90,7 +96,9 @@ impl SpaceMap {
         Self {
             blocks: pipeline("map_blocks"),
             cells: pipeline("map_cells"),
+            warps: pipeline("map_warps"),
             samples: pipeline("map_samples"),
+            pages: buffer(device, 1),
             layout,
             buffer: buffer(device, HEAD),
             solid: solid(device, format, [1; 3]),
@@ -138,6 +146,8 @@ impl SpaceMap {
             }
             edge *= 1.1;
         };
+        let first_page = all;
+        let all = all + WARP * pages(field, edge);
         let bytes = 4 * all as u64;
         if self.buffer.size() < bytes {
             // Some to spare, or every pull at a limb would need a new one.
@@ -160,9 +170,14 @@ impl SpaceMap {
         head[10] = field.flesh_slope().to_bits();
         head[11] = scar_height.to_bits();
         head[12..15].copy_from_slice(&cells.map(|n| (n as f32 * edge).to_bits()));
+        head[15] = first_page as u32;
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&head));
+        queue.write_buffer(&self.pages, 0, &[0; 4]);
 
-        let entries = shape.iter().copied().chain([(10, &self.buffer)]);
+        let entries = shape
+            .iter()
+            .copied()
+            .chain([(10, &self.buffer), (12, &self.pages)]);
         let entries = entries.map(|(binding, buffer)| wgpu::BindGroupEntry {
             binding,
             resource: buffer.as_entire_binding(),
@@ -187,12 +202,30 @@ impl SpaceMap {
             pass.set_pipeline(&self.cells);
             let [x, y, z] = blocks.map(|n| n as u32);
             pass.dispatch_workgroups(x, y, z);
-            pass.set_pipeline(&self.samples);
             let [x, y, z] = cells.map(|n| n as u32);
+            if field.one_skin().is_some() {
+                pass.set_pipeline(&self.warps);
+                pass.dispatch_workgroups(x, y, z);
+            }
+            pass.set_pipeline(&self.samples);
             pass.dispatch_workgroups(x, y, z);
         }
         queue.submit([encoder.finish()]);
     }
+}
+
+/// How many cells with an edge this long can have skin in them that bends as one piece.
+fn pages(field: &Field, edge: f32) -> usize {
+    let Some(skin) = field.one_skin() else {
+        return 0;
+    };
+    // The skin of each bone as if it were alone, in a layer several cells thick.
+    let area = skin.holds().iter().map(|hold| {
+        let around = std::f32::consts::TAU * (1.5 * hold.thick + 2.0 * edge);
+        around * (hold.posed_length + 2.0 * hold.thick + 4.0 * edge)
+    });
+    let layers = 5.0;
+    ((layers * area.sum::<f32>() / (edge * edge)) as usize).clamp(64, MOST_WARPS)
 }
 
 fn buffer(device: &wgpu::Device, words: usize) -> wgpu::Buffer {

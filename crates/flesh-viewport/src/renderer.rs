@@ -696,9 +696,12 @@ impl Renderer {
     /// `format` must be an sRGB format, because the shader outputs linear color.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
         let device = &gpu.device;
+        // The map knows where the skin is.
+        let field = FIELD_SHADER.replace("FINDS_ALL = true", "FINDS_ALL = false");
+        let source = field + VIEWPORT_SHADER;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("viewport"),
-            source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("viewport"),

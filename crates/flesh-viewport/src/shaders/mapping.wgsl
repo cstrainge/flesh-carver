@@ -3,6 +3,9 @@
 // See `solid` in viewport.wgsl.
 @group(0) @binding(11) var solid_samples: texture_storage_3d<r16float, write>;
 
+// How many pages are taken.
+@group(0) @binding(12) var<storage, read_write> pages: atomic<u32>;
+
 // Marks what can matter within `r` of `c` out of what `parent` has marked. The same walk as
 // `flesh_near`, but each part gets the benefit of the doubt. A block also marks what its
 // clay can come from.
@@ -182,6 +185,7 @@ fn map_blocks(@builtin(global_invocation_id) block: vec3u) {
     let c = map_low() + (vec3f(block) + 0.5) * edge;
     let to = block_words(block);
     mark(to, 0u, c, 0.8661 * edge, true);
+    map[to + CELL_WARP] = 0u;
     map[to + CELL_ROOM] = bitcast<u32>(room_of(flesh_in(c, map_number(MAP_SLOPE), 0u)));
 }
 
@@ -198,10 +202,11 @@ fn map_cells(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) 
     let flesh = flesh_in(c, map_number(MAP_SLOPE), parent);
     map[to + CELL_DISTANCE] = bitcast<u32>(flesh.distance);
     map[to + CELL_STEEP] = bitcast<u32>(1.0);
+    map[to + CELL_WARP] = 0u;
     // Out in the open the block says enough about the rest.
     if room > 4.0 * edge {
         for (var i = 1u; i < words; i++) {
-            if i != CELL_DISTANCE && i != CELL_STEEP {
+            if i != CELL_DISTANCE && i != CELL_STEEP && i != CELL_WARP {
                 map[to + i] = map[parent + i];
             }
         }
@@ -233,6 +238,44 @@ fn steep_around(cell: vec3i) -> f32 {
     return max(steep / map_number(MAP_EDGE), 1.0);
 }
 
+// Whether the skin can be in a cell. From the middle to a corner, and somewhat more.
+fn has_skin(to: u32, around: f32) -> bool {
+    return abs(map_number(to + CELL_DISTANCE)) < 1.2 * map_number(MAP_EDGE) * around;
+}
+
+var<workgroup> page: u32;
+
+// Finds out where the skin in a cell was before it bent, so that nothing else has to.
+@compute @workgroup_size(CELL_WARPS, CELL_WARPS, CELL_WARPS)
+fn map_warps(
+    @builtin(local_invocation_id) local: vec3u,
+    @builtin(workgroup_id) cell: vec3u,
+) {
+    let size = vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u]);
+    let edge = map_number(MAP_EDGE);
+    let to = map[MAP_CELLS] + (cell.x + size.x * (cell.y + size.y * cell.z)) * map[MAP_CELL_WORDS];
+    if !has_skin(to, steep_around(vec3i(cell))) {
+        return;
+    }
+    if all(local == vec3u(0u)) {
+        page = map[MAP_WARPS] + atomicAdd(&pages, 1u) * WARP_WORDS;
+    }
+    workgroupBarrier();
+    if page + WARP_WORDS > arrayLength(&map) {
+        return;
+    }
+    let p = map_low() + (vec3f(cell) + vec3f(local) / f32(CELL_WARPS - 1u)) * edge;
+    let back = skin_back(p);
+    let at = page + 4u * (local.x + CELL_WARPS * (local.y + CELL_WARPS * local.z));
+    map[at] = bitcast<u32>(back.x);
+    map[at + 1u] = bitcast<u32>(back.y);
+    map[at + 2u] = bitcast<u32>(back.z);
+    map[at + 3u] = back_hold | (u32(min(back_room * WARP_ROOM, 65535.0)) << 16u);
+    if all(local == vec3u(0u)) {
+        map[to + CELL_WARP] = page;
+    }
+}
+
 const SAMPLES = CELL_SAMPLES * CELL_SAMPLES * CELL_SAMPLES;
 var<workgroup> samples: array<f32, SAMPLES>;
 var<workgroup> steepest_sample: atomic<u32>;
@@ -253,8 +296,7 @@ fn map_samples(
     let edge = map_number(MAP_EDGE);
     let to = map[MAP_CELLS] + (cell.x + size.x * (cell.y + size.y * cell.z)) * map[MAP_CELL_WORDS];
     let around = steep_around(vec3i(cell));
-    // From the middle to a corner, and somewhat more.
-    let is_near = abs(map_number(to + CELL_DISTANCE)) < 1.2 * edge * around;
+    let is_near = has_skin(to, around);
     var d = 0.0;
     if is_near {
         let p = map_low() + (vec3f(id) + 0.5) * edge / f32(CELL_SAMPLES);

@@ -1687,6 +1687,10 @@ const HOLD_PROBE = 0.02;
 const HOLD_CORE = vec2f(0.9, 0.42);
 const HOLD_WEAK = 11.0;
 const NO_HOLD = 0xffffffffu;
+const NEAR_STEPS = 8;
+// Whether to go looking for the skin where the map has no page about it. That takes long, so
+// it is not for images.
+const FINDS_ALL = true;
 
 fn head_four(at: u32) -> vec4f {
     return vec4f(head_vector(at), head_data[at + 3u]);
@@ -1782,12 +1786,11 @@ fn is_around(hold: u32, other: u32) -> bool {
     let at = hold_at(hold);
     let first = u32(head_data[at + 24u]);
     let count = u32(head_data[at + 25u]);
+    var is_there = false;
     for (var i = 0u; i < count; i++) {
-        if u32(head_data[first + i]) == other {
-            return true;
-        }
+        is_there = is_there || u32(head_data[first + i]) == other;
     }
-    return false;
+    return is_there;
 }
 
 // The flesh of the bones at a place of the resting body.
@@ -1812,6 +1815,11 @@ const PULL_AT_END = 1u;
 const PULL_ASIDE = 2u;
 // Far more than it takes.
 const BACK_MOST = 1500;
+
+// What `skin_back` found last: the bone that holds the place, and how much room the skin has
+// there, or 0 where there is nothing.
+var<private> back_hold: u32 = 0u;
+var<private> back_room: f32 = 0.0;
 
 // Where a point was on the resting body, and how far it is from the flesh of the bones.
 //
@@ -2080,6 +2088,8 @@ fn skin_back(p: vec3f) -> vec4f {
             }
             if away < nearest.w {
                 nearest = vec4f(q, away);
+                back_hold = hold;
+                back_room = select(max(room, 0.0), 0.0, far_off > HOLD_LOST * own);
             }
             k++;
             phase = BACK_NEXT;
@@ -2096,8 +2106,117 @@ fn is_one_skin() -> bool {
 // it was too far off to tell.
 var<private> skin_place: vec4f = vec4f(0.0);
 
-// Distance to the flesh of the bones that bend as one piece.
-fn one_skin(p: vec3f) -> f32 {
+// The same as `skin_back`, starting from what that found close by, which `map_warps` in
+// mapping.wgsl left on a page of the map. Where the skin folds there can be two places.
+fn skin_near(p: vec3f, page: u32) -> vec4f {
+    let edge = map_number(MAP_EDGE);
+    let size = vec3f(vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u]));
+    let spot = (p - map_low()) / edge;
+    let cell = clamp(floor(spot), vec3f(0.0), size - 1.0);
+    let spacing = edge / f32(CELL_WARPS - 1u);
+    let at = clamp(spot - cell, vec3f(0.0), vec3f(1.0)) * f32(CELL_WARPS - 1u);
+    let base = min(floor(at), vec3f(f32(CELL_WARPS - 2u)));
+    let share = at - base;
+    let first = vec3u(base + round(share));
+    let corner = map_low() + cell * edge;
+
+    var holds: array<u32, 2>;
+    var places: array<vec3f, 2>;
+    var rooms = vec2f(0.0);
+    var total = vec2f(1e-6);
+    let start = warp_at(page, first);
+    holds[0] = start.hold;
+    let turn = head_four(hold_at(start.hold) + 16u);
+    places[0] = start.place + unspun(turn, p - corner - vec3f(first) * spacing);
+    holds[1] = start.hold;
+    places[1] = places[0];
+    var most = 0.5 * spacing;
+    for (var i = 0u; i < 8u; i++) {
+        let step = (vec3u(i) >> vec3u(0u, 1u, 2u)) & vec3u(1u);
+        let id = vec3u(base) + step;
+        let other = warp_at(page, id);
+        let here = other.place + unspun(turn, p - corner - vec3f(id) * spacing);
+        let weights = mix(1.0 - share, share, vec3f(step));
+        let weight = weights.x * weights.y * weights.z;
+        let away = distance(here, places[0]);
+        if away <= 0.5 * spacing {
+            rooms.x += other.room * weight;
+            total.x += weight;
+        } else {
+            rooms.y += other.room * weight;
+            total.y += weight;
+        }
+        if away > most {
+            most = away;
+            holds[1] = other.hold;
+            let own = head_four(hold_at(other.hold) + 16u);
+            places[1] = other.place + unspun(own, p - corner - vec3f(id) * spacing);
+        }
+    }
+    rooms = select(rooms / total, vec2f(start.room), total < vec2f(1e-5));
+    let count = select(1u, 2u, most > 0.5 * spacing);
+
+    var nearest = vec4f(places[0], 1e6);
+    for (var i = 0u; i < count; i++) {
+        let hold = holds[i];
+        let thick = hold_thick(hold);
+        let own = head_four(hold_at(hold) + 16u);
+        var q = places[i];
+        var off = hold_carry(hold, q) - p;
+        var back = mat3x3f(
+            unspun(own, vec3f(1.0, 0.0, 0.0)),
+            unspun(own, vec3f(0.0, 1.0, 0.0)),
+            unspun(own, vec3f(0.0, 0.0, 1.0)),
+        );
+        for (var round = 0; round < NEAR_STEPS; round++) {
+            if length(off) < HOLD_EXACT * thick {
+                break;
+            }
+            let step = within(back * off * -1.0, 2.0 * spacing);
+            let next = hold_carry(hold, q + step) - p;
+            let turned = back * (next - off);
+            let along = dot(step, turned);
+            if abs(along) > 1e-12 {
+                let row = transpose(back) * step;
+                let column = (step - turned) / along;
+                back += mat3x3f(column * row.x, column * row.y, column * row.z);
+            }
+            if length(next) < length(off) {
+                q += step;
+                off = next;
+            }
+        }
+        let far_off = length(off);
+        let flesh = resting_flesh(q);
+        var away = max(flesh, -0.5 * thick * rooms[i] * rooms[i]);
+        if far_off > HOLD_LOST * thick || rooms[i] <= 0.0 {
+            away = max(flesh, 0.0) + far_off;
+        }
+        if away < nearest.w {
+            nearest = vec4f(q, away);
+        }
+    }
+    return nearest;
+}
+
+struct Warp {
+    place: vec3f,
+    hold: u32,
+    room: f32,
+}
+
+fn warp_at(page: u32, id: vec3u) -> Warp {
+    let at = page + 4u * (id.x + CELL_WARPS * (id.y + CELL_WARPS * id.z));
+    let last = map[at + 3u];
+    return Warp(
+        vec3f(map_number(at), map_number(at + 1u), map_number(at + 2u)),
+        last & 0xffffu,
+        f32(last >> 16u) / WARP_ROOM,
+    );
+}
+
+// Distance to the flesh of the bones that bend as one piece. `cell` is as for `flesh_in`.
+fn one_skin(p: vec3f, cell: u32) -> f32 {
     let at = u32(head_data[5]);
     let count = u32(head_data[at]);
     var least = 1e6;
@@ -2110,13 +2229,34 @@ fn one_skin(p: vec3f) -> f32 {
         // Clay stands out from it, and the grid is looked at a brick ahead.
         needed = clay_number(CLAY_REACH) + 8.0 * clay_number(CLAY_VOXEL);
     }
-    skin_place = vec4f(0.0);
-    if is_far && least > needed {
-        return least;
+    var page = 0u;
+    if cell != 0u {
+        page = map[cell + CELL_WARP];
     }
-    let back = skin_back(p);
-    skin_place = vec4f(back.xyz, 1.0);
-    return select(back.w, least, is_far);
+    skin_place = vec4f(0.0);
+    if page != 0u {
+        let back = skin_near(p, page);
+        skin_place = vec4f(back.xyz, 1.0);
+        if !is_far {
+            least = back.w;
+        }
+    } else if FINDS_ALL {
+        if !is_far || least <= needed {
+            let back = skin_back(p);
+            skin_place = vec4f(back.xyz, 1.0);
+            if !is_far {
+                least = back.w;
+            }
+        }
+    } else if cell != 0u {
+        // There is no skin in the cell, so it is enough to know how far it is at least.
+        let edge = map_number(MAP_EDGE);
+        let spot = (p - map_low()) / edge;
+        let away = distance(spot, floor(spot) + 0.5) * edge * map_number(cell + CELL_STEEP);
+        let middle = map_number(cell + CELL_DISTANCE);
+        least = select(middle + away, max(middle - away, 0.1 * edge), middle > 0.0);
+    }
+    return least;
 }
 
 // The blended bones, what their folds push out, and plates, without scars. `slope` is that
@@ -2132,7 +2272,7 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
     let web_count = arrayLength(&webs);
     var start = 1e6;
     if is_one_skin() {
-        start = one_skin(p);
+        start = one_skin(p, cell);
     }
     let walked = walk(p, start, cell, 0u, u32(head_data[4]), is_one_skin());
     var d = walked.distance;

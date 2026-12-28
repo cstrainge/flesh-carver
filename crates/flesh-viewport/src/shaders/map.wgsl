@@ -14,22 +14,32 @@ const MAP_CELLS = 9u;
 const MAP_SLOPE = 10u;
 const MAP_SCARS = 11u;
 const MAP_BOX = 12u;
+const MAP_WARPS = 15u;
 const MAP_HEAD = 16u;
 
 // The words of one cell or block: how far from its middle there is nothing, how far from the
 // skin clay can matter, how high the folds are that it leaves out, whether there are scars,
 // the distance at its middle, and how steep that gets inside of it as far as `solid` shows.
-// Then a bit for each segment, and a bit for each plate.
+// Then, for skin that bends as one piece, where the page about that starts, or 0. Then a bit
+// for each segment, and a bit for each plate.
 const CELL_ROOM = 0u;
 const CELL_CLAY = 1u;
 const CELL_FOLDS = 2u;
 const CELL_SCARRED = 3u;
 const CELL_DISTANCE = 4u;
 const CELL_STEEP = 5u;
-const CELL_MASKS = 6u;
+const CELL_WARP = 6u;
+const CELL_MASKS = 7u;
 
 // How many samples of the distance there are along each side of a cell. The same as in map.rs.
 const CELL_SAMPLES = 4u;
+
+// A page says where the places in a cell that has skin in it were on the resting body. This
+// many along each side, from one face to the other. Each takes 4 words: the place, and the
+// number of the bone that holds it with how much room the skin has there.
+const CELL_WARPS = 4u;
+const WARP_WORDS = 256u;
+const WARP_ROOM = 20000.0;
 
 // What a cell says holds for this many cells further out.
 const MAP_BEYOND = 2.0;
