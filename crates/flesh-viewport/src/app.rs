@@ -13,6 +13,7 @@ use crate::{
     MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
     commands,
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle},
+    export::{Settings, export},
     expressions,
     hand::{CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
     prefs,
@@ -918,6 +919,9 @@ impl App {
                 .into_iter()
                 .filter_map(|room| Some((room, self.studio.room(self.turned()?, room)?)))
                 .collect(),
+            bend_follows: self
+                .turned()
+                .and_then(|joint| self.studio.bend_follows(joint)),
             can_share_turning: self
                 .turned()
                 .is_some_and(|joint| self.studio.can_share_turning(joint)),
@@ -965,6 +969,7 @@ impl App {
             tone: selected
                 .filter(|_| !self.sets_thickness())
                 .map(|h| self.studio.tone(h)),
+            crease: selected.and_then(|h| self.studio.crease(h, self.limb_in_hand().is_some())),
             fat: self.studio.fat(),
             fattens_spot: self.studio.fattens_spot(),
             shapes_spot: self.studio.shapes_spot(),
@@ -1151,6 +1156,16 @@ impl App {
                     self.tuning = Some(Tuning::Joint);
                 }
             }
+            Action::Crease(crease) => {
+                if let Some(handle) = self.selected() {
+                    self.stop_playing();
+                    let is_whole = self.limb_in_hand().is_some();
+                    if !self.studio.set_crease(handle, crease, is_whole) {
+                        self.say("Something else in the creature's file sets these creases.");
+                    }
+                    self.tuning = Some(Tuning::Joint);
+                }
+            }
             Action::Secondary(is_secondary) => {
                 self.stop_playing();
                 if let Some(joint) = self.selected()
@@ -1190,6 +1205,14 @@ impl App {
                         self.say(TURNING_STAYS);
                     }
                     self.tuning = Some(Tuning::Joint);
+                }
+            }
+            Action::BendFollows(follows) => {
+                self.stop_playing();
+                if let Some(joint) = self.turned()
+                    && !self.studio.set_bend_follows(joint, follows)
+                {
+                    self.say(TURNING_STAYS);
                 }
             }
             Action::ShareTurning => {
@@ -1795,8 +1818,11 @@ impl App {
         let scars = self.studio.strokes().to_vec();
         let masks = self.studio.masks().to_vec();
         self.errands.push(Errand::Work(Box::new(move || {
-            let told =
-                crate::export::export(&name, &armature, &flesh, &scars, &masks, &path, in_layers);
+            let settings = Settings {
+                in_layers,
+                ..Settings::default()
+            };
+            let told = export(&name, &armature, &flesh, &scars, &masks, &path, &settings);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
             Picked::Exported(told)
         })));

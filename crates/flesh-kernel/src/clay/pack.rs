@@ -167,7 +167,8 @@ impl Clay {
         clay.free = (1..=pages as u32)
             .filter(|page| !is_used[*page as usize - 1])
             .collect();
-        clay.strokes = clay.own(strokes).map(|s| (s.clone(), None)).collect();
+        let tasks = clay.tasks(rest.creases(), strokes).into_iter();
+        clay.strokes = tasks.map(|task| (task.deed(), None)).collect();
         clay.measure();
         Some(clay)
     }

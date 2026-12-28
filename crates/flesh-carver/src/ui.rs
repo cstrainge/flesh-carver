@@ -7,31 +7,32 @@ use std::path::PathBuf;
 
 use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, FontId, Frame, Id, Layout, Margin,
-    Order, Pos2, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2,
+    Order, Pos2, RichText, Sense, Stroke, Ui, Vec2, vec2,
 };
 use flesh_creature::Clay;
 pub use flesh_viewport::desk::{Action, Desk};
 use flesh_viewport::{
-    Grip, Icon, Tool, commands,
-    desk::{Dot, Heart, Look, Saved, command},
+    Icon, Pull, Tool, colors, commands,
+    desk::{Saved, command},
     hand::CursorIcon,
+    marks,
     recovery::{Answer, Leftover},
     shelf,
 };
 
-use crate::{about, ball, limits, palette, pulls, side};
+use crate::{
+    about, ball, limits,
+    paint::{self, paint},
+    palette, side,
+};
 
-pub const PANEL: Color32 = Color32::from_rgb(0x16, 0x19, 0x1F);
-const RAISED: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x39);
-const EDGE: Color32 = Color32::from_rgb(0x3A, 0x40, 0x4C);
-pub const OXBLOOD: Color32 = Color32::from_rgb(0x7A, 0x23, 0x2D);
-pub const BONE: Color32 = Color32::from_rgb(0xF7, 0xF5, 0xF0);
-pub const DIM: Color32 = Color32::from_rgb(0xA9, 0xAD, 0xB6);
-const ALARM: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x7A);
-/// The gizmo's arrows. None of them looks like flesh or bone.
-pub const ALONG: Color32 = Color32::from_rgb(0x8F, 0xD1, 0x5A);
-pub const AROUND: Color32 = Color32::from_rgb(0x5A, 0xB4, 0xF0);
-pub const OUT: Color32 = Color32::from_rgb(0xF2, 0xC1, 0x4E);
+pub const PANEL: Color32 = paint::solid(colors::PANEL);
+const RAISED: Color32 = paint::solid(colors::RAISED);
+const EDGE: Color32 = paint::solid(colors::EDGE);
+pub const OXBLOOD: Color32 = paint::solid(colors::OXBLOOD);
+pub const BONE: Color32 = paint::solid(colors::BONE);
+pub const DIM: Color32 = paint::solid(colors::DIM);
+const ALARM: Color32 = paint::solid(colors::ALARM);
 
 /// How far the panels stay from the edges of the window.
 pub const GAP: f32 = 12.0;
@@ -84,19 +85,10 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     let over_panel = context
         .pointer_latest_pos()
         .is_some_and(|at| covers(&context, at));
-    strings(ui, desk);
-    hearts(ui, desk);
-    marks(ui, desk);
-    gizmo(ui, desk);
-    limits::draw(ui, desk);
-    pulls::draw(ui, desk);
-    dots(ui, desk);
-    ring(ui, desk);
-    sketch(ui, desk);
-    ball::spindle(ui, desk);
+    let marks = marks::marks(desk, context.pixels_per_point(), !over_panel);
+    paint(ui.painter(), &marks);
     if !over_panel {
         context.set_cursor_icon(shape(desk.cursor));
-        cross_out(ui, desk);
     }
     file_bar(&context, desk, actions);
     view_bar(&context, desk, actions);
@@ -141,303 +133,13 @@ pub fn panel() -> Frame {
         .inner_margin(Margin::same(8))
 }
 
-fn strings(ui: &Ui, desk: &Desk<'_>) {
-    let scale = ui.ctx().pixels_per_point();
-    let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
-    let painter = ui.painter();
-    for line in &desk.strings {
-        let color = if line.pull < 0.0 { ALARM } else { BONE };
-        let points: Vec<Pos2> = line.points.iter().map(|at| place(*at)).collect();
-        let bunch: Vec<Pos2> = line.bunch.iter().map(|at| place(*at)).collect();
-        for (width, color) in [(4.5, PANEL), (2.0, color)] {
-            painter.line(bunch.clone(), Stroke::new(width, color));
-            painter.line(points.clone(), Stroke::new(width, color));
-        }
-        for at in &bunch {
-            painter.circle_filled(*at, 3.5, color);
-        }
-        // The middle, where it does nothing.
-        if line.bead.is_some() {
-            let middle = points[points.len() / 2];
-            painter.circle(middle, 3.0, PANEL, Stroke::new(1.5, color));
-        }
-        if let Some(bead) = line.bead {
-            painter.circle(place(bead), 7.5, color, Stroke::new(2.0, PANEL));
-        }
-    }
-}
-
-fn ring(ui: &Ui, desk: &Desk<'_>) {
-    let scale = ui.ctx().pixels_per_point();
-    let Some(ring) = &desk.ring else {
-        return;
-    };
-    let middle = pos2(ring.middle[0] / scale, ring.middle[1] / scale);
-    let radius = ring.radius / scale;
-    // It grows inward from the edge, and what is under it still shows.
-    let color = BONE.gamma_multiply(0.22);
-    let hole = (1.0 - ring.strength) * radius;
-    if hole < 0.5 {
-        ui.painter().circle_filled(middle, radius, color);
-    } else {
-        // Strokes lie outside of a circle.
-        let band = Stroke::new(radius - hole, color);
-        ui.painter().circle_stroke(middle, hole, band);
-    }
-    let edge = Stroke::new(1.2, BONE.gamma_multiply(0.7));
-    ui.painter().circle_stroke(middle, radius, edge);
-    if let Some(label) = &ring.label {
-        let at = middle + vec2(radius + 10.0, 0.0);
-        let font = FontId::proportional(15.0);
-        for (offset, color) in [(1.0, PANEL), (0.0, BONE)] {
-            let at = at + vec2(offset, offset);
-            ui.painter()
-                .text(at, Align2::LEFT_CENTER, label, font.clone(), color);
-        }
-    }
-}
-
-fn dots(ui: &Ui, desk: &Desk<'_>) {
-    let scale = ui.ctx().pixels_per_point();
-    let painter = ui.painter();
-    for dot in &desk.dots {
-        let at = pos2(dot.at[0] / scale, dot.at[1] / scale);
-        let more = if dot.is_hot { 1.5 } else { 0.0 };
-        if dot.look == Look::Point {
-            let size = 5.5 + more;
-            let ends = [
-                vec2(size, 0.0),
-                vec2(0.0, size),
-                vec2(-size, 0.0),
-                vec2(0.0, -size),
-            ];
-            let ends = ends.map(|end| at + end).to_vec();
-            let edge = Stroke::new(1.5, PANEL);
-            painter.add(egui::Shape::convex_polygon(ends, BONE, edge));
-            continue;
-        }
-        let (size, fill, edge) = match dot.look {
-            Look::End => (5.5, OXBLOOD, Stroke::new(2.0, BONE)),
-            Look::Bulge | Look::Point => (4.0, BONE, Stroke::new(1.5, PANEL)),
-            Look::Between if dot.is_hot => (3.5, BONE, Stroke::new(1.5, PANEL)),
-            Look::Between => (2.5, BONE.gamma_multiply(0.55), Stroke::new(1.0, PANEL)),
-            Look::Doomed => (6.0, ALARM, Stroke::new(2.0, BONE)),
-            Look::Touching | Look::Fused => {
-                meeting(painter, at, dot);
-                continue;
-            }
-        };
-        painter.circle(at, size + more, fill, edge);
-    }
-}
-
-/// Two drops side by side, or one that both ran into.
-fn meeting(painter: &egui::Painter, at: egui::Pos2, dot: &Dot) {
-    let size = if dot.is_hot { 8.0 } else { 6.5 };
-    let edge = Stroke::new(2.0, PANEL);
-    if dot.look == Look::Fused {
-        let drop = egui::Rect::from_center_size(at, vec2(3.6 * size, 2.0 * size));
-        let round = CornerRadius::same(size as u8);
-        painter.rect(
-            drop,
-            round,
-            OXBLOOD,
-            Stroke::new(2.0, BONE),
-            egui::StrokeKind::Middle,
-        );
-        return;
-    }
-    for side in [-1.0, 1.0] {
-        painter.circle(at + vec2(side * (size + 1.0), 0.0), size, BONE, edge);
-    }
-}
-
-/// Shows what is selected together, and the box that selects.
-fn marks(ui: &Ui, desk: &Desk<'_>) {
-    let scale = ui.ctx().pixels_per_point();
-    let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
-    let painter = ui.painter();
-    let faint = desk.faint.iter().map(|line| (line, 3.5, 1.5, BONE));
-    let marks = desk.marks.iter().map(|mark| (mark, 5.0, 2.5, OUT));
-    for (mark, edge, line, color) in faint.chain(marks) {
-        for (width, color) in [(edge, PANEL), (line, color)] {
-            let stroke = Stroke::new(width, color);
-            match &mark[..] {
-                [joint] => {
-                    painter.circle_stroke(place(*joint), 11.0, stroke);
-                }
-                edge => {
-                    painter.line(edge.iter().map(|at| place(*at)).collect(), stroke);
-                }
-            }
-        }
-    }
-    if let Some(cut) = desk.cut {
-        for (width, color) in [(6.0, PANEL), (3.0, ALARM)] {
-            painter.line_segment(cut.map(place), Stroke::new(width, color));
-        }
-    }
-    if let Some([from, to]) = desk.frame {
-        let frame = egui::Rect::from_two_pos(place(from), place(to));
-        painter.rect_filled(frame, 0.0, OUT.gamma_multiply(0.12));
-        let stroke = Stroke::new(1.5, OUT);
-        painter.rect_stroke(frame, 0.0, stroke, egui::StrokeKind::Middle);
-    }
-}
-
-/// The arrows, the ring and the square for exact moves.
-fn gizmo(ui: &Ui, desk: &Desk<'_>) {
-    let Some(gizmo) = &desk.gizmo else {
-        return;
-    };
-    let scale = ui.ctx().pixels_per_point();
-    let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
-    let painter = ui.painter();
-    let paint = |grip: Grip, color: Color32| match gizmo.hot {
-        Some(hot) if hot == grip => (3.5, Color32::WHITE),
-        _ => (2.5, color),
-    };
-    let middle = place(gizmo.middle);
-    let (width, color) = paint(Grip::Turn, BONE);
-    for (width, color) in [(width + 2.0, PANEL), (width - 1.0, color)] {
-        match gizmo.ring {
-            Some(ring) => {
-                painter.circle_stroke(middle, ring / scale, Stroke::new(width, color));
-            }
-            None => {
-                painter.line_segment([middle, place(gizmo.knob)], Stroke::new(width, color));
-            }
-        }
-    }
-    for (grip, line) in &gizmo.arrows {
-        let color = match grip {
-            Grip::Along => ALONG,
-            Grip::Around => AROUND,
-            _ => OUT,
-        };
-        let (width, color) = paint(*grip, color);
-        let points: Vec<Pos2> = line.iter().map(|at| place(*at)).collect();
-        let [.., before, tip] = &points[..] else {
-            continue;
-        };
-        let way = (*tip - *before).normalized();
-        let side = way.rot90();
-        for (more, color) in [(2.0, PANEL), (0.0, color)] {
-            painter.line(points.clone(), Stroke::new(width + more, color));
-            let head = [
-                *tip + way * (9.0 + more),
-                *tip + side * (6.0 + more) - way * (3.0 + more),
-                *tip - side * (6.0 + more) - way * (3.0 + more),
-            ];
-            painter.add(egui::Shape::convex_polygon(
-                head.to_vec(),
-                color,
-                Stroke::NONE,
-            ));
-        }
-    }
-    if let Some(aim) = gizmo.aim {
-        let (width, color) = paint(Grip::Aim, BONE);
-        let aim = place(aim);
-        painter.line_segment([middle, aim], Stroke::new(width + 1.0, PANEL));
-        painter.line_segment([middle, aim], Stroke::new(width - 1.0, color));
-        painter.circle_filled(aim, width + 5.5, PANEL);
-        painter.circle_filled(aim, width + 4.0, color);
-    }
-    let (width, color) = paint(Grip::Size, BONE);
-    let knob = egui::Rect::from_center_size(place(gizmo.knob), vec2(1.0, 1.0) * (width + 9.5));
-    painter.rect_filled(knob.expand(1.5), 2.0, PANEL);
-    painter.rect_filled(knob, 1.0, color);
-}
-
-fn hearts(ui: &Ui, desk: &Desk<'_>) {
-    let scale = ui.ctx().pixels_per_point();
-    let painter = ui.painter();
-    for heart in &desk.hearts {
-        let at = pos2(heart.at[0] / scale, heart.at[1] / scale);
-        let size = heart.size / scale * (1.0 + 0.45 * heart.full);
-        // Two lobes and a point.
-        let shape = |size: f32, color: Color32| {
-            for side in [-1.0, 1.0] {
-                let lobe = vec2(0.5 * side, -0.3) * size;
-                painter.circle_filled(at + lobe, 0.62 * size, color);
-            }
-            let corners = [[-1.02, 0.03], [0.0, -0.6], [1.02, 0.03], [0.0, 1.15]];
-            let corners = corners.map(|[x, y]| at + vec2(x, y) * size).to_vec();
-            painter.add(egui::Shape::convex_polygon(corners, color, Stroke::NONE));
-        };
-        let (edge, fill) = match heart {
-            Heart { is_spare: true, .. } => (DIM, PANEL),
-            Heart { is_held: true, .. } => (BONE, ALARM),
-            _ => (BONE, OXBLOOD),
-        };
-        shape(size + 2.0, edge);
-        shape(size, fill);
-        if heart.is_spare {
-            for arm in [vec2(4.0, 0.0), vec2(0.0, 4.0)] {
-                painter.line_segment([at - arm, at + arm], Stroke::new(2.0, DIM));
-            }
-        }
-    }
-}
-
-/// Fills in the plate that letting go would make.
-fn sketch(ui: &Ui, desk: &Desk<'_>) {
-    let [Some(first), Some(last)] = [desk.sketch.first(), desk.sketch.last()] else {
-        return;
-    };
-    let scale = ui.ctx().pixels_per_point();
-    let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
-    let painter = ui.painter();
-    let mut fill = egui::Mesh::default();
-    for [from, to] in rows(&desk.sketch) {
-        let row = egui::Rect::from_min_max(place(from), place(to));
-        fill.add_colored_rect(row, BONE.gamma_multiply(0.45));
-    }
-    painter.add(fill);
-    let close = [place(*last), place(*first)];
-    painter.extend(egui::Shape::dashed_line(
-        &close,
-        Stroke::new(2.0, BONE),
-        6.0,
-        5.0,
-    ));
-}
-
-/// Cuts a closed shape into flat boxes, given by their corners.
-fn rows(edge: &[[f32; 2]]) -> Vec<[[f32; 2]; 2]> {
-    const HIGH: f32 = 2.0;
-    let heights = || edge.iter().map(|at| at[1]);
-    let top = heights().fold(f32::INFINITY, f32::min);
-    let bottom = heights().fold(f32::NEG_INFINITY, f32::max);
-    let count = ((bottom - top) / HIGH).clamp(0.0, 4000.0) as usize;
-    let mut rows = Vec::new();
-    for row in 0..count {
-        let y = top + row as f32 * HIGH;
-        let middle = y + 0.5 * HIGH;
-        let sides = edge.iter().zip(edge.iter().cycle().skip(1));
-        let crossed = sides.filter(|(a, b)| (a[1] > middle) != (b[1] > middle));
-        let mut crossings: Vec<f32> = crossed
-            .map(|(a, b)| a[0] + (b[0] - a[0]) * (middle - a[1]) / (b[1] - a[1]))
-            .collect();
-        crossings.sort_by(f32::total_cmp);
-        let (pairs, _) = crossings.as_chunks();
-        rows.extend(pairs.iter().map(|[a, b]| [[*a, y], [*b, y + HIGH]]));
-    }
-    rows
-}
-
-fn cross_out(ui: &Ui, desk: &Desk<'_>) {
-    let scale = ui.ctx().pixels_per_point();
-    for [x, y] in &desk.doomed {
-        let at = pos2(x / scale, y / scale);
-        for (width, color) in [(6.0, PANEL), (3.0, ALARM)] {
-            for tilt in [1.0, -1.0] {
-                let arm = vec2(8.0, 8.0 * tilt);
-                ui.painter()
-                    .line_segment([at - arm, at + arm], Stroke::new(width, color));
-            }
-        }
+/// What a drag with the Pose tool does.
+fn pose_hint(pull: Pull) -> &'static str {
+    match pull {
+        Pull::Reach => "Drag any part of a limb to move it. Bones keep their length.",
+        Pull::Draw => "Press where the bend starts and draw. The limb lies along your line.",
+        Pull::Stretch => "Drag the end of a neck, spine or limb to make it longer or shorter.",
+        Pull::Crack => "Drag what is beyond a joint to bend it past where it should stop.",
     }
 }
 
@@ -696,7 +398,7 @@ fn tray(context: &Context, desk: &Desk<'_>) {
                         "Drag the face to where this takes it. Press Done when it is there."
                     }
                     Tool::Pose if desk.sets_limits => limits::HINT,
-                    Tool::Pose => pulls::hint(desk.pull),
+                    Tool::Pose => pose_hint(desk.pull),
                     Tool::Sculpt if desk.picks_strokes => {
                         "Click a stroke and drag it over the skin. Delete takes it out. Esc goes \
                          back to sculpting."

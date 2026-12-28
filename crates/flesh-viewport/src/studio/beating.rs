@@ -52,6 +52,7 @@ enum Edit {
     Stretch,
     Pose,
     Thicken,
+    Crease,
     SlideLimb,
     WholeLimb,
     AddJoint,
@@ -94,10 +95,11 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 39] = [
+const ALL: [Edit; 40] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
+    Edit::Crease,
     Edit::SlideLimb,
     Edit::WholeLimb,
     Edit::AddJoint,
@@ -286,6 +288,10 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Thicken => {
             let thick = studio.thickness(handle);
             studio.set_thickness(handle, thick * dice.between(0.2, 3.0));
+            studio.drop_joint();
+        }
+        Edit::Crease => {
+            studio.set_crease(handle, dice.between(0.0, 1.0), dice.below(2) == 0);
             studio.drop_joint();
         }
         Edit::SlideLimb => {

@@ -5,11 +5,15 @@ use egui::{
     Area, Button, Context, Id, Layout, Margin, Rect, RichText, ScrollArea, Slider, Ui, pos2, vec2,
 };
 
-use flesh_viewport::settings::{self, Own, Setting, Slide};
+use flesh_viewport::{
+    colors,
+    settings::{self, Own, Setting, Slide},
+};
 
 use crate::{
     expressions, limits, masks, naming,
-    ui::{AROUND, Action, DIM, Desk, GAP, UNDER_FILE_BAR, panel},
+    paint::solid,
+    ui::{Action, DIM, Desk, GAP, UNDER_FILE_BAR, panel},
 };
 
 const FOLDED: &str = "the settings are folded away";
@@ -39,7 +43,7 @@ fn mark(ui: &Ui, response: &egui::Response, group: &str, setting: &str) {
         ui.data_mut(|data| data.remove::<(String, f64)>(id));
     } else if name == format!("{group}: {setting}") {
         let rect = response.rect.expand(4.0);
-        let stroke = egui::Stroke::new(2.0, AROUND);
+        let stroke = egui::Stroke::new(2.0, solid(colors::AROUND));
         ui.painter()
             .rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
         if left > POINT_SECONDS - 0.3 {
