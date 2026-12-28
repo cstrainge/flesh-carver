@@ -22,6 +22,12 @@ struct View {
     handle_shape: u32,
     // 1 to show plates through the skin.
     show_plates: u32,
+    // The grid on the ground. It is gone this far from its middle, and a reach of 0 means
+    // that there is none.
+    ground_middle: vec2f,
+    ground_height: f32,
+    ground_square: f32,
+    ground_reach: f32,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -45,9 +51,8 @@ const RAW = vec3f(0.27, 0.012, 0.012);
 const TOOTH = vec3f(0.27, 0.21, 0.135);
 const STAIN = vec3f(0.09, 0.018, 0.012);
 
-const IRIS = vec3f(0.72, 0.30, 0.035);
-const IRIS_EDGE = vec3f(0.24, 0.055, 0.008);
-const SCLERA = vec3f(0.10, 0.045, 0.030);
+// How much darker an iris is at its edge.
+const IRIS_EDGE = vec3f(0.333, 0.183, 0.229);
 const PUPIL = vec3f(0.003);
 
 const KEY_LIGHT = vec3f(-0.42, 0.74, 0.52);
@@ -163,7 +168,7 @@ fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
 
 // A wet ball with an iris and a pupil in it.
 fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32) -> vec3f {
-    let q = (p - eye.center) * eye.turn / eye.size;
+    let q = (p - eye.center) * eye.gaze / eye.size;
     let from_middle = length(q.xy);
     let around = atan2(q.y, q.x);
     // A pupil's edge, as if it were round.
@@ -174,11 +179,11 @@ fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32
         dark = pow(pow(abs(q.x) / 0.42, 4.0) + pow(abs(q.y) / 0.16, 4.0), 0.25);
     }
     let fibers = 0.75 + 0.25 * sin(around * 37.0 + 3.0 * sin(around * 11.0));
-    let iris = mix(IRIS, IRIS_EDGE, smoothstep(0.25, 0.68, from_middle)) * fibers;
-    var color = mix(iris, SCLERA, smoothstep(0.66, 0.74, from_middle));
+    let iris = mix(eye.iris, eye.iris * IRIS_EDGE, smoothstep(0.25, 0.68, from_middle)) * fibers;
+    var color = mix(iris, eye.white, smoothstep(0.66, 0.74, from_middle));
     color = mix(PUPIL, color, smoothstep(0.92, 1.08, dark));
     if q.z < 0.0 {
-        color = SCLERA;
+        color = eye.white;
     }
     let key = normalize(KEY_LIGHT);
     let direct = max((dot(n, key) + 0.35) / 1.35, 0.0) * mix(0.25, 1.0, shadow) * 2.4;
@@ -242,6 +247,45 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
 
 fn background(uv: vec2f) -> vec3f {
     return SLATE * mix(1.7, 0.7, smoothstep(0.0, 1.5, length(uv)));
+}
+
+// How much of a pixel the lines of a grid cover, if it is `wide` pixels to the next line and
+// `off` pixels to the closest one. A line is `thick` pixels wide.
+fn grid_line(off: vec2f, wide: vec2f, thick: f32) -> f32 {
+    let line = clamp(0.5 * thick + 0.5 - off, vec2f(0.0), vec2f(1.0));
+    // Where the squares get as small as the pixels, lines would only flicker.
+    let clear = smoothstep(vec2f(3.0), vec2f(10.0), wide);
+    return max(line.x * clear.x, line.y * clear.y);
+}
+
+// How strongly the grid on the ground covers what is behind it. There is none from below.
+fn ground_cover(ray: vec3f) -> f32 {
+    let above = view.eye.y - view.ground_height;
+    if view.ground_reach <= 0.0 || above <= 0.0 || ray.y > -1e-5 {
+        return 0.0;
+    }
+    let t = above / -ray.y;
+    let p = view.eye + ray * t;
+    let away = length(p.xz - view.ground_middle) / view.ground_reach;
+    if away >= 1.0 {
+        return 0.0;
+    }
+    // How far a pixel to the right and one up go on the ground.
+    let step = view.pixel * t * dot(ray, view.forward);
+    let right = normalize(view.right) * step;
+    let up = normalize(view.up) * step;
+    let over = abs(right.xz - ray.xz * (right.y / ray.y));
+    let up_over = abs(up.xz - ray.xz * (up.y / ray.y));
+    let pixel = max(sqrt(over * over + up_over * up_over), vec2f(1e-9));
+    let scale = max(view.size.y / 900.0, 1.0);
+    let small = p.xz / view.ground_square;
+    let big = small / 10.0;
+    let square = view.ground_square / pixel;
+    let thin = grid_line(abs(small - round(small)) * square, square, scale);
+    let bold = grid_line(abs(big - round(big)) * square * 10.0, square * 10.0, 1.4 * scale);
+    // Going under it, it thins out before it is seen from the edge.
+    let height = smoothstep(0.0, 0.02 * view.ground_reach, above);
+    return max(0.035 * thin, 0.10 * bold) * (1.0 - smoothstep(0.25, 1.0, away)) * height;
 }
 
 // How strongly the armature's lines cover this ray.
@@ -357,6 +401,8 @@ fn shade(uv: vec2f) -> vec3f {
                 color = mix(color, BONE, buried_cover(ray, t));
             }
         }
+    } else {
+        color = mix(color, BONE, ground_cover(ray));
     }
     if view.show_bones != 0u {
         let cover = bone_cover(ray);

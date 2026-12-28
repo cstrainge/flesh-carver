@@ -353,7 +353,7 @@ impl TaperedCapsule {
     /// Distance to the piece of the capsule between two places along the bone.
     pub(crate) fn distance_within(&self, p: Vec3, span: [f32; 2]) -> f32 {
         let (t, away, n) = self.project_within(p, span);
-        away - self.surface(t, n)
+        away - self.surface_near(t, n, away)
     }
 
     /// Distance to the ball of flesh that the bone starts from.
@@ -365,17 +365,17 @@ impl TaperedCapsule {
         }
         let away = q.length();
         let n = if away > 0.0 { q / away } else { Vec3::Z };
-        away - self.surface(0.0, n)
+        away - self.surface_near(0.0, n, away)
     }
 
     pub fn coords(&self, p: Vec3) -> Coords {
-        let (t, _, n) = self.project(p);
+        let (t, away, n) = self.project(p);
         let tilt = n.y.atan2(n.x.hypot(n.z));
         let lean = self.body_tilt();
         Coords {
             t,
             direction: tilted(n, (tilt - lean) * FRAC_PI_2 / cap_span(tilt < lean, lean)),
-            height: self.height(p),
+            height: away - self.surface(t, n),
         }
     }
 
@@ -541,19 +541,39 @@ impl TaperedCapsule {
 
     /// Distance from the bone to its surface at `t` in direction `n`.
     fn surface(&self, t: f32, n: Vec3) -> f32 {
+        if self.shaped.is_none() || n.y == 0.0 {
+            return self.surface_near(t, n, 0.0);
+        }
+        // How far out it is depends on how far along that is, so close in on it.
+        let (mut low, mut high) = (0.0, self.radius(t) * Contour::OUT[1]);
+        for _ in 0..24 {
+            let away = 0.5 * (low + high);
+            if away < self.surface_near(t, n, away) {
+                low = away;
+            } else {
+                high = away;
+            }
+        }
+        0.5 * (low + high)
+    }
+
+    /// The same as seen from a point that is `away` from the bone.
+    fn surface_near(&self, t: f32, n: Vec3, away: f32) -> f32 {
         self.radius(t)
             * CrossSection::between(self.sections[0], self.sections[1], t).reach(n)
-            * self.out(t, n)
+            * self.out(t, n, away)
             / (1.0 - self.cap_slope(t) * n.y)
     }
 
     /// How much further out the skin is for the shape of the flesh.
-    fn out(&self, t: f32, n: Vec3) -> f32 {
+    fn out(&self, t: f32, n: Vec3, away: f32) -> f32 {
         let Some(Shaped { contour, span }) = &self.shaped else {
             return 1.0;
         };
-        // The point of a cap in this direction is that much further along.
-        let along = t + n.y * self.radius(t) * self.inv_length;
+        // A point past the end of the bone is on a section further along. So what a bone
+        // has there stays below the skin of the next one, also where that gets thin fast.
+        let away = away.min(self.radius(t) * Contour::OUT[1]);
+        let along = self.miter.along(t + n.y * away * self.inv_length);
         contour.at(span[0] + (span[1] - span[0]) * along, n)
     }
 
@@ -604,7 +624,7 @@ impl TaperedCapsule {
 
     fn height(&self, p: Vec3) -> f32 {
         let (t, away, n) = self.project(p);
-        away - self.surface(t, n)
+        away - self.surface_near(t, n, away)
     }
 
     /// The point offset by `q`, in the bone's frame, from the bone at `t`.
@@ -716,6 +736,7 @@ impl TaperedCapsule {
             miter: Miter {
                 slopes: miter.slopes.map(|v| v.map(&mut round)),
                 tip: round(miter.tip),
+                paces: miter.paces.map(&mut round),
             },
             shaped: self.shaped.as_ref().map(|shaped| Shaped {
                 contour: shaped.contour.clone(),

@@ -6,7 +6,7 @@ use flesh_kernel::{
 };
 use wgpu::util::DeviceExt;
 
-use crate::{ClayBuffer, Markers, OrbitCamera, SpaceMap, Studio, Tool};
+use crate::{ClayBuffer, Ground, Markers, OrbitCamera, SpaceMap, Studio, Tool};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
@@ -436,7 +436,7 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     let heads = field.heads();
     const TOOTH: usize = 8;
     /// The same as `EYE_SIZE`.
-    const EYE: usize = 16;
+    const EYE: usize = 115;
     const START: usize = 4;
     let maps = START + heads.len() * SIZE;
     let mut map = maps;
@@ -484,21 +484,39 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
         numbers.extend(tooth.tip.to_array());
         numbers.push(f32::from(tooth.is_lower));
     }
-    for eye in field.eyes() {
+    for (i, eye) in field.eyes().iter().enumerate() {
         numbers.extend(eye.center.to_array());
         numbers.push(eye.size);
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
             numbers.extend((eye.turn * axis).to_array());
         }
-        numbers.extend([eye.open, eye.pupil as u32 as f32, 0.0]);
+        numbers.push(if eye.has_ball { 1.0 } else { 0.0 });
+        numbers.push(eye.floor);
+        numbers.push(eye.lids.len() as f32);
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            numbers.extend((eye.gaze * axis).to_array());
+        }
+        numbers.extend([eye.cornea(), eye.pupil as u32 as f32]);
+        numbers.extend(eye.iris.to_array());
+        numbers.extend(eye.white.to_array());
+        numbers.extend(eye.rim);
+        for lid in &eye.lids {
+            numbers.extend([lid.way.x, lid.way.y, lid.open, lid.shut]);
+        }
+        numbers.resize(eyes + (i + 1) * EYE - 2, 0.0);
+        numbers.extend([eye.least, eye.skin]);
     }
-    // For each shaped bone, where its contour starts and which piece of it the bone has. The
+    // For each shaped bone, where its contour starts and which piece of it the bone has,
+    // and how much closer the rows are before and after it. The
     // bones of a limb share one contour.
-    let shapes = field.parts().iter().filter_map(|part| part.posed.shape());
+    let shapes = field.parts().iter().filter_map(|part| {
+        let shaped = part.posed.shape()?;
+        Some((shaped, part.posed.miter().paces))
+    });
     let shapes: Vec<_> = shapes.collect();
-    let mut place = contours + shapes.len() * 3;
+    let mut place = contours + shapes.len() * 5;
     let mut written: Vec<(&Arc<Contour>, usize)> = Vec::new();
-    for shaped in &shapes {
+    for (shaped, paces) in &shapes {
         let known = written
             .iter()
             .find(|(contour, _)| Arc::ptr_eq(contour, &shaped.contour));
@@ -508,6 +526,7 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
             place += 2 + shaped.contour.means().len() + shaped.contour.numbers().len();
         }
         numbers.extend([start as f32, shaped.span[0], shaped.span[1]]);
+        numbers.extend(paces);
     }
     for (contour, _) in written {
         numbers.extend([contour.means().len(), contour.spokes()].map(|n| n as f32));
@@ -545,7 +564,13 @@ struct View {
     hot_handle: u32,
     handle_shape: u32,
     show_plates: u32,
-    pad: u32,
+    // The shader starts the next one at a multiple of 8.
+    gap: u32,
+    ground_middle: [f32; 2],
+    ground_height: f32,
+    ground_square: f32,
+    ground_reach: f32,
+    pad: [u32; 3],
 }
 
 /// Everything that can change between two images of the same creature.
@@ -560,6 +585,8 @@ pub struct Frame {
     pub hot_handle: Option<usize>,
     /// Picks the shape of the handles.
     pub tool: Tool,
+    /// The grid under the creature, if it shows.
+    pub ground: Option<Ground>,
 }
 
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
@@ -683,7 +710,12 @@ impl Renderer {
                 Tool::Select | Tool::Plate | Tool::String | Tool::Cut
             )
             .into(),
-            pad: 0,
+            gap: 0,
+            ground_middle: frame.ground.map_or([0.0; 2], |ground| ground.middle),
+            ground_height: frame.ground.map_or(0.0, |ground| ground.height),
+            ground_square: frame.ground.map_or(1.0, |ground| ground.square),
+            ground_reach: frame.ground.map_or(0.0, |ground| ground.reach),
+            pad: [0; 3],
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));

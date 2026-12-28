@@ -143,7 +143,7 @@ impl Studio {
         self.mouth_in_hand = Some(grab.head.clone());
         if matches!(grab.hold, Hold::Jaw) && self.is_face_posed(&grab.head) {
             // How it is at rest would not show.
-            self.hold_face(grab.head, grab.pull);
+            self.hold_face(vec![(grab.head, grab.pull)]);
             return true;
         }
         self.jaw_grab = Some(grab);

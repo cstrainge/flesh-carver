@@ -1,5 +1,3 @@
-use std::f32::consts::{FRAC_PI_2, TAU};
-
 use glam::Vec3;
 
 /// A camera that circles a target. Angles are in radians.
@@ -16,8 +14,8 @@ pub struct OrbitCamera {
 impl OrbitCamera {
     /// Tangent of half the vertical field of view, about 35 degrees in all.
     pub const HALF_HEIGHT: f32 = 0.315;
-    /// Just short of straight up or down, where "up" stops meaning anything.
-    const MAX_PITCH: f32 = FRAC_PI_2 - 0.01;
+    /// About 86 degrees. Short of straight up or down, so that left and right stay clear.
+    pub const MAX_PITCH: f32 = 1.5;
 
     /// Frames a creature from slightly above, given its bounding sphere. Sits a
     /// little inside the full fit, since creatures rarely fill their sphere.
@@ -60,10 +58,20 @@ impl OrbitCamera {
         [from_eye.dot(right) / height, from_eye.dot(up) / height]
     }
 
-    /// Drags are in window heights, so they feel the same at any size.
-    pub fn orbit(&mut self, dx: f32, dy: f32) {
-        self.yaw = (self.yaw - dx * 4.0) % TAU;
-        self.pitch = (self.pitch + dy * 4.0).clamp(-Self::MAX_PITCH, Self::MAX_PITCH);
+    /// The same view from other angles, with `around` where it was in the image.
+    #[must_use]
+    pub fn turned(&self, yaw: f32, pitch: f32, around: Vec3) -> Self {
+        let from_eye = around - self.eye();
+        let place = self.axes().map(|axis| from_eye.dot(axis));
+        let mut turned = Self {
+            yaw,
+            pitch: pitch.clamp(-Self::MAX_PITCH, Self::MAX_PITCH),
+            ..*self
+        };
+        let [right, up, forward] = turned.axes();
+        let eye = around - right * place[0] - up * place[1] - forward * place[2];
+        turned.target = eye + forward * self.distance;
+        turned
     }
 
     /// Moves the target so that it follows the cursor.
@@ -101,10 +109,10 @@ mod tests {
     }
 
     #[test]
-    fn orbiting_keeps_distance_and_never_flips() {
+    fn turning_keeps_distance_and_never_flips() {
         let mut camera = camera();
         for _ in 0..50 {
-            camera.orbit(0.13, 0.2);
+            camera = camera.turned(camera.yaw - 0.5, camera.pitch + 0.8, camera.target);
             assert!((camera.eye().distance(camera.target) - 5.0).abs() < 1e-4);
             assert!(camera.axes()[1].y > 0.0);
         }
