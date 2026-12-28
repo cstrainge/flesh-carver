@@ -42,10 +42,8 @@ const MOST: usize = 12;
 /// What a drag with the Muscle tool lays on the body. None of them knows what it is on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MuscleKind {
-    /// Lays none. It swells the flesh of a limb, or strings one from a joint.
-    #[default]
-    Swell,
     /// A single one.
+    #[default]
     One,
     /// Side by side, wide where the drag starts and together where it ends.
     Fan,
@@ -53,6 +51,8 @@ pub enum MuscleKind {
     Sheet,
     /// One after the other along the drag, each across it.
     Row,
+    /// Lays none, but swells the flesh of a limb.
+    Swell,
 }
 
 /// How the muscles of a kind lie at first. Lengths are relative to the drag.
@@ -78,7 +78,7 @@ const WIDEST: f32 = 0.9;
 const BELLY: f32 = 0.45;
 
 impl MuscleKind {
-    pub const ALL: [Self; 5] = [Self::Swell, Self::One, Self::Fan, Self::Sheet, Self::Row];
+    pub const ALL: [Self; 5] = [Self::One, Self::Fan, Self::Sheet, Self::Row, Self::Swell];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -93,11 +93,11 @@ impl MuscleKind {
     /// What it is for, and where to drag.
     pub fn hint(self) -> &'static str {
         match self {
-            Self::Swell => "Drag the flesh of a limb to make it thicker or thinner.",
-            Self::One => "Drag from one place that it holds on to, to the other.",
-            Self::Fan => "Drag from the wide end to where they all come together.",
-            Self::Sheet => "Drag along the fibers. They lie side by side.",
-            Self::Row => "Drag along the body. They lie across that, one after the other.",
+            Self::Swell => "the flesh of a limb, to make it thicker or thinner.",
+            Self::One => "from one place that it holds on to, to the other.",
+            Self::Fan => "from the wide end to where they all come together.",
+            Self::Sheet => "along the fibers. They lie side by side.",
+            Self::Row => "along the body. They lie across that, one after the other.",
         }
     }
 
