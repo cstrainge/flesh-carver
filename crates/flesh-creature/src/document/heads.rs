@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use flesh_kernel::{Head, HeadMap, Mouth, Vec3};
 
-use super::{Called, Document, Edit, last_line, own_block, to_nearest, tuple};
+use super::{Called, Document, Edit, eyes::color, last_line, own_block, to_nearest, tuple};
 
 /// What a skin is stored as in files from before it had numbers of its own.
 const OLD: [&str; 2] = ["shape", "pulls"];
@@ -149,6 +149,7 @@ fn mouth_lines(mouth: &Mouth) -> Vec<(&'static str, String)> {
         ("mouth_lips", list(&mouth.lips[..bends], 1e4)),
         ("mouth_overbite", to_nearest(mouth.overbite, 1e2)),
         ("mouth_tongue", to_nearest(mouth.tongue, 1e2)),
+        ("mouth_color", color(mouth.color)),
         ("teeth_count", mouth.teeth.to_string()),
         ("teeth_length", to_nearest(mouth.long, 1e4)),
         ("teeth_thickness", to_nearest(mouth.thick, 1e2)),

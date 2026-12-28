@@ -104,7 +104,7 @@ fn extras(eye: &Eye) -> [(&'static str, String); 12] {
 }
 
 /// A color as on a screen.
-fn color(light: Vec3) -> String {
+pub(super) fn color(light: Vec3) -> String {
     let [r, g, b] = light.to_array().map(|x| {
         let x = x.clamp(0.0, 1.0);
         let shown = if x <= 0.003_130_8 {

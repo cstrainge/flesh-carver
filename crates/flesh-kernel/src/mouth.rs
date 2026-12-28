@@ -22,7 +22,11 @@ const CHEEK: f32 = 0.9;
 const ROUND: f32 = 0.09;
 /// How far under the skin the middle of a tooth is, and how far the first is from the corner.
 const INSET: f32 = 0.022;
-/// The same for the upper and the lower jaw where the upper teeth hang over the lower lip.
+/// How much narrower than the lower lip the upper one is where the lower teeth stand outside.
+const PINCH: f32 = 0.012;
+/// The inset of the upper and the lower jaw there.
+const PINCHED: [f32; 2] = [0.018, 0.006];
+/// The inset of the upper and the lower jaw where the upper teeth hang over the lower lip.
 const OVERBITE: [f32; 2] = [0.011, 0.018];
 /// The most that a tooth is longer or shorter than the rest say it should be.
 const LONGER: [f32; 2] = [0.05, 8.0];
@@ -91,6 +95,8 @@ pub struct Mouth {
     pub uneven: f32,
     /// How thick the tongue on the floor of the mouth is, from 0 for none to 1.
     pub tongue: f32,
+    /// The color of the gums and of all that is behind them, as light.
+    pub color: Vec3,
 }
 
 impl Default for Mouth {
@@ -112,11 +118,14 @@ impl Default for Mouth {
             lean: 0.0,
             uneven: 0.0,
             tongue: 0.0,
+            color: Self::GUM,
         }
     }
 }
 
 impl Mouth {
+    /// The color inside of a mouth that does not say so.
+    pub const GUM: Vec3 = Vec3::new(0.115, 0.010, 0.017);
     /// The furthest that a jaw opens.
     pub const WIDEST: f32 = 1.1;
     /// With its corners this far ahead there is no mouth left.
@@ -149,6 +158,7 @@ impl Mouth {
             lean: self.lean.clamp(-1.0, 1.2),
             uneven: self.uneven.clamp(0.0, 1.0),
             tongue: self.tongue.clamp(0.0, 1.0),
+            color: self.color.clamp(Vec3::ZERO, Vec3::ONE),
         }
     }
 
@@ -435,7 +445,6 @@ impl Mouth {
         let mut teeth = Vec::new();
         for (jaw, longer) in self.longer.iter().enumerate() {
             let is_lower = jaw == 1;
-            let inset = INSET + self.overbite * (OVERBITE[jaw] - INSET);
             // A lip of its own width holds the teeth of each jaw.
             let lip = if is_lower { -LIP } else { LIP } * up;
             // The gum, from the corner around to the middle in front.
@@ -443,19 +452,30 @@ impl Mouth {
             let start = self.corner - self.hinge.x + BEHIND;
             for i in 0..=GUM_STEPS {
                 let along = start + (1.0 - self.hinge.x - start) * i as f32 / GUM_STEPS as f32;
-                if skin(place(along, 0.0) + lip) > -inset {
-                    break;
-                }
-                let [mut low, mut high] = [0.0, 0.5];
-                for _ in 0..16 {
-                    let middle = 0.5 * (low + high);
-                    if skin(place(along, middle) + lip) < -inset {
-                        low = middle;
-                    } else {
-                        high = middle;
+                let wide = |lip: Vec3, inset: f32| {
+                    if skin(place(along, 0.0) + lip) > -inset {
+                        return None;
                     }
-                }
-                gum.push(place(along, low));
+                    let [mut low, mut high] = [0.0, 0.5];
+                    for _ in 0..16 {
+                        let middle = 0.5 * (low + high);
+                        if skin(place(along, middle) + lip) < -inset {
+                            low = middle;
+                        } else {
+                            high = middle;
+                        }
+                    }
+                    Some(low)
+                };
+                // Where the upper lip is pinched, the lower teeth stand outside instead.
+                let [upper, lower] = [LIP, -LIP].map(|off| wide(off * up, 0.0).unwrap_or(0.0));
+                let pinch = ((lower - upper) / PINCH).clamp(0.0, 1.0);
+                let bite = OVERBITE[jaw] + pinch * (PINCHED[jaw] - OVERBITE[jaw]);
+                let inset = INSET + self.overbite.max(pinch) * (bite - INSET);
+                let Some(side) = wide(lip, inset) else {
+                    break;
+                };
+                gum.push(place(along, side));
             }
             if let Some(front) = gum.last().copied() {
                 gum.push(front * Vec3::new(0.0, 1.0, 1.0));
@@ -497,7 +517,17 @@ impl Mouth {
                 let wide = wide.min(THICKEST);
                 let lean = (self.lean + UNEVEN[2] * odd[2]).tan() * out;
                 let lean = lean + (UNEVEN[2] * odd[3]).tan() * along;
-                let way = (if is_lower { up } else { -up } + lean).normalize();
+                let ahead = if is_lower { up } else { -up };
+                let mut way = (ahead + lean).normalize();
+                if is_lower && skin(root + LIP * up) > 0.0 {
+                    // It stands outside, so it leans out past what is above it.
+                    let is_free = |way: Vec3| {
+                        let on = |part: f32| skin(root + way * (part * long)) > 0.4 * wide;
+                        on(0.5) && on(1.0)
+                    };
+                    let ways = (0..12).map(|i| (ahead + lean + 0.06 * i as f32 * out).normalize());
+                    way = ways.clone().find(|way| is_free(*way)).unwrap_or(way);
+                }
                 teeth.push(Tooth {
                     root: root - way * 0.35 * long.min(0.05),
                     tip: root + way * long,
