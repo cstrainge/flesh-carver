@@ -2311,7 +2311,12 @@ impl App {
         if self.tool != Tool::Pose || self.playing.is_some() {
             return None;
         }
-        let dial = self.studio.turn_dial(self.turned()?, &self.camera)?;
+        let turned = self.turned()?;
+        let dial = self.studio.turn_dial(turned, &self.camera)?;
+        let hovered = self.limit.filter(|_| self.drag.is_none());
+        let ghosts = hovered.map_or_else(Vec::new, |grip| {
+            self.studio.ghosts(turned, &self.camera, grip)
+        });
         let line = |line: Vec<[f32; 2]>| line.into_iter().map(&on_window).collect();
         let grips = dial.grips.into_iter();
         Some(Limits {
@@ -2329,6 +2334,10 @@ impl App {
             stuck: dial.stuck.into_iter().map(&on_window).collect(),
             grips: grips.map(|(grip, at)| (grip, on_window(at))).collect(),
             hot: self.limit,
+            ghosts: ghosts
+                .into_iter()
+                .map(|bone| bone.map(&on_window))
+                .collect(),
         })
     }
 
@@ -2513,8 +2522,12 @@ impl App {
                     {
                         return None;
                     }
+                    let eye = self.camera.eye();
+                    let swing = (self.tool == Tool::Pose)
+                        .then(|| self.studio.handle_to_swing(eye, ray))
+                        .flatten();
                     let is_cutting = self.tool == Tool::Cut;
-                    self.studio.handle_under(self.camera.eye(), ray, is_cutting)
+                    swing.or_else(|| self.studio.handle_under(eye, ray, is_cutting))
                 })
             }
         }
@@ -3065,7 +3078,12 @@ impl App {
                         self.grabbed_at = self.cursor;
                         return Some(Drag::Part);
                     }
-                    self.studio.grab(handle, &self.camera, ray, self.tool);
+                    let swings = self.tool == Tool::Pose
+                        && self.marker_under_cursor().is_none()
+                        && self.studio.grab_to_swing(&self.camera, ray);
+                    if !swings {
+                        self.studio.grab(handle, &self.camera, ray, self.tool);
+                    }
                 } else if self.tool == Tool::Pose && self.studio.face_press(&self.camera, ray) {
                     self.select(None);
                     self.grabbed_at = self.cursor;
