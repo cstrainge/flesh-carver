@@ -468,11 +468,14 @@ fn shade(uv: vec2f) -> vec4f {
     } else {
         color = mix(color, BONE, ground_cover(ray));
     }
+    var ahead = max(t, 0.0) * dot(ray, view.forward);
     if view.show_bones != 0u || view.lights_bone != 0u || view.hot_handle < arrayLength(&handles) {
         let cover = bone_cover(ray);
         color = mix(mix(color, HELPER, cover.y), BONE, cover.x);
+        // Bones show through hair as they do through flesh.
+        ahead = select(ahead, 0.001, max(cover.x, cover.y) > 0.3);
     }
-    return vec4f(min(color, vec3f(1.0)), max(t, 0.0) * dot(ray, view.forward));
+    return vec4f(min(color, vec3f(1.0)), ahead);
 }
 
 @fragment

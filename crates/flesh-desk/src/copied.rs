@@ -24,7 +24,7 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 const ABREAST: usize = 2;
 
 pub struct Copied {
-    engine: Engine,
+    pub engine: Engine,
     canvas: Option<(wgpu::Texture, wgpu::TextureView)>,
     on_the_way: VecDeque<Copy>,
     /// The frame that was drawn last.

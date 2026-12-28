@@ -172,6 +172,33 @@ impl View {
         }
     }
 
+    fn engine(&self) -> &Engine {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Live(live) => &live.engine,
+            Self::Copied(copied) => &copied.engine,
+        }
+    }
+
+    /// Gets ready to draw hair, on the side, because the graphics driver can take a while.
+    pub fn expect_hair(&mut self) {
+        let engine = match self {
+            #[cfg(target_os = "macos")]
+            Self::Live(live) => &mut live.engine,
+            Self::Copied(copied) => &mut copied.engine,
+        };
+        engine.creature.expect_hair(&engine.gpu);
+    }
+
+    pub fn waits_for_hair(&self) -> bool {
+        self.engine().creature.waits_for_hair()
+    }
+
+    /// Whether hair can be drawn now that could not before, once the creature is loaded again.
+    pub fn has_hair_come(&self) -> bool {
+        self.engine().creature.has_hair_come()
+    }
+
     /// How many of the pixels along each side to draw while something moves.
     pub fn share(&self) -> f32 {
         match self {

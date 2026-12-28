@@ -12,6 +12,10 @@ use crate::{Dial, OrbitCamera};
 /// How far from the middle of a selected muscle the skin still counts as its flesh, relative
 /// to how thick it is.
 const WITHIN: f32 = 1.4;
+/// How far apart dots are at least for another between them, compared with the reach.
+const ROOM: f32 = 2.5;
+/// The same along the muscle, as a part of it.
+const CLOSEST: f32 = 0.37;
 /// The dials from here on are about all muscles of a group together.
 pub(super) const COUNT: usize = 8;
 /// Bulges that are dragged this close to another, along the muscle, melt into it.
@@ -29,6 +33,8 @@ pub struct Knot {
     pub at: Vec3,
     /// Whether it holds an end, and not a bulge.
     pub is_end: bool,
+    /// Whether there is no bulge yet, but a drag from here makes one.
+    pub is_spare: bool,
 }
 
 /// What became of a muscle that was let go.
@@ -245,7 +251,7 @@ impl Studio {
 
     /// Whether a dot in the middle of the selected muscle is here.
     pub fn is_on_path_dot(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
-        self.path_dot(camera, at, reach).is_some()
+        self.path_dot(camera, at, reach).is_some() || self.spare_dot(camera, at, reach).is_some()
     }
 
     /// Whether a dot of a muscle that is selected alone is here.
@@ -351,9 +357,67 @@ impl Studio {
         })
     }
 
+    /// Places on the muscle that is selected alone where a drag makes another bulge. There
+    /// are none where they would be in the way of its dots.
+    fn spare_bulges(&self, camera: &OrbitCamera, reach: f32) -> Vec<(f32, Vec3)> {
+        let Some(strap) = self.picked_strap().filter(|_| self.muscles().len() == 1) else {
+            return Vec::new();
+        };
+        let line = self.flesh.strap_line(&strap.name);
+        let place = |at: f32| {
+            let ends = line.windows(2).find(|ends| ends[1].0 >= at)?;
+            let [(a, from), (b, to)] = [ends[0], ends[1]];
+            Some(from.lerp(to, ((at - a) / (b - a).max(1e-6)).clamp(0.0, 1.0)))
+        };
+        let mut knots = vec![0.0];
+        knots.extend(strap.bulges.iter().map(|bulge| bulge.at));
+        knots.push(1.0);
+        let spare = knots.windows(2).filter_map(|ends| {
+            let at = 0.5 * (ends[0] + ends[1]);
+            let there = place(at)?;
+            let [x, y] = camera.locate(there);
+            let has_room = [ends[0], ends[1]].into_iter().all(|knot| {
+                place(knot).is_some_and(|knot| {
+                    let [a, b] = camera.locate(knot);
+                    (x - a).hypot(y - b) > ROOM * reach
+                })
+            });
+            (has_room && ends[1] - ends[0] > CLOSEST).then_some((at, there))
+        });
+        spare.collect()
+    }
+
+    /// The same places, to show them.
+    pub fn spare_knots(&self, camera: &OrbitCamera, reach: f32) -> Vec<Knot> {
+        if self.strap_grab.is_some() {
+            return Vec::new();
+        }
+        let spare = self.spare_bulges(camera, reach).into_iter();
+        let knots = spare.map(|(_, at)| Knot {
+            at,
+            is_end: false,
+            is_spare: true,
+        });
+        knots.collect()
+    }
+
+    fn spare_dot(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<f32> {
+        let away = |place: Vec3| {
+            let [x, y] = camera.locate(place);
+            (x - at[0]).hypot(y - at[1])
+        };
+        let spare = self.spare_bulges(camera, reach).into_iter();
+        let near = spare.map(|(along, place)| (along, away(place)));
+        let near = near.min_by(|a, b| a.1.total_cmp(&b.1))?;
+        (near.1 < reach).then_some(near.0)
+    }
+
     fn grab_path(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<Work> {
-        let bulge = self.path_dot(camera, at, reach)?;
-        let strap = self.picked_strap()?.clone();
+        let mut strap = self.picked_strap()?.clone();
+        let bulge = match self.path_dot(camera, at, reach) {
+            Some(bulge) => bulge,
+            None => strap.bulge_at(self.spare_dot(camera, at, reach)?),
+        };
         let mut bare = self.armature.clone();
         bare.remove_strap(&strap.name);
         let flesh = bare.compile_posed(&self.pose).ok()?;
@@ -602,7 +666,11 @@ impl Studio {
         };
         let knots = line.iter().enumerate().map(|(i, (at, place))| {
             let is_end = i == 0 || i + 1 == line.len();
-            (is_end || is_bulge(*at)).then_some(Knot { at: *place, is_end })
+            (is_end || is_bulge(*at)).then_some(Knot {
+                at: *place,
+                is_end,
+                is_spare: false,
+            })
         });
         knots.flatten().collect()
     }
@@ -804,9 +872,16 @@ fn along(strap: &Strap, flesh: &Field, to: Vec3) -> f32 {
 }
 
 /// A muscle after a hand at `at` along it moved its flesh.
+fn nearest_bulge(strap: &Strap, at: f32) -> Option<usize> {
+    let bulges = strap.bulges.iter().map(|bulge| (bulge.at - at).abs());
+    let nearest = bulges.enumerate().min_by(|a, b| a.1.total_cmp(&b.1));
+    nearest.map(|(index, _)| index)
+}
+
 fn kneaded(strap: &Strap, at: f32, along: f32, out: f32) -> Strap {
     let mut strap = strap.clone();
-    let index = strap.bulge_at(at);
+    // The bulge that is there comes along, wherever the hand is on the muscle.
+    let index = nearest_bulge(&strap, at).unwrap_or_else(|| strap.bulge_at(at));
     let bulge = strap.bulges[index];
     let to = Bulge {
         at: bulge.at + along,
@@ -923,10 +998,18 @@ mod tests {
         assert!((new.radius - old.radius - 0.04).abs() < 0.004, "{new:?}");
         assert!((new.at - old.at - 0.08 / 0.55).abs() < 0.03, "{new:?}");
 
-        // Elsewhere along it there is another one, until it is dragged into the first.
-        let line = studio.flesh.strap_line("muscle1");
-        let near = line[0].1.lerp(belly, 0.45);
-        drag(&mut studio, near, near + Vec3::Y * 0.01);
+        // The same from farther off, because it has no other bulge.
+        let near = studio.knots()[1].at + Vec3::X * 0.07;
+        drag(&mut studio, near, near + Vec3::new(-0.05, 0.01, 0.0));
+        let [bulge] = studio.armature.straps()[0].bulges[..] else {
+            panic!("it has another bulge");
+        };
+        assert!(bulge.at < new.at - 0.05, "{bulge:?}");
+        studio.undo();
+
+        // Between its dots there is room for another one, until it is dragged into the first.
+        let spare = studio.spare_knots(&camera(&studio), REACH)[0].at;
+        drag(&mut studio, spare, spare + Vec3::Y * 0.01);
         assert_eq!(studio.armature.straps()[0].bulges.len(), 2);
         let second = studio.knots()[1].at;
         drag(&mut studio, second, second + Vec3::X * 0.25);

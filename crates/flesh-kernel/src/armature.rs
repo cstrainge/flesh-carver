@@ -217,6 +217,7 @@ pub struct Armature {
     pub(crate) ties: Vec<Tie>,
     pub(crate) beats: Vec<Beat>,
     fuses: Vec<[Arc<str>; 2]>,
+    pub(crate) bonds: Vec<[Arc<str>; 2]>,
     fat: Fat,
     /// Parts and joints that are exported in a layer of their own, with its name.
     layers: Vec<[Arc<str>; 2]>,
@@ -538,6 +539,7 @@ impl Armature {
             ties: Vec::new(),
             beats: Vec::new(),
             fuses: Vec::new(),
+            bonds: Vec::new(),
             fat: Fat::default(),
             layers: Vec::new(),
         }
@@ -714,6 +716,7 @@ impl Armature {
         let mut fuses = std::mem::take(&mut self.fuses);
         fuses.retain(|pair| pair.iter().all(|limb| self.has_limb(limb)));
         self.fuses = fuses;
+        self.prune_bonds();
         self.prune_ties();
         true
     }
@@ -835,6 +838,11 @@ impl Armature {
         let limbs = limbs.filter(move |(_, limb)| limb.parent == joint && limb.sprout.is_none());
         // A belly lies on its bone, so it is no end.
         limbs.map(|(index, limb)| limb.muscle.map_or(index, |muscle| muscle.next))
+    }
+
+    /// How many joints there are besides the root.
+    pub(crate) fn count_limbs(&self) -> usize {
+        self.limbs.len()
     }
 
     /// Whether anything grows from a joint, limbs on its side included.

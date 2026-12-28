@@ -119,9 +119,9 @@ impl Studio {
             scars.map(move |(i, scar)| (stroke, i, scar))
         });
         let courses = scars.filter_map(|(stroke, i, scar)| {
-            // The paint of a mask is not clay.
-            scar.brush()
-                .filter(|_| scar.mask().is_none() && scar.dose() != 0.0)?;
+            if !scar.is_clay() || scar.dose() == 0.0 {
+                return None;
+            }
             let plate = self.plate_of(scar);
             let points = self.ground(None, plate.as_deref()).course(scar);
             let bound = |pick: fn(Vec3, Vec3) -> Vec3| points.iter().copied().reduce(pick);
@@ -349,10 +349,7 @@ impl Studio {
             0
         };
         let index = picked.index;
-        if count == 0
-            || self.strokes[index][0].brush().is_none()
-            || self.strokes[index][0].mask().is_some()
-        {
+        if count == 0 || !self.strokes[index][0].is_clay() {
             self.picked_stroke = None;
             return;
         }
