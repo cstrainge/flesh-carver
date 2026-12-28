@@ -715,6 +715,14 @@ impl App {
                     .muscle_gizmo(&self.camera)
                     .filter(|_| shows_muscles)
             });
+        if shows_muscles {
+            let ends = self.studio.muscle_ends(&self.camera);
+            dots.extend(ends.into_iter().map(|(grip, at)| ui::Dot {
+                at: on_window(at),
+                look: Look::End,
+                is_hot: self.grip == Some(grip),
+            }));
+        }
         let gizmo = gizmo.map(|gizmo| ui::Handles {
             middle: on_window(gizmo.middle),
             arrows: gizmo
@@ -992,6 +1000,14 @@ impl App {
             }
             Action::Mirror(on) => self.set_mirror(on),
             Action::CopyAcross => self.copy_across(),
+            Action::TurnMuscles => {
+                self.stop_playing();
+                self.changed |= self.studio.turn_muscles();
+            }
+            Action::FlipMuscles => {
+                self.stop_playing();
+                self.changed |= self.studio.flip_muscles();
+            }
             Action::Row(pulls) => self.studio.pull_row(pulls),
             Action::Split => {
                 self.stop_playing();
@@ -2086,7 +2102,7 @@ impl App {
                 });
             self.pointer = match self.tool {
                 Tool::Muscle if is_on_muscle && self.lays_nothing_here() => CursorIcon::Move,
-                Tool::Muscle if self.studio.muscle_kind() != MuscleKind::One => CursorIcon::Copy,
+                Tool::Muscle if self.studio.muscle_kind() != MuscleKind::Swell => CursorIcon::Copy,
                 Tool::Muscle if self.hovered.is_some() => CursorIcon::Alias,
                 Tool::Muscle if !self.studio.has_muscle_under(self.camera.eye(), ray) => {
                     CursorIcon::Copy
@@ -2719,7 +2735,7 @@ impl App {
             self.studio
                 .strap_under(self.camera.eye(), self.ray(self.cursor))
         };
-        self.studio.muscle_kind() == MuscleKind::One
+        self.studio.muscle_kind() == MuscleKind::Swell
             || under().is_some_and(|name| self.studio.muscles().contains(&name))
     }
 
