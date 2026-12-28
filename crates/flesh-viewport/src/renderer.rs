@@ -1,7 +1,7 @@
-use std::error::Error;
+use std::{error::Error, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{CrossSection, Detail, Field, Fold, HeadMap, Part, Rises, ScarRelief, Vec3};
+use flesh_kernel::{CrossSection, Detail, Field, Fold, Form, HeadMap, Part, Rises, ScarRelief, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::{ClayBuffer, Markers, OrbitCamera, Studio, Tool};
@@ -86,7 +86,8 @@ pub struct Segment {
     rise: f32,
     span: [f32; 2],
     strand: u32,
-    pad2: u32,
+    /// Which of the shaped bones this is, counting from 1. 0 for a bone without a shape.
+    form: u32,
 }
 
 impl Segment {
@@ -96,6 +97,13 @@ impl Segment {
         let rises = rises(field).parts;
         let mut folds = field.folds().to_vec();
         let mut has_bone = vec![false; field.parts().len()];
+        let mut forms = 0;
+        let forms = field.parts().iter().map(|part| {
+            let is_shaped = part.posed.shape().is_some();
+            forms += u32::from(is_shaped);
+            if is_shaped { forms } else { 0 }
+        });
+        let forms: Vec<_> = forms.collect();
         let mut segments = Vec::new();
         for (group, members) in (0..).zip(field.groups()) {
             for member in members {
@@ -106,6 +114,7 @@ impl Segment {
                 segment.rise = rises[member.part];
                 segment.span = member.span;
                 segment.strand = field.strands()[member.part];
+                segment.form = forms[member.part];
                 let is_repeat = std::mem::replace(&mut has_bone[member.part], true);
                 segment.is_muscle |= u32::from(is_repeat);
                 segments.push(segment);
@@ -166,7 +175,7 @@ impl Segment {
             rise: 0.0,
             span: [0.0, 1.0],
             strand: 0,
-            pad2: 0,
+            form: 0,
         }
     }
 }
@@ -374,7 +383,7 @@ pub fn web_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     storage(device, "webs", bytemuck::cast_slice(&webs))
 }
 
-/// The heads and eyes of a [`Field`], laid out for the shader.
+/// The heads, eyes and shaped bones of a [`Field`], laid out for the shader.
 fn map_size(map: &HeadMap) -> usize {
     map.radii().len() + 2
 }
@@ -384,12 +393,15 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     const SIZE: usize = 52;
     let heads = field.heads();
     const TOOTH: usize = 8;
-    const START: usize = 3;
+    /// The same as `EYE_SIZE`.
+    const EYE: usize = 16;
+    const START: usize = 4;
     let maps = START + heads.len() * SIZE;
     let mut map = maps;
     let mut teeth = maps + heads.iter().map(|head| map_size(&head.map)).sum::<usize>();
     let eyes = teeth + heads.iter().map(|head| head.teeth.len()).sum::<usize>() * TOOTH;
-    let counts = [heads.len(), field.eyes().len(), eyes];
+    let forms = eyes + field.eyes().len() * EYE;
+    let counts = [heads.len(), field.eyes().len(), eyes, forms];
     let mut numbers = counts.map(|count| count as f32).to_vec();
     for (i, head) in heads.iter().enumerate() {
         let place = head.posed;
@@ -436,6 +448,26 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
             numbers.extend((eye.turn * axis).to_array());
         }
         numbers.extend([eye.open, eye.pupil as u32 as f32, 0.0]);
+    }
+    // For each shaped bone, where its form starts and which piece of it the bone has. The
+    // bones of a limb share one form.
+    let shapes = field.parts().iter().filter_map(|part| part.posed.shape());
+    let shapes: Vec<_> = shapes.collect();
+    let mut place = forms + shapes.len() * 3;
+    let mut written: Vec<(&Arc<Form>, usize)> = Vec::new();
+    for shaped in &shapes {
+        let known = written.iter().find(|(form, _)| Arc::ptr_eq(form, &shaped.form));
+        let start = known.map_or(place, |(_, start)| *start);
+        if known.is_none() {
+            written.push((&shaped.form, start));
+            place += 2 + shaped.form.means().len() + shaped.form.numbers().len();
+        }
+        numbers.extend([start as f32, shaped.span[0], shaped.span[1]]);
+    }
+    for (form, _) in written {
+        numbers.extend([form.means().len(), form.spokes()].map(|n| n as f32));
+        numbers.extend(form.means());
+        numbers.extend(form.numbers());
     }
     storage(device, "heads", bytemuck::cast_slice(&numbers))
 }

@@ -166,7 +166,7 @@ impl Plate {
         let middle = stroke.iter().sum::<Vec3>() / stroke.len() as f32;
         let weights = flesh.weights(flesh.settle(middle), 0.0);
         let (home, _) = weights.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
-        let bone = home.posed;
+        let bone = &home.posed;
         // Right at the start it would be hard to tell from the bone before.
         let along = match bone.coords(middle).t {
             along if bone.length() > 0.0 => along.max(0.01),
@@ -262,15 +262,15 @@ impl Plate {
         let shown = if self.stretches { 0.0 } else { lifted };
         let tent = if self.stretches { depth.max(0.0) } else { 0.0 };
         // Where flesh swells or thins in this pose, what lies on it comes along.
-        let height = |p: Vec3, place: &dyn Fn(&Part) -> TaperedCapsule| {
+        let height = |p: Vec3, place: fn(&Part) -> &TaperedCapsule| {
             let heights = near.iter().map(|part| place(part).distance(p).value);
             heights.fold(f32::INFINITY, f32::min)
         };
         let swell = |p: Vec3| match near {
             [] => 0.0,
             _ => {
-                height(rest.outside(p), &|part| part.rest)
-                    - height(posed.outside(p), &|part| part.posed)
+                height(rest.outside(p), |part| &part.rest)
+                    - height(posed.outside(p), |part| &part.posed)
             }
         };
         let rise = |swell: f32| swell * lifted + r * (depth - BED);
@@ -582,7 +582,7 @@ impl Bed {
         if shift.slide != Vec3::ZERO {
             // It may go around the limb, but not off the end of its bone.
             let ends = near.iter().find(|part| !part.is_muscle).map(|part| {
-                let bone = part.rest;
+                let bone = &part.rest;
                 let [low, high] = [bone.start(), bone.end()].map(|p| rest.inside(p).y);
                 let [a, b] = bone.radii();
                 [low - a, high + b]

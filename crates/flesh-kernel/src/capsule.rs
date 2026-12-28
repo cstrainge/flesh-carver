@@ -2,7 +2,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use glam::{Quat, Vec3};
 
-use crate::{CrossSection, Distance};
+use crate::{CrossSection, Distance, Shaped};
 
 /// Headroom on the sampled slope bound. See [`TaperedCapsule::slope_bound`].
 const SLOPE_MARGIN: f32 = 1.05;
@@ -36,7 +36,7 @@ pub struct Coords {
 /// end spheres. Shaped sections push the surface in and out along rays from the
 /// bone, which keeps the surface exact but only approximates distance away
 /// from it. The [`Distance`] carries a slope that makes up for that.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct TaperedCapsule {
     start: Vec3,
     side: Vec3,
@@ -55,6 +55,7 @@ pub struct TaperedCapsule {
     r0: f32,
     r1: f32,
     sections: [CrossSection; 2],
+    shaped: Option<Shaped>,
     slope_bound: f32,
 }
 
@@ -135,6 +136,7 @@ impl TaperedCapsule {
                 r0,
                 r1,
                 sections,
+                shaped: None,
                 slope_bound: 1.0,
             }
         } else {
@@ -155,6 +157,7 @@ impl TaperedCapsule {
                 r0: radius,
                 r1: radius,
                 sections: [section; 2],
+                shaped: None,
                 slope_bound: 1.0,
             }
         };
@@ -189,6 +192,24 @@ impl TaperedCapsule {
         self
     }
 
+    /// The same capsule with flesh of any shape on it. What it is on should be
+    /// [`curved`](Self::curved), or the shape is stretched along the bone.
+    ///
+    /// The caps go on with the shape beyond the ends of the bone. The next bone of the
+    /// limb has that there, so neither cap sticks out of the other.
+    pub fn shaped(mut self, shaped: Option<Shaped>) -> Self {
+        if shaped.is_some() {
+            self.shaped = shaped;
+            self.slope_bound = self.sample_slope() * SLOPE_MARGIN;
+        }
+        self
+    }
+
+    /// See [`shaped`](Self::shaped).
+    pub fn shape(&self) -> Option<&Shaped> {
+        self.shaped.as_ref()
+    }
+
     pub fn sphere(center: Vec3, radius: f32) -> Self {
         let round = [CrossSection::ROUND; 2];
         Self::new(center, center, radius, radius, Vec3::Z, round)
@@ -202,7 +223,7 @@ impl TaperedCapsule {
             side: turn * self.side,
             axis: turn * self.axis,
             front: turn * self.front,
-            ..*self
+            ..self.clone()
         }
     }
 
@@ -295,6 +316,12 @@ impl TaperedCapsule {
         [self.r0, self.r1]
     }
 
+    /// No part of the flesh is further from the bone than this, but for its sections.
+    pub fn thickest(&self) -> f32 {
+        let most = self.shaped.as_ref().map_or(1.0, |shaped| shaped.form.most());
+        self.r0.max(self.r1) * most
+    }
+
     pub fn sections(&self) -> [CrossSection; 2] {
         self.sections
     }
@@ -317,7 +344,8 @@ impl TaperedCapsule {
         // A cap that goes on widening reaches furthest at its pole.
         let cap = |t: f32| self.radius(t) / (1.0 - self.cap_slope(t).abs());
         let body = self.r0.max(self.r1) + bulge + self.swell.max(0.0);
-        let reach = body.max(cap(0.0)).max(cap(1.0)) * widest(a).max(widest(b));
+        let most = self.shaped.as_ref().map_or(1.0, |shaped| shaped.form.most());
+        let reach = body.max(cap(0.0)).max(cap(1.0)) * widest(a).max(widest(b)) * most;
         let half = 0.5 * self.length();
         (self.start + self.axis * half, half + reach)
     }
@@ -336,6 +364,7 @@ impl TaperedCapsule {
             && self.sections() == other.sections()
             && self.swell() == other.swell()
             && self.bend() == other.bend()
+            && self.shaped == other.shaped
     }
 
     pub fn length(&self) -> f32 {
@@ -377,7 +406,18 @@ impl TaperedCapsule {
     /// Distance from the bone to its surface at `t` in direction `n`.
     fn surface(&self, t: f32, n: Vec3) -> f32 {
         self.radius(t) * CrossSection::between(self.sections[0], self.sections[1], t).reach(n)
+            * self.out(t, n)
             / (1.0 - self.cap_slope(t) * n.y)
+    }
+
+    /// How much further out the skin is for the shape of the flesh.
+    fn out(&self, t: f32, n: Vec3) -> f32 {
+        let Some(Shaped { form, span }) = &self.shaped else {
+            return 1.0;
+        };
+        // The point of a cap in this direction is that much further along.
+        let along = t + n.y * self.radius(t) * self.inv_length;
+        form.at(span[0] + (span[1] - span[0]) * along, n)
     }
 
     /// How fast the radius of a cap at `t` changes along the bone. Only a curved bone's

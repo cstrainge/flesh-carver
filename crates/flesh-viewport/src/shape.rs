@@ -225,13 +225,13 @@ impl Studio {
         let hit = self.flesh.raycast(camera.eye(), ray)?;
         let weights = self.flesh.weights(hit, 0.0);
         let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
-        let bone = part.posed;
+        let bone = &part.posed;
         let along = bone.start().lerp(bone.end(), bone.coords(hit).t);
         let [_, _, facing] = camera.axes();
         Some(Molding {
             hit,
             facing,
-            bone,
+            bone: bone.clone(),
             along,
             spot: self.around(&part.name, hit)?,
             way: None,

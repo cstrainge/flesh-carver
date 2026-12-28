@@ -1094,7 +1094,7 @@ fn a_joint_partway_along_a_ray_leaves_the_skin_where_it_is() {
         let body = fish.build().armature.unwrap();
         let spot = body.webs()[0].sides[0][1].clone();
         let flesh = body.compile().unwrap();
-        let bone = flesh.part(&spot.home).unwrap().rest;
+        let bone = &flesh.part(&spot.home).unwrap().rest;
         bone.start().lerp(bone.end(), spot.along)
     };
     let before = end(&fish);

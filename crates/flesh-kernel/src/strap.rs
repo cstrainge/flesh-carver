@@ -313,7 +313,7 @@ impl Strap {
             (corner - at).dot(out)
         });
         let under = under.fold(0.0, f32::max);
-        let thickest = bed.flesh.iter().flat_map(|bone| bone.radii());
+        let thickest = bed.flesh.iter().map(|bone| bone.thickest());
         let thickest = thickest.fold(0.0, f32::max);
         let laid = stations.iter().map(|station| {
             let (at, out) = place(station.at);
@@ -466,7 +466,7 @@ fn square(out: Vec3, chord: Vec3) -> Vec3 {
 fn root(flesh: &Field, p: Vec3) -> Option<(Root, f32)> {
     let weights = flesh.weights(p, 0.0);
     let (home, _) = weights.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
-    let bone = home.posed;
+    let bone = &home.posed;
     // Right at the start it would be hard to tell from the bone before.
     let along = match bone.coords(p).t {
         along if bone.length() > 0.0 => along.max(0.01),

@@ -3,7 +3,7 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Eye, Field, Fold, Head, Hook, Part, Plate, Side, Strap, Sway,
+    Beat, CrossSection, Eye, Field, Fold, Head, Hook, Part, Plate, Shaped, Side, Strap, Sway,
     TaperedCapsule, Tie, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
@@ -54,7 +54,7 @@ impl Joint {
 }
 
 /// The flesh between a joint and its parent.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Bone {
     /// Which way the section's front faces.
     pub front: Vec3,
@@ -66,6 +66,8 @@ pub struct Bone {
     /// How much the flesh thins when the bone is stretched and thickens when it
     /// is squashed. 0 is rigid, 1 keeps its volume, more exaggerates.
     pub elasticity: f32,
+    /// The shape of the flesh, if it has one beyond its sections.
+    pub shaped: Option<Shaped>,
 }
 
 impl Default for Bone {
@@ -75,6 +77,7 @@ impl Default for Bone {
             sections: [CrossSection::ROUND; 2],
             is_level: false,
             elasticity: 0.0,
+            shaped: None,
         }
     }
 }
@@ -779,7 +782,7 @@ impl Armature {
 
     /// The bone that leads to a joint. The root has none.
     pub fn bone(&self, joint: JointId) -> Option<Bone> {
-        Some(self.limbs.get(joint.0.checked_sub(1)?)?.bone)
+        Some(self.limbs.get(joint.0.checked_sub(1)?)?.bone.clone())
     }
 
     /// The joint that a joint grows from. The root has none.
@@ -1570,8 +1573,8 @@ impl Armature {
             let ball = TaperedCapsule::sphere(self.root.position, fleshed.root.radius);
             let part = Part {
                 name: self.root_name.clone(),
-                rest: ball,
                 posed: ball.carried(self.root.position, frames[0].1, self.root.position),
+                rest: ball,
                 softness: 0.0,
                 detail: None,
                 is_muscle: false,
@@ -1604,15 +1607,16 @@ impl Armature {
                     slopes.map(|m| m * thickness),
                     front,
                     sections,
-                ),
+                )
+                .shaped(limb.bone.shaped.clone()),
                 None => {
                     let radii = [start_joint.radius, end.radius].map(|r| r * thickness);
-                    let bone = if limb.bone.is_level {
+                    let bone = if limb.bone.is_level || limb.bone.shaped.is_some() {
                         TaperedCapsule::curved(from, to, radii, [0.0; 2], front, sections)
                     } else {
                         TaperedCapsule::new(from, to, radii[0], radii[1], front, sections)
                     };
-                    bone.swollen(swell * thickness)
+                    bone.swollen(swell * thickness).shaped(limb.bone.shaped.clone())
                 }
             };
             // Settled at rest: a front that runs along the bone picks an arbitrary
