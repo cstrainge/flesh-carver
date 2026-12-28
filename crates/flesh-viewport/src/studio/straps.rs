@@ -10,7 +10,7 @@ use super::{
 use crate::{Dial, OrbitCamera};
 
 /// The dials from here on are about all muscles of a group together.
-const COUNT: usize = 6;
+pub(super) const COUNT: usize = 7;
 /// Bulges that are dragged this close to another, along the muscle, melt into it.
 const MELTS: f32 = 0.05;
 /// How far a hand moves before it counts, in window heights. Less is a click.
@@ -456,6 +456,7 @@ impl Studio {
             dial("Flat", strap.flat, [0.0, 1.0]),
             dial("Tone", strap.tone, [0.0, 1.0]),
             dial("Soft", strap.soft, [0.0, 1.0]),
+            dial("Tendon", strap.taut, [0.0, 1.0]),
         ]
         .into_iter()
         .chain(step_dials(strap))

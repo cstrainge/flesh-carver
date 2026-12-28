@@ -148,11 +148,14 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     let dials = desk.dials.iter().enumerate();
     let dials = dials
         .map(|(i, dial)| Setting::Slide(Slide::dial(dial, move |value| Action::Dial(i, value))));
-    // After the first one, which says how big or how firm it is.
-    let after = selected
-        .iter()
-        .take_while(|setting| matches!(setting, Setting::Slide(_)))
-        .count();
+    // After the first one, which says how big or how firm it is. What puts a muscle right
+    // comes before them too, because there are many.
+    let is_first = |setting: &&Setting| match setting {
+        Setting::Slide(_) => true,
+        Setting::Buttons(_) => desk.tunes == Tunes::Strap,
+        _ => false,
+    };
+    let after = selected.iter().take_while(is_first).count();
     selected.splice(after..after, dials);
     // What the file of the creature defines.
     let sliders = desk.sliders.iter().map(|dial| {

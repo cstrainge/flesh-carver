@@ -129,7 +129,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   the way you drag. The sliders set how many there are, how wide they lie at the start and
   the end, into how many blocks they are cut, and which layer they are on. New ones lie on
   top of what they cross. *Soft* goes from cords with grooves around them to mere form
-  under the skin. If one came out wrong, drag the dots to move where it holds on, or
+  under the skin. *Tendon* makes one a cord that stands out when its joints bend toward it,
+  such as those on the back of a hand, and fades when they bend away. If one came out wrong, drag the dots to move where it holds on, or
   press *Quarter turn* or *Swap ends* to make it run another way. The *Muscles* slider turns
   one into several, or several into one. The arrows, ring and square slide, turn and size them all, here
   and with Select. Click one again to have it alone, Shift-click to add more, or drag a box

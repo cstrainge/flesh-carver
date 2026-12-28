@@ -14,7 +14,7 @@ use super::{
     select::{
         ARROW, FLATTEST, Gizmo, Grip, SHAKE, dot, height_at, length, minus, plus, pull_along,
     },
-    straps::size,
+    straps::{COUNT, size},
 };
 use crate::{Dial, OrbitCamera};
 
@@ -247,7 +247,8 @@ pub(super) fn tuned(strap: &Strap, index: usize, factor: f32, value: f32) -> Str
         1 => strap.flat = value.clamp(0.0, 1.0),
         2 => strap.tone = value.clamp(0.0, 1.0),
         3 => strap.soft = value.clamp(0.0, 1.0),
-        4 => strap.blocks = step(Strap::BLOCKS),
+        4 => strap.taut = value.clamp(0.0, 1.0),
+        5 => strap.blocks = step(Strap::BLOCKS),
         _ => strap.layer = step(Strap::LAYERS),
     }
     strap
@@ -931,6 +932,7 @@ impl Studio {
             dial("Flat", mean(|strap| strap.flat), [0.0, 1.0]),
             dial("Tone", mean(|strap| strap.tone), [0.0, 1.0]),
             dial("Soft", mean(|strap| strap.soft), [0.0, 1.0]),
+            dial("Tendon", mean(|strap| strap.taut), [0.0, 1.0]),
         ];
         dials.extend(step_dials(first));
         if let Some((_, row)) = self.whole_group() {
@@ -974,8 +976,8 @@ impl Studio {
         };
         if let Work::Tune(tune) = &grab.work {
             match (index, &tune.group) {
-                (6.., Some(group)) => {
-                    let row = respread(&grab.skin, &tune.row, index - 6, value);
+                (COUNT.., Some(group)) => {
+                    let row = respread(&grab.skin, &tune.row, index - COUNT, value);
                     let new = self.paired(&grab.skin, row, group);
                     self.armature = grab.before.armature.clone();
                     for strap in &tune.row {
@@ -987,7 +989,7 @@ impl Studio {
                     }
                     self.add_new(new);
                 }
-                (0..6, _) => {
+                (0..COUNT, _) => {
                     let biggest = tune.straps.iter().map(size).fold(0.001, f32::max);
                     let factor = value.max(0.001) / biggest;
                     let straps = tune.straps.iter();
@@ -1380,6 +1382,7 @@ impl Recipe {
                 flat: self.flat,
                 tone: 0.5,
                 soft: SOFT,
+                taut: 0.0,
                 wide: [1.0; 2],
                 blocks: 1,
                 layer: 1,
