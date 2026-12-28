@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Head, HeadMap, Hook, Joint, Mouth, Part,
-    Plate, Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec2, Vec3, Web,
+    Plate, Pose, Quat, Scar, ScarRelief, Strap, TaperedCapsule, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
     ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, head_buffer,
@@ -250,6 +250,8 @@ fn headed() -> Field {
         open: 0.8,
         teeth: 11,
         overbite: 1.0,
+        lean: 0.3,
+        uneven: 0.6,
         thick: 0.7,
         ..Mouth::default()
     };
@@ -345,6 +347,7 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
         (Brush::Folds, 0.06, 1.0),
         (Brush::Scar, 0.03, -1.0),
         (Brush::Edge, 0.04, 0.8),
+        (Brush::Inflate, 0.05, 0.6),
     ];
     let mut clay = Clay::new(arm.clone());
     for (i, (brush, width, strength)) in (0..).zip(strokes) {
@@ -383,6 +386,42 @@ fn sculpted_plates(plated: &Field) -> Field {
     let mut flesh = plated.clone();
     flesh.set_shells(&shells);
     flesh
+}
+
+/// A bent limb with bands of muscle that go around it, whole and cut into blocks.
+fn strapped() -> Field {
+    let mut arm = Armature::new("shoulder", Joint::new(Vec3::NEG_X * 0.4, 0.09, 0.03));
+    let elbow = arm.grow(
+        Armature::ROOT,
+        "elbow",
+        Joint::new(Vec3::ZERO, 0.08, 0.03),
+        Bone::default(),
+    );
+    let hand = Joint::new(Vec3::X * 0.4, 0.06, 0.03);
+    arm.grow(elbow, "hand", hand, Bone::default());
+    let flesh = arm.compile().unwrap();
+    let on = |x: f32, turn: f32| {
+        let out = Vec3::new(0.0, turn.sin(), turn.cos());
+        flesh.settle_at_rest(Vec3::X * x + out * 0.07)
+    };
+    for (i, (blocks, layer, ends)) in [
+        (1, 1, [on(-0.3, 0.0), on(0.2, 0.5)]),
+        (4, 1, [on(-0.35, 1.5), on(0.25, 1.4)]),
+        (1, 2, [on(-0.25, 2.5), on(-0.05, 0.3)]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut strap = Strap::between(format!("m{i}"), &flesh, ends).unwrap();
+        strap.bulges[0].radius = 0.035;
+        (strap.flat, strap.blocks, strap.layer) = (0.8, blocks, layer);
+        arm.add_strap(strap);
+    }
+    let mut pose = Pose::default();
+    pose.bend(elbow, Quat::from_rotation_z(0.9));
+    let field = arm.compile_posed(&pose).unwrap();
+    assert_eq!(field.strap("m1").count(), 4);
+    field
 }
 
 #[test]
@@ -456,6 +495,7 @@ fn shader_and_kernel_agree() {
     for (mut field, scars) in [
         (headed, smooth()),
         (chewing(), smooth()),
+        (strapped(), smooth()),
         (open, smooth()),
         (closing, smooth()),
         (carved, smooth()),

@@ -29,7 +29,7 @@
 //!   for points on its round caps. A point that several bones hold gives the share
 //!   of each. A gouge in a plate has the plate's name there and is measured from
 //!   the plate's middle.
-//! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge` and `wound` are strokes of sculpting,
+//! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate` and `wound` are strokes of sculpting,
 //!   written like a scar. A `wound` is what the Scar tool leaves in skin, and `scar` is
 //!   the older kind, and a gouge in a plate.
 //!   The strength of the brush comes after its width, and is negative if it dug.
@@ -113,12 +113,20 @@ impl CarveFile {
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(LoadError::Read { file, error }),
         };
+        let text = saved.clone();
+        Ok(Self::with_text(creature, body, &text, saved))
+    }
+
+    /// Goes on from a text that is not in the file, which last held `saved`.
+    pub fn with_text(creature: &Path, body: &Body, text: &str, saved: String) -> Self {
+        let path = creature.with_extension("carve");
+        let file = path.display().to_string();
         let Contents {
             mut carving,
             mut limbs,
             unread,
             mut notices,
-        } = read(&saved, &file);
+        } = read(text, &file);
 
         let now = limbs_of(body);
         let plates = body.armature.iter().flat_map(Armature::plates);
@@ -159,7 +167,7 @@ impl CarveFile {
             let mut anchors = stroke.iter().flat_map(Scar::points).flatten();
             anchors.all(|anchor| is_lost(&anchor.bone))
         });
-        Ok(Self {
+        Self {
             path,
             saved,
             opened: Carving {
@@ -188,7 +196,12 @@ impl CarveFile {
             missing,
             unread,
             notices,
-        })
+        }
+    }
+
+    /// What the file held when it was last read or written.
+    pub fn saved(&self) -> &str {
+        &self.saved
     }
 
     pub fn opened(&self) -> &Carving {
@@ -379,13 +392,14 @@ struct Contents {
 /// A scar that is still being read, and its points.
 type Stretch = (Scar, Vec<Vec<Anchor>>);
 
-const BRUSHES: [Brush; 7] = [
+const BRUSHES: [Brush; 8] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
     Brush::Move,
     Brush::Folds,
     Brush::Edge,
+    Brush::Inflate,
     Brush::Scar,
 ];
 
@@ -397,6 +411,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Move => "move",
         Brush::Folds => "folds",
         Brush::Edge => "edge",
+        Brush::Inflate => "inflate",
         Brush::Scar => "wound",
     }
 }
@@ -460,7 +475,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             };
             strokes.last_mut()?.push((scar, Vec::new()));
         }
-        "clay" | "crease" | "smooth" | "move" | "folds" | "edge" | "wound" => {
+        "clay" | "crease" | "smooth" | "move" | "folds" | "edge" | "inflate" | "wound" => {
             let brush = BRUSHES.into_iter().find(|brush| word_for(*brush) == word)?;
             let (width, strength) = rest.split_once(' ')?;
             let width = read_number(width).filter(|width| *width > 0.0)?;
