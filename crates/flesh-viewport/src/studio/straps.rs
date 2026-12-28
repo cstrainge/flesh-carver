@@ -63,6 +63,13 @@ enum Work {
         hold: Hold,
         moved: bool,
     },
+    /// One of its bulges, to steer it around things.
+    Path {
+        strap: Strap,
+        bulge: usize,
+        /// The body without it.
+        flesh: Field,
+    },
     /// A slider changes it.
     Tune,
 }
@@ -97,6 +104,7 @@ impl Studio {
     ) -> bool {
         let work = self
             .grab_end(camera, at, reach, on_joint)
+            .or_else(|| self.grab_path(camera, at, reach))
             .or_else(|| self.grab_belly(camera, at, on_joint))
             .or_else(|| {
                 let from = self
@@ -215,6 +223,41 @@ impl Studio {
         self.picked_strap.is_some()
     }
 
+    /// The bulge of the selected muscle whose dot is here.
+    fn path_dot(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<usize> {
+        if self.muscles().len() > 1 {
+            return None;
+        }
+        let strap = self.picked_strap()?;
+        let line = self.flesh.strap_line(&strap.name);
+        let away = |bulge: &Bulge| {
+            let (_, place) = line.iter().find(|(at, _)| (at - bulge.at).abs() < 1e-3)?;
+            let [x, y] = camera.locate(*place);
+            Some((x - at[0]).hypot(y - at[1])).filter(|away| *away < reach)
+        };
+        let dots = strap.bulges.iter().enumerate();
+        let dots = dots.filter_map(|(i, bulge)| Some((i, away(bulge)?)));
+        dots.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+    }
+
+    /// Whether a dot in the middle of the selected muscle is here.
+    pub fn is_on_path_dot(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        self.path_dot(camera, at, reach).is_some()
+    }
+
+    fn grab_path(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<Work> {
+        let bulge = self.path_dot(camera, at, reach)?;
+        let strap = self.picked_strap()?.clone();
+        let mut bare = self.armature.clone();
+        bare.remove_strap(&strap.name);
+        let flesh = bare.compile_posed(&self.pose).ok()?;
+        Some(Work::Path {
+            strap,
+            bulge,
+            flesh,
+        })
+    }
+
     fn grab_belly(&mut self, camera: &OrbitCamera, at: [f32; 2], on_joint: bool) -> Option<Work> {
         let ray = camera.ray(at[0], at[1]);
         let hit = self.flesh.raycast(camera.eye(), ray)?;
@@ -260,6 +303,21 @@ impl Studio {
                     && strap.move_end(*end, flesh, to)
                 {
                     self.show_strap(strap);
+                }
+            }
+            Work::Path {
+                strap,
+                bulge,
+                flesh,
+            } => {
+                if let Some(to) = on(flesh) {
+                    let mut steered = strap.clone();
+                    if steered.steer(*bulge, flesh, flesh.at_rest(to)) {
+                        if melts(strap, *bulge, along(strap, flesh, to)) {
+                            steered.bulges.remove(*bulge);
+                        }
+                        self.show_strap(&steered);
+                    }
                 }
             }
             Work::Belly {
@@ -536,6 +594,7 @@ impl Studio {
             name,
             ends,
             group: twin.group.clone(),
+            bulges: strap.mirrored_bulges(),
             ..strap.clone()
         })
     }
@@ -596,6 +655,23 @@ pub(super) fn size(strap: &Strap) -> f32 {
     bulges.fold(strap.thickness, f32::max)
 }
 
+/// Whether a bulge that goes to `at` comes so close to the next one that it melts into it.
+fn melts(strap: &Strap, index: usize, at: f32) -> bool {
+    let before = index.checked_sub(1).map(|i| strap.bulges[i].at);
+    let after = strap.bulges.get(index + 1).map(|next| next.at);
+    before.is_some_and(|before| at < before + MELTS)
+        || after.is_some_and(|after| at > after - MELTS)
+}
+
+/// How far from its start to its end a place on the skin of the body is.
+fn along(strap: &Strap, flesh: &Field, to: Vec3) -> f32 {
+    let [Some(from), Some(end)] = [0, 1].map(|end| strap.ends[end].place(flesh)) else {
+        return 0.5;
+    };
+    let chord = end - from;
+    (flesh.at_rest(to) - from).dot(chord) / chord.length_squared().max(1e-8)
+}
+
 /// A muscle after a hand at `at` along it moved its flesh.
 fn kneaded(strap: &Strap, at: f32, along: f32, out: f32) -> Strap {
     let mut strap = strap.clone();
@@ -604,12 +680,9 @@ fn kneaded(strap: &Strap, at: f32, along: f32, out: f32) -> Strap {
     let to = Bulge {
         at: bulge.at + along,
         radius: (bulge.radius + out).max(PINCH * strap.thickness),
+        ..bulge
     };
-    let before = index.checked_sub(1).map(|i| strap.bulges[i].at);
-    let after = strap.bulges.get(index + 1).map(|next| next.at);
-    let melts = before.is_some_and(|before| to.at < before + MELTS)
-        || after.is_some_and(|after| to.at > after - MELTS);
-    if melts {
+    if melts(&strap, index, to.at) {
         strap.bulges.remove(index);
     } else {
         strap.set_bulge(index, to);
@@ -711,7 +784,8 @@ mod tests {
         // Its flesh goes up and toward the far end with the hand.
         let first = studio.armature.straps()[0].clone();
         let belly = knots[1].at;
-        drag(&mut studio, belly, belly + Vec3::new(0.08, 0.04, 0.0));
+        let flesh = belly + Vec3::X * 0.045;
+        drag(&mut studio, flesh, flesh + Vec3::new(0.08, 0.04, 0.0));
         let beefy = studio.armature.straps()[0].clone();
         assert_eq!(beefy.bulges.len(), 1);
         let [old, new] = [first.bulges[0], beefy.bulges[0]];
@@ -744,6 +818,64 @@ mod tests {
         assert!(studio.strap_delete("muscle1"));
         studio.save().unwrap();
         assert!(reopen(&path).armature.straps().is_empty());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_dot_in_the_middle_steers_it() {
+        let (mut studio, path) = open("steer");
+        std::fs::write(
+            &path,
+            "creature torso { anatomy {
+                bone body { points = [(0, 0, 0), (0, 1, 0)]  radius = [0.3, 0.3] }
+            } }"
+            .replace("  ", "\n"),
+        )
+        .unwrap();
+        studio = reopen(&path);
+        studio.set_mirror(true);
+        let ends = [Vec3::new(0.12, 0.2, 0.27), Vec3::new(0.12, 0.8, 0.27)];
+        let strap = Strap::between("a_left", &studio.flesh, ends).unwrap();
+        let twin = strap.twin(&studio.armature).unwrap();
+        let document = studio.document.as_mut().unwrap();
+        let name = document.add_strap(&strap, Called::On(strap.side(&studio.armature)));
+        let name: Arc<str> = name.unwrap().into();
+        document.also(|document| document.add_strap(&twin, Called::TwinOf(&name)));
+        document.release();
+        studio.armature = document.build().armature.unwrap();
+        studio.repose();
+        studio.pick_muscle(&name);
+
+        let camera = camera(&studio);
+        let dot = studio.knots()[1].at;
+        let to = camera.locate(dot + Vec3::X * 0.08);
+        let at = camera.locate(dot);
+        assert!(studio.is_on_path_dot(&camera, at, REACH));
+        drag_in(&mut studio, &camera, dot, dot + Vec3::X * 0.08);
+        let now = camera.locate(studio.knots()[1].at);
+        assert!(
+            (now[0] - to[0]).hypot(now[1] - to[1]) < 0.02,
+            "{now:?} {to:?}"
+        );
+        // Its ends stay, and the other side does the same.
+        for (knot, end) in [(0, ends[0]), (2, ends[1])] {
+            assert!(studio.knots()[knot].at.distance(end) < 0.03);
+        }
+        let twin = studio.other(&name).unwrap();
+        let [line, other] = [&name, &twin].map(|name| studio.strap_line(name));
+        for (a, b) in line.iter().zip(&other) {
+            assert!(flesh_kernel::mirrored(*a).distance(*b) < 1e-3, "{a} {b}");
+        }
+        studio.save().unwrap();
+        let again = reopen(&path);
+        for strap in again.armature.straps() {
+            let line = again.strap_line(&strap.name);
+            for (a, b) in line.iter().zip(studio.strap_line(&strap.name)) {
+                assert!(a.distance(b) < 1e-3);
+            }
+        }
+        studio.undo();
+        assert!(studio.knots()[1].at.distance(dot) < 1e-4);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

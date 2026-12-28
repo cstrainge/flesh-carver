@@ -568,17 +568,20 @@ fn strap(
     })
 }
 
-/// Where a muscle is how thick, from a pair of numbers.
+/// Where a muscle is how thick, and how far to the side it runs there.
 fn bulge(value: &Value) -> Option<Bulge> {
     let Value::List(pair) = value else {
         return None;
     };
-    let [at, radius] = &pair[..] else {
-        return None;
+    let (at, radius, aside) = match &pair[..] {
+        [at, radius] => (at, radius, 0.0),
+        [at, radius, aside] => (at, radius, aside.number()? as f32),
+        _ => return None,
     };
     Some(Bulge {
         at: at.number()? as f32,
         radius: radius.number()? as f32,
+        aside,
     })
 }
 
@@ -1315,6 +1318,13 @@ fn form(properties: &Properties<'_>) -> Result<Form, &'static str> {
             Some(Value::Color(color)) => shown(*color),
             Some(_) => return Err("color"),
         },
+        tip_color: match properties.get("tip_color") {
+            None => plain.tip_color,
+            Some(Value::Color(color)) => shown(*color),
+            Some(_) => return Err("tip_color"),
+        },
+        fade: number("fade", plain.fade, part)?,
+        mottle: number("mottle", plain.mottle, part)?,
         bulge: number("bulge", plain.bulge, part)?,
         ridges: number("ridges", plain.ridges, part)?,
         rings: number("rings", plain.rings, Form::RINGS)?,
