@@ -286,6 +286,7 @@ fn pick(tool: Tool) -> Command {
         Tool::String => "drive rig heart beat move plates",
         Tool::Scar => "wound gash cut skin",
         Tool::Mask => "paint texture glow",
+        Tool::Hair => "fur mane beard whisker lash tendril strand lock",
         Tool::Cut => "remove delete chop erase",
         Tool::Fuse => "melt merge blend weld join",
     };

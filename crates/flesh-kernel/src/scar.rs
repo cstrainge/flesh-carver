@@ -114,8 +114,13 @@ impl Scar {
     /// is in its way. Empty if this is something else, or what it was on is gone.
     pub fn run(&self, flesh: &Field) -> Vec<Vec3> {
         let root = self.points.first();
-        let root =
-            root.and_then(|anchors| Some((place(flesh, anchors)?, turn_of(flesh, anchors)?)));
+        let root = root.and_then(|anchors| {
+            let free = place_freely(flesh, anchors)?;
+            // Where skin is rough, the way to it can lead far aside.
+            let most = 2.5 * flesh.distance(free).value.abs() + 1e-4;
+            let aside = (place(flesh, anchors)? - free).clamp_length_max(most);
+            Some((free + aside, turn_of(flesh, anchors)?))
+        });
         let (Some(hair), Some((root, turn))) = (&self.hair, root) else {
             return Vec::new();
         };

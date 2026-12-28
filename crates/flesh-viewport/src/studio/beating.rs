@@ -932,14 +932,21 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
             there.len()
         ));
     }
-    for (a, b) in there.iter().zip(here) {
+    let locks = studio.strokes.iter().flatten();
+    let locks = locks.filter(|scar| scar.hair().is_some());
+    let is_swallowed = locks.map(|lock| {
+        let root = lock.places(&studio.flesh)[0];
+        root.is_none_or(|root| studio.flesh.distance(root).value < -0.02)
+    });
+    for ((a, b), is_swallowed) in there.iter().zip(here).zip(is_swallowed) {
         let far = b.points().iter().find(|(p, _)| !is_finite(*p));
         if let Some((p, _)) = far {
             return Err(format!("hair is at {p}"));
         }
-        // Without its clay the skin is somewhere else.
+        // Without its clay the skin is somewhere else. A root that a limb has swallowed can come
+        // out on any side.
         let ends = [0, 15].map(|i| a.points()[i].0.distance(b.points()[i].0));
-        if with_clay && ends[0].max(ends[1]) > 1e-2 {
+        if with_clay && !is_swallowed && ends[0].max(ends[1]) > 1e-2 {
             return Err(format!("a lock is {ends:?} away in the file"));
         }
     }

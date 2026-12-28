@@ -470,7 +470,7 @@ fn shade(uv: vec2f) -> vec4f {
         let cover = bone_cover(ray);
         color = mix(mix(color, HELPER, cover.y), BONE, cover.x);
         // Bones show through hair as they do through flesh.
-        ahead = select(ahead, 0.001, max(cover.x, cover.y) > 0.5);
+        ahead = select(ahead, 0.001, max(cover.x, cover.y) > 0.3);
     }
     return vec4f(min(color, vec3f(1.0)), ahead);
 }

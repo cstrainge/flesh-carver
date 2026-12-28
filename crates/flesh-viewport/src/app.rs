@@ -3912,3 +3912,69 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shelf::Creature;
+
+    #[test]
+    fn a_lock_of_hair_is_pulled_picked_bent_and_cut_with_the_mouse() {
+        let creature = Creature::start(Clay::Torso).unwrap();
+        let camera = first_view(&creature.studio, true);
+        let mut app = start(creature, camera, true);
+        app.act(Action::GoBack);
+        // Whatever this computer has left over from a real crash.
+        app.crashed.clear();
+        app.set_sheet(Sheet {
+            size: [900, 900],
+            scale: 1.0,
+        });
+        let drag = |app: &mut App, from: Point, to: Point| {
+            app.moved(from);
+            app.go_on_to(Instant::now());
+            app.button(MouseButton::Left, true);
+            for i in 1..=10 {
+                let t = f64::from(i) / 10.0;
+                let [x, y] = [to.x - from.x, to.y - from.y];
+                app.moved(Point::new(from.x + x * t, from.y + y * t));
+                app.go_on_to(Instant::now());
+            }
+            app.button(MouseButton::Left, false);
+        };
+        let on_window = |app: &App, p: Vec3| {
+            let [x, y] = app.camera.locate(p).map(f64::from);
+            Point::new(450.0 + 900.0 * x, 450.0 - 900.0 * y)
+        };
+        let places = |app: &App, i: usize| app.studio.locks_of_hair()[0].points()[i].0;
+        app.act(Action::Pick(Tool::Hair));
+        let middle = on_window(&app, app.studio.handles()[1].position);
+        let to = Point::new(middle.x + 80.0, middle.y + 90.0);
+        drag(&mut app, middle, to);
+        let count = app.studio.locks_of_hair().len();
+        assert!(count > 0 && app.studio.has_lock());
+
+        // Its last dot goes along, and the root stays.
+        let (tip, root) = (places(&app, 15), places(&app, 0));
+        let from = on_window(&app, tip);
+        drag(&mut app, from, Point::new(from.x + 60.0, from.y));
+        assert_eq!(app.studio.locks_of_hair().len(), count);
+        assert!(places(&app, 15).distance(tip) > 0.01);
+        assert!(places(&app, 0).distance(root) < 1e-3);
+
+        // A click beside it drops it, and one on it picks it again.
+        app.act(Action::Pick(Tool::Hair));
+        assert!(!app.studio.has_lock());
+        let on_it = on_window(&app, places(&app, 8));
+        drag(&mut app, on_it, on_it);
+        assert!(app.studio.has_lock());
+        assert_eq!(app.studio.locks_of_hair().len(), count);
+
+        app.act(Action::Pick(Tool::Cut));
+        let long = places(&app, 15).distance(root);
+        drag(&mut app, on_it, on_it);
+        assert!(places(&app, 15).distance(root) < 0.8 * long);
+        app.act(Action::Undo);
+        assert!((places(&app, 15).distance(root) - long).abs() < 1e-3);
+    }
+}
