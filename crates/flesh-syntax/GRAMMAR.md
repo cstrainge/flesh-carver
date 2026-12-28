@@ -219,6 +219,21 @@ The specification's example leaves these open:
 11. `glide` is how far the whole limb slides over the skin of what it grows from, in meters.
     It needs a parent, and its first point has to be off the middle of the parent.
 
+### Solid limbs
+
+Any `bone` can be hard instead of flesh. There are no kinds of limb: a claw, a horn or a
+blade is a mix of these, and each goes for the whole limb except `solid`.
+
+1. `solid` is how little it bends, from 0, which is flesh, to 1. A list is spread along the
+   limb like `radius`, so that a toe can end in a claw. A bone is solid from its own point on.
+2. `sharp` is how much it narrows to a tip, and `full` how long it stays thick on the way,
+   both from 0 to 1.
+3. `width` squeezes it from the sides below 1 and flattens it above. `hollow` flattens its
+   back, from 0 to 1.
+4. `hook` is the way it bends to, and how far, up to a length of 1. The tip stays in place.
+5. `cover` is how far the skin climbs over its root. At 1 all of it is under the skin.
+6. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+
 ## Muscles between bones
 
 A `muscle` runs from one place on the body to another. The viewport writes these when one

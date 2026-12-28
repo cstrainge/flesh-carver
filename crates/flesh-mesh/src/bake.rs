@@ -491,11 +491,15 @@ impl Ground<'_> {
             .max(-180.0 * self.relief.plate_relief(p))
             .clamp(0.0, 1.0);
         let open = spot.light[0];
-        let color = PLATE.lerp(STAIN, 0.85 * stain) * (0.55 + 0.45 * open);
+        let (bare, rough) = match &field.plates()[plate] {
+            limb if limb.is_limb => (limb.light(), 0.65 - 0.5 * limb.shine),
+            _ => (PLATE, 0.5),
+        };
+        let color = bare.lerp(STAIN, 0.85 * stain) * (0.55 + 0.45 * open);
         Look {
             color: shades(color),
             normal: turned(spot, normal),
-            surface: [bits(open), bits(0.5 - 0.2 * stain), 0],
+            surface: [bits(open), bits(rough + (0.3 - rough) * stain), 0],
             ..Look::default()
         }
     }

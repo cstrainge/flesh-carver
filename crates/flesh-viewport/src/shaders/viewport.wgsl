@@ -43,7 +43,7 @@ const WOUND = vec3f(0.10, 0.002, 0.004);
 const GUM = vec3f(0.115, 0.010, 0.017);
 const RAW = vec3f(0.27, 0.012, 0.012);
 // Old bone, and bone with blood rubbed into it.
-const PLATE = vec3f(0.27, 0.21, 0.135);
+const TOOTH = vec3f(0.27, 0.21, 0.135);
 const STAIN = vec3f(0.09, 0.018, 0.012);
 
 const IRIS = vec3f(0.72, 0.30, 0.035);
@@ -258,11 +258,17 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     // Blood gets into the edge of a plate and into what is cut into it.
     let bare = smoothstep(-0.0004, 0.0004, skin - hard);
     let stain = max(layers.torn * (1.0 - smoothstep(0.0, 0.004, skin - hard)), 180.0 * scar.gouged);
-    let plate = mix(PLATE, STAIN, clamp(stain, 0.0, 1.0) * 0.85);
+    var solid = TOOTH;
+    var shine = 0.0;
+    if layers.plate != NO_PLATE {
+        solid = plates[layers.plate].color;
+        shine = plates[layers.plate].shine;
+    }
+    let plate = mix(solid, STAIN, clamp(stain, 0.0, 1.0) * 0.85);
     var color = mix(tissue * mix(1.0, 0.6, cut), plate, bare) * (direct + sky);
 
     let halfway = normalize(key - ray);
-    let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * mix(0.16, 0.5, max(healed * 0.6, max(cut, max(inside, 1.6 * layers.raw))) * (1.0 - bare));
+    let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * mix(0.16, 0.5, max(max(healed * 0.6, max(cut, max(inside, 1.6 * layers.raw))) * (1.0 - bare), shine * bare));
     color += BONE * gloss * shadow * max(facing, 0.0);
 
     let rim = pow(clamp(1.0 - dot(n, -ray), 0.0, 1.0), 3.5);

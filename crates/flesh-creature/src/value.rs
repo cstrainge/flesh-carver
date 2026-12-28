@@ -12,8 +12,8 @@ pub(crate) enum Value {
     List(Vec<Value>),
     /// The name of something else in the creature, such as `spine.tip`.
     Path(String),
-    /// As light, not as it is written: `#808080` is 0.216.
-    Color([f32; 3]),
+    /// Red, green and blue as on a screen, in the lowest 24 bits.
+    Color(u32),
     /// A string or boolean. Nothing uses these yet.
     Other,
 }
@@ -85,13 +85,7 @@ pub(crate) fn evaluate(source: Source<'_>, sliders: &Sliders<'_>) -> Result<Valu
             combine(BinaryOp::Mul, &sub(inner)?, &Value::Number(-1.0)).or_else(fail)
         }
         Expr::Binary { op, lhs, rhs } => combine(op, &sub(lhs)?, &sub(rhs)?).or_else(fail),
-        Expr::Color(color) => Ok(Value::Color([16, 8, 0].map(|shift| {
-            let shade = (color >> shift & 255) as f32 / 255.0;
-            match shade <= 0.04045 {
-                true => shade / 12.92,
-                false => ((shade + 0.055) / 1.055).powf(2.4),
-            }
-        }))),
+        Expr::Color(color) => Ok(Value::Color(color)),
         Expr::Str(_) | Expr::Bool(_) => Ok(Value::Other),
     }
 }

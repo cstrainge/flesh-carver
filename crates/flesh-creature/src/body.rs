@@ -2,7 +2,7 @@ use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source, pieces};
 use flesh_kernel::{
-    Armature, Beat, Bone, Bulge, CrossSection, Eye, Grain, Head, HeadMap, Hide, Hook, Joint,
+    Armature, Beat, Bone, Bulge, CrossSection, Eye, Form, Grain, Head, HeadMap, Hide, Hook, Joint,
     JointId, Lesson, Mouth, Plate, Pupil, Root, Shift, Strap, Tie, Turning, Vec2, Vec3, Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
@@ -139,6 +139,11 @@ pub struct Handle {
     pub glide: f32,
     /// How much plumper it is here than the whole creature. See [`Joint::fat`].
     pub fat: f32,
+    /// How solid the bone is that ends here. See [`Bone::solid`]. For the first one, that
+    /// is the piece that leads out of the body.
+    pub solid: f32,
+    /// What the limb is like where it is solid.
+    pub form: Form,
     /// Which way it turns, and how far. See [`Joint::turning`].
     pub turning: Turning,
     pub(crate) spline: String,
@@ -172,6 +177,7 @@ struct Spline<'a> {
     glide: f64,
     /// Which way the front of its sections faces.
     front: Vec3,
+    form: Form,
 }
 
 #[derive(Clone, Copy)]
@@ -184,6 +190,8 @@ struct Point {
     tone: f64,
     loose: f64,
     fat: f64,
+    /// Goes for the whole bone that ends here.
+    solid: f64,
     turning: Turning,
 }
 
@@ -740,7 +748,7 @@ fn hide(part: &Part<'_>, properties: &Properties<'_>) -> Result<Hide, Notice> {
     for (property, field) in GRAIN_COLORS {
         let colors = zones(property);
         let colors = colors.iter().map(|color| match color {
-            Value::Color(color) => Some(Vec3::from(*color)),
+            Value::Color(color) => Some(light(*color)),
             _ => None,
         });
         let colors: Option<Vec<Vec3>> = colors.collect();
@@ -1104,6 +1112,13 @@ impl<'a> Spline<'a> {
         let Some(fat) = spread("fat", 0.0) else {
             return fail("needs numbers for `fat`");
         };
+        let Some(solid) = spread("solid", 0.0) else {
+            return fail("needs numbers for `solid`");
+        };
+        let form = match form(properties) {
+            Ok(form) => form,
+            Err(property) => return fail(&format!("cannot use its `{property}`")),
+        };
         let Some(turns) = turns(properties.get("turns"), positions.len()) else {
             return fail("needs its `turns` written like `[free, lock, hinge(0, 0, 120deg)]`");
         };
@@ -1154,6 +1169,7 @@ impl<'a> Spline<'a> {
                 tone: along(&tone, t).clamp(0.0, 1.0),
                 loose: along(&loose, t).clamp(0.0, 1.0),
                 fat: along(&fat, t).clamp(-2.0, 2.0),
+                solid: along(&solid, t).clamp(0.0, 1.0),
                 turning: turns[i],
             }
         });
@@ -1168,6 +1184,7 @@ impl<'a> Spline<'a> {
             elasticity: elasticity.max(0.0),
             glide: glide.max(0.0),
             front: front.normalize(),
+            form,
         })
     }
 
@@ -1187,6 +1204,8 @@ impl<'a> Spline<'a> {
                 loose: point.loose as f32,
                 glide: self.glide as f32,
                 fat: point.fat as f32,
+                solid: point.solid as f32,
+                form: self.form,
                 turning: point.turning,
                 kind: self.kind.to_owned(),
                 offset,
@@ -1199,7 +1218,8 @@ impl<'a> Spline<'a> {
     /// The size of the muscle on a bone, if it has one.
     fn muscle_on(&self, span: usize) -> Option<f64> {
         let size = self.muscle.get(span).copied()?;
-        (size > 0.0).then_some(size)
+        let is_solid = self.points[span + 1].solid > 0.0;
+        (size > 0.0 && !is_solid).then_some(size)
     }
 
     /// Joints along the curve, each with its name.
@@ -1220,6 +1240,7 @@ impl<'a> Spline<'a> {
                     tone: middle(|p| p.tone),
                     loose: middle(|p| p.loose),
                     fat: middle(|p| p.fat),
+                    solid: 0.0,
                     turning: Turning::Free,
                 };
                 joints.push((belly_name(name, span), belly));
@@ -1232,6 +1253,54 @@ impl<'a> Spline<'a> {
         }
         joints
     }
+}
+
+/// The parts of a color, each from 0 to 1.
+fn shown(color: u32) -> Vec3 {
+    let part = |bits: u32| (color >> bits & 0xff) as f32 / 255.0;
+    Vec3::new(part(16), part(8), part(0))
+}
+
+/// The same as light: `#808080` is 0.216.
+fn light(color: u32) -> Vec3 {
+    let part = |shade: f32| match shade <= 0.04045 {
+        true => shade / 12.92,
+        false => ((shade + 0.055) / 1.055).powf(2.4),
+    };
+    let color = shown(color);
+    Vec3::new(part(color.x), part(color.y), part(color.z))
+}
+
+/// What a limb is like where it is solid, or the property that makes no sense.
+fn form(properties: &Properties<'_>) -> Result<Form, &'static str> {
+    let plain = Form::default();
+    let number =
+        |name: &'static str, default: f32, [low, high]: [f32; 2]| match properties.get(name) {
+            None => Ok(default),
+            Some(value) => {
+                let number = value.number().ok_or(name)?;
+                Ok((number as f32).clamp(low, high))
+            }
+        };
+    let three = |name: &'static str, default: Vec3| match properties.get(name) {
+        None => Ok(default),
+        Some(value) => position(value).ok_or(name),
+    };
+    let part = [0.0, 1.0];
+    Ok(Form {
+        sharp: number("sharp", plain.sharp, part)?,
+        full: number("full", plain.full, part)?,
+        width: number("width", plain.width, Form::WIDTHS)?,
+        hollow: number("hollow", plain.hollow, part)?,
+        hook: three("hook", plain.hook)?,
+        cover: number("cover", plain.cover, part)?,
+        color: match properties.get("color") {
+            None => plain.color,
+            Some(Value::Color(color)) => shown(*color),
+            Some(_) => return Err("color"),
+        },
+        shine: number("shine", plain.shine, part)?,
+    })
 }
 
 /// A list of numbers.
@@ -1379,6 +1448,7 @@ fn curve(points: &[Point], span: usize, t: f32) -> Point {
         tone: value(|p| p.tone),
         loose: value(|p| p.loose),
         fat: value(|p| p.fat),
+        solid: c.solid,
         // All of the turning that there is a limit to happens at the points themselves.
         turning: match b.turning {
             Turning::Free => Turning::Free,
@@ -1462,6 +1532,7 @@ fn grow<'a>(
         } else {
             armature.grow(parent, name.clone(), start, bone)
         };
+        armature.set_solid(id, first.solid as f32, spline.form);
         placed.insert(name, (id, at));
         lengths.insert(spline.name, (spline.points.len(), steps(spline.kind)));
         let from = next_bone.is_none().then_some(&*from);
@@ -1507,6 +1578,8 @@ fn extend(
             // The steps of a curve are too short to level off at each.
             is_level: spline.kind == "bone" && sections != [CrossSection::ROUND; 2],
             elasticity: spline.elasticity as f32,
+            solid: point.solid as f32,
+            form: spline.form,
         };
         let at = offset + point.position;
         parent = armature.grow(parent, name.clone(), joint(&point, at, spline), bone);
