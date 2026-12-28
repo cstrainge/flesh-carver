@@ -348,10 +348,24 @@ impl Studio {
                 let mirror = self.mirror;
                 // The first starts over from the file as it was, and the rest add to that.
                 let moved = if std::mem::take(&mut is_first) {
-                    stretch_file(document, &one, (one.joint, one.to), None, follow, mirror)
+                    stretch_file(
+                        document,
+                        (&one.before.armature, &one.pose),
+                        (one.joint, one.to),
+                        None,
+                        follow,
+                        mirror,
+                    )
                 } else {
                     document.also(|document| {
-                        stretch_file(document, &one, (one.joint, one.to), None, follow, mirror)
+                        stretch_file(
+                            document,
+                            (&one.before.armature, &one.pose),
+                            (one.joint, one.to),
+                            None,
+                            follow,
+                            mirror,
+                        )
                     })
                 };
                 if let Some(armature) = moved {

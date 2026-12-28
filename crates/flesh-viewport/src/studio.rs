@@ -43,6 +43,7 @@ mod muscle_groups;
 mod old_strokes;
 mod pieces;
 mod plates;
+mod reshape;
 mod rows;
 mod sculpt;
 mod select;
@@ -51,6 +52,8 @@ mod solids;
 mod straps;
 mod strings;
 mod surveys;
+#[cfg(test)]
+mod tugging;
 mod webs;
 mod whole_limb;
 
@@ -186,6 +189,8 @@ pub(crate) struct Grab {
     line: Option<drags::Line>,
     /// How much thicker it has been made.
     thicker: f32,
+    /// The body without the limb whose root is in the hand. It keeps to that.
+    skin: Option<Field>,
     /// What grows, if it is not the joint itself that moves.
     bud: Option<Bud>,
     /// The joint at the end of what has grown.
@@ -840,6 +845,10 @@ impl Studio {
         if tool == Tool::Grow {
             grab.bud = Some(self.bud_at(joint));
         }
+        let lead = reshape::attached(&self.armature, joint);
+        if tool == Tool::Stretch && self.armature.is_sprout(lead) {
+            grab.skin = self.skin_without(lead);
+        }
         self.grab = Some(grab);
     }
 
@@ -858,6 +867,7 @@ impl Studio {
             pull: self.pulling,
             line: None,
             thicker: 1.0,
+            skin: None,
             bud: None,
             grown: None,
             moved: false,
@@ -1238,23 +1248,64 @@ impl Studio {
                 grab = held;
             }
             let before = &grab.before;
-            let (lead, to) = match follow {
-                Follow::Limb if grab.to != grab.from => piece_in_hand(&grab),
-                _ => (grab.joint, grab.to),
+            let (lead, mut to) = lead_of(&grab);
+            if let Some(skin) = &grab.skin {
+                let radius = before.armature.joint_at_rest(lead).radius;
+                to = reshape::held_in(skin, radius, grab.from, to);
+            }
+            let others = match (grab.tool, follow) {
+                (Tool::Stretch, Follow::Limb) if grab.to != grab.from => {
+                    reshape::neighbors(&before.armature, lead)
+                }
+                _ => Vec::new(),
             };
             let to = aimed(&grab, lead, to, follow);
             if let Some(document) = &mut self.document {
                 let radius = (grab.thicker != 1.0 && lead == grab.joint).then_some(radius);
-                let stretched =
-                    stretch_file(document, &grab, (lead, to), radius, follow, self.mirror);
-                let Some(armature) = stretched else {
+                let stretched = stretch_file(
+                    document,
+                    (&before.armature, &grab.pose),
+                    (lead, to),
+                    radius,
+                    follow,
+                    self.mirror,
+                );
+                let Some(mut armature) = stretched else {
                     self.grab = Some(grab);
                     return;
                 };
+                let by = to - place_of(&before.armature, &grab.pose, lead);
+                for (joint, share) in &others {
+                    let (joint, share) = (*joint, *share);
+                    let to = place_of(&armature, &grab.pose, joint) + by * share;
+                    let moved = document.also(|document| {
+                        let body = (&armature, &grab.pose);
+                        stretch_file(document, body, (joint, to), None, follow, self.mirror)
+                    });
+                    armature = moved.unwrap_or(armature);
+                }
+                let shapes = reshape::filled([&before.armature, &armature], lead, &others);
+                let mut is_wider = false;
+                for (joint, shape) in &shapes {
+                    let name = before.armature.name(*joint);
+                    let twin = before.armature.twin(name).filter(|_| self.mirror);
+                    for name in twin.as_deref().into_iter().chain([name]) {
+                        let shape = [(name.to_owned(), *shape)];
+                        is_wider |= document.also(|document| document.set_shape(&shape));
+                    }
+                }
+                if is_wider && let Some(built) = document.build().armature {
+                    armature = built;
+                }
                 self.armature = armature;
             } else {
                 self.armature = before.armature.clone();
                 self.armature.move_joint(&grab.pose, lead, to, follow);
+                let by = to - place_of(&before.armature, &grab.pose, lead);
+                for (joint, share) in others {
+                    let to = place_of(&self.armature, &grab.pose, joint) + by * share;
+                    self.armature.move_joint(&grab.pose, joint, to, follow);
+                }
                 self.armature.set_radius(grab.joint, radius);
             }
         }
@@ -2235,11 +2286,21 @@ fn shoot_and_twin<'a>(body: &Armature, mut shoot: Shoot<'a>) -> (Shoot<'a>, Opti
     (shoot, Some(twin))
 }
 
-/// The joint to move and where to, when what is in the hand is part of a locked piece. All
-/// of that goes along, so it keeps its shape.
-fn piece_in_hand(grab: &Grab) -> (JointId, Vec3) {
+/// Where a joint is in a pose.
+fn place_of(body: &Armature, pose: &Pose, joint: JointId) -> Vec3 {
+    let mut joints = body.joints(pose).into_iter();
+    let place = joints.find(|(other, _)| *other == joint);
+    place.map_or_else(|| body.joint_at_rest(joint).position, |(_, at)| at)
+}
+
+/// The joint to move for the one in the hand, and where to. What starts at another joint
+/// brings that along.
+fn lead_of(grab: &Grab) -> (JointId, Vec3) {
     let before = &grab.before.armature;
-    let lead = before.start_of_piece(grab.joint);
+    if grab.to == grab.from {
+        return (grab.joint, grab.to);
+    }
+    let lead = reshape::attached(before, grab.joint);
     let at = before.joints(&grab.pose);
     let place = |joint: JointId| at.iter().find(|(other, _)| *other == joint);
     let start = place(lead).map_or(grab.from, |(_, at)| *at);
@@ -2277,18 +2338,17 @@ fn aimed(grab: &Grab, lead: JointId, to: Vec3, follow: Follow) -> Vec3 {
 /// the pose, and makes it `radius` thick.
 fn stretch_file(
     document: &mut Document,
-    grab: &Grab,
+    (before, pose): (&Armature, &Pose),
     (joint, mut to): (JointId, Vec3),
     radius: Option<f32>,
     follow: Follow,
     mirror: bool,
 ) -> Option<Armature> {
-    let before = &grab.before.armature;
     let name = before.name(joint);
     if mirror && before.is_in_middle(joint) {
-        to = held_in_middle(before, &grab.pose, joint, to);
+        to = held_in_middle(before, pose, joint, to);
     }
-    let mut goal = before.rest_position(&grab.pose, joint, to);
+    let mut goal = before.rest_position(pose, joint, to);
     let mut armature = None;
     // Bent curves change shape along the way, so see where the point lands and
     // correct. At rest the first try is right.
@@ -2297,11 +2357,10 @@ fn stretch_file(
             break;
         }
         let built = document.build().armature?;
-        let mut joints = built.joints(&grab.pose).into_iter();
+        let mut joints = built.joints(pose).into_iter();
         let (_, landed) = joints.find(|(other, _)| *other == joint)?;
         let missed = to - landed;
-        goal += built.rest_position(&grab.pose, joint, to)
-            - built.rest_position(&grab.pose, joint, landed);
+        goal += built.rest_position(pose, joint, to) - built.rest_position(pose, joint, landed);
         armature = Some(built);
         if missed.length() < 3e-4 {
             break;

@@ -547,6 +547,22 @@ impl Armature {
         self.sprout_at(joint.0).is_some()
     }
 
+    /// The ends of the bone that a limb [sprouts](Self::sprout) from.
+    pub fn bone_under(&self, joint: JointId) -> [Option<JointId>; 2] {
+        let Some(sprout) = self.sprout_at(joint.0) else {
+            return [None; 2];
+        };
+        [self.parent_of(joint), sprout.next.map(JointId)]
+    }
+
+    /// Where the bone to a joint starts at rest. For the root, that is where it is.
+    pub fn start_of_bone(&self, joint: JointId) -> Vec3 {
+        match joint.0 {
+            0 => self.root.position,
+            index => self.anchor(index),
+        }
+    }
+
     pub(crate) fn sprout_at(&self, index: usize) -> Option<Sprout> {
         self.limbs[..].get(index.checked_sub(1)?)?.sprout
     }
