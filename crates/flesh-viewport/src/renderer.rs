@@ -45,8 +45,19 @@ impl Gpu {
             ..wgpu::Limits::default()
         };
         let limits = limits.using_resolution(most);
+        // To write the distances of a [`SpaceMap`] as small numbers.
+        let small = adapter.get_texture_format_features(wgpu::TextureFormat::R16Float);
+        let mut features = wgpu::Features::empty();
+        if small
+            .allowed_usages
+            .contains(wgpu::TextureUsages::STORAGE_BINDING)
+        {
+            features =
+                adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        }
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
                 required_limits: limits,
                 ..Default::default()
             }))?;
@@ -785,7 +796,21 @@ fn bind(
         binding,
         resource: buffer.as_entire_binding(),
     });
-    let entries: Vec<_> = entries.collect();
+    let mut entries: Vec<_> = entries.collect();
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("solid"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 11,
+        resource: wgpu::BindingResource::TextureView(map.solid()),
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 12,
+        resource: wgpu::BindingResource::Sampler(&sampler),
+    });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("viewport"),
         layout: &pipeline.get_bind_group_layout(0),
