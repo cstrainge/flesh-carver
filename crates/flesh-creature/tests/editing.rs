@@ -452,6 +452,26 @@ fn plates_load_react_and_change_one_line() {
 }
 
 #[test]
+fn a_plate_that_rides_a_joint_is_saved() {
+    let (mut base, path) = open("riding", &[("base.flesh", PLATED)]);
+    let mut shield = plate(&base, "shield").unwrap();
+    assert_eq!((shield.ride, shield.sink), (None, 0.0));
+    (shield.ride, shield.sink) = (Some(0.5), -0.25);
+    assert!(base.set_plate(&shield));
+    base.release();
+    base.save().unwrap();
+    let again = plate(&Document::open(&path).unwrap(), "shield").unwrap();
+    assert_eq!((again.ride, again.sink), (Some(0.5), -0.25));
+    // Off again, also where the file has a number for it.
+    (shield.ride, shield.sink) = (None, 0.0);
+    assert!(base.set_plate(&shield));
+    base.release();
+    base.save().unwrap();
+    let again = plate(&Document::open(&path).unwrap(), "shield").unwrap();
+    assert_eq!((again.ride, again.sink), (None, 0.0));
+}
+
+#[test]
 fn an_inherited_plate_can_be_pushed_but_not_taken_out() {
     let child = "creature child : base { }\n";
     let base = PLATED.replace("creature child : base { }\n", "");

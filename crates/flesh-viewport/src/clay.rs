@@ -206,7 +206,8 @@ impl ClayBuffer {
                 let need = load.as_ref().map_or([0; 5], Load::need);
                 let [bones, index, rest @ ..] = need;
                 let [cells, tables, pages] = rest.map(|need| need * spare / 2);
-                layer.room = [bones, index, cells, tables, pages];
+                // Each joint that bends adds something to hold the clay on it.
+                layer.room = [2 * bones, index, cells, tables, pages];
                 layer.at = at;
                 at += layer.words();
                 if layer.has_list() {

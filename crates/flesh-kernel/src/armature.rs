@@ -5,7 +5,7 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Miter, Part, Plate, PosedPlate, Shaped,
-    Shift, Side, Strap, Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
+    Side, Strap, Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -2050,10 +2050,6 @@ impl Armature {
             let PlateSeat { near, ends, .. } = seat;
             let near: Vec<&Part> = near.iter().map(|i| &field.parts()[*i]).collect();
             let swing = sway.of(&plate.name);
-            let shift = Shift {
-                rise: shift.rise - seat.sunk,
-                ..shift
-            };
             let shifts = [shift, swing];
             let flesh = seat.alone.as_ref().unwrap_or(&field);
             Some(plate.placed(flesh, &near, *ends, seat.bed, seat.cover, shifts))
@@ -2248,15 +2244,23 @@ impl Armature {
         });
         let heads = heads.collect();
         field.set_heads(heads);
+        let starts = self.limb_starts();
         let eyes = self.eyes.iter().filter_map(|eye| {
             let ends = self.ends_of(&eye.home, eye.along, &field, &frames)?;
-            let alone = self.alone(&field, &owners, &eye.home, ends[0].at, 2.0 * eye.size);
+            let alone = self.alone(
+                &field,
+                &owners,
+                &starts,
+                &eye.home,
+                ends[0].at,
+                2.0 * eye.size,
+            );
             let flesh = alone.as_ref().unwrap_or(&field);
             Some(eye.placed(flesh, ends[0], ends[1], pose))
         });
         let eyes = eyes.collect();
         field.set_eyes(eyes);
-        let seat = |plate| self.seat_plate(plate, &field, &owners, &frames);
+        let seat = |plate| self.seat_plate(plate, &field, &owners, &starts, &frames);
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
         Ok(BodyInPose {
             field,
@@ -2309,6 +2313,7 @@ impl Armature {
         plate: &Plate,
         field: &Field,
         owners: &[usize],
+        starts: &[usize],
         frames: &[(Vec3, Quat)],
     ) -> Option<(PlateSeat, Place)> {
         let JointId(bone) = self.find(&plate.home)?;
@@ -2318,7 +2323,7 @@ impl Armature {
         let mut ends = self.ends_of(&plate.home, plate.along, field, frames)?;
         let [rest, _] = ends;
         let size = plate.outline.iter().map(|p| p.length()).fold(0.0, f32::max);
-        let alone = self.alone(field, owners, &plate.home, rest.at, size);
+        let alone = self.alone(field, owners, starts, &plate.home, rest.at, size);
         let bed = plate.bed(alone.as_ref().unwrap_or(field), rest);
         let reach = plate.rim().iter().map(|p| rest.outside(*p));
         let reach: Vec<Vec3> = reach.collect();
@@ -2361,6 +2366,7 @@ impl Armature {
         let cover = Cover {
             fat: self.fat_between(from, bone),
             limb: 0.5 * (limb[0] + limb[1]),
+            sunk,
         };
         let seat = PlateSeat {
             alone,
@@ -2368,9 +2374,27 @@ impl Armature {
             ends,
             bed,
             cover,
-            sunk,
         };
         Some((seat, place))
+    }
+
+    /// The limb that a bone is a piece of. The points of a limb are called after it. Others
+    /// are not known to be limbs.
+    fn limb_name(&self, bone: usize) -> Option<&str> {
+        let (limb, _) = self.name(JointId(bone)).split_once('.')?;
+        Some(limb)
+    }
+
+    /// The first bone of the limb that each bone is a piece of.
+    fn limb_starts(&self) -> Vec<usize> {
+        // A parent always comes before the joints grown from it.
+        let mut starts: Vec<usize> = Vec::with_capacity(self.limbs.len() + 1);
+        for bone in 0..=self.limbs.len() {
+            let same = |parent: &usize| self.limb_name(*parent) == self.limb_name(bone);
+            let start = self.parent(bone).filter(same).map(|parent| starts[parent]);
+            starts.push(start.unwrap_or(bone));
+        }
+        starts
     }
 
     /// The resting flesh around a place on a bone, without limbs that have nothing to do
@@ -2380,28 +2404,20 @@ impl Armature {
         &self,
         field: &Field,
         owners: &[usize],
+        starts: &[usize],
         home: &str,
         at: Vec3,
         reach: f32,
     ) -> Option<Field> {
-        // The points of a limb are called after it. Others are not known to be limbs.
-        let limb = |bone: usize| {
-            let (limb, _) = self.name(JointId(bone)).split_once('.')?;
-            Some(limb)
-        };
-        let start = |bone: usize| {
-            let line = std::iter::successors(Some(bone), |at| self.parent(*at));
-            line.take_while(|at| limb(*at) == limb(bone)).last()
-        };
-        let before = |bone: usize| start(self.parent(start(bone)?)?);
+        let before = |bone: usize| self.parent(starts[bone]).map(|bone| starts[bone]);
         let JointId(bone) = self.find(home)?;
-        limb(bone)?;
-        let (own, parent) = (start(bone), before(bone));
+        self.limb_name(bone)?;
+        let (own, parent) = (starts[bone], before(bone));
         let belongs = |owner: usize| {
-            let from = before(owner);
-            start(owner) == own
-                || start(owner) == parent
-                || from == own
+            let (start, from) = (starts[owner], before(owner));
+            start == own
+                || Some(start) == parent
+                || from == Some(own)
                 || parent.is_some() && from == parent
         };
         let parts = || owners.iter().zip(field.parts());
@@ -2944,8 +2960,6 @@ struct PlateSeat {
     ends: [Seat; 2],
     bed: Bed,
     cover: Cover,
-    /// How much deeper it is than at rest, in thicknesses. See [`Plate::sink`].
-    sunk: f32,
 }
 
 /// An armature that cannot be turned into flesh.

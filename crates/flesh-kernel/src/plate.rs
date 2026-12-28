@@ -268,12 +268,19 @@ impl Plate {
         let shift = calm.plus(swing, 1.0);
         let r = self.thickness;
         let [deepest, _] = Self::DEPTHS;
-        let depth = cover
-            .fat
-            .plate_depth(self.depth + shift.rise, cover.limb / r, BARE)
-            .max(deepest);
-        let lifted = (depth / BARE).clamp(0.0, 1.0);
-        let shown = if self.stretches { 0.0 } else { lifted };
+        let deep = |depth| {
+            let fat = &cover.fat;
+            fat.plate_depth(depth, cover.limb / r, BARE).max(deepest)
+        };
+        let lifted_at = |depth: f32| (depth / BARE).clamp(0.0, 1.0);
+        // What sinks in a bend still goes by the skin there, as it did before it sank.
+        let lifted = lifted_at(deep(self.depth + shift.rise));
+        let depth = deep(self.depth + shift.rise - cover.sunk);
+        let shown = if self.stretches {
+            0.0
+        } else {
+            lifted_at(depth)
+        };
         let tent = if self.stretches { depth.max(0.0) } else { 0.0 };
         // Where flesh swells or thins in this pose, what lies on it comes along.
         let height = |p: Vec3, place: fn(&Part) -> &TaperedCapsule| {
@@ -576,6 +583,8 @@ fn tilt([a, b, c]: [f32; 3], p: Vec3) -> f32 {
 /// What is between a plate and the skin besides what the artist put there.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Cover {
+    /// How much deeper it is than at rest, in thicknesses. See [`Plate::sink`].
+    pub sunk: f32,
     pub fat: Fat,
     /// How thick the limb is, without the fat.
     pub limb: f32,
