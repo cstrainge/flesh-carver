@@ -127,7 +127,7 @@ impl Studio {
         WOUND * self.brush
     }
 
-    fn sculpt_with(&mut self, blank: Scar, camera: &OrbitCamera, ray: Vec3) -> bool {
+    pub(super) fn sculpt_with(&mut self, blank: Scar, camera: &OrbitCamera, ray: Vec3) -> bool {
         let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
             return false;
         };
@@ -140,7 +140,10 @@ impl Studio {
         }
         let twin = plate.as_deref().filter(|_| self.mirror);
         let twin = twin.and_then(|plate| self.armature.twin(plate));
-        if plate.is_some() {
+        let mask = blank.mask().cloned();
+        if mask.is_some() {
+            self.prepare_mask([&plate, &twin]);
+        } else if plate.is_some() {
             for name in [&plate, &twin].into_iter().flatten() {
                 if !self.shells.iter().any(|clay| clay.plate() == Some(name))
                     && let Some(plate) = self.flesh.plate(name)
@@ -151,7 +154,9 @@ impl Studio {
         } else {
             let rest = self.armature.compile().expect("the armature is valid");
             if !self.clay.fits(&rest) || self.clay.is_bare() {
-                self.shape_clay(&None, &None, |clay, strokes| clay.follow(&rest, strokes));
+                self.shape_clay(None, &None, &None, |clay, strokes| {
+                    clay.follow(&rest, strokes);
+                });
             }
         }
         let Some(q) = self.on_mold(plate.as_deref(), hit) else {
@@ -161,7 +166,7 @@ impl Studio {
         let [_, _, facing] = camera.axes();
         self.strokes.push(Vec::new());
         self.strands.push(Vec::new());
-        self.shape_clay(&plate, &twin, |clay, _| clay.begin());
+        self.shape_clay(mask.as_ref(), &plate, &twin, |clay, _| clay.begin());
         self.sculpting = Some(Sculpting {
             plate,
             twin,
@@ -206,7 +211,8 @@ impl Studio {
         let touch = sculpting.touch;
         let plate = sculpting.plate.clone();
         // The clay of this stroke would lift the brush, and that would lift the clay.
-        self.flesh.look_back(true);
+        let is_clay = sculpting.blank.mask().is_none();
+        self.flesh.look_back(is_clay);
         let hit = self.flesh.raycast(origin, ray);
         let is_there = |hit: &Vec3| match &plate {
             None => !self.flesh.is_hard_at(*hit),
@@ -236,12 +242,13 @@ impl Studio {
         let Some(sculpting) = self.sculpting.take() else {
             return;
         };
+        let mask = sculpting.blank.mask();
         let mut stroke = self.strokes.pop().unwrap_or_default();
         self.strands.pop();
         stroke.retain(Scar::is_visible);
         if stroke.is_empty() {
-            self.shape_clay(&sculpting.plate, &sculpting.twin, |clay, _| {
-                clay.take_back()
+            self.shape_clay(mask, &sculpting.plate, &sculpting.twin, |clay, _| {
+                clay.take_back();
             });
             return;
         }
@@ -251,7 +258,7 @@ impl Studio {
         // Along the middle only one of the two counts.
         let twins = if sculpting.is_mirrored { count } else { 0 };
         let is_as_shown = stroke.len() == count + twins;
-        self.shape_clay(&sculpting.plate, &sculpting.twin, |clay, _| {
+        self.shape_clay(mask, &sculpting.plate, &sculpting.twin, |clay, _| {
             // It may not have come out on the other side.
             if !clay.is_under(&stroke) {
                 clay.take_back();
@@ -311,11 +318,14 @@ impl Studio {
     }
 
     fn sculpt_point(&mut self, p: Vec3) {
-        let Some(plate) = self.sculpting.as_ref().map(|sculpting| &sculpting.plate) else {
+        let Some(sculpting) = &self.sculpting else {
             return;
         };
+        let plate = &sculpting.plate;
         if let Some(q) = self.on_mold(plate.as_deref(), p) {
-            let anchors = self.clay_on(plate.as_deref()).bind(q);
+            let anchors = self
+                .ground(sculpting.blank.mask(), plate.as_deref())
+                .bind(q);
             if let Some(scar) = self.strokes.last_mut().and_then(|stroke| stroke.last_mut()) {
                 scar.extend(anchors);
             }
@@ -344,7 +354,7 @@ impl Studio {
         let twin = twin.filter(|twin| twin.points().len() == count);
         sculpting.is_mirrored &= twin.is_some();
         let on = [sculpting.plate.clone(), sculpting.twin.clone()];
-        self.shape_clay(&on[0], &on[1], |clay, _| {
+        self.shape_clay(scar.mask(), &on[0], &on[1], |clay, _| {
             clay.sculpt(&scar, new.clone());
             if let Some(twin) = &twin {
                 clay.sculpt(twin, new.clone());
@@ -363,7 +373,7 @@ impl Studio {
             Some(plate) => plate.map_or(way, |plate| plate.turn.inverse() * way),
         };
         let mut scar = sculpting.blank.clone();
-        let clay = self.clay_on(on[0].as_deref());
+        let clay = self.ground(None, on[0].as_deref());
         scar.extend(clay.bind(q));
         scar.extend(clay.bind(q + way));
         let (Some(sculpting), Some(stroke)) = (&mut self.sculpting, self.strokes.last_mut()) else {
@@ -373,7 +383,7 @@ impl Studio {
         let twin = scar.twin(&self.armature).filter(|_| self.mirror);
         sculpting.is_mirrored = twin.is_some();
         let both: Vec<_> = [Some(scar), twin].into_iter().flatten().collect();
-        self.shape_clay(&on[0], &on[1], |clay, _| clay.redo(&both));
+        self.shape_clay(None, &on[0], &on[1], |clay, _| clay.redo(&both));
     }
 
     /// The plate that shows at a point of the surface.
@@ -381,8 +391,13 @@ impl Studio {
         self.flesh.plate_at(p).map(|plate| plate.name.clone())
     }
 
-    /// The clay of a plate, or that on the skin.
-    fn clay_on(&self, plate: Option<&str>) -> &Clay {
+    /// The clay of a plate, or that on the skin, or the paint of a mask there.
+    fn ground(&self, mask: Option<&Arc<str>>, plate: Option<&str>) -> &Clay {
+        if mask.is_some()
+            && let Some(clay) = self.shown_mask().and_then(|mask| mask.clay(plate))
+        {
+            return clay;
+        }
         let on_it = |clay: &&Arc<Clay>| clay.plate().map(|name| &**name) == plate;
         let shell = self.shells.iter().find(on_it);
         shell.unwrap_or(&self.clay)
@@ -399,12 +414,26 @@ impl Studio {
     }
 
     /// Changes the clay on a plate and on the one on the other side, or that on the skin.
+    /// With a mask it is the paint there.
     fn shape_clay(
         &mut self,
+        mask: Option<&Arc<str>>,
         plate: &Option<Arc<str>>,
         twin: &Option<Arc<str>>,
         work: impl Fn(&mut Clay, &[Vec<Scar>]),
     ) {
+        if mask.is_some() {
+            if let Some(mask) = &mut self.masks.shown {
+                let twin = twin.as_ref().filter(|twin| Some(*twin) != plate.as_ref());
+                let places = [Some(plate.as_deref()), twin.map(|twin| Some(&**twin))];
+                for place in places.into_iter().flatten() {
+                    if let Some(clay) = mask.clay_mut(place) {
+                        work(clay, &self.strokes);
+                    }
+                }
+            }
+            return;
+        }
         // Nobody else may hold it, or all of it would be copied.
         if plate.is_none() {
             self.flesh.set_clay(None);
@@ -427,9 +456,12 @@ impl Studio {
         if self.sculpting.is_none() {
             if !self.clay.holds(&self.strokes) {
                 let rest = self.armature.compile().expect("the armature is valid");
-                self.shape_clay(&None, &None, |clay, strokes| clay.follow(&rest, strokes));
+                self.shape_clay(None, &None, &None, |clay, strokes| {
+                    clay.follow(&rest, strokes);
+                });
             }
             self.follow_plates();
+            self.follow_mask();
         }
         self.flesh.set_clay(Some(self.clay.clone()));
         self.flesh.set_shells(&self.shells);
@@ -442,7 +474,7 @@ impl Studio {
                 .strokes
                 .iter()
                 .flatten()
-                .filter(|scar| scar.brush().is_some())
+                .filter(|scar| scar.brush().is_some() && scar.mask().is_none())
                 .filter_map(|scar| scar.points().first()?.first());
             if !anchors.any(|anchor| anchor.bone == plate.name) {
                 return None;

@@ -552,7 +552,11 @@ const CLAY_LOW = 8u;
 const CLAY_STRETCH = 11u;
 const CLAY_SIZE = 12u;
 const CLAY_OTHERS = 15u;
-const CLAY_HEAD = 16u;
+// In the head of the clay on the skin only: where the mask that shows starts, or 0, and its
+// color.
+const CLAY_MASK = 16u;
+const CLAY_PAINT = 17u;
+const CLAY_HEAD = 20u;
 // The words of one bone, of one cell and of one page.
 const BONE_WORDS = 32u;
 const CELL_WORDS = 66u;
@@ -722,7 +726,7 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     var owner = 0u;
     var nearest = 1e6;
     for (var i = 0u; i < clay_data[clay_at + CLAY_BONES]; i++) {
-        let word = CLAY_HEAD + i * BONE_WORDS;
+        let word = clay_at + CLAY_HEAD + i * BONE_WORDS;
         let bone = clay_bone(word);
         let from_axis = clay_away(bone, p);
         let away = from_axis.y - clay_radius(bone, from_axis.x);
@@ -737,12 +741,12 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
         return vec4f(0.0);
     }
     var q = clay_carry(clay_bone(owner), clay_bone(owner + 16u), p);
-    let first = clay_data[owner + 31u];
+    let first = clay_at + clay_data[owner + 31u];
     let count = clay_data[owner + 15u];
     for (var step = 0; step < CLAY_TRIES; step++) {
         var back = vec4f(0.0);
         for (var i = 0u; i < count; i++) {
-            let word = CLAY_HEAD + clay_data[first + i] * BONE_WORDS;
+            let word = clay_at + CLAY_HEAD + clay_data[first + i] * BONE_WORDS;
             let now = clay_bone(word);
             let mold = clay_bone(word + 16u);
             let from_axis = clay_away(mold, q);
@@ -867,6 +871,44 @@ fn clay_coat_plate(index: u32, q: vec3f, bare: f32) -> Coated {
     clay_middle = middle;
     clay_spread = spread;
     return coated;
+}
+
+// How much of the mask that shows there is at a point of the surface, from 0 to 1: on a plate,
+// or on the skin for NO_PLATE. The same as `PosedMask::at` in the kernel.
+fn painted(p: vec3f, plate: u32) -> f32 {
+    let mask = clay_data[CLAY_MASK];
+    if mask == 0u {
+        return 0.0;
+    }
+    clay_at = mask;
+    var q = p;
+    if plate != NO_PLATE {
+        let list = clay_data[mask + CLAY_STATE] >> 2u;
+        clay_at = select(0u, clay_data[list + plate], list != 0u);
+        q = in_plate(plate, p);
+    } else if (clay_data[mask + CLAY_STATE] & 3u) == 0u {
+        clay_at = 0u;
+    } else {
+        let place = clay_to_mold(p, 0.0);
+        q = place.xyz;
+        clay_at = select(0u, clay_at, place.w > 0.0);
+    }
+    if clay_at == 0u {
+        return 0.0;
+    }
+    for (var step = 0; step < 4; step++) {
+        let at = clay_bricks(q);
+        let cell = clay_cell(at);
+        if cell == 0u {
+            break;
+        }
+        let base = clay_page(clay_data[cell], fract(at) * 8.0);
+        let slope = base.yzw / clay_number(clay_at + CLAY_VOXEL);
+        q -= slope * (base.x / max(dot(slope, slope), 0.25));
+    }
+    let paint = clamp(clay_coarse(q) + clay_fine(q), 0.0, 1.0);
+    clay_at = 0u;
+    return paint;
 }
 
 fn clay_measured() {

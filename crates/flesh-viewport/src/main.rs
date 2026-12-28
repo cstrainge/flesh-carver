@@ -30,6 +30,7 @@ exist yet starts out as a bare torso.
   --zoom FACTOR    2 is twice as close
   --bend DEGREES   Close the demo arm's elbow, or open it if negative
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
+  --mask NAME      Show one of its masks. Only for an image
   --no-bones       Hide the armature lines
 
 Nothing is saved until you press Save. The shape goes in the .flesh file, the scars
@@ -44,6 +45,7 @@ struct Options {
     view: View,
     bend: f32,
     fat: Option<f32>,
+    mask: Option<String>,
     show_bones: bool,
 }
 
@@ -67,6 +69,7 @@ impl Options {
             view: View::default(),
             bend: 0.0,
             fat: None,
+            mask: None,
             show_bones: true,
         };
         while let Some(flag) = args.next() {
@@ -100,6 +103,7 @@ impl Options {
                 }
                 "--bend" => options.bend = number(value()?)?.to_radians(),
                 "--fat" => options.fat = Some(number(value()?)?),
+                "--mask" => options.mask = Some(value()?),
                 "--no-bones" => options.show_bones = false,
                 "--set" => {
                     let text = value()?;
@@ -171,6 +175,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
                 creature.studio.armature(),
                 &creature.studio.resting_flesh(),
                 creature.studio.strokes(),
+                creature.studio.masks(),
                 path
             )?
         );
@@ -185,6 +190,13 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
     };
     if let Some(fat) = options.fat {
         creature.studio.set_fat(fat);
+    }
+    if let Some(name) = &options.mask {
+        let mut masks = creature.studio.masks().iter();
+        let mask = masks.position(|mask| *mask.name == **name);
+        let mask = mask.ok_or_else(|| format!("there is no mask {name:?}"))?;
+        creature.studio.pick_mask(mask);
+        creature.studio.show_masks(true);
     }
     let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
     let frame = Frame {

@@ -44,7 +44,7 @@ pub mod pieces;
 mod value;
 
 pub use body::{Body, Handle};
-pub use carving::Carving;
+pub use carving::{Carving, MaskLabel};
 pub use document::{
     Called, Clay, Document, Draft, Fan, FanNames, FanSide, FanSkin, LimbCopy, New, Ray, Renumbered,
     SaveError, Shape, Shoot, Slide, Twin, lone,

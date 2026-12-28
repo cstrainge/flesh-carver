@@ -1,6 +1,6 @@
 use std::{cell::Cell, path::Path, sync::Arc};
 
-use flesh_creature::{Called, Carving, Document, Draft, LoadError, SaveError, Shoot};
+use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Pose, Quat,
     Scar, ScarRelief, Side, Strand, Sway, Vec2, Vec3, mirrored,
@@ -24,6 +24,7 @@ mod joint_gizmo;
 mod joints;
 mod limbs;
 mod limits;
+mod masks;
 mod mirror;
 mod mouths;
 mod muscle_groups;
@@ -45,6 +46,8 @@ use joint_gizmo::JointGrab;
 use limbs::LimbGrab;
 use limits::TurnGrab;
 pub use limits::{Kind, Room, TurnDial, TurnGrip};
+pub use masks::MaskBrush;
+use masks::Masks;
 use mirror::{held_in_middle, stretch_twin};
 pub use mouths::Feature;
 use mouths::JawGrab;
@@ -81,6 +84,8 @@ enum Change {
     Pose(Pose),
     /// A scar was wiped off.
     Scars(Vec<Vec<Scar>>),
+    /// A mask was added, renamed, cleared or taken off.
+    Masks(Vec<MaskLabel>, Vec<Vec<Scar>>),
 }
 
 impl Change {
@@ -189,6 +194,7 @@ pub struct Studio {
     /// The clay on each plate that was sculpted.
     shells: Vec<Arc<Clay>>,
     brushes: Brushes,
+    masks: Masks,
     sculpting: Option<Sculpting>,
     /// How big the creature was when it came, for the width of brushes.
     size: f32,
@@ -295,6 +301,7 @@ impl Studio {
             clay: Arc::new(Clay::new(flesh.clone())),
             shells: Vec::new(),
             brushes: Brushes::default(),
+            masks: Masks::default(),
             sculpting: None,
             size: flesh.bounding_sphere().1,
             flexing: None,
@@ -370,6 +377,7 @@ impl Studio {
         }
         studio.strokes = carving.strokes.clone();
         studio.opened = studio.strokes.len();
+        studio.masks.labels = carving.masks.clone();
         studio.mirror = carving.mirror;
         studio.document = Some(document);
         studio.repose();
@@ -478,6 +486,7 @@ impl Studio {
             turns: turns.filter(|(_, turn)| *turn != Quat::IDENTITY).collect(),
             glides: glides.filter(|(_, by)| *by != Vec2::ZERO).collect(),
             openings: openings.collect(),
+            masks: self.masks.labels.clone(),
             strokes: self.strokes.clone(),
         }
     }
@@ -1480,6 +1489,7 @@ impl Studio {
         } else if strokes > self.opened
             && let Some(stroke) = self.strokes.pop()
         {
+            self.pick_mask_of(&stroke);
             self.undone.push(Edit::Stroke(stroke));
             self.repose();
         }
@@ -1489,6 +1499,7 @@ impl Studio {
     pub fn redo(&mut self) {
         match self.undone.pop() {
             Some(Edit::Stroke(stroke)) => {
+                self.pick_mask_of(&stroke);
                 self.strokes.push(stroke);
                 self.repose();
             }
@@ -1527,6 +1538,10 @@ impl Studio {
             }
             Change::Pose(pose) => Change::Pose(std::mem::replace(&mut self.pose, pose)),
             Change::Scars(strokes) => Change::Scars(std::mem::replace(&mut self.strokes, strokes)),
+            Change::Masks(labels, strokes) => Change::Masks(
+                self.swap_labels(labels),
+                std::mem::replace(&mut self.strokes, strokes),
+            ),
         };
         self.repose();
         replaced

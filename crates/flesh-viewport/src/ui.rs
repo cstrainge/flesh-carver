@@ -9,10 +9,11 @@ use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Id,
     Layout, Margin, Order, Pos2, RichText, Sense, Slider, Stroke, Ui, Vec2, pos2, vec2,
 };
-use flesh_creature::Clay;
+use flesh_creature::{Clay, MaskLabel};
 use flesh_kernel::{Brush, Pupil};
 use flesh_viewport::{
-    Brushes, Dial, FanKind, Feature, Grip, Icon, Kind, MuscleKind, Room, Studio, Tool,
+    Brushes, Dial, FanKind, Feature, Grip, Icon, Kind, MASK_COLORS, MaskBrush, MuscleKind, Room,
+    Studio, Tool,
 };
 
 use crate::{
@@ -141,6 +142,9 @@ pub struct Desk<'a> {
     /// The pupil of the eye that was in hand last.
     pub pupil: Option<Pupil>,
     pub brushes: Brushes,
+    pub masks: &'a [MaskLabel],
+    pub picked_mask: Option<usize>,
+    pub mask_brush: MaskBrush,
     /// The brush on the skin: where, and how wide it is.
     pub ring: Option<([f32; 2], f32)>,
     /// What the dials are for.
@@ -251,6 +255,13 @@ pub enum Action {
     LimbFollows(bool),
     Brush(f32),
     Sculpt(Brushes),
+    AddMask,
+    PickMask(usize),
+    RenameMask(usize, String),
+    ExportMask(usize, bool),
+    ClearMask(usize),
+    RemoveMask(usize),
+    MaskBrush(MaskBrush),
     DrawRibs(bool),
     StretchSkin(bool),
     Fan(FanKind),
@@ -1185,7 +1196,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     Brush::Folds => ("Folds", "Wrinkles the skin, most of all at the joints."),
                     Brush::Edge => ("Edge", "Sharpens a rim into a blade. Alt cuts it flat."),
                     // It is a tool of its own.
-                    Brush::Scar => continue,
+                    Brush::Scar | Brush::Paint => continue,
                 };
                 let choice = ui.selectable_label(brushes.picked == brush, label);
                 if choice.on_hover_text(more).clicked() {
@@ -1215,6 +1226,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 actions.push(Action::Sculpt(brushes));
             }
         }
+        Tool::Mask => mask_settings(ui, desk, actions),
         Tool::Cut => {
             ui.label(RichText::new("Undo brings it back.").color(DIM));
         }
@@ -1224,6 +1236,93 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 ui.label(RichText::new(hint).color(DIM));
             }
         }
+    }
+}
+
+/// The masks to choose from, the brush, and what can be done with the mask in hand.
+fn mask_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    for (i, mask) in desk.masks.iter().enumerate() {
+        let [r, g, b] = MASK_COLORS[i % MASK_COLORS.len()];
+        let is_picked = desk.picked_mask == Some(i);
+        // Its color, as on the creature.
+        let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+        ui.painter()
+            .circle_filled(rect.center(), 6.0, Color32::from_rgb(r, g, b));
+        if is_picked {
+            mask_name(ui, i, &mask.name, actions);
+        } else if ui.selectable_label(false, &*mask.name).clicked() {
+            actions.push(Action::PickMask(i));
+        }
+    }
+    let more = "Make another mask. Each one becomes a texture of its own.";
+    if ui.button("+ New mask").on_hover_text(more).clicked() {
+        actions.push(Action::AddMask);
+    }
+    ui.separator();
+    let mut brush = desk.mask_brush;
+    ui.label("Size");
+    let [narrow, wide] = Brushes::WIDTHS;
+    let slider = Slider::new(&mut brush.width, narrow..=wide)
+        .logarithmic(true)
+        .show_value(false);
+    ui.add(slider).on_hover_text("[ and ]");
+    ui.label("Strength");
+    let slider = Slider::new(&mut brush.strength, 0.05..=1.0).show_value(false);
+    ui.add(slider)
+        .on_hover_text("How much one stroke leaves. Go over it again for more.");
+    if brush != desk.mask_brush {
+        actions.push(Action::MaskBrush(brush));
+    }
+    let Some((picked, mask)) = desk
+        .picked_mask
+        .and_then(|picked| Some((picked, desk.masks.get(picked)?)))
+    else {
+        return;
+    };
+    ui.separator();
+    let mut exports = mask.exports;
+    if ui
+        .checkbox(&mut exports, "Export")
+        .on_hover_text("Whether this mask comes out as a texture")
+        .changed()
+    {
+        actions.push(Action::ExportMask(picked, exports));
+    }
+    if ui
+        .button("Clear")
+        .on_hover_text("Take all paint off this mask")
+        .clicked()
+    {
+        actions.push(Action::ClearMask(picked));
+    }
+    if ui
+        .button("Delete mask")
+        .on_hover_text("Undo brings it back")
+        .clicked()
+    {
+        actions.push(Action::RemoveMask(picked));
+    }
+}
+
+/// The name of the mask in hand, to type another one.
+fn mask_name(ui: &mut Ui, mask: usize, name: &str, actions: &mut Vec<Action>) {
+    let id = Id::unique("mask name").with((mask, name));
+    let kept = ui.data(|data| data.get_temp::<String>(id));
+    let mut text = kept.unwrap_or_else(|| name.to_owned());
+    let field = egui::TextEdit::singleline(&mut text)
+        .id(id)
+        .desired_width(120.0);
+    let field = ui
+        .add(field)
+        .on_hover_text("Click to rename. It is also the name of the texture.");
+    let is_dropped = ui.input(|input| input.key_pressed(egui::Key::Escape));
+    if field.lost_focus() {
+        ui.data_mut(|data| data.remove::<String>(id));
+        if !is_dropped && text != name {
+            actions.push(Action::RenameMask(mask, text));
+        }
+    } else if field.changed() {
+        ui.data_mut(|data| data.insert_temp(id, text));
     }
 }
 

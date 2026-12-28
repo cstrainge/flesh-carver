@@ -8,7 +8,8 @@ use std::{
     path::Path,
 };
 
-use flesh_kernel::{Armature, Field, Scar};
+use flesh_creature::MaskLabel;
+use flesh_kernel::{Armature, Field, Mask, Scar};
 use flesh_mesh::{Model, Texture, bake, write_fbx, write_obj};
 use rayon::prelude::*;
 
@@ -22,6 +23,7 @@ pub fn export(
     armature: &Armature,
     flesh: &Field,
     scars: &[Vec<Scar>],
+    masks: &[MaskLabel],
     path: &Path,
 ) -> Result<String, Box<dyn Error>> {
     let model = Model::new(name, armature, flesh)?;
@@ -39,7 +41,15 @@ pub fn export(
         Some("fbx") => {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             let folder = format!("{stem}_textures");
-            let textures = bake(&model, scars.iter().flatten(), SIDE);
+            let masks = masks.iter().filter(|mask| mask.exports);
+            let masks: Vec<_> = masks
+                .map(|label| {
+                    let mut mask = Mask::new(label.name.clone(), flesh);
+                    mask.follow(flesh, scars);
+                    mask
+                })
+                .collect();
+            let textures = bake(&model, scars.iter().flatten(), &masks, SIDE);
             let there = path.with_file_name(&folder);
             fs::create_dir_all(&there)?;
             let saved = textures.par_iter().map(|texture| save(texture, &there));

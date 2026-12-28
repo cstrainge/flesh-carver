@@ -12,8 +12,8 @@ use egui::CursorIcon;
 use flesh_creature::{Clay, SaveError};
 use flesh_kernel::{Follow, Form, Meeting, Vec3};
 use flesh_viewport::{
-    Dial, Feature, Frame, Grip, HungString, Markers, MuscleKind, OrbitCamera, Part, Room, Strung,
-    Studio, Tied, Tool, TurnGrip,
+    Dial, Feature, Frame, Grip, HungString, Markers, MaskBrush, MuscleKind, OrbitCamera, Part,
+    Room, Strung, Studio, Tied, Tool, TurnGrip,
 };
 use winit::{
     application::ApplicationHandler,
@@ -609,13 +609,18 @@ impl App {
         let marks = marks.iter().map(|mark| mark.iter().map(pixels).collect());
         let corner = |at: PhysicalPosition<f64>| [at.x as f32, at.y as f32];
         // How wide the brush is on the skin under the pointer.
-        let ring = (is_working && self.tool == Tool::Sculpt && !self.is_over_panel())
+        let width = match self.tool {
+            Tool::Mask => self.studio.mask_width(),
+            _ => self.studio.sculpt_width(),
+        };
+        let has_ring = matches!(self.tool, Tool::Sculpt | Tool::Mask);
+        let ring = (is_working && has_ring && !self.is_over_panel())
             .then(|| {
                 let [x, y] = Self::place(screen, self.cursor);
                 let ray = self.camera.ray(x, y);
                 let hit = self.studio.flesh().raycast(self.camera.eye(), ray)?;
                 let [right, _, _] = self.camera.axes();
-                let edge = pixels(&(hit + right * self.studio.sculpt_width()));
+                let edge = pixels(&(hit + right * width));
                 let middle = pixels(&hit);
                 Some((middle, (edge[0] - middle[0]).hypot(edge[1] - middle[1])))
             })
@@ -707,6 +712,9 @@ impl App {
             feature: self.studio.feature(),
             pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
             brushes: self.studio.brushes(),
+            masks: self.studio.masks(),
+            picked_mask: self.studio.picked_mask(),
+            mask_brush: self.studio.mask_brush(),
             tunes: self.tunes(),
             dials: match self.tunes() {
                 Tunes::Row => self.studio.row_dials(),
@@ -837,6 +845,17 @@ impl App {
             Action::LimbFollows(follows) => self.limb_follows = follows,
             Action::Brush(width) => self.studio.set_brush(width),
             Action::Sculpt(brushes) => self.studio.set_brushes(brushes),
+            Action::MaskBrush(brush) => self.studio.set_mask_brush(brush),
+            Action::AddMask => self.studio.add_mask(),
+            Action::PickMask(mask) => self.studio.pick_mask(mask),
+            Action::RenameMask(mask, name) => {
+                if !self.studio.rename_mask(mask, &name) {
+                    self.say("A mask needs a name with at least one letter or number.");
+                }
+            }
+            Action::ExportMask(mask, exports) => self.studio.export_mask(mask, exports),
+            Action::ClearMask(mask) => self.studio.clear_mask(mask),
+            Action::RemoveMask(mask) => self.studio.remove_mask(mask),
             Action::ShapeSpot(only) => self.studio.shape_spot(only),
             Action::FattenSpot(only) => self.studio.fatten_spot(only),
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
@@ -895,6 +914,7 @@ impl App {
     fn pick(&mut self, tool: Tool) {
         self.studio.pull_row(false);
         self.tool = tool;
+        self.studio.show_masks(tool == Tool::Mask);
         self.message = None;
         self.stop_playing();
         self.studio.rest_beats();
@@ -1120,9 +1140,10 @@ impl App {
         let (name, armature) = (self.name().to_owned(), self.studio.armature().clone());
         let flesh = self.studio.resting_flesh();
         let scars = self.studio.strokes().to_vec();
+        let masks = self.studio.masks().to_vec();
         let events = self.dialogs.clone();
         std::thread::spawn(move || {
-            let told = crate::export::export(&name, &armature, &flesh, &scars, &path);
+            let told = crate::export::export(&name, &armature, &flesh, &scars, &masks, &path);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
             // It fails if the window is gone, and then nobody needs the answer.
             let _ = events.send_event(Picked::Exported(told));
@@ -1166,6 +1187,7 @@ impl App {
             | Tool::Scar
             | Tool::Cut
             | Tool::Sculpt
+            | Tool::Mask
             | Tool::Fuse => None,
         }
     }
@@ -1354,6 +1376,7 @@ impl App {
             | Tool::Fat
             | Tool::Scar
             | Tool::Sculpt
+            | Tool::Mask
             | Tool::Plate
             | Tool::Fuse => None,
             // New limbs come out of the flesh itself, and muscles go on it.
@@ -1609,9 +1632,13 @@ impl App {
                 Tool::Fan if self.studio.is_on_fan(self.camera.eye(), ray) => CursorIcon::Move,
                 Tool::Grow | Tool::Fan => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
-                Tool::Select | Tool::Plate | Tool::Scar | Tool::Sculpt | Tool::Cut | Tool::Fuse => {
-                    CursorIcon::Crosshair
-                }
+                Tool::Select
+                | Tool::Plate
+                | Tool::Scar
+                | Tool::Sculpt
+                | Tool::Mask
+                | Tool::Cut
+                | Tool::Fuse => CursorIcon::Crosshair,
             };
         }
     }
@@ -1912,6 +1939,15 @@ impl App {
                 // The flesh is there, so what is in the way is bone.
                 self.studio.flesh().raycast(eye, ray)?;
                 self.say("Plates are too hard to fold, and eyes and teeth take no clay.");
+                Some(Drag::Done)
+            }
+            Tool::Mask => {
+                let wipes = self.modifiers.alt_key();
+                if self.studio.mask_press(&self.camera, ray, wipes) {
+                    return Some(Drag::Sculpt);
+                }
+                self.studio.flesh().raycast(eye, ray)?;
+                self.say("Eyes and teeth take no paint.");
                 Some(Drag::Done)
             }
             Tool::Fuse => {
@@ -2470,7 +2506,8 @@ impl App {
                     // Beside the creature these turn and slide the view as ever.
                     MouseButton::Left
                         if (self.tool == Tool::Sculpt
-                            || self.tool == Tool::Scar && self.modifiers.alt_key())
+                            || matches!(self.tool, Tool::Scar | Tool::Mask)
+                                && self.modifiers.alt_key())
                             && self.is_on_skin() =>
                     {
                         self.press().unwrap_or(Drag::Orbit)
@@ -2683,6 +2720,12 @@ impl App {
             let mut brushes = self.studio.brushes();
             brushes.set_width(brushes.width() * factor);
             self.studio.set_brushes(brushes);
+        } else if self.tool == Tool::Mask {
+            let brush = self.studio.mask_brush();
+            self.studio.set_mask_brush(MaskBrush {
+                width: brush.width * factor,
+                ..brush
+            });
         } else if let Some(handle) = self.selected().filter(|_| self.sets_thickness()) {
             let thickness = self.studio.thickness(handle) * factor;
             self.studio.set_thickness(handle, thickness);
@@ -2820,8 +2863,10 @@ impl ApplicationHandler<Picked> for App {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        // The panels have no text to type in, so every key is for the table.
-        if !matches!(event, WindowEvent::KeyboardInput { .. })
+        // While a name is being typed, keys are for that. All others are for the table.
+        let is_key = matches!(event, WindowEvent::KeyboardInput { .. });
+        let is_typing = self.context.egui_wants_keyboard_input();
+        if (!is_key || is_typing)
             && let Some(screen) = &mut self.screen
         {
             screen.tell_panels(&event);
@@ -2829,6 +2874,7 @@ impl ApplicationHandler<Picked> for App {
         match event {
             WindowEvent::CloseRequested => self.put_away(Next::Quit),
             WindowEvent::RedrawRequested => return self.draw(events),
+            WindowEvent::KeyboardInput { .. } if is_typing => {}
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state.is_pressed() {
                     #[cfg(target_os = "macos")]

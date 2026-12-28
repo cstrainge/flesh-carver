@@ -18,11 +18,12 @@ pub use camera::OrbitCamera;
 pub use clay::ClayBuffer;
 pub use demo::clawed_arm;
 pub use renderer::{
-    FIELD_SHADER, Frame, Gpu, PlateBuffers, Renderer, ScarBuffers, Segment, head_buffer, web_buffer,
+    FIELD_SHADER, Frame, Gpu, MASK_COLORS, PlateBuffers, Renderer, ScarBuffers, Segment,
+    head_buffer, web_buffer,
 };
 pub use snapshot::snapshot;
 pub use studio::{
     Brushes, CornerDot, FanKind, Feature, Gizmo, Grip, Handle, HungBeat, HungString, Kind, Knot,
-    MuscleKind, Part, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
+    MaskBrush, MuscleKind, Part, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tool};

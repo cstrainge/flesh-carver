@@ -240,7 +240,9 @@ impl Studio {
     fn twins_of(&self, stroke: &[Scar]) -> Vec<Scar> {
         let twins = stroke.iter().filter_map(|scar| {
             let twin = scar.twin(&self.armature)?;
-            (!lies_on(&self.flesh, scar, &twin)).then_some(twin)
+            // Paint on top of the same paint changes nothing.
+            let is_needed = scar.mask().is_some() || !lies_on(&self.flesh, scar, &twin);
+            is_needed.then_some(twin)
         });
         twins.collect()
     }

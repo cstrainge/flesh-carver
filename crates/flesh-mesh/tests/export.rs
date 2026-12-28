@@ -1,8 +1,8 @@
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Eye, Form, Head, HeadMap, Hook, Joint, JointId, Mouth, Plate,
-    Scar, Turning, Vec3, Web,
+    Armature, Bone, Brush, Clay, Eye, Form, Head, HeadMap, Hook, Joint, JointId, Mask, Mouth,
+    Plate, Scar, Turning, Vec3, Web,
 };
 use flesh_mesh::{Density, Model, Surface, Texture, bake, write_fbx, write_obj};
 
@@ -438,8 +438,8 @@ fn textures_show_what_is_in_the_skin() {
         let p = Vec3::new(0.0, 0.15 + 0.02 * i as f32, 0.3);
         scar.push(&field, Surface::skin(&field).settle(p));
     }
-    let bare = bake(&model, [], SIDE);
-    let cut = bake(&model, [&scar], SIDE);
+    let bare = bake(&model, [], &[], SIDE);
+    let cut = bake(&model, [&scar], &[], SIDE);
     let find = |all: &[Texture], shows: &str| -> Vec<u8> {
         let texture = all.iter().find(|texture| texture.shows == shows).unwrap();
         assert_eq!(texture.pixels.len(), SIDE * SIDE * texture.channels);
@@ -457,6 +457,57 @@ fn textures_show_what_is_in_the_skin() {
     let (before, after) = (steep(&bare), steep(&cut));
     assert!(before < SIDE * SIDE / 50, "{before}");
     assert!(after > before + 20, "{before} to {after}");
+}
+
+/// Every mask is a gray texture of its own, painted where the paint is and black elsewhere.
+#[test]
+fn masks_become_textures() {
+    const SIDE: usize = 1024;
+    let armature = creature();
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    let mut stroke = Scar::painting("mist".into(), 0.12, 1.0);
+    for i in 0..12 {
+        let p = Vec3::new(0.0, 0.15 + 0.02 * i as f32, 0.3);
+        stroke.push(&field, Surface::skin(&field).settle(p));
+    }
+    let strokes = [vec![stroke]];
+    let masks = ["mist", "empty"].map(|name| {
+        let mut mask = Mask::new(name.into(), &field);
+        mask.follow(&field, &strokes);
+        mask
+    });
+    let textures = bake(&model, strokes.iter().flatten(), &masks, SIDE);
+    let find = |shows: &str| {
+        let mut skin = textures.iter().filter(|t| t.kind == flesh_mesh::Kind::Skin);
+        skin.find(|texture| texture.shows == shows).unwrap()
+    };
+    let mist = find("mask_mist");
+    assert_eq!((mist.channels, mist.pixels.len()), (1, SIDE * SIDE));
+    assert!(find("mask_empty").pixels.iter().all(|v| *v == 0));
+    // Paint is no scar.
+    assert!(find("scar").pixels.iter().all(|v| *v == 0));
+
+    // Every corner of the mesh finds in the texture what is painted there.
+    let posed = masks[0].on(&field);
+    let shape = &model.pieces[0].versions[0];
+    let (mut full, mut none) = (0, 0);
+    for (quad, uvs) in shape.mesh.quads.iter().zip(&shape.uvs) {
+        let mean: Vec3 = quad.iter().map(|i| shape.mesh.points[*i as usize]).sum();
+        let at = uvs[0] + uvs[1] + uvs[2] + uvs[3];
+        let [x, y] = [at.x, at.y].map(|v| ((0.25 * v * SIDE as f32) as usize).min(SIDE - 1));
+        // The first row is at the top.
+        let shown = mist.pixels[(SIDE - 1 - y) * SIDE + x];
+        let paint = posed.at(0.25 * mean, None);
+        if paint > 0.99 {
+            full += 1;
+            assert!(shown > 245, "{shown} at {}", 0.25 * mean);
+        } else if paint == 0.0 {
+            none += 1;
+            assert!(shown < 10, "{shown} at {}", 0.25 * mean);
+        }
+    }
+    assert!(full > 20 && none > 1000, "{full} {none}");
 }
 
 #[test]

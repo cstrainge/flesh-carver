@@ -15,6 +15,8 @@
 //! 7. Subtract detail that spans joints, such as [`Scar`]s, from the skin or from
 //!    the plates.
 //!
+//! A [`Mask`] is painted on the same places as the clay. It changes nothing about the shape.
+//!
 //! Voids will follow as step 8. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
 //! into a shader, and its tests check that both sides agree.
 
@@ -31,6 +33,7 @@ mod field;
 mod fold;
 mod glide;
 mod head;
+mod mask;
 mod mouth;
 mod pattern;
 mod plate;
@@ -62,6 +65,7 @@ pub use field::{Detail, Field, Part};
 pub use fold::Fold;
 pub use glam::{Quat, Vec2, Vec3};
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
+pub use mask::{Mask, PosedMask};
 pub use mouth::{Mouth, Tooth};
 pub use pattern::Pattern;
 pub use plate::{Plate, PosedPlate, Seat};

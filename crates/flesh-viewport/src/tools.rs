@@ -28,6 +28,8 @@ pub enum Tool {
     Scar,
     /// Pushes the flesh around like clay.
     Sculpt,
+    /// Paints masks for other programs, which change nothing about the shape.
+    Mask,
     /// Puts hard pieces in the body: plates of bone, and ribs.
     Plate,
     /// Takes limbs, plates and scars off.
@@ -61,7 +63,7 @@ pub enum Markers {
 
 impl Tool {
     /// In the order of the bar.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Select,
         Self::Sculpt,
         Self::Pose,
@@ -74,6 +76,7 @@ impl Tool {
         Self::Plate,
         Self::String,
         Self::Scar,
+        Self::Mask,
         Self::Cut,
         Self::Fuse,
     ];
@@ -96,6 +99,7 @@ impl Tool {
             Self::Fuse => 'F',
             Self::Fan => 'H',
             Self::Sculpt => 'S',
+            Self::Mask => 'K',
         }
     }
 
@@ -330,6 +334,29 @@ impl Tool {
                     dots: &[],
                 },
             },
+            Self::Mask => Card {
+                label: "Mask",
+                hint: "Paint where something special goes, like glow or escaping mist. Hold Alt \
+                       to wipe it off. Export turns every mask into a texture for other programs.",
+                icon: Icon {
+                    lines: &[
+                        &[
+                            [4.0, 5.0],
+                            [12.0, 7.0],
+                            [20.0, 5.0],
+                            [20.0, 13.0],
+                            [16.0, 19.0],
+                            [12.0, 21.0],
+                            [8.0, 19.0],
+                            [4.0, 13.0],
+                            [4.0, 5.0],
+                        ],
+                        &[[7.0, 11.0], [10.0, 12.0]],
+                        &[[14.0, 12.0], [17.0, 11.0]],
+                    ],
+                    dots: &[],
+                },
+            },
             Self::Fuse => Card {
                 label: "Fuse",
                 hint: "Click a mark where two parts touch, and their flesh melts together. \
@@ -372,6 +399,7 @@ impl Tool {
             | Self::Plate
             | Self::Scar
             | Self::Sculpt
+            | Self::Mask
             | Self::Fuse => Markers::None,
         }
     }
