@@ -163,7 +163,7 @@ pub fn choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         Kind::Locked => "",
         // There is no space for both.
         Kind::Free if desk.can_share_turning => "",
-        Kind::Free => "Orange and teal dots: bend it. Purple: twist it.",
+        Kind::Free => "Orange, teal: bend. Purple: twist.",
         Kind::Cone => "Drag the rim or yellow dot.",
         Kind::Hinge => "Drag the green or blue dots.",
     };
