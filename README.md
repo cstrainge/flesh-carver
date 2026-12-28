@@ -461,6 +461,20 @@ Position**, moved along the view ray, and it sticks to the body when that moves.
 Heterogeneous Volumes play back frames and do not follow a skeleton. We have not run this in
 Unreal yet.
 
+## Print it in resin
+
+Export > For resin printing... saves one closed solid as an `.stl`, in the pose the creature is
+in. Eyes, teeth, plates, sculpted detail and scars are all part of its real surface.
+
+- Pick how long its longest side should be, solid or hollow, and how thick the walls are.
+- A hollow one gets drain holes, placed low, behind or below, where they show least. Parts too
+  small to drain are left solid.
+- Thin bones and plates are thickened enough to print. It tells you if a part would come off
+  loose.
+- Supports are up to your slicer.
+
+From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out imp.stl`.
+
 ## Crates
 
 - `flesh-syntax`: reads `.flesh` files and saves edits back. `GRAMMAR.md` describes
