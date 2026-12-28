@@ -4,6 +4,7 @@
 //! where a syntax error left a hole; in a file that parsed without errors,
 //! `None` means that an optional part is absent.
 
+use crate::Unit;
 use crate::tree::{Kind, Node, Token, Tree};
 
 macro_rules! views {
@@ -135,6 +136,11 @@ impl<'t> Creature<'t> {
     pub fn reactions(self) -> impl Iterator<Item = Assignment<'t>> {
         self.section(Kind::ReactSection)
             .filter_map(Assignment::cast)
+    }
+
+    /// How large the real creature is, in `size`.
+    pub fn size(self) -> impl Iterator<Item = Assignment<'t>> {
+        self.section(Kind::SizeSection).filter_map(Assignment::cast)
     }
 
     /// The blocks in `sliders`.
@@ -396,11 +402,16 @@ fn literal(token: Token<'_>) -> Option<Expr<'_>> {
     let text = token.text();
     match token.kind() {
         Kind::Number => {
-            let digits = text.strip_suffix("deg");
-            let value = digits.unwrap_or(text).parse().ok()?;
+            let end = text
+                .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+                .len();
+            let (digits, unit) = text.split_at(end);
+            let value: f64 = digits.parse().ok()?;
+            // Lengths are in meters.
+            let long = Unit::from_name(unit).map_or(1.0, Unit::meters);
             Some(Expr::Number {
-                value,
-                degrees: digits.is_some(),
+                value: value * long,
+                degrees: unit == "deg",
             })
         }
         Kind::Color => {

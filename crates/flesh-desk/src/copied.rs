@@ -16,7 +16,7 @@ use std::{
 use flesh_viewport::{Frame, Gpu, Renderer, Studio};
 use gpui::{Bounds, Corners, Pixels, RenderImage, Window};
 
-use crate::view::Engine;
+use crate::view::{Engine, Want};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 
@@ -62,22 +62,21 @@ impl Copied {
 
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, studio: &Studio) {
-        self.engine.creature.load(&self.engine.gpu, studio);
+        self.engine.load(studio);
         self.drawn = None;
     }
 
     /// How many of the pixels along each side to draw while something moves.
     pub fn share(&self) -> f32 {
-        self.engine.pace.share()
+        self.engine.share()
     }
 
     /// Shows the latest picture that has arrived, and draws the next one if the creature
-    /// would look different on it. `share` is how many of the pixels along each side the
-    /// frame has. Returns whether to call it again soon, because this frame does not show yet.
+    /// would look different on it. Returns whether to call it again soon, because this one does
+    /// not show yet.
     pub fn draw(
         &mut self,
-        frame: Frame,
-        share: f32,
+        want: Want,
         area: Bounds<Pixels>,
         window: &mut Window,
     ) -> Result<bool, Box<dyn Error>> {
@@ -91,9 +90,17 @@ impl Copied {
                 window.drop_image(old)?;
             }
         }
+        let frame = want.frame();
         let [width, height] = frame.size;
         if width > 0 && height > 0 && self.drawn != Some(frame) && self.on_the_way.len() < ABREAST {
-            self.send(frame, share);
+            match want {
+                Want::Soon(_, share) => self.send_soon(frame, share),
+                Want::Sharp(_) => {
+                    if let Some(sharp) = self.engine.sharpen(&frame).cloned() {
+                        self.send(&sharp, frame);
+                    }
+                }
+            }
         }
         if let Some(image) = &self.image {
             window.paint_image(area, area, Corners::default(), image.clone(), 0, false)?;
@@ -101,8 +108,8 @@ impl Copied {
         Ok(!self.on_the_way.is_empty() || self.drawn != Some(frame))
     }
 
-    fn send(&mut self, frame: Frame, share: f32) {
-        let device = self.engine.gpu.device.clone();
+    fn send_soon(&mut self, frame: Frame, share: f32) {
+        let device = &self.engine.gpu.device;
         let [width, height] = frame.size;
         let extent = wgpu::Extent3d {
             width,
@@ -126,10 +133,16 @@ impl Copied {
                 (canvas, view)
             }
         };
-        let engine = &mut self.engine;
-        engine
-            .creature
-            .draw_at(&engine.gpu, &view, &frame, &mut engine.pace, share);
+        self.engine.draw(&view, &frame, share);
+        self.send(&canvas, frame);
+        self.canvas = Some((canvas, view));
+    }
+
+    /// Has this picture of the frame copied to memory.
+    fn send(&mut self, picture: &wgpu::Texture, frame: Frame) {
+        let gpu = &self.engine.gpu;
+        let device = &gpu.device;
+        let [width, height] = frame.size;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("copy"),
             size: u64::from(padded_row(width)) * u64::from(height),
@@ -138,7 +151,7 @@ impl Copied {
         });
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
-            canvas.as_image_copy(),
+            picture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
@@ -147,9 +160,9 @@ impl Copied {
                     rows_per_image: None,
                 },
             },
-            extent,
+            picture.size(),
         );
-        self.engine.gpu.queue.submit([encoder.finish()]);
+        gpu.queue.submit([encoder.finish()]);
         let has_landed = Arc::new(AtomicBool::new(false));
         let landed = has_landed.clone();
         buffer.map_async(wgpu::MapMode::Read, .., move |_| {
@@ -160,7 +173,6 @@ impl Copied {
             size: frame.size,
             has_landed,
         });
-        self.canvas = Some((canvas, view));
         self.drawn = Some(frame);
     }
 }

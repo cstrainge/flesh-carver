@@ -558,10 +558,11 @@ fn map_size(map: &HeadMap) -> usize {
     map.radii().len() + 2
 }
 
-/// The same as `HEAD_START`, `HEAD_SIZE` and `EYE_SIZE` in `field.wgsl`.
-pub(crate) const HEADS_START: usize = 6;
+/// The same as `HEAD_START`, `HEAD_SIZE`, `EYE_SIZE` and `TUG_SIZE` in `field.wgsl`.
+pub(crate) const HEADS_START: usize = 8;
 pub(crate) const HEAD_NUMBERS: usize = 57;
 pub(crate) const EYE_NUMBERS: usize = 115;
+pub(crate) const TUG_NUMBERS: usize = 9;
 
 /// The heads and eyes of a [`Field`], laid out for the shader.
 pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
@@ -584,12 +585,21 @@ pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
     let resting = skin.map_or(&[][..], |skin| skin.rest().heads());
     let own = heads.len();
     let heads: Vec<_> = heads.iter().chain(resting).collect();
+    const TUG: usize = TUG_NUMBERS;
     let maps = START + heads.len() * SIZE;
     let mut map = maps;
     let mut teeth = maps + heads.iter().map(|head| map_size(&head.map)).sum::<usize>();
     let eyes = teeth + heads.iter().map(|head| head.teeth.len()).sum::<usize>() * TOOTH;
-    let contours = eyes + field.eyes().len() * EYE;
-    let counts = [own, field.eyes().len(), eyes, contours];
+    let tugs = eyes + field.eyes().len() * EYE;
+    let contours = tugs + field.tugs().len() * TUG;
+    let counts = [
+        own,
+        field.eyes().len(),
+        eyes,
+        contours,
+        field.tugs().len(),
+        tugs,
+    ];
     let mut numbers = counts.map(|count| count as f32).to_vec();
     numbers.extend([segments as f32, 0.0]);
     for (i, head) in heads.iter().enumerate() {
@@ -655,6 +665,16 @@ pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
         numbers.resize(eyes + (i + 1) * EYE - 2, 0.0);
         numbers.extend([eye.least, eye.skin]);
     }
+    for tug in field.tugs() {
+        numbers.extend(tug.center.to_array());
+        numbers.push(tug.reach);
+        numbers.extend(tug.pull.to_array());
+        let lip = tug
+            .lip
+            .map_or(0, |lip| 1 + 2 * lip.head + usize::from(lip.is_lower));
+        numbers.push(lip as f32);
+        numbers.push(field.strain_of(tug));
+    }
     // For each shaped bone, where its contour starts and which piece of it the bone has,
     // and how much closer the rows are before and after it. The
     // bones of a limb share one contour.
@@ -686,7 +706,7 @@ pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
     if let Some(skin) = skin {
         const HOLD: usize = HOLD_NUMBERS;
         let start = numbers.len();
-        numbers[5] = start as f32;
+        numbers[7] = start as f32;
         let holds = skin.holds();
         numbers.extend([holds.len(), skin.rest().heads().len()].map(|n| n as f32));
         numbers.push(skin.far());

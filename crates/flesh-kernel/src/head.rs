@@ -6,7 +6,7 @@ use crate::{
     Distance, Mouth, TaperedCapsule, Tooth,
     capsule::square_front,
     memo::{Digest, Memo},
-    mouth::SWELL,
+    mouth::{PARTED, SWELL},
 };
 
 /// Headroom on the slope, which is measured on the surface and not proven.
@@ -589,6 +589,26 @@ impl PosedHead {
         (1.0 - away(0.001, 0.011, mouth.hollow(q, skin))) * away(0.004, 0.014, -skin)
     }
 
+    /// The most that how freely the lips move changes per meter.
+    pub(crate) fn lip_fade(&self) -> f32 {
+        self.mouth.map_or(0.0, |mouth| {
+            1.5 / (PARTED * (1.0 - mouth.corner) * self.posed.length)
+        })
+    }
+
+    /// See `Mouth::parted`.
+    pub(crate) fn parted(&self, p: Vec3) -> f32 {
+        let mouth = self.mouth;
+        mouth.map_or(0.0, |mouth| mouth.parted(self.inside(p)))
+    }
+
+    /// See `Mouth::is_nearer_to_lower`.
+    pub(crate) fn is_nearer_to_lower(&self, lips: [Vec3; 2]) -> bool {
+        let lips = lips.map(|p| self.inside(p));
+        self.mouth
+            .is_some_and(|mouth| mouth.is_nearer_to_lower(lips))
+    }
+
     pub(crate) fn is_jaw_at_rest(&self) -> bool {
         self.mouth.is_none_or(|mouth| mouth.open == self.rest_open)
     }
@@ -667,8 +687,8 @@ impl PosedHead {
     }
 
     /// Melts what is `flesh` away from `p` into the head.
-    pub(crate) fn melt(&self, flesh: f32, p: Vec3) -> f32 {
-        self.melt_at(&self.posed, self.mouth, flesh, p)
+    pub(crate) fn melt(&self, flesh: f32, p: Vec3, lips: [Vec3; 2]) -> f32 {
+        self.melt_at(&self.posed, self.mouth, flesh, p, lips)
     }
 
     /// The same with both at rest.
@@ -686,10 +706,17 @@ impl PosedHead {
     pub(crate) fn melt_at_rest(&self, flesh: f32, p: Vec3) -> f32 {
         let open = self.rest_open;
         let mouth = self.mouth.map(|mouth| Mouth { open, ..mouth });
-        self.melt_at(&self.rest, mouth, flesh, p)
+        self.melt_at(&self.rest, mouth, flesh, p, [p; 2])
     }
 
-    fn melt_at(&self, place: &HeadPlace, mouth: Option<Mouth>, flesh: f32, p: Vec3) -> f32 {
+    fn melt_at(
+        &self,
+        place: &HeadPlace,
+        mouth: Option<Mouth>,
+        flesh: f32,
+        p: Vec3,
+        lips: [Vec3; 2],
+    ) -> f32 {
         let softness = self.softness * place.length;
         // Further away than this it does not reach past the flesh.
         let q = place.turn.inverse() * (p - place.origin);
@@ -705,7 +732,8 @@ impl PosedHead {
         // The mouth goes through the bone inside the head too.
         let mouth = mouth.filter(|_| !self.is_filled);
         mouth.map_or(melted, |mouth| {
-            mouth.carve(melted / place.length, mouth.hollow(q, skin)) * place.length
+            let hollow = mouth.hollow_between(lips.map(|p| place.inside(p)), skin);
+            mouth.carve(melted / place.length, hollow) * place.length
         })
     }
 

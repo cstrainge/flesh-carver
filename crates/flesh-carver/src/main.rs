@@ -8,6 +8,7 @@ use flesh_viewport::{
 
 mod about;
 mod ball;
+mod expressions;
 mod icon;
 mod limits;
 #[cfg(target_os = "macos")]
@@ -244,6 +245,10 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
                 path,
                 &export::Settings {
                     in_layers: options.in_layers,
+                    size: flesh_viewport::Size {
+                        scale: creature.studio.scale(),
+                        unit: None,
+                    },
                     ..Default::default()
                 },
             )?

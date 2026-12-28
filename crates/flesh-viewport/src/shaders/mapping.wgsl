@@ -51,7 +51,7 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
     // How far it is at least to the skin of a part with clay on it.
     var clay = 1e6;
     var rise = 0.0;
-    let count = u32(head_data[4]);
+    let count = u32(head_data[6]);
     let is_whole = is_one_skin();
     let words = map[MAP_SEGMENT_WORDS];
     for (var word = 0u; word < words; word++) {
@@ -134,7 +134,7 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
             d = min(d, web_distance(i, c));
         }
     }
-    let melted = with_heads(c, d, steepest, 0u, u32(head_data[0]));
+    let melted = with_heads(c, Pulled(c, 1.0, 1e6, 0u, c, c), d, steepest, 0u, u32(head_data[0]));
     var skin = melted.distance;
     let soft_doubt = melted.slope * r;
     let plate_count = arrayLength(&plates);
@@ -225,6 +225,7 @@ fn map_blocks(@builtin(global_invocation_id) block: vec3u) {
     if any(block >= blocks_size()) {
         return;
     }
+    is_mapping = true;
     let edge = 4.0 * map_number(MAP_EDGE);
     let c = map_low() + (vec3f(block) + 0.5) * edge;
     let to = block_words(block);
@@ -283,6 +284,7 @@ fn map_cells(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) 
     var is_close = room <= 4.0 * edge && deep >= 0.0;
     var d = FAR;
     if is_close {
+        is_mapping = true;
         let flesh = flesh_in(c, steepest, parent);
         d = flesh.distance;
         room = max(room, room_of(flesh));

@@ -9,8 +9,8 @@ use std::{
 
 use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Vec3};
 
-use super::{Studio, surveys::fill_in};
-use crate::{OrbitCamera, larder::Shelf};
+use super::{Studio, links::Follower, surveys::fill_in};
+use crate::{Deed, OrbitCamera, larder::Shelf};
 
 /// The puckered skin around a scar reaches this much further than the scar.
 pub(super) const WOUND: f32 = 5.0;
@@ -59,13 +59,11 @@ impl Brushes {
         self.strengths[self.picked as usize]
     }
 
-    /// How strong it looks, or how strong Smooth is if that is `smoothing` in its place.
-    /// Moving has no strength.
-    pub fn shown(&self, smoothing: bool) -> f32 {
-        match self.picked {
-            _ if smoothing => self.strengths[Brush::Smooth as usize],
+    /// How strong a brush looks, from 0 to 1. Moving has no strength.
+    pub fn shown(&self, brush: Brush) -> f32 {
+        match brush {
             Brush::Move => 0.0,
-            _ => self.strength(),
+            _ => self.strengths[brush as usize].abs(),
         }
     }
 
@@ -178,6 +176,8 @@ pub(super) struct Sculpting {
     /// For [`Brush::Move`]: where it took hold, there and on the mold, and the way the
     /// camera faced.
     hold: Option<[Vec3; 3]>,
+    /// The same on each limb that is linked with this one.
+    echoes: Vec<Follower>,
 }
 
 impl Studio {
@@ -195,7 +195,7 @@ impl Studio {
     }
 
     /// Puts the brush on the skin. `smooths` takes the smooth brush for this one stroke,
-    /// and `digs` takes away instead of adding. Returns false if the ray misses, or if it
+    /// and `digs` does the opposite of the one in hand. Returns false if the ray misses, or if it
     /// hits something that the brush does nothing to.
     pub fn sculpt_press(
         &mut self,
@@ -204,14 +204,14 @@ impl Studio {
         smooths: bool,
         digs: bool,
     ) -> bool {
-        let (brush, strength) = if smooths {
-            let smooth = Brush::Smooth as usize;
-            (Brush::Smooth, self.brushes.strengths[smooth])
+        let own = self.brushes.strength();
+        let deed = if smooths {
+            Deed::new(Brush::Smooth, false)
         } else {
-            (self.brushes.picked, self.brushes.strength())
+            Deed::new(self.brushes.picked, digs != (own < 0.0))
         };
-        let strength = if digs { -strength } else { strength };
-        let blank = Scar::sculpting(brush, self.sculpt_width(), strength);
+        let strength = self.brushes.strengths[deed.brush as usize];
+        let blank = Scar::sculpting(deed.brush, self.sculpt_width(), deed.signed(strength));
         self.sculpt_with(blank, camera, ray)
     }
 
@@ -266,6 +266,11 @@ impl Studio {
         let Some(q) = place else {
             return false;
         };
+        let echoes = if mask.is_none() && plate.is_none() {
+            self.copies_from(q)
+        } else {
+            Vec::new()
+        };
         let is_move = brush == Some(Brush::Move);
         let [_, _, facing] = camera.axes();
         self.strokes.push(Vec::new());
@@ -279,11 +284,18 @@ impl Studio {
             done: 0,
             is_mirrored: self.mirror,
             hold: is_move.then_some([hit, q, facing]),
+            echoes,
         });
         if !is_move {
             self.sculpt_land(hit);
         }
         true
+    }
+
+    /// What the stroke in hand does.
+    pub fn deed(&self) -> Option<Deed> {
+        let (brush, strength) = self.sculpting.as_ref()?.blank.brush()?;
+        Some(Deed::new(brush, strength < 0.0))
     }
 
     /// Whether something is being sculpted.
@@ -363,6 +375,8 @@ impl Studio {
         let mut stroke = self.strokes.pop().unwrap_or_default();
         self.strands.pop();
         stroke.retain(Scar::is_visible);
+        let echoes = sculpting.echoes.into_iter().map(Follower::into_stroke);
+        let mut echoes: Vec<_> = echoes.filter(|echo| !echo.is_empty()).collect();
         if stroke.is_empty() {
             self.shape_clay(mask, &sculpting.plate, &sculpting.twin, |clay, _| {
                 clay.take_back();
@@ -375,6 +389,10 @@ impl Studio {
         // Along the middle only one of the two counts.
         let twins = if sculpting.is_mirrored { count } else { 0 };
         let is_as_shown = stroke.len() == count + twins;
+        for echo in &mut echoes {
+            let twins = self.twin_scars(echo);
+            echo.extend(twins);
+        }
         let in_background = self.in_background;
         self.shape_clay(mask, &sculpting.plate, &sculpting.twin, |clay, _| {
             // It may not have come out on the other side.
@@ -382,15 +400,24 @@ impl Studio {
                 clay.take_back();
                 return;
             }
-            if !is_as_shown {
+            if !is_as_shown || !echoes.is_empty() {
                 clay.redo(&stroke);
             }
             clay.finish(&stroke);
+            // Each is a stroke of its own from now on.
+            for echo in &echoes {
+                clay.begin();
+                clay.redo(echo);
+                clay.finish(echo);
+            }
             if !in_background {
                 fill_in(clay);
             }
         });
+        let from = self.strokes.len();
         self.strokes.push(stroke);
+        self.strokes.extend(echoes);
+        self.bundle(from);
         self.undone.clear();
         // Scars lie on top of it.
         self.repose();
@@ -406,6 +433,9 @@ impl Studio {
         let blank = sculpting.blank.clone();
         if let Some(stroke) = self.strokes.last_mut() {
             stroke.push(blank);
+        }
+        for copy in &mut sculpting.echoes {
+            copy.land();
         }
         self.sculpt_point(hit);
     }
@@ -475,10 +505,17 @@ impl Studio {
         let twin = twin.filter(|twin| twin.points().len() == count);
         sculpting.is_mirrored &= twin.is_some();
         let on = [sculpting.plate.clone(), sculpting.twin.clone()];
+        let mirror = self.mirror.then_some(&self.armature);
+        let echoes = sculpting.echoes.iter_mut();
+        let echoes = echoes.flat_map(|copy| copy.follow(&self.clay, &scar, is_end, mirror));
+        let echoes: Vec<_> = echoes.collect();
         self.shape_clay(scar.mask(), &on[0], &on[1], |clay, _| {
             clay.sculpt(&scar, new.clone());
             if let Some(twin) = &twin {
                 clay.sculpt(twin, new.clone());
+            }
+            for (echo, new) in &echoes {
+                clay.sculpt(echo, new.clone());
             }
         });
     }
@@ -503,7 +540,12 @@ impl Studio {
         *stroke = vec![scar.clone()];
         let twin = scar.twin(&self.armature).filter(|_| self.mirror);
         sculpting.is_mirrored = twin.is_some();
-        let both: Vec<_> = [Some(scar), twin].into_iter().flatten().collect();
+        let mirror = self.mirror.then_some(&self.armature);
+        let echoes = sculpting.echoes.iter_mut();
+        let echoes = echoes.flat_map(|copy| copy.pull(&self.clay, &scar, mirror));
+        let echoes: Vec<_> = echoes.collect();
+        let all = [Some(scar), twin].into_iter().flatten().chain(echoes);
+        let both: Vec<_> = all.collect();
         self.shape_clay(None, &on[0], &on[1], |clay, _| clay.redo(&both));
     }
 
@@ -538,7 +580,7 @@ impl Studio {
         let paint = mask.and(self.shown_mask());
         let clay = paint.and_then(|mask| mask.clay(None));
         let coat = Coat::new(clay.unwrap_or(&self.clay).clone(), &self.flesh);
-        coat.to_mold(p, self.flesh.bare_skin(p))
+        coat.to_mold(self.flesh.untugged(p), self.flesh.bare_skin(p))
     }
 
     /// Changes the clay on a plate and on the one on the other side, or that on the skin.
@@ -599,24 +641,30 @@ impl Studio {
             self.follow_plates();
             self.follow_mask();
         }
-        self.flesh.set_clay(Some(self.clay.clone()));
+        let faded = self.faded_clay();
+        let clay = faded.unwrap_or_else(|| self.clay.clone());
+        self.flesh.set_clay(Some(clay));
         self.flesh.set_shells(&self.shells);
     }
 
     /// Whether sculpting is still being brought up to date.
     pub fn is_remaking(&self) -> bool {
-        self.remake.is_some()
+        self.remake.is_some() || self.is_fade_due()
     }
 
     /// Whether there is sculpting that does not show yet.
     pub fn is_unveiling(&self) -> bool {
-        self.is_remaking() && self.clay.is_bare()
+        self.remake.is_some() && self.clay.is_bare()
     }
 
     /// Makes new clay in the background where the old one does not go with the creature
     /// anymore, and puts it on when it is done. Returns whether anything changed. Call it
     /// often, and at least every now and then while [`is_remaking`](Self::is_remaking).
     pub fn tend_clay(&mut self) -> bool {
+        if self.tend_fade() {
+            self.repose();
+            return true;
+        }
         if !self.in_background || self.sculpting.is_some() || self.grab.is_some() {
             return false;
         }
@@ -702,6 +750,8 @@ impl Studio {
 
     /// Waits until all sculpting is up to date.
     pub fn finish_clay(&mut self) {
+        self.fade = None;
+        self.dose_strokes();
         self.remake = None;
         let rest = self.armature.compile().expect("the armature is valid");
         if self.clay.is_bare() && self.clay.is_wanted(&rest, &self.strokes) {
