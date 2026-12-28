@@ -73,7 +73,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
   *Set limits* shows how far the joint goes, and is the same for every joint. *Forward and
   back*, *Side to side* and *Twist* each have a *Lock* and a slider, and a dot of the same
-  color to drag on the creature. The blue dot turns which way a joint bends. *Hinge* and
+  color to drag on the creature. A bend turns along with the twist, so a hand that is turned
+  over still bends toward its palm. Switch *The bend turns with it* off for an elbow. The blue dot turns which way a joint bends. *Hinge* and
   *Ball* are good places to start from. Click another joint to go on with that one, and press
   *Done* or Esc to go back to posing. The limits stay on, and their dots are out of the way.
   *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
@@ -366,11 +367,7 @@ On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 skeleton with its weights, and two lighter versions for when it is far away. All versions
 share their loops. Faces, hands and other fine shape get smaller quads than the rest, up to a
 hundred thousand or so on a whole person, which takes a few minutes. The lighter ones are hidden when you open the file in Blender. An `.obj`
-has the quads alone. Without the window:
-
-```sh
-cargo run --release -p flesh-carver -- creature.flesh --export creature.fbx
-```
+has the quads alone. [Without the window](#use-it-in-a-build), it is `flesh-carver export`.
 
 Plates that came through the skin, eyeballs and teeth are pieces of their own. The thin
 skin of a fin or wing runs in straight rows from bone to bone. A head with a
@@ -399,9 +396,34 @@ In Unreal, turn on Flip Green Channel for the normals. How it works is in
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
 
+### Use it in a build
+
+A build process can make everything a game needs straight from the `.flesh` files. These
+commands open no window, need no graphics card and ask nothing:
+
+```sh
+cargo build --release -p flesh-carver   # makes target/release/flesh-carver
+
+flesh-carver export creatures --out-dir build                # a whole folder
+flesh-carver export imp.flesh --set bulky=0.5 --out brute.fbx  # with a slider moved
+flesh-carver set imp.flesh bulky=1 --turn arm.1=0,0,40 --out brute.flesh
+flesh-carver info imp.flesh                                  # its sliders and joints
+flesh-carver check creatures                                 # can all of it be read?
+```
+
+- `export` never changes a creature. `--texture-size 512` is quicker for a trial build,
+  `--layers` splits bones and flesh, and `--format obj --lod 2` gives the lightest quads.
+- `set` saves the result as another creature. It only replaces a file with `--force`, and only
+  changes the creature itself with `--in-place`. An export is always at rest, whatever the pose.
+- They end with 0 if all went well, 1 if a creature failed and 2 if the command makes no sense.
+  A bad creature does not stop the others. With `--strict`, `export` and `set` also fail when
+  something in the file would be left out.
+- On the same computer, the same creature and options give the same files, byte for byte.
+- `info --json` is for other programs. `flesh-carver export --help` lists every option.
+
 ### Bones and flesh apart
 
-**Export**, then **Bones and flesh apart** (`--layers` without the window), writes two files on
+**Export**, then **Bones and flesh apart** (`export --layers` without the window), writes two files on
 the same skeleton, for flesh that an engine draws in its own way, like mist or slime:
 
 - `creature_bones.fbx` has everything hard: solid limbs, plates, rods, eyeballs and teeth. They
@@ -438,6 +460,7 @@ Unreal yet.
   shortcuts, and the sphere-tracing shader. New tools start in `src/tools.rs`, and
   `src/commands.rs` lists all that the search finds. `src/shaders/map.wgsl` explains the map
   that keeps rays from looking at every part.
+- `flesh-cli`: the commands for scripts and build processes.
 - `flesh-carver`: the program itself, with its window and its panels.
 
 ## License

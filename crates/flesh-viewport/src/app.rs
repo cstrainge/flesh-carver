@@ -13,6 +13,7 @@ use crate::{
     MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
     commands,
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle},
+    export::{Settings, export},
     hand::{Bend, CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
     prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
@@ -904,6 +905,9 @@ impl App {
                 .into_iter()
                 .filter_map(|room| Some((room, self.studio.room(self.turned()?, room)?)))
                 .collect(),
+            bend_follows: self
+                .turned()
+                .and_then(|joint| self.studio.bend_follows(joint)),
             can_share_turning: self
                 .turned()
                 .is_some_and(|joint| self.studio.can_share_turning(joint)),
@@ -1170,6 +1174,14 @@ impl App {
                         self.say(TURNING_STAYS);
                     }
                     self.tuning = Some(Tuning::Joint);
+                }
+            }
+            Action::BendFollows(follows) => {
+                self.stop_playing();
+                if let Some(joint) = self.turned()
+                    && !self.studio.set_bend_follows(joint, follows)
+                {
+                    self.say(TURNING_STAYS);
                 }
             }
             Action::ShareTurning => {
@@ -1735,8 +1747,11 @@ impl App {
         let scars = self.studio.strokes().to_vec();
         let masks = self.studio.masks().to_vec();
         self.errands.push(Errand::Work(Box::new(move || {
-            let told =
-                crate::export::export(&name, &armature, &flesh, &scars, &masks, &path, in_layers);
+            let settings = Settings {
+                in_layers,
+                ..Settings::default()
+            };
+            let told = export(&name, &armature, &flesh, &scars, &masks, &path, &settings);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
             Picked::Exported(told)
         })));

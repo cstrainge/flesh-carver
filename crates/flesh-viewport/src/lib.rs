@@ -8,6 +8,7 @@ mod bench;
 mod camera;
 mod change;
 mod clay;
+pub mod colors;
 pub mod commands;
 mod demo;
 pub mod desk;
@@ -19,6 +20,7 @@ pub mod hand;
 mod larder;
 mod look;
 mod map;
+pub mod marks;
 mod muscles;
 mod pace;
 mod prefs;
@@ -51,4 +53,4 @@ pub use studio::{
     Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HungBeat, HungString, Kind, Knot, MaskBrush,
     MuscleKind, OwnSlider, Part, Pull, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
-pub use tools::{Card, Dial, Icon, Markers, Tool};
+pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};

@@ -2169,9 +2169,14 @@ fn turning_text(turning: Turning) -> String {
             range: [open, closed],
             give,
             twist,
+            follows,
         } => match (give, twist) {
             (0.0, 0.0) => call("hinge", &[way, open, closed]),
-            _ => call("hinge", &[way, open, closed, give, twist]),
+            _ if follows || twist == 0.0 => call("hinge", &[way, open, closed, give, twist]),
+            _ => {
+                let angles = [way, open, closed, give, twist].map(degrees).join(", ");
+                format!("hinge({angles}, 0)")
+            }
         },
         Turning::Cone {
             width,
