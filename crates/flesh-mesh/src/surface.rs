@@ -191,7 +191,7 @@ impl<'a> Surface<'a> {
             !part.is_muscle && a.min(b) < self.least
         });
         thin.fold(away, |away, part| {
-            let bone = part.posed;
+            let bone = &part.posed;
             let way = bone.end() - bone.start();
             let t = (p - bone.start()).dot(way) / way.length_squared().max(1e-12);
             let t = t.clamp(0.0, 1.0);

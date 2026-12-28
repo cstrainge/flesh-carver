@@ -24,7 +24,7 @@ fn bones(body: &Body) -> Vec<(String, TaperedCapsule)> {
     field
         .parts()
         .iter()
-        .map(|p| (p.name.to_string(), p.rest))
+        .map(|p| (p.name.to_string(), p.rest.clone()))
         .collect()
 }
 

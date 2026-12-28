@@ -1,8 +1,8 @@
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Eye, Head, HeadMap, Hook, Joint, JointId, Mouth, Plate, Scar,
-    Turning, Vec3, Web,
+    Armature, Bone, Brush, Clay, Eye, Form, Head, HeadMap, Hook, Joint, JointId, Mouth, Plate,
+    Scar, Turning, Vec3, Web,
 };
 use flesh_mesh::{Density, Model, Surface, Texture, bake, write_fbx, write_obj};
 
@@ -467,6 +467,62 @@ fn claws_stay_sharp() {
         let tip = Vec3::new(0.68, 0.06, z);
         let nearest = points.iter().map(|p| p.distance(tip)).fold(1.0, f32::min);
         assert!(nearest < 0.004, "{nearest} m short");
+    }
+}
+
+#[test]
+fn solid_limbs_are_pieces_with_a_tip() {
+    let mut armature = creature();
+    let form = Form {
+        sharp: 1.0,
+        width: 0.6,
+        hollow: 0.5,
+        hook: Vec3::new(0.0, 0.0, 0.6),
+        color: Vec3::new(0.2, 0.1, 0.1),
+        ..Form::default()
+    };
+    for claw in ["front", "back"] {
+        let claw = armature.find(claw).unwrap();
+        armature.set_radius(claw, 0.03);
+        armature.set_solid(claw, 1.0, form);
+    }
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    assert_eq!(model.notices, [""; 0]);
+    let names: Vec<_> = model.pieces.iter().map(|piece| &*piece.name).collect();
+    assert_eq!(names, ["skin", "front", "back"]);
+    let hand = model.joints.iter().position(|j| j.name == "hand_left");
+    for (index, piece) in model.pieces[1..].iter().enumerate() {
+        let quads = piece.versions.iter().map(|shape| shape.mesh.quads.len());
+        let quads: Vec<_> = quads.collect();
+        assert_eq!([quads[1] * 4, quads[2] * 16], [quads[0]; 2]);
+        for shape in &piece.versions {
+            for (p, weights) in shape.mesh.points.iter().zip(&shape.weights) {
+                let off = field.plate_distance(index, *p).abs();
+                assert!(off < 5e-4, "{off} off at {p}");
+                assert_eq!(weights[..], [(hand.unwrap(), 1.0)]);
+            }
+            for quad in &shape.mesh.quads {
+                let [a, b, c, d] = quad.map(|i| shape.mesh.points[i as usize]);
+                let out = field.plate_distance(
+                    index,
+                    0.25 * (a + b + c + d) + 1e-3 * (c - a).cross(d - b).normalize(),
+                );
+                let inside = field.plate_distance(
+                    index,
+                    0.25 * (a + b + c + d) - 1e-3 * (c - a).cross(d - b).normalize(),
+                );
+                assert!(out > inside, "a quad faces in at {a}");
+            }
+        }
+        let tip = armature.find(&piece.name).unwrap();
+        let tip = armature.joint_at_rest(tip).position;
+        let away = piece.versions[2]
+            .mesh
+            .points
+            .iter()
+            .map(|p| p.distance(tip));
+        assert!(away.fold(f32::INFINITY, f32::min) < 3e-3);
     }
 }
 

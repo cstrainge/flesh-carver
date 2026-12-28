@@ -515,7 +515,7 @@ impl Studio {
             .into_iter()
             .filter_map(|(part, weight)| Some((part, self.armature.find(&part.name)?, weight)));
         let (part, end, _) = bones.max_by(|a, b| a.2.total_cmp(&b.2))?;
-        let bone = part.posed;
+        let bone = &part.posed;
         let t = bone.coords(hit).t.clamp(0.0, 1.0);
         let [a, b] = bone.radii();
         let thick = a + (b - a) * t;
