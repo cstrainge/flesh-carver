@@ -36,6 +36,8 @@
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
 //!   the name keeps it out of exports. `paint` is a stroke on one: the name of the mask,
 //!   the width, and how much paint, which is negative if it wiped paint off.
+//!   At the end of the line of any stroke, `slider` and the name of a slider of the creature
+//!   say that the stroke comes and goes with it: `crease 0.004 0.5 slider wrinkled`.
 //! - `lift` goes on with the same stroke elsewhere, where the brush left the flesh.
 //! - `bone` and `spline` tell where the points of a limb were, as its `points` in the
 //!   creature's file. Bones go by the number of a point, so when the file has gained
@@ -55,6 +57,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io};
 
+/// What comes before the name of the slider that a stroke belongs to.
+const ON_SLIDER: &str = "slider";
 const HEADER: &str = "// Scars and pose. FleshCarver keeps this file up to date.\n";
 
 /// What was done to a creature on top of shaping it.
@@ -331,6 +335,9 @@ impl CarveFile {
                 if let Some((_, strength)) = brush {
                     let _ = write!(text, " {}", number(strength, 1e3));
                 }
+                if let (0, Some(slider)) = (i, scar.slider()) {
+                    let _ = write!(text, " {ON_SLIDER} {slider}");
+                }
                 text += "\n";
                 for anchors in scar.points() {
                     let _ = writeln!(text, "  {}", point(anchors));
@@ -493,6 +500,22 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         strokes.last_mut()?.last_mut()?.1.push(anchors);
         return Some(());
     }
+    // A mask or a limb can have that name too.
+    let first = line.split(' ').next().unwrap_or_default();
+    let is_brush = BRUSHES.iter().any(|brush| word_for(*brush) == first);
+    let is_stroke = is_brush || matches!(first, "scar" | "paint");
+    let on_slider = line.trim_end().rsplit_once(&format!(" {ON_SLIDER} "));
+    let on_slider = on_slider.filter(|(_, name)| is_stroke && !name.contains(' '));
+    if let Some((line, slider)) = on_slider {
+        let count = strokes.len();
+        read_line(line, contents, strokes)?;
+        // Only a stroke can go with a slider.
+        let [(scar, _)] = strokes.get_mut(count)?.as_mut_slice() else {
+            return None;
+        };
+        *scar = scar.on_slider(Some(slider.into()));
+        return Some(());
+    }
     let (word, rest) = line.trim_end().split_once(' ')?;
     match word {
         "scar" | "lift" => {
@@ -511,6 +534,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                     (None, None) => Scar::new(width),
                     _ => return None,
                 }
+                .on_slider(first.slider().cloned())
             };
             strokes.last_mut()?.push((scar, Vec::new()));
         }

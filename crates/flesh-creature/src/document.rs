@@ -8,7 +8,7 @@ use flesh_kernel::{
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{error::Error, fmt, fs, io};
@@ -50,6 +50,8 @@ pub struct Document {
     /// What the sliders have put into the numbers of the first file.
     settled: Settled,
     shaping: Option<Shaping>,
+    /// The sliders that strokes belong to.
+    sculpted: BTreeSet<String>,
     path: PathBuf,
     /// What the file held when it was last read or written.
     saved: String,
@@ -209,6 +211,7 @@ impl Document {
             name,
             settled: Settled::new(),
             shaping: None,
+            sculpted: BTreeSet::new(),
             path: path.to_owned(),
             drag: None,
             undo: Vec::new(),
@@ -231,6 +234,7 @@ impl Document {
             name,
             settled: Settled::new(),
             shaping: None,
+            sculpted: BTreeSet::new(),
             path: path.to_owned(),
             drag: None,
             undo: Vec::new(),
@@ -276,6 +280,7 @@ impl Document {
             name,
             settled: Settled::new(),
             shaping: None,
+            sculpted: BTreeSet::new(),
             path: path.to_owned(),
             saved: String::new(),
             drag: None,

@@ -190,9 +190,9 @@ sliders {
     group = "Hands"                // the title it goes under, if any
     value = 0.4                    // where it stands
     range = [-1, 1]
-    index.stretch *= [1, 1, 1.6]   // one per bone
+    index.stretch *= [1, 1, 1, 1.6]  // one per point
     index.radius  *= [1, 1, 1, 0.8]
-    index.turn    += [(0, 0, 0), (0, 0, 0), (0, 0, 20deg)]
+    index.turn    += [(0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 20deg)]
     index.start   += (0, 0.01, 0)
   }
 }
@@ -202,8 +202,9 @@ sliders {
   `/=` to the power of it. So a slider does nothing at 0, half of it and then the other
   half is the whole, and below 0 it does the opposite. No size ever gets below 0.
 - Sliders add up in any order. They change what `anatomy` says, and `react` comes after them.
-- `stretch`, `turn` and `start` of a limb work on its `points`: how much longer each bone
-  gets, how far it turns with all beyond it, and how far the first point moves. Because they
+- `stretch`, `turn` and `start` of a limb work on its `points`: how much longer the way
+  to each point gets, how far it turns with all beyond it, and how far the first point moves.
+  The first way is the one from the parent. `stretch *= 1.3` goes for all of them. Because they
   are relative, the limb can be reshaped later and the slider still fits.
 - `label`, `group` and `range` can be left out. The range is `[-1, 1]` then.
 - A slider cannot add or remove parts or joints, or change colors and other things without a
