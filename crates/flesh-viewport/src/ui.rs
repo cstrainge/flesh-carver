@@ -148,6 +148,8 @@ pub struct Desk<'a> {
     pub piece: Option<String>,
     /// Whether the selected joint's limb can become another piece.
     pub can_keep: bool,
+    /// How many limbs are like the one that it is on.
+    pub alike: usize,
     pub muscles: MuscleKind,
     /// What a click makes, if not a fan.
     pub feature: Option<Feature>,
@@ -288,6 +290,8 @@ pub enum Action {
     Piece(String),
     /// Makes a piece of the selected limb.
     KeepPiece,
+    /// Copies the selected limb to those like the one that it is on.
+    GiveToAlike,
     Muscles(MuscleKind),
     Feature(Feature),
     Pupil(Pupil),
@@ -1084,6 +1088,14 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 let button = ui.button("Keep as piece");
                 if button.on_hover_text(more).clicked() {
                     actions.push(Action::KeepPiece);
+                }
+            }
+            if desk.alike > 0 {
+                let more = "Every finger, toe or spine like the one that this grows from gets \
+                            the same. Click it again after a change, and they all follow.";
+                let button = ui.button("Copy to the rest");
+                if button.on_hover_text(more).clicked() {
+                    actions.push(Action::GiveToAlike);
                 }
             }
             if desk.starts_limb {
