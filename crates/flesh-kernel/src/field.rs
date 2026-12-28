@@ -831,7 +831,8 @@ impl Field {
         let first = parts.iter().filter(known);
         let first = first.min_by(|a, b| a.1.total_cmp(&b.1));
         let skin = first.map_or(0.0, |(i, _)| self.parts[*i].rest.distance(p).value);
-        let far = skin + pull;
+        // The nearest one itself must not get lost to rounding.
+        let far = skin + pull + 1e-4;
         parts.retain(|(i, away)| *away <= far && is_in(&self.parts[*i]));
         let parts = parts
             .iter()
@@ -1265,6 +1266,13 @@ mod tests {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (seed >> 8) as f32 / (1 << 24) as f32
         };
+        // A ball by itself, right on its skin.
+        let ball = Armature::new("ball", Joint::new(Vec3::ZERO, 0.1, 0.03));
+        let ball = ball.compile().unwrap();
+        for i in 0..100 {
+            let on = Vec3::new(roll() - 0.5, roll() - 0.5, 0.3).normalize() * 0.1;
+            assert!(ball.body_at_rest(on).abs() < 1e-6, "{i}");
+        }
         for _ in 0..4000 {
             let p = Vec3::new(roll() - 0.3, 1.4 * roll() - 0.7, 0.4 * roll() - 0.2);
             let all = flesh.resting_within(p, |_| true, 1e6);
