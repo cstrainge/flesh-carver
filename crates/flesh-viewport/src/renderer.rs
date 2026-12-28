@@ -6,13 +6,16 @@ use flesh_kernel::{
 };
 use wgpu::util::DeviceExt;
 
-use crate::{ClayBuffer, Ground, Markers, OrbitCamera, Studio, Tool};
+use crate::{ClayBuffer, Ground, Markers, OrbitCamera, SpaceMap, Studio, Tool};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
-/// [`PlateBuffers`] at bindings 5 and 6, [`web_buffer`] at binding 7, [`head_buffer`] at binding 9, and [`ClayBuffer`]
-/// at binding 8.
-pub const FIELD_SHADER: &str = include_str!("shaders/field.wgsl");
+/// [`PlateBuffers`] at bindings 5 and 6, [`web_buffer`] at binding 7, [`head_buffer`] at binding 9, [`ClayBuffer`]
+/// at binding 8, and a [`SpaceMap`] of all that at binding 10.
+pub const FIELD_SHADER: &str = concat!(
+    include_str!("shaders/map.wgsl"),
+    include_str!("shaders/field.wgsl")
+);
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
 /// A graphics device and its queue.
@@ -541,8 +544,9 @@ struct View {
     scar_height: f32,
     hot_handle: u32,
     handle_shape: u32,
-    fold_height: f32,
     show_plates: u32,
+    // The shader starts the next one at a multiple of 8.
+    gap: u32,
     ground_middle: [f32; 2],
     ground_height: f32,
     ground_square: f32,
@@ -572,10 +576,10 @@ pub struct Renderer {
     bind_group: wgpu::BindGroup,
     view_buffer: wgpu::Buffer,
     clay: ClayBuffer,
+    map: SpaceMap,
     flesh_slope: f32,
     scar_slope: f32,
     scar_height: f32,
-    fold_height: f32,
     bounds: (Vec3, f32),
 }
 
@@ -617,15 +621,16 @@ impl Renderer {
         });
         let mut clay = ClayBuffer::new(device);
         clay.update(device, &gpu.queue, studio.flesh());
+        let mut map = SpaceMap::new(device);
         let mut renderer = Self {
-            bind_group: bind(device, &pipeline, &view_buffer, &clay, studio),
+            bind_group: bind(gpu, &pipeline, &view_buffer, &clay, &mut map, studio),
             clay,
+            map,
             pipeline,
             view_buffer,
             flesh_slope: 1.0,
             scar_slope: 0.0,
             scar_height: 0.0,
-            fold_height: 0.0,
             bounds: (Vec3::ZERO, 0.0),
         };
         renderer.measure(studio);
@@ -634,13 +639,13 @@ impl Renderer {
 
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
-        let device = &gpu.device;
-        self.clay.update(device, &gpu.queue, studio.flesh());
+        self.clay.update(&gpu.device, &gpu.queue, studio.flesh());
         self.bind_group = bind(
-            device,
+            gpu,
             &self.pipeline,
             &self.view_buffer,
             &self.clay,
+            &mut self.map,
             studio,
         );
         self.measure(studio);
@@ -649,7 +654,6 @@ impl Renderer {
     fn measure(&mut self, studio: &Studio) {
         let (flesh, scars) = (studio.flesh(), studio.scars());
         self.flesh_slope = flesh.flesh_slope();
-        self.fold_height = flesh.fold_height();
         self.scar_slope = scars.slope();
         self.scar_height = scars.max_relief();
         let (center, radius) = flesh.bounding_sphere();
@@ -682,12 +686,12 @@ impl Renderer {
                 Markers::Pluses => 2,
                 Markers::None => 3,
             },
-            fold_height: self.fold_height,
             show_plates: matches!(
                 frame.tool,
                 Tool::Select | Tool::Plate | Tool::String | Tool::Cut
             )
             .into(),
+            gap: 0,
             ground_middle: frame.ground.map_or([0.0; 2], |ground| ground.middle),
             ground_height: frame.ground.map_or(0.0, |ground| ground.height),
             ground_square: frame.ground.map_or(1.0, |ground| ground.square),
@@ -721,12 +725,14 @@ impl Renderer {
 }
 
 fn bind(
-    device: &wgpu::Device,
+    gpu: &Gpu,
     pipeline: &wgpu::RenderPipeline,
     view: &wgpu::Buffer,
     clay: &ClayBuffer,
+    map: &mut SpaceMap,
     studio: &Studio,
 ) -> wgpu::BindGroup {
+    let device = &gpu.device;
     let segments = Segment::all(studio.flesh());
     let segments = storage(device, "segments", bytemuck::cast_slice(&segments));
     let scars = ScarBuffers::new(device, studio.scars());
@@ -742,22 +748,25 @@ fn bind(
     let plates = PlateBuffers::new(device, studio.flesh());
     let webs = web_buffer(device, studio.flesh());
     let heads = head_buffer(device, studio.flesh());
-    let entries = [
+    let shape = [
         (0, &segments),
-        (1, view),
         (2, &scars.chunks),
         (3, &scars.points),
-        (4, &handles),
         (5, &plates.plates),
         (6, &plates.corners),
         (7, &webs),
         (8, clay.buffer()),
         (9, &heads),
-    ]
-    .map(|(binding, buffer)| wgpu::BindGroupEntry {
+    ];
+    let scar_height = studio.scars().max_relief();
+    map.update(device, &gpu.queue, studio.flesh(), scar_height, &shape);
+    let rest = [(1, view), (4, &handles), (10, map.buffer())];
+    let entries = shape.into_iter().chain(rest);
+    let entries = entries.map(|(binding, buffer)| wgpu::BindGroupEntry {
         binding,
         resource: buffer.as_entire_binding(),
     });
+    let entries: Vec<_> = entries.collect();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("viewport"),
         layout: &pipeline.get_bind_group_layout(0),

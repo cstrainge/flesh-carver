@@ -122,8 +122,6 @@ pub struct FanShape {
     pub hollow: f32,
     /// Whether there is a head on each bone.
     pub has_heads: bool,
-    /// Whether the first or last one is pulled aside, if there are three or more.
-    pub has_thumb: bool,
 }
 
 impl Default for FanShape {
@@ -141,7 +139,6 @@ impl Default for FanShape {
             skin: 0.0,
             hollow: 0.15,
             has_heads: false,
-            has_thumb: false,
         }
     }
 }
@@ -189,7 +186,6 @@ impl FanShape {
             skin: number("skin", plain.skin, [0.0, 1.0])?,
             hollow: number("hollow", plain.hollow, [0.0, 1.0])?,
             has_heads: is("heads")?,
-            has_thumb: is("thumb")?,
         })
     }
 }
