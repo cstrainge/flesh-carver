@@ -199,9 +199,9 @@ sliders {
     group = "Hands"                // the title it goes under, if any
     value = 0.4                    // where it stands
     range = [-1, 1]
-    index.stretch *= [1, 1, 1.6]   // one per bone
+    index.stretch *= [1, 1, 1, 1.6]  // one per point
     index.radius  *= [1, 1, 1, 0.8]
-    index.turn    += [(0, 0, 0), (0, 0, 0), (0, 0, 20deg)]
+    index.turn    += [(0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 20deg)]
     index.start   += (0, 0.01, 0)
   }
 }
@@ -211,9 +211,12 @@ sliders {
   `/=` to the power of it. So a slider does nothing at 0, half of it and then the other
   half is the whole, and below 0 it does the opposite. No size ever gets below 0.
 - Sliders add up in any order. They change what `anatomy` says, and `react` comes after them.
-- `stretch`, `turn` and `start` of a limb work on its `points`: how much longer each bone
-  gets, how far it turns with all beyond it, and how far the first point moves. Because they
+- `stretch`, `turn` and `start` of a limb work on its `points`: how much longer the way
+  to each point gets, how far it turns with all beyond it, and how far the first point moves.
+  The first way is the one from the parent. `stretch *= 1.3` goes for all of them. Because they
   are relative, the limb can be reshaped later and the slider still fits.
+- Sculpting, scars and paint can go with a slider too. Those are in the `carving` block, where the
+  line of such a stroke ends in `slider` and the slider's name.
 - `label`, `group` and `range` can be left out. The range is `[-1, 1]` then.
 - A slider cannot add or remove parts or joints, or change colors and other things without a
   number.
@@ -403,6 +406,11 @@ place where a limb leaves the body. Everywhere else it only touches. `fuse fuse1
 too. A limb can be fused with itself. `parts` can hold more than two limbs, and then each of
 them melts with all the others. Cutting off a limb takes it out of the list, and a `fuse` with
 less than two goes away.
+
+`bond bond1 { parts = [arm_left, arm_right] }` ties the ends of two limbs together, like hands
+that have grown into one lump. The ends stay to each other as they are at rest, however the
+limbs are posed. It says nothing about the flesh, so fuse the limbs too if they should melt.
+Neither limb can hang on the other.
 
 ## Skin between limbs
 

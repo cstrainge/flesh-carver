@@ -26,6 +26,7 @@
 mod alike;
 mod armature;
 mod beat;
+mod bond;
 mod bony;
 mod capsule;
 mod capture;
@@ -72,8 +73,8 @@ pub use beat::Beat;
 pub use capsule::{Bow, Coords, TaperedCapsule};
 pub use capture::CAPTURED;
 pub use clay::{
-    Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, Survey,
-    Surveyed, TRIES, quantized,
+    Between, Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises,
+    Survey, Surveyed, TRIES, do_same, quantized,
 };
 pub use contact::{Meeting, Member};
 pub use contour::{Contour, Miter, Shaped};

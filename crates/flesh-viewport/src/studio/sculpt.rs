@@ -642,24 +642,30 @@ impl Studio {
             self.follow_mask();
         }
         self.follow_solid();
-        self.flesh.set_clay(Some(self.clay.clone()));
+        let faded = self.faded_clay();
+        let clay = faded.unwrap_or_else(|| self.clay.clone());
+        self.flesh.set_clay(Some(clay));
         self.flesh.set_shells(&self.shells);
     }
 
     /// Whether sculpting is still being brought up to date.
     pub fn is_remaking(&self) -> bool {
-        self.remake.is_some()
+        self.remake.is_some() || self.is_fade_due()
     }
 
     /// Whether there is sculpting that does not show yet.
     pub fn is_unveiling(&self) -> bool {
-        self.is_remaking() && self.clay.is_bare()
+        self.remake.is_some() && self.clay.is_bare()
     }
 
     /// Makes new clay in the background where the old one does not go with the creature
     /// anymore, and puts it on when it is done. Returns whether anything changed. Call it
     /// often, and at least every now and then while [`is_remaking`](Self::is_remaking).
     pub fn tend_clay(&mut self) -> bool {
+        if self.tend_fade() {
+            self.repose();
+            return true;
+        }
         let is_held = self.grab.is_some() || self.limb_grab.is_some();
         if !self.in_background || self.sculpting.is_some() || is_held {
             return false;
@@ -746,6 +752,8 @@ impl Studio {
 
     /// Waits until all sculpting is up to date.
     pub fn finish_clay(&mut self) {
+        self.fade = None;
+        self.dose_strokes();
         self.remake = None;
         let rest = self.armature.compile().expect("the armature is valid");
         if self.clay.is_bare() && self.clay.is_wanted(&rest, &self.strokes) {
@@ -817,7 +825,7 @@ impl Studio {
                 .strokes
                 .iter()
                 .flatten()
-                .filter(|scar| scar.brush().is_some() && scar.mask().is_none())
+                .filter(|scar| scar.is_clay())
                 .filter_map(|scar| scar.points().first()?.first());
             if !anchors.any(|anchor| anchor.bone == plate.name) {
                 return None;

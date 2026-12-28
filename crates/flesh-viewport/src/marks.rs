@@ -89,6 +89,9 @@ pub fn marks(desk: &Desk<'_>, scale: f32, is_on_creature: bool) -> Vec<Mark> {
     if let Some(gizmo) = &desk.gizmo {
         sheet.gizmo(gizmo);
     }
+    for ends in &desk.bonds {
+        sheet.outlined(ends, 3.0, OXBLOOD);
+    }
     for lock in &desk.locks {
         sheet.padlock(*lock, OXBLOOD);
     }

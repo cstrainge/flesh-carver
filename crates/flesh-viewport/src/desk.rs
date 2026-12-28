@@ -90,6 +90,10 @@ pub struct Handles {
     pub hot: Option<Grip>,
 }
 
+/// What there is to know before answering which creature to keep.
+pub const WHICH: &str = "Its file was changed outside the app, and you have changes here that \
+                         are not saved. If you take the file's, Undo brings yours back.";
+
 /// What the panels show.
 pub struct Desk<'a> {
     pub camera: OrbitCamera,
@@ -107,6 +111,9 @@ pub struct Desk<'a> {
     pub saved: Saved<'a>,
     /// Whether to ask what to do with unsaved work.
     pub asks_to_save: bool,
+    /// Whether to ask which creature to keep: the one here, which is not saved, or the one in
+    /// its file, which something else has changed.
+    pub asks_which: bool,
     /// How to print the creature, while that is being asked.
     pub print: Option<Print>,
     pub can_undo: bool,
@@ -177,6 +184,8 @@ pub struct Desk<'a> {
     /// which the brushes then are for.
     pub picks_strokes: bool,
     pub has_stroke: bool,
+    /// Whether a lock of hair is picked.
+    pub has_lock: bool,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
     pub masks: &'a [MaskLabel],
@@ -250,6 +259,11 @@ pub struct Desk<'a> {
     pub bend_follows: Option<bool>,
     /// Whether the selected joints are one solid piece. `None` if there are not several.
     pub is_group_locked: Option<bool>,
+    /// Whether the ends of the two selected limbs are tied together. `None` if there are not
+    /// two that could be.
+    pub is_tied: Option<bool>,
+    /// Between the ends that are tied together, in pixels of the window.
+    pub bonds: Vec<[[f32; 2]; 2]>,
     /// The edges of all parts that are selected together, or one point for a joint.
     pub marks: Vec<Vec<[f32; 2]>>,
     /// Whether two plates are selected that could be one.
@@ -318,6 +332,12 @@ pub enum Action {
     Discard,
     /// Stays with the creature after all.
     KeepWorking,
+    /// Goes on with the creature as it is in its file now.
+    TakeTheirs,
+    /// Goes on with the one here. The next save replaces the one in the file.
+    KeepMine,
+    /// Leaves that open until the next save.
+    DecideLater,
     Undo,
     Redo,
     Quit,
@@ -387,6 +407,8 @@ pub enum Action {
     Heal,
     /// Makes one solid piece of the joints that are selected, or not.
     LockGroup(bool),
+    /// Ties the ends of the two selected limbs together, or lets them go.
+    TieEnds(bool),
     Fat(f32),
     FattenSpot(bool),
     ShapeSpot(bool),

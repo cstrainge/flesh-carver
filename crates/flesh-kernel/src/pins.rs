@@ -5,23 +5,66 @@ use glam::{Quat, Vec3};
 use crate::{Armature, JointId, Pose, reach::GLIDES, reach::Pivot};
 
 /// How much more a pin matters than a pull. Only if both cannot be had at once.
-const PINNED: f64 = 30.0;
+pub(crate) const PINNED: f64 = 30.0;
 /// How readily the whole body moves, compared with how readily joints turn.
 const SHIFTS: f32 = 0.5;
 
 /// What can move so that joints get where they should be.
-struct Rig {
-    pivots: Vec<Pivot>,
+pub(crate) struct Rig {
+    pub pivots: Vec<Pivot>,
     /// Whether the whole body can move too.
-    floats: bool,
+    pub floats: bool,
 }
 
-/// Where a joint should get to, and how much that matters.
+/// Where something that moves with a joint should get to, and how much that matters.
 #[derive(Clone, Copy)]
-struct Goal {
-    joint: usize,
-    to: Vec3,
-    weight: f64,
+pub(crate) struct Goal {
+    pub joint: usize,
+    /// From the joint, at rest. Nothing for the joint itself.
+    pub off: Vec3,
+    pub to: Target,
+    pub weight: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Target {
+    Place(Vec3),
+    /// Where another joint takes a spot. The offset is from that joint, at rest.
+    Spot(usize, Vec3),
+}
+
+impl Goal {
+    pub fn joint(joint: usize, to: Vec3, weight: f64) -> Self {
+        Self {
+            joint,
+            off: Vec3::ZERO,
+            to: Target::Place(to),
+            weight,
+        }
+    }
+
+    fn at(&self, frames: &[(Vec3, Quat)]) -> Vec3 {
+        spot(frames, self.joint, self.off)
+    }
+
+    /// How far it still has to go.
+    pub fn missing(&self, frames: &[(Vec3, Quat)]) -> Vec3 {
+        let to = match self.to {
+            Target::Place(to) => to,
+            Target::Spot(joint, off) => spot(frames, joint, off),
+        };
+        to - self.at(frames)
+    }
+
+    fn missed(&self, frames: &[(Vec3, Quat)]) -> f64 {
+        let missed = f64::from(self.missing(frames).length()) * self.weight;
+        missed * missed
+    }
+}
+
+fn spot(frames: &[(Vec3, Quat)], joint: usize, off: Vec3) -> Vec3 {
+    let (at, turn) = frames[joint];
+    at + turn * off
 }
 
 /// A move of one pivot, and how far each goal's joint moves along with it.
@@ -45,12 +88,9 @@ impl Armature {
         let is_pulled = |joint: JointId| pulls.iter().any(|(pulled, _)| *pulled == joint);
         let pins = pose.pins().iter().filter(|pin| !is_pulled(**pin));
         let pins: Vec<Goal> = pins
-            .map(|pin| Goal {
-                joint: pin.0,
-                to: frames[pin.0].0,
-                weight: PINNED,
-            })
+            .map(|pin| Goal::joint(pin.0, frames[pin.0].0, PINNED))
             .collect();
+        let bonds = self.bond_goals();
         let longest = self.longest(&frames);
         let mut follows = false;
         for (joint, to) in pulls {
@@ -62,18 +102,37 @@ impl Armature {
             let moved: Vec<usize> = pivots.iter().map(|pivot| pivot.index).collect();
             let is_moved = |pin: &&Goal| moved.iter().any(|at| self.is_beyond(*at, pin.joint));
             let disturbed: Vec<Goal> = pins.iter().filter(is_moved).copied().collect();
-            if disturbed.is_empty() {
+            let is_one_side = |bond: &Goal| {
+                let Target::Spot(other, _) = bond.to else {
+                    return false;
+                };
+                let moves = |joint| moved.iter().any(|at| self.is_beyond(*at, joint));
+                moves(bond.joint) != moves(other)
+            };
+            if bonds.iter().any(is_one_side) {
+                // Whatever the tied ends take along can hang on more of them.
+                for goal in pins.iter().chain(&bonds) {
+                    self.add_way_in(&pose, &mut pivots, goal.joint, None);
+                    if let Target::Spot(other, _) = goal.to {
+                        self.add_way_in(&pose, &mut pivots, other, None);
+                    }
+                }
+                self.leave_trunk(&mut pivots, &bonds, *joint);
+                let mut goals = [&pins[..], &bonds].concat();
+                goals.push(Goal::joint(joint.0, *to, 1.0));
+                let rig = Rig {
+                    pivots,
+                    floats: false,
+                };
+                pose = self.meet(pose, &rig, &goals, facing);
+            } else if disturbed.is_empty() {
                 pose = self.reach_alone(&pose, *joint, *to, facing);
             } else {
                 for pin in &disturbed {
                     self.add_way_in(&pose, &mut pivots, pin.joint, None);
                 }
                 let mut goals = disturbed;
-                goals.push(Goal {
-                    joint: joint.0,
-                    to: *to,
-                    weight: 1.0,
-                });
+                goals.push(Goal::joint(joint.0, *to, 1.0));
                 let rig = Rig {
                     pivots,
                     floats: false,
@@ -86,23 +145,22 @@ impl Armature {
                 .any(|at| pose.is_pinned(JointId(at)));
             follows |= missed > 1e-3 * longest && !is_held;
         }
-        if !follows {
+        if !follows || pins.is_empty() {
             return pose;
         }
-        let mut goals = pins;
+        let mut goals = [pins, bonds].concat();
         let mut rig = Rig {
             pivots: Vec::new(),
             floats: true,
         };
         for (joint, to) in pulls {
-            goals.push(Goal {
-                joint: joint.0,
-                to: *to,
-                weight: 1.0,
-            });
+            goals.push(Goal::joint(joint.0, *to, 1.0));
         }
         for goal in &goals {
             self.add_way_in(&pose, &mut rig.pivots, goal.joint, None);
+            if let Target::Spot(other, _) = goal.to {
+                self.add_way_in(&pose, &mut rig.pivots, other, None);
+            }
         }
         // The body moves as it is, unless that is not enough.
         if pulls.iter().all(|(joint, _)| *joint == Self::ROOT) {
@@ -128,11 +186,9 @@ impl Armature {
                 add(&mut rig.pivots, pivot);
             }
         }
-        let goals = joints.iter().map(|(joint, to)| Goal {
-            joint: joint.0,
-            to: *to,
-            weight: PINNED,
-        });
+        let goals = joints
+            .iter()
+            .map(|(joint, to)| Goal::joint(joint.0, *to, PINNED));
         self.meet(free, &rig, &goals.collect::<Vec<_>>(), facing)
     }
 
@@ -143,11 +199,7 @@ impl Armature {
         let pins = pose.pins().iter().copied();
         let pins: Vec<_> = pins
             .filter(|pin| self.is_beyond(from.0, pin.0))
-            .map(|pin| Goal {
-                joint: pin.0,
-                to: at[pin.0].0,
-                weight: PINNED,
-            })
+            .map(|pin| Goal::joint(pin.0, at[pin.0].0, PINNED))
             .collect();
         if pins.is_empty() {
             return pose;
@@ -164,13 +216,19 @@ impl Armature {
     }
 
     /// Whether `joint` moves when the one at `at` turns.
-    fn is_beyond(&self, at: usize, joint: usize) -> bool {
+    pub(crate) fn is_beyond(&self, at: usize, joint: usize) -> bool {
         std::iter::successors(self.parent(joint), |before| self.parent(*before))
             .any(|before| before == at)
     }
 
     /// Adds everything that can turn between a joint and the body, up to `last`.
-    fn add_way_in(&self, pose: &Pose, pivots: &mut Vec<Pivot>, joint: usize, last: Option<usize>) {
+    pub(crate) fn add_way_in(
+        &self,
+        pose: &Pose,
+        pivots: &mut Vec<Pivot>,
+        joint: usize,
+        last: Option<usize>,
+    ) {
         let mut at = joint;
         if let Some(glide) = self.glide_pivot(at) {
             add(pivots, glide);
@@ -184,14 +242,14 @@ impl Armature {
     }
 
     /// How big the body is, for telling what is a small step.
-    fn longest(&self, frames: &[(Vec3, Quat)]) -> f32 {
+    pub(crate) fn longest(&self, frames: &[(Vec3, Quat)]) -> f32 {
         let away = frames.iter().map(|(at, _)| at.distance(frames[0].0));
         away.fold(1e-3, f32::max)
     }
 
     /// Finds a pose that brings every goal's joint where it should be, or as close as it
     /// gets. A straight limb gives no hint which way to fold, so that is tried out.
-    fn meet(&self, pose: Pose, rig: &Rig, goals: &[Goal], facing: Vec3) -> Pose {
+    pub(crate) fn meet(&self, pose: Pose, rig: &Rig, goals: &[Goal], facing: Vec3) -> Pose {
         let close = 1e-3 * self.longest(&self.frames(&pose));
         let close = f64::from(close * close);
         if let Some(ready) = self.unlocked(&pose, rig) {
@@ -276,11 +334,7 @@ impl Armature {
         const ENOUGH: f64 = 1e-10;
         let cost = |pose: &Pose, goals: &[Goal]| -> f64 {
             let frames = self.frames(pose);
-            let costs = goals.iter().map(|goal| {
-                let missed = f64::from(frames[goal.joint].0.distance(goal.to)) * goal.weight;
-                missed * missed
-            });
-            costs.sum()
+            goals.iter().map(|goal| goal.missed(&frames)).sum()
         };
         let mut best = (pose.clone(), cost(&pose, goals));
         let mut stale = 0;
@@ -398,14 +452,21 @@ impl Armature {
                 if axis.length_squared() < 1e-6 {
                     continue;
                 }
-                let slide = |goal: &Goal| {
-                    let at = frames[goal.joint].0;
+                let slide_of = |joint: usize, off: Vec3| {
+                    let at = spot(frames, joint, off);
                     match &pivot.ground {
-                        _ if !moves(goal.joint) => Vec3::ZERO,
+                        _ if !moves(joint) => Vec3::ZERO,
                         Some(ground) => {
                             self.slide(pose, frames, (pivot.index, ground), axis, at) * GLIDES
                         }
                         None => axis.cross(at - frames[pivot.index].0),
+                    }
+                };
+                let slide = |goal: &Goal| {
+                    let own = slide_of(goal.joint, goal.off);
+                    match goal.to {
+                        Target::Place(_) => own,
+                        Target::Spot(other, off) => own - slide_of(other, off),
                     }
                 };
                 ways.push(Way {
@@ -425,7 +486,14 @@ impl Armature {
                 ways.push(Way {
                     pivot: None,
                     axis,
-                    slides: vec![axis; goals.len()],
+                    slides: goals
+                        .iter()
+                        .map(|goal| match goal.to {
+                            Target::Place(_) => axis,
+                            // Both sides move.
+                            Target::Spot(..) => Vec3::ZERO,
+                        })
+                        .collect(),
                 });
             }
         }
@@ -466,7 +534,7 @@ fn least_moves(ways: &[Way], goals: &[Goal], frames: &[(Vec3, Quat)], longest: f
     }
     let step = |i: usize| {
         let goal = goals[i / 3];
-        let step = goal.to - frames[goal.joint].0;
+        let step = goal.missing(frames);
         part(step.clamp_length_max(0.25 * longest), i) * goal.weight
     };
     let force = solve(square, (0..count).map(step).collect());
