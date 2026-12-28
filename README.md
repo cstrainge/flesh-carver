@@ -323,6 +323,9 @@ for the demo arm:
 cargo run --release -p flesh-viewport -- creature.flesh --bench
 ```
 
+Two of its rows hang hair on the creature, to see what that costs. There is no tool for hair
+yet. `--trial-hair 100000` shows the same hair in an image.
+
 If a creature is too much for the graphics card to draw 60 times a second, the window shows
 it a little softer while something moves, and sharp again as soon as it stops.
 
