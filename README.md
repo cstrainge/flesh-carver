@@ -300,8 +300,17 @@ There is one exception. While you have unsaved changes, a hidden copy of them st
 folder of the app's own, away from your files. If FleshCarver crashes, it offers to bring
 them back the next time it starts. Saving or quitting throws the copy away.
 
-The shape goes in a `.flesh` file. The scars, the sculpting, the masks and the pose go in a `.carve` file of the
-same name next to it, so keep the two together. Undo still works after saving, and goes
+A creature is one `.flesh` file. The shape comes first, and the scars, the sculpting, the
+masks and the pose are in a `carving` block at the end. Creatures from before that have a
+`.carve` file next to them. They open as always, and the next time you save they become one
+file. The `.carve` file stays where it is until you delete it.
+
+You can edit the file by hand. Saving keeps your comments, your order and your spacing, and
+new lines are indented like the rest of the file. A line in the `carving` block that makes no
+sense does nothing, stays where it is, and the app tells you which one it is. If the file
+changes while the creature is open, saving does not write over it.
+
+Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.
 
 The sample arm that the app starts with is a creature like any other. It comes from
@@ -430,7 +439,7 @@ Unreal yet.
   the format.
 - `flesh-creature`: layers bases and traits, works out sliders, grows the result
   into an armature, and saves changes made by hand back to the file. It also reads and
-  writes scars and poses; `src/carving.rs` describes the `.carve` format.
+  writes scars and poses; `src/carving.rs` describes the `carving` block.
 - `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
 - `flesh-viewport`: the wgpu window, its tools and its sphere-tracing shader. New tools
   start in `src/tools.rs`. `src/shaders/map.wgsl` explains the map that keeps rays from

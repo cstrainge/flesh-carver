@@ -1,3 +1,4 @@
+use crate::carving::section;
 use crate::layers::Creature;
 use crate::{Notice, Source};
 use flesh_syntax::ast::{self, File, Item};
@@ -46,11 +47,17 @@ impl fmt::Display for LoadError {
 impl Error for LoadError {}
 
 impl Library {
-    /// Adds a file's text. `file` is the name to use in messages.
+    /// Adds a file's text. `file` is the name to use in messages. Its scars and its pose, in
+    /// the `carving` block, are left out: they are about that creature alone.
     pub fn add(&mut self, file: impl Into<String>, source: &str) -> Result<(), LoadError> {
         let file = file.into();
-        let parsed = parse(source);
+        let rest = section::split(source).map(|(rest, _)| rest);
+        let mut parsed = parse(rest.as_deref().unwrap_or(source));
         if !parsed.errors.is_empty() {
+            // On the lines where they are in the file.
+            if let Some(blanked) = section::blanked(source) {
+                parsed = parse(&blanked);
+            }
             let notice = |e: flesh_syntax::ParseError| Notice {
                 file: file.clone(),
                 position: e.position,

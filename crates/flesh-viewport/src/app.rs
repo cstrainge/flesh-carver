@@ -1724,6 +1724,12 @@ impl App {
                 self.is_new = false;
                 self.save_error = None;
                 self.message = None;
+                if let Some(older) = self.studio.take_merged() {
+                    let older = older.file_name().unwrap_or_default().to_string_lossy();
+                    self.say(format!(
+                        "Everything is in one file now. {older} is not needed any more."
+                    ));
+                }
                 self.go_on();
             }
             Err(error) => {
