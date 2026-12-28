@@ -116,6 +116,8 @@ pub struct Desk<'a> {
     pub tone: Option<f32>,
     /// How deep the skin creases at the selected joint, or on the whole limb in hand.
     pub crease: Option<f32>,
+    /// How much of the selected joint's twist wrings the limb before it, if it can.
+    pub wring: Option<f32>,
     /// How bony or plump the creature is, from -1 to 1.
     pub fat: f32,
     /// Whether a drag only fattens one place.
@@ -316,6 +318,7 @@ pub enum Action {
     Thickness(f32),
     Tone(f32),
     Crease(f32),
+    Wring(f32),
     /// Keeps the limb out of the exported skeleton, or puts it back.
     Secondary(bool),
     Turning(Kind),

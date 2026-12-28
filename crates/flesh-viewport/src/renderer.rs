@@ -117,7 +117,9 @@ pub struct Segment {
     contour: u32,
     is_secondary: u32,
     seam: f32,
-    pad: [f32; 3],
+    pad: f32,
+    /// How far its flesh is wrung about it at each end.
+    wring: [f32; 2],
 }
 
 impl Segment {
@@ -237,7 +239,8 @@ impl Segment {
             contour: 0,
             is_secondary: part.is_secondary.into(),
             seam: part.seam(),
-            pad: [0.0; 3],
+            pad: 0.0,
+            wring: capsule.wring(),
         }
     }
 }
