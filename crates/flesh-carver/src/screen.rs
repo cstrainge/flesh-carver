@@ -25,6 +25,9 @@ const SCENE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// the creature is drawn sharp.
 const REST: Duration = Duration::from_millis(200);
 
+/// How often to look whether everything is ready.
+const WAIT_CHECK: Duration = Duration::from_millis(100);
+
 pub struct Screen {
     pub window: Arc<Window>,
     instance: wgpu::Instance,
@@ -90,7 +93,7 @@ impl Screen {
             config.view_formats.push(format);
         }
         surface.configure(&gpu.device, &config);
-        let creature = Renderer::new(&gpu, SCENE, studio);
+        let creature = Renderer::hasty(&gpu, SCENE, studio);
         let mut panels = egui_wgpu::Renderer::new(&gpu.device, format, Default::default());
         let view = scene_view(&gpu, &config);
         let image =
@@ -161,6 +164,11 @@ impl Screen {
         self.scene.shown = None;
     }
 
+    /// Whether the creature should be loaded again, because more of it can be drawn now.
+    pub fn is_due(&self) -> bool {
+        self.creature.is_due()
+    }
+
     /// Lets the panels know what happened.
     pub fn tell_panels(&mut self, event: &WindowEvent) {
         let _ = self.input.on_window_event(&self.window, event);
@@ -196,6 +204,10 @@ impl Screen {
             .min()
             .and_then(|delay| Instant::now().checked_add(delay));
         let mut again = again.filter(|at| *at < Instant::now() + Duration::from_secs(3600));
+        if self.creature.is_waiting() {
+            let soon = Instant::now() + WAIT_CHECK;
+            again = Some(again.map_or(soon, |at| at.min(soon)));
+        }
 
         let image = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(image) | CurrentSurfaceTexture::Suboptimal(image) => {

@@ -2,7 +2,12 @@
 
 use std::{error::Error, path::PathBuf, time::Instant};
 
-use flesh_viewport::OrbitCamera;
+use flesh_viewport::{
+    OrbitCamera,
+    app::{self, App, Errand, Picked},
+    hand::{Key, Modifiers, MouseButton, Point, Sheet},
+    shelf::Creature,
+};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseScrollDelta, StartCause, WindowEvent},
@@ -11,15 +16,7 @@ use winit::{
     window::WindowId,
 };
 
-use crate::{
-    about,
-    app::{self, App, Errand, Picked},
-    hand::{Key, Modifiers, MouseButton, Point, Sheet},
-    recovery,
-    screen::Screen,
-    shelf::Creature,
-    side, ui,
-};
+use crate::{about, screen::Screen, side, ui};
 
 struct Shell {
     app: App,
@@ -164,7 +161,7 @@ impl Shell {
         let output = screen.lay_out(|ui| {
             ui::show(ui, &desk, &mut actions);
             let leftover = self.app.leftover();
-            answer = leftover.and_then(|leftover| recovery::ask(ui.ctx(), leftover));
+            answer = leftover.and_then(|leftover| ui::offer(ui.ctx(), leftover));
         });
         let brush = desk.ring.as_ref().map(|ring| ring.at);
         drop(desk);
@@ -184,6 +181,8 @@ impl Shell {
         };
         if let Some(studio) = self.app.changed() {
             screen.load(studio);
+        } else if screen.is_due() {
+            screen.load(self.app.studio());
         }
         let again = match screen.draw(frame, output, is_still) {
             Ok(again) => again,

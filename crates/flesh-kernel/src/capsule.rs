@@ -88,7 +88,7 @@ impl Bow {
 /// end spheres. Shaped sections push the surface in and out along rays from the
 /// bone, which keeps the surface exact but only approximates distance away
 /// from it. The [`Distance`] carries a slope that makes up for that.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TaperedCapsule {
     start: Vec3,
     side: Vec3,

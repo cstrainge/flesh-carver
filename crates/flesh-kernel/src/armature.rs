@@ -10,6 +10,7 @@ use crate::{
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
     fat::Fat,
+    one_skin::Resting,
     plate::{Bed, Cover, Seat},
     side::twin_name,
     solid::{Run, Stop as Joined},
@@ -195,6 +196,8 @@ pub struct Armature {
     fat: Fat,
     /// Parts and joints that are exported in a layer of their own, with its name.
     layers: Vec<[Arc<str>; 2]>,
+    /// Kept from the last time it was compiled.
+    resting: Resting,
 }
 
 /// What happens to the joints beyond one that moves.
@@ -459,6 +462,7 @@ impl Armature {
             fuses: Vec::new(),
             fat: Fat::default(),
             layers: Vec::new(),
+            resting: Resting::default(),
         }
     }
 
@@ -2221,7 +2225,6 @@ impl Armature {
         });
         let folds = folds.collect();
         field.set_folds(folds);
-        field.set_anatomy(fleshed.anatomy(&owners, field.parts(), &frames));
         let webs = self.webs.iter();
         let webs = webs.flat_map(|web| self.lay_web(web, field.parts()));
         let webs = webs.collect();
@@ -2258,12 +2261,13 @@ impl Armature {
                     )
                 })
                 .unzip();
-            let mut rest = Field::new(bones);
-            rest.set_anatomy(fleshed.anatomy(&owners, rest.parts(), &at_rest));
+            let anatomy = fleshed.anatomy(&owners, &bones, &at_rest);
+            let mut rest = self.resting.flesh(bones, anatomy);
             let heads = field.heads().iter().filter(|head| head.is_one_with_skin());
             rest.set_heads(heads.map(PosedHead::resting).collect());
             field.set_one_skin(rest);
         }
+        field.set_anatomy(fleshed.anatomy(&owners, field.parts(), &frames));
         let eyes = self.eyes.iter().filter_map(|eye| {
             let ends = self.ends_of(&eye.home, eye.along, &field, &frames)?;
             let alone = self.alone(&field, &owners, &eye.home, ends[0].at, 2.0 * eye.size);

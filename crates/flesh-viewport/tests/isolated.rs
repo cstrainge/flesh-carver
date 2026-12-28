@@ -115,3 +115,37 @@ fn clay_goes_along() {
     studio.undo();
     pair.check(&studio, "taking a pull back");
 }
+
+/// Skin that bends as one piece goes along with all bones around it.
+#[test]
+fn one_skin_goes_along() {
+    let row = |out: f32| format!("[{}]", [out; 6].map(|n| n.to_string()).join(", "));
+    let skin = [1.0, 1.2, 0.9, 1.1, 1.0].map(row).join(", ");
+    let text = format!(
+        "creature arm {{ anatomy {{ bone arm {{
+            points = [(0, 0, 0), (0.4, 0, 0), (0.8, 0, 0), (1.1, 0, 0)]
+            radius = [0.1, 0.08, 0.06, 0.05]
+            skin = [{skin}]
+        }} }} }}"
+    );
+    let path = std::env::temp_dir().join(format!("one-skin-{}.flesh", std::process::id()));
+    std::fs::write(&path, text).unwrap();
+    let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let mut pair = Pair::new(&studio);
+    pull_around(&mut studio, &mut pair);
+    assert!(studio.flesh().one_skin().is_some());
+
+    // One that does not wait draws the same in the end.
+    let mut hasty = Renderer::hasty(&pair.gpu, SNAPSHOT, &studio);
+    assert!(hasty.is_waiting());
+    while hasty.is_waiting() {
+        assert!(pixels(&pair.gpu, &hasty, &pair.frame).is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        if hasty.is_due() {
+            hasty.load(&pair.gpu, &studio);
+        }
+    }
+    pair.old = hasty;
+    pair.check(&studio, "getting ready");
+}

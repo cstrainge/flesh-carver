@@ -19,6 +19,11 @@ impl<T: Send + 'static> Later<T> {
         self.made.as_ref()
     }
 
+    /// Whether it is there, or could be right away.
+    pub fn is_ready(&self) -> bool {
+        self.maker.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     /// Waits for it if it is not there yet.
     pub fn get(&mut self) -> &T {
         if let Some(maker) = self.maker.take() {

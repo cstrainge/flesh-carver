@@ -360,6 +360,9 @@ fn solid() -> Field {
             hollow: 0.6,
             hook: Vec3::new(0.1, -0.5, 0.0),
             cover: [0.2, 0.9][i],
+            bulge: [0.8, 0.0][i],
+            ridges: [0.7, 0.0][i],
+            rings: 7.0,
             ..Form::default()
         };
         let mut last = Armature::ROOT;
@@ -537,6 +540,7 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
         (Brush::Scar, 0.03, -1.0),
         (Brush::Edge, 0.04, 0.8),
         (Brush::Inflate, 0.05, 0.6),
+        (Brush::Bone, 0.06, 1.0),
         // These are for the finest grid.
         (Brush::Crease, 0.0025, 1.0),
         (Brush::Inflate, 0.003, 1.0),
@@ -950,5 +954,50 @@ fn stretched_skin_agrees() {
                 &far_off[..far_off.len().min(12)]
             );
         }
+    }
+}
+
+/// Differences between places close together make the shading, so they have to be right too.
+#[test]
+fn stretched_skin_is_not_grainy() {
+    let Some(card) = Card::open() else {
+        return;
+    };
+    const H: f32 = 1e-3;
+    let around = [
+        Vec3::new(1.0, -1.0, -1.0),
+        Vec3::new(-1.0, -1.0, 1.0),
+        Vec3::new(-1.0, 1.0, -1.0),
+        Vec3::ONE,
+    ];
+    let field = stretching();
+    let (center, radius) = field.bounding_sphere();
+    let rays = (0..1500).map(|i| {
+        let spread = |by: f64| (f64::from(i) * by).fract() as f32 * 2.0 - 1.0;
+        center + Vec3::new(spread(0.8191725), spread(0.6710436), 2.0) * radius
+    });
+    let hits: Vec<Vec3> = rays
+        .filter_map(|from| field.raycast(from, -Vec3::Z))
+        .collect();
+    assert!(hits.len() > 100);
+    let corners = hits.iter().flat_map(|hit| around.map(|k| *hit + k * H));
+    let points: Vec<[f32; 4]> = corners.map(|p| p.extend(0.0).into()).collect();
+    let kernel: Vec<f32> = points
+        .iter()
+        .map(|p| field.distance(Vec3::new(p[0], p[1], p[2])).value)
+        .collect();
+    let normals = |distances: &[f32]| -> Vec<Vec3> {
+        let four = distances.chunks_exact(4);
+        let slope = |four: &[f32]| around.iter().zip(four).map(|(k, d)| *k * *d).sum::<Vec3>();
+        four.map(|four| slope(four).normalize_or_zero()).collect()
+    };
+    let scars = ScarRelief::default();
+    for is_mapped in [false, true] {
+        let shader = probe(&card, &field, &scars, &points, is_mapped);
+        let normals = normals(&kernel).into_iter().zip(normals(&shader));
+        let mut off: Vec<f32> = normals.map(|(a, b)| a.angle_between(b)).collect();
+        off.sort_by(f32::total_cmp);
+        let at = |share: f32| off[(share * (off.len() - 1) as f32) as usize];
+        assert!(at(0.97) < 0.02, "map {is_mapped}, {} {}", at(0.5), at(0.97));
     }
 }

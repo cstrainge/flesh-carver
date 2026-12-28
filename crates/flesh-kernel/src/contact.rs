@@ -46,7 +46,7 @@ const WIDTH: f32 = 0.6;
 const SAMPLES: usize = 24;
 
 /// Where a limb leaves the bone before it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Mount {
     pub bone: usize,
     /// How far along that bone.
@@ -54,7 +54,7 @@ pub(crate) struct Mount {
 }
 
 /// A bone as the artist sees it. The two halves of a muscled one count as one.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Limb {
     pub mount: Option<Mount>,
     /// Whether this only connects a limb to the side of the body.
@@ -100,7 +100,7 @@ enum Bond {
 }
 
 /// What the parts of a field belong to.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Anatomy {
     pub limbs: Vec<Limb>,
     /// For each part: the bones it holds on to, of which the first is its own. Only a
@@ -381,6 +381,11 @@ fn between([a0, a1]: [Vec3; 2], [b0, b1]: [Vec3; 2]) -> f32 {
 }
 
 impl Layout {
+    /// What it was made from, if there was any.
+    pub fn anatomy(&self) -> Option<&Anatomy> {
+        self.kin.as_ref().map(|kin| &kin.anatomy)
+    }
+
     /// Everything melts, as in a field that knows of no anatomy.
     pub fn melted(parts: usize) -> Self {
         Self {
@@ -390,7 +395,8 @@ impl Layout {
         }
     }
 
-    pub fn new(anatomy: Anatomy, parts: &[Part]) -> Self {
+    /// Only looks for places where limbs touch if someone `needs_contacts`.
+    pub fn new(anatomy: Anatomy, parts: &[Part], needs_contacts: bool) -> Self {
         debug_assert_eq!(anatomy.owners.len(), parts.len());
         let along = parts.iter().zip(&anatomy.owners).map(|(part, owners)| {
             let limb = &anatomy.limbs[owners[0]];
@@ -405,7 +411,7 @@ impl Layout {
         };
         let bounds = Bounds::new(parts);
         let groups = Sorter::new(&kin, &bounds).sort();
-        let contacts = if groups.len() > 1 {
+        let contacts = if needs_contacts && groups.len() > 1 {
             contacts(&kin, &bounds, parts)
         } else {
             Vec::new()

@@ -34,6 +34,7 @@ pub struct SpaceMap {
     passes: Passes,
     /// Those for skin that bends as one piece, once there was some.
     bending: Option<Later<Passes>>,
+    is_stiff: bool,
     /// How many pages about bent skin there are, and which are free again.
     pages: wgpu::Buffer,
     buffer: wgpu::Buffer,
@@ -113,6 +114,7 @@ impl SpaceMap {
         Self {
             passes: Passes::new(device, &layout, format, false),
             bending: None,
+            is_stiff: false,
             pages: buffer(device, 3),
             layout,
             buffer: buffer(device, HEAD),
@@ -137,6 +139,17 @@ impl SpaceMap {
             .get_or_insert_with(|| Later::new(move || Passes::new(&device, &layout, format, true)));
     }
 
+    /// Whether it got ready for that.
+    pub fn can_bend(&self) -> bool {
+        self.bending.as_ref().is_some_and(Later::is_ready)
+    }
+
+    /// Draws skin that bends as one piece as if each bone had its own, which needs nothing to
+    /// be ready.
+    pub fn set_stiff(&mut self, is_stiff: bool) {
+        self.is_stiff = is_stiff;
+    }
+
     pub fn buffer(&self) -> &wgpu::Buffer {
         &self.buffer
     }
@@ -147,8 +160,9 @@ impl SpaceMap {
         [&self.solid, &self.rough]
     }
 
-    /// Catches up with a creature that has changed, as `change` says since the last time. `shape` has the buffers of that, each
-    /// with its binding in `field.wgsl`, and `scar_height` is the most that scars raise it.
+    /// Catches up with a creature that has changed, as `change` says since the last time.
+    /// `shape` has the buffers of that, each with its binding in `field.wgsl`, and
+    /// `scar_height` is the most that scars raise it.
     /// The buffer and the image may be others afterwards.
     pub fn update(
         &mut self,
@@ -264,7 +278,7 @@ impl SpaceMap {
             layout: &self.layout,
             entries: &entries,
         });
-        let is_bent = field.one_skin().is_some();
+        let is_bent = field.one_skin().is_some() && !self.is_stiff;
         if is_bent {
             self.expect_bending(device);
         }

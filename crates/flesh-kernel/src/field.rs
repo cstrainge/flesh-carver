@@ -335,8 +335,22 @@ impl Field {
 
     /// Lets parts that are not connected touch instead of melt.
     pub(crate) fn set_anatomy(&mut self, anatomy: Anatomy) {
-        self.layout = Layout::new(anatomy, &self.parts);
+        // Skin that bends as one piece is only squeezed at rest.
+        self.layout = Layout::new(anatomy, &self.parts, self.one_skin.is_none());
         self.measure();
+    }
+
+    /// Whether these are its bones and how they go together, all at rest.
+    pub(crate) fn is_made_of(&self, bones: &[Part], anatomy: &Anatomy) -> bool {
+        let is_same = |(a, b): (&Part, &Part)| {
+            a.name == b.name
+                && a.rest == b.rest
+                && a.softness == b.softness
+                && a.is_secondary == b.is_secondary
+        };
+        self.parts.len() == bones.len()
+            && self.parts.iter().zip(bones).all(is_same)
+            && self.layout.anatomy() == Some(anatomy)
     }
 
     /// Which muscle each part is a piece of. Bones have 0.
@@ -778,7 +792,14 @@ impl Field {
     /// no scars on it.
     pub fn whole_skin(&self, p: Vec3) -> f32 {
         let covered = self.plates.iter().filter(|plate| plate.peel <= 0.0);
-        self.coated(p, self.lidded(p, self.draped(p, covered)))
+        let mut skin = self.draped(p, covered);
+        // The flesh swells up around those that came through all the same.
+        for plate in self.plates.iter().filter(|plate| plate.peel > 0.0) {
+            if plate.at_least(p) < plate.collar {
+                skin = plate.swollen(skin, plate.distance(p));
+            }
+        }
+        self.coated(p, self.lidded(p, skin))
     }
 
     /// Distance to the body as it is without plates and detail.
@@ -869,9 +890,8 @@ impl Field {
     fn draped<'a>(&self, p: Vec3, plates: impl Iterator<Item = &'a PosedPlate>) -> f32 {
         let mut skin = self.body(p);
         for plate in plates {
-            // Further away than this it neither lifts the skin nor shows through.
-            let margin = plate.softness + plate.stray() - plate.peel;
-            if plate.at_least(p) < skin + margin {
+            // Further away it neither lifts the skin nor shows through.
+            if plate.matters(p, skin) {
                 skin = plate.drape(p, skin, plate.distance(p));
             }
         }

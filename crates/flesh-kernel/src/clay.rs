@@ -22,7 +22,10 @@ use std::{
 use glam::{Quat, Vec3};
 
 use crate::{
-    Anchor, Field, OneSkin, Part, PosedHead, PosedPlate, Scar, TaperedCapsule, scar, wound::wound,
+    Anchor, Field, OneSkin, Part, PosedHead, PosedPlate, Scar, TaperedCapsule,
+    bony::{self, Bones},
+    scar,
+    wound::wound,
     wrinkle::Wrinkles,
 };
 
@@ -55,7 +58,7 @@ const NARROW: f32 = 1.5;
 const MOST_FINEST: usize = 450_000;
 /// The least that a brick has to be changed to get a page, in its voxels.
 const LEAST: f32 = 0.01;
-/// The same as [`BROAD`] for [`Brush::Folds`], which are finer than the brush.
+/// The same as [`BROAD`] for [`Brush::Folds`] and [`Brush::Bone`], which are finer than the brush.
 const BROAD_FOLDS: f32 = 24.0;
 /// Half the breadth of what [`Brush::Crease`] does, in widths.
 const LINE: f32 = 0.5;
@@ -100,6 +103,9 @@ pub enum Brush {
     Edge,
     /// Swells the skin straight out, softly. Below zero it sinks in.
     Inflate,
+    /// Brings out the bones under the skin: knobs over the joints with a hollow around them,
+    /// and ridges along the shafts. Below zero it buries them.
+    Bone,
     /// Leaves a scar, which gapes where it goes across a limb. Below zero it is fresh.
     Scar,
     /// Paints a [`Mask`](crate::Mask) and leaves the shape alone. Below zero it wipes.
@@ -308,6 +314,8 @@ pub struct Clay {
     patch: Patch,
     /// Thin limbs that the dab in hand leaves alone.
     spared: Vec<TaperedCapsule>,
+    /// The bones that show under the dab in hand.
+    shown: Option<bony::Shown>,
     /// Where the skin folds, for the stroke in hand and a brush of this width.
     folds: Option<(f32, Folds)>,
     /// Coarse bricks that so many around them should have a cell for, see
@@ -516,6 +524,7 @@ impl Clay {
             strokes: Vec::new(),
             patch: Patch::default(),
             spared: Vec::new(),
+            shown: None,
             folds: None,
             owed: Vec::new(),
         }
@@ -949,8 +958,8 @@ impl Clay {
             return;
         };
         let width = scar.width();
-        // Plates are too hard to wrinkle.
-        if brush == Brush::Folds && self.plate().is_some() {
+        // Plates are too hard to wrinkle, and have no bones.
+        if matches!(brush, Brush::Folds | Brush::Bone) && self.plate().is_some() {
             return;
         }
         let place = |anchors: &Vec<Anchor>| self.mold.place(anchors);
@@ -961,9 +970,9 @@ impl Clay {
             }
             return;
         }
-        // Paint does not pull thin limbs out of shape.
+        // Paint does not pull thin limbs out of shape, and knuckles are in a row of them.
         let spared = match brush {
-            Brush::Paint => vec![(Vec::new(), false); points.len()],
+            Brush::Paint | Brush::Bone => vec![(Vec::new(), false); points.len()],
             _ => self.spared_by(scar, &points),
         };
         for (i, (_, is_on_one)) in spared.iter().enumerate() {
@@ -991,6 +1000,8 @@ impl Clay {
             Some((i, p, Spot { at, out, along }, gape))
         });
         let dabs: Vec<_> = spots.collect();
+        let body = self.mold.body().filter(|_| brush == Brush::Bone);
+        let bones = body.map(Bones::new);
         for (i, p, spot, gape) in dabs {
             // Smoothing evens out with what is around it.
             self.look(p, spot.at, 1.3 * width);
@@ -1000,6 +1011,9 @@ impl Clay {
             } else {
                 1.0
             };
+            self.shown = bones
+                .as_ref()
+                .map(|bones| bones.under(spot.at, spot.out, width));
             let run = i as f32 * SPACING;
             let flanks = [(spot.at, spot.out); 2];
             self.dab(Dab {
@@ -1016,6 +1030,7 @@ impl Clay {
             });
         }
         self.spared.clear();
+        self.shown = None;
     }
 
     /// For each point of a stroke, the parts that the brush has to spare there, and whether
@@ -1318,7 +1333,7 @@ impl Clay {
             // A line is much narrower than the brush.
             Brush::Crease | Brush::Scar => self.work(dab, grid(4.0 * BROAD)),
             Brush::Edge => self.work(dab, grid(2.0 * BROAD)),
-            Brush::Folds => self.work(dab, grid(BROAD_FOLDS)),
+            Brush::Folds | Brush::Bone => self.work(dab, grid(BROAD_FOLDS)),
             Brush::Smooth => {
                 for grid in [2, 1, 0] {
                     self.work(dab, grid);
@@ -1442,7 +1457,7 @@ impl Clay {
             let evened;
             let base = if fine {
                 let needs = match dab.brush {
-                    Brush::Clay | Brush::Folds | Brush::Edge => true,
+                    Brush::Clay | Brush::Folds | Brush::Bone | Brush::Edge => true,
                     Brush::Inflate => dab.steep > PILED,
                     _ => false,
                 };
@@ -1763,6 +1778,13 @@ impl Clay {
                     // All the way around a thin limb, as far as the brush gets.
                     let depth = fade(((base[i] / width).abs() / 0.45 - 0.4).max(0.0));
                     before + folds[i] * fade(away.sqrt()) * depth * strength / OVERLAP
+                }
+                Brush::Bone => {
+                    let (Some(shown), Some(base)) = (&self.shown, base) else {
+                        continue;
+                    };
+                    let depth = fade(((base[i] / width).abs() / 0.45 - 0.4).max(0.0));
+                    before + shown.height(q) * fade(away.sqrt()) * depth * strength / OVERLAP
                 }
                 Brush::Inflate => {
                     // The other side of a thin limb is not swollen too.
@@ -2603,10 +2625,7 @@ impl Coat {
         });
         let plates = field.plates().iter().map(|plate| {
             let there = mold.plate(&plate.name);
-            there.map_or(self.clay.high, |there| {
-                let reach = there.radius + there.softness + there.stray() - there.peel;
-                rise(there.center, reach)
-            })
+            there.map_or(self.clay.high, |there| rise(there.center, there.touches()))
         });
         // Webs and heads are few, so they share one number. They have to be the same ones.
         let is_same =
@@ -2838,7 +2857,7 @@ fn steepest(page: &Page) -> f32 {
 }
 
 /// From 1 at zero to 0 at 1 and beyond, without a kink.
-fn fade(x: f32) -> f32 {
+pub(crate) fn fade(x: f32) -> f32 {
     let x = x.clamp(-1.0, 1.0);
     let y = 1.0 - x * x;
     y * y

@@ -816,14 +816,24 @@ impl Document {
         say("width", form.width, old.width, plain.width);
         say("hollow", form.hollow, old.hollow, plain.hollow);
         say("cover", form.cover, old.cover, plain.cover);
+        say("bulge", form.bulge, old.bulge, plain.bulge);
+        say("ridges", form.ridges, old.ridges, plain.ridges);
+        say("rings", form.rings, old.rings, plain.rings);
+        say("fade", form.fade, old.fade, plain.fade);
+        say("mottle", form.mottle, old.mottle, plain.mottle);
         say("shine", form.shine, old.shine, plain.shine);
         if form.hook != plain.hook || old.hook != plain.hook {
             lines.push(("hook", tuple(form.hook)));
         }
-        if form.color != plain.color || old.color != plain.color {
-            let color = form.color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0;
-            let [r, g, b] = color.to_array().map(|part| part.round() as u8);
-            lines.push(("color", format!("#{r:02X}{g:02X}{b:02X}")));
+        for (name, new, old, plain) in [
+            ("color", form.color, old.color, plain.color),
+            ("tip_color", form.tip_color, old.tip_color, plain.tip_color),
+        ] {
+            if new != plain || old != plain {
+                let color = new.clamp(Vec3::ZERO, Vec3::ONE) * 255.0;
+                let [r, g, b] = color.to_array().map(|part| part.round() as u8);
+                lines.push((name, format!("#{r:02X}{g:02X}{b:02X}")));
+            }
         }
         let (kind, limb) = (target.kind.clone(), target.spline.clone());
         if !self.write_lines(&kind, &limb, Some(lines)) {
@@ -1464,12 +1474,34 @@ impl Document {
                     &[("parts", &parts)],
                 )?]);
             }
-            let blocks = view.primitives().filter(|block| {
-                let pair = fused_by(*block);
-                block.kind() == Some("fuse")
-                    && pair.is_some_and(|[x, y]| x == a && y == b || x == b && y == a)
-            });
-            Some(blocks.map(|block| Edit::remove(block.node())).collect())
+            let (mut edits, mut taken) = (Vec::new(), Vec::new());
+            for block in view.primitives().filter(|b| b.kind() == Some("fuse")) {
+                let limbs = fused_by(block);
+                if ![a, b].iter().all(|limb| limbs.iter().any(|l| l == limb)) {
+                    continue;
+                }
+                // The others stay melted with both.
+                let without = |out: &str| {
+                    let kept = limbs.iter().filter(|limb| *limb != out);
+                    let kept: Vec<_> = kept.map(String::as_str).collect();
+                    format!("[{}]", kept.join(", "))
+                };
+                if limbs.len() < 3 {
+                    edits.push(Edit::remove(block.node()));
+                    continue;
+                }
+                edits.push(Edit::set_property(block.node(), "parts", without(a))?);
+                let name = self.fresh_name_besides("fuse", Called::Alone, &taken)?;
+                let parts = without(b);
+                edits.push(Edit::add_primitive(
+                    view,
+                    "fuse",
+                    &name,
+                    &[("parts", &parts)],
+                )?);
+                taken.push(name);
+            }
+            Some(edits)
         };
         let mut done = is_done(self);
         if !done {
@@ -1528,7 +1560,10 @@ impl Document {
         let ((from, from_offset), (to, to_offset)) = (end(from)?, end(to)?);
         let bulge = |bulge: &Bulge| {
             let [at, radius] = [to_nearest(bulge.at, 1e3), to_nearest(bulge.radius, 1e5)];
-            format!("({at}, {radius})")
+            match to_nearest(bulge.aside, 1e3).as_str() {
+                "0" | "-0" => format!("({at}, {radius})"),
+                aside => format!("({at}, {radius}, {aside})"),
+            }
         };
         let bulges: Vec<_> = strap.bulges.iter().map(bulge).collect();
         let mut lines = vec![
@@ -1766,11 +1801,17 @@ impl Document {
             }
         }
         for block in blocks.iter().filter(|b| b.kind() == Some("fuse")) {
-            if let Some([a, b]) = fused_by(*block)
-                && before.is_fused(&a, &b)
-                && !after.is_fused(&a, &b)
-            {
+            let limbs = fused_by(*block);
+            if !limbs.iter().all(|limb| before.has_limb(limb)) {
+                continue;
+            }
+            let kept: Vec<_> = limbs.iter().filter(|limb| after.has_limb(limb)).collect();
+            if kept.len() < 2 {
                 edits.push(Edit::remove(block.node()));
+            } else if kept.len() < limbs.len() {
+                let kept: Vec<_> = kept.into_iter().map(String::as_str).collect();
+                let parts = format!("[{}]", kept.join(", "));
+                edits.extend(Edit::set_property(block.node(), "parts", parts));
             }
         }
         for beat in before.beats() {
@@ -1841,16 +1882,14 @@ fn to_nearest(x: f32, per_unit: f64) -> String {
     Num::from((f64::from(x) * per_unit).round() / per_unit).to_string()
 }
 
-/// The plates of a string, as they are written down.
-/// The two limbs that a `fuse` melts together.
-fn fused_by(block: Primitive<'_>) -> Option<[String; 2]> {
-    let limbs = across::parts_in(last_line(block, "parts")?.value()?);
-    let [a, b] = limbs[..] else {
-        return None;
-    };
-    Some([a, b].map(|limb| limb.text().to_owned()))
+/// The limbs that a `fuse` melts together.
+fn fused_by(block: Primitive<'_>) -> Vec<String> {
+    let parts = last_line(block, "parts").and_then(|line| line.value());
+    let limbs = parts.map(across::parts_in).unwrap_or_default();
+    limbs.iter().map(|limb| limb.text().to_owned()).collect()
 }
 
+/// The plates of a string, as they are written down.
 fn names(plates: &[Arc<str>]) -> String {
     match plates {
         [plate] => plate.to_string(),

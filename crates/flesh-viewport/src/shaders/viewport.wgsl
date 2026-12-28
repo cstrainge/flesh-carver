@@ -76,7 +76,10 @@ fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
     return vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 
-fn surface_normal(p: vec3f, h: f32) -> vec3f {
+fn surface_normal(p: vec3f, wide: f32) -> vec3f {
+    // Where the map has no page about skin that bends as one piece, it only knows roughly how
+    // far that is.
+    let h = select(wide, min(wide, 0.2 * map_number(MAP_EDGE)), is_one_skin());
     clay_measure(p, h * sqrt(3.0));
     // Written out, because CPU Vulkan crashed when this was a loop.
     let k = vec2f(1.0, -1.0);
@@ -267,7 +270,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     var solid = TOOTH;
     var shine = 0.0;
     if layers.plate != NO_PLATE {
-        solid = plates[layers.plate].color;
+        solid = plate_light(layers.plate, p);
         shine = plates[layers.plate].shine;
     }
     let plate = mix(solid, STAIN, clamp(stain, 0.0, 1.0) * 0.85);

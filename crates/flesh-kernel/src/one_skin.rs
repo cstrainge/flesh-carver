@@ -10,9 +10,11 @@
 //! There can be several answers: where an arm lies against the chest, and in the crook of a
 //! joint, where the skin folds onto itself. The nearest of them is the body.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use glam::{Mat3, Quat, Vec3, Vec4};
 
-use crate::{Field, Part};
+use crate::{Field, Part, contact::Anatomy};
 
 /// Bones that a point can go back with, and the most steps to get there.
 const STARTS: usize = 5;
@@ -40,6 +42,23 @@ const WEAK: f32 = 6.0;
 /// Flesh is no further from its bone than this, in the thickness of the bone. The nearest
 /// bone gets a try even if it is.
 const NEAR: f32 = 2.2;
+
+/// The flesh of the bones at rest, as it was the last time. It stays the same while a creature
+/// is posed, and finding out where it touches takes longer than all the rest.
+#[derive(Clone, Default)]
+pub(crate) struct Resting(Arc<Mutex<Option<Field>>>);
+
+impl Resting {
+    pub fn flesh(&self, bones: Vec<Part>, anatomy: Anatomy) -> Field {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = known.as_ref().filter(|it| it.is_made_of(&bones, &anatomy)) {
+            return known.clone();
+        }
+        let mut flesh = Field::new(bones);
+        flesh.set_anatomy(anatomy);
+        known.insert(flesh).clone()
+    }
+}
 
 /// How a bone moves the skin around it.
 #[derive(Clone, Debug)]
@@ -286,6 +305,10 @@ impl OneSkin {
             let across = pull.transpose();
             back = (across * pull + Mat3::IDENTITY * EASE).inverse() * across;
             (is_fresh, stride) = (true, 1.0);
+        }
+        // What is left of the way costs nothing more, and the shading would show it.
+        if off.length() < EXACT * hold.thick {
+            q -= back * off;
         }
         (q, off.length())
     }

@@ -369,7 +369,13 @@ pub(crate) struct PlateShape {
     hollow: f32,
     shine: f32,
     color: [f32; 3],
-    pad: u32,
+    bulge: f32,
+    collar: f32,
+    ridge: f32,
+    rings: f32,
+    fade: f32,
+    tip_color: [f32; 3],
+    mottle: f32,
 }
 
 impl PlateShape {
@@ -438,7 +444,13 @@ pub(crate) fn plate_shapes(field: &Field) -> (Vec<PlateShape>, Vec<[f32; 4]>) {
             hollow: plate.hollow,
             shine: plate.shine,
             color: plate.light().into(),
-            pad: 0,
+            bulge: plate.bulge,
+            collar: plate.collar,
+            ridge: plate.ridge,
+            rings: plate.rings,
+            fade: plate.fade,
+            tip_color: plate.tip_light().into(),
+            mottle: plate.mottle,
         });
         let start = corners.len();
         let points = plate.path.iter();
@@ -839,6 +851,9 @@ pub struct Renderer {
     /// The one for skin that bends as one piece, once there may be some.
     bending: Option<Later<wgpu::RenderPipeline>>,
     is_bent: bool,
+    /// Whether to wait for that, or to draw stiff limbs until it is there.
+    is_patient: bool,
+    is_waiting: bool,
     bind_group: wgpu::BindGroup,
     view_buffer: wgpu::Buffer,
     clay: ClayBuffer,
@@ -853,6 +868,16 @@ pub struct Renderer {
 impl Renderer {
     /// `format` must be an sRGB format, because the shader outputs linear color.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
+        Self::build(gpu, format, studio, true)
+    }
+
+    /// One for a window. The first creature with skin that bends as one piece takes a while to
+    /// get ready for, and this draws it with stiff limbs until then.
+    pub fn hasty(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
+        Self::build(gpu, format, studio, false)
+    }
+
+    fn build(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio, is_patient: bool) -> Self {
         let device = &gpu.device;
         let pipeline = body_pipeline(device, format, false, false);
 
@@ -879,6 +904,8 @@ impl Renderer {
             bind_group,
             bending: None,
             is_bent: false,
+            is_patient,
+            is_waiting: false,
             shape,
             format,
             hair: None,
@@ -934,7 +961,16 @@ impl Renderer {
             self.bending = Some(Later::new(make));
             self.map.expect_bending(&gpu.device);
         }
-        self.is_bent = flesh.one_skin().is_some();
+        let bends = flesh.one_skin().is_some();
+        let is_bent = bends && (self.is_patient || self.can_bend());
+        self.is_waiting = bends && !is_bent;
+        self.map.set_stiff(self.is_waiting);
+        let everything = Change::all();
+        let change = match is_bent == self.is_bent {
+            true => change,
+            false => &everything,
+        };
+        self.is_bent = is_bent;
         let pipeline = match &mut self.bending {
             Some(bending) if self.is_bent => bending.get(),
             _ => &self.pipeline,
@@ -948,6 +984,20 @@ impl Renderer {
             studio,
         );
         self.measure(studio);
+    }
+
+    fn can_bend(&self) -> bool {
+        self.map.can_bend() && self.bending.as_ref().is_some_and(Later::is_ready)
+    }
+
+    /// Whether limbs are only stiff because something was not ready the last time.
+    pub fn is_waiting(&self) -> bool {
+        self.is_waiting
+    }
+
+    /// Whether [loading](Self::load) the creature again would end that.
+    pub fn is_due(&self) -> bool {
+        self.is_waiting && self.can_bend()
     }
 
     fn measure(&mut self, studio: &Studio) {
