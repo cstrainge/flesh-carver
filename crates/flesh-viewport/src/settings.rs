@@ -12,7 +12,7 @@ use flesh_viewport::{
 
 use crate::{
     app::Tunes,
-    limits, masks,
+    limits, masks, sliders,
     ui::{Action, Desk, command},
 };
 
@@ -57,6 +57,8 @@ pub struct Slide {
     /// What its two ends mean.
     pub ends: Option<[&'static str; 2]>,
     pub act: Box<dyn Fn(f32) -> Action>,
+    /// What else can be done with it.
+    pub menu: Vec<Press>,
 }
 
 /// Something to click.
@@ -71,7 +73,7 @@ pub struct Press {
 }
 
 impl Press {
-    fn new(label: impl Into<String>, more: impl Into<String>, act: Action) -> Self {
+    pub fn new(label: impl Into<String>, more: impl Into<String>, act: Action) -> Self {
         Self {
             label: label.into(),
             more: more.into(),
@@ -85,7 +87,7 @@ impl Press {
         Self { is_on, ..self }
     }
 
-    fn unless(self, is_blocked: bool, why: &'static str) -> Self {
+    pub fn unless(self, is_blocked: bool, why: &'static str) -> Self {
         Self {
             why_not: is_blocked.then_some(why),
             ..self
@@ -94,7 +96,7 @@ impl Press {
 }
 
 impl Slide {
-    fn new(
+    pub fn new(
         label: impl Into<String>,
         value: f32,
         range: [f32; 2],
@@ -109,10 +111,11 @@ impl Slide {
             counts: false,
             ends: None,
             act: Box::new(act),
+            menu: Vec::new(),
         }
     }
 
-    fn more(self, more: impl Into<String>) -> Self {
+    pub fn more(self, more: impl Into<String>) -> Self {
         let more = more.into();
         Self { more, ..self }
     }
@@ -166,27 +169,23 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     };
     let after = selected.iter().take_while(is_first).count();
     selected.splice(after..after, dials);
-    // What the file of the creature defines.
-    let sliders = desk.sliders.iter().map(|dial| {
-        let name = dial.label.clone();
-        let mut slide = Slide::dial(dial, move |value| Action::Slider(name.clone(), value));
-        slide.label = slide.label.replace('_', " ");
-        slide.more = "It goes back to where it was when you close the creature".to_owned();
-        Setting::Slide(slide)
-    });
-    [
-        (desk.tool.card().label, tool(desk)),
+    let of_tools = [
+        (desk.tool.card().label, tool(desk, desk.tool)),
         (selected_title(desk), selected),
-        ("Try it out", sliders.collect()),
-        ("Bones", bones(desk)),
-    ]
-    .into_iter()
-    .filter(|(_, settings)| !settings.is_empty())
-    .map(|(title, settings)| Group {
+    ];
+    let bones = [("Bones", bones(desk))];
+    let titled = |(title, settings): (&str, _)| Group {
         title: title.to_owned(),
         settings,
-    })
-    .collect()
+    };
+    // A slider that is being made comes first, because everything else goes into it.
+    let shaping = sliders::shaping(desk).into_iter();
+    shaping
+        .chain(of_tools.into_iter().map(titled))
+        .chain(sliders::groups(desk))
+        .chain(bones.into_iter().map(titled))
+        .filter(|group| !group.settings.is_empty())
+        .collect()
 }
 
 /// Only while they show.
@@ -228,10 +227,17 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
     }
 }
 
-/// What belongs to the tool, whatever is selected.
-fn tool(desk: &Desk<'_>) -> Vec<Setting> {
+/// The brushes to sculpt with, also while old strokes are being changed.
+pub fn brushes(desk: &Desk<'_>) -> Vec<Setting> {
     let mut list = Vec::new();
-    match desk.tool {
+    brush(desk, &mut list);
+    list
+}
+
+/// What belongs to a tool, in hand or not, whatever is selected.
+pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
+    let mut list = Vec::new();
+    match tool {
         Tool::Select => {
             if desk.pulls_row {
                 list.push(hint("Now drag over the body. Go back to make it shorter."));
@@ -608,10 +614,10 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
         }
         (Tool::Select | Tool::Fan, Tunes::Eye) => eye(desk, &mut list),
         (Tool::Select | Tool::Fan, Tunes::Mouth) if !desk.dials.is_empty() => {
-            if let Some(color) = desk.mouth_color {
+            if let Some([inside, teeth]) = desk.mouth_colors {
                 list.push(Setting::Colors {
-                    colors: vec![("Inside", color)],
-                    act: |colors| Action::MouthColor(colors[0]),
+                    colors: vec![("Inside", inside.into()), ("Teeth", teeth.into())],
+                    act: |colors| Action::MouthColors([colors[0], colors[1]]),
                 });
             }
             list.push(hint("Click a joint of the head to move that instead."));

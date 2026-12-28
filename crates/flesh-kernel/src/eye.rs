@@ -15,6 +15,8 @@ const SOCKET: f32 = 0.55;
 const RIM: f32 = 0.09;
 /// Past this the skin is as it was.
 const REACH: f32 = 1.6;
+/// How far down no light gets into an empty opening.
+const DARK: f32 = 0.7;
 /// The most that the distance to the skin around an eye changes per unit travelled.
 pub(crate) const SLOPE: f32 = 1.35;
 
@@ -288,6 +290,11 @@ impl Eye {
             pupil: self.pupil,
         }
     }
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Whether points go once around the middle, counterclockwise.
@@ -647,6 +654,31 @@ impl PosedEye {
         let slot = self.slot(q, away);
         let near = (RIM - (skin + slot).abs()).max(0.0);
         (skin.max(-slot) + near * near / (4.0 * RIM)) * self.size
+    }
+
+    /// Cuts the opening again through what lies on the skin and is `high` there.
+    pub(crate) fn reopened(&self, p: Vec3, skin: f32, high: f32) -> f32 {
+        let mut q = self.turn.inverse() * (p - self.center) / self.size;
+        // Goes on through all of it, however high that is.
+        q.z -= (high / self.size).clamp(0.0, (q.z - self.skin).max(0.0));
+        let (skin, away) = (skin / self.size, q.length());
+        if away - REACH >= RIM - skin {
+            return skin * self.size;
+        }
+        let slot = self.slot(q, away);
+        // Where nothing lies on it, its rim is round already.
+        let covers = (high / (RIM * self.size)).clamp(0.0, 1.0);
+        let near = (RIM - (skin + slot).abs()).max(0.0);
+        (skin.max(-slot) + covers * near * near / (4.0 * RIM)) * self.size
+    }
+
+    /// How dark it is at a point in an empty opening, from 0 outside to 1 far down.
+    pub(crate) fn dark(&self, p: Vec3) -> f32 {
+        let q = self.turn.inverse() * (p - self.center) / self.size;
+        if self.has_ball || q.length() > REACH || self.gap(q.truncate()) > RIM {
+            return 0.0;
+        }
+        smooth((self.skin - RIM - q.z) / DARK)
     }
 
     /// Distance to the edge of the opening between the lids, across it.

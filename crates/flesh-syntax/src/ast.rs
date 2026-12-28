@@ -35,6 +35,8 @@ views! {
     Param
     /// `name { ... }` in `materials`.
     Material
+    /// `name { ... }` in `sliders`.
+    Slider
     /// `kind name { ... }` in `anatomy`.
     Primitive
     /// `target = value`, or with a compound operator.
@@ -133,6 +135,23 @@ impl<'t> Creature<'t> {
     pub fn reactions(self) -> impl Iterator<Item = Assignment<'t>> {
         self.section(Kind::ReactSection)
             .filter_map(Assignment::cast)
+    }
+
+    /// The blocks in `sliders`.
+    pub fn sliders(self) -> impl Iterator<Item = Slider<'t>> {
+        self.section(Kind::SlidersSection).filter_map(Slider::cast)
+    }
+}
+
+impl<'t> Slider<'t> {
+    pub fn name(self) -> Option<&'t str> {
+        ident(self.0, 0)
+    }
+
+    /// What it says about itself, such as its `value`, and what it does, such as
+    /// `arm.radius *= 1.2`.
+    pub fn lines(self) -> impl Iterator<Item = Assignment<'t>> {
+        self.0.children().filter_map(Assignment::cast)
     }
 }
 

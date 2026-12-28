@@ -8,8 +8,8 @@ use flesh_kernel::{
     ScarRelief, Shaped, Strap, TaperedCapsule, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
-    ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap, clawed_arm,
-    head_buffer, hide_buffer, web_buffer,
+    Change, ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap,
+    clawed_arm, head_buffer, hide_buffer, web_buffer,
 };
 use wgpu::util::DeviceExt;
 
@@ -162,11 +162,18 @@ fn run(
         (7, &webs),
         (8, clay.buffer()),
         (9, &heads),
-        (13, &hide),
+        (15, &hide),
     ];
     let mut map = SpaceMap::new(device);
     if is_mapped {
-        map.update(device, &gpu.queue, field, scar_height, &shape);
+        map.update(
+            device,
+            &gpu.queue,
+            field,
+            scar_height,
+            &shape,
+            &Change::all(),
+        );
     }
     shape.push((10, map.buffer()));
     let shape = group(0, &shape);
@@ -315,6 +322,9 @@ fn solid() -> Field {
             hollow: 0.6,
             hook: Vec3::new(0.1, -0.5, 0.0),
             cover: [0.2, 0.9][i],
+            bulge: [0.8, 0.0][i],
+            ridges: [0.7, 0.0][i],
+            rings: 7.0,
             ..Form::default()
         };
         let mut last = Armature::ROOT;
@@ -460,6 +470,12 @@ fn chewing() -> [Field; 2] {
             ..Mouth::default()
         }),
     });
+    // A nostril under the clay.
+    let bare = armature.compile().unwrap();
+    let hit = bare.raycast(Vec3::new(1.0, 0.22, 0.22), -Vec3::X).unwrap();
+    let mut hole = Eye::on("nostril", &bare, hit, 0.012).unwrap();
+    (hole.has_ball, hole.open, hole.depth) = (false, 1.0, 1.5);
+    armature.add_eye(hole);
     let mold = armature.compile().unwrap();
     let mut clay = Clay::new(mold.clone());
     let mut lump = Scar::sculpting(Brush::Clay, 0.03, 1.0);

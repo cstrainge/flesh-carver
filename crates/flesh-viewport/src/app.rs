@@ -10,6 +10,7 @@ use std::{
 
 use crate::{
     ball::{Spin, Spindle},
+    commands,
     hand::{CursorIcon, Key, Modifiers, MouseButton, Point, Sheet},
     limits::Limits,
     prefs,
@@ -48,6 +49,8 @@ const FAN_STAYS: &str = "Something else in the creature's file keeps this from c
 
 const TURNING_STAYS: &str = "Something else in the creature's file sets how this turns.";
 
+/// How many commands the search remembers.
+const RECENT: usize = 6;
 /// How long a message stays.
 const MESSAGE_SECONDS: u64 = 6;
 /// How long to wait before looking again whether new clay is done.
@@ -117,6 +120,8 @@ pub fn start(creature: Creature, camera: OrbitCamera, show_bones: bool) -> App {
         is_covered: false,
         is_typing: false,
         leaves_field: false,
+        unfolds: false,
+        forms: 0,
         sheet: Sheet::default(),
         keeping: None,
         crashed: folder.as_deref().map_or(Vec::new(), recovery::leftovers),
@@ -170,7 +175,10 @@ pub fn start(creature: Creature, camera: OrbitCamera, show_bones: bool) -> App {
         is_done: false,
         message: None,
         renamed: None,
+        naming: None,
         after_typing: None,
+        searches: false,
+        recent: Vec::new(),
         changed: false,
     }
 }
@@ -317,6 +325,10 @@ pub struct App {
     is_typing: bool,
     /// Whether that field has to give it back.
     leaves_field: bool,
+    /// Whether the settings have to be in sight.
+    unfolds: bool,
+    /// How many times the form for a slider was opened.
+    forms: usize,
     sheet: Sheet,
     /// The joint whose limb is about to become a piece.
     keeping: Option<String>,
@@ -404,7 +416,13 @@ pub struct App {
     message: Option<(String, Instant)>,
     /// A mask that gets another name once the stroke in hand is done.
     renamed: Option<(usize, String)>,
+    /// The slider that gets another name.
+    naming: Option<String>,
     after_typing: Option<AfterTyping>,
+    /// Whether the search for commands is open.
+    searches: bool,
+    /// The names of the commands that were picked there, the last one first.
+    recent: Vec<String>,
     /// Whether the creature differs from what the screen has.
     changed: bool,
 }
@@ -586,6 +604,11 @@ impl App {
         &self.studio
     }
 
+    /// Whether the search for commands is open. All keys are for its field then.
+    pub fn searches(&self) -> bool {
+        self.searches
+    }
+
     pub fn set_sheet(&mut self, sheet: Sheet) {
         self.sheet = sheet;
     }
@@ -606,6 +629,11 @@ impl App {
         std::mem::take(&mut self.leaves_field)
     }
 
+    /// Whether the settings have to be unfolded now.
+    pub fn unfolds(&mut self) -> bool {
+        std::mem::take(&mut self.unfolds)
+    }
+
     pub fn errands(&mut self) -> Vec<Errand> {
         std::mem::take(&mut self.errands)
     }
@@ -616,7 +644,6 @@ impl App {
     }
 
     /// Whether it is asking what to do with unsaved work.
-    #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
     pub fn asks_to_save(&self) -> bool {
         self.next.is_some()
     }
@@ -945,7 +972,7 @@ impl App {
             dressed: self.studio.dressed_limb(),
             hide_zone: self.studio.hide_zone(),
             hide_colors: self.studio.hide_colors(),
-            mouth_color: self.studio.mouth_color().map(|color| color.to_array()),
+            mouth_colors: self.studio.mouth_colors(),
             ball: self.studio.tuned_eye().map(|eye| {
                 (
                     eye.has_ball,
@@ -986,6 +1013,13 @@ impl App {
                 Tunes::Nothing => Vec::new(),
             },
             sliders: self.studio.sliders(),
+            can_make_sliders: self.studio.can_save(),
+            shaping: self
+                .studio
+                .is_shaping()
+                .then(|| self.studio.shaped_slider()),
+            naming: self.naming.as_deref(),
+            form: self.forms,
             notices: &self.notices,
             message: match &self.message {
                 Some((text, _)) => Some(text),
@@ -997,6 +1031,8 @@ impl App {
             },
             doomed: self.doomed.iter().map(pixels).collect(),
             cursor: self.pointer,
+            searches: self.searches,
+            recent: &self.recent,
             choices: self.choices.as_deref().filter(|_| self.crashed.is_empty()),
             can_go_back: self.has_begun,
         }
@@ -1007,7 +1043,7 @@ impl App {
         stem.map_or("Demo arm", |stem| stem.to_str().unwrap_or("?"))
     }
 
-    fn act(&mut self, action: Action) {
+    pub fn act(&mut self, action: Action) {
         match action {
             Action::Pick(tool) => self.pick(tool),
             Action::Choose => self.choices = Some(shelf::creatures()),
@@ -1021,6 +1057,19 @@ impl App {
             Action::Export { in_layers } => self.ask_where_to_export(in_layers),
             Action::Discard => self.go_on(),
             Action::KeepWorking => self.next = None,
+            Action::Quit => self.put_away(Next::Quit),
+            Action::Delete => self.delete(),
+            Action::Deselect => self.deselect(),
+            Action::Resize(factor) => self.resize(factor),
+            Action::Search(searches) => self.searches = searches,
+            Action::Ran(label) => {
+                self.searches = false;
+                // Their settings show it.
+                self.changed = true;
+                self.recent.retain(|other| *other != label);
+                self.recent.insert(0, label);
+                self.recent.truncate(RECENT);
+            }
             Action::Undo => self.undo(false),
             Action::Redo => self.undo(true),
             Action::ShowBones(show) => self.show_bones = show,
@@ -1227,9 +1276,9 @@ impl App {
                 }
             }
             Action::Ball(has_ball) => self.studio.set_ball(has_ball),
-            Action::MouthColor(color) => {
+            Action::MouthColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
-                self.studio.set_mouth_color(color.into());
+                self.studio.set_mouth_colors(colors.map(Vec3::from));
             }
             Action::EyeColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
@@ -1292,7 +1341,39 @@ impl App {
             Action::Slider(name, value) => {
                 self.stop_playing();
                 self.studio.set_slider(&name, value);
+                self.tuning = Some(Tuning::Joint);
             }
+            Action::ResetSliders => {
+                self.stop_playing();
+                self.studio.reset_sliders();
+            }
+            Action::ShuffleSliders => {
+                self.stop_playing();
+                self.studio.shuffle_sliders();
+            }
+            Action::NewSlider => self.start_slider(None),
+            Action::EditSlider(name) => self.start_slider(Some(&name)),
+            Action::FinishSlider(label, group) => self.finish_slider(&label, &group),
+            Action::CancelSlider => {
+                self.stop_playing();
+                self.studio.cancel_slider();
+                self.message = None;
+            }
+            Action::DeleteSlider(name) => {
+                self.stop_playing();
+                self.studio.delete_slider(&name);
+            }
+            Action::NameSlider(name) => {
+                self.forms += 1;
+                self.naming = Some(name);
+            }
+            Action::LabelSlider(label, group) => {
+                if let Some(name) = self.naming.take() {
+                    self.stop_playing();
+                    self.studio.label_slider(&name, &label, &group);
+                }
+            }
+            Action::KeepName => self.naming = None,
         }
         self.changed = true;
     }
@@ -1313,6 +1394,45 @@ impl App {
         self.stop_playing();
         self.studio.rest_beats();
         self.changed = true;
+    }
+
+    fn start_slider(&mut self, slider: Option<&str>) {
+        self.stop_playing();
+        self.naming = None;
+        if self.studio.start_slider(slider) {
+            self.forms += 1;
+            self.unfolds = true;
+            self.say("Everything you reshape now goes into the slider, until you press Done.");
+        }
+    }
+
+    fn finish_slider(&mut self, label: &str, group: &str) {
+        self.stop_playing();
+        match self.studio.finish_slider(label, group) {
+            Ok(left_out) => {
+                // What is left in the panel is the new slider.
+                self.pick_part(None);
+                self.message = None;
+                if !left_out.is_empty() {
+                    let left_out = left_out.join(", ");
+                    self.say(format!(
+                        "A slider can't change this, so it stays: {left_out}"
+                    ));
+                }
+            }
+            Err(why) => self.say(why),
+        }
+    }
+
+    /// Whether a slider has to be finished before anything can happen to the whole creature.
+    /// Tells the artist if so.
+    fn is_kept_by_slider(&mut self) -> bool {
+        let is_shaping = self.studio.is_shaping();
+        if is_shaping {
+            self.unfolds = true;
+            self.say("Finish the slider first. Press Done or Cancel on the right.");
+        }
+        is_shaping
     }
 
     fn set_mirror(&mut self, on: bool) {
@@ -1377,6 +1497,9 @@ impl App {
     fn put_away(&mut self, next: Next) {
         if self.is_typing {
             return self.finish_typing(AfterTyping::PutAway(next));
+        }
+        if self.is_kept_by_slider() {
+            return;
         }
         self.let_go();
         self.finish_tuning();
@@ -1454,6 +1577,7 @@ impl App {
         self.has_begun = true;
         self.hovered = None;
         self.selected = None;
+        self.naming = None;
         self.save_error = None;
         self.message = None;
         self.changed = true;
@@ -1495,6 +1619,9 @@ impl App {
 
     /// Saves the creature where it is. A new one first needs a name.
     fn save(&mut self) {
+        if self.is_kept_by_slider() {
+            return;
+        }
         if !self.studio.can_save() || self.is_new {
             return self.ask_where_to_save();
         }
@@ -1506,6 +1633,9 @@ impl App {
         if !self.studio.can_save() {
             return self
                 .say("The demo arm cannot be saved. Start a new creature to keep your work.");
+        }
+        if self.is_kept_by_slider() {
+            return;
         }
         let name = if self.is_new {
             // The dialog cannot start in a folder that is not there.
@@ -1580,6 +1710,9 @@ impl App {
     }
 
     fn ask_where_to_export(&mut self, in_layers: bool) {
+        if self.is_kept_by_slider() {
+            return;
+        }
         let dialog = self
             .bare_dialog()
             .add_filter("FBX, with bones", &["fbx"])
@@ -3557,6 +3690,10 @@ impl App {
     /// The few shortcuts that also work while a name is being typed. All others are for the
     /// text.
     fn key_while_typing(&mut self, key: &Key) {
+        if commands::opens_search(key, self.modifiers) {
+            self.searches = !self.searches;
+            return self.redraw();
+        }
         if !self.modifiers.control_key() && !self.modifiers.super_key() {
             return;
         }
@@ -3566,8 +3703,9 @@ impl App {
             }
             Key::Character("s") => self.finish_typing(AfterTyping::Save),
             Key::Character("q") => self.put_away(Next::Quit),
-            _ => {}
+            _ => return,
         }
+        self.searches = false;
     }
 
     pub fn key(&mut self, key: Key) {
@@ -3596,62 +3734,51 @@ impl App {
             }
             return self.redraw();
         }
+        let is_busy = self.drag.is_some() || self.tuning.is_some();
+        if commands::opens_search(&key, self.modifiers) && !is_busy {
+            self.searches = true;
+            return self.redraw();
+        }
         if self.choices.is_some() {
             if key == Key::Escape && self.has_begun {
                 self.act(Action::GoBack);
             }
             return self.redraw();
         }
-        match key.as_ref() {
-            Key::Character("[") => self.resize(0.9),
-            Key::Character("]") => self.resize(1.0 / 0.9),
-            Key::Space if is_growing => {
-                self.pull();
-                self.studio.plant();
-                self.grabbed_at = self.cursor;
-            }
+        if is_growing && key == Key::Space {
+            self.pull();
+            self.studio.plant();
+            self.grabbed_at = self.cursor;
+        } else {
+            let mut commands = commands::all(&self.desk()).into_iter();
+            let Some(command) = commands.find(|it| it.answers_to(&key, self.modifiers)) else {
+                return;
+            };
             // The rest would pull the creature out from under the hand.
-            _ if self.drag.is_some() || self.tuning.is_some() => return,
-            Key::Character("z" | "Z") if is_command => self.undo(self.modifiers.shift_key()),
-            Key::Character("y") if is_command => self.undo(true),
-            Key::Character("n") if is_command => self.act(Action::New(Clay::Torso)),
-            Key::Character("o") if is_command => self.act(Action::Choose),
-            Key::Character("s" | "S") if is_command && self.modifiers.shift_key() => {
-                self.act(Action::SaveAs);
+            let is_busy = self.drag.is_some() || self.tuning.is_some();
+            if is_busy && !command.works_in_hand() {
+                return;
             }
-            Key::Character("s") if is_command => self.act(Action::Save),
-            _ if is_command => return,
-            Key::Delete | Key::Backspace => self.delete(),
-            Key::Character("b" | "B") => self.show_bones = !self.show_bones,
-            Key::Character("m" | "M") => self.set_mirror(!self.studio.is_mirrored()),
-            Key::Character("r" | "R") => self.reset_view(),
-            Key::Character(",") => self.look_back(),
-            Key::Character("g" | "G") => self.show_ground(!self.shows_ground),
-            Key::Character("p" | "P") => self.toggle_playing(),
-            Key::Character(key) => {
-                let is_it = |tool: &Tool| key.eq_ignore_ascii_case(&tool.key().to_string());
-                let Some(tool) = Tool::ALL.into_iter().find(is_it) else {
-                    return;
-                };
-                self.pick(tool);
+            for action in command.run {
+                self.act(action);
             }
-            Key::Escape if self.studio.sets_limits() => {
-                self.studio.set_sets_limits(false);
-            }
-            Key::Escape => {
-                self.stop_playing();
-                if self.studio.has_stroke() {
-                    self.studio.drop_stroke();
-                } else {
-                    self.picks_strokes = false;
-                }
-                self.select(None);
-                self.studio.deselect();
-            }
-            _ => return,
         }
         self.changed = true;
         self.redraw();
+    }
+
+    fn deselect(&mut self) {
+        if self.studio.sets_limits() {
+            return self.studio.set_sets_limits(false);
+        }
+        self.stop_playing();
+        if self.studio.has_stroke() {
+            self.studio.drop_stroke();
+        } else {
+            self.picks_strokes = false;
+        }
+        self.select(None);
+        self.studio.deselect();
     }
 
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {

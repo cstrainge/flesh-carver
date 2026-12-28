@@ -63,6 +63,8 @@ const WOUND: Vec3 = Vec3::new(0.10, 0.002, 0.004);
 const RAW: Vec3 = Vec3::new(0.27, 0.012, 0.012);
 const PLATE: Vec3 = Vec3::new(0.27, 0.21, 0.135);
 const STAIN: Vec3 = Vec3::new(0.09, 0.018, 0.012);
+/// Far down in an empty opening.
+const HOLLOW: Vec3 = Vec3::new(0.006, 0.003, 0.003);
 const TOOTH: Vec3 = Vec3::new(0.55, 0.47, 0.32);
 const IRIS_EDGE: Vec3 = Vec3::new(0.333, 0.183, 0.229);
 const PUPIL: Vec3 = Vec3::splat(0.003);
@@ -445,8 +447,9 @@ impl Ground<'_> {
             _ => {
                 // Yellow at the gums.
                 let along = (uv.y * 37.0).sin() * 0.04;
+                let own = self.field.ivory_at(spot.p) / Mouth::IVORY;
                 Look {
-                    color: shades(TOOTH * (0.6 + 0.4 * spot.light[0] + along)),
+                    color: shades(own * TOOTH * (0.6 + 0.4 * spot.light[0] + along)),
                     surface: [bits(spot.light[0]), bits(0.3), 0],
                     ..Look::default()
                 }
@@ -493,6 +496,7 @@ impl Ground<'_> {
         let [open, thick] = spot.light;
         let color = FLESH.lerp(MEAT, 0.8 * muscle).lerp(TAUT, 0.75 * bone);
         let color = worn.map_or(color, |worn| color.lerp(worn.color, worn.cover));
+        let color = color.lerp(HOLLOW, field.in_hollow(p));
         let color = color.lerp(RAW, raw).lerp(gum, inside);
         let color = color.lerp(SCAR, healed).lerp(WOUND, cut) * (1.0 - 0.4 * cut);
         let wet = inside.max(raw).max(cut);

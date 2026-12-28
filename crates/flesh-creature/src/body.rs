@@ -232,6 +232,8 @@ impl Creature<'_> {
                 notices.push(part.source.notice(message));
             }
         }
+        let changes = self.changes(&sliders, &mut notices);
+        self.reshape(&mut splines, &changes, &mut notices);
         for &(source, reaction) in &self.reactions {
             if let Err(notice) = self.react(source, reaction, &sliders, &mut splines) {
                 notices.push(notice);
@@ -346,6 +348,14 @@ impl Creature<'_> {
                         notices.push(part.source.notice(message));
                     }
                 }
+            }
+            // The first slider that fattens a creature has no `layer` to change yet.
+            let is_fat_part = |part: &Part<'_>| is_fat(part.kind, part.name);
+            let fat = changes.get(&("fat".to_owned(), "amount".to_owned()));
+            if let Some(fat) = fat.filter(|_| !self.parts.iter().any(is_fat_part))
+                && let Some(amount) = fat.apply("layer", "amount", None, 0)
+            {
+                armature.set_fat(amount.number().unwrap_or(0.0) as f32);
             }
             armature
         });
@@ -660,10 +670,21 @@ fn head(
         let number = number.ok_or_else(|| fail(&format!("needs a number for `{property}`")))?;
         set(mouth.get_or_insert(shut), number as f32);
     }
-    match properties.get("mouth_color") {
-        None => {}
-        Some(Value::Color(color)) => mouth.get_or_insert(shut).color = light(shown(*color)),
-        Some(_) => return Err(fail("needs a color like `#5c1a22` for `mouth_color`")),
+    for (property, set) in [
+        (
+            "mouth_color",
+            (|m, color| m.color = color) as fn(&mut Mouth, Vec3),
+        ),
+        ("teeth_color", |m, color| m.ivory = color),
+    ] {
+        match properties.get(property) {
+            None => {}
+            Some(Value::Color(color)) => set(mouth.get_or_insert(shut), light(shown(*color))),
+            Some(_) => {
+                let what = format!("needs a color like `#5c1a22` for `{property}`");
+                return Err(fail(&what));
+            }
+        }
     }
     for (property, set) in [
         (
@@ -1406,6 +1427,9 @@ fn form(properties: &Properties<'_>) -> Result<Form, &'static str> {
             Some(Value::Color(color)) => shown(*color),
             Some(_) => return Err("color"),
         },
+        bulge: number("bulge", plain.bulge, part)?,
+        ridges: number("ridges", plain.ridges, part)?,
+        rings: number("rings", plain.rings, Form::RINGS)?,
         shine: number("shine", plain.shine, part)?,
     })
 }

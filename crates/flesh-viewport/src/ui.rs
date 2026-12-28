@@ -13,15 +13,17 @@ use flesh_creature::{Clay, MaskLabel};
 use flesh_kernel::{Pupil, Vec3};
 use flesh_viewport::{
     Axis, Brushes, Dial, Face, Feature, Grip, HideLook, HideZone, Icon, Kind, MaskBrush,
-    MuscleKind, OrbitCamera, Pull, Room, Tool, TurnGrip,
+    MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Tool, TurnGrip,
 };
 
 use crate::{
+    about,
     app::Tunes,
     ball::{self, Spin, Spindle},
+    commands,
     hand::CursorIcon,
     limits::{self, Limits},
-    pulls, shelf, side,
+    palette, pulls, shelf, side,
 };
 
 pub const PANEL: Color32 = Color32::from_rgb(0x16, 0x19, 0x1F);
@@ -176,8 +178,8 @@ pub struct Desk<'a> {
     pub hide_zone: HideZone,
     /// The colors of the skin and of its spots, if it wears anything.
     pub hide_colors: Option<[Vec3; 2]>,
-    /// The color inside of the mouth that was in hand last.
-    pub mouth_color: Option<[f32; 3]>,
+    /// The colors inside of the mouth that was in hand last, and of its teeth.
+    pub mouth_colors: Option<[Vec3; 2]>,
     /// Whether that eye has a ball, and the colors of its iris and the rest.
     pub ball: Option<(bool, [[f32; 3]; 2])>,
     pub brushes: Brushes,
@@ -195,7 +197,15 @@ pub struct Desk<'a> {
     /// What the dials are for.
     pub tunes: Tunes,
     pub dials: Vec<Dial>,
-    pub sliders: Vec<Dial>,
+    pub sliders: Vec<OwnSlider>,
+    /// Whether the creature has a file to keep sliders in.
+    pub can_make_sliders: bool,
+    /// The slider that the creature is reshaped for, or `Some(None)` for a new one.
+    pub shaping: Option<Option<OwnSlider>>,
+    /// The slider that gets another name.
+    pub naming: Option<&'a str>,
+    /// Tells the form for that apart from earlier ones, which are done.
+    pub form: usize,
     pub notices: &'a [String],
     pub message: Option<&'a str>,
     pub strings: Vec<Line>,
@@ -251,6 +261,9 @@ pub struct Desk<'a> {
     pub doomed: Vec<[f32; 2]>,
     /// The pointer to show over the creature.
     pub cursor: CursorIcon,
+    /// Whether the search for commands is open, and what was picked there last.
+    pub searches: bool,
+    pub recent: &'a [String],
     /// The creatures to choose from, while choosing one.
     pub choices: Option<&'a [PathBuf]>,
     /// Whether there is a creature to go back to without choosing.
@@ -294,6 +307,16 @@ pub enum Action {
     KeepWorking,
     Undo,
     Redo,
+    Quit,
+    /// Takes out what is selected.
+    Delete,
+    Deselect,
+    /// Makes the brush or the selected joint this much wider.
+    Resize(f32),
+    /// Opens the search for commands, or closes it.
+    Search(bool),
+    /// A command with this name was picked there.
+    Ran(String),
     ShowBones(bool),
     /// How strongly the bones cover what is behind them.
     BoneStrength(f32),
@@ -368,13 +391,27 @@ pub enum Action {
     HideColors([Vec3; 2]),
     Undress,
     Ball(bool),
-    MouthColor([f32; 3]),
+    MouthColors([[f32; 3]; 2]),
     EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),
     /// What a solid limb is colored with.
     SolidColor([f32; 3]),
     WholeLimb,
     Slider(String, f32),
+    ResetSliders,
+    ShuffleSliders,
+    /// From now on, all that is reshaped goes into a new slider.
+    NewSlider,
+    /// The same to change one.
+    EditSlider(String),
+    /// Its name, and the title that it goes under.
+    FinishSlider(String, String),
+    CancelSlider,
+    DeleteSlider(String),
+    /// Asks for another name for a slider, takes that, or leaves it.
+    NameSlider(String),
+    LabelSlider(String, String),
+    KeepName,
 }
 
 pub fn set_look(context: &Context) {
@@ -452,6 +489,8 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     if desk.asks_to_save {
         question(&context, desk, actions);
     }
+    palette::show(&context, desk, actions);
+    about::show(&context);
 }
 
 /// The pointer in egui's words.
@@ -829,7 +868,12 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     export
                         .response
                         .on_hover_text("Quads and bones for Blender and game engines");
-                    ui.label(RichText::new(desk.name).strong());
+                    // A long one would push the rest under the next bar.
+                    let name = egui::Label::new(RichText::new(desk.name).strong()).truncate();
+                    ui.scope(|ui| {
+                        ui.set_max_width(120.0);
+                        ui.add(name);
+                    });
                     let (text, color, more) = match desk.saved {
                         Saved::Yes => ("saved", DIM, "Everything is on disk"),
                         Saved::No => ("not saved", ALARM, "There are changes that only exist here"),
@@ -878,6 +922,9 @@ fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                             actions.push(action);
                         }
                     };
+                    let [keys, _] = commands::search_keys();
+                    let find = format!("Find any tool or command ({})", keys.label());
+                    press(true, "Find", find, Action::Search(true));
                     let undo = format!("{command}+Z");
                     let redo = format!("Shift+{command}+Z");
                     press(desk.can_undo, "Undo", undo, Action::Undo);
@@ -1083,8 +1130,14 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
         .backdrop_color(Color32::from_black_alpha(110));
     let shown = modal.show(context, |ui| {
         ui.set_width(380.0);
-        ui.label(RichText::new("FleshCarver").size(28.0).strong());
-        ui.label(RichText::new("What are we making?").color(DIM));
+        ui.horizontal(|ui| {
+            about::picture(ui, 64.0);
+            ui.vertical(|ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new("FleshCarver").size(28.0).strong());
+                ui.label(RichText::new("What are we making?").color(DIM));
+            });
+        });
         ui.add_space(6.0);
         let wide = |ui: &mut Ui, text: RichText, fill: Color32| {
             let button = Button::new(text).fill(fill);
@@ -1121,16 +1174,21 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
         if let Some(message) = desk.message {
             ui.label(RichText::new(message).color(ALARM));
         }
-        if desk.can_go_back {
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                if ui.button("Never mind").clicked() {
-                    actions.push(Action::GoBack);
-                }
-            });
-        }
+        ui.horizontal(|ui| {
+            if ui.button("About").clicked() {
+                about::open(context);
+            }
+            if desk.can_go_back {
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    if ui.button("Never mind").clicked() {
+                        actions.push(Action::GoBack);
+                    }
+                });
+            }
+        });
     });
     let outside = shown.backdrop_response.clicked();
-    if desk.can_go_back && outside {
+    if desk.can_go_back && outside && !about::is_open(context) {
         actions.push(Action::GoBack);
     }
 }

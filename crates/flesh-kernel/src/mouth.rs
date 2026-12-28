@@ -105,6 +105,8 @@ pub struct Mouth {
     pub full: f32,
     /// The color of the gums and of all that is behind them, as light.
     pub color: Vec3,
+    /// The color of the teeth at their tips, as light. Toward the gums they are darker.
+    pub ivory: Vec3,
 }
 
 impl Default for Mouth {
@@ -128,6 +130,7 @@ impl Default for Mouth {
             tongue: 0.0,
             full: 1.0,
             color: Self::GUM,
+            ivory: Self::IVORY,
         }
     }
 }
@@ -135,6 +138,8 @@ impl Default for Mouth {
 impl Mouth {
     /// The color inside of a mouth that does not say so.
     pub const GUM: Vec3 = Vec3::new(0.115, 0.010, 0.017);
+    /// The color of teeth that do not say so.
+    pub const IVORY: Vec3 = Vec3::new(0.27, 0.21, 0.135);
     /// The furthest that a jaw opens.
     pub const WIDEST: f32 = 1.1;
     /// With its corners this far ahead there is no mouth left.
@@ -169,6 +174,7 @@ impl Mouth {
             tongue: self.tongue.clamp(0.0, 1.0),
             full: self.full.clamp(0.0, 2.0),
             color: self.color.clamp(Vec3::ZERO, Vec3::ONE),
+            ivory: self.ivory.clamp(Vec3::ZERO, Vec3::ONE),
         }
     }
 

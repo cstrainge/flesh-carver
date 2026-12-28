@@ -99,6 +99,13 @@ struct Plate {
     hollow: f32,
     shine: f32,
     color: vec3f,
+    // How high the flesh swells up around it, and how far out from it.
+    bulge: f32,
+    collar: f32,
+    // How deep the rings around a solid limb are cut, and how many there are from one point
+    // to the next.
+    ridge: f32,
+    rings: f32,
 }
 
 // A piece of the thin skin between two bones.
@@ -451,7 +458,11 @@ fn off_curve(index: u32, q: vec3f, near: u32, t: f32) -> f32 {
         let spot = a * (s * s * (1.0 + 2.0 * u)) + b * (u * u * (3.0 - 2.0 * u))
             + start * (u * s * s) - end * (u * u * s);
         let away = q - spot.xyz;
-        least = min(least, off_rod(index, away, spot.w));
+        let wave = 1.0 - abs(sin(3.14159265 * plates[index].rings * (f32(piece) + u)));
+        let plain = off_rod(index, away, spot.w);
+        // It fades out, or the skin around the root would show the grooves too.
+        let near = 1.0 - clamp(plain / (0.3 * spot.w), 0.0, 1.0);
+        least = min(least, plain + spot.w * plates[index].ridge * wave * wave * near);
         let way = (b - a) * (6.0 * u * s) + start * (s * (1.0 - 3.0 * u))
             + end * (u * (3.0 * u - 2.0));
         let squash = vec3f(plates[index].narrow, 1.0,
@@ -589,7 +600,8 @@ fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
         if shell != 0u {
             margin = max(margin, clay_number(shell + CLAY_REACH));
         }
-        if distance(p, plates[i].center) - plates[i].radius >= layers.skin + margin {
+        let collar = plates[i].collar;
+        if distance(p, plates[i].center) - plates[i].radius >= max(layers.skin + margin, collar) {
             continue;
         }
         let thickness = plates[i].thickness;
@@ -615,6 +627,12 @@ fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
         }
         let near = max(softness - abs(layers.skin - held), 0.0);
         layers.skin = min(layers.skin, held) - near * near / (4.0 * softness);
+        // The flesh swells up in a ring around it, and rolls down to it.
+        if hard < collar {
+            let out = max(hard / collar, 0.0);
+            let left = 1.0 - out * out;
+            layers.skin -= plates[i].bulge * left * left * (0.888 + 1.065 * out);
+        }
     }
     return layers;
 }
@@ -1038,8 +1056,9 @@ const EYE_FOLDED = 0.02;
 const EYE_CORNEA = 0.62;
 const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
+const EYE_DARK = 0.7;
 const HEAD_START = 4u;
-const HEAD_SIZE = 57u;
+const HEAD_SIZE = 60u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
 const HEAD_CORE = vec2f(0.2, 0.8);
@@ -1216,6 +1235,59 @@ fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
         eyed.skin = (max(skin, -slot) + rim * rim / (4.0 * EYE_RIM)) * size;
     }
     return eyed;
+}
+
+// How dark it is at a point in an empty opening, from 0 outside to 1 far down.
+fn in_hollow(p: vec3f) -> f32 {
+    var dark = 0.0;
+    let count = u32(head_data[1]);
+    for (var i = 0u; i < count; i++) {
+        let at = u32(head_data[2]) + i * EYE_SIZE;
+        let size = head_data[at + 3u];
+        let offset = p - head_vector(at);
+        if head_data[at + 13u] > 0.0 || length(offset) > EYE_REACH * size {
+            continue;
+        }
+        let turn = mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u));
+        let q = offset * turn / size;
+        // As if it was deep enough, so that only the way across counts.
+        let level = vec3f(q.xy, max(head_data[at + 14u], head_data[at + 114u] - 2.0 * EYE_GROOVE));
+        if eye_slot(at, level, 0.0) <= EYE_RIM {
+            let deep = (head_data[at + 114u] - EYE_RIM - q.z) / EYE_DARK;
+            dark = max(dark, smoothstep(0.0, 1.0, deep));
+        }
+    }
+    return dark;
+}
+
+// Cuts empty openings again through what lies on the skin and is `high` there.
+fn reopened(p: vec3f, flesh: f32, high: f32) -> f32 {
+    var d = flesh;
+    let count = u32(head_data[1]);
+    for (var i = 0u; i < count; i++) {
+        let at = u32(head_data[2]) + i * EYE_SIZE;
+        let size = head_data[at + 3u];
+        let skin = d / size;
+        let middle = head_vector(at);
+        let is_far = distance(p, middle) - max(high, 0.0) >= size * (EYE_REACH + EYE_RIM - skin);
+        if head_data[at + 13u] > 0.0 || is_far {
+            continue;
+        }
+        let turn = mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u));
+        var q = (p - middle) * turn / size;
+        // Goes on through all of it, however high that is.
+        q.z -= clamp(high / size, 0.0, max(q.z - head_data[at + 114u], 0.0));
+        let away = length(q);
+        if away - EYE_REACH >= EYE_RIM - skin {
+            continue;
+        }
+        let slot = eye_slot(at, q, away);
+        // Where nothing lies on it, its rim is round already.
+        let covers = clamp(high / (EYE_RIM * size), 0.0, 1.0);
+        let near = max(EYE_RIM - abs(skin + slot), 0.0);
+        d = (max(skin, -slot) + covers * near * near / (4.0 * EYE_RIM)) * size;
+    }
+    return d;
 }
 
 // The same as in mouth.rs.
@@ -1446,6 +1518,31 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
     return nearest * TOOTH_STEP;
 }
 
+// The color of the tooth nearest to a point.
+fn ivory_at(p: vec3f) -> vec3f {
+    var nearest = 1e6;
+    var ivory = vec3f(0.27, 0.21, 0.135);
+    let count = sizes.heads;
+    for (var i = 0u; i < count; i++) {
+        let at = HEAD_START + i * HEAD_SIZE;
+        if head_data[at + 19u] <= 0.0 {
+            continue;
+        }
+        let offset = p - head_vector(at);
+        let q = vec3f(
+            dot(offset, head_vector(at + 4u)),
+            dot(offset, head_vector(at + 7u)),
+            dot(offset, head_vector(at + 10u)),
+        ) / head_data[at + 3u];
+        let away = head_teeth(at, mouth_of(at), q) * head_data[at + 3u];
+        if away < nearest {
+            nearest = away;
+            ivory = head_vector(at + 57u);
+        }
+    }
+    return ivory;
+}
+
 // The color inside of the mouth that a point is in, and how much it is, from 0 to 1. See
 // `PosedHead::in_mouth` in the kernel.
 fn in_mouth(p: vec3f) -> vec4f {
@@ -1531,7 +1628,7 @@ fn with_heads(p: vec3f, flesh: f32, slope: f32) -> Melted {
 }
 
 // What lies on the skin: scales and the like, as `hide_words` in hide.rs lays them out.
-@group(0) @binding(13) var<storage, read> hide_data: array<u32>;
+@group(0) @binding(15) var<storage, read> hide_data: array<u32>;
 const HIDE_HEAD = 12u;
 const TILE_WORDS = 16u;
 // The same as in hide.rs in the kernel.
@@ -1636,7 +1733,9 @@ fn hide_at(p: vec3f) -> Worn {
     let cover = smoothstep(0.0, 0.2, HIDE_END - first);
     let height = hide_number(best + 11u) * clean * max(top, 0.05);
     if is_whole {
-        return Worn(height, 1.0, mix(bare.color, color, cover));
+        // What is between pieces is as dark as their grooves.
+        let near = smoothstep(0.0, HIDE_REACH - HIDE_END, HIDE_REACH - first);
+        return Worn(height, 1.0, mix(bare.color, color, near));
     }
     return Worn(height, cover, color);
 }
@@ -1710,7 +1809,7 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
     var bits = 0xffffffffu;
     if cell != 0u {
         bits = map[cell + CELL_MASKS];
-        height = map_number(cell + CELL_FOLDS);
+        height = map_number(MAP_FOLDS);
         horizon = MAP_BEYOND * map_number(MAP_EDGE);
     }
     loop {
@@ -1816,7 +1915,7 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
             most = min(most, map_number(cell + CELL_CLAY));
         }
         let coated = clay_coat(p, layers.skin, layers.slope, most);
-        layers.skin = coated.distance;
+        layers.skin = reopened(p, coated.distance, layers.skin - coated.distance);
         layers.slope = coated.slope;
         horizon_from_here = min(horizon_from_here, coated.clear);
     }

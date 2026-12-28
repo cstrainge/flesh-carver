@@ -1,4 +1,6 @@
-use flesh_kernel::{Brush, Clay, CrossSection, Field, Part, Scar, TaperedCapsule, Vec3};
+use flesh_kernel::{
+    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Joint, Part, Scar, TaperedCapsule, Vec3,
+};
 use std::sync::Arc;
 
 /// A flat limb along x, with its rim up.
@@ -465,4 +467,35 @@ fn a_stroke_slides_around_a_limb_and_keeps_its_length() {
         wide.points().len()
     );
     assert!((length(&wide) - length(&stroke)).abs() < 0.01);
+}
+
+#[test]
+fn clay_does_not_fill_a_nostril() {
+    let mut armature = Armature::new("chest", Joint::new(Vec3::ZERO, 0.1, 0.02));
+    let along = Joint::new(Vec3::new(0.0, 0.3, 0.0), 0.1, 0.02);
+    armature.grow(Armature::ROOT, "neck", along, Bone::default());
+    let front = |body: &Field| {
+        let from = Vec3::new(0.0, 0.15, 1.0);
+        body.raycast(from, -Vec3::Z).unwrap()
+    };
+    let bare = armature.compile().unwrap();
+    let mut hole = Eye::on("hole", &bare, front(&bare), 0.02).unwrap();
+    (hole.has_ball, hole.open, hole.depth) = (false, 1.0, 1.5);
+    armature.add_eye(hole);
+    let body = armature.compile().unwrap();
+    let mut clay = Clay::new(body.clone());
+    let mut stroke = Scar::sculpting(Brush::Inflate, 0.05, 1.0);
+    for i in -10..=10 {
+        let from = Vec3::new(0.004 * i as f32, 0.15, 1.0);
+        stroke.extend(clay.bind(bare.raycast(from, -Vec3::Z).unwrap()));
+    }
+    clay.add(&[stroke]);
+    let sculpted = wearing(&body, &clay);
+    assert!(front(&sculpted).z < front(&bare).z - 0.015);
+    // It lies all around the hole.
+    let beside = |body: &Field| {
+        let from = Vec3::new(0.035, 0.15, 1.0);
+        body.raycast(from, -Vec3::Z).unwrap().z
+    };
+    assert!(beside(&sculpted) > beside(&bare) + 0.005);
 }

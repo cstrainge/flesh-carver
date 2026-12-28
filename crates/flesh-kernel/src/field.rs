@@ -6,8 +6,8 @@ use std::{
 use glam::{Quat, Vec3};
 
 use crate::{
-    Clay, Coat, Distance, Fold, Meeting, Member, Pelt, PosedEye, PosedHead, PosedPelt, PosedPlate,
-    Shaped, TaperedCapsule, WebPanel, Worn,
+    Clay, Coat, Distance, Fold, Meeting, Member, Mouth, Pelt, PosedEye, PosedHead, PosedPelt,
+    PosedPlate, Shaped, TaperedCapsule, WebPanel, Worn,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL, melt, seam},
     eye,
@@ -612,6 +612,21 @@ impl Field {
         Some(worn)
     }
 
+    /// How dark it is at a point in an empty opening, from 0 outside to 1 far down.
+    pub fn in_hollow(&self, p: Vec3) -> f32 {
+        self.eyes.iter().map(|eye| eye.dark(p)).fold(0.0, f32::max)
+    }
+
+    /// The color of the tooth nearest to `p`, as light.
+    pub fn ivory_at(&self, p: Vec3) -> Vec3 {
+        let nearest = self
+            .heads
+            .iter()
+            .min_by(|a, b| a.bite(p).total_cmp(&b.bite(p)));
+        let mouth = nearest.and_then(|head| head.mouth);
+        mouth.map_or(Mouth::IVORY, |mouth| mouth.ivory)
+    }
+
     pub fn coat(&self) -> Option<&Coat> {
         self.coat.as_ref()
     }
@@ -821,7 +836,14 @@ impl Field {
     /// no scars on it.
     pub fn whole_skin(&self, p: Vec3) -> f32 {
         let covered = self.plates.iter().filter(|plate| plate.peel <= 0.0);
-        self.coated(p, self.lidded(p, self.draped(p, covered)))
+        let mut skin = self.draped(p, covered);
+        // The flesh swells up around those that came through all the same.
+        for plate in self.plates.iter().filter(|plate| plate.peel > 0.0) {
+            if plate.at_least(p) < plate.collar {
+                skin = plate.swollen(skin, plate.distance(p));
+            }
+        }
+        self.coated(p, self.lidded(p, skin))
     }
 
     /// Distance to the body as it is without plates and detail.
@@ -856,7 +878,7 @@ impl Field {
 
     /// Distance to the skin with the clay on it, and what it wears.
     fn skin(&self, p: Vec3) -> f32 {
-        let skin = self.coated(p, self.bare_skin(p));
+        let skin = self.coated_open(p, self.bare_skin(p));
         let Some(hide) = &self.hide else {
             return skin;
         };
@@ -874,6 +896,13 @@ impl Field {
         }
     }
 
+    /// The same, but the clay does not fill empty openings.
+    fn coated_open(&self, p: Vec3, bare: f32) -> f32 {
+        let coated = self.coated(p, bare);
+        let holes = self.eyes.iter().filter(|eye| !eye.has_ball);
+        holes.fold(coated, |skin, eye| eye.reopened(p, skin, bare - coated))
+    }
+
     /// Distance to the skin without clay, draped over the plates or torn open around them.
     pub fn bare_skin(&self, p: Vec3) -> f32 {
         self.lidded(p, self.draped(p, self.plates.iter()))
@@ -888,9 +917,8 @@ impl Field {
     fn draped<'a>(&self, p: Vec3, plates: impl Iterator<Item = &'a PosedPlate>) -> f32 {
         let mut skin = self.body(p);
         for plate in plates {
-            // Further away than this it neither lifts the skin nor shows through.
-            let margin = plate.softness + plate.stray() - plate.peel;
-            if plate.at_least(p) < skin + margin {
+            // Further away it neither lifts the skin nor shows through.
+            if plate.matters(p, skin) {
                 skin = plate.drape(p, skin, plate.distance(p));
             }
         }

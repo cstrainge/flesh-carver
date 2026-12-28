@@ -1451,9 +1451,10 @@ impl PosedPelt {
             * (1.0 - 0.35 * look.rough * look.pits([x, y]));
         let height = look.height([x, y], edge);
         match self.skin {
+            // What is between pieces is as dark as their grooves.
             Some(skin) => Worn {
                 height,
-                color: skin.lerp(color, cover),
+                color: skin.lerp(color, ease((REACH - first) / (REACH - END))),
                 cover: 1.0,
             },
             None => Worn {

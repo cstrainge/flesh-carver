@@ -1,0 +1,117 @@
+//! A pull at a creature only updates what it changes. Whatever is drawn after that has to look
+//! the same as if all of it had been made anew.
+
+use std::path::Path;
+
+use flesh_creature::Document;
+use flesh_kernel::{Follow, Vec3};
+use flesh_viewport::{
+    Frame, Gpu, OrbitCamera, Renderer, SNAPSHOT, Studio, Tool, clawed_arm, pixels,
+};
+
+struct Pair {
+    gpu: Gpu,
+    /// Has been there from the start.
+    old: Renderer,
+    /// Starts over each time.
+    new: Renderer,
+    frame: Frame,
+}
+
+impl Pair {
+    fn new(studio: &Studio) -> Self {
+        let gpu = Gpu::open(&wgpu::Instance::default(), None).unwrap();
+        let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        Self {
+            old: Renderer::new(&gpu, SNAPSHOT, studio),
+            new: Renderer::new(&gpu, SNAPSHOT, studio),
+            gpu,
+            frame: Frame {
+                camera,
+                size: [160, 100],
+                samples: 1,
+                show_bones: false,
+                bone_strength: 1.0,
+                lit_bone: None,
+                hot_handle: None,
+                tool: Tool::Pose,
+                ground: None,
+            },
+        }
+    }
+
+    fn check(&mut self, studio: &Studio, what: &str) {
+        self.old.load(&self.gpu, studio);
+        self.new.load_anew(&self.gpu, studio);
+        let [a, b] = [&self.old, &self.new]
+            .map(|renderer| pixels(&self.gpu, renderer, &self.frame).unwrap());
+        let is_other = |(a, b): &(&u8, &u8)| a.abs_diff(**b) > 12;
+        let count = a.iter().zip(&b).filter(is_other).count();
+        // The two do not have their cells in the same places, so an outline may differ.
+        assert!(count < 60, "{count} numbers are different after {what}");
+    }
+}
+
+/// Pulls at joints all over the creature, a bit and a lot.
+fn pull_around(studio: &mut Studio, pair: &mut Pair) {
+    let camera = pair.frame.camera;
+    let eye = camera.eye();
+    let count = studio.handles().len();
+    for handle in [count - 1, count / 2, count / 4] {
+        let position = studio.handles()[handle].position;
+        let toward = |to: Vec3| (to - eye).normalize();
+        studio.grab(handle, &camera, toward(position), Tool::Pose);
+        for reach in [0.01, 0.02, 0.25] {
+            let [right, up, _] = camera.axes();
+            let to = position + (right + up) * reach;
+            studio.pull(eye, toward(to), Follow::Limb);
+            pair.check(studio, &format!("pulling joint {handle} by {reach}"));
+        }
+        studio.drop_joint();
+    }
+}
+
+fn fixture(name: &str) -> Studio {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+    Studio::open(Document::open(&path).unwrap()).unwrap()
+}
+
+#[test]
+fn a_pull_leaves_nothing_behind() {
+    let mut studio = Studio::new(clawed_arm());
+    let mut pair = Pair::new(&studio);
+    pull_around(&mut studio, &mut pair);
+}
+
+#[test]
+fn a_big_creature_is_no_different() {
+    let mut studio = fixture("tests/fixtures/beast.flesh");
+    let mut pair = Pair::new(&studio);
+    pull_around(&mut studio, &mut pair);
+}
+
+#[test]
+fn clay_goes_along() {
+    let mut studio = fixture("../../pieces/claw.flesh");
+    let mut pair = Pair::new(&studio);
+    let camera = pair.frame.camera;
+    let ray = |x: f32| camera.ray(x, 0.0);
+    let spots = (-20..=20).map(|i| 0.04 * i as f32);
+    let on_skin = |x: &f32| {
+        let hit = studio.flesh().raycast(camera.eye(), ray(*x));
+        hit.is_some_and(|hit| !studio.flesh().is_hard_at(hit))
+    };
+    let start = spots.into_iter().find(on_skin).unwrap();
+    assert!(studio.sculpt_press(&camera, ray(start + 0.01), false, false));
+    for i in 1..8 {
+        studio.sculpt_drag(camera.eye(), ray(start + 0.01 + 0.01 * i as f32));
+        if i % 3 == 0 {
+            pair.check(&studio, &format!("dab {i}"));
+        }
+    }
+    studio.sculpt_release();
+    pair.check(&studio, "the stroke");
+    pull_around(&mut studio, &mut pair);
+    studio.undo();
+    pair.check(&studio, "taking a pull back");
+}
