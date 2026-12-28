@@ -223,6 +223,10 @@ and you are asked before you close a creature that has unsaved changes. The firs
 save a new one, you pick its name and folder. The `FleshCarver` folder in your documents
 is suggested.
 
+There is one exception. While you have unsaved changes, a hidden copy of them stays in a
+folder of the app's own, away from your files. If FleshCarver crashes, it offers to bring
+them back the next time it starts. Saving or quitting throws the copy away.
+
 The shape goes in a `.flesh` file. The scars, the sculpting and the pose go in a `.carve` file of the
 same name next to it, so keep the two together. Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.

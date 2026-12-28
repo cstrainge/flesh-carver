@@ -26,6 +26,7 @@ use winit::{
 
 use crate::{
     limits::Limits,
+    recovery::{self, Answer, Keeper, Leftover, Work},
     screen::Screen,
     shelf::{self, Creature},
     ui::{self, Action, Desk, Look, Saved},
@@ -92,9 +93,12 @@ pub fn run(
     let context = egui::Context::default();
     ui::set_look(&context);
     let is_asking = creature.path.is_none();
+    let folder = recovery::folder();
     let camera = between_panels(camera);
     let mut app = App {
         dialogs: events.create_proxy(),
+        crashed: folder.as_deref().map_or(Vec::new(), recovery::leftovers),
+        keeper: Keeper::start(folder),
         context,
         choices: is_asking.then(shelf::creatures),
         has_begun: !is_asking,
@@ -249,6 +253,10 @@ pub enum Tunes {
 
 struct App {
     dialogs: EventLoopProxy<Picked>,
+    /// What crashes left behind, until the artist has decided about it.
+    crashed: Vec<Leftover>,
+    /// Has a copy of unsaved work, in case of the next one.
+    keeper: Keeper,
     context: egui::Context,
     studio: Studio,
     path: Option<PathBuf>,
@@ -346,7 +354,14 @@ impl App {
             return;
         }
         self.is_unchecked = false;
-        self.is_unsaved = self.studio.is_unsaved();
+        let draft = self.studio.unsaved();
+        self.is_unsaved = draft.is_some();
+        let path = self.path.as_ref();
+        self.keeper.keep(draft.zip(path).map(|(draft, path)| Work {
+            path: path.clone(),
+            is_new: self.is_new,
+            draft,
+        }));
         #[cfg(target_os = "macos")]
         if let Some(screen) = &self.screen {
             use winit::platform::macos::WindowExtMacOS;
@@ -396,10 +411,20 @@ impl App {
         };
         let mut actions = Vec::new();
         let desk = self.desk(&screen);
-        let output = screen.lay_out(|ui| ui::show(ui, &desk, &mut actions));
+        let mut answer = None;
+        let output = screen.lay_out(|ui| {
+            ui::show(ui, &desk, &mut actions);
+            answer = self
+                .crashed
+                .first()
+                .and_then(|leftover| recovery::ask(ui.ctx(), leftover));
+        });
         drop(desk);
         self.screen = Some(screen);
-        let acted = !actions.is_empty();
+        let acted = !actions.is_empty() || answer.is_some();
+        if let Some(answer) = answer {
+            self.recover(answer);
+        }
         for action in actions {
             self.act(action);
         }
@@ -700,7 +725,7 @@ impl App {
             message: self.message.as_ref().map(|(text, _)| &**text),
             doomed: self.doomed.iter().map(pixels).collect(),
             cursor: self.pointer,
-            choices: self.choices.as_deref(),
+            choices: self.choices.as_deref().filter(|_| self.crashed.is_empty()),
             can_go_back: self.has_begun,
         }
     }
@@ -902,9 +927,44 @@ impl App {
             Some(Next::New(clay)) => self.show(Creature::start(clay)),
             Some(Next::Demo) => self.show(Ok(Creature::demo())),
             Some(Next::Open(path)) => self.show(Creature::open(&path, &[])),
-            Some(Next::Quit) => self.is_done = true,
+            Some(Next::Quit) => {
+                self.keeper.finish();
+                self.is_done = true;
+            }
             None => {}
         }
+    }
+
+    /// Does what the artist wants with the first thing that a crash left behind.
+    fn recover(&mut self, answer: Answer) {
+        if self.crashed.is_empty() {
+            return;
+        }
+        match answer {
+            Answer::BringBack => {
+                let leftover = self.crashed.remove(0);
+                match Creature::restore(leftover.work.clone()) {
+                    Ok(creature) => {
+                        self.show(Ok(creature));
+                        self.keeper.take_over(leftover);
+                        // Letting go of the others means they are offered the next time.
+                        let others = std::mem::take(&mut self.crashed);
+                        self.say(if others.is_empty() {
+                            "It's back. Press Save to keep it."
+                        } else {
+                            "It's back. Press Save to keep it. There is more from other \
+                             windows, and you are asked about that at the next start."
+                        });
+                    }
+                    Err(error) => {
+                        self.say(format!("It could not be brought back: {error}"));
+                    }
+                }
+            }
+            Answer::ThrowAway => self.crashed.remove(0).throw_away(),
+            Answer::Later => self.crashed.clear(),
+        }
+        self.redraw();
     }
 
     /// Puts another creature on the table, whatever is on it.
@@ -1227,7 +1287,10 @@ impl App {
             (self.cursor.x / scale) as f32,
             (self.cursor.y / scale) as f32,
         );
-        self.choices.is_some() || self.next.is_some() || ui::covers(&self.context, at)
+        self.choices.is_some()
+            || self.next.is_some()
+            || !self.crashed.is_empty()
+            || ui::covers(&self.context, at)
     }
 
     /// Whether a drag from here turns or slides the view, whatever is under it.
@@ -2620,6 +2683,14 @@ impl App {
         }
         if is_command && key == Key::Character("q".into()) {
             self.put_away(Next::Quit);
+            return self.redraw();
+        }
+        if !self.crashed.is_empty() {
+            match key {
+                Key::Named(NamedKey::Enter) => self.recover(Answer::BringBack),
+                Key::Named(NamedKey::Escape) => self.recover(Answer::Later),
+                _ => {}
+            }
             return self.redraw();
         }
         if self.choices.is_some() {
