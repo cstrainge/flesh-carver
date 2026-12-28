@@ -469,7 +469,14 @@ impl Studio {
         let end = ends.min_by(|a, b| away(a).total_cmp(&away(b)));
         end.filter(|end| away(end) < reach)
             .map(|(grip, _)| grip)
-            .or_else(|| self.muscle_gizmo(camera)?.grip_near(at, reach))
+            .or_else(|| {
+                let gizmo = self.muscle_gizmo(camera)?;
+                // Around the dot in the middle of one, only the tips of the arrows count.
+                match self.is_on_path_dot(camera, at, reach) {
+                    true => gizmo.end_near(at, reach),
+                    false => gizmo.grip_near(at, reach),
+                }
+            })
     }
 
     /// Where several selected muscles start and where they end, on the image. One that is
@@ -1378,6 +1385,7 @@ impl Recipe {
                 bulges: vec![Bulge {
                     at: BELLY,
                     radius: thick,
+                    aside: 0.0,
                 }],
                 flat: self.flat,
                 tone: 0.5,

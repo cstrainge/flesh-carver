@@ -706,6 +706,7 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
         Bulge {
             at: 0.3,
             radius: 0.05,
+            aside: 0.0,
         },
     );
     (calf.tone, calf.soft, calf.wide) = (0.8, 0.6, [3.0, 0.5]);

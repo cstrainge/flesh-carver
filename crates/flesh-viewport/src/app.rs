@@ -2423,7 +2423,8 @@ impl App {
                 }
                 // The ends of one that is selected alone.
                 let on_end = self.studio.muscles().len() == 1
-                    && self.studio.is_on_picked_end(&self.camera, at, reach);
+                    && (self.studio.is_on_picked_end(&self.camera, at, reach)
+                        || self.studio.is_on_path_dot(&self.camera, at, reach));
                 let handle = self.joint_under_cursor().filter(|_| !on_end);
                 if let Some(handle) = handle {
                     self.studio.deselect();
