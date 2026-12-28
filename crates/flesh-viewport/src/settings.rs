@@ -98,6 +98,8 @@ pub struct Slide {
     pub counts: bool,
     /// Whether it is an angle, in degrees.
     pub is_angle: bool,
+    /// Whether it is a length in millimeters, and with how many decimals.
+    pub millimeters: Option<usize>,
     /// What its two ends mean.
     pub ends: Option<[&'static str; 2]>,
     pub act: Box<dyn Fn(f32) -> Action>,
@@ -157,6 +159,7 @@ impl Slide {
             is_logarithmic: false,
             counts: false,
             is_angle: false,
+            millimeters: None,
             ends: None,
             act: Box::new(act),
             menu: Vec::new(),

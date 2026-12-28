@@ -165,6 +165,7 @@ pub fn start_in(
         home: camera,
         camera,
         looks: Looks::default(),
+        spot: None,
         turn: None,
         gliding: None,
         ground: None,
@@ -413,6 +414,8 @@ pub struct App {
     camera: OrbitCamera,
     /// The views to go back to.
     looks: Looks,
+    /// Where the artist was before stepping back.
+    spot: Option<OrbitCamera>,
     /// The turn of the view that is going on.
     turn: Option<Turn>,
     /// Where the view is going by itself, and since when.
@@ -1058,6 +1061,9 @@ impl App {
             turns: self.turn.and_then(|turn| turn.axis),
             spindle: self.spindle(pixels),
             can_look_back: !self.looks.is_empty(),
+            whole: self.whole(),
+            is_close: self.is_close(),
+            can_step_in: self.spot.is_some(),
             shows_ground: self.shows_ground,
             parked: self.parked,
             sun: self.sun(on_window),
@@ -1364,6 +1370,8 @@ impl App {
             Action::Face(face) => self.face(face),
             Action::Spin(spin) => self.spin(spin),
             Action::LookBack => self.look_back(),
+            Action::Step => self.step(),
+            Action::GoTo(at) => self.go_to(at),
             Action::ShowGround(shows) => self.show_ground(shows),
             Action::ParkLight(parks) => self.park_light(parks),
             Action::MoveLight => self.start_aim(),
@@ -1963,6 +1971,7 @@ impl App {
         self.home = self.framed(first_view(&self.studio, starts_empty));
         self.camera = self.home;
         self.looks.clear();
+        self.spot = None;
         self.turn = None;
         self.gliding = None;
         self.ground = None;
@@ -4341,6 +4350,47 @@ impl App {
         let around = self.pivot();
         let to = face.seen_from(&self.camera, around);
         self.glide_to(to, Some(around));
+    }
+
+    /// All of the creature from the side that the view is on.
+    fn whole(&self) -> OrbitCamera {
+        let (middle, radius) = self.studio.flesh().bounding_sphere();
+        OrbitCamera {
+            target: middle,
+            distance: 1.1 * radius / OrbitCamera::HALF_HEIGHT,
+            ..self.camera
+        }
+    }
+
+    fn is_close(&self) -> bool {
+        self.camera.distance < 0.5 * self.whole().distance
+    }
+
+    fn step(&mut self) {
+        if self.is_close() {
+            self.spot = Some(self.camera);
+            let whole = self.whole();
+            // The first view sits a little closer, because creatures rarely fill their sphere.
+            let distance = 0.8 * whole.distance;
+            self.glide_to(OrbitCamera { distance, ..whole }, None);
+        } else if let Some(spot) = self.spot.take() {
+            self.glide_to(spot, None);
+        }
+    }
+
+    fn go_to(&mut self, [x, y]: [f32; 2]) {
+        let whole = self.whole();
+        let skin = self.studio.flesh();
+        let Some(target) = skin.raycast(whole.eye(), whole.ray(x, y)) else {
+            return;
+        };
+        let distance = self.camera.distance.min(0.3 * whole.distance);
+        let to = OrbitCamera {
+            target,
+            distance,
+            ..self.camera
+        };
+        self.glide_to(to, None);
     }
 
     fn look_back(&mut self) {

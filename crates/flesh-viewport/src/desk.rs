@@ -101,6 +101,12 @@ pub struct Desk<'a> {
     pub turns: Option<Axis>,
     pub spindle: Option<Spindle>,
     pub can_look_back: bool,
+    /// The view that has all of the creature in it, from the same side.
+    pub whole: OrbitCamera,
+    /// Whether the view is so close that much of the creature is outside of it.
+    pub is_close: bool,
+    /// Whether there is a spot to go back to that the artist stepped back from.
+    pub can_step_in: bool,
     pub shows_ground: bool,
     /// Where the light is, if it stays there instead of going along with the view.
     pub parked: Option<Light>,
@@ -374,6 +380,11 @@ pub enum Action {
     /// Turns the view with the ball in the corner.
     Spin(Spin),
     LookBack,
+    /// Out to the whole creature, or back in to the same spot.
+    Step,
+    /// Goes to what is at this place in an image of [`Desk::whole`], in heights of it right and
+    /// up from its middle.
+    GoTo([f32; 2]),
     ShowGround(bool),
     /// Whether the light stays where it is, or goes along with the view.
     ParkLight(bool),

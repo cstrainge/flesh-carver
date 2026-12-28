@@ -451,6 +451,18 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .words("center frame reset zoom home fit camera")
         .keys([plain("r")]),
         Command::new(
+            "Step back, or in again",
+            "Out to the whole creature, and back to the same spot",
+            Action::Step,
+        )
+        .under(Menu::View, 0)
+        .words("zoom out whole creature silhouette outline return spot camera")
+        .keys([bare(Key::Space)])
+        .unless(
+            !desk.is_close && !desk.can_step_in,
+            "Come close to a spot first",
+        ),
+        Command::new(
             "Last view",
             "Goes back to where you looked from before",
             Action::LookBack,
