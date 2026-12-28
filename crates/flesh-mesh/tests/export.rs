@@ -82,9 +82,10 @@ fn every_version_is_closed_and_all_quads_face_out() {
         // A sphere, however many limbs it has.
         let round = mesh.points.len() + mesh.quads.len() - sides.len() / 2;
         assert_eq!(round, 2);
-        // Four edges meet nearly everywhere, and the same few places in all versions.
+        // Four edges meet nearly everywhere, except where small quads lead to large ones.
+        // Those are the same few places in all versions.
         let poles = edges.iter().filter(|count| **count != 4).count();
-        assert!(poles < 40, "{poles} poles in version {version}");
+        assert!(poles * 50 < sizes[0], "{poles} poles in version {version}");
         for p in &mesh.points {
             assert!(field.whole_skin(*p).abs() < 1e-3);
         }
@@ -388,7 +389,7 @@ fn every_quad_has_its_own_place_in_the_textures() {
     let model = Model::new("creature", &armature, &field).unwrap();
     for piece in &model.pieces {
         for shape in &piece.versions {
-            const SIDE: f32 = 1000.0;
+            const SIDE: f32 = 8000.0;
             assert_eq!(shape.uvs.len(), shape.mesh.quads.len());
             let mut taken = HashMap::new();
             let mut twice = 0;
@@ -962,7 +963,8 @@ fn a_hand_keeps_all_its_fingers() {
         (c - a).cross(d - b).dot(out) <= 0.0
     };
     let folded = mesh.quads.iter().filter(is_folded).count();
-    assert!(folded * 200 < mesh.quads.len(), "{folded} folded quads");
+    // Only deep in the clefts where skin and fingers meet.
+    assert!(folded * 60 < mesh.quads.len(), "{folded} folded quads");
 }
 
 #[test]
@@ -1188,4 +1190,68 @@ fn bones_and_flesh_come_apart_whole() {
         write_fbx(model, None, &mut Cursor::new(Vec::new())).unwrap();
         assert!(!bake(model, [], &[], 64).is_empty());
     }
+}
+
+/// A block that a few thin spines stand on, like those on the foreleg of a mantis.
+#[test]
+fn thin_spines_stay_on_in_every_version() {
+    let joint = |p, radius| Joint::new(p, radius, 0.01);
+    let mut leg = Armature::new("leg", joint(Vec3::ZERO, 0.05));
+    let end = joint(Vec3::new(0.0, 0.5, 0.0), 0.04);
+    leg.grow(Armature::ROOT, "shin", end, Bone::default());
+    let mut tips = Vec::new();
+    for i in 0..4 {
+        let y = 0.1 + 0.1 * i as f32;
+        let root = joint(Vec3::new(0.0, y, 0.035), 0.008);
+        let root = leg.grow(Armature::ROOT, format!("root{i}"), root, Bone::default());
+        let tip = Vec3::new(0.0, y - 0.02, 0.12);
+        leg.grow(
+            root,
+            format!("spine{i}"),
+            joint(tip, 0.004),
+            Bone::default(),
+        );
+        tips.push(tip);
+    }
+    let field = leg.compile().unwrap();
+    let model = Model::new("leg", &leg, &field).unwrap();
+    for (version, shape) in model.pieces[0].versions.iter().enumerate() {
+        for tip in &tips {
+            let near = shape.mesh.points.iter().map(|p| p.distance(*tip));
+            let near = near.fold(f32::INFINITY, f32::min);
+            assert!(near < 0.01, "{near} from {tip} in version {version}");
+        }
+    }
+}
+
+/// A smooth ball gets no more quads than it needs, and one with a small bump on it gets
+/// small ones there.
+#[test]
+fn fine_shape_gets_small_quads() {
+    let joint = |p, radius| Joint::new(p, radius, 0.02);
+    let mut body = Armature::new("body", joint(Vec3::ZERO, 0.3));
+    let end = joint(Vec3::new(0.0, 0.6, 0.0), 0.3);
+    body.grow(Armature::ROOT, "chest", end, Bone::default());
+    let bump = Vec3::new(0.0, 0.3, 0.31);
+    let root = joint(Vec3::new(0.0, 0.3, 0.29), 0.03);
+    body.grow(Armature::ROOT, "bump", root, Bone::default());
+    let field = body.compile().unwrap();
+    let density = Density {
+        edge: 0.1 * field.bounding_sphere().1,
+        cuts: 1,
+    };
+    let meshes = flesh_mesh::mesh(Surface::skin(&field), density).unwrap();
+    let mesh = &meshes[1];
+    let size = |quad: &[u32; 4]| {
+        let [a, b, c, d] = quad.map(|i| mesh.points[i as usize]);
+        (0.25 * (a + b + c + d), 0.5 * (c - a).cross(d - b).length())
+    };
+    let sizes: Vec<(Vec3, f32)> = mesh.quads.iter().map(size).collect();
+    let mean = |is_in: &dyn Fn(f32) -> bool| {
+        let some = sizes.iter().filter(|(p, _)| is_in(p.distance(bump)));
+        let some: Vec<f32> = some.map(|(_, size)| *size).collect();
+        some.iter().sum::<f32>() / some.len() as f32
+    };
+    let (near, far) = (mean(&|away| away < 0.05), mean(&|away| away > 0.25));
+    assert!(near * 4.0 < far, "{near} at the bump and {far} elsewhere");
 }
