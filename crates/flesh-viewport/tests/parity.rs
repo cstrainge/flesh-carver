@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Eye, Field, Form, Head, HeadMap,
-    Hook, Joint, Miter, Mouth, Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped, Strap,
+    Hook, Joint, Mask, Miter, Mouth, Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped, Strap,
     TaperedCapsule, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
@@ -42,6 +42,23 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
 }
 ";
 
+/// The same for paint. The last number of a point is its plate, or below 0 for the skin.
+const PAINT_SHADER: &str = "
+@group(1) @binding(0) var<storage, read> points: array<vec4f>;
+@group(1) @binding(1) var<storage, read_write> distances: array<f32>;
+
+@compute @workgroup_size(64)
+fn probe(@builtin(global_invocation_id) id: vec3u) {
+    if id.x < arrayLength(&points) {
+        let p = points[id.x];
+        // So that the layout has all buffers.
+        let distance = field_distance(p.xyz);
+        let paint = painted(p.xyz, select(NO_PLATE, u32(max(p.w, 0.0)), p.w >= 0.0));
+        distances[id.x] = select(paint, 9.0, distance > 1e9);
+    }
+}
+";
+
 /// The distances without a map of the space around the creature. With one they have to be
 /// the same.
 fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32; 4]]) -> Vec<f32> {
@@ -66,10 +83,22 @@ fn probe(
     points: &[[f32; 4]],
     is_mapped: bool,
 ) -> Vec<f32> {
+    run(gpu, field, scars, None, points, is_mapped, PROBE_SHADER)
+}
+
+fn run(
+    gpu: &Gpu,
+    field: &Field,
+    scars: &ScarRelief,
+    mask: Option<&Mask>,
+    points: &[[f32; 4]],
+    is_mapped: bool,
+    probe: &str,
+) -> Vec<f32> {
     let device = &gpu.device;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
-        source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{PROBE_SHADER}").into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{probe}").into()),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,
@@ -103,7 +132,8 @@ fn probe(
     let webs = web_buffer(device, field);
     let heads = head_buffer(device, field);
     let mut clay = ClayBuffer::new(device);
-    clay.update(device, &gpu.queue, field);
+    let mask = mask.map(|mask| (mask, Vec3::X));
+    clay.update(device, &gpu.queue, field, mask);
     let segments = input(bytemuck::cast_slice(&segments));
     let points_in = input(bytemuck::cast_slice(points));
     let group = |index, buffers: &[(u32, &wgpu::Buffer)]| {
@@ -219,7 +249,7 @@ fn tortured() -> Field {
 }
 
 /// The arm with plates and a rod at every depth, and a scar across them.
-fn plated() -> (Field, ScarRelief) {
+fn plated_arm() -> Armature {
     let mut armature = clawed_arm();
     let bare = armature.compile().unwrap();
     let hit = |x: f32, y: f32| bare.raycast(Vec3::new(x, y, 1.0), -Vec3::Z);
@@ -248,7 +278,12 @@ fn plated() -> (Field, ScarRelief) {
     let line = (0..40).filter_map(|i| hit(0.05 + 0.003 * i as f32, 0.03 + 0.0028 * i as f32));
     let rod = Plate::drawn("rod", &bare, &line.collect::<Vec<_>>()).unwrap();
     armature.add_plate(rod);
-    let flesh = armature.compile().unwrap();
+    armature
+}
+
+/// It again, with scars across the plates.
+fn plated() -> (Field, ScarRelief) {
+    let flesh = plated_arm().compile().unwrap();
     let mut scars = vec![Scar::new(0.01)];
     for i in 0..150 {
         let (x, y) = (-0.44 + 0.0025 * i as f32, 0.2 - 0.0021 * i as f32);
@@ -474,6 +509,78 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
     assert!(clay.high() > 0.01 && clay.depth() > 0.005);
     assert!(!clay.tables().is_empty());
     Arc::new(clay)
+}
+
+/// Paint is looked up in the same place on both sides: on the skin and on plates, next to
+/// clay, at rest and bent.
+#[test]
+fn the_shader_finds_the_same_paint() {
+    let instance = wgpu::Instance::default();
+    let Ok(gpu) = Gpu::open(&instance, None) else {
+        eprintln!("no graphics, so nothing to compare");
+        return;
+    };
+    let armature = plated_arm();
+    let mut flesh = armature.compile().unwrap();
+    let rest = flesh.clone();
+    let mut strokes = Vec::new();
+    let body = Clay::new(rest.clone());
+    for (width, strength) in [(0.08, 0.9), (0.015, 1.0), (0.03, -0.6)] {
+        let mut stroke = Scar::painting("mist".into(), width, strength);
+        for k in 0..40 {
+            let from = Vec3::new(-0.3 + 0.01 * k as f32, 0.12 - 0.006 * k as f32, 1.0);
+            if let Some(p) = rest.raycast(from, -Vec3::Z) {
+                stroke.extend(body.bind(p));
+            }
+        }
+        strokes.push(vec![stroke]);
+    }
+    let bare = rest.plates().iter().filter(|plate| plate.peel > 0.0);
+    for plate in bare {
+        let mut stroke = Scar::painting("mist".into(), 1.5 * plate.radius, 1.0);
+        stroke.extend(Clay::on_plate(plate).bind(plate.on_sheet(Vec3::ZERO)));
+        strokes.push(vec![stroke]);
+    }
+    let mut mask = Mask::new("mist".into(), &rest);
+    mask.follow(&rest, &strokes);
+    flesh.set_clay(Some(sculpted(&rest)));
+
+    let mut pose = Pose::default();
+    pose.bend(armature.find("elbow").unwrap(), Quat::from_rotation_z(0.7));
+    let bent = armature.compile_posed(&pose).unwrap();
+    for field in [&flesh, &bent] {
+        let posed = mask.on(field);
+        let mut points = Vec::new();
+        for i in 0..160 * 160 {
+            let at = Vec3::new((i % 160) as f32, (i / 160) as f32, 0.0) / 160.0 - 0.5;
+            let hit = field.raycast(Vec3::new(1.2 * at.x, 1.2 * at.y, 1.0), -Vec3::Z);
+            let Some(p) = hit else {
+                continue;
+            };
+            let near = field.plate_at(p);
+            let mut plates = field.plates().iter();
+            let plate = near.and_then(|near| plates.position(|plate| plate.name == near.name));
+            points.push(p.extend(plate.map_or(-1.0, |i| i as f32)).into());
+        }
+        let scars = ScarRelief::default();
+        let shown = run(
+            &gpu,
+            field,
+            &scars,
+            Some(&mask),
+            &points,
+            true,
+            PAINT_SHADER,
+        );
+        let mut painted = [0; 2];
+        for ([x, y, z, plate], shown) in points.iter().zip(&shown) {
+            let p = Vec3::new(*x, *y, *z);
+            let paint = posed.at(p, (*plate >= 0.0).then_some(*plate as usize));
+            painted[usize::from(*plate >= 0.0)] += usize::from(paint > 0.5);
+            assert!((paint - shown).abs() < 0.02, "{p} {plate}: {paint} {shown}");
+        }
+        assert!(painted.iter().all(|n| *n > 10), "{painted:?}");
+    }
 }
 
 /// Strokes over the bare plates, each of which has clay of its own.
