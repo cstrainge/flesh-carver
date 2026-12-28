@@ -46,8 +46,8 @@ exist yet starts out as a bare torso.
   --no-bones       Hide the armature lines
   --ground         Show the grid under the creature in an image
 
-Nothing is saved until you press Save. The shape goes in the .flesh file, the scars
-and the pose in a .carve file next to it.";
+Nothing is saved until you press Save. It all goes in the .flesh file: the shape, and
+the scars and the pose below it.";
 
 struct Options {
     creature: Option<PathBuf>,
@@ -210,6 +210,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
             export::export(
                 &name,
                 creature.studio.armature(),
+                creature.studio.original().as_ref(),
                 &creature.studio.resting_flesh(),
                 creature.studio.strokes(),
                 creature.studio.masks(),

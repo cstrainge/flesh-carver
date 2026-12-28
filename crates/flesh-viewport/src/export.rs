@@ -10,7 +10,7 @@ use std::{
 
 use flesh_creature::MaskLabel;
 use flesh_kernel::{Armature, Field, Mask, Scar};
-use flesh_mesh::{Model, Texture, bake, write_fbx, write_obj};
+use flesh_mesh::{Model, Print, Solid, Texture, bake, write_fbx, write_obj};
 use rayon::prelude::*;
 
 /// What to write, and how fine.
@@ -35,11 +35,12 @@ impl Default for Settings {
 }
 
 /// Writes a creature for Blender, a game engine or a cloth tool. The ending of the file
-/// picks the format. An `.fbx` gets a folder with textures next to it. Returns what to tell
+/// picks the format. `original` is what it is a [variant](crate::Studio::original) of. An `.fbx` gets a folder with textures next to it. Returns what to tell
 /// the artist.
 pub fn export(
     name: &str,
     armature: &Armature,
+    original: Option<&Armature>,
     flesh: &Field,
     scars: &[Vec<Scar>],
     masks: &[MaskLabel],
@@ -56,7 +57,7 @@ pub fn export(
         .collect();
     if !settings.in_layers {
         return write(
-            &Model::new(name, armature, flesh)?,
+            &Model::variant(name, armature, original, flesh)?,
             scars,
             &masks,
             path,
@@ -65,7 +66,7 @@ pub fn export(
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ending = path.extension().unwrap_or_default().to_string_lossy();
-    let layers = Model::layers(name, armature, flesh)?;
+    let layers = Model::layers(name, armature, original, flesh)?;
     if layers.len() < 2 {
         return Err("it has nothing hard in it that could be a layer of its own".into());
     }
@@ -76,6 +77,26 @@ pub fn export(
         write(model, scars, &masks, &path.with_file_name(file), settings)
     });
     Ok(told.collect::<Result<Vec<_>, _>>()?.join(" "))
+}
+
+/// Writes a creature as one solid for a resin printer. `flesh` is how it
+/// [stands](crate::Studio::standing_flesh). Returns what to tell the artist.
+pub fn print(flesh: &Field, print: &Print, path: &Path) -> Result<String, Box<dyn Error>> {
+    let solid = Solid::new(flesh, print)?;
+    solid.write_stl(BufWriter::new(File::create(path)?))?;
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut told = format!(
+        "Exported {file}, {:.0} mm at its longest, with {:.0} ml of resin",
+        print.size,
+        solid.volume.max(1.0)
+    );
+    if solid.drains > 0 {
+        told += &format!(" and {} drain holes", solid.drains);
+    }
+    for notice in &solid.notices {
+        told += &format!(". {notice}");
+    }
+    Ok(told + ".")
 }
 
 fn write(

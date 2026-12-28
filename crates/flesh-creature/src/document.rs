@@ -1,5 +1,6 @@
 use crate::body::{has_outline, is_limb, parent_place, place, steps};
-use crate::carving::CarveFile;
+use crate::carving::section::{self, Section};
+use crate::carving::{Carved, older_file};
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
 use flesh_kernel::{
@@ -51,13 +52,15 @@ pub struct Document {
     settled: Settled,
     shaping: Option<Shaping>,
     path: PathBuf,
-    /// What the file held when it was last read or written.
+    /// What the file held when it was last read or written, scars and all.
     saved: String,
     drag: Option<Drag>,
     /// Earlier and later versions of the file's text.
     undo: Vec<String>,
     redo: Vec<String>,
-    carve: CarveFile,
+    carve: Carved,
+    /// An older file that is not needed any more. See [`take_merged`](Self::take_merged).
+    merged: Option<PathBuf>,
 }
 
 /// How to name a new part, so that it finds its twin on the other side of the body. The
@@ -149,11 +152,13 @@ pub struct Shape {
     pub aspect: f32,
 }
 
-/// Unsaved work on a creature: what would be in its `.flesh` and `.carve` files.
+/// Unsaved work on a creature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
+    /// The creature, and the `carving` block that would go below it. That can also be the
+    /// text of an older `.carve` file. If it is empty, the block can be in the first text.
     pub texts: [String; 2],
-    /// What was in them before.
+    /// What was in its file before, and in the `.carve` file if there still was one.
     pub saved: [String; 2],
 }
 
@@ -199,42 +204,54 @@ impl Error for SaveError {}
 impl Document {
     /// Opens the first creature in a file. See [`Library::open`].
     pub fn open(path: &Path) -> Result<Self, LoadError> {
-        let mut library = Library::default();
-        let name = library.open(path)?;
-        let body = library.creature(&name)?.build();
-        Ok(Self::with_sliders(Document {
-            carve: CarveFile::open(path, &body)?,
-            saved: library.files[0].1.text(),
-            library,
-            name,
-            settled: Settled::new(),
-            shaping: None,
-            path: path.to_owned(),
-            drag: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
-        }))
+        let text = fs::read_to_string(path).map_err(|error| LoadError::Read {
+            file: path.display().to_string(),
+            error,
+        })?;
+        let document = Self::create_with(path, &text)?;
+        Ok(Document {
+            saved: text,
+            ..document
+        })
     }
 
     /// Puts unsaved work back on the table. Nothing is written until it is saved, and that
     /// still fails if the files are not as they were when the work was done.
     pub fn restore(path: &Path, draft: Draft) -> Result<Self, LoadError> {
-        let mut library = Library::default();
         let [text, carving] = draft.texts;
-        let [saved, saved_carving] = draft.saved;
-        let name = library.open_text(path, &text)?;
+        let [saved, older] = draft.saved;
+        let older = Some(older).filter(|older| !older.is_empty());
+        let document = Self::with_text(path, &text, |rest, section, body| {
+            Ok(match section {
+                Some(_) if carving.is_empty() => Carved::new(path, rest, section, None, body),
+                _ => Carved::restore(path, rest, &carving, older, body),
+            })
+        })?;
+        Ok(Document { saved, ..document })
+    }
+
+    /// Opens a creature from the text of its file.
+    fn with_text(
+        path: &Path,
+        text: &str,
+        carve: impl FnOnce(&str, Option<Section>, &Body) -> Result<Carved, LoadError>,
+    ) -> Result<Self, LoadError> {
+        let mut library = Library::default();
+        let name = library.open_text(path, text)?;
         let body = library.creature(&name)?.build();
+        let section = section::split(text).map(|(_, section)| section);
         Ok(Self::with_sliders(Document {
-            carve: CarveFile::with_text(path, &body, &carving, saved_carving),
-            saved,
+            carve: carve(&library.files[0].1.text(), section, &body)?,
             library,
             name,
             settled: Settled::new(),
             shaping: None,
             path: path.to_owned(),
+            saved: String::new(),
             drag: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            merged: None,
         }))
     }
 
@@ -267,21 +284,9 @@ impl Document {
     /// Starts a new creature with the text of a file, such as a sample. Nothing is written
     /// until it is saved.
     pub fn create_with(path: &Path, source: &str) -> Result<Self, LoadError> {
-        let mut library = Library::default();
-        let name = library.open_text(path, source)?;
-        let body = library.creature(&name)?.build();
-        Ok(Self::with_sliders(Document {
-            carve: CarveFile::open(path, &body)?,
-            library,
-            name,
-            settled: Settled::new(),
-            shaping: None,
-            path: path.to_owned(),
-            saved: String::new(),
-            drag: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
-        }))
+        Self::with_text(path, source, |rest, section, body| {
+            Carved::open(path, rest, section, body)
+        })
     }
 
     pub fn name(&self) -> &str {
@@ -294,7 +299,7 @@ impl Document {
 
     /// Writes the creature to another file, replacing what is there, and carries on
     /// in that one. What it inherits goes along if the new folder does not have it.
-    /// The scars and the pose follow with the next
+    /// The scars and the pose are as they were last saved until the next
     /// [`save_carving`](Self::save_carving).
     pub fn save_as(&mut self, path: &Path) -> Result<(), SaveError> {
         self.cancel();
@@ -302,12 +307,14 @@ impl Document {
             let path = path.to_owned();
             move |error| SaveError::Write(path, error)
         };
-        let text = self.text();
+        let text = self.carve.after(&self.text());
         write_whole(path, &text).map_err(failed(path))?;
         for (file, tree) in &self.library.files[1..] {
             let base = path.with_file_name(Path::new(file).file_name().unwrap_or_default());
             if !base.exists() {
-                write_whole(&base, &tree.text()).map_err(failed(&base))?;
+                // With its scars, if it is still there.
+                let whole = fs::read_to_string(file).unwrap_or_else(|_| tree.text());
+                write_whole(&base, &whole).map_err(failed(&base))?;
             }
         }
         self.path = path.to_owned();
@@ -321,28 +328,39 @@ impl Document {
         self.carve.opened()
     }
 
-    /// What could not be read of the scars and the pose. It stays in their file.
+    /// What could not be read of the scars and the pose. It stays in the file.
     pub fn carving_notices(&self) -> &[Notice] {
         self.carve.notices()
     }
 
-    /// Saves the scars and the pose next to the creature, unless another program has
-    /// changed them there.
+    /// Writes the file with these scars and this pose, unless another program has changed
+    /// it.
     pub fn save_carving(&mut self, carving: &Carving) -> Result<(), SaveError> {
-        let body = self.creature().build();
-        self.carve.save(carving, &body)
+        let [_, section] = self.contents(carving);
+        self.carve.keep(section);
+        self.save()
     }
 
-    /// What saving would put in the two files. As long as that is the same, there is
-    /// nothing to save.
+    /// What saving would put in the file: the creature, and the `carving` block that goes
+    /// below it. As long as that is the same, there is nothing to save.
     pub fn contents(&self, carving: &Carving) -> [String; 2] {
         let body = self.creature().build();
-        [self.text(), self.carve.text(carving, &body)]
+        let text = self.text();
+        let section = self.carve.text(carving, &body, &text);
+        [text, section]
     }
 
-    /// What the two files held when they were last read or written.
+    /// What the file held when it was last read or written, and what an older `.carve`
+    /// file holds that is not in there yet.
     pub fn saved(&self) -> [String; 2] {
-        [self.saved.clone(), self.carve.saved().to_owned()]
+        let older = self.carve.older().unwrap_or_default();
+        [self.saved.clone(), older.to_owned()]
+    }
+
+    /// The older `.carve` file whose scars and pose the last save has put in the creature's
+    /// own file. It is still there, but nothing reads it any more. This tells of it once.
+    pub fn take_merged(&mut self) -> Option<PathBuf> {
+        self.merged.take()
     }
 
     /// The names of the creature's sliders.
@@ -365,7 +383,7 @@ impl Document {
         sliders::on_table(&self.library, &self.name)
     }
 
-    /// The file's text, with every edit so far.
+    /// The file's text without the scars and the pose, with every edit so far.
     pub fn text(&self) -> String {
         self.file().text()
     }
@@ -1926,10 +1944,21 @@ impl Document {
         true
     }
 
-    /// Writes the file, unless another program has changed it.
+    /// Writes the file, unless another program has changed it. The scars and the pose stay
+    /// as they were last saved.
     pub fn save(&mut self) -> Result<(), SaveError> {
-        let text = self.text();
-        save_text(&self.path, &mut self.saved, text)
+        let older = older_file(&self.path);
+        if let Some(read) = self.carve.older()
+            && fs::read_to_string(&older).is_ok_and(|now| now != read)
+        {
+            return Err(SaveError::ChangedOnDisk(older));
+        }
+        let text = self.carve.after(&self.text());
+        save_text(&self.path, &mut self.saved, text)?;
+        if self.carve.is_saved() {
+            self.merged = Some(older);
+        }
+        Ok(())
     }
 }
 

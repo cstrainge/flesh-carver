@@ -1,0 +1,132 @@
+//! The view that wgpu draws the creature in. GPUI puts it under its own content.
+
+use std::{error::Error, ptr::NonNull};
+
+use flesh_viewport::{Frame, Gpu, Studio};
+use gpui::{App, NativeView, Window};
+use objc2::{MainThreadMarker, rc::Retained};
+use objc2_app_kit::NSView;
+use objc2_quartz_core::CAMetalLayer;
+use wgpu::{CurrentSurfaceTexture, SurfaceTargetUnsafe};
+
+use crate::view::Engine;
+
+/// The place for the creature in the window, before there is anything to draw it with.
+pub struct Place {
+    element: NativeView,
+    layer: Retained<CAMetalLayer>,
+}
+
+pub struct Live {
+    /// The element that shows the creature.
+    pub element: NativeView,
+    layer: Retained<CAMetalLayer>,
+    canvas: Canvas,
+    engine: Engine,
+    /// What is on it now.
+    shown: Option<Frame>,
+}
+
+/// What the graphics device draws on.
+pub struct Canvas {
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+}
+
+impl Place {
+    /// Returns what [`engine`] needs too, which does not have to stay on this thread.
+    pub fn new(
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(Self, wgpu::Instance, wgpu::Surface<'static>), Box<dyn Error>> {
+        let main = MainThreadMarker::new().ok_or("windows belong to the main thread")?;
+        let view = NSView::new(main);
+        let layer = CAMetalLayer::new();
+        view.setLayer(Some(&layer));
+        view.setWantsLayer(true);
+        // SAFETY: The view is new, so nothing else holds it, and GPUI retains it.
+        let element = unsafe { NativeView::new(NonNull::from(&*view).cast(), window, cx)? };
+        let instance = wgpu::Instance::default();
+        let target = SurfaceTargetUnsafe::CoreAnimationLayer(Retained::as_ptr(&layer) as *mut _);
+        // SAFETY: The layer is live, and the surface retains it.
+        let surface = unsafe { instance.create_surface_unsafe(target)? };
+        Ok((Self { element, layer }, instance, surface))
+    }
+}
+
+/// Takes a while. See [`Engine::warm_up`].
+pub fn engine(
+    instance: &wgpu::Instance,
+    surface: wgpu::Surface<'static>,
+) -> Result<(Engine, Canvas), Box<dyn Error>> {
+    let gpu = Gpu::open(instance, Some(&surface))?;
+    let mut config = surface
+        .get_default_config(&gpu.adapter, 1, 1)
+        .ok_or("this graphics device cannot draw to the window")?;
+    // The renderer outputs linear color.
+    config.format = config.format.add_srgb_suffix();
+    let engine = Engine::warm_up(gpu, config.format);
+    Ok((engine, Canvas { surface, config }))
+}
+
+impl Live {
+    pub fn new(place: Place, engine: Engine, canvas: Canvas) -> Self {
+        Self {
+            element: place.element,
+            layer: place.layer,
+            canvas,
+            engine,
+            shown: None,
+        }
+    }
+
+    /// Catches up with a creature that has changed.
+    pub fn load(&mut self, studio: &Studio) {
+        self.engine.creature.load(&self.engine.gpu, studio);
+        self.shown = None;
+    }
+
+    /// How many of the pixels along each side to draw while something moves.
+    pub fn share(&self) -> f32 {
+        self.engine.pace.share()
+    }
+
+    /// Draws the creature, if it would look different from last time. Returns whether to try
+    /// again soon. `share` is how many of the pixels along each side the frame has, on a
+    /// display with this `scale`.
+    pub fn draw(&mut self, frame: Frame, share: f32, scale: f32) -> Result<bool, Box<dyn Error>> {
+        let [width, height] = frame.size;
+        if width == 0 || height == 0 || self.shown == Some(frame) {
+            return Ok(false);
+        }
+        let Canvas { surface, config } = &mut self.canvas;
+        let engine = &mut self.engine;
+        if [config.width, config.height] != frame.size {
+            (config.width, config.height) = (width, height);
+            self.layer.setContentsScale((scale * share).into());
+            surface.configure(&engine.gpu.device, config);
+        }
+        let image = match surface.get_current_texture() {
+            CurrentSurfaceTexture::Success(image) | CurrentSurfaceTexture::Suboptimal(image) => {
+                image
+            }
+            CurrentSurfaceTexture::Outdated => {
+                surface.configure(&engine.gpu.device, config);
+                return Ok(true);
+            }
+            CurrentSurfaceTexture::Timeout => return Ok(true),
+            // GPUI draws again when the window shows again.
+            CurrentSurfaceTexture::Occluded => return Ok(false),
+            CurrentSurfaceTexture::Lost | CurrentSurfaceTexture::Validation => {
+                return Err("the view's surface was rejected".into());
+            }
+        };
+        let view = image.texture.create_view(&Default::default());
+        engine
+            .creature
+            .draw_at(&engine.gpu, &view, &frame, &mut engine.pace, share);
+        engine.gpu.queue.present(image);
+        self.shown = Some(frame);
+        Ok(false)
+    }
+}

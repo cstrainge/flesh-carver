@@ -134,18 +134,21 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Muscle** strings a muscle between any two places. With *Single*, drag from one to the
   other. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
-  into it. Drag the dot in its middle to steer it around things. *Swell* makes the whole flesh of a limb thicker or thinner instead, and strings
-  a muscle if you drag from a joint.
+  into it. Point at a muscle to see its dots. A drag that starts on a dot moves it, whatever
+  is picked to lay down: the ends move where it holds on, and the middle one moves the bulge
+  along the muscle or steers it around things. *Bulge at* does the first of those too. A drag
+  that starts anywhere else makes a new muscle. *Swell* makes the whole flesh of a limb
+  thicker or thinner instead, and strings a muscle if you drag from a joint.
   *Fan*, *Sheet* and *Row* lay several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
   the end, into how many blocks they are cut, and which layer they are on. New ones lie on
   top of what they cross. *Soft* goes from cords with grooves around them to mere form
   under the skin. *Tendon* makes one a cord that stands out when its joints bend toward it,
-  such as those on the back of a hand, and fades when they bend away. If one came out wrong, drag the dots to move where it holds on, or
-  press *Quarter turn* or *Swap ends* to make it run another way. The *Muscles* slider turns
-  one into several, or several into one. The arrows, ring and square slide, turn and size them all, here
-  and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
+  such as those on the back of a hand, and fades when they bend away. If one came out wrong,
+  drag its dots, or press *Quarter turn* or *Swap ends* to make it run another way. The
+  *Muscles* slider turns one into several, or several into one. The arrows, ring and square
+  slide, turn and size them all, here and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
   with Ctrl or Cmd held.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
   use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
@@ -306,8 +309,17 @@ There is one exception. While you have unsaved changes, a hidden copy of them st
 folder of the app's own, away from your files. If FleshCarver crashes, it offers to bring
 them back the next time it starts. Saving or quitting throws the copy away.
 
-The shape goes in a `.flesh` file. The scars, the sculpting, the masks and the pose go in a `.carve` file of the
-same name next to it, so keep the two together. Undo still works after saving, and goes
+A creature is one `.flesh` file. The shape comes first, and the scars, the sculpting, the
+masks and the pose are in a `carving` block at the end. Creatures from before that have a
+`.carve` file next to them. They open as always, and the next time you save they become one
+file. The `.carve` file stays where it is until you delete it.
+
+You can edit the file by hand. Saving keeps your comments, your order and your spacing, and
+new lines are indented like the rest of the file. A line in the `carving` block that makes no
+sense does nothing, stays where it is, and the app tells you which one it is. If the file
+changes while the creature is open, saving does not write over it.
+
+Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.
 
 The sample arm that the app starts with is a creature like any other. It comes from
@@ -417,6 +429,10 @@ flesh-carver check creatures                                 # can all of it be 
 
 - `export` never changes a creature. `--texture-size 512` is quicker for a trial build,
   `--layers` splits bones and flesh, and `--format obj --lod 2` gives the lightest quads.
+- All variants of a creature have the same bones, turned the same way at rest, and shapes with
+  the same names. Only where the bones are differs, so one set of animations fits all of them.
+  Keep the lengths of each variant when you put a clip on it. In Unreal that is **Skeleton**
+  under Translation Retargeting. We have not run this in an engine yet.
 - `set` saves the result as another creature. It only replaces a file with `--force`, and only
   changes the creature itself with `--in-place`. An export is always at rest, whatever the pose.
 - They end with 0 if all went well, 1 if a creature failed and 2 if the command makes no sense.
@@ -452,13 +468,27 @@ Position**, moved along the view ray, and it sticks to the body when that moves.
 Heterogeneous Volumes play back frames and do not follow a skeleton. We have not run this in
 Unreal yet.
 
+## Print it in resin
+
+Export > For resin printing... saves one closed solid as an `.stl`, in the pose the creature is
+in. Eyes, teeth, plates, sculpted detail and scars are all part of its real surface.
+
+- Pick how long its longest side should be, solid or hollow, and how thick the walls are.
+- A hollow one gets drain holes, placed low, behind or below, where they show least. Parts too
+  small to drain are left solid.
+- Thin bones and plates are thickened enough to print. It tells you if a part would come off
+  loose.
+- Supports are up to your slicer.
+
+From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out imp.stl`.
+
 ## Crates
 
 - `flesh-syntax`: reads `.flesh` files and saves edits back. `GRAMMAR.md` describes
   the format.
 - `flesh-creature`: layers bases and traits, works out sliders, grows the result
   into an armature, and saves changes made by hand back to the file. It also reads and
-  writes scars and poses; `src/carving.rs` describes the `.carve` format.
+  writes scars and poses; `src/carving.rs` describes the `carving` block.
 - `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
 - `flesh-viewport`: what the app does, without its window: the tools, the commands and their
   shortcuts, and the sphere-tracing shader. New tools start in `src/tools.rs`, and
@@ -466,6 +496,9 @@ Unreal yet.
   that keeps rays from looking at every part.
 - `flesh-cli`: the commands for scripts and build processes.
 - `flesh-carver`: the program itself, with its window and its panels.
+- `flesh-desk`: the next window, made with GPUI. It has no panels yet. On Linux it needs
+  `libxkbcommon-x11-dev` to build.
+  Do not run it on a Mac for now: it made the graphics card of one restart.
 
 ## License
 

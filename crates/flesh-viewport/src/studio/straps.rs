@@ -9,8 +9,11 @@ use super::{
 };
 use crate::{Dial, OrbitCamera};
 
+/// How far from the middle of a selected muscle the skin still counts as its flesh, relative
+/// to how thick it is.
+const WITHIN: f32 = 1.4;
 /// The dials from here on are about all muscles of a group together.
-pub(super) const COUNT: usize = 7;
+pub(super) const COUNT: usize = 8;
 /// Bulges that are dragged this close to another, along the muscle, melt into it.
 const MELTS: f32 = 0.05;
 /// How far a hand moves before it counts, in window heights. Less is a click.
@@ -245,6 +248,109 @@ impl Studio {
         self.path_dot(camera, at, reach).is_some()
     }
 
+    /// Whether a dot of a muscle that is selected alone is here.
+    pub fn is_on_dot(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        self.muscles().len() == 1
+            && (self.is_on_picked_end(camera, at, reach) || self.is_on_path_dot(camera, at, reach))
+    }
+
+    /// The muscle that is not selected but shows its dots, because the pointer is on it or
+    /// on one of them.
+    pub fn hinted_muscle(
+        &self,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> Option<Arc<str>> {
+        let hit = self.flesh.raycast(camera.eye(), camera.ray(at[0], at[1]));
+        let away = |p: Vec3| {
+            let [x, y] = camera.locate(p);
+            (x - at[0]).hypot(y - at[1])
+        };
+        let is_free = |name: &str| self.muscles().iter().all(|muscle| **muscle != *name);
+        // What is behind the body, or beside it, is not what the hand is after.
+        let is_in_front = |strap: &Strap, p: Vec3| {
+            let off = 4.0 * size(strap);
+            let far = camera.eye().distance(p);
+            hit.is_none_or(|hit| camera.eye().distance(hit) > far - off)
+        };
+        let straps = self.armature.straps().iter();
+        let near = straps
+            .filter(|strap| is_free(&strap.name))
+            .filter_map(|strap| {
+                let dots = self.dots_of(&strap.name);
+                let near = dots.into_iter().filter(|dot| is_in_front(strap, *dot));
+                let near = near.map(away).fold(f32::INFINITY, f32::min);
+                (near < reach).then_some((strap, near))
+            });
+        let near = near.min_by(|a, b| a.1.total_cmp(&b.1));
+        near.map(|(strap, _)| strap.name.clone()).or_else(|| {
+            let (name, _) = self.flesh.strap_at(hit?)?;
+            is_free(name).then(|| name.into())
+        })
+    }
+
+    /// Where a muscle can be taken hold of, or all of its group if it has one.
+    pub fn dots_of(&self, name: &str) -> Vec<Vec3> {
+        let mates = self.mates(name);
+        if mates.len() > 1 {
+            let straps = mates.iter().filter_map(|name| self.strap_named(name));
+            return self.ends_of(&straps.cloned().collect::<Vec<_>>()).into();
+        }
+        self.knots_of(name)
+            .into_iter()
+            .map(|knot| knot.at)
+            .collect()
+    }
+
+    /// Whether one of a muscle's dots is here.
+    pub fn is_near_dot(
+        &self,
+        dots: &[Vec3],
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> bool {
+        dots.iter().any(|dot| {
+            let [x, y] = camera.locate(*dot);
+            (x - at[0]).hypot(y - at[1]) < reach
+        })
+    }
+
+    /// Selects a muscle, or its group, if one of its dots is here to be dragged.
+    pub fn pick_by_dot(&mut self, name: &str, camera: &OrbitCamera, at: [f32; 2], reach: f32) {
+        if self.is_near_dot(&self.dots_of(name), camera, at, reach) {
+            self.pick_muscles(name);
+        }
+    }
+
+    /// Where along the muscle that is selected alone a point of the skin is, if it is on it.
+    /// A soft one lies so deep that most of what shows is the limb.
+    fn along_picked(&self, hit: Vec3) -> Option<f32> {
+        let strap = self.picked_strap().filter(|_| self.muscles().len() == 1)?;
+        let wide = (1.0 + 2.0 * strap.flat).sqrt();
+        let line = self.flesh.strap_line(&strap.name);
+        let near = line.windows(2).map(|ends| {
+            let [(from, a), (to, b)] = [ends[0], ends[1]];
+            let way = b - a;
+            let t = (hit - a).dot(way) / way.length_squared().max(1e-12);
+            let t = t.clamp(0.0, 1.0);
+            (from + (to - from) * t, hit.distance(a + way * t))
+        });
+        let (at, far) = near.min_by(|a, b| a.1.total_cmp(&b.1))?;
+        (far < WITHIN * wide * strap.profile(at)).then_some(at)
+    }
+
+    /// Whether the skin here belongs to a selected muscle.
+    pub fn is_on_picked_flesh(&self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
+        let hit = self.flesh.raycast(camera.eye(), camera.ray(at[0], at[1]));
+        hit.is_some_and(|hit| {
+            let on = self.flesh.strap_at(hit);
+            on.is_some_and(|(name, _)| self.muscles().iter().any(|muscle| **muscle == *name))
+                || self.along_picked(hit).is_some()
+        })
+    }
+
     fn grab_path(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<Work> {
         let bulge = self.path_dot(camera, at, reach)?;
         let strap = self.picked_strap()?.clone();
@@ -261,7 +367,11 @@ impl Studio {
     fn grab_belly(&mut self, camera: &OrbitCamera, at: [f32; 2], on_joint: bool) -> Option<Work> {
         let ray = camera.ray(at[0], at[1]);
         let hit = self.flesh.raycast(camera.eye(), ray)?;
-        let (name, along) = self.flesh.strap_at(hit)?;
+        let picked = || {
+            let along = self.along_picked(hit)?;
+            Some((self.picked_strap.as_deref()?, along))
+        };
+        let (name, along) = self.flesh.strap_at(hit).or_else(picked)?;
         // From a joint a new one starts, unless this is what is being worked on.
         if on_joint && self.picked_strap.as_deref() != Some(name) {
             return None;
@@ -471,11 +581,15 @@ impl Studio {
         }
         let drawing = self.strap_grab.as_ref();
         let drawing = drawing.is_some_and(|grab| matches!(grab.work, Work::Draw { .. }));
-        let strap = match drawing {
-            true => self.strap_named(NEW),
-            false => self.picked_strap(),
-        };
-        let Some(strap) = strap else {
+        match (drawing, &self.picked_strap) {
+            (true, _) => self.knots_of(NEW),
+            (false, Some(name)) => self.knots_of(name),
+            (false, None) => Vec::new(),
+        }
+    }
+
+    fn knots_of(&self, name: &str) -> Vec<Knot> {
+        let Some(strap) = self.strap_named(name) else {
             return Vec::new();
         };
         let line = self.flesh.strap_line(&strap.name);
@@ -515,6 +629,7 @@ impl Studio {
             dial("Tone", strap.tone, [0.0, 1.0]),
             dial("Soft", strap.soft, [0.0, 1.0]),
             dial("Tendon", strap.taut, [0.0, 1.0]),
+            dial("Bulge at", thickest_at(strap), [0.0, 1.0]),
         ]
         .into_iter()
         .chain(step_dials(strap))
@@ -647,6 +762,22 @@ impl Hold {
         let along = by.dot(self.along) / self.along.length_squared();
         (t.is_finite() && t > 0.0).then_some([along, by.dot(self.out)])
     }
+}
+
+/// How far along a muscle it is thickest.
+pub(super) fn thickest_at(strap: &Strap) -> f32 {
+    let bulges = strap.bulges.iter();
+    let thickest = bulges.max_by(|a, b| a.radius.total_cmp(&b.radius));
+    thickest.map_or(0.5, |bulge| bulge.at)
+}
+
+/// A muscle that is thickest somewhere else along it.
+pub(super) fn bulging_at(strap: &Strap, at: f32) -> Strap {
+    let mut strap = strap.clone();
+    let index = strap.bulge_at(thickest_at(&strap));
+    let bulge = strap.bulges[index];
+    strap.set_bulge(index, Bulge { at, ..bulge });
+    strap
 }
 
 /// How thick a muscle is at its thickest.
@@ -823,7 +954,7 @@ mod tests {
 
     #[test]
     fn the_dot_in_the_middle_steers_it() {
-        let (mut studio, path) = open("steer");
+        let (_, path) = open("steer");
         std::fs::write(
             &path,
             "creature torso { anatomy {
@@ -832,7 +963,7 @@ mod tests {
             .replace("  ", "\n"),
         )
         .unwrap();
-        studio = reopen(&path);
+        let mut studio = reopen(&path);
         studio.set_mirror(true);
         let ends = [Vec3::new(0.12, 0.2, 0.27), Vec3::new(0.12, 0.8, 0.27)];
         let strap = Strap::between("a_left", &studio.flesh, ends).unwrap();
