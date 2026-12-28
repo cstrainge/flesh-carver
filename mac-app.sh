@@ -182,4 +182,7 @@ echo "Made $app, version $version ($build). Drag it into Applications to keep it
 if [ "$sign_as" = - ]; then
     echo "Nobody signed it, so other Macs will not trust it. README.md tells how to change that."
 fi
-open -R "$app"
+# Only for a person: in a build process nobody wants a window to pop up.
+if [ -t 1 ]; then
+    open -R "$app"
+fi
