@@ -249,7 +249,7 @@ fn patch(spots: &[Spot], others: &[Spot], most: f32, high: f32, voxel: f32) -> S
 
 impl StiffPatch {
     /// How solid the clay is at a place on the mold, from 0 to 1.
-    pub(crate) fn at(&self, q: Vec3) -> f32 {
+    pub fn at(&self, q: Vec3) -> f32 {
         let from = (q - self.low) / self.step;
         let last = Vec3::from(self.size.map(|n| n as f32 - 1.0));
         if from.min_element() < 0.0 || (last - from).min_element() <= 0.0 {

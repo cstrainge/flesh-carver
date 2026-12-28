@@ -2650,6 +2650,22 @@ impl Coat {
         self.near = near.collect();
     }
 
+    /// Where solid clay takes a place on the mold, how it is turned there, and how solid it is
+    /// from 0 to 1. `None` if it is soft or nothing has moved.
+    pub fn held(&self, q: Vec3) -> Option<(Vec3, Quat, f32)> {
+        let stiff = self.stiff.as_ref()?;
+        let (mut at, mut most, mut total) = (Vec3::ZERO, (Quat::IDENTITY, 0.0), 0.0);
+        for (patch, now) in stiff.patches().iter().zip(&self.held) {
+            let share = patch.at(q);
+            at += (now.center + now.turn * (q - patch.center)) * share;
+            total += share;
+            if share > most.1 {
+                most = (now.turn, share);
+            }
+        }
+        (total > 0.0).then(|| (at / total, most.0, total.min(1.0)))
+    }
+
     /// Where a place on the mold is now, if its clay is soft, and how it is turned.
     fn from_mold(&self, q: Vec3) -> (Vec3, Quat) {
         let near = |bone: &CoatBone| {

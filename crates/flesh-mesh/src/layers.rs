@@ -52,6 +52,7 @@ impl Model {
                 return build(armature, flesh, skeleton(), Layer::Flesh);
             };
             let mut field = cover.compile().map_err(|e| MeshError(e.to_string()))?;
+            field.set_stiff(flesh.stiff().cloned());
             field.set_clay(flesh.coat().map(|coat| coat.clay().clone()));
             let skeleton = skeleton().wearing(armature, &field);
             build(cover, &field, skeleton, Layer::Flesh)
