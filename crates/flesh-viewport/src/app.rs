@@ -81,6 +81,14 @@ pub enum Picked {
     Quit,
 }
 
+/// What waits until a name that was being typed has been taken over.
+#[derive(Clone, Debug)]
+enum AfterTyping {
+    Save,
+    SaveAs,
+    PutAway(Next),
+}
+
 /// What to do once nothing can be lost by putting the creature away.
 #[derive(Clone, Debug)]
 enum Next {
@@ -165,6 +173,7 @@ pub fn run(
         is_done: false,
         message: None,
         renamed: None,
+        after_typing: None,
         changed: false,
         screen: None,
         failure: None,
@@ -384,6 +393,7 @@ struct App {
     message: Option<(String, Instant)>,
     /// A mask that gets another name once the stroke in hand is done.
     renamed: Option<(usize, String)>,
+    after_typing: Option<AfterTyping>,
     /// Whether the creature differs from what the screen has.
     changed: bool,
     screen: Option<Screen>,
@@ -502,6 +512,12 @@ impl App {
         }
         for action in actions {
             self.act(action);
+        }
+        match self.after_typing.take() {
+            Some(AfterTyping::Save) => self.act(Action::Save),
+            Some(AfterTyping::SaveAs) => self.act(Action::SaveAs),
+            Some(AfterTyping::PutAway(next)) => self.put_away(next),
+            None => {}
         }
         if self.is_done {
             return events.exit();
@@ -1234,8 +1250,27 @@ impl App {
         self.redraw();
     }
 
+    /// Takes the keyboard from the field that has it. The panels hand over what was typed when
+    /// they are drawn next, and then the rest follows.
+    fn finish_typing(&mut self, then: AfterTyping) {
+        self.leave_field();
+        self.after_typing = Some(then);
+        self.redraw();
+    }
+
+    fn leave_field(&self) {
+        self.context.memory_mut(|memory| {
+            if let Some(field) = memory.focused() {
+                memory.surrender_focus(field);
+            }
+        });
+    }
+
     /// Goes on to something else, but first asks about work that would be lost.
     fn put_away(&mut self, next: Next) {
+        if self.context.egui_wants_keyboard_input() {
+            return self.finish_typing(AfterTyping::PutAway(next));
+        }
         self.let_go();
         self.finish_tuning();
         self.next = Some(next);
@@ -2970,11 +3005,7 @@ impl App {
                 self.pressed_at = self.cursor;
                 self.is_dragged = false;
                 // Whoever works on the creature is done typing.
-                self.context.memory_mut(|memory| {
-                    if let Some(field) = memory.focused() {
-                        memory.surrender_focus(field);
-                    }
-                });
+                self.leave_field();
                 let drag = match button {
                     MouseButton::Left if self.modifiers.shift_key() && self.add_part() => {
                         Drag::Done
@@ -3410,6 +3441,22 @@ impl App {
         })
     }
 
+    /// The few shortcuts that also work while a name is being typed. All others are for the
+    /// text.
+    fn key_while_typing(&mut self, key: &Key) {
+        if !self.modifiers.control_key() && !self.modifiers.super_key() {
+            return;
+        }
+        match key.as_ref() {
+            Key::Character("s" | "S") if self.modifiers.shift_key() => {
+                self.finish_typing(AfterTyping::SaveAs);
+            }
+            Key::Character("s") => self.finish_typing(AfterTyping::Save),
+            Key::Character("q") => self.put_away(Next::Quit),
+            _ => {}
+        }
+    }
+
     fn key(&mut self, key: Key) {
         let is_command = self.modifiers.control_key() || self.modifiers.super_key();
         let is_growing = self.tool == Tool::Grow && matches!(self.drag, Some((_, Drag::Joint)));
@@ -3533,7 +3580,8 @@ impl ApplicationHandler<Picked> for App {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        // While a name is being typed, keys are for that. All others are for the table.
+        // While a name is being typed, keys are for that, except a few. All others are for the
+        // table.
         let is_key = matches!(event, WindowEvent::KeyboardInput { .. });
         let is_typing = self.context.egui_wants_keyboard_input();
         if (!is_key || is_typing)
@@ -3544,7 +3592,11 @@ impl ApplicationHandler<Picked> for App {
         match event {
             WindowEvent::CloseRequested => self.put_away(Next::Quit),
             WindowEvent::RedrawRequested => return self.draw(events),
-            WindowEvent::KeyboardInput { .. } if is_typing => {}
+            WindowEvent::KeyboardInput { event, .. } if is_typing => {
+                if event.state.is_pressed() {
+                    self.key_while_typing(&event.logical_key);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state.is_pressed() {
                     #[cfg(target_os = "macos")]

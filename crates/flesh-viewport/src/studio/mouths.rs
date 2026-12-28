@@ -248,6 +248,7 @@ impl Studio {
             dial("Fangs", mouth.fangs, [0.0, 1.0]),
             dial("Thick", mouth.thick, [0.3, 2.0]),
             dial("Overbite", mouth.overbite, [0.0, 1.0]),
+            dial("Lips", mouth.full, [0.0, 2.0]),
             dial("Tongue", mouth.tongue, [0.0, 1.0]),
             dial("Lean", mouth.lean, [-0.5, 1.0]),
             dial("Crooked", mouth.uneven, [0.0, 1.0]),
@@ -284,9 +285,10 @@ impl Studio {
             6 => mouth.fangs = value,
             7 => mouth.thick = value,
             8 => mouth.overbite = value,
-            9 => mouth.tongue = value,
-            10 => mouth.lean = value,
-            11 => mouth.uneven = value,
+            9 => mouth.full = value,
+            10 => mouth.tongue = value,
+            11 => mouth.lean = value,
+            12 => mouth.uneven = value,
             _ => mouth.hinge.x = value,
         }
         self.set_mouth(&head, mouth.limited());
@@ -387,7 +389,7 @@ mod tests {
         assert_eq!(text(&studio), wide);
 
         // The dials change both, as one step.
-        assert_eq!(studio.mouth_dials().len(), 13);
+        assert_eq!(studio.mouth_dials().len(), 14);
         for value in [3.0, 7.4, 12.2] {
             studio.set_mouth_dial(4, value);
         }
