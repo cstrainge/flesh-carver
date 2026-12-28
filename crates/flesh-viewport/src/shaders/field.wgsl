@@ -1872,12 +1872,13 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         horizon = MAP_BEYOND * map_number(MAP_EDGE);
     }
     let left = nearby_ball.w - distance(p, nearby_ball.xyz);
-    let is_listed = cell != 0u && nearby_count != 0u && left > 0.0;
+    let is_listed = nearby_count != 0u && left > 0.0;
     // How far around here to note what can matter, and how much closer it can be there.
     var ball_radius = 0.0;
     if is_listed {
+        height = map_number(MAP_FOLDS);
         horizon = left;
-    } else if cell != 0u {
+    } else {
         ball_radius = nearby_wanted;
     }
     let doubt = ball_radius * max(map_number(MAP_SLOPE), 1.0);
