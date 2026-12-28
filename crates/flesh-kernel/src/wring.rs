@@ -52,6 +52,17 @@ impl Armature {
         joint.0 > 0 && !stays && !self.is_belly(joint) && self.is_soft(joint.0)
     }
 
+    /// The bones that a twist of this joint wrings, from the joint back, and where they
+    /// start. None if nothing wrings them.
+    pub fn wrung_before(&self, joint: JointId) -> Option<(Vec<JointId>, Vec3)> {
+        if self.joint_at_rest(joint).wring == 0.0 || !self.can_wring(joint) {
+            return None;
+        }
+        let bones = self.bones_before(joint.0);
+        let start = self.anchor(*bones.last()?);
+        Some((bones.into_iter().map(JointId).collect(), start))
+    }
+
     /// Whether a bone is flesh with a length, and not a solid piece, a head or the stub that
     /// a limb starts with.
     fn is_soft(&self, bone: usize) -> bool {

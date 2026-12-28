@@ -1275,6 +1275,9 @@ fn paint(studio: &Studio) -> Option<(&Mask, Vec3)> {
     Some((mask, light.into()))
 }
 
+/// Where a joint goes that does not show.
+const NOWHERE: [f32; 4] = [1e6, 1e6, 1e6, 0.0];
+
 fn bind(
     gpu: &Gpu,
     [view, tiles]: [&wgpu::Buffer; 2],
@@ -1288,7 +1291,11 @@ fn bind(
     let handles: Vec<[f32; 4]> = studio
         .handles()
         .iter()
-        .map(|handle| {
+        .enumerate()
+        .map(|(i, handle)| {
+            if studio.is_tucked(i) {
+                return NOWHERE;
+            }
             let is_secondary = studio.armature().is_secondary(handle.joint);
             handle.position.extend(f32::from(is_secondary)).into()
         })
