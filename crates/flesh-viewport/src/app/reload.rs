@@ -39,7 +39,9 @@ impl App {
     /// Goes on with the file if it was changed, as soon as the hand is still.
     pub(super) fn reload(&mut self) {
         let is_asking = self.next.is_some() || !self.crashed.is_empty();
-        let is_busy = self.is_busy() || self.is_typing || self.studio.is_shaping();
+        // A slider or an expression in the making comes first.
+        let is_making = self.studio.is_shaping() || self.studio.shaped().is_some();
+        let is_busy = self.is_busy() || self.is_typing || is_making;
         if !self.reload.is_due || is_asking || is_busy {
             return;
         }
@@ -323,7 +325,7 @@ creature worm {
     }
 
     #[test]
-    fn a_slider_in_the_making_comes_first() {
+    fn a_slider_or_an_expression_in_the_making_comes_first() {
         let mut table = Table::new("slider");
         assert!(table.app.studio.start_slider(None));
         table.edit("0.8, 0)", "0.9, 0)");
@@ -331,6 +333,14 @@ creature worm {
         table.app.studio.cancel_slider();
         table.app.go_on_to(Instant::now());
         assert!((table.top() - 0.9).abs() < 1e-3);
+
+        assert!(table.app.studio.new_expression("grin"));
+        table.edit("0.9, 0)", "0.8, 0)");
+        assert!((table.top() - 0.9).abs() < 1e-3);
+        table.app.studio.cancel_expression();
+        table.app.changed = true;
+        table.app.go_on_to(Instant::now());
+        assert!((table.top() - 0.8).abs() < 1e-3);
     }
 
     #[test]
