@@ -5,13 +5,13 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use flesh_creature::{Clay, MaskLabel};
+use flesh_creature::{Clay, MaskLabel, Unit};
 use flesh_kernel::Pupil;
 use flesh_mesh::Print;
 
 use crate::{
     Axis, Brushes, Dial, Face, Feature, Grip, Kind, Light, MaskBrush, MuscleKind, OrbitCamera,
-    OwnSlider, Pull, Room, Tool, TurnGrip, app::Tunes, hand::CursorIcon,
+    OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes, colors::Color, hand::CursorIcon,
 };
 
 /// The brush, in pixels of the window.
@@ -22,6 +22,10 @@ pub struct Ring {
     pub radius: f32,
     /// From 0 for an empty circle to 1 for a full one.
     pub strength: f32,
+    /// That of what the brush will do.
+    pub color: Color,
+    /// The middles and radii of the same on the limbs that are linked.
+    pub echoes: Vec<([f32; 2], f32)>,
     /// What is being changed about it, and to what.
     pub label: Option<String>,
 }
@@ -151,6 +155,11 @@ pub struct Desk<'a> {
     pub can_keep: bool,
     /// How many limbs are like the one that it is on.
     pub alike: usize,
+    /// How many limbs are linked, so that all are sculpted at once.
+    pub linked: usize,
+    /// Whether the limb in hand is one of them, and how many there are like it, if a limb is.
+    pub is_linked: bool,
+    pub like: usize,
     pub muscles: MuscleKind,
     /// What a click makes, if not a fan.
     pub feature: Option<Feature>,
@@ -187,6 +196,10 @@ pub struct Desk<'a> {
     /// Whether a pull at the skin was in hand last.
     pub has_tug: bool,
     pub sliders: Vec<OwnSlider>,
+    /// How tall the real creature is at rest, in meters, if it has a file to keep that in.
+    pub height: Option<f64>,
+    /// What the artist picked to see sizes in.
+    pub unit: Option<Unit>,
     /// Whether the creature has a file to keep sliders in.
     pub can_make_sliders: bool,
     /// The slider that the creature is reshaped for, or `Some(None)` for a new one.
@@ -218,6 +231,8 @@ pub struct Desk<'a> {
     /// Whether the selected joint is pinned, if there is one.
     pub is_pinned: Option<bool>,
     pub is_broken: bool,
+    /// Where the selected joint is, to stop it there or let it go further.
+    pub stop: Option<Stop>,
     /// How the selected joint turns, if it can.
     pub turning: Option<Kind>,
     /// Whether the selected limb stays out of the exported skeleton, if it can.
@@ -352,6 +367,9 @@ pub enum Action {
     Turning(Kind),
     /// Shows the limits of joints to change them, or puts them away.
     SetLimits(bool),
+    /// Makes where the joint is now its limit, or takes away the one that it is at.
+    StopHere,
+    GoFurther,
     /// Locks one of the ways a joint turns, or lets it go.
     LockWay(TurnGrip, bool),
     Room(Room, f32),
@@ -400,6 +418,11 @@ pub enum Action {
     /// What a solid limb is colored with, and what that runs into toward its tip.
     SolidColors([[f32; 3]; 2]),
     WholeLimb,
+    /// Links the limb in hand with those that are linked, or also all that are like it.
+    Link {
+        all: bool,
+    },
+    ReleaseLink,
     Slider(String, f32),
     Express(Arc<str>, f32),
     /// Starts to make an expression, by what the artist calls it.
@@ -413,6 +436,9 @@ pub enum Action {
     ResetSliders,
     ShuffleSliders,
     /// From now on, all that is reshaped goes into a new slider.
+    /// How tall the creature is, as it was typed.
+    Height(String),
+    Unit(Option<Unit>),
     NewSlider,
     /// The same to change one.
     EditSlider(String),

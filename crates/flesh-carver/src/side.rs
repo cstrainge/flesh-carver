@@ -2,7 +2,8 @@
 //! what is selected.
 
 use egui::{
-    Area, Button, Context, Id, Layout, Margin, Rect, RichText, ScrollArea, Slider, Ui, pos2, vec2,
+    Area, Atom, Button, Context, Id, Layout, Margin, Rect, RichText, ScrollArea, Slider, Ui, pos2,
+    vec2,
 };
 
 use flesh_viewport::{
@@ -167,6 +168,29 @@ fn draw(ui: &mut Ui, title: &str, setting: &Setting, desk: &Desk<'_>, actions: &
                 }
             });
         }
+        Setting::Pairs { label, rows } => {
+            ui.label(RichText::new(*label).color(DIM));
+            let gap = 4.0;
+            ui.spacing_mut().item_spacing = vec2(gap, gap);
+            let wide = 0.5 * (ui.available_width() - gap);
+            for row in rows {
+                ui.horizontal(|ui| {
+                    for option in row {
+                        // Its color goes in the gap before its name.
+                        let atoms = ("     ", &*option.label, Atom::grow());
+                        let shown = Button::selectable(option.is_on, atoms);
+                        let shown = ui.add(shown.min_size(vec2(wide, 26.0)));
+                        if let Some(color) = option.color {
+                            let at = shown.rect.left_center() + vec2(14.0, 0.0);
+                            ui.painter().circle_filled(at, 5.0, solid(color));
+                        }
+                        if with_more(shown, &option.more).clicked() {
+                            actions.push(option.act.clone());
+                        }
+                    }
+                });
+            }
+        }
         Setting::Switch {
             label,
             more,
@@ -178,6 +202,32 @@ fn draw(ui: &mut Ui, title: &str, setting: &Setting, desk: &Desk<'_>, actions: &
             if with_more(switch, more).changed() {
                 actions.push(act(is_on));
             }
+        }
+        Setting::Text {
+            label,
+            more,
+            value,
+            act,
+        } => {
+            ui.horizontal(|ui| {
+                ui.label(*label);
+                let id = Id::unique("typed").with((title, label));
+                // What is being typed stays until it is done.
+                let typed = ui.data(|data| data.get_temp::<String>(id));
+                let mut text = typed.unwrap_or_else(|| value.clone());
+                let field = egui::TextEdit::singleline(&mut text).id(id);
+                let field = ui.add(field.desired_width(f32::INFINITY));
+                mark(ui, &field, title, label);
+                if field.has_focus() {
+                    ui.data_mut(|data| data.insert_temp(id, text));
+                } else if field.lost_focus() {
+                    ui.data_mut(|data| data.remove_temp::<String>(id));
+                    if text != *value && !ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                        actions.push(act(text));
+                    }
+                }
+                with_more(field, more);
+            });
         }
         Setting::Buttons(buttons) => {
             ui.horizontal_wrapped(|ui| {
