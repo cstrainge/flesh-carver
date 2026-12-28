@@ -301,6 +301,20 @@ impl Studio {
     /// Drags the brush to where a ray meets the skin. Call it every few pixels of pointer
     /// travel.
     pub fn sculpt_drag(&mut self, origin: Vec3, ray: Vec3) {
+        self.sculpt_along(origin, &[ray]);
+    }
+
+    /// Drags the brush along several rays, and only then changes the clay.
+    pub fn sculpt_along(&mut self, origin: Vec3, rays: &[Vec3]) {
+        for ray in rays {
+            self.sculpt_past(origin, *ray);
+        }
+        if !self.is_moving_lump() {
+            self.spread_clay(false);
+        }
+    }
+
+    fn sculpt_past(&mut self, origin: Vec3, ray: Vec3) {
         let Some(sculpting) = &self.sculpting else {
             return;
         };
@@ -331,7 +345,6 @@ impl Studio {
                 // Trailing behind the pointer takes the shake out of the hand.
                 let tip = tip.lerp(hit, 0.35);
                 self.sculpt_to(hit, tip, end);
-                self.spread_clay(false);
             }
             (Some(hit), _) => {
                 self.sculpt_lift();
@@ -570,10 +583,13 @@ impl Studio {
     pub(super) fn wear_clay(&mut self) {
         self.surveys.is_clay_ready = false;
         if self.sculpting.is_none() {
-            if !self.clay.holds(&self.strokes) {
+            let is_creased = self.clay.is_creased_like(&self.flesh);
+            if !self.clay.holds(&self.strokes) || !is_creased {
                 let rest = self.armature.compile().expect("the armature is valid");
                 let behind = self.clay.is_behind(&rest, &self.strokes);
-                if !self.in_background || behind.is_some_and(|behind| behind <= AT_ONCE) {
+                // Creases take long enough to hold up a slider.
+                let is_quick = is_creased && behind.is_some_and(|behind| behind <= AT_ONCE);
+                if !self.in_background || is_quick {
                     self.shape_clay(None, &None, &None, |clay, strokes| {
                         clay.follow(&rest, strokes)
                     });
@@ -642,7 +658,7 @@ impl Studio {
             // The rest goes on from there.
             return has_come;
         }
-        let is_wanted = self.strokes.iter().any(|stroke| self.clay.is_under(stroke));
+        let is_wanted = self.clay.is_wanted(&rest, &self.strokes) || !self.clay.is_bare();
         let behind = self.clay.is_behind(&rest, &self.strokes);
         if !is_wanted || behind == Some(0) {
             self.remake = None;
@@ -679,14 +695,16 @@ impl Studio {
 
     /// Whether a change to an old stroke is on its way and does not show yet.
     pub fn is_catching_up(&self) -> bool {
-        self.remake.is_some() && !self.clay.holds(&self.strokes)
+        let is_current =
+            || self.clay.holds(&self.strokes) && self.clay.is_creased_like(&self.flesh);
+        self.remake.is_some() && !is_current()
     }
 
     /// Waits until all sculpting is up to date.
     pub fn finish_clay(&mut self) {
         self.remake = None;
         let rest = self.armature.compile().expect("the armature is valid");
-        if self.clay.is_bare() && self.strokes.iter().any(|stroke| self.clay.is_under(stroke)) {
+        if self.clay.is_bare() && self.clay.is_wanted(&rest, &self.strokes) {
             let shelf = self.shelf();
             let kept = shelf.and_then(|shelf| shelf.take(&rest, &self.strokes));
             if kept.is_some_and(|clay| self.put_on(clay)) {
@@ -708,7 +726,7 @@ impl Studio {
     pub(super) fn shelve_clay(&mut self) {
         // What is still under way is out of date.
         self.shelving = None;
-        let is_sculpted = self.strokes.iter().any(|stroke| self.clay.is_under(stroke));
+        let is_sculpted = self.clay.is_wanted(&self.flesh, &self.strokes);
         let Some(shelf) = self.shelf().filter(|_| is_sculpted) else {
             return;
         };
@@ -841,6 +859,30 @@ pub(super) mod tests {
         places
             .map(|p| b.distance(p).value.abs())
             .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_stroke_is_the_same_however_few_images_there_are() {
+        let strokes = [1, 7, 40].map(|at_once| {
+            let (mut studio, camera, path) = beast(&format!("sculpt-pace-{at_once}"));
+            let ray = |i: usize| camera.ray(0.02 + 0.002 * i as f32, 0.01 * (0.3 * i as f32).sin());
+            assert!(studio.sculpt_press(&camera, ray(0), false, false));
+            let rays: Vec<Vec3> = (1..=40).map(ray).collect();
+            for rays in rays.chunks(at_once) {
+                studio.sculpt_along(camera.eye(), rays);
+            }
+            studio.sculpt_release();
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+            studio
+        });
+        let [often, sometimes, once] = &strokes;
+        let count = |studio: &Studio| studio.strokes[0][0].points().len();
+        for other in [sometimes, once] {
+            assert_eq!(count(often), count(other));
+            let gap = gap(often.flesh(), other.flesh());
+            // The skin is found to within a bit, and that bit depends on the clay there.
+            assert!(gap < 0.01 * often.sculpt_width(), "{gap}");
+        }
     }
 
     #[test]
