@@ -41,6 +41,8 @@ pub const GAP: f32 = 12.0;
 
 /// The brush, in pixels of the window.
 pub struct Ring {
+    /// Where that is on the skin.
+    pub at: flesh_kernel::Vec3,
     pub middle: [f32; 2],
     pub radius: f32,
     /// From 0 for an empty circle to 1 for a full one.

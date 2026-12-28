@@ -162,7 +162,9 @@ impl Shell {
             let leftover = self.app.leftover();
             answer = leftover.and_then(|leftover| recovery::ask(ui.ctx(), leftover));
         });
+        let brush = desk.ring.as_ref().map(|ring| ring.at);
         drop(desk);
+        self.app.set_brush(brush);
         let acted = !actions.is_empty() || answer.is_some();
         let is_pressing = self.context.input(|input| input.pointer.any_down());
         self.update();
