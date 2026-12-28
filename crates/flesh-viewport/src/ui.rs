@@ -40,6 +40,8 @@ pub const GAP: f32 = 12.0;
 
 /// The brush, in pixels of the window.
 pub struct Ring {
+    /// Where that is on the skin.
+    pub at: flesh_kernel::Vec3,
     pub middle: [f32; 2],
     pub radius: f32,
     /// From 0 for an empty circle to 1 for a full one.
@@ -292,6 +294,10 @@ pub enum Action {
     Mirror(bool),
     /// Makes a twin of what is selected.
     CopyAcross,
+    /// Turns the selected muscles by a quarter.
+    TurnMuscles,
+    /// Swaps where the selected muscles start and where they end.
+    FlipMuscles,
     /// Makes one plate of the two that are selected.
     Join,
     /// Splits the limb of the selected joint in two from there on.

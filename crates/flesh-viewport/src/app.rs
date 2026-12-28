@@ -62,6 +62,8 @@ const TURNING_STAYS: &str = "Something else in the creature's file sets how this
 const MESSAGE_SECONDS: u64 = 6;
 /// How long to wait before looking again whether new clay is done.
 const CLAY_CHECK: Duration = Duration::from_millis(100);
+/// The same for what is being measured for the brush.
+const SURVEY_CHECK: Duration = Duration::from_millis(15);
 
 /// What was picked outside the window: a file in one of the system's dialogs, or Quit.
 #[derive(Debug)]
@@ -509,8 +511,11 @@ impl App {
                 .first()
                 .and_then(|leftover| recovery::ask(ui.ctx(), leftover));
         });
+        let brush = desk.ring.as_ref().map(|ring| ring.at);
         drop(desk);
         self.screen = Some(screen);
+        self.studio
+            .sculpt_hover(brush.filter(|_| self.tool == Tool::Sculpt));
         let acted = !actions.is_empty() || answer.is_some();
         if let Some(answer) = answer {
             self.recover(answer);
@@ -582,11 +587,13 @@ impl App {
         }
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
         let clay_comes = self.studio.is_remaking().then(|| now + CLAY_CHECK);
+        let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
         events.set_control_flow(
             match again
                 .into_iter()
                 .chain(message_ends)
                 .chain(clay_comes)
+                .chain(survey_comes)
                 .min()
             {
                 Some(at) => ControlFlow::WaitUntil(at),
@@ -708,6 +715,14 @@ impl App {
                     .muscle_gizmo(&self.camera)
                     .filter(|_| shows_muscles)
             });
+        if shows_muscles {
+            let ends = self.studio.muscle_ends(&self.camera);
+            dots.extend(ends.into_iter().map(|(grip, at)| ui::Dot {
+                at: on_window(at),
+                look: Look::End,
+                is_hot: self.grip == Some(grip),
+            }));
+        }
         let gizmo = gizmo.map(|gizmo| ui::Handles {
             middle: on_window(gizmo.middle),
             arrows: gizmo
@@ -766,6 +781,7 @@ impl App {
                 let edge = pixels(&(hit + right * width));
                 let middle = pixels(&hit);
                 Some(ui::Ring {
+                    at: hit,
                     middle,
                     radius: (edge[0] - middle[0]).hypot(edge[1] - middle[1]),
                     strength: shown,
@@ -984,6 +1000,14 @@ impl App {
             }
             Action::Mirror(on) => self.set_mirror(on),
             Action::CopyAcross => self.copy_across(),
+            Action::TurnMuscles => {
+                self.stop_playing();
+                self.changed |= self.studio.turn_muscles();
+            }
+            Action::FlipMuscles => {
+                self.stop_playing();
+                self.changed |= self.studio.flip_muscles();
+            }
             Action::Row(pulls) => self.studio.pull_row(pulls),
             Action::Split => {
                 self.stop_playing();
@@ -2078,7 +2102,7 @@ impl App {
                 });
             self.pointer = match self.tool {
                 Tool::Muscle if is_on_muscle && self.lays_nothing_here() => CursorIcon::Move,
-                Tool::Muscle if self.studio.muscle_kind() != MuscleKind::One => CursorIcon::Copy,
+                Tool::Muscle if self.studio.muscle_kind() != MuscleKind::Swell => CursorIcon::Copy,
                 Tool::Muscle if self.hovered.is_some() => CursorIcon::Alias,
                 Tool::Muscle if !self.studio.has_muscle_under(self.camera.eye(), ray) => {
                     CursorIcon::Copy
@@ -2711,7 +2735,7 @@ impl App {
             self.studio
                 .strap_under(self.camera.eye(), self.ray(self.cursor))
         };
-        self.studio.muscle_kind() == MuscleKind::One
+        self.studio.muscle_kind() == MuscleKind::Swell
             || under().is_some_and(|name| self.studio.muscles().contains(&name))
     }
 

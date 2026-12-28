@@ -93,6 +93,7 @@ impl Clay {
                 fine,
                 finest,
                 margin,
+                is_exact: margin >= 0,
             });
             *clay.index.get_mut(slot)? = clay.cells.len() as u32;
         }
@@ -106,7 +107,8 @@ impl Clay {
         }
 
         // Pages that no brick has are free.
-        clay.pages = vec![Arc::new(EMPTY); pages];
+        let empty = Arc::new(EMPTY);
+        clay.pages = (0..pages).map(|_| empty.clone()).collect();
         let is_mold = clay.which_are_mold();
         let mut is_used = is_mold.clone();
         let mut grids = vec![0; pages];
@@ -205,11 +207,12 @@ impl Clay {
 
     /// Whether it was made on just this body.
     pub fn is_on(&self, rest: &Field) -> bool {
-        let mut rest = rest.clone();
+        let mut rest = rest.clone().without_shortcuts();
         rest.set_clay(None);
+        let text = |mold: &Field| format!("{:?}", mold.clone().without_shortcuts());
         self.mold
             .body()
-            .is_some_and(|mold| format!("{mold:?}") == format!("{rest:?}"))
+            .is_some_and(|mold| text(mold) == format!("{rest:?}"))
     }
 }
 
