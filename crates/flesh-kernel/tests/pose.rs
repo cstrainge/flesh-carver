@@ -650,10 +650,9 @@ fn a_muscles_belly_is_not_a_joint_to_pose() {
         arm.compile_posed(Pose::default().bend(biceps, turn))
             .is_err()
     );
-    assert!(
-        arm.compile_posed(Pose::default().stretch(elbow, 1.2))
-            .is_err()
-    );
+    // Its bone can be stretched, and takes it along.
+    arm.compile_posed(Pose::default().stretch(elbow, 1.2))
+        .unwrap();
 }
 
 #[test]
