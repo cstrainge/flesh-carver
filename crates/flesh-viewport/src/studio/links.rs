@@ -322,4 +322,76 @@ mod tests {
         studio.undo();
         assert!(is_same(swell(&studio, &bare, "ring"), kept));
     }
+
+    /// A creature with five fingers on each side.
+    fn beast() -> Studio {
+        let folder = std::env::temp_dir().join(format!("links-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("beast.flesh");
+        std::fs::write(&path, include_str!("../../tests/fixtures/beast.flesh")).unwrap();
+        let document = flesh_creature::Document::open(&path).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        Studio::open(document).unwrap()
+    }
+
+    #[test]
+    fn linked_fingers_and_the_mirror_go_together() {
+        let bare = beast();
+        let sides = |i: usize| ["left", "right"].map(|side| format!("ray{i}_{side}"));
+        let most = |studio: &Studio, limb: &str| {
+            let all = swell(studio, &bare, limb).into_iter();
+            all.fold(
+                0.0,
+                |most: f32, v| if v.abs() > most.abs() { v } else { most },
+            )
+        };
+        let all = |studio: &Studio| -> Vec<[f32; 2]> {
+            let both = (2..=5).map(|i| sides(i).map(|limb| most(studio, &limb)));
+            both.collect()
+        };
+        for links_both in [false, true] {
+            let mut studio = beast();
+            studio.set_mirror(true);
+            for limb in (2..=5).flat_map(sides) {
+                if links_both || limb.ends_with("left") {
+                    let first = studio.armature.find(&format!("{limb}.0")).unwrap();
+                    studio.link(&[first]);
+                }
+            }
+            stroke_on(&mut studio, "ray3_left", 2, Brush::Inflate);
+            let linked = all(&studio);
+            eprintln!("{links_both} {linked:?}");
+            let own = linked[1][0];
+            assert!(own > 0.05);
+            for [left, right] in &linked {
+                assert!((left - own).abs() < 0.45 * own, "{linked:?}");
+                assert!((right - left).abs() < 0.05 * own, "{linked:?}");
+            }
+
+            // Released, and with the mirror off, one side goes its own way.
+            studio.release_link();
+            studio.set_mirror(false);
+            stroke_on(&mut studio, "ray3_left", 2, Brush::Inflate);
+            let uneven = all(&studio);
+            let same = |a: f32, b: f32| (a - b).abs() < 2e-3;
+            assert!(uneven[1][0] > 1.3 * own, "{uneven:?}");
+            for (was, is) in linked.iter().zip(&uneven).enumerate().map(|(i, both)| {
+                let from = usize::from(i == 1);
+                (both.0[from..].to_vec(), both.1[from..].to_vec())
+            }) {
+                assert!(was.iter().zip(&is).all(|(a, b)| same(*a, *b)));
+            }
+
+            // The mirror only does what is new on both sides.
+            studio.set_mirror(true);
+            let still = all(&studio);
+            assert_eq!(still, uneven);
+            stroke_on(&mut studio, "ray5_right", 2, Brush::Inflate);
+            let now = all(&studio);
+            for k in [0, 1] {
+                assert!(now[3][k] > uneven[3][k] + 0.05, "{now:?}");
+                assert!((0..3).all(|i| same(now[i][k], uneven[i][k])), "{now:?}");
+            }
+        }
+    }
 }
