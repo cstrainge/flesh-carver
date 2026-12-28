@@ -90,6 +90,8 @@ enum Edit {
     MakeSlider,
     MoveSlider,
     Mirror,
+    /// The file was written and read again.
+    Reread,
     Undo,
     Redo,
 }
@@ -664,6 +666,11 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
         }
         Edit::Mirror => studio.set_mirror(!studio.is_mirrored()),
+        Edit::Reread => {
+            let path = studio.document.as_ref().unwrap().path().to_owned();
+            std::fs::write(&path, studio.contents().unwrap().join("\n")).unwrap();
+            assert!(studio.reread(Document::open(&path).unwrap()));
+        }
         Edit::Undo => {
             for _ in 0..(1 + dice.below(4)).min(steps(studio) - PREPARED) {
                 studio.undo();
@@ -909,7 +916,10 @@ fn beating(seed: u64) -> Result<(), String> {
                 3 => (&mut slider_dice, &ON_SLIDERS[..]),
                 _ => (&mut dice, &ALL[..]),
             };
-            let edit = dice.pick(edits).unwrap();
+            let edit = match i % 20 {
+                19 => Edit::Reread,
+                _ => dice.pick(edits).unwrap(),
+            };
             let before = parts(&studio);
             let was = all_of(&studio);
             let places = Places::of(&studio);
@@ -930,7 +940,8 @@ fn beating(seed: u64) -> Result<(), String> {
                 .filter_map(|name| Some((name.clone(), before_it(name)?)))
                 .collect();
             let then = steps(&studio);
-            let made_with = brushes(&studio);
+            let mut made_with = brushes(&studio);
+            let strokes_before = studio.strokes.clone();
             log.push(format!("{edit:?}"));
             if i % 4 != 1 {
                 // As when another tool is picked.
@@ -949,6 +960,12 @@ fn beating(seed: u64) -> Result<(), String> {
             }
             if matches!(edit, Edit::Undo | Edit::Redo | Edit::Mirror) {
                 continue;
+            }
+            if edit == Edit::Reread {
+                // The file has no strokes of limbs that were cut off.
+                let mut strokes = strokes_before.iter();
+                let is_there = |stroke: &Vec<Scar>| stroke.iter().any(|s| !s.points().is_empty());
+                made_with.retain(|_| strokes.next().is_some_and(is_there));
             }
             // Clay does not turn into scars.
             for (was, is) in made_with.iter().zip(brushes(&studio)) {

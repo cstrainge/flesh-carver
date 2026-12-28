@@ -357,6 +357,37 @@ impl Document {
         [self.saved.clone(), older.to_owned()]
     }
 
+    /// Whether something else has written to its file since it was last read or written. A
+    /// file that cannot be read has not changed: it may be on its way to somewhere else.
+    pub fn is_changed_on_disk(&self) -> bool {
+        let has_changed = |path: &Path, known: &str| {
+            let disk = fs::read(path);
+            disk.is_ok_and(|disk| disk != known.as_bytes())
+        };
+        let older = self.carve.older();
+        has_changed(&self.path, &self.saved)
+            || older.is_some_and(|older| has_changed(&older_file(&self.path), older))
+    }
+
+    /// Counts what is on disk as read, although the creature stays as it is. The next save
+    /// replaces it.
+    pub fn overrule_disk(&mut self) {
+        if let Ok(text) = fs::read(&self.path) {
+            self.saved = String::from_utf8_lossy(&text).into_owned();
+        }
+        if let Ok(text) = fs::read_to_string(older_file(&self.path)) {
+            self.carve.has_seen(text);
+        }
+    }
+
+    /// Belongs to the same file as `other` from now on, and knows as much about what is in
+    /// it. This is for an earlier or later state of the same creature.
+    pub fn stand_in_for(&mut self, other: &Self) {
+        self.path.clone_from(&other.path);
+        self.saved.clone_from(&other.saved);
+        self.carve.stand_in_for(&other.carve);
+    }
+
     /// The older `.carve` file whose scars and pose the last save has put in the creature's
     /// own file. It is still there, but nothing reads it any more. This tells of it once.
     pub fn take_merged(&mut self) -> Option<PathBuf> {

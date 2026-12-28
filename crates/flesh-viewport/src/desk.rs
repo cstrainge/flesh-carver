@@ -84,6 +84,10 @@ pub struct Handles {
     pub hot: Option<Grip>,
 }
 
+/// What there is to know before answering which creature to keep.
+pub const WHICH: &str = "Its file was changed outside the app, and you have changes here that \
+                         are not saved. If you take the file's, Undo brings yours back.";
+
 /// What the panels show.
 pub struct Desk<'a> {
     pub camera: OrbitCamera,
@@ -97,6 +101,9 @@ pub struct Desk<'a> {
     pub saved: Saved<'a>,
     /// Whether to ask what to do with unsaved work.
     pub asks_to_save: bool,
+    /// Whether to ask which creature to keep: the one here, which is not saved, or the one in
+    /// its file, which something else has changed.
+    pub asks_which: bool,
     pub can_undo: bool,
     pub can_redo: bool,
     pub show_bones: bool,
@@ -276,6 +283,12 @@ pub enum Action {
     Discard,
     /// Stays with the creature after all.
     KeepWorking,
+    /// Goes on with the creature as it is in its file now.
+    TakeTheirs,
+    /// Goes on with the one here. The next save replaces the one in the file.
+    KeepMine,
+    /// Leaves that open until the next save.
+    DecideLater,
     Undo,
     Redo,
     Quit,

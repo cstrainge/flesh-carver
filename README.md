@@ -313,8 +313,12 @@ file. The `.carve` file stays where it is until you delete it.
 
 You can edit the file by hand. Saving keeps your comments, your order and your spacing, and
 new lines are indented like the rest of the file. A line in the `carving` block that makes no
-sense does nothing, stays where it is, and the app tells you which one it is. If the file
-changes while the creature is open, saving does not write over it.
+sense does nothing, stays where it is, and the app tells you which one it is.
+
+The creature follows its file while it is open. Save the text in your editor and the creature
+changes within a second, in one step to undo. If you have unsaved changes in the app, it asks
+which of the two to keep. A file with a mistake in it changes nothing: the creature stays as it
+was, and the app names the line.
 
 Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.

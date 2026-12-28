@@ -33,6 +33,7 @@ mod sliders;
 mod snapshot;
 mod studio;
 mod tools;
+pub mod watch;
 
 pub use bench::{Report, bench};
 pub use camera::OrbitCamera;
