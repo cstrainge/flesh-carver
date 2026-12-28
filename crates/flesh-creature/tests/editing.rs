@@ -1273,6 +1273,51 @@ fn a_fused_limb_is_fused_on_the_other_side_too() {
 }
 
 #[test]
+fn one_fuse_can_melt_many_limbs() {
+    let text = "creature hand { anatomy {
+        bone palm {
+            points = [(0, 0, 0), (0, 0.1, 0)]
+            radius = 0.03
+        }
+        bone a {
+            parent = palm.points[1]
+            points = [(0, 0, 0), (-0.05, 0.1, 0)]
+            radius = 0.01
+        }
+        bone b {
+            parent = palm.points[1]
+            points = [(0, 0, 0), (0.05, 0.1, 0)]
+            radius = 0.01
+        }
+        fuse all {
+            parts = [palm, a, b]
+        }
+    } }";
+    let (mut document, _) = open("fuse-many", &[("hand.flesh", text)]);
+    let fused = |document: &Document| {
+        let body = document.build();
+        assert!(body.notices.is_empty(), "{:?}", body.notices);
+        let body = body.armature.unwrap();
+        [("palm", "a"), ("palm", "b"), ("a", "b")].map(|(x, y)| body.is_fused(x, y))
+    };
+    assert_eq!(fused(&document), [true; 3]);
+
+    // Two of them part, and the third stays melted with both.
+    assert!(document.set_fused("b", "a", false));
+    document.release();
+    assert_eq!(fused(&document), [true, true, false]);
+    assert!(document.undo());
+
+    // A limb that is cut off leaves the others melted.
+    assert!(document.delete("b.1"));
+    document.release();
+    assert!(document.text().contains("parts = [palm, a]"));
+    assert!(document.delete("a.1"));
+    document.release();
+    assert!(!document.text().contains("fuse"), "{}", document.text());
+}
+
+#[test]
 fn a_plate_keeps_its_holes_in_the_file() {
     let text = "creature beast { anatomy {
         bone body {

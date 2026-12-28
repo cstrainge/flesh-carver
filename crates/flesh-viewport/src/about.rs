@@ -7,7 +7,7 @@ use egui::{
 
 use crate::{
     icon,
-    ui::{DIM, panel},
+    ui::{DIM, PANEL, panel},
 };
 
 fn id() -> Id {
@@ -31,7 +31,8 @@ pub fn show(context: &Context) {
         return;
     }
     let modal = egui::Modal::new(id())
-        .frame(panel().inner_margin(Margin::same(28)))
+        // Solid, or the start screen's words show between its own.
+        .frame(panel().fill(PANEL).inner_margin(Margin::same(28)))
         .backdrop_color(Color32::from_black_alpha(140));
     let shown = modal.show(context, |ui| {
         ui.set_width(320.0);
@@ -41,7 +42,9 @@ pub fn show(context: &Context) {
             let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
             ui.label(RichText::new(version).color(DIM));
             ui.add_space(4.0);
-            ui.label("An expressive creature design suite,\nfor a deer as much as a demon.");
+            ui.label(
+                "An expressive creature design suite,\nfor your dreams as much as your nightmares.",
+            );
             ui.hyperlink_to("Source code on GitHub", env!("CARGO_PKG_REPOSITORY"));
             let license = "Open source, under MIT or Apache 2.0";
             ui.label(RichText::new(license).small().color(DIM));
