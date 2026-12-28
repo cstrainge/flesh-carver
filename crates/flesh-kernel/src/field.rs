@@ -6,8 +6,8 @@ use std::{
 use glam::Vec3;
 
 use crate::{
-    Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate, PosedTug, Shaped,
-    TaperedCapsule, WebPanel,
+    Clay, Coat, Crease, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate, PosedTug,
+    Shaped, TaperedCapsule, WebPanel,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL, melt, seam},
     eye,
@@ -266,6 +266,7 @@ pub struct Field {
     folds: Vec<Option<Fold>>,
     /// The thin skin between bones.
     webs: Vec<WebPanel>,
+    creases: Vec<Crease>,
     heads: Vec<PosedHead>,
     eyes: Vec<PosedEye>,
     /// What pulls at the skin.
@@ -311,6 +312,7 @@ impl Field {
             folds: vec![None; parts.len()],
             parts,
             webs: Vec::new(),
+            creases: Vec::new(),
             heads: Vec::new(),
             eyes: Vec::new(),
             tugs: Vec::new(),
@@ -335,6 +337,16 @@ impl Field {
         debug_assert_eq!(folds.len(), self.parts.len());
         self.folds = folds;
         self.measure();
+    }
+
+    pub(crate) fn set_creases(&mut self, creases: Vec<Crease>) {
+        self.creases = creases;
+    }
+
+    /// Where the skin creases as joints bend it. They only show with [clay](Clay) that
+    /// follows them.
+    pub fn creases(&self) -> &[Crease] {
+        &self.creases
     }
 
     /// Lets parts that are not connected touch instead of melt.

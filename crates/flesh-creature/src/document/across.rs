@@ -464,7 +464,8 @@ fn is_copied(before: &Body, after: &Body, named: &Names) -> bool {
                     is_near(other.position, point.position)
                 };
                 let looks = (other.radius - point.radius).abs() < 1e-4
-                    && (other.tone, other.muscle) == (point.tone, point.muscle);
+                    && (other.tone, other.crease, other.muscle)
+                        == (point.tone, point.crease, point.muscle);
                 place && looks
             })
         };

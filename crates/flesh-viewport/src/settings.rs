@@ -701,6 +701,7 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         let slide = Slide::new("Thickness", thickness, [0.002, most], Action::Thickness);
         list.push(Setting::Slide(slide.logarithmic().more("[ and ]")));
     }
+    list.extend(creases(desk));
     if let Some(colors) = desk.solid_colors {
         list.push(Setting::Colors {
             colors: ["Color", "Second"].into_iter().zip(colors).collect(),
@@ -794,6 +795,14 @@ fn tone(desk: &Desk<'_>) -> Option<Setting> {
                 Past the middle it stops the bend, sooner on a thick limb.";
     let slide = Slide::new("Tone", desk.tone?, [0.0, 1.0], Action::Tone);
     Some(Setting::Slide(slide.more(more).between("soft", "dense")))
+}
+
+/// How deep the skin creases at the selected joint, or on all of the limb.
+fn creases(desk: &Desk<'_>) -> Option<Setting> {
+    let more = "Lines in the skin where the joint bends: short ones that crowd on the outside \
+                like on a knuckle, and deep ones underneath that come around the sides.";
+    let slide = Slide::new("Creases", desk.crease?, [0.0, 1.0], Action::Crease);
+    Some(Setting::Slide(slide.more(more)))
 }
 
 /// What the skin does over the plate in hand.
