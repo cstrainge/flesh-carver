@@ -362,6 +362,19 @@ impl Carved {
         &self.notices
     }
 
+    /// The older file has this text now, if it is still needed.
+    pub fn has_seen(&mut self, text: String) {
+        if let Some(older) = &mut self.older {
+            *older = text;
+        }
+    }
+
+    /// Knows as much about the older file as `other` does.
+    pub fn stand_in_for(&mut self, other: &Self) {
+        self.older.clone_from(&other.older);
+        self.is_outdated = other.is_outdated;
+    }
+
     /// Belongs to another creature file from now on. An older file next to that one is not
     /// about this creature.
     pub fn move_to(&mut self, creature: &Path) {

@@ -55,6 +55,7 @@ enum Edit {
     Crease,
     Wring,
     Stop,
+    Tie,
     SlideLimb,
     WholeLimb,
     AddJoint,
@@ -97,17 +98,20 @@ enum Edit {
     MakeSlider,
     MoveSlider,
     Mirror,
+    /// The file was written and read again.
+    Reread,
     Undo,
     Redo,
 }
 
-const ALL: [Edit; 42] = [
+const ALL: [Edit; 43] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
     Edit::Crease,
     Edit::Wring,
     Edit::Stop,
+    Edit::Tie,
     Edit::SlideLimb,
     Edit::WholeLimb,
     Edit::AddJoint,
@@ -327,6 +331,17 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             } else {
                 studio.stop_here(handle);
             }
+        }
+        Edit::Tie => {
+            let limbs: Vec<_> = studio.handles().iter().map(|h| h.joint).collect();
+            let other = dice.pick(&limbs).unwrap();
+            let names = [studio.handles()[handle].joint, other];
+            let names = names.map(|joint| studio.armature.name(joint).into());
+            let group = std::mem::replace(&mut studio.group, names.map(Part::Joint).to_vec());
+            if let Some(is_tied) = studio.is_tied() {
+                studio.tie(!is_tied);
+            }
+            studio.group = group;
         }
         Edit::SlideLimb => {
             let starts: Vec<_> = (0..studio.handles().len())
@@ -782,6 +797,11 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
         }
         Edit::Mirror => studio.set_mirror(!studio.is_mirrored()),
+        Edit::Reread => {
+            let path = studio.document.as_ref().unwrap().path().to_owned();
+            std::fs::write(&path, studio.contents().unwrap().join("\n")).unwrap();
+            assert!(studio.reread(Document::open(&path).unwrap()));
+        }
         Edit::Undo => {
             for _ in 0..(1 + dice.below(4)).min(steps(studio) - PREPARED) {
                 studio.undo();
@@ -1096,7 +1116,10 @@ fn beating(seed: u64) -> Result<(), String> {
                 3 => (&mut slider_dice, &ON_SLIDERS[..]),
                 _ => (&mut dice, &ALL[..]),
             };
-            let edit = dice.pick(edits).unwrap();
+            let edit = match i % 20 {
+                19 => Edit::Reread,
+                _ => dice.pick(edits).unwrap(),
+            };
             let before = parts(&studio);
             let was = all_of(&studio);
             let places = Places::of(&studio);
@@ -1117,7 +1140,8 @@ fn beating(seed: u64) -> Result<(), String> {
                 .filter_map(|name| Some((name.clone(), before_it(name)?)))
                 .collect();
             let then = steps(&studio);
-            let made_with = brushes(&studio);
+            let mut made_with = brushes(&studio);
+            let strokes_before = studio.strokes.clone();
             log.push(format!("{edit:?}"));
             if i % 4 != 1 || is_hair {
                 // As when another tool is picked.
@@ -1136,6 +1160,12 @@ fn beating(seed: u64) -> Result<(), String> {
             }
             if matches!(edit, Edit::Undo | Edit::Redo | Edit::Mirror) {
                 continue;
+            }
+            if edit == Edit::Reread {
+                // The file has no strokes of limbs that were cut off.
+                let mut strokes = strokes_before.iter();
+                let is_there = |stroke: &Vec<Scar>| stroke.iter().any(|s| !s.points().is_empty());
+                made_with.retain(|_| strokes.next().is_some_and(is_there));
             }
             // Clay does not turn into scars.
             for (was, is) in made_with.iter().zip(brushes(&studio)) {

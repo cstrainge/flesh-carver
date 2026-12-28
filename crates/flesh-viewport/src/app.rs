@@ -22,10 +22,15 @@ use crate::{
     prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
     shelf::{self, Creature},
+    watch::Watch,
 };
 use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError, Unit};
 use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Vec3};
+
+mod reload;
+
+use reload::Reload;
 
 /// How close to a joint counts as on it, in pixels of a window 900 high. The
 /// markers are drawn at the same scale.
@@ -80,6 +85,8 @@ pub enum Picked {
     Piece(PathBuf),
     /// An export is done, or went wrong.
     Exported(String),
+    /// Something may have written to the creature's file.
+    Touched,
     /// From the Dock, or by logging out.
     #[cfg(target_os = "macos")]
     Quit,
@@ -113,6 +120,9 @@ pub enum Errand {
     },
     /// Takes a while, so it is done on the side.
     Work(Box<dyn FnOnce() -> Picked + Send>),
+    /// Looks every [`Watch::PAUSE`] until it is over, and brings [`Picked::Touched`] whenever
+    /// the look says so.
+    Watch(Watch),
 }
 
 /// The table with the creature on it. Whatever opens the window tells it what the hand does,
@@ -196,6 +206,7 @@ pub fn start_in(
         is_unsaved: false,
         is_unchecked: true,
         save_error: None,
+        reload: Reload::default(),
         next: None,
         is_done: false,
         message: None,
@@ -472,6 +483,7 @@ pub struct App {
     is_unchecked: bool,
     /// Why it could not be saved, until it can.
     save_error: Option<String>,
+    reload: Reload,
     /// What waits for an answer about unsaved work.
     next: Option<Next>,
     /// Whether the window can close.
@@ -505,14 +517,18 @@ impl App {
         self.redraw();
     }
 
+    /// Whether the creature is in the middle of a movement.
+    fn is_busy(&self) -> bool {
+        self.drag.is_some()
+            || self.tuning.is_some()
+            || self.playing.is_some()
+            || self.swung.is_some()
+    }
+
     /// Works out whether there is anything to save, once the hand is still.
     fn check_unsaved(&mut self) {
         self.is_unchecked |= self.changed;
-        let is_busy = self.drag.is_some()
-            || self.tuning.is_some()
-            || self.playing.is_some()
-            || self.swung.is_some();
-        if !self.is_unchecked || is_busy {
+        if !self.is_unchecked || self.is_busy() {
             return;
         }
         self.is_unchecked = false;
@@ -546,6 +562,8 @@ impl App {
         self.swing(now);
         self.changed |= self.studio.tend_clay();
         self.check_unsaved();
+        self.watch();
+        self.reload();
         match self.drag {
             Some((_, Drag::Joint)) => self.pull(),
             Some((_, Drag::Muscle)) => self.pull_muscle(),
@@ -718,6 +736,11 @@ impl App {
     /// Whether it is asking what to do with unsaved work.
     pub fn asks_to_save(&self) -> bool {
         self.next.is_some()
+    }
+
+    /// Whether it is asking which creature to keep, the one here or the one in the file.
+    pub fn asks_which(&self) -> bool {
+        self.reload.asks && self.next.is_none()
     }
 
     pub fn is_unsaved(&self) -> bool {
@@ -1044,6 +1067,17 @@ impl App {
                 Tool::Select => self.studio.is_group_locked(),
                 _ => None,
             },
+            is_tied: match self.tool {
+                Tool::Select => self.studio.is_tied(),
+                _ => None,
+            },
+            bonds: match self.tool {
+                Tool::Select | Tool::Pose | Tool::Stretch if self.show_bones => {
+                    let bonds = self.studio.bonds().into_iter();
+                    bonds.map(|ends| ends.each_ref().map(pixels)).collect()
+                }
+                _ => Vec::new(),
+            },
             hearts: beats.collect(),
             dots,
             gizmo,
@@ -1061,6 +1095,7 @@ impl App {
                 None => Saved::Yes,
             },
             asks_to_save: self.next.is_some(),
+            asks_which: self.asks_which(),
             can_undo: self.studio.can_undo(),
             can_redo: self.studio.can_redo(),
             show_bones: self.show_bones,
@@ -1222,6 +1257,9 @@ impl App {
             }
             Action::Discard => self.go_on(),
             Action::KeepWorking => self.next = None,
+            Action::TakeTheirs => self.take_theirs(),
+            Action::KeepMine => self.keep_mine(),
+            Action::DecideLater => self.decide_later(),
             Action::Quit => self.put_away(Next::Quit),
             Action::Delete => self.delete(),
             Action::Deselect => self.deselect(),
@@ -1407,6 +1445,13 @@ impl App {
                 if !self.studio.lock_group(locks) {
                     self.say(TURNING_STAYS);
                 }
+            }
+            Action::TieEnds(ties) => {
+                self.stop_playing();
+                if !self.studio.tie(ties) {
+                    self.say("Something else in the creature's file ties these together.");
+                }
+                self.changed = true;
             }
             Action::Fat(fat) => {
                 self.stop_playing();
@@ -1857,6 +1902,8 @@ impl App {
         self.selected = None;
         self.naming = None;
         self.save_error = None;
+        // Even the same file may have changed.
+        self.reload = Reload::default();
         self.message = None;
         self.changed = true;
         self.redraw();
@@ -2083,6 +2130,7 @@ impl App {
                 eprintln!("{error}");
                 let why = match error {
                     SaveError::ChangedOnDisk(_) => {
+                        self.check_file();
                         format!("{error}. Save as keeps yours under another name.")
                     }
                     SaveError::Write(..) => error.to_string(),
@@ -4359,6 +4407,15 @@ impl App {
             self.put_away(Next::Quit);
             return self.redraw();
         }
+        if self.asks_which() {
+            match key {
+                // Undo can still bring back what was here.
+                Key::Enter => self.act(Action::TakeTheirs),
+                Key::Escape => self.act(Action::DecideLater),
+                _ => {}
+            }
+            return self.redraw();
+        }
         if !self.crashed.is_empty() {
             match key {
                 Key::Enter => self.recover(Answer::BringBack),
@@ -4510,6 +4567,7 @@ impl App {
             Picked::Print { path, print } => self.print(path, print),
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Exported(told) => self.say(told),
+            Picked::Touched => self.check_file(),
             #[cfg(target_os = "macos")]
             Picked::Quit => self.quit(),
         }

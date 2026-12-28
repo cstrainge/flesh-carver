@@ -23,6 +23,7 @@ use crate::{
 
 #[cfg(test)]
 mod beating;
+mod bond;
 mod cleave;
 mod covers;
 mod drags;
@@ -47,6 +48,7 @@ mod muscle_groups;
 mod old_strokes;
 mod pieces;
 mod plates;
+mod reread;
 mod rows;
 mod sculpt;
 mod select;
@@ -79,6 +81,7 @@ use mouths::JawGrab;
 pub use muscle_groups::MuscleKind;
 use old_strokes::{Course, PickedStroke};
 use plates::PlateGrab;
+use reread::Reread;
 use rows::Row;
 pub use sculpt::Brushes;
 use sculpt::{Remake, Sculpting, Shelving};
@@ -122,6 +125,8 @@ enum Change {
     Masks(Vec<MaskLabel>, Vec<Vec<Scar>>),
     /// A slider was made, with all that was done for it.
     Slider(Box<Whole>),
+    /// The file was changed by hand and read again.
+    Reread(Box<Reread>),
 }
 
 impl Change {
@@ -509,11 +514,19 @@ impl Studio {
     }
 
     fn open_with(document: Document, in_background: bool) -> Option<Self> {
+        let mut studio = Self::lay_out(document)?;
+        studio.in_background = in_background;
+        studio.repose();
+        studio.set_clean();
+        Some(studio)
+    }
+
+    /// Everything that is in the file, but nothing that is worked out from it yet.
+    fn lay_out(document: Document) -> Option<Self> {
         let body = document.build();
         let points = own_points(&body);
         let mut studio = Self::new(body.armature?);
         studio.points = points;
-        studio.in_background = in_background;
         let carving = document.carving();
         for (joint, turn) in &carving.turns {
             if let Some(joint) = studio.armature.find(joint) {
@@ -552,8 +565,6 @@ impl Studio {
         studio.mirror = carving.mirror;
         studio.document = Some(document);
         studio.flexes = false;
-        studio.repose();
-        studio.set_clean();
         Some(studio)
     }
 
@@ -1557,7 +1568,8 @@ impl Studio {
                 pose.stretch(joint, 1.0 + (goal.stretched(joint) - 1.0) * amount);
             }
             pose.shift(goal.shifted() * amount);
-            self.pose = self.planted(pose, &goal);
+            let pose = self.planted(pose, &goal);
+            self.pose = self.armature.closed(&pose, None);
             self.repose();
         } else {
             self.set_flex(amount);
@@ -1983,6 +1995,7 @@ impl Studio {
                 std::mem::replace(&mut self.strokes, strokes),
             ),
             Change::Slider(whole) => Change::Slider(Box::new(self.swap_whole(*whole))),
+            Change::Reread(other) => Change::Reread(Box::new(self.swap_file(*other))),
         };
         self.repose();
         replaced

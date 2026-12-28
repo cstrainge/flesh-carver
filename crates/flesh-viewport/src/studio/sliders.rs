@@ -257,7 +257,7 @@ impl Studio {
     }
 
     /// What was made last can only be tuned while nothing else has happened.
-    fn forget_steps(&mut self) {
+    pub(super) fn forget_steps(&mut self) {
         self.row = None;
         self.split = None;
         self.fan_found.take();
@@ -271,7 +271,7 @@ impl Studio {
         }
     }
 
-    fn whole(&self) -> Whole {
+    pub(super) fn whole(&self) -> Whole {
         Whole {
             body: self.body(),
             pose: self.pose.clone(),

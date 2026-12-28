@@ -82,7 +82,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Done* or Esc to go back to posing. The limits stay on, and their dots are out of the way.
   *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
   shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
-  move as one piece, and the limbs that start there still swing. *Glide* lets a whole limb
+  move as one piece, and the limbs that start there still swing. To
+  make two hands grow into one lump, pick a joint of each arm and press *Tie ends together*.
+  Wherever one goes, the other comes along, as far as the limits of both let it. Melt the
+  flesh with Fuse. *Glide* lets a whole limb
   slide over the body it grows from, like a shoulder blade over the ribs. It stays as deep in
   the skin and leans with it, and the yellow line shows how far it goes. Pull its first joint
   to slide it, or pull further along and it comes with you. Limits hold in Pose and
@@ -335,8 +338,12 @@ file. The `.carve` file stays where it is until you delete it.
 
 You can edit the file by hand. Saving keeps your comments, your order and your spacing, and
 new lines are indented like the rest of the file. A line in the `carving` block that makes no
-sense does nothing, stays where it is, and the app tells you which one it is. If the file
-changes while the creature is open, saving does not write over it.
+sense does nothing, stays where it is, and the app tells you which one it is.
+
+The creature follows its file while it is open. Save the text in your editor and the creature
+changes within a second, in one step to undo. If you have unsaved changes in the app, it asks
+which of the two to keep. A file with a mistake in it changes nothing: the creature stays as it
+was, and the app names the line.
 
 Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.
