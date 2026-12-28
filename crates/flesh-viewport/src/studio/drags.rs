@@ -379,7 +379,9 @@ impl Studio {
                 // The body in between moves too, so both sides are pulled at once.
                 let mut pulls = vec![(joint, to)];
                 let twin = self.other(armature.name(joint));
-                if let Some(twin) = twin.and_then(|twin| armature.find(&twin)) {
+                if let Some(twin) = twin.and_then(|twin| armature.find(&twin))
+                    && !self.is_tied_across(joint)
+                {
                     let from = at(&armature.joints(pose), twin);
                     pulls.push((twin, from + mirrored(to - grab.from)));
                 }
@@ -387,7 +389,7 @@ impl Studio {
                 return;
             }
         };
-        self.mirror_pose(pose);
+        self.pose_along(pose, joint, false);
     }
 
     /// Whether a handle's joint stays where it is while others are pulled.

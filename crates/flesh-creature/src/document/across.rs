@@ -176,7 +176,8 @@ impl Document {
         Some(())
     }
 
-    /// Fuses the copies with what the parts they were made from are fused with.
+    /// Fuses the copies with what the parts they were made from are fused with, and ties them
+    /// to what those are tied to.
     fn copy_fuses(&mut self, body: &Body, named: &Names) -> Option<()> {
         let body = body.armature.as_ref()?;
         for [a, b] in body.fuses() {
@@ -186,6 +187,17 @@ impl Document {
                 && let Some([a, b]) = body.twin_fuse([a, b])
             {
                 self.also(|document| document.set_fused(&a, &b, true))
+                    .then_some(())?;
+            }
+        }
+        // What was tied to a limb in the middle is tied to both copies.
+        for [a, b] in body.bonds() {
+            if [a, b]
+                .iter()
+                .any(|limb| named.values().any(|name| *name == ***limb))
+                && let Some([a, b]) = body.twin_fuse([a, b])
+            {
+                self.also(|document| document.set_bonded(&a, &b, true))
                     .then_some(())?;
             }
         }

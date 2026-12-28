@@ -238,6 +238,11 @@ pub struct Desk<'a> {
     pub bend_follows: Option<bool>,
     /// Whether the selected joints are one solid piece. `None` if there are not several.
     pub is_group_locked: Option<bool>,
+    /// Whether the ends of the two selected limbs are tied together. `None` if there are not
+    /// two that could be.
+    pub is_tied: Option<bool>,
+    /// Between the ends that are tied together, in pixels of the window.
+    pub bonds: Vec<[[f32; 2]; 2]>,
     /// The edges of all parts that are selected together, or one point for a joint.
     pub marks: Vec<Vec<[f32; 2]>>,
     /// Whether two plates are selected that could be one.
@@ -375,6 +380,8 @@ pub enum Action {
     Heal,
     /// Makes one solid piece of the joints that are selected, or not.
     LockGroup(bool),
+    /// Ties the ends of the two selected limbs together, or lets them go.
+    TieEnds(bool),
     Fat(f32),
     FattenSpot(bool),
     ShapeSpot(bool),

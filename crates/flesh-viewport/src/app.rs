@@ -991,6 +991,17 @@ impl App {
                 Tool::Select => self.studio.is_group_locked(),
                 _ => None,
             },
+            is_tied: match self.tool {
+                Tool::Select => self.studio.is_tied(),
+                _ => None,
+            },
+            bonds: match self.tool {
+                Tool::Select | Tool::Pose | Tool::Stretch if self.show_bones => {
+                    let bonds = self.studio.bonds().into_iter();
+                    bonds.map(|ends| ends.each_ref().map(pixels)).collect()
+                }
+                _ => Vec::new(),
+            },
             hearts: beats.collect(),
             dots,
             gizmo,
@@ -1348,6 +1359,13 @@ impl App {
                 if !self.studio.lock_group(locks) {
                     self.say(TURNING_STAYS);
                 }
+            }
+            Action::TieEnds(ties) => {
+                self.stop_playing();
+                if !self.studio.tie(ties) {
+                    self.say("Something else in the creature's file ties these together.");
+                }
+                self.changed = true;
             }
             Action::Fat(fat) => {
                 self.stop_playing();

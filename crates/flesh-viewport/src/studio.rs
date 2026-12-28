@@ -23,6 +23,7 @@ use crate::{
 
 #[cfg(test)]
 mod beating;
+mod bond;
 mod cleave;
 mod covers;
 mod drags;
@@ -1514,7 +1515,8 @@ impl Studio {
                 pose.stretch(joint, 1.0 + (goal.stretched(joint) - 1.0) * amount);
             }
             pose.shift(goal.shifted() * amount);
-            self.pose = self.planted(pose, &goal);
+            let pose = self.planted(pose, &goal);
+            self.pose = self.armature.closed(&pose, None);
             self.repose();
         } else {
             self.set_flex(amount);

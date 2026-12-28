@@ -55,6 +55,7 @@ enum Edit {
     Crease,
     Wring,
     Stop,
+    Tie,
     SlideLimb,
     WholeLimb,
     AddJoint,
@@ -96,13 +97,14 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 41] = [
+const ALL: [Edit; 42] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
     Edit::Crease,
     Edit::Wring,
     Edit::Stop,
+    Edit::Tie,
     Edit::SlideLimb,
     Edit::WholeLimb,
     Edit::AddJoint,
@@ -309,6 +311,17 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             } else {
                 studio.stop_here(handle);
             }
+        }
+        Edit::Tie => {
+            let limbs: Vec<_> = studio.handles().iter().map(|h| h.joint).collect();
+            let other = dice.pick(&limbs).unwrap();
+            let names = [studio.handles()[handle].joint, other];
+            let names = names.map(|joint| studio.armature.name(joint).into());
+            let group = std::mem::replace(&mut studio.group, names.map(Part::Joint).to_vec());
+            if let Some(is_tied) = studio.is_tied() {
+                studio.tie(!is_tied);
+            }
+            studio.group = group;
         }
         Edit::SlideLimb => {
             let starts: Vec<_> = (0..studio.handles().len())

@@ -26,6 +26,7 @@
 mod alike;
 mod armature;
 mod beat;
+mod bond;
 mod bony;
 mod capsule;
 mod clay;

@@ -63,9 +63,9 @@ pub(crate) fn is_fat(kind: &str, name: &str) -> bool {
     (kind, name) == ("layer", "fat")
 }
 
-/// Whether a part melts two limbs together.
-pub(crate) fn is_fuse(kind: &str) -> bool {
-    kind == "fuse"
+/// Whether a part melts limbs together, or ties their ends together.
+pub(crate) fn is_pairing(kind: &str) -> bool {
+    matches!(kind, "fuse" | "bond")
 }
 
 /// How many bones run from one point to the next.
@@ -220,7 +220,7 @@ impl Creature<'_> {
                 || is_head(part.kind)
                 || is_eye(part.kind)
                 || is_motion(part.kind)
-                || is_fuse(part.kind)
+                || is_pairing(part.kind)
                 || is_fat(part.kind, part.name);
             if is_known {
                 splines.push((part, properties(part, &sliders, &mut notices)));
@@ -244,8 +244,9 @@ impl Creature<'_> {
         let (ties, plates): (Vec<_>, Vec<_>) = plates
             .into_iter()
             .partition(|(part, _)| is_motion(part.kind));
-        let (fuses, plates): (Vec<_>, Vec<_>) =
-            plates.into_iter().partition(|(part, _)| is_fuse(part.kind));
+        let (fuses, plates): (Vec<_>, Vec<_>) = plates
+            .into_iter()
+            .partition(|(part, _)| is_pairing(part.kind));
         let (layers, plates): (Vec<_>, Vec<_>) = plates
             .into_iter()
             .partition(|(part, _)| is_fat(part.kind, part.name));
@@ -269,11 +270,21 @@ impl Creature<'_> {
                 }
             }
             for (part, properties) in fuses {
-                match fused(part, properties, &armature) {
+                match paired(part, properties, &armature) {
                     Ok(limbs) => {
                         for (i, a) in limbs.iter().enumerate() {
                             for b in &limbs[i + 1..] {
-                                armature.set_fused(a, b, true);
+                                if part.kind == "fuse" {
+                                    armature.set_fused(a, b, true);
+                                } else if armature.can_bond(a, b) {
+                                    armature.set_bonded(a, b, true);
+                                } else {
+                                    let message = format!(
+                                        "the ends of `{a}` and `{b}` cannot be tied together, \
+                                         because one limb hangs on the other"
+                                    );
+                                    notices.push(part.source.notice(message));
+                                }
                             }
                         }
                     }
@@ -900,14 +911,15 @@ fn beat(part: &Part<'_>, properties: &Properties<'_>) -> Result<Beat, Notice> {
     })
 }
 
-/// Works out which two limbs a `fuse` melts together.
-fn fused<'a>(
+/// Works out which limbs a `fuse` melts together, or a `bond` ties together.
+fn paired<'a>(
     part: &Part<'_>,
     properties: &'a Properties<'_>,
     armature: &Armature,
 ) -> Result<Vec<&'a str>, Notice> {
     let fail = |problem: String| {
-        let message = format!("`{}` {problem}, so it melts nothing", part.name);
+        let does = if part.kind == "fuse" { "melts" } else { "ties" };
+        let message = format!("`{}` {problem}, so it {does} nothing", part.name);
         part.source.notice(message)
     };
     let limbs = match properties.get("parts") {

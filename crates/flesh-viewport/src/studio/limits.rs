@@ -1146,7 +1146,7 @@ impl Studio {
         }
         let before = self.pose.clone();
         self.pose.bend(joint, turn);
-        self.mirror_pose(&before);
+        self.pose_along(&before, joint, true);
         self.repose();
         // Told from where the drag began, so that a shaking hand does not matter.
         if let Some(held) = &self.turn_grab {

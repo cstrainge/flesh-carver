@@ -404,6 +404,11 @@ too. A limb can be fused with itself. `parts` can hold more than two limbs, and 
 them melts with all the others. Cutting off a limb takes it out of the list, and a `fuse` with
 less than two goes away.
 
+`bond bond1 { parts = [arm_left, arm_right] }` ties the ends of two limbs together, like hands
+that have grown into one lump. The ends stay to each other as they are at rest, however the
+limbs are posed. It says nothing about the flesh, so fuse the limbs too if they should melt.
+Neither limb can hang on the other.
+
 ## Skin between limbs
 
 A `tarp` with two sides is thin skin that hangs between two limbs, like that of a fin or a

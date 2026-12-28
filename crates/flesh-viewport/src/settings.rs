@@ -667,6 +667,17 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
             if desk.is_group_locked.is_some() {
                 list.push(Setting::Own(Own::GroupLock));
             }
+            if let Some(is_tied) = desk.is_tied {
+                let (label, more) = if is_tied {
+                    ("Untie ends", "The two limbs move on their own again")
+                } else {
+                    let more = "The ends of these two limbs move as one from now on, like hands \
+                                that have grown together. Pull either and the other comes along.";
+                    ("Tie ends together", more)
+                };
+                let tie = Press::new(label, more, Action::TieEnds(!is_tied));
+                list.push(Setting::Buttons(vec![tie]));
+            }
             if desk.can_join {
                 let join = Press::new("Join", "Make one plate of these two", Action::Join);
                 list.push(Setting::Buttons(vec![join]));
