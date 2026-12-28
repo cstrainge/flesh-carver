@@ -6,7 +6,7 @@ use std::{
 
 use glam::{Quat, Vec2, Vec3};
 
-use crate::{Contour, CrossSection, Distance, Miter, Shaped};
+use crate::{Contour, CrossSection, Distance, Miter, Shaped, clay::share_out};
 
 /// Headroom on the sampled slope bound. See [`TaperedCapsule::slope_bound`].
 const SLOPE_MARGIN: f32 = 1.05;
@@ -392,6 +392,15 @@ impl TaperedCapsule {
         self.place(at.t, n * (self.surface(at.t, n) + at.height))
     }
 
+    /// The place on the skin at `t` along the bone and this far around it, as an angle from
+    /// the front to the side, and how far that is from the bone.
+    pub fn skin_at(&self, t: f32, around: f32) -> (Vec3, f32) {
+        let (sin, cos) = around.sin_cos();
+        let n = Vec3::new(sin, 0.0, cos);
+        let away = self.surface(t, n);
+        (self.place(t, n * away), away)
+    }
+
     /// Angles that the start and end caps cover, from their edge to their pole.
     /// The caps of a cone share a half turn unevenly.
     pub(crate) fn cap_spans(&self) -> [f32; 2] {
@@ -515,7 +524,7 @@ impl TaperedCapsule {
         }
     }
 
-    fn radius(&self, t: f32) -> f32 {
+    pub fn radius(&self, t: f32) -> f32 {
         let [b0, b1] = self.bend;
         let curve = t * (1.0 - t) * (b0 * (1.0 - t) - b1 * t);
         let hump = 4.0 * t * (1.0 - t);
@@ -771,8 +780,7 @@ impl TaperedCapsule {
         const SPOKES: usize = 96;
         const CAP_RINGS: usize = 12;
 
-        let mut steepest = 1.0f32;
-        let mut visit = |t: f32, tilt: f32| {
+        let visit = |&(t, tilt): &(f32, f32)| {
             // Half way around is enough. Sections mirror themselves across their
             // front, unless the flesh has a shape of its own.
             let spokes = if self.shaped.is_some() {
@@ -780,27 +788,30 @@ impl TaperedCapsule {
             } else {
                 SPOKES / 2
             };
-            for spoke in 0..=spokes {
+            let slopes = (0..=spokes).map(|spoke| {
                 let angle = TAU * spoke as f32 / SPOKES as f32;
                 let n = Vec3::new(
                     angle.sin() * tilt.cos(),
                     tilt.sin(),
                     angle.cos() * tilt.cos(),
                 );
-                let p = self.place(t, n * self.surface(t, n));
-                steepest = steepest.max(self.slope_at(p));
-            }
+                self.slope_at(self.place(t, n * self.surface(t, n)))
+            });
+            slopes.fold(1.0, f32::max)
         };
         // On the body the closest sphere is seen at a fixed tilt set by the taper.
         let body_tilt = self.body_tilt();
-        for ring in 0..=RINGS {
-            visit(ring as f32 / RINGS as f32, body_tilt);
-        }
-        for ring in 0..=CAP_RINGS {
+        let body = (0..=RINGS).map(|ring| (ring as f32 / RINGS as f32, body_tilt));
+        let caps = (0..=CAP_RINGS).map(|ring| {
             let tilt = PI * (ring as f32 / CAP_RINGS as f32 - 0.5);
-            visit(if tilt < body_tilt { 0.0 } else { 1.0 }, tilt);
+            (if tilt < body_tilt { 0.0 } else { 1.0 }, tilt)
+        });
+        let rings: Vec<_> = body.chain(caps).collect();
+        if self.shaped.is_none() {
+            return rings.iter().map(visit).fold(1.0, f32::max);
         }
-        steepest
+        // This is most of the time that a drag on a shaped limb takes.
+        share_out(&rings, 2, visit).into_iter().fold(1.0, f32::max)
     }
 
     fn slope_at(&self, p: Vec3) -> f32 {

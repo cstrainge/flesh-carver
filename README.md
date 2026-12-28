@@ -101,9 +101,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
   broader; turn the view and pull its front and it gets deeper. Push to go the other way.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep
-  their place on the skin. Pick *Just here* to pull a brow, cheek or snout out of the end of
-  any limb, or push it in, and set how much comes along with *Reach*. Heads always work that
-  way. Skin that faces you comes out with a pull up, and both sides go along.
+  their place on the skin. Pick *One side* to pull only the skin near the pointer out of
+  any limb, or push it in: the ball of a thumb, a calf, a brow or a snout. *Reach* sets how
+  much comes along. Where limbs run into each other, select one first and the pull goes to
+  that one. Heads always work this way. Skin that faces you comes out with a pull up.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary

@@ -22,6 +22,7 @@ mod look;
 mod map;
 pub mod marks;
 mod muscles;
+mod one_side;
 mod pace;
 mod prefs;
 pub mod recovery;
