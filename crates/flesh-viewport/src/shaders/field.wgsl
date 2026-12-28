@@ -140,20 +140,6 @@ struct Web {
 // says what is where. Without clay there is only the head, and that is 0.
 @group(0) @binding(8) var<storage, read> clay_data: array<u32>;
 
-// Segments to look at, one bit each. Any past the last bit always count. A ray
-// only has to look at those that it passes close to.
-const MASK_WORDS = 8u;
-var<private> nearby: array<u32, MASK_WORDS> =
-    array<u32, MASK_WORDS>(
-        0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
-        0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
-    );
-
-// The same for plates.
-const PLATE_WORDS = 4u;
-var<private> plates_nearby: array<u32, PLATE_WORDS> =
-    array<u32, PLATE_WORDS>(0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
-
 fn section_reach(section: vec3f, n: vec3f) -> f32 {
     let w = sqrt(section.x);
     let x = n.x / w;
@@ -563,16 +549,32 @@ struct Layers {
 }
 
 // Drapes skin over the plates, or tears it open around them.
-fn plated(p: vec3f, flesh: f32, slope: f32) -> Layers {
+fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
     var layers = Layers(flesh, 1e6, slope, 0.0, 0.0, 1e6, NO_PLATE);
     if arrayLength(&corners) < 2u {
         return layers;
     }
     let count = arrayLength(&plates);
-    for (var i = 0u; i < count; i++) {
-        if i < PLATE_WORDS * 32u && (plates_nearby[i / 32u] & (1u << (i % 32u))) == 0u {
-            continue;
+    let masks = cell + CELL_MASKS + map[MAP_SEGMENT_WORDS];
+    var word = 0u;
+    var bits = 0xffffffffu;
+    if cell != 0u {
+        bits = map[masks];
+    }
+    loop {
+        // The next plate that is marked.
+        while bits == 0u && (word + 1u) * 32u < count {
+            word++;
+            bits = 0xffffffffu;
+            if cell != 0u {
+                bits = map[masks + word];
+            }
         }
+        let i = word * 32u + countTrailingZeros(bits);
+        if bits == 0u || i >= count {
+            break;
+        }
+        bits &= bits - 1u;
         let softness = plates[i].softness;
         let stray = plates[i].stray;
         let peel = plates[i].peel;
@@ -633,10 +635,6 @@ const PAGE_WORDS = 365u;
 // The same as in clay.rs of the kernel.
 const CLAY_TRIES = 4;
 const CLAY_PULL = 2.0;
-
-// How far from the skin clay can still matter along the ray at hand. That is never more
-// than what the head of the clay says.
-var<private> clay_reach: f32 = 1e6;
 
 // Where the clay at hand starts: 0 for that on the skin, or that of a plate.
 var<private> clay_at: u32 = 0u;
@@ -1469,6 +1467,12 @@ struct Flesh {
 // The blended bones, what their folds push out, and plates, without scars. `slope` is that
 // of the bones. Folds are steeper, but only slow a ray that is inside one.
 fn flesh_near(p: vec3f, slope: f32) -> Flesh {
+    return flesh_in(p, slope, cell_at(p).at);
+}
+
+// The same, where only the parts can matter that are marked in the cell whose words start at
+// `cell`. All of them can if that is 0.
+fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
     // The nearest of the groups before, and the one that is being melted together.
     var nearest_group = 1e6;
     var group = 0u;
@@ -1487,24 +1491,26 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     // Counted up here, because CPU Vulkan crashed when the loop below did that itself.
     let web_count = arrayLength(&webs);
     var word = 0u;
-    var bits = nearby[0];
-    var past = MASK_WORDS * 32u;
+    var bits = 0xffffffffu;
+    if cell != 0u {
+        bits = map[cell + CELL_MASKS];
+        height = map_number(cell + CELL_FOLDS);
+        horizon = MAP_BEYOND * map_number(MAP_EDGE);
+    }
     loop {
-        // The next segment that is marked, and then all that have no mark.
-        while bits == 0u && word + 1u < MASK_WORDS {
+        // The next segment that is marked.
+        while bits == 0u && (word + 1u) * 32u < count {
             word++;
-            bits = nearby[word];
+            bits = 0xffffffffu;
+            if cell != 0u {
+                bits = map[cell + CELL_MASKS + word];
+            }
         }
-        var i = past;
-        if bits != 0u {
-            i = word * 32u + countTrailingZeros(bits);
-            bits &= bits - 1u;
-        } else {
-            past++;
-        }
-        if i >= count {
+        let i = word * 32u + countTrailingZeros(bits);
+        if bits == 0u || i >= count {
             break;
         }
+        bits &= bits - 1u;
         if segments[i].fold_height > 0.0 {
             let line = segments[i].fold_along;
             let from_center = p - segments[i].fold_center;
@@ -1576,7 +1582,7 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     steepest += sqrt(sqrt(contact_slope));
     // A fold cannot matter before the bones are closer than it is high.
     var horizon_from_here = max(horizon + 1e-4, (d - height) / steepest);
-    var layers = plated(p, d, steepest);
+    var layers = plated(p, d, steepest, cell);
     if melted.hard < layers.hard {
         layers.hard = melted.hard;
         layers.plate = NO_PLATE;
@@ -1589,7 +1595,10 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
         layers.slope = max(layers.slope, EYE_SLOPE);
     }
     if (clay_data[CLAY_STATE] & 3u) != 0u {
-        let most = min(clay_number(CLAY_REACH), clay_reach);
+        var most = clay_number(CLAY_REACH);
+        if cell != 0u {
+            most = min(most, map_number(cell + CELL_CLAY));
+        }
         let coated = clay_coat(p, layers.skin, layers.slope, most);
         layers.skin = coated.distance;
         layers.slope = coated.slope;
