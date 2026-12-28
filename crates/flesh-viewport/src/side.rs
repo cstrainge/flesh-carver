@@ -18,7 +18,7 @@ fn is_folded(context: &Context) -> bool {
     context.data(|data| data.get_temp(Id::unique(FOLDED)).unwrap_or(false))
 }
 
-fn fold(context: &Context, folds: bool) {
+pub fn fold(context: &Context, folds: bool) {
     context.data_mut(|data| data.insert_temp(Id::unique(FOLDED), folds));
     context.request_repaint();
 }
@@ -111,7 +111,9 @@ fn draw(ui: &mut Ui, setting: &Setting, desk: &Desk<'_>, actions: &mut Vec<Actio
             ui.label(RichText::new(text).color(DIM));
         }
         Setting::Slide(slide) => {
-            actions.extend(turn(ui, slide));
+            if let Some(value) = turn(ui, slide, actions) {
+                actions.push((slide.act)(value));
+            }
         }
         Setting::Choice { label, options } => {
             ui.label(RichText::new(*label).color(DIM));
@@ -176,30 +178,33 @@ fn with_more(response: egui::Response, more: &str) -> egui::Response {
     }
 }
 
-/// A slider under its name, as wide as the panel. Returns what the artist wants with it.
-fn turn(ui: &mut Ui, slide: &Slide) -> Option<Action> {
+/// A slider under its name, as wide as the panel. Returns the value if it moved.
+fn turn(ui: &mut Ui, slide: &Slide, actions: &mut Vec<Action>) -> Option<f32> {
     let mut value = slide.value;
-    let mut clicked = None;
     let shown = ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.horizontal(|ui| {
             ui.label(&slide.label);
-            if let Some(press) = &slide.beside {
-                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                    let button = Button::new(RichText::new(&press.label).size(12.5).color(DIM));
-                    if with_more(ui.add(button.frame(false)), &press.more).clicked() {
-                        clicked = Some(press.act.clone());
-                    }
-                });
-                return;
-            }
             let beside = match slide.ends {
                 Some([low, high]) => format!("{low} to {high}"),
                 None if slide.counts => format!("{:.0}", slide.value),
-                None => return,
+                None => String::new(),
             };
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(beside).color(DIM));
+                if !beside.is_empty() {
+                    ui.label(RichText::new(beside).color(DIM));
+                }
+                if !slide.menu.is_empty() {
+                    ui.menu_button("...", |ui| {
+                        for press in &slide.menu {
+                            let button = ui.button(&press.label);
+                            if with_more(button, &press.more).clicked() {
+                                actions.push(press.act.clone());
+                                ui.close();
+                            }
+                        }
+                    });
+                }
             });
         });
         ui.spacing_mut().slider_width = ui.available_width();
@@ -215,5 +220,5 @@ fn turn(ui: &mut Ui, slide: &Slide) -> Option<Action> {
         ui.add(slider)
     });
     let has_moved = with_more(shown.inner, &slide.more).changed();
-    clicked.or(has_moved.then(|| (slide.act)(value)))
+    has_moved.then_some(value)
 }

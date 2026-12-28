@@ -10,7 +10,7 @@ use flesh_viewport::{Brushes, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio
 
 use crate::{
     app::Tunes,
-    expressions, limits, masks,
+    expressions, limits, masks, sliders,
     ui::{Action, Desk, command},
 };
 
@@ -54,9 +54,9 @@ pub struct Slide {
     pub counts: bool,
     /// What its two ends mean.
     pub ends: Option<[&'static str; 2]>,
-    /// Something to click beside its name.
-    pub beside: Option<Press>,
     pub act: Box<dyn Fn(f32) -> Action>,
+    /// What else can be done with it.
+    pub menu: Vec<Press>,
 }
 
 /// Something to click.
@@ -71,7 +71,7 @@ pub struct Press {
 }
 
 impl Press {
-    fn new(label: impl Into<String>, more: impl Into<String>, act: Action) -> Self {
+    pub fn new(label: impl Into<String>, more: impl Into<String>, act: Action) -> Self {
         Self {
             label: label.into(),
             more: more.into(),
@@ -81,11 +81,11 @@ impl Press {
         }
     }
 
-    fn picked(self, is_on: bool) -> Self {
+    pub fn picked(self, is_on: bool) -> Self {
         Self { is_on, ..self }
     }
 
-    fn unless(self, is_blocked: bool, why: &'static str) -> Self {
+    pub fn unless(self, is_blocked: bool, why: &'static str) -> Self {
         Self {
             why_not: is_blocked.then_some(why),
             ..self
@@ -94,7 +94,7 @@ impl Press {
 }
 
 impl Slide {
-    fn new(
+    pub fn new(
         label: impl Into<String>,
         value: f32,
         range: [f32; 2],
@@ -108,12 +108,12 @@ impl Slide {
             is_logarithmic: false,
             counts: false,
             ends: None,
-            beside: None,
             act: Box::new(act),
+            menu: Vec::new(),
         }
     }
 
-    fn more(self, more: impl Into<String>) -> Self {
+    pub fn more(self, more: impl Into<String>) -> Self {
         let more = more.into();
         Self { more, ..self }
     }
@@ -167,96 +167,25 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     };
     let after = selected.iter().take_while(is_first).count();
     selected.splice(after..after, dials);
-    // What the file of the creature defines.
-    let sliders = desk.sliders.iter().map(|dial| {
-        let name = dial.label.clone();
-        let mut slide = Slide::dial(dial, move |value| Action::Slider(name.clone(), value));
-        slide.label = slide.label.replace('_', " ");
-        slide.more = "It goes back to where it was when you close the creature".to_owned();
-        Setting::Slide(slide)
-    });
-    let making = desk.shaped.as_ref();
-    let making = making.map(|name| expressions::label(name));
-    [
-        (making.as_deref().unwrap_or_default(), shaped(desk)),
+    let of_tools = [
         (desk.tool.card().label, tool(desk)),
         (selected_title(desk), selected),
-        ("What it can do", expressed(desk)),
-        ("Try it out", sliders.collect()),
-        ("Bones", bones(desk)),
-    ]
-    .into_iter()
-    .filter(|(_, settings)| !settings.is_empty())
-    .map(|(title, settings)| Group {
+    ];
+    let bones = [("Bones", bones(desk))];
+    let titled = |(title, settings): (&str, _)| Group {
         title: title.to_owned(),
         settings,
-    })
-    .collect()
-}
-
-/// For the expression that is being made.
-fn shaped(desk: &Desk<'_>) -> Vec<Setting> {
-    let Some(name) = &desk.shaped else {
-        return Vec::new();
     };
-    let way = |pulls: bool, label: &str, more: &str| {
-        Press::new(label, more, Action::PullSkin(pulls)).picked(desk.pulls_skin == pulls)
-    };
-    let done = Press::new(
-        "Done",
-        "Goes back to your pose. A slider plays this from now on.",
-        Action::FinishExpression,
-    );
-    let more = "Takes it out of the creature, with all that it does";
-    let delete = Press::new("Delete", more, Action::DeleteExpression(name.clone()));
-    let text = if desk.has_tug {
-        "Scroll while you drag to take more or less skin along. Delete lets this place go."
-    } else {
-        "Jaw, lips, lids, eyes, brows, ears: whatever you move belongs to it."
-    };
-    vec![
-        Setting::Own(expressions::name),
-        Setting::Buttons(vec![done, delete]),
-        Setting::Choice {
-            label: "A drag",
-            options: vec![
-                way(
-                    false,
-                    "Moves parts",
-                    "Jaws, lids and eyes move and limbs bend. Lips and the skin of a head pull.",
-                ),
-                way(
-                    true,
-                    "Pulls skin",
-                    "Pulls the skin wherever it starts, on limbs and jaws too",
-                ),
-            ],
-        },
-        // Last, because it changes and nothing should jump away from the pointer.
-        hint(text),
-    ]
-}
-
-/// The expressions, to play and to change.
-fn expressed(desk: &Desk<'_>) -> Vec<Setting> {
-    if desk.tool != Tool::Pose || desk.shaped.is_some() || !desk.can_express {
-        return Vec::new();
-    }
-    let slides = desk.expressions.iter().map(|(name, share)| {
-        let own = name.clone();
-        let mut slide = Slide::new(expressions::label(name), *share, [0.0, 1.0], move |to| {
-            Action::Express(own.clone(), to)
-        });
-        let more = "Drag the face to change what this does";
-        slide.beside = Some(Press::new(
-            "Change",
-            more,
-            Action::EditExpression(name.clone()),
-        ));
-        Setting::Slide(slide)
-    });
-    let new = Setting::Own(expressions::new);
-    slides.chain([new]).collect()
+    // A slider or an expression that is being made comes first, because everything else goes into it.
+    let shaping = sliders::shaping(desk).into_iter();
+    shaping
+        .chain(expressions::shaping(desk))
+        .chain(of_tools.into_iter().map(titled))
+        .chain(sliders::groups(desk))
+        .chain(expressions::group(desk))
+        .chain(bones.into_iter().map(titled))
+        .filter(|group| !group.settings.is_empty())
+        .collect()
 }
 
 /// Only while they show.

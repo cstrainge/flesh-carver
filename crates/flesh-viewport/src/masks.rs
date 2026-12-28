@@ -52,14 +52,7 @@ pub fn rename(ui: &mut Ui, id: Id, old: &str, more: &str, is_new: bool) -> Optio
         .desired_width(f32::INFINITY);
     let field = ui.add(field).on_hover_text(more);
     if is_new {
-        field.request_focus();
-        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        let all = egui::text::CCursorRange::two(
-            egui::text::CCursor::new(0),
-            egui::text::CCursor::new(text.chars().count()),
-        );
-        state.cursor.set_char_range(Some(all));
-        state.store(ui.ctx(), id);
+        focus_all(ui, &field, &text);
     }
     let is_dropped = ui.input(|input| input.key_pressed(egui::Key::Escape));
     if field.lost_focus() {
@@ -70,4 +63,16 @@ pub fn rename(ui: &mut Ui, id: Id, old: &str, more: &str, is_new: bool) -> Optio
         ui.data_mut(|data| data.insert_temp(id, text));
     }
     None
+}
+
+/// Goes to a field and selects all that is in it, so that typing replaces it.
+pub fn focus_all(ui: &Ui, field: &egui::Response, text: &str) {
+    field.request_focus();
+    let mut state = egui::TextEdit::load_state(ui.ctx(), field.id).unwrap_or_default();
+    let all = egui::text::CCursorRange::two(
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(text.chars().count()),
+    );
+    state.cursor.set_char_range(Some(all));
+    state.store(ui.ctx(), field.id);
 }

@@ -14,19 +14,25 @@ const MAP_CELLS = 9u;
 const MAP_SLOPE = 10u;
 const MAP_SCARS = 11u;
 const MAP_BOX = 12u;
-const MAP_HEAD = 16u;
+// Where the blocks are drawn before it is known whether they changed, and how high all folds
+// are together.
+const MAP_FRESH = 15u;
+const MAP_FOLDS = 16u;
+const MAP_HEAD = 20u;
 
 // The words of one cell or block: how far from its middle there is nothing, how far from the
-// skin clay can matter, how high the folds are that it leaves out, whether there are scars,
-// the distance at its middle, and how steep that gets inside of it as far as `solid` shows.
-// Then a bit for each segment, and a bit for each plate.
+// skin clay can matter, the distance at its middle, and how steep that gets inside of it as far as `solid` shows.
+// Then whether `solid` is filled in here, a bit for each segment, and a bit for each plate.
 const CELL_ROOM = 0u;
 const CELL_CLAY = 1u;
-const CELL_FOLDS = 2u;
-const CELL_SCARRED = 3u;
-const CELL_DISTANCE = 4u;
-const CELL_STEEP = 5u;
-const CELL_MASKS = 6u;
+const CELL_DISTANCE = 2u;
+const CELL_STEEP = 3u;
+const CELL_NEAR = 4u;
+const CELL_MASKS = 5u;
+// A block has these in place of the last two: whether anything in it has changed, and whether
+// anything has in it or next to it.
+const BLOCK_CHANGED = 3u;
+const BLOCK_TOUCHED = 4u;
 
 // How many samples of the distance there are along each side of a cell. The same as in map.rs.
 const CELL_SAMPLES = 4u;

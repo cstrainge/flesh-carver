@@ -75,6 +75,11 @@ fn a_drag_changes_one_line_and_can_be_undone() {
     // The slider still bends the back.
     stalker.set_slider("spine_hunch", 1.0);
     assert_near(at(&stalker, "spine.1"), Vec3::new(0.1, 1.35, -0.13));
+    // It is a number in the file like any other.
+    let slid = edited.replace("spine_hunch   = 0.60", "spine_hunch   = 1");
+    assert_eq!(stalker.text(), slid);
+    stalker.set_slider("spine_hunch", 0.6);
+    let edited = slid.replace("spine_hunch   = 1", "spine_hunch   = 0.6");
 
     assert!(stalker.undo());
     stalker.save().unwrap();
@@ -383,7 +388,7 @@ fn a_new_creature_is_a_ball_until_it_is_changed() {
 }
 
 const PLATED: &str = "creature base {
-  params { fury = 0.0 [0 .. 1] }
+  params { fury = 0 [0 .. 1] }
   anatomy {
     spline spine {
       points = [(0, 0, 0), (0, 0.4, 0), (0, 0.8, 0)]

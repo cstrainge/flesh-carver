@@ -12,8 +12,8 @@ use egui::{
 use flesh_creature::{Clay, MaskLabel};
 use flesh_kernel::Pupil;
 use flesh_viewport::{
-    Axis, Brushes, Dial, Face, Feature, Grip, Icon, Kind, MaskBrush, MuscleKind, OrbitCamera, Pull,
-    Room, Tool, TurnGrip,
+    Axis, Brushes, Dial, Face, Feature, Grip, Icon, Kind, MaskBrush, MuscleKind, OrbitCamera,
+    OwnSlider, Pull, Room, Tool, TurnGrip,
 };
 
 use crate::{
@@ -190,7 +190,6 @@ pub struct Desk<'a> {
     /// What the dials are for.
     pub tunes: Tunes,
     pub dials: Vec<Dial>,
-    pub sliders: Vec<Dial>,
     /// What the face can do, and how much of each there is.
     pub expressions: Vec<(Arc<str>, f32)>,
     pub can_express: bool,
@@ -200,6 +199,15 @@ pub struct Desk<'a> {
     pub pulls_skin: bool,
     /// Whether a pull at the skin was in hand last.
     pub has_tug: bool,
+    pub sliders: Vec<OwnSlider>,
+    /// Whether the creature has a file to keep sliders in.
+    pub can_make_sliders: bool,
+    /// The slider that the creature is reshaped for, or `Some(None)` for a new one.
+    pub shaping: Option<Option<OwnSlider>>,
+    /// The slider that gets another name.
+    pub naming: Option<&'a str>,
+    /// Tells the form for that apart from earlier ones, which are done.
+    pub form: usize,
     pub notices: &'a [String],
     pub message: Option<&'a str>,
     pub strings: Vec<Line>,
@@ -382,7 +390,22 @@ pub enum Action {
     RenameExpression(String, String),
     DeleteExpression(Arc<str>),
     FinishExpression,
+    CancelExpression,
     PullSkin(bool),
+    ResetSliders,
+    ShuffleSliders,
+    /// From now on, all that is reshaped goes into a new slider.
+    NewSlider,
+    /// The same to change one.
+    EditSlider(String),
+    /// Its name, and the title that it goes under.
+    FinishSlider(String, String),
+    CancelSlider,
+    DeleteSlider(String),
+    /// Asks for another name for a slider, takes that, or leaves it.
+    NameSlider(String),
+    LabelSlider(String, String),
+    KeepName,
 }
 
 pub fn set_look(context: &Context) {

@@ -5,6 +5,7 @@
 
 mod bench;
 mod camera;
+mod change;
 mod clay;
 mod demo;
 mod fat;
@@ -23,6 +24,7 @@ mod tools;
 
 pub use bench::{Report, bench};
 pub use camera::OrbitCamera;
+pub use change::Change;
 pub use clay::ClayBuffer;
 pub use demo::clawed_arm;
 pub use ground::Ground;
@@ -34,9 +36,9 @@ pub use renderer::{
     FIELD_SHADER, Frame, Gpu, MASK_COLORS, PlateBuffers, Renderer, ScarBuffers, Segment,
     head_buffer, web_buffer,
 };
-pub use snapshot::snapshot;
+pub use snapshot::{SNAPSHOT, pixels, snapshot};
 pub use studio::{
     Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HungBeat, HungString, Kind, Knot, MaskBrush,
-    MuscleKind, Part, Pull, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
+    MuscleKind, OwnSlider, Part, Pull, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tool};

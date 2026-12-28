@@ -34,7 +34,7 @@ pub(crate) struct TugGrab {
 impl Studio {
     /// Whether it can have expressions. The demo arm has no file for them.
     pub fn can_express(&self) -> bool {
-        self.document.is_some()
+        self.document.is_some() && !self.is_shaping()
     }
 
     /// Every expression, and how much of it there is.
@@ -70,6 +70,7 @@ impl Studio {
     /// Returns false if the name is taken or cannot be in the creature's file.
     pub fn new_expression(&mut self, name: &str) -> bool {
         self.finish_expression();
+        let first = self.changes.len();
         let expression = Expression {
             name: name.into(),
             ..Expression::default()
@@ -80,6 +81,7 @@ impl Studio {
         let pose = self.pose.clone();
         let is_done = self.edit_file(|document| document.set_expression(&expression), &pose);
         if is_done {
+            self.expressed_from = first;
             self.start_shaping(name);
         }
         is_done
@@ -90,6 +92,7 @@ impl Studio {
         self.finish_expression();
         let before = self.pose.clone();
         if self.armature.expression(name).is_some() {
+            self.expressed_from = self.changes.len();
             self.start_shaping(name);
             let change = Change::Pose(before);
             self.changes.push((self.strokes.len(), change));
@@ -120,6 +123,18 @@ impl Studio {
             .push((self.strokes.len(), Change::Pose(before)));
         self.undone.clear();
         self.repose();
+    }
+
+    /// Puts everything back to how it was before an expression was made or changed.
+    pub fn cancel_expression(&mut self) {
+        self.stop_playing();
+        self.drop_joint();
+        while self.shaped().is_some() && self.changes.len() > self.expressed_from {
+            self.undo();
+        }
+        self.undone.clear();
+        self.posed_before = None;
+        self.tug_in_hand = None;
     }
 
     /// The pose that the creature has apart from an expression that is being made.

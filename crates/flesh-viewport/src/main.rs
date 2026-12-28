@@ -20,6 +20,7 @@ mod screen;
 mod settings;
 mod shelf;
 mod side;
+mod sliders;
 mod ui;
 mod window;
 const USAGE: &str = "\

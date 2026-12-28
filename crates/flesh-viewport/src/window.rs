@@ -17,7 +17,7 @@ use crate::{
     recovery,
     screen::Screen,
     shelf::Creature,
-    ui,
+    side, ui,
 };
 
 struct Shell {
@@ -94,6 +94,9 @@ impl Shell {
                     memory.surrender_focus(field);
                 }
             });
+        }
+        if self.app.unfolds() {
+            side::fold(&self.context, false);
         }
         for errand in self.app.errands() {
             self.run_errand(errand);
