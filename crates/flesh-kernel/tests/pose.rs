@@ -1035,6 +1035,46 @@ fn shortcuts_change_nothing() {
 }
 
 #[test]
+fn a_long_body_of_level_bones_has_no_rings() {
+    // A tail that is deeper than wide and gets thinner all the way.
+    let joint = |i: i32| {
+        let i = i as f32;
+        Joint::new(Vec3::Y * 0.3 * i, 0.12 - 0.02 * i, 0.1)
+    };
+    let bone = Bone {
+        is_level: true,
+        sections: [CrossSection::new(0.6, 0.0, 0.1); 2],
+        ..Bone::default()
+    };
+    // In one piece, or as a second limb that goes on from the end or the start of another.
+    for splits_at in [None, Some(2), Some(0)] {
+        let mut tail = Armature::new("0", joint(0));
+        let mut last = tail.find("0").unwrap();
+        if splits_at == Some(0) {
+            tail.grow(last, "back", joint(-1), bone.clone());
+        }
+        for i in 1..5 {
+            if splits_at == Some(i - 1) {
+                last = tail.sprout(last, None, "stub", joint(i - 1));
+            }
+            last = tail.grow(last, i.to_string(), joint(i), bone.clone());
+        }
+        let tail = tail.compile().unwrap();
+        assert_eq!(tail.groups().len(), 1, "one piece of flesh");
+        let half_width = |y: f32| {
+            let hit = tail.raycast(Vec3::new(1.0, y, 0.0), Vec3::NEG_X);
+            hit.unwrap().x
+        };
+        // Never thicker than closer to the root.
+        for i in 0..220 {
+            let y = 0.02 + 0.005 * i as f32;
+            let thicker = half_width(y + 0.005) - half_width(y);
+            assert!(thicker < 2e-4, "{thicker} at {y}, {splits_at:?}");
+        }
+    }
+}
+
+#[test]
 fn a_muscle_winds_and_stretches_with_the_joint_it_ends_at() {
     let joint = |x: f32, radius| Joint::new(Vec3::X * x, radius, 0.03);
     let mut arm = Armature::new("elbow", joint(0.0, 0.05));

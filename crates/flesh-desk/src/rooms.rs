@@ -21,6 +21,8 @@ pub struct Rooms {
     pub side: f32,
     /// Whether the right side lies over the creature, because there is no room beside it.
     pub is_drawer: bool,
+    /// Whether the menus have their names along the top, or are all in one.
+    pub has_all_menus: bool,
     /// Whether to save height.
     pub is_low: bool,
 }
@@ -48,6 +50,7 @@ impl Rooms {
             tabs,
             side: if is_folded { 0.0 } else { side.min(width) },
             is_drawer,
+            has_all_menus: width >= 900.0,
             is_low: height < 640.0,
         }
     }

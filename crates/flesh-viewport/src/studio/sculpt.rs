@@ -675,6 +675,7 @@ impl Studio {
         let clay = faded.unwrap_or_else(|| self.clay.clone());
         self.flesh.set_clay(Some(clay));
         self.flesh.set_shells(&self.shells);
+        self.wear_hide();
     }
 
     /// Goes on with strokes that are still one in the clay, until they come apart in the

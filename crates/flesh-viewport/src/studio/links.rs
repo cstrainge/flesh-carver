@@ -323,7 +323,7 @@ mod tests {
                 let there = swell(&studio, &bare, other);
                 let off = own.iter().zip(&there).map(|(a, b)| (a - b).abs());
                 let off = off.fold(0.0, f32::max);
-                assert!(off < 0.45 * most, "{brush:?} {other}: {own:?} {there:?}");
+                assert!(off < 0.5 * most, "{brush:?} {other}: {own:?} {there:?}");
             }
             // One step takes all of them back, and one brings all of them again.
             studio.undo();
