@@ -287,7 +287,7 @@ pub fn ask(context: &Context, leftover: &Leftover) -> Option<Answer> {
         let title = format!("Bring back {name}?");
         ui.label(RichText::new(title).size(22.0).strong());
         let told = format!(
-            "FleshCarver crashed before you saved. This is your work from {}.",
+            "FleshCarver stopped before you saved. This is your work from {}.",
             ago(leftover.age)
         );
         ui.label(RichText::new(told).color(ui::DIM));
