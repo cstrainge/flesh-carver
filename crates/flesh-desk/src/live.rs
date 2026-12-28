@@ -22,7 +22,7 @@ pub struct Live {
     pub element: NativeView,
     layer: Retained<CAMetalLayer>,
     canvas: Canvas,
-    engine: Engine,
+    pub engine: Engine,
     /// What is on it now.
     shown: Option<Frame>,
 }
@@ -122,9 +122,7 @@ impl Live {
             }
         };
         let view = image.texture.create_view(&Default::default());
-        engine
-            .creature
-            .draw_at(&engine.gpu, &view, &frame, &mut engine.pace, share);
+        engine.draw(&view, &frame, share);
         engine.gpu.queue.present(image);
         self.shown = Some(frame);
         Ok(false)

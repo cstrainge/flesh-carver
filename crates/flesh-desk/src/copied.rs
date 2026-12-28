@@ -24,7 +24,7 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 const ABREAST: usize = 2;
 
 pub struct Copied {
-    engine: Engine,
+    pub engine: Engine,
     canvas: Option<(wgpu::Texture, wgpu::TextureView)>,
     on_the_way: VecDeque<Copy>,
     /// The frame that was drawn last.
@@ -123,9 +123,7 @@ impl Copied {
             }
         };
         let engine = &mut self.engine;
-        engine
-            .creature
-            .draw_at(&engine.gpu, &view, &frame, &mut engine.pace, share);
+        engine.draw(&view, &frame, share);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("copy"),
             size: u64::from(padded_row(width)) * u64::from(height),

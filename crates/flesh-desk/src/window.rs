@@ -10,6 +10,7 @@ use std::{
 
 use flesh_creature::Clay;
 use flesh_viewport::{
+    Tool,
     app::{self, App, Errand, Picked},
     colors::{ALARM, BONE, Color, DIM, EDGE, OXBLOOD, PANEL, RAISED},
     desk::Action,
@@ -33,6 +34,9 @@ use crate::{
     path::Path,
     view::{Sharpness, View},
 };
+
+/// How often to look whether hair can be drawn.
+const HAIR_CHECK: Duration = Duration::from_millis(100);
 
 const USAGE: &str = "\
 Usage: flesh-desk [CREATURE.flesh] [--copy]
@@ -290,7 +294,14 @@ impl Shell {
         if let Some(studio) = self.app.changed() {
             view.load(studio);
             self.sharpness.reset();
+        } else if view.has_hair_come() {
+            view.load(self.app.studio());
+            self.sharpness.reset();
         }
+        if frame.tool == Tool::Hair {
+            view.expect_hair();
+        }
+        let hair_check = view.waits_for_hair().then_some(now + HAIR_CHECK);
         let (part, share) = self.sharpness.settle(frame, is_still, view.share(), now);
         let is_behind = match view.draw(part, share, area, window) {
             Ok(is_behind) => is_behind,
@@ -304,6 +315,7 @@ impl Shell {
         let next = again
             .into_iter()
             .chain(self.sharpness.sharpens_at())
+            .chain(hair_check)
             .chain(self.app.next_change(now))
             .min();
         self.wake_at(next, window, cx);

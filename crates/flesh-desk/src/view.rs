@@ -64,6 +64,14 @@ impl Engine {
             pace,
         }
     }
+
+    /// Draws the creature with this share of the pixels along each side. With fewer than all
+    /// it is moving, and hair gets rough edges to keep up.
+    pub fn draw(&mut self, view: &wgpu::TextureView, frame: &Frame, share: f32) {
+        let is_moving = share < 1.0;
+        self.creature
+            .draw_at(&self.gpu, view, frame, is_moving, &mut self.pace, share);
+    }
 }
 
 pub enum View {
@@ -81,6 +89,33 @@ impl View {
             Self::Live(live) => live.load(studio),
             Self::Copied(copied) => copied.load(studio),
         }
+    }
+
+    fn engine(&self) -> &Engine {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Live(live) => &live.engine,
+            Self::Copied(copied) => &copied.engine,
+        }
+    }
+
+    /// Gets ready to draw hair, on the side, because the graphics driver can take a while.
+    pub fn expect_hair(&mut self) {
+        let engine = match self {
+            #[cfg(target_os = "macos")]
+            Self::Live(live) => &mut live.engine,
+            Self::Copied(copied) => &mut copied.engine,
+        };
+        engine.creature.expect_hair(&engine.gpu);
+    }
+
+    pub fn waits_for_hair(&self) -> bool {
+        self.engine().creature.waits_for_hair()
+    }
+
+    /// Whether hair can be drawn now that could not before, once the creature is loaded again.
+    pub fn has_hair_come(&self) -> bool {
+        self.engine().creature.has_hair_come()
     }
 
     /// How many of the pixels along each side to draw while something moves.
