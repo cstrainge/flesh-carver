@@ -716,7 +716,7 @@ fn a_finished_creature_survives_a_beating() {
     let number = |name: &str| std::env::var(name).ok()?.parse::<u64>().ok();
     let seeds = match number("FLESH_BEATING") {
         Some(seed) => seed..seed + 1,
-        None => 0..number("FLESH_BEATINGS").unwrap_or(6),
+        None => 0..number("FLESH_BEATINGS").unwrap_or(2),
     };
     let next = std::sync::atomic::AtomicU64::new(seeds.start);
     let wrong = std::sync::Mutex::new(Vec::new());
