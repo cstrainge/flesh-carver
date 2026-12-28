@@ -58,7 +58,7 @@ pub use clay::{
     Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, TRIES,
 };
 pub use contact::{Meeting, Member};
-pub use contour::{Contour, Shaped};
+pub use contour::{Contour, Miter, Shaped};
 pub use distance::{Blend, Distance, smooth_min};
 pub use eye::{Eye, PosedEye, Pupil};
 pub use field::{Detail, Field, Part};

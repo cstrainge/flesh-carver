@@ -433,6 +433,7 @@ impl Studio {
             ],
             ring: Some(ring),
             knob: plus(middle, [side, -side]),
+            aim: None,
         })
     }
 

@@ -5,14 +5,15 @@
 //! That says nothing in fewer bytes yet, but anything that compresses likes it.
 
 use super::{
-    Arc, CHILDREN, Cell, Clay, EMPTY, Field, NODES, PAGE, STRIDES, Scar, spread, steepest,
+    Arc, CHILDREN, Cell, Clay, EMPTY, Field, MOST_BRICKS, NODES, PAGE, STRIDES, Scar, spread,
+    steepest,
 };
 
 /// How many pages go together.
 const PAGES: usize = 1024;
 /// Parts of a voxel that the mold's distance is kept in.
 const PARTS: f32 = 4096.0;
-const HEAD: usize = 6;
+const HEAD: usize = 9;
 /// Numbers for a cell: where it is, its margin and its pages.
 const CELL: usize = 4 + CHILDREN;
 
@@ -66,9 +67,13 @@ impl Clay {
         }
         let size = [number()?, number()?, number()?].map(|n| n as usize);
         let [cells, pages] = [number()?, number()?].map(|n| n as usize);
-        if size != clay.size || pieces != 1 + pages.div_ceil(PAGES) {
+        let bricks = size.iter().try_fold(1usize, |all, n| all.checked_mul(*n))?;
+        if bricks > MOST_BRICKS.max(clay.index.len()) || pieces != 1 + pages.div_ceil(PAGES) {
             return None;
         }
+        clay.first = [number()?, number()?, number()?].map(|n| n as i32);
+        clay.size = size;
+        clay.index = vec![0; bricks];
         for _ in 0..cells {
             let slot = number()? as usize;
             let margin = number()? as i32;
@@ -153,6 +158,7 @@ impl Clay {
         let mut numbers = Vec::with_capacity(HEAD + CELL * self.cells.len());
         numbers.extend([self.voxel.to_bits(), x, y, z]);
         numbers.extend(count);
+        numbers.extend(self.first.map(|n| n as u32));
         let mut slots = vec![0; self.cells.len()];
         for (slot, cell) in self.index.iter().enumerate().filter(|(_, cell)| **cell > 0) {
             slots[*cell as usize - 1] = slot as u32;
