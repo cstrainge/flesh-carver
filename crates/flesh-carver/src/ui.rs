@@ -275,7 +275,7 @@ pub const UNDER_FILE_BAR: f32 = 68.0;
 fn tools_abreast(window_height: f32) -> usize {
     let room = window_height - UNDER_FILE_BAR - GAP;
     // With the frame, the line and the mirror switch.
-    let height = |abreast: usize| (Tool::ALL.len().div_ceil(abreast) + 1) as f32 * 42.0 + 30.0;
+    let height = |abreast: usize| (Tool::ALL.len().div_ceil(abreast) + 1) as f32 * 40.0 + 30.0;
     (1..4).find(|n| height(*n) <= room).unwrap_or(4)
 }
 
@@ -344,7 +344,7 @@ fn mirror_switch(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
 }
 
 fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 40.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 38.0), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::RadioButton, true, is_picked, label)
     });
@@ -405,7 +405,13 @@ fn tray(context: &Context, desk: &Desk<'_>) {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 let card = desk.tool.card();
                 let hint = match desk.tool {
+                    Tool::Pose if desk.shaped.is_some() => {
+                        "Drag the face to where this takes it. Press Done when it is there."
+                    }
                     Tool::Pose if desk.sets_limits => limits::HINT,
+                    Tool::Pose if desk.stop.is_some_and(|stop| stop.is_limit) => {
+                        "The joint is at its limit. On the right you can let it go further."
+                    }
                     Tool::Pose => pose_hint(desk.pull),
                     Tool::Sculpt if desk.picks_strokes => {
                         "Click a stroke and drag it over the skin. Delete takes it out. Esc goes \

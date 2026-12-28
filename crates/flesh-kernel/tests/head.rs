@@ -1,8 +1,8 @@
 use std::{f32::consts::TAU, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Eye, Field, Head, HeadMap, Joint, Mouth, Pose, PosedHead, Quat,
-    Scar, Vec2, Vec3,
+    Armature, Bone, Brush, Clay, Expression, Eye, Field, Head, HeadMap, Joint, Mouth, Pose,
+    PosedHead, Quat, Scar, Tug, Vec2, Vec3,
 };
 
 /// The skin of the deer in `pieces`.
@@ -627,4 +627,162 @@ fn an_eye_over_a_mouth_is_on_the_skin() {
     let far = (0..20).map(|i| out + eye.turn * Vec3::Z * (0.002 + 0.002 * i as f32));
     assert!(far.clone().all(|p| head.distance(p).value > 0.0));
     assert!(head.from_mouth(eye.center) > 0.0);
+}
+
+/// A head that snarls with one lip, on the left only.
+fn snarling() -> Armature {
+    let mut armature = neck();
+    armature.head_mut("head").unwrap().mouth = Some(Mouth {
+        teeth: 8,
+        ..Mouth::default()
+    });
+    armature.set_expression(Expression {
+        name: "snarl".into(),
+        openings: vec![("head".into(), 0.4), ("ghost".into(), 1.0)],
+        bends: vec![("neck".into(), Quat::from_rotation_x(0.6))],
+    });
+    let rest = armature.compile().unwrap();
+    let head = &rest.heads()[0];
+    let hit = rest.raycast(head.posed.outside(Vec3::new(1.0, 0.0, 0.75)), -Vec3::X);
+    armature.add_tug(Tug {
+        name: "tug".into(),
+        of: "snarl".into(),
+        home: "nose".into(),
+        along: 0.5,
+        at: head.inside(hit.unwrap()) + 0.01 * Vec3::Y,
+        reach: 0.2,
+        pull: Vec3::new(0.0, 0.08, 0.0),
+    });
+    armature
+}
+
+#[test]
+fn an_expression_opens_bends_and_pulls_as_far_as_it_is_there() {
+    let armature = snarling();
+    let mut pose = Pose::default();
+    let open = |pose: &Pose| {
+        let field = armature.compile_posed(pose).unwrap();
+        field.heads()[0].mouth.unwrap().open
+    };
+    let rest = open(&pose);
+    pose.express("snarl", 0.5);
+    assert!(!pose.is_at_rest() && pose.expressed("snarl") == [0.5; 2]);
+    assert!((open(&pose) - 0.5 * (rest + 0.4)).abs() < 1e-6);
+    // It is added to what the pose does by itself.
+    pose.open("head", Some(rest + 0.1));
+    assert!((open(&pose) - (0.5 * (rest + 0.4) + 0.1)).abs() < 1e-6);
+    let joint = armature.find("neck").unwrap();
+    pose.bend(joint, Quat::from_rotation_x(0.2));
+    let turned = armature.expressed(&pose).rotation(joint);
+    assert!(turned.angle_between(Quat::from_rotation_x(0.5)) < 1e-3);
+    // What the creature does not have does nothing.
+    let mut other = Pose::default();
+    other.express("smile", 1.0);
+    let still = armature.compile_posed(&other).unwrap();
+    let body = armature.compile().unwrap();
+    let mut all = points(&body.heads()[0]);
+    assert!(all.all(|p| still.distance(p).value == body.distance(p).value));
+    assert!(pose.carried(&armature, &neck()).expressions().is_empty());
+}
+
+#[test]
+fn a_lip_peels_off_the_other_and_leaves_the_teeth() {
+    let mut armature = snarling();
+    armature.set_expression(Expression {
+        name: "snarl".into(),
+        ..Expression::default()
+    });
+    let mut pose = Pose::default();
+    pose.express("snarl", 1.0);
+    let rest = armature.compile().unwrap();
+    let snarl = armature.compile_posed(&pose).unwrap();
+    let head = &rest.heads()[0];
+    let lip = snarl.tugs()[0].lip.unwrap();
+    assert!(!lip.is_lower);
+    // Just above where the lips meet there is a gap now, on this side only.
+    let at = armature.tugs()[0].at;
+    let depth = |field: &Field, side: f32, y: f32| {
+        let from = Vec3::new(side, at.y + y, at.z);
+        let hit = field.raycast(head.posed.outside(from), -side.signum() * Vec3::X);
+        hit.map_or(0.0, |hit| head.inside(hit).x.abs())
+    };
+    let bared = depth(&rest, 1.0, -0.06) - depth(&snarl, 1.0, -0.06);
+    assert!(bared > 0.03, "{bared}");
+    let other = (depth(&rest, -1.0, -0.06) - depth(&snarl, -1.0, -0.06)).abs();
+    assert!(other < 1e-3, "{other}");
+    // The lower lip and the teeth stay.
+    for y in [-0.08, -0.1, -0.12] {
+        let moved = (depth(&rest, 1.0, y) - depth(&snarl, 1.0, y)).abs();
+        assert!(moved < 1e-3, "{y}: {moved}");
+    }
+    // None of it is there if only the right side snarls.
+    pose.express_sides("snarl", [0.0, 1.0]);
+    assert!(armature.compile_posed(&pose).unwrap().tugs().is_empty());
+    for p in points(head) {
+        let bite = |field: &Field| field.is_hard_at(p) && field.distance(p).value < 0.0;
+        assert!(!bite(&rest) || snarl.distance(p).value < 0.0);
+    }
+}
+
+#[test]
+fn a_tug_goes_no_further_than_its_reach() {
+    let armature = snarling();
+    let mut pose = Pose::default();
+    pose.express("snarl", 1.0);
+    let field = armature.compile_posed(&pose).unwrap();
+    let rest = armature.compile().unwrap();
+    assert!(field.slope_bound() > rest.slope_bound());
+    let tug = field.tugs()[0];
+    let steps = 24;
+    for i in 0..steps * steps * steps {
+        let at = |n: i32| 2.4 * (n % steps) as f32 / steps as f32 - 1.2;
+        let away = Vec3::new(at(i), at(i / steps), at(i / steps / steps));
+        let p = tug.center + away * tug.reach;
+        let from = field.untugged(p);
+        if away.length() > 1.0 {
+            assert_eq!(from, p);
+        }
+        assert!(from.distance(p) <= tug.pull.length() * 1.0001);
+    }
+}
+
+#[test]
+fn a_tug_follows_the_hand_on_an_open_jaw_and_on_a_bone() {
+    let mut armature = neck();
+    armature.head_mut("head").unwrap().mouth = Some(Mouth::default());
+    let mut pose = Pose::default();
+    pose.open("head", Some(0.5));
+    pose.bend(armature.find("neck").unwrap(), Quat::from_rotation_z(0.4));
+    let field = armature.compile_posed(&pose).unwrap();
+    let head = &field.heads()[0];
+    let from = |at: Vec3| {
+        let way = head.posed.turn * Vec3::new(-at.x, -at.y, 0.0).normalize();
+        field.raycast(head.posed.outside(at), way).unwrap()
+    };
+    // A brow, the chin on the jaw, and a neck that is not on the head.
+    let places = [
+        from(Vec3::new(0.3, 0.6, 0.5)),
+        from(Vec3::new(0.2, -1.0, 0.6)),
+    ];
+    let by = head.posed.turn * Vec3::new(0.02, 0.03, 0.01) * head.posed.length;
+    for p in places {
+        let tug = Tug::on("tug", "snarl", &field, p).unwrap();
+        let start = tug.center(&field).unwrap();
+        assert!(start.distance(p) < 0.02 * head.posed.length, "{start} {p}");
+        let mut body = armature.clone();
+        body.set_expression(Expression {
+            name: "snarl".into(),
+            ..Expression::default()
+        });
+        let pulled = tug.pulled(&field, by).unwrap();
+        assert!(pulled.meets(&tug, &field));
+        body.add_tug(pulled);
+        let mut pose = pose.clone();
+        pose.shape(Some("snarl"));
+        let there = body.compile_posed(&pose).unwrap();
+        let center = there.tugs()[0].center;
+        assert!(center.distance(start + by) < 1e-4, "{center} {start} {by}");
+        assert_eq!(pose.opening("head"), Some(0.5));
+        assert_eq!(there.heads()[0].mouth.unwrap().open, 0.5);
+    }
 }
