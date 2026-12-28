@@ -48,6 +48,13 @@ STRING      = '"' and any characters except '"' and a line break '"'
 COMMENT     = "//" to the end of the line
 ```
 
+A file can also have a `carving { ... }` block outside of everything else, with one thing to
+a line: the pose, the masks and the sculpting. It is not part of this grammar, because it can
+be very long. `flesh-creature` takes it out before the rest is parsed, and
+`src/carving.rs` there describes it. A new kind of property or part goes in the grammar here.
+Something that is done to a creature stroke by stroke, or that is only about its pose, goes
+in that block.
+
 `*` and `/` bind tighter than `+` and `-`, operators of equal strength group to
 the left, and a leading `-` binds tighter than all four. An `expr` or `path` can
 nest at most 128 deep.
@@ -206,7 +213,7 @@ sliders {
   to each point gets, how far it turns with all beyond it, and how far the first point moves.
   The first way is the one from the parent. `stretch *= 1.3` goes for all of them. Because they
   are relative, the limb can be reshaped later and the slider still fits.
-- Sculpting, scars and paint can go with a slider too. Those are in the `.carve` file, where the
+- Sculpting, scars and paint can go with a slider too. Those are in the `carving` block, where the
   line of such a stroke ends in `slider` and the slider's name.
 - `label`, `group` and `range` can be left out. The range is `[-1, 1]` then.
 - A slider cannot add or remove parts or joints, or change colors and other things without a
@@ -511,7 +518,7 @@ eye gill {
 }
 ```
 
-A pose in a `.carve` file opens all lids of an eye with `open gill 0.2`, one of them with
+A pose in the `carving` block opens all lids of an eye with `open gill 0.2`, one of them with
 `open gill.lid1 0.2`, and turns its ball with `open eye1_left.look_front 0.3` and
 `look_up`.
 

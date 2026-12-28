@@ -1,10 +1,10 @@
 //! Scars and poses have to find their bones again, whatever happened to the
 //! creature's file in the meantime.
 
-use flesh_creature::{Called, Carving, Document, MaskLabel, SaveError, Shoot};
+use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{Brush, Field, Pose, Quat, Scar, Vec2, Vec3};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const SPINE: &str = "points = [(0, 0, 0), (0, 0.4, 0), (0.1, 0.8, 0), (0.1, 1.2, 0.1)]";
 
@@ -96,8 +96,18 @@ fn scarred(folder: &str, kind: &str) -> PathBuf {
     path
 }
 
-fn carve(path: &std::path::Path) -> String {
-    fs::read_to_string(path.with_extension("carve")).unwrap()
+/// The block at the end of the file, without the indentation in front of its lines.
+fn carve(path: &Path) -> String {
+    let text = fs::read_to_string(path).unwrap();
+    let (_, block) = text.split_once("\ncarving {").unwrap();
+    block.replace("\n  ", "\n")
+}
+
+/// Edits the creature by hand, above its scars.
+fn reshape(path: &Path, creature: &str) {
+    let text = fs::read_to_string(path).unwrap();
+    let (_, block) = text.split_once("\ncarving {").unwrap();
+    fs::write(path, format!("{creature}\ncarving {{{block}")).unwrap();
 }
 
 #[track_caller]
@@ -152,7 +162,7 @@ fn a_point_put_in_between_moves_no_scars() {
             ),
         ] {
             let arm = ARM.replace("1.5", seat);
-            fs::write(&path, beast(kind, points, &arm)).unwrap();
+            reshape(&path, &beast(kind, points, &arm));
             let mut document = Document::open(&path).unwrap();
             assert_eq!(document.carving_notices(), []);
             let after = trace(&document);
@@ -169,7 +179,7 @@ fn a_point_put_in_between_moves_no_scars() {
                 assert_close(a, b, 5e-4);
             }
             // Back to how it was, which takes a point out.
-            fs::write(&path, beast(kind, SPINE, ARM)).unwrap();
+            reshape(&path, &beast(kind, SPINE, ARM));
             let mut document = Document::open(&path).unwrap();
             for (a, b) in before.iter().zip(&trace(&document)) {
                 assert_close(a, b, 2e-3);
@@ -185,7 +195,7 @@ fn a_shorter_limb_loses_only_the_scars_on_its_end() {
     let path = scarred("shorter", "bone");
     let short = "points = [(0, 0, 0), (0, 0.4, 0), (0.1, 0.8, 0)]";
     let before = trace(&Document::open(&path).unwrap());
-    fs::write(&path, beast("bone", short, ARM)).unwrap();
+    reshape(&path, &beast("bone", short, ARM));
     let document = Document::open(&path).unwrap();
     assert_eq!(document.carving_notices().len(), 1);
     let after = trace(&document);
@@ -198,14 +208,14 @@ fn scars_of_a_missing_limb_wait_for_it() {
     let path = scarred("missing", "bone");
     let whole = carve(&path);
     let before = trace(&Document::open(&path).unwrap());
-    fs::write(&path, beast("bone", SPINE, "")).unwrap();
+    reshape(&path, &beast("bone", SPINE, ""));
     let mut document = Document::open(&path).unwrap();
     assert_eq!(document.carving().strokes.len(), 1);
     let carving = document.carving().clone();
     document.save_carving(&carving).unwrap();
     assert!(carve(&path) == whole);
 
-    fs::write(&path, beast("bone", SPINE, ARM)).unwrap();
+    reshape(&path, &beast("bone", SPINE, ARM));
     let after = trace(&Document::open(&path).unwrap());
     assert_close(&before[1], &after[1], 5e-4);
 }
@@ -222,7 +232,7 @@ fn a_new_limb_does_not_take_the_scars_of_one_that_is_gone() {
         ..Carving::default()
     };
     document.save_carving(&carving).unwrap();
-    fs::write(&path, beast("bone", SPINE, "")).unwrap();
+    reshape(&path, &beast("bone", SPINE, ""));
     let mut document = Document::open(&path).unwrap();
     let grown = document.grow(&Shoot {
         from: "spine.1",
@@ -251,34 +261,13 @@ fn an_open_jaw_is_kept_until_its_head_is_back() {
     };
     document.save_carving(&carving).unwrap();
     assert!(carve(&path).contains("open face 0.75\n"));
-    fs::write(&path, beast("bone", SPINE, ARM)).unwrap();
+    reshape(&path, &beast("bone", SPINE, ARM));
     let mut document = Document::open(&path).unwrap();
     assert!(document.carving().openings.is_empty());
     document.save_carving(&Carving::default()).unwrap();
-    fs::write(&path, whole).unwrap();
+    reshape(&path, &whole);
     let document = Document::open(&path).unwrap();
     assert_eq!(document.carving().openings, openings);
-}
-
-#[test]
-fn what_makes_no_sense_is_kept() {
-    let path = scarred("nonsense", "bone");
-    let file = path.with_extension("carve");
-    let odd = "// my favorite scar\nglow spine.1 7\n";
-    fs::write(&file, carve(&path) + odd + "scar -3\n  spine.1 nan 0 0\n").unwrap();
-    let mut document = Document::open(&path).unwrap();
-    let notices = document.carving_notices();
-    assert_eq!(notices.len(), 3, "{notices:?}");
-    assert_eq!(document.carving().strokes.len(), 2);
-    let carving = document.carving().clone();
-    document.save_carving(&carving).unwrap();
-    assert!(carve(&path).contains(odd));
-
-    // Another program's work is not overwritten.
-    fs::write(&file, "// all gone\n").unwrap();
-    let saved = document.save_carving(&Carving::default());
-    assert!(matches!(saved, Err(SaveError::ChangedOnDisk(p)) if p == file));
-    assert_eq!(carve(&path), "// all gone\n");
 }
 
 /// Masks keep their order, their names and whether they are exported, also without paint.
@@ -354,11 +343,11 @@ fn a_forced_pose_is_kept_line_by_line() {
     assert_eq!(read.pins, carving.pins);
     assert_eq!(read.shift, carving.shift);
     // The arm comes back with its pin.
-    fs::write(&path, beast("bone", SPINE, "")).unwrap();
+    reshape(&path, &beast("bone", SPINE, ""));
     let mut document = Document::open(&path).unwrap();
     assert!(document.carving().pins.is_empty());
     document.save_carving(&Carving::default()).unwrap();
-    fs::write(&path, beast("bone", SPINE, ARM)).unwrap();
+    reshape(&path, &beast("bone", SPINE, ARM));
     let document = Document::open(&path).unwrap();
     assert_eq!(document.carving().pins, carving.pins);
 }
@@ -405,4 +394,294 @@ fn strokes_stay_with_their_slider() {
         on.clone().count() == 3 && on.all(|scar| scar.slider().is_some_and(|s| &**s == "scabs"))
     );
     assert_eq!(read[count].len(), 2);
+}
+
+/// Saves the creature with its scars and its pose as they are.
+fn save_again(path: &Path) {
+    let mut document = Document::open(path).unwrap();
+    let carving = document.carving().clone();
+    document.save_carving(&carving).unwrap();
+}
+
+const BY_HAND: &str = "// The beast from the pit.
+creature beast {
+\tanatomy {
+\t\tbone spine { // its back
+\t\t\tpoints = [(0, 0, 0), (0, 0.4, 0), (0.1, 0.8, 0), (0.1, 1.2, 0.1)]
+\t\t\tradius = 0.1
+\t\t}
+\t}
+}
+
+
+carving {   // all by hand
+\tbone spine (0, 0, 0)  (0, 0.4, 0) (0.1, 0.8, 0) (0.1, 1.2, 0.1)
+
+\t// He looks left.
+\tturn   spine.2 (0,  0, 34.38)   // not too far
+\tmask glow
+
+\tglow spine.1 7
+
+\t// from the fight with the
+\t// other beast
+\tclay 0.02  0.5
+\t\tspine.1 0.5 0 0
+\t\t// the deep end
+\t\tspine.1 0.6 0 0
+
+\tclay 0.03 0.5
+    spine.2 0.5 10 0 // odd spaces
+\tcly 0.03 0.5
+\t\tspine.2 0.1 10 0
+\tlift 0.03 0.5
+\t\tspine.2 0.2 10 0
+\tcrease 0.01 0.25
+\t\tspine.3 0.5 10 0
+\t\tspine.3 0.5 1O 0
+\t// The end.
+}
+";
+
+#[test]
+fn what_someone_wrote_stays_as_they_wrote_it() {
+    let path = write("by-hand", BY_HAND);
+    let read = || fs::read_to_string(&path).unwrap();
+    let mut document = Document::open(&path).unwrap();
+    let notices: Vec<_> = document.carving_notices().iter().collect();
+    let lines: Vec<_> = notices.iter().map(|n| n.position.line).collect();
+    assert_eq!(lines, [19, 30, 36], "{notices:?}");
+    let opened = document.carving().clone();
+    assert_eq!(opened.turns.len(), 1);
+    let points: Vec<_> = opened.strokes.iter().map(|s| s[0].points().len()).collect();
+    assert_eq!(
+        points,
+        [2, 1, 1],
+        "no stroke takes the points of a broken one"
+    );
+    document.save_carving(&opened).unwrap();
+    assert_eq!(read(), BY_HAND);
+    let same = document.contents(&opened);
+
+    // Only what is different is written anew, in the same style.
+    let mut carving = opened.clone();
+    carving.turns[0].1 = Quat::from_rotation_z(0.5);
+    carving.pins = vec!["spine.1".into()];
+    let bent = &mut carving.strokes[0][0];
+    *bent = Scar::sculpting(bent.brush().unwrap().0, 0.02, 0.75).with_points(bent.points().into());
+    let points = carving.strokes[2][0].points().to_vec();
+    carving.strokes.push(vec![
+        Scar::new(0.01).with_points([points.clone(), points].concat()),
+    ]);
+    document.save_carving(&carving).unwrap();
+    let scar = "\tscar 0.01\n\t\tspine.3 0.5 10 0\n\t\tspine.3 0.5 10 0\n";
+    let changed = BY_HAND
+        .replace(
+            "\tturn   spine.2 (0,  0, 34.38)   // not too far\n",
+            "\tturn spine.2 (0, 0, 28.65) // not too far\n\tpin spine.1\n",
+        )
+        .replace("\tclay 0.02  0.5\n", "\tclay 0.02 0.75\n")
+        .replace(
+            "\t\t// the deep end\n\t\tspine.1 0.6 0 0\n",
+            "\t\tspine.1 0.6 0 0\n\t\t// the deep end\n",
+        )
+        .replace("1O 0\n", &format!("1O 0\n{scar}"));
+    assert_eq!(read(), changed);
+
+    // What goes takes its own comment along and no other. Bringing it back brings that too.
+    let mut carving = opened.clone();
+    carving.strokes.remove(0);
+    carving.turns.clear();
+    document.save_carving(&carving).unwrap();
+    let text = read();
+    assert!(!text.contains("fight") && !text.contains("looks left"));
+    assert!(text.contains("glow spine.1 7") && text.contains("// The end."));
+    assert!(text.contains("\tclay 0.03 0.5\n    spine.2 0.5 10 0 // odd spaces\n"));
+    assert_eq!(document.contents(&opened), same);
+    document.save_carving(&opened).unwrap();
+    assert_eq!(read(), BY_HAND);
+}
+
+#[test]
+fn a_block_can_be_written_in_many_ways() {
+    let creature = beast("bone", SPINE, "");
+    let stroke = "clay 0.02 0.5\nspine.1 0.5 0 0\nspine.1 0.6 0 0\n";
+    let block = format!("carving {{\nmirror on\n{stroke}}}\n");
+    let windows = format!("{creature}\n{block}").replace('\n', "\r\n");
+    let other = "trait other { }\n";
+    for (i, text) in [
+        format!("{creature}{block}"),
+        format!("{block}{creature}{other}"),
+        format!("{creature}\n{block}\n{other}"),
+        format!("{creature}carving{{\nmirror on\n}}\ncarving {{\n{stroke}}}"),
+        format!("{creature}\n  carving  {{\n        mirror   on\n  {stroke}  }}"),
+        windows,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let path = write(&format!("ways-{i}"), text);
+        for _ in 0..2 {
+            let document = Document::open(&path).unwrap();
+            assert_eq!(document.carving_notices(), [], "{text}");
+            assert!(document.carving().mirror, "{text}");
+            assert_eq!(document.carving().strokes[0][0].points().len(), 2, "{text}");
+            save_again(&path);
+        }
+        let saved = fs::read_to_string(&path).unwrap();
+        assert_eq!(saved.contains(other), text.contains(other));
+        assert_eq!(saved.contains('\r'), text.contains('\r'));
+        assert_eq!(saved.matches("\r\n").count(), saved.matches('\r').count());
+        save_again(&path);
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+    }
+}
+
+#[test]
+fn a_mistake_is_found_where_it_is() {
+    let creature = beast("bone", SPINE, "");
+    let block = "carving {\n  clay 0.02 0.5\n    spine.1 0.5 0 0\n}\n";
+    let line_of = |text: &str, what: &str| {
+        let line = text.lines().position(|line| line.contains(what));
+        line.unwrap() + 1
+    };
+    // A brace that is missing above the block does not make a mess of the block.
+    let broken = format!("{}\n{block}", creature.trim_end().trim_end_matches('}'));
+    let path = write("no-brace", &broken);
+    let Err(LoadError::Syntax(errors)) = Document::open(&path).map(|_| ()) else {
+        panic!("it opened");
+    };
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+
+    // Neither does the block move what is below it.
+    let below = format!("{creature}\n{block}\ntrait other {{\n  oops\n}}\n");
+    let Err(LoadError::Syntax(errors)) = Document::open(&write("below", &below)).map(|_| ()) else {
+        panic!("it opened");
+    };
+    assert_eq!(errors[0].position.line, line_of(&below, "oops"));
+
+    // Without its own brace it goes up to the next creature.
+    let open = format!(
+        "{creature}\n{}\ntrait other {{ }}\n",
+        block.trim_end_matches("}\n")
+    );
+    let path = write("open-end", &open);
+    let document = Document::open(&path).unwrap();
+    assert_eq!(document.carving().strokes.len(), 1);
+    let [notice] = document.carving_notices() else {
+        panic!("{:?}", document.carving_notices());
+    };
+    assert_eq!(notice.position.line, line_of(&open, "carving"));
+    save_again(&path);
+    let document = Document::open(&path).unwrap();
+    assert_eq!(document.carving_notices(), []);
+    assert!(document.text().contains("trait other"));
+}
+
+#[test]
+fn two_older_files_become_one() {
+    let creature = beast("bone", SPINE, ARM);
+    let old = "// Scars and pose. FleshCarver keeps this file up to date.
+mirror on
+turn spine.2 (0, 0, 34.38)
+clay 0.02 0.5
+  spine.1 0.5 0 0
+  spine.1 0.6 0 0
+// mine
+glow 7
+";
+    let path = write("older", &creature);
+    let older = path.with_extension("carve");
+    fs::write(&older, old).unwrap();
+    let mut document = Document::open(&path).unwrap();
+    let notices = document.carving_notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        (&*notices[0].file, notices[0].position.line),
+        (older.to_str().unwrap(), 8)
+    );
+    let carving = document.carving().clone();
+    assert_eq!((carving.strokes.len(), carving.turns.len()), (1, 1));
+
+    // Someone else's work on the older file is not left behind.
+    fs::write(&older, "turn spine.1 (0, 0, 10)\n").unwrap();
+    let saved = document.save_carving(&carving);
+    assert!(matches!(saved, Err(SaveError::ChangedOnDisk(p)) if p == older));
+    assert_eq!(fs::read_to_string(&path).unwrap(), creature);
+
+    fs::write(&older, old).unwrap();
+    assert_eq!(document.take_merged(), None);
+    document.save_carving(&carving).unwrap();
+    assert_eq!(document.take_merged(), Some(older.clone()));
+    assert_eq!(document.take_merged(), None);
+    let block = "
+carving { // the pose, the masks and every stroke of sculpting
+  mirror on
+  turn spine.2 (0, 0, 34.38)
+  clay 0.02 0.5
+    spine.1 0.5 0 0
+    spine.1 0.6 0 0
+  // mine
+  glow 7
+}
+";
+    // The points of the limb are new, since the older file did not have them.
+    let text = fs::read_to_string(&path).unwrap();
+    let limb = text
+        .lines()
+        .find(|line| line.starts_with("  bone spine ("))
+        .unwrap();
+    let text = text.replace(&format!("{limb}\n"), "");
+    assert_eq!(text, format!("{creature}{block}"));
+    assert_eq!(fs::read_to_string(&older).unwrap(), old, "it is left alone");
+
+    // The older file does not come back, not even when nothing is left on the creature.
+    let mut document = Document::open(&path).unwrap();
+    assert_eq!(document.carving().strokes.len(), 1);
+    document.save_carving(&Carving::default()).unwrap();
+    let document = Document::open(&path).unwrap();
+    assert!(document.carving().strokes.is_empty() && !document.carving().mirror);
+}
+
+#[test]
+fn unsaved_work_from_before_there_was_one_file_comes_back() {
+    let creature = beast("bone", SPINE, ARM);
+    let path = write("older-draft", &creature);
+    let old = "mirror on\nclay 0.02 0.5\n  spine.1 0.5 0 0\n";
+    fs::write(path.with_extension("carve"), "mirror on\n").unwrap();
+    let draft = Draft {
+        texts: [creature.clone(), old.to_owned()],
+        saved: [creature, "mirror on\n".to_owned()],
+    };
+    let mut document = Document::restore(&path, draft).unwrap();
+    let carving = document.carving().clone();
+    assert!(carving.mirror && carving.strokes.len() == 1);
+    document.save_carving(&carving).unwrap();
+    assert_eq!(Document::open(&path).unwrap().carving().strokes.len(), 1);
+}
+
+#[test]
+fn a_base_keeps_its_scars_to_itself() {
+    let path = scarred("base", "bone");
+    let child = path.with_file_name("child.flesh");
+    fs::write(&child, "creature child : beast {\n}\n").unwrap();
+    let mut document = Document::open(&child).unwrap();
+    assert!(document.build().armature.is_some());
+    assert!(document.carving().strokes.is_empty());
+    let other = path.with_file_name("other");
+    fs::create_dir_all(&other).unwrap();
+    document.save_as(&other.join("child.flesh")).unwrap();
+    assert_eq!(carve(&other.join("beast.flesh")), carve(&path));
+}
+
+#[test]
+fn work_on_a_file_that_someone_changed_is_not_saved_over_it() {
+    let path = scarred("changed", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap() + "// mine\n";
+    fs::write(&path, &text).unwrap();
+    let saved = document.save_carving(&Carving::default());
+    assert!(matches!(saved, Err(SaveError::ChangedOnDisk(p)) if p == path));
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
 }
