@@ -86,6 +86,13 @@ impl Studio {
                 pose.glide(joint, by).glide(twin, mirrored_glide(by));
                 pose.bend(joint, turn).bend(twin, mirrored_turn(turn));
             }
+            if let (Some(renamed), Some(twin)) = (armature.find(&name), twin) {
+                for copy in [renamed, twin] {
+                    pose.stretch(copy, self.pose.stretched(joint))
+                        .set_broken(copy, self.pose.is_broken(joint))
+                        .set_pin(copy, self.pose.is_pinned(joint));
+                }
+            }
         }
         let pose = std::mem::replace(&mut self.pose, pose);
         let change = Change::Bones(before, pose, self.strokes.clone());
@@ -175,6 +182,19 @@ impl Studio {
                 && by != Vec2::ZERO
             {
                 pose.glide(twin, before.glided(twin) + mirrored_glide(by));
+            }
+        }
+        for (joint, _) in self.armature.joints(before) {
+            let twin = self.other(self.armature.name(joint));
+            let Some(twin) = twin.and_then(|twin| self.armature.find(&twin)) else {
+                continue;
+            };
+            let [now, then] = [&self.pose, before].map(|pose| pose.stretched(joint));
+            if now != then {
+                pose.stretch(twin, before.stretched(twin) * now / then);
+            }
+            if self.pose.is_broken(joint) != before.is_broken(joint) {
+                pose.set_broken(twin, self.pose.is_broken(joint));
             }
         }
         self.pose = pose;

@@ -46,14 +46,20 @@ creature, and any part of it will do: you do not have to hit a joint.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
-  turn to follow. Pull a fingertip and only that finger does. *Play* shows the movement
+  turn to follow. Pull a fingertip and only that finger does. *Drag* sets what a pull does.
+  *Draws* lays a whole limb along the line you draw: press where the bend should start. Zigzag
+  across a leg and it winds around it, and a line that crosses itself coils. *Stretches*
+  makes a neck or spine longer in this pose only. *Cracks* bends one joint past its limits,
+  and *Heal* brings them back. *Pinned* keeps a joint where it is while you pull the rest:
+  pin the feet and pull the hips down, and the creature crouches. *Play* shows the movement
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
   to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
   and whips, like a tail or a tentacle.
   *Turns* sets what a joint can do. *Like a hinge* bends one way: drag the green dots for how
   far, and the blue one around the limb for which way. *In a cone* swings within the green
-  rim, and the yellow dot leans it. *Locked* does not turn at all. The purple dot twists the
-  limb about itself. *Twist* sets how far that goes, and *Sideways* how much a hinge gives to
+  rim, and the yellow dot leans it. *Locked* does not turn at all. The orange dot
+  bends the limb forward and back, the teal one bends it to the side, and the purple one twists
+  it about itself. A way that it cannot go is gray, with a lock. *Twist* sets how far that goes, and *Sideways* how much a hinge gives to
   the side. *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
   shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
   move as one piece, and the limbs that start there still swing. *Glide* lets a whole limb
@@ -216,6 +222,7 @@ Everything has a button. These are quicker:
 | `1` to `9`, `0` | Pick a tool |
 | `H`, `X`, `F`, `S` | Pick Hand and head, Cut, Fuse or Sculpt |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
+| Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |
