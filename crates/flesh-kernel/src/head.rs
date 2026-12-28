@@ -565,6 +565,20 @@ impl PosedHead {
         self.posed.origin + self.posed.turn * to * self.posed.length
     }
 
+    /// The other way: where a point of the skin goes that is given with the jaw as at rest,
+    /// and how it turns.
+    pub(crate) fn opened(&self, p: Vec3) -> (Vec3, Quat) {
+        let Some(mouth) = self.mouth.filter(|_| !self.is_jaw_at_rest()) else {
+            return (p, Quat::IDENTITY);
+        };
+        let open = self.rest_open;
+        let resting = Mouth { open, ..mouth };
+        let q = self.posed.inside(p);
+        let turn = resting.relaxing(q, mouth.open) * self.owns(resting.shut(q));
+        let way = self.posed.turn * Quat::from_rotation_x(-turn) * self.posed.turn.inverse();
+        (self.posed.outside(resting.turned(q, turn)), way)
+    }
+
     /// How much of the skin around a place on the shut head goes with the head: not what
     /// the jaw only happens to be near.
     fn owns(&self, q: Vec3) -> f32 {

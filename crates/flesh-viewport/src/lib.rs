@@ -14,6 +14,7 @@ mod larder;
 mod look;
 mod map;
 mod muscles;
+mod pace;
 mod renderer;
 mod shape;
 mod snapshot;
@@ -27,13 +28,14 @@ pub use demo::clawed_arm;
 pub use ground::Ground;
 pub use look::{Axis, Face, Glide, Looks, Turn, bearing};
 pub use map::SpaceMap;
+pub use pace::Pace;
 pub use renderer::{
-    FIELD_SHADER, Frame, Gpu, PlateBuffers, Renderer, ScarBuffers, Segment, head_buffer,
-    hide_buffer, web_buffer,
+    FIELD_SHADER, Frame, Gpu, MASK_COLORS, PlateBuffers, Renderer, ScarBuffers, Segment,
+    head_buffer, hide_buffer, web_buffer,
 };
 pub use snapshot::snapshot;
 pub use studio::{
     Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HideLook, HideZone, HungBeat, HungString,
-    Kind, Knot, MuscleKind, Part, Pull, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
+    Kind, Knot, MaskBrush, MuscleKind, Part, Pull, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tool};

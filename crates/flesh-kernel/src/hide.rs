@@ -8,7 +8,7 @@
 
 use std::{collections::HashMap, f32::consts::TAU, sync::Arc};
 
-use glam::{Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 use crate::{Anchor, Field, Part, TaperedCapsule, field::descend, scar::bind};
 
@@ -233,8 +233,8 @@ struct Piece {
 #[derive(Clone, Copy, Debug)]
 struct Beside {
     index: u32,
-    /// Whether it lies ahead or behind, and not to a side.
-    is_ahead: bool,
+    /// To the left, to the right, behind or ahead, from 0.
+    side: u8,
     /// How far off it is that way, at rest.
     away: f32,
 }
@@ -645,13 +645,15 @@ impl Neighbors {
             .filter_map(|i| {
                 let other = &pieces[*i as usize];
                 let from = other.at - piece.at;
-                let away = [tile.across, tile.along].map(|way| from.dot(way).abs());
-                let [a, b] = [0, 1].map(|k| away[k] / (piece.look.half[k] + other.look.half[k]));
-                let is_ahead = b > a;
-                ((CLOSE..BESIDE).contains(&a.max(b)) && other.out.dot(piece.out) > 0.0).then_some(Beside {
+                let away = [tile.across, tile.along].map(|way| from.dot(way));
+                let [a, b] =
+                    [0, 1].map(|k| away[k].abs() / (piece.look.half[k] + other.look.half[k]));
+                let axis = usize::from(b > a);
+                let is_near = (CLOSE..BESIDE).contains(&a.max(b));
+                (is_near && other.out.dot(piece.out) > 0.0).then_some(Beside {
                     index: *i,
-                    is_ahead,
-                    away: away[usize::from(is_ahead)],
+                    side: 2 * axis as u8 + u8::from(away[axis] > 0.0),
+                    away: away[axis].abs(),
                 })
             })
             .collect()
@@ -766,9 +768,9 @@ impl Pelt {
 
     /// The pieces where the bones of `body` put them.
     pub(crate) fn posed(&self, body: &Field) -> PosedPelt {
-        // Jaws take what is on them along afterwards.
         let clay = body.coat().map(|coat| coat.clay().clone());
-        let mut body = body.with_jaws_at_rest().without_openings();
+        let open = body.without_openings();
+        let mut body = open.with_jaws_at_rest();
         // It looks at where the jaws are.
         body.set_clay(clay);
         let body = &body;
@@ -796,33 +798,13 @@ impl Pelt {
                 return None;
             }
             let mut at = at / total;
-            // The average cuts the corner of a bent joint, so bring it back to the skin.
-            for _ in 0..RETURNS {
-                let away = body.bare_skin(at);
-                if away.abs() < 1e-3 {
-                    break;
-                }
-                at -= out * away;
-            }
-            // Then up or down with what was sculpted there.
-            let bare = body.bare_skin(at);
-            if body.coated(at, bare) != bare {
-                let sculpted = |p| body.coated(p, body.bare_skin(p));
-                let reach = 0.6 * piece.look.half[0].min(piece.look.half[1]);
-                for _ in 0..RETURNS {
-                    let away = sculpted(at);
-                    at -= out * away;
-                    if away.abs() < 5e-4 {
-                        break;
-                    }
-                }
-                let slope = [along, along.cross(out)].map(|way| {
-                    (sculpted(at + way * reach) - sculpted(at - way * reach)) / (2.0 * reach)
-                });
-                // Steps are for the grooves between pieces. None of them stands on edge.
-                let lean = along * slope[0] + along.cross(out) * slope[1];
-                out = (out + lean.clamp_length_max(1.0)).normalize();
-                along = (along - out * along.dot(out)).normalize();
+            settle(body, &mut at, &mut out, &mut along, &piece.look);
+            let (to, turn) = open.opened(at);
+            // Jaws take what is on them along, and the throat stretches between.
+            if to != at {
+                at = to;
+                [out, along] = [out, along].map(|way| turn * way);
+                settle(&open, &mut at, &mut out, &mut along, &piece.look);
             }
             Some(Tile {
                 at,
@@ -836,23 +818,65 @@ impl Pelt {
         let all: Vec<usize> = (0..pieces.len()).collect();
         let grown = spread(&all, |i| {
             let mut tile = pieces[*i]?;
-            let mut grow = [1f32; 2];
+            // As long as one of those on a side stays close, there is no gap to close.
+            let mut grow = [f32::INFINITY; 4];
             for beside in &self.pieces[*i].beside {
                 let Some(other) = &pieces[beside.index as usize] else {
                     continue;
                 };
-                let axis = usize::from(beside.is_ahead);
-                let way = [tile.across, tile.along][axis];
-                let away = (other.at - tile.at).dot(way).abs();
-                grow[axis] = grow[axis].max(away / beside.away.max(1e-6) - SLACK);
+                let side = usize::from(beside.side);
+                let away = (other.at - tile.at).dot([tile.across, tile.along][side / 2]);
+                let away = if side % 2 == 0 { -away } else { away };
+                grow[side] = grow[side].min(away / beside.away.max(1e-6) - SLACK);
             }
-            for (half, grow) in tile.look.half.iter_mut().zip(grow) {
-                *half *= grow.min(MOST_GROWN);
-            }
+            let grow = grow.map(|by| match by.is_finite() {
+                true => by.clamp(1.0, MOST_GROWN) - 1.0,
+                false => 0.0,
+            });
+            // Only toward the gap, so that it stays off those on the other side.
+            let [wide, long] = tile.look.half;
+            tile.at += tile.across * (0.5 * wide * (grow[1] - grow[0]))
+                + tile.along * (0.5 * long * (grow[3] - grow[2]));
+            tile.look.half = [
+                wide * (1.0 + 0.5 * (grow[0] + grow[1])),
+                long * (1.0 + 0.5 * (grow[2] + grow[3])),
+            ];
             Some(tile)
         });
         PosedPelt::new(grown.into_iter().flatten().collect(), self.skin)
     }
+}
+
+/// Brings a piece back to the skin, and up or down with what was sculpted there.
+fn settle(body: &Field, at: &mut Vec3, out: &mut Vec3, along: &mut Vec3, look: &Look) {
+    // The average cuts the corner of a bent joint.
+    for _ in 0..RETURNS {
+        let away = body.bare_skin(*at);
+        if away.abs() < 1e-3 {
+            break;
+        }
+        *at -= *out * away;
+    }
+    let bare = body.bare_skin(*at);
+    if body.coated(*at, bare) == bare {
+        return;
+    }
+    let sculpted = |p| body.coated(p, body.bare_skin(p));
+    let reach = 0.6 * look.half[0].min(look.half[1]);
+    for _ in 0..RETURNS {
+        let away = sculpted(*at);
+        *at -= *out * away;
+        if away.abs() < 5e-4 {
+            break;
+        }
+    }
+    let across = along.cross(*out);
+    let slope = [*along, across]
+        .map(|way| (sculpted(*at + way * reach) - sculpted(*at - way * reach)) / (2.0 * reach));
+    // Steps are for the grooves between pieces. None of them stands on edge.
+    let lean = *along * slope[0] + across * slope[1];
+    *out = (*out + lean.clamp_length_max(1.0)).normalize();
+    *along = (*along - *out * along.dot(*out)).normalize();
 }
 
 /// Turns a direction with a bone.
@@ -1255,6 +1279,21 @@ impl PosedPelt {
             high,
             slope,
         }
+    }
+
+    /// The same pieces, each where `to` takes its middle and turned the way it says.
+    pub(crate) fn moved(&self, to: impl Fn(Vec3) -> (Vec3, Quat)) -> Self {
+        let tiles = self.tiles.iter().map(|tile| {
+            let (at, turn) = to(tile.at);
+            Tile {
+                at,
+                across: turn * tile.across,
+                along: turn * tile.along,
+                out: turn * tile.out,
+                look: tile.look,
+            }
+        });
+        Self::new(tiles.collect(), self.skin)
     }
 
     pub fn tiles(&self) -> &[Tile] {

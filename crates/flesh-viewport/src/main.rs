@@ -10,11 +10,14 @@ mod export;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
+mod masks;
 mod prefs;
 mod pulls;
 mod recovery;
 mod screen;
+mod settings;
 mod shelf;
+mod side;
 mod ui;
 const USAGE: &str = "\
 Usage: flesh-viewport [CREATURE.flesh] [options]
@@ -36,6 +39,7 @@ exist yet starts out as a bare torso.
   --zoom FACTOR    2 is twice as close
   --bend DEGREES   Close the demo arm's elbow, or open it if negative
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
+  --mask NAME      Show one of its masks. Only for an image
   --no-bones       Hide the armature lines
   --ground         Show the grid under the creature in an image
 
@@ -53,6 +57,7 @@ struct Options {
     view: View,
     bend: f32,
     fat: Option<f32>,
+    mask: Option<String>,
     show_bones: bool,
     shows_ground: bool,
 }
@@ -79,6 +84,7 @@ impl Options {
             view: View::default(),
             bend: 0.0,
             fat: None,
+            mask: None,
             show_bones: true,
             shows_ground: false,
         };
@@ -116,6 +122,7 @@ impl Options {
                 }
                 "--bend" => options.bend = number(value()?)?.to_radians(),
                 "--fat" => options.fat = Some(number(value()?)?),
+                "--mask" => options.mask = Some(value()?),
                 "--no-bones" => options.show_bones = false,
                 "--ground" => options.shows_ground = true,
                 "--set" => {
@@ -191,6 +198,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
                 creature.studio.armature(),
                 &creature.studio.resting_flesh(),
                 creature.studio.strokes(),
+                creature.studio.masks(),
                 path,
                 options.in_layers,
             )?
@@ -214,6 +222,13 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         creature.studio.set_fat(fat);
     }
     creature.studio.finish_hide();
+    if let Some(name) = &options.mask {
+        let mut masks = creature.studio.masks().iter();
+        let mask = masks.position(|mask| *mask.name == **name);
+        let mask = mask.ok_or_else(|| format!("there is no mask {name:?}"))?;
+        creature.studio.pick_mask(mask);
+        creature.studio.show_masks(true);
+    }
     let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
     let frame = Frame {
         camera,

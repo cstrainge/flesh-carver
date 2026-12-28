@@ -1,6 +1,6 @@
 use std::{fmt::Debug, sync::Arc};
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 use crate::{
     Blend, Clay, Coat, Distance, Fold, Meeting, Member, Pelt, PosedEye, PosedHead, PosedPelt,
@@ -349,6 +349,9 @@ impl Field {
         let mut open = self.clone();
         let mouths = open.heads.iter_mut().filter_map(|head| head.mouth.as_mut());
         mouths.for_each(|mouth| mouth.open = mouth.open.max(least));
+        if let Some(hide) = &self.hide {
+            open.hide = Some(hide.moved(|p| open.opened(self.closed(p))));
+        }
         open.measure();
         open
     }
@@ -369,6 +372,16 @@ impl Field {
     /// it are at rest again.
     pub fn closed(&self, p: Vec3) -> Vec3 {
         self.heads.iter().fold(p, |p, head| head.relaxed(p))
+    }
+
+    /// The other way: where a point of the skin goes that is given with the jaws as they are
+    /// at rest, and how it turns.
+    pub(crate) fn opened(&self, p: Vec3) -> (Vec3, Quat) {
+        let start = (p, Quat::IDENTITY);
+        self.heads.iter().fold(start, |(p, turn), head| {
+            let (to, by) = head.opened(p);
+            (to, by * turn)
+        })
     }
 
     /// The head whose skin is at a point of the surface, and not a neck or a horn.
@@ -544,7 +557,7 @@ impl Field {
             t * t * (3.0 - 2.0 * t)
         };
         let share = self.heads.iter().map(inside).fold(1.0, f32::min);
-        let mut worn = hide.at(self.closed(p));
+        let mut worn = hide.at(p);
         worn.height *= share;
         Some(worn)
     }

@@ -1,7 +1,7 @@
 //! Paints textures from the real surface and what lies under it.
 
 use bevy_mikktspace::{Geometry, TangentSpace, generate_tangents};
-use flesh_kernel::{Detail, Field, Mouth, PosedEye, Pupil, Scar, ScarRelief, Vec3};
+use flesh_kernel::{Detail, Field, Mask, Mouth, PosedEye, Pupil, Scar, ScarRelief, Vec3};
 use glam::Vec2;
 use rayon::prelude::*;
 
@@ -12,7 +12,7 @@ use crate::{Kind, Model, Shape, model::limbs, unwrap::cells};
 pub struct Texture {
     pub kind: Kind,
     /// What it shows, for the name of its file.
-    pub shows: &'static str,
+    pub shows: String,
     /// How many pixels are along each side.
     pub side: usize,
     /// 3 for colors, 1 for shades of gray.
@@ -24,7 +24,7 @@ pub struct Texture {
 impl Texture {
     /// What its file is called.
     pub fn file(&self) -> String {
-        file(self.kind, self.shows)
+        file(self.kind, &self.shows)
     }
 }
 
@@ -75,10 +75,12 @@ const SHADE: f32 = 0.16;
 const OPAQUE: f32 = 0.2;
 
 /// Paints all textures of a creature with these scars. Those of the skin and the plates
-/// have `side` pixels along each side, and small things have fewer.
+/// have `side` pixels along each side, and small things have fewer. Every one of the `masks`
+/// becomes a texture of the skin and one of the plates.
 pub fn bake<'a>(
     model: &Model,
     scars: impl IntoIterator<Item = &'a Scar>,
+    masks: &[Mask],
     side: usize,
 ) -> Vec<Texture> {
     let field = &model.open;
@@ -110,14 +112,16 @@ pub fn bake<'a>(
         if pieces.is_empty() {
             continue;
         }
-        let looks = paint(&ground, &pieces, side);
-        let mut add = |shows, channels, pick: &dyn Fn(&Look) -> [u8; 3]| {
+        let who = who(&pieces, side);
+        let look = |piece: &Patch, spot: &Spot, uv| ground.look(piece, spot, uv);
+        let looks = paint(&who, &pieces, side, empty(&pieces[0]), look);
+        let mut add = |shows: &str, channels, pick: &dyn Fn(&Look) -> [u8; 3]| {
             let pixels = looks
                 .iter()
                 .flat_map(|look| pick(look).into_iter().take(channels));
             textures.push(Texture {
                 kind,
-                shows,
+                shows: shows.to_owned(),
                 side,
                 channels,
                 pixels: pixels.collect(),
@@ -137,6 +141,20 @@ pub fn bake<'a>(
             if field.hide().is_some() {
                 add("height", 1, &|look| [look.height; 3]);
             }
+        }
+        if !matches!(kind, Kind::Skin | Kind::Plate) {
+            continue;
+        }
+        for mask in masks {
+            let posed = mask.on(field);
+            let amount = |piece: &Patch, spot: &Spot, _| bits(posed.at(spot.p, piece.plate));
+            textures.push(Texture {
+                kind,
+                shows: format!("mask_{}", mask.name()),
+                side,
+                channels: 1,
+                pixels: paint(&who, &pieces, side, 0, amount),
+            });
         }
     }
     textures
@@ -286,10 +304,11 @@ impl Geometry for Tangents<'_> {
     }
 }
 
-fn paint(ground: &Ground, pieces: &[Patch], side: usize) -> Vec<Look> {
-    const NOBODY: (u32, u32) = (u32::MAX, 0);
-    // Which piece and which half of a quad every pixel shows. Those next to an edge show
-    // it too, unless something else is there.
+const NOBODY: (u32, u32) = (u32::MAX, 0);
+
+/// Which piece and which half of a quad every pixel shows. Those next to an edge show it too,
+/// unless something else is there.
+fn who(pieces: &[Patch], side: usize) -> Vec<(u32, u32)> {
     let mut who = vec![NOBODY; side * side];
     for margin in [0.0, 0.75] {
         for (which, piece) in pieces.iter().enumerate() {
@@ -310,15 +329,26 @@ fn paint(ground: &Ground, pieces: &[Patch], side: usize) -> Vec<Look> {
             }
         }
     }
+    who
+}
+
+/// Works out every pixel that shows something, and spreads that a little over the edges.
+fn paint<T: Copy + Send>(
+    who: &[(u32, u32)],
+    pieces: &[Patch],
+    side: usize,
+    empty: T,
+    look: impl Fn(&Patch, &Spot, Vec2) -> T + Sync,
+) -> Vec<T> {
     let looks = who.par_iter().enumerate().map(|(at, (which, half))| {
         let piece = pieces.get(*which as usize)?;
         let (x, y) = (at % side, side - 1 - at / side);
         let uv = (Vec2::new(x as f32, y as f32) + 0.5) / side as f32;
         let half = *half as usize;
         let spot = piece.spot(half / 2, half % 2, uv, 1.0 / side as f32);
-        Some(ground.look(piece, &spot, uv))
+        Some(look(piece, &spot, uv))
     });
-    let mut looks: Vec<Option<Look>> = looks.collect();
+    let mut looks: Vec<Option<T>> = looks.collect();
     let mut edge: Vec<usize> = (0..looks.len()).filter(|i| looks[*i].is_some()).collect();
     for _ in 0..BLEED {
         let mut next = Vec::new();
@@ -340,21 +370,25 @@ fn paint(ground: &Ground, pieces: &[Patch], side: usize) -> Vec<Look> {
         }
         edge = next;
     }
-    let empty = Look {
-        color: shades(match pieces[0].kind {
+    looks
+        .into_iter()
+        .map(|look| look.unwrap_or(empty))
+        .collect()
+}
+
+/// What is between the pieces.
+fn empty(piece: &Patch) -> Look {
+    Look {
+        color: shades(match piece.kind {
             Kind::Skin => FLESH,
             Kind::Plate => PLATE,
-            Kind::Eye => pieces[0].eye.map_or(PUPIL, |eye| eye.white),
+            Kind::Eye => piece.eye.map_or(PUPIL, |eye| eye.white),
             Kind::Tooth => TOOTH,
         }),
         normal: [128, 128, 255],
         surface: [255, 128, 0],
         ..Look::default()
-    };
-    looks
-        .into_iter()
-        .map(|look| look.unwrap_or(empty))
-        .collect()
+    }
 }
 
 impl Ground<'_> {
