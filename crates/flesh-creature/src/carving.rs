@@ -29,6 +29,8 @@
 //! - `broken` is a joint that is forced past its limits.
 //! - `pin` is a joint that stays where it is while others are pulled.
 //! - `shift` is how far the whole body has moved from where it is at rest.
+//! - `floor` is what the creature stands on: how high it is in the middle, and if it is not
+//!   level, how many degrees it climbs toward the front and toward the left.
 //! - `open` is a jaw, an eye or one of its lids, and how far it is open.
 //! - `express` is an expression and how much of it there is, from 0 to 1. Two numbers are for
 //!   the left and the right.
@@ -70,7 +72,7 @@
 
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
-use flesh_kernel::{Anchor, Armature, Brush, Coords, Move, Quat, Scar, Stance, Vec2, Vec3};
+use flesh_kernel::{Anchor, Armature, Brush, Coords, Floor, Move, Quat, Scar, Stance, Vec2, Vec3};
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -112,6 +114,8 @@ pub struct Carving {
     pub pins: Vec<String>,
     /// How far the whole body has moved from where it is at rest.
     pub shift: Vec3,
+    /// What it stands on, unless that was never settled.
+    pub floor: Option<Floor>,
     /// How far jaws and eyes are open that are not at rest, by the name of the head or eye.
     pub openings: Vec<(String, f32)>,
     /// How much of each expression there is on the left and on the right, by name.
@@ -360,6 +364,7 @@ impl Carved {
                 broken,
                 pins,
                 shift: carving.shift,
+                floor: carving.floor,
                 openings,
                 expressions,
                 // They wait for their limbs without being taken apart.
@@ -375,6 +380,7 @@ impl Carved {
                 broken: lost_broken,
                 pins: lost_pins,
                 shift: Vec3::ZERO,
+                floor: None,
                 openings: lost_openings,
                 expressions: lost_expressions,
                 moves: Vec::new(),
@@ -541,6 +547,14 @@ fn pose_lines(carving: &Carving, set: &mut impl FnMut(String)) {
     if shift != "(0, 0, 0)" {
         set(format!("shift {shift}"));
     }
+    if let Some(floor) = carving.floor {
+        let mut text = format!("floor {}", number(floor.height, 1e4));
+        let tilt = floor.tilt.map(|tilt| number(tilt.to_degrees(), 1e2));
+        if tilt.iter().any(|tilt| tilt.value != 0.0) {
+            text += &format!(" {} {}", tilt[0], tilt[1]);
+        }
+        set(text);
+    }
     for (name, to) in &carving.openings {
         set(format!("open {name} {}", number(*to, 1e3)));
     }
@@ -560,7 +574,7 @@ fn key(line: &str) -> String {
     let word = words.next().unwrap_or_default();
     let name = words.next().unwrap_or_default();
     match word {
-        "mirror" | "shift" => word.to_owned(),
+        "mirror" | "shift" | "floor" => word.to_owned(),
         "at" => {
             let mut rest = line.splitn(4, ' ').skip(2);
             let frame = rest.next().unwrap_or_default();
@@ -736,6 +750,7 @@ fn example(word: &str) -> Option<String> {
         "stretch" => "stretch limb.1 1.2".to_owned(),
         "broken" | "pin" => format!("{word} limb.1"),
         "shift" => "shift (0, -0.1, 0)".to_owned(),
+        "floor" => "floor -0.1 5 0".to_owned(),
         "open" => "open jaw 0.5".to_owned(),
         "express" => "express snarl 0.5".to_owned(),
         "action" => "action smash 45 loop".to_owned(),
@@ -1047,6 +1062,17 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 return None;
             };
             contents.carving.shift = shift;
+        }
+        "floor" => {
+            let numbers: Option<Vec<f32>> = rest.split_whitespace().map(read_number).collect();
+            let (height, tilt) = match numbers?[..] {
+                [height] => (height, [0.0; 2]),
+                [height, front, side] => (height, [front, side]),
+                _ => return None,
+            };
+            let steepest = Floor::STEEPEST;
+            let tilt = tilt.map(|tilt| tilt.to_radians().clamp(-steepest, steepest));
+            contents.carving.floor = Some(Floor { height, tilt });
         }
         "open" => {
             let (name, to) = rest.split_once(' ')?;

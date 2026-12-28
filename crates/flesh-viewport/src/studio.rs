@@ -8,8 +8,8 @@ use std::{
 use flesh_creature::pieces::{FanShape, Ready};
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Move, Pose,
-    Quat, Scar, ScarRelief, Side, Stance, Strand, Sway, Vec2, Vec3, mirrored,
+    Armature, Bone, Brush, Clay, CrossSection, Field, Floor, Follow, Hinge, Joint, JointId, Move,
+    Pose, Quat, Scar, ScarRelief, Side, Stance, Strand, Sway, Vec2, Vec3, mirrored,
 };
 
 use crate::{
@@ -59,6 +59,7 @@ mod solid;
 mod solid_gizmo;
 mod solids;
 mod stage;
+mod standing;
 mod straps;
 mod strings;
 mod surveys;
@@ -138,6 +139,8 @@ enum Change {
     Masks(Vec<MaskLabel>, Vec<Vec<Scar>>),
     /// A slider was made, with all that was done for it.
     Slider(Box<Whole>),
+    /// The floor was moved.
+    Floor(Option<Floor>),
     /// The file was changed by hand and read again.
     Reread(Box<Reread>),
 }
@@ -326,6 +329,7 @@ pub struct Studio {
     /// Loose plates in the middle of a swing.
     sway: Sway,
     loose: jiggle::LooseSkin,
+    standing: standing::Standing,
     string_grab: Option<StringGrab>,
     strap_grab: Option<StrapGrab>,
     fan_grab: Option<FanGrab>,
@@ -483,6 +487,7 @@ impl Studio {
             draws_ribs: false,
             sway: Sway::default(),
             loose: jiggle::LooseSkin::default(),
+            standing: Default::default(),
             string_grab: None,
             strap_grab: None,
             fan_grab: None,
@@ -577,6 +582,7 @@ impl Studio {
         studio.opened = studio.strokes.len();
         studio.masks.labels = carving.masks.clone();
         studio.mirror = carving.mirror;
+        studio.standing.set = carving.floor;
         studio.document = Some(document);
         studio.flexes = false;
         Some(studio)
@@ -643,6 +649,7 @@ impl Studio {
     /// Writes the creature, its scars and its pose to its files. This and
     /// [`save_as`](Self::save_as) are all that ever does.
     pub fn save(&mut self) -> Result<(), SaveError> {
+        self.settle_floor();
         let carving = self.carving();
         if let Some(document) = &mut self.document {
             document.save_carving(&carving)?;
@@ -677,6 +684,7 @@ impl Studio {
         Carving {
             mirror: self.mirror,
             moves: self.moves.to_vec(),
+            floor: self.standing.set,
             masks: self.masks.labels.clone(),
             strokes: self.strokes.clone(),
             ..Carving::posed(Stance::of(&self.armature, pose))
@@ -2076,6 +2084,7 @@ impl Studio {
                 self.swap_labels(labels),
                 std::mem::replace(&mut self.strokes, strokes),
             ),
+            Change::Floor(floor) => Change::Floor(std::mem::replace(&mut self.standing.set, floor)),
             Change::Slider(whole) => Change::Slider(Box::new(self.swap_whole(*whole))),
             Change::Reread(other) => Change::Reread(Box::new(self.swap_file(*other))),
         };

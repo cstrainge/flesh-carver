@@ -11,7 +11,7 @@ use std::{
 };
 
 use flesh_creature::Document;
-use flesh_kernel::{Follow, Vec3, twin_name};
+use flesh_kernel::{Floor, Follow, Vec3, twin_name};
 
 use super::*;
 
@@ -101,6 +101,7 @@ enum Edit {
     MakeSlider,
     MoveSlider,
     Mirror,
+    MoveFloor,
     /// The file was written and read again.
     Reread,
     Undo,
@@ -152,6 +153,7 @@ const ALL: [Edit; 46] = [
     Edit::DeleteStroke,
     Edit::Scar,
     Edit::Mirror,
+    Edit::MoveFloor,
     Edit::Undo,
     Edit::Redo,
 ];
@@ -809,6 +811,15 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                     studio.rename_mask(mask, ["mist", "Glow", "a b"][dice.below(3)]);
                 }
                 _ => studio.pick_mask(mask),
+            }
+        }
+        Edit::MoveFloor => {
+            let tilt = [dice.between(-0.5, 0.5), dice.between(-0.5, 0.5)];
+            let height = dice.between(-1.0, 1.0);
+            studio.set_floor(Floor { height, tilt });
+            studio.release_floor();
+            if dice.below(3) == 0 {
+                studio.floor_to_feet();
             }
         }
         Edit::MakeSlider => {
