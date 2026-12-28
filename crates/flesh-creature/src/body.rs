@@ -1315,6 +1315,9 @@ fn form(properties: &Properties<'_>) -> Result<Form, &'static str> {
             Some(Value::Color(color)) => shown(*color),
             Some(_) => return Err("color"),
         },
+        bulge: number("bulge", plain.bulge, part)?,
+        ridges: number("ridges", plain.ridges, part)?,
+        rings: number("rings", plain.rings, Form::RINGS)?,
         shine: number("shine", plain.shine, part)?,
     })
 }
