@@ -1486,6 +1486,12 @@ mod tests {
         drag(studio, &camera, a, b)
     }
 
+    /// Which of the dials has this label.
+    fn dial(studio: &Studio, label: &str) -> usize {
+        let dials = studio.strap_dials();
+        dials.iter().position(|dial| dial.label == label).unwrap()
+    }
+
     fn assert_even(studio: &Studio) {
         for strap in studio.armature.straps() {
             let twin = studio.other(&strap.name).unwrap();
@@ -1534,10 +1540,10 @@ mod tests {
         let turned = studio.armature.straps().to_vec();
 
         // More of them share the same room.
-        let dials = studio.strap_dials();
-        assert_eq!((&*dials[6].label, dials[6].value), ("Muscles", 4.0));
+        let many = dial(&studio, "Muscles");
+        assert_eq!(studio.strap_dials()[many].value, 4.0);
         for count in [5.0, 8.0, 6.0] {
-            studio.set_strap_dial(6, count);
+            studio.set_strap_dial(many, count);
         }
         studio.finish_strap_dial();
         assert_eq!(studio.armature.straps().len(), 12);
@@ -1545,10 +1551,11 @@ mod tests {
         assert!(size(&studio.armature.straps()[0]) < size(&turned[0]));
         assert_even(&studio);
         // Wider where they start.
-        let wide = studio.strap_dials()[7].value;
-        studio.set_strap_dial(7, 1.5 * wide);
+        let start = dial(&studio, "Start");
+        let wide = studio.strap_dials()[start].value;
+        studio.set_strap_dial(start, 1.5 * wide);
         studio.finish_strap_dial();
-        let now = studio.strap_dials()[7].value;
+        let now = studio.strap_dials()[start].value;
         assert!((now / wide - 1.5).abs() < 0.1, "{now} {wide}");
 
         studio.save().unwrap();
@@ -1573,11 +1580,11 @@ mod tests {
         // Both sides are in it, so none are doubled.
         assert_eq!(studio.armature.straps().len(), 4);
         assert_eq!(studio.muscles().len(), 4);
-        studio.set_strap_dial(6, 2.0);
+        studio.set_strap_dial(dial(&studio, "Muscles"), 2.0);
         studio.finish_strap_dial();
         assert_eq!(studio.armature.straps().len(), 2);
         assert_even(&studio);
-        studio.set_strap_dial(4, 4.0);
+        studio.set_strap_dial(dial(&studio, "Blocks"), 4.0);
         studio.finish_strap_dial();
         for strap in studio.armature.straps() {
             assert_eq!(studio.flesh.strap(&strap.name).count(), 4);
@@ -1586,7 +1593,7 @@ mod tests {
         studio.save().unwrap();
         assert_eq!(reopen(&path).armature.straps(), studio.armature.straps());
         // Whole again.
-        studio.set_strap_dial(4, 1.0);
+        studio.set_strap_dial(dial(&studio, "Blocks"), 1.0);
         studio.finish_strap_dial();
         studio.save().unwrap();
         assert_eq!(reopen(&path).armature.straps()[0].blocks, 1);
@@ -1708,11 +1715,7 @@ mod tests {
         assert_eq!(studio.armature.straps().len(), 2);
         assert_eq!(studio.knots().iter().filter(|knot| knot.is_end).count(), 2);
         for count in [4, 1, 3, 1] {
-            let dials = studio.strap_dials();
-            let index = dials
-                .iter()
-                .position(|dial| dial.label == "Muscles")
-                .unwrap();
+            let index = dial(&studio, "Muscles");
             for value in [6.0, count as f32] {
                 studio.set_strap_dial(index, value);
             }
