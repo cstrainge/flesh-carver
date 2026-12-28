@@ -365,6 +365,8 @@ pub enum Action {
     Brush(f32),
     Sculpt(Brushes),
     AddMask,
+    /// Takes the mask in hand that says which clay is solid.
+    PickSolid,
     PickMask(usize),
     RenameMask(usize, String),
     ExportMask(bool),

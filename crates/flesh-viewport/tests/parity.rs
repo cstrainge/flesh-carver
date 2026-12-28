@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Eye, Field, Form, Head, HeadMap,
-    Hook, Joint, Mask, Miter, Mouth, Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped, Strap,
-    TaperedCapsule, Vec2, Vec3, Web,
+    Hook, Joint, Mask, Miter, Mouth, Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped, Stiff,
+    Strap, TaperedCapsule, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
     Change, ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap,
@@ -522,6 +522,34 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
     Arc::new(clay)
 }
 
+/// The same body in another pose with clay, some patches of which keep their shape.
+fn solid_clay(rest: &Field, posed: &Field) -> Field {
+    let clay = sculpted(rest);
+    let mut dabs = Vec::new();
+    for i in 0..60 {
+        let from = Vec3::new(
+            -0.3 + 0.06 * (i % 10) as f32,
+            0.25 - 0.06 * (i / 10) as f32,
+            1.0,
+        );
+        if let Some(p) = rest.raycast(from, -Vec3::Z) {
+            let mut dab = Scar::painting("solid".into(), 0.028, 1.0);
+            dab.extend(clay.bind(p));
+            dab.extend(clay.bind(p + Vec3::X * 0.004));
+            dabs.push(vec![dab]);
+        }
+    }
+    let mask = Mask::over(&clay, None, &"solid".into(), &dabs).unwrap();
+    let stiff = Stiff::new(&mask, clay.high()).unwrap();
+    assert!(stiff.patches().len() > 5, "{}", stiff.patches().len());
+    let mut field = posed.clone();
+    field.set_stiff(Some(Arc::new(stiff)));
+    field.set_clay(Some(clay));
+    let coat = field.coat().unwrap();
+    assert!(coat.stiff().is_some() && coat.stiff_near().iter().any(|near| near.len() > 1));
+    field
+}
+
 /// Paint is looked up in the same place on both sides: on the skin and on plates, next to
 /// clay, at rest and bent.
 #[test]
@@ -559,7 +587,8 @@ fn the_shader_finds_the_same_paint() {
     let mut pose = Pose::default();
     pose.bend(armature.find("elbow").unwrap(), Quat::from_rotation_z(0.7));
     let bent = armature.compile_posed(&pose).unwrap();
-    for field in [&flesh, &bent] {
+    let stiff = solid_clay(&rest, &bent);
+    for field in [&flesh, &bent, &stiff] {
         let posed = mask.on(field);
         let mut points = Vec::new();
         for i in 0..160 * 160 {
@@ -732,6 +761,7 @@ fn shader_and_kernel_agree() {
         (hard, smooth()),
         (both, smooth()),
         (carved_shut, smooth()),
+        (solid_clay(&arm, &folded), smooth()),
         (plated.clone(), smooth()),
         (plated, gouged),
         (arm.clone(), smooth()),

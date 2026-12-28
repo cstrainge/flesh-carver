@@ -1213,6 +1213,7 @@ impl App {
             }
             Action::MaskBrush(brush) => self.studio.set_mask_brush(brush),
             Action::AddMask => self.studio.add_mask(),
+            Action::PickSolid => self.studio.pick_solid(),
             Action::PickMask(mask) => self.studio.pick_mask(mask),
             Action::RenameMask(mask, name) if self.drag.is_some() => {
                 self.renamed = Some((mask, name));

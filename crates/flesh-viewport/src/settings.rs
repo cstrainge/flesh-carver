@@ -5,6 +5,7 @@
 //! there is.
 
 use egui::Ui;
+use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, Pupil};
 use flesh_viewport::{Brushes, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio, Tool};
 
@@ -478,6 +479,8 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     });
     let keys = format!("{}+wheel, or [ and ]", command());
     list.push(Setting::Slide(size.logarithmic().more(keys)));
+    let picked = desk.picked_mask.and_then(|picked| desk.masks.get(picked));
+    let is_solid = picked.is_some_and(MaskLabel::is_solid);
     let strength = Slide::new("Strength", brush.strength, [0.05, 1.0], move |strength| {
         Action::MaskBrush(MaskBrush { strength, ..brush })
     });
@@ -485,7 +488,14 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         "How much one stroke leaves. Go over it again for more. {}+Shift+wheel",
         command()
     );
-    list.push(Setting::Slide(strength.more(more)));
+    if is_solid {
+        list.push(hint(
+            "Each patch you paint moves as one piece. The gaps between them bend. Alt makes it \
+             soft again.",
+        ));
+    } else {
+        list.push(Setting::Slide(strength.more(more)));
+    }
     let Some(picked) = desk.picked_mask else {
         return;
     };

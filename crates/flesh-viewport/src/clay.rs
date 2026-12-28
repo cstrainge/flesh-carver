@@ -1,10 +1,18 @@
 use std::sync::Arc;
 
-use flesh_kernel::{CHILDREN, Clay, Coat, Field, Mask, PAGE, TaperedCapsule, Vec3, quantized};
+use flesh_kernel::{
+    CHILDREN, Clay, Coat, Field, Mask, PAGE, Stiff, TaperedCapsule, Vec3, quantized,
+};
 use half::f16;
 
 /// Words of the head, of a bone, of a cell and of a page. The same as in `field.wgsl`.
-const HEAD: usize = 21;
+const HEAD: usize = 22;
+/// Where the head of the first clay says where the mask that shows is, and its color, and
+/// where the solid clay is.
+const SHOWN: usize = 17;
+const STIFF: usize = 21;
+/// Words of a patch of solid clay.
+const PATCH: usize = 20;
 const BONE: usize = 32;
 const CELL: usize = 67;
 const PAGE_WORDS: usize = PAGE.div_ceil(2);
@@ -12,7 +20,8 @@ const PAGE_WORDS: usize = PAGE.div_ceil(2);
 /// The sculpted clay on the graphics card. All of it is in one buffer, since there are
 /// only so many that a shader can have. The clay on the skin comes first, then a list of
 /// where the clay of each plate starts, or 0 for none, and then the clay of the plates.
-/// The mask that shows comes last, laid out in the same way.
+/// The mask that shows comes after that, laid out in the same way, and last what
+/// [`Patches`] tells.
 /// Each clay has
 ///
 /// - a head that says where the rest is, see `CLAY_STATE` and on in `field.wgsl`,
@@ -30,6 +39,19 @@ pub struct ClayBuffer {
     plates: usize,
     /// The one on the skin first.
     layers: Vec<Layer>,
+    patches: Patches,
+}
+
+/// Where the solid clay is in the buffer. First come the grids of all patches, then for each
+/// bone where its list of patches starts and how long it is, then the patches, and then those
+/// lists.
+#[derive(Default)]
+struct Patches {
+    at: usize,
+    /// How many words there is room for in the grids and in the rest.
+    room: [usize; 2],
+    /// Whose grids are in it.
+    known: Option<Arc<Stiff>>,
 }
 
 /// One clay in the buffer.
@@ -98,6 +120,7 @@ impl ClayBuffer {
             buffer: buffer(device, HEAD),
             plates: 0,
             layers: Vec::new(),
+            patches: Patches::default(),
         }
     }
 
@@ -129,8 +152,14 @@ impl ClayBuffer {
             loads.extend(worn.plates().map(|clay| Some(shell(clay))));
             names.resize(loads.len(), Some(mask.name().clone()));
         }
+        let coat = flesh.coat().or(worn.as_ref().and_then(|worn| worn.skin()));
+        let held = coat.filter(|coat| coat.stiff().is_some());
+        let need = held.map_or([0; 2], patch_need);
+        let fits = need.iter().zip(self.patches.room);
+        let has_room = fits.into_iter().all(|(need, room)| *need <= room);
         let plate = |load: &Option<Load>| load.as_ref().and_then(|load| load.clay.plate().cloned());
-        let is_same = self.layers.len() == loads.len()
+        let is_same = has_room
+            && self.layers.len() == loads.len()
             && self.plates >= flesh.plates().len()
             && self
                 .layers
@@ -145,7 +174,7 @@ impl ClayBuffer {
                         .all(|(need, room)| *need <= room);
                     layer.plate == plate(load) && layer.mask == *mask && fits
                 });
-        if !is_same && !self.make_room(device, &loads, &names, flesh.plates().len()) {
+        if !is_same && !self.make_room(device, &loads, &names, flesh.plates().len(), need) {
             return;
         }
 
@@ -184,7 +213,11 @@ impl ClayBuffer {
         }
         let color = mask.map_or(Vec3::ZERO, |(_, color)| color);
         let [r, g, b] = color.to_array().map(f32::to_bits);
-        write(HEAD - 4, &[shown, r, g, b]);
+        write(SHOWN, &[shown, r, g, b]);
+        write(
+            STIFF,
+            &[held.map_or(0, |coat| self.patches.fill(coat, &write))],
+        );
     }
 
     /// Lays everything out anew. Returns false if the graphics card cannot hold it.
@@ -194,6 +227,7 @@ impl ClayBuffer {
         loads: &[Option<Load>],
         names: &[Option<Arc<str>>],
         plates: usize,
+        patches: [usize; 2],
     ) -> bool {
         let most = device.limits().max_storage_buffer_binding_size as usize / 4;
         // Some to spare, or every dab would need a new one.
@@ -215,10 +249,18 @@ impl ClayBuffer {
                 layer
             });
             let layers = layers.collect();
+            let room = patches.map(|need| need * spare / 2);
+            let start = at;
+            at += room[0] + room[1];
             if at <= most {
                 self.buffer = buffer(device, at);
                 self.plates = plates;
                 self.layers = layers;
+                self.patches = Patches {
+                    at: start,
+                    room,
+                    known: None,
+                };
                 return true;
             }
         }
@@ -233,8 +275,7 @@ fn coated(coat: &Coat) -> Load<'_> {
     let mut head = [0; HEAD];
     head[0] = if coat.is_still() { 1 } else { 2 };
     head[1] = coat.bones().len() as u32;
-    let stretch = if coat.is_still() { 1.0 } else { 1.3 };
-    head[11] = f32::to_bits(stretch);
+    head[11] = f32::to_bits(coat.stretch());
     Load {
         clay: coat.clay(),
         // They start after the head, and there is nothing before that.
@@ -322,6 +363,68 @@ impl Layer {
         self.made = clay.made();
         self.clock = clay.clock();
         self.pages = clay.pages().len();
+    }
+}
+
+/// How many words the grids of all patches take, and the rest.
+fn patch_need(coat: &Coat) -> [usize; 2] {
+    let Some((stiff, _)) = coat.stiff() else {
+        return [0; 2];
+    };
+    let grids = stiff.patches().iter();
+    let grids = grids.map(|patch| patch.grid.len().div_ceil(4)).sum();
+    let lists = coat.stiff_near().iter().map(Vec::len).sum::<usize>();
+    let count = stiff.patches().len();
+    [grids, 2 * coat.stiff_near().len() + PATCH * count + lists]
+}
+
+impl Patches {
+    /// Copies what has changed, and returns where the lists of the bones start.
+    fn fill(&mut self, coat: &Coat, write: &impl Fn(usize, &[u32])) -> u32 {
+        let Some((stiff, held)) = coat.stiff() else {
+            return 0;
+        };
+        let is_known = self
+            .known
+            .as_ref()
+            .is_some_and(|known| Arc::ptr_eq(known, stiff));
+        let mut grids = Vec::new();
+        let mut patches = Vec::new();
+        let mut at_grid = self.at;
+        for (patch, now) in stiff.patches().iter().zip(held) {
+            let [x, y, z] = patch.size.map(|n| n as u32);
+            let floats = [
+                now.center.extend(patch.radius).to_array(),
+                patch.center.extend(patch.step).to_array(),
+                now.turn.to_array(),
+                patch.low.extend(0.0).to_array(),
+            ];
+            patches.extend(floats.as_flattened().iter().map(|x| x.to_bits()));
+            patches.extend([x, y, z, at_grid as u32]);
+            at_grid += patch.grid.len().div_ceil(4);
+            if !is_known {
+                grids.extend(patch.grid.chunks(4).map(|four| {
+                    let bytes = four.iter().enumerate();
+                    bytes.fold(0, |word, (i, byte)| word | u32::from(*byte) << (8 * i))
+                }));
+            }
+        }
+        if !is_known {
+            write(self.at, &grids);
+            self.known = Some(stiff.clone());
+        }
+        let start = self.at + self.room[0];
+        let near = coat.stiff_near();
+        let mut at_list = start + 2 * near.len() + patches.len();
+        let mut words = Vec::new();
+        for list in near {
+            words.extend([at_list as u32, list.len() as u32]);
+            at_list += list.len();
+        }
+        words.extend(patches);
+        words.extend(near.iter().flatten());
+        write(start, &words);
+        start as u32
     }
 }
 

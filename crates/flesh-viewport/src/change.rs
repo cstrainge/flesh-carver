@@ -1,7 +1,7 @@
 //! Finds out what a pull at the creature changed, so that the rest of its
 //! [`SpaceMap`](crate::SpaceMap) can stay as it is.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use flesh_kernel::{Clay, Coat, Field, TaperedCapsule, Vec3};
 
@@ -257,7 +257,11 @@ impl Worn {
         let is_same = a.is_still() == b.is_still()
             && a.bones().len() == b.bones().len()
             && old.made() == new.made()
-            && old.reach() == new.reach();
+            && old.reach() == new.reach()
+            && match (a.stiff(), b.stiff()) {
+                (Some((a, _)), Some((b, _))) => Arc::ptr_eq(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            };
         if !is_same {
             return None;
         }
@@ -282,6 +286,16 @@ impl Worn {
                     for bone in [&a.now, &b.now] {
                         let (center, radius) = around(bone);
                         change.sphere(center, radius);
+                    }
+                }
+            }
+        }
+        // Solid clay goes along with bones that are further away too.
+        if let (Some((stiff, before)), Some((_, after))) = (a.stiff(), b.stiff()) {
+            for (i, patch) in stiff.patches().iter().enumerate() {
+                if before[i] != after[i] {
+                    for now in [before[i], after[i]] {
+                        change.sphere(now.center, patch.radius + reach);
                     }
                 }
             }

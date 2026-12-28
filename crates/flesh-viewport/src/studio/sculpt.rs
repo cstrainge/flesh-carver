@@ -580,6 +580,7 @@ impl Studio {
             self.follow_plates();
             self.follow_mask();
         }
+        self.follow_solid();
         self.flesh.set_clay(Some(self.clay.clone()));
         self.flesh.set_shells(&self.shells);
     }
@@ -693,6 +694,9 @@ impl Studio {
         self.shape_clay(None, &None, &None, |clay, strokes| {
             clay.follow(&rest, strokes)
         });
+        // It may be on another body now.
+        self.follow_solid();
+        self.flesh.set_clay(Some(self.clay.clone()));
     }
 
     /// Where the clay of this creature is kept, if it has a file.

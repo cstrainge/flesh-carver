@@ -92,6 +92,14 @@ pub struct MaskLabel {
 }
 
 impl MaskLabel {
+    /// The name of the mask that says which clay keeps its shape when the creature moves.
+    pub const SOLID: &str = "solid";
+
+    /// Whether it is that one.
+    pub fn is_solid(&self) -> bool {
+        *self.name == *Self::SOLID
+    }
+
     /// What a mask can be called that is as close as possible to `text`. It goes in the
     /// names of files. `None` if nothing is left of it.
     pub fn name_from(text: &str) -> Option<String> {

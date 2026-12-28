@@ -6,7 +6,7 @@ use std::{
 use glam::Vec3;
 
 use crate::{
-    Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate, Shaped,
+    Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate, Shaped, Stiff,
     TaperedCapsule, WebPanel,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL, melt, seam},
@@ -266,6 +266,8 @@ pub struct Field {
     eyes: Vec<PosedEye>,
     plates: Vec<PosedPlate>,
     coat: Option<Coat>,
+    /// Which of the clay on the skin keeps its shape.
+    stiff: Option<Arc<Stiff>>,
     /// The clay on each of the plates.
     shells: Vec<Option<Arc<Clay>>>,
     /// Whether to show that as it was before the stroke in hand.
@@ -309,6 +311,7 @@ impl Field {
             eyes: Vec::new(),
             plates: Vec::new(),
             coat: None,
+            stiff: None,
             shells: Vec::new(),
             is_looking_back: false,
             joint_detail: None,
@@ -554,6 +557,16 @@ impl Field {
         }
     }
 
+    /// Says which clay keeps its shape when the creature moves. It goes for clay that is put
+    /// on after this.
+    pub fn set_stiff(&mut self, stiff: Option<Arc<Stiff>>) {
+        self.stiff = stiff;
+    }
+
+    pub fn stiff(&self) -> Option<&Arc<Stiff>> {
+        self.stiff.as_ref()
+    }
+
     pub fn coat(&self) -> Option<&Coat> {
         self.coat.as_ref()
     }
@@ -673,7 +686,7 @@ impl Field {
         let clay = self.coat.as_ref();
         let clay = clay.map_or(0.0, |coat| match coat.is_still() {
             true => coat.clay().slope(),
-            false => 1.3 * coat.clay().slope(),
+            false => coat.stretch() * coat.clay().slope(),
         });
         self.steepness = Steepness {
             parts: slopes,

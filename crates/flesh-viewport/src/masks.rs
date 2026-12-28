@@ -1,6 +1,7 @@
 //! The list of masks in the panel on the right.
 
 use egui::{Color32, Id, Sense, Ui, vec2};
+use flesh_creature::MaskLabel;
 use flesh_viewport::MASK_COLORS;
 
 use crate::ui::{Action, Desk};
@@ -14,7 +15,12 @@ pub fn list(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 let (dot, _) = ui.allocate_exact_size(vec2(12.0, 28.0), Sense::hover());
                 let color = Color32::from_rgb(r, g, b);
                 ui.painter().circle_filled(dot.center(), 6.0, color);
-                if desk.picked_mask == Some(i) {
+                if mask.is_solid() {
+                    let is_picked = desk.picked_mask == Some(i);
+                    if ui.selectable_label(is_picked, "Solid clay").clicked() {
+                        actions.push(Action::PickMask(i));
+                    }
+                } else if desk.picked_mask == Some(i) {
                     name(ui, i, &mask.name, actions);
                 } else if ui.selectable_label(false, &*mask.name).clicked() {
                     actions.push(Action::PickMask(i));
@@ -25,6 +31,12 @@ pub fn list(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         if ui.button("+ New mask").on_hover_text(more).clicked() {
             ui.data_mut(|data| data.insert_temp(Id::unique(TO_NAME), true));
             actions.push(Action::AddMask);
+        }
+        let more = "Paint which clay keeps its shape when the creature moves.";
+        if !desk.masks.iter().any(MaskLabel::is_solid)
+            && ui.button("+ Solid clay").on_hover_text(more).clicked()
+        {
+            actions.push(Action::PickSolid);
         }
     });
 }

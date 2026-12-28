@@ -446,7 +446,7 @@ fn off_curve(index: u32, q: vec3f, near: u32, t: f32) -> f32 {
     var piece = near;
     var along = t;
     var least = 1e6;
-    // Each step goes to where the tube is closest, counting how fast it gets thinner. If
+    // Only the last step counts. Each goes to where the tube is closest, counting how fast it gets thinner. If
     // that is not where every step ends up, the light shows a ring at each point.
     for (var step = 0u; step < 5u; step++) {
         let a = corners[first + piece];
@@ -462,14 +462,17 @@ fn off_curve(index: u32, q: vec3f, near: u32, t: f32) -> f32 {
         let plain = off_rod(index, away, spot.w);
         // It fades out, or the skin around the root would show the grooves too.
         let near = 1.0 - clamp(plain / (0.3 * spot.w), 0.0, 1.0);
-        least = min(least, plain + spot.w * plates[index].ridge * wave * wave * near);
+        least = plain + spot.w * plates[index].ridge * wave * wave * near;
         let way = (b - a) * (6.0 * u * s) + start * (s * (1.0 - 3.0 * u))
             + end * (u * (3.0 * u - 2.0));
         let squash = vec3f(plates[index].narrow, 1.0,
             select(1.0, plates[index].hollow, away.z < 0.0));
         let whole = away * squash;
         let pace = way.xyz * squash;
-        let more = (dot(whole, pace) + length(whole) * way.w) / max(dot(pace, pace), 1e-12);
+        let bend = (b - a) * (6.0 - 12.0 * u) + start * (6.0 * u - 4.0) + end * (6.0 * u - 2.0);
+        // Outside of a tight bend a longer step would end up far past the place.
+        let slow = max(-dot(whole, bend.xyz * squash), 0.0);
+        let more = (dot(whole, pace) + length(whole) * way.w) / max(dot(pace, pace) + slow, 1e-12);
         along = u + more;
         if along > 1.0 && piece + 1u < last {
             piece++;
@@ -507,7 +510,9 @@ fn rod_distance(index: u32, q: vec3f) -> f32 {
     if plates[index].is_rod == 1u {
         return least;
     }
-    return off_curve(index, q, piece, along);
+    // The nearest place of a wide one is not always where its distance is least. Far away the
+    // straight pieces tell that well enough.
+    return min(off_curve(index, q, piece, along), least + 0.1 * plates[index].thickness);
 }
 
 // Distance to the hard surface of a plate, without the skin. `q` is in its frame.
@@ -655,7 +660,10 @@ const CLAY_TABLES = 16u;
 // color.
 const CLAY_MASK = 17u;
 const CLAY_PAINT = 18u;
-const CLAY_HEAD = 21u;
+// Where the lists of the solid clay near each bone start, or 0 if nothing is solid.
+const CLAY_STIFF = 21u;
+const CLAY_HEAD = 22u;
+const PATCH_WORDS = 20u;
 // The words of one bone, of one cell and of one page.
 const BONE_WORDS = 32u;
 const CELL_WORDS = 67u;
@@ -835,6 +843,60 @@ fn clay_finest(q: vec3f) -> f32 {
     return clay_page(page, (at - brick) * 8.0).x;
 }
 
+fn stiff_node(word: u32, at: vec3u) -> f32 {
+    let i = at.x + clay_data[word + 16u] * (at.y + clay_data[word + 17u] * at.z);
+    let four = clay_data[clay_data[word + 19u] + i / 4u];
+    return f32((four >> (8u * (i % 4u))) & 255u) / 255.0;
+}
+
+// How solid the clay of a patch is at a place on the mold. The same as in stiff.rs.
+fn stiff_share(word: u32, q: vec3f) -> f32 {
+    let size = vec3u(clay_data[word + 16u], clay_data[word + 17u], clay_data[word + 18u]);
+    let at = (q - clay_vector(word + 12u).xyz) / clay_number(word + 7u);
+    if any(at < vec3f(0.0)) || any(at >= vec3f(size - 1u)) {
+        return 0.0;
+    }
+    let low = vec3u(at);
+    let t = fract(at);
+    var sheets = vec2f(0.0);
+    for (var z = 0u; z < 2u; z++) {
+        let a = mix(stiff_node(word, low + vec3u(0u, 0u, z)), stiff_node(word, low + vec3u(1u, 0u, z)), t.x);
+        let b = mix(stiff_node(word, low + vec3u(0u, 1u, z)), stiff_node(word, low + vec3u(1u, 1u, z)), t.x);
+        sheets[z] = mix(a, b, t.y);
+    }
+    return mix(sheets.x, sheets.y, t.z);
+}
+
+// Solid clay only goes along as a whole. `q` is where `p` was on the mold if its clay is soft,
+// on the skin of this bone.
+fn clay_held(p: vec3f, q: vec3f, bone: u32) -> vec3f {
+    let lists = clay_data[CLAY_STIFF];
+    if lists == 0u {
+        return q;
+    }
+    let first = clay_data[lists + 2u * bone];
+    let count = clay_data[lists + 2u * bone + 1u];
+    let patches = lists + 2u * clay_data[clay_at + CLAY_BONES];
+    var off = vec3f(0.0);
+    var total = 0.0;
+    for (var i = 0u; i < count; i++) {
+        let word = patches + PATCH_WORDS * clay_data[first + i];
+        let now = clay_vector(word);
+        let off_center = p - now.xyz;
+        if dot(off_center, off_center) >= now.w * now.w {
+            continue;
+        }
+        // Turned back.
+        let turn = clay_vector(word + 8u);
+        let twice = 2.0 * cross(-turn.xyz, off_center);
+        let there = clay_vector(word + 4u).xyz + off_center + turn.w * twice + cross(-turn.xyz, twice);
+        let share = stiff_share(word, there);
+        off += (there - q) * share;
+        total += share;
+    }
+    return q + off / max(total, 1.0);
+}
+
 // Where a point near the skin was on the mold, and 1, or 0 if the mold does not have that
 // part of the body.
 fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
@@ -884,6 +946,7 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
             break;
         }
     }
+    q = clay_held(p, q, (owner - clay_at - CLAY_HEAD) / BONE_WORDS);
     // The flesh may be fuller here than it was there.
     for (var step = 0; step < 2; step++) {
         let at = clay_bricks(q);

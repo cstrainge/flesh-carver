@@ -45,6 +45,7 @@ mod rows;
 mod sculpt;
 mod select;
 mod sliders;
+mod solid;
 mod solids;
 mod straps;
 mod strings;
@@ -77,6 +78,7 @@ use select::SelectGrab;
 pub use select::{CornerDot, Gizmo, Grip};
 pub use sliders::OwnSlider;
 use sliders::{Mark, Whole};
+use solid::Solid;
 use straps::StrapGrab;
 pub use straps::{Knot, Strung};
 use strings::StringGrab;
@@ -241,6 +243,7 @@ pub struct Studio {
     shells: Vec<Arc<Clay>>,
     brushes: Brushes,
     masks: Masks,
+    solid: Solid,
     sculpting: Option<Sculpting>,
     /// The stroke that was picked to be changed.
     picked_stroke: Option<PickedStroke>,
@@ -378,6 +381,7 @@ impl Studio {
             shells: Vec::new(),
             brushes: Brushes::default(),
             masks: Masks::default(),
+            solid: Solid::default(),
             sculpting: None,
             picked_stroke: None,
             courses: RefCell::default(),
@@ -524,6 +528,7 @@ impl Studio {
     /// The creature at rest with all that was sculpted on it.
     pub fn resting_flesh(&self) -> Field {
         let mut flesh = self.armature.compile().expect("the armature is valid");
+        flesh.set_stiff(self.stiff());
         flesh.set_clay(Some(self.clay.clone()));
         flesh.set_shells(&self.shells);
         flesh
