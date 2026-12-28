@@ -22,6 +22,7 @@ mod ui;
 mod window;
 const USAGE: &str = "\
 Usage: flesh-carver [CREATURE.flesh] [options]
+       flesh-carver COMMAND ...
 
 Opens a window with everything in it: start a creature, open one, and pick a tool
 from the bar on the left. Naming a file skips the first question. One that does not
@@ -155,10 +156,13 @@ impl Options {
 }
 
 fn main() -> ExitCode {
+    if let Some(ended) = flesh_cli::run(std::env::args().skip(1)) {
+        return ended;
+    }
     let options = match Options::parse(std::env::args().skip(1)) {
         Ok(Some(options)) => options,
         Ok(None) => {
-            println!("{USAGE}");
+            println!("{USAGE}\n\n{}", flesh_cli::USAGE);
             return ExitCode::SUCCESS;
         }
         Err(problem) => {
@@ -210,7 +214,10 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
                 creature.studio.strokes(),
                 creature.studio.masks(),
                 path,
-                options.in_layers,
+                &export::Settings {
+                    in_layers: options.in_layers,
+                    ..Default::default()
+                },
             )?
         );
         return Ok(());
