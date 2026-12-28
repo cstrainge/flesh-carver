@@ -3713,8 +3713,8 @@ impl App {
             self.searches = true;
             return self.redraw();
         }
-        if self.choices.is_some() {
-            if key == Key::Escape && self.has_begun {
+        if self.choices.is_some() && key == Key::Escape {
+            if self.has_begun {
                 self.act(Action::GoBack);
             }
             return self.redraw();
@@ -3903,6 +3903,18 @@ pub mod tests {
         drag(&mut app, Point::new(150.0, 150.0), Point::new(350.0, 150.0));
         assert_ne!(app.camera.yaw, yaw);
         assert!(!app.studio.is_unsaved());
+    }
+
+    #[test]
+    fn the_start_screen_only_takes_keys_for_files() {
+        let mut app = table();
+        app.act(Action::Choose);
+        let tool = app.tool;
+        app.key(Key::Character("s".into()));
+        assert_eq!(app.tool, tool);
+        assert!(app.choices.is_some());
+        command(&mut app, "n");
+        assert!(app.choices.is_none());
     }
 
     #[test]
