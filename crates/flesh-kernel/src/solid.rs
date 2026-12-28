@@ -66,7 +66,7 @@ impl Form {
     /// What a tip is colored with until an artist picks something else.
     pub const DARK: Vec3 = Vec3::new(0.2, 0.149, 0.11);
     /// How narrow and how wide it can be.
-    pub const WIDTHS: [f32; 2] = [0.05, 8.0];
+    pub const WIDTHS: [f32; 2] = [0.05, 14.0];
     /// The fewest and the most rings.
     pub const RINGS: [f32; 2] = [1.0, 60.0];
 
@@ -91,7 +91,7 @@ impl Form {
         } else if !(fewest..=most).contains(&self.rings) {
             Some("rings must be within 1 to 60")
         } else if !(narrowest..=widest).contains(&self.width) {
-            Some("width must be within 0.05 to 8")
+            Some("width must be within 0.05 to 14")
         } else if !(self.hook.is_finite() && self.color.is_finite() && self.tip_color.is_finite()) {
             Some("hook, color and tip_color must be finite")
         } else {
@@ -100,8 +100,12 @@ impl Form {
     }
 }
 
-/// How many pieces a solid limb is drawn with.
+/// The fewest pieces a solid limb is drawn with.
 const PIECES: usize = 8;
+/// How many more it gets for each bone beyond the first few, so that a limb with many
+/// joints keeps the outline they give it.
+const PIECES_PER_BONE: usize = 4;
+const FEW_BONES: usize = 4;
 /// How thin the sharpest tip is, compared with its joint.
 const POINT: f32 = 0.04;
 /// How far the longest hook bends the middle out, compared with the length.
@@ -220,8 +224,9 @@ impl Run {
         let wide = self.section.reach(Vec3::X) * form.width;
         let turn = (self.stops[0].turn * frame).normalize();
         let origin = carry(start, joints[root]);
-        let points = (0..=PIECES).map(|i| {
-            let s = whole * i as f32 / PIECES as f32;
+        let pieces = PIECES + PIECES_PER_BONE * end.saturating_sub(FEW_BONES);
+        let points = (0..=pieces).map(|i| {
+            let s = whole * i as f32 / pieces as f32;
             let t = ((s - joints[root]) / long).max(0.0);
             let p = spot(s) + bend * (t * (1.0 - t) * (2.0 + 3.4 * t));
             (turn.inverse() * (carry(p, s) - origin), radius(s) * deep)
