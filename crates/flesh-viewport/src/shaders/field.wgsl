@@ -56,6 +56,8 @@ struct Segment {
     is_secondary: u32,
     // How much softness is left where there is no crook.
     seam: f32,
+    // How far its flesh is wrung about it at each end.
+    wring: vec2f,
 }
 
 struct ScarChunk {
@@ -242,6 +244,21 @@ fn miter_section(index: u32, q: vec3f) -> f32 {
     return t;
 }
 
+// A direction turned about y.
+fn spun(n: vec3f, angle: f32) -> vec3f {
+    let turn = vec2f(cos(angle), sin(angle));
+    return vec3f(n.x * turn.x + n.z * turn.y, n.y, n.z * turn.x - n.x * turn.y);
+}
+
+// A direction seen from the flesh of a segment at `t`, as `TaperedCapsule::unwrung` has it.
+fn unwrung(index: u32, t: f32, n: vec3f) -> vec3f {
+    let wring = segments[index].wring;
+    if all(wring == vec2f(0.0)) {
+        return n;
+    }
+    return spun(n, -mix(wring.x, wring.y, t));
+}
+
 // Distance to the ball of flesh that the segment starts from.
 fn start_ball(index: u32, p: vec3f) -> f32 {
     let s = &segments[index];
@@ -249,6 +266,7 @@ fn start_ball(index: u32, p: vec3f) -> f32 {
     if is_mitred(index) {
         q = in_section(index, 0.0, q);
     }
+    q = unwrung(index, 0.0, q);
     let away = length(q);
     let n = select(vec3f(0.0, 0.0, 1.0), q / max(away, 1e-20), away > 0.0);
     return away - (*s).radii.x * section_reach((*s).section0, n)
@@ -327,7 +345,8 @@ fn segment_within(index: u32, p: vec3f, span: vec2f) -> f32 {
         from_bone = in_section(index, t, q - vec3f(middle.x, t, middle.y) * (*s).length);
     }
     let away = length(from_bone);
-    let n = select(vec3f(0.0, 0.0, 1.0), from_bone / max(away, 1e-20), away > 0.0);
+    let ahead = select(vec3f(0.0, 0.0, 1.0), from_bone / max(away, 1e-20), away > 0.0);
+    let n = unwrung(index, t, ahead);
     let section = mix((*s).section0, (*s).section1, t * t * (3.0 - 2.0 * t));
     let curve = t * (1.0 - t) * ((*s).bend.x * (1.0 - t) - (*s).bend.y * t);
     let hump = 4.0 * t * (1.0 - t);
@@ -704,7 +723,7 @@ const CLAY_MASK = 17u;
 const CLAY_PAINT = 18u;
 const CLAY_HEAD = 21u;
 // The words of one bone, of one cell and of one page.
-const BONE_WORDS = 32u;
+const BONE_WORDS = 34u;
 const CELL_WORDS = 67u;
 const PAGE_WORDS = 365u;
 // The same as in clay.rs of the kernel.
@@ -736,6 +755,8 @@ struct ClayBone {
     side: vec4f,
     axis: vec4f,
     front: vec4f,
+    // How far its flesh is wrung about it at each end.
+    wring: vec2f,
 }
 
 // `word` is where it starts. The bone as it is now comes first, and then as it was.
@@ -745,7 +766,15 @@ fn clay_bone(word: u32) -> ClayBone {
         clay_vector(word + 4u),
         clay_vector(word + 8u),
         clay_vector(word + 12u),
+        vec2f(0.0),
     );
+}
+
+// The same for how it is now. Only that can be wrung.
+fn clay_bone_now(word: u32) -> ClayBone {
+    var bone = clay_bone(word);
+    bone.wring = vec2f(clay_number(word + 32u), clay_number(word + 33u));
+    return bone;
 }
 
 fn clay_radius(bone: ClayBone, t: f32) -> f32 {
@@ -765,9 +794,14 @@ fn clay_carry(before: ClayBone, after: ClayBone, p: vec3f) -> vec3f {
     let y = dot(offset, before.axis.xyz);
     let t = clamp(y / max(before.axis.w, 1e-9), 0.0, 1.0);
     let scale = clay_radius(after, t) / max(clay_radius(before, t), 1e-6);
+    var around = vec3f(dot(offset, before.side.xyz), 0.0, dot(offset, before.front.xyz));
+    let wrung = mix(after.wring.x, after.wring.y, t) - mix(before.wring.x, before.wring.y, t);
+    if wrung != 0.0 {
+        around = spun(around, wrung);
+    }
     return after.start.xyz
-        + after.side.xyz * (dot(offset, before.side.xyz) * scale)
-        + after.front.xyz * (dot(offset, before.front.xyz) * scale)
+        + after.side.xyz * (around.x * scale)
+        + after.front.xyz * (around.z * scale)
         + after.axis.xyz * (t * after.axis.w + (y - t * before.axis.w) * scale);
 }
 
@@ -906,22 +940,25 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     if owner == 0u || (clay_data[owner + 31u] >> 31u) != 0u {
         return vec4f(0.0);
     }
-    var q = clay_carry(clay_bone(owner), clay_bone(owner + 16u), p);
+    var q = clay_carry(clay_bone_now(owner), clay_bone(owner + 16u), p);
     let first = clay_at + clay_data[owner + 31u];
     let count = clay_data[owner + 15u];
     for (var step = 0; step < CLAY_TRIES; step++) {
         var back = vec4f(0.0);
         for (var i = 0u; i < count; i++) {
             let word = clay_at + CLAY_HEAD + clay_data[first + i] * BONE_WORDS;
-            let now = clay_bone(word);
+            let now = clay_bone_now(word);
             let mold = clay_bone(word + 16u);
             let from_axis = clay_away(mold, q);
             let away = from_axis.y / max(clay_radius(mold, from_axis.x), 1e-6);
             let weight = exp(-CLAY_PULL * away * away) + 1e-12;
             let off = p - clay_carry(mold, now, q);
-            let turned = mold.side.xyz * dot(off, now.side.xyz)
-                + mold.axis.xyz * dot(off, now.axis.xyz)
-                + mold.front.xyz * dot(off, now.front.xyz);
+            var seen = vec3f(dot(off, now.side.xyz), dot(off, now.axis.xyz), dot(off, now.front.xyz));
+            let wrung = mix(now.wring.x, now.wring.y, from_axis.x);
+            if wrung != 0.0 {
+                seen = spun(seen, -wrung);
+            }
+            let turned = mold.side.xyz * seen.x + mold.axis.xyz * seen.y + mold.front.xyz * seen.z;
             back += vec4f(turned, 1.0) * weight;
         }
         let back_step = back.xyz / back.w;
