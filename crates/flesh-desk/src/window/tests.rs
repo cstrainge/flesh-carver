@@ -491,3 +491,32 @@ fn a_setting_that_was_searched_for_is_shown(cx: &mut TestAppContext) {
     let tab = shell.read_with(cx, |shell, _| shell.side.tab());
     assert_eq!(tab, About::Creature);
 }
+
+#[gpui::test]
+fn a_menu_works_with_the_mouse_and_with_the_keys(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    act(&shell, Action::New(Clay::Torso), cx);
+    let is_open = |cx: &mut VisualTestContext| shell.read_with(cx, |it, _| it.menu.is_some());
+    let press = |x: f32, y: f32, cx: &mut VisualTestContext| {
+        cx.simulate_click(point(px(x), px(y)), gpui::Modifiers::default());
+    };
+    let before = tool(&shell, cx);
+    // File, and then somewhere on the creature, which only closes it.
+    press(25.0, 22.0, cx);
+    assert!(is_open(cx));
+    press(640.0, 400.0, cx);
+    assert!(!is_open(cx));
+    assert_eq!(tool(&shell, cx), before);
+    // Two to the right is Tools, and the second one there is Cut.
+    press(25.0, 22.0, cx);
+    cx.simulate_keystrokes("right right");
+    cx.simulate_keystrokes("down enter");
+    assert!(!is_open(cx));
+    assert_eq!(tool(&shell, cx).tab(), flesh_viewport::Tab::Select);
+    assert_ne!(tool(&shell, cx), Tool::Select);
+    // A shortcut works as ever, and puts the menu away.
+    press(25.0, 22.0, cx);
+    cx.simulate_keystrokes("2");
+    assert!(!is_open(cx));
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+}
