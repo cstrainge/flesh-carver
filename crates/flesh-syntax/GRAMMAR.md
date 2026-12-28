@@ -293,6 +293,9 @@ blade is a mix of these, and each goes for the whole limb except `solid`.
 7. `ridges` is how deep the grooves around it are, from 0 to 1, and `rings` how many there are
    along it, up to 60. Without `ridges` there are none.
 8. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+9. `fade` is how much of `tip_color` there is at its end, from 0 to 1. `mottle` is how uneven
+   the color is, from 0 for flat to 1 for dark and light blotches. Without them it is one flat
+   color.
 
 ## Pieces
 

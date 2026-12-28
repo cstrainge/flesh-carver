@@ -215,7 +215,7 @@ pub fn spindle(ui: &Ui, desk: &Desk<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use glam::Vec3;
+    use flesh_kernel::Vec3;
 
     use super::*;
 

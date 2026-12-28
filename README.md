@@ -12,7 +12,7 @@ field, and no vertices exist until export.
 ## Run it
 
 ```sh
-cargo run --release -p flesh-viewport
+cargo run --release -p flesh-carver
 ```
 
 On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
@@ -330,7 +330,7 @@ take a copy, so that saving does not change the original:
 
 ```sh
 cp crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh stalker.flesh
-cargo run --release -p flesh-viewport -- stalker.flesh
+cargo run --release -p flesh-carver -- stalker.flesh
 ```
 
 Only splines and bones are drawn so far, so the stalker is a spine. The top
@@ -342,14 +342,14 @@ off yet.
 To render an image without a window:
 
 ```sh
-cargo run --release -p flesh-viewport -- --shot arm.png --yaw 200
+cargo run --release -p flesh-carver -- --shot arm.png --yaw 200
 ```
 
 To time how fast it draws, poses and sculpts on your computer, for a creature of your own or
 for the sample arm:
 
 ```sh
-cargo run --release -p flesh-viewport -- creature.flesh --bench
+cargo run --release -p flesh-carver -- creature.flesh --bench
 ```
 
 Two of its rows hang hair on the creature, to see what that costs. There is no tool for hair
@@ -365,11 +365,12 @@ On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
 **Export** writes the creature at rest as an `.fbx`: quads that loop around every limb, the
 skeleton with its weights, and two lighter versions for when it is far away. All versions
-share their loops. The lighter ones are hidden when you open the file in Blender. An `.obj`
+share their loops. Faces, hands and other fine shape get smaller quads than the rest, up to a
+hundred thousand or so on a whole person, which takes a few minutes. The lighter ones are hidden when you open the file in Blender. An `.obj`
 has the quads alone. Without the window:
 
 ```sh
-cargo run --release -p flesh-viewport -- creature.flesh --export creature.fbx
+cargo run --release -p flesh-carver -- creature.flesh --export creature.fbx
 ```
 
 Plates that came through the skin, eyeballs and teeth are pieces of their own. The thin
@@ -434,9 +435,11 @@ Unreal yet.
   into an armature, and saves changes made by hand back to the file. It also reads and
   writes scars and poses; `src/carving.rs` describes the `.carve` format.
 - `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
-- `flesh-viewport`: the wgpu window, its tools and its sphere-tracing shader. New tools
-  start in `src/tools.rs`. `src/shaders/map.wgsl` explains the map that keeps rays from
-  looking at every part.
+- `flesh-viewport`: what the app does, without its window: the tools, the commands and their
+  shortcuts, and the sphere-tracing shader. New tools start in `src/tools.rs`, and
+  `src/commands.rs` lists all that the search finds. `src/shaders/map.wgsl` explains the map
+  that keeps rays from looking at every part.
+- `flesh-carver`: the program itself, with its window and its panels.
 
 ## License
 
