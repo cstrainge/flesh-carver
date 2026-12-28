@@ -612,7 +612,19 @@ impl Armature {
     }
 
     /// Where the bone to a joint starts at rest: at its parent, or on the bone that
-    /// it sprouts from.
+    /// it sprouts from. The root has none, so that is where the root is.
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn start_of(&self, joint: JointId) -> Vec3 {
+        match joint.0 {
+            0 => self.joint(0).1.position,
+            index => self.anchor(index),
+        }
+    }
+
+    /// The same for the place in the list of a joint that is not the root.
     pub(crate) fn anchor(&self, index: usize) -> Vec3 {
         let limb = &self.limbs[index - 1];
         let parent = self.joint(limb.parent).1.position;

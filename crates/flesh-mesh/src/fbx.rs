@@ -539,7 +539,7 @@ impl<W: Write + Seek> Scene<W> {
     }
 
     /// Bends one joint after the other and adds its shapes, to show how they go together.
-    /// In the end all eyes blink.
+    /// Then all eyes blink, and in the end the limbs that can wring do.
     fn clip(&mut self, model: &Model, joints: &[i64]) -> Result<(), Error> {
         let end = SECOND * clip_length(model) as i64;
         let name = "Bend every joint";
@@ -597,7 +597,19 @@ impl<W: Write + Seek> Scene<W> {
             });
             let blink = model.blink.iter();
             let blink = blink.map(|(lid, turn)| (model.bends.len(), *lid, *turn, Vec3::ZERO));
-            let moves = bends.chain(blink).filter(|(_, other, ..)| *other == joint);
+            let first = model.bends.len() + usize::from(!model.blink.is_empty());
+            let twists = model.twists.iter().zip(first..).flat_map(|(twist, which)| {
+                let along = twist.along.iter().copied();
+                let all = std::iter::once((twist.joint, 1.0)).chain(along);
+                all.map(move |(other, share)| {
+                    let turn = Quat::IDENTITY.slerp(twist.turn, share);
+                    (which, other, turn, Vec3::ZERO)
+                })
+            });
+            let moves = bends
+                .chain(blink)
+                .chain(twists)
+                .filter(|(_, other, ..)| *other == joint);
             for (which, _, turn, shift) in moves {
                 for key in 0..=KEYS {
                     let bent = Quat::IDENTITY.slerp(turn, strength(key)) * here.turn;
@@ -755,7 +767,7 @@ fn faces_of(model: &Model, piece: usize) -> impl Iterator<Item = (&str, &[Moves]
 
 /// How many moves the clip shows, one each second.
 fn clip_length(model: &Model) -> usize {
-    model.bends.len() + usize::from(!model.blink.is_empty())
+    model.bends.len() + usize::from(!model.blink.is_empty()) + model.twists.len()
 }
 
 /// The joints that turn in the clip.
@@ -764,7 +776,13 @@ fn bending_joints(model: &Model) -> std::collections::BTreeSet<usize> {
         .bends
         .iter()
         .flat_map(|bend| bend.joints.iter().copied());
-    bends.chain(model.blink.iter().map(|lid| lid.0)).collect()
+    let twists = model.twists.iter();
+    let twists = twists.flat_map(|twist| {
+        let along = twist.along.iter().map(|(joint, _)| *joint);
+        std::iter::once(twist.joint).chain(along)
+    });
+    let blink = model.blink.iter().map(|lid| lid.0);
+    bends.chain(blink).chain(twists).collect()
 }
 
 /// Where a joint is, in units of the file.

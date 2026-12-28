@@ -72,7 +72,7 @@ pub use bends::{Bend, Moves};
 pub use cage::{Density, Mesh, MeshError, mesh};
 pub use expressions::Face;
 pub use fbx::write_fbx;
-pub use model::{Joint, Kind, Model, Piece, Role, Shape, Size};
+pub use model::{Joint, Kind, Model, Piece, Role, Shape, Size, Twist};
 pub use obj::write_obj;
 pub use solid::{Print, Solid};
 pub use surface::Surface;
