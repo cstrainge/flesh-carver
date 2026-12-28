@@ -6,10 +6,12 @@
 //! [`all`]. Two commands must not have the same keys, which a test checks.
 
 use flesh_creature::Clay;
+use flesh_kernel::CAPTURED;
 
 use crate::{
     Face, Kind, Tool,
     desk::{Action, Desk, Saved, command},
+    expressions,
     hand::{Key, Modifiers},
     settings::{self, Press, Setting},
     shelf,
@@ -173,6 +175,7 @@ pub fn all(desk: &Desk<'_>) -> Vec<Command> {
     list.extend(views(desk));
     // Before the settings of all tools, because it is what the artist has in hand.
     list.extend(joints_and_masks(desk));
+    list.extend(expressions(desk));
     for group in settings::groups(desk) {
         add(&mut list, &group.title, &[], group.settings);
     }
@@ -477,6 +480,22 @@ fn joints_and_masks(desk: &Desk<'_>) -> Vec<Command> {
 }
 
 /// Adds what the panel on the right shows. `first` is what has to happen before.
+/// The expressions that face capture knows and the creature does not have yet.
+fn expressions(desk: &Desk<'_>) -> Vec<Command> {
+    if !desk.can_express || desk.shaped.is_some() {
+        return Vec::new();
+    }
+    let known = CAPTURED.iter().map(|(name, _, what)| (*name, *what));
+    let is_free = |name: &str| !desk.expressions.iter().any(|(own, _)| **own == *name);
+    let new = known.filter(|(name, _)| is_free(name)).map(|(name, what)| {
+        let label = format!("New expression: {}", expressions::label(name));
+        let more = format!("{what}. Then drag the face to show how");
+        let act = Action::NewExpression(name.to_owned());
+        Command::new(label, more, act).words("face blend shape morph capture")
+    });
+    new.collect()
+}
+
 fn add(list: &mut Vec<Command>, title: &str, first: &[Action], settings: Vec<Setting>) {
     let with = |mut command: Command| {
         command.label = format!("{title}: {}", command.label);

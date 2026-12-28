@@ -1,7 +1,7 @@
 //! Sliders that reshape a creature, and how the artist makes them.
 
 use flesh_creature::{Document, Library, Mismatch, Shape, Unit};
-use flesh_kernel::{Side, Vec3};
+use flesh_kernel::{Scar, Side, Vec3};
 use std::fs;
 use std::path::PathBuf;
 
@@ -222,14 +222,17 @@ fn reshaping_makes_a_slider() {
     let start = shape(&arm);
     let text = arm.text();
     assert!(arm.start_shaping(None));
-    assert_eq!(arm.finish_shaping("Nothing", ""), Err(Mismatch::Same));
+    assert_eq!(
+        arm.finish_shaping("Nothing", "", false),
+        Err(Mismatch::Same)
+    );
     let to = point(&arm, "arm.2").0 + Vec3::new(0.2, -0.3, 0.1);
     assert!(arm.drag("arm.2", to, true));
     arm.release();
     assert!(arm.set_radius("hand.1", 0.05));
     arm.release();
     let reached = shape(&arm);
-    let made = arm.finish_shaping("Long \"claw\" hand", "").unwrap();
+    let made = arm.finish_shaping("Long \"claw\" hand", "", false).unwrap();
     assert_eq!(made.name, "long__claw__hand");
     assert_eq!(made.left_out, Vec::<String>::new());
     assert_same(&reached, &shape(&arm), 3e-4);
@@ -244,7 +247,7 @@ fn reshaping_makes_a_slider() {
     assert!(arm.set_radius("hand.1", 0.09));
     arm.release();
     let bigger = shape(&arm);
-    let made = arm.finish_shaping("Meaty", "").unwrap();
+    let made = arm.finish_shaping("Meaty", "", false).unwrap();
     assert_same(&bigger, &shape(&arm), 3e-4);
     let label = |arm: &Document| arm.slider_settings().pop().unwrap().label;
     assert_eq!(label(&arm), "Meaty");
@@ -273,13 +276,13 @@ fn a_slider_cannot_add_parts_and_says_so() {
     assert!(arm.start_shaping(None));
     assert!(arm.delete("hand.1"));
     arm.release();
-    let gone = arm.finish_shaping("x", "");
+    let gone = arm.finish_shaping("x", "", false);
     assert_eq!(gone, Err(Mismatch::Gone("hand".to_owned())));
     assert!(arm.is_shaping());
     arm.undo();
     assert!(arm.split("arm.1", 0.5).is_some());
     arm.release();
-    let joints = arm.finish_shaping("x", "");
+    let joints = arm.finish_shaping("x", "", false);
     assert_eq!(joints, Err(Mismatch::Joints("arm".to_owned())));
 }
 
@@ -290,7 +293,7 @@ fn fat_can_go_into_a_slider() {
     assert!(arm.start_shaping(None));
     assert!(arm.set_fat(0.8));
     arm.release();
-    let made = arm.finish_shaping("Fatter", "").unwrap();
+    let made = arm.finish_shaping("Fatter", "", false).unwrap();
     let fat = |arm: &Document| arm.build().armature.unwrap().fat();
     assert!((fat(&arm) - 0.8).abs() < 1e-4);
     arm.set_slider(&made.name, 0.5);
@@ -339,6 +342,48 @@ fn sliders_survive_new_joints_and_go_to_the_other_side() {
     assert!(arm.delete("hand_right.1"));
     arm.release();
     assert!(!arm.text().contains("hand_right"), "{}", arm.text());
+}
+
+#[test]
+fn a_slider_can_be_nothing_but_strokes() {
+    let mut arm = arm("strokes");
+    let before = arm.text();
+    assert!(arm.start_shaping(None));
+    let made = arm.finish_shaping("Scabs", "Skin", true).unwrap();
+    assert_eq!(made.name, "scabs");
+    assert!(arm.is_own_slider("scabs"));
+    let mut strokes = vec![
+        vec![Scar::new(0.01).on_slider(Some("scabs".into()))],
+        vec![Scar::new(0.01)],
+    ];
+    let doses = |arm: &mut Document, strokes: &mut Vec<Vec<Scar>>| {
+        arm.dose_strokes(strokes, |_| true);
+        [strokes[0][0].dose(), strokes[1][0].dose()]
+    };
+    assert_eq!(doses(&mut arm, &mut strokes), [1.0, 1.0]);
+    assert!(arm.set_slider("scabs", 0.25));
+    assert_eq!(doses(&mut arm, &mut strokes), [0.25, 1.0]);
+    // While it is being changed, all of it shows.
+    assert!(arm.start_shaping(Some("scabs")));
+    assert_eq!(doses(&mut arm, &mut strokes), [1.0, 1.0]);
+    arm.cancel_shaping();
+    assert!(arm.delete_slider("scabs"));
+    arm.release();
+    assert_eq!(arm.text(), before);
+}
+
+#[test]
+fn one_number_stretches_all_of_a_limb() {
+    let text = ARM.replace("arm.stretch *= [1, 1.4, 1.2]", "arm.stretch *= 2");
+    assert_ne!(text, ARM);
+    let mut arm = open("stretch", &[("arm.flesh", &text)]);
+    let [before, after] = [0.0, 1.0].map(|at| {
+        assert!(arm.set_slider("long", at));
+        ["arm.0", "arm.1", "arm.2"].map(|joint| point(&arm, joint).0)
+    });
+    for (a, b) in before.windows(2).zip(after.windows(2)) {
+        assert!((b[1].distance(b[0]) - 2.0 * a[1].distance(a[0])).abs() < 1e-5);
+    }
 }
 
 #[test]

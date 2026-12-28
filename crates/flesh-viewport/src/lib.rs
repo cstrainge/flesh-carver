@@ -14,6 +14,7 @@ mod deed;
 mod demo;
 pub mod desk;
 pub mod export;
+pub mod expressions;
 pub use flesh_mesh::{Print, Size};
 mod fat;
 mod ground;

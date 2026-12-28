@@ -11,7 +11,7 @@ use crate::{
     app::Tunes,
     colors::Color,
     desk::{Action, Desk, command},
-    size, sliders,
+    expressions, size, sliders,
 };
 
 /// Settings that belong together, under a title.
@@ -67,6 +67,10 @@ pub enum Own {
     Masks,
     /// The name of a slider and the title that it goes under.
     SliderForm,
+    /// A list to pick the next expression from.
+    NewExpression,
+    /// The name of the one that is being made.
+    ExpressionName,
 }
 
 pub struct Slide {
@@ -204,11 +208,13 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         title: title.to_owned(),
         settings,
     };
-    // A slider that is being made comes first, because everything else goes into it.
+    // A slider or an expression that is being made comes first, because everything else goes into it.
     let shaping = sliders::shaping(desk).into_iter();
     shaping
+        .chain(expressions::shaping(desk))
         .chain(of_tools.into_iter().map(titled))
         .chain(sliders::groups(desk))
+        .chain(expressions::group(desk))
         .chain(size::group(desk))
         .chain(bones.into_iter().map(titled))
         .filter(|group| !group.settings.is_empty())
@@ -275,6 +281,8 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 )));
             }
         }
+        // It has settings of its own while an expression is being made.
+        Tool::Pose if desk.shaped.is_some() => {}
         Tool::Pose => {
             let relax = Press::new("Relax", "Let everything go back to rest", Action::Relax);
             list.push(Setting::Buttons(vec![
