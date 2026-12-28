@@ -1,0 +1,303 @@
+//! What [`Own`] stands for, as settings like all others, for windows that have no drawing of
+//! their own for it.
+
+use flesh_creature::MaskLabel;
+use flesh_kernel::CAPTURED;
+
+use crate::{
+    Kind, MASK_COLORS, Room, TurnGrip,
+    colors::{Color, NOD, SWAY, TWIST},
+    desk::{Action, Desk},
+    expressions,
+    settings::{Group, Own, Press, Setting, Slide},
+};
+
+/// All that can be set right now, with as little of [`Own`] left in it as there can be.
+pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
+    let mut groups = crate::settings::groups(desk);
+    for group in &mut groups {
+        let settings = std::mem::take(&mut group.settings).into_iter();
+        group.settings = settings
+            .flat_map(|setting| match setting {
+                Setting::Own(own) => plain(own, desk),
+                other => vec![other],
+            })
+            .collect();
+    }
+    groups
+}
+
+fn plain(own: Own, desk: &Desk<'_>) -> Vec<Setting> {
+    match own {
+        Own::Limits => limits(desk),
+        Own::Lock => vec![Setting::Switch {
+            label: "Locked",
+            more: "Both sides of it move as one piece. To move one joint alone, hold Ctrl or Cmd \
+                   as you drag it."
+                .to_owned(),
+            is_on: desk.turning == Some(Kind::Locked),
+            act: |locks| Action::Turning(if locks { Kind::Locked } else { Kind::Free }),
+        }],
+        Own::GroupLock => vec![Setting::Switch {
+            label: "Locked together",
+            more: "Makes one solid piece of these joints, like a hip or a shoulder. The limbs \
+                   that start there still swing."
+                .to_owned(),
+            is_on: desk.is_group_locked == Some(true),
+            act: Action::LockGroup,
+        }],
+        Own::Masks => masks(desk),
+        Own::ExpressionName => desk.shaped.iter().map(expression_name).collect(),
+        // Nothing happens until both are typed, or before one is picked.
+        Own::SliderForm | Own::NewExpression => vec![Setting::Own(own)],
+    }
+}
+
+fn limits(desk: &Desk<'_>) -> Vec<Setting> {
+    let done = Press::new(
+        "Done",
+        "Back to posing (Esc). The limits stay on.",
+        Action::SetLimits(false),
+    );
+    let done = Setting::Buttons(vec![done]);
+    let Some(turning) = desk.turning else {
+        let hint = "Click a joint on the creature.".to_owned();
+        return vec![Setting::Hint(hint), done];
+    };
+    // First, so that it is in sight in a low window too.
+    let mut list = vec![done];
+    let mut way = |at: usize, label, color, act: fn(bool) -> Action, rooms: &[(Room, &str)]| {
+        list.push(Setting::Heading(label, color));
+        let is_locked = desk.locked_ways[at];
+        list.push(Setting::Switch {
+            label: "Lock",
+            more: "It cannot go this way at all".to_owned(),
+            is_on: is_locked,
+            act,
+        });
+        if !is_locked {
+            let slides = rooms
+                .iter()
+                .filter_map(|(room, label)| far(desk, *room, label));
+            list.extend(slides.map(Setting::Slide));
+        }
+        !is_locked
+    };
+    let nods = way(
+        0,
+        "Forward and back",
+        NOD,
+        |locks| Action::LockWay(TurnGrip::Nod, locks),
+        &[(Room::Back, "Back"), (Room::Forward, "Forward")],
+    );
+    way(
+        1,
+        "Side to side",
+        SWAY,
+        |locks| Action::LockWay(TurnGrip::Sway, locks),
+        &[(Room::Aside, "To the side"), (Room::Around, "All around")],
+    );
+    let twists = way(
+        2,
+        "Twist",
+        TWIST,
+        |locks| Action::LockWay(TurnGrip::Twist, locks),
+        &[(Room::Twist, "Either way")],
+    );
+    if let Some(is_on) = desk.bend_follows.filter(|_| twists) {
+        list.push(Setting::Switch {
+            label: "The bend turns with it",
+            more: "On, a hand that is turned over still bends toward its palm, like a wrist. \
+                   Off, the limb only turns about itself, like an elbow."
+                .to_owned(),
+            is_on,
+            act: Action::BendFollows,
+        });
+    }
+    if let Some(wring) = desk.wring.filter(|_| twists) {
+        let slide = Slide::new("Up the limb", wring, [0.0, 1.0], Action::Wring);
+        list.push(Setting::Slide(slide.more(
+            "How much of the twist runs back up the limb before it, the way a whole forearm \
+             turns with the hand. At 0% it all happens right at the joint.",
+        )));
+    }
+    if nods && turning != Kind::Cone {
+        list.push(Setting::Hint(
+            "The blue dot shows which way is forward.".to_owned(),
+        ));
+    }
+    if let Some(glide) = far(desk, Room::Glide, "Glide") {
+        list.push(Setting::Slide(glide.more(
+            "How far the whole limb slides over the body it grows from, like a shoulder blade \
+             over the ribs. Pull its first joint to slide it.",
+        )));
+    }
+    let kinds = [
+        (
+            Kind::Hinge,
+            "Hinge",
+            "Bends one way, like an elbow or a knee",
+        ),
+        (
+            Kind::Cone,
+            "Ball",
+            "Swings all around, like a hip or a shoulder",
+        ),
+        (Kind::Free, "No limits", "Turns any way, as far as it likes"),
+    ];
+    list.push(Setting::Choice {
+        label: "Start from",
+        options: kinds
+            .map(|(kind, label, more)| {
+                Press::new(label, more, Action::Turning(kind)).picked(turning == kind)
+            })
+            .into(),
+    });
+    if desk.can_share_turning {
+        let more = "Gives every joint of this limb the same limits. Good for spines, necks and \
+                    tails.";
+        let share = Press::new("Copy to whole limb", more, Action::ShareTurning);
+        list.push(Setting::Buttons(vec![share]));
+    }
+    list
+}
+
+/// How far the joint goes one way, if it can.
+fn far(desk: &Desk<'_>, room: Room, label: &str) -> Option<Slide> {
+    let (_, [now, most]) = desk.rooms.iter().find(|(other, _)| *other == room)?;
+    if room == Room::Glide {
+        let slide = Slide::new(label, *now, [0.0, *most], move |to| Action::Room(room, to));
+        return Some(slide);
+    }
+    let slide = Slide::new(
+        label,
+        now.to_degrees(),
+        [0.0, most.to_degrees()],
+        move |to| Action::Room(room, to.to_radians()),
+    );
+    Some(slide.degrees())
+}
+
+/// The masks to choose from, each with its color on the creature.
+fn masks(desk: &Desk<'_>) -> Vec<Setting> {
+    let mut list = Vec::new();
+    let masks = desk.masks.iter().enumerate().map(|(i, mask)| {
+        let label = if mask.is_solid() {
+            "Solid clay"
+        } else {
+            &mask.name
+        };
+        let press = Press::new(label, "Paint this one", Action::PickMask(i));
+        Press {
+            color: Some(Color {
+                rgb: MASK_COLORS[i % MASK_COLORS.len()],
+                strength: 1.0,
+            }),
+            ..press.picked(desk.picked_mask == Some(i))
+        }
+    });
+    let masks: Vec<_> = masks.collect();
+    if !masks.is_empty() {
+        list.push(Setting::Choice {
+            label: "Paint on",
+            options: masks,
+        });
+    }
+    let named = desk
+        .picked_mask
+        .and_then(|at| Some((at, desk.masks.get(at)?)));
+    if let Some((at, mask)) = named.filter(|(_, mask)| !mask.is_solid()) {
+        list.push(Setting::Text {
+            label: "Name",
+            more: "It is also the name of the texture".to_owned(),
+            value: mask.name.to_string(),
+            act: Box::new(move |name| Action::RenameMask(at, name)),
+        });
+    }
+    let more = "Make another mask. Each one becomes a texture of its own.";
+    let mut buttons = vec![Press::new("+ New mask", more, Action::AddMask)];
+    if !desk.masks.iter().any(MaskLabel::is_solid) {
+        let more = "Paint which clay keeps its shape when the creature moves";
+        buttons.push(Press::new("+ Solid clay", more, Action::PickSolid));
+    }
+    list.push(Setting::Buttons(buttons));
+    list
+}
+
+fn expression_name(old: &std::sync::Arc<str>) -> Setting {
+    let own = old.to_string();
+    Setting::Text {
+        label: "Name",
+        more: "Exports use this name, and face capture looks for its own names".to_owned(),
+        value: own.clone(),
+        act: Box::new(move |new| Action::RenameExpression(own.clone(), new)),
+    }
+}
+
+/// The expressions that face capture knows and that the creature does not have yet.
+pub fn known_expressions(desk: &Desk<'_>) -> Vec<Press> {
+    let is_free = |name: &str| !desk.expressions.iter().any(|(own, _)| **own == *name);
+    let free = CAPTURED.iter().filter(|(name, ..)| is_free(name));
+    free.map(|(name, _, what)| {
+        let act = Action::NewExpression((*name).to_owned());
+        Press::new(expressions::label(name), *what, act)
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::{self, App},
+        shelf::Creature,
+    };
+
+    fn arm() -> App {
+        let creature = Creature::demo();
+        let camera = app::first_view(&creature.studio, false);
+        let mut app = app::start_in(None, creature, camera, true);
+        app.act(Action::Demo);
+        app
+    }
+
+    /// Two that share a title and a name could not be told apart by who drags one.
+    #[test]
+    fn no_two_sliders_in_a_group_have_the_same_name() {
+        let mut app = arm();
+        app.act(Action::SetLimits(true));
+        for kind in [Kind::Free, Kind::Hinge, Kind::Cone] {
+            app.act(Action::Turning(kind));
+            for group in groups(&app.desk()) {
+                let mut names: Vec<_> = group
+                    .settings
+                    .iter()
+                    .filter_map(|setting| match setting {
+                        Setting::Slide(slide) => Some(slide.label.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let count = names.len();
+                names.sort();
+                names.dedup();
+                assert_eq!(names.len(), count, "{names:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_mask_can_be_named() {
+        let mut app = arm();
+        app.act(Action::Pick(crate::Tool::Mask));
+        app.act(Action::AddMask);
+        let rename = groups(&app.desk())
+            .into_iter()
+            .flat_map(|group| group.settings)
+            .find_map(|setting| match setting {
+                Setting::Text { act, .. } => Some(act("Rust".to_owned())),
+                _ => None,
+            });
+        app.act(rename.expect("it has a name"));
+        assert!(app.desk().masks.iter().any(|mask| &*mask.name == "Rust"));
+    }
+}
