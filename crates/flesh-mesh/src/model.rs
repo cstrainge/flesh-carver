@@ -160,9 +160,32 @@ impl Model {
     /// [Secondary](Armature::is_secondary) joints are not in the skeleton. Their flesh is a
     /// part of the skin like any other, and follows the nearest joint further in that is.
     pub fn new(name: &str, armature: &Armature, flesh: &Field) -> Result<Self, MeshError> {
+        Self::variant(name, armature, None, flesh)
+    }
+
+    /// The same for a creature that is `original` with its sliders moved. All variants of one
+    /// have the same joints, turned the same way at rest, and shapes with the same names, so
+    /// that animations for one fit them all.
+    pub fn variant(
+        name: &str,
+        armature: &Armature,
+        original: Option<&Armature>,
+        flesh: &Field,
+    ) -> Result<Self, MeshError> {
         let secondary = &secondary(armature);
-        let skeleton = Skeleton::new(armature, flesh, secondary);
-        Self::build(name, [armature; 2], flesh, skeleton, secondary, Layer::All)
+        let original = original.and_then(|original| Original::new(original, armature));
+        let skeleton = Skeleton::new(armature, flesh, secondary).like(original.as_ref());
+        let covers = [armature; 2];
+        let original = original.as_ref();
+        Self::build(
+            name,
+            covers,
+            original,
+            flesh,
+            skeleton,
+            secondary,
+            Layer::All,
+        )
     }
 
     /// `cover` is what the skin is made of, which is the armature itself or the same with
@@ -170,6 +193,7 @@ impl Model {
     pub(crate) fn build(
         name: &str,
         [armature, cover]: [&Armature; 2],
+        original: Option<&Original>,
         flesh: &Field,
         skeleton: Skeleton,
         secondary: &[JointId],
@@ -286,8 +310,10 @@ impl Model {
             ids: &skeleton.places,
             whole: &whole,
             secondary,
+            original,
             // Layers that go together have the same clip, also where one of them is still.
-            is_whole: layer == Layer::All,
+            // So do variants.
+            is_whole: layer == Layer::All && original.is_none(),
         };
         let bends = bends(&of, &pieces);
         Ok(Self {
@@ -539,7 +565,44 @@ pub(crate) struct Skeleton {
     pub(crate) eyes: Vec<EyeJoints>,
 }
 
+/// What the variants of a creature come from.
+pub(crate) struct Original<'a> {
+    pub(crate) armature: &'a Armature,
+    pub(crate) joints: Vec<Joint>,
+}
+
+impl<'a> Original<'a> {
+    /// `None` if the variant has other joints, as if someone built on it.
+    pub(crate) fn new(armature: &'a Armature, variant: &Armature) -> Option<Self> {
+        let joints = |armature: &Armature| {
+            let joints = armature.joints(&flesh_kernel::Pose::default()).into_iter();
+            let joints = joints.map(|(id, _)| {
+                let name = armature.name(id).to_owned();
+                (id, name, armature.parent_of(id), armature.is_belly(id))
+            });
+            joints.collect::<Vec<_>>()
+        };
+        if joints(armature) != joints(variant) {
+            return None;
+        }
+        let field = armature.compile().ok()?;
+        let joints = Skeleton::new(armature, &field, &secondary(variant)).joints;
+        Some(Self { armature, joints })
+    }
+}
+
 impl Skeleton {
+    /// With its joints turned as in the original at rest, wherever they are.
+    pub(crate) fn like(mut self, original: Option<&Original>) -> Self {
+        for joint in &mut self.joints {
+            let theirs = original.into_iter().flat_map(|original| &original.joints);
+            if let Some(theirs) = theirs.into_iter().find(|other| other.name == joint.name) {
+                joint.turn = theirs.turn;
+            }
+        }
+        self
+    }
+
     /// The same skeleton for another field of the same creature.
     pub(crate) fn wearing(self, armature: &Armature, field: &Field) -> Self {
         let movers = field.parts().iter();

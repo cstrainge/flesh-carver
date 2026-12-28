@@ -7,7 +7,7 @@ use rayon::prelude::*;
 
 use crate::{
     Bend, Face, Kind, MeshError, Model, Moves, Shape,
-    model::{Layer, Skeleton, secondary},
+    model::{Layer, Original, Skeleton, secondary},
 };
 
 /// The layers that things are in if nobody chose another.
@@ -34,16 +34,21 @@ impl Model {
     /// [layer](Armature::export_layer) that was chosen for them instead, if there is one.
     ///
     /// The flesh has a shape called `tight` that draws it onto the bones, and it knows the
-    /// [`depths`](Shape::depths) of its points.
+    /// [`depths`](Shape::depths) of its points. `original` is as for a
+    /// [variant](Self::variant).
     pub fn layers(
         name: &str,
         armature: &Armature,
+        original: Option<&Armature>,
         flesh: &Field,
     ) -> Result<Vec<(String, Self)>, MeshError> {
         let secondary = &secondary(armature);
-        let skeleton = || Skeleton::new(armature, flesh, secondary);
+        let original = original.and_then(|original| Original::new(original, armature));
+        let original = original.as_ref();
+        let skeleton = || Skeleton::new(armature, flesh, secondary).like(original);
         let build = |cover: &Armature, field: &Field, skeleton: Skeleton, layer: Layer| {
-            Self::build(name, [armature, cover], field, skeleton, secondary, layer)
+            let covers = [armature, cover];
+            Self::build(name, covers, original, field, skeleton, secondary, layer)
         };
         let covered = covered(armature);
         let bones = || build(armature, flesh, skeleton(), Layer::Bones);

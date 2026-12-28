@@ -233,6 +233,7 @@ impl Armature {
             return Vec::new();
         };
         let (from, turn) = self.frames(pose)[parent];
+        let turn = turn * self.wrung_under(joint.0, &self.wrings_under(pose));
         let start = self.joint_at_rest(JointId(parent)).position;
         let rim = (0..=STEPS).filter_map(|i| {
             let angle = std::f32::consts::TAU * i as f32 / STEPS as f32;
