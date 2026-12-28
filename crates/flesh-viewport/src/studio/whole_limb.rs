@@ -28,19 +28,23 @@ const MOST_STEPS: usize = 64;
 const SIZES: [f32; 2] = [0.1, 10.0];
 /// How far the dials for length and thickness go, next to what the limb was.
 const TUNED: [f32; 2] = [0.2, 3.0];
+/// How short a drag can make a solid limb, in radii of its root. Any shorter is a lump.
+const STUBBY: f32 = 2.0;
+/// How far its tip stays out of the flesh, in radii of its root.
+const TIP_OUT: f32 = 0.5;
 
 /// Where a limb comes out of the body.
 #[derive(Clone)]
 pub(super) struct LimbRoot {
     limb: Arc<str>,
     /// On the skin without the limb.
-    middle: Vec3,
+    pub(super) middle: Vec3,
     /// From the resting body to the pose there.
-    turn: Quat,
+    pub(super) turn: Quat,
     /// Over the skin: along what it is on, around that, and out. In the pose.
     ways: [Vec3; 3],
     /// Where the limb goes.
-    aim: Vec3,
+    pub(super) aim: Vec3,
     /// The body without the limb, and where on it the limb starts at rest.
     skin: Arc<Field>,
     start: Vec3,
@@ -84,6 +88,13 @@ pub(super) enum LimbWork {
         axes: [Vec3; 2],
         rate: f32,
     },
+    /// The tip of a solid limb goes where the pointer is. The axes are how far that is in the
+    /// pose for a drag.
+    Tip {
+        root: LimbRoot,
+        reach: Vec3,
+        axes: [Vec3; 2],
+    },
     Size {
         middle: [f32; 2],
     },
@@ -112,7 +123,7 @@ impl Studio {
         self.is_start(first).then_some(first)
     }
 
-    fn limb_root(&self, first: JointId) -> Option<LimbRoot> {
+    pub(super) fn limb_root(&self, first: JointId) -> Option<LimbRoot> {
         let limb = self.armature.name(first);
         if let Some(root) = &*self.limb_root.borrow()
             && *root.limb == *limb
@@ -143,12 +154,21 @@ impl Studio {
         let middle = skin.in_pose(start);
         let line = self.limb_line(first);
         let tip = line.last().map_or(middle, |(_, tip)| *tip);
+        // What is solid sits in the flesh like a tooth, and slides in and out along itself.
+        let mut ways = ways;
+        let mut from = middle;
+        if self.is_solid_limb(first)
+            && let Some((_, socket)) = line.first()
+        {
+            from = *socket;
+            ways[2] = (tip - from).normalize_or(ways[2]);
+        }
         let root = LimbRoot {
             limb: limb.into(),
             middle,
             turn,
             ways,
-            aim: (tip - middle).normalize_or(ways[2]),
+            aim: (tip - from).normalize_or(ways[2]),
             skin: Arc::new(skin),
             start,
         };
@@ -172,6 +192,9 @@ impl Studio {
     /// The gizmo of a limb, by its first joint.
     pub fn limb_gizmo(&self, first: JointId, camera: &OrbitCamera) -> Option<Gizmo> {
         let root = self.limb_root(first)?;
+        if let Some(gizmo) = self.solid_gizmo(first, &root, camera) {
+            return Some(gizmo);
+        }
         let at = root.middle;
         let middle = camera.locate(at);
         let long = ARROW * height_at(camera, at);
@@ -194,7 +217,7 @@ impl Studio {
             }
         };
         let [along, around, out] = root.ways_from(camera);
-        let arrows = [
+        let arrows = vec![
             (Grip::Along, over_skin(along)),
             (Grip::Around, over_skin(around)),
             (Grip::Out, vec![middle, plus(middle, toward(out, ARROW))]),
@@ -221,6 +244,7 @@ impl Studio {
             ring: Some(RING),
             knob: plus(middle, knob),
             aim: Some(aim),
+            dots: Vec::new(),
         })
     }
 
@@ -245,12 +269,25 @@ impl Studio {
         at: [f32; 2],
         reach: f32,
     ) -> bool {
-        let Some(grip) = self.limb_grip_near(first, camera, at, reach) else {
-            return false;
-        };
+        let grip = self.limb_grip_near(first, camera, at, reach);
+        grip.is_some_and(|grip| self.limb_grip_take(first, grip, camera, at))
+    }
+
+    /// Takes hold of this part of it.
+    pub(super) fn limb_grip_take(
+        &mut self,
+        first: JointId,
+        grip: Grip,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+    ) -> bool {
         if grip == Grip::Middle {
             self.limb_grip = Some(grip);
             return self.limb_press_at(first, camera, at);
+        }
+        if matches!(grip, Grip::Thick | Grip::Hook) {
+            self.limb_grip = Some(grip);
+            return self.solid_press(first, grip, camera, at);
         }
         let (Some(root), Some(gizmo), Some(mut grab)) = (
             self.limb_root(first),
@@ -275,6 +312,10 @@ impl Studio {
                 way: rest(root.ways_from(camera)[1]),
                 pull,
             },
+            // The arrow of a solid one shows the way in.
+            Grip::Out if grab.seat.is_some() => LimbWork::Out {
+                pull: pull.map(|side| -side),
+            },
             Grip::Out => LimbWork::Out { pull },
             Grip::Turn => LimbWork::Roll {
                 middle,
@@ -288,6 +329,16 @@ impl Studio {
                 },
                 root,
             },
+            Grip::Aim if grab.seat.is_some() => {
+                let line = self.limb_line(first);
+                let ends = [line.first(), line.last()].map(|end| end.map_or(root.middle, |e| e.1));
+                let high = height_at(camera, ends[1]);
+                LimbWork::Tip {
+                    reach: ends[1] - ends[0],
+                    axes: [right * high, up * high],
+                    root,
+                }
+            }
             Grip::Aim => {
                 let high = height_at(camera, root.middle);
                 LimbWork::Aim {
@@ -306,7 +357,8 @@ impl Studio {
 
     /// The part of a limb's gizmo that is in hand.
     pub fn limb_grip_in_hand(&self) -> Option<Grip> {
-        self.limb_grip.filter(|_| self.limb_grab.is_some())
+        self.limb_grip
+            .filter(|_| self.limb_grab.is_some() || self.solid_grab.is_some())
     }
 
     /// Does what a limb's gizmo is held for.
@@ -319,6 +371,7 @@ impl Studio {
             turn: Quat::IDENTITY,
             size: 1.0,
             length: 1.0,
+            shift: Vec3::ZERO,
         };
         let turned = |root: &LimbRoot, turn: Quat| {
             let turn = root.turn.inverse() * turn * root.turn;
@@ -342,10 +395,54 @@ impl Studio {
                 let to = path.last().copied().unwrap_or(start);
                 return self.walk_limb(grab, to, to, turn.normalize());
             }
-            LimbWork::Out { pull } => Lay {
-                lift: dot(by, *pull),
-                ..still
+            LimbWork::Out { pull } => match grab.seat {
+                Some(seat) => Lay {
+                    shift: seat.along(&grab.skin, dot(by, *pull)),
+                    ..still
+                },
+                None => Lay {
+                    lift: dot(by, *pull),
+                    ..still
+                },
             },
+            LimbWork::Tip {
+                root,
+                reach,
+                axes: [right, up],
+            } => {
+                let to = *reach + *right * by[0] + *up * by[1];
+                let long = reach.length().max(1e-6);
+                let least = grab.seat.map_or(0.0, |seat| STUBBY * seat.radius / long);
+                let length = (to.length() / long).clamp(least.clamp(SIZES[0], 1.0), SIZES[1]);
+                let to = to.normalize_or(root.aim);
+                let lay = |share: f32| Lay {
+                    length: 1.0 + (length - 1.0) * share,
+                    ..turned(
+                        root,
+                        Quat::from_rotation_arc(
+                            root.aim,
+                            root.aim.lerp(to, share).normalize_or(root.aim),
+                        ),
+                    )
+                };
+                match grab.seat {
+                    // It goes as far as its tip stays out of the flesh.
+                    Some(seat) => {
+                        let is_out = |share: f32| {
+                            let lay = lay(share);
+                            let tip = seat.root + lay.turn * (seat.tip - seat.root) * lay.length;
+                            grab.skin.body_at_rest(tip) > TIP_OUT * seat.radius
+                        };
+                        let steps = 16;
+                        let share = (1..=steps).map(|i| i as f32 / steps as f32);
+                        lay(share
+                            .take_while(|share| is_out(*share))
+                            .last()
+                            .unwrap_or(0.0))
+                    }
+                    None => lay(1.0),
+                }
+            }
             LimbWork::Roll {
                 root,
                 middle,
@@ -370,8 +467,13 @@ impl Studio {
             }
             LimbWork::Size { middle } => {
                 let [now, first] = [at, grab.from].map(|at| length(minus(at, *middle)));
+                let size = (now / first.max(1e-3)).clamp(SIZES[0], SIZES[1]);
+                let (size, shift) = grab
+                    .seat
+                    .map_or((size, Vec3::ZERO), |seat| seat.sized(&grab.skin, size));
                 Lay {
-                    size: (now / first.max(1e-3)).clamp(SIZES[0], SIZES[1]),
+                    size,
+                    shift,
                     ..still
                 }
             }
@@ -444,6 +546,7 @@ impl Studio {
                 turn: Quat::IDENTITY,
                 size: 1.0,
                 length: (value / self.limb_length.max(1e-6)).clamp(SIZES[0], SIZES[1]),
+                shift: Vec3::ZERO,
             };
             self.lay_limb(&mut grab, lay);
             self.limb_grab = Some(grab);

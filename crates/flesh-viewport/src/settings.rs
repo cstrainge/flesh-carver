@@ -4,6 +4,7 @@
 //! no layout. Leave out what does not apply right now: the panel shows what helps, not all
 //! there is.
 
+use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, Pupil};
 
 use crate::{
@@ -564,6 +565,8 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     });
     let keys = format!("{}+wheel, or [ and ]", command());
     list.push(Setting::Slide(size.logarithmic().more(keys)));
+    let picked = desk.picked_mask.and_then(|picked| desk.masks.get(picked));
+    let is_solid = picked.is_some_and(MaskLabel::is_solid);
     let strength = Slide::new("Strength", brush.strength, [0.05, 1.0], move |strength| {
         Action::MaskBrush(MaskBrush { strength, ..brush })
     });
@@ -571,7 +574,14 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         "How much one stroke leaves. Go over it again for more. {}+Shift+wheel",
         command()
     );
-    list.push(Setting::Slide(strength.more(more)));
+    if is_solid {
+        list.push(hint(
+            "Each patch you paint moves as one piece. The gaps between them bend. Alt makes it \
+             soft again.",
+        ));
+    } else {
+        list.push(Setting::Slide(strength.more(more)));
+    }
     let Some(picked) = desk.picked_mask else {
         return;
     };
@@ -825,6 +835,10 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         let more = "Move, turn and size all of it. A click on its flesh does the same.";
         buttons.push(Press::new("Whole limb", more, Action::WholeLimb));
     }
+    if desk.is_one_piece {
+        let more = "Show the points inside of it, to bend it by hand or to add more of them.";
+        buttons.push(Press::new("Its points", more, Action::ItsPoints));
+    }
     if desk.can_row {
         buttons.push(row_press(desk));
     }
@@ -850,7 +864,13 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     if !buttons.is_empty() {
         list.push(Setting::Buttons(buttons));
     }
-    if desk.starts_limb {
+    if desk.is_one_piece {
+        list.push(hint(
+            "All of it as one piece: drag it to move it over the skin, the arrow to push it in or \
+             pull it out, and the ring to turn it. The dot at its tip points it and makes it \
+             longer, the one on its side makes it thicker, and the one on its curve hooks it.",
+        ));
+    } else if desk.starts_limb {
         list.push(hint(
             "The whole limb: drag its middle to slide it, the dot to swing it, and the ring to \
              turn which way it faces.",

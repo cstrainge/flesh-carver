@@ -2,7 +2,11 @@ use std::sync::Arc;
 
 use glam::{Mat3, Quat, Vec3};
 
-use crate::{CrossSection, PosedPlate, capsule::square_front, plate::rounded};
+use crate::{
+    CrossSection, PosedPlate,
+    capsule::square_front,
+    plate::{ROUNDING, rounded},
+};
 
 /// How a solid bone looks and how it meets the skin. None of it matters for flesh.
 ///
@@ -67,6 +71,8 @@ impl Form {
     pub const DARK: Vec3 = Vec3::new(0.2, 0.149, 0.11);
     /// How narrow and how wide it can be.
     pub const WIDTHS: [f32; 2] = [0.05, 8.0];
+    /// How far a `hook` of 1 bends the middle out, compared with the length.
+    pub const HOOKED: f32 = 0.925 * HOOK;
     /// The fewest and the most rings.
     pub const RINGS: [f32; 2] = [1.0, 60.0];
 
@@ -102,6 +108,8 @@ impl Form {
 
 /// How many pieces a solid limb is drawn with.
 const PIECES: usize = 8;
+/// The least that leads up to the root of one that sprouts, in radii.
+const LEAD: f32 = 0.1;
 /// How thin the sharpest tip is, compared with its joint.
 const POINT: f32 = 0.04;
 /// How far the longest hook bends the middle out, compared with the length.
@@ -165,7 +173,21 @@ impl Run {
 
         // Its bones as a curve, by how far along they are.
         let places: Vec<Vec3> = self.stops.iter().map(|stop| stop.rest).collect();
-        let curve = rounded(&places, &[], false);
+        // What leads up to it from inside of the body is straight, so that the root looks the
+        // same however it is turned in there.
+        // Its round end reaches as far as it is thick, so it does not have to go all the way.
+        // Most claws need nearly nothing, and what doubles back there would only fold.
+        let radius = self.stops[root].radius;
+        let lead = self.stops[0].rest - start;
+        let lead = lead.normalize_or_zero() * (lead.length() - radius).max(0.0);
+        let lead = match lead.length() < LEAD * radius {
+            true => -axis * LEAD * radius,
+            false => lead,
+        };
+        let mut curve: Vec<Vec3> = (0..root * ROUNDING)
+            .map(|i| start + lead * (1.0 - i as f32 / (root * ROUNDING) as f32))
+            .collect();
+        curve.extend(rounded(&places[root..], &[], false));
         let mut gone = vec![0.0];
         for pair in curve.windows(2) {
             gone.push(gone[gone.len() - 1] + pair[0].distance(pair[1]));
@@ -221,7 +243,12 @@ impl Run {
         let turn = (self.stops[0].turn * frame).normalize();
         let origin = carry(start, joints[root]);
         let points = (0..=PIECES).map(|i| {
-            let s = whole * i as f32 / PIECES as f32;
+            // One piece leads up to the root, and the rest are all as long.
+            let s = match i {
+                0 => 0.0,
+                _ if root > 0 => joints[root] + long * (i - 1) as f32 / (PIECES - 1) as f32,
+                _ => whole * i as f32 / PIECES as f32,
+            };
             let t = ((s - joints[root]) / long).max(0.0);
             let p = spot(s) + bend * (t * (1.0 - t) * (2.0 + 3.4 * t));
             (turn.inverse() * (carry(p, s) - origin), radius(s) * deep)
