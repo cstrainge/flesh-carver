@@ -897,6 +897,9 @@ impl App {
                 .into_iter()
                 .filter_map(|room| Some((room, self.studio.room(self.turned()?, room)?)))
                 .collect(),
+            bend_follows: self
+                .turned()
+                .and_then(|joint| self.studio.bend_follows(joint)),
             can_share_turning: self
                 .turned()
                 .is_some_and(|joint| self.studio.can_share_turning(joint)),
@@ -1163,6 +1166,14 @@ impl App {
                         self.say(TURNING_STAYS);
                     }
                     self.tuning = Some(Tuning::Joint);
+                }
+            }
+            Action::BendFollows(follows) => {
+                self.stop_playing();
+                if let Some(joint) = self.turned()
+                    && !self.studio.set_bend_follows(joint, follows)
+                {
+                    self.say(TURNING_STAYS);
                 }
             }
             Action::ShareTurning => {
