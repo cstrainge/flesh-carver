@@ -104,6 +104,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, apart from
   sculpted clay and scars, and every creature can use it.
+  Pull a claw out of one toe, select it and click *Copy to the rest*, and every toe gets one.
+  Change it and click again, and they all follow.
   Hands, paws, hoofs, fins and wings are a kind that can be tuned. They are all
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
   the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.

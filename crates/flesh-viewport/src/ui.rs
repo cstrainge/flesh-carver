@@ -161,6 +161,8 @@ pub struct Desk<'a> {
     pub piece: Option<String>,
     /// Whether the selected joint's limb can become another piece.
     pub can_keep: bool,
+    /// How many limbs are like the one that it is on.
+    pub alike: usize,
     pub muscles: MuscleKind,
     /// What a click makes, if not a fan.
     pub feature: Option<Feature>,
@@ -344,6 +346,8 @@ pub enum Action {
     Piece(String),
     /// Makes a piece of the selected limb.
     KeepPiece,
+    /// Copies the selected limb to those like the one that it is on.
+    GiveToAlike,
     Muscles(MuscleKind),
     Feature(Feature),
     Pupil(Pupil),

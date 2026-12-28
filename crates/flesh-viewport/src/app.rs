@@ -895,6 +895,7 @@ impl App {
                 _ => Vec::new(),
             },
             piece: self.studio.piece().map(str::to_owned),
+            alike: selected.map_or(0, |handle| self.studio.alike(handle)),
             can_keep: selected.is_some_and(|handle| self.studio.can_keep(handle)),
             muscles: self.studio.muscle_kind(),
             feature: self.studio.feature(),
@@ -1148,6 +1149,14 @@ impl App {
             Action::Piece(name) => {
                 self.studio.set_feature(None);
                 self.studio.set_piece(&name);
+            }
+            Action::GiveToAlike => {
+                self.stop_playing();
+                if let Some(handle) = self.selected()
+                    && self.studio.give_to_alike(handle).is_none()
+                {
+                    self.say("Something else in the creature's file keeps this from being copied.");
+                }
             }
             Action::KeepPiece => self.ask_where_to_keep(),
             Action::Feature(feature) => self.studio.set_feature(Some(feature)),

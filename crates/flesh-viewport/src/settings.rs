@@ -685,6 +685,11 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
                     Sculpted clay and scars do not come along yet.";
         buttons.push(Press::new("Keep as piece", more, Action::KeepPiece));
     }
+    if desk.alike > 0 {
+        let more = "Every finger, toe or spine like the one that this grows from gets the \
+                    same. Click it again after a change, and they all follow.";
+        buttons.push(Press::new("Copy to the rest", more, Action::GiveToAlike));
+    }
     if !buttons.is_empty() {
         list.push(Setting::Buttons(buttons));
     }
