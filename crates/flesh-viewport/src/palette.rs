@@ -6,7 +6,8 @@ use egui::{
 };
 
 use crate::{
-    commands::{self, Command},
+    about,
+    commands::{self, Command, Sight},
     side,
     ui::{Action, BONE, DIM, Desk, GAP, OXBLOOD, panel},
 };
@@ -69,7 +70,10 @@ pub fn show(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         search.marked = search.marked.min(last);
         ui.add_space(4.0);
         if found.is_empty() {
-            let text = "Nothing is called that. Try another word for it.";
+            let text = match desk.choices {
+                Some(_) => "Start or open a creature first. Then all tools are in here too.",
+                None => "Nothing is called that. Try another word for it.",
+            };
             ui.label(RichText::new(text).color(DIM));
         }
         let mut run = found.get(search.marked).copied().filter(|_| enter);
@@ -99,8 +103,11 @@ pub fn show(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         if let Some(command) = run.filter(|command| command.why_not.is_none()) {
             actions.push(Action::Ran(command.label.clone()));
             actions.extend(command.run.iter().cloned());
-            if let Some(setting) = &command.setting {
-                side::point_at(ui.ctx(), setting);
+            match &command.shows {
+                Some(Sight::Settings) => side::fold(ui.ctx(), false),
+                Some(Sight::Setting(name)) => side::point_at(ui.ctx(), name),
+                Some(Sight::About) => about::open(ui.ctx()),
+                None => {}
             }
         }
     });

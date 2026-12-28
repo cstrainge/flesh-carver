@@ -27,8 +27,18 @@ pub struct Command {
     /// Why it cannot be done right now, if it cannot.
     pub why_not: Option<&'static str>,
     pub run: Vec<Action>,
-    /// The setting to point at after that. With no name it is only about the panel.
-    pub setting: Option<String>,
+    /// What to bring in sight after that.
+    pub shows: Option<Sight>,
+}
+
+/// Something on the screen, and not about the creature.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sight {
+    /// The panel on the right.
+    Settings,
+    /// One of the settings there, such as "Sculpt: Size".
+    Setting(String),
+    About,
 }
 
 impl Command {
@@ -41,7 +51,7 @@ impl Command {
             is_on: false,
             why_not: None,
             run: vec![act],
-            setting: None,
+            shows: None,
         }
     }
 
@@ -207,6 +217,16 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         .words("load browse"),
         Command::new("Play with the demo arm", "It cannot be saved", Action::Demo)
             .words("sample example open"),
+        Command {
+            run: Vec::new(),
+            shows: Some(Sight::About),
+            ..Command::new(
+                "About FleshCarver",
+                "Its version, license and source",
+                Action::Undo,
+            )
+        }
+        .words("version license help github"),
         Command::new("Quit", "Asks first if something is not saved", Action::Quit)
             .words("exit close")
             .keys([with_command("q")]),
@@ -361,7 +381,7 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .on(desk.shows_ground),
         Command {
             run: Vec::new(),
-            setting: Some(String::new()),
+            shows: Some(Sight::Settings),
             ..Command::new(
                 "Show settings",
                 "Unfolds the panel on the right",
@@ -448,7 +468,7 @@ fn add(list: &mut Vec<Command>, title: &str, first: &[Action], settings: Vec<Set
                 }
                 list.push(with(Command {
                     run: Vec::new(),
-                    setting: Some(format!("{title}: {}", slide.label)),
+                    shows: Some(Sight::Setting(format!("{title}: {}", slide.label))),
                     ..Command::new(slide.label, slide.more, Action::Undo)
                 }));
             }
@@ -478,7 +498,7 @@ fn add(list: &mut Vec<Command>, title: &str, first: &[Action], settings: Vec<Set
                 for (label, _) in colors {
                     let command = Command {
                         run: Vec::new(),
-                        setting: Some(format!("{title}: {label}")),
+                        shows: Some(Sight::Setting(format!("{title}: {label}"))),
                         ..Command::new(label, "", Action::Undo)
                     };
                     list.push(with(command.words("color colour tint")));

@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="160" alt="A ball of red clay with a cleaver sunk in the top">
+
 # FleshCarver
 
 An expressive creature design suite, for a deer as much as a demon. It is parametric
@@ -11,6 +13,8 @@ vertices exist until export.
 ```sh
 cargo run --release -p flesh-viewport
 ```
+
+On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
 
 Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
