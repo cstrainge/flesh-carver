@@ -15,6 +15,8 @@ use winit::{
     window::{Window, WindowAttributes},
 };
 
+use crate::icon;
+
 /// The creature is drawn here, and only when it looks different from last time, so
 /// that moving the pointer over a button does not draw it again.
 const SCENE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -73,6 +75,7 @@ impl Screen {
             .with_min_inner_size(LogicalSize::new(820, 560))
             .with_inner_size(size)
             .with_maximized(is_tight);
+        let attributes = icon::on(attributes);
         let window = Arc::new(events.create_window(attributes)?);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(events.owned_display_handle()),

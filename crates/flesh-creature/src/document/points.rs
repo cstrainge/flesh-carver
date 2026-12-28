@@ -433,6 +433,18 @@ fn renumber_limb(
             }
         }
     }
+    let at = match renumbered.change {
+        Change::Out(gone) => (Some(gone), None),
+        Change::In(new) => (None, Some(new)),
+    };
+    for line in view.sliders().flat_map(|slider| slider.lines()) {
+        edits.extend(super::sliders::renumbered(
+            line,
+            &limb.spline,
+            own.len(),
+            at,
+        ));
+    }
     let (Change::Out(first) | Change::In(first)) = renumbered.change;
     for line in view.reactions() {
         if let Some(Expr::Index { base, index }) = line.target()?.expr()
