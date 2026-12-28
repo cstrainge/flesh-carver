@@ -53,6 +53,26 @@ mod system {
     }
 }
 
+/// Nobody has asked X11 or Wayland for them yet.
+#[cfg(target_os = "linux")]
+mod system {
+    use flesh_viewport::hand::Point;
+    use gpui::Window;
+
+    #[derive(Default)]
+    pub struct Path;
+
+    impl Path {
+        pub fn start(&mut self) {}
+
+        pub fn missed(&mut self, _: &Window) -> Vec<Point> {
+            Vec::new()
+        }
+
+        pub fn stop(&mut self) {}
+    }
+}
+
 /// Windows remembers the last 64 places and can be asked for them.
 #[cfg(target_os = "windows")]
 mod system {
