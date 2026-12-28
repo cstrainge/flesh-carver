@@ -1,0 +1,241 @@
+//! Times how long the creature takes to draw, pose and sculpt on this computer.
+
+use std::{
+    error::Error,
+    fmt,
+    time::{Duration, Instant},
+};
+
+use flesh_kernel::{Follow, Vec3};
+
+use crate::{Frame, Gpu, Ground, OrbitCamera, Renderer, Studio, Tool};
+
+/// The most images of each kind, and how long to keep going on a slow computer.
+const FRAMES: usize = 120;
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// How long something took each time it was done, shortest first.
+pub struct Times(Vec<Duration>);
+
+impl Times {
+    fn new(mut times: Vec<Duration>) -> Self {
+        times.sort();
+        Self(times)
+    }
+
+    /// The time that this share of them stayed within.
+    pub fn within(&self, share: f32) -> Duration {
+        let last = self.0.len().saturating_sub(1);
+        let at = (last as f32 * share).round() as usize;
+        self.0.get(at).copied().unwrap_or_default()
+    }
+}
+
+/// A line of the [`Report`].
+pub struct Row {
+    pub what: &'static str,
+    /// Work on the processor before there is anything to draw.
+    pub thinking: Times,
+    /// Work on the graphics card.
+    pub drawing: Times,
+    pub whole: Times,
+}
+
+pub struct Report {
+    pub card: String,
+    pub size: [u32; 2],
+    pub rows: Vec<Row>,
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [width, height] = self.size;
+        writeln!(f, "{}, {width}x{height} pixels", self.card)?;
+        writeln!(
+            f,
+            "{:<16}{:>10}{:>10}{:>10}{:>10}{:>8}",
+            "milliseconds", "thinking", "drawing", "both", "worst 5%", "fps"
+        )?;
+        for row in &self.rows {
+            let ms = |time: Duration| 1000.0 * time.as_secs_f32();
+            let both = ms(row.whole.within(0.5));
+            writeln!(
+                f,
+                "{:<16}{:>10.1}{:>10.1}{both:>10.1}{:>10.1}{:>8.0}",
+                row.what,
+                ms(row.thinking.within(0.5)),
+                ms(row.drawing.within(0.5)),
+                ms(row.whole.within(0.95)),
+                1000.0 / both.max(1e-3),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Draws the creature out of sight while it turns, is posed and is sculpted. It ends up
+/// changed.
+pub fn bench(
+    gpu: &Gpu,
+    studio: &mut Studio,
+    camera: OrbitCamera,
+    size: [u32; 2],
+) -> Result<Report, Box<dyn Error>> {
+    let mut stage = Stage::new(gpu, studio, size)?;
+    let frame = Frame {
+        camera,
+        size,
+        samples: 1,
+        show_bones: true,
+        hot_handle: None,
+        tool: Tool::Pose,
+        // It shows unless someone turns it off.
+        ground: Some(Ground::under(studio.flesh())),
+    };
+    let mut rows = Vec::new();
+
+    let turned = |i: usize| {
+        let mut camera = camera;
+        camera.yaw -= i as f32 / FRAMES as f32 * std::f32::consts::TAU;
+        Frame { camera, ..frame }
+    };
+    rows.push(stage.time("turning", studio, |_, i| turned(i))?);
+    let smooth = |i| Frame {
+        samples: 2,
+        ..turned(i)
+    };
+    rows.push(stage.time("smooth edges", studio, |_, i| smooth(i))?);
+
+    // The joint that is furthest out swings the most.
+    let middle = camera.target;
+    let away = |i: &usize| studio.handles()[*i].position.distance(middle);
+    let furthest = (0..studio.handles().len()).max_by(|a, b| away(a).total_cmp(&away(b)));
+    if let Some(handle) = furthest {
+        let position = studio.handles()[handle].position;
+        let eye = camera.eye();
+        let reach = 0.3 * position.distance(middle);
+        studio.grab(handle, &camera, (position - eye).normalize(), Tool::Pose);
+        let row = stage.time("posing", studio, |studio, i| {
+            let angle = i as f32 * 0.1;
+            let [right, up, _] = camera.axes();
+            let to = position + (right * angle.sin() + up * (1.0 - angle.cos())) * reach;
+            studio.pull(eye, (to - eye).normalize(), Follow::Limb);
+            frame
+        })?;
+        rows.push(row);
+        studio.drop_joint();
+    }
+
+    if let Some(at) = skin_near_middle(studio, &camera) {
+        let sculpting = Frame {
+            tool: Tool::Sculpt,
+            ..frame
+        };
+        let ray = |i: usize| {
+            let angle = i as f32 * 0.15;
+            camera.ray(
+                at[0] + 0.02 * angle.cos() - 0.02,
+                at[1] + 0.02 * angle.sin(),
+            )
+        };
+        if studio.sculpt_press(&camera, ray(0), false, false) {
+            let row = stage.time("sculpting", studio, |studio, i| {
+                studio.sculpt_drag(camera.eye(), ray(i));
+                sculpting
+            })?;
+            rows.push(row);
+            studio.sculpt_release();
+        }
+    }
+    let info = gpu.adapter.get_info();
+    Ok(Report {
+        card: format!("{} ({})", info.name, info.backend),
+        size,
+        rows,
+    })
+}
+
+/// Where in the image there is skin, as close to the middle as can be.
+fn skin_near_middle(studio: &Studio, camera: &OrbitCamera) -> Option<[f32; 2]> {
+    let mut spots: Vec<[f32; 2]> = (-10..=10)
+        .flat_map(|y| (-10..=10).map(move |x| [x, y].map(|n| n as f32 * 0.04)))
+        .collect();
+    spots.sort_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])));
+    let is_skin = |hit: Vec3| !studio.flesh().is_hard_at(hit);
+    spots.into_iter().find(|[x, y]| {
+        let hit = studio.flesh().raycast(camera.eye(), camera.ray(*x, *y));
+        hit.is_some_and(is_skin)
+    })
+}
+
+struct Stage<'a> {
+    gpu: &'a Gpu,
+    renderer: Renderer,
+    target: wgpu::TextureView,
+}
+
+impl<'a> Stage<'a> {
+    fn new(gpu: &'a Gpu, studio: &Studio, size: [u32; 2]) -> Result<Self, Box<dyn Error>> {
+        const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let limit = gpu.device.limits().max_texture_dimension_2d;
+        if size.iter().any(|side| *side == 0 || *side > limit) {
+            return Err(format!("image sides must be between 1 and {limit} pixels").into());
+        }
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("bench"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        Ok(Self {
+            gpu,
+            renderer: Renderer::new(gpu, FORMAT, studio),
+            target: texture.create_view(&Default::default()),
+        })
+    }
+
+    /// Changes the creature with `step` and draws it, over and over.
+    fn time(
+        &mut self,
+        what: &'static str,
+        studio: &mut Studio,
+        mut step: impl FnMut(&mut Studio, usize) -> Frame,
+    ) -> Result<Row, Box<dyn Error>> {
+        let changes = matches!(what, "posing" | "sculpting");
+        let [mut thinking, mut drawing, mut whole] = [const { Vec::new() }; 3];
+        let started = Instant::now();
+        for i in 0..FRAMES {
+            let start = Instant::now();
+            let frame = step(studio, i);
+            if changes {
+                self.renderer.load(self.gpu, studio);
+            }
+            let thought = Instant::now();
+            self.renderer.draw(self.gpu, &self.target, &frame);
+            self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+            // The first one also gets everything ready.
+            if i > 0 {
+                thinking.push(thought - start);
+                drawing.push(thought.elapsed());
+                whole.push(start.elapsed());
+                if started.elapsed() > PATIENCE {
+                    break;
+                }
+            }
+        }
+        Ok(Row {
+            what,
+            thinking: Times::new(thinking),
+            drawing: Times::new(drawing),
+            whole: Times::new(whole),
+        })
+    }
+}

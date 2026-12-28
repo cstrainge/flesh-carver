@@ -61,9 +61,9 @@ pub use clay::{
     Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, TRIES,
 };
 pub use contact::{Meeting, Member};
-pub use contour::{Contour, Shaped};
+pub use contour::{Contour, Miter, Shaped};
 pub use distance::{Blend, Distance, smooth_min};
-pub use eye::{Eye, PosedEye, Pupil};
+pub use eye::{Eye, Lid, PosedEye, Pupil, SPOKES as EYE_SPOKES};
 pub use field::{Detail, Field, Part};
 pub use fold::Fold;
 pub use glam::{Quat, Vec2, Vec3};

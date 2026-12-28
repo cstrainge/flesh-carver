@@ -85,7 +85,7 @@ impl Studio {
                 return false;
             };
             skin = rest.bare();
-            start = self.way_out(limb, &skin);
+            start = self.way_out(self.handles[limb].joint, &skin);
             is_on_it = is_on_limb;
             size = 2.0 * self.armature.joint_at_rest(joint).radius;
             base = Base::Limb(self.handle_name(limb).into(), start);
@@ -327,11 +327,13 @@ impl Studio {
             .map(|(spot, (home, along, twin))| {
                 let slide = Slide {
                     limb,
-                    home,
+                    home: Some(home),
                     along: *along,
                     from: start,
                     to: spot.at,
                     turn: (spot.turn * first.turn.inverse()).normalize(),
+                    size: 1.0,
+                    length: 1.0,
                 };
                 let copy = New::Limb(LimbCopy {
                     slide,

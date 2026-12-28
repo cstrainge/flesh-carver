@@ -3,17 +3,18 @@
 use std::{
     error::Error,
     f32::consts::TAU,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use egui::CursorIcon;
+use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError};
-use flesh_kernel::{Follow, Form, Meeting, Vec3};
+use flesh_kernel::{Follow, Form, JointId, Meeting, Vec3};
 use flesh_viewport::{
-    Dial, Feature, Frame, Grip, HungString, Markers, MaskBrush, MuscleKind, OrbitCamera, Part,
-    Room, Strung, Studio, Tied, Tool, TurnGrip,
+    Axis, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers, MaskBrush,
+    MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
 };
 use winit::{
     application::ApplicationHandler,
@@ -25,7 +26,9 @@ use winit::{
 };
 
 use crate::{
+    ball::{Spin, Spindle},
     limits::Limits,
+    prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
     screen::Screen,
     shelf::{self, Creature},
@@ -39,6 +42,11 @@ const HANDLE_REACH: f32 = 12.0;
 const SHAKE: f64 = 4.0;
 /// The second click has to come this soon to count with the first.
 const DOUBLE: Duration = Duration::from_millis(500);
+
+/// How far the view turns for a drag as long as the window is high, in radians.
+const TURN: f32 = 4.0;
+/// How long the view takes to go somewhere by itself.
+const GLIDE_SECONDS: f32 = 0.25;
 
 /// How long it takes to play a movement, there and back.
 const PLAY_SECONDS: f32 = 4.0;
@@ -61,6 +69,8 @@ pub enum Picked {
     Open(PathBuf),
     SaveAs(PathBuf),
     Export(PathBuf),
+    /// Where a limb is kept as a piece.
+    Piece(PathBuf),
     /// An export is done, or went wrong.
     Exported(String),
     /// From the Dock, or by logging out.
@@ -99,6 +109,7 @@ pub fn run(
     let camera = between_panels(camera);
     let mut app = App {
         dialogs: events.create_proxy(),
+        keeping: None,
         crashed: folder.as_deref().map_or(Vec::new(), recovery::leftovers),
         keeper: Keeper::start(folder),
         context,
@@ -111,6 +122,11 @@ pub fn run(
         notices: creature.notices,
         home: camera,
         camera,
+        looks: Looks::default(),
+        turn: None,
+        gliding: None,
+        ground: None,
+        shows_ground: prefs::shows_ground(),
         show_bones,
         limb_follows: true,
         touched: None,
@@ -130,6 +146,7 @@ pub fn run(
         doomed: Vec::new(),
         pointer: CursorIcon::Default,
         selected: None,
+        is_whole: false,
         tuning: None,
         playing: None,
         swung: None,
@@ -220,6 +237,8 @@ enum Target {
     /// Skin between limbs.
     Web(Arc<str>),
     Joint(usize),
+    /// A whole limb, by its first joint.
+    Limb(JointId),
     /// A corner of the selected plate.
     Corner(usize),
     /// A hole in the selected plate.
@@ -237,6 +256,8 @@ enum Tuning {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tunes {
     Row,
+    /// A limb that was split in two.
+    Split,
     /// A strung muscle.
     Strap,
     Plate,
@@ -256,6 +277,8 @@ pub enum Tunes {
 
 struct App {
     dialogs: EventLoopProxy<Picked>,
+    /// The joint whose limb is about to become a piece.
+    keeping: Option<String>,
     /// What crashes left behind, until the artist has decided about it.
     crashed: Vec<Leftover>,
     /// Has a copy of unsaved work, in case of the next one.
@@ -272,6 +295,15 @@ struct App {
     has_begun: bool,
     home: OrbitCamera,
     camera: OrbitCamera,
+    /// The views to go back to.
+    looks: Looks,
+    /// The turn of the view that is going on.
+    turn: Option<Turn>,
+    /// Where the view is going by itself, and since when.
+    gliding: Option<(Glide, Instant)>,
+    /// Where the ground was when the creature was last still.
+    ground: Option<Ground>,
+    shows_ground: bool,
     tool: Tool,
     show_bones: bool,
     limb_follows: bool,
@@ -307,6 +339,8 @@ struct App {
     pointer: CursorIcon,
     /// The name of the joint that was last taken hold of.
     selected: Option<String>,
+    /// Whether the whole limb of that joint is.
+    is_whole: bool,
     tuning: Option<Tuning>,
     /// When it started playing, counted as if from rest.
     playing: Option<Instant>,
@@ -389,6 +423,7 @@ impl App {
             self.studio.play(0.5 - 0.5 * phase.cos(), seconds);
             self.changed = true;
         }
+        self.glide(now);
         self.swing(now);
         self.changed |= self.studio.tend_clay();
         self.check_unsaved();
@@ -445,7 +480,16 @@ impl App {
         let is_still = self.drag.is_none()
             && self.playing.is_none()
             && self.swung.is_none()
+            && self.gliding.is_none()
+            && self.turn.is_none()
             && self.tuning.is_none();
+        // While a hand is on the creature, the ground stays where it is.
+        if self.changed && is_still {
+            self.ground = None;
+        }
+        if self.shows_ground && self.ground.is_none() {
+            self.ground = Some(Ground::under(self.studio.flesh()));
+        }
         let Some(screen) = &mut self.screen else {
             return;
         };
@@ -467,13 +511,14 @@ impl App {
                 Some(_) => Tool::Scar,
                 None => self.tool,
             },
+            ground: self.ground.filter(|_| self.shows_ground),
         };
         let again = match screen.draw(frame, output) {
             Ok(again) => again,
             Err(error) => return self.fail(events, error),
         };
         // The panels show what was there before the actions.
-        let is_moving = self.playing.is_some() || self.swung.is_some();
+        let is_moving = self.playing.is_some() || self.swung.is_some() || self.gliding.is_some();
         if is_moving || acted || again.is_some_and(|at| at <= Instant::now()) {
             self.redraw();
         }
@@ -596,7 +641,8 @@ impl App {
         let gizmo = (is_working && self.tool == Tool::Select)
             .then(|| {
                 let joint = || Some(self.studio.joint_gizmo(self.selected()?, &self.camera));
-                self.studio.gizmo(&self.camera).or_else(joint)
+                let limb = || self.studio.limb_gizmo(self.limb_in_hand()?, &self.camera);
+                self.studio.gizmo(&self.camera).or_else(limb).or_else(joint)
             })
             .flatten()
             .or_else(|| {
@@ -611,6 +657,7 @@ impl App {
                 .map(|(grip, line)| (grip, line.into_iter().map(on_window).collect())),
             ring: gizmo.ring.map(|ring| ring * height),
             knob: on_window(gizmo.knob),
+            aim: gizmo.aim.map(on_window),
             hot: self.grip,
         });
         let mut marks = match self.tool {
@@ -655,6 +702,11 @@ impl App {
             })
             .flatten();
         Desk {
+            camera: self.camera,
+            turns: self.turn.and_then(|turn| turn.axis),
+            spindle: self.spindle(pixels),
+            can_look_back: !self.looks.is_empty(),
+            shows_ground: self.shows_ground,
             ring,
             marks: marks.collect(),
             can_join: self.studio.can_join(),
@@ -726,7 +778,7 @@ impl App {
             is_playing: self.playing.is_some(),
             is_posed: self.studio.is_posed(),
             thickness: selected
-                .filter(|_| self.sets_thickness())
+                .filter(|_| self.sets_thickness() && self.limb_in_hand().is_none())
                 .map(|h| self.studio.thickness(h)),
             is_secondary: selected
                 .filter(|_| self.sets_thickness())
@@ -745,17 +797,31 @@ impl App {
             can_copy: self
                 .to_copy()
                 .is_some_and(|name| self.studio.can_copy_across(&name)),
-            starts_limb: self.tool == Tool::Select
-                && selected.is_some_and(|handle| self.studio.starts_limb(handle)),
+            starts_limb: self.limb_in_hand().is_some(),
+            has_whole_limb: self.tool == Tool::Select
+                && selected.is_some_and(|handle| self.studio.whole_limb(handle).is_some()),
             can_row: self.tool == Tool::Select && self.studio.can_row(selected),
+            can_split: self.tool == Tool::Select
+                && selected.is_some_and(|handle| self.studio.can_cleave(handle)),
             pulls_row: self.studio.pulls_row(),
             tunes_row: self.tool == Tool::Select && self.studio.tunes_row(),
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
-            fan: self.studio.fan_kind(),
+            pieces: match self.tool {
+                Tool::Fan => self.studio.piece_names().map(str::to_owned).collect(),
+                _ => Vec::new(),
+            },
+            piece: self.studio.piece().map(str::to_owned),
+            can_keep: selected.is_some_and(|handle| self.studio.can_keep(handle)),
             muscles: self.studio.muscle_kind(),
             feature: self.studio.feature(),
             pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
+            ball: self.studio.tuned_eye().map(|eye| {
+                (
+                    eye.has_ball,
+                    [eye.iris, eye.white].map(|color| color.to_array()),
+                )
+            }),
             brushes: self.studio.brushes(),
             masks: self.studio.masks(),
             picked_mask: self.studio.picked_mask(),
@@ -763,6 +829,7 @@ impl App {
             tunes: self.tunes(),
             dials: match self.tunes() {
                 Tunes::Row => self.studio.row_dials(),
+                Tunes::Split => self.studio.split_dials(),
                 Tunes::Strap => self.studio.strap_dials(),
                 Tunes::Plate => self.studio.dials(),
                 Tunes::String => self.studio.string_dials(),
@@ -774,7 +841,15 @@ impl App {
                 Tunes::Fan => self.studio.fan_dials(),
                 Tunes::Eye => self.studio.eye_dials(),
                 Tunes::Mouth => self.studio.mouth_dials(),
-                Tunes::Limb => selected.map_or(Vec::new(), |joint| self.studio.limb_dials(joint)),
+                Tunes::Limb => {
+                    let whole = self.limb_in_hand();
+                    let whole = whole.map(|first| self.studio.whole_limb_dials(first));
+                    let mut dials: Vec<_> = whole.into_iter().flatten().collect();
+                    if let Some(joint) = selected {
+                        dials.extend(self.studio.limb_dials(joint));
+                    }
+                    dials
+                }
                 Tunes::Shape => self.studio.shape_dials(),
                 Tunes::Nothing => Vec::new(),
             },
@@ -817,6 +892,14 @@ impl App {
             Action::Mirror(on) => self.set_mirror(on),
             Action::CopyAcross => self.copy_across(),
             Action::Row(pulls) => self.studio.pull_row(pulls),
+            Action::Split => {
+                self.stop_playing();
+                if let Some(joint) = self.selected()
+                    && let Err(why) = self.studio.cleave(joint)
+                {
+                    self.say(why);
+                }
+            }
             Action::Join => {
                 if self.studio.join() {
                     self.changed = true;
@@ -825,6 +908,10 @@ impl App {
                 }
             }
             Action::ResetView => self.reset_view(),
+            Action::Face(face) => self.face(face),
+            Action::Spin(spin) => self.spin(spin),
+            Action::LookBack => self.look_back(),
+            Action::ShowGround(shows) => self.show_ground(shows),
             Action::Play => self.toggle_playing(),
             Action::Relax => {
                 self.stop_playing();
@@ -930,12 +1017,18 @@ impl App {
                 self.studio.finish_dial();
             }
             Action::Muscles(kind) => self.studio.set_muscle_kind(kind),
-            Action::Fan(kind) => {
+            Action::Piece(name) => {
                 self.studio.set_feature(None);
-                self.studio.set_fan_kind(kind);
+                self.studio.set_piece(&name);
             }
+            Action::KeepPiece => self.ask_where_to_keep(),
             Action::Feature(feature) => self.studio.set_feature(Some(feature)),
             Action::Pupil(pupil) => self.studio.set_pupil(pupil),
+            Action::Ball(has_ball) => self.studio.set_ball(has_ball),
+            Action::EyeColors(colors) => {
+                self.tuning = Some(Tuning::Dial);
+                self.studio.set_eye_colors(colors);
+            }
             Action::SolidColor(color) => {
                 self.tuning = Some(Tuning::Dial);
                 if let Some(handle) = self.selected()
@@ -946,10 +1039,12 @@ impl App {
                     self.studio.set_solid(handle, solid, form);
                 }
             }
+            Action::WholeLimb => self.is_whole = true,
             Action::Dial(index, value) => {
                 self.tuning = Some(Tuning::Dial);
                 match self.tunes() {
                     Tunes::Row => self.studio.set_row_dial(index, value),
+                    Tunes::Split => self.studio.set_split_dial(index, value),
                     Tunes::Strap => self.studio.set_strap_dial(index, value),
                     Tunes::Plate => self.studio.set_dial(index, value),
                     Tunes::String => self.studio.set_string_dial(index, value),
@@ -959,6 +1054,19 @@ impl App {
                     Tunes::Mouth => self.studio.set_mouth_dial(index, value),
                     Tunes::Limb => {
                         self.stop_playing();
+                        let whole = self.limb_in_hand();
+                        // Those of the whole limb come first.
+                        let index = match whole {
+                            Some(first) if index < 2 => {
+                                if !self.studio.set_whole_limb_dial(first, index, value) {
+                                    self.say("The creature's file sets how big this limb is.");
+                                }
+                                self.changed = true;
+                                return;
+                            }
+                            Some(_) => index - 2,
+                            None => index,
+                        };
                         if let Some(joint) = self.selected()
                             && let Err(why) = self.studio.set_limb_dial(joint, index, value)
                         {
@@ -982,6 +1090,11 @@ impl App {
         self.tool = tool;
         self.studio.show_masks(tool == Tool::Mask);
         self.message = None;
+        if tool == Tool::Fan
+            && let Some(problem) = self.studio.find_pieces().first()
+        {
+            self.say(format!("A piece cannot be used. {problem}"));
+        }
         self.stop_playing();
         self.studio.rest_beats();
         self.changed = true;
@@ -1005,6 +1118,7 @@ impl App {
             Some(Tuning::Joint) => self.studio.drop_joint(),
             Some(Tuning::Dial) => match self.tunes() {
                 Tunes::Row => self.studio.finish_row_dial(),
+                Tunes::Split => self.studio.finish_split_dial(),
                 Tunes::Strap => self.studio.finish_strap_dial(),
                 Tunes::Plate => self.studio.finish_dial(),
                 Tunes::String => self.studio.finish_string_dial(),
@@ -1016,6 +1130,7 @@ impl App {
                 Tunes::Eye => self.studio.eye_release(),
                 Tunes::Mouth => self.studio.jaw_release(),
                 Tunes::Limb => {
+                    self.studio.limb_release();
                     self.studio.release_muscle();
                     self.studio.drop_joint();
                 }
@@ -1096,6 +1211,10 @@ impl App {
         self.notices = creature.notices;
         self.home = between_panels(first_view(&self.studio, self.is_new));
         self.camera = self.home;
+        self.looks.clear();
+        self.turn = None;
+        self.gliding = None;
+        self.ground = None;
         self.tool = first_tool(self.is_new);
         self.choices = None;
         self.has_begun = true;
@@ -1185,6 +1304,52 @@ impl App {
             self.path = Some(path);
         }
         self.finish_saving(saved);
+    }
+
+    fn ask_where_to_keep(&mut self) {
+        let joint = self
+            .selected()
+            .map(|handle| self.studio.handles()[handle].joint);
+        self.keeping = joint.map(|joint| self.studio.armature().name(joint).to_owned());
+        let dialog = self.bare_dialog().add_filter("Pieces", &["flesh"]);
+        // Where the app looks for them.
+        let dialog = match pieces::own_folder() {
+            Some(folder) if std::fs::create_dir_all(&folder).is_ok() => {
+                dialog.set_directory(folder)
+            }
+            _ => dialog,
+        };
+        let name = dialog.set_file_name("my_piece.flesh");
+        self.wait_for(name.save_file(), Picked::Piece);
+    }
+
+    /// Writes the limb that was selected as a piece, and has it ready to drag out.
+    fn keep_piece(&mut self, picked: &Path) {
+        let path = shelf::with_ending(picked);
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        if path != picked && path.exists() {
+            return self.say(format!("There already is a {name}. Pick another name."));
+        }
+        let joint = self.keeping.take();
+        let joint = joint.and_then(|joint| self.studio.handle_named(&joint));
+        let text = joint.and_then(|joint| self.studio.as_piece(joint, &name));
+        // One that cannot be used is better not written.
+        let is_good = |text: &String| pieces::read(&name, text).is_ok();
+        let Some(text) = text.filter(is_good) else {
+            return self.say("This limb cannot be a piece. Nothing was saved.");
+        };
+        if let Err(error) = std::fs::write(&path, text) {
+            return self.say(format!("Nothing was saved: {error}"));
+        }
+        self.studio.find_pieces();
+        let is_found = self.studio.piece_names().any(|piece| piece == name);
+        if is_found {
+            self.studio.set_piece(&name);
+        }
+        self.say(match is_found {
+            true => format!("{name} is in the Pieces tool now, for every creature."),
+            false => format!("{name} is saved, but the app only finds pieces in their folder."),
+        });
     }
 
     fn ask_where_to_export(&mut self) {
@@ -1371,6 +1536,12 @@ impl App {
     fn tunes(&self) -> Tunes {
         match self.tool {
             Tool::Select if self.studio.tunes_row() => Tunes::Row,
+            Tool::Select
+                if let Some(joint) = &self.selected
+                    && self.studio.tunes_split(joint) =>
+            {
+                Tunes::Split
+            }
             Tool::Select if self.studio.picked().is_some() => Tunes::Plate,
             Tool::Select if self.studio.has_picked_strap() => Tunes::Strap,
             Tool::Select if let Some(tuned) = self.tuned => tuned,
@@ -1396,6 +1567,7 @@ impl App {
 
     fn select(&mut self, handle: Option<usize>) {
         self.tuned = None;
+        self.is_whole = false;
         self.selected = handle.map(|handle| self.studio.handle_name(handle).to_owned());
     }
 
@@ -1634,6 +1806,9 @@ impl App {
                     .grip_near(&self.camera, at, reach)
                     .or_else(|| self.studio.muscle_grip_near(&self.camera, at, reach))
                     .or_else(|| {
+                        if let Some(limb) = self.limb_in_hand() {
+                            return self.studio.limb_grip_near(limb, &self.camera, at, reach);
+                        }
                         let joint = self.selected()?;
                         self.studio.joint_grip_near(joint, &self.camera, at, reach)
                     }),
@@ -1706,6 +1881,9 @@ impl App {
                 }
                 Tool::Fan if self.studio.feature() == Some(Feature::Eye) => {
                     match self.studio.eye_under(self.camera.eye(), ray) {
+                        Some(_) if self.studio.is_on_edge(self.camera.eye(), ray) => {
+                            CursorIcon::Grab
+                        }
                         Some(_) => CursorIcon::Move,
                         None => CursorIcon::Copy,
                     }
@@ -1729,7 +1907,10 @@ impl App {
 
     /// A joint of the limb that shows places for more joints.
     fn limb_to_split(&self) -> Option<usize> {
-        let shows = matches!(self.tool, Tool::Select | Tool::Stretch) && self.show_bones;
+        let shows = match self.tool {
+            Tool::Select => self.show_bones && !self.is_whole,
+            tool => self.show_bones && tool == Tool::Stretch,
+        };
         self.selected().filter(|_| shows)
     }
 
@@ -1738,10 +1919,11 @@ impl App {
         let (at, reach) = self.touch()?;
         // A joint that is there already comes first, and so do the arrows.
         let is_on_gizmo = self.tool == Tool::Select
-            && self
-                .studio
-                .joint_grip_near(limb, &self.camera, at, reach)
-                .is_some();
+            && match self.limb_in_hand() {
+                Some(limb) => self.studio.limb_grip_near(limb, &self.camera, at, reach),
+                None => self.studio.joint_grip_near(limb, &self.camera, at, reach),
+            }
+            .is_some();
         if is_on_gizmo || self.marker_under_cursor().is_some() {
             return None;
         }
@@ -1838,7 +2020,12 @@ impl App {
                     self.studio.part_at(&self.camera, at, marked)?;
                     self.studio.ungroup();
                 }
-                if let Some(joint) = self.selected()
+                if let Some(limb) = self.limb_in_hand() {
+                    if self.studio.limb_grip_press(limb, &self.camera, at, reach) {
+                        self.grip = self.studio.limb_grip_in_hand();
+                        return Some(Drag::Part);
+                    }
+                } else if let Some(joint) = self.selected()
                     && self.studio.joint_grip_press(joint, &self.camera, at, reach)
                 {
                     self.grip = self.studio.joint_grip_in_hand();
@@ -1982,6 +2169,11 @@ impl App {
                 self.grabbed_at = self.cursor;
                 Some(Drag::Joint)
             }
+            Tool::Fan if self.studio.lacks_file() => {
+                self.studio.flesh().raycast(eye, ray)?;
+                self.say("This arm is only a sample. Start a new creature for that piece.");
+                Some(Drag::Done)
+            }
             Tool::Fan => {
                 let (at, _) = self.touch()?;
                 self.grabbed_at = self.cursor;
@@ -2103,6 +2295,10 @@ impl App {
                 "This part has to stay. The body starts there, or it comes from another \
                  creature.",
             ),
+            Target::Limb(first) => (
+                self.studio.delete_from(first),
+                "This limb comes from another creature.",
+            ),
             Target::Corner(index) => (
                 self.studio.remove_corner(index),
                 "It needs at least this many corners.",
@@ -2157,9 +2353,18 @@ impl App {
             if let Some(strap) = self.studio.strap_under(self.camera.eye(), ray) {
                 return Some(Target::Strap(strap));
             }
+            if let Some(limb) = self.limb_in_hand().filter(|_| self.is_whole)
+                && let Some(handle) = self.studio.handle_under(self.camera.eye(), ray, false)
+                && self.studio.whole_limb(handle) == Some(limb)
+            {
+                return Some(Target::Limb(limb));
+            }
             if let Some(web) = self.web_under_cursor() {
                 return Some(Target::Web(web));
             }
+        }
+        if let Some(limb) = self.limb_in_hand().filter(|_| self.is_whole) {
+            return Some(Target::Limb(limb));
         }
         match self.tool {
             Tool::Plate | Tool::String => self.studio.picked().cloned().map(Target::Plate),
@@ -2229,7 +2434,15 @@ impl App {
             self.tuned = Some(Tunes::Mouth);
         } else {
             self.select(self.studio.handle_under(eye, ray, false));
+            self.is_whole = true;
         }
+    }
+
+    /// The first joint of the limb that is selected as a whole, and not only one joint.
+    fn limb_in_hand(&self) -> Option<JointId> {
+        let joint = self.selected().filter(|_| self.tool == Tool::Select)?;
+        let first = self.studio.whole_limb(joint)?;
+        (self.is_whole || first == self.studio.handles()[joint].joint).then_some(first)
     }
 
     /// Selects the muscle under a click on a joint, or else the joint.
@@ -2268,7 +2481,10 @@ impl App {
         self.select(None);
         match part {
             Some(Part::Plate(name)) => self.studio.pick_plate(name),
-            Some(Part::Joint(name)) => self.selected = Some(name.to_string()),
+            Some(Part::Joint(name)) => {
+                self.selected = Some(name.to_string());
+                self.is_whole = false;
+            }
             None => {}
         }
         self.changed = true;
@@ -2531,7 +2747,12 @@ impl App {
         let (dx, dy) = (to.x - from.x, to.y - from.y);
         let turn = [(dx / height) as f32, (dy / height) as f32];
         match drag {
-            Drag::Orbit => self.camera.orbit(turn[0], turn[1]),
+            Drag::Orbit => {
+                // All the way from the press, so that going back undoes it exactly.
+                let by = [to.x - self.pressed_at.x, to.y - self.pressed_at.y];
+                let scale = screen.window.scale_factor();
+                self.steer(by.map(|way| (way / scale) as f32));
+            }
             Drag::Pan => self.camera.pan(turn[0], turn[1]),
             // Drawing moves what is in hand, so a fast mouse costs nothing extra.
             Drag::Joint
@@ -2604,7 +2825,11 @@ impl App {
                     MouseButton::Middle => Drag::Pan,
                     _ => return,
                 };
+                if drag == Drag::Orbit {
+                    self.start_turn();
+                }
                 if matches!(drag, Drag::Orbit | Drag::Pan) {
+                    self.gliding = None;
                     self.pointer = CursorIcon::Grabbing;
                     self.hovered = None;
                     self.doomed.clear();
@@ -2631,6 +2856,7 @@ impl App {
         {
             self.pick_flesh();
         }
+        self.turn = None;
         match self.drag.take() {
             Some((_, Drag::Joint)) => {
                 self.pull();
@@ -2775,6 +3001,14 @@ impl App {
         }
     }
 
+    fn zoom(&mut self, amount: f32) {
+        // A turn starts from where the camera was, and would undo it.
+        if self.turn.is_none() {
+            self.gliding = None;
+            self.camera.zoom(amount);
+        }
+    }
+
     /// Scrolling brings the creature closer, or thickens what is in hand.
     fn scroll(&mut self, amount: f32) {
         if matches!(self.drag, Some((_, Drag::Joint))) && self.tool != Tool::Fan {
@@ -2787,7 +3021,7 @@ impl App {
             self.studio.fan_wheel(amount);
             self.changed = true;
         } else {
-            self.camera.zoom(amount);
+            self.zoom(amount);
         }
     }
 
@@ -2854,11 +3088,119 @@ impl App {
             pitch: self.home.pitch,
             ..fit
         });
-        self.camera = if fit.distance > self.home.distance {
+        let to = if fit.distance > self.home.distance {
             fit
         } else {
             self.home
         };
+        self.glide_to(to, None);
+    }
+
+    /// Gets ready to turn the view with a drag of the pointer.
+    fn start_turn(&mut self) {
+        let ray = self.ray(self.cursor);
+        let under = self.studio.flesh().raycast(self.camera.eye(), ray);
+        let around = under.unwrap_or_else(|| self.pivot());
+        let screen = self.screen.as_ref();
+        let height = screen.map_or(1.0, |screen| {
+            f64::from(screen.size()[1]) / screen.window.scale_factor()
+        });
+        self.turn = Some(Turn::new(self.camera, around, TURN / height as f32, None));
+    }
+
+    /// What the view turns around unless the pointer is on something: what is selected if
+    /// it can be seen, or else the middle of what is framed.
+    fn pivot(&self) -> Vec3 {
+        let joint = || Some(self.studio.handles()[self.selected()?].position);
+        let held = self.studio.held_middle().or_else(joint);
+        let [width, height] = self
+            .screen
+            .as_ref()
+            .map_or([1.0; 2], |screen| screen.size().map(|side| side as f32));
+        let shows = |at: &Vec3| {
+            let [x, y] = self.camera.locate(*at);
+            let is_ahead = (*at - self.camera.eye()).dot(self.camera.axes()[2]) > 0.0;
+            is_ahead && x.abs() < 0.5 * width / height && y.abs() < 0.5
+        };
+        held.filter(shows)
+            .unwrap_or_else(|| self.studio.framed_middle(&self.camera))
+    }
+
+    /// Turns the view, given how far the drag went in all, in points.
+    fn steer(&mut self, by: [f32; 2]) {
+        let snaps = self.modifiers.shift_key();
+        let Some(turn) = &mut self.turn else {
+            return;
+        };
+        let to = turn.drag(by, snaps);
+        if to != self.camera {
+            self.looks.mark(turn.from());
+        }
+        self.camera = to;
+    }
+
+    fn spin(&mut self, spin: Spin) {
+        match spin {
+            Spin::Start(axis, pace) => {
+                self.gliding = None;
+                self.turn = Some(Turn::new(self.camera, self.pivot(), pace, Some(axis)));
+            }
+            Spin::By(by) => self.steer(by),
+            Spin::End => self.turn = None,
+        }
+    }
+
+    fn face(&mut self, face: Face) {
+        let around = self.pivot();
+        let to = face.seen_from(&self.camera, around);
+        self.glide_to(to, Some(around));
+    }
+
+    fn look_back(&mut self) {
+        self.gliding = None;
+        if let Some(to) = self.looks.back(&self.camera) {
+            self.gliding = Some((Glide::new(self.camera, to, None), Instant::now()));
+        }
+    }
+
+    fn glide_to(&mut self, to: OrbitCamera, around: Option<Vec3>) {
+        if to != self.camera {
+            self.looks.mark(self.camera);
+            self.gliding = Some((Glide::new(self.camera, to, around), Instant::now()));
+        }
+    }
+
+    /// Follows the view to where it is going by itself.
+    fn glide(&mut self, now: Instant) {
+        if let Some((glide, since)) = &self.gliding {
+            let time = (now - *since).as_secs_f32() / GLIDE_SECONDS;
+            self.camera = glide.at(time);
+            if time >= 1.0 {
+                self.gliding = None;
+            }
+        }
+    }
+
+    fn show_ground(&mut self, shows: bool) {
+        self.shows_ground = shows;
+        prefs::show_ground(shows);
+    }
+
+    /// The axes that the view turns around, in the scene.
+    fn spindle(&self, pixels: impl Fn(&Vec3) -> [f32; 2]) -> Option<Spindle> {
+        let turn = self.turn.as_ref()?;
+        let [right, _, forward] = self.camera.axes();
+        let long = 0.2 * (turn.around - self.camera.eye()).dot(forward);
+        let axes = match turn.axis? {
+            Axis::Around => vec![Vec3::Y],
+            Axis::Tilt => vec![right],
+            Axis::Both => vec![Vec3::Y, right],
+        };
+        let ends = |axis: Vec3| [-long, long].map(|far| pixels(&(turn.around + axis * far)));
+        Some(Spindle {
+            around: pixels(&turn.around),
+            axes: axes.into_iter().map(ends).collect(),
+        })
     }
 
     fn key(&mut self, key: Key) {
@@ -2913,6 +3255,8 @@ impl App {
             Key::Character("b" | "B") => self.show_bones = !self.show_bones,
             Key::Character("m" | "M") => self.set_mirror(!self.studio.is_mirrored()),
             Key::Character("r" | "R") => self.reset_view(),
+            Key::Character(",") => self.look_back(),
+            Key::Character("g" | "G") => self.show_ground(!self.shows_ground),
             Key::Character("p" | "P") => self.toggle_playing(),
             Key::Character(key) => {
                 let is_it = |tool: &Tool| key.eq_ignore_ascii_case(&tool.key().to_string());
@@ -2958,6 +3302,7 @@ impl ApplicationHandler<Picked> for App {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
             Picked::Export(path) => self.export(path),
+            Picked::Piece(path) => self.keep_piece(&path),
             Picked::Exported(told) => self.say(told),
             #[cfg(target_os = "macos")]
             Picked::Quit => {
@@ -3025,7 +3370,7 @@ impl ApplicationHandler<Picked> for App {
                 }
             }
             WindowEvent::PinchGesture { delta, .. } if !self.is_over_panel() => {
-                self.camera.zoom(delta as f32);
+                self.zoom(delta as f32);
             }
             WindowEvent::DroppedFile(path) if self.drag.is_none() => {
                 self.put_away(Next::Open(path));

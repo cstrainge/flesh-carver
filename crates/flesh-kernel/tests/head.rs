@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{f32::consts::TAU, sync::Arc};
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Eye, Field, Head, HeadMap, Joint, Mouth, Pose, PosedHead, Quat,
@@ -78,6 +78,7 @@ fn mouths() -> Vec<(Mouth, Field)> {
         lips: std::array::from_fn(|i| wavy.get(i).copied().unwrap_or(0.0)),
         bends: wavy.len(),
         overbite: 1.0,
+        tongue: 1.0,
         open: 0.3,
         ..usual
     };
@@ -264,10 +265,88 @@ fn an_eye_shows_between_its_lids() {
     }
 }
 
+/// The same, with something changed about the eye.
+fn with_an_opening(change: impl Fn(&mut Eye), pose: &Pose) -> Field {
+    let bare = on_a_neck(0.0);
+    let hit = bare.raycast(
+        Vec3::new(1.0, 0.33, 0.2),
+        Vec3::new(-1.0, -0.03, 0.0).normalize(),
+    );
+    let mut eye = Eye::on("eye", &bare, hit.unwrap(), 0.012).unwrap();
+    change(&mut eye);
+    let mut armature = neck();
+    armature.add_eye(eye);
+    armature.compile_posed(pose).unwrap()
+}
+
+/// How deep a hole is in the middle of an opening, relative to its size.
+fn deep(field: &Field, at: Vec2) -> f32 {
+    let eye = &field.eyes()[0];
+    let out = eye.turn * Vec3::Z;
+    let from = eye.center + eye.turn * at.extend(0.0) * eye.size + out * 0.1;
+    let hit = field.raycast(from, -out).unwrap();
+    eye.skin - (hit - eye.center).dot(out) / eye.size
+}
+
+#[test]
+fn an_opening_can_be_empty_and_shut_with_any_number_of_lids() {
+    for lids in 0..=Eye::MOST_LIDS {
+        let hole = |open: f32| {
+            let change = |eye: &mut Eye| {
+                (eye.has_ball, eye.sunk, eye.lids, eye.open) = (false, Eye::HOLE, lids, open);
+                eye.rim = Eye::ring();
+            };
+            with_an_opening(change, &Pose::default())
+        };
+        let open = hole(1.0);
+        assert!(deep(&open, Vec2::ZERO) > 0.8, "{lids}");
+        assert!(open.eye_at(open.eyes()[0].center).is_none());
+        assert_eq!(open.eyes()[0].shutting().len(), lids);
+        let shut = hole(0.0);
+        for i in 0..12 {
+            // Not where lids meet, which still shows a line.
+            let at = Vec2::from_angle(0.13 + i as f32 * TAU / 12.0) * 0.4;
+            let is_shut = deep(&shut, at) < 0.3;
+            assert_eq!(is_shut, lids > 0, "{lids} lids at {at}");
+        }
+    }
+}
+
+#[test]
+fn lids_and_balls_move_on_their_own_in_a_pose() {
+    let mut pose = Pose::default();
+    pose.open("eye.lid1", Some(0.0));
+    pose.open("eye.look_front", Some(0.5));
+    pose.open("eye.look_up", Some(0.25));
+    let field = with_an_opening(|eye| eye.open = 1.0, &pose);
+    let eye = &field.eyes()[0];
+    let shows = |up: f32| {
+        let out = eye.turn * Vec3::Z;
+        let from = eye.center + eye.turn * Vec3::Y * (up * eye.size) + out * 0.1;
+        field.eye_at(field.raycast(from, -out).unwrap()).is_some()
+    };
+    assert!(!shows(0.35) && shows(-0.25));
+    let look = eye.gaze * Vec3::Z;
+    assert!(look.dot(eye.turn * Vec3::Y) > 0.2);
+    // The creature faces along z.
+    assert!(look.z > (eye.turn * Vec3::Z).z + 0.2);
+    let armature = neck();
+    assert!(!armature.opens("eye.lid1"));
+}
+
 #[test]
 fn no_ray_steps_through_an_eye() {
-    for open in [0.0, 0.6, 1.0] {
-        let field = seeing(open, 0.0);
+    let mut fields = [0.0, 0.6, 1.0].map(|open| seeing(open, 0.0)).to_vec();
+    for lids in [0, 1, 5] {
+        for has_ball in [false, true] {
+            let change = |eye: &mut Eye| {
+                (eye.has_ball, eye.lids, eye.open, eye.bulge) = (has_ball, lids, 0.4, 1.0);
+                eye.sunk = if has_ball { Eye::SUNK } else { Eye::HOLE };
+            };
+            fields.push(with_an_opening(change, &Pose::default()));
+        }
+    }
+    for field in fields {
         let eye = &field.eyes()[0];
         for i in 0..20_000 {
             let spread = |step: f64| ((i as f64 * step).fract() * 4.0 - 2.0) as f32;
@@ -496,15 +575,14 @@ fn an_eye_over_a_mouth_is_on_the_skin() {
         corner: 0.42,
         ..Mouth::default()
     });
+    let bare = armature.compile().unwrap();
     armature.add_eye(Eye {
-        name: "eye".into(),
         home: "nose".into(),
         along: 0.55,
         toward: Vec3::new(0.7, 0.0, 0.7),
-        size: 0.01,
         open: 0.8,
         tilt: 0.0,
-        pupil: Default::default(),
+        ..Eye::on("eye", &bare, Vec3::new(0.03, 0.3, 0.2), 0.01).unwrap()
     });
     let flesh = armature.compile().unwrap();
     let eye = &flesh.eyes()[0];

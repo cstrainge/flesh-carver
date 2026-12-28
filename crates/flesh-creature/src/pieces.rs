@@ -3,13 +3,17 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
 };
 
 use flesh_kernel::HeadMap;
 
+use crate::body::properties;
+use crate::graft::Piece;
+use crate::layers::{Creature, Part};
+use crate::value::Value;
 use crate::{Library, library::creatures};
 
 /// Where pieces can be. The first folder that has one wins: the one in `FLESH_PIECES`, then
@@ -18,10 +22,172 @@ pub fn folders() -> Vec<PathBuf> {
     let chosen = std::env::var_os("FLESH_PIECES").map(PathBuf::from);
     let program = std::env::current_exe().unwrap_or_default();
     let shipped = program.ancestors().skip(1).map(|up| up.join("pieces"));
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    let own = home.map(|home| PathBuf::from(home).join("Documents/FleshCarver/Pieces"));
-    let all = chosen.into_iter().chain(shipped).chain(own);
+    let all = chosen.into_iter().chain(shipped).chain(own_folder());
     all.filter(|folder| folder.is_dir()).collect()
+}
+
+/// Where the artist's own pieces go, whether or not it is there yet.
+pub fn own_folder() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    Some(PathBuf::from(home).join("Documents/FleshCarver/Pieces"))
+}
+
+/// Something to drag out of a body.
+#[derive(Clone, Debug)]
+pub struct Ready {
+    /// What its file is called.
+    pub name: String,
+    pub what: What,
+}
+
+#[derive(Clone, Debug)]
+pub enum What {
+    /// Bones side by side, made to measure.
+    Fan(FanShape),
+    /// Parts to copy.
+    Parts(Arc<Piece>),
+}
+
+/// Every piece there is, by name, and what is wrong with the files that hold none. The
+/// artist's own wins over another one with the same name.
+pub fn all() -> (Vec<Ready>, Vec<String>) {
+    let own = own_folder();
+    let (mut folders, shipped): (Vec<_>, Vec<_>) = folders()
+        .into_iter()
+        .partition(|folder| Some(folder) == own.as_ref());
+    folders.extend(shipped);
+    let mut found = BTreeMap::new();
+    for folder in folders {
+        let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        for file in files.map(|file| file.path()) {
+            let is_piece = file.extension().is_some_and(|end| end == "flesh");
+            let Some(name) = file.file_stem().filter(|_| is_piece) else {
+                continue;
+            };
+            let name = name.to_string_lossy().into_owned();
+            found.entry(name).or_insert(file);
+        }
+    }
+    let (mut pieces, mut notices) = (Vec::new(), Vec::new());
+    for (name, file) in found {
+        let text = std::fs::read_to_string(&file).map_err(|error| error.to_string());
+        match text.and_then(|text| read(&name, &text)) {
+            Ok(what) => pieces.push(Ready { name, what }),
+            Err(problem) => notices.push(format!("{}: {problem}", file.display())),
+        }
+    }
+    (pieces, notices)
+}
+
+/// Makes a piece out of the text of a file.
+pub fn read(name: &str, text: &str) -> Result<What, String> {
+    let mut library = Library::default();
+    let file = format!("{name}.flesh");
+    library
+        .add(&*file, text)
+        .map_err(|error| error.to_string())?;
+    let first = creatures(&library.files[0].1).next();
+    let first = first.and_then(|creature| Some(creature.name()?.to_owned()));
+    let first = first.ok_or("there is no creature in it")?;
+    let creature = library
+        .creature(&first)
+        .map_err(|error| error.to_string())?;
+    match creature.parts.iter().find(|part| part.kind == "fan") {
+        Some(fan) => Ok(What::Fan(FanShape::read(&creature, fan)?)),
+        None => Ok(What::Parts(Arc::new(Piece::read(&creature)?))),
+    }
+}
+
+/// The shape of a fan, whatever its size: a few limbs side by side, with skin between them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FanShape {
+    /// How many limbs there are, and how many bones are in each.
+    pub rays: usize,
+    pub bones: usize,
+    /// The angle from the first ray to the last.
+    pub spread: f32,
+    /// How thick they are at the start, relative to the length.
+    pub thick: f32,
+    /// How thick they are at the end, relative to the start.
+    pub taper: f32,
+    /// How much shorter the outer ones are.
+    pub round: f32,
+    /// How much longer the first one is than the last, or shorter below zero.
+    pub slant: f32,
+    /// How far apart the outer ones start, relative to the length.
+    pub root: f32,
+    /// How far out the skin goes. There is none at 0.
+    pub skin: f32,
+    /// How hollow its edge is.
+    pub hollow: f32,
+    /// Whether there is a head on each bone.
+    pub has_heads: bool,
+}
+
+impl Default for FanShape {
+    /// A single plain limb.
+    fn default() -> Self {
+        Self {
+            rays: 1,
+            bones: 2,
+            spread: 0.75,
+            thick: 0.1,
+            taper: 0.7,
+            round: 0.0,
+            slant: 0.0,
+            root: 0.4,
+            skin: 0.0,
+            hollow: 0.15,
+            has_heads: false,
+        }
+    }
+}
+
+impl FanShape {
+    /// The most bones side by side, and the most joints in each.
+    pub const MOST_RAYS: usize = 12;
+    pub const MOST_BONES: usize = 4;
+    /// The widest that a fan spreads, in radians.
+    pub const WIDEST: f32 = 3.6;
+
+    fn read(creature: &Creature<'_>, part: &Part<'_>) -> Result<Self, String> {
+        let mut notices = Vec::new();
+        let sliders = creature.slider_values(&mut notices);
+        let values = properties(part, &sliders, &mut notices);
+        if let Some(notice) = notices.first() {
+            return Err(notice.to_string());
+        }
+        let number = |name: &str, plain: f32, [low, high]: [f32; 2]| match values.get(name) {
+            None => Ok::<_, String>(plain),
+            Some(value) => {
+                let value = value.number().filter(|value| value.is_finite());
+                let value = value.ok_or(format!("`{name}` has to be a number"))?;
+                Ok((value as f32).clamp(low, high))
+            }
+        };
+        let count = |name: &str, plain: usize, most: usize| {
+            number(name, plain as f32, [1.0, most as f32]).map(|n| n.round() as usize)
+        };
+        let is = |name: &str| match values.get(name) {
+            None => Ok(false),
+            Some(Value::Bool(is)) => Ok(*is),
+            Some(_) => Err(format!("`{name}` is either true or false")),
+        };
+        let plain = Self::default();
+        Ok(Self {
+            rays: count("bones", plain.rays, Self::MOST_RAYS)?,
+            bones: count("joints", plain.bones, Self::MOST_BONES)?,
+            spread: number("spread", plain.spread, [0.0, Self::WIDEST])?,
+            thick: number("thick", plain.thick, [0.01, 0.4])?,
+            taper: number("taper", plain.taper, [0.05, 3.0])?,
+            round: number("round", plain.round, [0.0, 0.8])?,
+            slant: number("slant", plain.slant, [-1.0, 1.0])?,
+            root: number("root", plain.root, [0.0, 2.0])?,
+            skin: number("skin", plain.skin, [0.0, 1.0])?,
+            hollow: number("hollow", plain.hollow, [0.0, 1.0])?,
+            has_heads: is("heads")?,
+        })
+    }
 }
 
 /// The file of the piece with this name. `None` if there is none.

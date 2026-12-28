@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
-use flesh_kernel::{Clay, Coat, Field, Mask, PAGE, TaperedCapsule, Vec3};
+use flesh_kernel::{CHILDREN, Clay, Coat, Field, Mask, PAGE, TaperedCapsule, Vec3};
 use half::f16;
 
 /// Words of the head, of a bone, of a cell and of a page. The same as in `field.wgsl`.
-const HEAD: usize = 20;
+const HEAD: usize = 21;
 const BONE: usize = 32;
-const CELL: usize = 66;
+const CELL: usize = 67;
 const PAGE_WORDS: usize = PAGE.div_ceil(2);
 
 /// The sculpted clay on the graphics card. All of it is in one buffer, since there are
@@ -20,7 +20,9 @@ const PAGE_WORDS: usize = PAGE.div_ceil(2);
 ///   pull on the skin of which. A plate has none,
 /// - the cell of each coarse brick, and then how steep the clay is around each
 ///   or how far off,
-/// - the pages of each cell: the mold's distance, the clay, and the fine clay in it,
+/// - the pages of each cell: the mold's distance, the clay, and the fine clay in it, and
+///   then which table says where the finest clay in it is,
+/// - those tables,
 /// - the pages, as numbers of half the size.
 pub struct ClayBuffer {
     buffer: wgpu::Buffer,
@@ -38,8 +40,9 @@ struct Layer {
     plate: Option<Arc<str>>,
     /// Where it starts.
     at: usize,
-    /// How many words there is room for in the bones, the index, the cells and the pages.
-    room: [usize; 4],
+    /// How many words there is room for in the bones, the index, the cells, the tables and the
+    /// pages.
+    room: [usize; 5],
     /// The clay that is in it, and what is known to be up to date.
     made: u64,
     clock: u64,
@@ -52,7 +55,7 @@ impl Layer {
             mask,
             plate,
             at: 0,
-            room: [0; 4],
+            room: [0; 5],
             made: 0,
             clock: 0,
             pages: 0,
@@ -77,11 +80,12 @@ struct Load<'a> {
 }
 
 impl Load<'_> {
-    fn need(&self) -> [usize; 4] {
+    fn need(&self) -> [usize; 5] {
         [
             self.bones.len(),
             2 * self.clay.index().2.len(),
             self.clay.cells().len() * CELL,
+            self.clay.tables().len() * CHILDREN,
             self.clay.pages().len() * PAGE_WORDS,
         ]
     }
@@ -134,7 +138,7 @@ impl ClayBuffer {
                 .zip(&loads)
                 .zip(&names)
                 .all(|((layer, load), mask)| {
-                    let need = load.as_ref().map_or([0; 4], Load::need);
+                    let need = load.as_ref().map_or([0; 5], Load::need);
                     let fits = need
                         .iter()
                         .zip(layer.room)
@@ -199,8 +203,10 @@ impl ClayBuffer {
                 let clay = load.as_ref().map(|load| load.clay);
                 let plate = clay.and_then(|clay| clay.plate().cloned());
                 let mut layer = Layer::new(mask.clone(), plate);
-                let need = load.as_ref().map_or([0; 4], Load::need);
-                layer.room = [need[0], need[1], need[2] * spare / 2, need[3] * spare / 2];
+                let need = load.as_ref().map_or([0; 5], Load::need);
+                let [bones, index, rest @ ..] = need;
+                let [cells, tables, pages] = rest.map(|need| need * spare / 2);
+                layer.room = [bones, index, cells, tables, pages];
                 layer.at = at;
                 at += layer.words();
                 if layer.has_list() {
@@ -258,12 +264,14 @@ impl Layer {
         let at_bones = self.at + HEAD;
         let at_index = at_bones + self.room[0];
         let at_cells = at_index + self.room[1];
-        let at_pages = at_cells + self.room[2];
+        let at_tables = at_cells + self.room[2];
+        let at_pages = at_tables + self.room[3];
         let mut head = load.head;
         head[0] |= more;
         head[2] = at_index as u32;
         head[3] = at_cells as u32;
         head[4] = at_pages as u32;
+        head[16] = at_tables as u32;
         head[5] = (at_index + index.len()) as u32;
         head[6] = clay.reach().to_bits();
         head[7] = clay.voxel().to_bits();
@@ -283,9 +291,14 @@ impl Layer {
         if is_new || self.clock < clay.laid() {
             write(at_index, index);
             let cells = clay.cells().iter();
-            let cells =
-                cells.flat_map(|cell| [cell.base, cell.height].into_iter().chain(cell.fine));
+            let cells = cells.flat_map(|cell| {
+                [cell.base, cell.height]
+                    .into_iter()
+                    .chain(cell.fine)
+                    .chain([cell.finest])
+            });
             write(at_cells, &cells.collect::<Vec<_>>());
+            write(at_tables, clay.tables().as_flattened());
         }
         let is_fresh = |i: usize| !is_new && i < self.pages && clay.stamps()[i] <= self.clock;
         let mut i = 0;

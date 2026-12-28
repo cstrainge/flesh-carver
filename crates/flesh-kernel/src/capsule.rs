@@ -2,7 +2,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use glam::{Quat, Vec2, Vec3};
 
-use crate::{CrossSection, Distance, Shaped};
+use crate::{Contour, CrossSection, Distance, Miter, Shaped};
 
 /// Headroom on the sampled slope bound. See [`TaperedCapsule::slope_bound`].
 const SLOPE_MARGIN: f32 = 1.05;
@@ -11,8 +11,9 @@ const SWELL_SLOPE: f32 = 3.0793;
 /// The most that a cap goes on with the slope of a curved bone. Beyond that it would
 /// turn into a spike.
 const STEEPEST_CAP: f32 = 0.5;
-/// How far past its ends a bowed capsule goes on straight, relative to its length.
-const BOW_PAST: f32 = 0.25;
+/// How far from a bowed capsule the closest place on it is still looked for, relative to
+/// its radius. From further away the closest place straight across the bone has to do.
+const BOW_NEAR: f32 = 3.0;
 
 /// A point described by the bone it sits on, so it can follow that bone anywhere.
 ///
@@ -42,13 +43,20 @@ pub struct Bow {
 }
 
 impl Bow {
-    /// How far off the straight line it is at `t`, which can be past the ends.
+    /// How far off the straight line it is at `t`. It goes on straight past the ends.
     fn offset(&self, t: f32) -> Vec2 {
         let [a, b] = self.slopes;
-        let past = t.clamp(-BOW_PAST, 1.0 + BOW_PAST);
+        let past = t;
         let t = t.clamp(0.0, 1.0);
         let on = a * (t * (1.0 - t) * (1.0 - t)) - b * (t * t * (1.0 - t));
         on + a * past.min(0.0) + b * (past - 1.0).max(0.0)
+    }
+
+    /// Which way it goes at `t`, off the straight line, for the whole length of the bone.
+    fn slope(&self, t: f32) -> Vec2 {
+        let [a, b] = self.slopes;
+        let t = t.clamp(0.0, 1.0);
+        a * ((1.0 - t) * (1.0 - 3.0 * t)) - b * (t * (2.0 - 3.0 * t))
     }
 
     fn turn(&self, t: f32) -> Vec2 {
@@ -60,7 +68,7 @@ impl Bow {
     fn most(&self) -> f32 {
         let [a, b] = self.slopes.map(Vec2::length);
         // A curve like that peaks at 4/27 of its slope.
-        (0.149 * (a + b)).max(BOW_PAST * a.max(b))
+        0.149 * (a + b)
     }
 }
 
@@ -93,6 +101,7 @@ pub struct TaperedCapsule {
     r1: f32,
     sections: [CrossSection; 2],
     shaped: Option<Shaped>,
+    miter: Miter,
     slope_bound: f32,
 }
 
@@ -175,6 +184,7 @@ impl TaperedCapsule {
                 r1,
                 sections,
                 shaped: None,
+                miter: Miter::default(),
                 slope_bound: 1.0,
             }
         } else {
@@ -197,6 +207,7 @@ impl TaperedCapsule {
                 r1: radius,
                 sections: [section; 2],
                 shaped: None,
+                miter: Miter::default(),
                 slope_bound: 1.0,
             }
         };
@@ -242,6 +253,22 @@ impl TaperedCapsule {
             self.slope_bound = self.sample_slope() * SLOPE_MARGIN;
         }
         self
+    }
+
+    /// The same capsule along the smooth line of its limb. This goes before
+    /// [`shaped`](Self::shaped), and does nothing for a capsule without a shape.
+    pub fn mitred(mut self, miter: Miter) -> Self {
+        self.miter = miter;
+        self
+    }
+
+    /// See [`mitred`](Self::mitred). Straight for a capsule without a shape.
+    pub fn miter(&self) -> Miter {
+        if self.shaped.is_some() && self.inv_length > 0.0 {
+            self.miter
+        } else {
+            Miter::default()
+        }
     }
 
     /// See [`shaped`](Self::shaped).
@@ -317,25 +344,29 @@ impl TaperedCapsule {
     /// Distance to the piece of the capsule between two places along the bone.
     pub(crate) fn distance_within(&self, p: Vec3, span: [f32; 2]) -> f32 {
         let (t, away, n) = self.project_within(p, span);
-        away - self.surface(t, n)
+        away - self.surface_near(t, n, away)
     }
 
     /// Distance to the ball of flesh that the bone starts from.
     pub fn start_ball(&self, p: Vec3) -> f32 {
-        let q = self.in_frame(p);
+        let mut q = self.in_frame(p);
+        let miter = self.miter();
+        if !miter.is_straight() {
+            q = miter.frame(0.0).map(|axis| axis.dot(q)).into();
+        }
         let away = q.length();
         let n = if away > 0.0 { q / away } else { Vec3::Z };
-        away - self.surface(0.0, n)
+        away - self.surface_near(0.0, n, away)
     }
 
     pub fn coords(&self, p: Vec3) -> Coords {
-        let (t, _, n) = self.project(p);
+        let (t, away, n) = self.project(p);
         let tilt = n.y.atan2(n.x.hypot(n.z));
         let lean = self.body_tilt();
         Coords {
             t,
             direction: tilted(n, (tilt - lean) * FRAC_PI_2 / cap_span(tilt < lean, lean)),
-            height: self.height(p),
+            height: away - self.surface(t, n),
         }
     }
 
@@ -440,7 +471,7 @@ impl TaperedCapsule {
         let half = 0.5 * self.length();
         (
             self.start + self.axis * half,
-            half + reach + self.bow.most(),
+            half + reach + self.bow.most() + self.miter().most() * self.length(),
         )
     }
 
@@ -459,6 +490,7 @@ impl TaperedCapsule {
             && self.swell() == other.swell()
             && self.bend() == other.bend()
             && self.shaped == other.shaped
+            && self.miter() == other.miter()
             && self.bow() == other.bow()
     }
 
@@ -500,19 +532,39 @@ impl TaperedCapsule {
 
     /// Distance from the bone to its surface at `t` in direction `n`.
     fn surface(&self, t: f32, n: Vec3) -> f32 {
+        if self.shaped.is_none() || n.y == 0.0 {
+            return self.surface_near(t, n, 0.0);
+        }
+        // How far out it is depends on how far along that is, so close in on it.
+        let (mut low, mut high) = (0.0, self.radius(t) * Contour::OUT[1]);
+        for _ in 0..24 {
+            let away = 0.5 * (low + high);
+            if away < self.surface_near(t, n, away) {
+                low = away;
+            } else {
+                high = away;
+            }
+        }
+        0.5 * (low + high)
+    }
+
+    /// The same as seen from a point that is `away` from the bone.
+    fn surface_near(&self, t: f32, n: Vec3, away: f32) -> f32 {
         self.radius(t)
             * CrossSection::between(self.sections[0], self.sections[1], t).reach(n)
-            * self.out(t, n)
+            * self.out(t, n, away)
             / (1.0 - self.cap_slope(t) * n.y)
     }
 
     /// How much further out the skin is for the shape of the flesh.
-    fn out(&self, t: f32, n: Vec3) -> f32 {
+    fn out(&self, t: f32, n: Vec3, away: f32) -> f32 {
         let Some(Shaped { contour, span }) = &self.shaped else {
             return 1.0;
         };
-        // The point of a cap in this direction is that much further along.
-        let along = t + n.y * self.radius(t) * self.inv_length;
+        // A point past the end of the bone is on a section further along. So what a bone
+        // has there stays below the skin of the next one, also where that gets thin fast.
+        let away = away.min(self.radius(t) * Contour::OUT[1]);
+        let along = self.miter.along(t + n.y * away * self.inv_length);
         contour.at(span[0] + (span[1] - span[0]) * along, n)
     }
 
@@ -533,6 +585,20 @@ impl TaperedCapsule {
     }
 
     fn project_within(&self, p: Vec3, [from, to]: [f32; 2]) -> (f32, f32, Vec3) {
+        let miter = self.miter();
+        if !miter.is_straight() {
+            let q = self.in_frame(p);
+            let t = miter.section(q * self.inv_length).clamp(from, to);
+            let q = q - miter.middle(t) * self.length();
+            let away = q.length();
+            let n = miter.frame(t).map(|axis| axis.dot(q));
+            let n = if away > 0.0 {
+                Vec3::from(n) / away
+            } else {
+                Vec3::Z
+            };
+            return (t, away, n);
+        }
         let Vec3 { x, y, z } = self.unbowed(self.in_frame(p));
         let off_axis = (x * x + z * z).sqrt();
         let t = ((y + off_axis * self.lean) * self.inv_length).clamp(from, to);
@@ -549,36 +615,63 @@ impl TaperedCapsule {
 
     fn height(&self, p: Vec3) -> f32 {
         let (t, away, n) = self.project(p);
-        away - self.surface(t, n)
+        away - self.surface_near(t, n, away)
     }
 
     /// The point offset by `q`, in the bone's frame, from the bone at `t`.
     fn place(&self, t: f32, q: Vec3) -> Vec3 {
-        let y = t * self.length() + q.y;
-        let mut off = Vec2::new(q.x, q.z);
-        if self.bow != Bow::default() {
-            let t = y * self.inv_length;
-            let turn = self.bow.turn(t);
-            off = Vec2::new(
-                off.x * turn.x + off.y * turn.y,
-                off.y * turn.x - off.x * turn.y,
-            ) + self.bow.offset(t);
+        let miter = self.miter();
+        if !miter.is_straight() {
+            let [side, along, front] = miter.frame(t);
+            let q = miter.middle(t) * self.length() + side * q.x + along * q.y + front * q.z;
+            return self.start + self.side * q.x + self.axis * q.y + self.front * q.z;
         }
-        self.start + self.axis * y + self.side * off.x + self.front * off.y
+        let goal = Vec3::new(q.x, t * self.length() + q.y, q.z);
+        let mut at = goal;
+        if self.bow != Bow::default() {
+            for _ in 0..12 {
+                at += self.turned_back(goal - self.unbowed(at), at.y * self.inv_length);
+            }
+        }
+        self.start + self.axis * at.y + self.side * at.x + self.front * at.z
     }
 
-    /// Where a point in the bone's frame would be if it were straight.
+    /// An offset from the straight bone, turned like the section at `t`.
+    fn turned_back(&self, q: Vec3, t: f32) -> Vec3 {
+        let turn = self.bow.turn(t);
+        Vec3::new(
+            q.x * turn.x + q.z * turn.y,
+            q.y,
+            q.z * turn.x - q.x * turn.y,
+        )
+    }
+
+    /// Where a point in the bone's frame would be if it were straight: as far along, and as
+    /// far from the curve. Two pieces that go the same way where they meet agree on that.
     fn unbowed(&self, q: Vec3) -> Vec3 {
         if self.bow == Bow::default() {
             return q;
         }
         let t = q.y * self.inv_length;
         let off = Vec2::new(q.x, q.z) - self.bow.offset(t);
+        // The closest place on the curve is where that goes square to the way there.
+        let way = self.bow.slope(t) * self.inv_length;
+        let near = BOW_NEAR * self.r0.max(self.r1);
+        let near = (near / off.length().max(1e-20)).min(1.0);
+        let along = near * off.dot(way) / (1.0 + way.length_squared());
+        let y = q.y + along;
+        let t = y * self.inv_length;
+        let off = Vec2::new(q.x, q.z) - self.bow.offset(t);
+        let away = off.length_squared();
+        let off = off * ((away + along * along) / away.max(1e-20)).sqrt();
+        // Past the ends the curve is longer than the straight line.
+        let on = y.clamp(0.0, self.length());
+        let past = (y - on) * (self.bow.slope(t) * self.inv_length).length().hypot(1.0);
         let turn = self.bow.turn(t);
         // From the front to the side.
         Vec3::new(
             off.x * turn.x - off.y * turn.y,
-            q.y,
+            on + past,
             off.x * turn.y + off.y * turn.x,
         )
     }
@@ -597,8 +690,13 @@ impl TaperedCapsule {
         let mut steepest = 1.0f32;
         let mut visit = |t: f32, tilt: f32| {
             // Half way around is enough. Sections mirror themselves across their
-            // front.
-            for spoke in 0..=SPOKES / 2 {
+            // front, unless the flesh has a shape of its own.
+            let spokes = if self.shaped.is_some() {
+                SPOKES
+            } else {
+                SPOKES / 2
+            };
+            for spoke in 0..=spokes {
                 let angle = TAU * spoke as f32 / SPOKES as f32;
                 let n = Vec3::new(
                     angle.sin() * tilt.cos(),

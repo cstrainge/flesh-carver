@@ -220,3 +220,130 @@ fn smooth_irons_a_crease_of_the_body() {
     let [before, after] = [notch(&body), notch(&wearing(&body, &clay))];
     assert!(after < 0.6 * before, "{before} {after}");
 }
+
+#[test]
+fn packed_clay_comes_out_the_same() {
+    let mut clay = Clay::new(blade());
+    let strokes = vec![vec![along_rim(&clay, 0.6)], vec![along_rim(&clay, -0.3)]];
+    for stroke in &strokes {
+        clay.add(stroke);
+    }
+    // This leaves pages that no brick has.
+    clay.begin();
+    clay.sculpt(&strokes[0][0], 0..20);
+    clay.take_back();
+    let pack = |clay: &Clay| -> Vec<_> { (0..clay.pieces()).map(|i| clay.pack(i)).collect() };
+    let pieces = pack(&clay);
+    let get = |i: usize| pieces.get(i).cloned();
+    let again = Clay::unpack(&blade(), &strokes, pieces.len(), get).expect("it fits");
+    assert!(again.holds(&strokes) && again.is_on(&blade()));
+    assert_eq!(again.pages().len(), clay.pages().len());
+    let pages = again.pages().iter().zip(clay.pages());
+    for (a, b) in pages.flat_map(|(a, b)| a.iter().zip(b.iter())) {
+        assert!((a - b).abs() < 2e-6, "{a} {b}");
+    }
+    // Doing it over and over does not wear it out.
+    assert!(pack(&again) == pieces);
+    // A piece is missing, or cut short.
+    let less = |i: usize| get(i).filter(|_| i != 1);
+    assert!(Clay::unpack(&blade(), &strokes, pieces.len(), less).is_none());
+    let short = |i: usize| get(i).map(|piece| piece[..piece.len() / 2].to_vec());
+    assert!(Clay::unpack(&blade(), &strokes, pieces.len(), short).is_none());
+}
+
+/// How far out along y the skin is above the middle of the blade.
+fn top(clay: &Clay) -> f32 {
+    let mut body = blade();
+    body.set_clay(Some(Arc::new(clay.clone())));
+    let hit = body.raycast(Vec3::new(0.0, 5.0, 0.0), -Vec3::Y);
+    hit.map_or(0.0, |p| p.y)
+}
+
+#[test]
+fn clay_piles_up_as_high_as_one_likes() {
+    let mut clay = Clay::new(blade());
+    let (_, small, _) = clay.index();
+    let mut strokes = Vec::new();
+    for _ in 0..140 {
+        // Each on top of the ones before it.
+        let mut stroke = Scar::sculpting(Brush::Inflate, 0.12, 1.0);
+        for x in [-0.01, 0.01, 0.02] {
+            stroke.extend(clay.bind(Vec3::new(x, top(&clay), 0.0)));
+        }
+        clay.add(std::slice::from_ref(&stroke));
+        strokes.push(vec![stroke]);
+    }
+    let (low, size, _) = clay.index();
+    let far = low.y + size[1] as f32 * 8.0 * clay.voxel();
+    assert!(size[1] > small[1], "{size:?}");
+    let high = top(&clay);
+    assert!(high > 0.65 && far > high, "{high} {far}");
+
+    // It comes out of a pack the same, and can be taken back.
+    let pieces: Vec<_> = (0..clay.pieces()).map(|i| clay.pack(i)).collect();
+    let get = |i: usize| pieces.get(i).cloned();
+    let again = Clay::unpack(&blade(), &strokes, pieces.len(), get).expect("it fits");
+    assert!((top(&again) - high).abs() < 1e-4);
+    clay.follow(&blade(), &strokes[..130]);
+    let lower = top(&clay);
+    assert!(lower < high - 0.02, "{lower} {high}");
+    clay.follow(&blade(), &strokes);
+    assert!((top(&clay) - high).abs() < 1e-4);
+}
+
+#[test]
+fn pores_stay_sharp_when_they_are_moved_and_go_when_smoothed() {
+    let mut clay = Clay::new(blade());
+    let on = |clay: &Clay, x: f32| {
+        let mut body = blade();
+        body.set_clay(Some(Arc::new(clay.clone())));
+        let from = Vec3::new(x, 5.0, 0.0);
+        body.raycast(from, -Vec3::Y).expect("it is below")
+    };
+    let mut strokes = Vec::new();
+    let mut add = |clay: &mut Clay, brush: Brush, width: f32, strength: f32, at: &[Vec3]| {
+        let mut stroke = Scar::sculpting(brush, width, strength);
+        for p in at {
+            stroke.extend(clay.bind(*p));
+        }
+        clay.add(std::slice::from_ref(&stroke));
+        strokes.push(vec![stroke]);
+    };
+    // How far it goes up and down between two places, next to a straight line.
+    let rough = |clay: &Clay, from: f32| {
+        let ys: Vec<f32> = (0..60)
+            .map(|i| on(clay, from + i as f32 * 0.0002).y)
+            .collect();
+        let bend = |w: &[f32]| (w[0] + w[10] - 2.0 * w[5]).abs();
+        ys.windows(11).map(bend).fold(0.0, f32::max)
+    };
+    let smooth = rough(&clay, -0.006);
+    let width = 1.2 * clay.voxel();
+    for x in [-0.003, 0.0, 0.003] {
+        let p = on(&clay, x);
+        add(&mut clay, Brush::Inflate, width, -1.0, &[p; 7]);
+    }
+    assert!(!clay.tables().is_empty());
+    let pores = rough(&clay, -0.006);
+    assert!(pores > 5.0 * smooth, "{pores} {smooth}");
+
+    let p = on(&clay, 0.0);
+    add(&mut clay, Brush::Move, 0.1, 1.0, &[p, p + Vec3::X * 0.02]);
+    let moved = rough(&clay, 0.012);
+    assert!(moved > 0.6 * pores, "{moved} {pores}");
+    assert!(rough(&clay, -0.012) < 0.3 * pores);
+
+    let pieces: Vec<_> = (0..clay.pieces()).map(|i| clay.pack(i)).collect();
+    let packed = clay.clone();
+    let p = on(&clay, 0.018);
+    add(&mut clay, Brush::Smooth, 0.04, 1.0, &[p; 12]);
+    let ironed = rough(&clay, 0.012);
+    assert!(ironed < 0.3 * moved, "{ironed} {moved}");
+
+    let get = |i: usize| pieces.get(i).cloned();
+    let again = Clay::unpack(&blade(), &strokes[..4], pieces.len(), get).expect("it fits");
+    assert_eq!(again.tables(), packed.tables());
+    assert!((rough(&again, 0.012) - moved).abs() < 0.05 * moved);
+    clay.follow(&blade(), &strokes[..4]);
+    assert_eq!(rough(&clay, 0.012), moved);
+}

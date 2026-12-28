@@ -20,10 +20,14 @@ struct View {
     hot_handle: u32,
     // 0 is a ring, 1 a square, 2 a plus sign and 3 nothing at all.
     handle_shape: u32,
-    // The most that folds push the flesh out.
-    fold_height: f32,
     // 1 to show plates through the skin.
     show_plates: u32,
+    // The grid on the ground. It is gone this far from its middle, and a reach of 0 means
+    // that there is none.
+    ground_middle: vec2f,
+    ground_height: f32,
+    ground_square: f32,
+    ground_reach: f32,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -47,9 +51,8 @@ const RAW = vec3f(0.27, 0.012, 0.012);
 const TOOTH = vec3f(0.27, 0.21, 0.135);
 const STAIN = vec3f(0.09, 0.018, 0.012);
 
-const IRIS = vec3f(0.72, 0.30, 0.035);
-const IRIS_EDGE = vec3f(0.24, 0.055, 0.008);
-const SCLERA = vec3f(0.10, 0.045, 0.030);
+// How much darker an iris is at its edge.
+const IRIS_EDGE = vec3f(0.333, 0.183, 0.229);
 const PUPIL = vec3f(0.003);
 
 const KEY_LIGHT = vec3f(-0.42, 0.74, 0.52);
@@ -72,7 +75,7 @@ fn surface_normal(p: vec3f, h: f32) -> vec3f {
     return normalize(slope);
 }
 
-// Where the ray enters and leaves the sphere around the creature.
+// Where the ray enters and leaves the space that the creature is in.
 fn bounds_span(origin: vec3f, ray: vec3f) -> vec2f {
     let to_eye = origin - view.bounds_center;
     let b = dot(to_eye, ray);
@@ -80,58 +83,15 @@ fn bounds_span(origin: vec3f, ray: vec3f) -> vec2f {
     if inside <= 0.0 {
         return vec2f(0.0, -1.0);
     }
-    return vec2f(max(-b - sqrt(inside), 0.0), -b + sqrt(inside));
-}
-
-// Picks the segments that can matter within `reach` of a ray up to `end`,
-// or `spread` further out per unit along it. Leaving out the rest does not move the
-// surface where the ray meets it.
-fn look_along(origin: vec3f, ray: vec3f, end: f32, reach: f32, spread: f32) {
-    let count = arrayLength(&segments);
-    // Webs and heads always count.
-    var rise = clay_number(CLAY_OTHERS);
-    for (var word = 0u; word < MASK_WORDS; word++) {
-        var bits = 0u;
-        for (var i = word * 32u; i < min(count, word * 32u + 32u); i++) {
-            let toward = segments[i].center - origin;
-            let t = clamp(dot(toward, ray), 0.0, end);
-            let around = segments[i].reach + segments[i].softness + segments[i].rise;
-            let near = around + reach + spread * (t + around);
-            let away = toward - ray * t;
-            // Outside its fold's sphere, a segment has nothing to push out.
-            let to_fold = segments[i].fold_center - origin;
-            let fold_t = clamp(dot(to_fold, ray), 0.0, end);
-            let fold_away = to_fold - ray * fold_t;
-            let fold_near = segments[i].fold_radius + length(segments[i].fold_along) + segments[i].rise + reach + spread * fold_t;
-            let in_fold = segments[i].fold_height > 0.0
-                && dot(fold_away, fold_away) < fold_near * fold_near;
-            if in_fold || (segments[i].is_contact == 0u && dot(away, away) < near * near) {
-                bits |= 1u << (i % 32u);
-                rise = max(rise, segments[i].rise);
-            }
-        }
-        nearby[word] = bits;
-    }
-    // Any past the last bit always count.
-    clay_reach = select(1e6, rise + clay_number(CLAY_VOXEL), count <= MASK_WORDS * 32u);
-    if arrayLength(&corners) < 2u {
-        return;
-    }
-    let plate_count = arrayLength(&plates);
-    for (var word = 0u; word < PLATE_WORDS; word++) {
-        var bits = 0u;
-        for (var i = word * 32u; i < min(plate_count, word * 32u + 32u); i++) {
-            let toward = plates[i].center - origin;
-            let t = clamp(dot(toward, ray), 0.0, end);
-            let around = plates[i].radius + plates[i].softness + plates[i].stray - plates[i].peel + plates[i].rise;
-            let near = around + reach + spread * (t + around);
-            let away = toward - ray * t;
-            if dot(away, away) < near * near {
-                bits |= 1u << (i % 32u);
-            }
-        }
-        plates_nearby[word] = bits;
-    }
+    // The map is a box, and often a tighter fit.
+    let way = select(ray, vec3f(1e-9), abs(ray) < vec3f(1e-9));
+    let a = (map_low() - origin) / way;
+    let c = (map_low() + map_box() - origin) / way;
+    let near = min(a, c);
+    let far = max(a, c);
+    let enters = max(max(near.x, near.y), max(near.z, -b - sqrt(inside)));
+    let leaves = min(min(far.x, far.y), min(far.z, -b + sqrt(inside)));
+    return vec2f(max(enters, 0.0), leaves);
 }
 
 // Distance to the surface along the ray, or -1 for a miss.
@@ -140,11 +100,17 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     if span.y < span.x {
         return -1.0;
     }
-    look_along(origin, ray, span.y, view.scar_height + view.fold_height + 0.001, 0.0);
+    // Smaller leaps than this are not worth a look.
+    let leap = 0.25 * map_number(MAP_EDGE);
     var t = span.x;
     for (var i = 0; i < MAX_STEPS && t < span.y; i++) {
         let p = origin + ray * t;
-        let flesh = flesh_near(p, view.flesh_slope);
+        let cell = cell_at(p);
+        if cell.room > leap {
+            t += cell.room;
+            continue;
+        }
+        let flesh = flesh_in(p, view.flesh_slope, cell.at);
         // Until the flesh is close, scars cannot matter. This keeps their steeper
         // slope from slowing down the whole ray.
         let clear = (flesh.distance - view.scar_height) / flesh.slope;
@@ -166,12 +132,17 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
 // Shadows and occlusion ignore scars, which are too shallow to cast any.
 fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
     let end = bounds_span(origin, ray).y;
-    // Flesh further out than this does not dim the light.
-    look_along(origin, ray, end, view.fold_height + 0.001, 1.0 / 12.0);
     var light = 1.0;
     var t = 0.01;
     for (var i = 0; i < 64 && t < end; i++) {
-        let flesh = flesh_near(origin + ray * t, view.flesh_slope);
+        let p = origin + ray * t;
+        let cell = cell_at(p);
+        // Flesh further out than this does not dim the light.
+        if cell.room > max(t / 12.0, 0.004) {
+            t += cell.room;
+            continue;
+        }
+        let flesh = flesh_in(p, view.flesh_slope, cell.at);
         light = min(light, 0.5 + 6.0 * flesh.distance / t);
         if light <= 0.0 {
             return 0.0;
@@ -182,12 +153,14 @@ fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
 }
 
 fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
-    look_along(p, n, 0.09, 0.09 + view.fold_height, 0.0);
     var hidden = 0.0;
     var weight = 1.0;
     for (var i = 1; i <= 5; i++) {
         let reach = 0.018 * f32(i);
-        hidden += weight * max(reach - flesh_distance(p + n * reach), 0.0);
+        let cell = cell_at(p + n * reach);
+        if cell.room < reach {
+            hidden += weight * max(reach - flesh_in(p + n * reach, 1.0, cell.at).distance, 0.0);
+        }
         weight *= 0.7;
     }
     return clamp(1.0 - 7.0 * hidden, 0.0, 1.0);
@@ -195,7 +168,7 @@ fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
 
 // A wet ball with an iris and a pupil in it.
 fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32) -> vec3f {
-    let q = (p - eye.center) * eye.turn / eye.size;
+    let q = (p - eye.center) * eye.gaze / eye.size;
     let from_middle = length(q.xy);
     let around = atan2(q.y, q.x);
     // A pupil's edge, as if it were round.
@@ -206,11 +179,11 @@ fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32
         dark = pow(pow(abs(q.x) / 0.42, 4.0) + pow(abs(q.y) / 0.16, 4.0), 0.25);
     }
     let fibers = 0.75 + 0.25 * sin(around * 37.0 + 3.0 * sin(around * 11.0));
-    let iris = mix(IRIS, IRIS_EDGE, smoothstep(0.25, 0.68, from_middle)) * fibers;
-    var color = mix(iris, SCLERA, smoothstep(0.66, 0.74, from_middle));
+    let iris = mix(eye.iris, eye.iris * IRIS_EDGE, smoothstep(0.25, 0.68, from_middle)) * fibers;
+    var color = mix(iris, eye.white, smoothstep(0.66, 0.74, from_middle));
     color = mix(PUPIL, color, smoothstep(0.92, 1.08, dark));
     if q.z < 0.0 {
-        color = SCLERA;
+        color = eye.white;
     }
     let key = normalize(KEY_LIGHT);
     let direct = max((dot(n, key) + 0.35) / 1.35, 0.0) * mix(0.25, 1.0, shadow) * 2.4;
@@ -283,6 +256,45 @@ fn background(uv: vec2f) -> vec3f {
     return SLATE * mix(1.7, 0.7, smoothstep(0.0, 1.5, length(uv)));
 }
 
+// How much of a pixel the lines of a grid cover, if it is `wide` pixels to the next line and
+// `off` pixels to the closest one. A line is `thick` pixels wide.
+fn grid_line(off: vec2f, wide: vec2f, thick: f32) -> f32 {
+    let line = clamp(0.5 * thick + 0.5 - off, vec2f(0.0), vec2f(1.0));
+    // Where the squares get as small as the pixels, lines would only flicker.
+    let clear = smoothstep(vec2f(3.0), vec2f(10.0), wide);
+    return max(line.x * clear.x, line.y * clear.y);
+}
+
+// How strongly the grid on the ground covers what is behind it. There is none from below.
+fn ground_cover(ray: vec3f) -> f32 {
+    let above = view.eye.y - view.ground_height;
+    if view.ground_reach <= 0.0 || above <= 0.0 || ray.y > -1e-5 {
+        return 0.0;
+    }
+    let t = above / -ray.y;
+    let p = view.eye + ray * t;
+    let away = length(p.xz - view.ground_middle) / view.ground_reach;
+    if away >= 1.0 {
+        return 0.0;
+    }
+    // How far a pixel to the right and one up go on the ground.
+    let step = view.pixel * t * dot(ray, view.forward);
+    let right = normalize(view.right) * step;
+    let up = normalize(view.up) * step;
+    let over = abs(right.xz - ray.xz * (right.y / ray.y));
+    let up_over = abs(up.xz - ray.xz * (up.y / ray.y));
+    let pixel = max(sqrt(over * over + up_over * up_over), vec2f(1e-9));
+    let scale = max(view.size.y / 900.0, 1.0);
+    let small = p.xz / view.ground_square;
+    let big = small / 10.0;
+    let square = view.ground_square / pixel;
+    let thin = grid_line(abs(small - round(small)) * square, square, scale);
+    let bold = grid_line(abs(big - round(big)) * square * 10.0, square * 10.0, 1.4 * scale);
+    // Going under it, it thins out before it is seen from the edge.
+    let height = smoothstep(0.0, 0.02 * view.ground_reach, above);
+    return max(0.035 * thin, 0.10 * bold) * (1.0 - smoothstep(0.25, 1.0, away)) * height;
+}
+
 // How strongly the armature's lines cover this ray.
 // How much of the primary bones and of the secondary ones covers what is behind them. Those
 // that stay out of the exported skeleton are dashed.
@@ -345,10 +357,12 @@ fn buried_cover(ray: vec3f, skin: f32) -> f32 {
     if arrayLength(&corners) < 2u {
         return 0.0;
     }
-    look_along(view.eye, ray, skin + 0.2, 0.01, 0.0);
     var cover = 0.0;
     for (var i = 0u; i < arrayLength(&plates); i++) {
-        if i < PLATE_WORDS * 32u && (plates_nearby[i / 32u] & (1u << (i % 32u))) == 0u {
+        let toward = plates[i].center - view.eye;
+        let along = clamp(dot(toward, ray), 0.0, skin + 0.2);
+        let near = plates[i].radius + 0.01 + 3.0 * view.pixel * along;
+        if distance(toward, ray * along) > near {
             continue;
         }
         // One that has broken through shows well enough on its own.
@@ -394,6 +408,8 @@ fn shade(uv: vec2f) -> vec3f {
                 color = mix(color, BONE, buried_cover(ray, t));
             }
         }
+    } else {
+        color = mix(color, BONE, ground_cover(ray));
     }
     if view.show_bones != 0u {
         let cover = bone_cover(ray);

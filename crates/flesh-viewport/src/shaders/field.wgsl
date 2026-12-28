@@ -45,7 +45,8 @@ struct Segment {
     strand: u32,
     // 1 if it goes along a curve.
     is_bowed: u32,
-    // Which way it goes off the straight line, sideways and to the front, at each end.
+    // Which way it goes off the straight line, sideways and to the front, at each end. For
+    // a shaped bone, the slopes of its miter, and `twist.x` is the tip of that.
     bow0: vec2f,
     bow1: vec2f,
     // How far the section is turned at each end.
@@ -53,6 +54,8 @@ struct Segment {
     // Which of the shaped bones it is, counting from 1, or 0.
     contour: u32,
     is_secondary: u32,
+    // How much softness is left where there is no crook.
+    seam: f32,
 }
 
 struct ScarChunk {
@@ -137,20 +140,6 @@ struct Web {
 // says what is where. Without clay there is only the head, and that is 0.
 @group(0) @binding(8) var<storage, read> clay_data: array<u32>;
 
-// Segments to look at, one bit each. Any past the last bit always count. A ray
-// only has to look at those that it passes close to.
-const MASK_WORDS = 8u;
-var<private> nearby: array<u32, MASK_WORDS> =
-    array<u32, MASK_WORDS>(
-        0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
-        0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
-    );
-
-// The same for plates.
-const PLATE_WORDS = 4u;
-var<private> plates_nearby: array<u32, PLATE_WORDS> =
-    array<u32, PLATE_WORDS>(0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
-
 fn section_reach(section: vec3f, n: vec3f) -> f32 {
     let w = sqrt(section.x);
     let x = n.x / w;
@@ -168,47 +157,117 @@ fn in_frame(index: u32, p: vec3f) -> vec3f {
     return vec3f(dot(d, (*s).side), dot(d, (*s).axis), dot(d, (*s).front));
 }
 
-// Where a point in the segment's frame would be if that were straight.
+// How far off the straight line a bowed segment is at `t`.
+fn bow_offset(index: u32, at: f32) -> vec2f {
+    let s = &segments[index];
+    let t = clamp(at, 0.0, 1.0);
+    return (*s).bow0 * (t * (1.0 - t) * (1.0 - t) + min(at, 0.0))
+        + (*s).bow1 * (max(at - 1.0, 0.0) - t * t * (1.0 - t));
+}
+
+// Which way it goes there, per unit along it.
+fn bow_slope(index: u32, at: f32) -> vec2f {
+    let s = &segments[index];
+    let t = clamp(at, 0.0, 1.0);
+    return ((*s).bow0 * ((1.0 - t) * (1.0 - 3.0 * t)) - (*s).bow1 * (t * (2.0 - 3.0 * t)))
+        * (*s).inv_length;
+}
+
+// Where a point in the segment's frame would be if that were straight. The same as in
+// capsule.rs.
 fn unbowed(index: u32, q: vec3f) -> vec3f {
     let s = &segments[index];
-    let far = q.y * (*s).inv_length;
-    let past = clamp(far, -0.25, 1.25);
-    let t = clamp(far, 0.0, 1.0);
-    let off = q.xz - (*s).bow0 * (t * (1.0 - t) * (1.0 - t) + min(past, 0.0))
-        - (*s).bow1 * (max(past - 1.0, 0.0) - t * t * (1.0 - t));
-    let angle = mix((*s).twist.x, (*s).twist.y, t);
+    var t = q.y * (*s).inv_length;
+    var off = q.xz - bow_offset(index, t);
+    let way = bow_slope(index, t);
+    let near = min(3.0 * max((*s).radii.x, (*s).radii.y) / max(length(off), 1e-20), 1.0);
+    let along = near * dot(off, way) / (1.0 + dot(way, way));
+    let y = q.y + along;
+    t = y * (*s).inv_length;
+    off = q.xz - bow_offset(index, t);
+    let away = dot(off, off);
+    off *= sqrt((away + along * along) / max(away, 1e-20));
+    let on = clamp(y, 0.0, (*s).length);
+    let past = (y - on) * length(vec3f(bow_slope(index, t), 1.0));
+    let angle = mix((*s).twist.x, (*s).twist.y, clamp(t, 0.0, 1.0));
     let turn = vec2f(cos(angle), sin(angle));
-    return vec3f(off.x * turn.x - off.y * turn.y, q.y, off.x * turn.y + off.y * turn.x);
+    return vec3f(off.x * turn.x - off.y * turn.y, on + past, off.x * turn.y + off.y * turn.x);
+}
+
+fn is_mitred(index: u32) -> bool {
+    let s = &segments[index];
+    return (*s).contour != 0u && (any((*s).bow0 != vec2f(0.0)) || any((*s).bow1 != vec2f(0.0)));
+}
+
+// A direction in the frame of a leaning section. The same as `Miter::frame` in contour.rs.
+fn in_section(index: u32, t: f32, q: vec3f) -> vec3f {
+    let s = &segments[index];
+    let lean = mix((*s).bow0, (*s).bow1, t);
+    let along = normalize(vec3f(lean.x, 1.0, lean.y));
+    let tipped = vec3f(0.0, (*s).twist.x, 1.0);
+    let front = normalize(tipped - along * dot(tipped, along));
+    return vec3f(dot(q, cross(along, front)), dot(q, along), dot(q, front));
+}
+
+fn miter_offset(index: u32, t: f32) -> vec2f {
+    let s = 1.0 - t;
+    return segments[index].bow0 * (t * s * s) - segments[index].bow1 * (t * t * s);
+}
+
+// The section that a point is on, as `Miter::section` has it.
+fn miter_section(index: u32, q: vec3f) -> f32 {
+    let a = segments[index].bow0;
+    let b = segments[index].bow1;
+    var t = clamp(q.y, 0.0, 1.0);
+    for (var i = 0; i < 3; i++) {
+        let s = 1.0 - t;
+        let lean = mix(a, b, t);
+        let away = q.xz - miter_offset(index, t);
+        let gap = q.y - t + dot(away, lean);
+        let rise = a * (s * (1.0 - 3.0 * t)) - b * (t * (2.0 - 3.0 * t));
+        let slope = dot(away, b - a) - dot(rise, lean) - 1.0;
+        t = clamp(t - gap / min(slope, -0.25), 0.0, 1.0);
+    }
+    return t;
 }
 
 // Distance to the ball of flesh that the segment starts from.
 fn start_ball(index: u32, p: vec3f) -> f32 {
     let s = &segments[index];
-    let q = in_frame(index, p);
+    var q = in_frame(index, p);
+    if is_mitred(index) {
+        q = in_section(index, 0.0, q);
+    }
     let away = length(q);
     let n = select(vec3f(0.0, 0.0, 1.0), q / max(away, 1e-20), away > 0.0);
     return away - (*s).radii.x * section_reach((*s).section0, n)
-        * contour_out(index, 0.0, (*s).radii.x, n) / (1.0 - cap_slope(index, 0.0) * n.y);
+        * contour_out(index, 0.0, (*s).radii.x, n, away) / (1.0 - cap_slope(index, 0.0) * n.y);
 }
 
 // How much further out the skin of a bone is for the shape of its flesh, at `t` along it in
-// the direction `n`. The same as `Contour::at` in contour.rs.
-fn contour_out(index: u32, t: f32, radius: f32, n: vec3f) -> f32 {
+// the direction `n`, seen from `away` from it. The same as `TaperedCapsule::out`.
+fn contour_out(index: u32, t: f32, radius: f32, n: vec3f, away: f32) -> f32 {
     let contour = segments[index].contour;
     if contour == 0u {
         return 1.0;
     }
-    let bone = u32(head_data[3]) + (contour - 1u) * 3u;
+    let bone = u32(head_data[3]) + (contour - 1u) * 5u;
     let start = u32(head_data[bone]);
     let rows = u32(head_data[start]);
     let spokes = u32(head_data[start + 1u]);
     let means = start + 2u;
     let numbers = means + rows;
-    let on_bone = t + n.y * radius * segments[index].inv_length;
+    var on_bone = t + n.y * min(away, radius * 8.0) * segments[index].inv_length;
+    if on_bone < 0.0 {
+        on_bone *= head_data[bone + 3u];
+    } else if on_bone > 1.0 {
+        on_bone = 1.0 + (on_bone - 1.0) * head_data[bone + 4u];
+    }
     let along = clamp(mix(head_data[bone + 1u], head_data[bone + 2u], on_bone), 0.0, 1.0);
     let row = along * f32(rows - 1u);
     let first_row = min(u32(row), rows - 2u);
-    let level = dot(n.xz, n.xz);
+    let off_axis = dot(n.xz, n.xz);
+    let level = off_axis * (2.0 - off_axis);
     // Along the bone there is no angle.
     let turn = atan2(n.x, select(n.z, 1.0, level == 0.0)) / 6.28318531;
     let spoke = (turn - floor(turn)) * f32(spokes);
@@ -249,24 +308,29 @@ fn segment_within(index: u32, p: vec3f, span: vec2f) -> f32 {
     if (*s).is_bowed != 0u {
         q = unbowed(index, q);
     }
-    let t = clamp((q.y + length(q.xz) * (*s).lean) * (*s).inv_length, span.x, span.y);
-    let from_bone = vec3f(q.x, q.y - t * (*s).length, q.z);
+    var t = clamp((q.y + length(q.xz) * (*s).lean) * (*s).inv_length, span.x, span.y);
+    var from_bone = vec3f(q.x, q.y - t * (*s).length, q.z);
+    if is_mitred(index) {
+        t = clamp(miter_section(index, q * (*s).inv_length), span.x, span.y);
+        let middle = miter_offset(index, t);
+        from_bone = in_section(index, t, q - vec3f(middle.x, t, middle.y) * (*s).length);
+    }
     let away = length(from_bone);
     let n = select(vec3f(0.0, 0.0, 1.0), from_bone / max(away, 1e-20), away > 0.0);
     let section = mix((*s).section0, (*s).section1, t * t * (3.0 - 2.0 * t));
     let curve = t * (1.0 - t) * ((*s).bend.x * (1.0 - t) - (*s).bend.y * t);
     let hump = 4.0 * t * (1.0 - t);
     let radius = mix((*s).radii.x, (*s).radii.y, t) + curve + (*s).swell * hump * hump;
-    return away - radius * section_reach(section, n) * contour_out(index, t, radius, n)
+    return away - radius * section_reach(section, n) * contour_out(index, t, radius, n, away)
         / (1.0 - cap_slope(index, t) * n.y);
 }
 
 // Mostly fills the crook between the shapes. `ball` is the joint they share.
-fn smooth_min(a: f32, b: f32, softness: f32, ball: f32) -> f32 {
+fn smooth_min(a: f32, b: f32, softness: f32, ball: f32, seam: f32) -> f32 {
     let past_a = max(ball - a, 0.0);
     let past_b = max(ball - b, 0.0);
     let crook = 2.0 * past_a * past_b / max(past_a + past_b, 1e-20);
-    let reach = softness * sqrt((crook + 0.02 * softness) / max(crook + 0.5 * softness, 1e-20));
+    let reach = softness * sqrt((crook + seam * softness) / max(crook + 0.5 * softness, 1e-20));
     let overlap = max(reach - abs(a - b), 0.0);
     return min(a, b) - overlap * overlap / (4.0 * max(reach, 1e-20));
 }
@@ -490,16 +554,32 @@ struct Layers {
 }
 
 // Drapes skin over the plates, or tears it open around them.
-fn plated(p: vec3f, flesh: f32, slope: f32) -> Layers {
+fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
     var layers = Layers(flesh, 1e6, slope, 0.0, 0.0, 1e6, NO_PLATE);
     if arrayLength(&corners) < 2u {
         return layers;
     }
     let count = arrayLength(&plates);
-    for (var i = 0u; i < count; i++) {
-        if i < PLATE_WORDS * 32u && (plates_nearby[i / 32u] & (1u << (i % 32u))) == 0u {
-            continue;
+    let masks = cell + CELL_MASKS + map[MAP_SEGMENT_WORDS];
+    var word = 0u;
+    var bits = 0xffffffffu;
+    if cell != 0u {
+        bits = map[masks];
+    }
+    loop {
+        // The next plate that is marked.
+        while bits == 0u && (word + 1u) * 32u < count {
+            word++;
+            bits = 0xffffffffu;
+            if cell != 0u {
+                bits = map[masks + word];
+            }
         }
+        let i = word * 32u + countTrailingZeros(bits);
+        if bits == 0u || i >= count {
+            break;
+        }
+        bits &= bits - 1u;
         let softness = plates[i].softness;
         let stray = plates[i].stray;
         let peel = plates[i].peel;
@@ -552,22 +632,19 @@ const CLAY_LOW = 8u;
 const CLAY_STRETCH = 11u;
 const CLAY_SIZE = 12u;
 const CLAY_OTHERS = 15u;
+const CLAY_TABLES = 16u;
 // In the head of the clay on the skin only: where the mask that shows starts, or 0, and its
 // color.
-const CLAY_MASK = 16u;
-const CLAY_PAINT = 17u;
-const CLAY_HEAD = 20u;
+const CLAY_MASK = 17u;
+const CLAY_PAINT = 18u;
+const CLAY_HEAD = 21u;
 // The words of one bone, of one cell and of one page.
 const BONE_WORDS = 32u;
-const CELL_WORDS = 66u;
+const CELL_WORDS = 67u;
 const PAGE_WORDS = 365u;
 // The same as in clay.rs of the kernel.
 const CLAY_TRIES = 4;
 const CLAY_PULL = 2.0;
-
-// How far from the skin clay can still matter along the ray at hand. That is never more
-// than what the head of the clay says.
-var<private> clay_reach: f32 = 1e6;
 
 // Where the clay at hand starts: 0 for that on the skin, or that of a plate.
 var<private> clay_at: u32 = 0u;
@@ -575,7 +652,7 @@ var<private> clay_at: u32 = 0u;
 // While a normal is measured, the grid is looked at more broadly around this place on the
 // mold than the flesh is, or its facets would show. The numbers say how much more.
 var<private> clay_middle: vec3f;
-var<private> clay_spread: vec2f = vec2f(1.0);
+var<private> clay_spread: vec3f = vec3f(1.0);
 // The same place now, and how far around it is measured. 0 is when nothing is.
 var<private> clay_spot: vec3f;
 var<private> clay_step: f32 = 0.0;
@@ -716,6 +793,30 @@ fn clay_fine(q: vec3f) -> f32 {
     return clay_page(page, (at - brick) * 8.0).x;
 }
 
+// The finest grid is only in a few places. A cell names a table that says for each fine brick
+// which table has the pages in there. Tables count from 1 too.
+fn clay_finest(q: vec3f) -> f32 {
+    let at = clay_bricks(q) * 16.0;
+    let brick = floor(at);
+    let cell = clay_cell((brick + 0.5) / 16.0);
+    if cell == 0u || clay_data[cell + 66u] == 0u {
+        return 0.0;
+    }
+    let tables = clay_data[clay_at + CLAY_TABLES] - 64u;
+    let b = vec3u(brick) % 16u;
+    let above = b / 4u;
+    let second = clay_data[tables + 64u * clay_data[cell + 66u] + above.x + 4u * (above.y + 4u * above.z)];
+    if second == 0u {
+        return 0.0;
+    }
+    let child = b % 4u;
+    let page = clay_data[tables + 64u * second + child.x + 4u * (child.y + 4u * child.z)];
+    if page == 0u {
+        return 0.0;
+    }
+    return clay_page(page, (at - brick) * 8.0).x;
+}
+
 // Where a point near the skin was on the mold, and 1, or 0 if the mold does not have that
 // part of the body.
 fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
@@ -796,11 +897,13 @@ fn clay_height(p: vec3f, skin: f32) -> vec3f {
     }
     let slope = outlook * clay_number(clay_at + CLAY_STRETCH);
     let offset = place.xyz - clay_middle;
-    if clay_spread.x == 1.0 && clay_spread.y == 1.0 {
-        return vec3f(clay_coarse(place.xyz) + clay_fine(place.xyz), slope, 1.0);
+    if all(clay_spread == vec3f(1.0)) {
+        let fine = clay_fine(place.xyz) + clay_finest(place.xyz);
+        return vec3f(clay_coarse(place.xyz) + fine, slope, 1.0);
     }
     let height = clay_coarse(clay_middle + offset * clay_spread.x) / clay_spread.x
-        + clay_fine(clay_middle + offset * clay_spread.y) / clay_spread.y;
+        + clay_fine(clay_middle + offset * clay_spread.y) / clay_spread.y
+        + clay_finest(clay_middle + offset * clay_spread.z) / clay_spread.z;
     return vec3f(height, slope, 1.0);
 }
 
@@ -820,9 +923,9 @@ fn clay_measure(p: vec3f, reach: f32) {
 }
 
 // How much more broadly to look at the clay at hand.
-fn clay_spread_for(reach: f32) -> vec2f {
+fn clay_spread_for(reach: f32) -> vec3f {
     let voxel = clay_number(clay_at + CLAY_VOXEL);
-    return max(vec2f(0.6 * voxel, 0.15 * voxel) / reach, vec2f(1.0));
+    return max(vec3f(0.6, 0.15, 0.0375) * voxel / reach, vec3f(1.0));
 }
 
 struct Coated {
@@ -913,7 +1016,7 @@ fn painted(p: vec3f, plate: u32) -> f32 {
 
 fn clay_measured() {
     clay_step = 0.0;
-    clay_spread = vec2f(1.0);
+    clay_spread = vec3f(1.0);
 }
 
 // How many heads and eyes there are, where the eyes and the shaped bones start, then
@@ -921,17 +1024,22 @@ fn clay_measured() {
 // `head_buffer` in renderer.rs lays them out.
 @group(0) @binding(9) var<storage, read> head_data: array<f32>;
 // The numbers for each eye, and what the lids look like. See `eye.rs` in the kernel.
-const EYE_SIZE = 16u;
+const EYE_SIZE = 115u;
+const EYE_SPOKES = 48u;
+const EYE_RIMS = 33u;
+const EYE_FLAPS = 81u;
 const EYE_LIDS = 1.13;
 const EYE_SOCKET = 0.55;
-const EYE_CORNER = 0.95;
-const EYE_UPPER = 0.8;
-const EYE_LOWER = 0.55;
 const EYE_RIM = 0.09;
+const EYE_LINE = 0.02;
+const EYE_GROOVE = 0.035;
+const EYE_NEAR = 0.05;
+const EYE_FOLDED = 0.02;
+const EYE_CORNEA = 0.62;
 const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
 const HEAD_START = 4u;
-const HEAD_SIZE = 52u;
+const HEAD_SIZE = 53u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
 const HEAD_CORE = vec2f(0.2, 0.8);
@@ -1000,9 +1108,10 @@ fn head_height(map: u32, ends: vec2f, q: vec3f) -> f32 {
 struct Eye {
     center: vec3f,
     size: f32,
-    turn: mat3x3f,
-    open: f32,
+    gaze: mat3x3f,
     pupil: f32,
+    iris: vec3f,
+    white: vec3f,
 }
 
 fn eye_at(i: u32) -> Eye {
@@ -1010,19 +1119,61 @@ fn eye_at(i: u32) -> Eye {
     return Eye(
         head_vector(at),
         head_data[at + 3u],
-        mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u)),
-        head_data[at + 13u],
-        head_data[at + 14u],
+        mat3x3f(head_vector(at + 16u), head_vector(at + 19u), head_vector(at + 22u)),
+        head_data[at + 26u],
+        head_vector(at + 27u),
+        head_vector(at + 30u),
     );
 }
 
+// How much further out than the edge of an open eye a place is, relative to that, and which
+// way that grows.
+fn eye_rim(at: u32, q: vec2f) -> vec3f {
+    let away = length(q);
+    let still = away == 0.0;
+    let turn = atan2(q.y, select(q.x, 1.0, still)) / 6.2831853;
+    let step = (turn + 1.0) * f32(EYE_SPOKES);
+    let first = u32(step);
+    let t = step - f32(first);
+    let a = head_data[at + EYE_RIMS + (first + EYE_SPOKES - 1u) % EYE_SPOKES];
+    let b = head_data[at + EYE_RIMS + first % EYE_SPOKES];
+    let c = head_data[at + EYE_RIMS + (first + 1u) % EYE_SPOKES];
+    let d = head_data[at + EYE_RIMS + (first + 2u) % EYE_SPOKES];
+    let one = 0.5 * (c - a);
+    let two = a - 2.5 * b + 2.0 * c - 0.5 * d;
+    let three = 0.5 * (d - a) + 1.5 * (b - c);
+    let radius = b + t * (one + t * (two + t * three));
+    let slope = (one + t * (2.0 * two + t * 3.0 * three)) * f32(EYE_SPOKES) / 6.2831853;
+    let out = select(q / max(away, 1e-9), vec2f(1.0, 0.0), still);
+    return vec3f(away / radius - 1.0, (out - vec2f(-out.y, out.x) * (slope / radius)) / radius);
+}
+
+fn eye_evened(beyond: f32, grows: f32, least: f32) -> f32 {
+    let near = clamp(beyond, -EYE_NEAR, EYE_NEAR);
+    return near / grows + (beyond - near) * least;
+}
+
 // Distance to the opening between the lids, relative to the size of the eye.
-fn eye_slot(open: f32, q: vec3f, away: f32) -> f32 {
-    let across = min(abs(q.x / EYE_CORNER), 1.5);
-    let steep = 2.0 * open * EYE_UPPER * across / EYE_CORNER;
-    let arch = open * (1.0 - across * across);
-    let gap = max(q.y - EYE_UPPER * arch, -q.y - EYE_LOWER * arch) / sqrt(1.0 + steep * steep) - 0.02;
-    return max(max(gap, 0.2 - q.z), away - EYE_REACH);
+fn eye_slot(at: u32, q: vec3f, away: f32) -> f32 {
+    let open = eye_rim(at, q.xy);
+    let least = head_data[at + 113u];
+    var gap = eye_evened(open.x, length(open.yz), least);
+    let lids = u32(head_data[at + 15u]);
+    for (var i = 0u; i < lids; i++) {
+        let lid = at + EYE_FLAPS + i * 4u;
+        let way = vec2f(head_data[lid], head_data[lid + 1u]);
+        let beyond = dot(q.xy, way) - head_data[lid + 3u];
+        let past = max(-beyond, 0.0);
+        let folds = 1.0 / max(head_data[lid + 2u], EYE_FOLDED);
+        let more = folds - 1.0;
+        let own = eye_rim(at, q.xy + way * (past + max(beyond, 0.0) * more));
+        let steep = length(own.yz + way * (dot(own.yz, way) * more));
+        gap = max(gap, eye_evened(own.x, steep, least / folds) - past);
+    }
+    let has_ball = head_data[at + 13u] > 0.0;
+    let groove = select(head_data[at + 114u] - q.z, EYE_LIDS - away, has_ball) - EYE_GROOVE;
+    gap = min(gap + EYE_LINE, max(gap - EYE_LINE, groove));
+    return max(max(gap, head_data[at + 14u] - q.z), away - EYE_REACH);
 }
 
 struct Eyed {
@@ -1039,21 +1190,28 @@ fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
         let at = u32(head_data[2]) + i * EYE_SIZE;
         let size = head_data[at + 3u];
         let away = distance(p, head_vector(at)) / size;
-        let ball = (away - 1.0) * size;
-        if ball < eyed.ball {
-            eyed.ball = ball;
-            eyed.index = i;
+        let has_ball = head_data[at + 13u] > 0.0;
+        if has_ball {
+            let ahead = head_vector(at + 22u) * (head_data[at + 25u] * size);
+            let front = distance(p, head_vector(at) + ahead) - EYE_CORNEA * size;
+            let ball = min((away - 1.0) * size, front);
+            if ball < eyed.ball {
+                eyed.ball = ball;
+                eyed.index = i;
+            }
         }
         var skin = eyed.skin / size;
         if away - EYE_REACH >= max(skin + EYE_SOCKET, EYE_RIM - skin) {
             continue;
         }
-        let eye = eye_at(i);
-        let q = (p - eye.center) * eye.turn / size;
-        let socket = away - EYE_LIDS;
-        let flows = max(EYE_SOCKET - abs(skin - socket), 0.0);
-        skin = min(skin, socket) - flows * flows / (4.0 * EYE_SOCKET);
-        let slot = eye_slot(eye.open, q, away);
+        let turn = mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u));
+        let q = (p - head_vector(at)) * turn / size;
+        if has_ball {
+            let socket = away - EYE_LIDS;
+            let flows = max(EYE_SOCKET - abs(skin - socket), 0.0);
+            skin = min(skin, socket) - flows * flows / (4.0 * EYE_SOCKET);
+        }
+        let slot = eye_slot(at, q, away);
         let rim = max(EYE_RIM - abs(skin + slot), 0.0);
         eyed.skin = (max(skin, -slot) + rim * rim / (4.0 * EYE_RIM)) * size;
     }
@@ -1066,6 +1224,9 @@ const MOUTH_LIP = 0.014;
 const MOUTH_THICK = 0.026;
 const MOUTH_RISE = 0.5;
 const MOUTH_HOLLOW = 0.04;
+const MOUTH_FURROW = 0.006;
+const MOUTH_SWELL = 0.7;
+const MOUTH_TONGUE = 0.03;
 const MOUTH_CHEEK = 0.9;
 const MOUTH_ROUND = 0.09;
 const TOOTH_SIZE = 8u;
@@ -1088,6 +1249,7 @@ struct Mouth {
     steep: f32,
     bends: u32,
     lips: u32,
+    tongue: f32,
 }
 
 fn turned(v: vec2f, angle: f32) -> vec2f {
@@ -1166,18 +1328,26 @@ fn mouth_gap(mouth: Mouth, q: vec3f) -> f32 {
     return max(upper.y - mouth_bend(mouth, upper.x), mouth_bend(mouth, lower.x) - lower.y);
 }
 
+fn level(x: f32, most: f32) -> f32 {
+    return most * (1.0 - exp(-x / most));
+}
+
 // Distance to the hollow of the mouth, where the skin of the head is `skin` away.
 fn mouth_hollow(mouth: Mouth, q: vec3f, skin: f32) -> f32 {
     let upper = turned(q.zy - mouth.hinge, mouth.line);
     let lower = turned(upper, mouth.open);
     let above = upper.y - mouth_bend(mouth, upper.x);
     let below = mouth_bend(mouth, lower.x) - lower.y;
-    let gap = max(above, below) / mouth.steep - MOUTH_LINE;
-    let rise = clamp(MOUTH_RISE * (-skin - MOUTH_THICK), 0.0, MOUTH_HOLLOW);
+    let deep = max(-skin - MOUTH_THICK, 0.0);
+    let rise = level(MOUTH_RISE * deep, MOUTH_HOLLOW);
+    let tongue = mouth.tongue * level(MOUTH_SWELL * max(deep - MOUTH_FURROW, 0.0), MOUTH_TONGUE);
+    let furrow = min(level(MOUTH_RISE * MOUTH_FURROW, MOUTH_HOLLOW), rise);
+    let floor = rise + mouth.tongue * (furrow - rise) - tongue;
+    let gap = max(above / mouth.steep - rise, below / mouth.steep - floor) - MOUTH_LINE;
     let between = min(round_max(above, below, MOUTH_ROUND), 0.0);
     let corner = mouth.corner - mouth.hinge.x - max(upper.x, lower.x) + MOUTH_CHEEK * between;
     let back = (corner - 2.0 * rise) / (1.0 + MOUTH_CHEEK);
-    return max(round_max(gap - rise, back, 0.3 * MOUTH_ROUND), skin - MOUTH_AHEAD);
+    return max(round_max(gap, back, 0.3 * MOUTH_ROUND), skin - MOUTH_AHEAD);
 }
 
 fn mouth_carve(flesh: f32, hollow: f32) -> f32 {
@@ -1194,6 +1364,7 @@ fn mouth_of(at: u32) -> Mouth {
         head_data[at + 30u],
         u32(head_data[at + 31u]),
         at + 32u,
+        head_data[at + 52u],
     );
 }
 
@@ -1370,6 +1541,12 @@ struct Flesh {
 // The blended bones, what their folds push out, and plates, without scars. `slope` is that
 // of the bones. Folds are steeper, but only slow a ray that is inside one.
 fn flesh_near(p: vec3f, slope: f32) -> Flesh {
+    return flesh_in(p, slope, cell_at(p).at);
+}
+
+// The same, where only the parts can matter that are marked in the cell whose words start at
+// `cell`. All of them can if that is 0.
+fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
     // The nearest of the groups before, and the one that is being melted together.
     var nearest_group = 1e6;
     var group = 0u;
@@ -1388,24 +1565,26 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     // Counted up here, because CPU Vulkan crashed when the loop below did that itself.
     let web_count = arrayLength(&webs);
     var word = 0u;
-    var bits = nearby[0];
-    var past = MASK_WORDS * 32u;
+    var bits = 0xffffffffu;
+    if cell != 0u {
+        bits = map[cell + CELL_MASKS];
+        height = map_number(cell + CELL_FOLDS);
+        horizon = MAP_BEYOND * map_number(MAP_EDGE);
+    }
     loop {
-        // The next segment that is marked, and then all that have no mark.
-        while bits == 0u && word + 1u < MASK_WORDS {
+        // The next segment that is marked.
+        while bits == 0u && (word + 1u) * 32u < count {
             word++;
-            bits = nearby[word];
+            bits = 0xffffffffu;
+            if cell != 0u {
+                bits = map[cell + CELL_MASKS + word];
+            }
         }
-        var i = past;
-        if bits != 0u {
-            i = word * 32u + countTrailingZeros(bits);
-            bits &= bits - 1u;
-        } else {
-            past++;
-        }
-        if i >= count {
+        let i = word * 32u + countTrailingZeros(bits);
+        if bits == 0u || i >= count {
             break;
         }
+        bits &= bits - 1u;
         if segments[i].fold_height > 0.0 {
             let line = segments[i].fold_along;
             let from_center = p - segments[i].fold_center;
@@ -1460,7 +1639,7 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
         if strand == 0u {
             ball = start_ball(i, p);
         }
-        d = min(d, smooth_min(under, segment_distance(i, p), softness, ball));
+        d = min(d, smooth_min(under, segment_distance(i, p), softness, ball, segments[i].seam));
     }
     d = min(d, nearest_group);
     for (var i = 0u; i < web_count; i++) {
@@ -1477,7 +1656,7 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     steepest += sqrt(sqrt(contact_slope));
     // A fold cannot matter before the bones are closer than it is high.
     var horizon_from_here = max(horizon + 1e-4, (d - height) / steepest);
-    var layers = plated(p, d, steepest);
+    var layers = plated(p, d, steepest, cell);
     if melted.hard < layers.hard {
         layers.hard = melted.hard;
         layers.plate = NO_PLATE;
@@ -1490,7 +1669,10 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
         layers.slope = max(layers.slope, EYE_SLOPE);
     }
     if (clay_data[CLAY_STATE] & 3u) != 0u {
-        let most = min(clay_number(CLAY_REACH), clay_reach);
+        var most = clay_number(CLAY_REACH);
+        if cell != 0u {
+            most = min(most, map_number(cell + CELL_CLAY));
+        }
         let coated = clay_coat(p, layers.skin, layers.slope, most);
         layers.skin = coated.distance;
         layers.slope = coated.slope;

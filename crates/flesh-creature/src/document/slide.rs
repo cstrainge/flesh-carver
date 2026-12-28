@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use flesh_kernel::{Armature, Field, Quat, Vec3};
 
 use super::{Document, Drag, shift, tuple};
-use crate::Handle;
+use crate::{Handle, Shape};
 
 /// How far anything may land from where it should, in meters.
 const SLACK: f32 = 1e-3;
@@ -15,20 +15,73 @@ const SLACK: f32 = 1e-3;
 pub struct Slide<'a> {
     /// The first joint of the limb.
     pub limb: &'a str,
-    /// The bone that it is on from now, and how far along, from 0 to 1.
-    pub home: &'a str,
+    /// The bone that it is on from now, and how far along, from 0 to 1. `None` if it stays
+    /// on what it is on.
+    pub home: Option<&'a str>,
     pub along: f32,
     /// A point at rest that moves with the limb, and where that goes.
     pub from: Vec3,
     pub to: Vec3,
     /// How the limb turns around that point.
     pub turn: Quat,
+    /// How much bigger all of it gets, from its first joint on, and how much longer the
+    /// limb itself gets on top of that. What is on it keeps its shape then.
+    pub size: f32,
+    pub length: f32,
 }
 
 impl Slide<'_> {
     fn moved(&self, p: Vec3) -> Vec3 {
         self.to + self.turn * (p - self.from)
     }
+}
+
+/// How one limb grows, before it is moved.
+#[derive(Debug, Clone, Copy)]
+struct Growth {
+    /// A point of it, where that goes, and how much bigger all around it gets.
+    from: Vec3,
+    to: Vec3,
+    size: f32,
+}
+
+impl Growth {
+    fn grown(&self, p: Vec3) -> Vec3 {
+        self.to + self.size * (p - self.from)
+    }
+}
+
+/// How each limb grows that comes along. They have to be in order, from the first one.
+fn growths(limbs: &[&Handle], drag: &Drag, slide: &Slide<'_>) -> HashMap<String, Growth> {
+    let Some(first) = limbs.first() else {
+        return HashMap::new();
+    };
+    let main = Growth {
+        from: first.position,
+        to: first.position,
+        size: slide.size * slide.length,
+    };
+    let own = drag.points.iter().filter(|h| h.spline == first.spline);
+    let line: Vec<Vec3> = own.map(|h| h.position).collect();
+    let mut all = HashMap::from([(first.spline.to_string(), main)]);
+    for limb in &limbs[1..] {
+        // It stays on the place of the first limb that it is closest to.
+        let away = |p: &Vec3| p.distance(limb.position);
+        let on_line = line.windows(2).map(|bone| {
+            let way = bone[1] - bone[0];
+            let t = (limb.position - bone[0]).dot(way) / way.length_squared().max(1e-12);
+            bone[0] + way * t.clamp(0.0, 1.0)
+        });
+        let on = on_line.min_by(|a, b| away(a).total_cmp(&away(b)));
+        let on = on.unwrap_or(first.position);
+        let growth = Growth {
+            from: on,
+            to: main.grown(on),
+            size: slide.size,
+        };
+        all.insert(limb.spline.to_string(), growth);
+    }
+    all
 }
 
 impl Document {
@@ -61,7 +114,7 @@ impl Document {
             let above = std::iter::successors(before.find(joint), |joint| before.parent_of(*joint));
             above.into_iter().any(|joint| joint == root)
         };
-        if is_moving(slide.home) {
+        if slide.home.is_some_and(is_moving) {
             return None;
         }
         // Each limb that comes along, and the one it is on before it.
@@ -69,15 +122,19 @@ impl Document {
         let mut limbs: Vec<_> = starts.filter(|h| is_moving(&h.joint)).collect();
         limbs.sort_by_key(|h| depth(&h.joint));
 
-        let (parent, _, _) = self.seat(drag, slide.home, slide.along)?;
-        self.write_lines(&first.kind, &first.spline, Some(vec![("parent", parent)]))
-            .then_some(())?;
+        if let Some(home) = slide.home {
+            let (parent, _, _) = self.seat(drag, home, slide.along)?;
+            self.write_lines(&first.kind, &first.spline, Some(vec![("parent", parent)]))
+                .then_some(())?;
+        }
+        let growths = growths(&limbs, drag, slide);
+        let grown = |h: &Handle, p: Vec3| growths.get(&*h.spline).map_or(p, |g| g.grown(p));
         let goals: HashMap<_, _> = drag
             .points
             .iter()
             .map(|h| {
                 let goal = match is_moving(&h.joint) {
-                    true => slide.moved(h.position),
+                    true => slide.moved(grown(h, h.position)),
                     false => h.position,
                 };
                 (&*h.joint, goal)
@@ -97,6 +154,20 @@ impl Document {
             let by = by.collect::<Option<Vec<_>>>()?;
             self.set_tree(shift(self.tree(), &self.name, own.first()?, &by)?);
         }
+        if slide.size != 1.0 {
+            let joints = drag.points.iter().filter(|h| is_moving(&h.joint));
+            let shapes = joints.filter_map(|h| {
+                let joint = before.find(&h.joint)?;
+                let shape = Shape {
+                    radius: slide.size * before.joint_at_rest(joint).radius,
+                    aspect: before.aspect(joint),
+                };
+                Some((h.joint.to_string(), shape))
+            });
+            let shapes: Vec<_> = shapes.collect();
+            self.also(|document| document.set_shape(&shapes))
+                .then_some(())?;
+        }
         let body = self.build();
         let is_there = |h: &Handle| {
             let goal = goals.get(&*h.joint);
@@ -105,7 +176,11 @@ impl Document {
         if body.points.len() != drag.points.len() || !body.points.iter().all(is_there) {
             return None;
         }
-        self.bring_along(&before, &body.armature?, slide, &is_moving)
+        let growth = |joint: &str| {
+            let handle = drag.points.iter().find(|h| *h.joint == *joint)?;
+            growths.get(&*handle.spline).copied()
+        };
+        self.bring_along(&before, &body.armature?, slide, &growth, &is_moving)
     }
 
     /// Which way the front of a limb has to face, so that its flat sides turn along with
@@ -156,13 +231,18 @@ impl Document {
         before: &Armature,
         after: &Armature,
         slide: &Slide<'_>,
+        growth: &dyn Fn(&str) -> Option<Growth>,
         is_moving: &dyn Fn(&str) -> bool,
     ) -> Option<()> {
         let flesh = [before.compile().ok()?, after.compile().ok()?];
         let on = |home: &str, along: f32, p: Vec3| {
             let from = before.seat_at_rest(&flesh[0], home, along)?;
             let to = after.seat_at_rest(&flesh[1], home, along)?;
-            Some(to.inside(slide.moved(from.outside(p))))
+            // The place grows with the limb, and what is there keeps its shape.
+            let place = from.outside(Vec3::ZERO);
+            let grown = growth(home).map_or(place, |growth| growth.grown(place));
+            let beside = slide.size * (from.outside(p) - place);
+            Some(to.inside(slide.moved(grown + beside)))
         };
         let mut plates = Vec::new();
         for plate in before.plates().iter().filter(|p| is_moving(&p.home)) {

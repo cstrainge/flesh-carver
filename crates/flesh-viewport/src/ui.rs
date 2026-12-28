@@ -12,12 +12,13 @@ use egui::{
 use flesh_creature::{Clay, MaskLabel};
 use flesh_kernel::{Brush, Pupil};
 use flesh_viewport::{
-    Brushes, Dial, FanKind, Feature, Grip, Icon, Kind, MASK_COLORS, MaskBrush, MuscleKind, Pull,
-    Room, Studio, Tool,
+    Axis, Brushes, Dial, Face, Feature, Grip, Icon, Kind, MASK_COLORS, MaskBrush, MuscleKind,
+    OrbitCamera, Pull, Room, Studio, Tool,
 };
 
 use crate::{
     app::Tunes,
+    ball::{self, Spin, Spindle},
     limits::{self, Limits},
     pulls, shelf,
 };
@@ -101,12 +102,19 @@ pub struct Handles {
     pub arrows: [(Grip, Vec<[f32; 2]>); 3],
     pub ring: Option<f32>,
     pub knob: [f32; 2],
+    pub aim: Option<[f32; 2]>,
     /// The one in hand, or that a click would take hold of.
     pub hot: Option<Grip>,
 }
 
 /// What the panels show.
 pub struct Desk<'a> {
+    pub camera: OrbitCamera,
+    /// What the view turns around right now.
+    pub turns: Option<Axis>,
+    pub spindle: Option<Spindle>,
+    pub can_look_back: bool,
+    pub shows_ground: bool,
     pub tool: Tool,
     pub name: &'a str,
     pub saved: Saved<'a>,
@@ -136,6 +144,8 @@ pub struct Desk<'a> {
     pub can_copy: bool,
     /// Whether what is selected can be repeated in a row.
     pub can_row: bool,
+    /// Whether the limb of the selected joint can be split in two from there on.
+    pub can_split: bool,
     /// Whether the next drag pulls out a row.
     pub pulls_row: bool,
     /// Whether the dials are for the last row.
@@ -143,14 +153,21 @@ pub struct Desk<'a> {
     pub limb_follows: bool,
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
+    /// Whether the joint is on a limb that could be selected as a whole.
+    pub has_whole_limb: bool,
     pub brush: f32,
-    /// What the next fan is.
-    pub fan: FanKind,
+    /// What can be dragged out of the body, and what the next drag pulls out.
+    pub pieces: Vec<String>,
+    pub piece: Option<String>,
+    /// Whether the selected joint's limb can become another piece.
+    pub can_keep: bool,
     pub muscles: MuscleKind,
     /// What a click makes, if not a fan.
     pub feature: Option<Feature>,
     /// The pupil of the eye that was in hand last.
     pub pupil: Option<Pupil>,
+    /// Whether that eye has a ball, and the colors of its iris and the rest.
+    pub ball: Option<(bool, [[f32; 3]; 2])>,
     pub brushes: Brushes,
     pub masks: &'a [MaskLabel],
     pub picked_mask: Option<usize>,
@@ -256,9 +273,17 @@ pub enum Action {
     CopyAcross,
     /// Makes one plate of the two that are selected.
     Join,
+    /// Splits the limb of the selected joint in two from there on.
+    Split,
     /// Lets the next drag repeat what is selected, or not.
     Row(bool),
     ResetView,
+    /// Goes to a side of the creature.
+    Face(Face),
+    /// Turns the view with the ball in the corner.
+    Spin(Spin),
+    LookBack,
+    ShowGround(bool),
     Play,
     Relax,
     Thickness(f32),
@@ -293,13 +318,18 @@ pub enum Action {
     MaskBrush(MaskBrush),
     DrawRibs(bool),
     StretchSkin(bool),
-    Fan(FanKind),
+    Piece(String),
+    /// Makes a piece of the selected limb.
+    KeepPiece,
     Muscles(MuscleKind),
     Feature(Feature),
     Pupil(Pupil),
+    Ball(bool),
+    EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),
     /// What a solid limb is colored with.
     SolidColor([f32; 3]),
+    WholeLimb,
     Slider(String, f32),
 }
 
@@ -360,12 +390,14 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     dots(ui, desk);
     ring(ui, desk);
     sketch(ui, desk);
+    ball::spindle(ui, desk);
     if !over_panel {
         context.set_cursor_icon(desk.cursor);
         cross_out(ui, desk);
     }
     file_bar(&context, desk, actions);
     view_bar(&context, desk, actions);
+    ball::show(&context, desk, vec2(-GAP, UNDER_FILE_BAR), actions);
     tool_bar(&context, desk, actions);
     tray(&context, desk, actions);
     creature_sliders(&context, desk, actions);
@@ -577,6 +609,14 @@ fn gizmo(ui: &Ui, desk: &Desk<'_>) {
                 Stroke::NONE,
             ));
         }
+    }
+    if let Some(aim) = gizmo.aim {
+        let (width, color) = paint(Grip::Aim, BONE);
+        let aim = place(aim);
+        painter.line_segment([middle, aim], Stroke::new(width + 1.0, PANEL));
+        painter.line_segment([middle, aim], Stroke::new(width - 1.0, color));
+        painter.circle_filled(aim, width + 5.5, PANEL);
+        painter.circle_filled(aim, width + 4.0, color);
     }
     let (width, color) = paint(Grip::Size, BONE);
     let knob = egui::Rect::from_center_size(place(gizmo.knob), vec2(1.0, 1.0) * (width + 9.5));
@@ -938,8 +978,8 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                             }
                         });
                     }
-                    let hint = "Drag beside the creature, or with the right button, to turn it. \
-                            Scroll to zoom. Shift-drag to slide it.";
+                    let hint = "Drag beside the creature to turn it, or right-drag to turn around a spot. \
+                            Scroll: zoom. Shift-drag: slide.";
                     ui.label(RichText::new(hint).color(DIM).size(12.0));
                 });
         });
@@ -1028,7 +1068,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             copy_button(ui, desk, actions);
         }
         // Without a part there is no thickness either.
-        Tool::Select if desk.thickness.is_none() => {
+        Tool::Select if desk.thickness.is_none() && !desk.starts_limb => {
             let key = if cfg!(target_os = "macos") {
                 "Cmd"
             } else {
@@ -1061,6 +1101,8 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                         actions.push(Action::Thickness(now));
                     }
                 }
+                // A whole limb has a dial for that.
+                None if desk.starts_limb => {}
                 None => {
                     let hint = "Click a joint to set how thick it is.";
                     ui.label(RichText::new(hint).color(DIM));
@@ -1083,10 +1125,32 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 }
             }
             row_button(ui, desk, actions);
+            if desk.can_split {
+                let more = "Splits the limb in two along its length, from this joint on. A hand \
+                            shares out its fingers.";
+                if ui.button("Split in two").on_hover_text(more).clicked() {
+                    actions.push(Action::Split);
+                }
+            }
             copy_button(ui, desk, actions);
+            if desk.can_keep {
+                let more = "Save this limb and all that is on it, to drag it out of any \
+                            creature. Sculpted clay and scars do not come along yet.";
+                let button = ui.button("Keep as piece");
+                if button.on_hover_text(more).clicked() {
+                    actions.push(Action::KeepPiece);
+                }
+            }
             if desk.starts_limb {
-                let hint = "Drag it and the whole limb slides over the body.";
+                let hint = "The whole limb: drag its middle to slide it, the dot to swing it, \
+                            and the ring to turn which way it faces.";
                 ui.label(RichText::new(hint).color(DIM));
+            } else if desk.has_whole_limb {
+                let more = "Move, turn and size all of it. A click on its flesh does the same.";
+                let button = ui.button("Whole limb");
+                if button.on_hover_text(more).clicked() {
+                    actions.push(Action::WholeLimb);
+                }
             }
             if desk.tool == Tool::Stretch {
                 let mut follows = desk.limb_follows;
@@ -1126,15 +1190,20 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             ui.label(RichText::new(hint).color(DIM));
         }
         Tool::Fan => {
-            for kind in FanKind::ALL {
-                let choice =
-                    ui.selectable_label(desk.feature.is_none() && desk.fan == kind, kind.label());
-                let more = "What your next drag pulls out. Click one on the creature to tune that.";
+            for piece in &desk.pieces {
+                let is_next = desk.feature.is_none() && desk.piece.as_ref() == Some(piece);
+                let choice = ui.selectable_label(is_next, piece_label(piece));
+                let more = "What your next drag pulls out of the body. Scroll while you pull.";
                 if choice.on_hover_text(more).clicked() {
-                    actions.push(Action::Fan(kind));
+                    actions.push(Action::Piece(piece.clone()));
                 }
             }
-            let eye = "Click anywhere on the skin to open an eye. Drag one to move it.";
+            if desk.pieces.is_empty() {
+                let hint = "There are no pieces. Select a limb and click Keep as piece.";
+                ui.label(RichText::new(hint).color(DIM));
+            }
+            let eye = "Click anywhere on the skin to open an eye. Drag its middle to move it, or its edge \
+                       to shape it.";
             let mouth = "Click the end of a limb to cut a mouth. Drag a jaw to open it, its lips to \
                          bend them, or a tooth to make it longer.";
             for (feature, label, more) in
@@ -1153,7 +1222,31 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 ui.label(RichText::new(eye).color(DIM));
             } else if desk.feature.is_some() {
                 ui.end_row();
-                pupil_choice(ui, desk, actions);
+                let has_ball = desk.ball.is_some_and(|(has_ball, _)| has_ball);
+                let mut fills = has_ball;
+                let more = "An eyeball that turns in the opening. Without one it is a hole.";
+                if ui
+                    .checkbox(&mut fills, "Ball")
+                    .on_hover_text(more)
+                    .changed()
+                {
+                    actions.push(Action::Ball(fills));
+                }
+                if has_ball {
+                    pupil_choice(ui, desk, actions);
+                }
+                if let Some((true, mut colors)) = desk.ball {
+                    let mut has_changed = false;
+                    for (color, label) in colors.iter_mut().zip(["Iris", "White"]) {
+                        has_changed |= ui.color_edit_button_rgb(color).changed();
+                        ui.label(label);
+                    }
+                    if has_changed {
+                        actions.push(Action::EyeColors(colors));
+                    }
+                }
+                let hint = "Drag its edge to shape it.";
+                ui.label(RichText::new(hint).color(DIM));
             }
         }
         Tool::Muscle => {
@@ -1588,6 +1681,14 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
     if desk.can_go_back && outside {
         actions.push(Action::GoBack);
     }
+}
+
+/// How the file of a piece is shown: `long_claw` is "Long claw".
+fn piece_label(name: &str) -> String {
+    let name = name.replace(['_', '-'], " ");
+    let mut letters = name.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
 }
 
 #[cfg(test)]

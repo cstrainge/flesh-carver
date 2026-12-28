@@ -155,7 +155,7 @@ pub struct Handle {
     pub(crate) parent: Option<String>,
 }
 
-type Properties<'a> = HashMap<&'a str, Value>;
+pub(crate) type Properties<'a> = HashMap<&'a str, Value>;
 /// Joints that are in the armature, and where they are.
 type Placed = HashMap<String, (JointId, Vec3)>;
 /// How many points each limb has, and how many bones there are to a point.
@@ -623,6 +623,7 @@ fn head(
         ("teeth_count", |m, x| m.teeth = x.round() as usize),
         ("teeth_length", |m, x| m.long = x),
         ("teeth_fangs", |m, x| m.fangs = x),
+        ("mouth_tongue", |m, x| m.tongue = x),
     ] {
         let Some(value) = properties.get(property) else {
             continue;
@@ -709,11 +710,50 @@ fn eye(
         },
         Some(_) => None,
     };
+    let color = |property: &str, default: Vec3| match properties.get(property) {
+        None => Ok(default),
+        Some(Value::Color(color)) => Ok(light(shown(*color))),
+        Some(_) => Err(fail(&format!(
+            "needs a color like `#c08030` for `{property}`"
+        ))),
+    };
+    let has_ball = match properties.get("ball") {
+        None => true,
+        Some(Value::Bool(has_ball)) => *has_ball,
+        Some(_) => return Err(fail("needs `true` or `false` for `ball`")),
+    };
+    let rim = match properties.get("rim") {
+        None => Some(Eye::almond()),
+        Some(Value::List(points)) => points.iter().map(position).collect(),
+        Some(_) => None,
+    };
+    let rim = rim.ok_or_else(|| {
+        fail("needs a `rim` written like `[(0.9, 0, 1), (0, 0.8, 0), (-0.9, 0, 1), (0, -0.6, 0)]`")
+    })?;
+    let quarter = std::f32::consts::FRAC_PI_2;
     Ok(Eye {
         name: name.into(),
         home: home.into(),
         along,
         toward,
+        rim,
+        has_ball,
+        sunk: number(
+            "sunk",
+            if has_ball { Eye::SUNK } else { Eye::HOLE },
+            [-0.5, 1.2],
+        )?,
+        depth: number("depth", 1.0, [0.1, 2.0])?,
+        lids: number("lids", 2.0, [0.0, Eye::MOST_LIDS as f32])?.round() as usize,
+        lids_from: number("lids_from", quarter, [-10.0, 10.0])?,
+        meet: number("meet", 0.0, [-0.8, 0.8])?,
+        look: Vec2::new(
+            number("look_front", 0.0, [-quarter, quarter])?,
+            number("look_up", 0.0, [-quarter, quarter])?,
+        ),
+        bulge: number("bulge", 0.0, [0.0, 1.0])?,
+        iris: color("iris", Eye::IRIS)?,
+        white: color("white", Eye::WHITE)?,
         size: number("size", 0.02, [0.001, 1.0])?,
         open: number("open", 0.75, [0.0, 1.0])?,
         tilt: number("tilt", 0.0, [-1.0, 1.0])?,
@@ -930,7 +970,7 @@ fn tie(
 }
 
 /// Works out a part's properties. One that fails is left out.
-fn properties<'a>(
+pub(crate) fn properties<'a>(
     part: &Part<'a>,
     sliders: &Sliders<'_>,
     notices: &mut Vec<Notice>,
@@ -1199,6 +1239,14 @@ fn shown(color: u32) -> Vec3 {
     Vec3::new(part(16), part(8), part(0))
 }
 
+/// The light that a color on a screen gives off.
+fn light(shown: Vec3) -> Vec3 {
+    shown.map(|x| match x <= 0.040_45 {
+        true => x / 12.92,
+        false => ((x + 0.055) / 1.055).powf(2.4),
+    })
+}
+
 /// What a limb is like where it is solid, or the property that makes no sense.
 fn form(properties: &Properties<'_>) -> Result<Form, &'static str> {
     let plain = Form::default();
@@ -1240,7 +1288,7 @@ fn numbers(value: &Value) -> Option<Vec<f32>> {
     numbers.collect()
 }
 
-fn position(value: &Value) -> Option<Vec3> {
+pub(crate) fn position(value: &Value) -> Option<Vec3> {
     let Value::List(items) = value else {
         return None;
     };

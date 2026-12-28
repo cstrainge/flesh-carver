@@ -1,0 +1,25 @@
+// One hard, hooked bone.
+creature claw {
+  anatomy {
+    // Stands for what the claw grows out of.
+    bone body {
+      points = [(0, 0, -0.1), (0, 0, 0)]
+      radius = 0.03
+    }
+    bone claw {
+      parent = body.points[1]
+      points = [(0, 0, 0), (0, 0, 0.12)]
+      radius = [0.022, 0.012]
+      front  = (0, 1, 0)
+      solid  = 1
+      sharp  = 0.9
+      full   = 0.5
+      width  = 0.7
+      hollow = 0.3
+      hook   = (0, 0.45, 0)
+      cover  = 0.25
+      color  = #33261C
+      shine  = 0.6
+    }
+  }
+}
