@@ -3,7 +3,7 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Part, Plate, PosedPlate, Shaped, Side, Strap,
+    Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Miter, Part, Plate, PosedPlate, Shaped, Side, Strap,
     Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
@@ -1254,6 +1254,37 @@ impl Armature {
         frames
     }
 
+    /// How a shaped bone goes over into the bones before and after it that share its
+    /// contour. Straight at the ends of the limb.
+    fn miter(&self, index: usize) -> Miter {
+        let own = &self.limbs[index - 1];
+        let Some(shaped) = &own.bone.shaped else {
+            return Miter::default();
+        };
+        let way = |index: usize| {
+            let from = self.anchor(index);
+            (self.joint(index).1.position - from).normalize_or_zero()
+        };
+        let axis = way(index);
+        let shares = |other: usize| {
+            let other = self.limbs[other - 1].bone.shaped.as_ref();
+            other.filter(|other| Arc::ptr_eq(&other.contour, &shaped.contour))
+        };
+        let before = Some(own.parent).filter(|before| {
+            let is_joint = own.sprout.is_none() && *before > 0;
+            is_joint && shares(*before).is_some_and(|other| other.span[1] == shaped.span[0])
+        });
+        let after = (index + 1..=self.limbs.len()).find(|after| {
+            let limb = &self.limbs[after - 1];
+            let is_joint = limb.parent == index && limb.sprout.is_none();
+            is_joint && shares(*after).is_some_and(|other| other.span[0] == shaped.span[1])
+        });
+        // Halfway between the two bones, wherever they point.
+        let ways = [before, after]
+            .map(|next| next.map_or(axis, |next| (axis + way(next)).normalize_or(axis)));
+        Miter::new(axis, ways, own.bone.front)
+    }
+
     /// Like [`anchor`](Self::anchor), with the bone it is on stretched but not
     /// turned.
     fn posed_anchor(&self, index: usize, pose: &Pose) -> Vec3 {
@@ -1855,6 +1886,7 @@ impl Armature {
             let ends = [self.joint(limb.parent).1.radius, limb.joint.radius];
             let fat = self.fat_between(limb.parent, index);
             let swell = fat.swell(rooms[index], ends);
+            let miter = self.miter(index);
             let capsule = |from: Vec3, to, thickness: f32, front| match cores[index] {
                 Some((radii, slopes)) => TaperedCapsule::curved(
                     from,
@@ -1864,6 +1896,7 @@ impl Armature {
                     front,
                     sections,
                 )
+                .mitred(miter)
                 .shaped(limb.bone.shaped.clone()),
                 None => {
                     let radii = [start_joint.radius, end.radius].map(|r| r * thickness);
@@ -1872,7 +1905,8 @@ impl Armature {
                     } else {
                         TaperedCapsule::new(from, to, radii[0], radii[1], front, sections)
                     };
-                    bone.swollen(swell * thickness).shaped(limb.bone.shaped.clone())
+                    let bone = bone.swollen(swell * thickness).mitred(miter);
+                    bone.shaped(limb.bone.shaped.clone())
                 }
             };
             // Settled at rest: a front that runs along the bone picks an arbitrary

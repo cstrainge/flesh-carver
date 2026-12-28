@@ -59,7 +59,7 @@ pub use distance::{Blend, Distance, smooth_min};
 pub use eye::{Eye, PosedEye, Pupil};
 pub use field::{Detail, Field, Part};
 pub use fold::Fold;
-pub use contour::{Contour, Shaped};
+pub use contour::{Contour, Miter, Shaped};
 pub use glam::{Quat, Vec2, Vec3};
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
 pub use mouth::{Mouth, Tooth};

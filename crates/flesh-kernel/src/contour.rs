@@ -1,6 +1,6 @@
 use std::{f32::consts::TAU, sync::Arc};
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::head::{cell, weights};
 
@@ -75,7 +75,10 @@ impl Contour {
         let around = (n.x.atan2(n.z) / TAU).rem_euclid(1.0) * self.spokes as f32;
         let first = (around as usize).min(self.spokes - 1);
         let down = weights(around - first as f32);
+        // Nearly 1 for the first part of a cap, so that a cap within the next bone of the
+        // limb stays below its skin.
         let level = n.x * n.x + n.z * n.z;
+        let level = level * (2.0 - level);
         let mut value = 0.0;
         for (i, share) in weights(across).into_iter().enumerate() {
             let row = (row + i).saturating_sub(1).min(rows - 1);
@@ -88,11 +91,107 @@ impl Contour {
     }
 }
 
+/// How a bone with a [`Contour`] follows the smooth line through its limb at rest.
+///
+/// Its sections lean, so that the last one of a bone and the first one of the next lie on
+/// each other. All of it is in the frame of the bone, so it stays when that turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Miter {
+    /// How far the line goes to the side and to the front per unit along the bone, at its
+    /// start and at its end.
+    pub slopes: [Vec2; 2],
+    /// How far the front of the limb leans along the bone.
+    pub tip: f32,
+}
+
+impl Miter {
+    /// The steepest slope. That is a limb with a right angle at the joint.
+    const STEEPEST: f32 = 1.0;
+    const ROUNDS: usize = 3;
+
+    /// For a bone along the unit vector `axis`, with the ways that the limb goes at its two
+    /// ends and the front of the limb.
+    pub fn new(axis: Vec3, ways: [Vec3; 2], front: Vec3) -> Self {
+        let square = front.reject_from_normalized(axis);
+        if square.length() <= 1e-3 * front.length() {
+            return Self::default();
+        }
+        let tip = front.dot(axis) / square.length();
+        let front = square.normalize();
+        let side = axis.cross(front);
+        let slopes = ways.map(|way| {
+            let ahead = way.dot(axis).max(1e-3);
+            Vec2::new(way.dot(side), way.dot(front)) / ahead
+        });
+        Self {
+            slopes: slopes.map(|slope| slope.clamp_length_max(Self::STEEPEST)),
+            tip,
+        }
+    }
+
+    pub(crate) fn is_straight(&self) -> bool {
+        self.slopes == [Vec2::ZERO; 2]
+    }
+
+    /// How far the line is from the bone, for a bone of length 1.
+    fn offset(&self, t: f32) -> Vec2 {
+        let [a, b] = self.slopes;
+        let s = 1.0 - t;
+        a * (t * s * s) - b * (t * t * s)
+    }
+
+    /// No part of the line is further from the bone than this.
+    pub(crate) fn most(&self) -> f32 {
+        4.0 / 27.0 * self.slopes.iter().map(|slope| slope.length()).sum::<f32>()
+    }
+
+    /// The section that a point is on, from 0 to 1. The point is in the frame of the bone,
+    /// relative to its length.
+    pub(crate) fn section(&self, q: Vec3) -> f32 {
+        let [a, b] = self.slopes;
+        let off = Vec2::new(q.x, q.z);
+        let mut t = q.y.clamp(0.0, 1.0);
+        for _ in 0..Self::ROUNDS {
+            let s = 1.0 - t;
+            let lean = a.lerp(b, t);
+            let away = off - self.offset(t);
+            let gap = q.y - t + away.dot(lean);
+            let rise = a * (s * (1.0 - 3.0 * t)) - b * (t * (2.0 - 3.0 * t));
+            let slope = away.dot(b - a) - rise.dot(lean) - 1.0;
+            t = (t - gap / slope.min(-0.25)).clamp(0.0, 1.0);
+        }
+        t
+    }
+
+    /// The side, the way along and the front of a section.
+    pub(crate) fn frame(&self, t: f32) -> [Vec3; 3] {
+        let [a, b] = self.slopes;
+        let lean = a.lerp(b, t);
+        let along = Vec3::new(lean.x, 1.0, lean.y).normalize();
+        let front = Vec3::new(0.0, self.tip, 1.0);
+        let front = front.reject_from_normalized(along).normalize_or(Vec3::Z);
+        [along.cross(front), along, front]
+    }
+
+    /// The middle of a section, relative to the length of the bone.
+    pub(crate) fn middle(&self, t: f32) -> Vec3 {
+        let off = self.offset(t);
+        Vec3::new(off.x, t, off.y)
+    }
+}
+
 /// The piece of a [`Contour`] that a bone has, from where to where along the limb.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shaped {
     pub contour: Arc<Contour>,
     pub span: [f32; 2],
+}
+
+impl Shaped {
+    /// Whether the bone before it has the piece right before this one.
+    pub(crate) fn goes_on(&self) -> bool {
+        self.span[0] > 0.0
+    }
 }
 
 #[cfg(test)]
@@ -134,6 +233,44 @@ mod tests {
             let n = Vec3::new((i as f32).sin(), 0.0, (i as f32).cos());
             let [a, b] = bones.each_ref().map(|bone| bone.distance(Vec3::Y + n * 0.3));
             assert!((a.value - b.value).abs() < 1e-4, "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn a_bent_limb_is_smooth_across_its_joint() {
+        let numbers = (0..6 * 7).map(|i| 1.0 + 0.3 * (i as f32 * 1.7).sin());
+        let contour = Contour::new(numbers.collect(), 7).unwrap();
+        let points = [
+            Vec3::ZERO,
+            Vec3::new(0.1, 0.5, 0.0),
+            Vec3::new(0.0, 1.0, 0.2),
+        ];
+        let axes = [0, 1].map(|i| (points[i + 1] - points[i]).normalize());
+        let way = (axes[0] + axes[1]).normalize();
+        let front = Vec3::new(0.1, 0.2, 1.0);
+        let bone = |i: usize, ways, span| {
+            let round = [CrossSection::ROUND; 2];
+            let contour = contour.clone();
+            TaperedCapsule::curved(points[i], points[i + 1], [0.2; 2], [0.0; 2], front, round)
+                .mitred(Miter::new(axes[i], ways, front))
+                .shaped(Some(Shaped { contour, span }))
+        };
+        let bones = [
+            bone(0, [axes[0], way], [0.0, 0.5]),
+            bone(1, [way, axes[1]], [0.5, 1.0]),
+        ];
+        for i in 0..40 {
+            let i = i as f32;
+            let out = Vec3::new(i.sin(), (0.3 * i).sin(), i.cos());
+            // On the section that both have at the joint.
+            let p = points[1] + out.reject_from_normalized(way) * 0.3;
+            let [a, b] = bones.each_ref().map(|bone| bone.distance(p).value);
+            assert!((a - b).abs() < 1e-4, "{a} {b}");
+            for bone in &bones {
+                let p = points[1] + out * 0.35;
+                let back = bone.point(bone.coords(p));
+                assert!(back.distance(p) < 2e-3, "{back} {p}");
+            }
         }
     }
 

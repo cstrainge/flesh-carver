@@ -3,11 +3,11 @@ use std::{fmt::Debug, sync::Arc};
 use glam::Vec3;
 
 use crate::{
-    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate,
+    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate, Shaped,
     TaperedCapsule, WebPanel,
     contact::{Anatomy, Layout},
-    distance::{BLEND_SLOPE, NO_BALL},
-    eye, smooth_min,
+    distance::{BLEND_SLOPE, NO_BALL, melt, seam},
+    eye,
 };
 
 /// Sculpted relief that sits on top of the smooth flesh.
@@ -151,7 +151,13 @@ impl Part {
         } else {
             self.posed.start_ball(p)
         };
-        smooth_min(flesh, self.distance_within(p, span), softness, ball)
+        melt(flesh, self.distance_within(p, span), softness, ball, self.seam())
+    }
+
+    /// How much softness is left where it meets the bone before it without a crook,
+    /// relative to its own.
+    pub fn seam(&self) -> f32 {
+        seam(self.posed.shape().is_some_and(Shaped::goes_on))
     }
 
     fn slope(&self) -> f32 {
@@ -750,7 +756,7 @@ impl Field {
             } else {
                 part.rest.start_ball(p)
             };
-            let melted = smooth_min(under, part.rest.distance(p), part.softness, ball);
+            let melted = melt(under, part.rest.distance(p), part.softness, ball, part.seam());
             total.value = total.value.min(melted.distance.value);
         }
         let heads = self.heads.iter();

@@ -94,7 +94,7 @@ pub struct Segment {
     twist: [f32; 2],
     /// Which of the shaped bones this is, counting from 1. 0 for a bone without a shape.
     contour: u32,
-    pad: u32,
+    seam: f32,
 }
 
 impl Segment {
@@ -149,6 +149,14 @@ impl Segment {
         });
         let capsule = &part.posed;
         let bow = capsule.bow();
+        let is_bowed = bow != Bow::default();
+        // A bone that is shaped is not bowed, so its miter goes in the same place.
+        let miter = capsule.miter();
+        let (slopes, twist) = if is_bowed {
+            (bow.slopes, bow.twist)
+        } else {
+            (miter.slopes, [miter.tip, 0.0])
+        };
         let (center, reach) = capsule.bounding_sphere();
         let [side, axis, front] = capsule.frame();
         let [section0, section1] = capsule
@@ -183,16 +191,16 @@ impl Segment {
             rise: 0.0,
             span: [0.0, 1.0],
             strand: 0,
-            is_bowed: (bow != Bow::default()).into(),
+            is_bowed: is_bowed.into(),
             bow: [
-                bow.slopes[0].x,
-                bow.slopes[0].y,
-                bow.slopes[1].x,
-                bow.slopes[1].y,
+                slopes[0].x,
+                slopes[0].y,
+                slopes[1].x,
+                slopes[1].y,
             ],
-            twist: bow.twist,
+            twist,
             contour: 0,
-            pad: 0,
+            seam: part.seam(),
         }
     }
 }
