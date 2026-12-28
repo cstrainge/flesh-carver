@@ -816,6 +816,9 @@ impl Document {
         say("width", form.width, old.width, plain.width);
         say("hollow", form.hollow, old.hollow, plain.hollow);
         say("cover", form.cover, old.cover, plain.cover);
+        say("bulge", form.bulge, old.bulge, plain.bulge);
+        say("ridges", form.ridges, old.ridges, plain.ridges);
+        say("rings", form.rings, old.rings, plain.rings);
         say("shine", form.shine, old.shine, plain.shine);
         if form.hook != plain.hook || old.hook != plain.hook {
             lines.push(("hook", tuple(form.hook)));

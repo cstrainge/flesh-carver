@@ -7,12 +7,46 @@ use egui::{
 
 use crate::{
     settings::{self, Setting, Slide},
-    ui::{Action, DIM, Desk, GAP, UNDER_FILE_BAR, panel},
+    ui::{AROUND, Action, DIM, Desk, GAP, UNDER_FILE_BAR, panel},
 };
 
 const FOLDED: &str = "the settings are folded away";
 /// What the frame takes on both sides.
 const FRAME: f32 = 2.0 * 12.0 + 2.0;
+
+const POINTED_AT: &str = "the setting that was searched for";
+/// How long it stays marked, in seconds.
+const POINT_SECONDS: f64 = 2.5;
+
+/// Shows the panel, and marks the setting with this name in it, such as "Sculpt: Size".
+pub fn point_at(context: &Context, setting: &str) {
+    fold(context, false);
+    let until = context.input(|input| input.time) + POINT_SECONDS;
+    let mark = (setting.to_owned(), until);
+    context.data_mut(|data| data.insert_temp(Id::unique(POINTED_AT), mark));
+}
+
+/// Marks what was just drawn, if that is what was searched for.
+fn mark(ui: &Ui, response: &egui::Response, group: &str, setting: &str) {
+    let id = Id::unique(POINTED_AT);
+    let Some((name, until)) = ui.data(|data| data.get_temp::<(String, f64)>(id)) else {
+        return;
+    };
+    let left = until - ui.input(|input| input.time);
+    if left <= 0.0 {
+        ui.data_mut(|data| data.remove::<(String, f64)>(id));
+    } else if name == format!("{group}: {setting}") {
+        let rect = response.rect.expand(4.0);
+        let stroke = egui::Stroke::new(2.0, AROUND);
+        ui.painter()
+            .rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
+        if left > POINT_SECONDS - 0.3 {
+            response.scroll_to_me(None);
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+}
 
 fn is_folded(context: &Context) -> bool {
     context.data(|data| data.get_temp(Id::unique(FOLDED)).unwrap_or(false))
@@ -87,7 +121,7 @@ pub fn show(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                                 }
                             });
                             for setting in &group.settings {
-                                draw(ui, setting, desk, actions);
+                                draw(ui, &group.title, setting, desk, actions);
                             }
                         }
                     });
@@ -105,13 +139,13 @@ fn fold_button(ui: &mut Ui) {
     });
 }
 
-fn draw(ui: &mut Ui, setting: &Setting, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+fn draw(ui: &mut Ui, title: &str, setting: &Setting, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     match setting {
         Setting::Hint(text) => {
             ui.label(RichText::new(text).color(DIM));
         }
         Setting::Slide(slide) => {
-            if let Some(value) = turn(ui, slide, actions) {
+            if let Some(value) = turn(ui, title, slide, actions) {
                 actions.push((slide.act)(value));
             }
         }
@@ -156,7 +190,9 @@ fn draw(ui: &mut Ui, setting: &Setting, desk: &Desk<'_>, actions: &mut Vec<Actio
             let mut has_changed = false;
             ui.horizontal_wrapped(|ui| {
                 for ((label, _), value) in colors.iter().zip(&mut values) {
-                    has_changed |= ui.color_edit_button_rgb(value).changed();
+                    let button = ui.color_edit_button_rgb(value);
+                    mark(ui, &button, title, label);
+                    has_changed |= button.changed();
                     ui.label(*label);
                 }
             });
@@ -179,7 +215,7 @@ fn with_more(response: egui::Response, more: &str) -> egui::Response {
 }
 
 /// A slider under its name, as wide as the panel. Returns the value if it moved.
-fn turn(ui: &mut Ui, slide: &Slide, actions: &mut Vec<Action>) -> Option<f32> {
+fn turn(ui: &mut Ui, title: &str, slide: &Slide, actions: &mut Vec<Action>) -> Option<f32> {
     let mut value = slide.value;
     let shown = ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -219,6 +255,7 @@ fn turn(ui: &mut Ui, slide: &Slide, actions: &mut Vec<Action>) -> Option<f32> {
         }
         ui.add(slider)
     });
+    mark(ui, &shown.response, title, &slide.label);
     with_more(shown.inner, &slide.more)
         .changed()
         .then_some(value)
