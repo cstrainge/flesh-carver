@@ -39,7 +39,11 @@ struct View {
     tile_side: u32,
     tile_columns: u32,
     lit_start: vec3f,
+    // How many pixels lines take for one that they are meant to be wide.
+    line: f32,
     lit_end: vec3f,
+    // How many pixels along each side this image has for one of the sharp image.
+    share: f32,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -337,12 +341,11 @@ fn ground_cover(ray: vec3f) -> f32 {
     let over = abs(right.xz - ray.xz * (right.y / ray.y));
     let up_over = abs(up.xz - ray.xz * (up.y / ray.y));
     let pixel = max(sqrt(over * over + up_over * up_over), vec2f(1e-9));
-    let scale = max(view.size.y / 900.0, 1.0);
     let small = p.xz / view.ground_square;
     let big = small / 10.0;
     let square = view.ground_square / pixel;
-    let thin = grid_line(abs(small - round(small)) * square, square, scale);
-    let bold = grid_line(abs(big - round(big)) * square * 10.0, square * 10.0, 1.4 * scale);
+    let thin = grid_line(abs(small - round(small)) * square, square, view.line);
+    let bold = grid_line(abs(big - round(big)) * square * 10.0, square * 10.0, 1.4 * view.line);
     // Going under it, it thins out before it is seen from the edge.
     let height = smoothstep(0.0, 0.02 * view.ground_reach, above);
     return max(0.035 * thin, 0.10 * bold) * (1.0 - smoothstep(0.25, 1.0, away)) * height;
@@ -381,7 +384,7 @@ fn bone_cover(ray: vec3f, at: vec2f) -> vec2f {
         let kind = tiles[i + 3u];
         if kind == 1u {
             // As long on the screen for a long bone as for a short one.
-            let long = length(bone - ray * along) / (dot(start, ray) * view.pixel * 14.0);
+            let long = length(bone - ray * along) / (dot(start, ray) * view.pixel * 14.0 * view.share);
             line *= step(fract(u * max(round(long), 1.0) + 0.25), 0.6);
         }
         cover = max(cover, of_kind(kind, line * view.bone_strength));
@@ -472,9 +475,7 @@ fn pixels_away(point: vec3f, ray: vec3f) -> f32 {
     if depth <= 0.0 {
         return 1e6;
     }
-    // Lines keep their weight when the image is large.
-    let scale = max(view.size.y / 900.0, 1.0);
-    return length(point - ray * depth) / (depth * view.pixel * scale);
+    return length(point - ray * depth) / (depth * view.pixel * view.line);
 }
 
 // The color, and how far straight ahead the body is, or 0 where there is none.

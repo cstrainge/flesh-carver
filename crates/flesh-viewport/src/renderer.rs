@@ -699,9 +699,9 @@ struct View {
     tile_side: u32,
     tile_columns: u32,
     lit_start: [f32; 3],
-    pad: u32,
+    line: f32,
     lit_end: [f32; 3],
-    end: u32,
+    share: f32,
 }
 
 /// The colors of the masks, one after the other, as the screen takes them. None of them looks
@@ -982,7 +982,7 @@ impl Renderer {
         until: Option<Instant>,
     ) -> bool {
         let samples = frame.samples.max(1);
-        self.look(gpu, frame);
+        self.look(gpu, frame, 1.0);
         // What is still under way would count as time for the first strip.
         wait(gpu);
         while *row < frame.size[1] {
@@ -1027,7 +1027,7 @@ impl Renderer {
             self.strips.learn(count, took);
             self.strips.finish();
         }
-        self.look(gpu, frame);
+        self.look(gpu, frame, share);
         let is_soft = share >= 1.0;
         let mut row = 0;
         while row < height {
@@ -1050,7 +1050,7 @@ impl Renderer {
     }
 
     /// Lets the shaders know what to look at.
-    fn look(&self, gpu: &Gpu, frame: &Frame) {
+    fn look(&self, gpu: &Gpu, frame: &Frame, share: f32) {
         let [width, height] = frame.size.map(|side| side as f32);
         let [right, up, forward] = frame.camera.axes();
         let half_height = OrbitCamera::HALF_HEIGHT;
@@ -1099,9 +1099,10 @@ impl Renderer {
             tile_side: tiles.side,
             tile_columns: tiles.columns,
             lit_start: lit[0].into(),
-            pad: 0,
+            // Lines keep their weight when the image is large, and when it is a rough one.
+            line: (height / 900.0).max(share).max(0.5),
             lit_end: lit[1].into(),
-            end: 0,
+            share,
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
