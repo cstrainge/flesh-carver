@@ -1039,7 +1039,7 @@ const EYE_CORNEA = 0.62;
 const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
 const HEAD_START = 4u;
-const HEAD_SIZE = 56u;
+const HEAD_SIZE = 57u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
 const HEAD_CORE = vec2f(0.2, 0.8);
@@ -1219,8 +1219,8 @@ fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
 }
 
 // The same as in mouth.rs.
-const MOUTH_LINE = 0.005;
-const MOUTH_LIP = 0.014;
+// How far apart shut lips are, for how round they are.
+const MOUTH_LINE = 0.35714287;
 const MOUTH_THICK = 0.026;
 const MOUTH_RISE = 0.5;
 const MOUTH_HOLLOW = 0.04;
@@ -1250,6 +1250,8 @@ struct Mouth {
     bends: u32,
     lips: u32,
     tongue: f32,
+    // How round the lips are.
+    lip: f32,
 }
 
 fn turned(v: vec2f, angle: f32) -> vec2f {
@@ -1343,15 +1345,15 @@ fn mouth_hollow(mouth: Mouth, q: vec3f, skin: f32) -> f32 {
     let tongue = mouth.tongue * level(MOUTH_SWELL * max(deep - MOUTH_FURROW, 0.0), MOUTH_TONGUE);
     let furrow = min(level(MOUTH_RISE * MOUTH_FURROW, MOUTH_HOLLOW), rise);
     let floor = rise + mouth.tongue * (furrow - rise) - tongue;
-    let gap = max(above / mouth.steep - rise, below / mouth.steep - floor) - MOUTH_LINE;
+    let gap = max(above / mouth.steep - rise, below / mouth.steep - floor) - MOUTH_LINE * mouth.lip;
     let between = min(round_max(above, below, MOUTH_ROUND), 0.0);
     let corner = mouth.corner - mouth.hinge.x - max(upper.x, lower.x) + MOUTH_CHEEK * between;
     let back = (corner - 2.0 * rise) / (1.0 + MOUTH_CHEEK);
     return max(round_max(gap, back, 0.3 * MOUTH_ROUND), skin - MOUTH_AHEAD);
 }
 
-fn mouth_carve(flesh: f32, hollow: f32) -> f32 {
-    return round_max(flesh, -hollow, MOUTH_LIP);
+fn mouth_carve(mouth: Mouth, flesh: f32, hollow: f32) -> f32 {
+    return round_max(flesh, -hollow, mouth.lip);
 }
 
 fn mouth_of(at: u32) -> Mouth {
@@ -1365,6 +1367,7 @@ fn mouth_of(at: u32) -> Mouth {
         u32(head_data[at + 31u]),
         at + 32u,
         head_data[at + 52u],
+        head_data[at + 56u],
     );
 }
 
@@ -1520,7 +1523,7 @@ fn with_heads(p: vec3f, flesh: f32, slope: f32) -> Melted {
                 melted.hard = min(melted.hard, head_teeth(at, mouth, q / size) * size);
             }
             let hollow = mouth_hollow(mouth, q / size, skin);
-            melted.distance = mouth_carve(melted.distance / size, hollow) * size;
+            melted.distance = mouth_carve(mouth, melted.distance / size, hollow) * size;
         }
         melted.slope = max(melted.slope, head_data[at + 14u]);
     }
@@ -1656,7 +1659,7 @@ fn worn_at(p: vec3f) -> Worn {
         let mouth = mouth_of(at);
         let ends = vec2f(head_data[at + 16u], head_data[at + 17u]);
         let skin = head_height(u32(head_data[at + 18u]), ends, mouth_shut(mouth, q));
-        let share = smoothstep(0.0, MOUTH_LIP, mouth_hollow(mouth, q, skin));
+        let share = smoothstep(0.0, mouth.lip, mouth_hollow(mouth, q, skin));
         worn.height *= share;
     }
     return worn;

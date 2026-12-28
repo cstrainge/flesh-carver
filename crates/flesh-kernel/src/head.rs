@@ -2,11 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use glam::{Quat, Vec3};
 
-use crate::{
-    Distance, Mouth, TaperedCapsule, Tooth,
-    capsule::square_front,
-    mouth::{LIP, SWELL},
-};
+use crate::{Distance, Mouth, TaperedCapsule, Tooth, capsule::square_front, mouth::SWELL};
 
 /// Headroom on the slope, which is measured on the surface and not proven.
 const SLOPE_MARGIN: f32 = 1.05;
@@ -523,7 +519,7 @@ impl PosedHead {
 
     /// How round the lips are, in meters.
     pub fn lip(&self) -> f32 {
-        LIP * self.posed.length
+        self.mouth.map_or(0.0, |mouth| mouth.round()) * self.posed.length
     }
 
     /// How far a point is from the hollow of the mouth, relative to the length of the head.

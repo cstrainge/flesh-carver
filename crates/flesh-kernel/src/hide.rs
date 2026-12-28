@@ -214,6 +214,17 @@ const CLOSE: f32 = 0.6;
 /// Pieces that part by less than this share stay as large as they are.
 const SLACK: f32 = 0.03;
 
+/// Pieces lie on top of each other if the middle of one is this far inside of the other, in
+/// halves of its size.
+const SPACED: f32 = 0.6;
+
+/// How many times further off than at rest a piece can be before it does not count as next to
+/// another one anymore.
+const APART: f32 = 1.8;
+
+/// How well a piece has to face the way that the skin under it does.
+const UPRIGHT: f32 = 0.6;
+
 /// How much longer or wider a piece can get when the skin under it stretches.
 const MOST_GROWN: f32 = 3.0;
 
@@ -798,7 +809,13 @@ impl Pelt {
                 return None;
             }
             let mut at = at / total;
+            let upright = out;
+            let lost = body.bare_skin(at).abs();
             settle(body, &mut at, &mut out, &mut along, &piece.look);
+            // Where a crease opens, some of what lay in it has no skin left to lie on.
+            if body_normal(body, at).dot(upright) < UPRIGHT {
+                return None;
+            }
             let (to, turn) = open.opened(at);
             // Jaws take what is on them along, and the throat stretches between.
             if to != at {
@@ -806,14 +823,16 @@ impl Pelt {
                 [out, along] = [out, along].map(|way| turn * way);
                 settle(&open, &mut at, &mut out, &mut along, &piece.look);
             }
-            Some(Tile {
+            let tile = Tile {
                 at,
                 across: along.cross(out),
                 along,
                 out,
                 look: piece.look,
-            })
+            };
+            Some((tile, lost))
         });
+        let pieces = spaced(self.without_strays(pieces));
         // Pieces grow where the skin stretches, or it would show bald between them.
         let all: Vec<usize> = (0..pieces.len()).collect();
         let grown = spread(&all, |i| {
@@ -821,10 +840,12 @@ impl Pelt {
             // As long as one of those on a side stays close, there is no gap to close.
             let mut grow = [f32::INFINITY; 4];
             for beside in &self.pieces[*i].beside {
+                let side = usize::from(beside.side);
                 let Some(other) = &pieces[beside.index as usize] else {
+                    // It is gone, and this one takes over what was its half of the way.
+                    grow[side] = grow[side].min(2.0);
                     continue;
                 };
-                let side = usize::from(beside.side);
                 let away = (other.at - tile.at).dot([tile.across, tile.along][side / 2]);
                 let away = if side % 2 == 0 { -away } else { away };
                 grow[side] = grow[side].min(away / beside.away.max(1e-6) - SLACK);
@@ -845,6 +866,65 @@ impl Pelt {
         });
         PosedPelt::new(grown.into_iter().flatten().collect(), self.skin)
     }
+}
+
+impl Pelt {
+    /// Leaves out what the bones took far away from the skin, and what came back to it apart
+    /// from the pieces that it lay next to.
+    fn without_strays(&self, pieces: Vec<Option<(Tile, f32)>>) -> Vec<Option<(Tile, f32)>> {
+        let all: Vec<usize> = (0..pieces.len()).collect();
+        spread(&all, |i| {
+            let (tile, lost) = pieces[*i]?;
+            let [wide, long] = tile.look.half;
+            let own = &self.pieces[*i];
+            let is_apart = |beside: &&Beside| {
+                let j = beside.index as usize;
+                let away = own.at.distance(self.pieces[j].at);
+                pieces[j].is_none_or(|(other, _)| other.at.distance(tile.at) > APART * away)
+            };
+            let apart = own.beside.iter().filter(is_apart).count();
+            let is_stray = lost > wide.max(long) && 3 * apart > own.beside.len();
+            (!is_stray).then_some((tile, lost))
+        })
+    }
+}
+
+/// Leaves out what ends up on top of others, such as where a joint folds or where skin comes
+/// out of a crease. What had to go furthest to get to the skin, the second number, goes first.
+fn spaced(pieces: Vec<Option<(Tile, f32)>>) -> Vec<Option<Tile>> {
+    let mut order: Vec<usize> = (0..pieces.len()).collect();
+    let lost = |i: usize| pieces[i].map_or(f32::INFINITY, |(_, lost)| lost);
+    order.sort_by(|a, b| lost(*a).total_cmp(&lost(*b)).then(a.cmp(b)));
+    let size = |(tile, _): &(Tile, f32)| tile.look.half[0].min(tile.look.half[1]);
+    let mut sizes: Vec<f32> = pieces.iter().flatten().map(size).collect();
+    sizes.sort_by(f32::total_cmp);
+    let cell = 2.0 * sizes.get(sizes.len() / 2).copied().unwrap_or(1.0).max(1e-4);
+    let mut cells: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
+    let mut kept = vec![None; pieces.len()];
+    for i in order {
+        let Some((tile, _)) = pieces[i] else {
+            continue;
+        };
+        let around = SPACED * tile.look.half[0].max(tile.look.half[1]);
+        let [from, to] =
+            [tile.at - around, tile.at + around].map(|p| (p / cell).floor().as_ivec3());
+        let keys = (from.x..=to.x).flat_map(|x| {
+            (from.y..=to.y).flat_map(move |y| (from.z..=to.z).map(move |z| [x, y, z]))
+        });
+        let is_on = |a: &Tile, b: &Tile| a.out.dot(b.out) > 0.0 && a.reaches(b.at) < SPACED;
+        let mut near = keys.clone().filter_map(|key| cells.get(&key)).flatten();
+        if near.any(|j| {
+            let other: &Option<Tile> = &kept[*j as usize];
+            other.is_some_and(|other| is_on(&other, &tile) || is_on(&tile, &other))
+        }) {
+            continue;
+        }
+        kept[i] = Some(tile);
+        for key in keys {
+            cells.entry(key).or_default().push(i as u32);
+        }
+    }
+    kept
 }
 
 /// Brings a piece back to the skin, and up or down with what was sculpted there.

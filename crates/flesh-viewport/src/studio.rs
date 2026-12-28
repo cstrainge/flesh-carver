@@ -39,6 +39,7 @@ mod masks;
 mod mirror;
 mod mouths;
 mod muscle_groups;
+mod old_strokes;
 mod pieces;
 mod plates;
 mod rows;
@@ -67,6 +68,7 @@ use mirror::{held_in_middle, stretch_twin};
 pub use mouths::Feature;
 use mouths::JawGrab;
 pub use muscle_groups::MuscleKind;
+use old_strokes::{Course, PickedStroke};
 use plates::PlateGrab;
 use rows::Row;
 pub use sculpt::Brushes;
@@ -100,6 +102,8 @@ enum Change {
     Pose(Pose),
     /// A scar was wiped off.
     Scars(Vec<Vec<Scar>>),
+    /// One stroke of sculpting was changed or taken out.
+    Stroke(usize, Vec<Scar>),
     /// A mask was added, renamed, cleared or taken off.
     Masks(Vec<MaskLabel>, Vec<Vec<Scar>>),
 }
@@ -228,6 +232,12 @@ pub struct Studio {
     brushes: Brushes,
     masks: Masks,
     sculpting: Option<Sculpting>,
+    /// The stroke that was picked to be changed.
+    picked_stroke: Option<PickedStroke>,
+    /// Where all strokes run, until something moves.
+    courses: RefCell<Option<Vec<Course>>>,
+    /// Whether the clay was made once more to know what each stroke did.
+    has_recalled: bool,
     /// How big the creature was when it came, for the width of brushes.
     size: f32,
     /// A muscle in the hand.
@@ -354,6 +364,9 @@ impl Studio {
             brushes: Brushes::default(),
             masks: Masks::default(),
             sculpting: None,
+            picked_stroke: None,
+            courses: RefCell::default(),
+            has_recalled: false,
             size: flesh.bounding_sphere().1,
             flexing: None,
             kneading: None,
@@ -1654,6 +1667,7 @@ impl Studio {
             self.undone.push(Edit::Stroke(stroke));
             self.repose();
         }
+        self.find_stroke_again();
     }
 
     /// Repeats what was undone last, like [`undo`](Self::undo).
@@ -1677,6 +1691,7 @@ impl Studio {
             }
             None => {}
         }
+        self.find_stroke_again();
     }
 
     /// Puts back an earlier or later body or pose, and returns the current one.
@@ -1699,6 +1714,9 @@ impl Studio {
             }
             Change::Pose(pose) => Change::Pose(std::mem::replace(&mut self.pose, pose)),
             Change::Scars(strokes) => Change::Scars(std::mem::replace(&mut self.strokes, strokes)),
+            Change::Stroke(index, stroke) => {
+                Change::Stroke(index, std::mem::replace(&mut self.strokes[index], stroke))
+            }
             Change::Masks(labels, strokes) => Change::Masks(
                 self.swap_labels(labels),
                 std::mem::replace(&mut self.strokes, strokes),
@@ -1806,6 +1824,7 @@ impl Studio {
     }
 
     fn settle(&mut self) {
+        self.courses.take();
         let strokes = self.strokes.iter().zip(&self.strands);
         let scars = strokes.flat_map(|(stroke, strands)| stroke.iter().zip(strands));
         let scars = scars.filter(|(scar, _)| scar.brush().is_none());

@@ -50,6 +50,7 @@ const PAINT_SHADER: &str = "
 
 @compute @workgroup_size(64)
 fn probe(@builtin(global_invocation_id) id: vec3u) {
+    count_all();
     if id.x < arrayLength(&points) {
         let p = points[id.x];
         // So that the layout has all buffers.
@@ -386,6 +387,7 @@ fn headed() -> Field {
         lean: 0.3,
         uneven: 0.6,
         tongue: 0.8,
+        full: 0.0,
         thick: 0.7,
         ..Mouth::default()
     };

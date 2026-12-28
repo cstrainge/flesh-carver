@@ -650,6 +650,7 @@ fn head(
         ("teeth_length", |m, x| m.long = x),
         ("teeth_fangs", |m, x| m.fangs = x),
         ("mouth_tongue", |m, x| m.tongue = x),
+        ("mouth_full", |m, x| m.full = x),
     ] {
         let Some(value) = properties.get(property) else {
             continue;

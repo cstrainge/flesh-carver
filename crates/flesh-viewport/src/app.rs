@@ -13,8 +13,8 @@ use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError};
 use flesh_kernel::{Follow, Form, JointId, Meeting, Vec3};
 use flesh_viewport::{
-    Axis, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers, MaskBrush,
-    MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
+    Axis, Brushes, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers,
+    MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
 };
 use winit::{
     application::ApplicationHandler,
@@ -79,6 +79,14 @@ pub enum Picked {
     /// From the Dock, or by logging out.
     #[cfg(target_os = "macos")]
     Quit,
+}
+
+/// What waits until a name that was being typed has been taken over.
+#[derive(Clone, Debug)]
+enum AfterTyping {
+    Save,
+    SaveAs,
+    PutAway(Next),
 }
 
 /// What to do once nothing can be lost by putting the creature away.
@@ -152,6 +160,9 @@ pub fn run(
         pointer: CursorIcon::Default,
         selected: None,
         is_whole: false,
+        picks_strokes: false,
+        stroke_under: None,
+        is_repeat: false,
         tuning: None,
         playing: None,
         swung: None,
@@ -162,6 +173,7 @@ pub fn run(
         is_done: false,
         message: None,
         renamed: None,
+        after_typing: None,
         changed: false,
         screen: None,
         failure: None,
@@ -211,6 +223,8 @@ enum Drag {
     Face,
     Paint,
     Sculpt,
+    /// A stroke that was made before.
+    Stroke,
     Plate,
     /// Something that the select tool moves.
     Part,
@@ -255,6 +269,7 @@ enum Target {
 #[derive(Clone, Copy, PartialEq)]
 enum Tuning {
     Joint,
+    Stroke,
     Dial,
     /// How strongly the bones show.
     Bones,
@@ -289,6 +304,12 @@ pub enum Tunes {
 }
 
 struct App {
+    /// Whether the Sculpt tool changes strokes that are there instead of making new ones.
+    picks_strokes: bool,
+    /// The stroke that a click would pick.
+    stroke_under: Option<usize>,
+    /// Whether the press was on the stroke that was picked already.
+    is_repeat: bool,
     dialogs: EventLoopProxy<Picked>,
     /// The joint whose limb is about to become a piece.
     keeping: Option<String>,
@@ -377,6 +398,7 @@ struct App {
     message: Option<(String, Instant)>,
     /// A mask that gets another name once the stroke in hand is done.
     renamed: Option<(usize, String)>,
+    after_typing: Option<AfterTyping>,
     /// Whether the creature differs from what the screen has.
     changed: bool,
     screen: Option<Screen>,
@@ -463,6 +485,7 @@ impl App {
             Some((_, Drag::Limit)) => self.pull_limit(),
             Some((_, Drag::Row)) => self.pull_row(),
             Some((_, Drag::Sculpt)) => self.pull_lump(),
+            Some((_, Drag::Stroke)) => self.pull_stroke(),
             Some(_) => {}
             None => self.point(),
         }
@@ -495,6 +518,12 @@ impl App {
         }
         for action in actions {
             self.act(action);
+        }
+        match self.after_typing.take() {
+            Some(AfterTyping::Save) => self.act(Action::Save),
+            Some(AfterTyping::SaveAs) => self.act(Action::SaveAs),
+            Some(AfterTyping::PutAway(next)) => self.put_away(next),
+            None => {}
         }
         if self.is_done {
             return events.exit();
@@ -693,7 +722,19 @@ impl App {
         if shows_muscles {
             marks.extend(self.studio.muscle_marks());
         }
+        // Its lines would cover what is changing.
+        let changes_stroke = self.is_over_panel()
+            || self.tuning == Some(Tuning::Stroke)
+            || matches!(self.drag, Some((_, Drag::Stroke)));
+        if is_working && self.picks_strokes && !changes_stroke {
+            marks.extend(self.studio.stroke_lines(None));
+        }
         let marks = marks.iter().map(|mark| mark.iter().map(pixels).collect());
+        let faint = self
+            .stroke_under
+            .map(|stroke| self.studio.stroke_lines(Some(stroke)));
+        let faint = faint.into_iter().flatten();
+        let faint = faint.map(|line| line.iter().map(pixels).collect());
         let corner = |at: PhysicalPosition<f64>| [at.x as f32, at.y as f32];
         // How wide the brush is on the skin under the pointer.
         let shift = self.modifiers.shift_key();
@@ -706,7 +747,10 @@ impl App {
                 brushes.shown(shift && !self.has_command()),
             ),
         };
-        let has_ring = matches!(self.tool, Tool::Sculpt | Tool::Mask);
+        let has_ring = match self.tool {
+            Tool::Sculpt => !self.picks_strokes,
+            tool => tool == Tool::Mask,
+        };
         let ring = (is_working && has_ring && !self.is_over_panel())
             .then(|| {
                 let [x, y] = Self::place(screen, self.cursor);
@@ -735,6 +779,9 @@ impl App {
             shows_ground: self.shows_ground,
             ring,
             marks: marks.collect(),
+            faint: faint.collect(),
+            picks_strokes: self.picks_strokes,
+            has_stroke: self.studio.has_stroke(),
             can_join: self.studio.can_join(),
             cut: self
                 .studio
@@ -852,7 +899,7 @@ impl App {
                     [eye.iris, eye.white].map(|color| color.to_array()),
                 )
             }),
-            brushes: self.studio.brushes(),
+            brushes: self.brushes(),
             masks: self.studio.masks(),
             picked_mask: self.studio.picked_mask(),
             mask_brush: self.studio.mask_brush(),
@@ -889,6 +936,9 @@ impl App {
             message: match &self.message {
                 Some((text, _)) => Some(text),
                 None if self.studio.is_unveiling() => Some("Bringing your sculpting back..."),
+                None if self.studio.is_catching_up() => {
+                    Some("Redoing what you sculpted on top of that...")
+                }
                 None => None,
             },
             doomed: self.doomed.iter().map(pixels).collect(),
@@ -1032,7 +1082,21 @@ impl App {
             }
             Action::LimbFollows(follows) => self.limb_follows = follows,
             Action::Brush(width) => self.studio.set_brush(width),
-            Action::Sculpt(brushes) => self.studio.set_brushes(brushes),
+            Action::Sculpt(brushes) if self.studio.has_stroke() => {
+                let (brush, width) = (brushes.picked, brushes.width());
+                self.studio.stroke_tune(brush, width, brushes.strength());
+                self.tuning = Some(Tuning::Stroke);
+                self.changed = true;
+            }
+            Action::Sculpt(brushes) => {
+                self.studio.set_brushes(brushes);
+                self.picks_strokes = false;
+            }
+            Action::PickStrokes(picks) => {
+                self.studio.drop_stroke();
+                self.picks_strokes = picks;
+                self.changed = true;
+            }
             Action::MaskBrush(brush) => self.studio.set_mask_brush(brush),
             Action::AddMask => self.studio.add_mask(),
             Action::PickMask(mask) => self.studio.pick_mask(mask),
@@ -1145,6 +1209,8 @@ impl App {
 
     fn pick(&mut self, tool: Tool) {
         self.studio.pull_row(false);
+        self.studio.drop_stroke();
+        self.picks_strokes = false;
         self.tool = tool;
         self.studio.show_masks(tool == Tool::Mask);
         self.message = None;
@@ -1174,6 +1240,7 @@ impl App {
     fn finish_tuning(&mut self) {
         match self.tuning.take() {
             Some(Tuning::Joint) => self.studio.drop_joint(),
+            Some(Tuning::Stroke) => self.studio.stroke_release(),
             Some(Tuning::Bones) => prefs::set_bone_strength(self.bone_strength),
             Some(Tuning::Dial) => match self.tunes() {
                 Tunes::Row => self.studio.finish_row_dial(),
@@ -1202,8 +1269,27 @@ impl App {
         self.redraw();
     }
 
+    /// Takes the keyboard from the field that has it. The panels hand over what was typed when
+    /// they are drawn next, and then the rest follows.
+    fn finish_typing(&mut self, then: AfterTyping) {
+        self.leave_field();
+        self.after_typing = Some(then);
+        self.redraw();
+    }
+
+    fn leave_field(&self) {
+        self.context.memory_mut(|memory| {
+            if let Some(field) = memory.focused() {
+                memory.surrender_focus(field);
+            }
+        });
+    }
+
     /// Goes on to something else, but first asks about work that would be lost.
     fn put_away(&mut self, next: Next) {
+        if self.context.egui_wants_keyboard_input() {
+            return self.finish_typing(AfterTyping::PutAway(next));
+        }
         self.let_go();
         self.finish_tuning();
         self.next = Some(next);
@@ -1810,9 +1896,19 @@ impl App {
         self.grip = None;
         self.limit = None;
         self.splits = None;
+        self.stroke_under = None;
         self.doomed.clear();
         self.pointer = CursorIcon::Grab;
         if self.is_steering() || self.playing.is_some() || self.is_over_panel() {
+            return;
+        }
+        if self.picks_strokes {
+            let ray = self.ray(self.cursor);
+            let under = self.studio.strokes_under(&self.camera, ray);
+            self.stroke_under = under.first().copied();
+            if self.stroke_under.is_some() {
+                self.pointer = CursorIcon::Move;
+            }
             return;
         }
         if let Some(string) = self.string_under_cursor() {
@@ -2309,6 +2405,19 @@ impl App {
                 // A plate, which takes gouges.
                 self.studio.press(eye, ray).then_some(Drag::Paint)
             }
+            Tool::Sculpt if self.picks_strokes => {
+                self.changed = true;
+                self.grabbed_at = self.cursor;
+                // The one in hand can be dragged from where another one is closer.
+                self.is_repeat = self.studio.stroke_press(&self.camera, ray);
+                if !self.is_repeat {
+                    if !self.studio.pick_stroke(&self.camera, ray) {
+                        return None;
+                    }
+                    self.studio.stroke_press(&self.camera, ray);
+                }
+                Some(Drag::Stroke)
+            }
             Tool::Sculpt => {
                 let [smooths, digs] = [self.modifiers.shift_key(), self.modifiers.alt_key()];
                 if self.studio.sculpt_press(&self.camera, ray, smooths, digs) {
@@ -2486,6 +2595,14 @@ impl App {
 
     fn delete(&mut self) {
         self.stop_playing();
+        if self.picks_strokes {
+            if !self.studio.stroke_delete() {
+                self.say("Click a stroke first, then delete it.");
+            }
+            self.stroke_under = None;
+            self.changed = true;
+            return;
+        }
         if self.tool == Tool::Select && !self.studio.group().is_empty() {
             if !self.studio.delete_group() {
                 self.say(
@@ -2737,6 +2854,15 @@ impl App {
         }
     }
 
+    fn pull_stroke(&mut self) {
+        if self.is_dragged && self.cursor != self.grabbed_at {
+            let ray = self.ray(self.cursor);
+            self.studio.stroke_drag(&self.camera, ray);
+            self.grabbed_at = self.cursor;
+            self.changed = true;
+        }
+    }
+
     fn pull_muscle(&mut self) {
         if self.is_still() {
             return;
@@ -2871,6 +2997,7 @@ impl App {
             | Drag::Group
             | Drag::Row
             | Drag::Box
+            | Drag::Stroke
             | Drag::Done => {}
             Drag::Sculpt if self.studio.is_moving_lump() => {}
             Drag::Paint | Drag::Sculpt | Drag::Plate | Drag::String => {
@@ -2907,11 +3034,7 @@ impl App {
                 self.pressed_at = self.cursor;
                 self.is_dragged = false;
                 // Whoever works on the creature is done typing.
-                self.context.memory_mut(|memory| {
-                    if let Some(field) = memory.focused() {
-                        memory.surrender_focus(field);
-                    }
-                });
+                self.leave_field();
                 let drag = match button {
                     MouseButton::Left if self.modifiers.shift_key() && self.add_part() => {
                         Drag::Done
@@ -3037,6 +3160,15 @@ impl App {
                 }
             }
             Some((_, Drag::Paint)) => self.studio.release(),
+            Some((_, Drag::Stroke)) => {
+                self.pull_stroke();
+                self.studio.stroke_release();
+                if self.is_repeat && !self.is_dragged {
+                    let ray = self.ray(self.cursor);
+                    self.studio.pick_stroke(&self.camera, ray);
+                }
+                self.changed = true;
+            }
             Some((_, Drag::Sculpt)) => {
                 self.pull_lump();
                 self.studio.sculpt_release();
@@ -3156,15 +3288,35 @@ impl App {
             return self.resize(amount.exp());
         }
         if self.tool == Tool::Sculpt {
-            let mut brushes = self.studio.brushes();
+            let mut brushes = self.brushes();
             brushes.set_strength(brushes.strength() + 0.5 * amount);
-            self.studio.set_brushes(brushes);
+            self.set_brushes(brushes);
         } else if self.tool == Tool::Mask {
             let brush = self.studio.mask_brush();
             self.studio.set_mask_brush(MaskBrush {
                 strength: brush.strength + 0.5 * amount,
                 ..brush
             });
+        }
+    }
+
+    /// The brush in hand, or the one that the stroke in hand was made with.
+    fn brushes(&self) -> Brushes {
+        let brushes = self.studio.brushes();
+        let look = self.studio.stroke_look();
+        look.map_or(brushes, |(brush, width, strength)| {
+            brushes.with(brush, width, strength)
+        })
+    }
+
+    fn set_brushes(&mut self, brushes: Brushes) {
+        if self.studio.has_stroke() {
+            let (brush, width) = (brushes.picked, brushes.width());
+            self.studio.stroke_tune(brush, width, brushes.strength());
+            self.studio.stroke_release();
+            self.changed = true;
+        } else {
+            self.studio.set_brushes(brushes);
         }
     }
 
@@ -3179,9 +3331,9 @@ impl App {
         } else if self.tool == Tool::Scar {
             self.studio.set_brush(self.studio.brush() * factor);
         } else if self.tool == Tool::Sculpt {
-            let mut brushes = self.studio.brushes();
+            let mut brushes = self.brushes();
             brushes.set_width(brushes.width() * factor);
-            self.studio.set_brushes(brushes);
+            self.set_brushes(brushes);
         } else if self.tool == Tool::Mask {
             let brush = self.studio.mask_brush();
             self.studio.set_mask_brush(MaskBrush {
@@ -3318,6 +3470,22 @@ impl App {
         })
     }
 
+    /// The few shortcuts that also work while a name is being typed. All others are for the
+    /// text.
+    fn key_while_typing(&mut self, key: &Key) {
+        if !self.modifiers.control_key() && !self.modifiers.super_key() {
+            return;
+        }
+        match key.as_ref() {
+            Key::Character("s" | "S") if self.modifiers.shift_key() => {
+                self.finish_typing(AfterTyping::SaveAs);
+            }
+            Key::Character("s") => self.finish_typing(AfterTyping::Save),
+            Key::Character("q") => self.put_away(Next::Quit),
+            _ => {}
+        }
+    }
+
     fn key(&mut self, key: Key) {
         let is_command = self.modifiers.control_key() || self.modifiers.super_key();
         let is_growing = self.tool == Tool::Grow && matches!(self.drag, Some((_, Drag::Joint)));
@@ -3382,6 +3550,11 @@ impl App {
             }
             Key::Named(NamedKey::Escape) => {
                 self.stop_playing();
+                if self.studio.has_stroke() {
+                    self.studio.drop_stroke();
+                } else {
+                    self.picks_strokes = false;
+                }
                 self.select(None);
                 self.studio.deselect();
             }
@@ -3436,7 +3609,8 @@ impl ApplicationHandler<Picked> for App {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        // While a name is being typed, keys are for that. All others are for the table.
+        // While a name is being typed, keys are for that, except a few. All others are for the
+        // table.
         let is_key = matches!(event, WindowEvent::KeyboardInput { .. });
         let is_typing = self.context.egui_wants_keyboard_input();
         if (!is_key || is_typing)
@@ -3447,7 +3621,11 @@ impl ApplicationHandler<Picked> for App {
         match event {
             WindowEvent::CloseRequested => self.put_away(Next::Quit),
             WindowEvent::RedrawRequested => return self.draw(events),
-            WindowEvent::KeyboardInput { .. } if is_typing => {}
+            WindowEvent::KeyboardInput { event, .. } if is_typing => {
+                if event.state.is_pressed() {
+                    self.key_while_typing(&event.logical_key);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state.is_pressed() {
                     #[cfg(target_os = "macos")]
