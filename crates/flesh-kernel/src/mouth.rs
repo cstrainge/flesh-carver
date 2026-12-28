@@ -6,6 +6,8 @@ use crate::head::{cell, weights};
 const LINE: f32 = 0.005;
 /// How round the lips are.
 pub(crate) const LIP: f32 = 0.014;
+/// What is left of that in a mouth without lips.
+const THIN: f32 = 0.2;
 /// How thick the lips are before the mouth gets higher than its opening, how fast it does,
 /// and by how much at most.
 const THICK: f32 = 0.026;
@@ -24,6 +26,10 @@ const ROUND: f32 = 0.09;
 const INSET: f32 = 0.022;
 /// How much narrower than the lower lip the upper one is where the lower teeth stand outside.
 const PINCH: f32 = 0.012;
+/// The inset of upper teeth that hang over a lower jaw without lips.
+const FLUSH: f32 = 0.001;
+/// A tooth no deeper than this under the other lip stands outside of that.
+const OUTSIDE: f32 = -0.009;
 /// The inset of the upper and the lower jaw there.
 const PINCHED: [f32; 2] = [0.018, 0.006];
 /// The inset of the upper and the lower jaw where the upper teeth hang over the lower lip.
@@ -95,6 +101,8 @@ pub struct Mouth {
     pub uneven: f32,
     /// How thick the tongue on the floor of the mouth is, from 0 for none to 1.
     pub tongue: f32,
+    /// How full and round the lips are, from 0 for skin on skin to 2. 1 is as usual.
+    pub full: f32,
     /// The color of the gums and of all that is behind them, as light.
     pub color: Vec3,
 }
@@ -118,6 +126,7 @@ impl Default for Mouth {
             lean: 0.0,
             uneven: 0.0,
             tongue: 0.0,
+            full: 1.0,
             color: Self::GUM,
         }
     }
@@ -158,6 +167,7 @@ impl Mouth {
             lean: self.lean.clamp(-1.0, 1.2),
             uneven: self.uneven.clamp(0.0, 1.0),
             tongue: self.tongue.clamp(0.0, 1.0),
+            full: self.full.clamp(0.0, 2.0),
             color: self.color.clamp(Vec3::ZERO, Vec3::ONE),
         }
     }
@@ -382,7 +392,7 @@ impl Mouth {
         let tongue = self.tongue * level(SWELL * (deep - FURROW).max(0.0), TONGUE);
         let floor = rise + self.tongue * (level(RISE * FURROW, HOLLOW).min(rise) - rise) - tongue;
         let steep = self.steepness();
-        let gap = (above / steep - rise).max(below / steep - floor) - LINE;
+        let gap = (above / steep - rise).max(below / steep - floor) - LINE * self.round() / LIP;
         // The cheeks draw back between the jaws, and inside it goes on to the throat.
         let between = round_max(above, below, ROUND).min(0.0);
         let corner = self.corner - self.hinge.x - upper.x.max(lower.x) + CHEEK * between;
@@ -390,9 +400,14 @@ impl Mouth {
         round_max(gap, corner, 0.3 * ROUND).max(skin - AHEAD)
     }
 
+    /// How round the lips are, relative to the length of the head.
+    pub(crate) fn round(&self) -> f32 {
+        LIP * (THIN + (1.0 - THIN) * self.full)
+    }
+
     /// Takes the hollow out of flesh that is `flesh` away.
     pub(crate) fn carve(&self, flesh: f32, hollow: f32) -> f32 {
-        round_max(flesh, -hollow, LIP)
+        round_max(flesh, -hollow, self.round())
     }
 
     /// `q` as it is seen from the lower jaw when that is shut.
@@ -446,7 +461,11 @@ impl Mouth {
         for (jaw, longer) in self.longer.iter().enumerate() {
             let is_lower = jaw == 1;
             // A lip of its own width holds the teeth of each jaw.
-            let lip = if is_lower { -LIP } else { LIP } * up;
+            let lip = if is_lower {
+                -self.round()
+            } else {
+                self.round()
+            } * up;
             // The gum, from the corner around to the middle in front.
             let mut gum: Vec<Vec3> = Vec::new();
             let start = self.corner - self.hinge.x + BEHIND;
@@ -470,9 +489,16 @@ impl Mouth {
                 // Where the upper lip is pinched, the lower teeth stand outside instead.
                 let [upper, lower] = [LIP, -LIP].map(|off| wide(off * up, 0.0).unwrap_or(0.0));
                 let pinch = ((lower - upper) / PINCH).clamp(0.0, 1.0);
-                let bite = OVERBITE[jaw] + pinch * (PINCHED[jaw] - OVERBITE[jaw]);
+                let mut bite = OVERBITE[jaw];
+                if !is_lower {
+                    // Without a gap between the lips they hang in front of the lower one.
+                    bite -= (bite - FLUSH) * (1.0 - self.full.min(1.0));
+                }
+                let bite = bite + pinch * (PINCHED[jaw] - bite);
                 let inset = INSET + self.overbite.max(pinch) * (bite - INSET);
-                let Some(side) = wide(lip, inset) else {
+                // Those outside stand on the slope of the lip, however thin that is.
+                let deeper = pinch * (LIP / self.round() - 1.0).max(0.0);
+                let Some(side) = wide(lip * (1.0 + deeper), inset) else {
                     break;
                 };
                 gum.push(place(along, side));
@@ -519,8 +545,8 @@ impl Mouth {
                 let lean = lean + (UNEVEN[2] * odd[3]).tan() * along;
                 let ahead = if is_lower { up } else { -up };
                 let mut way = (ahead + lean).normalize();
-                if is_lower && skin(root + LIP * up) > 0.0 {
-                    // It stands outside, so it leans out past what is above it.
+                if skin(root + LIP * ahead) > OUTSIDE {
+                    // It stands outside, so it leans out past the other lip.
                     let is_free = |way: Vec3| {
                         let on = |part: f32| skin(root + way * (part * long)) > 0.4 * wide;
                         on(0.5) && on(1.0)
