@@ -276,20 +276,19 @@ impl TaperedCapsule {
         self.shaped.as_ref()
     }
 
-    /// A capsule along a curve between its ends, level at both, and with the same section
-    /// all along. Where two of them go the same way at the end that they share, they make
+    /// A capsule along a curve between its ends, level at both. Where two of them go the same way at the end that they share, they make
     /// one smooth shape. If one end swallows the other, the bow does not matter.
     pub fn bowed(
         start: Vec3,
         end: Vec3,
         radii: [f32; 2],
         front: Vec3,
-        section: CrossSection,
+        sections: [CrossSection; 2],
         bow: Bow,
     ) -> Self {
         let round = [CrossSection::ROUND; 2];
         let mut capsule = Self::build(start, end, radii, front, round, Some([0.0; 2]));
-        capsule.sections = [section; 2];
+        capsule.sections = sections;
         if capsule.inv_length > 0.0 {
             capsule.bow = bow;
         }
@@ -300,8 +299,12 @@ impl TaperedCapsule {
     /// The steepest slope of a bowed capsule, or a bit more. There can be hundreds, all
     /// new in every pose, so nothing is measured.
     fn bowed_slope(&self) -> f32 {
-        let aspect = self.sections[0].aspect;
-        let widest = self.sections[0].max_reach();
+        let most = |of: fn(&CrossSection) -> f32| {
+            let [a, b] = [0, 1].map(|end| of(&self.sections[end]));
+            (a.max(b), (a - b).abs())
+        };
+        let (aspect, _) = most(|section| section.aspect.max(1.0 / section.aspect));
+        let (widest, widens) = most(CrossSection::max_reach);
         // Straight out of an ellipse is at most this far off from its middle.
         let around = (0.5 * (aspect - 1.0 / aspect)).hypot(1.0);
         let [a, b] = self.bow.slopes.map(Vec2::length);
@@ -309,7 +312,8 @@ impl TaperedCapsule {
         let radius = self.r0.max(self.r1) * widest;
         let turning = (to - from).abs() * radius;
         // An S-curve is half as steep again in its middle as a straight line.
-        let rising = 1.5 * (self.r1 - self.r0).abs() * widest;
+        let widening = self.r0.max(self.r1) * widens;
+        let rising = 1.5 * ((self.r1 - self.r0).abs() * widest + widening);
         let along = (rising + (a.max(b) + turning) * around) * self.inv_length;
         // On the caps, the way out can lean along it.
         let shear = a.max(b) * self.inv_length;
@@ -740,11 +744,13 @@ mod tests {
             (3.0, [0.04, 0.05], [Vec2::ZERO; 2], [0.0, 0.0]),
         ] {
             let section = CrossSection::new(aspect, 0.0, 0.0);
+            let wider = CrossSection::new(1.8 * aspect, 0.0, 0.0);
             let bow = Bow { slopes, twist };
             let end = Vec3::new(0.05, 0.25, 0.0);
-            let bone = TaperedCapsule::bowed(Vec3::ZERO, end, radii, Vec3::Z, section, bow);
+            let bone =
+                TaperedCapsule::bowed(Vec3::ZERO, end, radii, Vec3::Z, [section, wider], bow);
             let (told, found) = (bone.slope_bound(), bone.sample_slope());
-            assert!(told >= found && told < 1.35 * found, "{told} {found}");
+            assert!(told >= found && told < 1.4 * found, "{told} {found}");
             // Every point has its own coordinates.
             for p in [Vec3::new(0.08, 0.1, 0.02), Vec3::new(-0.05, 0.27, 0.06)] {
                 assert!(bone.point(bone.coords(p)).distance(p) < 1e-5);

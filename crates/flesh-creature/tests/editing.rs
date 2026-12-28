@@ -701,13 +701,14 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
             radius: 0.05,
         },
     );
-    (calf.tone, calf.soft) = (0.8, 0.6);
+    (calf.tone, calf.soft, calf.wide) = (0.8, 0.6, [3.0, 0.5]);
     assert!(arm.set_strap(&calf));
     arm.release();
     arm.save().unwrap();
     let again = Document::open(&path).unwrap();
     assert_eq!(straps(&again), straps(&arm));
     assert_eq!((straps(&again)[0].tone, straps(&again)[0].soft), (0.8, 0.6));
+    assert_eq!(straps(&again)[0].wide, [3.0, 0.5]);
     // Hard again.
     calf.soft = 0.0;
     assert!(arm.set_strap(&calf));
