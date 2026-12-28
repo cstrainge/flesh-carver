@@ -114,6 +114,8 @@ pub struct Desk<'a> {
     pub solid_colors: Option<[[f32; 3]; 2]>,
     /// How firm the flesh is at the selected joint.
     pub tone: Option<f32>,
+    /// How deep the skin creases at the selected joint, or on the whole limb in hand.
+    pub crease: Option<f32>,
     /// How bony or plump the creature is, from -1 to 1.
     pub fat: f32,
     /// Whether a drag only fattens one place.
@@ -318,6 +320,7 @@ pub enum Action {
     Relax,
     Thickness(f32),
     Tone(f32),
+    Crease(f32),
     /// Keeps the limb out of the exported skeleton, or puts it back.
     Secondary(bool),
     Turning(Kind),

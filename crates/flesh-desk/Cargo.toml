@@ -1,0 +1,52 @@
+[package]
+name = "flesh-desk"
+description = "FleshCarver's next window, made with GPUI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Lets the window try itself out: `--check FOLDER`. Only on a Mac.
+check = []
+
+[dependencies]
+flesh-creature = { path = "../flesh-creature" }
+flesh-viewport = { path = "../flesh-viewport" }
+wgpu = "30"
+
+# Not `gpui_platform`, which picks one of these: its web half insists on an older
+# `unicode-properties` than egui takes, and Cargo wants one answer for every platform.
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui = { version = "=0.3.0", default-features = false, features = ["font-kit", "windows-manifest"] }
+gpui_platform_windows = "=0.3.0"
+# What GPUI takes pictures in.
+image = { version = "0.25", default-features = false }
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
+# Compiles GPUI's shaders when the window opens. Otherwise the build needs Apple's Metal
+# toolchain, which is a separate download.
+gpui_platform_macos = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"] }
+image = { version = "0.25", default-features = false }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = [
+    "NSApplication",
+    "NSBitmapImageRep",
+    "NSEvent",
+    "NSGraphicsContext",
+    "NSImageRep",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3", features = ["NSAppleEventDescriptor", "NSAppleEventManager"] }
+objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer"] }

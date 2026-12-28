@@ -955,6 +955,7 @@ impl App {
             tone: selected
                 .filter(|_| !self.sets_thickness())
                 .map(|h| self.studio.tone(h)),
+            crease: selected.and_then(|h| self.studio.crease(h, self.limb_in_hand().is_some())),
             fat: self.studio.fat(),
             fattens_spot: self.studio.fattens_spot(),
             shapes_spot: self.studio.shapes_spot(),
@@ -1135,6 +1136,16 @@ impl App {
                     self.stop_playing();
                     if !self.studio.set_tone(handle, tone) {
                         self.say("Something else in the creature's file sets this tone.");
+                    }
+                    self.tuning = Some(Tuning::Joint);
+                }
+            }
+            Action::Crease(crease) => {
+                if let Some(handle) = self.selected() {
+                    self.stop_playing();
+                    let is_whole = self.limb_in_hand().is_some();
+                    if !self.studio.set_crease(handle, crease, is_whole) {
+                        self.say("Something else in the creature's file sets these creases.");
                     }
                     self.tuning = Some(Tuning::Joint);
                 }

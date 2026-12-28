@@ -574,6 +574,13 @@ pub(super) mod tests {
         let twin = studio.handle_named("limb_left.1").unwrap();
         assert!((studio.thickness(twin) - 0.08).abs() < 1e-3);
         assert_eq!(studio.tone(twin), 0.8);
+        assert!(studio.set_crease(elbow, 0.6, false));
+        studio.drop_joint();
+        assert_eq!(
+            [elbow, twin].map(|h| studio.crease(h, false)),
+            [Some(0.6); 2]
+        );
+        assert_even(&studio);
         for loose in [0.3, 0.9] {
             assert!(studio.set_loose(elbow, loose));
         }
@@ -605,7 +612,7 @@ pub(super) mod tests {
         assert!(fat("limb_right.1") > 0.1 && fat("limb_right.2") > 0.1);
         assert_eq!(fat("limb_right.1"), fat("limb_left.1"));
         assert_eq!([fat("limb_right.0"), fat("body.0"), studio.fat()], [0.0; 3]);
-        for _ in 0..3 {
+        for _ in 0..4 {
             studio.undo();
         }
 
