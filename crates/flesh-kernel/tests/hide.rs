@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use flesh_kernel::{
-    Armature, Bone, Field, Grain, Head, Hide, Joint, JointId, Mouth, Pelt, Pose, Quat, Vec3,
+    Armature, Bone, Brush, Clay, Field, Grain, Head, Hide, Joint, JointId, Mouth, Pelt, Pose, Quat,
+    Scar, Vec3,
 };
 
 fn joint(x: f32, y: f32, z: f32, radius: f32) -> Joint {
@@ -195,4 +198,38 @@ fn a_head_is_covered_even_if_its_bone_lies_in_an_open_mouth() {
     let far = tiles.iter().map(|tile| whole.bare_skin(tile.at).abs());
     let far = far.fold(0.0, f32::max);
     assert!(far < 0.01, "a piece hangs {far} from the skin");
+}
+
+#[test]
+fn pieces_ride_up_on_what_is_sculpted_under_them() {
+    let (armature, _) = beast();
+    let body = armature.compile().unwrap();
+    let pelt = Pelt::lay(&body, &[hide(0.02)]).unwrap();
+    // A thick roll along the flank.
+    let mut clay = Clay::new(body.clone());
+    let mut stroke = Scar::sculpting(Brush::Inflate, 0.08, 1.0);
+    let side = |z: f32| body.raycast(Vec3::new(1.0, 0.52, z), Vec3::NEG_X).unwrap();
+    for i in 0..=12 {
+        stroke.extend(clay.bind(side(0.1 + 0.02 * i as f32)));
+    }
+    clay.follow(&body, &[vec![stroke]]);
+    let mut dressed = body.clone();
+    dressed.set_clay(Some(Arc::new(clay)));
+    let bare = dressed.clone();
+    dressed.set_hide(Some(&pelt));
+    let hit = |field: &Field| {
+        field
+            .raycast(Vec3::new(1.0, 0.52, 0.2), Vec3::NEG_X)
+            .unwrap()
+    };
+    let raised = hit(&bare).x - side(0.2).x;
+    assert!(raised > 0.012, "the roll is only {raised} high");
+    let worn = dressed.hide().unwrap();
+    let covered = (0..40).filter(|i| {
+        let from = Vec3::new(1.0, 0.5 + 0.001 * *i as f32, 0.2);
+        let at = bare.raycast(from, Vec3::NEG_X).unwrap();
+        worn.at(at).cover > 0.5
+    });
+    let covered = covered.count();
+    assert!(covered > 35, "only {covered} of 40 places wear anything");
 }

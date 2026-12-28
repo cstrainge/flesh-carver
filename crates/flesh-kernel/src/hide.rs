@@ -396,6 +396,11 @@ impl<'a> Chain<'a> {
         let tilt = ((s - inside) / radius.max(1e-6)).clamp(-1.4, 1.4);
         (a.lerp(b, t), way.normalize_or(self.way(i)), tilt)
     }
+
+    /// Where it goes next to a place.
+    fn way_at(&self, p: Vec3) -> Vec3 {
+        self.station(s_of(self, p)).1
+    }
 }
 
 /// Where the skin is all around a limb at one place along it.
@@ -670,12 +675,18 @@ impl Pelt {
                     if body.bare_skin(*at).abs() > 1e-3 || near.is_covered(&pieces, *at) {
                         continue;
                     }
-                    let zone = covering.hide.zone(*up);
+                    // What is closest there, even if the rays of another limb came by first.
+                    let owner = coverings.iter().find(|other| other.owns(*at));
+                    let (covering, way, up) = match owner.filter(|_| !is_own) {
+                        Some(owner) => (owner, owner.chain.way_at(*at), body_normal(&body, *at).y),
+                        None => (covering, *way, *up),
+                    };
+                    let zone = covering.hide.zone(up);
                     let grain = &covering.hide.zones[zone];
                     // Thin limbs take smaller ones.
                     let size = [grain.size, grain.size * grain.long]
                         .map(|side| FILLING * side.min(1.2 * radius));
-                    let piece = covering.piece(*at, *way, zone, size, *seed, 0.0);
+                    let piece = covering.piece(*at, way, zone, size, *seed, 0.0);
                     if let Some(piece) = piece.filter(|_| size[1] > 5e-4) {
                         near.add(pieces.len(), piece.at);
                         pieces.push(piece);
@@ -703,7 +714,11 @@ impl Pelt {
     /// The pieces where the bones of `body` put them.
     pub(crate) fn posed(&self, body: &Field) -> PosedPelt {
         // Jaws take what is on them along afterwards.
-        let body = &body.with_jaws_at_rest().without_openings();
+        let clay = body.coat().map(|coat| coat.clay().clone());
+        let mut body = body.with_jaws_at_rest().without_openings();
+        // It looks at where the jaws are.
+        body.set_clay(clay);
+        let body = &body;
         let parts: HashMap<&str, &Part> = body
             .parts()
             .iter()
@@ -722,8 +737,8 @@ impl Pelt {
                 along += turned(&part.rest, &part.posed, piece.along) * anchor.weight;
                 total += anchor.weight;
             }
-            let out = out.try_normalize()?;
-            let along = (along - out * along.dot(out)).try_normalize()?;
+            let mut out = out.try_normalize()?;
+            let mut along = (along - out * along.dot(out)).try_normalize()?;
             if total <= 0.0 {
                 return None;
             }
@@ -735,6 +750,26 @@ impl Pelt {
                     break;
                 }
                 at -= out * away;
+            }
+            // Then up or down with what was sculpted there.
+            let bare = body.bare_skin(at);
+            if body.coated(at, bare) != bare {
+                let sculpted = |p| body.coated(p, body.bare_skin(p));
+                let reach = 0.6 * piece.look.half[0].min(piece.look.half[1]);
+                for _ in 0..RETURNS {
+                    let away = sculpted(at);
+                    at -= out * away;
+                    if away.abs() < 5e-4 {
+                        break;
+                    }
+                }
+                let slope = [along, along.cross(out)].map(|way| {
+                    (sculpted(at + way * reach) - sculpted(at - way * reach)) / (2.0 * reach)
+                });
+                // Steps are for the grooves between pieces. None of them stands on edge.
+                let lean = along * slope[0] + along.cross(out) * slope[1];
+                out = (out + lean.clamp_length_max(1.0)).normalize();
+                along = (along - out * along.dot(out)).normalize();
             }
             Some(Tile {
                 at,

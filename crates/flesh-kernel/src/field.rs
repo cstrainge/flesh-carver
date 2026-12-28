@@ -518,10 +518,16 @@ impl Field {
         }
     }
 
-    /// Puts scales and the like on the skin, or takes them off. They go where the bones are
-    /// now, so they have to be put on again when those move.
+    /// Puts scales and the like on the skin, or takes them off. They go where the bones and
+    /// the clay are now, so they have to be put on again when those change.
     pub fn set_hide(&mut self, pelt: Option<&Pelt>) {
         self.hide = pelt.map(|pelt| pelt.posed(self));
+        self.measure();
+    }
+
+    /// Puts on what another body of the same shape and in the same pose wears.
+    pub fn wear(&mut self, hide: Option<PosedPelt>) {
+        self.hide = hide;
         self.measure();
     }
 
@@ -774,7 +780,7 @@ impl Field {
         skin - self.worn(p).map_or(0.0, |worn| worn.height)
     }
 
-    fn coated(&self, p: Vec3, skin: f32) -> f32 {
+    pub(crate) fn coated(&self, p: Vec3, skin: f32) -> f32 {
         match &self.coat {
             Some(coat) => skin - coat.height(p, skin),
             None => skin,
