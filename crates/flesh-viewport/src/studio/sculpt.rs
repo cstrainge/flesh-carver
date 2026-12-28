@@ -584,7 +584,7 @@ mod tests {
         }
         studio.save().unwrap();
         let again = Studio::open(Document::open(&path).unwrap()).unwrap();
-        assert_eq!(again.strokes.len(), 7);
+        assert_eq!(again.strokes.len(), Brushes::ALL.len() + 1);
         assert!(!again.is_unsaved());
         // Numbers in the file are rounded.
         let gap = gap(studio.flesh(), again.flesh());
