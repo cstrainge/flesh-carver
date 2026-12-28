@@ -727,8 +727,8 @@ mod tests {
 
     /// The demo arm with an oval on its shoulder, and the image of its middle.
     fn oval() -> (Studio, OrbitCamera, [f32; 2]) {
-        let (arm, joints) = clawed_arm();
-        let mut studio = Studio::new(arm, joints);
+        let arm = clawed_arm();
+        let mut studio = Studio::new(arm);
         let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         camera.target = Vec3::new(-0.36, 0.14, -0.03);
         camera.distance *= 0.6;

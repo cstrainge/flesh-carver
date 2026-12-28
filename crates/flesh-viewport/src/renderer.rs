@@ -389,15 +389,21 @@ pub fn web_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     storage(device, "webs", bytemuck::cast_slice(&webs))
 }
 
+/// How many numbers a skin takes in the shader: its rows, its spokes and the grid.
+fn map_size(map: &HeadMap) -> usize {
+    map.radii().len() + 2
+}
+
 /// The heads and eyes of a [`Field`], laid out for the shader.
 pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     /// The same as `HEAD_SIZE` in `field.wgsl`.
-    const SIZE: usize = 28;
+    const SIZE: usize = 52;
     let heads = field.heads();
     const TOOTH: usize = 8;
     const START: usize = 3;
     let maps = START + heads.len() * SIZE;
-    let mut teeth = maps + heads.len() * HeadMap::ROWS * HeadMap::SPOKES;
+    let mut map = maps;
+    let mut teeth = maps + heads.iter().map(|head| map_size(&head.map)).sum::<usize>();
     let eyes = teeth + heads.iter().map(|head| head.teeth.len()).sum::<usize>() * TOOTH;
     let counts = [heads.len(), field.eyes().len(), eyes];
     let mut numbers = counts.map(|count| count as f32).to_vec();
@@ -414,17 +420,24 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
             head.reach() * place.length,
         ]);
         numbers.extend(head.map.ends());
-        numbers.push((maps + i * HeadMap::ROWS * HeadMap::SPOKES) as f32);
+        numbers.push(map as f32);
+        map += map_size(&head.map);
         if let Some(mouth) = head.mouth {
             numbers.extend([1.0, mouth.line, mouth.corner, mouth.open, mouth.smile]);
             numbers.extend([teeth, head.teeth.len()].map(|n| n as f32));
             numbers.extend([head.overbite(), head.rest_open]);
+            numbers.extend([mouth.hinge.x, mouth.hinge.y]);
+            numbers.extend([mouth.steepness(), mouth.bends as f32]);
+            numbers.extend(mouth.lips);
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
     }
     for head in heads {
-        numbers.extend(head.map.radii());
+        let radii = head.map.radii();
+        let spokes = head.map.spokes();
+        numbers.extend([radii.len() / spokes, spokes].map(|n| n as f32));
+        numbers.extend(radii);
     }
     for tooth in heads.iter().flat_map(|head| &head.teeth) {
         numbers.extend(tooth.root.to_array());

@@ -3,8 +3,7 @@ use crate::carving::CarveFile;
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
 use flesh_kernel::{
-    Armature, Beat, Bulge, Field, HeadMap, Hook, Mouth, Plate, Root, Side, Strap, Tie, Vec3,
-    twin_name,
+    Armature, Beat, Bulge, Field, Hook, Plate, Root, Side, Strap, Tie, Turning, Vec3, twin_name,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
@@ -18,6 +17,7 @@ const TOLERANCE: f32 = 2e-4;
 
 mod across;
 mod eyes;
+mod heads;
 mod points;
 mod row;
 mod slide;
@@ -622,6 +622,54 @@ impl Document {
         changed
     }
 
+    /// Lets the whole limb that a point is in glide this far over the body, in meters. See
+    /// [`Joint::glide`](flesh_kernel::Joint::glide). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_glide(&mut self, joint: &str, glide: f32) -> bool {
+        let drag = self.start(&format!("glide {joint}"));
+        self.set_tree(drag.before.clone());
+        let target = drag.points.iter().find(|h| h.joint == joint);
+        let number = Num::from((f64::from(glide) * 1e3).round() / 1e3).to_string();
+        let tree = target.and_then(|target| self.with_line(&drag, target, "glide", number));
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| (now.glide - glide).abs() < 6e-4)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
+    /// Locks a joint, limits it or lets it go. See
+    /// [`Joint::turning`](flesh_kernel::Joint::turning). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_turning(&mut self, joint: &str, turning: Turning) -> bool {
+        let drag = self.start(&format!("turning {joint}"));
+        self.set_tree(drag.before.clone());
+        let tree = drag.points.iter().find(|h| h.joint == joint);
+        let tree = tree.and_then(|target| {
+            let limb = drag.points.iter().filter(|h| h.spline == target.spline);
+            let mut turns: Vec<_> = limb.map(|h| h.turning).collect();
+            *turns.get_mut(target.index)? = turning;
+            self.with_line(&drag, target, "turns", turns_text(turns))
+        });
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| turning_text(now.turning) == turning_text(turning))
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
     /// Makes the flesh that folds at a point softer or firmer. See
     /// [`Joint::tone`](flesh_kernel::Joint::tone). Call this for every move of the
     /// slider, as with [`drag`](Self::drag).
@@ -649,47 +697,6 @@ impl Document {
         }
         self.drag = Some(drag);
         changed
-    }
-
-    /// Pulls a head into another shape, as a move in a drag. See
-    /// [`HeadMap::pulls`](flesh_kernel::HeadMap::pulls). Returns false if there is no such
-    /// head, or if the file keeps it from changing.
-    pub fn set_pulls(&mut self, head: &str, to: &[f32]) -> bool {
-        let written = self.set_lines("head", head, Some(vec![("pulls", pulls(to))]));
-        let armature = self.build().armature;
-        let changed = armature.is_some_and(|armature| {
-            let mut heads = armature.heads().iter();
-            let now = heads.find(|now| *now.name == *head);
-            now.is_some_and(|now| {
-                let mut both = now.map.pulls().iter().zip(to);
-                now.map.pulls().len() == to.len() && both.all(|(a, b)| (a - b).abs() < 1e-3)
-            })
-        });
-        if !(written && changed)
-            && let Some(before) = self.drag.as_ref().map(|drag| drag.before.clone())
-        {
-            self.set_tree(before);
-            return false;
-        }
-        written && changed
-    }
-
-    /// Gives a head this mouth, as a move in a drag. Returns false if there is no such head,
-    /// or if the file keeps it from changing.
-    pub fn set_mouth(&mut self, head: &str, mouth: &Mouth) -> bool {
-        let written = self.set_lines("head", head, Some(mouth_lines(mouth)));
-        let armature = self.build().armature;
-        let now = armature.as_ref().and_then(|armature| {
-            let mut heads = armature.heads().iter();
-            heads.find(|now| *now.name == *head)?.mouth
-        });
-        let changed = now.is_some_and(|now| mouth_lines(&now) == mouth_lines(mouth));
-        if !(written && changed)
-            && let Some(before) = self.drag.as_ref().map(|drag| drag.before.clone())
-        {
-            self.set_tree(before);
-        }
-        written && changed
     }
 
     /// Makes the whole creature bonier or plumper, from -1 to 1. Call this for every move
@@ -859,6 +866,13 @@ impl Document {
                 Edit::replace(radius.value()?, format!("[{}]", all.join(", ")))?
             }
         });
+        // The new end is free, and lists that are too short leave the rest free as well.
+        if let Some(line) = last_line(block, "turns")
+            && let Some(Expr::List(items)) = line.value()?.expr()
+            && items.len() == count
+        {
+            edits.push(append(line, count, "free")?);
+        }
         for shape in ["aspect", "pinch", "flatten", "tone", "fat", "loose"] {
             if let Some(line) = last_line(block, shape)
                 && let Some(Expr::List(items)) = line.value()?.expr()
@@ -1015,6 +1029,7 @@ impl Document {
                 let target = line.target().map(|t| t.text());
                 let per_point = [
                     "points", "radius", "aspect", "pinch", "flatten", "tone", "fat", "loose",
+                    "turns",
                 ];
                 if target.as_deref().is_some_and(|t| per_point.contains(&t))
                     && let Some(Expr::List(items)) = line.value()?.expr()
@@ -1846,28 +1861,6 @@ fn corners(outline: &[Vec3]) -> String {
     format!("[{}]", corners.join(", "))
 }
 
-/// A mouth as it is written in a head.
-fn mouth_lines(mouth: &Mouth) -> Vec<(&'static str, String)> {
-    vec![
-        ("mouth_line", to_nearest(mouth.line, 1e3)),
-        ("mouth_corner", to_nearest(mouth.corner, 1e3)),
-        ("mouth_open", to_nearest(mouth.open, 1e3)),
-        ("mouth_smile", to_nearest(mouth.smile, 1e2)),
-        ("teeth_count", mouth.teeth.to_string()),
-        ("teeth_length", to_nearest(mouth.long, 1e4)),
-        ("teeth_fangs", to_nearest(mouth.fangs, 1e2)),
-    ]
-}
-
-/// The pulls on a head, with a line for each step from the back to the nose.
-fn pulls(pulls: &[f32]) -> String {
-    let rows = pulls.chunks(HeadMap::PULL_SPOKES).map(|row| {
-        let row: Vec<_> = row.iter().map(|pull| to_nearest(*pull, 1e3)).collect();
-        format!("\n      {},", row.join(", "))
-    });
-    format!("[{}\n    ]", rows.collect::<String>())
-}
-
 fn tuple(v: Vec3) -> String {
     let [x, y, z] = v.to_array().map(|x| Num::from(rounded(x)));
     format!("({x}, {y}, {z})")
@@ -1918,4 +1911,48 @@ fn offset_line<const N: usize>(block: Node<'_>, property: &str, by: &[[f64; N]])
     };
     let items: Vec<_> = by.iter().map(item).collect();
     Edit::add_line(block, &format!("{property} += [{}]", items.join(", ")))
+}
+
+/// How all joints of a limb turn, as it is written down.
+fn turns_text(turns: impl IntoIterator<Item = Turning>) -> String {
+    let turns: Vec<_> = turns.into_iter().map(turning_text).collect();
+    format!("[{}]", turns.join(", "))
+}
+
+/// The same for one joint.
+fn turning_text(turning: Turning) -> String {
+    let degrees = |angle: f32| {
+        let angle = (f64::from(angle).to_degrees() * 10.0).round() / 10.0;
+        match angle {
+            0.0 => "0".to_owned(),
+            _ => format!("{}deg", Num::from(angle)),
+        }
+    };
+    let call = |name: &str, angles: &[f32]| {
+        let angles: Vec<_> = angles.iter().map(|angle| degrees(*angle)).collect();
+        format!("{name}({})", angles.join(", "))
+    };
+    match turning {
+        Turning::Free => "free".to_owned(),
+        Turning::Locked => "lock".to_owned(),
+        Turning::Hinge {
+            way,
+            range: [open, closed],
+            give,
+            twist,
+        } => match (give, twist) {
+            (0.0, 0.0) => call("hinge", &[way, open, closed]),
+            _ => call("hinge", &[way, open, closed, give, twist]),
+        },
+        Turning::Cone {
+            width,
+            way,
+            lean,
+            twist,
+        } => match (twist < Turning::FARTHEST, lean) {
+            (true, _) => call("cone", &[width, way, lean, twist]),
+            (false, 0.0) => call("cone", &[width]),
+            (false, _) => call("cone", &[width, way, lean]),
+        },
+    }
 }

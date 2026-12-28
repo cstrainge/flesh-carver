@@ -2,9 +2,26 @@ use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Eye, Head, HeadMap, Hook, Joint, JointId, Mouth, Plate, Scar,
-    Vec3, Web,
+    Turning, Vec3, Web,
 };
 use flesh_mesh::{Density, Model, Surface, Texture, bake, write_fbx, write_obj};
+
+/// The skin of the deer in `pieces`.
+fn deer_map() -> Arc<HeadMap> {
+    let file = include_str!("../../../pieces/deer.flesh");
+    let list = |name: &str| {
+        let from = file.find(&format!("{name} = [")).unwrap();
+        file[from..].split_once('[').unwrap().1
+    };
+    let numbers = |text: &str| -> Vec<f32> {
+        let numbers = text.split(|c: char| !(c.is_ascii_digit() || c == '.'));
+        numbers.filter_map(|number| number.parse().ok()).collect()
+    };
+    let rows = list("skin").split("ends").next().unwrap();
+    let spokes = numbers(rows.split(']').next().unwrap()).len();
+    let ends = numbers(list("ends").split(']').next().unwrap());
+    HeadMap::new(numbers(rows), spokes, [ends[0], ends[1]]).unwrap()
+}
 
 /// A body with two arms, one of which ends in two claws.
 fn creature() -> Armature {
@@ -261,7 +278,8 @@ fn a_shut_mouth_opens_on_its_jaw() {
     armature.add_head(Head {
         name: "head".into(),
         home: "nose".into(),
-        map: HeadMap::deer(),
+        map: deer_map(),
+        overhang: Head::OVERHANG,
         up: Vec3::Y,
         softness: 0.12,
         mouth: Some(Mouth::default()),
@@ -716,4 +734,33 @@ fn a_hand_keeps_all_its_fingers() {
     };
     let folded = mesh.quads.iter().filter(is_folded).count();
     assert!(folded * 200 < mesh.quads.len(), "{folded} folded quads");
+}
+
+#[test]
+fn joints_bend_the_way_they_are_made_to() {
+    let joint = |x, y| Joint::new(Vec3::new(x, y, 0.0), 0.05, 0.03);
+    let mut arm = Armature::new("shoulder", joint(0.0, 0.0));
+    let elbow = arm.grow(Armature::ROOT, "elbow", joint(0.3, 0.0), Bone::default());
+    let wrist = arm.grow(elbow, "wrist", joint(0.6, 0.0), Bone::default());
+    arm.grow(wrist, "tip", joint(0.8, 0.0), Bone::default());
+    let way = arm.way_toward(elbow, Vec3::Y);
+    let range = [-0.1, 1.2];
+    arm.set_turning(
+        elbow,
+        Turning::Hinge {
+            way,
+            range,
+            give: 0.0,
+            twist: 0.0,
+        },
+    );
+    arm.set_turning(wrist, Turning::Locked);
+    let model = Model::new("arm", &arm, &arm.compile().unwrap()).unwrap();
+    let names: Vec<_> = model.bends.iter().map(|bend| &*bend.name).collect();
+    assert_eq!(names, ["elbow_bend"]);
+    let turn = model.bends[0].turn;
+    assert!(
+        (turn.to_scaled_axis() - 1.2 * Vec3::Z).length() < 1e-3,
+        "{turn}"
+    );
 }

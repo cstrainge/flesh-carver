@@ -39,7 +39,7 @@
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::document::save_text;
 use crate::{Body, LoadError, Notice, SaveError};
-use flesh_kernel::{Anchor, Armature, Brush, Coords, Quat, Scar, Vec3};
+use flesh_kernel::{Anchor, Armature, Brush, Coords, Quat, Scar, Vec2, Vec3};
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -55,6 +55,9 @@ pub struct Carving {
     pub mirror: bool,
     /// How joints are turned from rest, by name, starting from the root.
     pub turns: Vec<(String, Quat)>,
+    /// How far limbs have glided over the body, in meters, by their first joint. See
+    /// [`Pose::glide`](flesh_kernel::Pose::glide).
+    pub glides: Vec<(String, Vec2)>,
     /// How far jaws and eyes are open that are not at rest, by the name of the head or eye.
     pub openings: Vec<(String, f32)>,
     /// One entry per stroke, with a scar for each stretch between lifts.
@@ -127,6 +130,7 @@ impl CarveFile {
 
         let is_lost = |joint: &str| missing.contains(limb_of(joint));
         let (lost_turns, turns) = carving.turns.into_iter().partition(|(j, _)| is_lost(j));
+        let (lost_glides, glides) = carving.glides.into_iter().partition(|(j, _)| is_lost(j));
         let opens = |name: &str| {
             let armature = body.armature.as_ref();
             armature.is_some_and(|armature| armature.opens(name))
@@ -144,12 +148,14 @@ impl CarveFile {
             opened: Carving {
                 mirror: carving.mirror,
                 turns,
+                glides,
                 openings,
                 strokes,
             },
             lost: Carving {
                 mirror: false,
                 turns: lost_turns,
+                glides: lost_glides,
                 openings: lost_openings,
                 strokes: lost_strokes,
             },
@@ -217,6 +223,10 @@ impl CarveFile {
                 text += &format!("turn {joint} {turn}\n");
             }
         }
+        for (joint, by) in carving.glides.iter().chain(&self.lost.glides) {
+            let [along, around] = by.to_array().map(|x| number(x, 1e4));
+            text += &format!("glide {joint} {along} {around}\n");
+        }
         for (name, to) in carving.openings.iter().chain(&self.lost.openings) {
             text += &format!("open {name} {}\n", number(*to, 1e3));
         }
@@ -268,7 +278,8 @@ fn names(carving: &Carving) -> impl Iterator<Item = &str> {
     let scars = carving.strokes.iter().flatten();
     let bones = scars.flat_map(Scar::points).flatten().map(|a| &*a.bone);
     let joints = carving.turns.iter().map(|(joint, _)| &**joint);
-    joints.chain(bones).map(limb_of)
+    let glides = carving.glides.iter().map(|(joint, _)| &**joint);
+    joints.chain(glides).chain(bones).map(limb_of)
 }
 
 fn number(x: f32, per_unit: f64) -> Num {
@@ -419,6 +430,12 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             };
             let turn = Quat::from_scaled_axis(turn * 1f32.to_radians()).normalize();
             contents.carving.turns.push((joint.to_owned(), turn));
+        }
+        "glide" => {
+            let (joint, by) = rest.split_once(' ')?;
+            let (along, around) = by.split_once(' ')?;
+            let by = Vec2::new(read_number(along)?, read_number(around)?);
+            contents.carving.glides.push((joint.to_owned(), by));
         }
         "open" => {
             let (name, to) = rest.split_once(' ')?;

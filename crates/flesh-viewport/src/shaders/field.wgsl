@@ -750,10 +750,8 @@ const EYE_LOWER = 0.55;
 const EYE_RIM = 0.09;
 const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
-const HEAD_SIZE = 28u;
+const HEAD_SIZE = 52u;
 // The same as in head.rs.
-const HEAD_ROWS = 64u;
-const HEAD_SPOKES = 33u;
 const HEAD_BLUNT = 2.4;
 const HEAD_CORE = vec2f(0.2, 0.8);
 const HEAD_OWNED = vec2f(0.08, 0.25);
@@ -774,18 +772,20 @@ fn curve_weights(t: f32) -> vec4f {
 
 // How far the skin of a head is from the line through it.
 fn head_radius(map: u32, along: f32, around: f32) -> f32 {
-    let row = clamp(along, 0.0, 1.0) * f32(HEAD_ROWS - 1u);
-    let spoke = clamp(around, 0.0, 1.0) * f32(HEAD_SPOKES - 1u);
-    let first_row = min(u32(row), HEAD_ROWS - 2u);
-    let first_spoke = min(u32(spoke), HEAD_SPOKES - 2u);
+    let rows = u32(head_data[map]);
+    let spokes = u32(head_data[map + 1u]);
+    let row = clamp(along, 0.0, 1.0) * f32(rows - 1u);
+    let spoke = clamp(around, 0.0, 1.0) * f32(spokes - 1u);
+    let first_row = min(u32(row), rows - 2u);
+    let first_spoke = min(u32(spoke), spokes - 2u);
     let across = curve_weights(row - f32(first_row));
     let down = curve_weights(spoke - f32(first_spoke));
     // What goes over the top or under the bottom comes back on the other side.
     let before = select(first_spoke - 1u, 1u, first_spoke == 0u);
-    let after = select(first_spoke + 2u, HEAD_SPOKES - 2u, first_spoke + 2u == HEAD_SPOKES);
+    let after = select(first_spoke + 2u, spokes - 2u, first_spoke + 2u == spokes);
     var radius = 0.0;
     for (var i = 0u; i < 4u; i++) {
-        let start = map + clamp(first_row + i, 1u, HEAD_ROWS) * HEAD_SPOKES - HEAD_SPOKES;
+        let start = map + 2u + clamp(first_row + i, 1u, rows) * spokes - spokes;
         let four = vec4f(
             head_data[start + before],
             head_data[start + first_spoke],
@@ -838,10 +838,9 @@ fn eye_at(i: u32) -> Eye {
 // Distance to the opening between the lids, relative to the size of the eye.
 fn eye_slot(open: f32, q: vec3f, away: f32) -> f32 {
     let across = min(abs(q.x / EYE_CORNER), 1.5);
-    let lid = select(EYE_LOWER, EYE_UPPER, q.y > 0.0);
-    let steep = 2.0 * open * lid * across / EYE_CORNER;
+    let steep = 2.0 * open * EYE_UPPER * across / EYE_CORNER;
     let arch = open * (1.0 - across * across);
-    let gap = (abs(q.y) - lid * arch) / sqrt(1.0 + steep * steep) - 0.02;
+    let gap = max(q.y - EYE_UPPER * arch, -q.y - EYE_LOWER * arch) / sqrt(1.0 + steep * steep) - 0.02;
     return max(max(gap, 0.2 - q.z), away - EYE_REACH);
 }
 
@@ -881,7 +880,6 @@ fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
 }
 
 // The same as in mouth.rs.
-const MOUTH_HINGE = vec2f(0.27, -0.05);
 const MOUTH_LINE = 0.005;
 const MOUTH_LIP = 0.014;
 const MOUTH_THICK = 0.026;
@@ -900,6 +898,12 @@ struct Mouth {
     corner: f32,
     open: f32,
     smile: f32,
+    // Along the head, and up.
+    hinge: vec2f,
+    // How steep the lips get, how many numbers say how they bend, and where those are.
+    steep: f32,
+    bends: u32,
+    lips: u32,
 }
 
 fn turned(v: vec2f, angle: f32) -> vec2f {
@@ -910,7 +914,7 @@ fn turned(v: vec2f, angle: f32) -> vec2f {
 
 // Where the skin at `q` is while the mouth is shut.
 fn mouth_shut(mouth: Mouth, q: vec3f) -> vec3f {
-    let hinged = q.zy - MOUTH_HINGE;
+    let hinged = q.zy - mouth.hinge;
     let on_line = turned(hinged, mouth.line);
     if on_line.y >= 0.0 || mouth.open == 0.0 {
         return q;
@@ -918,7 +922,7 @@ fn mouth_shut(mouth: Mouth, q: vec3f) -> vec3f {
     let below = -atan2(on_line.y, on_line.x);
     let back = max((below - MOUTH_THROAT) / (3.14159265 - MOUTH_THROAT), 0.0);
     let turn = min(mouth.open * (1.0 - back), below);
-    let shut = turned(hinged, turn) + MOUTH_HINGE;
+    let shut = turned(hinged, turn) + mouth.hinge;
     return vec3f(q.x, shut.y, shut.x);
 }
 
@@ -928,28 +932,40 @@ fn round_max(a: f32, b: f32, round: f32) -> f32 {
 }
 
 fn mouth_bend(mouth: Mouth, along: f32) -> f32 {
-    let corner = mouth.corner - MOUTH_HINGE.x;
+    let corner = mouth.corner - mouth.hinge.x;
     let ahead = clamp((along - corner) / (1.0 - mouth.corner), 0.0, 1.2);
-    return -0.05 * mouth.smile * ahead * ahead;
+    var bend = -0.05 * mouth.smile * ahead * ahead;
+    if mouth.bends >= 4u {
+        let at = min(ahead, 1.0) * f32(mouth.bends - 1u);
+        let first = min(u32(at), mouth.bends - 2u);
+        let four = vec4f(
+            head_data[mouth.lips + max(first, 1u) - 1u],
+            head_data[mouth.lips + first],
+            head_data[mouth.lips + first + 1u],
+            head_data[mouth.lips + min(first + 2u, mouth.bends - 1u)],
+        );
+        bend += dot(curve_weights(at - f32(first)), four);
+    }
+    return bend;
 }
 
 // How far a point is from between the jaws.
 fn mouth_gap(mouth: Mouth, q: vec3f) -> f32 {
-    let upper = turned(q.zy - MOUTH_HINGE, mouth.line);
+    let upper = turned(q.zy - mouth.hinge, mouth.line);
     let lower = turned(upper, mouth.open);
     return max(upper.y - mouth_bend(mouth, upper.x), mouth_bend(mouth, lower.x) - lower.y);
 }
 
 // Distance to the hollow of the mouth, where the skin of the head is `skin` away.
 fn mouth_hollow(mouth: Mouth, q: vec3f, skin: f32) -> f32 {
-    let upper = turned(q.zy - MOUTH_HINGE, mouth.line);
+    let upper = turned(q.zy - mouth.hinge, mouth.line);
     let lower = turned(upper, mouth.open);
     let above = upper.y - mouth_bend(mouth, upper.x);
     let below = mouth_bend(mouth, lower.x) - lower.y;
-    let gap = max(above, below) - MOUTH_LINE;
+    let gap = max(above, below) / mouth.steep - MOUTH_LINE;
     let rise = clamp(MOUTH_RISE * (-skin - MOUTH_THICK), 0.0, MOUTH_HOLLOW);
     let between = min(round_max(above, below, MOUTH_ROUND), 0.0);
-    let corner = mouth.corner - MOUTH_HINGE.x - max(upper.x, lower.x) + MOUTH_CHEEK * between;
+    let corner = mouth.corner - mouth.hinge.x - max(upper.x, lower.x) + MOUTH_CHEEK * between;
     let back = (corner - 2.0 * rise) / (1.0 + MOUTH_CHEEK);
     return max(round_max(gap - rise, back, 0.3 * MOUTH_ROUND), skin - MOUTH_AHEAD);
 }
@@ -959,7 +975,16 @@ fn mouth_carve(flesh: f32, hollow: f32) -> f32 {
 }
 
 fn mouth_of(at: u32) -> Mouth {
-    return Mouth(head_data[at + 20u], head_data[at + 21u], head_data[at + 22u], head_data[at + 23u]);
+    return Mouth(
+        head_data[at + 20u],
+        head_data[at + 21u],
+        head_data[at + 22u],
+        head_data[at + 23u],
+        vec2f(head_data[at + 28u], head_data[at + 29u]),
+        head_data[at + 30u],
+        u32(head_data[at + 31u]),
+        at + 32u,
+    );
 }
 
 // Where a point near the skin would be if only the jaws were as they are at rest.
@@ -976,7 +1001,7 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
         let offset = p - head_vector(at);
         let axes = mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u));
         let q = (offset * axes) / head_data[at + 3u];
-        let on_line = turned(q.zy - MOUTH_HINGE, mouth.line);
+        let on_line = turned(q.zy - mouth.hinge, mouth.line);
         let below = -atan2(on_line.y, on_line.x);
         if below <= 0.0 {
             continue;
@@ -995,7 +1020,7 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
         let ends = vec2f(head_data[at + 16u], head_data[at + 17u]);
         let skin = head_height(u32(head_data[at + 18u]), ends, mouth_shut(mouth, q));
         turn *= 1.0 - smoothstep(HEAD_OWNED.x, HEAD_OWNED.y, abs(skin));
-        let to = turned(q.zy - MOUTH_HINGE, turn) + MOUTH_HINGE;
+        let to = turned(q.zy - mouth.hinge, turn) + mouth.hinge;
         p = head_vector(at) + axes * vec3f(q.x, to.y, to.x) * head_data[at + 3u];
     }
     return p;
@@ -1004,7 +1029,7 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
 // Distance to the nearest tooth of the head at `at`, relative to its length.
 fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
     let upper = vec3f(abs(q.x), q.yz);
-    let shut = turned(q.zy - MOUTH_HINGE, mouth.open) + MOUTH_HINGE;
+    let shut = turned(q.zy - mouth.hinge, mouth.open) + mouth.hinge;
     let lower = vec3f(upper.x, shut.y, shut.x);
     let start = u32(head_data[at + 24u]);
     let count = u32(head_data[at + 25u]);

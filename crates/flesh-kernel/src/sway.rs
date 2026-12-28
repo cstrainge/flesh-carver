@@ -93,9 +93,9 @@ impl Sway {
         let mut is_moving = false;
         let mut pose = pose.clone();
         for (joint, joints) in loose_joints(armature, held) {
-            let Some(parent) = armature.parent_of(joint) else {
+            if joint == Armature::ROOT {
                 continue;
-            };
+            }
             // As far as it has come: the joints before this one have given already.
             let frames = armature.frames(&pose);
             let ends = armature.ends_beyond(joint.0);
@@ -117,7 +117,7 @@ impl Sway {
             let bone = home - frames[joint.0].0;
             let given = bone.cross(end.away) / bone.length_squared().max(1e-9);
             let given = given / (1.0 + given.length() * shares / GIVE);
-            let before = frames[parent.0].1;
+            let before = armature.outer_turn(&pose, &frames, joint.0);
             let turn = Quat::from_scaled_axis(before.inverse() * given);
             pose.bend(joint, (turn * pose.rotation(joint)).normalize());
             self.limbs.insert(name, Trail { end, turn });
@@ -197,6 +197,7 @@ fn loose_joints(armature: &Armature, held: Option<JointId>) -> Vec<(JointId, usi
             i > 0
                 && armature.joint_at_rest(joint).loose > STIFF
                 && !armature.is_belly(joint)
+                && !armature.is_locked(joint)
                 && armature.children(i) > 0
         })
         .collect();

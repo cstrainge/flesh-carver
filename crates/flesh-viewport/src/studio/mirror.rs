@@ -8,11 +8,16 @@ use std::{ops::Range, sync::Arc};
 
 use flesh_creature::{Called, Document, lone};
 use flesh_kernel::{
-    Armature, Field, JointId, Joints, Plate, Pose, Quat, Scar, Side, Strand, Tie, Vec3, mirrored,
+    Armature, Field, JointId, Plate, Pose, Quat, Scar, Side, Strand, Tie, Vec2, Vec3, mirrored,
     mirrored_turn, twin_name,
 };
 
 use super::{Body, Change, Studio, own_points};
+
+/// How far a limb has glided, as seen in the mirror. Around the body it goes the other way.
+fn mirrored_glide(by: Vec2) -> Vec2 {
+    Vec2::new(by.x, -by.y)
+}
 
 impl Studio {
     /// Whether what is done on one side of the body happens on the other too.
@@ -74,9 +79,11 @@ impl Studio {
                 continue;
             };
             let twin = twin_name(&name).and_then(|twin| armature.find(&twin));
+            let by = self.pose.glided(joint);
             if let (Some(joint), Some(twin)) = (armature.find(&name), twin)
-                && turn != Quat::IDENTITY
+                && (turn != Quat::IDENTITY || by != Vec2::ZERO)
             {
+                pose.glide(joint, by).glide(twin, mirrored_glide(by));
                 pose.bend(joint, turn).bend(twin, mirrored_turn(turn));
             }
         }
@@ -89,11 +96,7 @@ impl Studio {
                 *picked = Some(name.into());
             }
         }
-        self.set_body(Body {
-            armature,
-            points,
-            joints: Joints::default(),
-        });
+        self.set_body(Body { armature, points });
         self.repose();
 
         for i in 0..self.strokes.len() {
@@ -159,9 +162,19 @@ impl Studio {
             let twin = self.other(self.armature.name(joint));
             if let Some(twin) = twin.and_then(|twin| self.armature.find(&twin))
                 && self.pose.rotation(joint) != before.rotation(joint)
+                && !self.armature.is_locked(twin)
             {
                 let turned = mirrored_turn(turn) * before.rotation(twin);
                 pose.bend(twin, turned.normalize());
+            }
+        }
+        for (joint, _) in self.armature.joints(before) {
+            let by = self.pose.glided(joint) - before.glided(joint);
+            let twin = self.other(self.armature.name(joint));
+            if let Some(twin) = twin.and_then(|twin| self.armature.find(&twin))
+                && by != Vec2::ZERO
+            {
+                pose.glide(twin, before.glided(twin) + mirrored_glide(by));
             }
         }
         self.pose = pose;
@@ -380,7 +393,7 @@ mod tests {
     use super::*;
     use crate::studio::{FanKind, fan::Halves};
     use crate::{OrbitCamera, Tool};
-    use flesh_kernel::Follow;
+    use flesh_kernel::{Follow, HeadMap};
     use std::path::PathBuf;
 
     const REACH: f32 = 0.014;
@@ -1195,8 +1208,8 @@ mod tests {
         let ray = camera.ray(brow[0], brow[1] + 0.1);
         assert!(studio.pull_shape(camera.eye(), ray));
         studio.release_shape();
-        let shape = studio.armature.heads()[0].map.pulls().to_vec();
-        assert!(shape.iter().any(|pull| *pull > 0.1));
+        let shape = studio.armature.heads()[0].map.clone();
+        assert_ne!(shape, HeadMap::plain());
         // And its mouth.
         let lip = camera.locate(Vec3::new(0.0, -0.02, 0.33));
         assert!(studio.jaw_press(&camera, camera.ray(lip[0], lip[1])));
@@ -1205,7 +1218,7 @@ mod tests {
         assert!(mouth.is_some());
         pull_fan(&mut studio, &camera, camera.locate(there), [0.0, 0.1]);
         assert_eq!(studio.armature.heads().len(), 1);
-        assert_eq!(studio.armature.heads()[0].map.pulls(), shape);
+        assert_eq!(studio.armature.heads()[0].map, shape);
         assert_eq!(studio.armature.heads()[0].mouth, mouth);
         studio.undo();
         studio.undo();

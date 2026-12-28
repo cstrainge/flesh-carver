@@ -56,6 +56,11 @@ impl Pull {
         }
     }
 
+    /// Something that a pull of `way` changes by 1.
+    pub(crate) fn along(camera: &OrbitCamera, hit: Vec3, way: Vec3) -> Self {
+        Self::new(camera, hit, way, false)
+    }
+
     /// The jaw of a head. The upper one can be pulled away from the lower one too, if
     /// `both` are to be had.
     pub(crate) fn jaw(
