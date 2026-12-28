@@ -1553,7 +1553,10 @@ impl Document {
         let ((from, from_offset), (to, to_offset)) = (end(from)?, end(to)?);
         let bulge = |bulge: &Bulge| {
             let [at, radius] = [to_nearest(bulge.at, 1e3), to_nearest(bulge.radius, 1e5)];
-            format!("({at}, {radius})")
+            match to_nearest(bulge.aside, 1e3).as_str() {
+                "0" | "-0" => format!("({at}, {radius})"),
+                aside => format!("({at}, {radius}, {aside})"),
+            }
         };
         let bulges: Vec<_> = strap.bulges.iter().map(bulge).collect();
         let mut lines = vec![
