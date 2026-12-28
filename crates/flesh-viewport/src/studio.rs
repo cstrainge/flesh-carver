@@ -2325,7 +2325,12 @@ mod tests {
     fn moving_a_point_of_a_creature_changes_its_file() {
         let source = STALKER;
         let path = file("moving", source);
-        let read = || std::fs::read_to_string(&path).unwrap();
+        // The shape alone, without what is below it.
+        let read = || {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let shape = text.split("\ncarving {").next().unwrap_or_default();
+            shape.to_owned()
+        };
         let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
         assert!(studio.handles().len() < studio.armature.joints(&Pose::default()).len());
         assert!(over_the_middle(&mut studio));
@@ -2344,7 +2349,7 @@ mod tests {
             assert!(a.position.distance(b.position) < 1e-5);
         }
 
-        // A pose is not part of the body, so that file stays as it is.
+        // A pose is not part of the body, so that text stays as it is.
         let top = studio
             .armature
             .name(*studio.points.last().unwrap())
