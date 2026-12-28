@@ -92,7 +92,8 @@ pub struct Segment {
     /// Sideways and to the front at the start, and then at the end.
     bow: [f32; 4],
     twist: [f32; 2],
-    pad: [f32; 2],
+    is_secondary: u32,
+    pad: u32,
 }
 
 impl Segment {
@@ -181,7 +182,8 @@ impl Segment {
                 bow.slopes[1].y,
             ],
             twist: bow.twist,
-            pad: [0.0; 2],
+            is_secondary: part.is_secondary.into(),
+            pad: 0,
         }
     }
 }
@@ -677,7 +679,10 @@ fn bind(
     let handles: Vec<[f32; 4]> = studio
         .handles()
         .iter()
-        .map(|handle| handle.position.extend(0.0).into())
+        .map(|handle| {
+            let is_secondary = studio.armature().is_secondary(handle.joint);
+            handle.position.extend(f32::from(is_secondary)).into()
+        })
         .collect();
     let handles = storage(device, "handles", bytemuck::cast_slice(&handles));
     let plates = PlateBuffers::new(device, studio.flesh());

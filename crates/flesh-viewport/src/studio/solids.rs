@@ -195,7 +195,7 @@ impl Studio {
     }
 
     /// A joint and those that carry on its limb.
-    fn limb_from(&self, first: JointId) -> Vec<JointId> {
+    pub(super) fn limb_from(&self, first: JointId) -> Vec<JointId> {
         let mut limb = vec![first];
         for (joint, _) in self.armature.joints(&self.pose) {
             let parent = self.armature.parent_of(joint);

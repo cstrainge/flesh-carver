@@ -50,7 +50,8 @@ struct Segment {
     bow1: vec2f,
     // How far the section is turned at each end.
     twist: vec2f,
-    pad: vec2f,
+    is_secondary: u32,
+    pad: u32,
 }
 
 struct ScarChunk {

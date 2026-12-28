@@ -135,6 +135,7 @@ fn tortured() -> Field {
         detail: None,
         is_muscle: false,
         continues: false,
+        is_secondary: false,
     };
     let bone =
         |along: Vec3, sections| TaperedCapsule::new(-along, along, 0.2, 0.08, Vec3::Z, sections);

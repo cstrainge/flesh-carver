@@ -23,7 +23,7 @@ const OFFSETS: [&str; 6] = [
     "hook",
 ];
 /// Properties with names that never stand for a part.
-const NO_PARTS: [&str; 4] = ["material", "inner_material", "mask", "turns"];
+const NO_PARTS: [&str; 5] = ["material", "inner_material", "mask", "turns", "export"];
 
 /// Old names of parts, with their new ones.
 type Names = HashMap<String, String>;

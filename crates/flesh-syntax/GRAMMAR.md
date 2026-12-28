@@ -219,6 +219,14 @@ The specification's example leaves these open:
 11. `glide` is how far the whole limb slides over the skin of what it grows from, in meters.
     It needs a parent, and its first point has to be off the middle of the parent.
 
+### What is exported
+
+1. `secondary = true` keeps the bones of a limb out of the exported skeleton. In the
+   viewport it works like any other: muscles hold on to it, and flesh follows it. Only that
+   one limb is secondary, not what grows from it. The limb without a parent never is.
+2. `export` is the name of the layer that a limb, plate, rod or head is exported in, such as
+   `bones`. Without it, the exporter decides.
+
 ### Solid limbs
 
 Any `bone` can be hard instead of flesh. There are no kinds of limb: a claw, a horn or a

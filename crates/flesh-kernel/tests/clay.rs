@@ -17,6 +17,7 @@ fn blade() -> Field {
         detail: None,
         is_muscle: false,
         continues: false,
+        is_secondary: false,
     }])
 }
 
@@ -93,6 +94,7 @@ fn a_brush_works_around_thin_spines_that_it_only_crosses() {
             detail: None,
             is_muscle: false,
             continues: false,
+            is_secondary: false,
         }
     };
     let mut parts = vec![bone("limb", Vec3::X * -0.3, Vec3::X * 0.3, 0.04)];
@@ -153,6 +155,7 @@ fn elbow() -> Field {
             detail: None,
             is_muscle: false,
             continues: false,
+            is_secondary: false,
         }
     };
     Field::new(vec![

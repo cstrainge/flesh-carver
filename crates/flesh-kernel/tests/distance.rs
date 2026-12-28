@@ -228,6 +228,7 @@ fn field_steps_never_cross_the_surface() {
                     detail: None,
                     is_muscle: false,
                     continues: false,
+                    is_secondary: false,
                 }
             })
             .collect();
