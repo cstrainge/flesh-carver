@@ -53,4 +53,4 @@ pub use studio::{
     Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HungBeat, HungString, Kind, Knot, MaskBrush,
     MuscleKind, OwnSlider, Part, Pull, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
-pub use tools::{Card, Dial, Icon, Markers, Tool};
+pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};
