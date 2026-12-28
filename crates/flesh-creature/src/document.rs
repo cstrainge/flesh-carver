@@ -350,6 +350,11 @@ impl Document {
         [text, section]
     }
 
+    /// The texts of the other files that it is made of, which are those that it inherits.
+    pub fn inherited(&self) -> impl Iterator<Item = String> {
+        self.library.files[1..].iter().map(|(_, tree)| tree.text())
+    }
+
     /// What the file held when it was last read or written, and what an older `.carve`
     /// file holds that is not in there yet.
     pub fn saved(&self) -> [String; 2] {
@@ -819,6 +824,32 @@ impl Document {
         changed
     }
 
+    /// Changes how much of the twist at a point wrings the limb before it. See
+    /// [`Joint::wring`](flesh_kernel::Joint::wring). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_wring(&mut self, joint: &str, wring: f32) -> bool {
+        let drag = self.start(&format!("wring {joint}"));
+        self.set_tree(drag.before.clone());
+        let tree = drag.points.iter().find(|h| h.joint == joint);
+        let tree = tree.and_then(|target| {
+            let limb = drag.points.iter().filter(|h| h.spline == target.spline);
+            let mut shares: Vec<f32> = limb.map(|h| h.wring).collect();
+            *shares.get_mut(target.index)? = wring;
+            self.with_list(&drag, target, "wring", &shares)
+        });
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| (now.wring - wring).abs() < 1e-3)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
     /// Makes the flesh that folds at a point softer or firmer. See
     /// [`Joint::tone`](flesh_kernel::Joint::tone). Call this for every move of the
     /// slider, as with [`drag`](Self::drag).
@@ -1102,7 +1133,7 @@ impl Document {
             edits.push(append(line, count, "free")?);
         }
         for shape in [
-            "aspect", "pinch", "flatten", "tone", "crease", "fat", "loose", "solid",
+            "aspect", "pinch", "flatten", "tone", "crease", "wring", "fat", "loose", "solid",
         ] {
             if let Some(line) = last_line(block, shape)
                 && let Some(Expr::List(items)) = line.value()?.expr()
@@ -1277,8 +1308,8 @@ impl Document {
             for line in block.properties() {
                 let target = line.target().map(|t| t.text());
                 let per_point = [
-                    "points", "radius", "aspect", "pinch", "flatten", "tone", "crease", "fat",
-                    "loose", "solid", "turns",
+                    "points", "radius", "aspect", "pinch", "flatten", "tone", "crease", "wring",
+                    "fat", "loose", "solid", "turns",
                 ];
                 if target.as_deref().is_some_and(|t| per_point.contains(&t))
                     && let Some(Expr::List(items)) = line.value()?.expr()
@@ -1907,16 +1938,25 @@ impl Document {
     }
 
     /// Ends a drag as one step to undo.
-    pub fn release(&mut self) {
+    ///
+    /// Returns whether the body changed by a hair: with a slider moved, the file rounds what
+    /// is under it, and the body goes by the file from here on.
+    pub fn release(&mut self) -> bool {
         let Some(drag) = self.drag.take() else {
-            return;
+            return false;
         };
         self.tidy_sliders();
         let before = self.file_of(&drag.before, &drag.settled).text();
         if before != self.text() {
             self.undo.push(before);
             self.redo.clear();
+            if !self.settled.is_empty() {
+                let file = self.file();
+                self.put_on_table(file);
+                return true;
+            }
         }
+        false
     }
 
     /// Drops a drag and puts the joint back.

@@ -101,9 +101,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
   broader; turn the view and pull its front and it gets deeper. Push to go the other way.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep
-  their place on the skin. Pick *Just here* to pull a brow, cheek or snout out of the end of
-  any limb, or push it in, and set how much comes along with *Reach*. Heads always work that
-  way. Skin that faces you comes out with a pull up, and both sides go along.
+  their place on the skin. Pick *One side* to pull only the skin near the pointer out of
+  any limb, or push it in: the ball of a thumb, a calf, a brow or a snout. *Reach* sets how
+  much comes along. Where limbs run into each other, select one first and the pull goes to
+  that one. Heads always work this way. Skin that faces you comes out with a pull up.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
@@ -281,6 +282,8 @@ Everything has a button. These are quicker:
 | Click `F`, `B`, `L`, `R`, `T` or `U` on the ball | Look from the front, back, left, right, top or under. Again for the opposite side |
 | `,` | Back to the view before |
 | `G` | Show or hide the ground |
+| `L` | Park the light where it is, to turn the creature under it. Again and it follows your view |
+| Ctrl+L or Cmd+L held, and move the mouse | Swing the light around the creature. It stays parked there |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
@@ -365,12 +368,18 @@ To render an image without a window:
 cargo run --release -p flesh-carver -- --shot arm.png --yaw 200
 ```
 
+The light in an image stays in front of the creature. With `--follow-light` it goes along with
+the camera, as it does in the window.
+
 To time how fast it draws, poses and sculpts on your computer, for a creature of your own or
 for the sample arm:
 
 ```sh
 cargo run --release -p flesh-carver -- creature.flesh --bench
 ```
+
+Its last column is how far the image is behind your hand. `--knees 45` instead of a creature
+times something with 45 legs, each with a muscle and a kneecap.
 
 Two of its rows hang hair on the creature, to see what that costs. There is no tool for hair
 yet. `--trial-hair 100000` shows the same hair in an image.
@@ -439,11 +448,32 @@ flesh-carver check creatures                                 # can all of it be 
   under Translation Retargeting. We have not run this in an engine yet.
 - `set` saves the result as another creature. It only replaces a file with `--force`, and only
   changes the creature itself with `--in-place`. An export is always at rest, whatever the pose.
+- What `export` already put in an `--out-dir` is skipped as long as nothing about it has
+  changed: the creature, what it inherits, the options and FleshCarver itself. A hidden file
+  there, `.flesh-carver.json`, keeps track. `--rebuild` makes everything again.
 - They end with 0 if all went well, 1 if a creature failed and 2 if the command makes no sense.
   A bad creature does not stop the others. With `--strict`, `export` and `set` also fail when
   something in the file would be left out.
 - On the same computer, the same creature and options give the same files, byte for byte.
 - `info --json` is for other programs. `flesh-carver export --help` lists every option.
+
+A crowd comes from one creature with sliders and a table, with a row for each variant and a
+column for each slider. A cell that is empty leaves the slider where the creature has it:
+
+```csv
+name,bulky,hunch
+grunt_01,0.3,-0.2
+grunt_02,-0.6,0.8
+```
+
+```sh
+flesh-carver export imp.flesh --variants crowd.csv --out-dir build
+my_script | flesh-carver export imp.flesh --variants - --out-dir build
+```
+
+A script can write JSON instead: `[{"name": "grunt_01", "bulky": 0.3}, ...]`. Several are made
+at once, and `--jobs` sets how many. At the end it compares
+the skeletons, and says so if the variants cannot share animations.
 
 ### Bones and flesh apart
 

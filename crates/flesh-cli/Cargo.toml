@@ -11,4 +11,5 @@ publish.workspace = true
 flesh-creature = { path = "../flesh-creature" }
 flesh-kernel = { path = "../flesh-kernel" }
 flesh-viewport = { path = "../flesh-viewport" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"

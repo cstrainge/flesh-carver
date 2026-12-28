@@ -20,10 +20,10 @@ use flesh_viewport::{
     watch::Watch,
 };
 use gpui::{
-    AnyElement, Bounds, Context, CursorStyle, ExternalPaths, FocusHandle, KeyDownEvent, Keystroke,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent,
-    Pixels, ScrollDelta, ScrollEvent, Task, Window, WindowBounds, WindowOptions, canvas, div,
-    prelude::*, px, rgba, size,
+    AnyElement, Bounds, Context, CursorStyle, ExternalPaths, FocusHandle, KeyDownEvent, KeyUpEvent,
+    Keystroke, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PinchEvent, Pixels, ScrollDelta, ScrollEvent, Task, Window, WindowBounds, WindowOptions,
+    canvas, div, prelude::*, px, rgba, size,
 };
 
 #[cfg(target_os = "macos")]
@@ -176,6 +176,13 @@ impl Shell {
                 quit.detach();
             });
         }
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.app.look_away();
+                this.follow(window, cx);
+            }
+        })
+        .detach();
         warm_up(copies, window, cx);
         Self {
             app,
@@ -401,8 +408,17 @@ impl Shell {
         if event.keystroke.modifiers.platform && event.keystroke.key == "h" {
             return cx.hide();
         }
-        if let Some(key) = key(&event.keystroke) {
+        if let Some(key) = key(&event.keystroke)
+            && !(event.is_held && App::ignores_repeats(&key))
+        {
             self.app.key(key);
+            self.follow(window, cx);
+        }
+    }
+
+    fn untyped(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = key(&event.keystroke) {
+            self.app.key_up(&key);
             self.follow(window, cx);
         }
     }
@@ -685,6 +701,7 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .text_color(tint(BONE))
             .on_key_down(cx.listener(Self::typed))
+            .on_key_up(cx.listener(Self::untyped))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
                 this.app.set_modifiers(modifiers(event.modifiers));
                 cx.notify();

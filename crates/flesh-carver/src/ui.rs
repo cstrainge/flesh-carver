@@ -32,6 +32,7 @@ const EDGE: Color32 = paint::solid(colors::EDGE);
 pub const OXBLOOD: Color32 = paint::solid(colors::OXBLOOD);
 pub const BONE: Color32 = paint::solid(colors::BONE);
 pub const DIM: Color32 = paint::solid(colors::DIM);
+pub const SUNNY: Color32 = paint::solid(colors::OUT);
 const ALARM: Color32 = paint::solid(colors::ALARM);
 
 /// How far the panels stay from the edges of the window.

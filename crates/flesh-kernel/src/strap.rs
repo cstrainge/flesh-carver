@@ -965,7 +965,7 @@ fn root(flesh: &Field, p: Vec3) -> Option<(Root, f32)> {
     }
     let bone = &home.posed;
     let along = clear_of_start(bone, p);
-    let (seat, rest) = (Seat::on(&bone, along), Seat::on(&home.rest, along));
+    let (seat, rest) = (Seat::on(bone, along), Seat::on(&home.rest, along));
     let skin = flesh.settle_at_rest(rest.outside(seat.inside(p)));
     let root = Root {
         home: home.name.clone(),
