@@ -203,6 +203,7 @@ pub fn start_in(
         tuning: None,
         playing: None,
         swung: None,
+        wobbled: None,
         is_unsaved: false,
         is_unchecked: true,
         save_error: None,
@@ -477,6 +478,8 @@ pub struct App {
     playing: Option<Instant>,
     /// When loose plates last swung, while they do.
     swung: Option<Instant>,
+    /// The same for loose flesh.
+    wobbled: Option<Instant>,
     /// Whether anything was changed since the creature was last on disk.
     is_unsaved: bool,
     /// Whether that has to be worked out again.
@@ -523,6 +526,7 @@ impl App {
             || self.tuning.is_some()
             || self.playing.is_some()
             || self.swung.is_some()
+            || self.wobbled.is_some()
     }
 
     /// Works out whether there is anything to save, once the hand is still.
@@ -586,6 +590,7 @@ impl App {
             Some(_) => {}
             None => self.point(),
         }
+        self.wobble(now);
         let is_pointing = !self.is_steering() && self.aim.is_none() && !self.is_over_panel();
         self.lit_bone = match self.drag {
             None if is_pointing => self.bone_under_cursor(),
@@ -630,6 +635,7 @@ impl App {
         let is_still = self.drag.is_none()
             && self.playing.is_none()
             && self.swung.is_none()
+            && self.wobbled.is_none()
             && self.gliding.is_none()
             && self.turn.is_none()
             && self.aim.is_none()
@@ -677,7 +683,10 @@ impl App {
 
     /// When to draw again if nothing happens until then.
     pub fn next_change(&mut self, now: Instant) -> Option<Instant> {
-        let is_moving = self.playing.is_some() || self.swung.is_some() || self.gliding.is_some();
+        let is_moving = self.playing.is_some()
+            || self.swung.is_some()
+            || self.wobbled.is_some()
+            || self.gliding.is_some();
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
         let clay_comes = self.studio.is_remaking().then(|| now + CLAY_CHECK);
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
@@ -766,6 +775,22 @@ impl App {
         let swings = self.studio.sway(since.min(LONGEST_FRAME));
         self.changed |= swings;
         self.swung = (is_moving || swings).then_some(now);
+    }
+
+    /// Lets loose flesh hang and ripple while the body moves, and after that until it is still.
+    fn wobble(&mut self, now: Instant) {
+        let is_posing = self.tool == Tool::Pose && matches!(self.drag, Some((_, Drag::Joint)));
+        let is_moving = self.playing.is_some() || is_posing || self.swung.is_some();
+        if !is_moving && self.wobbled.is_none() {
+            return;
+        }
+        if self.wobbled.is_none() {
+            self.studio.pause_wobble();
+        }
+        let since = self.wobbled.map_or(0.0, |then| (now - then).as_secs_f32());
+        let wobbles = self.studio.wobble(since.min(LONGEST_FRAME));
+        self.changed |= wobbles;
+        self.wobbled = (is_moving || wobbles).then_some(now);
     }
 
     pub fn desk(&self) -> Desk<'_> {
@@ -1129,6 +1154,7 @@ impl App {
             crease: selected.and_then(|h| self.studio.crease(h, self.limb_in_hand().is_some())),
             wring: self.turned().and_then(|joint| self.studio.wring(joint)),
             fat: self.studio.fat(),
+            jiggle: self.studio.jiggle(),
             fattens_spot: self.studio.fattens_spot(),
             shapes_spot: self.studio.shapes_spot(),
             can_copy: self
@@ -1466,6 +1492,16 @@ impl App {
                 self.stop_playing();
                 let has_changed = self.studio.set_fat(fat);
                 self.check_fat(has_changed);
+                self.tuning = Some(Tuning::Joint);
+            }
+            Action::Jiggle(jiggle) => {
+                self.stop_playing();
+                if !self.studio.set_jiggle(jiggle) {
+                    self.say("Something else in the creature's file sets how loose this is.");
+                }
+                // To see what that does.
+                self.studio.slap();
+                self.wobbled.get_or_insert_with(Instant::now);
                 self.tuning = Some(Tuning::Joint);
             }
             Action::LimbFollows(follows) => self.limb_follows = follows,
@@ -2838,6 +2874,10 @@ impl App {
         if self.swung.take().is_some() {
             self.studio.steady();
             self.changed = true;
+        }
+        if self.tool != Tool::Pose {
+            self.wobbled = None;
+            self.changed |= self.studio.lay_flat();
         }
         if let Some(drag) = self.press_split() {
             return Some(drag);

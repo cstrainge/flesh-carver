@@ -994,10 +994,20 @@ impl Document {
     /// Returns false, and leaves the creature as it was, if something in it keeps that
     /// from changing.
     pub fn set_fat(&mut self, fat: f32) -> bool {
-        let amount = Num::from((f64::from(fat) * 1e3).round() / 1e3).to_string();
-        let written = self.set_lines("layer", "fat", Some(vec![("amount", amount)]));
+        self.set_flesh("amount", fat, Armature::fat)
+    }
+
+    /// Makes all of its flesh looser or firmer, from 0 to 1. Works like
+    /// [`set_fat`](Self::set_fat).
+    pub fn set_jiggle(&mut self, jiggle: f32) -> bool {
+        self.set_flesh("jiggle", jiggle, Armature::jiggle)
+    }
+
+    fn set_flesh(&mut self, property: &str, to: f32, read: impl Fn(&Armature) -> f32) -> bool {
+        let value = Num::from((f64::from(to) * 1e3).round() / 1e3).to_string();
+        let written = self.set_lines("layer", "fat", Some(vec![(property, value)]));
         let armature = self.build().armature;
-        let changed = written && armature.is_some_and(|a| (a.fat() - fat).abs() < 1e-3);
+        let changed = written && armature.is_some_and(|a| (read(&a) - to).abs() < 1e-3);
         if !changed && let Some(before) = self.drag.as_ref().map(|drag| drag.before.clone()) {
             self.set_tree(before);
         }

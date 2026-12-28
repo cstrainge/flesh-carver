@@ -347,8 +347,11 @@ fn pour(dense: &Dense, tips: &[u32]) -> Vec<f64> {
 const GRAIN: usize = 8192;
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
-    let pairs = a.par_iter().with_min_len(GRAIN).zip(b);
-    pairs.map(|(a, b)| a * b).sum()
+    // Always the same parts, however many threads there are. Otherwise it would round
+    // differently every time, and give another mesh.
+    let parts = a.par_chunks(GRAIN).zip(b.par_chunks(GRAIN));
+    let sums = parts.map(|(a, b)| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>());
+    sums.collect::<Vec<_>>().iter().sum()
 }
 
 fn add(to: &mut [f64], times: f64, what: &[f64]) {
