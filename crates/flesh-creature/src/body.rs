@@ -495,6 +495,7 @@ fn strap(
         bulges,
         flat: number("flat", 0.0)?.clamp(0.0, 1.0),
         tone: number("tone", 0.5)?.clamp(0.0, 1.0),
+        soft: number("soft", 0.0)?.clamp(0.0, 1.0),
         blocks: (number("blocks", 1.0)?.round() as usize).clamp(1, Strap::BLOCKS),
         layer: (number("layer", 1.0)?.round() as usize).clamp(1, Strap::LAYERS),
         group: match properties.get("group") {

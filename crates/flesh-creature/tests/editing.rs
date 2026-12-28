@@ -701,13 +701,19 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
             radius: 0.05,
         },
     );
-    calf.tone = 0.8;
+    (calf.tone, calf.soft) = (0.8, 0.6);
     assert!(arm.set_strap(&calf));
     arm.release();
     arm.save().unwrap();
     let again = Document::open(&path).unwrap();
     assert_eq!(straps(&again), straps(&arm));
-    assert_eq!(straps(&again)[0].tone, 0.8);
+    assert_eq!((straps(&again)[0].tone, straps(&again)[0].soft), (0.8, 0.6));
+    // Hard again.
+    calf.soft = 0.0;
+    assert!(arm.set_strap(&calf));
+    arm.release();
+    arm.save().unwrap();
+    assert_eq!(straps(&Document::open(&path).unwrap())[0].soft, 0.0);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("0.05)"), "{text}");
     assert!(arm.build().notices.is_empty(), "{:?}", arm.build().notices);

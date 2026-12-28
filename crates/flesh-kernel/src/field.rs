@@ -520,8 +520,19 @@ impl Field {
         let low = spheres().fold(Vec3::INFINITY, |low, (c, r)| low.min(c - r));
         let high = spheres().fold(Vec3::NEG_INFINITY, |high, (c, r)| high.max(c + r));
         let center = (low + high) * 0.5;
-        // Each blend can push the surface out by at most a quarter of its softness.
-        let swell: f32 = self.parts.iter().map(|part| part.softness * 0.25).sum();
+        // Each blend pushes the surface out by at most a quarter of its softness. All the
+        // muscles together add no more than the softest of them: the further out the
+        // surface is already, the less the next one adds.
+        let (mut swell, mut muscles, mut softest) = (0.0, 0.0, 0.0f32);
+        for part in &self.parts {
+            if part.is_muscle {
+                muscles += 0.25 * part.softness;
+                softest = softest.max(part.softness);
+            } else {
+                swell += 0.25 * part.softness;
+            }
+        }
+        swell += softest.min(muscles);
         let reach = self
             .parts
             .iter()

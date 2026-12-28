@@ -1373,10 +1373,10 @@ impl Document {
         let lines = self.strap(&strap.name).and_then(|old| {
             let old = self.strap_lines(&drag, &old)?;
             let mut new = self.strap_lines(&drag, strap)?;
-            for property in ["blocks", "layer"] {
+            for (property, usual) in [("soft", "0"), ("blocks", "1"), ("layer", "1")] {
                 let is_in = |lines: &[(&str, _)]| lines.iter().any(|(name, _)| *name == property);
                 if is_in(&old) && !is_in(&new) {
-                    new.push((property, "1".to_owned()));
+                    new.push((property, usual.to_owned()));
                 }
             }
             Some(new.into_iter().filter(|line| !old.contains(line)).collect())
@@ -1409,6 +1409,9 @@ impl Document {
             ("tone", to_nearest(strap.tone, 1e2)),
         ];
         // Most have none of these.
+        if strap.soft > 0.0 {
+            lines.push(("soft", to_nearest(strap.soft, 1e2)));
+        }
         for (property, count) in [("blocks", strap.blocks), ("layer", strap.layer)] {
             if count > 1 {
                 lines.push((property, count.to_string()));
