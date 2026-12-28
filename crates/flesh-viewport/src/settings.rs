@@ -324,11 +324,15 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                     .picked(desk.muscles == kind)
             });
             list.push(Setting::Choice {
-                label: "Lay down",
+                label: "New ones",
                 options: kinds.into(),
             });
             if desk.dials.is_empty() && desk.tone.is_none() {
-                list.push(hint(desk.muscles.hint()));
+                list.push(hint(format!(
+                    "Hold {} and drag {}",
+                    command(),
+                    desk.muscles.hint()
+                )));
             }
         }
         Tool::Fat => {
