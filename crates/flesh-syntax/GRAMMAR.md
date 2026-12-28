@@ -472,11 +472,15 @@ eye eye1_left {
    `lids_from` is the angle that the first one comes from: 0 is the front and `90deg`,
    which it is by default, is up. `meet` moves the line where two lids meet toward the
    first one, or away from it below 0.
-8. `ball = false` leaves the opening empty, and `depth` is how deep it is then.
+8. `ball = false` leaves the opening empty, and `depth` is how deep it is then. It goes
+   straight in, unless `socket = true` makes it round behind the lids, as if a ball was
+   taken out.
 9. `sunk` is how far the middle is under the skin: 0.5 for a ball and 0.9 for a hole by
    default.
 10. `look_front` and `look_up` turn the ball, in radians. `bulge` pushes its front out, from
     0 to 1. `iris` and `white` are its colors, such as `#c08030`.
+11. `lift` has a number for each point of the `rim`: how much further the edge stands out
+    from the face there, up to 0.45. Without it, none does.
 
 This is a gill:
 

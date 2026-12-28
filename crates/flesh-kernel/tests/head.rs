@@ -313,6 +313,51 @@ fn an_opening_can_be_empty_and_shut_with_any_number_of_lids() {
 }
 
 #[test]
+fn an_empty_socket_is_round_behind_lids_that_stay() {
+    let with = |has_ball: bool, open: f32, lift: f32| {
+        let change = |eye: &mut Eye| {
+            (eye.has_ball, eye.is_socket) = (has_ball, !has_ball);
+            (eye.open, eye.depth) = (open, 1.5);
+            eye.lift = [0.0, 0.0, lift, 0.0, 0.0, 0.0, 0.0, 0.0].into();
+        };
+        with_an_opening(change, &Pose::default())
+    };
+    let hollow = with(false, 1.0, 0.0);
+    let eye = &hollow.eyes()[0];
+    // Taking the ball out leaves the lids as they were.
+    let whole = with(true, 1.0, 0.0);
+    for up in [-1.1, -0.8, 0.95, 1.2] {
+        let out = eye.turn * Vec3::Z;
+        let from = eye.center + eye.turn * Vec3::Y * (up * eye.size) + out * 0.1;
+        let [a, b] = [&hollow, &whole].map(|field| field.raycast(from, -out).unwrap());
+        assert!(a.distance(b) < 0.02 * eye.size, "{up}");
+    }
+    // Behind them it is wider than the opening.
+    let at = |q: Vec3| eye.center + eye.turn * q * eye.size;
+    for q in [
+        Vec3::ZERO,
+        Vec3::new(0.0, 0.85, 0.1),
+        Vec3::new(0.0, -0.85, 0.1),
+    ] {
+        assert!(hollow.distance(at(q)).value > 0.0, "{q}");
+    }
+    assert!(hollow.distance(at(Vec3::new(0.0, 0.9, 0.55))).value < 0.0);
+    assert!(hollow.distance(at(Vec3::NEG_Z * 0.9)).value > 0.0);
+    assert!(deep(&hollow, Vec2::ZERO) > 1.4);
+    // Shut, it cannot be seen.
+    assert!(deep(&with(false, 0.0, 0.0), Vec2::Y * 0.3) < 0.3);
+    // One lid stands out and the other does not.
+    let lifted = with(true, 1.0, 0.4);
+    let far = |field: &Field, up: f32| {
+        let out = eye.turn * Vec3::Z;
+        let from = eye.center + eye.turn * Vec3::Y * (up * eye.size) + out * 0.1;
+        (field.raycast(from, -out).unwrap() - eye.center).dot(out) / eye.size
+    };
+    assert!(far(&lifted, 0.95) > far(&whole, 0.95) + 0.2);
+    assert!((far(&lifted, -0.8) - far(&whole, -0.8)).abs() < 0.03);
+}
+
+#[test]
 fn lids_and_balls_move_on_their_own_in_a_pose() {
     let mut pose = Pose::default();
     pose.open("eye.lid1", Some(0.0));
@@ -342,6 +387,16 @@ fn no_ray_steps_through_an_eye() {
             let change = |eye: &mut Eye| {
                 (eye.has_ball, eye.lids, eye.open, eye.bulge) = (has_ball, lids, 0.4, 1.0);
                 eye.sunk = if has_ball { Eye::SUNK } else { Eye::HOLE };
+            };
+            fields.push(with_an_opening(change, &Pose::default()));
+        }
+    }
+    for (is_socket, lift) in [(true, 0.0), (false, 0.4), (true, 0.4)] {
+        for open in [0.0, 0.7, 1.0] {
+            let change = |eye: &mut Eye| {
+                (eye.has_ball, eye.is_socket, eye.open) = (!is_socket, is_socket, open);
+                eye.lift = [0.0, 0.0, lift, 0.5 * lift, 0.0, 0.0, 0.0, 0.0].into();
+                eye.depth = 1.6;
             };
             fields.push(with_an_opening(change, &Pose::default()));
         }

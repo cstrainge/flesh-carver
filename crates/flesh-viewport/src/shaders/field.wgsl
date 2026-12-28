@@ -1025,11 +1025,16 @@ fn clay_measured() {
 // `head_buffer` in renderer.rs lays them out.
 @group(0) @binding(9) var<storage, read> head_data: array<f32>;
 // The numbers for each eye, and what the lids look like. See `eye.rs` in the kernel.
-const EYE_SIZE = 115u;
+const EYE_SIZE = 167u;
 const EYE_SPOKES = 48u;
 const EYE_RIMS = 33u;
 const EYE_FLAPS = 81u;
 const EYE_LIDS = 1.13;
+const EYE_LIFTS = 115u;
+const EYE_HOLLOW = 1.0;
+const EYE_INNER = 0.06;
+const EYE_RISE = 0.9;
+const EYE_ALIKE = 0.3;
 const EYE_SOCKET = 0.55;
 const EYE_RIM = 0.09;
 const EYE_LINE = 0.02;
@@ -1038,8 +1043,7 @@ const EYE_NEAR = 0.05;
 const EYE_FOLDED = 0.02;
 const EYE_CORNEA = 0.62;
 const EYE_REACH = 1.6;
-const EYE_SLOPE = 1.35;
-const HEAD_START = 6u;
+const HEAD_START = 7u;
 const HEAD_SIZE = 57u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
@@ -1154,27 +1158,75 @@ fn eye_evened(beyond: f32, grows: f32, least: f32) -> f32 {
     return near / grows + (beyond - near) * least;
 }
 
-// Distance to the opening between the lids, relative to the size of the eye.
-fn eye_slot(at: u32, q: vec3f, away: f32) -> f32 {
-    let open = eye_rim(at, q.xy);
+// Distance to the edge of the opening between the lids, across it.
+fn eye_gap(at: u32, q: vec2f) -> f32 {
+    let open = eye_rim(at, q);
     let least = head_data[at + 113u];
     var gap = eye_evened(open.x, length(open.yz), least);
     let lids = u32(head_data[at + 15u]);
     for (var i = 0u; i < lids; i++) {
         let lid = at + EYE_FLAPS + i * 4u;
         let way = vec2f(head_data[lid], head_data[lid + 1u]);
-        let beyond = dot(q.xy, way) - head_data[lid + 3u];
+        let beyond = dot(q, way) - head_data[lid + 3u];
         let past = max(-beyond, 0.0);
         let folds = 1.0 / max(head_data[lid + 2u], EYE_FOLDED);
         let more = folds - 1.0;
-        let own = eye_rim(at, q.xy + way * (past + max(beyond, 0.0) * more));
+        let own = eye_rim(at, q + way * (past + max(beyond, 0.0) * more));
         let steep = length(own.yz + way * (dot(own.yz, way) * more));
         gap = max(gap, eye_evened(own.x, steep, least / folds) - past);
     }
-    let has_ball = head_data[at + 13u] > 0.0;
-    let groove = select(head_data[at + 114u] - q.z, EYE_LIDS - away, has_ball) - EYE_GROOVE;
-    gap = min(gap + EYE_LINE, max(gap - EYE_LINE, groove));
-    return max(max(gap, head_data[at + 14u] - q.z), away - EYE_REACH);
+    return gap;
+}
+
+// How much further than usual the skin stands out at a place, seen from the front.
+fn eye_lifted(at: u32, q: vec2f, gap: f32) -> f32 {
+    if head_data[at + 163u] == 0.0 {
+        return 0.0;
+    }
+    let away = clamp(gap / EYE_RISE, 0.0, 1.0);
+    let fade = 1.0 - away * away;
+    let reach = length(q);
+    let turn = atan2(q.y, select(q.x, 1.0, reach == 0.0)) / 6.2831853;
+    let step = (turn + 1.0) * f32(EYE_SPOKES);
+    let first = u32(step);
+    let a = head_data[at + EYE_LIFTS + first % EYE_SPOKES];
+    let b = head_data[at + EYE_LIFTS + (first + 1u) % EYE_SPOKES];
+    let mean = head_data[at + 164u];
+    let here = mix(a, b, step - f32(first)) - mean;
+    return fade * fade * (mean + here * min(reach / EYE_ALIKE, 1.0));
+}
+
+// Distance to the round hollow behind the lids.
+fn eye_hollow(q: vec3f, back: f32) -> f32 {
+    let deep = min(q.z, 0.0) * (EYE_HOLLOW / back) + max(q.z, 0.0);
+    return (length(vec3f(q.xy, deep)) - EYE_HOLLOW) * min(back, 1.0);
+}
+
+// How much a point of the skin is in a socket or on the inside of a lid.
+fn in_socket(posed: vec3f) -> f32 {
+    let p = pulled_back(posed).at;
+    var inside = 0.0;
+    let count = u32(head_data[1]);
+    for (var i = 0u; i < count; i++) {
+        let at = u32(head_data[2]) + i * EYE_SIZE;
+        let away = p - head_vector(at);
+        let size = head_data[at + 3u];
+        if head_data[at + 165u] == 0.0 || length(away) > EYE_REACH * size {
+            continue;
+        }
+        let turn = mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u));
+        let hollow = eye_hollow(away * turn / size, head_data[at + 166u]);
+        inside = max(inside, 1.0 - smoothstep(0.0, EYE_INNER, hollow));
+    }
+    return inside;
+}
+
+// Distance to the opening, relative to the size of the eye.
+fn eye_slot(at: u32, q: vec3f, away: f32, edge: f32, lifted: f32) -> f32 {
+    let is_round = head_data[at + 165u] > 0.0;
+    let groove = select(head_data[at + 114u] - q.z, EYE_LIDS + lifted - away, is_round) - EYE_GROOVE;
+    let gap = min(edge + EYE_LINE, max(edge - EYE_LINE, groove));
+    return max(max(gap, head_data[at + 14u] - q.z), away - EYE_REACH - head_data[at + 163u]);
 }
 
 struct Eyed {
@@ -1202,17 +1254,25 @@ fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
             }
         }
         var skin = eyed.skin / size;
-        if away - EYE_REACH >= max(skin + EYE_SOCKET, EYE_RIM - skin) {
+        if away - EYE_REACH - head_data[at + 163u] >= max(skin + EYE_SOCKET, EYE_RIM - skin) {
             continue;
         }
         let turn = mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u));
         let q = (p - head_vector(at)) * turn / size;
-        if has_ball {
-            let socket = away - EYE_LIDS;
+        let gap = eye_gap(at, q.xy);
+        let lifted = eye_lifted(at, q.xy, gap);
+        let is_round = head_data[at + 165u] > 0.0;
+        if is_round {
+            let socket = away - EYE_LIDS - lifted;
             let flows = max(EYE_SOCKET - abs(skin - socket), 0.0);
             skin = min(skin, socket) - flows * flows / (4.0 * EYE_SOCKET);
         }
-        let slot = eye_slot(at, q, away);
+        var slot = eye_slot(at, q, away, gap, lifted);
+        if is_round && !has_ball {
+            let hollow = eye_hollow(q, head_data[at + 166u]);
+            let near = max(EYE_INNER - abs(slot - hollow), 0.0);
+            slot = min(slot, hollow) - near * near / (4.0 * EYE_INNER);
+        }
         let rim = max(EYE_RIM - abs(skin + slot), 0.0);
         eyed.skin = (max(skin, -slot) + rim * rim / (4.0 * EYE_RIM)) * size;
     }
@@ -1793,7 +1853,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
             ball = with_eyes(posed, 1e6).ball;
         }
         layers.hard = min(layers.hard, ball);
-        layers.slope = max(layers.slope, EYE_SLOPE);
+        layers.slope = max(layers.slope, head_data[6]);
     }
     if (clay_data[CLAY_STATE] & 3u) != 0u {
         var most = clay_number(CLAY_REACH);

@@ -505,9 +505,9 @@ fn map_size(map: &HeadMap) -> usize {
 }
 
 /// The same as `HEAD_START`, `HEAD_SIZE`, `EYE_SIZE` and `TUG_SIZE` in `field.wgsl`.
-pub(crate) const HEADS_START: usize = 6;
+pub(crate) const HEADS_START: usize = 7;
 pub(crate) const HEAD_NUMBERS: usize = 57;
-pub(crate) const EYE_NUMBERS: usize = 115;
+pub(crate) const EYE_NUMBERS: usize = 167;
 pub(crate) const TUG_NUMBERS: usize = 9;
 
 /// The heads and eyes of a [`Field`], laid out for the shader.
@@ -537,6 +537,8 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
         tugs,
     ];
     let mut numbers = counts.map(|count| count as f32).to_vec();
+    let slopes = field.eyes().iter().map(|eye| eye.slope());
+    numbers.push(slopes.fold(0.0, f32::max));
     for (i, head) in heads.iter().enumerate() {
         let place = head.posed;
         numbers.extend(place.origin.to_array());
@@ -597,8 +599,11 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
         for lid in &eye.lids {
             numbers.extend([lid.way.x, lid.way.y, lid.open, lid.shut]);
         }
-        numbers.resize(eyes + (i + 1) * EYE - 2, 0.0);
+        numbers.resize(eyes + (i + 1) * EYE - 54, 0.0);
         numbers.extend([eye.least, eye.skin]);
+        numbers.extend(eye.lift);
+        let is_round = if eye.is_round { 1.0 } else { 0.0 };
+        numbers.extend([eye.most_lift, eye.mean_lift, is_round, eye.back]);
     }
     for tug in field.tugs() {
         numbers.extend(tug.center.to_array());

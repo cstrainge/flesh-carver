@@ -81,7 +81,8 @@ pub fn bake<'a>(
     masks: &[Mask],
     side: usize,
 ) -> Vec<Texture> {
-    let field = &model.open;
+    // Somebody may take the eyeballs out, and then the sockets show.
+    let field = &model.open.without_balls();
     // What was sculpted is in the clay already.
     let scars = scars.into_iter().filter(|scar| scar.brush().is_none());
     let strands: Vec<_> = scars.map(|scar| scar.strand(field)).collect();
@@ -478,12 +479,17 @@ impl Ground<'_> {
         });
         let deepest = mouths.max_by(|a, b| a.0.total_cmp(&b.0));
         let (inside, gum) = deepest.unwrap_or((0.0, Mouth::GUM));
+        let sockets = field.eyes().iter().map(|eye| eye.in_socket(p));
+        let socket = sockets.fold(0.0, f32::max);
 
         let [open, thick] = spot.light;
         let color = FLESH.lerp(MEAT, 0.8 * muscle).lerp(TAUT, 0.75 * bone);
-        let color = color.lerp(RAW, raw).lerp(gum, inside);
+        let color = color
+            .lerp(RAW, raw)
+            .lerp(gum, inside)
+            .lerp(Mouth::GUM, socket);
         let color = color.lerp(SCAR, healed).lerp(WOUND, cut) * (1.0 - 0.4 * cut);
-        let wet = inside.max(raw).max(cut);
+        let wet = inside.max(socket).max(raw).max(cut);
         let rough = 0.55 - 0.08 * muscle - 0.1 * bone - 0.15 * healed;
         let limb = piece.shape.mesh.quads[spot.quad].map(|i| {
             let shares = &piece.shape.weights[i as usize];

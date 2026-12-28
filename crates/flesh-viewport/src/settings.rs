@@ -764,7 +764,25 @@ fn eye(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             act: |colors| Action::EyeColors([colors[0], colors[1]]),
         });
     }
-    list.push(hint("Drag its edge to shape it."));
+    if !has_ball {
+        let way = |is_socket: bool, label: &str, more: &str| {
+            Press::new(label, more, Action::Socket(is_socket)).picked(desk.is_socket == is_socket)
+        };
+        list.push(Setting::Choice {
+            label: "Behind it",
+            options: vec![
+                way(
+                    true,
+                    "Round",
+                    "A socket that lids bend around, as if the ball was taken out",
+                ),
+                way(false, "Straight", "A hole that goes straight in"),
+            ],
+        });
+    }
+    list.push(hint(
+        "Drag its edge to shape it. From the side, that pulls the lid away from the face.",
+    ));
 }
 
 /// How firm the flesh is at the selected joint.

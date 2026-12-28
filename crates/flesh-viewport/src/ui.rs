@@ -177,6 +177,8 @@ pub struct Desk<'a> {
     pub mouth_color: Option<[f32; 3]>,
     /// Whether that eye has a ball, and the colors of its iris and the rest.
     pub ball: Option<(bool, [[f32; 3]; 2])>,
+    /// Whether it is round behind that eye where it has none.
+    pub is_socket: bool,
     pub brushes: Brushes,
     /// Whether a click picks a stroke that was sculpted before, and whether one is in hand,
     /// which the brushes then are for.
@@ -391,6 +393,7 @@ pub enum Action {
     Feature(Feature),
     Pupil(Pupil),
     Ball(bool),
+    Socket(bool),
     MouthColor([f32; 3]),
     EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),

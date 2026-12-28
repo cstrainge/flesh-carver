@@ -22,6 +22,13 @@ const EDGE: f32 = 0.75;
 /// other, in radians.
 const EDGES: [f32; 2] = [0.1, 1.0];
 const APART: f32 = 0.12;
+/// Seen more from the side than this, a pull at an edge takes it away from the face and not
+/// along the skin.
+const ASIDE: f32 = 0.6;
+/// What the points beside one that is pulled away from the face go along by.
+const ALONG: f32 = 0.5;
+/// How deep a socket is, for a ball of the usual depth.
+const SOCKET: f32 = 1.5;
 
 /// An eye in the hand, or one that is being tuned.
 pub(crate) struct EyeGrab {
@@ -33,6 +40,8 @@ pub(crate) struct EyeGrab {
     eye: Eye,
     /// The point of its rim that is being pulled.
     corner: Option<usize>,
+    /// If that goes away from the face: where it was grabbed and how much the edge stood out.
+    out: Option<(Vec3, Vec<f32>)>,
 }
 
 /// Something about an eye that a dial changes.
@@ -102,6 +111,20 @@ impl Knob {
             |e| e.sunk,
             |e, to| e.sunk = to,
         ));
+        all.push(Self::new(
+            "Stands out",
+            [0.0, Eye::MOST_LIFT],
+            |e| e.lift.iter().copied().fold(0.0, f32::max),
+            |e, to| {
+                let most = e.lift.iter().copied().fold(0.0, f32::max);
+                let new = |i: usize| match e.lift.get(i) {
+                    Some(lift) if most > 0.0 => lift * to / most,
+                    _ => to,
+                };
+                let is_flat = to < 0.005;
+                e.lift = (0..e.rim.len()).filter(|_| !is_flat).map(new).collect();
+            },
+        ));
         if eye.has_ball {
             let look = [-0.8, 0.8];
             all.extend([
@@ -142,7 +165,13 @@ impl Studio {
         if let Some(name) = self.eye_under(camera.eye(), ray) {
             self.eye_in_hand = Some(name.clone());
             let corner = self.corner_under(camera.eye(), ray, &name);
-            self.eye_grab = self.hold_eye(&name).map(|grab| EyeGrab { corner, ..grab });
+            let out = corner.and_then(|_| self.pulls_out(camera.eye(), ray, &name));
+            let grab = self.hold_eye(&name);
+            self.eye_grab = grab.map(|grab| EyeGrab {
+                corner,
+                out,
+                ..grab
+            });
             return self.eye_grab.is_some();
         }
         let hit = self.flesh.raycast(camera.eye(), ray);
@@ -156,6 +185,7 @@ impl Studio {
             name: None,
             eye,
             corner: None,
+            out: None,
         };
         self.show_eye(&grab);
         self.eye_grab = Some(grab);
@@ -201,6 +231,7 @@ impl Studio {
             name: Some(name.clone()),
             eye: self.eye_named(name)?.clone(),
             corner: None,
+            out: None,
         })
     }
 
@@ -219,6 +250,50 @@ impl Studio {
     pub fn is_on_edge(&self, origin: Vec3, ray: Vec3) -> bool {
         let name = self.eye_under(origin, ray);
         name.is_some_and(|name| self.corner_under(origin, ray, &name).is_some())
+    }
+
+    /// Where the edge of an eye is held, and how much it stands out at each point, if it is
+    /// seen from the side.
+    fn pulls_out(&self, origin: Vec3, ray: Vec3, name: &str) -> Option<(Vec3, Vec<f32>)> {
+        let hit = self.flesh.raycast(origin, ray)?;
+        let mut eyes = self.flesh.eyes().iter();
+        let out = eyes.find(|eye| *eye.name == *name)?.turn * Vec3::Z;
+        let eye = self.eye_named(name)?;
+        let lift = match eye.lift.is_empty() {
+            true => vec![0.0; eye.rim.len()],
+            false => eye.lift.to_vec(),
+        };
+        (ray.dot(out).abs() < ASIDE).then_some((hit, lift))
+    }
+
+    /// Pulls a point of the rim away from the face.
+    fn pull_out(&self, grab: &mut EyeGrab, corner: usize, origin: Vec3, ray: Vec3) {
+        let mut eyes = self.flesh.eyes().iter();
+        let eye = eyes.find(|eye| Some(&eye.name) == grab.name.as_ref());
+        let (Some(eye), Some((held, lift))) = (eye, &grab.out) else {
+            return;
+        };
+        // How far along the way out it comes closest to the ray.
+        let out = eye.turn * Vec3::Z;
+        let across = out.dot(ray);
+        let from = *held - origin;
+        let far = (across * from.dot(ray) - from.dot(out)) / (1.0 - across * across);
+        let far = far / grab.eye.size;
+        let mut lift = lift.clone();
+        let count = lift.len();
+        for (point, share) in [
+            (corner, 1.0),
+            (corner + 1, ALONG),
+            (corner + count - 1, ALONG),
+        ] {
+            // Sharp corners hold the lids together.
+            let point = point % count;
+            if share == 1.0 || grab.eye.rim[point].z < 0.5 {
+                lift[point] = (lift[point] + share * far).clamp(0.0, Eye::MOST_LIFT);
+            }
+        }
+        let is_flat = lift.iter().all(|lift| *lift < 0.005);
+        grab.eye.lift = if is_flat { Vec::new() } else { lift }.into();
     }
 
     /// Pulls a point of the rim to a ray.
@@ -256,6 +331,12 @@ impl Studio {
         let Some(mut grab) = self.eye_grab.take() else {
             return;
         };
+        if let (Some(corner), true) = (grab.corner, grab.out.is_some()) {
+            self.pull_out(&mut grab, corner, origin, ray);
+            self.show_eye(&grab);
+            self.eye_grab = Some(grab);
+            return;
+        }
         if let Some(corner) = grab.corner {
             if self.pull_corner(&mut grab, corner, origin, ray) {
                 self.show_eye(&grab);
@@ -431,12 +512,29 @@ impl Studio {
     /// undo.
     pub fn set_ball(&mut self, has_ball: bool) {
         self.tune_eye(|eye| {
-            let plain = if has_ball { Eye::SUNK } else { Eye::HOLE };
-            let other = if has_ball { Eye::HOLE } else { Eye::SUNK };
-            if eye.has_ball != has_ball && eye.sunk == other {
-                eye.sunk = plain;
+            if eye.has_ball && !has_ball {
+                // The lids stay as they are.
+                (eye.is_socket, eye.depth) = (true, SOCKET);
+            } else if has_ball && !eye.is_socket && eye.sunk == Eye::HOLE {
+                eye.sunk = Eye::SUNK;
             }
             eye.has_ball = has_ball;
+            eye.is_socket &= !has_ball;
+        });
+        self.eye_release();
+    }
+
+    /// Makes an opening without a ball round behind its lids, or straight, as one step to
+    /// undo.
+    pub fn set_socket(&mut self, is_socket: bool) {
+        self.tune_eye(|eye| {
+            if eye.is_socket != is_socket {
+                (eye.sunk, eye.depth) = match is_socket {
+                    true => (Eye::SUNK, SOCKET),
+                    false => (Eye::HOLE, 1.0),
+                };
+            }
+            eye.is_socket = is_socket;
         });
         self.eye_release();
     }
@@ -587,6 +685,42 @@ mod tests {
         assert!(blinks.iter().any(|open| *open < 0.1));
         assert!(blinks.iter().filter(|open| **open == 0.3).count() > 80);
         studio.stop_playing();
+
+        // From the side, the edge of a lid comes away from the face, and the other one stays.
+        let mut aside = camera;
+        aside.yaw = 1.2;
+        let posed = studio.flesh.eyes().iter();
+        let far = posed.max_by(|a, b| a.center.x.total_cmp(&b.center.x));
+        let eye = far.unwrap().clone();
+        let edge = |out: f32| {
+            let p = eye.lid(Vec2::Y, 1.5) + eye.turn * Vec3::Z * (out * eye.size);
+            let at = aside.locate(p);
+            aside.ray(at[0], at[1])
+        };
+        let shape = text(&studio);
+        assert!(studio.eye_press(&aside, edge(0.0)));
+        studio.eye_drag(aside.eye(), edge(0.3));
+        studio.eye_release();
+        for own in studio.armature.eyes() {
+            assert!((own.lift[2] - 0.3).abs() < 0.03, "{:?}", own.lift);
+            assert!(own.lift[1] > 0.1 && own.lift[0] == 0.0 && own.lift[6] == 0.0);
+        }
+        // Without the ball there is a socket, and the lids stay.
+        studio.set_ball(false);
+        assert!(
+            studio
+                .flesh
+                .eyes()
+                .iter()
+                .all(|eye| eye.is_round && !eye.has_ball)
+        );
+        assert!(studio.tuned_eye().unwrap().lift[2] > 0.2);
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert_eq!(again.armature.eyes(), studio.armature.eyes());
+        studio.undo();
+        studio.undo();
+        assert_eq!(text(&studio), shape);
 
         // It is all in the file.
         studio.save().unwrap();
