@@ -36,6 +36,16 @@ pub const OUT: Color32 = Color32::from_rgb(0xF2, 0xC1, 0x4E);
 /// How far the panels stay from the edges of the window.
 const GAP: f32 = 12.0;
 
+/// The brush, in pixels of the window.
+pub struct Ring {
+    pub middle: [f32; 2],
+    pub radius: f32,
+    /// From 0 for an empty circle to 1 for a full one.
+    pub strength: f32,
+    /// What is being changed about it, and to what.
+    pub label: Option<String>,
+}
+
 /// A string over the creature, in pixels of the window.
 pub struct Line {
     pub points: Vec<[f32; 2]>,
@@ -141,8 +151,8 @@ pub struct Desk<'a> {
     /// The pupil of the eye that was in hand last.
     pub pupil: Option<Pupil>,
     pub brushes: Brushes,
-    /// The brush on the skin: where, and how wide it is.
-    pub ring: Option<([f32; 2], f32)>,
+    /// The brush on the skin.
+    pub ring: Option<Ring>,
     /// What the dials are for.
     pub tunes: Tunes,
     pub dials: Vec<Dial>,
@@ -392,10 +402,31 @@ fn strings(ui: &Ui, desk: &Desk<'_>) {
 
 fn ring(ui: &Ui, desk: &Desk<'_>) {
     let scale = ui.ctx().pixels_per_point();
-    if let Some(([x, y], radius)) = desk.ring {
-        let stroke = Stroke::new(1.2, BONE.gamma_multiply(0.7));
-        ui.painter()
-            .circle_stroke(pos2(x / scale, y / scale), radius / scale, stroke);
+    let Some(ring) = &desk.ring else {
+        return;
+    };
+    let middle = pos2(ring.middle[0] / scale, ring.middle[1] / scale);
+    let radius = ring.radius / scale;
+    // It grows inward from the edge, and what is under it still shows.
+    let color = BONE.gamma_multiply(0.22);
+    let hole = (1.0 - ring.strength) * radius;
+    if hole < 0.5 {
+        ui.painter().circle_filled(middle, radius, color);
+    } else {
+        // Strokes lie outside of a circle.
+        let band = Stroke::new(radius - hole, color);
+        ui.painter().circle_stroke(middle, hole, band);
+    }
+    let edge = Stroke::new(1.2, BONE.gamma_multiply(0.7));
+    ui.painter().circle_stroke(middle, radius, edge);
+    if let Some(label) = &ring.label {
+        let at = middle + vec2(radius + 10.0, 0.0);
+        let font = FontId::proportional(15.0);
+        for (offset, color) in [(1.0, PANEL), (0.0, BONE)] {
+            let at = at + vec2(offset, offset);
+            ui.painter()
+                .text(at, Align2::LEFT_CENTER, label, font.clone(), color);
+        }
     }
 }
 
@@ -1226,7 +1257,11 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             let slider = Slider::new(&mut width, narrow..=wide)
                 .logarithmic(true)
                 .show_value(false);
-            if ui.add(slider).on_hover_text("[ and ]").changed() {
+            if ui
+                .add(slider)
+                .on_hover_text(format!("{}+wheel, or [ and ]", command()))
+                .changed()
+            {
                 brushes.set_width(width);
             }
             // What moves goes where the hand goes.
@@ -1234,7 +1269,8 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 ui.label("Strength");
                 let mut strength = brushes.strength();
                 let slider = Slider::new(&mut strength, 0.0..=1.0).show_value(false);
-                if ui.add(slider).changed() {
+                let keys = format!("{}+Shift+wheel", command());
+                if ui.add(slider).on_hover_text(keys).changed() {
                     brushes.set_strength(strength);
                 }
             }

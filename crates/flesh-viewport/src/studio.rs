@@ -56,7 +56,7 @@ pub use muscle_groups::MuscleKind;
 use plates::PlateGrab;
 use rows::Row;
 pub use sculpt::Brushes;
-use sculpt::Sculpting;
+use sculpt::{Remake, Sculpting};
 use select::SelectGrab;
 pub use select::{CornerDot, Gizmo, Grip};
 use straps::StrapGrab;
@@ -195,6 +195,12 @@ pub struct Studio {
     brush: f32,
     /// All sculpting, in one layer on the skin.
     clay: Arc<Clay>,
+    /// New clay that is being made while the old one is still in use.
+    remake: Option<Remake>,
+    /// Whether that may take its time. If not, everything waits for the clay.
+    in_background: bool,
+    /// Whether the clay may not go with the creature anymore.
+    is_clay_due: bool,
     /// The clay on each plate that was sculpted.
     shells: Vec<Arc<Clay>>,
     brushes: Brushes,
@@ -303,6 +309,9 @@ impl Studio {
             scars: ScarRelief::default(),
             brush: Self::BRUSH,
             clay: Arc::new(Clay::new(flesh.clone())),
+            remake: None,
+            in_background: false,
+            is_clay_due: false,
             shells: Vec::new(),
             brushes: Brushes::default(),
             sculpting: None,
@@ -360,10 +369,21 @@ impl Studio {
     /// Nothing that is done to it is on disk until it is [saved](Self::save). Returns
     /// `None` if it has nothing to draw.
     pub fn open(document: Document) -> Option<Self> {
+        Self::open_with(document, false)
+    }
+
+    /// The same, but without waiting for its sculpting. That appears some time after, if
+    /// [`tend_clay`](Self::tend_clay) is called now and then.
+    pub fn open_quickly(document: Document) -> Option<Self> {
+        Self::open_with(document, true)
+    }
+
+    fn open_with(document: Document, in_background: bool) -> Option<Self> {
         let body = document.build();
         let points = own_points(&body);
         let mut studio = Self::new(body.armature?);
         studio.points = points;
+        studio.in_background = in_background;
         let carving = document.carving();
         for (joint, turn) in &carving.turns {
             if let Some(joint) = studio.armature.find(joint) {
