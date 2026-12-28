@@ -144,6 +144,13 @@ impl SpaceMap {
         self.bending.as_ref().is_some_and(Later::is_ready)
     }
 
+    /// Waits until it is.
+    pub fn get_ready(&mut self) {
+        if let Some(bending) = &mut self.bending {
+            bending.get();
+        }
+    }
+
     /// Draws skin that bends as one piece as if each bone had its own, which needs nothing to
     /// be ready.
     pub fn set_stiff(&mut self, is_stiff: bool) {

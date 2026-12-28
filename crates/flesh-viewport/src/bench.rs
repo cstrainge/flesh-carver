@@ -227,9 +227,11 @@ impl<'a> Stage<'a> {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
+        let mut renderer = Renderer::new(gpu, FORMAT, studio);
+        renderer.get_ready();
         Ok(Self {
             gpu,
-            renderer: Renderer::new(gpu, FORMAT, studio),
+            renderer,
             target: texture.create_view(&Default::default()),
         })
     }

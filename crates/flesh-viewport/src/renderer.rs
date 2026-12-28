@@ -1009,6 +1009,14 @@ impl Renderer {
         self.map.can_bend() && self.bending.as_ref().is_some_and(Later::is_ready)
     }
 
+    /// Waits until skin that bends as one piece can be drawn, if the creature has any.
+    pub fn get_ready(&mut self) {
+        if let Some(bending) = &mut self.bending {
+            bending.get();
+            self.map.get_ready();
+        }
+    }
+
     /// Whether limbs are only stiff because something was not ready the last time.
     pub fn is_waiting(&self) -> bool {
         self.is_waiting
