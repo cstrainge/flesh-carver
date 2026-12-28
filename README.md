@@ -361,7 +361,8 @@ On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
 **Export** writes the creature at rest as an `.fbx`: quads that loop around every limb, the
 skeleton with its weights, and two lighter versions for when it is far away. All versions
-share their loops. The lighter ones are hidden when you open the file in Blender. An `.obj`
+share their loops. Faces, hands and other fine shape get smaller quads than the rest, up to a
+hundred thousand or so on a whole person, which takes a few minutes. The lighter ones are hidden when you open the file in Blender. An `.obj`
 has the quads alone. Without the window:
 
 ```sh

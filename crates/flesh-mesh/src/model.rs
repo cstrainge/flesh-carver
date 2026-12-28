@@ -280,10 +280,11 @@ impl Model {
             // Layers that go together have the same clip, also where one of them is still.
             is_whole: layer == Layer::All,
         };
+        let bends = bends(&of, &pieces);
         Ok(Self {
             name: name.to_owned(),
             blink: blink.collect(),
-            bends: bends(&of, &pieces),
+            bends,
             joints: skeleton.joints,
             pieces,
             notices,

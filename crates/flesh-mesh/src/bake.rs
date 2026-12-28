@@ -5,7 +5,7 @@ use flesh_kernel::{Detail, Field, Mask, Mouth, PosedEye, Pupil, Scar, ScarRelief
 use glam::Vec2;
 use rayon::prelude::*;
 
-use crate::{Kind, Model, Shape, model::limbs, unwrap::cells};
+use crate::{Kind, Model, Piece, Shape, model::limbs, unwrap::cells};
 
 /// A square picture that goes on all pieces of one [`Kind`].
 #[derive(Clone, Debug)]
@@ -103,9 +103,7 @@ pub fn bake<'a>(
     let mut textures = Vec::new();
     for (kind, side) in kinds {
         let pieces = model.pieces.iter().filter(|piece| piece.kind == kind);
-        let pieces: Vec<Patch> = pieces
-            .map(|piece| Patch::new(&ground, kind, &piece.name, &piece.versions[0]))
-            .collect();
+        let pieces: Vec<Patch> = pieces.map(|piece| Patch::new(&ground, piece)).collect();
         if pieces.is_empty() {
             continue;
         }
@@ -190,14 +188,34 @@ struct Spot {
 }
 
 impl<'a> Patch<'a> {
-    fn new(ground: &Ground<'a>, kind: Kind, name: &str, shape: &'a Shape) -> Self {
+    fn new(ground: &Ground<'a>, piece: &'a Piece) -> Self {
+        let (kind, name, shape) = (piece.kind, &piece.name, &piece.versions[0]);
         let points = if shape.open.is_empty() {
             &shape.mesh.points
         } else {
             &shape.open
         };
-        let all = points.par_iter().zip(&shape.normals);
+        // Light changes slowly, so that at the points of the next lighter version is enough.
+        let lighter = piece.versions.get(1).map(|shape| &shape.mesh);
+        let lighter = lighter.filter(|mesh| shape.mesh.quads.len() == 4 * mesh.quads.len());
+        let known = lighter.map_or(points.len(), |mesh| mesh.points.len());
+        let all = points[..known].par_iter().zip(&shape.normals);
         let light = all.map(|(p, out)| ground.light(*p, *out, kind == Kind::Skin));
+        let mut light: Vec<[f32; 2]> = light.collect();
+        light.resize(points.len(), [0.0; 2]);
+        for (i, quad) in lighter.iter().flat_map(|mesh| &mesh.quads).enumerate() {
+            // Its four parts all have a corner of it first and the middle of it third.
+            let around = quad.map(|i| light[i as usize]);
+            let mean = |of: &[usize]| {
+                let sum = |which: usize| of.iter().map(|k| around[*k][which]).sum::<f32>();
+                [0, 1].map(|which| sum(which) / of.len() as f32)
+            };
+            for k in 0..4 {
+                let side = shape.mesh.quads[4 * i + k][1] as usize;
+                light[side] = mean(&[k, (k + 1) % 4]);
+            }
+            light[shape.mesh.quads[4 * i][2] as usize] = mean(&[0, 1, 2, 3]);
+        }
         let mut tangents = Tangents {
             shape,
             corners: vec![[(Vec3::X, 1.0); 4]; shape.mesh.quads.len()],
@@ -213,7 +231,7 @@ impl<'a> Patch<'a> {
                 .position(|plate| *plate.name == *name)
                 .filter(|_| kind == Kind::Plate),
             eye: eyes.find(|eye| *eye.name == *name),
-            light: light.collect(),
+            light,
             tangents,
             shape,
         }
@@ -533,7 +551,12 @@ fn settled(spot: &Spot, distance: impl Fn(Vec3) -> f32) -> (Vec3, Vec3) {
     let most = 40.0 * spot.pixel;
     let mut away = 0.0f32;
     for _ in 0..3 {
-        away = (away - 0.9 * distance(spot.p + out * away)).clamp(-most, most);
+        let off = distance(spot.p + out * away);
+        away = (away - 0.9 * off).clamp(-most, most);
+        // Much closer than a pixel.
+        if off.abs() < 0.02 * spot.pixel {
+            break;
+        }
     }
     let p = spot.p + out * away;
     let h = (0.75 * spot.pixel).max(2e-4);
