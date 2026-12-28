@@ -169,6 +169,81 @@ pub(crate) fn teeth(head: &PosedHead, count: usize, joints: [usize; 2]) -> Shape
     shape
 }
 
+/// How often folded places of a solid limb are evened out at most.
+const ROUNDS: usize = 24;
+/// The part of its surface that can be folded without a cure, which would dull thin blades.
+const SMALL: f32 = 0.03;
+/// How much of its good surface has to be left.
+const KEPT: f32 = 0.6;
+
+/// Evens out where quads lie on their faces. That happens at the round ends of short, fat
+/// limbs, where points from the end and from the sides settle on the same spot. It keeps
+/// the best that it finds.
+fn unfold(
+    points: &mut Vec<Vec3>,
+    quads: &[[u32; 4]],
+    distance: impl Fn(Vec3) -> f32,
+    settle: impl Fn(Vec3) -> Vec3,
+) {
+    // Which points are at a fold, and how much surface is folded or gone.
+    let folds = |points: &[Vec3]| {
+        let mut is_folded = vec![false; points.len()];
+        let [mut folded, mut whole] = [0.0, 0.0];
+        for quad in quads {
+            let [a, b, c, d] = quad.map(|i| points[i as usize]);
+            let normal = (c - a).cross(d - b);
+            let area = 0.5 * normal.length();
+            let middle = (a + b + c + d) / 4.0;
+            let ahead = normal.normalize_or_zero() * 0.1 * area.sqrt();
+            whole += area;
+            if distance(middle + ahead) <= distance(middle - ahead) {
+                folded += area;
+                quad.iter().for_each(|i| is_folded[*i as usize] = true);
+            }
+        }
+        (is_folded, folded, whole)
+    };
+    let (mut is_folded, start, whole) = folds(points);
+    if start < SMALL * whole {
+        return;
+    }
+    let (mut best, mut now) = (start, points.clone());
+    for _ in 0..ROUNDS {
+        if best < 1e-4 * whole {
+            break;
+        }
+        let mut sums = vec![(Vec3::ZERO, 0.0); points.len()];
+        // The points around a fold make room for it.
+        let mut moves = vec![false; points.len()];
+        for quad in quads {
+            let is_near = quad.iter().any(|i| is_folded[*i as usize]);
+            for i in 0..4 {
+                let [here, next] = [quad[i] as usize, quad[(i + 1) % 4] as usize];
+                sums[here].0 += now[next];
+                sums[here].1 += 1.0;
+                sums[next].0 += now[here];
+                sums[next].1 += 1.0;
+                moves[here] |= is_near;
+            }
+        }
+        for (i, (sum, count)) in sums.into_iter().enumerate() {
+            if moves[i] && count > 0.0 {
+                now[i] = settle(sum / count);
+            }
+        }
+        let (next, folded, left) = folds(&now);
+        // Evening out must not eat the limb away.
+        if left - folded < KEPT * (whole - start) {
+            break;
+        }
+        if folded < best {
+            best = folded;
+            points.clone_from(&now);
+        }
+        is_folded = next;
+    }
+}
+
 /// How many times more rows a solid limb has along it than there are on each of its sides.
 const ROWS: i32 = 3;
 /// The most of them, however many rings are cut into it.
@@ -214,7 +289,8 @@ pub(crate) fn limb(
         }
         p
     };
-    let points: Vec<Vec3> = post.iter().map(|p| settle(place(p))).collect();
+    let mut points: Vec<Vec3> = post.iter().map(|p| settle(place(p))).collect();
+    unfold(&mut points, &quads, &distance, settle);
     let steps = plate.path.windows(2);
     let long: f32 = steps.map(|step| step[0].distance(step[1])).sum();
     let wide = 0.25 * std::f32::consts::PI * plate.thickness;
