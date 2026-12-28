@@ -132,9 +132,12 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
             // Further away than this it neither lifts the skin nor colors it.
             var margin = max(plates[i].softness + plates[i].stray - plates[i].peel, 0.0);
             margin = max(margin, plates[i].rise);
+            // Flesh swells up around it that far out, also where the skin is well above here.
+            let collar = plates[i].collar;
+            margin = max(margin, collar);
             margin = max(margin, 2.6 * plates[i].thickness * plates[i].torn);
             let steep = max(plates[i].slope, 1.0);
-            let close = skin + margin + soft_doubt + (steep - 1.0) * (beyond - r);
+            let close = max(skin + margin + soft_doubt, collar) + (steep - 1.0) * (beyond - r);
             if distance(c, plates[i].center) - plates[i].radius - r >= close {
                 continue;
             }
@@ -144,7 +147,7 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
                 rise = max(rise, plates[i].rise);
                 clay = min(clay, hard - plates[i].rise - margin);
             }
-            skin = min(skin, hard + plates[i].peel + plates[i].stray);
+            skin = min(skin, hard + plates[i].peel + plates[i].stray) - plates[i].bulge;
         }
         map[to + CELL_MASKS + words + word] = marked;
     }

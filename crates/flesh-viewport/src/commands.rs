@@ -7,14 +7,14 @@
 
 use flesh_creature::Clay;
 use flesh_kernel::CAPTURED;
-use flesh_viewport::{Face, Kind, Tool};
 
 use crate::{
+    Face, Kind, Tool,
+    desk::{Action, Desk, Saved, command},
     expressions,
     hand::{Key, Modifiers},
     settings::{self, Press, Setting},
     shelf,
-    ui::{Action, Desk, Saved, command},
 };
 
 pub struct Command {
@@ -218,8 +218,12 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             Action::Browse,
         )
         .words("load browse"),
-        Command::new("Play with the demo arm", "It cannot be saved", Action::Demo)
-            .words("sample example open"),
+        Command::new(
+            "Try the sample arm",
+            "Something to bend and sculpt on",
+            Action::Demo,
+        )
+        .words("demo example open play"),
         Command {
             run: Vec::new(),
             shows: Some(Sight::About),
@@ -679,18 +683,7 @@ fn fit(command: &Command, word: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        app::{self, App},
-        shelf::Creature,
-    };
-
-    fn table() -> App {
-        let creature = Creature::start(Clay::Torso).unwrap();
-        let camera = app::first_view(&creature.studio, true);
-        let mut app = app::start(creature, camera, true);
-        app.act(Action::GoBack);
-        app
-    }
+    use crate::app::{App, tests::table};
 
     fn best(app: &App, text: &str) -> String {
         let list = all(&app.desk());

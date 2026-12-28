@@ -1,0 +1,436 @@
+//! What there is to show, and what the artist can ask for.
+//!
+//! The [`App`](crate::app::App) fills in a [`Desk`]. Whatever draws the panels shows it, and
+//! answers with [`Action`]s. That is all that they know of each other.
+
+use std::{path::PathBuf, sync::Arc};
+
+use flesh_creature::{Clay, MaskLabel};
+use flesh_kernel::Pupil;
+
+use crate::{
+    Axis, Brushes, Dial, Face, Feature, Grip, Kind, MaskBrush, MuscleKind, OrbitCamera, OwnSlider,
+    Pull, Room, Tool, TurnGrip, app::Tunes, hand::CursorIcon,
+};
+
+/// The brush, in pixels of the window.
+pub struct Ring {
+    /// Where that is on the skin.
+    pub at: flesh_kernel::Vec3,
+    pub middle: [f32; 2],
+    pub radius: f32,
+    /// From 0 for an empty circle to 1 for a full one.
+    pub strength: f32,
+    /// What is being changed about it, and to what.
+    pub label: Option<String>,
+}
+
+/// A string over the creature, in pixels of the window.
+pub struct Line {
+    pub points: Vec<[f32; 2]>,
+    /// From plate to plate.
+    pub bunch: Vec<[f32; 2]>,
+    pub bead: Option<[f32; 2]>,
+    /// Below 0 it does the opposite, which looks different.
+    pub pull: f32,
+}
+
+/// A beat that strings can be tied to.
+pub struct Heart {
+    /// In pixels of the window, like its size.
+    pub at: [f32; 2],
+    pub size: f32,
+    /// How full it is, from 0 to 1.
+    pub full: f32,
+    pub is_held: bool,
+    /// Whether nothing is tied to it yet.
+    pub is_spare: bool,
+}
+
+/// A dot on the muscle or plate in hand, in pixels of the window.
+pub struct Dot {
+    pub at: [f32; 2],
+    pub look: Look,
+    /// Whether it is in hand, or a click would take hold of it.
+    pub is_hot: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// Holds an end of a muscle.
+    End,
+    /// A bulge, or a corner.
+    Bulge,
+    /// A sharp corner.
+    Point,
+    /// A place for one more.
+    Between,
+    /// Letting go removes it.
+    Doomed,
+    /// Two limbs touch here.
+    Touching,
+    /// Two limbs are melted together here.
+    Fused,
+}
+
+/// The gizmo, in pixels of the window.
+pub struct Handles {
+    pub middle: [f32; 2],
+    pub arrows: [(Grip, Vec<[f32; 2]>); 3],
+    pub ring: Option<f32>,
+    pub knob: [f32; 2],
+    pub aim: Option<[f32; 2]>,
+    /// The one in hand, or that a click would take hold of.
+    pub hot: Option<Grip>,
+}
+
+/// What the panels show.
+pub struct Desk<'a> {
+    pub camera: OrbitCamera,
+    /// What the view turns around right now.
+    pub turns: Option<Axis>,
+    pub spindle: Option<Spindle>,
+    pub can_look_back: bool,
+    pub shows_ground: bool,
+    pub tool: Tool,
+    pub name: &'a str,
+    pub saved: Saved<'a>,
+    /// Whether to ask what to do with unsaved work.
+    pub asks_to_save: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub show_bones: bool,
+    /// How strongly they cover what is behind them.
+    pub bone_strength: f32,
+    pub is_mirrored: bool,
+    /// Whether the creature has two sides to work on.
+    pub can_mirror: bool,
+    pub can_play: bool,
+    pub is_playing: bool,
+    pub is_posed: bool,
+    /// How thick the selected joint is.
+    pub thickness: Option<f32>,
+    /// What that is colored with, if it is solid.
+    pub solid_colors: Option<[[f32; 3]; 2]>,
+    /// How firm the flesh is at the selected joint.
+    pub tone: Option<f32>,
+    /// How bony or plump the creature is, from -1 to 1.
+    pub fat: f32,
+    /// Whether a drag only fattens one place.
+    pub fattens_spot: bool,
+    pub shapes_spot: bool,
+    /// Whether what is selected could be on the other side too, but is not.
+    pub can_copy: bool,
+    /// Whether what is selected can be repeated in a row.
+    pub can_row: bool,
+    /// Whether the limb of the selected joint can be split in two from there on.
+    pub can_split: bool,
+    /// Whether the next drag pulls out a row.
+    pub pulls_row: bool,
+    pub limb_follows: bool,
+    /// Whether the selected joint takes its whole limb over the body.
+    pub starts_limb: bool,
+    /// Whether the joint is on a limb that could be selected as a whole.
+    pub has_whole_limb: bool,
+    pub brush: f32,
+    /// What can be dragged out of the body, and what the next drag pulls out.
+    pub pieces: Vec<String>,
+    pub piece: Option<String>,
+    /// Whether the selected joint's limb can become another piece.
+    pub can_keep: bool,
+    /// How many limbs are like the one that it is on.
+    pub alike: usize,
+    pub muscles: MuscleKind,
+    /// What a click makes, if not a fan.
+    pub feature: Option<Feature>,
+    /// The pupil of the eye that was in hand last.
+    pub pupil: Option<Pupil>,
+    /// The color inside of the mouth that was in hand last.
+    pub mouth_color: Option<[f32; 3]>,
+    /// Whether that eye has a ball, and the colors of its iris and the rest.
+    pub ball: Option<(bool, [[f32; 3]; 2])>,
+    pub brushes: Brushes,
+    /// Whether a click picks a stroke that was sculpted before, and whether one is in hand,
+    /// which the brushes then are for.
+    pub picks_strokes: bool,
+    pub has_stroke: bool,
+    /// The lines of the stroke that a click would pick, in pixels of the window.
+    pub faint: Vec<Vec<[f32; 2]>>,
+    pub masks: &'a [MaskLabel],
+    pub picked_mask: Option<usize>,
+    pub mask_brush: MaskBrush,
+    /// The brush on the skin.
+    pub ring: Option<Ring>,
+    /// What the dials are for.
+    pub tunes: Tunes,
+    pub dials: Vec<Dial>,
+    /// What the face can do, and how much of each there is.
+    pub expressions: Vec<(Arc<str>, f32)>,
+    pub can_express: bool,
+    /// The expression that is being made by posing.
+    pub shaped: Option<Arc<str>>,
+    /// Whether a drag for that takes hold of skin wherever it starts.
+    pub pulls_skin: bool,
+    /// Whether a pull at the skin was in hand last.
+    pub has_tug: bool,
+    pub sliders: Vec<OwnSlider>,
+    /// Whether the creature has a file to keep sliders in.
+    pub can_make_sliders: bool,
+    /// The slider that the creature is reshaped for, or `Some(None)` for a new one.
+    pub shaping: Option<Option<OwnSlider>>,
+    /// The slider that gets another name.
+    pub naming: Option<&'a str>,
+    /// Tells the form for that apart from earlier ones, which are done.
+    pub form: usize,
+    pub notices: &'a [String],
+    pub message: Option<&'a str>,
+    pub strings: Vec<Line>,
+    pub hearts: Vec<Heart>,
+    pub dots: Vec<Dot>,
+    pub gizmo: Option<Handles>,
+    /// How far the selected joint turns, to drag.
+    pub limits: Option<Limits>,
+    /// Around the places that its limb can glide to, in pixels of the window.
+    pub glides: Vec<[f32; 2]>,
+    /// The joints that are locked, in pixels of the window.
+    pub locks: Vec<[f32; 2]>,
+    /// The joints that are pinned, and those that are forced past their limits, in pixels of
+    /// the window.
+    pub pins: Vec<[f32; 2]>,
+    pub cracks: Vec<[f32; 2]>,
+    /// The line that a limb is being laid along.
+    pub drawn: Vec<[f32; 2]>,
+    /// What a drag with Pose does.
+    pub pull: Pull,
+    /// Whether the selected joint is pinned, if there is one.
+    pub is_pinned: Option<bool>,
+    pub is_broken: bool,
+    /// How the selected joint turns, if it can.
+    pub turning: Option<Kind>,
+    /// Whether the selected limb stays out of the exported skeleton, if it can.
+    pub is_secondary: Option<bool>,
+    /// Whether the limits of joints are being set, and not poses.
+    pub sets_limits: bool,
+    /// Whether it cannot bend forward and back, bend to the side, or twist.
+    pub locked_ways: [bool; 3],
+    /// How far it goes each way that it can, and the most that it could.
+    pub rooms: Vec<(Room, [f32; 2])>,
+    /// Whether the rest of its limb turns in another way.
+    pub can_share_turning: bool,
+    /// Whether the selected joints are one solid piece. `None` if there are not several.
+    pub is_group_locked: Option<bool>,
+    /// The edges of all parts that are selected together, or one point for a joint.
+    pub marks: Vec<Vec<[f32; 2]>>,
+    /// Whether two plates are selected that could be one.
+    pub can_join: bool,
+    /// Where a plate is about to be cut in two.
+    pub cut: Option<[[f32; 2]; 2]>,
+    /// The corners of the box that is being dragged.
+    pub frame: Option<[[f32; 2]; 2]>,
+    /// Whether the plate tool draws ribs.
+    pub draws_ribs: bool,
+    /// Whether the skin over the plate in hand stretches or tears.
+    pub skin_stretches: Option<bool>,
+    /// The edge of the plate that is being drawn, in pixels of the window.
+    pub sketch: Vec<[f32; 2]>,
+    /// What a click would cut off, in pixels of the window.
+    pub doomed: Vec<[f32; 2]>,
+    /// The pointer to show over the creature.
+    pub cursor: CursorIcon,
+    /// Whether the search for commands is open, and what was picked there last.
+    pub searches: bool,
+    pub recent: &'a [String],
+    /// The creatures to choose from, while choosing one.
+    pub choices: Option<&'a [PathBuf]>,
+    /// Whether there is a creature to go back to without choosing.
+    pub can_go_back: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Saved<'a> {
+    Yes,
+    /// Something would be lost.
+    No,
+    /// It has no file yet, but nothing was done to it either.
+    New,
+    /// The demo arm has no file.
+    Never,
+    Failed(&'a str),
+}
+
+/// What the artist asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    /// Whether to change old strokes instead of making new ones.
+    PickStrokes(bool),
+    Pick(Tool),
+    /// Lists the creatures to choose from.
+    Choose,
+    GoBack,
+    New(Clay),
+    Demo,
+    Open(PathBuf),
+    Browse,
+    Save,
+    SaveAs,
+    /// To another tool, as one or with its bones and its flesh in a file each.
+    Export {
+        in_layers: bool,
+    },
+    /// Goes on without saving.
+    Discard,
+    /// Stays with the creature after all.
+    KeepWorking,
+    Undo,
+    Redo,
+    Quit,
+    /// Takes out what is selected.
+    Delete,
+    Deselect,
+    /// Makes the brush or the selected joint this much wider.
+    Resize(f32),
+    /// Opens the search for commands, or closes it.
+    Search(bool),
+    /// A command with this name was picked there.
+    Ran(String),
+    ShowBones(bool),
+    /// How strongly the bones cover what is behind them.
+    BoneStrength(f32),
+    Mirror(bool),
+    /// Makes a twin of what is selected.
+    CopyAcross,
+    /// Turns the selected muscles by a quarter.
+    TurnMuscles,
+    /// Swaps where the selected muscles start and where they end.
+    FlipMuscles,
+    /// Makes one plate of the two that are selected.
+    Join,
+    /// Splits the limb of the selected joint in two from there on.
+    Split,
+    /// Lets the next drag repeat what is selected, or not.
+    Row(bool),
+    ResetView,
+    /// Goes to a side of the creature.
+    Face(Face),
+    /// Turns the view with the ball in the corner.
+    Spin(Spin),
+    LookBack,
+    ShowGround(bool),
+    Play,
+    Relax,
+    Thickness(f32),
+    Tone(f32),
+    /// Keeps the limb out of the exported skeleton, or puts it back.
+    Secondary(bool),
+    Turning(Kind),
+    /// Shows the limits of joints to change them, or puts them away.
+    SetLimits(bool),
+    /// Locks one of the ways a joint turns, or lets it go.
+    LockWay(TurnGrip, bool),
+    Room(Room, f32),
+    ShareTurning,
+    /// What the next drag with Pose does.
+    Pull(Pull),
+    /// Pins the selected joint where it is, or lets it go.
+    Pin(bool),
+    /// Lets all pins go.
+    Unpin,
+    /// Holds the selected joint to its limits again.
+    Heal,
+    /// Makes one solid piece of the joints that are selected, or not.
+    LockGroup(bool),
+    Fat(f32),
+    FattenSpot(bool),
+    ShapeSpot(bool),
+    LimbFollows(bool),
+    Brush(f32),
+    Sculpt(Brushes),
+    AddMask,
+    PickMask(usize),
+    RenameMask(usize, String),
+    ExportMask(bool),
+    ClearMask(usize),
+    RemoveMask(usize),
+    MaskBrush(MaskBrush),
+    DrawRibs(bool),
+    StretchSkin(bool),
+    Piece(String),
+    /// Makes a piece of the selected limb.
+    KeepPiece,
+    /// Copies the selected limb to those like the one that it is on.
+    GiveToAlike,
+    Muscles(MuscleKind),
+    Feature(Feature),
+    Pupil(Pupil),
+    Ball(bool),
+    MouthColor([f32; 3]),
+    EyeColors([[f32; 3]; 2]),
+    Dial(usize, f32),
+    /// What a solid limb is colored with, and what that runs into toward its tip.
+    SolidColors([[f32; 3]; 2]),
+    WholeLimb,
+    Slider(String, f32),
+    Express(Arc<str>, f32),
+    /// Starts to make an expression, by what the artist calls it.
+    NewExpression(String),
+    EditExpression(Arc<str>),
+    RenameExpression(String, String),
+    DeleteExpression(Arc<str>),
+    FinishExpression,
+    CancelExpression,
+    PullSkin(bool),
+    ResetSliders,
+    ShuffleSliders,
+    /// From now on, all that is reshaped goes into a new slider.
+    NewSlider,
+    /// The same to change one.
+    EditSlider(String),
+    /// Its name, and the title that it goes under.
+    FinishSlider(String, String),
+    CancelSlider,
+    DeleteSlider(String),
+    /// Asks for another name for a slider, takes that, or leaves it.
+    NameSlider(String),
+    LabelSlider(String, String),
+    KeepName,
+}
+
+/// What the ball asks for. A drag tells how far it went in all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spin {
+    Start(Axis, f32),
+    By([f32; 2]),
+    End,
+}
+
+/// A turn that is going on, drawn over the creature in pixels of the window.
+pub struct Spindle {
+    pub around: [f32; 2],
+    /// The ends of the axes it turns around.
+    pub axes: Vec<[[f32; 2]; 2]>,
+}
+
+/// The limits of a joint, in pixels of the window. See
+/// [`TurnDial`](crate::TurnDial).
+pub struct Limits {
+    pub middle: [f32; 2],
+    pub is_cone: bool,
+    pub edge: Vec<[f32; 2]>,
+    pub needle: [f32; 2],
+    pub ring: Vec<[f32; 2]>,
+    pub twist: Vec<[f32; 2]>,
+    pub bends: Vec<(TurnGrip, Vec<[f32; 2]>)>,
+    pub stuck: Vec<[f32; 2]>,
+    pub grips: Vec<(TurnGrip, [f32; 2])>,
+    /// The one in hand, or that a click would take hold of.
+    pub hot: Option<TurnGrip>,
+}
+
+/// The key that goes with the letters of shortcuts.
+pub fn command() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    }
+}
