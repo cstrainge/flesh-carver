@@ -9,7 +9,7 @@ use objc2_app_kit::NSView;
 use objc2_quartz_core::CAMetalLayer;
 use wgpu::{CurrentSurfaceTexture, SurfaceTargetUnsafe};
 
-use crate::view::Engine;
+use crate::view::{Engine, Want};
 
 /// The place for the creature in the window, before there is anything to draw it with.
 pub struct Place {
@@ -65,6 +65,8 @@ pub fn engine(
         .ok_or("this graphics device cannot draw to the window")?;
     // The renderer outputs linear color.
     config.format = config.format.add_srgb_suffix();
+    // Sharp images are drawn elsewhere and copied to it.
+    config.usage |= wgpu::TextureUsages::COPY_DST;
     let engine = Engine::warm_up(gpu, config.format);
     Ok((engine, Canvas { surface, config }))
 }
@@ -82,23 +84,31 @@ impl Live {
 
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, studio: &Studio) {
-        self.engine.creature.load(&self.engine.gpu, studio);
+        self.engine.load(studio);
         self.shown = None;
     }
 
     /// How many of the pixels along each side to draw while something moves.
     pub fn share(&self) -> f32 {
-        self.engine.pace.share()
+        self.engine.share()
     }
 
     /// Draws the creature, if it would look different from last time. Returns whether to try
-    /// again soon. `share` is how many of the pixels along each side the frame has, on a
-    /// display with this `scale`.
-    pub fn draw(&mut self, frame: Frame, share: f32, scale: f32) -> Result<bool, Box<dyn Error>> {
+    /// again soon. `scale` is that of the display.
+    pub fn draw(&mut self, want: Want, scale: f32) -> Result<bool, Box<dyn Error>> {
+        let frame = want.frame();
         let [width, height] = frame.size;
         if width == 0 || height == 0 || self.shown == Some(frame) {
             return Ok(false);
         }
+        // Before anything is asked of the surface, which goes on showing the last image.
+        if matches!(want, Want::Sharp(_)) && self.engine.sharpen(&frame).is_none() {
+            return Ok(true);
+        }
+        let share = match want {
+            Want::Soon(_, share) => share,
+            Want::Sharp(_) => 1.0,
+        };
         let Canvas { surface, config } = &mut self.canvas;
         let engine = &mut self.engine;
         if [config.width, config.height] != frame.size {
@@ -121,10 +131,24 @@ impl Live {
                 return Err("the view's surface was rejected".into());
             }
         };
-        let view = image.texture.create_view(&Default::default());
-        engine
-            .creature
-            .draw_at(&engine.gpu, &view, &frame, &mut engine.pace, share);
+        match want {
+            Want::Soon(..) => {
+                let view = image.texture.create_view(&Default::default());
+                engine.draw(&view, &frame, share);
+            }
+            Want::Sharp(_) => {
+                let mut encoder = engine
+                    .gpu
+                    .device
+                    .create_command_encoder(&Default::default());
+                // It is done, so this only hands it over.
+                if let Some(sharp) = engine.sharpen(&frame) {
+                    let [from, to] = [sharp, &image.texture].map(wgpu::Texture::as_image_copy);
+                    encoder.copy_texture_to_texture(from, to, sharp.size());
+                }
+                engine.gpu.queue.submit([encoder.finish()]);
+            }
+        }
         engine.gpu.queue.present(image);
         self.shown = Some(frame);
         Ok(false)
