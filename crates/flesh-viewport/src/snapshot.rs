@@ -1,18 +1,25 @@
 use std::{error::Error, fs::File, io::BufWriter, path::Path};
 
-use crate::{Frame, Gpu, Renderer, Studio};
+use crate::{Frame, Gpu, Lock, Renderer, Studio};
 
 /// How [`pixels`] are stored.
 pub const SNAPSHOT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-/// Renders one image to a PNG without opening a window.
+/// Renders one image to a PNG without opening a window, with so many strands of hair
+/// shared out between `locks`.
 pub fn snapshot(
     gpu: &Gpu,
     studio: &Studio,
     frame: &Frame,
+    locks: &[Lock],
+    strands: u32,
     path: &Path,
 ) -> Result<(), Box<dyn Error>> {
-    let pixels = pixels(gpu, &Renderer::new(gpu, SNAPSHOT, studio), frame)?;
+    let mut renderer = Renderer::new(gpu, SNAPSHOT, studio);
+    if strands > 0 && !locks.is_empty() {
+        renderer.set_hair(gpu, studio, locks, strands);
+    }
+    let pixels = pixels(gpu, &renderer, frame)?;
     let [width, height] = frame.size;
     let mut encoder = png::Encoder::new(BufWriter::new(File::create(path)?), width, height);
     encoder.set_color(png::ColorType::Rgba);
