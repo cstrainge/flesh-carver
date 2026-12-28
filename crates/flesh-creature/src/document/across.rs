@@ -309,6 +309,25 @@ fn with_copies(tree: &Tree, creature: &str, body: &Body, named: &Names) -> Optio
             }
         }
     }
+    for line in view.sliders().flat_map(|slider| slider.lines()) {
+        let Some(Expr::Field { base, name }) = line.target().and_then(Node::expr) else {
+            continue;
+        };
+        let Some(new) = named.get(&base.text()) else {
+            continue;
+        };
+        let op = line.node().text();
+        let op = op.get(line.target()?.text().len()..)?.trim_start();
+        let op = op.get(..2)?;
+        let value = super::sliders::mirrored_value(name, line)?;
+        let twin = format!("{}.{name} {op} {value}", twin_name(new)?);
+        edits.extend(
+            parts_in(base)
+                .first()
+                .and_then(|name| Edit::rename(*name, new)),
+        );
+        edits.push(Edit::add_below(line.node(), &twin)?);
+    }
     // Anything else comes from a base, or is in two pieces.
     (copied == named.len()).then(|| tree.apply(edits).ok())?
 }

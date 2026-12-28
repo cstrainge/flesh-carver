@@ -352,8 +352,14 @@ impl Parser<'_> {
                 "react" => p.section(Kind::ReactSection, |p| {
                     p.statement(Kind::Assignment, Self::reaction)
                 }),
+                "sliders" => p.section(Kind::SlidersSection, |p| {
+                    p.statement(Kind::Slider, |p| {
+                        p.expect(Kind::Ident, "a name for the slider")?;
+                        p.block(|p| p.statement(Kind::Assignment, Self::reaction))
+                    })
+                }),
                 _ => p.statement(Kind::Error, |p| {
-                    p.fail("expected `params`, `materials`, `anatomy` or `react`")
+                    p.fail("expected `params`, `materials`, `anatomy`, `sliders` or `react`")
                 }),
             }
         })
