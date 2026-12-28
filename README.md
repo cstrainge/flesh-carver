@@ -302,6 +302,9 @@ for the demo arm:
 cargo run --release -p flesh-viewport -- creature.flesh --bench
 ```
 
+If a creature is too much for the graphics card to draw 60 times a second, the window shows
+it a little softer while something moves, and sharp again as soon as it stops.
+
 On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
 

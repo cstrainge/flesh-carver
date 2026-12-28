@@ -516,7 +516,7 @@ impl App {
             },
             ground: self.ground.filter(|_| self.shows_ground),
         };
-        let again = match screen.draw(frame, output) {
+        let again = match screen.draw(frame, output, is_still) {
             Ok(again) => again,
             Err(error) => return self.fail(events, error),
         };
