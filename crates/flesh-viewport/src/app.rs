@@ -11,7 +11,7 @@ use std::{
 use egui::CursorIcon;
 use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError};
-use flesh_kernel::{Follow, Form, Meeting, Vec3};
+use flesh_kernel::{Follow, Form, JointId, Meeting, Vec3};
 use flesh_viewport::{
     Dial, Feature, Frame, Grip, HungString, Markers, MuscleKind, OrbitCamera, Part, Room, Strung,
     Studio, Tied, Tool, TurnGrip,
@@ -134,6 +134,7 @@ pub fn run(
         doomed: Vec::new(),
         pointer: CursorIcon::Default,
         selected: None,
+        is_whole: false,
         tuning: None,
         playing: None,
         swung: None,
@@ -224,6 +225,8 @@ enum Target {
     /// Skin between limbs.
     Web(Arc<str>),
     Joint(usize),
+    /// A whole limb, by its first joint.
+    Limb(JointId),
     /// A corner of the selected plate.
     Corner(usize),
     /// A hole in the selected plate.
@@ -241,6 +244,8 @@ enum Tuning {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tunes {
     Row,
+    /// A limb that was split in two.
+    Split,
     /// A strung muscle.
     Strap,
     Plate,
@@ -313,6 +318,8 @@ struct App {
     pointer: CursorIcon,
     /// The name of the joint that was last taken hold of.
     selected: Option<String>,
+    /// Whether the whole limb of that joint is.
+    is_whole: bool,
     tuning: Option<Tuning>,
     /// When it started playing, counted as if from rest.
     playing: Option<Instant>,
@@ -602,7 +609,8 @@ impl App {
         let gizmo = (is_working && self.tool == Tool::Select)
             .then(|| {
                 let joint = || Some(self.studio.joint_gizmo(self.selected()?, &self.camera));
-                self.studio.gizmo(&self.camera).or_else(joint)
+                let limb = || self.studio.limb_gizmo(self.limb_in_hand()?, &self.camera);
+                self.studio.gizmo(&self.camera).or_else(limb).or_else(joint)
             })
             .flatten()
             .or_else(|| {
@@ -617,6 +625,7 @@ impl App {
                 .map(|(grip, line)| (grip, line.into_iter().map(on_window).collect())),
             ring: gizmo.ring.map(|ring| ring * height),
             knob: on_window(gizmo.knob),
+            aim: gizmo.aim.map(on_window),
             hot: self.grip,
         });
         let mut marks = match self.tool {
@@ -724,7 +733,7 @@ impl App {
             is_playing: self.playing.is_some(),
             is_posed: self.studio.is_posed(),
             thickness: selected
-                .filter(|_| self.sets_thickness())
+                .filter(|_| self.sets_thickness() && self.limb_in_hand().is_none())
                 .map(|h| self.studio.thickness(h)),
             is_secondary: selected
                 .filter(|_| self.sets_thickness())
@@ -743,9 +752,12 @@ impl App {
             can_copy: self
                 .to_copy()
                 .is_some_and(|name| self.studio.can_copy_across(&name)),
-            starts_limb: self.tool == Tool::Select
-                && selected.is_some_and(|handle| self.studio.starts_limb(handle)),
+            starts_limb: self.limb_in_hand().is_some(),
+            has_whole_limb: self.tool == Tool::Select
+                && selected.is_some_and(|handle| self.studio.whole_limb(handle).is_some()),
             can_row: self.tool == Tool::Select && self.studio.can_row(selected),
+            can_split: self.tool == Tool::Select
+                && selected.is_some_and(|handle| self.studio.can_cleave(handle)),
             pulls_row: self.studio.pulls_row(),
             tunes_row: self.tool == Tool::Select && self.studio.tunes_row(),
             limb_follows: self.limb_follows,
@@ -764,6 +776,7 @@ impl App {
             tunes: self.tunes(),
             dials: match self.tunes() {
                 Tunes::Row => self.studio.row_dials(),
+                Tunes::Split => self.studio.split_dials(),
                 Tunes::Strap => self.studio.strap_dials(),
                 Tunes::Plate => self.studio.dials(),
                 Tunes::String => self.studio.string_dials(),
@@ -775,7 +788,15 @@ impl App {
                 Tunes::Fan => self.studio.fan_dials(),
                 Tunes::Eye => self.studio.eye_dials(),
                 Tunes::Mouth => self.studio.mouth_dials(),
-                Tunes::Limb => selected.map_or(Vec::new(), |joint| self.studio.limb_dials(joint)),
+                Tunes::Limb => {
+                    let whole = self.limb_in_hand();
+                    let whole = whole.map(|first| self.studio.whole_limb_dials(first));
+                    let mut dials: Vec<_> = whole.into_iter().flatten().collect();
+                    if let Some(joint) = selected {
+                        dials.extend(self.studio.limb_dials(joint));
+                    }
+                    dials
+                }
                 Tunes::Shape => self.studio.shape_dials(),
                 Tunes::Nothing => Vec::new(),
             },
@@ -818,6 +839,14 @@ impl App {
             Action::Mirror(on) => self.set_mirror(on),
             Action::CopyAcross => self.copy_across(),
             Action::Row(pulls) => self.studio.pull_row(pulls),
+            Action::Split => {
+                self.stop_playing();
+                if let Some(joint) = self.selected()
+                    && let Err(why) = self.studio.cleave(joint)
+                {
+                    self.say(why);
+                }
+            }
             Action::Join => {
                 if self.studio.join() {
                     self.changed = true;
@@ -945,10 +974,12 @@ impl App {
                     self.studio.set_solid(handle, solid, form);
                 }
             }
+            Action::WholeLimb => self.is_whole = true,
             Action::Dial(index, value) => {
                 self.tuning = Some(Tuning::Dial);
                 match self.tunes() {
                     Tunes::Row => self.studio.set_row_dial(index, value),
+                    Tunes::Split => self.studio.set_split_dial(index, value),
                     Tunes::Strap => self.studio.set_strap_dial(index, value),
                     Tunes::Plate => self.studio.set_dial(index, value),
                     Tunes::String => self.studio.set_string_dial(index, value),
@@ -958,6 +989,19 @@ impl App {
                     Tunes::Mouth => self.studio.set_mouth_dial(index, value),
                     Tunes::Limb => {
                         self.stop_playing();
+                        let whole = self.limb_in_hand();
+                        // Those of the whole limb come first.
+                        let index = match whole {
+                            Some(first) if index < 2 => {
+                                if !self.studio.set_whole_limb_dial(first, index, value) {
+                                    self.say("The creature's file sets how big this limb is.");
+                                }
+                                self.changed = true;
+                                return;
+                            }
+                            Some(_) => index - 2,
+                            None => index,
+                        };
                         if let Some(joint) = self.selected()
                             && let Err(why) = self.studio.set_limb_dial(joint, index, value)
                         {
@@ -1008,6 +1052,7 @@ impl App {
             Some(Tuning::Joint) => self.studio.drop_joint(),
             Some(Tuning::Dial) => match self.tunes() {
                 Tunes::Row => self.studio.finish_row_dial(),
+                Tunes::Split => self.studio.finish_split_dial(),
                 Tunes::Strap => self.studio.finish_strap_dial(),
                 Tunes::Plate => self.studio.finish_dial(),
                 Tunes::String => self.studio.finish_string_dial(),
@@ -1019,6 +1064,7 @@ impl App {
                 Tunes::Eye => self.studio.eye_release(),
                 Tunes::Mouth => self.studio.jaw_release(),
                 Tunes::Limb => {
+                    self.studio.limb_release();
                     self.studio.release_muscle();
                     self.studio.drop_joint();
                 }
@@ -1418,6 +1464,12 @@ impl App {
     fn tunes(&self) -> Tunes {
         match self.tool {
             Tool::Select if self.studio.tunes_row() => Tunes::Row,
+            Tool::Select
+                if let Some(joint) = &self.selected
+                    && self.studio.tunes_split(joint) =>
+            {
+                Tunes::Split
+            }
             Tool::Select if self.studio.picked().is_some() => Tunes::Plate,
             Tool::Select if self.studio.has_picked_strap() => Tunes::Strap,
             Tool::Select if let Some(tuned) = self.tuned => tuned,
@@ -1443,6 +1495,7 @@ impl App {
 
     fn select(&mut self, handle: Option<usize>) {
         self.tuned = None;
+        self.is_whole = false;
         self.selected = handle.map(|handle| self.studio.handle_name(handle).to_owned());
     }
 
@@ -1680,6 +1733,9 @@ impl App {
                     .grip_near(&self.camera, at, reach)
                     .or_else(|| self.studio.muscle_grip_near(&self.camera, at, reach))
                     .or_else(|| {
+                        if let Some(limb) = self.limb_in_hand() {
+                            return self.studio.limb_grip_near(limb, &self.camera, at, reach);
+                        }
                         let joint = self.selected()?;
                         self.studio.joint_grip_near(joint, &self.camera, at, reach)
                     }),
@@ -1771,7 +1827,10 @@ impl App {
 
     /// A joint of the limb that shows places for more joints.
     fn limb_to_split(&self) -> Option<usize> {
-        let shows = matches!(self.tool, Tool::Select | Tool::Stretch) && self.show_bones;
+        let shows = match self.tool {
+            Tool::Select => self.show_bones && !self.is_whole,
+            tool => self.show_bones && tool == Tool::Stretch,
+        };
         self.selected().filter(|_| shows)
     }
 
@@ -1780,10 +1839,11 @@ impl App {
         let (at, reach) = self.touch()?;
         // A joint that is there already comes first, and so do the arrows.
         let is_on_gizmo = self.tool == Tool::Select
-            && self
-                .studio
-                .joint_grip_near(limb, &self.camera, at, reach)
-                .is_some();
+            && match self.limb_in_hand() {
+                Some(limb) => self.studio.limb_grip_near(limb, &self.camera, at, reach),
+                None => self.studio.joint_grip_near(limb, &self.camera, at, reach),
+            }
+            .is_some();
         if is_on_gizmo || self.marker_under_cursor().is_some() {
             return None;
         }
@@ -1880,7 +1940,12 @@ impl App {
                     self.studio.part_at(&self.camera, at, marked)?;
                     self.studio.ungroup();
                 }
-                if let Some(joint) = self.selected()
+                if let Some(limb) = self.limb_in_hand() {
+                    if self.studio.limb_grip_press(limb, &self.camera, at, reach) {
+                        self.grip = self.studio.limb_grip_in_hand();
+                        return Some(Drag::Part);
+                    }
+                } else if let Some(joint) = self.selected()
                     && self.studio.joint_grip_press(joint, &self.camera, at, reach)
                 {
                     self.grip = self.studio.joint_grip_in_hand();
@@ -2141,6 +2206,10 @@ impl App {
                 "This part has to stay. The body starts there, or it comes from another \
                  creature.",
             ),
+            Target::Limb(first) => (
+                self.studio.delete_from(first),
+                "This limb comes from another creature.",
+            ),
             Target::Corner(index) => (
                 self.studio.remove_corner(index),
                 "It needs at least this many corners.",
@@ -2195,9 +2264,18 @@ impl App {
             if let Some(strap) = self.studio.strap_under(self.camera.eye(), ray) {
                 return Some(Target::Strap(strap));
             }
+            if let Some(limb) = self.limb_in_hand().filter(|_| self.is_whole)
+                && let Some(handle) = self.studio.handle_under(self.camera.eye(), ray, false)
+                && self.studio.whole_limb(handle) == Some(limb)
+            {
+                return Some(Target::Limb(limb));
+            }
             if let Some(web) = self.web_under_cursor() {
                 return Some(Target::Web(web));
             }
+        }
+        if let Some(limb) = self.limb_in_hand().filter(|_| self.is_whole) {
+            return Some(Target::Limb(limb));
         }
         match self.tool {
             Tool::Plate | Tool::String => self.studio.picked().cloned().map(Target::Plate),
@@ -2267,7 +2345,15 @@ impl App {
             self.tuned = Some(Tunes::Mouth);
         } else {
             self.select(self.studio.handle_under(eye, ray, false));
+            self.is_whole = true;
         }
+    }
+
+    /// The first joint of the limb that is selected as a whole, and not only one joint.
+    fn limb_in_hand(&self) -> Option<JointId> {
+        let joint = self.selected().filter(|_| self.tool == Tool::Select)?;
+        let first = self.studio.whole_limb(joint)?;
+        (self.is_whole || first == self.studio.handles()[joint].joint).then_some(first)
     }
 
     /// Selects the muscle under a click on a joint, or else the joint.
@@ -2306,7 +2392,10 @@ impl App {
         self.select(None);
         match part {
             Some(Part::Plate(name)) => self.studio.pick_plate(name),
-            Some(Part::Joint(name)) => self.selected = Some(name.to_string()),
+            Some(Part::Joint(name)) => {
+                self.selected = Some(name.to_string());
+                self.is_whole = false;
+            }
             None => {}
         }
         self.changed = true;

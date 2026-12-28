@@ -220,3 +220,73 @@ fn smooth_irons_a_crease_of_the_body() {
     let [before, after] = [notch(&body), notch(&wearing(&body, &clay))];
     assert!(after < 0.6 * before, "{before} {after}");
 }
+
+#[test]
+fn packed_clay_comes_out_the_same() {
+    let mut clay = Clay::new(blade());
+    let strokes = vec![vec![along_rim(&clay, 0.6)], vec![along_rim(&clay, -0.3)]];
+    for stroke in &strokes {
+        clay.add(stroke);
+    }
+    // This leaves pages that no brick has.
+    clay.begin();
+    clay.sculpt(&strokes[0][0], 0..20);
+    clay.take_back();
+    let pack = |clay: &Clay| -> Vec<_> { (0..clay.pieces()).map(|i| clay.pack(i)).collect() };
+    let pieces = pack(&clay);
+    let get = |i: usize| pieces.get(i).cloned();
+    let again = Clay::unpack(&blade(), &strokes, pieces.len(), get).expect("it fits");
+    assert!(again.holds(&strokes) && again.is_on(&blade()));
+    assert_eq!(again.pages().len(), clay.pages().len());
+    let pages = again.pages().iter().zip(clay.pages());
+    for (a, b) in pages.flat_map(|(a, b)| a.iter().zip(b.iter())) {
+        assert!((a - b).abs() < 2e-6, "{a} {b}");
+    }
+    // Doing it over and over does not wear it out.
+    assert!(pack(&again) == pieces);
+    // A piece is missing, or cut short.
+    let less = |i: usize| get(i).filter(|_| i != 1);
+    assert!(Clay::unpack(&blade(), &strokes, pieces.len(), less).is_none());
+    let short = |i: usize| get(i).map(|piece| piece[..piece.len() / 2].to_vec());
+    assert!(Clay::unpack(&blade(), &strokes, pieces.len(), short).is_none());
+}
+
+/// How far out along y the skin is above the middle of the blade.
+fn top(clay: &Clay) -> f32 {
+    let mut body = blade();
+    body.set_clay(Some(Arc::new(clay.clone())));
+    let hit = body.raycast(Vec3::new(0.0, 5.0, 0.0), -Vec3::Y);
+    hit.map_or(0.0, |p| p.y)
+}
+
+#[test]
+fn clay_piles_up_as_high_as_one_likes() {
+    let mut clay = Clay::new(blade());
+    let (_, small, _) = clay.index();
+    let mut strokes = Vec::new();
+    for _ in 0..140 {
+        // Each on top of the ones before it.
+        let mut stroke = Scar::sculpting(Brush::Inflate, 0.12, 1.0);
+        for x in [-0.01, 0.01, 0.02] {
+            stroke.extend(clay.bind(Vec3::new(x, top(&clay), 0.0)));
+        }
+        clay.add(std::slice::from_ref(&stroke));
+        strokes.push(vec![stroke]);
+    }
+    let (low, size, _) = clay.index();
+    let far = low.y + size[1] as f32 * 8.0 * clay.voxel();
+    assert!(size[1] > small[1], "{size:?}");
+    let high = top(&clay);
+    assert!(high > 0.65 && far > high, "{high} {far}");
+
+    // It comes out of a pack the same, and can be taken back.
+    let pieces: Vec<_> = (0..clay.pieces()).map(|i| clay.pack(i)).collect();
+    let get = |i: usize| pieces.get(i).cloned();
+    let again = Clay::unpack(&blade(), &strokes, pieces.len(), get).expect("it fits");
+    assert!((top(&again) - high).abs() < 1e-4);
+    clay.follow(&blade(), &strokes[..130]);
+    let lower = top(&clay);
+    assert!(lower < high - 0.02, "{lower} {high}");
+    clay.follow(&blade(), &strokes);
+    assert!((top(&clay) - high).abs() < 1e-4);
+}

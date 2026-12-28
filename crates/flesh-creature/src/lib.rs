@@ -47,8 +47,8 @@ mod value;
 pub use body::{Body, Handle};
 pub use carving::Carving;
 pub use document::{
-    Called, Clay, Document, Draft, Fan, FanNames, FanSide, FanSkin, Graft, Grafted, LimbCopy, New,
-    Ray, Renumbered, SaveError, Shape, Shoot, Slide, Twin, alike, lone,
+    Called, Clay, Cleave, Cleft, Document, Draft, Fan, FanNames, FanSide, FanSkin, Graft, Grafted,
+    LimbCopy, New, Ray, Renumbered, SaveError, Shape, Shoot, Slide, Twin, alike, lone,
 };
 pub use graft::{Fit, Piece, arc};
 pub use layers::{Creature, Slider, SliderSetting};

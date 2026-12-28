@@ -100,6 +100,7 @@ pub struct Handles {
     pub arrows: [(Grip, Vec<[f32; 2]>); 3],
     pub ring: Option<f32>,
     pub knob: [f32; 2],
+    pub aim: Option<[f32; 2]>,
     /// The one in hand, or that a click would take hold of.
     pub hot: Option<Grip>,
 }
@@ -135,6 +136,8 @@ pub struct Desk<'a> {
     pub can_copy: bool,
     /// Whether what is selected can be repeated in a row.
     pub can_row: bool,
+    /// Whether the limb of the selected joint can be split in two from there on.
+    pub can_split: bool,
     /// Whether the next drag pulls out a row.
     pub pulls_row: bool,
     /// Whether the dials are for the last row.
@@ -142,6 +145,8 @@ pub struct Desk<'a> {
     pub limb_follows: bool,
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
+    /// Whether the joint is on a limb that could be selected as a whole.
+    pub has_whole_limb: bool,
     pub brush: f32,
     /// What can be dragged out of the body, and what the next drag pulls out.
     pub pieces: Vec<String>,
@@ -257,6 +262,8 @@ pub enum Action {
     CopyAcross,
     /// Makes one plate of the two that are selected.
     Join,
+    /// Splits the limb of the selected joint in two from there on.
+    Split,
     /// Lets the next drag repeat what is selected, or not.
     Row(bool),
     ResetView,
@@ -298,6 +305,7 @@ pub enum Action {
     Dial(usize, f32),
     /// What a solid limb is colored with.
     SolidColor([f32; 3]),
+    WholeLimb,
     Slider(String, f32),
 }
 
@@ -575,6 +583,14 @@ fn gizmo(ui: &Ui, desk: &Desk<'_>) {
                 Stroke::NONE,
             ));
         }
+    }
+    if let Some(aim) = gizmo.aim {
+        let (width, color) = paint(Grip::Aim, BONE);
+        let aim = place(aim);
+        painter.line_segment([middle, aim], Stroke::new(width + 1.0, PANEL));
+        painter.line_segment([middle, aim], Stroke::new(width - 1.0, color));
+        painter.circle_filled(aim, width + 5.5, PANEL);
+        painter.circle_filled(aim, width + 4.0, color);
     }
     let (width, color) = paint(Grip::Size, BONE);
     let knob = egui::Rect::from_center_size(place(gizmo.knob), vec2(1.0, 1.0) * (width + 9.5));
@@ -1026,7 +1042,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             copy_button(ui, desk, actions);
         }
         // Without a part there is no thickness either.
-        Tool::Select if desk.thickness.is_none() => {
+        Tool::Select if desk.thickness.is_none() && !desk.starts_limb => {
             let key = if cfg!(target_os = "macos") {
                 "Cmd"
             } else {
@@ -1059,6 +1075,8 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                         actions.push(Action::Thickness(now));
                     }
                 }
+                // A whole limb has a dial for that.
+                None if desk.starts_limb => {}
                 None => {
                     let hint = "Click a joint to set how thick it is.";
                     ui.label(RichText::new(hint).color(DIM));
@@ -1081,6 +1099,13 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 }
             }
             row_button(ui, desk, actions);
+            if desk.can_split {
+                let more = "Splits the limb in two along its length, from this joint on. A hand \
+                            shares out its fingers.";
+                if ui.button("Split in two").on_hover_text(more).clicked() {
+                    actions.push(Action::Split);
+                }
+            }
             copy_button(ui, desk, actions);
             if desk.can_keep {
                 let more = "Save this limb and all that is on it, to drag it out of any \
@@ -1099,8 +1124,15 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 }
             }
             if desk.starts_limb {
-                let hint = "Drag it and the whole limb slides over the body.";
+                let hint = "The whole limb: drag its middle to slide it, the dot to swing it, \
+                            and the ring to turn which way it faces.";
                 ui.label(RichText::new(hint).color(DIM));
+            } else if desk.has_whole_limb {
+                let more = "Move, turn and size all of it. A click on its flesh does the same.";
+                let button = ui.button("Whole limb");
+                if button.on_hover_text(more).clicked() {
+                    actions.push(Action::WholeLimb);
+                }
             }
             if desk.tool == Tool::Stretch {
                 let mut follows = desk.limb_follows;
