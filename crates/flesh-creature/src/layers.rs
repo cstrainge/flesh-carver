@@ -1,13 +1,17 @@
 use crate::value::{Sliders, Value, evaluate};
 use crate::{Notice, Source};
-use flesh_syntax::Node;
 use flesh_syntax::ast::{self, AssignOp, Assignment};
+use flesh_syntax::{Node, Unit};
 
 /// A creature with its bases and traits merged in, but nothing worked out yet.
 #[derive(Debug, Default)]
 pub struct Creature<'a> {
     sliders: Vec<Slider<'a>>,
     pub(crate) reshapers: Vec<Reshaper<'a>>,
+    /// How many times larger the real creature is.
+    pub(crate) scale: Option<Source<'a>>,
+    /// What the artist sees its size in.
+    pub(crate) unit: Option<Unit>,
     /// The body of the creature that is open for editing. The numbers that it sets itself
     /// are as its sliders have made them already.
     pub(crate) settled: Option<Node<'a>>,
@@ -121,6 +125,9 @@ impl<'a> Creature<'a> {
         for primitive in layer.primitives() {
             self.set_primitive(source.with(primitive.node()), primitive);
         }
+        for line in layer.size() {
+            self.set_size(source, line);
+        }
         for slider in layer.sliders() {
             self.set_reshaper(source, slider);
         }
@@ -132,6 +139,40 @@ impl<'a> Creature<'a> {
             self.notices
                 .push(source.with(scatter.node()).notice(message));
         }
+    }
+
+    fn set_size(&mut self, source: Source<'a>, line: Assignment<'a>) {
+        let (Some(target), Some(value)) = (line.target(), line.value()) else {
+            return;
+        };
+        let value = source.with(value);
+        match (target.expr(), line.op(), value.node.expr()) {
+            (Some(ast::Expr::Name("scale")), Some(AssignOp::Set), _) => self.scale = Some(value),
+            (Some(ast::Expr::Name("unit")), Some(AssignOp::Set), Some(ast::Expr::Str(name)))
+                if let Some(unit) = Unit::from_name(name) =>
+            {
+                self.unit = Some(unit);
+            }
+            _ => self.notices.push(source.with(line.node()).notice(
+                "a size has a `scale` and a `unit`, which is \"mm\", \"cm\", \"m\", \"in\" or \"ft\"",
+            )),
+        }
+    }
+
+    /// How many times larger the real creature is than its numbers.
+    pub fn scale(&self) -> f64 {
+        let sliders = self.slider_values(&mut Vec::new());
+        let scale = self.scale.and_then(|scale| evaluate(scale, &sliders).ok());
+        let scale = scale.and_then(|scale| scale.number());
+        // Nothing real is larger or smaller than that, and it has to stay a number.
+        scale
+            .filter(|scale| *scale > 0.0)
+            .map_or(1.0, |scale| scale.clamp(1e-6, 1e6))
+    }
+
+    /// What the artist picked to see its size in.
+    pub fn unit(&self) -> Option<Unit> {
+        self.unit
     }
 
     /// Adds a slider, or changes one that is there.

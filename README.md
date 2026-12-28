@@ -132,15 +132,13 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
   teeth hang over the lip, the tongue, and all the teeth at once. Pose moves the jaw and the eyelids
   too, and clay on the jaw comes along.
-- **Muscle** strings a muscle between any two places. With *Single*, drag from one to the
-  other. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
-  somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
-  into it. Point at a muscle to see its dots. A drag that starts on a dot moves it, whatever
-  is picked to lay down: the ends move where it holds on, and the middle one moves the bulge
-  along the muscle or steers it around things. *Bulge at* does the first of those too. A drag
-  that starts anywhere else makes a new muscle. *Swell* makes the whole flesh of a limb
-  thicker or thinner instead, and strings a muscle if you drag from a joint.
-  *Fan*, *Sheet* and *Row* lay several at once wherever you drag, on any body: a fan from its
+- **Muscle** strings muscles between any two places. Hold Ctrl (Cmd on a Mac) and drag from one
+  place to the other to make one. Without the key a drag never makes anything: it selects and
+  changes what is there. Drag its flesh out to beef it up, or along to move its bulge. Drag
+  its dots to move the ends, and the one in its middle to move the bulge or steer it around
+  things. The small dots between them make another bulge, and one that is dragged into the
+  next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
+  *Fan*, *Sheet* and *Row* make several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
   the end, into how many blocks they are cut, and which layer they are on. New ones lie on
@@ -150,7 +148,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   drag its dots, or press *Quarter turn* or *Swap ends* to make it run another way. The
   *Muscles* slider turns one into several, or several into one. The arrows, ring and square
   slide, turn and size them all, here and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
-  with Ctrl or Cmd held.
+  from beside the creature with Ctrl or Cmd held.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
   use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
@@ -282,6 +280,8 @@ Everything has a button. These are quicker:
 | Click `F`, `B`, `L`, `R`, `T` or `U` on the ball | Look from the front, back, left, right, top or under. Again for the opposite side |
 | `,` | Back to the view before |
 | `G` | Show or hide the ground |
+| `L` | Park the light where it is, to turn the creature under it. Again and it follows your view |
+| Ctrl+L or Cmd+L held, and move the mouse | Swing the light around the creature. It stays parked there |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
@@ -291,6 +291,7 @@ Everything has a button. These are quicker:
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |
+| Ctrl or Cmd and drag, with Muscle | Make a new one. Without the key a drag only changes what is there |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
@@ -361,6 +362,9 @@ To render an image without a window:
 ```sh
 cargo run --release -p flesh-carver -- --shot arm.png --yaw 200
 ```
+
+The light in an image stays in front of the creature. With `--follow-light` it goes along with
+the camera, as it does in the window.
 
 To time how fast it draws, poses and sculpts on your computer, for a creature of your own or
 for the sample arm:
@@ -465,6 +469,18 @@ my_script | flesh-carver export imp.flesh --variants - --out-dir build
 A script can write JSON instead: `[{"name": "grunt_01", "bulky": 0.3}, ...]`. Several are made
 at once, and `--jobs` sets how many. At the end it compares
 the skeletons, and says so if the variants cannot share animations.
+
+### Real size and units
+
+Type a creature's **Height** under **Size**, such as `80 m`, `12 mm` or `6 ft 2 in`, and all of
+it gets that large. You sculpt a kaiju exactly like a bug, because only its file knows the real
+size. Sizes show in millimeters, or in meters for giants, unless you pick another unit.
+
+Every export has the real size. An `.fbx` is in centimeters and says so, which Blender, Unreal,
+Unity and Godot all read. An `.obj` cannot say what it is in, so it is in meters. For a tool that
+wants another unit there is `flesh-carver export --unit mm`, and `flesh-carver set imp.flesh
+--height 80m --out kaiju.flesh` sets the size without the window. We have measured this in
+Blender only. A resin print is as long as you ask for, whatever the real size is.
 
 ### Bones and flesh apart
 

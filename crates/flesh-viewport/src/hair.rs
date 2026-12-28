@@ -158,7 +158,7 @@ impl HairLayer {
             entries: &[
                 entry(
                     0,
-                    wgpu::ShaderStages::VERTEX,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT,
                     buffer(wgpu::BufferBindingType::Uniform),
                 ),
                 entry(1, wgpu::ShaderStages::VERTEX, buffer(read)),
@@ -370,7 +370,7 @@ impl HairLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Frame, OrbitCamera, Studio, Tool, clawed_arm, snapshot};
+    use crate::{Frame, Light, OrbitCamera, Studio, Tool, clawed_arm, snapshot};
 
     /// A lock straight up and down.
     fn upright(middle: Vec3, length: f32, radius: f32) -> Lock {
@@ -413,6 +413,7 @@ mod tests {
             hot_handle: None,
             tool: Tool::Pose,
             ground: None,
+            light: Light::default(),
         };
         let eye = camera.eye();
         // Somewhere in the middle of the body, by looking all over it.

@@ -7,6 +7,8 @@ use std::{
     str::FromStr,
 };
 
+use flesh_creature::Unit;
+
 /// The value after a flag.
 pub fn value(flag: &str, args: &mut impl Iterator<Item = String>) -> Result<String, String> {
     args.next().ok_or(format!("{flag} needs a value"))
@@ -30,6 +32,23 @@ pub fn slider(flag: &str, text: &str) -> Result<(String, f64), String> {
         Ok(at) if at.is_finite() => Ok((name.to_owned(), at)),
         _ => Err(format!("{flag} {name} needs a number, not {at:?}")),
     }
+}
+
+/// How many meters a unit is.
+pub fn unit(name: &str) -> Result<f32, String> {
+    let unit = Unit::from_name(name);
+    let unit = unit.ok_or(format!("--unit is mm, cm, m, in or ft, not {name:?}"))?;
+    Ok(unit.meters() as f32)
+}
+
+/// Reads a length with its unit, in meters.
+pub fn length(flag: &str, text: &str) -> Result<f64, String> {
+    // Without one, nobody could tell a kaiju from an ant.
+    let has_unit = text.ends_with(|c: char| !c.is_ascii_digit() && c != '.');
+    let length = Unit::Meters.parse(text).filter(|_| has_unit);
+    length.ok_or(format!(
+        "{flag} needs a length such as 80m, 12mm or 6ft, not {text:?}"
+    ))
 }
 
 pub fn fat(text: &str) -> Result<f32, String> {

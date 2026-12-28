@@ -10,7 +10,7 @@ use crate::{
     Brushes, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio, Tool,
     app::Tunes,
     desk::{Action, Desk, command},
-    sliders,
+    size, sliders,
 };
 
 /// Settings that belong together, under a title.
@@ -33,6 +33,13 @@ pub enum Setting {
         more: String,
         is_on: bool,
         act: fn(bool) -> Action,
+    },
+    /// Something to type.
+    Text {
+        label: &'static str,
+        more: String,
+        value: String,
+        act: fn(String) -> Action,
     },
     Buttons(Vec<Press>),
     Colors {
@@ -93,7 +100,7 @@ impl Press {
         }
     }
 
-    fn picked(self, is_on: bool) -> Self {
+    pub fn picked(self, is_on: bool) -> Self {
         Self { is_on, ..self }
     }
 
@@ -193,6 +200,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     shaping
         .chain(of_tools.into_iter().map(titled))
         .chain(sliders::groups(desk))
+        .chain(size::group(desk))
         .chain(bones.into_iter().map(titled))
         .filter(|group| !group.settings.is_empty())
         .collect()
