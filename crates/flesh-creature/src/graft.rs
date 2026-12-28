@@ -61,6 +61,17 @@ impl Default for Fit {
     }
 }
 
+/// The shortest turn from one way to the other. Halfway around it goes over the top, so
+/// that what is symmetric stays so.
+pub fn arc(from: Vec3, to: Vec3) -> Quat {
+    if from.dot(to) > -0.9999 {
+        return Quat::from_rotation_arc(from, to);
+    }
+    let axis = if from.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    let axis = axis.reject_from_normalized(from).normalize();
+    Quat::from_axis_angle(axis, std::f32::consts::PI)
+}
+
 /// Parts that can be put on any body.
 #[derive(Debug)]
 pub struct Piece {

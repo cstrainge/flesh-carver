@@ -30,7 +30,7 @@ mod webs;
 pub use across::lone;
 pub(crate) use across::{NO_PARTS, parts_in};
 pub use cleave::{Cleave, Cleft};
-pub use grafts::{Graft, Grafted};
+pub use grafts::{Graft, Grafted, alike};
 pub use points::Renumbered;
 pub use row::{LimbCopy, New, Twin};
 pub use slide::Slide;
@@ -1527,6 +1527,7 @@ impl Document {
             let mut new = self.strap_lines(&drag, strap)?;
             for (property, usual) in [
                 ("soft", "0"),
+                ("taut", "0"),
                 ("wide", "[1, 1]"),
                 ("blocks", "1"),
                 ("layer", "1"),
@@ -1568,6 +1569,9 @@ impl Document {
         // Most have none of these.
         if strap.soft > 0.0 {
             lines.push(("soft", to_nearest(strap.soft, 1e2)));
+        }
+        if strap.taut > 0.0 {
+            lines.push(("taut", to_nearest(strap.taut, 1e2)));
         }
         if strap.wide != [1.0; 2] {
             let [start, end] = strap.wide.map(|wide| to_nearest(wide, 1e2));

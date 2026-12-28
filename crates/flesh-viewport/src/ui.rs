@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use egui::{
-    Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Id,
-    Layout, Margin, Order, Pos2, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2,
+    Align, Align2, Area, Button, Color32, Context, CornerRadius, FontId, Frame, Id, Layout, Margin,
+    Order, Pos2, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
 use flesh_creature::{Clay, MaskLabel};
 use flesh_kernel::Pupil;
@@ -19,6 +19,7 @@ use flesh_viewport::{
 use crate::{
     app::Tunes,
     ball::{self, Spin, Spindle},
+    hand::CursorIcon,
     limits::{self, Limits},
     pulls, shelf, side,
 };
@@ -40,6 +41,8 @@ pub const GAP: f32 = 12.0;
 
 /// The brush, in pixels of the window.
 pub struct Ring {
+    /// Where that is on the skin.
+    pub at: flesh_kernel::Vec3,
     pub middle: [f32; 2],
     pub radius: f32,
     /// From 0 for an empty circle to 1 for a full one.
@@ -161,6 +164,8 @@ pub struct Desk<'a> {
     pub piece: Option<String>,
     /// Whether the selected joint's limb can become another piece.
     pub can_keep: bool,
+    /// How many limbs are like the one that it is on.
+    pub alike: usize,
     pub muscles: MuscleKind,
     /// What a click makes, if not a fan.
     pub feature: Option<Feature>,
@@ -290,6 +295,10 @@ pub enum Action {
     Mirror(bool),
     /// Makes a twin of what is selected.
     CopyAcross,
+    /// Turns the selected muscles by a quarter.
+    TurnMuscles,
+    /// Swaps where the selected muscles start and where they end.
+    FlipMuscles,
     /// Makes one plate of the two that are selected.
     Join,
     /// Splits the limb of the selected joint in two from there on.
@@ -344,6 +353,8 @@ pub enum Action {
     Piece(String),
     /// Makes a piece of the selected limb.
     KeepPiece,
+    /// Copies the selected limb to those like the one that it is on.
+    GiveToAlike,
     Muscles(MuscleKind),
     Feature(Feature),
     Pupil(Pupil),
@@ -416,7 +427,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     sketch(ui, desk);
     ball::spindle(ui, desk);
     if !over_panel {
-        context.set_cursor_icon(desk.cursor);
+        context.set_cursor_icon(shape(desk.cursor));
         cross_out(ui, desk);
     }
     file_bar(&context, desk, actions);
@@ -431,6 +442,24 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     }
     if desk.asks_to_save {
         question(&context, desk, actions);
+    }
+}
+
+/// The pointer in egui's words.
+fn shape(cursor: CursorIcon) -> egui::CursorIcon {
+    match cursor {
+        CursorIcon::Default => egui::CursorIcon::Default,
+        CursorIcon::Copy => egui::CursorIcon::Copy,
+        CursorIcon::Alias => egui::CursorIcon::Alias,
+        CursorIcon::Crosshair => egui::CursorIcon::Crosshair,
+        CursorIcon::Grab => egui::CursorIcon::Grab,
+        CursorIcon::Grabbing => egui::CursorIcon::Grabbing,
+        CursorIcon::Move => egui::CursorIcon::Move,
+        CursorIcon::NotAllowed => egui::CursorIcon::NotAllowed,
+        CursorIcon::PointingHand => egui::CursorIcon::PointingHand,
+        CursorIcon::ResizeHorizontal => egui::CursorIcon::ResizeHorizontal,
+        CursorIcon::ResizeVertical => egui::CursorIcon::ResizeVertical,
+        CursorIcon::ResizeNwSe => egui::CursorIcon::ResizeNwSe,
     }
 }
 
@@ -1077,7 +1106,7 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
         if wide(ui, RichText::new("Open a file"), RAISED) {
             actions.push(Action::Browse);
         }
-        if wide(ui, RichText::new("Play with the demo arm"), RAISED) {
+        if wide(ui, RichText::new("Try the sample arm"), RAISED) {
             actions.push(Action::Demo);
         }
         if let Some(message) = desk.message {

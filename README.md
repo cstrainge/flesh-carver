@@ -29,6 +29,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   slide the limb over the body, the round dot to swing it, the ring to turn which way it
   faces, and the square to size it. *Length* and *Thickness* do only that. So any finger
   makes a thumb, and a hand has as many of them as you like. A click on a joint has only that joint.
+  Drag the skin of a fin or a palm to pull its edge further out or back in. Its sliders set how
+  far it goes, how scalloped and how thick it is. In a fan that you just made, click it twice.
   `Delete` removes what is picked. No tool makes a muscle, plate or limb from a click: that takes
   a drag. Drag a plate and it slides over
   the body, around the back or onto another limb. For exact moves it has a gizmo: the
@@ -102,6 +104,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, apart from
   sculpted clay and scars, and every creature can use it.
+  Pull a claw out of one toe, select it and click *Copy to the rest*, and every toe gets one.
+  Change it and click again, and they all follow.
   Hands, paws, hoofs, fins and wings are a kind that can be tuned. They are all
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
   the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.
@@ -121,17 +125,20 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
   teeth hang over the lip, the tongue, and all the teeth at once. Pose moves the jaw and the eyelids
   too, and clay on the jaw comes along.
-- **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on
-  the body. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
+- **Muscle** strings a muscle between any two places. With *Single*, drag from one to the
+  other. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
-  into it. The dots at the ends move the ends. Dragging a bare limb swells all of it
-  instead.
+  into it. *Swell* makes the whole flesh of a limb thicker or thinner instead, and strings
+  a muscle if you drag from a joint.
   *Fan*, *Sheet* and *Row* lay several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
   the end, into how many blocks they are cut, and which layer they are on. New ones lie on
   top of what they cross. *Soft* goes from cords with grooves around them to mere form
-  under the skin. The arrows, ring and square slide, turn and size them all, here
+  under the skin. *Tendon* makes one a cord that stands out when its joints bend toward it,
+  such as those on the back of a hand, and fades when they bend away. If one came out wrong, drag the dots to move where it holds on, or
+  press *Quarter turn* or *Swap ends* to make it run another way. The *Muscles* slider turns
+  one into several, or several into one. The arrows, ring and square slide, turn and size them all, here
   and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
   with Ctrl or Cmd held.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
@@ -315,6 +322,9 @@ for the sample arm:
 ```sh
 cargo run --release -p flesh-viewport -- creature.flesh --bench
 ```
+
+Two of its rows hang hair on the creature, to see what that costs. There is no tool for hair
+yet. `--trial-hair 100000` shows the same hair in an image.
 
 If a creature is too much for the graphics card to draw 60 times a second, the window shows
 it a little softer while something moves, and sharp again as soon as it stops.

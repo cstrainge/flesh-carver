@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use flesh_creature::pieces::{self, What};
-use flesh_creature::{Document, Fit, Graft, Piece};
+use flesh_creature::{Document, Fit, Graft, Piece, alike};
 use flesh_kernel::{Quat, Side, Vec3, mirrored};
 
 fn open(file: &str, text: &str) -> (Document, PathBuf) {
@@ -216,4 +216,74 @@ fn a_file_that_is_no_piece_says_why() {
     );
     assert!(problem("creature a { anatomy { fan a { bones = true } } }").contains("bones"));
     assert!(problem("creature a {").contains("odd.flesh"));
+}
+
+#[test]
+fn a_claw_goes_on_every_finger_and_follows_when_it_changes() {
+    let arm = "creature hand {
+  anatomy {
+    bone body {
+      points = [(0, 0, 0), (0, 1, 0)]
+      radius = 0.2
+    }
+    bone ray1_left {
+      parent = body.points[1]
+      points = [(0.1, 0, 0), (0.2, 0.2, 0), (0.3, 0.4, 0)]
+      radius = 0.04
+    }
+    bone ray2_left {
+      parent = body.points[1]
+      points = [(0.1, 0, 0), (0.3, 0, 0), (0.5, 0, 0)]
+      radius = 0.02
+    }
+    bone ray1_right {
+      parent = body.points[1]
+      points = [(-0.1, 0, 0), (-0.2, 0.2, 0), (-0.3, 0.4, 0)]
+      radius = 0.04
+    }
+    bone ray2_right {
+      parent = body.points[1]
+      points = [(-0.1, 0, 0), (-0.3, 0, 0), (-0.5, 0, 0)]
+      radius = 0.02
+    }
+    bone claw1_left {
+      parent = ray1_left.points[2]
+      points = [(0, 0, 0), (0.05, 0.1, 0)]
+      radius = 0.03
+      solid = 1
+    }
+    bone claw1_right {
+      parent = ray1_right.points[2]
+      points = [(0, 0, 0), (-0.05, 0.1, 0)]
+      radius = 0.03
+      solid = 1
+    }
+  }
+}
+";
+    let (mut document, _) = open("fingers.flesh", arm);
+    let body = document.build().armature.unwrap();
+    assert_eq!(alike(&body, "ray1_left").len(), 3);
+    assert!(alike(&body, "claw1_left").is_empty());
+
+    for size in [0.11f32, 0.2] {
+        assert_eq!(document.give_to_alike("claw1_left.1", true), Some(3));
+        document.release();
+        let built = document.build();
+        assert!(built.notices.is_empty(), "{:?}", built.notices);
+        let claws = built.points.iter().filter(|p| p.joint.starts_with("claw"));
+        assert_eq!(claws.count(), 8);
+        // Straight on from its finger, and half as big because that one is half as thick.
+        let tip = at(&document, "claw2_left.1");
+        let off = tip - Vec3::new(0.5, 1.0, 0.0);
+        assert!(off.x > 0.0 && off.length() < 0.5 * size + 0.01, "{off}");
+        assert!(at(&document, "claw2_right.1").distance(mirrored(tip)) < 1e-3);
+        // Longer for the second time.
+        let long = at(&document, "claw1_left.1") + Vec3::new(0.04, 0.08, 0.0);
+        assert!(document.drag("claw1_left.1", long, false));
+        document.release();
+    }
+    // With the mirror off nothing is a pair.
+    document.undo();
+    assert_eq!(document.give_to_alike("claw1_left.1", false), Some(3));
 }
