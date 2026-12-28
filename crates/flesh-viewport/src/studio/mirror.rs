@@ -409,7 +409,7 @@ pub(super) fn stretch_twin(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::studio::fan::Halves;
     use crate::{OrbitCamera, Tool};
@@ -419,7 +419,7 @@ mod tests {
     const REACH: f32 = 0.014;
 
     /// A new ball of clay with the mirror on, seen straight from the front.
-    fn ball(name: &str) -> (Studio, OrbitCamera, PathBuf) {
+    pub(in crate::studio) fn ball(name: &str) -> (Studio, OrbitCamera, PathBuf) {
         let folder = std::env::temp_dir().join(format!("flesh-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("beast.flesh");
@@ -434,11 +434,11 @@ mod tests {
         (studio, camera, path)
     }
 
-    fn clean_up(path: PathBuf) {
+    pub(in crate::studio) fn clean_up(path: PathBuf) {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
-    fn at(studio: &Studio, joint: &str) -> Vec3 {
+    pub(in crate::studio) fn at(studio: &Studio, joint: &str) -> Vec3 {
         let handle = studio.handle_named(joint);
         studio.handles()[handle.unwrap_or_else(|| panic!("no {joint}"))].position
     }
@@ -461,7 +461,7 @@ mod tests {
     }
 
     /// Pulls an arm with an elbow out of the left side of the ball.
-    fn grow_arm(studio: &mut Studio, camera: &OrbitCamera) {
+    pub(in crate::studio) fn grow_arm(studio: &mut Studio, camera: &OrbitCamera) {
         let from = camera.locate(Vec3::X * 0.1);
         assert!(studio.grab_flesh(camera, camera.ray(from[0], from[1])));
         pull(studio, camera, from, [0.12, 0.05]);
@@ -471,7 +471,7 @@ mod tests {
         studio.drop_joint();
     }
 
-    fn assert_even(studio: &Studio) {
+    pub(in crate::studio) fn assert_even(studio: &Studio) {
         for handle in studio.handles() {
             let name = studio.armature.name(handle.joint);
             let twin = studio.armature.twin(name);
@@ -1104,7 +1104,12 @@ mod tests {
         clean_up(path);
     }
 
-    fn pull_fan(studio: &mut Studio, camera: &OrbitCamera, from: [f32; 2], by: [f32; 2]) {
+    pub(in crate::studio) fn pull_fan(
+        studio: &mut Studio,
+        camera: &OrbitCamera,
+        from: [f32; 2],
+        by: [f32; 2],
+    ) {
         assert!(studio.fan_press(camera, from), "nothing at {from:?}");
         for i in 1..=5 {
             let t = i as f32 / 5.0;
@@ -1145,7 +1150,7 @@ mod tests {
     }
 
     #[test]
-    fn hands_come_in_pairs_with_thumbs_and_can_be_tuned() {
+    fn hands_come_in_pairs_and_can_be_tuned() {
         let (mut studio, camera, path) = ball("hands");
         grow_arm(&mut studio, &camera);
         let bare = studio.document.as_ref().unwrap().text();
@@ -1155,14 +1160,9 @@ mod tests {
         assert_eq!(studio.fans.last().unwrap().names.rays.len(), 5);
         let hand = studio.document.as_ref().unwrap().text();
 
-        // One more finger, on both sides, and the thumb stays one.
-        let thumb = |studio: &Studio| {
-            let nudges = &studio.fans.last().unwrap().plan.nudges;
-            nudges.iter().position(|nudge| nudge.stretch < 1.0)
-        };
-        let is_last = thumb(&studio) == Some(4);
+        // None of them is a thumb by itself. One more finger, on both sides.
+        assert!(studio.fans.last().unwrap().plan.nudges.is_empty());
         turn_dial(&mut studio, 0, 6.0);
-        assert_eq!(thumb(&studio), Some(if is_last { 5 } else { 0 }));
         assert_even(&studio);
         assert_eq!(studio.armature.webs().len(), 10);
         turn_dial(&mut studio, 2, 0.0);

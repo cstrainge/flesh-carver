@@ -1047,6 +1047,41 @@ impl Field {
         Some((name, from + (to - from) * nearest.posed.coords(p).t))
     }
 
+    /// The lowest and the highest corner of a box that contains the whole surface. Often a
+    /// much tighter fit than the [sphere](Self::bounding_sphere).
+    pub fn bounding_box(&self) -> (Vec3, Vec3) {
+        let coat = self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
+        // What many blends in one place add up to.
+        let softest = self.parts.iter().map(|part| part.softness);
+        let swell = softest.fold(0.0, f32::max) + self.fold_height();
+        let parts = self.parts.iter().map(|part| {
+            let (center, radius) = part.posed.bounding_sphere();
+            (center, radius + swell + part.max_relief())
+        });
+        let webs = self.webs.iter().map(|web| {
+            let radius = web.panel.radius + 0.25 * web.softness;
+            (web.panel.center, radius + swell)
+        });
+        let heads = self.heads.iter().map(|head| {
+            let (middle, radius) = head.bounding_sphere();
+            let blend = 0.25 * head.softness * head.posed.length;
+            (middle, radius + blend + swell)
+        });
+        let plates = self.plates.iter().zip(&self.shells).map(|(plate, shell)| {
+            let clay = shell.as_ref().map_or(0.0, |clay| clay.high());
+            (plate.center, plate.reach() + clay)
+        });
+        let eyes = self.eyes.iter().map(|eye| eye.sphere());
+        let more = coat + max_relief(self.joint_detail.as_ref());
+        let spheres = parts.chain(webs).chain(heads).chain(plates).chain(eyes);
+        let (low, high) = spheres.fold(
+            (Vec3::INFINITY, Vec3::NEG_INFINITY),
+            |(low, high), (c, r)| (low.min(c - r - more), high.max(c + r + more)),
+        );
+        let (center, radius) = self.bounding_sphere();
+        (low.max(center - radius), high.min(center + radius))
+    }
+
     /// Center and radius of a sphere that contains the whole surface.
     pub fn bounding_sphere(&self) -> (Vec3, f32) {
         (self.center, self.radius)
