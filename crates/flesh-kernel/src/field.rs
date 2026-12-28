@@ -4,11 +4,11 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 use crate::{
-    Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate,
-    PosedTug, Shaped, Stiff, TaperedCapsule, WebPanel,
+    Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, Mouth, Pelt, PosedEye, PosedHead,
+    PosedPelt, PosedPlate, PosedTug, Shaped, Stiff, TaperedCapsule, WebPanel, Worn,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL, melt, seam},
     eye,
@@ -285,6 +285,7 @@ pub struct Field {
     shells: Vec<Option<Arc<Clay>>>,
     /// Whether to show that as it was before the stroke in hand.
     is_looking_back: bool,
+    hide: Option<PosedPelt>,
     joint_detail: Option<Arc<dyn Detail>>,
     shortcuts: Option<Arc<Shortcuts>>,
     flesh_slope: f32,
@@ -330,6 +331,7 @@ impl Field {
             drift: None,
             shells: Vec::new(),
             is_looking_back: false,
+            hide: None,
             joint_detail: None,
             shortcuts: None,
             flesh_slope: 1.0,
@@ -426,14 +428,39 @@ impl Field {
         let mut open = self.clone();
         let mouths = open.heads.iter_mut().filter_map(|head| head.mouth.as_mut());
         mouths.for_each(|mouth| mouth.open = mouth.open.max(least));
+        if let Some(hide) = &self.hide {
+            open.hide = Some(hide.moved(|p| open.opened(self.closed(p))));
+        }
         open.measure();
         open
+    }
+
+    /// The same with every jaw as far open as it is at rest, wherever the bones are.
+    pub(crate) fn with_jaws_at_rest(&self) -> Self {
+        let mut still = self.clone();
+        for head in &mut still.heads {
+            if let Some(mouth) = &mut head.mouth {
+                mouth.open = head.rest_open;
+            }
+        }
+        still.measure();
+        still
     }
 
     /// Where a point of the skin goes when the mouths [opened](Self::with_mouths_open) for
     /// it are at rest again.
     pub fn closed(&self, p: Vec3) -> Vec3 {
         self.heads.iter().fold(p, |p, head| head.relaxed(p))
+    }
+
+    /// The other way: where a point of the skin goes that is given with the jaws as they are
+    /// at rest, and how it turns.
+    pub(crate) fn opened(&self, p: Vec3) -> (Vec3, Quat) {
+        let start = (p, Quat::IDENTITY);
+        self.heads.iter().fold(start, |(p, turn), head| {
+            let (to, by) = head.opened(p);
+            (to, by * turn)
+        })
     }
 
     /// The head whose skin is at a point of the surface, and not a neck or a horn.
@@ -631,10 +658,14 @@ impl Field {
         let plates = plates.filter(|(plate, _)| is_kept(&plate.name));
         (field.plates, field.shells) = plates.map(|(p, shell)| (p.clone(), shell.clone())).unzip();
         field.drift = self.drift.clone();
+        field.tugs = self.tugs.clone();
+        field.stiff = self.stiff.clone();
         field.joint_detail = self.joint_detail.clone();
         field.is_looking_back = self.is_looking_back;
         field.set_clay(self.coat.as_ref().map(|coat| coat.clay().clone()));
         field.look_back(self.is_looking_back);
+        // Scales go by places. Those of the rest have no skin left to show on.
+        field.wear(self.hide.clone());
         Some(field)
     }
 
@@ -737,6 +768,59 @@ impl Field {
         }
     }
 
+    /// Puts scales and the like on the skin, or takes them off. They go where the bones and
+    /// the clay are now, so they have to be put on again when those change.
+    pub fn set_hide(&mut self, pelt: Option<&Pelt>) {
+        self.hide = pelt.map(|pelt| pelt.posed(self));
+        self.measure();
+    }
+
+    /// Puts on what another body of the same shape and in the same pose wears.
+    pub fn wear(&mut self, hide: Option<PosedPelt>) {
+        self.hide = hide;
+        self.measure();
+    }
+
+    pub fn hide(&self) -> Option<&PosedPelt> {
+        self.hide.as_ref()
+    }
+
+    /// What the skin at a point of the surface wears. There is nothing inside of mouths.
+    pub fn worn(&self, p: Vec3) -> Option<Worn> {
+        self.worn_from(self.pulled(self.undrifted(p)).at)
+    }
+
+    /// The same where `p` is the place before the skin moved.
+    fn worn_from(&self, p: Vec3) -> Option<Worn> {
+        let hide = self.hide.as_ref()?;
+        let inside = |head: &PosedHead| {
+            let away = head.from_mouth(p) * head.posed.length;
+            let t = (away / head.lip()).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let share = self.heads.iter().map(inside).fold(1.0, f32::min);
+        let mut worn = hide.at(p);
+        worn.height *= share;
+        Some(worn)
+    }
+
+    /// How dark it is at a point in an empty opening, from 0 outside to 1 far down.
+    pub fn in_hollow(&self, p: Vec3) -> f32 {
+        let q = self.undrifted(p);
+        let p = p + (self.pulled(q).at - q);
+        self.eyes.iter().map(|eye| eye.dark(p)).fold(0.0, f32::max)
+    }
+
+    /// The color of the tooth nearest to `p`, as light.
+    pub fn ivory_at(&self, p: Vec3) -> Vec3 {
+        let nearest = self
+            .heads
+            .iter()
+            .min_by(|a, b| a.bite(p).total_cmp(&b.bite(p)));
+        let mouth = nearest.and_then(|head| head.mouth);
+        mouth.map_or(Mouth::IVORY, |mouth| mouth.ivory)
+    }
+
     /// Says which clay keeps its shape when the creature moves. It goes for clay that is put
     /// on after this.
     pub fn set_stiff(&mut self, stiff: Option<Arc<Stiff>>) {
@@ -753,7 +837,7 @@ impl Field {
 
     /// Whether the skin of this body, as it is now, is the same as that of `mold`, which is
     /// at rest.
-    pub(crate) fn is_still(&self, mold: &Self) -> bool {
+    pub fn is_still(&self, mold: &Self) -> bool {
         let same = |(a, b): (&Part, &Part)| {
             a.name == b.name && a.softness == b.softness && a.posed.is_like(&b.posed)
         };
@@ -854,6 +938,7 @@ impl Field {
             + self.furthest_tug()
             + max_relief(joint_detail)
             + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high())
+            + self.hide.as_ref().map_or(0.0, PosedPelt::high)
             + self.drift.as_ref().map_or(0.0, |drift| drift.most());
         self.flesh_slope = steepest;
         let heads = self.heads.iter().map(PosedHead::slope).fold(1.0, f32::max);
@@ -870,13 +955,18 @@ impl Field {
             true => coat.clay().slope(),
             false => coat.stretch() * coat.clay().slope(),
         });
+        let hide = self.hide.as_ref().map_or(0.0, |hide| {
+            let lips = self.heads.iter().filter(|head| head.mouth.is_some());
+            let lips = lips.map(|head| 1.5 * hide.high() / head.lip());
+            hide.slope() + lips.fold(0.0, f32::max)
+        });
         self.steepness = Steepness {
             parts: slopes,
             heads,
             folds: self.most_from_folds(Fold::slope),
             strain: self.strain(),
             plates: plates.fold(0.0, f32::max),
-            cover: clay + joint_detail.map_or(0.0, |detail| detail.slope()),
+            cover: clay + hide + joint_detail.map_or(0.0, |detail| detail.slope()),
             drift: self.drift.as_ref().map_or(0.0, |drift| drift.slope()),
         };
         self.slope_bound = self.steepness.with(steepest);
@@ -1005,18 +1095,34 @@ impl Field {
         nearest - self.squeezed(p)
     }
 
-    /// Distance to the skin with the clay on it. At `p` is the skin that was at `q` before it
-    /// moved. It slides over what does not move.
+    /// Distance to the skin with the clay on it, and what it wears. At `p` is the skin that
+    /// was at `q` before it moved. It slides over what does not move.
     fn skin(&self, p: Vec3, q: Vec3) -> f32 {
         let pulled = self.pulled(q);
-        self.coated(pulled.at, self.skin_under_clay(p, q, pulled))
+        let bare = self.skin_under_clay(p, q, pulled);
+        let coated = self.coated(pulled.at, bare);
+        let skin = self.reopened(p + (pulled.at - q), bare, coated);
+        let Some(hide) = &self.hide else {
+            return skin;
+        };
+        // Further out it does not matter which piece is near.
+        if skin > 2.0 * hide.high() {
+            return skin - hide.high();
+        }
+        skin - self.worn_from(pulled.at).map_or(0.0, |worn| worn.height)
     }
 
-    fn coated(&self, p: Vec3, skin: f32) -> f32 {
+    pub(crate) fn coated(&self, p: Vec3, skin: f32) -> f32 {
         match &self.coat {
             Some(coat) => skin - coat.height(p, skin),
             None => skin,
         }
+    }
+
+    /// Cuts empty openings again that clay has filled. `bare` is the skin under it.
+    fn reopened(&self, p: Vec3, bare: f32, coated: f32) -> f32 {
+        let holes = self.eyes.iter().filter(|eye| !eye.has_ball);
+        holes.fold(coated, |skin, eye| eye.reopened(p, skin, bare - coated))
     }
 
     /// Distance to the skin without clay, draped over the plates or torn open around them.
@@ -1514,8 +1620,10 @@ impl Field {
             (plate.center, plate.reach() + clay)
         });
         let eyes = self.eyes.iter().map(|eye| eye.sphere());
+        let worn = self.hide.as_ref().map_or(0.0, |hide| hide.high());
         let drift = self.drift.as_ref().map_or(0.0, |drift| drift.most());
-        let more = coat + drift + max_relief(self.joint_detail.as_ref()) + self.furthest_tug();
+        let more =
+            coat + worn + drift + max_relief(self.joint_detail.as_ref()) + self.furthest_tug();
         let spheres = parts.chain(webs).chain(heads).chain(plates).chain(eyes);
         let (low, high) = spheres.fold(
             (Vec3::INFINITY, Vec3::NEG_INFINITY),

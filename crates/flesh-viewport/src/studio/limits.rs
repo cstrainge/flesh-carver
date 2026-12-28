@@ -41,6 +41,8 @@ const BENT_BY_HAND: f32 = 3.0 / 180.0 * PI;
 /// How close to its limit a joint counts as being there. More than the half degree that a
 /// limit is rounded by.
 const AT_STOP: f32 = 1.0 / 180.0 * PI;
+/// How far a handle would turn a limb in the hint of what it does.
+const GHOST: f32 = 35.0 / 180.0 * PI;
 /// How far beyond a handle the lock is that shows that it goes no further.
 const BEYOND: f32 = 14.0 / 180.0 * PI;
 /// How close a direction has to be to straight or diagonal to stick to it.
@@ -916,6 +918,53 @@ impl Studio {
     /// The limit that a joint is at while one of its handles is dragged.
     fn stop_in_hand(&self, handle: usize) -> Option<Stop> {
         self.stop(handle).filter(|stop| stop.is_limit)
+    }
+
+    /// The bones beyond a joint, on the image, where a handle would bring them: some way to
+    /// one side and to the other, as far as there is room.
+    pub fn ghosts(
+        &self,
+        handle: usize,
+        camera: &OrbitCamera,
+        grip: TurnGrip,
+    ) -> Vec<[[f32; 2]; 2]> {
+        if !grip.poses() {
+            return Vec::new();
+        }
+        let pivot = self.pivot(handle, camera);
+        let joint = pivot.joint;
+        let now = self.armature.settled(&self.pose).rotation(joint);
+        let ways = self.room_to_turn(&pivot, grip, now);
+        let ways = ways.map(|room| room.clamp(-GHOST, GHOST));
+        let ways = ways.into_iter().filter(|by| by.abs() > STUCK);
+        let ghosts = ways.flat_map(|by| {
+            let mut pose = self.pose.clone();
+            pose.bend(joint, self.turned_by(&pivot, grip, now, by));
+            let at = self.armature.joints(&pose);
+            let place = |joint: JointId| {
+                let found = at.iter().find(|(other, _)| *other == joint);
+                found.map(|(_, at)| camera.locate(*at))
+            };
+            let before = |joint: JointId| {
+                let mut before = self.armature.parent_of(joint)?;
+                while self.armature.is_belly(before) {
+                    before = self.armature.parent_of(before)?;
+                }
+                Some(before)
+            };
+            let is_beyond = |mut at: JointId| loop {
+                match self.armature.parent_of(at) {
+                    Some(parent) if parent == joint => return true,
+                    Some(parent) => at = parent,
+                    None => return false,
+                }
+            };
+            let bones = at.iter().map(|(end, _)| *end);
+            let bones = bones.filter(|end| !self.armature.is_belly(*end) && is_beyond(*end));
+            let bones = bones.filter_map(|end| Some([place(before(end)?)?, place(end)?]));
+            bones.collect::<Vec<_>>()
+        });
+        ghosts.collect()
     }
 
     /// How much further a limb can twist about itself, each way. `None` if it cannot.
@@ -1856,6 +1905,59 @@ mod tests {
         assert_eq!(rooms(&studio, elbow)[..2], [0.0, 175.0]);
         studio.undo();
         assert_eq!(rooms(&studio, elbow)[..2], [0.0, forward]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_handle_hints_at_where_the_limb_would_go() {
+        let (mut studio, mut camera, folder) = beast("ghosts");
+        (camera.yaw, camera.pitch) = (0.6, 0.3);
+        let shoulder = handle(&studio, "arm_left.1");
+        let ways = [TurnGrip::Nod, TurnGrip::Sway];
+        // Two bones beyond it, to both sides.
+        for way in ways {
+            assert_eq!(studio.ghosts(shoulder, &camera, way).len(), 4, "{way:?}");
+        }
+        let joint = camera.locate(place(&studio, "arm_left.1"));
+        let ghosts = studio.ghosts(shoulder, &camera, TurnGrip::Nod);
+        for start in [ghosts[0][0], ghosts[2][0]] {
+            assert!(length(minus(start, joint)) < 1e-4);
+        }
+        let ends = [ghosts[1][1], ghosts[3][1]];
+        assert!(length(minus(ends[0], ends[1])) > 0.05);
+        // None where a limit is in the way, and none for the limits themselves.
+        studio.set_turning_kind(shoulder, Kind::Hinge);
+        assert_eq!(studio.ghosts(shoulder, &camera, TurnGrip::Nod).len(), 2);
+        assert!(studio.ghosts(shoulder, &camera, TurnGrip::Sway).is_empty());
+        assert!(
+            studio
+                .ghosts(shoulder, &camera, TurnGrip::Closed)
+                .is_empty()
+        );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_is_held_swings_from_where_it_starts() {
+        let (mut studio, mut camera, folder) = beast("swings");
+        (camera.yaw, camera.pitch) = (0.6, 0.3);
+        let [_, _, facing] = camera.axes();
+        let eye = camera.eye();
+        let ray = |at: Vec3| (at - eye).normalize();
+        let before = ["arm_left.1", "arm_left.2", "arm_left.3"].map(|name| place(&studio, name));
+        let hand = before[1].lerp(before[2], 0.6);
+        let way = facing.cross(before[2] - before[1]).normalize() * 0.05;
+        assert!(studio.grab_to_swing(&camera, ray(hand)));
+        studio.pull(eye, ray(hand + way), Follow::Limb);
+        studio.drop_joint();
+        // The arm before it stays, and the flesh is still under the pointer.
+        let after = ["arm_left.1", "arm_left.2", "arm_left.3"].map(|name| place(&studio, name));
+        assert!(after[0].distance(before[0]) < 1e-4 && after[1].distance(before[1]) < 1e-4);
+        let off = after[1].lerp(after[2], 0.6) - hand - way;
+        let off = off.reject_from(facing).length();
+        assert!(off < 0.4 * way.length(), "{off}");
+        // Right on a joint, the whole limb comes along.
+        assert!(!studio.grab_to_swing(&camera, ray(after[1])));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

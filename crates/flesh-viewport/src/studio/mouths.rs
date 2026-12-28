@@ -256,15 +256,21 @@ impl Studio {
         ]
     }
 
-    /// The color inside of the mouth that was in hand last.
-    pub fn mouth_color(&self) -> Option<Vec3> {
-        Some(self.tuned_mouth()?.1.color)
+    /// The colors inside of the mouth that was in hand last, and of its teeth.
+    pub fn mouth_colors(&self) -> Option<[Vec3; 2]> {
+        let (_, mouth) = self.tuned_mouth()?;
+        Some([mouth.color, mouth.ivory])
     }
 
     /// Finish with [`jaw_release`](Self::jaw_release).
-    pub fn set_mouth_color(&mut self, color: Vec3) {
+    pub fn set_mouth_colors(&mut self, [color, ivory]: [Vec3; 2]) {
         if let Some((head, mouth)) = self.tuned_mouth() {
-            self.set_mouth(&head, Mouth { color, ..mouth });
+            let mouth = Mouth {
+                color,
+                ivory,
+                ..mouth
+            };
+            self.set_mouth(&head, mouth);
         }
     }
 
@@ -400,9 +406,10 @@ mod tests {
 
         // So does the color, and it comes back from the file.
         let plain = text(&studio);
-        studio.set_mouth_color(Vec3::new(0.0, 1.0, 0.0));
+        studio.set_mouth_colors([Vec3::Y, Vec3::X]);
         studio.jaw_release();
         assert_eq!(text(&studio).matches("mouth_color  = #00ff00").count(), 2);
+        assert_eq!(text(&studio).matches("teeth_color  = #ff0000").count(), 2);
         studio.undo();
         assert_eq!(text(&studio), plain);
 

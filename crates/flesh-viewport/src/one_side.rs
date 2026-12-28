@@ -51,8 +51,9 @@ impl Limb<'_> {
         (bone, at - bone as f32)
     }
 
-    /// The skin of a limb that has none of its own, in the shape that it has.
-    fn level(&self) -> Option<Arc<Contour>> {
+    /// The skin of a limb that has none of its own, in the shape that it has. `level` is
+    /// how thick its bones would be with one that is the same all over.
+    fn level(&self, level: &[TaperedCapsule]) -> Option<Arc<Contour>> {
         let steps = self.bones.iter().map(|part| {
             let [a, b] = part.rest.radii();
             part.rest.length() / (STEP * a.min(b)).max(1e-4)
@@ -62,11 +63,8 @@ impl Limb<'_> {
         let rows = steps * self.bones.len() + 1;
         let numbers = (0..rows).flat_map(|row| {
             let (bone, t) = self.row(row, rows);
-            // With a skin, the thickness levels off at the joints.
-            let [a, b] = self.bones[bone].rest.radii();
             let is = self.bones[bone].rest.radius(t);
-            let levels = a + (b - a) * t * t * (3.0 - 2.0 * t);
-            [is / levels.max(1e-6); SPOKES]
+            [is / level[bone].radius(t).max(1e-6); SPOKES]
         });
         Contour::new(numbers.collect(), SPOKES)
     }
@@ -124,7 +122,10 @@ impl Studio {
         if !self.can_have_skin(&limb.name) {
             return None;
         }
-        let contour = limb.contour.clone().or_else(|| limb.level())?;
+        let contour = limb
+            .contour
+            .clone()
+            .or_else(|| limb.level(&self.leveled(&limb)?))?;
         let (bone, at) = closest(&limb)?;
         let around = at.direction.x.atan2(at.direction.z);
         let rest = &limb.bones[bone].rest;
@@ -187,6 +188,21 @@ impl Studio {
             gap: at.height.max(0.0),
             limits: [-FURTHEST[0] * away, FURTHEST[1] * reach],
         })
+    }
+
+    /// The bones of a limb at rest as they are once it has a skin. That is when their
+    /// thickness goes on smoothly from one to the next.
+    fn leveled(&self, limb: &Limb<'_>) -> Option<Vec<TaperedCapsule>> {
+        let mut armature = self.armature.clone();
+        for bone in &limb.bones {
+            let joint = armature.find(&bone.name)?;
+            armature.set_aspect(joint, armature.aspect(joint));
+        }
+        let field = armature.compile().ok()?;
+        let bones = limb.bones.iter();
+        bones
+            .map(|bone| Some(field.part(&bone.name)?.rest.clone()))
+            .collect()
     }
 
     fn can_have_skin(&self, limb: &str) -> bool {
