@@ -1,7 +1,7 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
 use flesh_viewport::{
-    Frame, Gpu, Ground, Lock, Tool, app, bench, export,
+    Frame, Gpu, Ground, Lock, Studio, Tool, app, bench, export, many_knees,
     shelf::{self, Creature},
     snapshot,
 };
@@ -35,6 +35,8 @@ exist yet starts out as a bare torso.
   --export FILE    Write a mesh instead: .fbx with bones for Blender and game engines,
                    or .obj with the quads alone
   --layers         With --export: bones and flesh in a file each
+  --knees N        Take something that crawls on N legs instead of a creature of yours.
+                   It is for timing. Only for an image
   --size WxH       Image size (default 1600x1000)
   --yaw DEGREES    Camera angle around the creature
   --pitch DEGREES  Camera angle above it
@@ -56,6 +58,7 @@ struct Options {
     export: Option<PathBuf>,
     in_layers: bool,
     bench: bool,
+    knees: Option<usize>,
     size: Option<[u32; 2]>,
     view: View,
     bend: f32,
@@ -84,6 +87,7 @@ impl Options {
             export: None,
             in_layers: false,
             bench: false,
+            knees: None,
             size: None,
             view: View::default(),
             bend: 0.0,
@@ -105,6 +109,12 @@ impl Options {
                 "--export" => options.export = Some(value()?.into()),
                 "--layers" => options.in_layers = true,
                 "--bench" => options.bench = true,
+                "--knees" => {
+                    let text = value()?;
+                    let knees = text.parse().ok().filter(|n| (1..=500).contains(n));
+                    let knees = knees.ok_or(format!("--knees goes from 1 to 500, not {text:?}"))?;
+                    options.knees = Some(knees);
+                }
                 "--size" => {
                     let text = value()?;
                     let size = text
@@ -181,6 +191,18 @@ fn main() -> ExitCode {
 
 /// Builds the creature the options name, and prints what had to be left out.
 fn load(options: &Options) -> Result<Creature, Box<dyn Error>> {
+    if let Some(knees) = options.knees {
+        if options.creature.is_some() || !options.bench && options.shot.is_none() {
+            return Err("--knees needs --bench or --shot, and no creature".into());
+        }
+        return Ok(Creature {
+            studio: Studio::new(many_knees(knees)),
+            path: None,
+            is_new: true,
+            notices: Vec::new(),
+            is_sample: true,
+        });
+    }
     let Some(path) = &options.creature else {
         if !options.sliders.is_empty() {
             return Err("--set needs a creature file".into());
@@ -220,6 +242,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
                     ..Default::default()
                 },
             )?
+            .told
         );
         return Ok(());
     }

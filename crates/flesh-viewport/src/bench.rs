@@ -41,6 +41,10 @@ pub struct Row {
     /// Work on the graphics card.
     pub drawing: Times,
     pub whole: Times,
+    /// From a move of the hand until there is an image that shows it. The one before has to
+    /// be finished first, and on average half of that is still to do. The screen adds a
+    /// little.
+    pub behind: Times,
 }
 
 pub struct Report {
@@ -55,20 +59,21 @@ impl fmt::Display for Report {
         writeln!(f, "{}, {width}x{height} pixels", self.card)?;
         writeln!(
             f,
-            "{:<16}{:>10}{:>10}{:>10}{:>10}{:>8}",
-            "milliseconds", "thinking", "drawing", "both", "worst 5%", "fps"
+            "{:<16}{:>10}{:>10}{:>10}{:>10}{:>8}{:>10}",
+            "milliseconds", "thinking", "drawing", "both", "worst 5%", "fps", "lag"
         )?;
         for row in &self.rows {
             let ms = |time: Duration| 1000.0 * time.as_secs_f32();
             let both = ms(row.whole.within(0.5));
             writeln!(
                 f,
-                "{:<16}{:>10.1}{:>10.1}{both:>10.1}{:>10.1}{:>8.0}",
+                "{:<16}{:>10.1}{:>10.1}{both:>10.1}{:>10.1}{:>8.0}{:>10.1}",
                 row.what,
                 ms(row.thinking.within(0.5)),
                 ms(row.drawing.within(0.5)),
                 ms(row.whole.within(0.95)),
                 1000.0 / both.max(1e-3),
+                ms(row.behind.within(0.5)),
             )?;
         }
         Ok(())
@@ -118,16 +123,25 @@ pub fn bench(
     }
     stage.renderer.set_hair(gpu, studio, &[], 0);
 
-    // The joint that is furthest out swings the most.
+    // The joint that is furthest out moves little else, and the one in the middle moves the
+    // most.
     let middle = camera.target;
     let away = |i: &usize| studio.handles()[*i].position.distance(middle);
-    let furthest = (0..studio.handles().len()).max_by(|a, b| away(a).total_cmp(&away(b)));
-    if let Some(handle) = furthest {
-        let position = studio.handles()[handle].position;
+    let mut handles: Vec<usize> = (0..studio.handles().len()).collect();
+    handles.sort_by(|a, b| away(a).total_cmp(&away(b)));
+    let ends = [
+        ("posing a tip", handles.last()),
+        ("posing a lot", handles.first()),
+    ];
+    for (what, handle) in ends {
+        let Some(handle) = handle else {
+            continue;
+        };
+        let position = studio.handles()[*handle].position;
         let eye = camera.eye();
-        let reach = 0.3 * position.distance(middle);
-        studio.grab(handle, &camera, (position - eye).normalize(), Tool::Pose);
-        let row = stage.time("posing", studio, |studio, i| {
+        let reach = 0.3 * position.distance(middle).max(0.2 * camera.distance);
+        studio.grab(*handle, &camera, (position - eye).normalize(), Tool::Pose);
+        let row = stage.time(what, studio, |studio, i| {
             let angle = i as f32 * 0.1;
             let [right, up, _] = camera.axes();
             let to = position + (right * angle.sin() + up * (1.0 - angle.cos())) * reach;
@@ -221,7 +235,7 @@ impl<'a> Stage<'a> {
         studio: &mut Studio,
         mut step: impl FnMut(&mut Studio, usize) -> Frame,
     ) -> Result<Row, Box<dyn Error>> {
-        let changes = matches!(what, "posing" | "sculpting");
+        let changes = what.starts_with("posing") || what == "sculpting";
         let [mut thinking, mut drawing, mut whole] = [const { Vec::new() }; 3];
         let started = Instant::now();
         for i in 0..FRAMES {
@@ -243,8 +257,11 @@ impl<'a> Stage<'a> {
                 }
             }
         }
+        let behind = whole.windows(2).map(|two| two[0] / 2 + two[1]);
+        let behind = behind.collect();
         Ok(Row {
             what,
+            behind: Times::new(behind),
             thinking: Times::new(thinking),
             drawing: Times::new(drawing),
             whole: Times::new(whole),
