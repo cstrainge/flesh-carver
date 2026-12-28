@@ -10,6 +10,7 @@ use wgpu::util::DeviceExt;
 use crate::{
     Change, ClayBuffer, Ground, Light, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
     change::Shape,
+    drift::{self, drift_texture},
     hair::{self, HairLayer},
     strips::Strips,
 };
@@ -848,7 +849,14 @@ impl Renderer {
     }
 
     fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
-        self.hair.set(gpu, studio.locks_of_hair());
+        let locks = studio.locks_of_hair();
+        match studio.flesh().drift() {
+            Some(drift) => {
+                let carried = locks.iter().map(|lock| lock.carried(drift));
+                self.hair.set(gpu, &carried.collect::<Vec<_>>());
+            }
+            None => self.hair.set(gpu, locks),
+        }
         if let Some(coming) = self.coming.take_if(|coming| coming.is_finished()) {
             self.hairy = coming.join().ok();
         }
@@ -912,8 +920,9 @@ impl Renderer {
 
     fn measure(&mut self, studio: &Studio) {
         let (flesh, scars) = (studio.flesh(), studio.scars());
-        self.flesh_slope = flesh.flesh_slope();
-        self.scar_slope = scars.slope();
+        let steep = drift::steep(flesh);
+        self.flesh_slope = flesh.flesh_slope() * steep;
+        self.scar_slope = scars.slope() * steep;
         self.scar_height = scars.max_relief();
         let (center, radius) = flesh.bounding_sphere();
         self.bounds = (center, radius + self.scar_height);
@@ -1211,13 +1220,17 @@ fn bind(
         (8, clay.buffer()),
         (9, &heads),
     ];
+    let drift = match studio.flesh().drift() {
+        Some(_) => drift_texture(device, &gpu.queue, studio.flesh()),
+        None => map.no_drift().clone(),
+    };
     let scar_height = studio.scars().max_relief();
     map.update(
         device,
         &gpu.queue,
         studio.flesh(),
         scar_height,
-        &shape,
+        (&shape, &drift),
         change,
     );
     let rest = [(1, view), (4, &handles), (10, map.buffer())];
@@ -1239,6 +1252,10 @@ fn bind(
             resource: wgpu::BindingResource::TextureView(view),
         });
     }
+    entries.push(wgpu::BindGroupEntry {
+        binding: 15,
+        resource: wgpu::BindingResource::TextureView(&drift),
+    });
     entries.push(wgpu::BindGroupEntry {
         binding: 13,
         resource: wgpu::BindingResource::Sampler(&sampler),

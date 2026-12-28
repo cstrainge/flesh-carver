@@ -407,6 +407,11 @@ too. A limb can be fused with itself. `parts` can hold more than two limbs, and 
 them melts with all the others. Cutting off a limb takes it out of the list, and a `fuse` with
 less than two goes away.
 
+`bond bond1 { parts = [arm_left, arm_right] }` ties the ends of two limbs together, like hands
+that have grown into one lump. The ends stay to each other as they are at rest, however the
+limbs are posed. It says nothing about the flesh, so fuse the limbs too if they should melt.
+Neither limb can hang on the other.
+
 ## Skin between limbs
 
 A `tarp` with two sides is thin skin that hangs between two limbs, like that of a fin or a
@@ -599,6 +604,10 @@ drive it: `fat.amount -= starvation`.
 
 A limb's own `fat` goes on top of that, as one number or a list spread along it like
 `radius`: `fat = [0, 1.2, 0]` is a big belly.
+
+`jiggle` in the same `layer` sets how loose the flesh is, from 0, which keeps still, to 1 for
+a waterbed: `layer fat { jiggle = 0.3 }`. It hangs, ripples and slides over what is under it
+while the creature moves. The file keeps the shape that it has at rest.
 
 No other kind of `layer` can be drawn yet.
 

@@ -13,7 +13,7 @@ use flesh_creature::Clay;
 pub use flesh_viewport::desk::{Action, Desk};
 use flesh_viewport::{
     Icon, Print, Pull, Tool, colors, commands,
-    desk::{Saved, command},
+    desk::{Saved, WHICH, command},
     hand::CursorIcon,
     marks,
     recovery::{Answer, Leftover},
@@ -106,6 +106,8 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     }
     if desk.asks_to_save {
         question(&context, desk, actions);
+    } else if desk.asks_which {
+        which(&context, desk, actions);
     }
     palette::show(&context, desk, actions);
     about::show(&context);
@@ -451,6 +453,33 @@ fn question(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             press(Button::new("Save").fill(OXBLOOD), Action::Save);
             press(Button::new("Don't save"), Action::Discard);
             press(Button::new("Keep working"), Action::KeepWorking);
+        });
+    });
+}
+
+/// Asks which creature to keep when the file was changed by something else.
+fn which(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    let modal = egui::Modal::new(Id::unique("which"))
+        .frame(panel().inner_margin(Margin::same(24)))
+        .backdrop_color(Color32::from_black_alpha(140));
+    modal.show(context, |ui| {
+        ui.set_width(420.0);
+        let title = format!("Which {} do you want?", desk.name);
+        ui.label(RichText::new(title).size(22.0).strong());
+        ui.label(RichText::new(WHICH).color(DIM));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let mut press = |button: Button<'_>, action| {
+                if ui.add(button.min_size(vec2(0.0, 36.0))).clicked() {
+                    actions.push(action);
+                }
+            };
+            press(
+                Button::new("Take the file's").fill(OXBLOOD),
+                Action::TakeTheirs,
+            );
+            press(Button::new("Keep mine"), Action::KeepMine);
+            press(Button::new("Decide later"), Action::DecideLater);
         });
     });
 }

@@ -100,6 +100,14 @@ pub enum Markers {
     None,
 }
 
+const MUSCLE_HINT: &str = if cfg!(target_os = "macos") {
+    "Hold Cmd and drag to make a muscle. Without it, drag dots to move the ends and the bulge, \
+     or flesh to make it thicker."
+} else {
+    "Hold Ctrl and drag to make a muscle. Without it, drag dots to move the ends and the bulge, \
+     or flesh to make it thicker."
+};
+
 impl Tool {
     /// In the order of the bar.
     pub const ALL: [Self; 16] = [
@@ -267,8 +275,7 @@ impl Tool {
             },
             Self::Muscle => Card {
                 label: "Muscle",
-                hint: "Drag over the body to lay a muscle. Drag a dot to move an end or the bulge. \
-                       Drag a selected one's flesh out to beef it up.",
+                hint: MUSCLE_HINT,
                 icon: Icon {
                     lines: &[
                         &[[2.0, 17.0], [22.0, 17.0]],
