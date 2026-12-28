@@ -17,7 +17,7 @@ pub struct Between {
     knots: Vec<f32>,
     /// What is different, with a page for each knot. No page is an empty one.
     pages: Vec<(u32, Vec<Option<Arc<Page>>>)>,
-    mix: Clay,
+    mix: Arc<Clay>,
 }
 
 impl Between {
@@ -80,12 +80,13 @@ impl Between {
         Some(Self {
             knots: knots.iter().map(|(at, _)| *at).collect(),
             pages,
-            mix,
+            mix: Arc::new(mix),
         })
     }
 
-    /// Mixes the clay for this place of the slider.
-    pub fn go_to(&mut self, at: f32) -> &Clay {
+    /// Mixes the clay for this place of the slider. That is faster if nobody holds the last
+    /// one anymore.
+    pub fn go_to(&mut self, at: f32) -> Arc<Clay> {
         let last = self.knots.len() - 1;
         let next = self.knots.iter().position(|knot| *knot >= at);
         let next = next.unwrap_or(last).max(1).min(last);
@@ -109,19 +110,16 @@ impl Between {
             (*page, values)
         });
         let mixed: Vec<_> = mixed.collect();
-        self.mix.clock += 1;
+        let mix = Arc::make_mut(&mut self.mix);
+        mix.clock += 1;
         for (page, values) in mixed {
             // What stays as it is does not have to go to the graphics card again.
-            if !Arc::ptr_eq(&self.mix.pages[page as usize - 1], &values) {
-                self.mix.write(page, values);
+            if !Arc::ptr_eq(&mix.pages[page as usize - 1], &values) {
+                mix.write(page, values);
             }
         }
-        self.mix.measure();
-        &self.mix
-    }
-
-    pub fn clay(&self) -> &Clay {
-        &self.mix
+        mix.measure();
+        self.mix.clone()
     }
 }
 

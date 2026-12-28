@@ -5,6 +5,7 @@ use std::{
 };
 
 use glam::{Quat, Vec2, Vec3};
+use rayon::prelude::*;
 
 use crate::{Contour, CrossSection, Distance, Miter, Shaped};
 
@@ -771,8 +772,7 @@ impl TaperedCapsule {
         const SPOKES: usize = 96;
         const CAP_RINGS: usize = 12;
 
-        let mut steepest = 1.0f32;
-        let mut visit = |t: f32, tilt: f32| {
+        let visit = |(t, tilt): (f32, f32)| {
             // Half way around is enough. Sections mirror themselves across their
             // front, unless the flesh has a shape of its own.
             let spokes = if self.shaped.is_some() {
@@ -780,7 +780,7 @@ impl TaperedCapsule {
             } else {
                 SPOKES / 2
             };
-            for spoke in 0..=spokes {
+            let slopes = (0..=spokes).map(|spoke| {
                 let angle = TAU * spoke as f32 / SPOKES as f32;
                 let n = Vec3::new(
                     angle.sin() * tilt.cos(),
@@ -788,19 +788,23 @@ impl TaperedCapsule {
                     angle.cos() * tilt.cos(),
                 );
                 let p = self.place(t, n * self.surface(t, n));
-                steepest = steepest.max(self.slope_at(p));
-            }
+                self.slope_at(p)
+            });
+            slopes.fold(1.0, f32::max)
         };
         // On the body the closest sphere is seen at a fixed tilt set by the taper.
         let body_tilt = self.body_tilt();
-        for ring in 0..=RINGS {
-            visit(ring as f32 / RINGS as f32, body_tilt);
-        }
-        for ring in 0..=CAP_RINGS {
+        let body = (0..=RINGS).map(|ring| (ring as f32 / RINGS as f32, body_tilt));
+        let caps = (0..=CAP_RINGS).map(|ring| {
             let tilt = PI * (ring as f32 / CAP_RINGS as f32 - 0.5);
-            visit(if tilt < body_tilt { 0.0 } else { 1.0 }, tilt);
+            (if tilt < body_tilt { 0.0 } else { 1.0 }, tilt)
+        });
+        let rings: Vec<_> = body.chain(caps).collect();
+        // Only a shape of its own takes long enough to share out.
+        if self.shaped.is_none() {
+            return rings.into_iter().map(visit).fold(1.0, f32::max);
         }
-        steepest
+        rings.into_par_iter().map(visit).reduce(|| 1.0, f32::max)
     }
 
     fn slope_at(&self, p: Vec3) -> f32 {

@@ -26,6 +26,7 @@ mod covers;
 mod drags;
 mod eyes;
 mod faces;
+mod fades;
 mod fan;
 mod fuse;
 mod group;
@@ -234,6 +235,8 @@ pub struct Studio {
     shelves: Option<PathBuf>,
     /// New clay that is being made while the old one is still in use.
     remake: Option<Remake>,
+    /// Clay for a slider that moves.
+    fade: Option<fades::Fade>,
     surveys: Surveys,
     /// Whether that may take its time. If not, everything waits for the clay.
     in_background: bool,
@@ -372,6 +375,7 @@ impl Studio {
             brush: Self::BRUSH,
             clay: Arc::new(Clay::new(flesh.clone())),
             remake: None,
+            fade: None,
             surveys: Surveys::default(),
             shelving: None,
             // Tests leave the real one alone.
@@ -1118,6 +1122,13 @@ impl Studio {
 
     /// Lets go of the joint in hand.
     pub fn drop_joint(&mut self) {
+        self.drop_grab();
+        if self.release_fade() {
+            self.repose();
+        }
+    }
+
+    fn drop_grab(&mut self) {
         let Some(grab) = self.grab.take() else {
             return;
         };
@@ -1538,6 +1549,7 @@ impl Studio {
             .armature
             .compile_swaying(&self.pose, &self.sway)
             .expect("moving joints keeps an armature valid");
+        self.dose_strokes();
         self.wear_clay();
         self.handles = self.find_handles(&self.sway.pose(&self.armature, &self.pose));
         self.strands = self.strokes.iter().map(|s| self.trace(s)).collect();
@@ -1658,12 +1670,13 @@ impl Studio {
         let is_change = latest.is_some_and(|(then, _)| *then == strokes);
         if let Some((_, before)) = self.changes.pop_if(|_| is_change) {
             let reshaped = before.reshapes();
+            // Where the sliders stand tells how much of the strokes shows.
+            if let Some(document) = self.document.as_mut().filter(|_| reshaped) {
+                document.undo();
+            }
             let after = self.swap(before);
             self.undone.push(Edit::Change(Box::new(after)));
-            if let Some(document) = &mut self.document
-                && reshaped
-            {
-                document.undo();
+            if reshaped {
                 self.rebuild();
             }
         } else if strokes > opened
@@ -1686,12 +1699,12 @@ impl Studio {
             }
             Some(Edit::Change(after)) => {
                 let reshaped = after.reshapes();
+                if let Some(document) = self.document.as_mut().filter(|_| reshaped) {
+                    document.redo();
+                }
                 let before = self.swap(*after);
                 self.changes.push((self.strokes.len(), before));
-                if let Some(document) = &mut self.document
-                    && reshaped
-                {
-                    document.redo();
+                if reshaped {
                     self.rebuild();
                 }
             }
@@ -1804,6 +1817,7 @@ impl Studio {
 
     fn trace(&self, stroke: &[Scar]) -> Vec<Strand> {
         let strand = |scar: &Scar| match scar.brush() {
+            _ if scar.dose() == 0.0 => Strand::default(),
             // It is in the clay, and this is only to find it by.
             Some((Brush::Scar, _)) => {
                 let points = scar.points().to_vec();

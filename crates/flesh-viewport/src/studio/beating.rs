@@ -138,7 +138,7 @@ const ALL: [Edit; 38] = [
 const ON_MASKS: [Edit; 3] = [Edit::Paint, Edit::Paint, Edit::Mask];
 const ON_SLIDERS: [Edit; 2] = [Edit::MakeSlider, Edit::MoveSlider];
 /// What a slider is made of.
-const RESHAPING: [Edit; 9] = [
+const RESHAPING: [Edit; 14] = [
     Edit::Stretch,
     Edit::Stretch,
     Edit::Thicken,
@@ -148,6 +148,11 @@ const RESHAPING: [Edit; 9] = [
     Edit::Muscle,
     Edit::MovePlate,
     Edit::TuneMuscle,
+    Edit::Sculpt,
+    Edit::Sculpt,
+    Edit::Scar,
+    Edit::Paint,
+    Edit::Undo,
 ];
 
 impl Edit {
@@ -886,6 +891,24 @@ fn all_of(studio: &Studio) -> ([String; 2], Vec<Vec3>, Vec<Vec3>) {
     )
 }
 
+/// Whether two of those are the same. With a slider that is not at 0, numbers are rounded for
+/// the file, and are that little bit different when they come back from there.
+fn is_same(
+    a: &([String; 2], Vec<Vec3>, Vec<Vec3>),
+    b: &([String; 2], Vec<Vec3>, Vec<Vec3>),
+) -> bool {
+    // Where the points of a limb were is in the other file too.
+    let is_place = |line: &&str| line.starts_with("bone ") || line.starts_with("spline ");
+    let strokes = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| !is_place(line));
+        lines.map(str::to_owned).collect()
+    };
+    let near = |a: &[Vec3], b: &[Vec3]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 5e-4)
+    };
+    a.0[0] == b.0[0] && strokes(&a.0[1]) == strokes(&b.0[1]) && near(&a.1, &b.1) && near(&a.2, &b.2)
+}
+
 /// Beats up one creature. Returns what went wrong, and after which edits.
 fn beating(seed: u64) -> Result<(), String> {
     let (mut studio, path) = open(&seed.to_string());
@@ -967,17 +990,21 @@ fn beating(seed: u64) -> Result<(), String> {
                 }
                 continue;
             }
-            let done = steps(&studio) - then;
+            let done = match edit {
+                // It is one step, with all the strokes in it.
+                Edit::MakeSlider => 1,
+                _ => steps(&studio) - then,
+            };
             for _ in 0..done {
                 studio.undo();
             }
-            if all_of(&studio) != was {
+            if !is_same(&all_of(&studio), &was) {
                 return Err("undo does not bring back what was there".to_owned());
             }
             for _ in 0..done {
                 studio.redo();
             }
-            if all_of(&studio) != now {
+            if !is_same(&all_of(&studio), &now) {
                 return Err("redo does not do it again".to_owned());
             }
         }
@@ -986,7 +1013,7 @@ fn beating(seed: u64) -> Result<(), String> {
             studio.undo();
         }
         studio.set_mirror(true);
-        if all_of(&studio) != first {
+        if !is_same(&all_of(&studio), &first) {
             return Err("undoing everything does not bring back the first".to_owned());
         }
         if !troubles.is_empty() {

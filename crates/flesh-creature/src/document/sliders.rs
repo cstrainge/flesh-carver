@@ -13,7 +13,9 @@ use flesh_syntax::{Edit, Tree, parse};
 use super::{Document, own_block, word};
 use crate::body::{is_fat, properties};
 use crate::library::creatures;
-use crate::reshape::{Changes, Difference, Mismatch, count_points, difference, rewritten, short, written};
+use crate::reshape::{
+    Changes, Difference, Mismatch, count_points, difference, rewritten, short, written,
+};
 use crate::value::Value;
 use crate::{Creature, Library};
 
@@ -536,11 +538,15 @@ impl Document {
     }
 
     /// Lets each stroke that belongs to a slider show as much as that slider says. Those of a
-    /// slider that is not there, such as the one that is being changed, show in full.
-    pub fn dose_strokes(&mut self, strokes: &mut [Vec<Scar>]) {
+    /// slider that is not there, such as the one that is being changed, show in full. Only
+    /// strokes that `which` picks change.
+    pub fn dose_strokes(&mut self, strokes: &mut [Vec<Scar>], which: impl Fn(&Scar) -> bool) {
         self.sculpted.clear();
         let mut scars = strokes.iter_mut().flatten();
-        let mut scars = scars.by_ref().filter(|scar| scar.slider().is_some()).peekable();
+        let mut scars = scars
+            .by_ref()
+            .filter(|scar| scar.slider().is_some())
+            .peekable();
         if scars.peek().is_none() {
             return;
         }
@@ -550,7 +556,9 @@ impl Document {
                 continue;
             };
             let setting = settings.iter().find(|slider| *slider.name == *name);
-            scar.set_dose(setting.map_or(1.0, |slider| slider.value as f32));
+            if which(scar) {
+                scar.set_dose(setting.map_or(1.0, |slider| slider.value as f32));
+            }
             if !self.sculpted.contains(&*name) {
                 self.sculpted.insert(name.to_string());
             }
@@ -572,7 +580,9 @@ impl Document {
                 _ => None,
             });
             let does: Vec<_> = does.collect();
-            let is_sculpted = slider.name().is_some_and(|name| self.sculpted.contains(name));
+            let is_sculpted = slider
+                .name()
+                .is_some_and(|name| self.sculpted.contains(name));
             if !does.is_empty() && !is_sculpted && does.iter().all(|(_, is_there)| !is_there) {
                 edits.push(Edit::remove(slider.node()));
             } else {

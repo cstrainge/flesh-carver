@@ -556,20 +556,26 @@ fn a_mix_of_clay_is_right_where_it_was_made_and_goes_smoothly_between() {
         let mut real = Clay::new(blade());
         real.follow(&blade(), strokes);
         let mixed = between.go_to(*at);
-        assert_eq!(heights(mixed), heights(&real), "at {at}");
+        assert_eq!(heights(&mixed), heights(&real), "at {at}");
         assert!(mixed.high() >= real.high() - 1e-6);
     }
     // Far from the skin, distances are only rough.
     let skin = blade();
-    let near: Vec<bool> = heights(&Clay::new(skin)).iter().map(|d| d.abs() < 0.003).collect();
+    let near: Vec<bool> = heights(&Clay::new(skin))
+        .iter()
+        .map(|d| d.abs() < 0.003)
+        .collect();
     let near_skin = |clay: &Clay| -> Vec<f32> {
         let all = heights(clay).into_iter().zip(&near);
         all.filter(|(_, near)| **near).map(|(d, _)| d).collect()
     };
-    let all = furthest(&near_skin(between.go_to(0.0)), &near_skin(between.go_to(1.0)));
-    let mut last = near_skin(between.go_to(-1.0));
+    let all = furthest(
+        &near_skin(&between.go_to(0.0)),
+        &near_skin(&between.go_to(1.0)),
+    );
+    let mut last = near_skin(&between.go_to(-1.0));
     for i in -19..=20 {
-        let next = near_skin(between.go_to(i as f32 * 0.05));
+        let next = near_skin(&between.go_to(i as f32 * 0.05));
         let gap = furthest(&last, &next);
         assert!(gap < 0.15 * all, "{i}: {gap} of {all}");
         last = next;

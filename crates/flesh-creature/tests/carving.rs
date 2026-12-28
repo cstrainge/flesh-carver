@@ -386,13 +386,23 @@ fn strokes_stay_with_their_slider() {
     document.save_carving(&carving).unwrap();
     let text = carve(&path);
     assert!(text.contains("\nclay 0.02 0.5 slider scabs\n"), "{text}");
-    assert!(text.contains("\npaint slider 0.02 1 slider scabs\n"), "{text}");
+    assert!(
+        text.contains("\npaint slider 0.02 1 slider scabs\n"),
+        "{text}"
+    );
 
     let again = Document::open(&path).unwrap();
     assert!(again.carving_notices().is_empty());
     let read = &again.carving().strokes;
-    assert!(read[..count].iter().flatten().all(|scar| scar.slider().is_none()));
+    assert!(
+        read[..count]
+            .iter()
+            .flatten()
+            .all(|scar| scar.slider().is_none())
+    );
     let mut on = read[count..].iter().flatten();
-    assert!(on.clone().count() == 3 && on.all(|scar| scar.slider().is_some_and(|s| &**s == "scabs")));
+    assert!(
+        on.clone().count() == 3 && on.all(|scar| scar.slider().is_some_and(|s| &**s == "scabs"))
+    );
     assert_eq!(read[count].len(), 2);
 }

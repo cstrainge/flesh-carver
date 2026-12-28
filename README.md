@@ -322,7 +322,9 @@ puts them somewhere at random.
 Sliders can be mixed, and you can go on reshaping the creature wherever they stand. They are saved in its
 file, and moving one changes a single line there. With Mirror on, a slider works on both
 sides. A slider cannot add or remove parts or joints. What you sculpt, scar or paint while
-you make one stays on the creature, wherever the slider is.
+you make one comes and goes with it: wrinkles for *Old*, scabs for *Sick*. At the other end a
+lump becomes a dent, but scars and paint just stay away. What you sculpt at any other time
+stays, wherever the sliders are.
 
 Numbers that a file defines for its formulas show up in the same place. To try the example,
 take a copy, so that saving does not change the original:

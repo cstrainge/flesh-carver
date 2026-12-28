@@ -222,7 +222,10 @@ fn reshaping_makes_a_slider() {
     let start = shape(&arm);
     let text = arm.text();
     assert!(arm.start_shaping(None));
-    assert_eq!(arm.finish_shaping("Nothing", "", false), Err(Mismatch::Same));
+    assert_eq!(
+        arm.finish_shaping("Nothing", "", false),
+        Err(Mismatch::Same)
+    );
     let to = point(&arm, "arm.2").0 + Vec3::new(0.2, -0.3, 0.1);
     assert!(arm.drag("arm.2", to, true));
     arm.release();
@@ -354,7 +357,7 @@ fn a_slider_can_be_nothing_but_strokes() {
         vec![Scar::new(0.01)],
     ];
     let doses = |arm: &mut Document, strokes: &mut Vec<Vec<Scar>>| {
-        arm.dose_strokes(strokes);
+        arm.dose_strokes(strokes, |_| true);
         [strokes[0][0].dose(), strokes[1][0].dose()]
     };
     assert_eq!(doses(&mut arm, &mut strokes), [1.0, 1.0]);
