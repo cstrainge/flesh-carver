@@ -820,7 +820,11 @@ impl App {
                 .is_some_and(|joint| self.studio.is_broken(joint)),
             glides: self.glide_rim().iter().map(pixels).collect(),
             turning: self.turned().map(|joint| self.studio.turning_kind(joint)),
-            rooms: [Room::Twist, Room::Aside, Room::Glide]
+            sets_limits: self.tool == Tool::Pose && self.studio.sets_limits(),
+            locked_ways: self
+                .turned()
+                .map_or([false; 3], |joint| self.studio.locked_ways(joint)),
+            rooms: Room::ALL
                 .into_iter()
                 .filter_map(|room| Some((room, self.studio.room(self.turned()?, room)?)))
                 .collect(),
@@ -1037,6 +1041,21 @@ impl App {
                     self.say(TURNING_STAYS);
                 }
             }
+            Action::SetLimits(sets_limits) => {
+                if sets_limits && self.tool != Tool::Pose {
+                    self.pick(Tool::Pose);
+                }
+                self.stop_playing();
+                self.studio.set_sets_limits(sets_limits);
+            }
+            Action::LockWay(way, locks) => {
+                self.stop_playing();
+                if let Some(joint) = self.turned()
+                    && !self.studio.lock_way(joint, way, locks)
+                {
+                    self.say(TURNING_STAYS);
+                }
+            }
             Action::Room(room, angle) => {
                 self.stop_playing();
                 if let Some(joint) = self.turned() {
@@ -1205,6 +1224,7 @@ impl App {
 
     fn pick(&mut self, tool: Tool) {
         self.studio.pull_row(false);
+        self.studio.set_sets_limits(false);
         self.studio.drop_stroke();
         self.picks_strokes = false;
         self.tool = tool;
@@ -1633,11 +1653,7 @@ impl App {
                 .into_iter()
                 .map(|(grip, way)| (grip, line(way)))
                 .collect(),
-            stuck: dial
-                .stuck
-                .into_iter()
-                .map(|(way, lock)| (line(way), on_window(lock)))
-                .collect(),
+            stuck: dial.stuck.into_iter().map(&on_window).collect(),
             grips: grips.map(|(grip, at)| (grip, on_window(at))).collect(),
             hot: self.limit,
         })
@@ -3569,6 +3585,9 @@ impl App {
                     return;
                 };
                 self.pick(tool);
+            }
+            Key::Named(NamedKey::Escape) if self.studio.sets_limits() => {
+                self.studio.set_sets_limits(false);
             }
             Key::Named(NamedKey::Escape) => {
                 self.stop_playing();
