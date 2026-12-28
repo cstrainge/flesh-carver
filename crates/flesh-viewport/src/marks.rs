@@ -452,7 +452,6 @@ impl Sheet {
         self.circle(middle, radius, (1.8, ring.color));
         for (middle, radius) in &ring.echoes {
             let (middle, radius) = (self.place(*middle), radius / self.scale);
-            self.disc(middle, radius, ring.color.faded(0.1), None);
             self.circle(middle, radius, (1.4, ring.color.faded(0.8)));
         }
         if let Some(label) = &ring.label {
