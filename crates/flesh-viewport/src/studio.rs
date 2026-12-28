@@ -34,6 +34,7 @@ mod fades;
 mod fan;
 mod fuse;
 mod group;
+mod hide;
 mod jiggle;
 mod join;
 mod joint_gizmo;
@@ -70,6 +71,8 @@ use faces::FaceGrab;
 use fan::{FanGrab, Made};
 use group::GroupGrab;
 pub use group::Part;
+use hide::{Dressing, Wardrobe};
+pub use hide::{HideLook, HideZone};
 use joint_gizmo::JointGrab;
 use limbs::LimbGrab;
 use limits::TurnGrab;
@@ -256,6 +259,8 @@ pub struct Studio {
     brush: f32,
     /// All sculpting, in one layer on the skin.
     clay: Arc<Clay>,
+    wardrobe: Wardrobe,
+    dressing: Dressing,
     /// Clay on its way to where it is kept, and the folder for that.
     shelving: Option<Shelving>,
     shelves: Option<PathBuf>,
@@ -428,6 +433,8 @@ impl Studio {
             scars: ScarRelief::default(),
             brush: Self::BRUSH,
             clay: Arc::new(Clay::new(flesh.clone())),
+            wardrobe: Wardrobe::default(),
+            dressing: Dressing::default(),
             remake: None,
             fade: None,
             surveys: Surveys::default(),
@@ -614,9 +621,11 @@ impl Studio {
     /// The creature at rest with all that was sculpted on it.
     pub fn resting_flesh(&self) -> Field {
         let mut flesh = self.armature.compile().expect("the armature is valid");
+        let pelt = self.right_pelt(&flesh);
         flesh.set_stiff(self.stiff());
         flesh.set_clay(Some(self.clay.clone()));
         flesh.set_shells(&self.shells);
+        flesh.set_hide(pelt.as_deref());
         flesh
     }
 
