@@ -16,8 +16,8 @@ use std::collections::BTreeMap;
 type Triple = [f64; 3];
 
 /// Properties of a limb that are spread evenly along it if they are a list.
-const SPREAD: [&str; 8] = [
-    "radius", "aspect", "pinch", "flatten", "tone", "loose", "fat", "solid",
+const SPREAD: [&str; 10] = [
+    "radius", "aspect", "pinch", "flatten", "tone", "crease", "wring", "loose", "fat", "solid",
 ];
 /// Sizes. A slider multiplies them, so that it does as much to a part that has been made
 /// bigger since.
@@ -59,8 +59,9 @@ pub(crate) enum Change {
 /// what it grows from.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Bends {
-    /// Logarithms of how much longer they get.
+    /// Logarithms of how much longer they get, each and all of them.
     stretch: Vec<f64>,
+    all: f64,
     /// Axes that they turn about, as long as the angle.
     turn: Vec<Triple>,
     /// How far the whole limb moves.
@@ -225,7 +226,11 @@ fn add(
                 }
                 None => fail("a move like `(0, 0.1, 0)`"),
             },
-            ("stretch", ..) => fail("a list after `*=`"),
+            ("stretch", Value::Number(factor), true) if *factor > 0.0 => {
+                bends.all += factor.ln() * at;
+                Ok(())
+            }
+            ("stretch", ..) => fail("a number or a list after `*=`"),
             _ => fail("a value after `+=`"),
         };
     }
@@ -253,9 +258,19 @@ fn add(
     };
     let next = match sum.take() {
         None => Some(share),
-        Some(old) => join(&old, &share, Some(neutral), &|a, b| {
-            if is_product { a * b } else { a + b }
-        }),
+        Some(old) => {
+            let both = [&old, &share].map(length_of);
+            let is_uneven = both[0] != both[1] && both[0].min(both[1]) > 0;
+            let [old, share] = match is_limb && is_uneven && SPREAD.contains(&property) {
+                true => [old, share].map(|value| spread(&value, both[0].max(both[1]))),
+                false => [Some(old), Some(share)],
+            };
+            old.zip(share).and_then(|(old, share)| {
+                join(&old, &share, Some(neutral), &|a, b| {
+                    if is_product { a * b } else { a + b }
+                })
+            })
+        }
     };
     match next {
         Some(next) => {
@@ -339,7 +354,8 @@ impl Change {
             return Some(value);
         }
         if SPREAD.contains(&property) {
-            spread(&value, count)
+            // Some limbs have more numbers than joints, for a finer shape.
+            spread(&value, count.max(length_of(&value)))
         } else if property == "muscle" {
             on_bones(&value, count)
         } else {
@@ -348,7 +364,15 @@ impl Change {
     }
 }
 
-/// One number for each point.
+/// How many numbers a list has.
+fn length_of(value: &Value) -> usize {
+    match value {
+        Value::List(items) => items.len(),
+        _ => 0,
+    }
+}
+
+/// So many numbers, evenly along the limb.
 fn spread(value: &Value, count: usize) -> Option<Value> {
     let numbers = match value {
         Value::Number(n) => vec![*n],
@@ -393,6 +417,8 @@ fn usual(kind: &str, property: &str) -> Option<(Option<&'static str>, Value)> {
         ("spline" | "bone", "pinch") => number("pinch", 0.0),
         ("spline" | "bone", "flatten") => number("flatten", 0.0),
         ("spline" | "bone", "tone") => number("tone", 0.5),
+        ("spline" | "bone", "crease") => number("crease", 0.0),
+        ("spline" | "bone", "wring") => number("wring", 1.0),
         ("spline" | "bone", "loose") => number("loose", 0.0),
         ("spline" | "bone", "fat") => number("fat", 0.0),
         ("spline" | "bone", "solid") => number("solid", 0.0),
@@ -478,7 +504,12 @@ fn fit(
             Some(Value::Path(place_at(limb, of(at, *by))))
         }
         (Value::List(items), Value::List(by))
-            if items.len() != by.len() && (SPREAD.contains(&property) || property == "muscle") =>
+            if items.len() != by.len() && SPREAD.contains(&property) =>
+        {
+            join(value, &spread(change, items.len())?, None, of)
+        }
+        (Value::List(items), Value::List(by))
+            if items.len() != by.len() && property == "muscle" =>
         {
             let mut by = by.clone();
             by.resize(items.len(), Value::Number(neutral));
@@ -587,7 +618,7 @@ impl Bends {
         self.walk(
             points,
             |way, i| {
-                let long = self.stretch.get(i).copied().unwrap_or(0.0).exp();
+                let long = self.longer(i).exp();
                 times(turned(way, self.turn_at(i)), long)
             },
             self.start,
@@ -599,12 +630,16 @@ impl Bends {
         self.walk(
             points,
             |way, i| {
-                let long = (-self.stretch.get(i).copied().unwrap_or(0.0)).exp();
+                let long = (-self.longer(i)).exp();
                 times(turned(way, times(self.turn_at(i), -1.0)), long)
             },
             [0.0; 3],
             times(self.start, -1.0),
         )
+    }
+
+    fn longer(&self, i: usize) -> f64 {
+        self.all + self.stretch.get(i).copied().unwrap_or(0.0)
     }
 
     fn turn_at(&self, i: usize) -> Triple {
@@ -674,6 +709,7 @@ impl std::fmt::Display for Mismatch {
 impl std::error::Error for Mismatch {}
 
 /// The lines of a slider, and what it had to leave out.
+#[derive(Default)]
 pub(crate) struct Difference {
     pub lines: Vec<String>,
     /// What changed that a slider cannot change, such as a color.
@@ -761,9 +797,11 @@ fn compare(
         return Some((by.abs() > HAIR).then(|| format!("+= {}", Num::from(by))));
     }
     let is_list = matches!((old, new), (Value::List(_), _) | (_, Value::List(_)));
+    // Some limbs have more numbers than joints, for a finer shape.
+    let dense = count.max(length_of(old)).max(length_of(new));
     let even = |value: &Value| {
         if is_limb(kind) && is_list && SPREAD.contains(&property) {
-            spread(value, count)
+            spread(value, dense)
         } else if is_limb(kind) && property == "muscle" {
             on_bones(value, count)
         } else {
@@ -801,6 +839,7 @@ fn bends_between(old: &Value, new: &Value, is_rooted: bool) -> Option<Bends> {
     let count = old.len();
     let mut bends = Bends {
         stretch: vec![0.0; count],
+        all: 0.0,
         turn: vec![[0.0; 3]; count],
         start: [0.0; 3],
     };

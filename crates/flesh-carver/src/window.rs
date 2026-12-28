@@ -7,6 +7,7 @@ use flesh_viewport::{
     app::{self, App, Errand, Picked},
     hand::{Key, Modifiers, MouseButton, Point, Sheet},
     shelf::Creature,
+    watch::Watch,
 };
 use winit::{
     application::ApplicationHandler,
@@ -136,6 +137,16 @@ impl Shell {
                     }
                 });
             }
+            Errand::Watch(mut watch) => {
+                std::thread::spawn(move || {
+                    while !watch.is_over() {
+                        std::thread::sleep(Watch::PAUSE);
+                        if watch.look() {
+                            bring(Picked::Touched);
+                        }
+                    }
+                });
+            }
             Errand::Work(work) => {
                 std::thread::spawn(move || bring(work()));
             }
@@ -181,6 +192,8 @@ impl Shell {
         };
         if let Some(studio) = self.app.changed() {
             screen.load(studio);
+        } else if screen.has_hair_come() {
+            screen.load(self.app.studio());
         }
         let again = match screen.draw(frame, output, is_still) {
             Ok(again) => again,

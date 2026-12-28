@@ -39,12 +39,13 @@
 //! for a resin printer.
 //!
 //! `bends` finds what bones alone get wrong when a joint bends, and keeps it as shapes
-//! that other tools add.
+//! that other tools add. `expressions` makes shapes of what faces can do.
 mod bake;
 mod bends;
 mod bits;
 mod cage;
 mod dense;
+mod expressions;
 mod fbx;
 mod finer;
 mod flatten;
@@ -54,6 +55,7 @@ mod layers;
 mod lids;
 mod limbs;
 mod lips;
+mod maps;
 mod model;
 mod obj;
 mod pack;
@@ -68,8 +70,9 @@ mod webs;
 pub use bake::{Texture, bake};
 pub use bends::{Bend, Moves};
 pub use cage::{Density, Mesh, MeshError, mesh};
+pub use expressions::Face;
 pub use fbx::write_fbx;
-pub use model::{Joint, Kind, Model, Piece, Role, Shape, Size};
+pub use model::{Joint, Kind, Model, Piece, Role, Shape, Size, Twist};
 pub use obj::write_obj;
 pub use solid::{Print, Solid};
 pub use surface::Surface;

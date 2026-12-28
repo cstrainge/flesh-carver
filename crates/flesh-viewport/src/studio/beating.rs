@@ -23,7 +23,7 @@ const PREPARED: usize = 3;
 const EDITS: usize = 14;
 
 /// Numbers that look random, and are the same every time.
-struct Dice(u64);
+pub(super) struct Dice(pub(super) u64);
 
 impl Dice {
     fn roll(&mut self) -> u64 {
@@ -38,11 +38,11 @@ impl Dice {
         (self.roll() % count.max(1) as u64) as usize
     }
 
-    fn between(&mut self, from: f32, to: f32) -> f32 {
+    pub(super) fn between(&mut self, from: f32, to: f32) -> f32 {
         from + (to - from) * (self.roll() % 10_001) as f32 / 10_000.0
     }
 
-    fn pick<T: Clone>(&mut self, of: &[T]) -> Option<T> {
+    pub(super) fn pick<T: Clone>(&mut self, of: &[T]) -> Option<T> {
         (!of.is_empty()).then(|| of[self.below(of.len())].clone())
     }
 }
@@ -54,8 +54,11 @@ enum Edit {
     Thicken,
     Crease,
     Wring,
+    Stop,
+    Tie,
     SlideLimb,
     WholeLimb,
+    Harden,
     AddJoint,
     Dissolve,
     Split,
@@ -78,6 +81,7 @@ enum Edit {
     TuneEye,
     TuneMouth,
     CloseMouth,
+    Express,
     TuneSkin,
     Fan,
     Row,
@@ -86,23 +90,32 @@ enum Edit {
     TuneStroke,
     DeleteStroke,
     Scar,
+    PullLock,
+    BendLock,
+    TuneLock,
+    CutLock,
     Paint,
     Mask,
     MakeSlider,
     MoveSlider,
     Mirror,
+    /// The file was written and read again.
+    Reread,
     Undo,
     Redo,
 }
 
-const ALL: [Edit; 40] = [
+const ALL: [Edit; 44] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
     Edit::Crease,
     Edit::Wring,
+    Edit::Stop,
+    Edit::Tie,
     Edit::SlideLimb,
     Edit::WholeLimb,
+    Edit::Harden,
     Edit::AddJoint,
     Edit::Dissolve,
     Edit::Split,
@@ -125,6 +138,7 @@ const ALL: [Edit; 40] = [
     Edit::TuneEye,
     Edit::TuneMouth,
     Edit::CloseMouth,
+    Edit::Express,
     Edit::TuneSkin,
     Edit::Fan,
     Edit::Row,
@@ -140,9 +154,16 @@ const ALL: [Edit; 40] = [
 
 /// These come on top, now and then, so that every creature gets some.
 const ON_MASKS: [Edit; 3] = [Edit::Paint, Edit::Paint, Edit::Mask];
+const ON_HAIR: [Edit; 5] = [
+    Edit::PullLock,
+    Edit::PullLock,
+    Edit::BendLock,
+    Edit::TuneLock,
+    Edit::CutLock,
+];
 const ON_SLIDERS: [Edit; 2] = [Edit::MakeSlider, Edit::MoveSlider];
 /// What a slider is made of.
-const RESHAPING: [Edit; 9] = [
+const RESHAPING: [Edit; 14] = [
     Edit::Stretch,
     Edit::Stretch,
     Edit::Thicken,
@@ -152,6 +173,11 @@ const RESHAPING: [Edit; 9] = [
     Edit::Muscle,
     Edit::MovePlate,
     Edit::TuneMuscle,
+    Edit::Sculpt,
+    Edit::Sculpt,
+    Edit::Scar,
+    Edit::Paint,
+    Edit::Undo,
 ];
 
 impl Edit {
@@ -301,6 +327,24 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.set_wring(handle, dice.between(0.0, 1.0));
             studio.drop_joint();
         }
+        Edit::Stop => {
+            if studio.stop(handle).is_some_and(|stop| stop.is_limit) {
+                studio.go_further(handle);
+            } else {
+                studio.stop_here(handle);
+            }
+        }
+        Edit::Tie => {
+            let limbs: Vec<_> = studio.handles().iter().map(|h| h.joint).collect();
+            let other = dice.pick(&limbs).unwrap();
+            let names = [studio.handles()[handle].joint, other];
+            let names = names.map(|joint| studio.armature.name(joint).into());
+            let group = std::mem::replace(&mut studio.group, names.map(Part::Joint).to_vec());
+            if let Some(is_tied) = studio.is_tied() {
+                studio.tie(!is_tied);
+            }
+            studio.group = group;
+        }
         Edit::SlideLimb => {
             let starts: Vec<_> = (0..studio.handles().len())
                 .filter(|handle| studio.starts_limb(*handle))
@@ -317,6 +361,16 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.limb_release();
             }
             return format!("{name} to {position}");
+        }
+        Edit::Harden => {
+            studio.set_solid_dial(handle, 0, dice.between(0.0, 1.0));
+            studio.drop_joint();
+            let index = dice.below(studio.solid_dials(handle).len());
+            if let Some(dial) = studio.solid_dials(handle).get(index) {
+                let [low, high] = dial.range;
+                studio.set_solid_dial(handle, index, dice.between(low, high));
+                studio.drop_joint();
+            }
         }
         Edit::AddJoint => {
             studio.split(handle);
@@ -336,6 +390,9 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 Grip::Turn,
                 Grip::Aim,
                 Grip::Size,
+                // Only what is solid has these.
+                Grip::Thick,
+                Grip::Hook,
             ];
             let grip = dice.pick(&grips).unwrap();
             if dice.between(0.0, 1.0) < 0.3 {
@@ -380,6 +437,12 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         }
         Edit::Fat => {
             studio.set_fat(dice.between(-1.0, 1.0));
+            studio.set_jiggle(dice.between(0.0, 1.0));
+            studio.slap();
+            for _ in 0..3 {
+                studio.wobble(1.0 / 60.0);
+            }
+            studio.lay_flat();
             studio.drop_joint();
         }
         Edit::Muscle => {
@@ -537,6 +600,40 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::CloseMouth => {
             studio.mouth_delete();
         }
+        Edit::Express => {
+            let old = dice.pick(&studio.expressions());
+            match old {
+                Some((name, _)) if dice.below(6) == 0 => {
+                    studio.delete_expression(&name);
+                    return name.to_string();
+                }
+                Some((name, _)) if dice.below(2) == 0 => studio.edit_expression(&name),
+                _ => {
+                    let name = ["snarl", "eyeBlink", "breath", "jawOpen"][dice.below(4)];
+                    studio.new_expression(name);
+                }
+            }
+            studio.set_pulls_skin(dice.below(2) == 0);
+            if studio.tug_press(&camera, ray(place)) {
+                for at in on_way(place, to, 3) {
+                    studio.tug_drag(camera.eye(), ray(at));
+                }
+                studio.tug_wheel(dice.between(0.5, 2.0));
+                studio.tug_release();
+            } else if studio.face_press(&camera, ray(place)) {
+                studio.face_drag(camera.eye(), ray(to));
+                studio.face_release();
+            }
+            if dice.below(4) == 0 {
+                studio.undo();
+            }
+            studio.finish_expression();
+            for (name, _) in studio.expressions() {
+                // Little enough to leave the rest where it is.
+                studio.express(&name, 0.0);
+            }
+            studio.face_release();
+        }
         Edit::TuneSkin => {
             let webs = studio.armature().webs().iter();
             let webs: Vec<_> = webs.map(|web| web.name.clone()).collect();
@@ -610,6 +707,51 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
             scar(studio, &camera, at, to);
         }
+        Edit::PullLock => {
+            studio.set_lock_dial(0, dice.between(0.0, 1.0));
+            studio.set_lock_dial(1, dice.between(0.0, 1.0));
+            studio.lock_release();
+            studio.drop_lock();
+            if studio.lock_press(&camera, place, REACH) {
+                for at in on_way(place, to, 8) {
+                    studio.lock_drag(&camera, at);
+                }
+                studio.lock_release();
+            }
+        }
+        Edit::BendLock | Edit::TuneLock | Edit::CutLock => {
+            let locks = studio.locks_of_hair();
+            let middles: Vec<Vec3> = locks.iter().map(|lock| lock.points()[8].0).collect();
+            let Some(middle) = dice.pick(&middles) else {
+                return "no hair".to_owned();
+            };
+            let from = camera.locate(middle);
+            // It can be behind the body.
+            let Some((lock, along)) = studio.lock_near(&camera, from, REACH) else {
+                return name;
+            };
+            studio.pick_lock(&camera, from, REACH);
+            match edit {
+                Edit::BendLock => {
+                    let dots = studio.lock_dots();
+                    let from = camera.locate(dice.pick(&dots).unwrap());
+                    studio.lock_press(&camera, from, REACH);
+                    let to = [from[0] + 0.3 * by[0], from[1] + 0.3 * by[1]];
+                    for at in on_way(from, to, 4) {
+                        studio.lock_drag(&camera, at);
+                    }
+                    studio.lock_release();
+                }
+                Edit::TuneLock => {
+                    let dial = dice.below(3);
+                    studio.set_lock_dial(dial, dice.between(0.0, 1.0));
+                    studio.lock_release();
+                }
+                _ => studio.lock_cut(lock, along * dice.between(0.0, 1.0)),
+            }
+            studio.drop_lock();
+            return format!("lock {lock:?}");
+        }
         Edit::Paint => {
             let brush = studio.mask_brush();
             studio.set_mask_brush(MaskBrush {
@@ -676,6 +818,11 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
         }
         Edit::Mirror => studio.set_mirror(!studio.is_mirrored()),
+        Edit::Reread => {
+            let path = studio.document.as_ref().unwrap().path().to_owned();
+            std::fs::write(&path, studio.contents().unwrap().join("\n")).unwrap();
+            assert!(studio.reread(Document::open(&path).unwrap()));
+        }
         Edit::Undo => {
             for _ in 0..(1 + dice.below(4)).min(steps(studio) - PREPARED) {
                 studio.undo();
@@ -697,6 +844,8 @@ struct Places {
     /// Which way each plate faces.
     outs: BTreeMap<String, Vec3>,
     gaps: BTreeMap<String, f32>,
+    /// Half of how thick each plate is.
+    thick: BTreeMap<String, f32>,
 }
 
 impl Places {
@@ -707,6 +856,8 @@ impl Places {
         let plates: BTreeMap<_, _> = plates.map(|p| (p.name.to_string(), p.origin)).collect();
         let outs = studio.flesh().plates().iter();
         let outs = outs.map(|p| (p.name.to_string(), p.turn * Vec3::Z));
+        let thick = studio.flesh().plates().iter();
+        let thick = thick.map(|p| (p.name.to_string(), p.thickness)).collect();
         let mut body = studio.armature.clone();
         let straps: Vec<_> = body.straps().iter().map(|s| s.name.clone()).collect();
         for strap in &straps {
@@ -734,6 +885,7 @@ impl Places {
             plates,
             outs: outs.collect(),
             gaps,
+            thick,
         }
     }
 
@@ -773,6 +925,10 @@ impl Places {
                 | Edit::TuneSkin
                 | Edit::Sculpt
                 | Edit::Scar
+                | Edit::PullLock
+                | Edit::BendLock
+                | Edit::TuneLock
+                | Edit::CutLock
                 | Edit::Paint
                 | Edit::Mask
                 | Edit::MovePlate
@@ -818,8 +974,15 @@ impl Places {
         }
         // What a slider pushes into the skin at one end comes out of it at the other.
         if !matches!(edit, Edit::TunePlate | Edit::Pose | Edit::MoveSlider) {
+            // The first of a row tilts up to lie over the next one.
+            let tilted = [Some(on.to_owned()), twin_name(on)];
+            let tilt = |name: &String| match edit {
+                Edit::Row if tilted.contains(&Some(name.clone())) => 2.0 * self.thick[name],
+                _ => 0.0,
+            };
             for (name, was) in &self.gaps {
-                if let Some(now) = now.gaps.get(name).filter(|now| **now - was.max(0.0) > 0.03) {
+                let most = was.max(0.0) + 0.03 + tilt(name);
+                if let Some(now) = now.gaps.get(name).filter(|now| **now > most) {
                     wrong.push(format!("{name} was {was} off the skin, and is {now} now"));
                 }
             }
@@ -864,7 +1027,9 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
     // Reading all of the clay again takes a while, so that is only done in the end.
     let mut carving = studio.carving();
     if !with_clay {
-        carving.strokes.clear();
+        for stroke in &mut carving.strokes {
+            stroke.retain(|scar| scar.hair().is_some());
+        }
     }
     let [flesh, carving] = studio.document.as_ref().unwrap().contents(&carving);
     std::fs::write(path, format!("{flesh}\n{carving}")).unwrap();
@@ -883,6 +1048,32 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
             return Err(format!("a joint is {apart} away in the file"));
         }
     }
+    let [there, here] = [&again, studio].map(Studio::locks_of_hair);
+    if there.len() != here.len() {
+        return Err(format!(
+            "{} locks of hair, and {} in the file",
+            here.len(),
+            there.len()
+        ));
+    }
+    let locks = studio.strokes.iter().flatten();
+    let locks = locks.filter(|scar| scar.hair().is_some());
+    let is_swallowed = locks.map(|lock| {
+        let root = lock.places(&studio.flesh)[0];
+        root.is_none_or(|root| studio.flesh.distance(root).value < -0.02)
+    });
+    for ((a, b), is_swallowed) in there.iter().zip(here).zip(is_swallowed) {
+        let far = b.points().iter().find(|(p, _)| !is_finite(*p));
+        if let Some((p, _)) = far {
+            return Err(format!("hair is at {p}"));
+        }
+        // Without its clay the skin is somewhere else. A root that a limb has swallowed can come
+        // out on any side.
+        let ends = [0, 15].map(|i| a.points()[i].0.distance(b.points()[i].0));
+        if with_clay && !is_swallowed && ends[0].max(ends[1]) > 1e-2 {
+            return Err(format!("a lock is {ends:?} away in the file"));
+        }
+    }
     for (a, b) in again.flesh().plates().iter().zip(studio.flesh().plates()) {
         let apart = a.origin.distance(b.origin);
         if apart > 5e-3 {
@@ -895,13 +1086,23 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
 /// Everything about the creature that shows or gets saved.
 type All = ([String; 2], Vec<Vec3>, Vec<Vec3>);
 
-/// Whether the files are the same to the letter, and everything is in the same place. That
-/// is worked out anew from numbers that files round, so it can be off by a hair.
+/// Whether the files are the same, and everything is in the same place. That is worked out anew
+/// from numbers that files round, more so with a slider that is not at 0, so it can be off by a
+/// hair. So can the lines that tell where the points of a limb were when it was sculpted.
 fn is_same(a: &All, b: &All) -> bool {
-    let near = |a: &[Vec3], b: &[Vec3]| {
-        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 1e-4)
+    let is_place = |line: &str| {
+        let kind = line.split_whitespace().next();
+        matches!(kind, Some("bone" | "spline")) && line.ends_with(')')
     };
-    a.0 == b.0 && near(&a.1, &b.1) && near(&a.2, &b.2)
+    let lines = |all: &All| -> Vec<String> {
+        let lines = all.0.iter().flat_map(|text| text.lines());
+        let lines = lines.filter(|line| !is_place(line));
+        lines.map(str::to_owned).collect()
+    };
+    let near = |a: &[Vec3], b: &[Vec3]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 5e-4)
+    };
+    lines(a) == lines(b) && near(&a.1, &b.1) && near(&a.2, &b.2)
 }
 
 fn all_of(studio: &Studio) -> All {
@@ -919,20 +1120,27 @@ fn beating(seed: u64) -> Result<(), String> {
     let (mut studio, path) = open(&seed.to_string());
     let mut dice = Dice(seed);
     let mut mask_dice = Dice(!seed);
+    let mut hair_dice = Dice(!seed << 13);
     let mut slider_dice = Dice(!seed << 7);
     let first = all_of(&studio);
     let mut log = Vec::new();
     // These do not keep it from being beaten further.
     let mut troubles = Vec::new();
     let result = (|| {
-        for i in 0..2 * EDITS {
+        // Hair is one more on top, so that the others are the same as without it.
+        let turns = (0..2 * EDITS).flat_map(|i| [(i, false), (i, true)]);
+        for (i, is_hair) in turns.filter(|(i, is_hair)| !is_hair || i % 8 == 5) {
             // One of the others between each of these.
             let (dice, edits) = match i % 4 {
+                _ if is_hair => (&mut hair_dice, &ON_HAIR[..]),
                 1 => (&mut mask_dice, &ON_MASKS[..]),
                 3 => (&mut slider_dice, &ON_SLIDERS[..]),
                 _ => (&mut dice, &ALL[..]),
             };
-            let edit = dice.pick(edits).unwrap();
+            let edit = match i % 20 {
+                19 => Edit::Reread,
+                _ => dice.pick(edits).unwrap(),
+            };
             let before = parts(&studio);
             let was = all_of(&studio);
             let places = Places::of(&studio);
@@ -953,9 +1161,10 @@ fn beating(seed: u64) -> Result<(), String> {
                 .filter_map(|name| Some((name.clone(), before_it(name)?)))
                 .collect();
             let then = steps(&studio);
-            let made_with = brushes(&studio);
+            let mut made_with = brushes(&studio);
+            let strokes_before = studio.strokes.clone();
             log.push(format!("{edit:?}"));
-            if i % 4 != 1 {
+            if i % 4 != 1 || is_hair {
                 // As when another tool is picked.
                 studio.show_masks(false);
             }
@@ -972,6 +1181,12 @@ fn beating(seed: u64) -> Result<(), String> {
             }
             if matches!(edit, Edit::Undo | Edit::Redo | Edit::Mirror) {
                 continue;
+            }
+            if edit == Edit::Reread {
+                // The file has no strokes of limbs that were cut off.
+                let mut strokes = strokes_before.iter();
+                let is_there = |stroke: &Vec<Scar>| stroke.iter().any(|s| !s.points().is_empty());
+                made_with.retain(|_| strokes.next().is_some_and(is_there));
             }
             // Clay does not turn into scars.
             for (was, is) in made_with.iter().zip(brushes(&studio)) {
@@ -990,12 +1205,16 @@ fn beating(seed: u64) -> Result<(), String> {
                 troubles.push(format!("{edit:?} {on}: {}", wrong.join("\n    ")));
             }
             if steps(&studio) == then {
-                if now != was {
+                if !is_same(&now, &was) {
                     return Err("it changed, but there is nothing to undo".to_owned());
                 }
                 continue;
             }
-            let done = steps(&studio) - then;
+            let done = match edit {
+                // It is one step, with all the strokes in it.
+                Edit::MakeSlider => 1,
+                _ => steps(&studio) - then,
+            };
             for _ in 0..done {
                 studio.undo();
             }
@@ -1014,7 +1233,7 @@ fn beating(seed: u64) -> Result<(), String> {
             studio.undo();
         }
         studio.set_mirror(true);
-        if all_of(&studio) != first {
+        if !is_same(&all_of(&studio), &first) {
             return Err("undoing everything does not bring back the first".to_owned());
         }
         if !troubles.is_empty() {

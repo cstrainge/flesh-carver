@@ -3,13 +3,13 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Eye, Field, Form, Head, HeadMap,
-    Hook, Joint, Mask, Miter, Mouth, Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped, Strap,
-    TaperedCapsule, Turning, Vec2, Vec3, Web,
+    Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Expression, Eye, Field, Form, Head,
+    HeadMap, Hook, Joint, Mask, Miter, Mouth, Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped,
+    Skin, Stiff, Strap, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
     Change, ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap,
-    clawed_arm, head_buffer, web_buffer,
+    clawed_arm, drift_texture, head_buffer, web_buffer,
 };
 use wgpu::util::DeviceExt;
 
@@ -136,14 +136,21 @@ fn run(
     clay.update(device, &gpu.queue, field, mask);
     let segments = input(bytemuck::cast_slice(&segments));
     let points_in = input(bytemuck::cast_slice(points));
+    let drift = drift_texture(device, &gpu.queue, field);
     let group = |index, buffers: &[(u32, &wgpu::Buffer)]| {
-        let entries: Vec<_> = buffers
+        let mut entries: Vec<_> = buffers
             .iter()
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
                 binding: *binding,
                 resource: buffer.as_entire_binding(),
             })
             .collect();
+        if index == 0 {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 15,
+                resource: wgpu::BindingResource::TextureView(&drift),
+            });
+        }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &pipeline.get_bind_group_layout(index),
@@ -167,7 +174,7 @@ fn run(
             &gpu.queue,
             field,
             scar_height,
-            &shape,
+            (&shape, &drift),
             &Change::all(),
         );
     }
@@ -371,7 +378,8 @@ fn webbed() -> [Field; 2] {
 }
 
 /// A deer's head on a bent neck, and a small one on the side of that.
-fn headed() -> Field {
+/// Two heads and an odd eye or two, which `snarl` this much.
+fn headed(snarl: f32) -> Field {
     let joint = |x: f32, y: f32, z: f32, radius| Joint::new(Vec3::new(x, y, z), radius, 0.03);
     let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.0, 0.07));
     let neck = joint(0.0, 0.3, 0.1, 0.045);
@@ -438,9 +446,35 @@ fn headed() -> Field {
         }
         armature.add_eye(eye);
     }
+    // It snarls with one lip each and wrinkles its nose.
+    armature.set_expression(Expression {
+        name: "snarl".into(),
+        openings: vec![("eye0".into(), 0.2)],
+        ..Expression::default()
+    });
+    let tugs = [
+        ("nose", [0.06, 0.02, 0.8], 0.25, [0.02, 0.09, -0.02]),
+        ("nose", [0.05, -0.12, 0.72], 0.2, [0.0, -0.07, 0.0]),
+        ("other", [0.0, 0.12, 0.6], 0.3, [0.0, 0.05, -0.09]),
+        ("neck", [0.0, 0.0, 1.0], 1.5, [0.3, 0.1, 0.4]),
+    ];
+    for (i, (home, at, reach, pull)) in tugs.into_iter().enumerate() {
+        armature.add_tug(Tug {
+            name: format!("tug{i}").into(),
+            of: "snarl".into(),
+            home: home.into(),
+            along: 0.5,
+            at: at.into(),
+            reach,
+            pull: pull.into(),
+        });
+    }
     let mut pose = Pose::default();
     pose.bend(neck, Quat::from_rotation_x(0.5));
-    armature.compile_posed(&pose).unwrap()
+    pose.express("snarl", snarl);
+    let field = armature.compile_posed(&pose).unwrap();
+    assert_eq!(field.tugs().len(), if snarl > 0.0 { 4 } else { 0 });
+    field
 }
 
 /// A jaw that is posed open, with clay on it.
@@ -524,6 +558,34 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
     Arc::new(clay)
 }
 
+/// The same body in another pose with clay, some patches of which keep their shape.
+fn solid_clay(rest: &Field, posed: &Field) -> Field {
+    let clay = sculpted(rest);
+    let mut dabs = Vec::new();
+    for i in 0..60 {
+        let from = Vec3::new(
+            -0.3 + 0.06 * (i % 10) as f32,
+            0.25 - 0.06 * (i / 10) as f32,
+            1.0,
+        );
+        if let Some(p) = rest.raycast(from, -Vec3::Z) {
+            let mut dab = Scar::painting("solid".into(), 0.028, 1.0);
+            dab.extend(clay.bind(p));
+            dab.extend(clay.bind(p + Vec3::X * 0.004));
+            dabs.push(vec![dab]);
+        }
+    }
+    let mask = Mask::over(&clay, None, &"solid".into(), &dabs).unwrap();
+    let stiff = Stiff::new(&mask, clay.high()).unwrap();
+    assert!(stiff.patches().len() > 5, "{}", stiff.patches().len());
+    let mut field = posed.clone();
+    field.set_stiff(Some(Arc::new(stiff)));
+    field.set_clay(Some(clay));
+    let coat = field.coat().unwrap();
+    assert!(coat.stiff().is_some() && coat.stiff_near().iter().any(|near| near.len() > 1));
+    field
+}
+
 /// Paint is looked up in the same place on both sides: on the skin and on plates, next to
 /// clay, at rest and bent.
 #[test]
@@ -561,7 +623,8 @@ fn the_shader_finds_the_same_paint() {
     let mut pose = Pose::default();
     pose.bend(armature.find("elbow").unwrap(), Quat::from_rotation_z(0.7));
     let bent = armature.compile_posed(&pose).unwrap();
-    for field in [&flesh, &bent] {
+    let stiff = solid_clay(&rest, &bent);
+    for field in [&flesh, &bent, &stiff] {
         let posed = mask.on(field);
         let mut points = Vec::new();
         for i in 0..160 * 160 {
@@ -736,14 +799,15 @@ fn shader_and_kernel_agree() {
     assert!(!carved_shut.coat().unwrap().is_still());
     let [open, closing] = webbed();
     assert_eq!(open.webs().len(), 2);
-    let headed = headed();
+    let [headed, snarling] = [0.0, 1.0].map(headed);
     assert_eq!(headed.heads().len(), 2);
-    for (mut field, scars) in [
+    let fields = [
         (contoured([0.0; 2]), smooth()),
         (contoured([0.2, 1.3]), smooth()),
         (wrung, smooth()),
         (solid(), smooth()),
         (headed, smooth()),
+        (snarling, smooth()),
         (chewing(), smooth()),
         (strapped(), smooth()),
         (open, smooth()),
@@ -752,6 +816,7 @@ fn shader_and_kernel_agree() {
         (hard, smooth()),
         (both, smooth()),
         (carved_shut, smooth()),
+        (solid_clay(&arm, &folded), smooth()),
         (plated.clone(), smooth()),
         (plated, gouged),
         (arm.clone(), smooth()),
@@ -761,84 +826,146 @@ fn shader_and_kernel_agree() {
         (plump, smooth()),
         (touching, smooth()),
         (arm, scarred),
-    ] {
-        let (center, radius) = field.bounding_sphere();
-        let steps = 20;
-        let at = |i: usize| (i as f32 / (steps - 1) as f32 * 2.0 - 1.0) * radius;
-        let on_scars = scars.points().iter().enumerate().map(|(i, point)| {
-            let turn = i as f32;
-            let out = Vec3::new(turn.sin(), turn.cos(), (turn * 0.7).sin());
-            (point.position + out * 0.01).extend(0.0).into()
-        });
-        // Close to the skin where it was sculpted.
-        let on_clay = (0..4000)
-            .filter(|_| field.coat().is_some() && field.heads().is_empty())
-            .filter_map(|i| {
-                let turn = i as f32;
-                let (x, y) = (
-                    -0.35 + 0.4 * (turn * 0.618).fract(),
-                    turn / 4000.0 * 0.5 - 0.3,
-                );
-                let p = field.raycast(Vec3::new(x, y, 1.0), -Vec3::Z)?;
-                Some((p + Vec3::Z * 0.01 * turn.sin()).extend(0.0).into())
-            });
-        let on_plates = field.plates().iter().zip(field.shells());
-        let on_plates = on_plates.filter(|(plate, clay)| plate.is_limb || clay.is_some());
-        let on_plates = on_plates.flat_map(|(plate, _)| {
-            (0..1500).map(move |i| {
-                let [x, y, z] = [0.8191725, 0.6710436, 0.5497005]
-                    .map(|step: f64| (i as f64 * step).fract() as f32 - 0.5);
-                let at = plate.on_sheet(Vec3::new(x, y, 0.0) * 2.0 * plate.radius);
-                let p = plate.outside(at + Vec3::Z * z * 0.4 * plate.radius);
-                p.extend(0.0).into()
-            })
-        });
-        let in_mouths = field.heads().iter().flat_map(|head| {
-            let place = head.posed;
-            (0..8000).map(move |i| {
-                let spread = |step: f64| (i as f64 * step).fract() as f32;
-                let q = Vec3::new(
-                    0.5 * spread(0.8191725) - 0.25,
-                    0.7 * spread(0.6710436) - 0.6,
-                    0.4 + 0.7 * spread(0.5497005),
-                );
-                let p = place.origin + place.turn * q * place.length;
-                p.extend(0.0).into()
-            })
-        });
-        let points: Vec<[f32; 4]> = (0..steps * steps * steps)
-            .map(|i| {
-                let offset = Vec3::new(at(i % steps), at(i / steps % steps), at(i / steps / steps));
-                (center + offset).extend(0.0).into()
-            })
-            .chain(on_scars)
-            .chain(on_clay)
-            .chain(on_plates)
-            .chain(in_mouths)
-            .collect();
-        let distances = shader_distances(&gpu, &field, &scars, &points);
-        field.set_joint_detail(Some(Arc::new(scars)));
-        assert_eq!(distances.len(), points.len());
-        for (point, shader) in points.iter().zip(distances) {
-            let kernel = field
-                .distance(Vec3::new(point[0], point[1], point[2]))
-                .value;
-            // Under a jaw, looking for the place on the mold rounds a little differently.
-            let is_carried = field.coat().is_some() && !field.heads().is_empty();
-            let slack = if is_carried { 2e-4 } else { 1e-4 };
-            // Off the skin, looking for the place under clay rounds a little differently too.
-            let has_coat = field.coat().is_some();
-            let slack = slack + if has_coat { 0.01 * kernel.abs() } else { 0.0 };
-            // Far from a solid limb, rounding can pick another piece of it that is as close.
-            let has_limbs = field.plates().iter().any(|plate| plate.is_limb);
-            let slack = slack + if has_limbs { 0.012 * kernel.abs() } else { 0.0 };
-            // Away from a mouth the shader leaves the teeth out, and takes shorter steps.
-            let has_teeth = field.heads().iter().any(|head| !head.teeth.is_empty());
-            let is_left_out = has_teeth && kernel > 0.002 && shader > kernel;
-            assert!(
-                is_left_out || (kernel - shader).abs() < slack,
-                "at {point:?} the kernel says {kernel} and the shader says {shader}"
-            );
+    ];
+    for (field, scars) in fields {
+        compare(&gpu, field, scars);
+    }
+}
+
+/// Skin that has moved a lot, over everything that stays where it is.
+#[test]
+fn they_agree_on_skin_that_moved() {
+    let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
+        Ok(gpu) => gpu,
+        Err(error) => {
+            eprintln!("SKIPPED, no graphics device: {error}");
+            return;
         }
+    };
+    let armature = clawed_arm();
+    let arm = armature.compile().unwrap();
+    let mut skin = Skin::new(&armature, 1.0).unwrap();
+    skin.advance(&arm, 1.0 / 60.0);
+    let mut thrown = Pose::default();
+    thrown.shift(Vec3::new(0.05, 0.12, 0.03));
+    let thrown = armature.compile_posed(&thrown).unwrap();
+    for _ in 0..3 {
+        skin.advance(&thrown, 1.0 / 60.0);
+    }
+    let drift = Arc::new(skin.drift().unwrap());
+    assert!(drift.most() > 0.01, "{}", drift.most());
+    let (plated, gouged) = plated();
+    let mut carved = arm.clone();
+    carved.set_clay(Some(sculpted(&arm)));
+    for (mut field, scars) in [
+        (thrown, ScarRelief::default()),
+        (plated, gouged),
+        (carved, ScarRelief::default()),
+        (headed(0.0), ScarRelief::default()),
+        (headed(1.0), ScarRelief::default()),
+        (chewing(), ScarRelief::default()),
+        (tortured(), ScarRelief::default()),
+    ] {
+        field.set_drift(Some(drift.clone()));
+        compare(&gpu, field, scars);
+    }
+}
+
+/// Measures the same points with both.
+fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
+    let (center, radius) = field.bounding_sphere();
+    let steps = 20;
+    let at = |i: usize| (i as f32 / (steps - 1) as f32 * 2.0 - 1.0) * radius;
+    let on_scars = scars.points().iter().enumerate().map(|(i, point)| {
+        let turn = i as f32;
+        let out = Vec3::new(turn.sin(), turn.cos(), (turn * 0.7).sin());
+        (point.position + out * 0.01).extend(0.0).into()
+    });
+    // Close to the skin where it was sculpted.
+    let on_clay = (0..4000)
+        .filter(|_| field.coat().is_some() && field.heads().is_empty())
+        .filter_map(|i| {
+            let turn = i as f32;
+            let (x, y) = (
+                -0.35 + 0.4 * (turn * 0.618).fract(),
+                turn / 4000.0 * 0.5 - 0.3,
+            );
+            let p = field.raycast(Vec3::new(x, y, 1.0), -Vec3::Z)?;
+            Some((p + Vec3::Z * 0.01 * turn.sin()).extend(0.0).into())
+        });
+    let on_plates = field.plates().iter().zip(field.shells());
+    let on_plates = on_plates.filter(|(plate, clay)| plate.is_limb || clay.is_some());
+    let on_plates = on_plates.flat_map(|(plate, _)| {
+        (0..1500).map(move |i| {
+            let [x, y, z] = [0.8191725, 0.6710436, 0.5497005]
+                .map(|step: f64| (i as f64 * step).fract() as f32 - 0.5);
+            let at = plate.on_sheet(Vec3::new(x, y, 0.0) * 2.0 * plate.radius);
+            let p = plate.outside(at + Vec3::Z * z * 0.4 * plate.radius);
+            p.extend(0.0).into()
+        })
+    });
+    let in_mouths = field.heads().iter().flat_map(|head| {
+        let place = head.posed;
+        (0..8000).map(move |i| {
+            let spread = |step: f64| (i as f64 * step).fract() as f32;
+            let q = Vec3::new(
+                0.5 * spread(0.8191725) - 0.25,
+                0.7 * spread(0.6710436) - 0.6,
+                0.4 + 0.7 * spread(0.5497005),
+            );
+            let p = place.origin + place.turn * q * place.length;
+            p.extend(0.0).into()
+        })
+    });
+    let points: Vec<[f32; 4]> = (0..steps * steps * steps)
+        .map(|i| {
+            let offset = Vec3::new(at(i % steps), at(i / steps % steps), at(i / steps / steps));
+            (center + offset).extend(0.0).into()
+        })
+        .chain(on_scars)
+        .chain(on_clay)
+        .chain(on_plates)
+        .chain(in_mouths)
+        .collect();
+    let distances = shader_distances(gpu, &field, &scars, &points);
+    field.set_joint_detail(Some(Arc::new(scars)));
+    assert_eq!(distances.len(), points.len());
+    for (point, shader) in points.iter().zip(distances) {
+        let kernel = field
+            .distance(Vec3::new(point[0], point[1], point[2]))
+            .value;
+        // Under a jaw, looking for the place on the mold rounds a little differently.
+        let is_carried = field.coat().is_some() && !field.heads().is_empty();
+        let slack = if is_carried { 2e-4 } else { 1e-4 };
+        // Off the skin, looking for the place under clay rounds a little differently too.
+        // Next to solid clay places go by faster there, and so does what is rounded.
+        let coat = field.coat().map_or(0.0, |coat| match coat.stiff() {
+            Some(_) => coat.stretch() / 1.3,
+            None => 1.0,
+        });
+        let slack = slack + 0.01 * coat * kernel.abs();
+        // Far from a solid limb, rounding can pick another piece of it that is as close.
+        let has_limbs = field.plates().iter().any(|plate| plate.is_limb);
+        let slack = slack + if has_limbs { 0.012 * kernel.abs() } else { 0.0 };
+        // Away from a mouth the shader leaves the teeth out, and takes shorter steps.
+        let has_teeth = field.heads().iter().any(|head| !head.teeth.is_empty());
+        let is_left_out = has_teeth && kernel > 0.002 && shader > kernel;
+        // Deep inside of what bends around solid clay, two places on the mold can be as
+        // close, and rounding picks one of them.
+        let is_torn = || {
+            let is_solid = field.coat().is_some_and(|coat| coat.stiff().is_some());
+            let ways = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| [way, -way]);
+            let near = ways.as_flattened().iter().map(|way| {
+                let p = Vec3::new(point[0], point[1], point[2]) + 1e-3 * way;
+                field.distance(p).value
+            });
+            let (low, high) =
+                near.fold((kernel, kernel), |(low, high), d| (low.min(d), high.max(d)));
+            is_solid && kernel < -0.005 && (low - slack..high + slack).contains(&shader)
+        };
+        assert!(
+            is_left_out || (kernel - shader).abs() < slack || is_torn(),
+            "at {point:?} the kernel says {kernel} and the shader says {shader}"
+        );
     }
 }

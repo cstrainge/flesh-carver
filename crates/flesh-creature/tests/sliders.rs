@@ -1,7 +1,7 @@
 //! Sliders that reshape a creature, and how the artist makes them.
 
 use flesh_creature::{Document, Library, Mismatch, Shape, Unit};
-use flesh_kernel::{Side, Vec3};
+use flesh_kernel::{Scar, Side, Vec3};
 use std::fs;
 use std::path::PathBuf;
 
@@ -222,14 +222,17 @@ fn reshaping_makes_a_slider() {
     let start = shape(&arm);
     let text = arm.text();
     assert!(arm.start_shaping(None));
-    assert_eq!(arm.finish_shaping("Nothing", ""), Err(Mismatch::Same));
+    assert_eq!(
+        arm.finish_shaping("Nothing", "", false),
+        Err(Mismatch::Same)
+    );
     let to = point(&arm, "arm.2").0 + Vec3::new(0.2, -0.3, 0.1);
     assert!(arm.drag("arm.2", to, true));
     arm.release();
     assert!(arm.set_radius("hand.1", 0.05));
     arm.release();
     let reached = shape(&arm);
-    let made = arm.finish_shaping("Long \"claw\" hand", "").unwrap();
+    let made = arm.finish_shaping("Long \"claw\" hand", "", false).unwrap();
     assert_eq!(made.name, "long__claw__hand");
     assert_eq!(made.left_out, Vec::<String>::new());
     assert_same(&reached, &shape(&arm), 3e-4);
@@ -244,7 +247,7 @@ fn reshaping_makes_a_slider() {
     assert!(arm.set_radius("hand.1", 0.09));
     arm.release();
     let bigger = shape(&arm);
-    let made = arm.finish_shaping("Meaty", "").unwrap();
+    let made = arm.finish_shaping("Meaty", "", false).unwrap();
     assert_same(&bigger, &shape(&arm), 3e-4);
     let label = |arm: &Document| arm.slider_settings().pop().unwrap().label;
     assert_eq!(label(&arm), "Meaty");
@@ -273,13 +276,13 @@ fn a_slider_cannot_add_parts_and_says_so() {
     assert!(arm.start_shaping(None));
     assert!(arm.delete("hand.1"));
     arm.release();
-    let gone = arm.finish_shaping("x", "");
+    let gone = arm.finish_shaping("x", "", false);
     assert_eq!(gone, Err(Mismatch::Gone("hand".to_owned())));
     assert!(arm.is_shaping());
     arm.undo();
     assert!(arm.split("arm.1", 0.5).is_some());
     arm.release();
-    let joints = arm.finish_shaping("x", "");
+    let joints = arm.finish_shaping("x", "", false);
     assert_eq!(joints, Err(Mismatch::Joints("arm".to_owned())));
 }
 
@@ -290,7 +293,7 @@ fn fat_can_go_into_a_slider() {
     assert!(arm.start_shaping(None));
     assert!(arm.set_fat(0.8));
     arm.release();
-    let made = arm.finish_shaping("Fatter", "").unwrap();
+    let made = arm.finish_shaping("Fatter", "", false).unwrap();
     let fat = |arm: &Document| arm.build().armature.unwrap().fat();
     assert!((fat(&arm) - 0.8).abs() < 1e-4);
     arm.set_slider(&made.name, 0.5);
@@ -342,6 +345,48 @@ fn sliders_survive_new_joints_and_go_to_the_other_side() {
 }
 
 #[test]
+fn a_slider_can_be_nothing_but_strokes() {
+    let mut arm = arm("strokes");
+    let before = arm.text();
+    assert!(arm.start_shaping(None));
+    let made = arm.finish_shaping("Scabs", "Skin", true).unwrap();
+    assert_eq!(made.name, "scabs");
+    assert!(arm.is_own_slider("scabs"));
+    let mut strokes = vec![
+        vec![Scar::new(0.01).on_slider(Some("scabs".into()))],
+        vec![Scar::new(0.01)],
+    ];
+    let doses = |arm: &mut Document, strokes: &mut Vec<Vec<Scar>>| {
+        arm.dose_strokes(strokes, |_| true);
+        [strokes[0][0].dose(), strokes[1][0].dose()]
+    };
+    assert_eq!(doses(&mut arm, &mut strokes), [1.0, 1.0]);
+    assert!(arm.set_slider("scabs", 0.25));
+    assert_eq!(doses(&mut arm, &mut strokes), [0.25, 1.0]);
+    // While it is being changed, all of it shows.
+    assert!(arm.start_shaping(Some("scabs")));
+    assert_eq!(doses(&mut arm, &mut strokes), [1.0, 1.0]);
+    arm.cancel_shaping();
+    assert!(arm.delete_slider("scabs"));
+    arm.release();
+    assert_eq!(arm.text(), before);
+}
+
+#[test]
+fn one_number_stretches_all_of_a_limb() {
+    let text = ARM.replace("arm.stretch *= [1, 1.4, 1.2]", "arm.stretch *= 2");
+    assert_ne!(text, ARM);
+    let mut arm = open("stretch", &[("arm.flesh", &text)]);
+    let [before, after] = [0.0, 1.0].map(|at| {
+        assert!(arm.set_slider("long", at));
+        ["arm.0", "arm.1", "arm.2"].map(|joint| point(&arm, joint).0)
+    });
+    for (a, b) in before.windows(2).zip(after.windows(2)) {
+        assert!((b[1].distance(b[0]) - 2.0 * a[1].distance(a[0])).abs() < 1e-5);
+    }
+}
+
+#[test]
 fn all_variants_come_from_the_same_original() {
     let mut arm = arm("original");
     let place = |document: &Document| {
@@ -382,4 +427,28 @@ fn a_real_size_is_one_line_in_the_file() {
     let mine = "creature mine : arm {\n}\n";
     let mine = open("sized", &[("mine.flesh", mine), ("arm.flesh", &arm.text())]);
     assert_eq!(mine.scale(), 0.0075401);
+}
+
+#[test]
+fn a_limb_can_have_more_numbers_than_joints() {
+    let fine = "radius = [0.08, 0.09, 0.05, 0.06, 0.07, 0.03, 0.04]\n      crease = [0, 0.4, 0]";
+    let text = ARM.replace("radius = [0.08, 0.06, 0.04]", fine);
+    let text = text.replace(
+        "arm.muscle *= 1.2\n",
+        "arm.radius *= [1, 1, 1, 2, 1, 1, 1]\n      arm.crease *= 1.5\n",
+    );
+    let mut arm = open("fine", &[("arm.flesh", &text)]);
+    let before = arm.text();
+    assert!(arm.set_slider("bulky", 1.0));
+    // The three factors are spread over all seven, and the middle one gets twice as big too.
+    for (joint, thick) in [("arm.0", 0.096), ("arm.1", 0.18), ("arm.2", 0.04)] {
+        let (_, radius) = point(&arm, joint);
+        assert!((radius - thick).abs() < 1e-4, "{radius} at {joint}");
+    }
+    assert_eq!(arm.build().notices, []);
+    arm.release();
+    assert_eq!(arm.text(), before.replacen("value = 0", "value = 1", 1));
+    assert!(arm.set_slider("bulky", 0.0));
+    arm.release();
+    assert_eq!(arm.text(), before);
 }

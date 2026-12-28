@@ -4,8 +4,7 @@
 //! over that filling are taken out, the hole is pulled into the shape of the lips, and the
 //! inside of the mouth is sewn to it.
 
-use std::collections::{HashMap, HashSet};
-
+use crate::maps::{HashMap, HashSet};
 use flesh_kernel::{PosedHead, Vec3};
 
 use crate::{
@@ -22,6 +21,8 @@ const GUMS: f32 = 2.2;
 /// The most steps around the lips, each a fraction of how round they are.
 const STEPS: usize = 4000;
 const STEP: f32 = 0.7;
+/// No mouth has fewer steps around it.
+const SHORTEST: usize = 12;
 /// Rounds of making the hole one patch.
 const ROUNDS: usize = 12;
 
@@ -101,8 +102,16 @@ impl<'a> Rim<'a> {
             if there.distance(p) < 0.1 * step {
                 return None;
             }
-            if line.len() > 8 && there.distance(line[0]) < 0.8 * step {
+            // The first points may have come along something else, so any of them can be where
+            // the loop starts.
+            let far = line.len().saturating_sub(SHORTEST);
+            let is_back = |k: &usize| {
+                there.distance(line[*k]) < 0.8 * step
+                    && (line[k + 1] - line[*k]).dot(there - p) > 0.0
+            };
+            if let Some(start) = (0..far).find(is_back) {
                 line.pop();
+                line.drain(..start);
                 return Some(line);
             }
         }

@@ -6,7 +6,7 @@ use glam::Vec2;
 use rayon::prelude::*;
 
 use crate::{
-    Bend, Kind, MeshError, Model, Moves, Shape,
+    Bend, Face, Kind, MeshError, Model, Moves, Shape,
     model::{Layer, Original, Skeleton, secondary},
 };
 
@@ -45,7 +45,8 @@ impl Model {
         let secondary = &secondary(armature);
         let original = original.and_then(|original| Original::new(original, armature));
         let original = original.as_ref();
-        let skeleton = || Skeleton::new(armature, flesh, secondary).like(original);
+        let first = original.map_or(armature, |first| first.armature);
+        let skeleton = || Skeleton::new([armature, first], flesh, secondary).like(original);
         let build = |cover: &Armature, field: &Field, skeleton: Skeleton, layer: Layer| {
             let covers = [armature, cover];
             Self::build(name, covers, original, field, skeleton, secondary, layer)
@@ -57,6 +58,7 @@ impl Model {
                 return build(armature, flesh, skeleton(), Layer::Flesh);
             };
             let mut field = cover.compile().map_err(|e| MeshError(e.to_string()))?;
+            field.set_stiff(flesh.stiff().cloned());
             field.set_clay(flesh.coat().map(|coat| coat.clay().clone()));
             let skeleton = skeleton().wearing(armature, &field);
             build(cover, &field, skeleton, Layer::Flesh)
@@ -102,9 +104,14 @@ impl Model {
             plates: Vec::new(),
             ..bend.clone()
         });
+        let faces = self.faces.iter().map(|face| Face {
+            name: face.name.clone(),
+            moves: Vec::new(),
+        });
         Self {
             pieces: Vec::new(),
             bends: bends.collect(),
+            faces: faces.collect(),
             ..self.clone()
         }
     }
@@ -115,6 +122,21 @@ impl Model {
             let plate = theirs.plates.iter().find(|(plate, _)| *plate == index);
             let plate = plate.map(|(_, moves)| (self.pieces.len(), moves.clone()));
             bend.plates.extend(plate);
+        }
+        for face in &other.faces {
+            let moves = face.moves.iter().find(|(piece, _)| *piece == index);
+            let Some((_, moves)) = moves else {
+                continue;
+            };
+            let moves = (self.pieces.len(), moves.clone());
+            // One layer has no shape for what only another does.
+            match self.faces.iter_mut().find(|own| own.name == face.name) {
+                Some(own) => own.moves.push(moves),
+                None => self.faces.push(Face {
+                    name: face.name.clone(),
+                    moves: vec![moves],
+                }),
+            }
         }
         self.pieces.push(other.pieces[index].clone());
     }

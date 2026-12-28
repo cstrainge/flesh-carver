@@ -1,10 +1,10 @@
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Eye, Follow, Form, Head, HeadMap, Hook, Joint,
-    JointId, Mask, Mouth, Plate, Pose, Scar, Turning, Vec2, Vec3, Web,
+    Armature, Bone, Brush, Clay, CrossSection, Expression, Eye, Field, Follow, Form, Head, HeadMap,
+    Hook, Joint, JointId, Mask, Mouth, Plate, Pose, Scar, Stiff, Tug, Turning, Vec2, Vec3, Web,
 };
-use flesh_mesh::{Density, Model, Surface, Texture, bake, write_fbx, write_obj};
+use flesh_mesh::{Density, Model, Role, Surface, Texture, bake, write_fbx, write_obj};
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
@@ -48,6 +48,17 @@ fn creature() -> Armature {
         }
     }
     body
+}
+
+/// Whether a joint goes along with another.
+fn is_beyond(model: &Model, mut joint: usize, from: usize) -> bool {
+    while joint != from {
+        let Some(parent) = model.joints[joint].parent else {
+            return false;
+        };
+        joint = parent;
+    }
+    true
 }
 
 fn model() -> Model {
@@ -291,7 +302,9 @@ fn muscles_bulge_when_a_joint_bends() {
         // As a game engine does it: the shape first, then the bones.
         let bent = |points: &[Vec3]| -> Vec<f32> {
             let away = points.iter().zip(&shape.weights).map(|(p, shares)| {
-                let along = shares.iter().filter(|(joint, _)| *joint >= bend.joints[0]);
+                let along = shares
+                    .iter()
+                    .filter(|(joint, _)| is_beyond(&model, *joint, bend.joints[0]));
                 let share: f32 = along.map(|(_, share)| share).sum();
                 let turned = pivot + bend.turn * (*p - pivot);
                 posed.whole_skin(p.lerp(turned, share)).abs()
@@ -371,6 +384,83 @@ fn a_shut_mouth_opens_on_its_jaw() {
     });
     let longest = sides.fold(0.0, f32::max);
     assert!(longest < 0.04, "{longest}");
+}
+
+#[test]
+fn what_is_sculpted_stays_when_a_joint_bends() {
+    let armature = creature();
+    let mut field = armature.compile().unwrap();
+    let mut clay = Clay::new(field.clone());
+    for _ in 0..4 {
+        let mut lump = Scar::sculpting(Brush::Clay, 0.08, 1.0);
+        lump.extend(clay.bind(Surface::skin(&field).settle(Vec3::new(0.0, 0.2, 0.2))));
+        clay.add(&[lump]);
+    }
+    let high = clay.high();
+    assert!(high > 0.01, "{high}");
+    field.set_clay(Some(Arc::new(clay)));
+
+    let model = Model::new("creature", &armature, &field).unwrap();
+    let points = &model.pieces[0].versions[0].mesh.points;
+    let bends = model.bends.iter();
+    let mut bends = bends.filter(|bend| bend.name.starts_with("hand_"));
+    let bend = bends.next().unwrap();
+    assert!(!bend.moves[0].is_empty());
+    for (i, way, _) in &bend.moves[0] {
+        let p = points[*i as usize];
+        assert!(
+            p.x.abs() > 0.2,
+            "{p} on the belly goes {way} when a hand bends"
+        );
+    }
+}
+
+#[test]
+fn a_twisted_hand_wrings_the_forearm() {
+    let joint = |x, radius| Joint::new(Vec3::new(x, 0.0, 0.0), radius, 0.02);
+    let mut arm = Armature::new("shoulder", joint(0.0, 0.06));
+    // Flat, or there would be nothing to see.
+    let flat = Bone {
+        sections: [CrossSection::new(1.8, 0.0, 0.0); 2],
+        ..Bone::default()
+    };
+    let mut grow = |from, name: &str, joint| arm.grow(from, name.to_owned(), joint, flat.clone());
+    let elbow = grow(Armature::ROOT, "elbow", joint(0.3, 0.05));
+    let hand = grow(elbow, "hand_left", joint(0.65, 0.04));
+    grow(hand, "fingers", joint(0.8, 0.03));
+    let model = Model::new("arm", &arm, &arm.compile().unwrap()).unwrap();
+    let place = |name: &str| model.joints.iter().position(|joint| joint.name == name);
+    let ends = ["hand_twist1_left", "hand_twist2_left"].map(|name| place(name).unwrap());
+    let mut twists = model.twists.iter();
+    let twist = twists.find(|twist| Some(twist.joint) == place("hand_left"));
+    let twist = twist.unwrap();
+    assert_eq!(twist.along, [(ends[0], 0.5), (ends[1], 1.0)]);
+    assert!(twist.turn.angle_between(flesh_kernel::Quat::IDENTITY) > 1.5);
+
+    let mut pose = Pose::default();
+    pose.bend(hand, twist.turn);
+    let posed = arm.compile_posed(&pose).unwrap();
+    // How far the skin is from where the app has it, if a game engine turns these joints.
+    let away = |turned: &[(usize, f32)]| {
+        let shape = &model.pieces[0].versions[0];
+        let points = shape.mesh.points.iter().zip(&shape.weights);
+        let away = points.map(|(p, shares)| {
+            let there = shares.iter().map(|(joint, share)| {
+                // Beyond the hand there is nothing that turns by itself.
+                let is_hand = *joint == twist.joint || Some(*joint) == place("fingers");
+                let mut turned = turned.iter().filter(|(other, _)| other == joint);
+                let part = turned.next().map_or(0.0, |(_, part)| *part);
+                let part = if is_hand { 1.0 } else { part };
+                let turn = flesh_kernel::Quat::IDENTITY.slerp(twist.turn, part);
+                *share * (turn * *p)
+            });
+            posed.whole_skin(there.sum()).abs()
+        });
+        away.fold(0.0, f32::max)
+    };
+    let (alone, along) = (away(&[]), away(&twist.along));
+    assert!(alone > 0.015, "{alone}");
+    assert!(along < 0.3 * alone, "{along} instead of {alone}");
 }
 
 #[test]
@@ -811,7 +901,12 @@ fn joints_move_the_flesh_beyond_them() {
         let nearest = points.min_by(|a, b| a.0.distance(p).total_cmp(&b.0.distance(p)));
         let shares = nearest.unwrap().1;
         assert!((shares.iter().map(|share| share.1).sum::<f32>() - 1.0).abs() < 1e-4);
-        shares.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0
+        let most = shares.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
+        // Those along a limb only turn about it.
+        match model.joints[most].role {
+            Role::Twist => model.joints[most].parent.unwrap(),
+            _ => most,
+        }
     };
     assert_eq!(mover(Vec3::new(0.5, 0.32, 0.05)), joint("elbow_left"));
     assert_eq!(mover(Vec3::new(-0.5, 0.32, 0.05)), joint("elbow_right"));
@@ -896,6 +991,115 @@ fn eyes_have_lids_that_shut() {
 }
 
 #[test]
+fn expressions_become_shapes() {
+    let joint = |y, z, radius| Joint::new(Vec3::new(0.0, y, z), radius, 0.03);
+    let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.07));
+    let neck = joint(0.3, 0.1, 0.045);
+    let neck = armature.grow(Armature::ROOT, "neck", neck, Bone::default());
+    armature.grow(neck, "nose", joint(0.28, 0.35, 0.02), Bone::default());
+    armature.add_head(Head {
+        name: "head".into(),
+        home: "nose".into(),
+        map: deer_map(),
+        overhang: Head::OVERHANG,
+        up: Vec3::Y,
+        softness: 0.12,
+        mouth: Some(Mouth::default()),
+    });
+    let bald = armature.compile().unwrap();
+    for (name, x) in [("eye_left", 1.0), ("eye_right", -1.0)] {
+        let seat = Vec3::new(0.06 * x, 0.34, 0.2);
+        armature.add_eye(Eye::on(name, &bald, seat, 0.012).unwrap());
+    }
+    let field = armature.compile().unwrap();
+    let expression = |name: &str, openings: &[(&str, f32)]| Expression {
+        name: name.into(),
+        openings: openings
+            .iter()
+            .map(|(name, to)| ((*name).into(), *to))
+            .collect(),
+        ..Expression::default()
+    };
+    armature.set_expression(expression("jawOpen", &[("head", 0.5)]));
+    armature.set_expression(expression(
+        "eyeBlink",
+        &[("eye_left", 0.0), ("eye_right", 0.0)],
+    ));
+    armature.set_expression(expression("eyeLookUp", &[("eye_left.look_up", 0.4)]));
+    armature.set_expression(expression("cheekPuff", &[]));
+    armature.set_expression(expression("snarl", &[("head", 0.3)]));
+    // The skin next to the nose goes up.
+    let cheek = field.head_at(Vec3::new(0.04, 0.3, 0.3));
+    assert!(cheek.is_some());
+    for (name, x) in [("wrinkle_left", 1.0), ("wrinkle_right", -1.0)] {
+        let way = Vec3::new(x, 0.4, 0.0).normalize();
+        let from = Vec3::new(0.0, 0.29, 0.28);
+        let mut far = 0.0;
+        while field.distance(from + way * far).value < 0.0 {
+            far += 0.0005;
+        }
+        let mut tug = Tug::on(name, "snarl", &field, from + way * far).unwrap();
+        tug = tug.pulled(&field, Vec3::new(0.0, 0.008, 0.0)).unwrap();
+        armature.add_tug(tug);
+    }
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    assert_eq!(model.notices, [""; 0]);
+
+    // Capture sends both sides on their own. What does nothing is not there.
+    let names: Vec<&str> = model.faces.iter().map(|face| face.name.as_str()).collect();
+    let expected = [
+        "jawOpen",
+        "eyeBlinkLeft",
+        "eyeBlinkRight",
+        "eyeLookUpLeft",
+        "snarl",
+    ];
+    assert_eq!(names, expected);
+    let moves = |name: &str, piece: &str| {
+        let piece = model.pieces.iter().position(|other| other.name == piece)?;
+        let face = model.faces.iter().find(|face| face.name == name)?;
+        let (_, versions) = face.moves.iter().find(|(other, _)| *other == piece)?;
+        Some((&versions[0], &model.pieces[piece].versions[0]))
+    };
+    let skin = model.pieces[0].name.as_str();
+    for (name, side) in [("eyeBlinkLeft", 1.0), ("eyeBlinkRight", -1.0)] {
+        let (moves, shape) = moves(name, skin).unwrap();
+        assert!(
+            moves
+                .iter()
+                .all(|(i, ..)| shape.mesh.points[*i as usize].x * side > 0.0)
+        );
+    }
+    let (teeth, shape) = moves("jawOpen", "head_teeth").unwrap();
+    assert_eq!(teeth.len() * 2, shape.mesh.points.len());
+    assert!(moves("eyeLookUpLeft", "eye_left").is_some());
+
+    // What the shapes do to the skin is what the creature does.
+    for name in ["jawOpen", "snarl"] {
+        let mut pose = Pose::default();
+        pose.express(name, 1.0);
+        let posed = armature.compile_posed(&pose).unwrap();
+        let posed = Surface::skin(&posed);
+        let (moves, shape) = moves(name, skin).unwrap();
+        let mut away: Vec<f32> = moves
+            .iter()
+            .map(|(i, by, _)| posed.distance(shape.mesh.points[*i as usize] + *by).abs())
+            .collect();
+        away.sort_by(f32::total_cmp);
+        let [half, nearly] = [0.5, 0.95].map(|part| away[(away.len() as f32 * part) as usize]);
+        // Cheeks stretch between the jaw and the skull, as on a bone.
+        assert!(half < 0.0005 && nearly < 0.01, "{name}: {half} {nearly}");
+    }
+
+    let mut file = Cursor::new(Vec::new());
+    write_fbx(&model, None, &mut file).unwrap();
+    let file = file.into_inner();
+    let holds = |name: &str| file.windows(name.len()).any(|part| part == name.as_bytes());
+    assert!(holds("eyeBlinkLeft") && holds("snarl") && !holds("cheekPuff"));
+}
+
+#[test]
 fn a_kneecap_turns_halfway_and_stays_stiff() {
     let joint = |y, z, radius| Joint::new(Vec3::new(0.0, y, z), radius, 0.03);
     let mut leg = Armature::new("hip", joint(0.8, 0.0, 0.08));
@@ -923,7 +1127,7 @@ fn a_kneecap_turns_halfway_and_stays_stiff() {
     let share = |i: usize| -> f32 {
         let along = shape.weights[i]
             .iter()
-            .filter(|(j, _)| *j >= bend.joints[0]);
+            .filter(|(j, _)| is_beyond(&model, *j, bend.joints[0]));
         along.map(|(_, share)| share).sum()
     };
     assert!((0.35..0.65).contains(&share(0)), "{}", share(0));
@@ -1180,7 +1384,8 @@ fn a_secondary_bone_is_only_seen_in_the_skin() {
         moved[*i as usize] = *way;
     }
     for (i, p) in shape.mesh.points.iter().enumerate() {
-        let along = shape.weights[i].iter().filter(|(joint, _)| *joint >= arm);
+        let along = shape.weights[i].iter();
+        let along = along.filter(|(joint, _)| is_beyond(&model, *joint, arm));
         let share: f32 = along.map(|(_, share)| share).sum();
         for (which, p) in [*p, *p + moved[i]].into_iter().enumerate() {
             let there = from + bend.shifts[0] + bend.turn * (p - from);
@@ -1366,4 +1571,99 @@ fn fine_shape_gets_small_quads() {
     };
     let (near, far) = (mean(&|away| away < 0.05), mean(&|away| away > 0.25));
     assert!(near * 4.0 < far, "{near} at the bump and {far} elsewhere");
+}
+
+/// A straight arm with two scutes over the elbow and a lump far from it.
+fn scuted(is_solid: bool) -> (Armature, JointId, Field, [Vec3; 3]) {
+    let joint = |x: f32| Joint::new(Vec3::X * x, 0.1, 0.02);
+    let mut armature = Armature::new("root", joint(-0.6));
+    let elbow = armature.grow(Armature::ROOT, "elbow", joint(0.0), Bone::default());
+    armature.grow(elbow, "hand", joint(0.6), Bone::default());
+    let mut field = armature.compile().unwrap();
+    let mut clay = Clay::new(field.clone());
+    let places = [-0.05, 0.05, -0.45].map(|x| {
+        let from = Vec3::new(x, 1.0, 0.0);
+        field.raycast(from, -Vec3::Y).unwrap()
+    });
+    let mut paint = Vec::new();
+    for p in places {
+        let mut lump = Scar::sculpting(Brush::Clay, 0.08, 1.0);
+        let mut dab = Scar::painting("solid".into(), 0.045, 1.0);
+        for i in 0..4 {
+            lump.extend(clay.bind(p + Vec3::Z * 0.004 * i as f32));
+            dab.extend(clay.bind(p + Vec3::Z * 0.004 * i as f32));
+        }
+        clay.add(&[lump]);
+        paint.push(vec![dab]);
+    }
+    let mask = Mask::over(&clay, None, &"solid".into(), &paint).unwrap();
+    let stiff = Stiff::new(&mask, clay.high()).unwrap();
+    assert_eq!(stiff.patches().len(), 3);
+    assert!(clay.high() > 0.01, "{}", clay.high());
+    field.set_stiff(is_solid.then(|| Arc::new(stiff)));
+    field.set_clay(Some(Arc::new(clay)));
+    (armature, elbow, field, places)
+}
+
+/// Where the points of the finest skin are when the elbow bends as far as its shape goes.
+fn posed_skin(model: &Model, elbow: usize, is_back: bool) -> (Vec<Vec3>, Vec<Vec3>) {
+    let name = if is_back { "elbow_back" } else { "elbow_bend" };
+    let bend = model.bends.iter().find(|bend| bend.name == name).unwrap();
+    let shape = &model.pieces[0].versions[0];
+    let mut points = shape.mesh.points.clone();
+    for (i, way, _) in &bend.moves[0] {
+        points[*i as usize] += *way;
+    }
+    let at = model.joints[elbow].position;
+    let hand = model.joints.iter().position(|joint| joint.name == "hand");
+    let moved = |joint: usize| joint == elbow || Some(joint) == hand;
+    let posed = points.iter().zip(&shape.weights).map(|(p, weights)| {
+        let shares = weights.iter().filter(|(joint, _)| moved(*joint));
+        let share: f32 = shares.map(|(_, share)| share).sum();
+        p.lerp(at + bend.turn * (*p - at), share)
+    });
+    (shape.mesh.points.clone(), posed.collect())
+}
+
+#[test]
+fn sculpted_skin_stays_sculpted_when_a_joint_bends() {
+    let (armature, _, field, [.., far]) = scuted(false);
+    let model = Model::new("arm", &armature, &field).unwrap();
+    let elbow = model.joints.iter().position(|joint| joint.name == "elbow");
+    let (rest, posed) = posed_skin(&model, elbow.unwrap(), false);
+    let mut count = 0;
+    for (p, there) in rest.iter().zip(&posed) {
+        if p.distance(far) < 0.08 {
+            count += 1;
+            assert!(p.distance(*there) < 2e-3, "{p} went to {there}");
+        }
+    }
+    assert!(count > 20, "{count}");
+}
+
+#[test]
+fn solid_clay_keeps_its_shape_when_a_joint_bends() {
+    let worst = [false, true].map(|is_solid| {
+        let (armature, _, field, places) = scuted(is_solid);
+        let model = Model::new("arm", &armature, &field).unwrap();
+        let elbow = model.joints.iter().position(|joint| joint.name == "elbow");
+        let mut worst: f32 = 0.0;
+        for is_back in [false, true] {
+            let (rest, posed) = posed_skin(&model, elbow.unwrap(), is_back);
+            for place in &places[..2] {
+                let near = (0..rest.len()).filter(|i| rest[*i].distance(*place) < 0.03);
+                let near: Vec<usize> = near.collect();
+                assert!(near.len() > 8, "{}", near.len());
+                for (n, i) in near.iter().enumerate() {
+                    for j in &near[..n] {
+                        let [then, now] = [&rest, &posed].map(|all| all[*i].distance(all[*j]));
+                        worst = worst.max((now - then).abs());
+                    }
+                }
+            }
+        }
+        worst
+    });
+    let [soft, solid] = worst;
+    assert!(soft > 0.005 && solid < 0.0015, "soft {soft}, solid {solid}");
 }

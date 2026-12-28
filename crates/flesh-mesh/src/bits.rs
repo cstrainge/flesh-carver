@@ -1,6 +1,7 @@
 //! Hard things whose shape is known: eyeballs, teeth and solid limbs.
 
-use std::{collections::HashMap, f32::consts::FRAC_PI_4};
+use crate::maps::HashMap;
+use std::f32::consts::FRAC_PI_4;
 
 use flesh_kernel::{PosedEye, PosedHead, PosedPlate, Vec3};
 use glam::{IVec3, Vec2};
@@ -15,7 +16,7 @@ fn cube(count: i32) -> (Vec<Vec3>, Vec<[u32; 4]>) {
 /// The same with another number of quads along those edges that go up.
 fn post(count: i32, rows: i32) -> (Vec<Vec3>, Vec<[u32; 4]>) {
     let size = IVec3::new(count, rows, count);
-    let mut places = HashMap::new();
+    let mut places = HashMap::default();
     let mut points = Vec::new();
     let mut quads = Vec::new();
     for (out, right) in [

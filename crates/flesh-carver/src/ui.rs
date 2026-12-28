@@ -13,7 +13,7 @@ use flesh_creature::Clay;
 pub use flesh_viewport::desk::{Action, Desk};
 use flesh_viewport::{
     Icon, Print, Pull, Tool, colors, commands,
-    desk::{Saved, command},
+    desk::{Saved, WHICH, command},
     hand::CursorIcon,
     marks,
     recovery::{Answer, Leftover},
@@ -106,6 +106,8 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     }
     if desk.asks_to_save {
         question(&context, desk, actions);
+    } else if desk.asks_which {
+        which(&context, desk, actions);
     }
     palette::show(&context, desk, actions);
     about::show(&context);
@@ -275,7 +277,7 @@ pub const UNDER_FILE_BAR: f32 = 68.0;
 fn tools_abreast(window_height: f32) -> usize {
     let room = window_height - UNDER_FILE_BAR - GAP;
     // With the frame, the line and the mirror switch.
-    let height = |abreast: usize| (Tool::ALL.len().div_ceil(abreast) + 1) as f32 * 42.0 + 30.0;
+    let height = |abreast: usize| (Tool::ALL.len().div_ceil(abreast) + 1) as f32 * 40.0 + 30.0;
     (1..4).find(|n| height(*n) <= room).unwrap_or(4)
 }
 
@@ -344,7 +346,7 @@ fn mirror_switch(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
 }
 
 fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 40.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(64.0, 38.0), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::RadioButton, true, is_picked, label)
     });
@@ -405,7 +407,13 @@ fn tray(context: &Context, desk: &Desk<'_>) {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 let card = desk.tool.card();
                 let hint = match desk.tool {
+                    Tool::Pose if desk.shaped.is_some() => {
+                        "Drag the face to where this takes it. Press Done when it is there."
+                    }
                     Tool::Pose if desk.sets_limits => limits::HINT,
+                    Tool::Pose if desk.stop.is_some_and(|stop| stop.is_limit) => {
+                        "The joint is at its limit. On the right you can let it go further."
+                    }
                     Tool::Pose => pose_hint(desk.pull),
                     Tool::Sculpt if desk.picks_strokes => {
                         "Click a stroke and drag it over the skin. Delete takes it out. Esc goes \
@@ -445,6 +453,33 @@ fn question(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             press(Button::new("Save").fill(OXBLOOD), Action::Save);
             press(Button::new("Don't save"), Action::Discard);
             press(Button::new("Keep working"), Action::KeepWorking);
+        });
+    });
+}
+
+/// Asks which creature to keep when the file was changed by something else.
+fn which(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    let modal = egui::Modal::new(Id::unique("which"))
+        .frame(panel().inner_margin(Margin::same(24)))
+        .backdrop_color(Color32::from_black_alpha(140));
+    modal.show(context, |ui| {
+        ui.set_width(420.0);
+        let title = format!("Which {} do you want?", desk.name);
+        ui.label(RichText::new(title).size(22.0).strong());
+        ui.label(RichText::new(WHICH).color(DIM));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let mut press = |button: Button<'_>, action| {
+                if ui.add(button.min_size(vec2(0.0, 36.0))).clicked() {
+                    actions.push(action);
+                }
+            };
+            press(
+                Button::new("Take the file's").fill(OXBLOOD),
+                Action::TakeTheirs,
+            );
+            press(Button::new("Keep mine"), Action::KeepMine);
+            press(Button::new("Decide later"), Action::DecideLater);
         });
     });
 }

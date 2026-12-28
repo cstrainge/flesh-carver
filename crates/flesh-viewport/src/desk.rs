@@ -3,7 +3,7 @@
 //! The [`App`](crate::app::App) fills in a [`Desk`]. Whatever draws the panels shows it, and
 //! answers with [`Action`]s. That is all that they know of each other.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, MaskLabel, Unit};
 use flesh_kernel::Pupil;
@@ -11,7 +11,7 @@ use flesh_mesh::Print;
 
 use crate::{
     Axis, Brushes, Dial, Face, Feature, Grip, Kind, Light, MaskBrush, MuscleKind, OrbitCamera,
-    OwnSlider, Pull, Room, Tool, TurnGrip, app::Tunes, colors::Color, hand::CursorIcon,
+    OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes, colors::Color, hand::CursorIcon,
 };
 
 /// The brush, in pixels of the window.
@@ -81,13 +81,18 @@ pub enum Look {
 /// The gizmo, in pixels of the window.
 pub struct Handles {
     pub middle: [f32; 2],
-    pub arrows: [(Grip, Vec<[f32; 2]>); 3],
+    pub arrows: Vec<(Grip, Vec<[f32; 2]>)>,
     pub ring: Option<f32>,
     pub knob: [f32; 2],
     pub aim: Option<[f32; 2]>,
+    pub dots: Vec<(Grip, [f32; 2])>,
     /// The one in hand, or that a click would take hold of.
     pub hot: Option<Grip>,
 }
+
+/// What there is to know before answering which creature to keep.
+pub const WHICH: &str = "Its file was changed outside the app, and you have changes here that \
+                         are not saved. If you take the file's, Undo brings yours back.";
 
 /// What the panels show.
 pub struct Desk<'a> {
@@ -106,6 +111,9 @@ pub struct Desk<'a> {
     pub saved: Saved<'a>,
     /// Whether to ask what to do with unsaved work.
     pub asks_to_save: bool,
+    /// Whether to ask which creature to keep: the one here, which is not saved, or the one in
+    /// its file, which something else has changed.
+    pub asks_which: bool,
     /// How to print the creature, while that is being asked.
     pub print: Option<Print>,
     pub can_undo: bool,
@@ -131,6 +139,8 @@ pub struct Desk<'a> {
     pub wring: Option<f32>,
     /// How bony or plump the creature is, from -1 to 1.
     pub fat: f32,
+    /// How loose all of its flesh is, from 0 to 1.
+    pub jiggle: f32,
     /// Whether a drag only fattens one place.
     pub fattens_spot: bool,
     pub shapes_spot: bool,
@@ -147,6 +157,8 @@ pub struct Desk<'a> {
     pub starts_limb: bool,
     /// Whether the joint is on a limb that could be selected as a whole.
     pub has_whole_limb: bool,
+    /// Whether that is solid all along, and goes as one piece until someone wants its points.
+    pub is_one_piece: bool,
     pub brush: f32,
     /// What can be dragged out of the body, and what the next drag pulls out.
     pub pieces: Vec<String>,
@@ -174,6 +186,8 @@ pub struct Desk<'a> {
     /// which the brushes then are for.
     pub picks_strokes: bool,
     pub has_stroke: bool,
+    /// Whether a lock of hair is picked.
+    pub has_lock: bool,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
     pub masks: &'a [MaskLabel],
@@ -184,6 +198,15 @@ pub struct Desk<'a> {
     /// What the dials are for.
     pub tunes: Tunes,
     pub dials: Vec<Dial>,
+    /// What the face can do, and how much of each there is.
+    pub expressions: Vec<(Arc<str>, f32)>,
+    pub can_express: bool,
+    /// The expression that is being made by posing.
+    pub shaped: Option<Arc<str>>,
+    /// Whether a drag for that takes hold of skin wherever it starts.
+    pub pulls_skin: bool,
+    /// Whether a pull at the skin was in hand last.
+    pub has_tug: bool,
     pub sliders: Vec<OwnSlider>,
     /// How tall the real creature is at rest, in meters, if it has a file to keep that in.
     pub height: Option<f64>,
@@ -220,6 +243,8 @@ pub struct Desk<'a> {
     /// Whether the selected joint is pinned, if there is one.
     pub is_pinned: Option<bool>,
     pub is_broken: bool,
+    /// Where the selected joint is, to stop it there or let it go further.
+    pub stop: Option<Stop>,
     /// How the selected joint turns, if it can.
     pub turning: Option<Kind>,
     /// Whether the selected limb stays out of the exported skeleton, if it can.
@@ -236,6 +261,11 @@ pub struct Desk<'a> {
     pub bend_follows: Option<bool>,
     /// Whether the selected joints are one solid piece. `None` if there are not several.
     pub is_group_locked: Option<bool>,
+    /// Whether the ends of the two selected limbs are tied together. `None` if there are not
+    /// two that could be.
+    pub is_tied: Option<bool>,
+    /// Between the ends that are tied together, in pixels of the window.
+    pub bonds: Vec<[[f32; 2]; 2]>,
     /// The edges of all parts that are selected together, or one point for a joint.
     pub marks: Vec<Vec<[f32; 2]>>,
     /// Whether two plates are selected that could be one.
@@ -304,6 +334,12 @@ pub enum Action {
     Discard,
     /// Stays with the creature after all.
     KeepWorking,
+    /// Goes on with the creature as it is in its file now.
+    TakeTheirs,
+    /// Goes on with the one here. The next save replaces the one in the file.
+    KeepMine,
+    /// Leaves that open until the next save.
+    DecideLater,
     Undo,
     Redo,
     Quit,
@@ -354,6 +390,9 @@ pub enum Action {
     Turning(Kind),
     /// Shows the limits of joints to change them, or puts them away.
     SetLimits(bool),
+    /// Makes where the joint is now its limit, or takes away the one that it is at.
+    StopHere,
+    GoFurther,
     /// Locks one of the ways a joint turns, or lets it go.
     LockWay(TurnGrip, bool),
     Room(Room, f32),
@@ -370,13 +409,18 @@ pub enum Action {
     Heal,
     /// Makes one solid piece of the joints that are selected, or not.
     LockGroup(bool),
+    /// Ties the ends of the two selected limbs together, or lets them go.
+    TieEnds(bool),
     Fat(f32),
+    Jiggle(f32),
     FattenSpot(bool),
     ShapeSpot(bool),
     LimbFollows(bool),
     Brush(f32),
     Sculpt(Brushes),
     AddMask,
+    /// Takes the mask in hand that says which clay is solid.
+    PickSolid,
     PickMask(usize),
     RenameMask(usize, String),
     ExportMask(bool),
@@ -400,12 +444,23 @@ pub enum Action {
     /// What a solid limb is colored with, and what that runs into toward its tip.
     SolidColors([[f32; 3]; 2]),
     WholeLimb,
+    /// Shows the joints of a solid limb, to work on them one by one.
+    ItsPoints,
     /// Links the limb in hand with those that are linked, or also all that are like it.
     Link {
         all: bool,
     },
     ReleaseLink,
     Slider(String, f32),
+    Express(Arc<str>, f32),
+    /// Starts to make an expression, by what the artist calls it.
+    NewExpression(String),
+    EditExpression(Arc<str>),
+    RenameExpression(String, String),
+    DeleteExpression(Arc<str>),
+    FinishExpression,
+    CancelExpression,
+    PullSkin(bool),
     ResetSliders,
     ShuffleSliders,
     /// From now on, all that is reshaped goes into a new slider.

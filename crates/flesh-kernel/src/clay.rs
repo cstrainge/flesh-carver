@@ -19,10 +19,11 @@ use std::{
     thread,
 };
 
-use glam::{Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
+use rayon::prelude::*;
 
 use crate::{
-    Anchor, Crease, Field, Part, PosedHead, PosedPlate, Scar, TaperedCapsule,
+    Anchor, Crease, Field, Part, PosedHead, PosedPlate, Scar, Stiff, StiffNow, TaperedCapsule,
     bony::{self, Bones},
     crease::Line,
     scar,
@@ -30,8 +31,11 @@ use crate::{
     wrinkle::Wrinkles,
 };
 
+mod between;
 mod pack;
 mod slide;
+
+pub use between::Between;
 
 /// Voxels along each side of a brick.
 const SIDE: usize = 8;
@@ -111,6 +115,8 @@ pub enum Brush {
     Scar,
     /// Paints a [`Mask`](crate::Mask) and leaves the shape alone. Below zero it wipes.
     Paint,
+    /// Pulls a lock of hair out of the skin and leaves the shape alone. Clay never sees it.
+    Hair,
 }
 
 type Page = [f32; PAGE];
@@ -162,6 +168,11 @@ pub struct Rises {
     pub plates: Vec<f32>,
     /// From all webs and heads.
     pub others: f32,
+}
+
+/// Whether two strokes leave the same clay.
+pub fn do_same(a: &[Scar], b: &[Scar]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.does_same(b))
 }
 
 /// Which bone is where on the mold.
@@ -370,7 +381,7 @@ impl Deed {
     fn is(&self, task: Task<'_>) -> bool {
         match (self, task) {
             (Self::Crease(own), Task::Crease(other)) => own.is_like(other),
-            (Self::Stroke(own), Task::Stroke(other)) => own == other,
+            (Self::Stroke(own), Task::Stroke(other)) => do_same(own, other),
             _ => false,
         }
     }
@@ -525,6 +536,21 @@ impl Clay {
         Self::with_voxel(Some(mask), self.mold, self.voxel)
     }
 
+    /// Bare skin for a mask on the very body that this clay is on.
+    pub(crate) fn blank_mask(&self, mask: Arc<str>) -> Self {
+        Self::with_voxel(Some(mask), self.mold.clone(), self.voxel)
+    }
+
+    /// Whether both are on the very same body.
+    pub(crate) fn shares_mold(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.mold, &other.mold)
+    }
+
+    /// The body that it is on, unless that is a plate.
+    pub(crate) fn body(&self) -> Option<&Field> {
+        self.mold.body()
+    }
+
     /// A bare plate.
     pub fn on_plate(plate: &PosedPlate) -> Self {
         let voxel = plate.radius / PLATE_RESOLUTION;
@@ -597,17 +623,15 @@ impl Clay {
         }
     }
 
-    /// The body that it is on, or `None` for a plate.
-    pub(crate) fn body(&self) -> Option<&Field> {
-        self.mold.body()
-    }
-
     /// Whether a stroke is sculpting, not a scar, and some of it is on this clay. If this is
     /// paint, the same for strokes of the same mask.
     pub fn is_under(&self, stroke: &[Scar]) -> bool {
         let is_here = |scar: &Scar| {
             let anchors = scar.points().iter().flatten();
-            let is_kind = scar.brush().is_some() && scar.mask() == self.mask.as_ref();
+            let is_kind = match &self.mask {
+                Some(_) => scar.mask() == self.mask.as_ref(),
+                None => scar.is_clay(),
+            };
             is_kind && anchors.into_iter().any(|a| self.mold.has(&a.bone))
         };
         stroke.iter().any(is_here)
@@ -699,7 +723,7 @@ impl Clay {
     /// different, only those on top of it are done again. `rest` is the body at rest, to make
     /// the clay on if it has to be made anew.
     pub fn follow(&mut self, rest: &Field, strokes: &[Vec<Scar>]) {
-        self.catch_up(rest, strokes, &|| false);
+        self.catch_up(Some(rest), strokes, &|| false);
     }
 
     /// Like [`follow`](Self::follow), but gives up when `stop` says so.
@@ -709,14 +733,32 @@ impl Clay {
         strokes: &[Vec<Scar>],
         stop: &dyn Fn() -> bool,
     ) -> Option<Self> {
-        self.catch_up(rest, strokes, stop).then_some(self)
+        self.catch_up(Some(rest), strokes, stop).then_some(self)
     }
 
-    /// Returns false if it was stopped, which leaves the clay in pieces.
-    fn catch_up(&mut self, rest: &Field, strokes: &[Vec<Scar>], stop: &dyn Fn() -> bool) -> bool {
-        let all = self.tasks(rest.creases(), strokes);
+    /// Without `rest` it stays on the mold that it is on, with the creases that it has. Returns
+    /// false if it was stopped, which leaves the clay in pieces.
+    fn catch_up(
+        &mut self,
+        rest: Option<&Field>,
+        strokes: &[Vec<Scar>],
+        stop: &dyn Fn() -> bool,
+    ) -> bool {
+        let creases = match rest {
+            Some(rest) => rest.creases().to_vec(),
+            None => {
+                let deeds = self.strokes.iter().map(|(deed, _)| deed);
+                let creases = deeds.filter_map(|deed| match deed {
+                    Deed::Crease(crease) => Some(crease.clone()),
+                    Deed::Stroke(_) => None,
+                });
+                creases.collect()
+            }
+        };
+        let all = self.tasks(&creases, strokes);
         let [old, new] = self.compare(&all);
-        if !self.is_bare() && self.fits(rest) && self.remembers(old.start) {
+        let fits = rest.is_none_or(|rest| self.fits(rest));
+        if !self.is_bare() && fits && self.remembers(old.start) {
             if old.end == self.strokes.len() {
                 for (_, patch) in self.strokes.split_off(old.start).into_iter().rev() {
                     self.revert(patch.unwrap_or_default());
@@ -847,13 +889,21 @@ impl Clay {
         (self.clock, self.made) = (made, made);
     }
 
-    /// Bare skin on another body, or the same plate in another shape.
-    fn renew(&mut self, rest: &Field) {
+    /// Bare skin on another body, or the same plate in another shape. Without `rest` it is
+    /// the same body.
+    fn renew(&mut self, rest: Option<&Field>) {
         let made = self.clock + 1;
         let mask = self.mask.take();
-        *self = match &*self.mold {
-            Mold::Body(_) => Self::new(rest.clone()),
-            Mold::Plate(plate) => Self::on_plate(rest.plate(&plate.name).unwrap_or(plate)),
+        *self = match (&*self.mold, rest) {
+            (_, None) => Self::with_voxel(None, self.mold.clone(), self.voxel),
+            // The same body does not need to be made ready again.
+            (Mold::Body(body), Some(rest)) if std::ptr::eq(&**body, rest) => {
+                Self::with_voxel(None, self.mold.clone(), self.voxel)
+            }
+            (Mold::Body(_), Some(rest)) => Self::new(rest.clone()),
+            (Mold::Plate(plate), Some(rest)) => {
+                Self::on_plate(rest.plate(&plate.name).unwrap_or(plate))
+            }
         };
         self.mask = mask;
         (self.clock, self.made) = (made, made);
@@ -887,8 +937,36 @@ impl Clay {
     }
 
     fn repeat(&mut self, stroke: &[Scar]) {
+        let dose = stroke.first().map_or(1.0, Scar::dose);
+        if dose == 0.0 {
+            return;
+        }
         for scar in stroke {
             self.sculpt(scar, 0..scar.points().len());
+        }
+        if dose != 1.0 {
+            self.dilute(dose);
+        }
+    }
+
+    /// Leaves only so much of what the stroke in hand did, or does the opposite below 0.
+    /// Brushes do not go by how strong they are in proportion, and this does.
+    fn dilute(&mut self, dose: f32) {
+        let new = self.patch.new.iter().map(|(page, _)| (*page, None));
+        let old = self.patch.before.iter();
+        let old = old.map(|(page, before)| (*page, Some(before.clone())));
+        let pages: Vec<_> = new.chain(old).collect();
+        let mixed = pages.into_par_iter().map(|(page, before)| {
+            let mut values = Page::clone(&self.pages[page as usize - 1]);
+            let before = before.as_deref().unwrap_or(&EMPTY);
+            for (value, before) in values.iter_mut().zip(before) {
+                *value = before + dose * (*value - before);
+            }
+            (page, Arc::new(values))
+        });
+        for (page, values) in mixed.collect::<Vec<_>>() {
+            self.write(page, values);
+            self.count(page as usize - 1);
         }
     }
 
@@ -984,7 +1062,7 @@ impl Clay {
     }
 
     /// The middle of each coarse brick that has any clay.
-    fn sculpted_bricks(&self) -> Vec<Vec3> {
+    pub(crate) fn sculpted_bricks(&self) -> Vec<Vec3> {
         let brick = self.voxel * SIDE as f32;
         let cells = self.index.iter().enumerate();
         let sculpted = cells.filter(|(_, cell)| {
@@ -1069,7 +1147,7 @@ impl Clay {
         }
         // Paint does not pull thin limbs out of shape, and knuckles are in a row of them.
         let spared = match brush {
-            Brush::Paint | Brush::Bone => vec![(Vec::new(), false); points.len()],
+            Brush::Paint | Brush::Bone | Brush::Hair => vec![(Vec::new(), false); points.len()],
             _ => self.spared_by(scar, &points),
         };
         for (i, (_, is_on_one)) in spared.iter().enumerate() {
@@ -1443,6 +1521,7 @@ impl Clay {
                     self.work(dab, 0);
                 }
             }
+            Brush::Hair => {}
             Brush::Move => {
                 // All have to see the clay as it was before another one moved.
                 for outcome in [2, 1, 0].map(|grid| self.outcome(dab, grid)) {
@@ -1988,7 +2067,7 @@ impl Clay {
                     before + (around / 6.0 - (before - under)) * weight
                 }
                 // See `paint`.
-                Brush::Paint => before,
+                Brush::Paint | Brush::Hair => before,
                 Brush::Move => {
                     // Back through all steps at once. Taking the clay from where each step
                     // left it would blur it every time.
@@ -2106,6 +2185,11 @@ impl Clay {
         if size.iter().product::<usize>() > MOST_BRICKS {
             return;
         }
+        self.lay_out(first, size);
+    }
+
+    /// Makes the grid this big, which has to be enough for all that is there.
+    fn lay_out(&mut self, first: [i32; 3], size: [usize; 3]) {
         let bricks: Vec<_> = (0..self.index.len())
             .map(|slot| self.brick_of(slot))
             .collect();
@@ -2538,7 +2622,7 @@ impl Clay {
     }
 
     /// The mold's distance at a place and how it changes, if there is clay around there.
-    fn base(&self, q: Vec3) -> Option<(f32, Vec3)> {
+    pub(crate) fn base(&self, q: Vec3) -> Option<(f32, Vec3)> {
         let from = (q - self.low) / (self.voxel * SIDE as f32);
         let at = from.floor();
         let cell = self.cell_at(at.to_array().map(|x| x as i32))?;
@@ -2690,6 +2774,12 @@ pub struct Coat {
     is_still: bool,
     /// Whether to show the clay as it was when the last stroke began.
     is_before: bool,
+    /// The clay that keeps its shape, where its patches are, and which of them are near the
+    /// skin of each bone. Empty where nothing has moved.
+    stiff: Option<Arc<Stiff>>,
+    held: Vec<StiffNow>,
+    near: Vec<Vec<u32>>,
+    stretch: f32,
 }
 
 /// How one of a creature's parts has moved since the clay was put on.
@@ -2704,6 +2794,10 @@ pub struct CoatBone {
 
 /// How often a point is brought closer to where it was on the mold.
 pub const TRIES: usize = 4;
+/// How much faster places on the mold can go by than here where flesh bends, and at most
+/// next to solid clay.
+const STRETCHED: f32 = 1.3;
+const MOST_STRETCHED: f32 = 2.5;
 /// How quickly a bone's pull fades with the distance from it, in its radii.
 pub const PULL: f32 = 2.0;
 
@@ -2728,13 +2822,127 @@ impl Coat {
         let bones: Vec<_> = bones.collect();
         let is_still = clay.mold.body().is_some_and(|mold| field.is_still(mold));
         let jaws = field.heads().iter().filter(|head| !head.is_jaw_at_rest());
-        Self {
+        let mut coat = Self {
             clay,
             bones,
             jaws: jaws.cloned().collect(),
             is_still,
             is_before: false,
+            stiff: field.stiff().filter(|_| !is_still).cloned(),
+            held: Vec::new(),
+            near: Vec::new(),
+            stretch: if is_still { 1.0 } else { STRETCHED },
+        };
+        coat.hold(field);
+        coat
+    }
+
+    /// Finds out where the solid clay goes.
+    fn hold(&mut self, field: &Field) {
+        let Some(stiff) = self.stiff.clone() else {
+            return;
+        };
+        self.held = spread(stiff.patches(), |patch| {
+            let (mut center, turn) = self.from_mold(patch.center);
+            // Up or down onto the skin as it is now.
+            let out = turn * patch.out;
+            if self.jaws.is_empty() {
+                for _ in 0..2 {
+                    center -= out * field.bare_skin(center);
+                }
+            }
+            StiffNow { center, turn }
+        });
+        let both = || stiff.patches().iter().zip(&self.held);
+        let most = both().map(|(patch, now)| now.stretch(patch, |q| self.from_mold(q).0));
+        self.stretch += most.fold(0.0, f32::max);
+        self.stretch = self.stretch.min(MOST_STRETCHED);
+        // A bone only has to know those that can reach where it is the nearest.
+        let away: Vec<Vec<f32>> = self
+            .bones
+            .iter()
+            .map(|bone| {
+                let from = |now: &StiffNow| {
+                    let (t, away) = axis(&bone.now, now.center);
+                    away - radius(&bone.now, t)
+                };
+                match bone.around.is_empty() {
+                    true => Vec::new(),
+                    false => self.held.iter().map(from).collect(),
+                }
+            })
+            .collect();
+        let nearest: Vec<f32> = (0..self.held.len())
+            .map(|i| away.iter().filter_map(move |away| away.get(i)))
+            .map(|away| away.fold(f32::INFINITY, |a, b| a.min(*b)))
+            .collect();
+        let near = away.iter().map(|away| {
+            let can_reach = |i: &usize| away[*i] <= nearest[*i] + 2.4 * stiff.patches()[*i].radius;
+            let near = (0..away.len()).filter(can_reach);
+            near.map(|i| i as u32).collect()
+        });
+        self.near = near.collect();
+    }
+
+    /// Where solid clay takes a place on the mold, how it is turned there, and how solid it is
+    /// from 0 to 1. `None` if it is soft or nothing has moved.
+    pub fn held(&self, q: Vec3) -> Option<(Vec3, Quat, f32)> {
+        let stiff = self.stiff.as_ref()?;
+        let (mut at, mut most, mut total) = (Vec3::ZERO, (Quat::IDENTITY, 0.0), 0.0);
+        for (patch, now) in stiff.patches().iter().zip(&self.held) {
+            let share = patch.at(q);
+            at += (now.center + now.turn * (q - patch.center)) * share;
+            total += share;
+            if share > most.1 {
+                most = (now.turn, share);
+            }
         }
+        (total > 0.0).then(|| (at / total, most.0, total.min(1.0)))
+    }
+
+    /// Where a place on the mold is now, if its clay is soft, and how it is turned.
+    fn from_mold(&self, q: Vec3) -> (Vec3, Quat) {
+        let near = |bone: &CoatBone| {
+            let (t, away) = axis(&bone.mold, q);
+            away - radius(&bone.mold, t)
+        };
+        let bones = self.bones.iter().filter(|bone| !bone.around.is_empty());
+        let Some(owner) = bones.min_by(|a, b| near(a).total_cmp(&near(b))) else {
+            return (q, Quat::IDENTITY);
+        };
+        let (mut at, mut turn, mut total) = (Vec3::ZERO, Quat::from_array([0.0; 4]), 0.0);
+        for i in &owner.around {
+            let bone = &self.bones[*i];
+            let weight = pull(&bone.mold, q);
+            at += carry(&bone.mold, &bone.now, q) * weight;
+            let (t, _) = axis(&bone.mold, q);
+            let [now, mold] = [&bone.now, &bone.mold].map(|bone| facing(bone, t));
+            let turned = now * mold.inverse();
+            let side = if turned.dot(turn) < 0.0 {
+                -weight
+            } else {
+                weight
+            };
+            turn = turn + turned * side;
+            total += weight;
+        }
+        (at / total, turn.normalize())
+    }
+
+    /// The clay that keeps its shape, and where each patch of it is. Nothing if the creature
+    /// is as it was on the mold.
+    pub fn stiff(&self) -> Option<(&Arc<Stiff>, &[StiffNow])> {
+        Some((self.stiff.as_ref()?, &self.held))
+    }
+
+    /// Which patches of that can be on the skin of each of the [bones](Self::bones).
+    pub fn stiff_near(&self) -> &[Vec<u32>] {
+        &self.near
+    }
+
+    /// The most that places on the mold go by faster than here.
+    pub fn stretch(&self) -> f32 {
+        self.stretch
     }
 
     pub fn clay(&self) -> &Arc<Clay> {
@@ -2838,8 +3046,9 @@ impl Coat {
             let (t, away) = axis(&bone.now, p);
             away - radius(&bone.now, t)
         };
-        let there = self.bones.iter().filter(|bone| !bone.around.is_empty());
-        let owner = there.min_by(|a, b| near(a).total_cmp(&near(b)))?;
+        let there = self.bones.iter().enumerate();
+        let there = there.filter(|(_, bone)| !bone.around.is_empty());
+        let (number, owner) = there.min_by(|a, b| near(a.1).total_cmp(&near(b.1)))?;
         let mut q = carry(&owner.now, &owner.mold, p);
         for _ in 0..TRIES {
             let (mut at, mut back, mut total) = (Vec3::ZERO, Vec3::ZERO, 0.0);
@@ -2858,6 +3067,20 @@ impl Coat {
             if step.length_squared() < (0.01 * self.clay.voxel).powi(2) {
                 break;
             }
+        }
+        // Solid clay only goes along as a whole.
+        if let Some(stiff) = &self.stiff {
+            let (mut off, mut total) = (Vec3::ZERO, 0.0);
+            for i in &self.near[number] {
+                let (patch, now) = (&stiff.patches()[*i as usize], self.held[*i as usize]);
+                if p.distance_squared(now.center) < patch.radius * patch.radius {
+                    let there = now.to_mold(patch, p);
+                    let share = patch.at(there);
+                    off += (there - q) * share;
+                    total += share;
+                }
+            }
+            q += off / total.max(1.0);
         }
         // The flesh may be fuller here than it was there.
         for _ in 0..2 {
@@ -2887,7 +3110,18 @@ impl Coat {
         };
         let bones = owner.around.iter().map(|i| &self.bones[*i]);
         let turned = bones.map(|bone| turned_back(bone, q, v) * pull(&bone.mold, q));
-        turned.sum::<Vec3>().normalize_or_zero() * v.length()
+        let mut turned = turned.sum::<Vec3>().normalize_or_zero() * v.length();
+        if let Some(stiff) = &self.stiff {
+            let (soft, mut total) = (turned, 0.0);
+            let mut off = Vec3::ZERO;
+            for (patch, now) in stiff.patches().iter().zip(&self.held) {
+                let share = patch.at(q);
+                off += (now.turn.inverse() * v - soft) * share;
+                total += share;
+            }
+            turned = (soft + off / total.max(1.0)).normalize_or_zero() * v.length();
+        }
+        turned
     }
 }
 
@@ -2897,6 +3131,12 @@ fn pull(bone: &TaperedCapsule, q: Vec3) -> f32 {
     let away = away / radius(bone, t).max(1e-6);
     // Never quite zero, or a point far out would belong to nothing.
     (-PULL * away * away).exp() + 1e-12
+}
+
+/// How a bone is turned `t` of the way along it.
+fn facing(bone: &TaperedCapsule, t: f32) -> Quat {
+    let [side, axis, front] = bone.frame_at(t);
+    Quat::from_mat3(&Mat3::from_cols(side, axis, front))
 }
 
 /// Turns a direction with the flesh of a bone at `q` on the mold, from now back to that.
@@ -3099,7 +3339,7 @@ fn node_distance(mold: &Mold, low: Vec3, voxel: f32, at: [i32; 3]) -> f32 {
 }
 
 /// Does something with each of many small things, on all cores if that is worth it.
-fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     share_out(items, 16, work)
 }
 

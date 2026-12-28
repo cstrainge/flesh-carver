@@ -89,6 +89,9 @@ pub fn marks(desk: &Desk<'_>, scale: f32, is_on_creature: bool) -> Vec<Mark> {
     if let Some(gizmo) = &desk.gizmo {
         sheet.gizmo(gizmo);
     }
+    for ends in &desk.bonds {
+        sheet.outlined(ends, 3.0, OXBLOOD);
+    }
     for lock in &desk.locks {
         sheet.padlock(*lock, OXBLOOD);
     }
@@ -306,6 +309,13 @@ impl Sheet {
             self.line(vec![middle, aim], width - 1.0, color);
             self.disc(aim, width + 5.5, PANEL, None);
             self.disc(aim, width + 4.0, color, None);
+        }
+        for (grip, dot) in &gizmo.dots {
+            let color = if *grip == Grip::Hook { ALONG } else { AROUND };
+            let (width, color) = paint(*grip, color);
+            let dot = self.place(*dot);
+            self.disc(dot, width + 5.5, PANEL, None);
+            self.disc(dot, width + 4.0, color, None);
         }
         let (width, color) = paint(Grip::Size, BONE);
         self.square(knob, Vec2::splat(width + 12.5), 2.0, PANEL, None);

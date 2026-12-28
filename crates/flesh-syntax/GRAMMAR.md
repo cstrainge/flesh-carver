@@ -199,9 +199,9 @@ sliders {
     group = "Hands"                // the title it goes under, if any
     value = 0.4                    // where it stands
     range = [-1, 1]
-    index.stretch *= [1, 1, 1.6]   // one per bone
+    index.stretch *= [1, 1, 1, 1.6]  // one per point
     index.radius  *= [1, 1, 1, 0.8]
-    index.turn    += [(0, 0, 0), (0, 0, 0), (0, 0, 20deg)]
+    index.turn    += [(0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 20deg)]
     index.start   += (0, 0.01, 0)
   }
 }
@@ -211,9 +211,14 @@ sliders {
   `/=` to the power of it. So a slider does nothing at 0, half of it and then the other
   half is the whole, and below 0 it does the opposite. No size ever gets below 0.
 - Sliders add up in any order. They change what `anatomy` says, and `react` comes after them.
-- `stretch`, `turn` and `start` of a limb work on its `points`: how much longer each bone
-  gets, how far it turns with all beyond it, and how far the first point moves. Because they
+- `stretch`, `turn` and `start` of a limb work on its `points`: how much longer the way
+  to each point gets, how far it turns with all beyond it, and how far the first point moves.
+  The first way is the one from the parent. `stretch *= 1.3` goes for all of them. Because they
   are relative, the limb can be reshaped later and the slider still fits.
+- A list for `radius`, `crease`, `wring` and the like is spread evenly along the limb. A limb can
+  have more numbers than the slider, or fewer, and keeps the finer of the two.
+- Sculpting, scars and paint can go with a slider too. Those are in the `carving` block, where the
+  line of such a stroke ends in `slider` and the slider's name.
 - `label`, `group` and `range` can be left out. The range is `[-1, 1]` then.
 - A slider cannot add or remove parts or joints, or change colors and other things without a
   number.
@@ -404,6 +409,11 @@ too. A limb can be fused with itself. `parts` can hold more than two limbs, and 
 them melts with all the others. Cutting off a limb takes it out of the list, and a `fuse` with
 less than two goes away.
 
+`bond bond1 { parts = [arm_left, arm_right] }` ties the ends of two limbs together, like hands
+that have grown into one lump. The ends stay to each other as they are at rest, however the
+limbs are posed. It says nothing about the flesh, so fuse the limbs too if they should melt.
+Neither limb can hang on the other.
+
 ## Skin between limbs
 
 A `tarp` with two sides is thin skin that hangs between two limbs, like that of a fin or a
@@ -543,6 +553,45 @@ A pose in the `carving` block opens all lids of an eye with `open gill 0.2`, one
 `open gill.lid1 0.2`, and turns its ball with `open eye1_left.look_front 0.3` and
 `look_up`.
 
+## Expressions
+
+An `expression` is something that the creature can do, such as a snarl, a blink or a breath.
+It says what is different when it is fully there. Several can happen at once.
+
+```
+expression noseSneer {
+  open = [(face, 0.35), (eye1_left, 0.4)]
+  bend = [(ear_left.points[1], (0deg, -30deg, 0deg))]
+}
+
+tug tug1_left {
+  of = noseSneer
+  parent = snout.points[0.8]
+  at = (0.09, 0.05, 0.8)
+  reach = 0.16
+  pull = (0, 0.05, -0.01)
+}
+```
+
+1. `open` lists jaws, eyes, single lids and looks by the names that a pose uses, and how far
+   each is open then.
+2. `bend` lists points of limbs and how the limb beyond turns there: an axis, as long as the
+   angle.
+3. A `tug` pulls skin for the expression in `of`. `at` is where it holds the resting skin,
+   `reach` how far around that the skin comes along, and `pull` where it goes. It never goes
+   further than 0.4 of `reach`.
+4. If the limb in `parent` has a `head`, those three are in the head's own frame, relative to
+   its length: side, up, and along from 0 at the back to 1 at the nose. Otherwise they are
+   from the place on the bone, relative to how thick the limb is there: side, along, front.
+5. A tug on a lip leaves the other lip alone. Teeth, eyeballs and plates stay where they are.
+6. What the creature does not have does nothing.
+
+A pose in a `carving` block has `express noseSneer 0.8` for how much of it there is, or two
+numbers for the left and the right.
+
+Programs for face capture look for names such as `eyeBlink`, `jawOpen` and `noseSneer`. Those
+are the ones of ARKit without `Left` and `Right`. The app lists them.
+
 ## Fat
 
 `layer fat { amount = 0.4 }` sets how plump the whole creature is, from -1 for skin and
@@ -553,6 +602,10 @@ drive it: `fat.amount -= starvation`.
 
 A limb's own `fat` goes on top of that, as one number or a list spread along it like
 `radius`: `fat = [0, 1.2, 0]` is a big belly.
+
+`jiggle` in the same `layer` sets how loose the flesh is, from 0, which keeps still, to 1 for
+a waterbed: `layer fat { jiggle = 0.3 }`. It hangs, ripples and slides over what is under it
+while the creature moves. The file keeps the shape that it has at rest.
 
 No other kind of `layer` can be drawn yet.
 

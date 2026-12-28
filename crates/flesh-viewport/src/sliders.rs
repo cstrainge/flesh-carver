@@ -3,7 +3,7 @@
 use crate::{
     OwnSlider,
     desk::{Action, Desk},
-    settings::{Group, Own, Press, Setting, Slide},
+    settings::{About, Group, Own, Press, Setting, Slide},
 };
 
 /// What the panel shows while a slider is being made, and nothing else about sliders.
@@ -15,6 +15,7 @@ pub fn shaping(desk: &Desk<'_>) -> Option<Group> {
     };
     Some(Group {
         title,
+        about: About::Creature,
         settings: vec![
             Setting::Hint(
                 "Reshape the creature with any tool. How it looks when you press Done is the \
@@ -23,8 +24,7 @@ pub fn shaping(desk: &Desk<'_>) -> Option<Group> {
             ),
             Setting::Own(Own::SliderForm),
             Setting::Hint(
-                "What you sculpt, scar and paint stays on the creature wherever the slider is."
-                    .to_owned(),
+                "What you sculpt, scar and paint now comes and goes with the slider.".to_owned(),
             ),
         ],
     })
@@ -37,6 +37,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     }
     let mut groups = vec![Group {
         title: desk.name.to_owned(),
+        about: About::Creature,
         settings: Vec::new(),
     }];
     for slider in &desk.sliders {
@@ -46,6 +47,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
             None => {
                 groups.push(Group {
                     title: title.to_owned(),
+                    about: About::Creature,
                     settings: Vec::new(),
                 });
                 groups.last_mut().expect("one was just added")
