@@ -117,12 +117,17 @@ pub fn mesh(surface: Surface, density: Density) -> Result<Vec<Mesh>, MeshError> 
     if let Some(mut meshes) = tiles {
         if let (Some(high), Some(plate)) = (surface.relief(), surface.as_plate()) {
             // Up onto what was sculpted, and spread out over its flanks.
-            for mesh in &mut meshes {
+            // The finest one finds the peaks, or points as far apart as those of the coarsest
+            // would slide off them.
+            let mut peaks: Option<Vec<Vec3>> = None;
+            for mesh in meshes.iter_mut().rev() {
                 let points = mesh.points.par_iter_mut();
                 points.for_each(|p| *p = lifted(surface, plate, high, *p));
-                ease(surface, mesh, &[], SPREAD);
+                let tips = peaks.as_ref().map(|peaks| mesh.apart(peaks));
+                ease(surface, mesh, &tips.unwrap_or_default(), SPREAD);
                 let points = mesh.points.par_iter_mut();
                 points.for_each(|p| *p = surface.settle(*p));
+                peaks.get_or_insert_with(|| mesh.peaks(plate, 0.5 * high));
             }
         }
         return Ok(meshes);
@@ -1447,6 +1452,33 @@ impl Mesh {
         } else {
             worst
         }
+    }
+
+    /// Points that stand out from a plate by more than `least`, and more than all around
+    /// them. The highest comes first.
+    fn peaks(&self, plate: &PosedPlate, least: f32) -> Vec<Vec3> {
+        let heights = self.points.iter().map(|p| plate.distance(*p));
+        let heights: Vec<f32> = heights.collect();
+        let near = self.neighbors();
+        let is_peak = |i: &usize| {
+            let below = near[*i].iter().all(|n| heights[*n as usize] <= heights[*i]);
+            heights[*i] > least && below
+        };
+        let mut peaks: Vec<usize> = (0..heights.len()).filter(is_peak).collect();
+        peaks.sort_by(|a, b| heights[*b].total_cmp(&heights[*a]));
+        peaks.into_iter().map(|i| self.points[i]).collect()
+    }
+
+    /// Those of the `peaks` that are far enough apart for this mesh to show each of them.
+    fn apart(&self, peaks: &[Vec3]) -> Vec<Vec3> {
+        let gap = 1.5 * (self.area() / self.quads.len().max(1) as f32).sqrt();
+        let mut shown: Vec<Vec3> = Vec::new();
+        for peak in peaks {
+            if shown.iter().all(|other| other.distance(*peak) > gap) {
+                shown.push(*peak);
+            }
+        }
+        shown
     }
 
     pub(crate) fn area(&self) -> f32 {

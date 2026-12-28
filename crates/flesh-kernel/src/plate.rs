@@ -1,4 +1,8 @@
-use std::{f32::consts::PI, ops::Range, sync::Arc};
+use std::{
+    f32::consts::{PI, TAU},
+    ops::Range,
+    sync::Arc,
+};
 
 use glam::{Mat3, Quat, Vec2, Vec3, Vec4};
 
@@ -6,6 +10,12 @@ use crate::{
     Field, Form, Part, Shift, TaperedCapsule, capsule::square_front, fat::Fat, field::descend,
 };
 
+/// The steepest that the grooves around a solid limb are cut.
+const STEEPEST_RIDGE: f32 = 1.2;
+/// How far out from it they can still be told, in radii.
+const GROOVE_FADE: f32 = 0.3;
+/// How steep the ring of flesh around one is at most, for its height over its breadth.
+const COLLAR_SLOPE: f32 = 2.1;
 /// The most corners that a drawn plate or rod keeps.
 const PLATE_CORNERS: usize = 9;
 const ROD_CORNERS: usize = 6;
@@ -412,6 +422,10 @@ impl Plate {
             radii: Vec::new(),
             narrow: 1.0,
             hollow: 1.0,
+            bulge: 0.0,
+            collar: 0.0,
+            ridge: 0.0,
+            rings: 0.0,
         }
     }
 
@@ -718,6 +732,13 @@ pub struct PosedPlate {
     pub narrow: f32,
     /// How much shallower a rod is on the back than on the front.
     pub hollow: f32,
+    /// How high the flesh swells up around it, and how far out from it.
+    pub bulge: f32,
+    pub collar: f32,
+    /// How deep the rings around a solid limb are cut, for its radius there, and how many
+    /// there are from one point of its path to the next.
+    pub ridge: f32,
+    pub rings: f32,
 }
 
 impl PosedPlate {
@@ -765,7 +786,35 @@ impl PosedPlate {
             radii,
             narrow: 1.0,
             hollow: 1.0,
+            bulge: 0.0,
+            collar: 0.0,
+            ridge: 0.0,
+            rings: 0.0,
         }
+    }
+
+    /// Lets the flesh swell up around it.
+    pub(crate) fn collared(mut self, bulge: f32, collar: f32) -> Self {
+        (self.bulge, self.collar) = (bulge, if bulge > 0.0 { collar } else { 0.0 });
+        self
+    }
+
+    /// Cuts rings around it. Many are cut less deep, or the grooves would be too steep.
+    pub(crate) fn ringed(mut self, ridge: f32, rings: f32) -> Self {
+        let pieces = self.path.len() as f32 - 1.0;
+        let long: f32 = self.path.windows(2).map(|p| p[0].distance(p[1])).sum();
+        let steep = TAU * rings * self.thickness / long.max(1e-6);
+        self.ridge = ridge.min(STEEPEST_RIDGE / steep);
+        self.rings = rings / pieces;
+        self.steepness += self.ridge * (steep + 1.0 / GROOVE_FADE);
+        self
+    }
+
+    /// How deep a groove is cut into a solid limb, for its radius, at a point of its path
+    /// and `t` of the way to the next.
+    fn groove(&self, piece: usize, t: f32) -> f32 {
+        let wave = (PI * self.rings * (piece as f32 + t)).sin().abs();
+        self.ridge * (1.0 - wave) * (1.0 - wave)
     }
 
     pub(crate) fn squashed(mut self, narrow: f32, hollow: f32) -> Self {
@@ -847,7 +896,10 @@ impl PosedPlate {
             let from = t.clamp(0.0, 1.0);
             let (spot, way) = self.curve(piece, from);
             let away = q - spot.truncate();
-            least = least.min(self.off_rod(away, spot.w));
+            let plain = self.off_rod(away, spot.w);
+            // It fades out, or the skin around the root would show the grooves too.
+            let near = 1.0 - (plain / (GROOVE_FADE * spot.w)).clamp(0.0, 1.0);
+            least = least.min(plain + spot.w * self.groove(piece, from) * near);
             let deep = if away.z < 0.0 { self.hollow } else { 1.0 };
             let squash = Vec3::new(self.narrow, 1.0, deep);
             let (round, pace) = (away * squash, way.truncate() * squash);
@@ -895,6 +947,10 @@ impl PosedPlate {
             && self.radii == other.radii
             && self.narrow == other.narrow
             && self.hollow == other.hollow
+            && self.bulge == other.bulge
+            && self.collar == other.collar
+            && self.ridge == other.ridge
+            && self.rings == other.rings
     }
 
     /// Whether it is cut and curved the same, wherever it is, give or take what a different
@@ -911,6 +967,8 @@ impl PosedPlate {
             && self.radii == other.radii
             && self.narrow == other.narrow
             && self.hollow == other.hollow
+            && self.ridge == other.ridge
+            && self.rings == other.rings
     }
 
     /// Which way is out of the body in the middle of the plate.
@@ -989,16 +1047,40 @@ impl PosedPlate {
 
     /// How far around its [`center`](Self::center) it can move the skin.
     pub fn reach(&self) -> f32 {
-        self.radius + (0.25 * self.softness - self.peel + self.stray()).max(0.0)
+        let lifted = 0.25 * self.softness - self.peel + self.stray();
+        self.radius + lifted.max(self.collar)
     }
 
     /// The skin over it is never further out than this, or further in.
     pub(crate) fn cover(&self) -> f32 {
-        4.0 * self.thickness + self.height + 0.25 * self.softness - self.peel.min(0.0)
+        4.0 * self.thickness + self.height + 0.25 * self.softness - self.peel.min(0.0) + self.bulge
     }
 
     pub fn slope(&self) -> f32 {
-        self.steepness + TATTER * TATTER_SLOPE * self.torn
+        let ring = COLLAR_SLOPE * self.bulge / self.collar.max(1e-9);
+        self.steepness * (1.0 + ring) + TATTER * TATTER_SLOPE * self.torn
+    }
+
+    /// Whether it can change the skin at a point that is `skin` away from it.
+    pub(crate) fn matters(&self, p: Vec3, skin: f32) -> bool {
+        let margin = self.softness + self.stray() - self.peel;
+        self.at_least(p) < (skin + margin).max(self.collar)
+    }
+
+    /// How far around its [`center`](Self::center) skin can lie that it changes.
+    pub(crate) fn touches(&self) -> f32 {
+        self.radius + (self.softness + self.stray() - self.peel).max(self.collar)
+    }
+
+    /// Lets the skin, `skin` away, swell up around the plate that is `hard` away. It is
+    /// highest a little way out and rolls down to the plate, which leaves a seam.
+    pub(crate) fn swollen(&self, skin: f32, hard: f32) -> f32 {
+        if hard >= self.collar {
+            return skin;
+        }
+        let out = (hard / self.collar).max(0.0);
+        let left = 1.0 - out * out;
+        skin - self.bulge * left * left * (0.888 + 1.065 * out)
     }
 
     /// Drapes the skin, `skin` away from `p`, over the plate that is `hard` away.
@@ -1008,7 +1090,8 @@ impl PosedPlate {
             held += self.stray() * tatter(self.inside(p) / self.thickness);
         }
         let near = (self.softness - (skin - held).abs()).max(0.0);
-        skin.min(held) - near * near / (4.0 * self.softness)
+        let skin = skin.min(held) - near * near / (4.0 * self.softness);
+        self.swollen(skin, hard)
     }
 
     /// The point of a sheet above or below `p`, in the plate's frame. A rod's points are

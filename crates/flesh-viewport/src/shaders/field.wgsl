@@ -99,6 +99,13 @@ struct Plate {
     hollow: f32,
     shine: f32,
     color: vec3f,
+    // How high the flesh swells up around it, and how far out from it.
+    bulge: f32,
+    collar: f32,
+    // How deep the rings around a solid limb are cut, and how many there are from one point
+    // to the next.
+    ridge: f32,
+    rings: f32,
 }
 
 // A piece of the thin skin between two bones.
@@ -451,7 +458,11 @@ fn off_curve(index: u32, q: vec3f, near: u32, t: f32) -> f32 {
         let spot = a * (s * s * (1.0 + 2.0 * u)) + b * (u * u * (3.0 - 2.0 * u))
             + start * (u * s * s) - end * (u * u * s);
         let away = q - spot.xyz;
-        least = min(least, off_rod(index, away, spot.w));
+        let wave = 1.0 - abs(sin(3.14159265 * plates[index].rings * (f32(piece) + u)));
+        let plain = off_rod(index, away, spot.w);
+        // It fades out, or the skin around the root would show the grooves too.
+        let near = 1.0 - clamp(plain / (0.3 * spot.w), 0.0, 1.0);
+        least = min(least, plain + spot.w * plates[index].ridge * wave * wave * near);
         let way = (b - a) * (6.0 * u * s) + start * (s * (1.0 - 3.0 * u))
             + end * (u * (3.0 * u - 2.0));
         let squash = vec3f(plates[index].narrow, 1.0,
@@ -589,7 +600,8 @@ fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
         if shell != 0u {
             margin = max(margin, clay_number(shell + CLAY_REACH));
         }
-        if distance(p, plates[i].center) - plates[i].radius >= layers.skin + margin {
+        let collar = plates[i].collar;
+        if distance(p, plates[i].center) - plates[i].radius >= max(layers.skin + margin, collar) {
             continue;
         }
         let thickness = plates[i].thickness;
@@ -615,6 +627,12 @@ fn plated(p: vec3f, flesh: f32, slope: f32, cell: u32) -> Layers {
         }
         let near = max(softness - abs(layers.skin - held), 0.0);
         layers.skin = min(layers.skin, held) - near * near / (4.0 * softness);
+        // The flesh swells up in a ring around it, and rolls down to it.
+        if hard < collar {
+            let out = max(hard / collar, 0.0);
+            let left = 1.0 - out * out;
+            layers.skin -= plates[i].bulge * left * left * (0.888 + 1.065 * out);
+        }
     }
     return layers;
 }
@@ -1588,7 +1606,7 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
     var bits = 0xffffffffu;
     if cell != 0u {
         bits = map[cell + CELL_MASKS];
-        height = map_number(cell + CELL_FOLDS);
+        height = map_number(MAP_FOLDS);
         horizon = MAP_BEYOND * map_number(MAP_EDGE);
     }
     loop {

@@ -58,7 +58,8 @@ pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;
 pub use capsule::{Bow, Coords, TaperedCapsule};
 pub use clay::{
-    Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, TRIES,
+    Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, Survey,
+    Surveyed, TRIES, quantized,
 };
 pub use contact::{Meeting, Member};
 pub use contour::{Contour, Miter, Shaped};

@@ -17,11 +17,13 @@ use crate::value::Value;
 use crate::{Library, library::creatures};
 
 /// Where pieces can be. The first folder that has one wins: the one in `FLESH_PIECES`, then
-/// `pieces` next to the program and in the folders above it, then the artist's own.
+/// `pieces` next to the program and in the folders above it, then the artist's own. A Mac app
+/// has its own in `Resources`.
 pub fn folders() -> Vec<PathBuf> {
     let chosen = std::env::var_os("FLESH_PIECES").map(PathBuf::from);
     let program = std::env::current_exe().unwrap_or_default();
-    let shipped = program.ancestors().skip(1).map(|up| up.join("pieces"));
+    let above = program.ancestors().skip(1);
+    let shipped = above.flat_map(|up| ["pieces", "Resources/pieces"].map(|name| up.join(name)));
     let all = chosen.into_iter().chain(shipped).chain(own_folder());
     all.filter(|folder| folder.is_dir()).collect()
 }

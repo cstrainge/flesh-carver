@@ -11,16 +11,22 @@ use crate::{Dial, Tool};
 /// The shortest hook. It keeps which way a solid limb is turned when that does not bend.
 const LEAST_HOOK: f32 = 0.01;
 
+/// How much the flesh bulges around what has just been made solid.
+const FIRST_BULGE: f32 = 0.4;
+
 /// What a dial of a solid limb changes, in the order that they are shown.
-const DIALS: [(&str, [f32; 2]); 9] = [
+const DIALS: [(&str, [f32; 2]); 12] = [
     ("Solid", [0.0, 1.0]),
     ("Skin over it", [0.0, 1.0]),
+    ("Bulge around it", [0.0, 1.0]),
     ("Sharp", [0.0, 1.0]),
     ("Full", [0.0, 1.0]),
     ("Hook", [0.0, 1.0]),
     ("Turn", [-180.0, 180.0]),
     ("Width", [0.1, 3.0]),
     ("Hollow", [0.0, 1.0]),
+    ("Ridges", [0.0, 1.0]),
+    ("Rings", [2.0, 40.0]),
     ("Shine", [0.0, 1.0]),
 ];
 
@@ -89,12 +95,15 @@ impl Studio {
         let values = [
             solid,
             form.cover,
+            form.bulge,
             form.sharp,
             form.full,
             form.hook.length().min(1.0),
             turn.to_degrees(),
             form.width,
             form.hollow,
+            form.ridges,
+            form.rings,
             form.shine,
         ];
         let shown = if solid > 0.0 { DIALS.len() } else { 1 };
@@ -119,18 +128,27 @@ impl Studio {
         let value = value.clamp(*low, *high);
         let way = self.hook_way(handle, form.hook);
         match index {
-            0 => solid = value,
+            0 => {
+                // What was flesh starts out with some flesh around its root.
+                if solid == 0.0 && form == Form::default() {
+                    form.bulge = FIRST_BULGE;
+                }
+                solid = value;
+            }
             1 => form.cover = value,
-            2 => form.sharp = value,
-            3 => form.full = value,
-            4 => form.hook = way * value.max(LEAST_HOOK),
-            5 => {
+            2 => form.bulge = value,
+            3 => form.sharp = value,
+            4 => form.full = value,
+            5 => form.hook = way * value.max(LEAST_HOOK),
+            6 => {
                 let (axis, down) = self.hook_frame(handle);
                 let turned = Quat::from_axis_angle(axis, value.to_radians()) * down;
                 form.hook = turned * form.hook.length().max(LEAST_HOOK);
             }
-            6 => form.width = value,
-            7 => form.hollow = value,
+            7 => form.width = value,
+            8 => form.hollow = value,
+            9 => form.ridges = value,
+            10 => form.rings = value.round(),
             _ => form.shine = value,
         }
         self.set_solid(handle, solid, form)

@@ -226,6 +226,8 @@ impl Creature<'_> {
                 notices.push(part.source.notice(message));
             }
         }
+        let changes = self.changes(&sliders, &mut notices);
+        self.reshape(&mut splines, &changes, &mut notices);
         for &(source, reaction) in &self.reactions {
             if let Err(notice) = self.react(source, reaction, &sliders, &mut splines) {
                 notices.push(notice);
@@ -262,7 +264,13 @@ impl Creature<'_> {
             }
             for (part, properties) in fuses {
                 match fused(part, properties, &armature) {
-                    Ok([a, b]) => armature.set_fused(a, b, true),
+                    Ok(limbs) => {
+                        for (i, a) in limbs.iter().enumerate() {
+                            for b in &limbs[i + 1..] {
+                                armature.set_fused(a, b, true);
+                            }
+                        }
+                    }
                     Err(notice) => notices.push(notice),
                 }
             }
@@ -332,6 +340,14 @@ impl Creature<'_> {
                         notices.push(part.source.notice(message));
                     }
                 }
+            }
+            // The first slider that fattens a creature has no `layer` to change yet.
+            let is_fat_part = |part: &Part<'_>| is_fat(part.kind, part.name);
+            let fat = changes.get(&("fat".to_owned(), "amount".to_owned()));
+            if let Some(fat) = fat.filter(|_| !self.parts.iter().any(is_fat_part))
+                && let Some(amount) = fat.apply("layer", "amount", None, 0)
+            {
+                armature.set_fat(amount.number().unwrap_or(0.0) as f32);
             }
             armature
         });
@@ -540,6 +556,7 @@ fn strap(
         flat: number("flat", 0.0)?.clamp(0.0, 1.0),
         tone: number("tone", 0.5)?.clamp(0.0, 1.0),
         soft: number("soft", 0.0)?.clamp(0.0, 1.0),
+        taut: number("taut", 0.0)?.clamp(0.0, 1.0),
         wide: wide.map(|wide| wide.clamp(least, most)),
         blocks: (number("blocks", 1.0)?.round() as usize).clamp(1, Strap::BLOCKS),
         layer: (number("layer", 1.0)?.round() as usize).clamp(1, Strap::LAYERS),
@@ -883,7 +900,7 @@ fn fused<'a>(
     part: &Part<'_>,
     properties: &'a Properties<'_>,
     armature: &Armature,
-) -> Result<[&'a str; 2], Notice> {
+) -> Result<Vec<&'a str>, Notice> {
     let fail = |problem: String| {
         let message = format!("`{}` {problem}, so it melts nothing", part.name);
         part.source.notice(message)
@@ -892,13 +909,18 @@ fn fused<'a>(
         Some(Value::List(limbs)) => &limbs[..],
         _ => &[],
     };
-    let [Value::Path(a), Value::Path(b)] = limbs else {
-        let problem = "needs two limbs for `parts`, such as `[arm, leg]`";
+    let limbs = limbs.iter().map(|limb| match limb {
+        Value::Path(limb) => Some(limb.as_str()),
+        _ => None,
+    });
+    let limbs: Option<Vec<_>> = limbs.collect();
+    let Some(limbs) = limbs.filter(|limbs| limbs.len() > 1) else {
+        let problem = "needs two or more limbs for `parts`, such as `[arm, leg]`";
         return Err(fail(problem.to_owned()));
     };
-    match [a, b].into_iter().find(|limb| !armature.has_limb(limb)) {
+    match limbs.iter().find(|limb| !armature.has_limb(limb)) {
         Some(limb) => Err(fail(format!("cannot find a limb called `{limb}`"))),
-        None => Ok([a, b]),
+        None => Ok(limbs),
     }
 }
 
@@ -1297,6 +1319,9 @@ fn form(properties: &Properties<'_>) -> Result<Form, &'static str> {
             Some(Value::Color(color)) => shown(*color),
             Some(_) => return Err("color"),
         },
+        bulge: number("bulge", plain.bulge, part)?,
+        ridges: number("ridges", plain.ridges, part)?,
+        rings: number("rings", plain.rings, Form::RINGS)?,
         shine: number("shine", plain.shine, part)?,
     })
 }
