@@ -107,9 +107,8 @@ fn one(
         if real(path).is_some_and(|to| Some(to) == real(from)) {
             return Err("--out is the creature itself. Use --in-place to change that".into());
         }
-        let there = [path.clone(), path.with_extension("carve")];
-        if let Some(there) = there.iter().find(|file| !replaces && file.exists()) {
-            return Err(format!("{} exists. Use --force to replace it", there.display()).into());
+        if !replaces && path.exists() {
+            return Err(format!("{} exists. Use --force to replace it", path.display()).into());
         }
     }
     let mut studio = studio(from, changes, strict)?;

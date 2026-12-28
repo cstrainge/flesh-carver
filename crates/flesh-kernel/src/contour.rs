@@ -1,17 +1,11 @@
-use std::{
-    collections::HashMap,
-    f32::consts::TAU,
-    sync::{Arc, LazyLock, Mutex, Weak},
-};
+use std::{f32::consts::TAU, sync::Arc};
 
 use glam::{Vec2, Vec3};
 
-use crate::head::{cell, weights};
-
-/// All contours in use, by how many numbers go around them and what those are.
-type Known = HashMap<(usize, Vec<u32>), Weak<Contour>>;
-static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Default::default);
-const MOST_KNOWN: usize = 1000;
+use crate::{
+    head::{cell, weights},
+    memo::{Digest, Key},
+};
 
 /// The shape of a limb's flesh, all the way around it and all the way along.
 ///
@@ -26,6 +20,8 @@ pub struct Contour {
     /// The mean of each row. The tip of a limb has no angle around it, and is that far out.
     means: Vec<f32>,
     most: f32,
+    /// Stands for all of the above.
+    stamp: Key,
 }
 
 impl Contour {
@@ -37,9 +33,6 @@ impl Contour {
 
     /// Returns `None` if the rows are uneven, if there are too few or too many numbers, or
     /// if any of them is not above zero.
-    ///
-    /// The same numbers give the same contour. A creature is made anew on every step of a
-    /// drag, and what is known about the limbs that stay as they are is found by that.
     pub fn new(out: Vec<f32>, spokes: usize) -> Option<Arc<Self>> {
         let within = |n: usize, [least, most]: [usize; 2]| (least..=most).contains(&n);
         if !within(spokes, Self::SPOKES)
@@ -51,24 +44,20 @@ impl Contour {
         }
         let [least, furthest] = Self::OUT;
         let out: Vec<f32> = out.iter().map(|n| n.clamp(least, furthest)).collect();
-        let key = (spokes, out.iter().map(|n| n.to_bits()).collect());
-        let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(contour) = known.get(&key).and_then(Weak::upgrade) {
-            return Some(contour);
-        }
         let rows = out.chunks(spokes);
         let means = rows.map(|row| row.iter().sum::<f32>() / spokes as f32);
-        let contour = Arc::new(Self {
+        let mut digest = Digest::new();
+        digest.put(spokes);
+        for n in &out {
+            digest.number(*n);
+        }
+        Some(Arc::new(Self {
+            stamp: digest.key(),
             spokes,
             means: means.collect(),
             most: out.iter().copied().fold(0.0, f32::max),
             out,
-        });
-        if known.len() >= MOST_KNOWN {
-            known.retain(|_, contour| contour.strong_count() > 0);
-        }
-        known.insert(key, Arc::downgrade(&contour));
-        Some(contour)
+        }))
     }
 
     /// This with something added to each number, as far as it can be drawn.
@@ -89,6 +78,10 @@ impl Contour {
 
     pub fn spokes(&self) -> usize {
         self.spokes
+    }
+
+    pub(crate) fn stamp(&self) -> Key {
+        self.stamp
     }
 
     /// Row by row.

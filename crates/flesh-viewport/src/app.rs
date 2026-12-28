@@ -8,14 +8,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+use flesh_mesh::Print;
+
 use crate::studio::WHOLE;
 use crate::{
     Axis, Brushes, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers,
     MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
     commands,
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle},
-    export::{Settings, export},
-    hand::{CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
+    export::{self, Settings, export},
+    hand::{Bend, CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
     prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
     shelf::{self, Creature},
@@ -64,6 +66,10 @@ pub enum Picked {
     Export {
         path: PathBuf,
         in_layers: bool,
+    },
+    Print {
+        path: PathBuf,
+        print: Print,
     },
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
@@ -157,6 +163,8 @@ fn start_in(
         pen: None,
         grabbed_at: Point::default(),
         pressed_at: Point::default(),
+        trail: Vec::new(),
+        heading: None,
         is_dragged: false,
         tuned: None,
         drag: None,
@@ -167,6 +175,7 @@ fn start_in(
         limit: None,
         hovered: None,
         doomed: Vec::new(),
+        hinted: Vec::new(),
         pointer: CursorIcon::Default,
         selected: None,
         is_whole: false,
@@ -186,6 +195,8 @@ fn start_in(
         naming: None,
         after_typing: None,
         searches: false,
+        print: Print::default(),
+        asks_to_print: false,
         recent: Vec::new(),
         changed: false,
     }
@@ -376,6 +387,11 @@ pub struct App {
     grabbed_at: Point,
     /// Where the button went down.
     pressed_at: Point,
+    /// Where the pointer went with a brush in hand and the brush did not go yet, from where
+    /// the brush is.
+    trail: Vec<Point>,
+    /// The way it went last, in pixels.
+    heading: Option<[f64; 2]>,
     /// Whether the pointer went far enough since then to be more than a click.
     is_dragged: bool,
     /// What the Select tool picked, if it is no joint, plate or strung muscle.
@@ -397,6 +413,8 @@ pub struct App {
     hovered: Option<usize>,
     /// What a click would cut off.
     doomed: Vec<Vec3>,
+    /// The dots of a muscle that is not selected, which a drag from here would move.
+    hinted: Vec<Vec3>,
     pointer: CursorIcon,
     /// The name of the joint that was last taken hold of.
     selected: Option<String>,
@@ -426,6 +444,9 @@ pub struct App {
     after_typing: Option<AfterTyping>,
     /// Whether the search for commands is open.
     searches: bool,
+    /// How the last creature was printed, and whether that is being asked.
+    print: Print,
+    asks_to_print: bool,
     /// The names of the commands that were picked there, the last one first.
     recent: Vec<String>,
     /// Whether the creature differs from what the screen has.
@@ -466,6 +487,7 @@ impl App {
 
     /// Goes on to this moment. Call it before drawing.
     pub fn go_on_to(&mut self, now: Instant) {
+        self.follow_trail();
         if self
             .message
             .as_ref()
@@ -715,9 +737,14 @@ impl App {
             .map(|knot| desk::Dot {
                 at: pixels(&knot.at),
                 look: if knot.is_end { Look::End } else { Look::Bulge },
-                is_hot: false,
+                is_hot: self.is_pointing_at(knot.at),
             })
             .collect();
+        dots.extend(self.hinted.iter().map(|at| desk::Dot {
+            at: pixels(at),
+            look: Look::End,
+            is_hot: self.is_pointing_at(*at),
+        }));
         let on_window = |[x, y]: [f32; 2]| [0.5 * width + x * height, (0.5 - y) * height];
         let is_working = self.playing.is_none();
         if is_working && matches!(self.tool, Tool::Select | Tool::Plate) {
@@ -1033,6 +1060,7 @@ impl App {
             doomed: self.doomed.iter().map(pixels).collect(),
             cursor: self.pointer,
             searches: self.searches,
+            print: self.asks_to_print.then_some(self.print),
             recent: &self.recent,
             choices: self.choices.as_deref().filter(|_| self.crashed.is_empty()),
             can_go_back: self.has_begun,
@@ -1056,6 +1084,14 @@ impl App {
             Action::Save => self.save(),
             Action::SaveAs => self.ask_where_to_save(),
             Action::Export { in_layers } => self.ask_where_to_export(in_layers),
+            Action::AskToPrint => self.asks_to_print = !self.is_kept_by_slider(),
+            Action::SetPrint(print) => self.print = print,
+            Action::Print(does) => {
+                self.asks_to_print = false;
+                if does {
+                    self.ask_where_to_print();
+                }
+            }
             Action::Discard => self.go_on(),
             Action::KeepWorking => self.next = None,
             Action::Quit => self.put_away(Next::Quit),
@@ -1738,6 +1774,30 @@ impl App {
         self.ask_for_file(dialog, true, move |path| Picked::Export { path, in_layers });
     }
 
+    fn ask_where_to_print(&mut self) {
+        let dialog = self
+            .bare_dialog()
+            .add_filter("STL, for any slicer", &["stl"])
+            .set_file_name(format!("{}.stl", self.name()));
+        let print = self.print;
+        self.ask_for_file(dialog, true, move |path| Picked::Print { path, print });
+    }
+
+    /// Writes the creature as a solid, the way it stands there.
+    fn print(&mut self, mut path: PathBuf, print: Print) {
+        if path.extension().is_none() {
+            path.set_extension("stl");
+        }
+        self.say("Casting it in one piece...");
+        self.studio.finish_clay();
+        let flesh = self.studio.standing_flesh();
+        self.errands.push(Errand::Work(Box::new(move || {
+            let told = export::print(&flesh, &print, &path);
+            let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
+            Picked::Exported(told)
+        })));
+    }
+
     /// Writes the creature for other tools. That takes a few seconds, so it happens on
     /// the side.
     fn export(&mut self, mut path: PathBuf, in_layers: bool) {
@@ -1768,6 +1828,12 @@ impl App {
                 self.is_new = false;
                 self.save_error = None;
                 self.message = None;
+                if let Some(older) = self.studio.take_merged() {
+                    let older = older.file_name().unwrap_or_default().to_string_lossy();
+                    self.say(format!(
+                        "Everything is in one file now. {older} is not needed any more."
+                    ));
+                }
                 self.go_on();
             }
             Err(error) => {
@@ -2097,6 +2163,31 @@ impl App {
             .web_under(self.camera.eye(), self.ray(self.cursor))
     }
 
+    /// Whether the pointer is on a dot, and nothing is in hand.
+    fn is_pointing_at(&self, dot: Vec3) -> bool {
+        self.drag.is_none()
+            && self
+                .touch()
+                .is_some_and(|(at, reach)| self.studio.is_near_dot(&[dot], &self.camera, at, reach))
+    }
+
+    /// The muscle that is not selected whose dots show here. A joint that is nearer comes
+    /// first, because a new muscle can start there.
+    fn muscle_with_dots(&self, at: [f32; 2], reach: f32) -> Option<Arc<str>> {
+        let name = self.studio.hinted_muscle(&self.camera, at, reach)?;
+        let away = |place: Vec3| {
+            let [x, y] = self.camera.locate(place);
+            (x - at[0]).hypot(y - at[1])
+        };
+        let dots = self.studio.dots_of(&name).into_iter();
+        let nearest = dots.map(away).fold(f32::INFINITY, f32::min);
+        let draws_from_joint = self.studio.muscle_kind() == MuscleKind::Swell;
+        let joint = self.joint_under_cursor().filter(|_| draws_from_joint);
+        let is_nearer =
+            joint.is_some_and(|joint| away(self.studio.handles()[joint].position) < nearest);
+        (!is_nearer).then_some(name)
+    }
+
     /// The place where two limbs meet that a click here would melt or part.
     fn meeting_under_cursor(&self) -> Option<Meeting> {
         if self.tool != Tool::Fuse {
@@ -2114,6 +2205,7 @@ impl App {
         self.splits = None;
         self.stroke_under = None;
         self.doomed.clear();
+        self.hinted.clear();
         self.pointer = CursorIcon::Grab;
         if self.is_steering() || self.playing.is_some() || self.is_over_panel() {
             return;
@@ -2199,6 +2291,24 @@ impl App {
         if self.limit.is_some() {
             self.pointer = CursorIcon::Move;
             return;
+        }
+        if self.tool == Tool::Muscle
+            && let Some((at, reach)) = self.touch()
+        {
+            if self.studio.is_on_dot(&self.camera, at, reach) {
+                self.pointer = CursorIcon::Move;
+                return;
+            }
+            if let Some(name) = self.muscle_with_dots(at, reach) {
+                self.hinted = self.studio.dots_of(&name);
+                if self
+                    .studio
+                    .is_near_dot(&self.hinted, &self.camera, at, reach)
+                {
+                    self.pointer = CursorIcon::Move;
+                    return;
+                }
+            }
         }
         self.splits = self.split_under_cursor();
         if self.splits.is_some() {
@@ -2521,6 +2631,24 @@ impl App {
                     return Some(Drag::Box);
                 }
                 if let Some((at, reach)) = self.touch() {
+                    self.muscles_before = self.studio.muscles().to_vec();
+                    // A dot always moves what it is on, whatever is picked to lay down.
+                    let is_free = !self.studio.is_on_dot(&self.camera, at, reach);
+                    if is_free
+                        && self
+                            .studio
+                            .muscle_grip_near(&self.camera, at, reach)
+                            .is_none()
+                        && let Some(name) = self.muscle_with_dots(at, reach)
+                    {
+                        self.studio.pick_by_dot(&name, &self.camera, at, reach);
+                    }
+                    if self.studio.is_on_dot(&self.camera, at, reach)
+                        && self.studio.strap_press(&self.camera, at, reach, false)
+                    {
+                        self.select(None);
+                        return Some(Drag::Strap);
+                    }
                     if self.studio.muscle_grip_press(&self.camera, at, reach) {
                         self.grip = self.studio.muscle_grip_in_hand();
                         return Some(Drag::Muscles);
@@ -2528,7 +2656,6 @@ impl App {
                     if !self.lays_nothing_here() && self.studio.lay_press(&self.camera, at) {
                         return Some(Drag::Muscles);
                     }
-                    self.muscles_before = self.studio.muscles().to_vec();
                 }
                 if let Some((at, reach)) = self.touch()
                     && self
@@ -2902,12 +3029,10 @@ impl App {
     /// Whether a drag with the Muscle tool from here works on what is there. That is so
     /// for a selected muscle, and everywhere if there is nothing to lay.
     fn lays_nothing_here(&self) -> bool {
-        let under = || {
-            self.studio
-                .strap_under(self.camera.eye(), self.ray(self.cursor))
-        };
         self.studio.muscle_kind() == MuscleKind::Swell
-            || under().is_some_and(|name| self.studio.muscles().contains(&name))
+            || self
+                .touch()
+                .is_some_and(|(at, _)| self.studio.is_on_picked_flesh(&self.camera, at))
     }
 
     /// Whether what is in hand should stay where it is.
@@ -3229,38 +3354,79 @@ impl App {
             | Drag::Done => {}
             Drag::Sculpt if self.studio.is_moving_lump() => {}
             Drag::Paint | Drag::Sculpt | Drag::Plate | Drag::String => {
-                // A fast hand skips pixels. Fill in the path it took.
-                let steps = (dx.hypot(dy) / height * 250.0).ceil().max(1.0);
-                for i in 1..=steps as usize {
-                    let t = i as f64 / steps;
-                    let at = Point::new(from.x + dx * t, from.y + dy * t);
-                    let is_last = i == steps as usize;
-                    if drag == Drag::Paint {
-                        self.studio.drag(self.camera.eye(), self.ray(at));
-                    } else if drag == Drag::Sculpt {
-                        self.studio.sculpt_drag(self.camera.eye(), self.ray(at));
-                    } else if drag == Drag::String {
-                        // Only a new string needs all of the path.
-                        if self.studio.is_pulling_string() || is_last {
-                            let place = self.place(at);
-                            self.studio.string_drag(&self.camera, place);
-                        }
-                    } else if self.studio.is_drawing_plate() || is_last {
-                        // Only drawing needs all of the path. Pushing goes straight there.
-                        let place = self.place(at);
-                        self.studio.plate_drag(&self.camera, place);
-                    }
+                if self.trail.is_empty() {
+                    self.trail.push(from);
                 }
-                self.changed = true;
+                self.trail.push(to);
             }
         }
     }
 
+    /// Takes the brush along all that the pointer did since the last time. It waits for the
+    /// next image, because a mouse can move far more often than there are images, and none of
+    /// its moves may hold those up.
+    fn follow_trail(&mut self) {
+        let trail = std::mem::take(&mut self.trail);
+        let Some((_, drag)) = self.drag else {
+            return;
+        };
+        let height = f64::from(self.sheet.size[1]);
+        let mut spots = Vec::new();
+        for ends in trail.windows(2) {
+            let (from, to) = (ends[0], ends[1]);
+            let long = (to.x - from.x).hypot(to.y - from.y);
+            if long == 0.0 {
+                continue;
+            }
+            // A fast hand skips pixels. Fill in the path it took.
+            let steps = (long / height * 250.0).ceil().max(1.0);
+            let bend = Bend::new(self.heading, from, to);
+            spots.extend((1..=steps as usize).map(|i| bend.at(i as f64 / steps)));
+            self.heading = Some(bend.heading());
+        }
+        let Some(last) = spots.last().copied() else {
+            return;
+        };
+        match drag {
+            Drag::Paint => {
+                for at in spots {
+                    self.studio.drag(self.camera.eye(), self.ray(at));
+                }
+            }
+            Drag::Sculpt => {
+                let rays: Vec<Vec3> = spots.into_iter().map(|at| self.ray(at)).collect();
+                self.studio.sculpt_along(self.camera.eye(), &rays);
+            }
+            Drag::String => {
+                for at in spots {
+                    // Only a new string needs all of the path.
+                    if self.studio.is_pulling_string() || at == last {
+                        let place = self.place(at);
+                        self.studio.string_drag(&self.camera, place);
+                    }
+                }
+            }
+            Drag::Plate => {
+                for at in spots {
+                    // Only drawing needs all of the path. Pushing goes straight there.
+                    if self.studio.is_drawing_plate() || at == last {
+                        let place = self.place(at);
+                        self.studio.plate_drag(&self.camera, place);
+                    }
+                }
+            }
+            _ => return,
+        }
+        self.changed = true;
+    }
+
     pub fn button(&mut self, button: MouseButton, is_down: bool) {
+        self.follow_trail();
         match (is_down, self.drag) {
             (true, None) if !self.is_over_panel() => {
                 self.pressed_at = self.cursor;
                 self.is_dragged = false;
+                self.heading = None;
                 // Whoever works on the creature is done typing.
                 self.leave_field();
                 let drag = match button {
@@ -3724,6 +3890,7 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key) {
+        self.follow_trail();
         if self.is_typing {
             return self.key_while_typing(&key);
         }
@@ -3733,6 +3900,14 @@ impl App {
             match key {
                 Key::Enter => self.act(Action::Save),
                 Key::Escape => self.act(Action::KeepWorking),
+                _ => {}
+            }
+            return self.redraw();
+        }
+        if self.asks_to_print {
+            match key {
+                Key::Enter => self.act(Action::Print(true)),
+                Key::Escape => self.act(Action::Print(false)),
                 _ => {}
             }
             return self.redraw();
@@ -3813,6 +3988,7 @@ impl App {
 
     /// The wheel, sideways and up.
     pub fn wheel(&mut self, [x, y]: [f32; 2]) {
+        self.follow_trail();
         if self.is_over_panel() {
             return;
         }
@@ -3826,6 +4002,7 @@ impl App {
 
     /// Two fingers that move apart.
     pub fn pinch(&mut self, amount: f32) {
+        self.follow_trail();
         if !self.is_over_panel() {
             self.zoom(amount);
         }
@@ -3849,6 +4026,7 @@ impl App {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
             Picked::Export { path, in_layers } => self.export(path, in_layers),
+            Picked::Print { path, print } => self.print(path, print),
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Exported(told) => self.say(told),
             #[cfg(target_os = "macos")]
@@ -3935,6 +4113,53 @@ pub mod tests {
         );
         command(&mut app, "z");
         assert!((app.studio.handles()[last].position - was).length() < 1e-4);
+    }
+
+    /// Where a place is in the window.
+    fn spot(app: &App, place: Vec3) -> Point {
+        let [x, y] = app.camera.locate(place);
+        let [width, height] = app.sheet.size.map(f64::from);
+        let (x, y) = (f64::from(x), f64::from(y));
+        Point::new(0.5 * width + x * height, (0.5 - y) * height)
+    }
+
+    #[test]
+    fn dots_move_a_muscle_and_a_drag_elsewhere_makes_one() {
+        let beside = Point::new(150.0, 150.0);
+        for kind in [MuscleKind::One, MuscleKind::Fan, MuscleKind::Row] {
+            let mut app = table();
+            app.act(Action::Pick(Tool::Muscle));
+            app.studio.set_muscle_kind(kind);
+            let count = |app: &App| app.studio.armature().straps().len();
+            let chest = joint(&app, 1);
+            let at = |x: f64, y: f64| Point::new(chest.x + x, chest.y + y);
+            drag(&mut app, at(-60.0, -40.0), at(40.0, 20.0));
+            let laid = count(&app);
+            assert!(laid > 0, "{kind:?}");
+            let name = app.studio.muscles()[0].clone();
+
+            for is_picked in [true, false] {
+                for dot in 0..app.studio.dots_of(&name).len() {
+                    if !is_picked {
+                        drag(&mut app, beside, beside);
+                        assert!(app.studio.muscles().is_empty());
+                    }
+                    let from = spot(&app, app.studio.dots_of(&name)[dot]);
+                    app.moved(from);
+                    app.go_on_to(Instant::now());
+                    assert_eq!(app.pointer, CursorIcon::Move, "{kind:?} {dot}");
+                    assert_eq!(app.hinted.is_empty(), is_picked, "{kind:?} {dot}");
+                    let to = Point::new(from.x + 14.0, from.y - 20.0);
+                    drag(&mut app, from, to);
+                    assert_eq!(count(&app), laid, "{kind:?} {dot}");
+                    let now = spot(&app, app.studio.dots_of(&name)[dot]);
+                    let missed = (now.x - to.x).hypot(now.y - to.y);
+                    assert!(missed < 12.0, "{kind:?} {dot} {is_picked} {missed}");
+                }
+            }
+            drag(&mut app, at(-55.0, 60.0), at(15.0, 90.0));
+            assert_eq!(count(&app), 2 * laid, "{kind:?}");
+        }
     }
 
     #[test]
