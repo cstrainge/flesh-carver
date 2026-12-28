@@ -21,6 +21,7 @@ use crate::{
 
 #[cfg(test)]
 mod beating;
+mod cleave;
 mod covers;
 mod drags;
 mod eyes;
@@ -266,6 +267,7 @@ pub struct Studio {
     limb_grab: Option<LimbGrab>,
     turn_grab: Option<TurnGrab>,
     row: Option<Row>,
+    split: Option<cleave::Split>,
     /// Whether the next drag with Select pulls out a row.
     pulls_row: bool,
     /// The parts that are selected together, if there are several.
@@ -364,6 +366,7 @@ impl Studio {
             limb_grab: None,
             turn_grab: None,
             row: None,
+            split: None,
             pulls_row: false,
             group: Vec::new(),
             group_grab: None,

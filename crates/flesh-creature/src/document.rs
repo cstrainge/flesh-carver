@@ -17,6 +17,7 @@ use std::{error::Error, fmt, fs, io};
 const TOLERANCE: f32 = 2e-4;
 
 mod across;
+mod cleave;
 mod eyes;
 mod grafts;
 mod heads;
@@ -27,6 +28,7 @@ mod webs;
 
 pub use across::lone;
 pub(crate) use across::{NO_PARTS, parts_in};
+pub use cleave::{Cleave, Cleft};
 pub use grafts::{Graft, Grafted};
 pub use points::Renumbered;
 pub use row::{LimbCopy, New, Twin};
