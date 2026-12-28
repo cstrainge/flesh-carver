@@ -260,7 +260,7 @@ impl HairLayer {
             entries: &[
                 entry(
                     0,
-                    wgpu::ShaderStages::VERTEX,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT,
                     buffer(wgpu::BufferBindingType::Uniform),
                 ),
                 entry(1, wgpu::ShaderStages::VERTEX, buffer(read)),
@@ -352,16 +352,14 @@ impl HairLayer {
     }
 
     /// Draws a body and then the hair on it. `body` draws into a pass with its color and how
-    /// far away it is. Soft edges take longer.
-    #[expect(clippy::too_many_arguments)]
-    pub fn draw(
+    /// far away it is.
+    pub fn draw_body(
         &self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         view: &wgpu::Buffer,
-        [width, height]: [f32; 2],
-        is_soft: bool,
+        is_first: bool,
         clock: Option<&wgpu::QuerySet>,
         body: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
@@ -373,50 +371,64 @@ impl HairLayer {
         let Some(canvas) = canvas.as_ref() else {
             return;
         };
-        let clear = |view, store| {
+        let load = if is_first {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+        let keep = |view| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store,
+                    load,
+                    store: wgpu::StoreOp::Store,
                 },
             })
         };
-        let time = |start, end| {
-            clock.map(|query_set| wgpu::RenderPassTimestampWrites {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("body under hair"),
+            color_attachments: &[keep(&canvas.color), keep(&canvas.depth)],
+            timestamp_writes: clock.map(|query_set| wgpu::RenderPassTimestampWrites {
                 query_set,
-                beginning_of_pass_write_index: start,
-                end_of_pass_write_index: end,
-            })
+                beginning_of_pass_write_index: Some(0),
+                end_of_pass_write_index: None,
+            }),
+            ..Default::default()
+        });
+        body(&mut pass);
+    }
+
+    /// Draws the hair over the body, which has to be there. Soft edges take longer.
+    pub fn draw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        [width, height]: [f32; 2],
+        is_soft: bool,
+        clock: Option<&wgpu::QuerySet>,
+    ) {
+        let canvas = self.canvas.borrow();
+        let Some(canvas) = canvas.as_ref() else {
+            return;
         };
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("body under hair"),
-                color_attachments: &[
-                    clear(&canvas.color, wgpu::StoreOp::Store),
-                    clear(&canvas.depth, wgpu::StoreOp::Store),
-                ],
-                timestamp_writes: time(Some(0), None),
-                ..Default::default()
-            });
-            pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
-            body(&mut pass);
-        }
         let kind = usize::from(!is_soft);
-        let onto = if is_soft {
-            let smooth = clear(&canvas.smooth, wgpu::StoreOp::Discard);
-            smooth.map(|smooth| wgpu::RenderPassColorAttachment {
-                resolve_target: Some(target),
-                ..smooth
-            })
-        } else {
-            clear(target, wgpu::StoreOp::Store)
-        };
+        let onto = if is_soft { &canvas.smooth } else { target };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("hair"),
-            color_attachments: &[onto],
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: onto,
+                depth_slice: None,
+                resolve_target: is_soft.then_some(target),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: match is_soft {
+                        true => wgpu::StoreOp::Discard,
+                        false => wgpu::StoreOp::Store,
+                    },
+                },
+            })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &canvas.hiding[kind],
                 depth_ops: Some(wgpu::Operations {
@@ -425,7 +437,11 @@ impl HairLayer {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: time(None, Some(1)),
+            timestamp_writes: clock.map(|query_set| wgpu::RenderPassTimestampWrites {
+                query_set,
+                beginning_of_pass_write_index: None,
+                end_of_pass_write_index: Some(1),
+            }),
             ..Default::default()
         });
         pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
@@ -501,7 +517,7 @@ fn lock_buffer(device: &wgpu::Device, locks: usize) -> wgpu::Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Frame, OrbitCamera, Renderer, SNAPSHOT, Studio, Tool, clawed_arm, pixels};
+    use crate::{Frame, Light, OrbitCamera, Renderer, SNAPSHOT, Studio, Tool, clawed_arm, pixels};
 
     /// A lock straight up and down.
     fn upright(middle: Vec3, length: f32, radius: f32) -> Lock {
@@ -534,6 +550,7 @@ mod tests {
             hot_handle: None,
             tool: Tool::Pose,
             ground: None,
+            light: Light::default(),
         };
         let eye = camera.eye();
         // Somewhere in the middle of the body, by looking all over it.

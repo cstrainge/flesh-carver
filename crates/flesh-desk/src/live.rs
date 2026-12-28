@@ -122,7 +122,9 @@ impl Live {
             }
         };
         let view = image.texture.create_view(&Default::default());
-        engine.draw(&view, &frame, share);
+        engine
+            .creature
+            .draw_at(&engine.gpu, &view, &frame, &mut engine.pace, share);
         engine.gpu.queue.present(image);
         self.shown = Some(frame);
         Ok(false)

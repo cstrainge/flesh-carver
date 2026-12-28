@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flesh_viewport::{Frame, Gpu, Pace, Renderer, Studio, clawed_arm};
+use flesh_viewport::{Frame, Gpu, Light, Pace, Renderer, Studio, clawed_arm};
 use gpui::{Bounds, NativeView, Pixels, Window};
 
 use crate::copied::Copied;
@@ -53,6 +53,7 @@ impl Engine {
             hot_handle: None,
             tool: Default::default(),
             ground: None,
+            light: Light::default(),
         };
         creature.draw(&gpu, &texture.create_view(&Default::default()), &frame);
         // If it fails, so will the first real image, which is where that is dealt with.
@@ -63,14 +64,6 @@ impl Engine {
             creature,
             pace,
         }
-    }
-
-    /// Draws the creature with this share of the pixels along each side. With fewer than all
-    /// it is moving, and hair gets rough edges to keep up.
-    pub fn draw(&mut self, view: &wgpu::TextureView, frame: &Frame, share: f32) {
-        let is_moving = share < 1.0;
-        self.creature
-            .draw_at(&self.gpu, view, frame, is_moving, &mut self.pace, share);
     }
 }
 
@@ -218,6 +211,7 @@ mod tests {
             hot_handle: None,
             tool: Default::default(),
             ground: None,
+            light: Light::default(),
         }
     }
 

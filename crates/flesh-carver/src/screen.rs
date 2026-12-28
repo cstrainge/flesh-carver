@@ -23,7 +23,9 @@ const SCENE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 /// Something that has changed again within this time is moving. Once nothing has for as long,
 /// the creature is drawn sharp.
-const REST: Duration = Duration::from_millis(200);
+const REST: Duration = Duration::from_millis(60);
+/// How long to go on with the sharp image before looking whether the hand has moved again.
+const SPELL: Duration = Duration::from_millis(10);
 
 /// How often to look whether hair can be drawn.
 const HAIR_CHECK: Duration = Duration::from_millis(100);
@@ -41,16 +43,23 @@ pub struct Screen {
 }
 
 struct Scene {
-    view: wgpu::TextureView,
-    image: egui::TextureId,
-    /// The same, for when it has fewer pixels than the screen.
-    soft_image: egui::TextureId,
-    /// What is on it now.
+    /// What to draw while it moves. It may only use a part of this.
+    soft: Image,
+    sharp: Image,
+    /// What is on the soft image, or on both.
     shown: Option<Frame>,
-    /// How many of the pixels along each side are in use.
+    /// How many of the pixels along each side of the soft image are in use.
     share: f32,
+    /// How many rows of the sharp image are done.
+    rows: u32,
+    is_sharp: bool,
     changed_at: Option<Instant>,
     pace: Pace,
+}
+
+struct Image {
+    view: wgpu::TextureView,
+    id: egui::TextureId,
 }
 
 impl Screen {
@@ -97,11 +106,11 @@ impl Screen {
         surface.configure(&gpu.device, &config);
         let creature = Renderer::new(&gpu, SCENE, studio);
         let mut panels = egui_wgpu::Renderer::new(&gpu.device, format, Default::default());
-        let view = scene_view(&gpu, &config);
-        let image =
-            panels.register_native_texture(&gpu.device, &stored(&view), wgpu::FilterMode::Nearest);
-        let soft_image =
-            panels.register_native_texture(&gpu.device, &stored(&view), wgpu::FilterMode::Linear);
+        let [soft, sharp] = [wgpu::FilterMode::Linear, wgpu::FilterMode::Nearest].map(|filter| {
+            let view = scene_view(&gpu, &config);
+            let id = panels.register_native_texture(&gpu.device, &stored(&view), filter);
+            Image { view, id }
+        });
         let pace = Pace::new(&gpu.device, &gpu.queue);
         let input = egui_winit::State::new(
             context.clone(),
@@ -119,11 +128,12 @@ impl Screen {
             gpu,
             creature,
             scene: Scene {
-                view,
-                image,
-                soft_image,
+                soft,
+                sharp,
                 shown: None,
                 share: 1.0,
+                rows: 0,
+                is_sharp: false,
                 changed_at: None,
                 pace,
             },
@@ -145,17 +155,17 @@ impl Screen {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.gpu.device, &self.config);
-        self.scene.view = scene_view(&self.gpu, &self.config);
         self.scene.shown = None;
         for (image, filter) in [
-            (self.scene.image, wgpu::FilterMode::Nearest),
-            (self.scene.soft_image, wgpu::FilterMode::Linear),
+            (&mut self.scene.soft, wgpu::FilterMode::Linear),
+            (&mut self.scene.sharp, wgpu::FilterMode::Nearest),
         ] {
+            image.view = scene_view(&self.gpu, &self.config);
             self.panels.update_egui_texture_from_wgpu_texture(
                 &self.gpu.device,
-                &stored(&self.scene.view),
+                &stored(&image.view),
                 filter,
-                image,
+                image.id,
             );
         }
     }
@@ -243,39 +253,43 @@ impl Screen {
         frame.size = self.size();
         let scene = &mut self.scene;
         let now = Instant::now();
-        let is_new = scene.shown != Some(frame);
-        let has_rested = scene.changed_at.is_none_or(|at| now >= at + REST);
-        if is_new || (scene.share < 1.0 && has_rested) {
-            let is_moving = is_new && (!is_still || !has_rested);
-            let share = if is_moving { scene.pace.share() } else { 1.0 };
+        let mut sharpen_at = scene.changed_at.map_or(now, |at| at + REST);
+        if scene.shown != Some(frame) {
+            let is_moving = !is_still || now < sharpen_at;
+            let share = scene.pace.share();
             let part = Frame {
                 size: frame.size.map(|side| soft_side(side, share)),
                 ..frame
             };
             self.creature
-                .draw_at(gpu, &scene.view, &part, is_moving, &mut scene.pace, share);
+                .draw_at(gpu, &scene.soft.view, &part, &mut scene.pace, share);
             scene.shown = Some(frame);
             scene.share = share;
-            if is_new {
-                scene.changed_at = Some(now);
-            }
+            scene.rows = 0;
+            scene.is_sharp = false;
+            scene.changed_at = Some(now);
+            sharpen_at = if is_moving { now + REST } else { now };
+        } else if scene.share < 1.0 && !scene.is_sharp && now >= sharpen_at {
+            let until = Some(now + SPELL);
+            let (view, rows) = (&scene.sharp.view, &mut scene.rows);
+            scene.is_sharp = self.creature.draw_until(gpu, view, &frame, rows, until);
         }
-        if scene.share < 1.0 {
-            let rested = scene.changed_at.unwrap_or(now) + REST;
-            again = Some(again.map_or(rested, |at| at.min(rested)));
+        if scene.share < 1.0 && !scene.is_sharp {
+            again = Some(again.map_or(sharpen_at, |at| at.min(sharpen_at)));
         }
 
         let scale = output.pixels_per_point;
         let size = egui::vec2(frame.size[0] as f32, frame.size[1] as f32) / scale;
         // Only the part that was drawn, and not half a pixel further.
         let mut used = egui::pos2(1.0, 1.0);
-        let mut image_id = self.scene.image;
-        if self.scene.share < 1.0 {
+        let mut image_id = self.scene.sharp.id;
+        if !self.scene.is_sharp {
+            let gap = if self.scene.share < 1.0 { 0.5 } else { 0.0 };
             let [x, y] = frame
                 .size
-                .map(|side| (soft_side(side, self.scene.share) as f32 - 0.5) / side as f32);
+                .map(|side| (soft_side(side, self.scene.share) as f32 - gap) / side as f32);
             used = egui::pos2(x, y);
-            image_id = self.scene.soft_image;
+            image_id = self.scene.soft.id;
         }
         let mut scene = egui::Mesh::with_texture(image_id);
         scene.add_rect_with_uv(

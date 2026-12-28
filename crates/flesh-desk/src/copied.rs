@@ -123,7 +123,9 @@ impl Copied {
             }
         };
         let engine = &mut self.engine;
-        engine.draw(&view, &frame, share);
+        engine
+            .creature
+            .draw_at(&engine.gpu, &view, &frame, &mut engine.pace, share);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("copy"),
             size: u64::from(padded_row(width)) * u64::from(height),

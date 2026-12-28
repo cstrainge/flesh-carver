@@ -1322,7 +1322,7 @@ pub(super) mod tests {
 
         // It keeps the shape that it was pulled into.
         let brow = camera.locate(Vec3::new(0.0, 0.07, 0.25));
-        assert!(studio.press_shape(&camera, camera.ray(brow[0], brow[1])));
+        assert!(studio.press_shape(&camera, camera.ray(brow[0], brow[1]), None));
         let ray = camera.ray(brow[0], brow[1] + 0.1);
         assert!(studio.pull_shape(camera.eye(), ray));
         studio.release_shape();

@@ -11,6 +11,9 @@ struct View {
     pixel: f32,
     forward: vec3f,
     samples: u32,
+    // Toward the lamp, and toward the brighter side of the sky.
+    lamp: vec3f,
+    sky: vec3f,
 }
 
 struct LockPoint {
@@ -28,7 +31,6 @@ const STRAND_STEPS = 12u;
 const STRIDE = 1024u;
 const NEAR = 0.001;
 
-const KEY_LIGHT = vec3f(-0.42, 0.74, 0.52);
 const ROOT_COLOR = vec3f(0.012, 0.007, 0.005);
 const TIP_COLOR = vec3f(0.075, 0.036, 0.018);
 
@@ -139,7 +141,7 @@ fn strand(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u3
 fn hair(in: Strand) -> @location(0) vec4f {
     let along = normalize(in.along);
     let toward = -normalize(in.ray);
-    let key = normalize(KEY_LIGHT);
+    let key = view.lamp;
     // Light on a thread, dimmed where the rest of the lock is in the way.
     let across = sqrt(max(1.0 - pow(dot(along, key), 2.0), 0.0));
     let facing = 0.5 + 0.5 * dot(normalize(in.out), key);
@@ -147,7 +149,7 @@ fn hair(in: Strand) -> @location(0) vec4f {
     let half_way = normalize(key + toward);
     let glint = pow(max(1.0 - pow(dot(along, half_way), 2.0), 0.0), 60.0);
     let color = mix(ROOT_COLOR, TIP_COLOR, in.place.x) * mix(0.7, 1.4, in.place.z);
-    let sky = mix(0.35, 1.1, 0.5 + 0.5 * in.out.y);
+    let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(in.out, view.sky));
     let lit = color * (across * facing * facing * 3.4 + sky) + vec3f(0.16, 0.14, 0.12) * glint * facing;
     return vec4f(min(lit * open, vec3f(1.0)), 1.0);
 }
