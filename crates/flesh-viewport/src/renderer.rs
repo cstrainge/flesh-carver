@@ -12,6 +12,7 @@ use crate::{
     change::Shape,
     drift::{self, drift_texture},
     hair::{self, HairLayer},
+    hide::hide_words,
     overlay::{self, Overlay},
     strips::Strips,
 };
@@ -19,7 +20,7 @@ use crate::{
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
 /// [`PlateBuffers`] at bindings 5 and 6, [`web_buffer`] at binding 7, [`head_buffer`] at binding 9, [`ClayBuffer`]
-/// at binding 8, and a [`SpaceMap`] of all that at binding 10.
+/// at binding 8, a [`SpaceMap`] of all that at binding 10, and [`hide_buffer`] at binding 16.
 pub const FIELD_SHADER: &str = concat!(
     include_str!("shaders/map.wgsl"),
     include_str!("shaders/field.wgsl")
@@ -524,7 +525,7 @@ fn map_size(map: &HeadMap) -> usize {
 
 /// The same as `HEAD_START`, `HEAD_SIZE`, `EYE_SIZE` and `TUG_SIZE` in `field.wgsl`.
 pub(crate) const HEADS_START: usize = 6;
-pub(crate) const HEAD_NUMBERS: usize = 57;
+pub(crate) const HEAD_NUMBERS: usize = 60;
 pub(crate) const EYE_NUMBERS: usize = 115;
 pub(crate) const TUG_NUMBERS: usize = 9;
 
@@ -580,6 +581,7 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
             numbers.push(mouth.tongue);
             numbers.extend(mouth.color.to_array());
             numbers.push(head.lip() / place.length);
+            numbers.extend(mouth.ivory.to_array());
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
@@ -656,6 +658,12 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
         numbers.extend(contour.numbers());
     }
     numbers
+}
+
+/// The scales and the like on a [`Field`], laid out for the shader.
+pub fn hide_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
+    let words = hide_words(field.hide());
+    storage(device, "hide", bytemuck::cast_slice(&words))
 }
 
 fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer {
@@ -1198,7 +1206,7 @@ fn body_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         has_dynamic_offset: false,
         min_binding_size: None,
     };
-    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map(|binding| {
+    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].map(|binding| {
         let ty = match binding {
             1 => buffer(wgpu::BufferBindingType::Uniform),
             11 | 12 | 15 => wgpu::BindingType::Texture {
@@ -1305,6 +1313,7 @@ fn bind(
     let plates = PlateBuffers::of(device, &shape.plates, &shape.corners);
     let webs = storage(device, "webs", bytemuck::cast_slice(&shape.webs));
     let heads = storage(device, "heads", bytemuck::cast_slice(&shape.heads));
+    let hide = hide_buffer(device, studio.flesh());
     let shape = [
         (0, &segments),
         (2, &scars.chunks),
@@ -1314,6 +1323,7 @@ fn bind(
         (7, &webs),
         (8, clay.buffer()),
         (9, &heads),
+        (16, &hide),
     ];
     let drift = match studio.flesh().drift() {
         Some(_) => drift_texture(device, &gpu.queue, studio.flesh()),

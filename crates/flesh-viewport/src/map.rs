@@ -79,7 +79,7 @@ impl SpaceMap {
             source: wgpu::ShaderSource::Wgsl((source + &drawing).into()),
         });
         let buffers =
-            [0, 2, 3, 5, 6, 7, 8, 9, 10, 13, 14].map(|binding| wgpu::BindGroupLayoutEntry {
+            [0, 2, 3, 5, 6, 7, 8, 9, 10, 13, 14, 16].map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::Buffer {

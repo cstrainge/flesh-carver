@@ -646,6 +646,7 @@ impl Studio {
         let clay = faded.unwrap_or_else(|| self.clay.clone());
         self.flesh.set_clay(Some(clay));
         self.flesh.set_shells(&self.shells);
+        self.wear_hide();
     }
 
     /// Whether sculpting is still being brought up to date.
