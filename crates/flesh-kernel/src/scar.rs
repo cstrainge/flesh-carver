@@ -26,6 +26,8 @@ pub struct Scar {
     width: f32,
     /// What it was sculpted with and how strongly. None for a scar.
     brush: Option<(Brush, f32)>,
+    /// The [`Mask`](crate::Mask) that it is painted on, instead of changing the shape.
+    mask: Option<Arc<str>>,
     points: Vec<Vec<Anchor>>,
 }
 
@@ -54,14 +56,57 @@ impl Scar {
         }
     }
 
+    /// A stroke of paint on the mask of this name. `strength` is how much of it one stroke
+    /// lays down at most, up to 1. Below zero it takes paint off.
+    pub fn painting(mask: Arc<str>, width: f32, strength: f32) -> Self {
+        Self {
+            mask: Some(mask),
+            ..Self::sculpting(Brush::Paint, width, strength)
+        }
+    }
+
+    /// The mask that it is painted on, or `None` if it changes the shape.
+    pub fn mask(&self) -> Option<&Arc<str>> {
+        self.mask.as_ref()
+    }
+
+    /// The same stroke on another mask.
+    pub fn on_mask(&self, mask: Arc<str>) -> Self {
+        Self {
+            mask: Some(mask),
+            ..self.clone()
+        }
+    }
+
     /// What it was sculpted with and how strongly, or `None` for a scar.
     pub fn brush(&self) -> Option<(Brush, f32)> {
         self.brush
     }
 
+    /// The same stroke with a wider or narrower brush. Its points stay as far apart.
+    pub fn with_width(&self, width: f32) -> Self {
+        Self {
+            width,
+            ..self.clone()
+        }
+    }
+
+    /// The same stroke with another brush.
+    pub fn with_brush(&self, brush: Brush, strength: f32) -> Self {
+        Self {
+            brush: Some((brush, strength)),
+            ..self.clone()
+        }
+    }
+
     /// The same stroke somewhere else.
     pub fn with_points(&self, points: Vec<Vec<Anchor>>) -> Self {
-        Self { points, ..*self }
+        Self {
+            width: self.width,
+            brush: self.brush,
+            mask: self.mask.clone(),
+            points,
+        }
     }
 
     /// Continues some sculpting to a point that [`Clay::bind`](crate::Clay::bind) gave.
@@ -75,6 +120,7 @@ impl Scar {
         Self {
             width,
             brush: None,
+            mask: None,
             points,
         }
     }

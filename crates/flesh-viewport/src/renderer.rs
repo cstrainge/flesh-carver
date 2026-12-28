@@ -2,7 +2,8 @@ use std::{error::Error, ops::Range, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{
-    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Part, Rises, ScarRelief, Vec3,
+    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Mask, Part, Rises, ScarRelief, Vec3,
+    quantized,
 };
 use wgpu::util::DeviceExt;
 
@@ -236,15 +237,6 @@ impl Segment {
             seam: part.seam(),
             pad: [0.0; 3],
         }
-    }
-}
-
-/// Rounds up, so that what depends on it does not change with every dab.
-pub(crate) fn quantized(height: f32) -> f32 {
-    if height > 0.0 {
-        ((4.0 * height.log2()).ceil() / 4.0).exp2()
-    } else {
-        height
     }
 }
 
@@ -512,7 +504,7 @@ fn map_size(map: &HeadMap) -> usize {
 
 /// The same as `HEAD_START`, `HEAD_SIZE` and `EYE_SIZE` in `field.wgsl`.
 pub(crate) const HEADS_START: usize = 4;
-pub(crate) const HEAD_NUMBERS: usize = 56;
+pub(crate) const HEAD_NUMBERS: usize = 57;
 pub(crate) const EYE_NUMBERS: usize = 115;
 
 /// The heads and eyes of a [`Field`], laid out for the shader.
@@ -557,6 +549,7 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
             numbers.extend(mouth.lips);
             numbers.push(mouth.tongue);
             numbers.extend(mouth.color.to_array());
+            numbers.push(head.lip() / place.length);
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
@@ -667,6 +660,17 @@ struct View {
     end: u32,
 }
 
+/// The colors of the masks, one after the other, as the screen takes them. None of them looks
+/// like flesh or bone.
+pub const MASK_COLORS: [[u8; 3]; 6] = [
+    [0x2F, 0xD0, 0xC0],
+    [0xF5, 0xB8, 0x2E],
+    [0x8E, 0x7C, 0xFF],
+    [0x7E, 0xD9, 0x4B],
+    [0xFF, 0x6F, 0xC8],
+    [0x4B, 0x9C, 0xFF],
+];
+
 /// Everything that can change between two images of the same creature.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
@@ -738,7 +742,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut clay = ClayBuffer::new(device);
-        clay.update(device, &gpu.queue, studio.flesh());
+        clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
         let mut map = SpaceMap::new(device);
         let shape = Shape::new(studio.flesh());
         let mut renderer = Self {
@@ -766,7 +770,8 @@ impl Renderer {
 
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
-        self.clay.update(&gpu.device, &gpu.queue, studio.flesh());
+        self.clay
+            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
         let change = self.shape.update(studio.flesh());
         self.show(gpu, studio, &change);
     }
@@ -774,7 +779,8 @@ impl Renderer {
     /// The same, but forgets all it knew about the creature. It takes longer.
     pub fn load_anew(&mut self, gpu: &Gpu, studio: &Studio) {
         self.clay = ClayBuffer::new(&gpu.device);
-        self.clay.update(&gpu.device, &gpu.queue, studio.flesh());
+        self.clay
+            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
         self.shape = Shape::new(studio.flesh());
         self.show(gpu, studio, &Change::all());
     }
@@ -899,6 +905,15 @@ impl Renderer {
         }
         gpu.queue.submit([encoder.finish()]);
     }
+}
+
+/// The mask that shows, and what it is drawn with.
+fn paint(studio: &Studio) -> Option<(&Mask, Vec3)> {
+    let mask = studio.shown_mask()?;
+    let color = MASK_COLORS[studio.picked_mask()? % MASK_COLORS.len()];
+    // From what screens take to amounts of light.
+    let light = color.map(|v| (f32::from(v) / 255.0).powf(2.2));
+    Some((mask, light.into()))
 }
 
 fn bind(

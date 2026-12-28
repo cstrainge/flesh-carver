@@ -7,7 +7,7 @@ use flesh_kernel::{Clay, Coat, Field, TaperedCapsule, Vec3};
 
 use crate::renderer::{
     EYE_NUMBERS, HEAD_NUMBERS, HEADS_START, PlateShape, Segment, WebShape, head_numbers,
-    plate_shapes, quantized, web_shapes,
+    plate_shapes, web_shapes,
 };
 
 /// More places than this are put into one.
@@ -257,11 +257,11 @@ impl Worn {
         let is_same = a.is_still() == b.is_still()
             && a.bones().len() == b.bones().len()
             && old.made() == new.made()
-            && quantized(old.reach()) == quantized(new.reach());
+            && old.reach() == new.reach();
         if !is_same {
             return None;
         }
-        let reach = quantized(new.reach());
+        let reach = new.reach();
         let around = |bone: &TaperedCapsule| {
             let (center, radius) = bone.bounding_sphere();
             (center, 1.5 * radius + reach)
@@ -361,7 +361,7 @@ fn dabbed(old: &Clay, new: &Clay) -> Option<Vec<(Vec3, f32)>> {
                 slot / size[0] / size[1],
             ];
             let middle = low + (Vec3::from(at.map(|n| n as f32)) + 0.5) * brick;
-            spots.push((middle, 0.9 * brick + quantized(new.reach())));
+            spots.push((middle, 0.9 * brick + new.reach()));
         }
     }
     Some(spots)

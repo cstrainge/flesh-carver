@@ -8,7 +8,8 @@ use std::{
     path::Path,
 };
 
-use flesh_kernel::{Armature, Field, Scar};
+use flesh_creature::MaskLabel;
+use flesh_kernel::{Armature, Field, Mask, Scar};
 use flesh_mesh::{Model, Texture, bake, write_fbx, write_obj};
 use rayon::prelude::*;
 
@@ -23,11 +24,20 @@ pub fn export(
     armature: &Armature,
     flesh: &Field,
     scars: &[Vec<Scar>],
+    masks: &[MaskLabel],
     path: &Path,
     in_layers: bool,
 ) -> Result<String, Box<dyn Error>> {
+    let masks = masks.iter().filter(|mask| mask.exports);
+    let masks: Vec<_> = masks
+        .map(|label| {
+            let mut mask = Mask::new(label.name.clone(), flesh);
+            mask.follow(flesh, scars);
+            mask
+        })
+        .collect();
     if !in_layers {
-        return write(&Model::new(name, armature, flesh)?, scars, path);
+        return write(&Model::new(name, armature, flesh)?, scars, &masks, path);
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ending = path.extension().unwrap_or_default().to_string_lossy();
@@ -39,12 +49,17 @@ pub fn export(
         // A creature may come from someone else, and must not pick the folder.
         let layer = layer.replace(|c: char| !c.is_alphanumeric() && c != '-', "_");
         let file = format!("{stem}_{layer}.{ending}");
-        write(model, scars, &path.with_file_name(file))
+        write(model, scars, &masks, &path.with_file_name(file))
     });
     Ok(told.collect::<Result<Vec<_>, _>>()?.join(" "))
 }
 
-fn write(model: &Model, scars: &[Vec<Scar>], path: &Path) -> Result<String, Box<dyn Error>> {
+fn write(
+    model: &Model,
+    scars: &[Vec<Scar>],
+    masks: &[Mask],
+    path: &Path,
+) -> Result<String, Box<dyn Error>> {
     let ending = path
         .extension()
         .and_then(OsStr::to_str)
@@ -59,7 +74,7 @@ fn write(model: &Model, scars: &[Vec<Scar>], path: &Path) -> Result<String, Box<
         Some("fbx") => {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             let folder = format!("{stem}_textures");
-            let textures = bake(model, scars.iter().flatten(), SIDE);
+            let textures = bake(model, scars.iter().flatten(), masks, SIDE);
             let there = path.with_file_name(&folder);
             fs::create_dir_all(&there)?;
             let saved = textures.par_iter().map(|texture| save(texture, &there));

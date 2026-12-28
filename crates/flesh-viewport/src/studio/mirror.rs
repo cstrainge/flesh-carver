@@ -260,7 +260,9 @@ impl Studio {
     fn twins_of(&self, stroke: &[Scar]) -> Vec<Scar> {
         let twins = stroke.iter().filter_map(|scar| {
             let twin = scar.twin(&self.armature)?;
-            (!lies_on(&self.flesh, scar, &twin)).then_some(twin)
+            // Paint on top of the same paint changes nothing.
+            let is_needed = scar.mask().is_some() || !lies_on(&self.flesh, scar, &twin);
+            is_needed.then_some(twin)
         });
         twins.collect()
     }
@@ -281,6 +283,22 @@ impl Studio {
         let scars = &self.strokes[stroke];
         let half = scars.len() / 2;
         match are_twins(scars) && !self.mirror {
+            true if scar < half => 0..half,
+            true => half..scars.len(),
+            false => 0..scars.len(),
+        }
+    }
+
+    /// Whether a stroke is on both sides, or along the middle.
+    pub(super) fn is_even(&self, stroke: &[Scar]) -> bool {
+        are_twins(stroke) || self.twins_of(stroke).is_empty()
+    }
+
+    /// The scars of a stroke that are on the same side as one of them.
+    pub(super) fn half_of(&self, stroke: usize, scar: usize) -> Range<usize> {
+        let scars = &self.strokes[stroke];
+        let half = scars.len() / 2;
+        match are_twins(scars) {
             true if scar < half => 0..half,
             true => half..scars.len(),
             false => 0..scars.len(),

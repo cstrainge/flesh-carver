@@ -633,7 +633,11 @@ const CLAY_STRETCH = 11u;
 const CLAY_SIZE = 12u;
 const CLAY_OTHERS = 15u;
 const CLAY_TABLES = 16u;
-const CLAY_HEAD = 17u;
+// In the head of the clay on the skin only: where the mask that shows starts, or 0, and its
+// color.
+const CLAY_MASK = 17u;
+const CLAY_PAINT = 18u;
+const CLAY_HEAD = 21u;
 // The words of one bone, of one cell and of one page.
 const BONE_WORDS = 32u;
 const CELL_WORDS = 67u;
@@ -823,7 +827,7 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     var owner = 0u;
     var nearest = 1e6;
     for (var i = 0u; i < clay_data[clay_at + CLAY_BONES]; i++) {
-        let word = CLAY_HEAD + i * BONE_WORDS;
+        let word = clay_at + CLAY_HEAD + i * BONE_WORDS;
         let bone = clay_bone(word);
         let from_axis = clay_away(bone, p);
         let away = from_axis.y - clay_radius(bone, from_axis.x);
@@ -838,12 +842,12 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
         return vec4f(0.0);
     }
     var q = clay_carry(clay_bone(owner), clay_bone(owner + 16u), p);
-    let first = clay_data[owner + 31u];
+    let first = clay_at + clay_data[owner + 31u];
     let count = clay_data[owner + 15u];
     for (var step = 0; step < CLAY_TRIES; step++) {
         var back = vec4f(0.0);
         for (var i = 0u; i < count; i++) {
-            let word = CLAY_HEAD + clay_data[first + i] * BONE_WORDS;
+            let word = clay_at + CLAY_HEAD + clay_data[first + i] * BONE_WORDS;
             let now = clay_bone(word);
             let mold = clay_bone(word + 16u);
             let from_axis = clay_away(mold, q);
@@ -972,6 +976,44 @@ fn clay_coat_plate(index: u32, q: vec3f, bare: f32) -> Coated {
     return coated;
 }
 
+// How much of the mask that shows there is at a point of the surface, from 0 to 1: on a plate,
+// or on the skin for NO_PLATE. The same as `PosedMask::at` in the kernel.
+fn painted(p: vec3f, plate: u32) -> f32 {
+    let mask = clay_data[CLAY_MASK];
+    if mask == 0u {
+        return 0.0;
+    }
+    clay_at = mask;
+    var q = p;
+    if plate != NO_PLATE {
+        let list = clay_data[mask + CLAY_STATE] >> 2u;
+        clay_at = select(0u, clay_data[list + plate], list != 0u);
+        q = in_plate(plate, p);
+    } else if (clay_data[mask + CLAY_STATE] & 3u) == 0u {
+        clay_at = 0u;
+    } else {
+        let place = clay_to_mold(p, 0.0);
+        q = place.xyz;
+        clay_at = select(0u, clay_at, place.w > 0.0);
+    }
+    if clay_at == 0u {
+        return 0.0;
+    }
+    for (var step = 0; step < 4; step++) {
+        let at = clay_bricks(q);
+        let cell = clay_cell(at);
+        if cell == 0u {
+            break;
+        }
+        let base = clay_page(clay_data[cell], fract(at) * 8.0);
+        let slope = base.yzw / clay_number(clay_at + CLAY_VOXEL);
+        q -= slope * (base.x / max(dot(slope, slope), 0.25));
+    }
+    let paint = clamp(clay_coarse(q) + clay_fine(q), 0.0, 1.0);
+    clay_at = 0u;
+    return paint;
+}
+
 fn clay_measured() {
     clay_step = 0.0;
     clay_spread = vec3f(1.0);
@@ -997,7 +1039,7 @@ const EYE_CORNEA = 0.62;
 const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
 const HEAD_START = 4u;
-const HEAD_SIZE = 56u;
+const HEAD_SIZE = 57u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
 const HEAD_CORE = vec2f(0.2, 0.8);
@@ -1177,8 +1219,8 @@ fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
 }
 
 // The same as in mouth.rs.
-const MOUTH_LINE = 0.005;
-const MOUTH_LIP = 0.014;
+// How far apart shut lips are, for how round they are.
+const MOUTH_LINE = 0.35714287;
 const MOUTH_THICK = 0.026;
 const MOUTH_RISE = 0.5;
 const MOUTH_HOLLOW = 0.04;
@@ -1208,6 +1250,8 @@ struct Mouth {
     bends: u32,
     lips: u32,
     tongue: f32,
+    // How round the lips are.
+    lip: f32,
 }
 
 fn turned(v: vec2f, angle: f32) -> vec2f {
@@ -1301,15 +1345,15 @@ fn mouth_hollow(mouth: Mouth, q: vec3f, skin: f32) -> f32 {
     let tongue = mouth.tongue * level(MOUTH_SWELL * max(deep - MOUTH_FURROW, 0.0), MOUTH_TONGUE);
     let furrow = min(level(MOUTH_RISE * MOUTH_FURROW, MOUTH_HOLLOW), rise);
     let floor = rise + mouth.tongue * (furrow - rise) - tongue;
-    let gap = max(above / mouth.steep - rise, below / mouth.steep - floor) - MOUTH_LINE;
+    let gap = max(above / mouth.steep - rise, below / mouth.steep - floor) - MOUTH_LINE * mouth.lip;
     let between = min(round_max(above, below, MOUTH_ROUND), 0.0);
     let corner = mouth.corner - mouth.hinge.x - max(upper.x, lower.x) + MOUTH_CHEEK * between;
     let back = (corner - 2.0 * rise) / (1.0 + MOUTH_CHEEK);
     return max(round_max(gap, back, 0.3 * MOUTH_ROUND), skin - MOUTH_AHEAD);
 }
 
-fn mouth_carve(flesh: f32, hollow: f32) -> f32 {
-    return round_max(flesh, -hollow, MOUTH_LIP);
+fn mouth_carve(mouth: Mouth, flesh: f32, hollow: f32) -> f32 {
+    return round_max(flesh, -hollow, mouth.lip);
 }
 
 fn mouth_of(at: u32) -> Mouth {
@@ -1323,6 +1367,7 @@ fn mouth_of(at: u32) -> Mouth {
         u32(head_data[at + 31u]),
         at + 32u,
         head_data[at + 52u],
+        head_data[at + 56u],
     );
 }
 
@@ -1478,7 +1523,7 @@ fn with_heads(p: vec3f, flesh: f32, slope: f32) -> Melted {
                 melted.hard = min(melted.hard, head_teeth(at, mouth, q / size) * size);
             }
             let hollow = mouth_hollow(mouth, q / size, skin);
-            melted.distance = mouth_carve(melted.distance / size, hollow) * size;
+            melted.distance = mouth_carve(mouth, melted.distance / size, hollow) * size;
         }
         melted.slope = max(melted.slope, head_data[at + 14u]);
     }
