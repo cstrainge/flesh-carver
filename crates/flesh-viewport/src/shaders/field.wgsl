@@ -43,8 +43,16 @@ struct Segment {
     span: vec2f,
     // The same for all pieces of a muscle, and 0 for a bone.
     strand: u32,
+    // 1 if it goes along a curve.
+    is_bowed: u32,
+    // Which way it goes off the straight line, sideways and to the front, at each end.
+    bow0: vec2f,
+    bow1: vec2f,
+    // How far the section is turned at each end.
+    twist: vec2f,
     // Which of the shaped bones it is, counting from 1, or 0.
     form: u32,
+    pad: u32,
 }
 
 struct ScarChunk {
@@ -153,6 +161,19 @@ fn in_frame(index: u32, p: vec3f) -> vec3f {
     return vec3f(dot(d, (*s).side), dot(d, (*s).axis), dot(d, (*s).front));
 }
 
+// Where a point in the segment's frame would be if that were straight.
+fn unbowed(index: u32, q: vec3f) -> vec3f {
+    let s = &segments[index];
+    let far = q.y * (*s).inv_length;
+    let past = clamp(far, -0.25, 1.25);
+    let t = clamp(far, 0.0, 1.0);
+    let off = q.xz - (*s).bow0 * (t * (1.0 - t) * (1.0 - t) + min(past, 0.0))
+        - (*s).bow1 * (max(past - 1.0, 0.0) - t * t * (1.0 - t));
+    let angle = mix((*s).twist.x, (*s).twist.y, t);
+    let turn = vec2f(cos(angle), sin(angle));
+    return vec3f(off.x * turn.x - off.y * turn.y, q.y, off.x * turn.y + off.y * turn.x);
+}
+
 // Distance to the ball of flesh that the segment starts from.
 fn start_ball(index: u32, p: vec3f) -> f32 {
     let s = &segments[index];
@@ -217,7 +238,10 @@ fn segment_distance(index: u32, p: vec3f) -> f32 {
 // Distance to the piece of a segment between two places along the bone.
 fn segment_within(index: u32, p: vec3f, span: vec2f) -> f32 {
     let s = &segments[index];
-    let q = in_frame(index, p);
+    var q = in_frame(index, p);
+    if (*s).is_bowed != 0u {
+        q = unbowed(index, q);
+    }
     let t = clamp((q.y + length(q.xz) * (*s).lean) * (*s).inv_length, span.x, span.y);
     let from_bone = vec3f(q.x, q.y - t * (*s).length, q.z);
     let away = length(from_bone);

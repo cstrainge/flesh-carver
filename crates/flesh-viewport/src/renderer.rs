@@ -1,7 +1,9 @@
 use std::{error::Error, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{CrossSection, Detail, Field, Fold, Form, HeadMap, Part, Rises, ScarRelief, Vec3};
+use flesh_kernel::{
+    Bow, CrossSection, Detail, Field, Fold, Form, HeadMap, Part, Rises, ScarRelief, Vec3,
+};
 use wgpu::util::DeviceExt;
 
 use crate::{ClayBuffer, Markers, OrbitCamera, Studio, Tool};
@@ -86,8 +88,13 @@ pub struct Segment {
     rise: f32,
     span: [f32; 2],
     strand: u32,
+    is_bowed: u32,
+    /// Sideways and to the front at the start, and then at the end.
+    bow: [f32; 4],
+    twist: [f32; 2],
     /// Which of the shaped bones this is, counting from 1. 0 for a bone without a shape.
     form: u32,
+    pad: u32,
 }
 
 impl Segment {
@@ -141,6 +148,7 @@ impl Segment {
             width: 1.0,
         });
         let capsule = &part.posed;
+        let bow = capsule.bow();
         let (center, reach) = capsule.bounding_sphere();
         let [side, axis, front] = capsule.frame();
         let [section0, section1] = capsule
@@ -175,7 +183,16 @@ impl Segment {
             rise: 0.0,
             span: [0.0, 1.0],
             strand: 0,
+            is_bowed: (bow != Bow::default()).into(),
+            bow: [
+                bow.slopes[0].x,
+                bow.slopes[0].y,
+                bow.slopes[1].x,
+                bow.slopes[1].y,
+            ],
+            twist: bow.twist,
             form: 0,
+            pad: 0,
         }
     }
 }
