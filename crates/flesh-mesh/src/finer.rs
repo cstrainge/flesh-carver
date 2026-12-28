@@ -5,7 +5,7 @@ use rayon::prelude::*;
 use crate::{Surface, cage::Mesh};
 
 /// Quads are cut where the finest mesh would be this far off, relative to the creature.
-const OFF: f32 = 6e-4;
+const OFF: f32 = 1.2e-3;
 /// The same, relative to the length of the edges it has then.
 const BENT: f32 = 0.08;
 /// How often a quad may be cut in nine.
