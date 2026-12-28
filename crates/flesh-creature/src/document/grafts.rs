@@ -266,7 +266,7 @@ impl Document {
 
     /// How far along the points of its parent a limb is.
     fn seat_of(&self, limb: &str) -> Option<f64> {
-        let creature = self.creature_now();
+        let creature = self.creature();
         let part = creature.parts.iter().find(|part| part.name == limb)?;
         let sliders = creature.slider_values(&mut Vec::new());
         let values = properties(part, &sliders, &mut Vec::new());
@@ -283,7 +283,7 @@ impl Document {
     /// limb that the body starts with. What was carved into it is not in there.
     pub fn piece(&self, joint: &str, name: &str) -> Option<String> {
         let (limb, _) = place(joint)?;
-        let creature = self.creature_now();
+        let creature = self.creature();
         let built = creature.build();
         let points = built.points.iter().filter(|point| point.spline == limb);
         let points: Vec<_> = points.collect();

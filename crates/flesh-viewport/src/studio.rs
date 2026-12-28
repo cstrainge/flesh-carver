@@ -44,6 +44,7 @@ mod plates;
 mod rows;
 mod sculpt;
 mod select;
+mod sliders;
 mod solids;
 mod straps;
 mod strings;
@@ -74,6 +75,8 @@ pub use sculpt::Brushes;
 use sculpt::{Remake, Sculpting, Shelving};
 use select::SelectGrab;
 pub use select::{CornerDot, Gizmo, Grip};
+pub use sliders::OwnSlider;
+use sliders::{Mark, Whole};
 use straps::StrapGrab;
 pub use straps::{Knot, Strung};
 use strings::StringGrab;
@@ -107,12 +110,17 @@ enum Change {
     Stroke(usize, Vec<Scar>),
     /// A mask was added, renamed, cleared or taken off.
     Masks(Vec<MaskLabel>, Vec<Vec<Scar>>),
+    /// A slider was made, with all that was done for it.
+    Slider(Box<Whole>),
 }
 
 impl Change {
     /// Whether the creature's own file changed too.
     fn reshapes(&self) -> bool {
-        matches!(self, Change::Shape(_) | Change::Bones(..))
+        matches!(
+            self,
+            Change::Shape(_) | Change::Bones(..) | Change::Slider(_)
+        )
     }
 }
 
@@ -209,6 +217,8 @@ pub struct Studio {
     /// then.
     changes: Vec<(usize, Change)>,
     undone: Vec<Edit>,
+    /// How everything was before the slider that is being made.
+    mark: Option<Mark>,
     handles: Vec<Handle>,
     pub(crate) grab: Option<Grab>,
     /// The strokes in the current pose.
@@ -351,6 +361,7 @@ impl Studio {
             clean: None,
             changes: Vec::new(),
             undone: Vec::new(),
+            mark: None,
             handles: Vec::new(),
             grab: None,
             strands: Vec::new(),
@@ -1550,28 +1561,6 @@ impl Studio {
         self.brush = width.clamp(narrow, wide);
     }
 
-    /// The creature's sliders and where they stand.
-    pub fn sliders(&self) -> Vec<Dial> {
-        let sliders = self.document.iter().flat_map(Document::slider_settings);
-        sliders
-            .map(|slider| Dial {
-                label: slider.name,
-                value: slider.value as f32,
-                range: slider.range.map(|end| end as f32),
-            })
-            .collect()
-    }
-
-    /// Moves one of the creature's sliders. That only lasts until it is closed.
-    pub fn set_slider(&mut self, name: &str, value: f32) {
-        self.stop_playing();
-        if let Some(document) = &mut self.document
-            && document.set_slider(name, f64::from(value))
-        {
-            self.rebuild();
-        }
-    }
-
     /// Works the body out again from the creature's file and its sliders.
     fn rebuild(&mut self) {
         let Some(built) = self.document.as_ref().map(Document::build) else {
@@ -1587,7 +1576,8 @@ impl Studio {
 
     /// Whether [`undo`](Self::undo) would do anything.
     pub fn can_undo(&self) -> bool {
-        !self.changes.is_empty() || self.strokes.len() > self.opened
+        let [changes, strokes] = self.floor();
+        self.changes.len() > changes || self.strokes.len() > strokes
     }
 
     /// Whether [`redo`](Self::redo) would do anything.
@@ -1654,7 +1644,10 @@ impl Studio {
     pub fn undo(&mut self) {
         // A pull with as many strokes before it as there are now came last.
         let strokes = self.strokes.len();
-        if let Some((_, before)) = self.changes.pop_if(|(then, _)| *then == strokes) {
+        let [first, opened] = self.floor();
+        let latest = self.changes.get(first..).and_then(|new| new.last());
+        let is_change = latest.is_some_and(|(then, _)| *then == strokes);
+        if let Some((_, before)) = self.changes.pop_if(|_| is_change) {
             let reshaped = before.reshapes();
             let after = self.swap(before);
             self.undone.push(Edit::Change(Box::new(after)));
@@ -1662,10 +1655,9 @@ impl Studio {
                 && reshaped
             {
                 document.undo();
-                // A slider may have moved since that body was built.
                 self.rebuild();
             }
-        } else if strokes > self.opened
+        } else if strokes > opened
             && let Some(stroke) = self.strokes.pop()
         {
             self.pick_mask_of(&stroke);
@@ -1726,6 +1718,7 @@ impl Studio {
                 self.swap_labels(labels),
                 std::mem::replace(&mut self.strokes, strokes),
             ),
+            Change::Slider(whole) => Change::Slider(Box::new(self.swap_whole(*whole))),
         };
         self.repose();
         replaced
@@ -2903,29 +2896,6 @@ mod tests {
         assert_same(&studio, &reopen(&copy));
         studio.save().unwrap();
         assert!(everything(&reopen(&path)) == first);
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn undo_keeps_the_sliders_where_they_are() {
-        let path = file("sliders", STALKER);
-        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
-        let slider = |studio: &Studio| {
-            let all = studio.sliders();
-            all.into_iter().find(|s| s.label == "starvation").unwrap()
-        };
-        let [low, high] = slider(&studio).range;
-        studio.set_slider("starvation", low);
-        let fed = everything(&studio);
-        studio.set_slider("starvation", high);
-        let starved = everything(&studio);
-        assert!(fed != starved);
-        let middle = studio.handle_name(1).to_owned();
-        haul(&mut studio, &middle, [0.06, 0.02], Follow::Limb);
-        studio.set_slider("starvation", low);
-        studio.undo();
-        assert_eq!(slider(&studio).value, low);
-        assert!(everything(&studio) == fed);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

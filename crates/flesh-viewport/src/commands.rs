@@ -440,11 +440,18 @@ fn add(list: &mut Vec<Command>, title: &str, first: &[Action], settings: Vec<Set
     };
     for setting in settings {
         match setting {
-            Setting::Slide(slide) => list.push(with(Command {
-                run: Vec::new(),
-                setting: Some(format!("{title}: {}", slide.label)),
-                ..Command::new(slide.label, slide.more, Action::Undo)
-            })),
+            Setting::Slide(slide) => {
+                for more in slide.menu {
+                    let mut command = press(more);
+                    command.label = format!("{} {}", command.label, slide.label);
+                    list.push(with(command));
+                }
+                list.push(with(Command {
+                    run: Vec::new(),
+                    setting: Some(format!("{title}: {}", slide.label)),
+                    ..Command::new(slide.label, slide.more, Action::Undo)
+                }));
+            }
             Setting::Switch {
                 label,
                 more,
