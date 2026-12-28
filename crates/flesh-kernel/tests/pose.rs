@@ -443,6 +443,7 @@ fn limb() -> (Armature, Vec<JointId>) {
         range: [-0.3, 2.4],
         give: 0.0,
         twist: 0.0,
+        follows: false,
     };
     arm.set_turning(ids[2], hinge);
     (arm, ids)

@@ -208,6 +208,8 @@ pub struct Desk<'a> {
     pub rooms: Vec<(Room, [f32; 2])>,
     /// Whether the rest of its limb turns in another way.
     pub can_share_turning: bool,
+    /// Whether the bend of the joint turns along with its twist, if it has both.
+    pub bend_follows: Option<bool>,
     /// Whether the selected joints are one solid piece. `None` if there are not several.
     pub is_group_locked: Option<bool>,
     /// The edges of all parts that are selected together, or one point for a joint.
@@ -320,6 +322,8 @@ pub enum Action {
     LockWay(TurnGrip, bool),
     Room(Room, f32),
     ShareTurning,
+    /// Lets the bend of a joint turn along with its twist, or keeps it where it is.
+    BendFollows(bool),
     /// What the next drag with Pose does.
     Pull(Pull),
     /// Pins the selected joint where it is, or lets it go.

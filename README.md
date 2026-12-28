@@ -73,7 +73,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
   *Set limits* shows how far the joint goes, and is the same for every joint. *Forward and
   back*, *Side to side* and *Twist* each have a *Lock* and a slider, and a dot of the same
-  color to drag on the creature. The blue dot turns which way a joint bends. *Hinge* and
+  color to drag on the creature. A bend turns along with the twist, so a hand that is turned
+  over still bends toward its palm. Switch *The bend turns with it* off for an elbow. The blue dot turns which way a joint bends. *Hinge* and
   *Ball* are good places to start from. Click another joint to go on with that one, and press
   *Done* or Esc to go back to posing. The limits stay on, and their dots are out of the way.
   *Copy to whole limb* is for spines, necks and tails. To make a solid hip or

@@ -1360,9 +1360,10 @@ fn turns(value: Option<&Value>, count: usize) -> Option<Vec<Turning>> {
             let numbers: Vec<_> = numbers.collect::<Option<_>>()?;
             let turning = match (&**name, &numbers[..]) {
                 ("hinge", &[way, open, closed, ref room @ ..]) => {
-                    let [give, twist] = match *room {
-                        [] => [0.0; 2],
-                        [give, twist] => [give, twist],
+                    let ([give, twist], follows) = match *room {
+                        [] => ([0.0; 2], true),
+                        [give, twist] => ([give, twist], true),
+                        [give, twist, follows] => ([give, twist], follows > 0.5),
                         _ => return None,
                     };
                     Turning::Hinge {
@@ -1370,6 +1371,7 @@ fn turns(value: Option<&Value>, count: usize) -> Option<Vec<Turning>> {
                         range: [open, closed],
                         give,
                         twist,
+                        follows,
                     }
                 }
                 ("cone", &[width, ref lean @ ..]) => {

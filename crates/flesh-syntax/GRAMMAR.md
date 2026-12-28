@@ -250,7 +250,9 @@ The specification's example leaves these open:
     goes for all, and points past the end of the list are free.
     - `hinge(way, open, closed)` bends one way. `open` is 0 or less and `closed` 0 or more,
       counted from rest. `hinge(way, open, closed, give, twist)` also gives that far to
-      either side, and turns that far about itself.
+      either side, and turns that far about itself. The bend turns along with that, like a
+      wrist whose hand is turned over. A sixth number, 0, keeps it where it was, like an
+      elbow.
     - `cone(width)` swings that far from rest. `cone(width, way, lean)` leans the middle of
       the cone, and a fourth number limits the twist.
     - A `way` is an angle around the limb beyond the point, from its front.

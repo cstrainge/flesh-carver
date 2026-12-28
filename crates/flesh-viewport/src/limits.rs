@@ -159,6 +159,16 @@ fn rows(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             for (room, label) in rooms {
                 room_slider(ui, desk, *room, label, actions);
             }
+            if way == TurnGrip::Twist
+                && let Some(mut follows) = desk.bend_follows
+            {
+                let more = "On, a hand that is turned over still bends toward its palm, like a \
+                            wrist. Off, the limb only turns about itself, like an elbow.";
+                let choice = ui.checkbox(&mut follows, "The bend turns with it");
+                if choice.on_hover_text(more).changed() {
+                    actions.push(Action::BendFollows(follows));
+                }
+            }
             if way == TurnGrip::Nod && turning != Kind::Cone {
                 ui.label(RichText::new("Blue dot: which way is forward").color(DIM));
             }

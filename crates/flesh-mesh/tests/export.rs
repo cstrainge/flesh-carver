@@ -951,6 +951,7 @@ fn joints_bend_the_way_they_are_made_to() {
             range,
             give: 0.0,
             twist: 0.0,
+            follows: false,
         },
     );
     arm.set_turning(wrist, Turning::Locked);
