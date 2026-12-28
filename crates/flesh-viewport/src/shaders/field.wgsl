@@ -632,10 +632,11 @@ const CLAY_LOW = 8u;
 const CLAY_STRETCH = 11u;
 const CLAY_SIZE = 12u;
 const CLAY_OTHERS = 15u;
-const CLAY_HEAD = 16u;
+const CLAY_TABLES = 16u;
+const CLAY_HEAD = 17u;
 // The words of one bone, of one cell and of one page.
 const BONE_WORDS = 32u;
-const CELL_WORDS = 66u;
+const CELL_WORDS = 67u;
 const PAGE_WORDS = 365u;
 // The same as in clay.rs of the kernel.
 const CLAY_TRIES = 4;
@@ -647,7 +648,7 @@ var<private> clay_at: u32 = 0u;
 // While a normal is measured, the grid is looked at more broadly around this place on the
 // mold than the flesh is, or its facets would show. The numbers say how much more.
 var<private> clay_middle: vec3f;
-var<private> clay_spread: vec2f = vec2f(1.0);
+var<private> clay_spread: vec3f = vec3f(1.0);
 // The same place now, and how far around it is measured. 0 is when nothing is.
 var<private> clay_spot: vec3f;
 var<private> clay_step: f32 = 0.0;
@@ -788,6 +789,30 @@ fn clay_fine(q: vec3f) -> f32 {
     return clay_page(page, (at - brick) * 8.0).x;
 }
 
+// The finest grid is only in a few places. A cell names a table that says for each fine brick
+// which table has the pages in there. Tables count from 1 too.
+fn clay_finest(q: vec3f) -> f32 {
+    let at = clay_bricks(q) * 16.0;
+    let brick = floor(at);
+    let cell = clay_cell((brick + 0.5) / 16.0);
+    if cell == 0u || clay_data[cell + 66u] == 0u {
+        return 0.0;
+    }
+    let tables = clay_data[clay_at + CLAY_TABLES] - 64u;
+    let b = vec3u(brick) % 16u;
+    let above = b / 4u;
+    let second = clay_data[tables + 64u * clay_data[cell + 66u] + above.x + 4u * (above.y + 4u * above.z)];
+    if second == 0u {
+        return 0.0;
+    }
+    let child = b % 4u;
+    let page = clay_data[tables + 64u * second + child.x + 4u * (child.y + 4u * child.z)];
+    if page == 0u {
+        return 0.0;
+    }
+    return clay_page(page, (at - brick) * 8.0).x;
+}
+
 // Where a point near the skin was on the mold, and 1, or 0 if the mold does not have that
 // part of the body.
 fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
@@ -868,11 +893,13 @@ fn clay_height(p: vec3f, skin: f32) -> vec3f {
     }
     let slope = outlook * clay_number(clay_at + CLAY_STRETCH);
     let offset = place.xyz - clay_middle;
-    if clay_spread.x == 1.0 && clay_spread.y == 1.0 {
-        return vec3f(clay_coarse(place.xyz) + clay_fine(place.xyz), slope, 1.0);
+    if all(clay_spread == vec3f(1.0)) {
+        let fine = clay_fine(place.xyz) + clay_finest(place.xyz);
+        return vec3f(clay_coarse(place.xyz) + fine, slope, 1.0);
     }
     let height = clay_coarse(clay_middle + offset * clay_spread.x) / clay_spread.x
-        + clay_fine(clay_middle + offset * clay_spread.y) / clay_spread.y;
+        + clay_fine(clay_middle + offset * clay_spread.y) / clay_spread.y
+        + clay_finest(clay_middle + offset * clay_spread.z) / clay_spread.z;
     return vec3f(height, slope, 1.0);
 }
 
@@ -892,9 +919,9 @@ fn clay_measure(p: vec3f, reach: f32) {
 }
 
 // How much more broadly to look at the clay at hand.
-fn clay_spread_for(reach: f32) -> vec2f {
+fn clay_spread_for(reach: f32) -> vec3f {
     let voxel = clay_number(clay_at + CLAY_VOXEL);
-    return max(vec2f(0.6 * voxel, 0.15 * voxel) / reach, vec2f(1.0));
+    return max(vec3f(0.6, 0.15, 0.0375) * voxel / reach, vec3f(1.0));
 }
 
 struct Coated {
@@ -947,7 +974,7 @@ fn clay_coat_plate(index: u32, q: vec3f, bare: f32) -> Coated {
 
 fn clay_measured() {
     clay_step = 0.0;
-    clay_spread = vec2f(1.0);
+    clay_spread = vec3f(1.0);
 }
 
 // How many heads and eyes there are, where the eyes and the shaped bones start, then

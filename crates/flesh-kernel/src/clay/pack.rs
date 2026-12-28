@@ -13,9 +13,9 @@ use super::{
 const PAGES: usize = 1024;
 /// Parts of a voxel that the mold's distance is kept in.
 const PARTS: f32 = 4096.0;
-const HEAD: usize = 9;
+const HEAD: usize = 10;
 /// Numbers for a cell: where it is, its margin and its pages.
-const CELL: usize = 4 + CHILDREN;
+const CELL: usize = 5 + CHILDREN;
 
 impl Clay {
     /// How many pieces [`pack`](Self::pack) makes of it.
@@ -66,7 +66,7 @@ impl Clay {
             clay = Self::with_voxel(clay.mold, voxel);
         }
         let size = [number()?, number()?, number()?].map(|n| n as usize);
-        let [cells, pages] = [number()?, number()?].map(|n| n as usize);
+        let [cells, tables, pages] = [number()?, number()?, number()?].map(|n| n as usize);
         let bricks = size.iter().try_fold(1usize, |all, n| all.checked_mul(*n))?;
         if bricks > MOST_BRICKS.max(clay.index.len()) || pieces != 1 + pages.div_ceil(PAGES) {
             return None;
@@ -77,38 +77,56 @@ impl Clay {
         for _ in 0..cells {
             let slot = number()? as usize;
             let margin = number()? as i32;
-            let [base, height] = [number()?, number()?];
+            let [base, height, finest] = [number()?, number()?, number()?];
             let mut fine = [0; CHILDREN];
             for page in &mut fine {
                 *page = number()?;
             }
             let numbers = [base, height].into_iter().chain(fine);
-            if base == 0 || numbers.max()? as usize > pages {
+            let has_all = numbers.max()? as usize <= pages && finest as usize <= tables;
+            if base == 0 || !has_all {
                 return None;
             }
             clay.cells.push(Cell {
                 base,
                 height,
                 fine,
+                finest,
                 margin,
             });
             *clay.index.get_mut(slot)? = clay.cells.len() as u32;
+        }
+
+        for _ in 0..tables {
+            let mut table = [0; CHILDREN];
+            for entry in &mut table {
+                *entry = number()?;
+            }
+            clay.tables.push(table);
         }
 
         // Pages that no brick has are free.
         clay.pages = vec![Arc::new(EMPTY); pages];
         let is_mold = clay.which_are_mold();
         let mut is_used = is_mold.clone();
-        clay.is_fine = vec![false; pages];
+        let mut grids = vec![0; pages];
         for cell in &clay.cells {
             for page in cell.fine.iter().filter(|page| **page > 0) {
-                clay.is_fine[*page as usize - 1] = true;
+                grids[*page as usize - 1] = 1;
                 is_used[*page as usize - 1] = true;
+            }
+            for table in clay.table(cell.finest).into_iter().flatten() {
+                let finest = clay.table(*table).into_iter().flatten();
+                for page in finest.filter(|page| **page > 0) {
+                    *grids.get_mut(*page as usize - 1)? = 2;
+                    is_used[*page as usize - 1] = true;
+                }
             }
             if cell.height > 0 {
                 is_used[cell.height as usize - 1] = true;
             }
         }
+        clay.grids = grids;
         let which: Vec<_> = (1..pieces).collect();
         let read = spread(&which, |i| {
             let bytes = piece(*i)?;
@@ -128,7 +146,7 @@ impl Clay {
                 let page = whole.map(|n| f32::from(n as i16) / 32767.0 * most);
                 let high = page.iter().fold(0.0, |high: f32, v| high.max(*v));
                 let low = page.iter().fold(0.0, |low: f32, v| low.min(*v));
-                let step = clay.step(clay.is_fine[first + i]);
+                let step = clay.step(clay.grids[first + i].into());
                 Some((page, [high, low, steepest(&page) / step]))
             });
             let pages = pages.map(|page| page.map(|(page, most)| (Arc::new(page), most)));
@@ -154,7 +172,7 @@ impl Clay {
 
     fn pack_cells(&self) -> Vec<u8> {
         let [x, y, z] = self.size.map(|n| n as u32);
-        let count = [self.cells.len(), self.pages.len()].map(|n| n as u32);
+        let count = [self.cells.len(), self.tables.len(), self.pages.len()].map(|n| n as u32);
         let mut numbers = Vec::with_capacity(HEAD + CELL * self.cells.len());
         numbers.extend([self.voxel.to_bits(), x, y, z]);
         numbers.extend(count);
@@ -164,9 +182,16 @@ impl Clay {
             slots[*cell as usize - 1] = slot as u32;
         }
         for (slot, cell) in slots.into_iter().zip(&self.cells) {
-            numbers.extend([slot, cell.margin as u32, cell.base, cell.height]);
+            numbers.extend([
+                slot,
+                cell.margin as u32,
+                cell.base,
+                cell.height,
+                cell.finest,
+            ]);
             numbers.extend(cell.fine);
         }
+        numbers.extend(self.tables.as_flattened());
         numbers.into_iter().flat_map(u32::to_le_bytes).collect()
     }
 
