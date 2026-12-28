@@ -196,6 +196,28 @@ mod tests {
     }
 
     #[test]
+    fn work_on_the_sample_arm_is_not_lost() {
+        let mut arm = Creature::demo();
+        assert!(arm.is_new, "saving asks for a name");
+        arm.studio.set_mirror(true);
+        assert!(arm.studio.is_unsaved(), "closing asks first");
+        let folder = std::env::temp_dir().join(format!("sample-arm-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("mine.flesh");
+        arm.studio.save_as(&path).unwrap();
+        assert!(!arm.studio.is_unsaved());
+        let opened = Creature::open(&path, &[]);
+        std::fs::remove_dir_all(&folder).unwrap();
+        let opened = opened.unwrap();
+        assert!(opened.studio.is_mirrored());
+        assert_eq!(opened.studio.strokes().len(), arm.studio.strokes().len());
+        assert!(
+            !Creature::demo().studio.is_mirrored(),
+            "the sample stays as it was"
+        );
+    }
+
+    #[test]
     fn a_typed_name_gets_the_ending() {
         for (typed, path) in [
             ("a/fang", "a/fang.flesh"),
