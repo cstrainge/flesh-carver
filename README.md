@@ -316,7 +316,7 @@ Everything has a button. These are quicker:
 | Drag the ball in the corner | Turn freely. The bars at its rim turn one way only |
 | Click `F`, `B`, `L`, `R`, `T` or `U` on the ball | Look from the front, back, left, right, top or under. Again for the opposite side |
 | `,` | Back to the view before |
-| `G` | Show or hide the ground |
+| `G` | Show or hide the ground. It stays where it is while the creature moves. The *Ground* settings raise, lower and tilt it |
 | `L` | Park the light where it is, to turn the creature under it. Again and it follows your view |
 | Ctrl+L or Cmd+L held, and move the mouse | Swing the light around the creature. It stays parked there |
 | Shift-drag or middle-drag | Slide it |

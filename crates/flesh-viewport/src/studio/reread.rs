@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use flesh_creature::Document;
+use flesh_kernel::Floor;
 
 use super::{Change, Studio, sliders::Whole};
 
@@ -11,6 +12,7 @@ pub(super) struct Reread {
     whole: Whole,
     document: Option<Document>,
     is_mirrored: bool,
+    floor: Option<Floor>,
     opened: usize,
     /// They count the strokes of this state.
     bundles: Vec<Range<usize>>,
@@ -59,6 +61,7 @@ impl Studio {
             whole: self.whole(),
             document: self.document,
             is_mirrored: self.mirror,
+            floor: self.standing.set,
             opened: self.opened,
             bundles: self.bundles,
         }
@@ -71,10 +74,13 @@ impl Studio {
         }
         // It knows a joint by its number, and that may be another one now.
         self.last_turn = None;
+        // These count the strokes of the other one.
+        self.in_one.clear();
         Reread {
             whole: self.swap_whole(to.whole),
             document: std::mem::replace(&mut self.document, to.document),
             is_mirrored: std::mem::replace(&mut self.mirror, to.is_mirrored),
+            floor: std::mem::replace(&mut self.standing.set, to.floor),
             opened: std::mem::replace(&mut self.opened, to.opened),
             bundles: std::mem::replace(&mut self.bundles, to.bundles),
         }

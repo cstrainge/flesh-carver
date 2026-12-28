@@ -254,17 +254,18 @@ const MOST_ROWS: i32 = 12;
 /// far its surface is, with what is sculpted on it, and `shares` tells what moves a point.
 pub(crate) fn limb(
     plate: &PosedPlate,
-    cuts: usize,
+    [cuts, most]: [usize; 2],
     distance: impl Fn(Vec3) -> f32,
     shares: impl Fn(Vec3) -> Vec<(usize, f32)>,
 ) -> Shape {
     let count = 2 << cuts;
     // The finest mesh needs four rows for each ring to show it.
     let rings = plate.rings * (plate.path.len() - 1) as f32;
-    let rows = match plate.ridge > 0.0 {
-        true => ((0.5 * rings).ceil() as i32).clamp(ROWS, MOST_ROWS),
-        false => ROWS,
-    };
+    // And the finest of a long curved one needs a row for each of its pieces, or what lies on
+    // it sinks in. The others have as many, so that each is a quarter of the one before.
+    let pieces = (plate.path.len() - 1) as f32 / (2 << most) as f32;
+    let rings = if plate.ridge > 0.0 { 0.5 * rings } else { 0.0 };
+    let rows = (rings.max(pieces).ceil() as i32).clamp(ROWS, MOST_ROWS);
     let (post, quads) = post(count, rows * count);
     let place = |p: &Vec3| {
         // Squares in a square become circles in a circle, and the ends are round.

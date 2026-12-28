@@ -48,6 +48,11 @@ impl Crease {
     pub(crate) fn is_on(&self, bones: impl Fn(&str) -> bool) -> bool {
         self.bones.iter().all(|bone| bones(bone))
     }
+
+    /// How thick the limb is there. No line is as wide.
+    pub(crate) fn radius(&self) -> f32 {
+        self.radius
+    }
 }
 
 /// Where a line goes. Lengths are in the thickness of the joint.

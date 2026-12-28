@@ -6,7 +6,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, MaskLabel, Unit};
-use flesh_kernel::{Pupil, Vec3};
+use flesh_kernel::{Floor, Pupil, Vec3};
 use flesh_mesh::Print;
 
 use crate::{
@@ -103,6 +103,10 @@ pub struct Desk<'a> {
     pub spindle: Option<Spindle>,
     pub can_look_back: bool,
     pub shows_ground: bool,
+    /// Where the ground is, once it has shown.
+    pub floor: Option<Floor>,
+    /// How low and how high it makes sense to have it.
+    pub floor_range: [f32; 2],
     /// Where the light is, if it stays there instead of going along with the view.
     pub parked: Option<Light>,
     /// The light that is being moved.
@@ -389,6 +393,10 @@ pub enum Action {
     Spin(Spin),
     LookBack,
     ShowGround(bool),
+    /// Moves or tilts the ground.
+    Floor(Floor),
+    /// Puts it level and right under the creature.
+    FloorToFeet,
     /// Whether the light stays where it is, or goes along with the view.
     ParkLight(bool),
     /// Lets the light go where the pointer goes.
