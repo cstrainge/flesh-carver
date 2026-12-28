@@ -47,8 +47,10 @@ pub fn run(
     let events = events.build()?;
     let context = egui::Context::default();
     ui::set_look(&context);
+    let mut app = app::start(creature, camera, show_bones);
+    app.give_timeline();
     let mut shell = Shell {
-        app: app::start(creature, camera, show_bones),
+        app,
         context,
         returns: events.create_proxy(),
         cursor: Point::default(),

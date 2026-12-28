@@ -51,6 +51,7 @@ impl Dice {
 enum Edit {
     Stretch,
     Pose,
+    Key,
     Thicken,
     Crease,
     Wring,
@@ -105,9 +106,10 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 44] = [
+const ALL: [Edit; 45] = [
     Edit::Stretch,
     Edit::Pose,
+    Edit::Key,
     Edit::Thicken,
     Edit::Crease,
     Edit::Wring,
@@ -310,6 +312,18 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.pull(camera.eye(), ray(at), follow);
             }
             studio.drop_joint();
+        }
+        Edit::Key => {
+            studio.stand("move1", dice.below(48) as u32);
+            let camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+            let from = studio.handles()[handle].position;
+            let to = from + Vec3::new(dice.between(-0.2, 0.2), dice.between(-0.2, 0.2), 0.0);
+            let ray = |p: Vec3| p - camera.eye();
+            studio.grab(handle, &camera, ray(from), Tool::Pose);
+            studio.pull(camera.eye(), ray(to), Follow::Limb);
+            studio.drop_joint();
+            studio.perform("move1", dice.between(0.0, 48.0), 0.3);
+            studio.stop_playing();
         }
         Edit::Thicken => {
             let thick = studio.thickness(handle);

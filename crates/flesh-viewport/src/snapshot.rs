@@ -18,7 +18,18 @@ pub fn snapshot(
     if !locks.is_empty() {
         renderer.set_hair(gpu, studio, locks);
     }
-    let pixels = pixels(gpu, &renderer, frame)?;
+    save_image(gpu, &renderer, frame, path)
+}
+
+/// Writes one of many images to a PNG. The renderer has to be one for [`SNAPSHOT`], and only
+/// has to be made once.
+pub fn save_image(
+    gpu: &Gpu,
+    renderer: &Renderer,
+    frame: &Frame,
+    path: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let pixels = pixels(gpu, renderer, frame)?;
     let [width, height] = frame.size;
     let mut encoder = png::Encoder::new(BufWriter::new(File::create(path)?), width, height);
     encoder.set_color(png::ColorType::Rgba);

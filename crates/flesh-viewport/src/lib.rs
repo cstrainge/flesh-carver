@@ -60,7 +60,7 @@ pub use renderer::{
     FIELD_SHADER, Frame, Gpu, MASK_COLORS, PlateBuffers, Renderer, ScarBuffers, Segment,
     head_buffer, web_buffer,
 };
-pub use snapshot::{SNAPSHOT, pixels, snapshot};
+pub use snapshot::{SNAPSHOT, pixels, save_image, snapshot};
 pub use studio::{
     Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HungBeat, HungString, Kind, Knot, MaskBrush,
     MuscleKind, OwnSlider, Part, Pull, Pulled, Room, Stop, Strung, Studio, Tied, TurnDial,

@@ -1,7 +1,8 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
 use flesh_viewport::{
-    Frame, Gpu, Ground, Light, Lock, Studio, Tool, app, bench, export, many_knees,
+    Frame, Gpu, Ground, Light, Lock, Renderer, SNAPSHOT, Studio, Tool, app, bench, export,
+    many_knees, save_image,
     shelf::{self, Creature},
     snapshot,
 };
@@ -19,6 +20,7 @@ mod paint;
 mod palette;
 mod screen;
 mod side;
+mod timeline;
 mod ui;
 mod window;
 const USAGE: &str = "\
@@ -43,6 +45,8 @@ exist yet starts out as a bare torso.
   --pitch DEGREES  Camera angle above it
   --zoom FACTOR    2 is twice as close
   --bend DEGREES   Close the sample arm's elbow, or open it if negative
+  --move NAME@N    Show frame N of one of its moves. Without @N, each frame becomes an
+                   image, with its number in the name. Only for --shot
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
   --jiggle AMOUNT  How loose its flesh is, from 0 to 1. Only for --bench
   --mask NAME      Show one of its masks. Only for an image
@@ -66,6 +70,8 @@ struct Options {
     size: Option<[u32; 2]>,
     view: View,
     bend: f32,
+    /// A move, and which frame of it.
+    moves: Option<(String, Option<u32>)>,
     fat: Option<f32>,
     jiggle: Option<f32>,
     mask: Option<String>,
@@ -97,6 +103,7 @@ impl Options {
             size: None,
             view: View::default(),
             bend: 0.0,
+            moves: None,
             fat: None,
             jiggle: None,
             mask: None,
@@ -144,6 +151,17 @@ impl Options {
                     options.view.zoom += factor.ln();
                 }
                 "--bend" => options.bend = number(value()?)?.to_radians(),
+                "--move" => {
+                    let text = value()?;
+                    options.moves = Some(match text.split_once('@') {
+                        None => (text, None),
+                        Some((name, frame)) => {
+                            let wrong = || format!("--move needs NAME or NAME@FRAME, not {text:?}");
+                            let frame = frame.parse().map_err(|_| wrong())?;
+                            (name.to_owned(), Some(frame))
+                        }
+                    });
+                }
                 "--fat" => options.fat = Some(number(value()?)?),
                 "--jiggle" => options.jiggle = Some(number(value()?)?),
                 "--mask" => options.mask = Some(value()?),
@@ -309,5 +327,22 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         0 => Vec::new(),
         strands => Lock::trial(creature.studio.flesh(), 120, strands),
     };
-    snapshot(&gpu, &creature.studio, &frame, &locks, path)
+    let Some((name, at)) = &options.moves else {
+        return snapshot(&gpu, &creature.studio, &frame, &locks, path);
+    };
+    let frames = creature.studio.find_move(name).map(|it| it.frames);
+    let frames = frames.ok_or_else(|| format!("there is no move {name:?}"))?;
+    if let Some(at) = at {
+        creature.studio.stand(name, *at);
+        return snapshot(&gpu, &creature.studio, &frame, &locks, path);
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let mut renderer = Renderer::new(&gpu, SNAPSHOT, &creature.studio);
+    for at in 0..frames {
+        creature.studio.stand(name, at);
+        renderer.load(&gpu, &creature.studio);
+        let path = path.with_file_name(format!("{stem}_{at:04}.png"));
+        save_image(&gpu, &renderer, &frame, &path)?;
+    }
+    Ok(())
 }
