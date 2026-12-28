@@ -264,7 +264,13 @@ impl Creature<'_> {
             }
             for (part, properties) in fuses {
                 match fused(part, properties, &armature) {
-                    Ok([a, b]) => armature.set_fused(a, b, true),
+                    Ok(limbs) => {
+                        for (i, a) in limbs.iter().enumerate() {
+                            for b in &limbs[i + 1..] {
+                                armature.set_fused(a, b, true);
+                            }
+                        }
+                    }
                     Err(notice) => notices.push(notice),
                 }
             }
@@ -890,7 +896,7 @@ fn fused<'a>(
     part: &Part<'_>,
     properties: &'a Properties<'_>,
     armature: &Armature,
-) -> Result<[&'a str; 2], Notice> {
+) -> Result<Vec<&'a str>, Notice> {
     let fail = |problem: String| {
         let message = format!("`{}` {problem}, so it melts nothing", part.name);
         part.source.notice(message)
@@ -899,13 +905,18 @@ fn fused<'a>(
         Some(Value::List(limbs)) => &limbs[..],
         _ => &[],
     };
-    let [Value::Path(a), Value::Path(b)] = limbs else {
-        let problem = "needs two limbs for `parts`, such as `[arm, leg]`";
+    let limbs = limbs.iter().map(|limb| match limb {
+        Value::Path(limb) => Some(limb.as_str()),
+        _ => None,
+    });
+    let limbs: Option<Vec<_>> = limbs.collect();
+    let Some(limbs) = limbs.filter(|limbs| limbs.len() > 1) else {
+        let problem = "needs two or more limbs for `parts`, such as `[arm, leg]`";
         return Err(fail(problem.to_owned()));
     };
-    match [a, b].into_iter().find(|limb| !armature.has_limb(limb)) {
+    match limbs.iter().find(|limb| !armature.has_limb(limb)) {
         Some(limb) => Err(fail(format!("cannot find a limb called `{limb}`"))),
-        None => Ok([a, b]),
+        None => Ok(limbs),
     }
 }
 
