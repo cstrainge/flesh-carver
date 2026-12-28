@@ -23,6 +23,8 @@ use crate::{
     wrinkle::Wrinkles,
 };
 
+mod pack;
+
 /// Voxels along each side of a brick.
 const SIDE: usize = 8;
 /// A brick keeps the voxel corners on all of its faces, so that a lookup needs only one.
@@ -37,7 +39,7 @@ const RESOLUTION: f32 = 230.0;
 /// The same for the radius of a plate.
 const PLATE_RESOLUTION: f32 = 60.0;
 /// More pages than this do not fit on every graphics card.
-const MOST_PAGES: usize = 150_000;
+const MOST_PAGES: usize = 600_000;
 /// The same for one plate, since there can be many.
 const MOST_ON_PLATE: usize = 30_000;
 /// Brushes at least this many coarse voxels wide work on the coarse grid.
@@ -132,7 +134,7 @@ struct Bone {
 /// What a stroke replaced.
 #[derive(Clone, Debug, Default)]
 struct Patch {
-    before: HashMap<u32, Box<Page>>,
+    before: HashMap<u32, Arc<Page>>,
     /// Pages that there were not before, and the bricks that they are for.
     new: Vec<(u32, [i32; 3])>,
     /// When it began.
@@ -212,9 +214,8 @@ pub struct Clay {
     /// For each coarse brick, its cell, counted from 1.
     index: Vec<u32>,
     cells: Vec<Cell>,
-    // Boxed, so that growing and swapping them does not copy what they hold.
-    #[allow(clippy::vec_box)]
-    pages: Vec<Box<Page>>,
+    /// Shared by all copies of this clay, and never changed but replaced.
+    pages: Vec<Arc<Page>>,
     /// The highest, the lowest and the steepest on each page, and when it last changed.
     highs: Vec<f32>,
     lows: Vec<f32>,
@@ -229,6 +230,9 @@ pub struct Clay {
     clock: u64,
     /// When all of it was last made anew.
     made: u64,
+    /// The highest, the lowest and the steepest on each of the grids. While a stroke is
+    /// under way they can be too much, but never too little.
+    tops: [[f32; 3]; 2],
     high: f32,
     deepest: f32,
     slope: f32,
@@ -404,6 +408,7 @@ impl Clay {
             laid: 1,
             clock: 1,
             made: 1,
+            tops: [[0.0; 3]; 2],
             high: 0.0,
             deepest: 0.0,
             slope: 0.0,
@@ -571,6 +576,7 @@ impl Clay {
     /// Ends a stroke that is now in the clay.
     pub fn finish(&mut self, stroke: &[Scar]) {
         let patch = std::mem::take(&mut self.patch);
+        self.measure();
         self.folds = None;
         self.strokes.push((stroke.to_vec(), Some(patch)));
         if let Some(old) = self.strokes.len().checked_sub(REMEMBERED + 1) {
@@ -679,7 +685,7 @@ impl Clay {
                 *place = 0;
             }
             // Nothing refers to it, but it counts for the highest and steepest.
-            self.write(page, Box::new(EMPTY));
+            self.write(page, Arc::new(EMPTY));
             self.free.push(page);
             self.laid = self.clock;
         }
@@ -1016,7 +1022,7 @@ impl Clay {
                 self.commit(coarse);
             }
         }
-        self.measure();
+        self.add_up();
     }
 
     fn work(&mut self, dab: Dab, fine: bool) {
@@ -1346,7 +1352,7 @@ impl Clay {
             let page = page.unwrap_or_else(|| {
                 // Bricks get their pages only now, because most that a brush reaches stay
                 // empty.
-                let page = self.new_page(Box::new(EMPTY), outcome.fine);
+                let page = self.new_page(Arc::new(EMPTY), outcome.fine);
                 self.patch.new.push((page, at));
                 if let Some(place) = self.page_mut(at, outcome.fine) {
                     *place = page;
@@ -1358,11 +1364,12 @@ impl Clay {
                 let before = &mut self.patch.before;
                 before.entry(page).or_insert_with(|| old.clone());
             }
-            self.write(page, new);
+            self.write(page, new.into());
+            self.count(page as usize - 1);
         }
     }
 
-    fn write(&mut self, page: u32, values: Box<Page>) {
+    fn write(&mut self, page: u32, values: Arc<Page>) {
         let i = page as usize - 1;
         let voxel = self.step(self.is_fine[i]);
         self.highs[i] = values.iter().fold(0.0, |high: f32, v| high.max(*v));
@@ -1372,17 +1379,25 @@ impl Clay {
         self.pages[i] = values;
     }
 
+    /// Goes by all pages for how high and how steep the clay is at most.
     fn measure(&mut self) {
-        let [mut high, mut low, mut slope] = [[0.0f32; 2]; 3];
-        for (i, is_fine) in self.is_fine.iter().enumerate() {
-            let grid = usize::from(*is_fine);
-            high[grid] = high[grid].max(self.highs[i]);
-            low[grid] = low[grid].min(self.lows[i]);
-            slope[grid] = slope[grid].max(self.slopes[i]);
+        self.tops = [[0.0; 3]; 2];
+        for i in 0..self.pages.len() {
+            self.count(i);
         }
-        self.high = high[0] + high[1];
-        self.deepest = low[0] + low[1];
-        self.slope = slope[0] + slope[1];
+        self.add_up();
+    }
+
+    fn count(&mut self, i: usize) {
+        let [high, low, slope] = &mut self.tops[usize::from(self.is_fine[i])];
+        *high = high.max(self.highs[i]);
+        *low = low.min(self.lows[i]);
+        *slope = slope.max(self.slopes[i]);
+    }
+
+    fn add_up(&mut self) {
+        let [coarse, fine] = self.tops;
+        [self.high, self.deepest, self.slope] = [0, 1, 2].map(|i| coarse[i] + fine[i]);
     }
 
     /// The bricks of a grid that a dab reaches.
@@ -1463,7 +1478,7 @@ impl Clay {
             this.mold_page(corner, this.voxel)
         });
         for ((slot, _), base) in cells.into_iter().zip(bases) {
-            let base = self.new_page(base, false);
+            let base = self.new_page(base.into(), false);
             // The mold is no clay.
             (
                 self.highs[base as usize - 1],
@@ -1560,7 +1575,7 @@ impl Clay {
         page
     }
 
-    fn new_page(&mut self, values: Box<Page>, fine: bool) -> u32 {
+    fn new_page(&mut self, values: Arc<Page>, fine: bool) -> u32 {
         self.laid = self.clock;
         if let Some(page) = self.free.pop() {
             let i = page as usize - 1;
@@ -1744,7 +1759,7 @@ impl Clay {
         &self.cells
     }
 
-    pub fn pages(&self) -> &[Box<Page>] {
+    pub fn pages(&self) -> &[Arc<Page>] {
         &self.pages
     }
 

@@ -7,6 +7,7 @@ mod camera;
 mod clay;
 mod demo;
 mod fat;
+mod larder;
 mod muscles;
 mod renderer;
 mod shape;
@@ -22,7 +23,7 @@ pub use renderer::{
 };
 pub use snapshot::snapshot;
 pub use studio::{
-    Brushes, CornerDot, FanKind, Feature, Gizmo, Grip, Handle, HungBeat, HungString, Kind, Knot,
-    MuscleKind, Part, Pull, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
+    Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HungBeat, HungString, Kind, Knot, MuscleKind,
+    Part, Pull, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tool};

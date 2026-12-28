@@ -1032,3 +1032,49 @@ fn shortcuts_change_nothing() {
         );
     }
 }
+
+#[test]
+fn a_muscle_winds_and_stretches_with_the_joint_it_ends_at() {
+    let joint = |x: f32, radius| Joint::new(Vec3::X * x, radius, 0.03);
+    let mut arm = Armature::new("elbow", joint(0.0, 0.05));
+    let belly = arm.grow(
+        Armature::ROOT,
+        "forearm",
+        joint(0.14, 0.06),
+        Bone::default(),
+    );
+    let wrist = arm.grow(belly, "wrist", joint(0.36, 0.03), Bone::default());
+    arm.grow(wrist, "hand", joint(0.5, 0.03), Bone::default());
+    arm.add_muscle(belly, wrist, 1.0);
+    let front = |turn: Quat| {
+        let mut pose = Pose::default();
+        pose.bend(wrist, turn);
+        let field = arm.compile_posed(&pose).unwrap();
+        let half = |name: &str| field.part(name).unwrap().posed.clone();
+        ["forearm/front/origin", "forearm/front/end"].map(half)
+    };
+    let around = |p: Vec3| p.y.atan2(p.z);
+    let [_, rest] = front(Quat::IDENTITY);
+    assert!(around(rest.end()).abs() < 1e-3);
+    let mut last = 0.0;
+    for i in 1..=30 {
+        let twist = 0.1 * i as f32;
+        let [before, after] = front(Quat::from_rotation_x(-twist));
+        // It holds on where it starts, and goes along where it ends.
+        assert!(around(before.start()).abs() < 1e-3);
+        assert!((around(after.end()) - twist).abs() < 1e-3, "{twist}");
+        let belly = around(after.start());
+        assert!(belly > last && belly < 0.6 * twist, "{twist}: {belly}");
+        assert!(before.end().distance(after.start()) < 1e-6);
+        assert!(after.radii()[0] < rest.radii()[0]);
+        last = belly;
+    }
+    // The front of the hand is +Z. Bending away from there pulls the front thin.
+    let bent = |angle: f32| front(Quat::from_rotation_y(angle))[0].radii()[1];
+    let (closed, open) = (bent(-1.0), bent(1.0));
+    let usual = rest.radii()[0];
+    assert!(
+        open < 0.95 * usual && closed > 1.05 * usual,
+        "{open} {usual} {closed}"
+    );
+}

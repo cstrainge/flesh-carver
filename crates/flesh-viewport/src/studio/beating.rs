@@ -55,6 +55,7 @@ enum Edit {
     SlideLimb,
     AddJoint,
     Dissolve,
+    Split,
     CutOff,
     Grow,
     Shape,
@@ -81,13 +82,14 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 30] = [
+const ALL: [Edit; 31] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
     Edit::SlideLimb,
     Edit::AddJoint,
     Edit::Dissolve,
+    Edit::Split,
     Edit::CutOff,
     Edit::Grow,
     Edit::Shape,
@@ -120,6 +122,8 @@ impl Edit {
         matches!(
             self,
             Self::Dissolve
+                // The skin between two fingers, if it goes between them.
+                | Self::Split
                 | Self::CutOff
                 | Self::DeletePlate
                 | Self::CloseMouth
@@ -271,6 +275,13 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Dissolve => {
             studio.dissolve(handle);
         }
+        Edit::Split => {
+            if studio.cleave(handle).is_ok() {
+                studio.set_split_dial(0, dice.between(0.0, 1.0));
+                studio.set_split_dial(1, dice.between(-90.0, 90.0));
+                studio.finish_split_dial();
+            }
+        }
         Edit::CutOff => {
             studio.delete(handle);
         }
@@ -384,8 +395,13 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
             studio.eye_release();
             if edit == Edit::TuneEye {
-                let index = dice.below(3);
-                let [low, high] = studio.eye_dials()[index].range;
+                if dice.below(4) == 0 {
+                    let has_ball = studio.tuned_eye().is_some_and(|eye| eye.has_ball);
+                    studio.set_ball(!has_ball);
+                }
+                let dials = studio.eye_dials();
+                let index = dice.below(dials.len());
+                let [low, high] = dials[index].range;
                 studio.set_eye_dial(index, dice.between(low, high));
                 studio.eye_release();
             }
@@ -540,7 +556,7 @@ impl Places {
         }
         if !matches!(edit, Edit::TunePlate | Edit::Pose) {
             for (name, was) in &self.gaps {
-                if let Some(now) = now.gaps.get(name).filter(|now| **now - was > 0.02) {
+                if let Some(now) = now.gaps.get(name).filter(|now| **now - was.max(0.0) > 0.02) {
                     wrong.push(format!("{name} was {was} off the skin, and is {now} now"));
                 }
             }
@@ -656,7 +672,8 @@ fn beating(seed: u64) -> Result<(), String> {
                 let now = parts(&studio);
                 let gone: Vec<_> = before.difference(&now).collect();
                 if !gone.is_empty() {
-                    return Err(format!("{gone:?} vanished"));
+                    let new: Vec<_> = now.difference(&before).collect();
+                    return Err(format!("{gone:?} vanished, {new:?} are new"));
                 }
             }
             if matches!(edit, Edit::Undo | Edit::Redo | Edit::Mirror) {
@@ -923,4 +940,53 @@ fn a_head_can_be_squashed_flat() {
     }
     assert_as_it_was(&studio, &first);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn an_arm_can_be_split_from_the_shoulder_or_the_elbow() {
+    for (name, joint) in [("whole", "limb_left.0"), ("fork", "limb_left.1")] {
+        let (mut studio, path) = open(name);
+        let (first, gaps) = (all_of(&studio), off_skin(&studio));
+        let (names, brushes) = (parts(&studio), brushes(&studio));
+        let handle = studio.handle_named(joint).unwrap();
+        assert_eq!(studio.cleave(handle), Ok(()));
+        assert!(studio.tunes_split(joint));
+        keep(&mut studio, name);
+        let now = parts(&studio);
+        // The skin between the two fingers on either side of the cut.
+        let gone = names
+            .difference(&now)
+            .filter(|name| !name.starts_with("web"));
+        assert_eq!(gone.count(), 0);
+        // Both hands have fingers of their own, on either side of the body.
+        let body = studio.armature();
+        let fingers = |arm: &str| {
+            let is_finger = |name: &str| name.starts_with("ray") && name.ends_with(".1");
+            let hangs = |name: &str| {
+                let joint = body.find(name);
+                let mut above = std::iter::successors(joint, |joint| body.parent_of(*joint));
+                above.any(|joint| body.name(joint).starts_with(arm))
+            };
+            let names = studio.handles().iter().map(|h| body.name(h.joint));
+            names.filter(|name| is_finger(name) && hangs(name)).count()
+        };
+        let hands = ["limb_left", "limb3_left", "limb_right", "limb3_right"].map(fingers);
+        assert!(hands[0] >= 2 && hands[1] >= 2, "{hands:?}");
+        assert_eq!(hands[..2], hands[2..]);
+        assert_eq!(self::brushes(&studio), brushes);
+        assert_on_skin(&studio, &gaps);
+        check(&studio, &path, true).unwrap();
+
+        // The dials change the same split, which is still one step.
+        let hand = |studio: &Studio| {
+            studio.handles()[studio.handle_named("limb3_left.1").unwrap()].position
+        };
+        let near = hand(&studio);
+        studio.set_split_dial(0, 0.6);
+        studio.finish_split_dial();
+        assert!(hand(&studio).distance(near) > 0.05);
+        studio.undo();
+        assert_as_it_was(&studio, &first);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 }

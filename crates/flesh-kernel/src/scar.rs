@@ -186,6 +186,12 @@ impl Scar {
         pieces
     }
 
+    /// Where the bones hold each point. `None` for those whose bones are all gone.
+    pub fn places(&self, flesh: &Field) -> Vec<Option<Vec3>> {
+        let points = self.points.iter();
+        points.map(|anchors| place_freely(flesh, anchors)).collect()
+    }
+
     /// Where the scar runs in the pose of `flesh`.
     ///
     /// Bones that no longer exist lose their say. A point that has lost all of

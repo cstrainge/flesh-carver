@@ -43,6 +43,9 @@ creature, and any part of it will do: you do not have to hit a joint.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
   overlapping armor, ribs, spines, teeth. Go back to make the row shorter. Its dials then
   set how close they are and how big the last one is.
+  *Split in two* cuts the limb of the picked joint in two along its length, from that joint
+  on. A hand shares out its fingers, and muscles, plates and clay go with the half that they
+  are on. Its dials then set how far apart the halves are and turn the cut.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
@@ -67,7 +70,7 @@ creature, and any part of it will do: you do not have to hit a joint.
   the skin and leans with it, and the yellow line shows how far it goes. Pull its first joint
   to slide it, or pull further along and it comes with you. Limits hold in Pose and
   Play, are saved with the creature, and shape the bends in an export.
-  Pull a lower jaw to open it, or an eyelid to shut it. In Play eyes blink, and a creature
+  Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around. In Play eyes blink, and a creature
   that has no pose bites.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
   comes along, unless you turn that off. Click a joint to set its thickness.
@@ -89,7 +92,11 @@ creature, and any part of it will do: you do not have to hit a joint.
   way. Skin that faces you comes out with a pull up, and both sides go along.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
-- **Hand, head** pulls out a whole hand, paw, hoof, fin or wing in one drag. They are all
+- **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
+  `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
+  piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, apart from
+  sculpted clay and scars, and every creature can use it.
+  Hands, paws, hoofs, fins and wings are a kind that can be tuned. They are all
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
   the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.
   Then pull a finger aside to make it a thumb, or pull the skin out toward the tips. The
@@ -98,9 +105,11 @@ creature, and any part of it will do: you do not have to hit a joint.
   others.
   *Head* pulls a plain head out of a neck, with its nose at the pointer. It is one skin that
   the Shape tool can pull into anything. Pull the snout to aim it.
-  *Eye* opens an eye anywhere on the skin with a click. Drag it to move it, scroll while you
-  drag for a bigger one, and set how wide, how angry and what pupil below. With the mirror
-  on you get two, or one in the middle of a face.
+  *Eye* opens an eye anywhere on the skin with a click. Drag its middle to move it, or its
+  edge to shape the opening. Scroll while you drag for a bigger one. The sliders below set
+  how wide it is, how angry, and where it looks. With the mirror on you get two, or one in
+  the middle of a face. It takes from no lids to eight, coming from any side: two make an
+  eye, one a gill, and five shut like a purse. Turn *Ball* off for an empty hole.
   *Mouth* cuts a mouth into a head, or into the end of any limb, where you click. Drag a jaw
   to open it. Drag where the lips meet to bend them, and drag a tooth to make it longer or
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
@@ -287,8 +296,8 @@ cargo run --release -p flesh-viewport -- creature.flesh --export creature.fbx
 
 Plates that came through the skin, eyeballs and teeth are pieces of their own. The thin
 skin of a fin or wing runs in straight rows from bone to bone. A head with a
-mouth has loops along its lips and gets a jaw bone, and an eye gets three: one to look
-around and one for each lid. Turn them around their x axis to bite and blink. For every
+mouth has loops along its lips and gets a jaw bone, an eyeball gets one to look around,
+and so does every lid of an opening. Turn those of a jaw or of two lids around their x axis to bite and blink. For every
 joint that folds there are two shapes, such as `elbow_bend` and `elbow_back`, which bunch up
 its muscles and roll its flesh. Fade one in as far as the joint is bent. Plates over a joint
 turn halfway, and the same shapes keep them stiff. A clip in the file bends one joint after

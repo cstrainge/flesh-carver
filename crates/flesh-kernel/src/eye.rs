@@ -22,6 +22,8 @@ pub(crate) const SLOPE: f32 = 1.35;
 const BEHIND: f32 = 0.2;
 /// The least that the opening between shut lids shows, as a line.
 const LINE: f32 = 0.02;
+/// How deep that line is. The front of a ball that bulges stays behind it.
+const GROOVE: f32 = 0.035;
 /// Lids never fold up more than this, or they would have no shape left.
 const FOLDED: f32 = 0.02;
 /// The front of a ball bulges as a smaller ball does. Its radius, and how far out it goes
@@ -663,8 +665,14 @@ impl PosedEye {
 
     /// Distance to the opening.
     fn slot(&self, q: Vec3, away: f32) -> f32 {
-        // Shut lids still show a line.
-        let gap = self.gap(q.truncate()) - LINE;
+        let gap = self.gap(q.truncate());
+        // Shut lids still show a line, but nothing through it.
+        let groove = if self.has_ball {
+            LIDS - GROOVE - away
+        } else {
+            self.skin - GROOVE - q.z
+        };
+        let gap = (gap + LINE).min((gap - LINE).max(groove));
         gap.max(self.floor - q.z).max(away - REACH)
     }
 

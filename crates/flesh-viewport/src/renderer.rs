@@ -426,7 +426,7 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     let heads = field.heads();
     const TOOTH: usize = 8;
     /// The same as `EYE_SIZE`.
-    const EYE: usize = 114;
+    const EYE: usize = 115;
     const START: usize = 4;
     let maps = START + heads.len() * SIZE;
     let mut map = maps;
@@ -493,8 +493,8 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
         for lid in &eye.lids {
             numbers.extend([lid.way.x, lid.way.y, lid.open, lid.shut]);
         }
-        numbers.resize(eyes + (i + 1) * EYE - 1, 0.0);
-        numbers.push(eye.least);
+        numbers.resize(eyes + (i + 1) * EYE - 2, 0.0);
+        numbers.extend([eye.least, eye.skin]);
     }
     // For each shaped bone, where its contour starts and which piece of it the bone has. The
     // bones of a limb share one contour.

@@ -168,17 +168,41 @@ fn in_frame(index: u32, p: vec3f) -> vec3f {
     return vec3f(dot(d, (*s).side), dot(d, (*s).axis), dot(d, (*s).front));
 }
 
-// Where a point in the segment's frame would be if that were straight.
+// How far off the straight line a bowed segment is at `t`.
+fn bow_offset(index: u32, at: f32) -> vec2f {
+    let s = &segments[index];
+    let t = clamp(at, 0.0, 1.0);
+    return (*s).bow0 * (t * (1.0 - t) * (1.0 - t) + min(at, 0.0))
+        + (*s).bow1 * (max(at - 1.0, 0.0) - t * t * (1.0 - t));
+}
+
+// Which way it goes there, per unit along it.
+fn bow_slope(index: u32, at: f32) -> vec2f {
+    let s = &segments[index];
+    let t = clamp(at, 0.0, 1.0);
+    return ((*s).bow0 * ((1.0 - t) * (1.0 - 3.0 * t)) - (*s).bow1 * (t * (2.0 - 3.0 * t)))
+        * (*s).inv_length;
+}
+
+// Where a point in the segment's frame would be if that were straight. The same as in
+// capsule.rs.
 fn unbowed(index: u32, q: vec3f) -> vec3f {
     let s = &segments[index];
-    let far = q.y * (*s).inv_length;
-    let past = clamp(far, -0.25, 1.25);
-    let t = clamp(far, 0.0, 1.0);
-    let off = q.xz - (*s).bow0 * (t * (1.0 - t) * (1.0 - t) + min(past, 0.0))
-        - (*s).bow1 * (max(past - 1.0, 0.0) - t * t * (1.0 - t));
-    let angle = mix((*s).twist.x, (*s).twist.y, t);
+    var t = q.y * (*s).inv_length;
+    var off = q.xz - bow_offset(index, t);
+    let way = bow_slope(index, t);
+    let near = min(3.0 * max((*s).radii.x, (*s).radii.y) / max(length(off), 1e-20), 1.0);
+    let along = near * dot(off, way) / (1.0 + dot(way, way));
+    let y = q.y + along;
+    t = y * (*s).inv_length;
+    off = q.xz - bow_offset(index, t);
+    let away = dot(off, off);
+    off *= sqrt((away + along * along) / max(away, 1e-20));
+    let on = clamp(y, 0.0, (*s).length);
+    let past = (y - on) * length(vec3f(bow_slope(index, t), 1.0));
+    let angle = mix((*s).twist.x, (*s).twist.y, clamp(t, 0.0, 1.0));
     let turn = vec2f(cos(angle), sin(angle));
-    return vec3f(off.x * turn.x - off.y * turn.y, q.y, off.x * turn.y + off.y * turn.x);
+    return vec3f(off.x * turn.x - off.y * turn.y, on + past, off.x * turn.y + off.y * turn.x);
 }
 
 // Distance to the ball of flesh that the segment starts from.
@@ -879,7 +903,7 @@ fn clay_measured() {
 // `head_buffer` in renderer.rs lays them out.
 @group(0) @binding(9) var<storage, read> head_data: array<f32>;
 // The numbers for each eye, and what the lids look like. See `eye.rs` in the kernel.
-const EYE_SIZE = 114u;
+const EYE_SIZE = 115u;
 const EYE_SPOKES = 48u;
 const EYE_RIMS = 33u;
 const EYE_FLAPS = 81u;
@@ -887,6 +911,7 @@ const EYE_LIDS = 1.13;
 const EYE_SOCKET = 0.55;
 const EYE_RIM = 0.09;
 const EYE_LINE = 0.02;
+const EYE_GROOVE = 0.035;
 const EYE_NEAR = 0.05;
 const EYE_FOLDED = 0.02;
 const EYE_CORNEA = 0.62;
@@ -1024,7 +1049,10 @@ fn eye_slot(at: u32, q: vec3f, away: f32) -> f32 {
         let steep = length(own.yz + way * (dot(own.yz, way) * more));
         gap = max(gap, eye_evened(own.x, steep, least / folds) - past);
     }
-    return max(max(gap - EYE_LINE, head_data[at + 14u] - q.z), away - EYE_REACH);
+    let has_ball = head_data[at + 13u] > 0.0;
+    let groove = select(head_data[at + 114u] - q.z, EYE_LIDS - away, has_ball) - EYE_GROOVE;
+    gap = min(gap + EYE_LINE, max(gap - EYE_LINE, groove));
+    return max(max(gap, head_data[at + 14u] - q.z), away - EYE_REACH);
 }
 
 struct Eyed {

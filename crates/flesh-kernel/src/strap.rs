@@ -127,10 +127,20 @@ pub(crate) struct RootSeat<'a> {
 pub(crate) struct StrapBed<'a> {
     /// At rest and in the pose.
     pub ends: [[RootSeat<'a>; 2]; 2],
-    /// All that it lies on at rest: the flesh of the bones, and the straps under it.
-    pub flesh: &'a [&'a TaperedCapsule],
-    pub under: &'a [&'a TaperedCapsule],
+    /// All that it lies on, at rest and in the pose: the flesh of the bones, and the
+    /// straps under it.
+    pub flesh: [&'a [&'a TaperedCapsule]; 2],
+    pub under: [&'a [&'a TaperedCapsule]; 2],
     pub bends: &'a [Bend<'a>],
+    /// Whether it goes from the body to a limb that comes out of the side of it.
+    pub is_off_body: bool,
+}
+
+impl<'a> StrapBed<'a> {
+    fn all(&self, pose: usize) -> Vec<&'a TaperedCapsule> {
+        let flesh = self.flesh[pose].iter().chain(self.under[pose]);
+        flesh.copied().collect()
+    }
 }
 
 /// A joint between two of those bones.
@@ -412,11 +422,11 @@ impl Strap {
             (corner - at).dot(out)
         });
         let under = under.fold(0.0, f32::max);
-        let thickest = bed.flesh.iter().map(|bone| bone.thickest());
+        let thickest = bed.flesh[0].iter().map(|bone| bone.thickest());
         // The straps under it can lie on each other.
-        let heap: f32 = bed.under.iter().flat_map(|strap| strap.radii()).sum();
+        let heap: f32 = bed.under[0].iter().flat_map(|strap| strap.radii()).sum();
         let thickest = thickest.fold(0.0, f32::max) + heap.min(chord.length());
-        let bed: Vec<_> = bed.flesh.iter().chain(bed.under).copied().collect();
+        let bed = bed.all(0);
         let laid = stations.iter().map(|station| {
             let (at, out) = place(station.at);
             if station.at == 0.0 || station.at == 1.0 {
@@ -483,11 +493,51 @@ impl Strap {
         (line, length(&straight))
     }
 
+    /// The same for one that goes from the body to a limb on its side, which can glide away
+    /// and swing any way it likes. The bones in between say little about where such a
+    /// sheet goes. It keeps its shape between its ends, wherever those have gone, and lies
+    /// as far above the flesh in between as it does at rest.
+    fn wrapped(&self, stations: &[Bulge], rest: &Line, bed: &StrapBed<'_>) -> (Line, f32) {
+        let holds = [0, 1].map(|end| self.hold(end, bed.ends[1][end]));
+        let [(from, _), (to, _)] = holds;
+        let (rest_from, rest_to) = (rest[0].0, rest[rest.len() - 1].0);
+        // Pulled taut, it spans a hollow. Slack, it sinks into it.
+        let slack = (rest_from.distance(rest_to) - from.distance(to)).max(0.0);
+        let [flesh, posed] = [0, 1].map(|pose| bed.all(pose));
+        let line = stations.iter().zip(rest).map(|(station, (p, out))| {
+            let end = [0.0, 1.0].iter().position(|end| *end == station.at);
+            if let Some(end) = end {
+                return holds[end];
+            }
+            let (_, turn) = carried(*p, *out, bed);
+            let out = turn * *out;
+            let s = station.at;
+            let at = from.lerp(to, s) + turn * (*p - rest_from.lerp(rest_to, s));
+            let clear = gap(&flesh, *p);
+            let lowest = -LIFT * station.radius - 0.5 * slack;
+            let mut height = 0.0;
+            for _ in 0..32 {
+                let above = gap(&posed, at + out * height) - clear;
+                if above.abs() < 1e-5 {
+                    break;
+                }
+                height = (height - above).max(lowest);
+            }
+            (at + out * height, out)
+        });
+        let line: Line = line.collect();
+        let long = length(&line);
+        (line, long)
+    }
+
     /// Its pieces at rest and in the pose.
     pub(crate) fn shapes(&self, bed: &StrapBed<'_>) -> Vec<[TaperedCapsule; 2]> {
         let stations = self.stations(bed);
         let rest = self.laid(&stations, bed);
-        let (posed, long) = self.posed(&stations, &rest, bed);
+        let (posed, long) = match bed.is_off_body {
+            true => self.wrapped(&stations, &rest, bed),
+            false => self.posed(&stations, &rest, bed),
+        };
         let [least, most] = STRETCH;
         let stretch = (long / length(&rest).max(1e-6)).clamp(least, most);
         let swell = stretch.powf(-0.5 * bunching(self.tone));
@@ -558,7 +608,7 @@ fn ways(line: &Line) -> Vec<Vec3> {
 
 /// How a piece bows between two points of a line, each with which way is out there and
 /// which way the line goes.
-fn bow(ends: [((Vec3, Vec3), Vec3); 2], front: Vec3) -> Bow {
+pub(crate) fn bow(ends: [((Vec3, Vec3), Vec3); 2], front: Vec3) -> Bow {
     let [((a, _), _), ((b, _), _)] = ends;
     let span = b - a;
     let axis = span.normalize_or(Vec3::Y);
@@ -566,7 +616,11 @@ fn bow(ends: [((Vec3, Vec3), Vec3); 2], front: Vec3) -> Bow {
     let side = axis.cross(front);
     let flat = |v: Vec3| Vec2::new(v.dot(side), v.dot(front));
     Bow {
-        slopes: ends.map(|(_, way)| flat(way).clamp_length_max(BOWS) * span.length()),
+        slopes: ends.map(|(_, way)| {
+            // Per unit along the piece, which goes another way than its neighbor.
+            let slope = flat(way) / way.dot(axis).max(0.3);
+            slope.clamp_length_max(BOWS) * span.length()
+        }),
         twist: ends.map(|((_, out), _)| {
             let out = flat(out);
             out.x.atan2(out.y)

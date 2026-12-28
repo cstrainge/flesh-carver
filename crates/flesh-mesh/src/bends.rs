@@ -17,7 +17,7 @@ const STRAIGHT: f32 = 0.2;
 /// the limb.
 const SEEN: f32 = 0.04;
 /// How far a point may go to find the bent skin, relative to the thickness of the limb.
-const FAR: f32 = 0.7;
+const FAR: f32 = 0.9;
 /// Rounds of filling in what is hidden in the crease from the skin around it.
 const FILL: usize = 40;
 /// Rounds of evening out the shape, or it would show the borders of the crease.

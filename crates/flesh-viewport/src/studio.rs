@@ -1,5 +1,10 @@
-use std::{cell::Cell, path::Path, sync::Arc};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
+use flesh_creature::pieces::{FanShape, Ready};
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, SaveError, Shoot};
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Pose, Quat,
@@ -9,12 +14,14 @@ use flesh_kernel::{
 use crate::{
     Dial, OrbitCamera, Tool,
     fat::Kneading,
+    larder,
     muscles::Flexing,
     shape::{Molding, Pinch, reach},
 };
 
 #[cfg(test)]
 mod beating;
+mod cleave;
 mod covers;
 mod drags;
 mod eyes;
@@ -30,6 +37,7 @@ mod limits;
 mod mirror;
 mod mouths;
 mod muscle_groups;
+mod pieces;
 mod plates;
 mod rows;
 mod sculpt;
@@ -41,8 +49,7 @@ mod strings;
 pub use drags::Pull;
 use eyes::EyeGrab;
 use faces::FaceGrab;
-pub use fan::FanKind;
-use fan::{FanGrab, Made, Shape};
+use fan::{FanGrab, Made};
 use group::GroupGrab;
 pub use group::Part;
 use joint_gizmo::JointGrab;
@@ -56,7 +63,7 @@ pub use muscle_groups::MuscleKind;
 use plates::PlateGrab;
 use rows::Row;
 pub use sculpt::Brushes;
-use sculpt::{Remake, Sculpting};
+use sculpt::{Remake, Sculpting, Shelving};
 use select::SelectGrab;
 pub use select::{CornerDot, Gizmo, Grip};
 use straps::StrapGrab;
@@ -195,6 +202,9 @@ pub struct Studio {
     brush: f32,
     /// All sculpting, in one layer on the skin.
     clay: Arc<Clay>,
+    /// Clay on its way to where it is kept, and the folder for that.
+    shelving: Option<Shelving>,
+    shelves: Option<PathBuf>,
     /// New clay that is being made while the old one is still in use.
     remake: Option<Remake>,
     /// Whether that may take its time. If not, everything waits for the clay.
@@ -245,8 +255,11 @@ pub struct Studio {
     eye_grab: Option<EyeGrab>,
     /// The eye that was in hand last.
     eye_in_hand: Option<Arc<str>>,
-    fan_kind: FanKind,
-    fan_shape: Shape,
+    /// What can be dragged out of the body, and which one is next.
+    pieces: Vec<Ready>,
+    piece: Option<String>,
+    /// The shape of the next fan.
+    fan_shape: FanShape,
     /// Whether the dials are for that, and not for the last one.
     fan_is_next: bool,
     select_grab: Option<SelectGrab>,
@@ -254,6 +267,7 @@ pub struct Studio {
     limb_grab: Option<LimbGrab>,
     turn_grab: Option<TurnGrab>,
     row: Option<Row>,
+    split: Option<cleave::Split>,
     /// Whether the next drag with Select pulls out a row.
     pulls_row: bool,
     /// The parts that are selected together, if there are several.
@@ -310,6 +324,9 @@ impl Studio {
             brush: Self::BRUSH,
             clay: Arc::new(Clay::new(flesh.clone())),
             remake: None,
+            shelving: None,
+            // Tests leave the real one alone.
+            shelves: larder::folder().filter(|_| !cfg!(test)),
             in_background: false,
             is_clay_due: false,
             shells: Vec::new(),
@@ -340,14 +357,16 @@ impl Studio {
             mouth_in_hand: None,
             eye_grab: None,
             eye_in_hand: None,
-            fan_kind: FanKind::default(),
-            fan_shape: FanKind::default().shape(),
+            pieces: Vec::new(),
+            piece: None,
+            fan_shape: FanShape::default(),
             fan_is_next: false,
             select_grab: None,
             joint_grab: None,
             limb_grab: None,
             turn_grab: None,
             row: None,
+            split: None,
             pulls_row: false,
             group: Vec::new(),
             group_grab: None,
@@ -485,6 +504,7 @@ impl Studio {
             document.save()?;
             document.save_carving(&carving)?;
             self.set_clean();
+            self.shelve_clay();
         }
         Ok(())
     }
