@@ -3,7 +3,7 @@ use std::{cell::Cell, path::Path, sync::Arc};
 use flesh_creature::{Called, Carving, Document, SaveError, Shoot};
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Pose, Quat,
-    Scar, ScarRelief, Side, Strand, Sway, Vec3, mirrored,
+    Scar, ScarRelief, Side, Strand, Sway, Vec2, Vec3, mirrored,
 };
 
 use crate::{
@@ -109,6 +109,9 @@ struct Bud {
     /// How thick it is where it starts.
     radius: f32,
 }
+
+/// How far a limb can be made to glide, relative to how thick the body beneath it is.
+const GLIDE: f32 = 1.5;
 
 /// How thick a new limb is, relative to what it grows from.
 const LIMB: f32 = 0.5;
@@ -346,6 +349,11 @@ impl Studio {
                 studio.pose.bend(joint, *turn);
             }
         }
+        for (joint, by) in &carving.glides {
+            if let Some(joint) = studio.armature.find(joint) {
+                studio.pose.glide(joint, *by);
+            }
+        }
         for (name, to) in &carving.openings {
             studio.pose.open(name, Some(*to));
         }
@@ -425,11 +433,17 @@ impl Studio {
             let name = self.armature.name(joint).to_owned();
             (name, pose.rotation(joint))
         });
+        let joints = self.armature.joints(pose).into_iter();
+        let glides = joints.map(|(joint, _)| {
+            let name = self.armature.name(joint).to_owned();
+            (name, pose.glided(joint))
+        });
         let openings = pose.openings().iter();
         let openings = openings.map(|(name, to)| (name.to_string(), *to));
         Carving {
             mirror: self.mirror,
             turns: turns.filter(|(_, turn)| *turn != Quat::IDENTITY).collect(),
+            glides: glides.filter(|(_, by)| *by != Vec2::ZERO).collect(),
             openings: openings.collect(),
             strokes: self.strokes.clone(),
         }
@@ -1023,7 +1037,9 @@ impl Studio {
         let joints = self.armature.joints(pose);
         let mut joints = joints.iter();
         !pose.openings().is_empty()
-            || joints.any(|(joint, _)| pose.rotation(*joint) != Quat::IDENTITY)
+            || joints.any(|(joint, _)| {
+                pose.rotation(*joint) != Quat::IDENTITY || pose.glided(*joint) != Vec2::ZERO
+            })
     }
 
     /// Turns every joint back to rest.
@@ -1066,6 +1082,7 @@ impl Studio {
                 // What is locked stays the way it is posed.
                 if !self.armature.is_locked(joint) {
                     pose.bend(joint, Quat::IDENTITY.slerp(goal.rotation(joint), amount));
+                    pose.glide(joint, goal.glided(joint) * amount);
                 }
             }
             self.pose = pose;
@@ -1104,6 +1121,62 @@ impl Studio {
             self.armature = armature;
         } else {
             self.armature.set_loose(joint, loose);
+        }
+        if let Some(grab) = &mut self.grab {
+            grab.moved = true;
+        }
+        self.repose();
+        true
+    }
+
+    /// How far the limb of a handle glides over the body, and the most that makes sense. `None`
+    /// if there is nothing for it to glide over.
+    pub fn glide(&self, handle: usize) -> Option<[f32; 2]> {
+        let first = self.start_of_limb(handle)?;
+        let radius = self.armature.ground_beneath(first)?;
+        Some([self.armature.joint_at_rest(first).glide, GLIDE * radius])
+    }
+
+    /// The first joint of the limb that a handle is on, if it grows out of another.
+    fn start_of_limb(&self, handle: usize) -> Option<JointId> {
+        let mut joint = self.handles[handle].joint;
+        while !self.armature.is_sprout(joint) {
+            joint = self.armature.parent_of(joint)?;
+        }
+        Some(joint)
+    }
+
+    /// Around the places that the limb of a handle can glide to.
+    pub fn glide_rim(&self, handle: usize) -> Vec<Vec3> {
+        let first = self.start_of_limb(handle);
+        first.map_or_else(Vec::new, |first| self.armature.glide_rim(&self.pose, first))
+    }
+
+    /// Lets the whole limb of a handle glide this far over the body, in meters. Returns false
+    /// if the creature's file keeps it from changing. Finish with
+    /// [`drop_joint`](Self::drop_joint).
+    pub fn set_glide(&mut self, handle: usize, glide: f32) -> bool {
+        let Some(joint) = self.start_of_limb(handle) else {
+            return true;
+        };
+        if self.grab.is_none() {
+            self.grab = Some(self.hold(joint, Tool::Stretch, Vec3::ZERO, Vec3::Z));
+        }
+        let glide = (glide.max(0.0) * 1e3).round() / 1e3;
+        let twin = self.other(self.armature.name(joint));
+        if let Some(document) = &mut self.document {
+            if !document.set_glide(self.armature.name(joint), glide) {
+                return false;
+            }
+            if let Some(twin) = twin {
+                document.also(|document| document.set_glide(&twin, glide));
+            }
+            let Some(armature) = document.build().armature else {
+                return false;
+            };
+            self.armature = armature;
+        } else {
+            self.armature.set_glide(joint, glide);
         }
         if let Some(grab) = &mut self.grab {
             grab.moved = true;

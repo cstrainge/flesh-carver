@@ -216,6 +216,8 @@ The specification's example leaves these open:
     - A `way` is an angle around the limb beyond the point, from its front.
     - Rest is always within the limits. On a `spline`, the curve after a point that is
       limited or locked is stiff.
+11. `glide` is how far the whole limb slides over the skin of what it grows from, in meters.
+    It needs a parent, and its first point has to be off the middle of the parent.
 
 11. `skin` shapes the flesh of a `bone` freely: a list of rows of numbers that the radius is
     multiplied by. The rows are spread evenly over the points, from the first to the last.

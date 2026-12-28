@@ -44,6 +44,8 @@ const LINE: f32 = 0.5;
 const SPACING: f32 = 0.15;
 /// How far from the skin [`Brush::Edge`] works, in widths.
 const KEEN: f32 = 0.2;
+/// How far [`Brush::Inflate`] swells the skin at most in one stroke, in widths.
+const SWELL: f32 = 0.35;
 /// Limbs up to this thick, in widths of the brush, are spared when it only crosses them.
 const THIN: f32 = 0.6;
 /// How far around those the brush fades out, in widths.
@@ -65,7 +67,7 @@ pub enum Brush {
     Clay,
     /// Cuts a sharp line and draws the skin on both sides in to it.
     Crease,
-    /// Melts sculpting away.
+    /// Evens out the surface, lumps and creases of the flesh under the clay included.
     Smooth,
     /// Grabs a lump and pulls it along.
     Move,
@@ -73,6 +75,8 @@ pub enum Brush {
     Folds,
     /// Runs both sides of a rim up to a sharp line. Below zero it cuts the rim flat.
     Edge,
+    /// Swells the skin straight out, softly. Below zero it sinks in.
+    Inflate,
     /// Leaves a scar, which gapes where it goes across a limb. Below zero it is fresh.
     Scar,
 }
@@ -914,6 +918,7 @@ impl Clay {
             // A line is much narrower than the brush.
             Brush::Crease | Brush::Scar => self.work(dab, width < 4.0 * BROAD * self.voxel),
             Brush::Edge => self.work(dab, width < 2.0 * BROAD * self.voxel),
+            Brush::Inflate => self.work(dab, !is_broad),
             Brush::Folds => self.work(dab, width < BROAD_FOLDS * self.voxel),
             Brush::Smooth => {
                 self.work(dab, true);
@@ -945,23 +950,26 @@ impl Clay {
         // Smoothing has nothing to do where there is nothing, and moving only where there
         // is something to bring.
         let reach = match dab.brush {
-            Brush::Smooth => Some(dab.blur().max(voxel)),
+            Brush::Smooth if fine => Some(dab.blur().max(voxel)),
             Brush::Move if fine => Some(dab.pull.length()),
             _ => None,
         };
         // Where there is nothing, and nothing gets there, nothing changes.
         let matters = |at: &[i32; 3]| {
-            if dab.brush == Brush::Edge {
-                let middle = corner(*at) + 0.5 * brick;
-                let distance = self.rough_base(middle) - self.lookup(middle, false);
-                let wanted = dab.keen(middle, distance);
-                // Half the diagonal, and some more because clay can be steep.
-                let far = KEEN * dab.width + 2.0 * 0.87 * brick;
-                return distance.min(wanted) < far && distance.max(wanted) > -far;
+            if dab.brush != Brush::Edge {
+                return true;
             }
-            reach.is_none_or(|reach| self.has_clay(corner(*at), brick, reach, fine))
+            let middle = corner(*at) + 0.5 * brick;
+            let distance = self.rough_base(middle) - self.lookup(middle, false);
+            let wanted = dab.keen(middle, distance);
+            // Half the diagonal, and some more because clay can be steep.
+            let far = KEEN * dab.width + 2.0 * 0.87 * brick;
+            distance.min(wanted) < far && distance.max(wanted) > -far
         };
-        let bricks: Vec<_> = bricks.into_iter().filter(matters).collect();
+        let mut bricks: Vec<_> = bricks.into_iter().filter(matters).collect();
+        if let Some(reach) = reach {
+            bricks = self.near_clay(bricks, reach, fine);
+        }
         let is_missing = |at: &&[i32; 3]| self.page_at(**at, fine).is_none();
         let new: Vec<_> = bricks.iter().filter(is_missing).copied().collect();
         self.reserve(&new, fine, dab.width);
@@ -1140,21 +1148,34 @@ impl Clay {
                     let depth = fade(((base[i] / width).abs() / 0.45 - 0.4).max(0.0));
                     before + folds[i] * fade(away.sqrt()) * depth * strength / OVERLAP
                 }
+                Brush::Inflate => {
+                    // The other side of a thin limb is not swollen too.
+                    let depth = fade(((-up - 0.2) / 0.4).max(0.0));
+                    let weight = fade(away.sqrt()) * depth / OVERLAP;
+                    before + SWELL * width * strength * weight
+                }
                 Brush::Smooth => {
                     let depth = fade(((up.abs() - 0.2) / 0.4).max(0.0));
                     let weight = fade(away.sqrt()) * depth * strength.abs() * 0.7;
                     if weight <= 0.0 {
                         continue;
                     }
+                    // The fine grid evens out what is on it. The coarse one evens out the
+                    // whole surface, and so the creases of the flesh under the clay too.
+                    let stands = |at: [i32; 3]| {
+                        let under = if fine { 0.0 } else { self.base_node(at) };
+                        self.node(at, fine) - under
+                    };
+                    let here = [0, 1, 2].map(|i| first[i] + node[i] as i32);
                     let mut sum = 0.0;
                     for axis in 0..3 {
                         for step in [-reach, reach] {
-                            let mut at = [0, 1, 2].map(|i| first[i] + node[i] as i32);
+                            let mut at = here;
                             at[axis] += step;
-                            sum += self.node(at, fine);
+                            sum += stands(at);
                         }
                     }
-                    before + (sum / 6.0 - before) * weight
+                    before + (sum / 6.0 - stands(here)) * weight
                 }
                 Brush::Move => {
                     let source = q - dab.pull * fade(away.sqrt());
@@ -1227,7 +1248,7 @@ impl Clay {
         let high = (from + reach).to_array().map(|x| x.floor() as i32);
         // Only moving reaches further out or in than this.
         let thick = 0.6 * reach + 0.87;
-        let is_flat = !matches!(dab.brush, Brush::Move | Brush::Edge);
+        let is_flat = !matches!(dab.brush, Brush::Move | Brush::Edge | Brush::Inflate);
         let is_line = dab.brush == Brush::Crease;
         let is_edge = dab.brush == Brush::Edge;
         let ahead = dab.spot.ahead();
@@ -1418,19 +1439,49 @@ impl Clay {
         self.pages[page as usize - 1][x + NODES * (y + NODES * z)]
     }
 
-    /// Whether one of the grids has clay within `reach` of a brick.
-    fn has_clay(&self, corner: Vec3, brick: f32, reach: f32, fine: bool) -> bool {
-        let at = |p: Vec3| ((p - self.low) / brick).floor().as_ivec3();
-        let low = at(corner - reach);
-        let high = at(corner + brick + reach);
-        (low.z..=high.z).any(|z| {
-            (low.y..=high.y).any(|y| {
-                (low.x..=high.x).any(|x| {
-                    let page = self.page_at([x, y, z], fine);
-                    page.is_some_and(|page| self.slopes[page as usize - 1] > 0.0)
-                })
+    /// Those of some bricks that have clay in them, or within `reach` of them.
+    fn near_clay(&self, bricks: Vec<[i32; 3]>, reach: f32, fine: bool) -> Vec<[i32; 3]> {
+        let Some(first) = bricks.first() else {
+            return bricks;
+        };
+        let bound = |pick: fn(i32, i32) -> i32| {
+            bricks.iter().fold(*first, |bound, at| {
+                [0, 1, 2].map(|axis| pick(bound[axis], at[axis]))
             })
-        })
+        };
+        let steps = reach / (self.step(fine) * SIDE as f32);
+        // How far to look in each direction.
+        let [back, ahead] = [steps.ceil() as usize, steps as usize + 1];
+        let low = bound(i32::min).map(|i| i - back as i32);
+        let high = bound(i32::max).map(|i| i + ahead as i32);
+        let size = [0, 1, 2].map(|axis| (high[axis] - low[axis] + 1) as usize);
+        let strides = [1, size[0], size[0] * size[1]];
+        let count = strides[2] * size[2];
+        let has_clay = |i: usize| {
+            let at = [0, 1, 2].map(|axis| low[axis] + (i / strides[axis] % size[axis]) as i32);
+            let page = self.page_at(at, fine);
+            page.is_some_and(|page| self.slopes[page as usize - 1] > 0.0)
+        };
+        let mut near: Vec<bool> = (0..count).map(has_clay).collect();
+        if !near.contains(&true) {
+            return Vec::new();
+        }
+        // Spread one direction after the other.
+        for axis in 0..3 {
+            let mut spread = vec![false; count];
+            for i in (0..count).filter(|i| near[*i]) {
+                let k = i / strides[axis] % size[axis];
+                for to in k.saturating_sub(ahead)..=(k + back).min(size[axis] - 1) {
+                    spread[i + to * strides[axis] - k * strides[axis]] = true;
+                }
+            }
+            near = spread;
+        }
+        let is_near = |at: &[i32; 3]| {
+            let i = [0, 1, 2].map(|axis| (at[axis] - low[axis]) as usize * strides[axis]);
+            near[i.iter().sum::<usize>()]
+        };
+        bricks.into_iter().filter(is_near).collect()
     }
 
     /// The clay at a place on the mold, on one of the grids. `before` is as it was when

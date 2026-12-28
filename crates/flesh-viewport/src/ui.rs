@@ -150,12 +150,14 @@ pub struct Desk<'a> {
     pub gizmo: Option<Handles>,
     /// How far the selected joint turns, to drag.
     pub limits: Option<Limits>,
+    /// Around the places that its limb can glide to, in pixels of the window.
+    pub glides: Vec<[f32; 2]>,
     /// The joints that are locked, in pixels of the window.
     pub locks: Vec<[f32; 2]>,
     /// How the selected joint turns, if it can.
     pub turning: Option<Kind>,
     /// How much it twists and gives to the side, if that has a limit.
-    pub rooms: Vec<(Room, f32)>,
+    pub rooms: Vec<(Room, [f32; 2])>,
     /// Whether the rest of its limb turns in another way.
     pub can_share_turning: bool,
     /// Whether the selected joints are one solid piece. `None` if there are not several.
@@ -1133,7 +1135,10 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 let (label, more) = match brush {
                     Brush::Clay => ("Clay", "Builds up in flat strips. Alt digs."),
                     Brush::Crease => ("Crease", "Cuts a sharp line. Alt raises a ridge."),
-                    Brush::Smooth => ("Smooth", "Melts sculpting away."),
+                    Brush::Inflate => {
+                        ("Inflate", "Swells the flesh straight out. Alt sinks it in.")
+                    }
+                    Brush::Smooth => ("Smooth", "Irons out lumps and creases, in the body too."),
                     Brush::Move => ("Move", "Grabs a lump and pulls it along."),
                     Brush::Folds => ("Folds", "Wrinkles the skin, most of all at the joints."),
                     Brush::Edge => ("Edge", "Sharpens a rim into a blade. Alt cuts it flat."),

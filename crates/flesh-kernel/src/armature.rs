@@ -36,6 +36,9 @@ pub struct Joint {
     pub fat: f32,
     /// Which way it turns, and how far.
     pub turning: Turning,
+    /// How far the limb that starts here can glide over the body it grows from, in meters.
+    /// See [`Armature::set_glide`].
+    pub glide: f32,
 }
 
 impl Joint {
@@ -52,6 +55,7 @@ impl Joint {
             loose: 0.0,
             fat: 0.0,
             turning: Turning::Free,
+            glide: 0.0,
         }
     }
 }
@@ -137,10 +141,10 @@ struct Muscle {
 
 /// Where a limb comes out of the side of the body, instead of out of a joint.
 #[derive(Clone, Copy)]
-struct Sprout {
+pub(crate) struct Sprout {
     /// The far end of the bone it rides on, which starts at the parent. `None` if
     /// it stays with the parent alone.
-    next: Option<usize>,
+    pub(crate) next: Option<usize>,
     /// How far along that bone it is, from 0 to 1.
     t: f32,
 }
@@ -190,6 +194,9 @@ pub enum Follow {
 pub struct Pose {
     /// Indexed by joint. Joints past the end are at rest.
     joints: Vec<(Quat, f32)>,
+    /// How far limbs have glided over the body, by their first joint. See
+    /// [`glide`](Self::glide).
+    glides: Vec<(JointId, Vec2)>,
     /// How far the jaws of heads and the lids of eyes are open, by name. The rest are as
     /// they are at rest.
     openings: Vec<(Arc<str>, f32)>,
@@ -208,6 +215,23 @@ impl Pose {
     pub fn stretch(&mut self, joint: JointId, factor: f32) -> &mut Self {
         self.slot(joint).1 = factor;
         self
+    }
+
+    /// Glides a limb over the body it grows from, in meters over the skin: along the bone
+    /// beneath, and around it. Only goes as far as the [limb can](Armature::set_glide).
+    pub fn glide(&mut self, joint: JointId, by: Vec2) -> &mut Self {
+        self.glides.retain(|(other, _)| *other != joint);
+        if by != Vec2::ZERO && by.is_finite() {
+            self.glides.push((joint, by));
+        }
+        self
+    }
+
+    /// How far a limb has glided, by its first joint.
+    pub fn glided(&self, joint: JointId) -> Vec2 {
+        let mut glides = self.glides.iter();
+        let glided = glides.find(|(other, _)| *other == joint);
+        glided.map_or(Vec2::ZERO, |(_, by)| *by)
     }
 
     fn slot(&mut self, joint: JointId) -> &mut (Quat, f32) {
@@ -292,6 +316,12 @@ impl Pose {
             let name = rename(from.name(JointId(index)));
             if let Some(joint) = name.and_then(|name| to.find(&name)) {
                 *pose.slot(joint) = *turn;
+            }
+        }
+        for (joint, by) in &self.glides {
+            let name = (joint.0 <= from.limbs.len()).then(|| rename(from.name(*joint)));
+            if let Some(joint) = name.flatten().and_then(|name| to.find(&name)) {
+                pose.glide(joint, *by);
             }
         }
         pose
@@ -396,13 +426,13 @@ impl Armature {
         self.sprout_at(joint.0).is_some()
     }
 
-    fn sprout_at(&self, index: usize) -> Option<Sprout> {
+    pub(crate) fn sprout_at(&self, index: usize) -> Option<Sprout> {
         self.limbs[..].get(index.checked_sub(1)?)?.sprout
     }
 
     /// Where the bone to a joint starts at rest: at its parent, or on the bone that
     /// it sprouts from.
-    fn anchor(&self, index: usize) -> Vec3 {
+    pub(crate) fn anchor(&self, index: usize) -> Vec3 {
         let limb = &self.limbs[index - 1];
         let parent = self.joint(limb.parent).1.position;
         match limb.sprout {
@@ -560,10 +590,13 @@ impl Armature {
     ///
     /// If `joint` belongs to another armature and does not exist here.
     pub fn set_turning(&mut self, joint: JointId, turning: Turning) {
-        let turning = turning.tidy();
+        self.joint_mut(joint).turning = turning.tidy();
+    }
+
+    pub(crate) fn joint_mut(&mut self, joint: JointId) -> &mut Joint {
         match joint.0 {
-            0 => self.root.turning = turning,
-            i => self.limbs[i - 1].joint.turning = turning,
+            0 => &mut self.root,
+            i => &mut self.limbs[i - 1].joint,
         }
     }
 
@@ -614,6 +647,11 @@ impl Armature {
         for (index, (bend, _)) in settled.joints.iter_mut().enumerate() {
             if index <= self.limbs.len() {
                 *bend = self.held(index, *bend);
+            }
+        }
+        for (joint, by) in &mut settled.glides {
+            if joint.0 <= self.limbs.len() {
+                *by = self.glide_held(joint.0, *by);
             }
         }
         settled
@@ -1030,6 +1068,10 @@ impl Armature {
 
     /// How many bones grow from a joint. Limbs that sprout from the side of the body
     /// do not make it a fork.
+    pub(crate) fn joints_count(&self) -> usize {
+        self.limbs.len() + 1
+    }
+
     pub(crate) fn children(&self, index: usize) -> usize {
         self.limbs
             .iter()
@@ -1048,7 +1090,11 @@ impl Armature {
             let along = self.posed_anchor(index, pose) - parent.position;
             let bone = limb.joint.position - self.anchor(index);
             let bend = self.held(index, bend);
-            frames.push((from + turn * (along + bone * stretch), turn * bend));
+            let (along, bone, tilt) = match self.glided(index, pose) {
+                Some(glided) => (along + glided.along, glided.bone, glided.tilt),
+                None => (along, bone, Quat::IDENTITY),
+            };
+            frames.push((from + turn * (along + bone * stretch), turn * tilt * bend));
         }
         frames
     }
@@ -1262,6 +1308,9 @@ impl Armature {
             }
             if !joint.fat.is_finite() {
                 return fail("fat must be finite");
+            }
+            if !(joint.glide.is_finite() && joint.glide >= 0.0) {
+                return fail("glide must be zero or more");
             }
             if joint.turning != joint.turning.tidy() {
                 return fail("turning must have its limits around rest");
@@ -1629,7 +1678,10 @@ impl Armature {
             let (to, _) = frames[index];
             let start = self.anchor(index);
             let posed_start = self.posed_anchor(index, pose);
-            let from = joint + turn * (posed_start - parent.position);
+            let glided = self.glided(index, pose);
+            let along = glided.map_or(Vec3::ZERO, |glided| glided.along);
+            let tilt = glided.map_or(Quat::IDENTITY, |glided| glided.tilt);
+            let from = joint + turn * (posed_start + along - parent.position);
             // A sprout is as thick as the limb it starts, not as the body.
             let start_joint = if limb.sprout.is_some() { end } else { parent };
 
@@ -1662,10 +1714,10 @@ impl Armature {
             // side, and the pose has to turn that same choice.
             let rest = capsule(start, limb.joint.position, 1.0, limb.bone.front);
             let [_, _, front] = rest.frame();
-            let posed = if stretch == 1.0 {
+            let posed = if stretch == 1.0 && glided.is_none() {
                 rest.carried(start, turn, from)
             } else {
-                capsule(from, to, thickness, turn * front)
+                capsule(from, to, thickness, turn * tilt * front)
             };
             // Flesh that is folded together creases instead of melting.
             // A limb on the side of the body has no fold, whichever way it points.

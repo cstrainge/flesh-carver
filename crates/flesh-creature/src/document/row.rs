@@ -176,6 +176,7 @@ impl Document {
             "tone",
             "fat",
             "loose",
+            "glide",
             "material",
         ] {
             if let Some(line) = last_line(block, same) {

@@ -140,3 +140,80 @@ fn a_brush_works_around_thin_spines_that_it_only_crosses() {
         assert!(a.distance(b) > 5e-4, "{brush:?} {strength} does something");
     }
 }
+
+/// Two bones that meet at an angle, with a crease on the inside of it.
+fn elbow() -> Field {
+    let bone = |name: &str, from: Vec3, to: Vec3| {
+        let shape = TaperedCapsule::new(from, to, 0.1, 0.1, Vec3::Z, [CrossSection::default(); 2]);
+        Part {
+            name: name.into(),
+            rest: shape.clone(),
+            posed: shape,
+            softness: 0.001,
+            detail: None,
+            is_muscle: false,
+            continues: false,
+        }
+    };
+    Field::new(vec![
+        bone("a", Vec3::ZERO, Vec3::new(-0.4, 0.4, 0.0)),
+        bone("b", Vec3::ZERO, Vec3::new(0.4, 0.4, 0.0)),
+    ])
+}
+
+fn from_front(clay: &Clay, body: &Field, brush: Brush, width: f32, strength: f32) -> Scar {
+    let mut stroke = Scar::sculpting(brush, width, strength);
+    for i in -12..=12 {
+        let from = Vec3::new(i as f32 * 0.15 * width, 0.0, 3.0);
+        if let Some(p) = body.raycast(from, -Vec3::Z) {
+            stroke.extend(clay.bind(p));
+        }
+    }
+    stroke
+}
+
+fn wearing(body: &Field, clay: &Clay) -> Field {
+    let mut body = body.clone();
+    body.set_clay(Some(Arc::new(clay.clone())));
+    body
+}
+
+#[test]
+fn inflate_swells_evenly_and_sinks_as_far() {
+    let body = elbow();
+    let front = |body: &Field, x: f32| body.raycast(Vec3::new(x, 0.0, 3.0), -Vec3::Z).unwrap().z;
+    for strength in [1.0, -1.0] {
+        let mut clay = Clay::new(body.clone());
+        clay.add(&[from_front(&clay, &body, Brush::Inflate, 0.05, strength)]);
+        let swollen = wearing(&body, &clay);
+        let lifts: Vec<f32> = (-4..=4)
+            .map(|i| i as f32 * 0.005)
+            .map(|x| (front(&swollen, x) - front(&body, x)) * strength)
+            .collect();
+        let [low, high] =
+            [f32::min, f32::max].map(|pick| lifts.iter().copied().reduce(pick).unwrap());
+        assert!(low > 0.2 * 0.05, "{lifts:?}");
+        assert!(high < 1.25 * low, "{lifts:?}");
+    }
+}
+
+#[test]
+fn smooth_irons_a_crease_of_the_body() {
+    let body = elbow();
+    // How sharply the notch between the two bones turns.
+    let notch = |body: &Field| {
+        let top = |x: f32| body.raycast(Vec3::new(x, 3.0, 0.0), -Vec3::Y).unwrap().y;
+        top(0.02) + top(-0.02) - 2.0 * top(0.0)
+    };
+    let mut clay = Clay::new(body.clone());
+    let mut stroke = Scar::sculpting(Brush::Smooth, 0.08, 1.0);
+    for i in -8..=8 {
+        let from = Vec3::new(i as f32 * 0.012, 3.0, 0.0);
+        stroke.extend(clay.bind(body.raycast(from, -Vec3::Y).unwrap()));
+    }
+    for _ in 0..4 {
+        clay.add(std::slice::from_ref(&stroke));
+    }
+    let [before, after] = [notch(&body), notch(&wearing(&body, &clay))];
+    assert!(after < 0.6 * before, "{before} {after}");
+}
