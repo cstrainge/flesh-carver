@@ -54,27 +54,35 @@ impl Armature {
         let frames = self.frames(&pose);
         let from = frames[base.0].0;
         let [now, wanted] = [frames[joint.0].0, to].map(|at| at - from);
-        let factor = wanted.length() / now.length();
-        if !factor.is_finite() {
+        if now.length() < 1e-6 {
             return pose;
         }
         let way_in = std::iter::successors(Some(joint.0), |at| self.parent(*at));
         let bones: Vec<JointId> = way_in
             .take_while(|at| *at != base.0)
             .map(JointId)
-            // The way from the middle of the body to its skin is no bone.
-            .filter(|bone| !self.is_sprout(*bone))
+            // The way from the middle of the body to its skin is no bone, and horn stays as
+            // long as it is.
+            .filter(|bone| !self.is_sprout(*bone) && !self.is_solid(*bone))
             .collect();
-        // All of them alike, so the first to give out stops the others.
-        let factor = bones.iter().fold(factor, |factor, bone| {
-            let long = pose.stretched(*bone);
-            factor.clamp(STRETCH[0] / long, STRETCH[1] / long)
-        });
         let mut stretched = pose.clone();
-        for bone in bones {
-            let long = pose.stretched(bone) * factor;
-            stretched.stretch(bone, long);
+        // At once if all of them stretch, and otherwise the rest have to make up for it.
+        for _ in 0..20 {
+            let long = self.frames(&stretched)[joint.0].0.distance(from);
+            let factor = wanted.length() / long;
+            if !factor.is_finite() || (factor - 1.0).abs() < 1e-5 {
+                break;
+            }
+            // All of them alike, so the first to give out stops the others.
+            let factor = bones.iter().fold(factor, |factor, bone| {
+                let long = stretched.stretched(*bone);
+                factor.clamp(STRETCH[0] / long, STRETCH[1] / long)
+            });
+            for bone in &bones {
+                stretched.stretch(*bone, stretched.stretched(*bone) * factor);
+            }
         }
+        let now = self.frames(&stretched)[joint.0].0 - from;
         if let (Some(now), Some(wanted)) = (now.try_normalize(), wanted.try_normalize()) {
             let outer = self.outer_turn(&pose, &frames, base.0);
             let turn = outer.inverse() * Quat::from_rotation_arc(now, wanted) * outer;

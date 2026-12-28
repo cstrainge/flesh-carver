@@ -46,7 +46,12 @@ creature, and any part of it will do: you do not have to hit a joint.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
-  turn to follow. Pull a fingertip and only that finger does. *Play* shows the movement
+  turn to follow. Pull a fingertip and only that finger does. *Drag* sets what a pull does.
+  *Draws* lays a whole limb along the line you draw: press where the bend should start. Zigzag
+  across a leg and it winds around it, and a line that crosses itself coils. *Stretches*
+  makes a neck or spine longer in this pose only. *Cracks* bends one joint past its limits,
+  and *Heal* brings them back. *Pinned* keeps a joint where it is while you pull the rest:
+  pin the feet and pull the hips down, and the creature crouches. *Play* shows the movement
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
   to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
   and whips, like a tail or a tentacle.
@@ -67,6 +72,11 @@ creature, and any part of it will do: you do not have to hit a joint.
   comes along, unless you turn that off. Click a joint to set its thickness.
   The limb of a selected joint has a small dot halfway along each bone. Click or drag one
   for another joint there.
+- **Solid** turns flesh hard, with Select, Stretch or Grow. Click a joint and pull up
+  *Solid*, and the limb is solid from there to its tip. That brings more dials: how sharp
+  and full it is, how far it hooks and which way, how wide and hollow, how far the skin
+  climbs over it, its color and shine. A claw, horn, spike or blade is a mix of those, and so is
+  anything you come up with. At 0 it is flesh again.
 - **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
   broader; turn the view and pull its front and it gets deeper. Push to go the other way.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep
@@ -101,7 +111,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
   the end, into how many blocks they are cut, and which layer they are on. New ones lie on
-  top of what they cross. The arrows, ring and square slide, turn and size them all, here
+  top of what they cross. *Soft* goes from cords with grooves around them to mere form
+  under the skin. The arrows, ring and square slide, turn and size them all, here
   and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
   with Ctrl or Cmd held.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or

@@ -3,6 +3,7 @@
 use flesh_kernel::{Armature, Field, Plate, Side, Turning, Vec3, mirrored, mirrored_turn};
 use flesh_syntax::{Edit, Num};
 
+use super::across::mirrored_skin;
 use super::{
     Called, Document, Drag, Slide, corners, last_line, own_block, rounded, tuple, turns_text,
 };
@@ -125,10 +126,11 @@ impl Document {
             Some(_) => mirrored(p - Vec3::X * body.middle()) + Vec3::X * body.middle(),
             None => p,
         };
-        let front = match across {
-            Some(_) => mirrored_turn(slide.turn) * mirrored(front),
-            None => slide.turn * front,
+        let turned = |way: Vec3| match across {
+            Some(_) => mirrored_turn(slide.turn) * mirrored(way),
+            None => slide.turn * way,
         };
+        let front = turned(front);
         let own = drag.points.iter().filter(|h| h.spline == first.spline);
         let own: Vec<_> = own.collect();
         let points = own.iter().map(|h| place(copy.moved(h.position)) - seat.at);
@@ -159,6 +161,16 @@ impl Document {
             let scaled = scaled.map(|old| Num::from(rounded(old * copy.size)).to_string());
             lines.push(("softness", scaled.unwrap_or_else(|| text.to_string())));
         }
+        if let Some(line) = last_line(block, "skin") {
+            let skin = line.value()?;
+            lines.push(match across {
+                Some(_) => ("skin", mirrored_skin(skin)?),
+                None => ("skin", skin.text().to_string()),
+            });
+        }
+        if last_line(block, "hook").is_some() {
+            lines.push(("hook", tuple(turned(first.form.hook))));
+        }
         for same in [
             "aspect",
             "pinch",
@@ -168,6 +180,14 @@ impl Document {
             "tone",
             "fat",
             "loose",
+            "solid",
+            "sharp",
+            "full",
+            "width",
+            "hollow",
+            "cover",
+            "color",
+            "shine",
             "glide",
             "material",
         ] {

@@ -131,12 +131,12 @@ impl Line {
     fn add(&mut self, eye: Vec3, at: Vec3, ray: Vec3, radius: f32) {
         let far = eye.distance(at);
         for solid in &mut self.solids {
-            if solid.since.is_none() && gap(&[solid.shape], eye, ray, 4.0 * far) > PAST * radius {
+            if solid.since.is_none() && gap(&[&solid.shape], eye, ray, 4.0 * far) > PAST * radius {
                 solid.since = Some(self.spots.len());
             }
         }
         let solids = self.solids.iter().filter(|solid| solid.since.is_some());
-        let solids: Vec<_> = solids.map(|solid| solid.shape).collect();
+        let solids: Vec<_> = solids.map(|solid| &solid.shape).collect();
         let away = gap(&solids, eye, ray, 4.0 * far);
         if away <= 0.0 && !self.is_over {
             self.is_over = true;
@@ -248,10 +248,10 @@ fn solids(
         armature.find(bone).is_some_and(|joint| !is_on_limb(joint))
     });
     let solid = |shape: TaperedCapsule| Solid {
-        shape,
         since: (shape.distance(start).value > 0.0).then_some(0),
+        shape,
     };
-    parts.map(|part| solid(part.posed)).collect()
+    parts.map(|part| solid(part.posed.clone())).collect()
 }
 
 /// The place where a ball of this size only touches the shape, if it is too deep in it here.
@@ -267,7 +267,7 @@ fn pushed_out(shape: &TaperedCapsule, p: Vec3, radius: f32) -> Vec3 {
 }
 
 /// How close a ray comes to any of these shapes. Not over 0 if it hits one.
-fn gap(shapes: &[TaperedCapsule], from: Vec3, ray: Vec3, far: f32) -> f32 {
+fn gap(shapes: &[&TaperedCapsule], from: Vec3, ray: Vec3, far: f32) -> f32 {
     let mut nearest = f32::INFINITY;
     let mut t = 0.0;
     while t < far {
@@ -283,7 +283,7 @@ fn gap(shapes: &[TaperedCapsule], from: Vec3, ray: Vec3, far: f32) -> f32 {
 }
 
 /// Where a ball of this size on a ray first touches one of the shapes.
-fn touch(shapes: &[TaperedCapsule], from: Vec3, ray: Vec3, far: f32, radius: f32) -> Option<f32> {
+fn touch(shapes: &[&TaperedCapsule], from: Vec3, ray: Vec3, far: f32, radius: f32) -> Option<f32> {
     let mut t = 0.0;
     while t < far {
         let away = distance(shapes, from + ray * t) - radius;
@@ -305,7 +305,7 @@ fn at(joints: &[(JointId, Vec3)], joint: JointId) -> Vec3 {
     found.map_or(Vec3::ZERO, |(_, at)| *at)
 }
 
-fn distance(shapes: &[TaperedCapsule], p: Vec3) -> f32 {
+fn distance(shapes: &[&TaperedCapsule], p: Vec3) -> f32 {
     let away = shapes.iter().map(|shape| shape.distance(p).step());
     away.fold(f32::INFINITY, f32::min)
 }

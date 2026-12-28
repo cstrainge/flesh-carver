@@ -7,7 +7,7 @@ use rayon::prelude::*;
 use crate::{
     Bend, Density, Mesh, MeshError, Surface,
     bends::{bends, plate_shares},
-    bits::{ball, teeth},
+    bits::{ball, limb, teeth},
     mesh,
     pack::pack,
     unwrap::{Flat, unwrap},
@@ -167,6 +167,14 @@ impl Model {
         let mut notices = Vec::new();
         let stiff = armature.without_strings();
         let plates = field.plates().par_iter().enumerate().map(|(i, plate)| {
+            if plate.is_limb {
+                let versions = (0..=CUTS).map(|cut| {
+                    let distance = |p: Vec3| field.plate_distance(i, p);
+                    let shares = |p: Vec3| skeleton.on_solid(armature, &plate.name, p);
+                    limb(plate, CUTS - cut, distance, shares)
+                });
+                return (plate, Ok(versions.collect()));
+            }
             let home = armature.plates().iter().find(|p| p.name == plate.name);
             let joint = home.map_or(0, |plate| skeleton.mover(armature, &plate.home));
             let (places, joints) = (&skeleton.places, &skeleton.joints);
@@ -547,6 +555,42 @@ impl Skeleton {
             return 0;
         };
         place(&self.places, armature.parent_of(joint).unwrap_or(joint))
+    }
+
+    /// What moves a point of the solid piece that starts with the bone called `first`. The
+    /// joints in it share, as they can bend a little if it is not all solid.
+    fn on_solid(&self, armature: &Armature, first: &str, p: Vec3) -> Vec<(usize, f32)> {
+        let Some(first) = armature.find(first) else {
+            return vec![(0, 1.0)];
+        };
+        let at = |joint: JointId| armature.joint_at_rest(joint).position;
+        let mover = |bone: JointId| self.mover(armature, armature.name(bone));
+        let mut bones = armature.solid_piece(first);
+        // The first bone of one that sprouts turns together with the next.
+        if armature.is_sprout(first) && bones.len() > 1 {
+            bones.remove(0);
+        }
+        let place = |bone: &JointId| {
+            let start = armature.parent_of(*bone).map_or(Vec3::ZERO, at);
+            let along = at(*bone) - start;
+            let t = (p - start).dot(along) / along.length_squared().max(1e-12);
+            let t = t.clamp(0.0, 1.0);
+            (t, p.distance(start + along * t))
+        };
+        let places: Vec<(f32, f32)> = bones.iter().map(place).collect();
+        let nearest = (0..bones.len()).min_by(|a, b| places[*a].1.total_cmp(&places[*b].1));
+        let nearest = nearest.expect("a piece has a bone");
+        let (t, _) = places[nearest];
+        // Halfway between both at a joint, as in the kernel.
+        let (other, share) = match t < 0.5 {
+            true => (nearest.checked_sub(1), 0.5 - t),
+            false => (Some(nearest + 1), t - 0.5),
+        };
+        let own = mover(bones[nearest]);
+        match other.and_then(|other| bones.get(other)) {
+            Some(other) if share > 1e-3 => vec![(own, 1.0 - share), (mover(*other), share)],
+            _ => vec![(own, 1.0)],
+        }
     }
 
     fn shares(&self, field: &Field, p: Vec3) -> Vec<(usize, f32)> {

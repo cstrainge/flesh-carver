@@ -453,6 +453,7 @@ impl Studio {
             dial("Size", size, [0.001, size.max(THICKEST * long)]),
             dial("Flat", strap.flat, [0.0, 1.0]),
             dial("Tone", strap.tone, [0.0, 1.0]),
+            dial("Soft", strap.soft, [0.0, 1.0]),
         ]
         .into_iter()
         .chain(step_dials(strap))

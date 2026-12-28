@@ -81,7 +81,7 @@ impl Studio {
                 && (0..2).all(|i| at[i] >= a[i].min(b[i]) && at[i] <= a[i].max(b[i]))
         };
         let plates = self.flesh.plates().iter();
-        let plates = plates.filter(|plate| is_in(plate.origin));
+        let plates = plates.filter(|plate| !plate.is_limb && is_in(plate.origin));
         let plates = plates.map(|plate| Part::Plate(plate.name.clone()));
         let joints = self.handles.iter().enumerate();
         let joints = joints.filter(|(_, handle)| with_joints && is_in(handle.position));

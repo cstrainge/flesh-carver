@@ -32,6 +32,7 @@ mod plates;
 mod rows;
 mod sculpt;
 mod select;
+mod solids;
 mod straps;
 mod strings;
 
@@ -555,9 +556,16 @@ impl Studio {
     /// on that limb, or with `outward`, the next one toward its end.
     pub fn handle_under(&self, origin: Vec3, ray: Vec3, outward: bool) -> Option<usize> {
         let hit = self.flesh.raycast(origin, ray)?;
-        let weights = self.flesh.weights(hit, 0.0);
-        let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
-        let end = self.armature.find(&part.name)?;
+        let solid = self.flesh.plate_at(hit).filter(|plate| plate.is_limb);
+        let name = match solid {
+            Some(solid) => solid.name.clone(),
+            None => {
+                let weights = self.flesh.weights(hit, 0.0);
+                let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+                part.name.clone()
+            }
+        };
+        let end = self.armature.find(&name)?;
         // The nearest in the image, because that is where the artist sees the joints.
         let away = |handle: &Handle| (handle.position - origin).normalize().distance(ray);
         let nearest = |outward: bool| {
@@ -676,7 +684,7 @@ impl Studio {
         let Some(end) = self.armature.find(&part.name) else {
             return false;
         };
-        let bone = part.posed;
+        let bone = &part.posed;
         let t = bone.coords(hit).t.clamp(0.0, 1.0);
         let from = bone.start().lerp(bone.end(), t);
         let near_end =

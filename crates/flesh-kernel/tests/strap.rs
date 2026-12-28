@@ -167,3 +167,35 @@ fn a_strap_goes_when_what_it_holds_on_to_goes() {
     assert!(arm.straps().is_empty());
     arm.compile().unwrap();
 }
+
+#[test]
+fn a_soft_strap_has_no_groove_and_stays_on_its_side() {
+    let (mut arm, elbow) = strapped(true, 0.035);
+    let bare = {
+        let mut bare = arm.clone();
+        bare.remove_strap("muscle1");
+        bare
+    };
+    let mut lifts = [0.0; 2];
+    for (soft, lift) in [0.0, 1.0].into_iter().zip(&mut lifts) {
+        arm.strap_mut("muscle1").unwrap().soft = soft;
+        for angle in [0.0, 1.8] {
+            let (field, bare) = (bent(&arm, elbow, angle), bent(&bare, elbow, angle));
+            // Across the upper arm, right beside the muscle and behind it.
+            let height = |field: &Field, turn: f32| {
+                let out = Vec3::new(0.0, turn.cos(), turn.sin());
+                let from = Vec3::new(-0.08, 0.0, 0.0) + out;
+                field.raycast(from, -out).unwrap().distance(from - out)
+            };
+            assert!((height(&field, 3.1) - height(&bare, 3.1)).abs() < 1e-4);
+            if angle == 0.0 {
+                *lift = height(&field, 0.75) - height(&bare, 0.75);
+            }
+            // Its ends fade out in the skin, and never poke through a limb.
+            let (center, radius) = field.bounding_sphere();
+            let (_, usual) = bare.bounding_sphere();
+            assert!(radius < 1.3 * usual, "{center} {radius} {usual}");
+        }
+    }
+    assert!(lifts[1] > lifts[0] + 0.002, "{lifts:?}");
+}

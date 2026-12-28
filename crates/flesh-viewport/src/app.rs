@@ -10,7 +10,7 @@ use std::{
 
 use egui::CursorIcon;
 use flesh_creature::{Clay, SaveError};
-use flesh_kernel::{Follow, Meeting, Vec3};
+use flesh_kernel::{Follow, Form, Meeting, Vec3};
 use flesh_viewport::{
     Dial, Feature, Frame, Grip, HungString, Markers, MuscleKind, OrbitCamera, Part, Room, Strung,
     Studio, Tied, Tool, TurnGrip,
@@ -245,7 +245,7 @@ pub enum Tunes {
     Fan,
     Eye,
     Mouth,
-    /// The muscle that all of a bone wears.
+    /// How solid a limb is, and the muscle that all of a bone wears.
     Limb,
     /// How far a pull on the skin reaches.
     Shape,
@@ -697,6 +697,11 @@ impl App {
             thickness: selected
                 .filter(|_| self.sets_thickness())
                 .map(|h| self.studio.thickness(h)),
+            solid_color: selected
+                .filter(|_| self.sets_thickness())
+                .and_then(|handle| self.studio.solid(handle))
+                .filter(|(solid, _)| *solid > 0.0)
+                .map(|(_, form)| form.color.into()),
             tone: selected
                 .filter(|_| !self.sets_thickness())
                 .map(|h| self.studio.tone(h)),
@@ -732,10 +737,7 @@ impl App {
                 Tunes::Fan => self.studio.fan_dials(),
                 Tunes::Eye => self.studio.eye_dials(),
                 Tunes::Mouth => self.studio.mouth_dials(),
-                Tunes::Limb => selected
-                    .and_then(|joint| self.studio.limb_muscle_dial(joint))
-                    .into_iter()
-                    .collect(),
+                Tunes::Limb => selected.map_or(Vec::new(), |joint| self.studio.limb_dials(joint)),
                 Tunes::Shape => self.studio.shape_dials(),
                 Tunes::Nothing => Vec::new(),
             },
@@ -873,6 +875,16 @@ impl App {
             }
             Action::Feature(feature) => self.studio.set_feature(Some(feature)),
             Action::Pupil(pupil) => self.studio.set_pupil(pupil),
+            Action::SolidColor(color) => {
+                self.tuning = Some(Tuning::Dial);
+                if let Some(handle) = self.selected()
+                    && let Some((solid, form)) = self.studio.solid(handle)
+                {
+                    let color = Vec3::from(color);
+                    let form = Form { color, ..form };
+                    self.studio.set_solid(handle, solid, form);
+                }
+            }
             Action::Dial(index, value) => {
                 self.tuning = Some(Tuning::Dial);
                 match self.tunes() {
@@ -885,8 +897,11 @@ impl App {
                     Tunes::Eye => self.studio.set_eye_dial(index, value),
                     Tunes::Mouth => self.studio.set_mouth_dial(index, value),
                     Tunes::Limb => {
-                        if let Some(joint) = self.selected() {
-                            self.studio.set_limb_muscle(joint, value);
+                        self.stop_playing();
+                        if let Some(joint) = self.selected()
+                            && let Err(why) = self.studio.set_limb_dial(joint, index, value)
+                        {
+                            self.say(why);
                         }
                     }
                     Tunes::Shape => self.studio.set_shape_reach(value),
@@ -938,7 +953,10 @@ impl App {
                 }
                 Tunes::Eye => self.studio.eye_release(),
                 Tunes::Mouth => self.studio.jaw_release(),
-                Tunes::Limb => self.studio.release_muscle(),
+                Tunes::Limb => {
+                    self.studio.release_muscle();
+                    self.studio.drop_joint();
+                }
                 Tunes::Loose | Tunes::Shape | Tunes::Nothing => {}
             },
             None => return,
@@ -1281,7 +1299,7 @@ impl App {
             Tool::Select if self.studio.picked().is_some() => Tunes::Plate,
             Tool::Select if self.studio.has_picked_strap() => Tunes::Strap,
             Tool::Select if let Some(tuned) = self.tuned => tuned,
-            Tool::Select if self.selected.is_some() => Tunes::Limb,
+            _ if self.sets_thickness() && self.selected.is_some() => Tunes::Limb,
             Tool::Plate => Tunes::Plate,
             Tool::String => Tunes::String,
             Tool::Pose => Tunes::Loose,
@@ -1370,7 +1388,12 @@ impl App {
             | Tool::Plate
             | Tool::Fuse => None,
             // New limbs come out of the flesh itself, and muscles go on it.
-            Tool::Select | Tool::Grow | Tool::Muscle => self.marker_under_cursor(),
+            Tool::Grow | Tool::Muscle => self.marker_under_cursor(),
+            // What is solid has no flesh to pull at, so any place on it will do.
+            Tool::Select => self.marker_under_cursor().or_else(|| {
+                let ray = self.ray(self.cursor);
+                self.studio.solid_under(self.camera.eye(), ray)
+            }),
             Tool::Pose | Tool::Stretch | Tool::String | Tool::Cut => {
                 self.marker_under_cursor().or_else(|| {
                     let ray = self.ray(self.cursor);

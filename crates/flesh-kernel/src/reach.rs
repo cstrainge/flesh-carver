@@ -96,8 +96,9 @@ impl Armature {
                 pivots.extend(self.turn_pivot(pose, parent));
                 break;
             }
-            // A muscle never turns, and neither does what is locked. What sprouts from one does not make it a fork.
-            if self.is_belly(JointId(parent)) || self.is_locked(JointId(parent)) {
+            // A muscle never turns, and neither does what is locked or solid. What sprouts
+            // from one does not make it a fork.
+            if self.turn_pivot(pose, parent).is_none() {
                 // The limb still ends where it leaves the body.
                 let is_end = self.children(parent) > 1 || self.is_sprout(JointId(parent));
                 if is_end && !pivots.is_empty() {
@@ -120,10 +121,11 @@ impl Armature {
         pivots
     }
 
-    /// A joint that turns. `None` for a muscle and for what is locked.
+    /// A joint that turns. `None` for a muscle and for what is locked or solid.
     pub(crate) fn turn_pivot(&self, pose: &Pose, index: usize) -> Option<Pivot> {
         let joint = JointId(index);
-        if self.is_belly(joint) || self.is_locked(joint) {
+        let is_stiff = self.is_locked(joint) || self.give_in(index) == 0.0;
+        if self.is_belly(joint) || is_stiff {
             return None;
         }
         let hinge = self.strict_hinge(joint);

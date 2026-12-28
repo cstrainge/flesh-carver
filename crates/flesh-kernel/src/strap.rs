@@ -9,6 +9,12 @@ use crate::{Bow, CrossSection, Field, TaperedCapsule, capsule::square_front, pla
 const LIFT: f32 = 0.6;
 /// How deep the ends sit in the skin, in thicknesses.
 const ROOT: f32 = 0.6;
+/// How deep the ends of a soft one sit at most, relative to how thick the limb is.
+const DEEPEST: f32 = 0.7;
+/// How broadly a strap melts into what it lies on if it is hard, relative to how thick its
+/// ends are, and if it is soft, relative to how far it stands out.
+const HARD: f32 = 0.8;
+const SOFT: f32 = 2.0;
 /// How far the middle of the flesh is above the skin, relative to how thick it is.
 const RIDE: f32 = 0.1;
 /// The steepest that a strap swells, per unit along it.
@@ -98,6 +104,9 @@ pub struct Strap {
     pub flat: f32,
     /// How hard it bunches up, from 0 to 1.
     pub tone: f32,
+    /// How softly it goes over into what it lies on, from 0 to 1. A soft one shows as
+    /// form, and fades out toward its ends. A hard one has a groove around it.
+    pub soft: f32,
     /// Into how many blocks it is cut across, like the muscles of a belly.
     pub blocks: usize,
     /// It lies on top of those with a lower one. The lowest is 1, right on the bones.
@@ -174,6 +183,7 @@ impl Strap {
             }],
             flat: 0.0,
             tone: 0.5,
+            soft: 0.0,
             blocks: 1,
             layer: 1,
             group: None,
@@ -273,8 +283,11 @@ impl Strap {
             Some("thickness must be positive")
         } else if !is_ordered {
             Some("bulges must be positive and in order")
-        } else if !(0.0..=1.0).contains(&self.flat) || !(0.0..=1.0).contains(&self.tone) {
-            Some("flat and tone must be within 0 to 1")
+        } else if [self.flat, self.tone, self.soft]
+            .iter()
+            .any(|value| !(0.0..=1.0).contains(value))
+        {
+            Some("flat, tone and soft must be within 0 to 1")
         } else if !(1..=Self::BLOCKS).contains(&self.blocks) {
             Some("there can be 1 to 8 blocks")
         } else if !(1..=Self::LAYERS).contains(&self.layer) {
@@ -282,6 +295,13 @@ impl Strap {
         } else {
             None
         }
+    }
+
+    /// How broadly it melts into what it lies on.
+    pub(crate) fn softness(&self) -> f32 {
+        let thick = self.bulges.iter().map(|bulge| bulge.radius);
+        let high = thick.fold(self.thickness, f32::max) / self.section().aspect.sqrt();
+        HARD * self.thickness + (SOFT * high - HARD * self.thickness).max(0.0) * self.soft
     }
 
     /// Where one end is, and which way is out there.
@@ -292,9 +312,23 @@ impl Strap {
         let out = out.or_else(|| root.offset.try_normalize());
         let out = on.seat.turn * out.unwrap_or(Vec3::Z);
         let mut at = on.seat.outside(root.offset);
+        let hard = ROOT * self.thickness;
+        // A soft one ends so deep that the blend has nothing left to fill.
+        let high = self.thickness / self.section().aspect.sqrt();
+        let deep = hard
+            .max(high + self.softness())
+            .min(DEEPEST * across.length());
+        let depth = hard + (deep - hard).max(0.0) * self.soft;
         // The limb may have been made thicker or thinner since.
+        let mut above = gap(on.flesh, at);
         for _ in 0..6 {
-            at -= out * (gap(on.flesh, at) + ROOT * self.thickness);
+            let next = at - out * (above + depth);
+            let gap = gap(on.flesh, next);
+            if above + depth > 0.0 && gap > above {
+                // That would come out on the far side of a thin limb.
+                break;
+            }
+            (at, above) = (next, gap);
         }
         (at, out)
     }
@@ -378,7 +412,7 @@ impl Strap {
             (corner - at).dot(out)
         });
         let under = under.fold(0.0, f32::max);
-        let thickest = bed.flesh.iter().flat_map(|bone| bone.radii());
+        let thickest = bed.flesh.iter().map(|bone| bone.thickest());
         // The straps under it can lie on each other.
         let heap: f32 = bed.under.iter().flat_map(|strap| strap.radii()).sum();
         let thickest = thickest.fold(0.0, f32::max) + heap.min(chord.length());
@@ -613,8 +647,8 @@ fn root(flesh: &Field, p: Vec3) -> Option<(Root, f32)> {
         let thick = root.offset.length();
         return Some((root, thick));
     }
-    let bone = home.posed;
-    let along = clear_of_start(&bone, p);
+    let bone = &home.posed;
+    let along = clear_of_start(bone, p);
     let (seat, rest) = (Seat::on(&bone, along), Seat::on(&home.rest, along));
     let skin = flesh.settle_at_rest(rest.outside(seat.inside(p)));
     let root = Root {
