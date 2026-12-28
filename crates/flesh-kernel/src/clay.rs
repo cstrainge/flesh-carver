@@ -139,6 +139,15 @@ pub struct Heap {
     pub height: f32,
 }
 
+/// Rounds up, so that what depends on it does not change with every dab.
+pub fn quantized(height: f32) -> f32 {
+    if height > 0.0 {
+        ((4.0 * height.log2()).ceil() / 4.0).exp2()
+    } else {
+        height
+    }
+}
+
 /// How far clay stands out at most, see [`Coat::rises`].
 #[derive(Clone, Debug, Default)]
 pub struct Rises {
@@ -2416,9 +2425,10 @@ impl Clay {
         self.lookup(q, false).clamp(0.0, 1.0)
     }
 
-    /// How far from the surface under it the clay can still matter.
+    /// How far from the surface under it the clay can still matter. Rounded up, see
+    /// [`quantized`].
     pub fn reach(&self) -> f32 {
-        self.high + self.voxel
+        quantized(self.high + self.voxel)
     }
 
     /// The most that the clay stands out anywhere.
