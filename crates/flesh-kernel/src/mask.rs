@@ -30,6 +30,30 @@ impl Mask {
         }
     }
 
+    /// Shows those of the strokes that are for the mask of this name on the very body that some
+    /// clay is on. `old` is what it was before, which makes that quick.
+    pub fn over(
+        clay: &Clay,
+        old: Option<Self>,
+        name: &Arc<str>,
+        strokes: &[Vec<Scar>],
+    ) -> Option<Self> {
+        let body = clay.body()?;
+        let old = old.filter(|old| old.name == *name && old.skin.shares_mold(clay));
+        let mut mask = old.unwrap_or_else(|| Self {
+            name: name.clone(),
+            skin: Arc::new(clay.blank_mask(name.clone())),
+            plates: Vec::new(),
+        });
+        mask.follow(body, strokes);
+        Some(mask)
+    }
+
+    /// Whether it is what [`over`](Self::over) would make of these.
+    pub fn is_over(&self, clay: &Clay, strokes: &[Vec<Scar>]) -> bool {
+        self.skin.shares_mold(clay) && self.skin.holds(strokes)
+    }
+
     pub fn name(&self) -> &Arc<str> {
         &self.name
     }

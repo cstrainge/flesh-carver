@@ -441,4 +441,18 @@ impl OneSkin {
     pub(crate) fn to_rest(&self, p: Vec3) -> Option<Vec3> {
         self.back(p).map(|(q, _)| q)
     }
+
+    /// Where a place of the resting body is now, and how it is turned.
+    pub(crate) fn from_rest(&self, q: Vec3) -> (Vec3, Quat) {
+        let Some(hold) = self.holder(q) else {
+            return (q, Quat::IDENTITY);
+        };
+        let place = self.carry(hold, q);
+        let pull = self.pull(hold, q, place);
+        let side = pull.x_axis.normalize_or(Vec3::X);
+        let up = pull.y_axis.reject_from_normalized(side);
+        let up = up.normalize_or(side.any_orthonormal_vector());
+        let turn = Mat3::from_cols(side, up, side.cross(up));
+        (place, Quat::from_mat3(&turn))
+    }
 }
