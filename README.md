@@ -2,16 +2,17 @@
 
 # FleshCarver
 
-An expressive creature design suite, for a deer as much as a demon. It is parametric
-flesh CAD: the armature is the rig, the surface is a signed distance field, and no
-vertices exist until export.
+An expressive creature design suite, for your dreams as much as your nightmares.
+
+It is parametric flesh CAD: the armature is the rig, the surface is a signed distance
+field, and no vertices exist until export.
 
 ![A clawed arm of oxblood clay with its bone-white armature showing](docs/clawed-arm.png)
 
 ## Run it
 
 ```sh
-cargo run --release -p flesh-viewport
+cargo run --release -p flesh-carver
 ```
 
 On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
@@ -72,7 +73,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
   *Set limits* shows how far the joint goes, and is the same for every joint. *Forward and
   back*, *Side to side* and *Twist* each have a *Lock* and a slider, and a dot of the same
-  color to drag on the creature. The blue dot turns which way a joint bends. *Hinge* and
+  color to drag on the creature. A bend turns along with the twist, so a hand that is turned
+  over still bends toward its palm. Switch *The bend turns with it* off for an elbow. The blue dot turns which way a joint bends. *Hinge* and
   *Ball* are good places to start from. Click another joint to go on with that one, and press
   *Done* or Esc to go back to posing. The limits stay on, and their dots are out of the way.
   *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
@@ -132,7 +134,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Muscle** strings a muscle between any two places. With *Single*, drag from one to the
   other. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
-  into it. *Swell* makes the whole flesh of a limb thicker or thinner instead, and strings
+  into it. Drag the dot in its middle to steer it around things. *Swell* makes the whole flesh of a limb thicker or thinner instead, and strings
   a muscle if you drag from a joint.
   *Fan*, *Sheet* and *Row* lay several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
@@ -178,11 +180,13 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   swells it straight out, *Crease* cuts a sharp fold, *Smooth* irons out lumps and
   creases, in the body too, and *Move* pulls a whole lump along. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
-  around a plate under the skin, like a kneecap. *Edge* finds the rim next to the
+  around a plate under the skin, like a kneecap. *Bone* brings out the skeleton where you
+  rub: joints knob out of a hollow, shafts show as a ridge, and so does a plate under the
+  skin. Alt buries them again. *Edge* finds the rim next to the
   pointer and sharpens it into a blade; Alt cuts it flat. Hold Shift to smooth with any
   brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
-  clay too, all but folds. A stroke stays on the plate or the skin where it began.
+  clay too, all but folds and bones. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
   Nothing you sculpt is final: pick *Old strokes* on the right and click any stroke, however
   old, to drag it elsewhere, give it another brush, size or strength, or delete it. What you
@@ -307,8 +311,8 @@ The shape goes in a `.flesh` file. The scars, the sculpting, the masks and the p
 same name next to it, so keep the two together. Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.
 
-The demo arm is hardcoded in `crates/flesh-viewport/src/demo.rs`. Nothing you do to it
-is saved.
+The sample arm that the app starts with is a creature like any other. It comes from
+`samples/arm.flesh`, and saving makes a copy of your own.
 
 ### Sliders of its own
 
@@ -331,7 +335,7 @@ take a copy, so that saving does not change the original:
 
 ```sh
 cp crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh stalker.flesh
-cargo run --release -p flesh-viewport -- stalker.flesh
+cargo run --release -p flesh-carver -- stalker.flesh
 ```
 
 Only splines and bones are drawn so far, so the stalker is a spine. The top
@@ -343,14 +347,14 @@ off yet.
 To render an image without a window:
 
 ```sh
-cargo run --release -p flesh-viewport -- --shot arm.png --yaw 200
+cargo run --release -p flesh-carver -- --shot arm.png --yaw 200
 ```
 
 To time how fast it draws, poses and sculpts on your computer, for a creature of your own or
-for the demo arm:
+for the sample arm:
 
 ```sh
-cargo run --release -p flesh-viewport -- creature.flesh --bench
+cargo run --release -p flesh-carver -- creature.flesh --bench
 ```
 
 Two of its rows hang hair on the creature, to see what that costs. There is no tool for hair
@@ -366,12 +370,9 @@ On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
 **Export** writes the creature at rest as an `.fbx`: quads that loop around every limb, the
 skeleton with its weights, and two lighter versions for when it is far away. All versions
-share their loops. The lighter ones are hidden when you open the file in Blender. An `.obj`
-has the quads alone. Without the window:
-
-```sh
-cargo run --release -p flesh-viewport -- creature.flesh --export creature.fbx
-```
+share their loops. Faces, hands and other fine shape get smaller quads than the rest, up to a
+hundred thousand or so on a whole person, which takes a few minutes. The lighter ones are hidden when you open the file in Blender. An `.obj`
+has the quads alone. [Without the window](#use-it-in-a-build), it is `flesh-carver export`.
 
 Plates that came through the skin, eyeballs and teeth are pieces of their own. The thin
 skin of a fin or wing runs in straight rows from bone to bone. A head with a
@@ -401,9 +402,34 @@ In Unreal, turn on Flip Green Channel for the normals. How it works is in
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
 
+### Use it in a build
+
+A build process can make everything a game needs straight from the `.flesh` files. These
+commands open no window, need no graphics card and ask nothing:
+
+```sh
+cargo build --release -p flesh-carver   # makes target/release/flesh-carver
+
+flesh-carver export creatures --out-dir build                # a whole folder
+flesh-carver export imp.flesh --set bulky=0.5 --out brute.fbx  # with a slider moved
+flesh-carver set imp.flesh bulky=1 --turn arm.1=0,0,40 --out brute.flesh
+flesh-carver info imp.flesh                                  # its sliders and joints
+flesh-carver check creatures                                 # can all of it be read?
+```
+
+- `export` never changes a creature. `--texture-size 512` is quicker for a trial build,
+  `--layers` splits bones and flesh, and `--format obj --lod 2` gives the lightest quads.
+- `set` saves the result as another creature. It only replaces a file with `--force`, and only
+  changes the creature itself with `--in-place`. An export is always at rest, whatever the pose.
+- They end with 0 if all went well, 1 if a creature failed and 2 if the command makes no sense.
+  A bad creature does not stop the others. With `--strict`, `export` and `set` also fail when
+  something in the file would be left out.
+- On the same computer, the same creature and options give the same files, byte for byte.
+- `info --json` is for other programs. `flesh-carver export --help` lists every option.
+
 ### Bones and flesh apart
 
-**Export**, then **Bones and flesh apart** (`--layers` without the window), writes two files on
+**Export**, then **Bones and flesh apart** (`export --layers` without the window), writes two files on
 the same skeleton, for flesh that an engine draws in its own way, like mist or slime:
 
 - `creature_bones.fbx` has everything hard: solid limbs, plates, rods, eyeballs and teeth. They
@@ -436,9 +462,12 @@ Unreal yet.
   into an armature, and saves changes made by hand back to the file. It also reads and
   writes scars and poses; `src/carving.rs` describes the `.carve` format.
 - `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
-- `flesh-viewport`: the wgpu window, its tools and its sphere-tracing shader. New tools
-  start in `src/tools.rs`. `src/shaders/map.wgsl` explains the map that keeps rays from
-  looking at every part.
+- `flesh-viewport`: what the app does, without its window: the tools, the commands and their
+  shortcuts, and the sphere-tracing shader. New tools start in `src/tools.rs`, and
+  `src/commands.rs` lists all that the search finds. `src/shaders/map.wgsl` explains the map
+  that keeps rays from looking at every part.
+- `flesh-cli`: the commands for scripts and build processes.
+- `flesh-carver`: the program itself, with its window and its panels.
 
 ## License
 

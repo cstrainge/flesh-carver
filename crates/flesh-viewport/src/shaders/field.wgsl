@@ -106,6 +106,10 @@ struct Plate {
     // to the next.
     ridge: f32,
     rings: f32,
+    // How much of the second color there is at the tip, and how blotchy the colors are.
+    fade: f32,
+    tip_color: vec3f,
+    mottle: f32,
 }
 
 // A piece of the thin skin between two bones.
@@ -419,6 +423,49 @@ fn in_plate(index: u32, p: vec3f) -> vec3f {
         dot(offset, plates[index].along),
         dot(offset, plates[index].front),
     );
+}
+
+// A random number from 0 to 1 that always is the same for the same cube.
+fn speck(cell: vec3i) -> f32 {
+    let c = bitcast<vec3u>(cell) * vec3u(0x8da6b343u, 0xd8163841u, 0xcb1ab31fu);
+    var n = c.x ^ c.y ^ c.z;
+    n = (n ^ (n >> 15u)) * 0x2c1b3c6du;
+    n = (n ^ (n >> 12u)) * 0x297a2d39u;
+    return f32((n ^ (n >> 15u)) & 0xffffu) / 65535.0;
+}
+
+// Smooth random numbers from 0 to 1, one for each unit cube and mixed in between.
+fn blotch(p: vec3f) -> f32 {
+    let cell = vec3i(floor(p));
+    let f = p - floor(p);
+    let t = f * f * (3.0 - 2.0 * f);
+    let low = mix(
+        mix(speck(cell), speck(cell + vec3i(1, 0, 0)), t.x),
+        mix(speck(cell + vec3i(0, 1, 0)), speck(cell + vec3i(1, 1, 0)), t.x), t.y);
+    let high = mix(
+        mix(speck(cell + vec3i(0, 0, 1)), speck(cell + vec3i(1, 0, 1)), t.x),
+        mix(speck(cell + vec3i(0, 1, 1)), speck(cell + vec3i(1, 1, 1)), t.x), t.y);
+    return mix(low, high, t.z);
+}
+
+// The color of a place on a plate or solid limb. Keep it the same as `light_at` in the
+// kernel's plate.rs, which colors the export.
+fn plate_light(index: u32, p: vec3f) -> vec3f {
+    let q = in_plate(index, p);
+    var plain = plates[index].color;
+    if plates[index].fade > 0.0 {
+        let first = corners[plates[index].first].xyz;
+        let way = corners[plates[index].first + plates[index].count - 1u].xyz - first;
+        let along = clamp(dot(q - first, way) / max(dot(way, way), 1e-12), 0.0, 1.0);
+        let most = plates[index].fade * along * along * (3.0 - 2.0 * along);
+        plain = mix(plain, plates[index].tip_color, most);
+    }
+    if plates[index].mottle > 0.0 {
+        let near = q / max(plates[index].thickness, 1e-6);
+        let spots = 0.65 * blotch(1.7 * near) + 0.35 * blotch(5.3 * near);
+        plain *= 1.0 + plates[index].mottle * 1.6 * (spots - 0.5);
+    }
+    return plain;
 }
 
 // How a tube that goes `away` from its middle and is `radius` thick there is squashed.

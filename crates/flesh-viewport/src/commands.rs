@@ -6,13 +6,13 @@
 //! [`all`]. Two commands must not have the same keys, which a test checks.
 
 use flesh_creature::Clay;
-use flesh_viewport::{Face, Kind, Tool};
 
 use crate::{
+    Face, Kind, Tool,
+    desk::{Action, Desk, Saved, command},
     hand::{Key, Modifiers},
     settings::{self, Press, Setting},
     shelf,
-    ui::{Action, Desk, Saved, command},
 };
 
 pub struct Command {
@@ -215,8 +215,12 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             Action::Browse,
         )
         .words("load browse"),
-        Command::new("Play with the demo arm", "It cannot be saved", Action::Demo)
-            .words("sample example open"),
+        Command::new(
+            "Try the sample arm",
+            "Something to bend and sculpt on",
+            Action::Demo,
+        )
+        .words("demo example open play"),
         Command {
             run: Vec::new(),
             shows: Some(Sight::About),
@@ -293,7 +297,7 @@ fn pick(tool: Tool) -> Command {
     let card = tool.card();
     let label = format!("Tool: {}", card.label);
     Command::new(label, card.hint, Action::Pick(tool))
-        .words(words)
+        .words(format!("{words} {}", tool.tab().label().to_lowercase()))
         .keys([plain(tool.key())])
 }
 
@@ -662,17 +666,9 @@ fn fit(command: &Command, word: &str) -> Option<i32> {
 mod tests {
     use super::*;
     use crate::{
-        app::{self, App},
-        shelf::Creature,
+        Tab,
+        app::{App, tests::table},
     };
-
-    fn table() -> App {
-        let creature = Creature::start(Clay::Torso).unwrap();
-        let camera = app::first_view(&creature.studio, true);
-        let mut app = app::start(creature, camera, true);
-        app.act(Action::GoBack);
-        app
-    }
 
     fn best(app: &App, text: &str) -> String {
         let list = all(&app.desk());
@@ -724,6 +720,21 @@ mod tests {
         app.act(Action::Pick(Tool::Sculpt));
         app.act(Action::PickStrokes(true));
         assert_eq!(best(&app, "clay"), "Sculpt: Clay");
+    }
+
+    #[test]
+    fn the_name_of_a_tab_finds_all_of_its_tools() {
+        let app = table();
+        let list = all(&app.desk());
+        for tab in Tab::ALL {
+            let found = find(&list, tab.label(), &[]);
+            assert!(tab.tools().next().is_some(), "{tab:?} is empty");
+            for tool in tab.tools() {
+                let action = Action::Pick(tool);
+                let has_it = found.iter().any(|it| it.run == [action.clone()]);
+                assert!(has_it, "{tool:?} in {tab:?}");
+            }
+        }
     }
 
     #[test]

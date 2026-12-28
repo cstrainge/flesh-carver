@@ -1,5 +1,7 @@
 use flesh_kernel::{Field, PosedEye, PosedHead, PosedPlate, Vec3, WebPanel};
 
+use crate::quick::Quick;
+
 /// What is turned into a mesh.
 #[derive(Clone, Copy)]
 pub struct Surface<'a> {
@@ -11,6 +13,8 @@ pub struct Surface<'a> {
     middle: Option<f32>,
     /// The same creature without eyes and mouths, if it has any.
     smooth: Option<&'a Field>,
+    /// What was measured before, if it does not have to be exact.
+    quick: Option<&'a Quick>,
 }
 
 #[derive(Clone, Copy)]
@@ -24,6 +28,9 @@ enum Of<'a> {
 const FLESHY: f32 = 0.55;
 /// How many steps, of a quarter of how thick thin skin is, to look for its other side.
 const FACING: usize = 12;
+/// How far apart places are where distances are measured, relative to the creature, if that
+/// has to be quick.
+const QUICK: f32 = 1.2e-3;
 /// How far the two sides of a mirrored creature may differ, relative to its size.
 const LOPSIDED: f32 = 1.5e-3;
 
@@ -45,6 +52,7 @@ impl<'a> Surface<'a> {
             swell: 0.0,
             middle: None,
             smooth: None,
+            quick: None,
         };
         if surface.is_mirrored(middle) {
             surface.middle = Some(middle);
@@ -80,7 +88,11 @@ impl<'a> Surface<'a> {
     /// The skin of another creature with the same sides.
     pub(crate) fn on(self, field: &'a Field) -> Self {
         let of = Of::Skin(field);
-        Self { of, ..self }
+        Self {
+            of,
+            quick: None,
+            ..self
+        }
     }
 
     /// The skin without eyes and mouths.
@@ -89,6 +101,7 @@ impl<'a> Surface<'a> {
             Some(field) => Self {
                 of: Of::Skin(field),
                 smooth: None,
+                quick: None,
                 ..self
             },
             None => self,
@@ -170,6 +183,17 @@ impl<'a> Surface<'a> {
         self.middle
     }
 
+    /// Somewhere to keep distances for [`quickly`](Self::quickly).
+    pub(crate) fn notes(self) -> Quick {
+        Quick::new(QUICK * self.bounds().1)
+    }
+
+    /// The same, but roughly. Every place is only measured once.
+    pub(crate) fn quickly(self, quick: &'a Quick) -> Self {
+        let quick = Some(quick);
+        Self { quick, ..self }
+    }
+
     /// The same with bones thinner than this made thicker, so that a coarse look cannot
     /// miss them.
     pub(crate) fn thickened(self, least: f32) -> Self {
@@ -205,9 +229,13 @@ impl<'a> Surface<'a> {
     }
 
     fn own_distance(self, p: Vec3) -> f32 {
-        match self.of {
+        let measure = |p| match self.of {
             Of::Skin(field) => field.whole_skin(p),
             Of::Plate(field, index) => field.plate_distance(index, p),
+        };
+        match self.quick {
+            Some(quick) => quick.distance(p, measure),
+            None => measure(p),
         }
     }
 
@@ -282,6 +310,7 @@ impl<'a> Surface<'a> {
 
     pub(crate) fn gradient(self, p: Vec3) -> Vec3 {
         const H: f32 = 4e-4;
+        let h = self.quick.map_or(H, |quick| 0.5 * quick.cell);
         // Four corners of a cube say as much as six points along the axes.
         let corners = [
             Vec3::new(1.0, -1.0, -1.0),
@@ -291,14 +320,46 @@ impl<'a> Surface<'a> {
         ];
         let slope: Vec3 = corners
             .iter()
-            .map(|corner| *corner * self.distance(p + *corner * H))
+            .map(|corner| *corner * self.distance(p + *corner * h))
             .sum();
-        slope / (4.0 * H)
+        slope / (4.0 * h)
     }
 
     /// Moves a point that is near the surface onto it.
     pub fn settle(self, p: Vec3) -> Vec3 {
         self.settle_within(p, 1e-5)
+    }
+
+    /// Moves a point of a coarse mesh onto the surface. `out` is which way that mesh faces
+    /// there. Where limbs overlap a lot, a point deep inside finds no way out by itself, or
+    /// comes out on the wrong side. Goes no further than `far`.
+    pub(crate) fn surfaced(self, p: Vec3, out: Vec3, far: f32) -> Vec3 {
+        const STEPS: usize = 24;
+        const HALVINGS: usize = 12;
+        let close = 1e-4 * self.bounds().1;
+        let on = self.settle(p);
+        let way = on - p;
+        let is_near = way.dot(out) >= 0.5 * way.length() && way.length() < far;
+        if self.distance(p) >= 0.0 || (is_near && self.distance(on).abs() < close) {
+            return on;
+        }
+        let step = far / STEPS as f32;
+        let Some(mut to) = (1..=STEPS)
+            .map(|i| i as f32 * step)
+            .find(|t| self.distance(p + out * *t) >= 0.0)
+        else {
+            return on;
+        };
+        let mut from = to - step;
+        for _ in 0..HALVINGS {
+            let half = 0.5 * (from + to);
+            if self.distance(p + out * half) >= 0.0 {
+                to = half;
+            } else {
+                from = half;
+            }
+        }
+        p + out * to
     }
 
     /// The same as [`settle`](Self::settle), but on the side of `thin` skin that faces `out`.

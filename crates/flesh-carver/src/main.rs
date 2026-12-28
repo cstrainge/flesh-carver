@@ -1,33 +1,28 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
-use flesh_viewport::{Frame, Gpu, Ground, Lock, Tool, bench, snapshot};
-
-use shelf::Creature;
+use flesh_viewport::{
+    Frame, Gpu, Ground, Lock, Tool, app, bench, export,
+    shelf::{self, Creature},
+    snapshot,
+};
 
 mod about;
-mod app;
 mod ball;
-mod commands;
-mod export;
-mod hand;
 mod icon;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
 mod masks;
+mod naming;
+mod paint;
 mod palette;
-mod prefs;
-mod pulls;
-mod recovery;
 mod screen;
-mod settings;
-mod shelf;
 mod side;
-mod sliders;
 mod ui;
 mod window;
 const USAGE: &str = "\
-Usage: flesh-viewport [CREATURE.flesh] [options]
+Usage: flesh-carver [CREATURE.flesh] [options]
+       flesh-carver COMMAND ...
 
 Opens a window with everything in it: start a creature, open one, and pick a tool
 from the bar on the left. Naming a file skips the first question. One that does not
@@ -44,7 +39,7 @@ exist yet starts out as a bare torso.
   --yaw DEGREES    Camera angle around the creature
   --pitch DEGREES  Camera angle above it
   --zoom FACTOR    2 is twice as close
-  --bend DEGREES   Close the demo arm's elbow, or open it if negative
+  --bend DEGREES   Close the sample arm's elbow, or open it if negative
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
   --mask NAME      Show one of its masks. Only for an image
   --trial-hair N   Hang this many strands of hair on it. Only for an image
@@ -161,10 +156,13 @@ impl Options {
 }
 
 fn main() -> ExitCode {
+    if let Some(ended) = flesh_cli::run(std::env::args().skip(1)) {
+        return ended;
+    }
     let options = match Options::parse(std::env::args().skip(1)) {
         Ok(Some(options)) => options,
         Ok(None) => {
-            println!("{USAGE}");
+            println!("{USAGE}\n\n{}", flesh_cli::USAGE);
             return ExitCode::SUCCESS;
         }
         Err(problem) => {
@@ -175,7 +173,7 @@ fn main() -> ExitCode {
     match load(&options).and_then(|creature| run(creature, options)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("flesh-viewport: {error}");
+            eprintln!("flesh-carver: {error}");
             ExitCode::FAILURE
         }
     }
@@ -216,12 +214,15 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
                 creature.studio.strokes(),
                 creature.studio.masks(),
                 path,
-                options.in_layers,
+                &export::Settings {
+                    in_layers: options.in_layers,
+                    ..Default::default()
+                },
             )?
         );
         return Ok(());
     }
-    let mut camera = app::first_view(&creature.studio, creature.is_new);
+    let mut camera = app::first_view(&creature.studio, creature.is_new && !creature.is_sample);
     camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
     camera.pitch = options.view.pitch.unwrap_or(camera.pitch);
     camera.zoom(options.view.zoom);

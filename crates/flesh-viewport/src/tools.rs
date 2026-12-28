@@ -40,6 +40,43 @@ pub enum Tool {
     Fuse,
 }
 
+/// The kinds of tools, each a tab on the bar.
+///
+/// Opening one only changes what is listed, never the tool in hand or what is selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Select,
+    Grow,
+    Shape,
+    Sculpt,
+    Move,
+}
+
+impl Tab {
+    /// In the order of the bar.
+    pub const ALL: [Self; 5] = [
+        Self::Select,
+        Self::Grow,
+        Self::Shape,
+        Self::Sculpt,
+        Self::Move,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Select => "Select",
+            Self::Grow => "Grow",
+            Self::Shape => "Shape",
+            Self::Sculpt => "Sculpt",
+            Self::Move => "Move",
+        }
+    }
+
+    pub fn tools(self) -> impl Iterator<Item = Tool> {
+        Tool::ALL.into_iter().filter(move |tool| tool.tab() == self)
+    }
+}
+
 /// How a tool looks on the bar.
 pub struct Card {
     pub label: &'static str,
@@ -83,6 +120,17 @@ impl Tool {
         Self::Cut,
         Self::Fuse,
     ];
+
+    /// The tab that has it.
+    pub fn tab(self) -> Tab {
+        match self {
+            Self::Select | Self::Cut | Self::Fuse => Tab::Select,
+            Self::Grow | Self::Fan | Self::Muscle | Self::Plate => Tab::Grow,
+            Self::Stretch | Self::Shape | Self::Fat => Tab::Shape,
+            Self::Sculpt | Self::Scar | Self::Mask | Self::Skin => Tab::Sculpt,
+            Self::Pose | Self::String => Tab::Move,
+        }
+    }
 
     /// The key that picks it.
     pub fn key(self) -> char {

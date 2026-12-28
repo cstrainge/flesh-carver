@@ -278,7 +278,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     var solid = vec3f(0.0);
     var shine = 0.0;
     if layers.plate != NO_PLATE {
-        solid = plates[layers.plate].color;
+        solid = plate_light(layers.plate, p);
         shine = plates[layers.plate].shine;
     } else if bare > 0.0 {
         solid = ivory_at(p);
