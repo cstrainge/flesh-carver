@@ -1,18 +1,11 @@
-use std::{
-    collections::HashMap,
-    f32::consts::TAU,
-    hash::{DefaultHasher, Hash, Hasher},
-    sync::{Arc, LazyLock, Mutex, Weak},
-};
+use std::{f32::consts::TAU, sync::Arc};
 
 use glam::{Vec2, Vec3};
 
-use crate::head::{cell, weights};
-
-/// The contours that there are, by a hash of their numbers. See [`Contour::new`].
-static SHARED: LazyLock<Mutex<HashMap<u64, Weak<Contour>>>> = LazyLock::new(Default::default);
-/// With this many, those that nobody uses anymore are forgotten.
-const MOST_SHARED: usize = 1000;
+use crate::{
+    head::{cell, weights},
+    memo::{Digest, Key},
+};
 
 /// The shape of a limb's flesh, all the way around it and all the way along.
 ///
@@ -27,6 +20,8 @@ pub struct Contour {
     /// The mean of each row. The tip of a limb has no angle around it, and is that far out.
     means: Vec<f32>,
     most: f32,
+    /// Stands for all of the above.
+    stamp: Key,
 }
 
 impl Contour {
@@ -38,9 +33,6 @@ impl Contour {
 
     /// Returns `None` if the rows are uneven, if there are too few or too many numbers, or
     /// if any of them is not above zero.
-    ///
-    /// The same numbers give the same contour again while anybody still has it, so that what
-    /// is known about it does not have to be found out again.
     pub fn new(out: Vec<f32>, spokes: usize) -> Option<Arc<Self>> {
         let within = |n: usize, [least, most]: [usize; 2]| (least..=most).contains(&n);
         if !within(spokes, Self::SPOKES)
@@ -54,33 +46,26 @@ impl Contour {
         let out: Vec<f32> = out.iter().map(|n| n.clamp(least, furthest)).collect();
         let rows = out.chunks(spokes);
         let means = rows.map(|row| row.iter().sum::<f32>() / spokes as f32);
-        let contour = Self {
+        let mut digest = Digest::new();
+        digest.put(spokes);
+        for n in &out {
+            digest.number(*n);
+        }
+        Some(Arc::new(Self {
+            stamp: digest.key(),
             spokes,
             means: means.collect(),
             most: out.iter().copied().fold(0.0, f32::max),
             out,
-        };
-        let mut hasher = DefaultHasher::new();
-        spokes.hash(&mut hasher);
-        for out in &contour.out {
-            out.to_bits().hash(&mut hasher);
-        }
-        let key = hasher.finish();
-        let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-        let known = shared.get(&key).and_then(Weak::upgrade);
-        if let Some(known) = known.filter(|known| **known == contour) {
-            return Some(known);
-        }
-        if shared.len() >= MOST_SHARED {
-            shared.retain(|_, contour| contour.strong_count() > 0);
-        }
-        let contour = Arc::new(contour);
-        shared.insert(key, Arc::downgrade(&contour));
-        Some(contour)
+        }))
     }
 
     pub fn spokes(&self) -> usize {
         self.spokes
+    }
+
+    pub(crate) fn stamp(&self) -> Key {
+        self.stamp
     }
 
     /// Row by row.
