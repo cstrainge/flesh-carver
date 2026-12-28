@@ -35,11 +35,12 @@ impl Default for Settings {
 }
 
 /// Writes a creature for Blender, a game engine or a cloth tool. The ending of the file
-/// picks the format. An `.fbx` gets a folder with textures next to it. Returns what to tell
+/// picks the format. `original` is what it is a [variant](crate::Studio::original) of. An `.fbx` gets a folder with textures next to it. Returns what to tell
 /// the artist.
 pub fn export(
     name: &str,
     armature: &Armature,
+    original: Option<&Armature>,
     flesh: &Field,
     scars: &[Vec<Scar>],
     masks: &[MaskLabel],
@@ -56,7 +57,7 @@ pub fn export(
         .collect();
     if !settings.in_layers {
         return write(
-            &Model::new(name, armature, flesh)?,
+            &Model::variant(name, armature, original, flesh)?,
             scars,
             &masks,
             path,
@@ -65,7 +66,7 @@ pub fn export(
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ending = path.extension().unwrap_or_default().to_string_lossy();
-    let layers = Model::layers(name, armature, flesh)?;
+    let layers = Model::layers(name, armature, original, flesh)?;
     if layers.len() < 2 {
         return Err("it has nothing hard in it that could be a layer of its own".into());
     }

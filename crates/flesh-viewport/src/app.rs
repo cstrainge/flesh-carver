@@ -1797,6 +1797,7 @@ impl App {
         }
         self.say("Turning flesh into quads...");
         let (name, armature) = (self.name().to_owned(), self.studio.armature().clone());
+        let original = self.studio.original();
         self.studio.finish_clay();
         let flesh = self.studio.resting_flesh();
         let scars = self.studio.strokes().to_vec();
@@ -1806,7 +1807,16 @@ impl App {
                 in_layers,
                 ..Settings::default()
             };
-            let told = export(&name, &armature, &flesh, &scars, &masks, &path, &settings);
+            let told = export(
+                &name,
+                &armature,
+                original.as_ref(),
+                &flesh,
+                &scars,
+                &masks,
+                &path,
+                &settings,
+            );
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
             Picked::Exported(told)
         })));
