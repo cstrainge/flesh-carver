@@ -12,7 +12,7 @@ field, and no vertices exist until export.
 ## Run it
 
 ```sh
-cargo run --release -p flesh-carver
+cargo run --release
 ```
 
 On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
@@ -59,8 +59,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   are on. Its dials then set how far apart the halves are and turn the cut.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
-- **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
-  turn to follow. Pull a fingertip and only that finger does. *Drag* sets what a pull does.
+- **Pose** moves a limb without stretching it. Drag the flesh, and that part swings from the
+  joint where it starts: the palm bends the wrist, and the arm stays. Drag the ring of a
+  joint, and the limb follows: pull the wrist, and the elbow and shoulder turn. *Drag* sets what a pull does.
   *Draws* lays a whole limb along the line you draw: press where the bend should start. Zigzag
   across a leg and it winds around it, and a line that crosses itself coils. *Stretches*
   makes a neck or spine longer in this pose only. *Cracks* bends one joint past its limits,
@@ -70,7 +71,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
   and whips, like a tail or a tentacle.
   The orange dot bends the limb forward and back, the teal one bends it to the side, and the
-  purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
+  purple one twists it about itself. Point at one and it says so, with a faint hint of where
+  the limb would go. A lock takes the place of a dot that cannot go anywhere.
   To give a joint a limit, turn it as far as it should go and press *Stop bending here*, or
   the same for leaning and twisting. Then turn it the other way and do that again. At a limit
   a lock shows up beside the dot, and the button lets the joint go further instead.
@@ -166,6 +168,11 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
   big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
   waterbed. It hangs, ripples and slides over the bones while you pose or play.
+- **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
+  *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
+  a limb first to dress only that one. The back, the sides and the belly can each look
+  different, and the dials take it from fish scales to armor or tree bark. Spots and their
+  colors come with it, and *Speckle* breaks them up into fine specks.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up
@@ -309,7 +316,7 @@ Everything has a button. These are quicker:
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `K`, `A` | Pick Hand and head, Cut, Fuse, Sculpt, Mask or Hair |
+| `H`, `X`, `F`, `S`, `D`, `K`, `A` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask or Hair |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
@@ -378,7 +385,7 @@ take a copy, so that saving does not change the original:
 
 ```sh
 cp crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh stalker.flesh
-cargo run --release -p flesh-carver -- stalker.flesh
+cargo run --release -- stalker.flesh
 ```
 
 Only splines and bones are drawn so far, so the stalker is a spine. The top
@@ -390,7 +397,7 @@ off yet.
 To render an image without a window:
 
 ```sh
-cargo run --release -p flesh-carver -- --shot arm.png --yaw 200
+cargo run --release -- --shot arm.png --yaw 200
 ```
 
 The light in an image stays in front of the creature. With `--follow-light` it goes along with
@@ -400,7 +407,7 @@ To time how fast it draws, poses and sculpts on your computer, for a creature of
 for the sample arm:
 
 ```sh
-cargo run --release -p flesh-carver -- creature.flesh --bench
+cargo run --release -- creature.flesh --bench
 ```
 
 Its last column is how far the image is behind your hand. `--knees 45` instead of a creature
@@ -450,9 +457,10 @@ color and the normals by itself. For the skin these are:
 
 | File | What it shows |
 | --- | --- |
-| `skin_color` | flesh, redder over muscle and in folds, and paler over buried bone, with its scars |
+| `skin_color` | flesh, redder over muscle and in folds, and paler over buried bone, or what the Skin tool put on it, with its scars |
 | `skin_normal` | everything finer than the quads, scars included; green points up (OpenGL) |
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it. Shade is only in here and not in the color |
+| `skin_height` | how far scales and the like stand out, to push the surface out with |
 | `skin_id` | a color for each limb |
 | `skin_subsurface` | how much light glows through, white the most. In Unreal it goes into Opacity of a material with the shading model Subsurface Profile, with sRGB off |
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
@@ -580,7 +588,8 @@ From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out
   that keeps rays from looking at every part.
 - `flesh-cli`: the commands for scripts and build processes.
 - `flesh-carver`: the program itself, with its window and its panels.
-- `flesh-desk`: the next window, made with GPUI. It has no panels yet. On Linux it needs
+- `flesh-desk`: the next window, made with GPUI, which gets the new layout. Start it with
+  `cargo run --release -p flesh-desk`. On Linux it needs
   `libxkbcommon-x11-dev` to build.
   Do not run it on a Mac for now: it made the graphics card of one restart.
 
