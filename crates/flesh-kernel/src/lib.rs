@@ -46,6 +46,7 @@ mod lay;
 mod mask;
 mod memo;
 mod mouth;
+pub mod noise;
 mod pattern;
 mod pins;
 mod plate;
