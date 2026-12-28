@@ -1933,31 +1933,27 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_swings_from_its_wrist_wherever_it_is_held() {
-        let mut studio = Studio::new(crate::clawed_arm());
-        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
-        (camera.yaw, camera.pitch) = (0.35, 0.25);
+    fn what_is_held_swings_from_where_it_starts() {
+        let (mut studio, mut camera, folder) = beast("swings");
+        (camera.yaw, camera.pitch) = (0.6, 0.3);
         let [_, _, facing] = camera.axes();
-        let [wrist, knuckle] = ["wrist", "middle.knuckle"].map(|name| place(&studio, name));
-        let elbow = place(&studio, "elbow");
         let eye = camera.eye();
-        let palm = wrist.lerp(knuckle, 0.6);
         let ray = |at: Vec3| (at - eye).normalize();
-        let held = studio.handle_to_swing(eye, ray(palm)).unwrap();
-        let down = facing.cross(wrist - knuckle).normalize() * 0.02;
-        let way = if down.y < 0.0 { down } else { -down };
-        studio.grab(held, &camera, ray(palm), Tool::Pose);
-        studio.pull(eye, ray(palm + way), Follow::Limb);
+        let before = ["arm_left.1", "arm_left.2", "arm_left.3"].map(|name| place(&studio, name));
+        let hand = before[1].lerp(before[2], 0.6);
+        let way = facing.cross(before[2] - before[1]).normalize() * 0.05;
+        assert!(studio.grab_to_swing(&camera, ray(hand)));
+        studio.pull(eye, ray(hand + way), Follow::Limb);
         studio.drop_joint();
-        // The arm stays, the hand turns, and the palm is still under the pointer.
-        let now = |name: &str| place(&studio, name);
-        assert!(now("wrist").distance(wrist) < 1e-4 && now("elbow").distance(elbow) < 1e-4);
-        let moved = now("wrist").lerp(now("middle.knuckle"), 0.6);
-        let off = (moved - palm - way).reject_from(facing).length();
-        assert!(off < 0.5 * way.length(), "{off} {moved} {palm}");
-        // Right on the wrist, it is the wrist.
-        let held = studio.handle_to_swing(eye, ray(now("wrist"))).unwrap();
-        assert_eq!(studio.handle_name(held), "wrist");
+        // The arm before it stays, and the flesh is still under the pointer.
+        let after = ["arm_left.1", "arm_left.2", "arm_left.3"].map(|name| place(&studio, name));
+        assert!(after[0].distance(before[0]) < 1e-4 && after[1].distance(before[1]) < 1e-4);
+        let off = after[1].lerp(after[2], 0.6) - hand - way;
+        let off = off.reject_from(facing).length();
+        assert!(off < 0.4 * way.length(), "{off}");
+        // Right on a joint, the whole limb comes along.
+        assert!(!studio.grab_to_swing(&camera, ray(after[1])));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

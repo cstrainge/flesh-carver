@@ -59,8 +59,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   are on. Its dials then set how far apart the halves are and turn the cut.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
-- **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
-  turn to follow. Pull a fingertip and only that finger does. *Drag* sets what a pull does.
+- **Pose** moves a limb without stretching it. Drag the flesh, and that part swings from the
+  joint where it starts: the palm bends the wrist, and the arm stays. Drag the ring of a
+  joint, and the limb follows: pull the wrist, and the elbow and shoulder turn. *Drag* sets what a pull does.
   *Draws* lays a whole limb along the line you draw: press where the bend should start. Zigzag
   across a leg and it winds around it, and a line that crosses itself coils. *Stretches*
   makes a neck or spine longer in this pose only. *Cracks* bends one joint past its limits,

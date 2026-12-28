@@ -193,6 +193,8 @@ pub(crate) struct Grab {
     offset: Vec3,
     /// How much further the joint goes than the pointer.
     lever: f32,
+    /// Whether only the joint before it turns in a pose.
+    swings: bool,
     /// Where it last went.
     to: Vec3,
     follow: Follow,
@@ -848,6 +850,14 @@ impl Studio {
     /// The handle to pull at so that what is under a ray swings from where it starts: a hand
     /// from its wrist, a forearm from its elbow. Right on a joint, it is that joint.
     pub fn handle_to_swing(&self, origin: Vec3, ray: Vec3) -> Option<usize> {
+        Some(self.swung_under(origin, ray)?.0)
+    }
+
+    /// That handle, and whether the hand is away from any joint. Only while a drag pulls.
+    fn swung_under(&self, origin: Vec3, ray: Vec3) -> Option<(usize, bool)> {
+        if self.pulling != Pull::Reach {
+            return None;
+        }
         let (hit, end) = self.held_bone(origin, ray)?;
         let away = |handle: &Handle| handle.position.distance(hit);
         let is_on = |handle: &Handle| {
@@ -857,8 +867,10 @@ impl Studio {
         let handles = || self.handles.iter().enumerate();
         let on = handles().filter(|(_, handle)| is_on(handle));
         let on = on.min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+        let swings = on.is_none();
         let (found, handle) = on.or_else(|| handles().find(|(_, handle)| handle.joint == end))?;
-        self.armature.can_reach(handle.joint).then_some(found)
+        let can_reach = self.armature.can_reach(handle.joint);
+        can_reach.then_some((found, swings))
     }
 
     /// Whether `joint` is `from` or somewhere beyond it.
@@ -916,21 +928,45 @@ impl Studio {
         let mut grab = self.hold(joint, tool, position, facing);
         let under = grab.under(camera.eye(), ray).unwrap_or(position);
         grab.offset = position - under;
-        if tool == Tool::Pose && grab.pull == Pull::Reach {
-            grab.lever = self.lever(joint, position, under, facing);
-        }
         if tool == Tool::Grow {
             grab.bud = Some(self.bud_at(joint));
         }
         self.grab = Some(grab);
     }
 
-    /// How much further a joint goes than the place where the hand is, if both swing around
-    /// the same joint. So the flesh stays under the pointer.
-    fn lever(&self, joint: JointId, at: Vec3, hand: Vec3, facing: Vec3) -> f32 {
-        let Some(pivot) = self.armature.swings_from(&self.pose, joint) else {
-            return 1.0;
+    /// Takes hold of the flesh under `ray` to pose it. What is there swings from where it
+    /// starts, and the rest of the limb stays. Returns false where there is nothing to swing:
+    /// beside the creature, right on a joint, or with ends that are tied or pinned.
+    pub fn grab_to_swing(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
+        let Some((handle, true)) = self.swung_under(camera.eye(), ray) else {
+            return false;
         };
+        let Handle { joint, position } = self.handles[handle];
+        let Some(pivot) = self.armature.swings_from(&self.pose, joint) else {
+            return false;
+        };
+        let twin = self.other(self.armature.name(pivot));
+        let twin = twin.and_then(|twin| self.armature.find(&twin));
+        let mut pins = self.pose.pins().iter();
+        let is_pinned = pins.any(|pin| {
+            self.leads_to(pivot, *pin) || twin.is_some_and(|twin| self.leads_to(twin, *pin))
+        });
+        if is_pinned || !self.armature.bonds().is_empty() {
+            return false;
+        }
+        self.grab(handle, camera, ray, Tool::Pose);
+        let [_, _, facing] = camera.axes();
+        if let Some(mut grab) = self.grab.take() {
+            grab.swings = true;
+            grab.lever = self.lever(pivot, position, position - grab.offset, facing);
+            self.grab = Some(grab);
+        }
+        true
+    }
+
+    /// How much further a joint goes than the place where the hand is, if both swing around
+    /// `pivot`. So the flesh stays under the pointer.
+    fn lever(&self, pivot: JointId, at: Vec3, hand: Vec3, facing: Vec3) -> f32 {
         let Some(pivot) = self.handles.iter().find(|handle| handle.joint == pivot) else {
             return 1.0;
         };
@@ -954,6 +990,7 @@ impl Studio {
             facing,
             offset: Vec3::ZERO,
             lever: 1.0,
+            swings: false,
             to: from,
             follow: Follow::Limb,
             pull: self.pulling,

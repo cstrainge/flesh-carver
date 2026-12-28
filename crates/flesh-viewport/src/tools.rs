@@ -186,7 +186,7 @@ impl Tool {
             },
             Self::Pose => Card {
                 label: "Pose",
-                hint: "Drag any part of a limb to pose it. Its shape at rest stays as it is.",
+                hint: "Drag a part to swing it, or a ring to bring the whole limb.",
                 icon: Icon {
                     lines: &[
                         &[[4.0, 21.0], [8.0, 10.0], [19.0, 14.0]],

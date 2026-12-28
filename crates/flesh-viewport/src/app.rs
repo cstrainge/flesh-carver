@@ -2985,7 +2985,12 @@ impl App {
                     if self.tool == Tool::Pose && self.studio.is_stuck(handle) {
                         self.say("Everything from here to the middle of the body is locked.");
                     }
-                    self.studio.grab(handle, &self.camera, ray, self.tool);
+                    let swings = self.tool == Tool::Pose
+                        && self.marker_under_cursor().is_none()
+                        && self.studio.grab_to_swing(&self.camera, ray);
+                    if !swings {
+                        self.studio.grab(handle, &self.camera, ray, self.tool);
+                    }
                 } else if self.tool == Tool::Pose && self.studio.face_press(&self.camera, ray) {
                     self.select(None);
                     self.grabbed_at = self.cursor;
