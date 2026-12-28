@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="160" alt="A ball of red clay with a cleaver sunk in the top">
+
 # FleshCarver
 
 An expressive creature design suite, for a deer as much as a demon. It is parametric
@@ -11,6 +13,8 @@ vertices exist until export.
 ```sh
 cargo run --release -p flesh-viewport
 ```
+
+On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
 
 Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
@@ -295,9 +299,24 @@ back to how the creature was when you opened it. To get rid of an older scar, us
 The demo arm is hardcoded in `crates/flesh-viewport/src/demo.rs`. Nothing you do to it
 is saved.
 
-A creature's file can define sliders. They show up on the right, under *Try it out*. Moving them changes
-what you see and not the file. To try the example, take a copy, so that saving
-does not change the original:
+### Sliders of its own
+
+Every creature can have its own panel of sliders on the right, such as *Bulky* or *Long
+claws*, that reshape it in ways that make sense for that creature.
+
+To make one, press *+ New slider*, reshape the creature with any tool, type a name and press
+*Done*. The way it looks then is the slider all the way up. Its other end does the opposite.
+*Cancel* puts everything back. A title groups several sliders together. The *...* next to a
+slider gives it another shape or name, or deletes it. *Reset* puts them all to 0, and *Surprise me*
+puts them somewhere at random.
+
+Sliders can be mixed, and you can go on reshaping the creature wherever they stand. They are saved in its
+file, and moving one changes a single line there. With Mirror on, a slider works on both
+sides. A slider cannot add or remove parts or joints. What you sculpt, scar or paint while
+you make one stays on the creature, wherever the slider is.
+
+Numbers that a file defines for its formulas show up in the same place. To try the example,
+take a copy, so that saving does not change the original:
 
 ```sh
 cp crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh stalker.flesh

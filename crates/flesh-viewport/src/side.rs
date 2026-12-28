@@ -18,7 +18,7 @@ fn is_folded(context: &Context) -> bool {
     context.data(|data| data.get_temp(Id::unique(FOLDED)).unwrap_or(false))
 }
 
-fn fold(context: &Context, folds: bool) {
+pub fn fold(context: &Context, folds: bool) {
     context.data_mut(|data| data.insert_temp(Id::unique(FOLDED), folds));
     context.request_repaint();
 }
@@ -111,7 +111,7 @@ fn draw(ui: &mut Ui, setting: &Setting, desk: &Desk<'_>, actions: &mut Vec<Actio
             ui.label(RichText::new(text).color(DIM));
         }
         Setting::Slide(slide) => {
-            if let Some(value) = turn(ui, slide) {
+            if let Some(value) = turn(ui, slide, actions) {
                 actions.push((slide.act)(value));
             }
         }
@@ -179,7 +179,7 @@ fn with_more(response: egui::Response, more: &str) -> egui::Response {
 }
 
 /// A slider under its name, as wide as the panel. Returns the value if it moved.
-fn turn(ui: &mut Ui, slide: &Slide) -> Option<f32> {
+fn turn(ui: &mut Ui, slide: &Slide, actions: &mut Vec<Action>) -> Option<f32> {
     let mut value = slide.value;
     let shown = ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -188,10 +188,23 @@ fn turn(ui: &mut Ui, slide: &Slide) -> Option<f32> {
             let beside = match slide.ends {
                 Some([low, high]) => format!("{low} to {high}"),
                 None if slide.counts => format!("{:.0}", slide.value),
-                None => return,
+                None => String::new(),
             };
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(beside).color(DIM));
+                if !beside.is_empty() {
+                    ui.label(RichText::new(beside).color(DIM));
+                }
+                if !slide.menu.is_empty() {
+                    ui.menu_button("...", |ui| {
+                        for press in &slide.menu {
+                            let button = ui.button(&press.label);
+                            if with_more(button, &press.more).clicked() {
+                                actions.push(press.act.clone());
+                                ui.close();
+                            }
+                        }
+                    });
+                }
             });
         });
         ui.spacing_mut().slider_width = ui.available_width();

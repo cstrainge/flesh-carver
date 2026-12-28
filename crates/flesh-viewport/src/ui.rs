@@ -12,11 +12,12 @@ use egui::{
 use flesh_creature::{Clay, MaskLabel};
 use flesh_kernel::Pupil;
 use flesh_viewport::{
-    Axis, Brushes, Dial, Face, Feature, Grip, Icon, Kind, MaskBrush, MuscleKind, OrbitCamera, Pull,
-    Room, Tool, TurnGrip,
+    Axis, Brushes, Dial, Face, Feature, Grip, Icon, Kind, MaskBrush, MuscleKind, OrbitCamera,
+    OwnSlider, Pull, Room, Tool, TurnGrip,
 };
 
 use crate::{
+    about,
     app::Tunes,
     ball::{self, Spin, Spindle},
     hand::CursorIcon,
@@ -190,7 +191,15 @@ pub struct Desk<'a> {
     /// What the dials are for.
     pub tunes: Tunes,
     pub dials: Vec<Dial>,
-    pub sliders: Vec<Dial>,
+    pub sliders: Vec<OwnSlider>,
+    /// Whether the creature has a file to keep sliders in.
+    pub can_make_sliders: bool,
+    /// The slider that the creature is reshaped for, or `Some(None)` for a new one.
+    pub shaping: Option<Option<OwnSlider>>,
+    /// The slider that gets another name.
+    pub naming: Option<&'a str>,
+    /// Tells the form for that apart from earlier ones, which are done.
+    pub form: usize,
     pub notices: &'a [String],
     pub message: Option<&'a str>,
     pub strings: Vec<Line>,
@@ -366,6 +375,20 @@ pub enum Action {
     SolidColor([f32; 3]),
     WholeLimb,
     Slider(String, f32),
+    ResetSliders,
+    ShuffleSliders,
+    /// From now on, all that is reshaped goes into a new slider.
+    NewSlider,
+    /// The same to change one.
+    EditSlider(String),
+    /// Its name, and the title that it goes under.
+    FinishSlider(String, String),
+    CancelSlider,
+    DeleteSlider(String),
+    /// Asks for another name for a slider, takes that, or leaves it.
+    NameSlider(String),
+    LabelSlider(String, String),
+    KeepName,
 }
 
 pub fn set_look(context: &Context) {
@@ -443,6 +466,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     if desk.asks_to_save {
         question(&context, desk, actions);
     }
+    about::show(&context);
 }
 
 /// The pointer in egui's words.
@@ -1074,8 +1098,14 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
         .backdrop_color(Color32::from_black_alpha(110));
     let shown = modal.show(context, |ui| {
         ui.set_width(380.0);
-        ui.label(RichText::new("FleshCarver").size(28.0).strong());
-        ui.label(RichText::new("What are we making?").color(DIM));
+        ui.horizontal(|ui| {
+            about::picture(ui, 64.0);
+            ui.vertical(|ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new("FleshCarver").size(28.0).strong());
+                ui.label(RichText::new("What are we making?").color(DIM));
+            });
+        });
         ui.add_space(6.0);
         let wide = |ui: &mut Ui, text: RichText, fill: Color32| {
             let button = Button::new(text).fill(fill);
@@ -1112,16 +1142,21 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
         if let Some(message) = desk.message {
             ui.label(RichText::new(message).color(ALARM));
         }
-        if desk.can_go_back {
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                if ui.button("Never mind").clicked() {
-                    actions.push(Action::GoBack);
-                }
-            });
-        }
+        ui.horizontal(|ui| {
+            if ui.button("About").clicked() {
+                about::open(context);
+            }
+            if desk.can_go_back {
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    if ui.button("Never mind").clicked() {
+                        actions.push(Action::GoBack);
+                    }
+                });
+            }
+        });
     });
     let outside = shown.backdrop_response.clicked();
-    if desk.can_go_back && outside {
+    if desk.can_go_back && outside && !about::is_open(context) {
         actions.push(Action::GoBack);
     }
 }

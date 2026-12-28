@@ -1,11 +1,16 @@
-use crate::value::{Sliders, evaluate};
+use crate::value::{Sliders, Value, evaluate};
 use crate::{Notice, Source};
+use flesh_syntax::Node;
 use flesh_syntax::ast::{self, AssignOp, Assignment};
 
 /// A creature with its bases and traits merged in, but nothing worked out yet.
 #[derive(Debug, Default)]
 pub struct Creature<'a> {
     sliders: Vec<Slider<'a>>,
+    pub(crate) reshapers: Vec<Reshaper<'a>>,
+    /// The body of the creature that is open for editing. The numbers that it sets itself
+    /// are as its sliders have made them already.
+    pub(crate) settled: Option<Node<'a>>,
     pub(crate) parts: Vec<Part<'a>>,
     pub(crate) reactions: Vec<(Source<'a>, Assignment<'a>)>,
     pub(crate) notices: Vec<Notice>,
@@ -31,8 +36,28 @@ impl<'a> Slider<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SliderSetting {
     pub name: String,
+    /// What the artist calls it.
+    pub label: String,
+    /// The title that it goes under, if it has one.
+    pub group: Option<String>,
     pub value: f64,
     pub range: [f64; 2],
+    /// Whether it reshapes parts, and does nothing at 0.
+    pub reshapes: bool,
+}
+
+/// A slider in `sliders`, which reshapes parts as far as it is moved.
+#[derive(Debug)]
+pub(crate) struct Reshaper<'a> {
+    pub name: &'a str,
+    pub label: Option<&'a str>,
+    pub group: Option<&'a str>,
+    pub value: Option<Source<'a>>,
+    pub range: Option<Source<'a>>,
+    /// Where the artist has put it, if they have moved it.
+    pub set: Option<f64>,
+    /// What it does when it is at 1.
+    pub lines: Vec<(Source<'a>, Assignment<'a>)>,
 }
 
 /// A primitive, and what each layer did to its properties.
@@ -58,6 +83,10 @@ impl<'a> Creature<'a> {
 
     /// Moves a slider. It stops at its bounds. Returns whether it exists.
     pub fn set_slider(&mut self, name: &str, value: f64) -> bool {
+        if let Some(slider) = self.reshapers.iter_mut().find(|s| s.name == name) {
+            slider.set = Some(value);
+            return true;
+        }
         let slider = self.sliders.iter_mut().find(|s| s.name == name);
         let found = slider.is_some();
         if let Some(slider) = slider {
@@ -92,6 +121,9 @@ impl<'a> Creature<'a> {
         for primitive in layer.primitives() {
             self.set_primitive(source.with(primitive.node()), primitive);
         }
+        for slider in layer.sliders() {
+            self.set_reshaper(source, slider);
+        }
         self.reactions
             .extend(layer.reactions().map(|r| (source.with(r.node()), r)));
         for scatter in layer.scatters() {
@@ -99,6 +131,58 @@ impl<'a> Creature<'a> {
             let message = format!("`{name}` is a scatter, which cannot be drawn yet");
             self.notices
                 .push(source.with(scatter.node()).notice(message));
+        }
+    }
+
+    /// Adds a slider, or changes one that is there.
+    fn set_reshaper(&mut self, source: Source<'a>, layer: ast::Slider<'a>) {
+        let Some(name) = layer.name() else {
+            return;
+        };
+        let at = self.reshapers.iter().position(|r| r.name == name);
+        let at = at.unwrap_or_else(|| {
+            self.reshapers.push(Reshaper {
+                name,
+                label: None,
+                group: None,
+                value: None,
+                range: None,
+                set: None,
+                lines: Vec::new(),
+            });
+            self.reshapers.len() - 1
+        });
+        let slider = &mut self.reshapers[at];
+        for line in layer.lines() {
+            let (Some(target), Some(op), Some(value)) = (line.target(), line.op(), line.value())
+            else {
+                continue;
+            };
+            let value = source.with(value);
+            let text = match value.node.expr() {
+                Some(ast::Expr::Str(text)) => Some(text),
+                _ => None,
+            };
+            let mut fail = |message: &str| self.notices.push(value.notice(message));
+            match (target.expr(), op) {
+                (Some(ast::Expr::Name("value")), AssignOp::Set) => slider.value = Some(value),
+                (Some(ast::Expr::Name("range")), AssignOp::Set) => slider.range = Some(value),
+                (Some(ast::Expr::Name(what @ ("label" | "group"))), AssignOp::Set) => match text {
+                    Some(text) if what == "label" => slider.label = Some(text),
+                    Some(text) => slider.group = Some(text),
+                    None => fail("this needs a text in quotes"),
+                },
+                (Some(ast::Expr::Field { .. }), op) if op != AssignOp::Set => {
+                    let target = target.text();
+                    // A creature can say what the slider of its base does instead.
+                    slider.lines.retain(|(from, old)| {
+                        from.node.is_within(layer.node())
+                            || old.target().is_none_or(|old| old.text() != target)
+                    });
+                    slider.lines.push((source.with(line.node()), line));
+                }
+                _ => fail("a slider can only do things like `arm.radius *= 1.2`"),
+            }
         }
     }
 
@@ -178,6 +262,47 @@ impl<'a> Creature<'a> {
         settings.map(|(name, value, _)| (name, value)).collect()
     }
 
+    /// Those of the sliders that reshape parts.
+    fn reshaper_settings(&self) -> impl Iterator<Item = SliderSetting> {
+        let positions = self.reshaper_values(&mut Vec::new());
+        let settings = self.reshapers.iter().zip(positions);
+        settings.map(|(slider, (value, range))| SliderSetting {
+            name: slider.name.to_owned(),
+            label: slider
+                .label
+                .map_or_else(|| spoken(slider.name), str::to_owned),
+            group: slider.group.map(str::to_owned),
+            reshapes: true,
+            value,
+            range,
+        })
+    }
+
+    /// Where each slider that reshapes parts stands, and its limits.
+    pub(crate) fn reshaper_values(&self, notices: &mut Vec<Notice>) -> Vec<(f64, [f64; 2])> {
+        let sliders = self.slider_values(&mut Vec::new());
+        let mut positions = Vec::new();
+        for slider in &self.reshapers {
+            let mut work_out = |source: Option<Source<'a>>| {
+                let result = evaluate(source?, &sliders);
+                result.map_err(|notice| notices.push(notice)).ok()
+            };
+            let value = work_out(slider.value).and_then(|value| value.number());
+            let value = slider.set.or(value);
+            let range = match work_out(slider.range) {
+                Some(Value::List(ends)) => match &ends[..] {
+                    [low, high] => low.number().zip(high.number()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let (a, b) = range.unwrap_or((-1.0, 1.0));
+            let [low, high] = [a.min(b), a.max(b)];
+            positions.push((value.unwrap_or(0.0).clamp(low, high), [low, high]));
+        }
+        positions
+    }
+
     /// Every slider's value and limits. One without limits goes from nothing to
     /// twice its value.
     pub fn slider_settings(&self) -> Vec<SliderSetting> {
@@ -185,6 +310,9 @@ impl<'a> Creature<'a> {
         settings
             .map(|(name, value, limits)| SliderSetting {
                 name: name.to_owned(),
+                label: spoken(name),
+                group: None,
+                reshapes: false,
                 value,
                 range: limits.unwrap_or(if value == 0.0 {
                     [0.0, 1.0]
@@ -192,6 +320,7 @@ impl<'a> Creature<'a> {
                     [value.min(0.0) * 2.0, value.max(0.0) * 2.0]
                 }),
             })
+            .chain(self.reshaper_settings())
             .collect()
     }
 
@@ -222,6 +351,14 @@ impl<'a> Creature<'a> {
         }
         settings
     }
+}
+
+/// `spine_hunch` is "Spine hunch".
+fn spoken(name: &str) -> String {
+    let mut letters = name.trim_matches('_').chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    let rest = letters.map(|c| if c == '_' { ' ' } else { c });
+    first.chain(rest).collect()
 }
 
 /// One line of a primitive's block.
