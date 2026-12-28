@@ -4345,7 +4345,9 @@ impl App {
             pitch: self.home.pitch,
             ..fit
         });
-        let to = if fit.distance > self.home.distance {
+        // What shows alone is worth a closer look.
+        let is_alone = self.studio.isolated().is_some();
+        let to = if is_alone || fit.distance > self.home.distance {
             fit
         } else {
             self.home

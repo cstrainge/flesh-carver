@@ -264,7 +264,8 @@ impl Studio {
     pub fn locks(&self) -> Vec<Vec3> {
         let locked = self.handles.iter();
         let locked = locked.filter(|handle| {
-            self.armature.is_locked(handle.joint) && self.armature.turns(handle.joint)
+            let is_locked = self.armature.is_locked(handle.joint);
+            is_locked && self.armature.turns(handle.joint) && self.shows_joint(handle.joint)
         });
         locked.map(|handle| handle.position).collect()
     }

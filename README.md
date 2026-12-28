@@ -50,6 +50,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   makes it thicker.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
+  A click on bare flesh with `Shift` picks a whole limb. *Hide the rest*, or `I`, shows only
+  what is picked, close up, so that nothing is in the way. *Show everything* or `I` brings it
+  all back.
   With two plates picked, *Join* makes them one.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
   overlapping armor, ribs, spines, teeth. Go back to make the row shorter. Its dials then
@@ -323,6 +326,7 @@ Everything has a button. These are quicker:
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
 | `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
+| `I` | Show only the picked limbs, or everything again |
 | Click beside the creature | Let go of everything that is selected |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
