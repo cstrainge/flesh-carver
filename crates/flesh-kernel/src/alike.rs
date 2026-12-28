@@ -187,7 +187,8 @@ struct Spot {
     frames: [[Vec3; 3]; 2],
 }
 
-fn thickness(bone: &TaperedCapsule, t: f32) -> f32 {
+/// How thick a bone is, some way along it.
+pub(crate) fn thickness(bone: &TaperedCapsule, t: f32) -> f32 {
     let [a, b] = bone.radii();
     (a + (b - a) * t.clamp(0.0, 1.0)).max(1e-6)
 }

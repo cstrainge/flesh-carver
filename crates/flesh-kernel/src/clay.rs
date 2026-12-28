@@ -83,6 +83,8 @@ const STEADY: usize = 5;
 const OVERLAP: f32 = 16.0 / 15.0 / SPACING;
 /// How much bones may change before the clay on them is made anew.
 const STRETCH: f32 = 0.2;
+/// The same for how thick they are, if there are details that grow with them.
+const SWELLING: f32 = 0.1;
 /// Bones this many joints away can still pull on the skin of a bone.
 const HOPS: usize = 2;
 
@@ -653,10 +655,19 @@ impl Clay {
             return there.is_some_and(|there| plate.has_shape_of(there));
         }
         let bones = rest.parts().iter().filter(|part| !part.is_muscle);
-        let near = |a: f32, b: f32| (a - b).abs() <= STRETCH * a.max(b);
+        let near = |a: f32, b: f32, most: f32| (a - b).abs() <= most * a.max(b);
+        let grows = |deed: &Deed| match deed {
+            Deed::Stroke(stroke) => stroke.iter().any(|scar| scar.girth().is_some()),
+            Deed::Crease(_) => false,
+        };
+        let grows = self.strokes.iter().any(|(deed, _)| grows(deed));
+        let thick = if grows { SWELLING } else { STRETCH };
         let fits = |part: &Part, bone: &Bone| {
             let [a, b] = [&part.rest, &bone.rest].map(|bone| (bone.length(), bone.radii()));
-            part.name == bone.name && near(a.0, b.0) && near(a.1[0], b.1[0]) && near(a.1[1], b.1[1])
+            part.name == bone.name
+                && near(a.0, b.0, STRETCH)
+                && near(a.1[0], b.1[0], thick)
+                && near(a.1[1], b.1[1], thick)
         };
         let bones: Vec<_> = bones.collect();
         let is_near = |(i, bone): (usize, &Bone)| {
@@ -888,7 +899,8 @@ impl Clay {
 
     fn repeat(&mut self, stroke: &[Scar]) {
         for scar in stroke {
-            self.sculpt(scar, 0..scar.points().len());
+            let scar = self.fitted(scar);
+            self.sculpt(&scar, 0..scar.points().len());
         }
     }
 

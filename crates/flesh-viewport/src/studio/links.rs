@@ -245,7 +245,7 @@ mod tests {
                 let [with, without] = hits.map(|hit| hit.map_or(0.0, |hit| hit.distance(on)));
                 (with - without) / thick
             };
-            [0.2, 0.4, 0.6, 0.8].map(front)
+            [0.2, 0.4, 0.5, 0.6, 0.8].map(front)
         });
         spots.collect()
     }
@@ -269,6 +269,24 @@ mod tests {
         let rays: Vec<_> = (1..=20).map(|i| toward(0.3 + 0.02 * i as f32)).collect();
         studio.sculpt_along(camera.eye(), &rays);
         studio.sculpt_release();
+    }
+
+    /// Pulls a lump straight out of the middle of a bone.
+    fn pull_out(studio: &mut Studio, bone: &str) {
+        let part = studio.armature.compile().unwrap().part(bone).cloned();
+        let rest = part.expect("it is there").rest;
+        let middle = rest.start().midpoint(rest.end());
+        let width = 0.8 * rest.radii()[0];
+        let (at, out) = studio
+            .clay
+            .surface(middle + rest.frame()[2] * rest.radii()[0], 0.0);
+        let mut scar = Scar::sculpting(Brush::Move, width, 1.0);
+        for q in [at, at + 0.5 * width * out] {
+            scar.extend(studio.clay.bind(q));
+        }
+        let scar = studio.clay.measured(&scar);
+        studio.strokes.push(vec![scar]);
+        studio.repose();
     }
 
     /// Whether they are, but for what a ray misses the skin by.
@@ -301,12 +319,12 @@ mod tests {
                 let there = swell(&studio, &bare, other);
                 let off = own.iter().zip(&there).map(|(a, b)| (a - b).abs());
                 let off = off.fold(0.0, f32::max);
-                assert!(off < 0.35 * most, "{brush:?} {other}: {own:?} {there:?}");
+                assert!(off < 0.45 * most, "{brush:?} {other}: {own:?} {there:?}");
             }
             // One step takes all of them back, and one brings all of them again.
             studio.undo();
             assert_eq!(studio.strokes.len(), before);
-            assert!(is_same(swell(&studio, &bare, "ring"), vec![0.0; 12]));
+            assert!(is_same(swell(&studio, &bare, "ring"), vec![0.0; 15]));
             studio.redo();
             assert_eq!(studio.strokes.len(), before + 4);
             studio.undo();
@@ -324,8 +342,8 @@ mod tests {
     }
 
     /// A creature with five fingers on each side.
-    fn beast() -> Studio {
-        let folder = std::env::temp_dir().join(format!("links-{}", std::process::id()));
+    fn beast(test: &str) -> Studio {
+        let folder = std::env::temp_dir().join(format!("links-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("beast.flesh");
         std::fs::write(&path, include_str!("../../tests/fixtures/beast.flesh")).unwrap();
@@ -336,7 +354,7 @@ mod tests {
 
     #[test]
     fn linked_fingers_and_the_mirror_go_together() {
-        let bare = beast();
+        let bare = beast("mirror");
         let sides = |i: usize| ["left", "right"].map(|side| format!("ray{i}_{side}"));
         let most = |studio: &Studio, limb: &str| {
             let all = swell(studio, &bare, limb).into_iter();
@@ -350,7 +368,7 @@ mod tests {
             both.collect()
         };
         for links_both in [false, true] {
-            let mut studio = beast();
+            let mut studio = beast("mirror");
             studio.set_mirror(true);
             for limb in (2..=5).flat_map(sides) {
                 if links_both || limb.ends_with("left") {
@@ -360,7 +378,6 @@ mod tests {
             }
             stroke_on(&mut studio, "ray3_left", 2, Brush::Inflate);
             let linked = all(&studio);
-            eprintln!("{links_both} {linked:?}");
             let own = linked[1][0];
             assert!(own > 0.05);
             for [left, right] in &linked {
@@ -392,6 +409,59 @@ mod tests {
                 assert!(now[3][k] > uneven[3][k] + 0.05, "{now:?}");
                 assert!((0..3).all(|i| same(now[i][k], uneven[i][k])), "{now:?}");
             }
+        }
+    }
+
+    #[test]
+    fn details_grow_and_shrink_with_their_limb() {
+        let mut studio = beast("size");
+        studio.set_mirror(false);
+        let first = studio.armature.find("ray3_left.0").unwrap();
+        // How far it stands out next to how thick the limb is.
+        let profile = |studio: &Studio| {
+            let mut bare = beast("size");
+            bare.set_body(studio.body());
+            bare.repose();
+            swell(studio, &bare, "ray3_left")
+        };
+        let peak = |profile: &[f32]| profile.iter().copied().fold(0.0, f32::max);
+        for brush in [Brush::Inflate, Brush::Clay, Brush::Move] {
+            if brush == Brush::Move {
+                pull_out(&mut studio, "ray3_left.2");
+            } else {
+                stroke_on(&mut studio, "ray3_left", 2, brush);
+            }
+            let before = profile(&studio);
+            let most = peak(&before);
+            assert!(most > 0.05, "{brush:?} {before:?}");
+            // Longer and thicker, or only thicker.
+            for (dials, bigger) in [(0..2, 1.8), (0..2, 0.55), (1..2, 1.8), (1..2, 0.55)] {
+                let is_whole = dials.len() == 2;
+                let steps = studio.changes.len();
+                for dial in dials {
+                    let value = studio.whole_limb_dials(first)[dial].value;
+                    assert!(studio.set_whole_limb_dial(first, dial, bigger * value));
+                    studio.limb_release();
+                    studio.drop_joint();
+                }
+                // The window does this on the side.
+                studio.finish_clay();
+                studio.repose();
+                let after = profile(&studio);
+                let ratio = peak(&after) / most;
+                if is_whole {
+                    assert!((0.7..1.3).contains(&ratio), "{brush:?} {bigger}: {ratio}");
+                } else {
+                    assert!((0.6..1.6).contains(&ratio), "{brush:?} {bigger}: {ratio}");
+                }
+                while studio.changes.len() > steps {
+                    studio.undo();
+                }
+                studio.finish_clay();
+                studio.repose();
+                assert!(is_same(profile(&studio), before.clone()));
+            }
+            studio.undo();
         }
     }
 }

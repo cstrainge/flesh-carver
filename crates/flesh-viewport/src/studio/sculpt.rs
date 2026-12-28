@@ -393,6 +393,10 @@ impl Studio {
             let twins = self.twin_scars(echo);
             echo.extend(twins);
         }
+        let ground = self.ground(mask, sculpting.plate.as_deref());
+        for scar in stroke.iter_mut().chain(echoes.iter_mut().flatten()) {
+            *scar = ground.measured(scar);
+        }
         let in_background = self.in_background;
         self.shape_clay(mask, &sculpting.plate, &sculpting.twin, |clay, _| {
             // It may not have come out on the other side.
