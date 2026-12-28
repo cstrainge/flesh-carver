@@ -48,6 +48,13 @@ STRING      = '"' and any characters except '"' and a line break '"'
 COMMENT     = "//" to the end of the line
 ```
 
+A file can also have a `carving { ... }` block outside of everything else, with one thing to
+a line: the pose, the masks and the sculpting. It is not part of this grammar, because it can
+be very long. `flesh-creature` takes it out before the rest is parsed, and
+`src/carving.rs` there describes it. A new kind of property or part goes in the grammar here.
+Something that is done to a creature stroke by stroke, or that is only about its pose, goes
+in that block.
+
 `*` and `/` bind tighter than `+` and `-`, operators of equal strength group to
 the left, and a leading `-` binds tighter than all four. An `expr` or `path` can
 nest at most 128 deep.
@@ -250,7 +257,9 @@ The specification's example leaves these open:
     goes for all, and points past the end of the list are free.
     - `hinge(way, open, closed)` bends one way. `open` is 0 or less and `closed` 0 or more,
       counted from rest. `hinge(way, open, closed, give, twist)` also gives that far to
-      either side, and turns that far about itself.
+      either side, and turns that far about itself. The bend turns along with that, like a
+      wrist whose hand is turned over. A sixth number, 0, keeps it where it was, like an
+      elbow.
     - `cone(width)` swings that far from rest. `cone(width, way, lean)` leans the middle of
       the cone, and a fourth number limits the twist.
     - A `way` is an angle around the limb beyond the point, from its front.
@@ -264,6 +273,15 @@ The specification's example leaves these open:
     again: over the creature's left on a limb that runs upward. All rows have equally many
     numbers, from 4 to 48, and there are 2 to 64 rows. The flesh is smooth between them, and
     runs across the joints without a seam. `aspect`, `pinch` and `flatten` come on top.
+13. `crease` is how deep the skin creases at each point, from 0, which it is without this, to
+    1. One number goes for all, and a list is spread along the limb like `radius`. Only
+    points that bend something have creases, and which side they are on goes by the point's
+    `turns`, or else by how the limb bends at rest. A straight joint that turns any way has
+    rings.
+14. `wring` is how much of the twist at each point wrings the limb before it, from 0 to 1,
+    which it is without this. At 1 the flesh turns in proportion from the point before to
+    this one, like a forearm when the hand turns over. At 0 all of the twist is right at the
+    point. One number goes for all, and a list is spread along the limb like `radius`.
 
 ### What is exported
 
@@ -501,7 +519,7 @@ eye gill {
 }
 ```
 
-A pose in a `.carve` file opens all lids of an eye with `open gill 0.2`, one of them with
+A pose in the `carving` block opens all lids of an eye with `open gill 0.2`, one of them with
 `open gill.lid1 0.2`, and turns its ball with `open eye1_left.look_front 0.3` and
 `look_up`.
 

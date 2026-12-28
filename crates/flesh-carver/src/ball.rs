@@ -3,12 +3,15 @@
 //! from there.
 
 use egui::{
-    Align2, Area, Color32, Context, CursorIcon, FontId, Id, Painter, Pos2, Rect, Sense, Shape,
-    Stroke, Ui, Vec2, pos2, vec2,
+    Align2, Area, Color32, Context, CursorIcon, FontId, Id, Painter, Pos2, Rect, Sense, Stroke, Ui,
+    Vec2, pos2, vec2,
 };
-use flesh_viewport::{Axis, Face, OrbitCamera, bearing, desk::Spin};
+use flesh_viewport::{
+    Axis, Face, OrbitCamera, bearing,
+    desk::{Spin, command},
+};
 
-use crate::ui::{Action, BONE, DIM, Desk, OXBLOOD, PANEL};
+use crate::ui::{Action, BONE, DIM, Desk, OXBLOOD, PANEL, SUNNY};
 
 /// The size of it all, with the words under the ball.
 const ROOM: Vec2 = vec2(120.0, 138.0);
@@ -17,6 +20,8 @@ const RADIUS: f32 = 55.0;
 /// How far the ends are from the middle.
 const ARM: f32 = 34.0;
 const END: f32 = 10.5;
+/// The same for a parked light.
+const SUN: f32 = 46.0;
 /// Where the bars run, and how far a grab can miss them.
 const RIM: f32 = 49.0;
 const RIM_REACH: [f32; 2] = [43.0, 58.0];
@@ -91,6 +96,17 @@ pub fn show(context: &Context, desk: &Desk<'_>, at: Vec2, actions: &mut Vec<Acti
                     actions.push(Action::ShowGround(!desk.shows_ground));
                 }
             });
+            let is_parked = desk.parked.is_some();
+            let light =
+                egui::Button::new(egui::RichText::new("Park light").size(12.5)).selected(is_parked);
+            let more = format!(
+                "The light stays put while you turn the view (L). {}+L and the mouse move it",
+                command()
+            );
+            let size = vec2(ROOM.x, 26.0);
+            if ui.add_sized(size, light).on_hover_text(more).clicked() {
+                actions.push(Action::ParkLight(!is_parked));
+            }
         });
 }
 
@@ -182,6 +198,15 @@ fn paint(painter: &Painter, rect: Rect, desk: &Desk<'_>, hot: Option<Part>) {
         let font = FontId::proportional(13.0);
         painter.text(at, Align2::CENTER_CENTER, letter, font, PANEL);
     }
+    // Where a parked light comes from.
+    if let Some(light) = &desk.parked {
+        let [right, up, forward] = desk.camera.axes();
+        let at = middle + SUN * vec2(light.lamp.dot(right), -light.lamp.dot(up));
+        let is_behind = light.lamp.dot(forward) > 0.0;
+        let fill = if is_behind { PANEL } else { SUNNY };
+        painter.circle(at, 4.5, PANEL, Stroke::new(2.0, PANEL));
+        painter.circle(at, 3.5, fill, Stroke::new(1.5, SUNNY));
+    }
     let words = match hot {
         Some(Part::End(face)) if desk.turns.is_none() => face.label().to_owned(),
         _ => bearing(&desk.camera, desk.turns),
@@ -192,25 +217,6 @@ fn paint(painter: &Painter, rect: Rect, desk: &Desk<'_>, hot: Option<Part>) {
     let fill = if desk.turns.is_some() { OXBLOOD } else { shade };
     painter.rect_filled(label, 6.0, fill);
     painter.galley(at - 0.5 * words.size(), words, BONE);
-}
-
-/// While the view turns: what it turns around, standing in the scene.
-pub fn spindle(ui: &Ui, desk: &Desk<'_>) {
-    let Some(spindle) = &desk.spindle else {
-        return;
-    };
-    let scale = ui.ctx().pixels_per_point();
-    let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
-    let painter = ui.painter();
-    for axis in &spindle.axes {
-        let line = axis.map(place);
-        for (width, color) in [(5.0, PANEL.gamma_multiply(0.5)), (2.2, Color32::WHITE)] {
-            let stroke = Stroke::new(width, color);
-            painter.extend(Shape::dashed_line(&line, stroke, 7.0, 7.0));
-        }
-    }
-    let edge = Stroke::new(1.5, PANEL);
-    painter.circle(place(spindle.around), 5.0, Color32::WHITE, edge);
 }
 
 #[cfg(test)]

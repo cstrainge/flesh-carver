@@ -17,6 +17,9 @@
 //!
 //! A [`Mask`] is painted on the same places as the clay. It changes nothing about the shape.
 //!
+//! The [`Skin`] can hang, ripple and slide over all of that. It only says from where the skin
+//! at a place came, and steps 1 to 7 are done there.
+//!
 //! Voids will follow as step 8. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
 //! into a shader, and its tests check that both sides agree.
 
@@ -27,6 +30,7 @@ mod capsule;
 mod clay;
 mod contact;
 mod contour;
+mod crease;
 mod distance;
 mod eye;
 mod fat;
@@ -37,6 +41,7 @@ mod glide;
 mod head;
 mod lay;
 mod mask;
+mod memo;
 mod mouth;
 mod one_skin;
 mod pattern;
@@ -47,6 +52,7 @@ mod row;
 mod scar;
 mod section;
 mod side;
+mod skin;
 mod solid;
 mod strap;
 mod sway;
@@ -54,6 +60,7 @@ mod tie;
 mod turning;
 mod web;
 mod wound;
+mod wring;
 mod wrinkle;
 
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
@@ -65,6 +72,7 @@ pub use clay::{
 };
 pub use contact::{Meeting, Member};
 pub use contour::{Contour, Miter, Shaped};
+pub use crease::Crease;
 pub use distance::{Blend, Distance, smooth_min};
 pub use eye::{Eye, Lid, PosedEye, Pupil, SPOKES as EYE_SPOKES};
 pub use field::{Detail, Field, Part};
@@ -80,6 +88,7 @@ pub use row::{Row, Spacing, Spot};
 pub use scar::{Anchor, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;
 pub use side::{Side, mirrored, mirrored_turn, twin_name};
+pub use skin::{Drift, Skin};
 pub use solid::Form;
 pub use strap::{Bulge, Root, Strap};
 pub use sway::Sway;

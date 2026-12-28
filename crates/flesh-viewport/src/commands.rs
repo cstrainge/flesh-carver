@@ -271,6 +271,12 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             Action::Export { in_layers: true },
         )
         .words("fbx mesh unreal unity game rig layers"),
+        Command::new(
+            "Export for resin printing",
+            "One closed solid, posed as it is now, with everything that shows",
+            Action::AskToPrint,
+        )
+        .words("stl 3d print resin hollow drain slicer lychee chitubox miniature"),
     ]);
     list
 }
@@ -296,7 +302,7 @@ fn pick(tool: Tool) -> Command {
     let card = tool.card();
     let label = format!("Tool: {}", card.label);
     Command::new(label, card.hint, Action::Pick(tool))
-        .words(words)
+        .words(format!("{words} {}", tool.tab().label().to_lowercase()))
         .keys([plain(tool.key())])
 }
 
@@ -383,6 +389,21 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .words("hide grid floor plane")
         .keys([plain("g")])
         .on(desk.shows_ground),
+        Command::new(
+            "Park the light",
+            "It stays where it is while you turn the view, or follows you again",
+            Action::ParkLight(desk.parked.is_none()),
+        )
+        .words("lock fix sun lamp shadow follow camera headlight")
+        .keys([plain("l")])
+        .on(desk.parked.is_some()),
+        Command::new(
+            "Move the light",
+            "Hold the keys and move the mouse. From here, click when it is right",
+            Action::MoveLight,
+        )
+        .words("turn rotate swing sun lamp shadow direction")
+        .keys([with_command("l")]),
         Command {
             run: Vec::new(),
             shows: Some(Sight::Settings),
@@ -664,7 +685,10 @@ fn fit(command: &Command, word: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{App, tests::table};
+    use crate::{
+        Tab,
+        app::{App, tests::table},
+    };
 
     fn best(app: &App, text: &str) -> String {
         let list = all(&app.desk());
@@ -719,12 +743,29 @@ mod tests {
     }
 
     #[test]
+    fn the_name_of_a_tab_finds_all_of_its_tools() {
+        let app = table();
+        let list = all(&app.desk());
+        for tab in Tab::ALL {
+            let found = find(&list, tab.label(), &[]);
+            assert!(tab.tools().next().is_some(), "{tab:?} is empty");
+            for tool in tab.tools() {
+                let action = Action::Pick(tool);
+                let has_it = found.iter().any(|it| it.run == [action.clone()]);
+                assert!(has_it, "{tool:?} in {tab:?}");
+            }
+        }
+    }
+
+    #[test]
     fn other_words_find_it_too() {
         let app = table();
         for (text, label) in [
             ("undo", "Undo"),
             ("symmetry", "Mirror"),
             ("grid", "Show ground"),
+            ("sun", "Park the light"),
+            ("rotate sun", "Move the light"),
             ("horn", "Tool: Pieces"),
             ("export fbx", "Export whole creature"),
             ("lock hip", "Lock together"),

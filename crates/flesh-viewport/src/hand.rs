@@ -16,6 +16,48 @@ impl Point {
     }
 }
 
+/// The way from one place of the pointer to the next, as a hand would draw it: it sets off
+/// the way it was going before, so that a fast stroke has no corners.
+#[derive(Clone, Copy, Debug)]
+pub struct Bend {
+    from: Point,
+    way: [f64; 2],
+    /// How fast it sets off.
+    start: [f64; 2],
+}
+
+impl Bend {
+    /// `heading` is the way that it was going, which is that of the last bend at its end.
+    pub fn new(heading: Option<[f64; 2]>, from: Point, to: Point) -> Self {
+        let way = [to.x - from.x, to.y - from.y];
+        let long = way[0].hypot(way[1]);
+        let start = heading.map_or(way, |[x, y]| {
+            let turned = (x * way[0] + y * way[1]) / (x.hypot(y) * long).max(1e-9);
+            // Going back is meant to be a corner, so the sharper it turns the less it swings.
+            let swing = (0.5 + 0.5 * turned).clamp(0.0, 1.0);
+            let scale = swing * long / x.hypot(y).max(1e-9);
+            let rest = 1.0 - swing;
+            [x * scale + way[0] * rest, y * scale + way[1] * rest]
+        });
+        Self { from, way, start }
+    }
+
+    /// A part of the way along.
+    pub fn at(&self, t: f64) -> Point {
+        // Hermite's curve, which arrives straight from where it came.
+        let whole = t * t * (3.0 - 2.0 * t);
+        let set_off = t * (1.0 - t) * (1.0 - t);
+        let arrive = t * t * (t - 1.0);
+        let on = |i: usize| (whole + arrive) * self.way[i] + set_off * self.start[i];
+        Point::new(self.from.x + on(0), self.from.y + on(1))
+    }
+
+    /// Where it is going at its end.
+    pub fn heading(&self) -> [f64; 2] {
+        self.way
+    }
+}
+
 /// The part of the window that the creature is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sheet {
@@ -121,4 +163,49 @@ pub enum CursorIcon {
     ResizeHorizontal,
     ResizeVertical,
     ResizeNwSe,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fast_circle_has_no_corners() {
+        // Few places on a circle, as from a fast hand, and the path through them.
+        let place = |i: usize| {
+            let (sin, cos) = (i as f64 / 12.0 * std::f64::consts::TAU).sin_cos();
+            Point::new(100.0 * cos, 100.0 * sin)
+        };
+        let mut heading = None;
+        let mut path = Vec::new();
+        for i in 0..12 {
+            let bend = Bend::new(heading, place(i), place(i + 1));
+            path.extend((1..=20).map(|k| bend.at(f64::from(k) / 20.0)));
+            heading = Some(bend.heading());
+        }
+        let ways = path
+            .windows(2)
+            .map(|p| (p[1].y - p[0].y).atan2(p[1].x - p[0].x));
+        let ways: Vec<f64> = ways.collect();
+        let turns = ways.windows(2).map(|way| {
+            let turn = (way[1] - way[0]).abs();
+            turn.min(std::f64::consts::TAU - turn)
+        });
+        // Straight lines would turn by 0.52 all at once.
+        let sharpest = turns.fold(0.0, f64::max);
+        assert!(sharpest < 0.2, "{sharpest}");
+        // And it goes no farther out than a hand would.
+        let far = path.iter().map(|p| p.x.hypot(p.y)).fold(0.0, f64::max);
+        assert!(far < 110.0, "{far}");
+    }
+
+    #[test]
+    fn it_gets_to_every_place_and_goes_straight_back() {
+        let [a, b] = [Point::new(3.0, 4.0), Point::new(13.0, 4.0)];
+        let there = Bend::new(None, a, b);
+        assert_eq!([there.at(0.0), there.at(1.0)], [a, b]);
+        assert_eq!(there.at(0.5), Point::new(8.0, 4.0));
+        let back = Bend::new(Some(there.heading()), b, a);
+        assert!((0..=10).all(|i| back.at(f64::from(i) / 10.0).x <= 13.0));
+    }
 }

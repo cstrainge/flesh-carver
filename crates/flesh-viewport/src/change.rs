@@ -312,7 +312,8 @@ impl Worn {
         if !b.is_still() {
             let shape = |bone: &TaperedCapsule| {
                 let [side, axis, front] = bone.frame();
-                (bone.start(), side, axis, front, bone.length(), bone.radii())
+                let shape = (bone.start(), side, axis, front, bone.length(), bone.radii());
+                (shape, bone.wring())
             };
             let bones = a.bones().iter().zip(b.bones());
             let moved: Vec<bool> = bones

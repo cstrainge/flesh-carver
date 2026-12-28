@@ -7,7 +7,11 @@ use std::{
 use glam::{IVec3, Mat3, Quat, Vec2, Vec3, Vec4};
 
 use crate::{
-    Field, Form, Part, Shift, TaperedCapsule, capsule::square_front, fat::Fat, field::descend,
+    Field, Form, Part, Shift, TaperedCapsule,
+    capsule::square_front,
+    fat::Fat,
+    field::descend,
+    memo::{Digest, Key, Memo},
 };
 
 /// The steepest that the grooves around a solid limb are cut.
@@ -197,7 +201,7 @@ impl Plate {
             (0.08 * limb).min(0.05 * length)
         };
         let corners = if is_rod { ROD_CORNERS } else { PLATE_CORNERS };
-        let seat = Seat::on(&bone, along);
+        let seat = Seat::on(bone, along);
         let rest = Seat::on(&home.rest, along);
         let outline = simplified(stroke, corners, !is_rod)
             .into_iter()
@@ -233,6 +237,34 @@ impl Plate {
         self
     }
 
+    /// Puts all that it is into a digest.
+    pub(crate) fn digest(&self, digest: &mut Digest) {
+        // Whoever adds something here has to put it in, too.
+        let Self {
+            name,
+            home,
+            along,
+            outline,
+            sharp,
+            holes,
+            dome,
+            lift,
+            is_rod,
+            thickness,
+            depth,
+            stretches,
+            raw,
+            swell,
+            loose,
+        } = self;
+        digest.put((name, home, sharp, holes, is_rod, stretches));
+        digest.numbers([*along, *dome, *thickness, *depth, *raw, *swell, *loose]);
+        digest.point(*lift).put(outline.len());
+        for corner in outline {
+            digest.point(*corner);
+        }
+    }
+
     /// Where its middle is on the resting skin, with the way its own frame is turned.
     /// All in the frame of its seat.
     pub(crate) fn bed(&self, flesh: &Field, rest: Seat) -> Bed {
@@ -252,8 +284,41 @@ impl Plate {
     }
 
     /// Puts it in the body. `near` are the parts whose flesh carries it. It is shifted
-    /// for good, and then some more while it swings.
+    /// for good, and then some more while it swings. `bedded` stands for itself, the resting
+    /// flesh and which of that is `near`.
     pub(crate) fn placed(
+        &self,
+        bedded: Key,
+        flesh: &Field,
+        near: &[&Part],
+        [rest, posed]: [Seat; 2],
+        bed: Bed,
+        cover: Cover,
+        [shift, swing]: [Shift; 2],
+    ) -> PosedPlate {
+        // The resting flesh and its bed on it are in there already.
+        let mut digest = Digest::new();
+        digest.put(bedded).put(near.len());
+        for part in near {
+            part.posed.digest(&mut digest);
+        }
+        digest.point(posed.at).turn(posed.turn);
+        digest.numbers([cover.fat.0, cover.limb]);
+        for Shift {
+            slide,
+            turn,
+            rise,
+            swell,
+        } in [shift, swing]
+        {
+            digest.point(slide).point(turn).numbers([rise, swell]);
+        }
+        PLACED.get(digest.key(), || {
+            self.placed_anew(flesh, near, [rest, posed], bed, cover, [shift, swing])
+        })
+    }
+
+    fn placed_anew(
         &self,
         flesh: &Field,
         near: &[&Part],
@@ -578,6 +643,9 @@ fn tilt([a, b, c]: [f32; 3], p: Vec3) -> f32 {
     (a * p.x + b * p.y).hypot(b * p.x + c * p.y)
 }
 
+/// See [`Plate::placed`].
+static PLACED: Memo<PosedPlate, 2048> = Memo::new();
+
 /// What is between a plate and the skin besides what the artist put there.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Cover {
@@ -641,7 +709,7 @@ pub struct Seat {
 
 impl Seat {
     pub(crate) fn on(bone: &TaperedCapsule, along: f32) -> Self {
-        let [side, axis, front] = bone.frame();
+        let [side, axis, front] = bone.frame_at(along);
         Self {
             at: bone.start().lerp(bone.end(), along),
             turn: Quat::from_mat3(&Mat3::from_cols(side, axis, front)).normalize(),

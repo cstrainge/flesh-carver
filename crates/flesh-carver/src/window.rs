@@ -271,6 +271,7 @@ impl ApplicationHandler<Picked> for Shell {
                     return events.hide_application();
                 }
                 match key(event.logical_key) {
+                    Some(key) if event.repeat && App::ignores_repeats(&key) => {}
                     // The creature is out of reach behind it, for keys as well.
                     Some(key) if about::is_open(&self.context) && !self.app.asks_to_save() => {
                         let quits = (self.held.logo || self.held.control)
@@ -288,6 +289,12 @@ impl ApplicationHandler<Picked> for Shell {
                     None => {}
                 }
             }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let Some(key) = key(event.logical_key) {
+                    self.app.key_up(&key);
+                }
+            }
+            WindowEvent::Focused(false) => self.app.look_away(),
             WindowEvent::Resized(size) => {
                 if let Some(screen) = &mut self.screen {
                     screen.resize(size.width, size.height);

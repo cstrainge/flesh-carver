@@ -73,7 +73,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
   *Set limits* shows how far the joint goes, and is the same for every joint. *Forward and
   back*, *Side to side* and *Twist* each have a *Lock* and a slider, and a dot of the same
-  color to drag on the creature. The blue dot turns which way a joint bends. *Hinge* and
+  color to drag on the creature. A bend turns along with the twist, so a hand that is turned
+  over still bends toward its palm. Switch *The bend turns with it* off for an elbow. The blue dot turns which way a joint bends. *Hinge* and
   *Ball* are good places to start from. Click another joint to go on with that one, and press
   *Done* or Esc to go back to posing. The limits stay on, and their dots are out of the way.
   *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
@@ -100,9 +101,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
   broader; turn the view and pull its front and it gets deeper. Push to go the other way.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep
-  their place on the skin. Pick *Just here* to pull a brow, cheek or snout out of the end of
-  any limb, or push it in, and set how much comes along with *Reach*. Heads always work that
-  way. Skin that faces you comes out with a pull up, and both sides go along.
+  their place on the skin. Pick *One side* to pull only the skin near the pointer out of
+  any limb, or push it in: the ball of a thumb, a calf, a brow or a snout. *Reach* sets how
+  much comes along. Where limbs run into each other, select one first and the pull goes to
+  that one. Heads always work this way. Skin that faces you comes out with a pull up.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
@@ -133,18 +135,21 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Muscle** strings a muscle between any two places. With *Single*, drag from one to the
   other. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
-  into it. Drag the dot in its middle to steer it around things. *Swell* makes the whole flesh of a limb thicker or thinner instead, and strings
-  a muscle if you drag from a joint.
+  into it. Point at a muscle to see its dots. A drag that starts on a dot moves it, whatever
+  is picked to lay down: the ends move where it holds on, and the middle one moves the bulge
+  along the muscle or steers it around things. *Bulge at* does the first of those too. A drag
+  that starts anywhere else makes a new muscle. *Swell* makes the whole flesh of a limb
+  thicker or thinner instead, and strings a muscle if you drag from a joint.
   *Fan*, *Sheet* and *Row* lay several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
   the end, into how many blocks they are cut, and which layer they are on. New ones lie on
   top of what they cross. *Soft* goes from cords with grooves around them to mere form
   under the skin. *Tendon* makes one a cord that stands out when its joints bend toward it,
-  such as those on the back of a hand, and fades when they bend away. If one came out wrong, drag the dots to move where it holds on, or
-  press *Quarter turn* or *Swap ends* to make it run another way. The *Muscles* slider turns
-  one into several, or several into one. The arrows, ring and square slide, turn and size them all, here
-  and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
+  such as those on the back of a hand, and fades when they bend away. If one came out wrong,
+  drag its dots, or press *Quarter turn* or *Swap ends* to make it run another way. The
+  *Muscles* slider turns one into several, or several into one. The arrows, ring and square
+  slide, turn and size them all, here and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
   with Ctrl or Cmd held.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
   use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
@@ -237,6 +242,10 @@ squeezes its flesh out in rolls on both sides of the crease.
 
 ![A plain limb bending further and further, until its flesh bulges out of the crease](docs/folding.png)
 
+*Creases* wrinkles the skin where a joint bends it: short lines that crowd over a knuckle,
+and deep ones underneath that come around the sides. With a whole limb picked it sets all of
+its joints. They cost nothing while you pose, and what you sculpt goes on top.
+
 *Tone* sets how firm a joint is. Soft flesh squashes into bigger rolls. Past the middle of
 the slider it squashes less and less and stops the bend, sooner on a thick limb than on a
 skinny one.
@@ -273,6 +282,8 @@ Everything has a button. These are quicker:
 | Click `F`, `B`, `L`, `R`, `T` or `U` on the ball | Look from the front, back, left, right, top or under. Again for the opposite side |
 | `,` | Back to the view before |
 | `G` | Show or hide the ground |
+| `L` | Park the light where it is, to turn the creature under it. Again and it follows your view |
+| Ctrl+L or Cmd+L held, and move the mouse | Swing the light around the creature. It stays parked there |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
@@ -301,8 +312,17 @@ There is one exception. While you have unsaved changes, a hidden copy of them st
 folder of the app's own, away from your files. If FleshCarver crashes, it offers to bring
 them back the next time it starts. Saving or quitting throws the copy away.
 
-The shape goes in a `.flesh` file. The scars, the sculpting, the masks and the pose go in a `.carve` file of the
-same name next to it, so keep the two together. Undo still works after saving, and goes
+A creature is one `.flesh` file. The shape comes first, and the scars, the sculpting, the
+masks and the pose are in a `carving` block at the end. Creatures from before that have a
+`.carve` file next to them. They open as always, and the next time you save they become one
+file. The `.carve` file stays where it is until you delete it.
+
+You can edit the file by hand. Saving keeps your comments, your order and your spacing, and
+new lines are indented like the rest of the file. A line in the `carving` block that makes no
+sense does nothing, stays where it is, and the app tells you which one it is. If the file
+changes while the creature is open, saving does not write over it.
+
+Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.
 
 The sample arm that the app starts with is a creature like any other. It comes from
@@ -344,12 +364,18 @@ To render an image without a window:
 cargo run --release -p flesh-carver -- --shot arm.png --yaw 200
 ```
 
+The light in an image stays in front of the creature. With `--follow-light` it goes along with
+the camera, as it does in the window.
+
 To time how fast it draws, poses and sculpts on your computer, for a creature of your own or
 for the sample arm:
 
 ```sh
 cargo run --release -p flesh-carver -- creature.flesh --bench
 ```
+
+Its last column is how far the image is behind your hand. `--knees 45` instead of a creature
+times something with 45 legs, each with a muscle and a kneecap.
 
 Two of its rows hang hair on the creature, to see what that costs. There is no tool for hair
 yet. `--trial-hair 100000` shows the same hair in an image.
@@ -366,11 +392,7 @@ On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 skeleton with its weights, and two lighter versions for when it is far away. All versions
 share their loops. Faces, hands and other fine shape get smaller quads than the rest, up to a
 hundred thousand or so on a whole person, which takes a few minutes. The lighter ones are hidden when you open the file in Blender. An `.obj`
-has the quads alone. Without the window:
-
-```sh
-cargo run --release -p flesh-carver -- creature.flesh --export creature.fbx
-```
+has the quads alone. [Without the window](#use-it-in-a-build), it is `flesh-carver export`.
 
 Plates that came through the skin, eyeballs and teeth are pieces of their own. The thin
 skin of a fin or wing runs in straight rows from bone to bone. A head with a
@@ -399,9 +421,59 @@ In Unreal, turn on Flip Green Channel for the normals. How it works is in
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
 
+### Use it in a build
+
+A build process can make everything a game needs straight from the `.flesh` files. These
+commands open no window, need no graphics card and ask nothing:
+
+```sh
+cargo build --release -p flesh-carver   # makes target/release/flesh-carver
+
+flesh-carver export creatures --out-dir build                # a whole folder
+flesh-carver export imp.flesh --set bulky=0.5 --out brute.fbx  # with a slider moved
+flesh-carver set imp.flesh bulky=1 --turn arm.1=0,0,40 --out brute.flesh
+flesh-carver info imp.flesh                                  # its sliders and joints
+flesh-carver check creatures                                 # can all of it be read?
+```
+
+- `export` never changes a creature. `--texture-size 512` is quicker for a trial build,
+  `--layers` splits bones and flesh, and `--format obj --lod 2` gives the lightest quads.
+- All variants of a creature have the same bones, turned the same way at rest, and shapes with
+  the same names. Only where the bones are differs, so one set of animations fits all of them.
+  Keep the lengths of each variant when you put a clip on it. In Unreal that is **Skeleton**
+  under Translation Retargeting. We have not run this in an engine yet.
+- `set` saves the result as another creature. It only replaces a file with `--force`, and only
+  changes the creature itself with `--in-place`. An export is always at rest, whatever the pose.
+- What `export` already put in an `--out-dir` is skipped as long as nothing about it has
+  changed: the creature, what it inherits, the options and FleshCarver itself. A hidden file
+  there, `.flesh-carver.json`, keeps track. `--rebuild` makes everything again.
+- They end with 0 if all went well, 1 if a creature failed and 2 if the command makes no sense.
+  A bad creature does not stop the others. With `--strict`, `export` and `set` also fail when
+  something in the file would be left out.
+- On the same computer, the same creature and options give the same files, byte for byte.
+- `info --json` is for other programs. `flesh-carver export --help` lists every option.
+
+A crowd comes from one creature with sliders and a table, with a row for each variant and a
+column for each slider. A cell that is empty leaves the slider where the creature has it:
+
+```csv
+name,bulky,hunch
+grunt_01,0.3,-0.2
+grunt_02,-0.6,0.8
+```
+
+```sh
+flesh-carver export imp.flesh --variants crowd.csv --out-dir build
+my_script | flesh-carver export imp.flesh --variants - --out-dir build
+```
+
+A script can write JSON instead: `[{"name": "grunt_01", "bulky": 0.3}, ...]`. Several are made
+at once, and `--jobs` sets how many. At the end it compares
+the skeletons, and says so if the variants cannot share animations.
+
 ### Bones and flesh apart
 
-**Export**, then **Bones and flesh apart** (`--layers` without the window), writes two files on
+**Export**, then **Bones and flesh apart** (`export --layers` without the window), writes two files on
 the same skeleton, for flesh that an engine draws in its own way, like mist or slime:
 
 - `creature_bones.fbx` has everything hard: solid limbs, plates, rods, eyeballs and teeth. They
@@ -426,19 +498,37 @@ Position**, moved along the view ray, and it sticks to the body when that moves.
 Heterogeneous Volumes play back frames and do not follow a skeleton. We have not run this in
 Unreal yet.
 
+## Print it in resin
+
+Export > For resin printing... saves one closed solid as an `.stl`, in the pose the creature is
+in. Eyes, teeth, plates, sculpted detail and scars are all part of its real surface.
+
+- Pick how long its longest side should be, solid or hollow, and how thick the walls are.
+- A hollow one gets drain holes, placed low, behind or below, where they show least. Parts too
+  small to drain are left solid.
+- Thin bones and plates are thickened enough to print. It tells you if a part would come off
+  loose.
+- Supports are up to your slicer.
+
+From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out imp.stl`.
+
 ## Crates
 
 - `flesh-syntax`: reads `.flesh` files and saves edits back. `GRAMMAR.md` describes
   the format.
 - `flesh-creature`: layers bases and traits, works out sliders, grows the result
   into an armature, and saves changes made by hand back to the file. It also reads and
-  writes scars and poses; `src/carving.rs` describes the `.carve` format.
+  writes scars and poses; `src/carving.rs` describes the `carving` block.
 - `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
 - `flesh-viewport`: what the app does, without its window: the tools, the commands and their
   shortcuts, and the sphere-tracing shader. New tools start in `src/tools.rs`, and
   `src/commands.rs` lists all that the search finds. `src/shaders/map.wgsl` explains the map
   that keeps rays from looking at every part.
+- `flesh-cli`: the commands for scripts and build processes.
 - `flesh-carver`: the program itself, with its window and its panels.
+- `flesh-desk`: the next window, made with GPUI. It has no panels yet. On Linux it needs
+  `libxkbcommon-x11-dev` to build.
+  Do not run it on a Mac for now: it made the graphics card of one restart.
 
 ## License
 

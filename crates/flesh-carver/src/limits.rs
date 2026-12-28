@@ -1,106 +1,18 @@
-//! Shows how far joints turn, and which ones are locked.
+//! The settings for how far joints turn.
 
-use egui::{
-    Align, Color32, Layout, Painter, Pos2, Rect, RichText, Sense, Shape, Slider, Stroke,
-    StrokeKind, Ui, pos2, vec2,
+use egui::{Align, Color32, Layout, RichText, Sense, Slider, Ui, vec2};
+use flesh_viewport::{Kind, Room, TurnGrip, colors};
+
+use crate::{
+    paint::solid,
+    ui::{Action, DIM, Desk},
 };
-use flesh_viewport::{Kind, Room, TurnGrip};
-
-use crate::ui::{ALONG, AROUND, Action, BONE, DIM, Desk, OUT, OXBLOOD, PANEL};
 
 /// The ring that turns a limb about itself.
-const TWIST: Color32 = Color32::from_rgb(0xD9, 0x8C, 0xE8);
+const TWIST: Color32 = solid(colors::TWIST);
 /// The handles that bend it forward and back, and to the side.
-const NOD: Color32 = Color32::from_rgb(0xF0, 0x95, 0x5A);
-const SWAY: Color32 = Color32::from_rgb(0x5A, 0xD1, 0xC4);
-/// Ways that it cannot go.
-const STUCK: Color32 = Color32::from_rgb(0x7C, 0x82, 0x8E);
-
-pub fn draw(ui: &Ui, desk: &Desk<'_>) {
-    let scale = ui.ctx().pixels_per_point();
-    let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
-    let painter = ui.painter();
-    for lock in &desk.locks {
-        padlock(painter, place(*lock), OXBLOOD);
-    }
-    let rim: Vec<Pos2> = desk.glides.iter().map(|at| place(*at)).collect();
-    painter.line(rim.clone(), Stroke::new(4.0, PANEL));
-    painter.line(rim, Stroke::new(2.0, OUT));
-    let Some(limits) = &desk.limits else {
-        return;
-    };
-    let middle = place(limits.middle);
-    let edge: Vec<Pos2> = limits.edge.iter().map(|at| place(*at)).collect();
-    let ring: Vec<Pos2> = limits.ring.iter().map(|at| place(*at)).collect();
-    let twist: Vec<Pos2> = limits.twist.iter().map(|at| place(*at)).collect();
-    // As the dots that set it.
-    let reach = if limits.is_cone { ALONG } else { NOD };
-    // All that the limb can reach.
-    let mut fill = egui::Mesh::default();
-    fill.colored_vertex(middle, reach.gamma_multiply(0.22));
-    for at in &edge {
-        fill.colored_vertex(*at, reach.gamma_multiply(0.22));
-    }
-    for i in 1..edge.len() as u32 {
-        fill.add_triangle(0, i, i + 1);
-    }
-    painter.add(fill);
-    let mut sides = edge.clone();
-    if !limits.is_cone {
-        sides.insert(0, middle);
-        sides.push(middle);
-    }
-    for (more, ring_color, color) in [(2.0, PANEL, PANEL), (0.0, AROUND, reach)] {
-        painter.line(ring.clone(), Stroke::new(2.0 + more, ring_color));
-        let twist_color = if more > 0.0 { PANEL } else { TWIST };
-        painter.line(twist.clone(), Stroke::new(2.0 + more, twist_color));
-        painter.line(sides.clone(), Stroke::new(2.0 + more, color));
-        if edge.is_empty() {
-            continue;
-        }
-        let needle = if more > 0.0 { PANEL } else { BONE };
-        let ends = [middle, place(limits.needle)];
-        painter.line_segment(ends, Stroke::new(2.0 + more, needle));
-    }
-    for lock in &limits.stuck {
-        padlock(painter, place(*lock), STUCK);
-    }
-    for (grip, way) in &limits.bends {
-        let way: Vec<Pos2> = way.iter().map(|at| place(*at)).collect();
-        let color = if *grip == TurnGrip::Nod { NOD } else { SWAY };
-        painter.line(way.clone(), Stroke::new(4.0, PANEL));
-        painter.line(way, Stroke::new(2.0, color));
-    }
-    for (grip, at) in &limits.grips {
-        let (size, color) = match grip {
-            TurnGrip::Way => (6.5, AROUND),
-            TurnGrip::Middle => (6.5, OUT),
-            TurnGrip::Twist | TurnGrip::Spin => (6.5, TWIST),
-            TurnGrip::Nod => (6.5, NOD),
-            TurnGrip::Sway | TurnGrip::Aside => (6.5, SWAY),
-            TurnGrip::Open | TurnGrip::Closed => (7.0, NOD),
-            TurnGrip::Edge => (7.0, ALONG),
-        };
-        let (size, color) = match limits.hot {
-            Some(hot) if hot == *grip => (size + 1.5, Color32::WHITE),
-            _ => (size, color),
-        };
-        painter.circle(place(*at), size, color, Stroke::new(2.0, PANEL));
-    }
-}
-
-fn padlock(painter: &Painter, at: Pos2, color: Color32) {
-    let body = Rect::from_center_size(at + vec2(0.0, 3.0), vec2(15.0, 11.0));
-    let shackle: Vec<Pos2> = (0..=12)
-        .map(|i| std::f32::consts::PI * i as f32 / 12.0)
-        .map(|angle| at + vec2(-4.5 * angle.cos(), -3.0 - 6.0 * angle.sin()))
-        .collect();
-    for (width, color) in [(6.0, PANEL), (2.5, BONE)] {
-        painter.add(Shape::line(shackle.clone(), Stroke::new(width, color)));
-    }
-    painter.rect(body, 2.5, color, Stroke::new(2.0, BONE), StrokeKind::Middle);
-    painter.circle_filled(body.center(), 1.8, BONE);
-}
+const NOD: Color32 = solid(colors::NOD);
+const SWAY: Color32 = solid(colors::SWAY);
 
 /// What to do with the pointer while limits are set.
 pub const HINT: &str = "Click a joint, then drag its dots for how far it goes.";
@@ -158,6 +70,39 @@ fn rows(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         if !is_locked {
             for (room, label) in rooms {
                 room_slider(ui, desk, *room, label, actions);
+            }
+            if way == TurnGrip::Twist
+                && let Some(mut follows) = desk.bend_follows
+            {
+                let more = "On, a hand that is turned over still bends toward its palm, like a \
+                            wrist. Off, the limb only turns about itself, like an elbow.";
+                let choice = ui.checkbox(&mut follows, "The bend turns with it");
+                if choice.on_hover_text(more).changed() {
+                    actions.push(Action::BendFollows(follows));
+                }
+            }
+            if way == TurnGrip::Twist
+                && let Some(mut wring) = desk.wring
+            {
+                let more = "How much of the twist runs back up the limb before it, the way a \
+                            whole forearm turns with the hand. At 0% it all happens right at \
+                            the joint.";
+                let slider = ui.horizontal(|ui| {
+                    let label = egui::Label::new(RichText::new("Up the limb").color(DIM));
+                    ui.add_sized([62.0, 18.0], label);
+                    ui.spacing_mut().slider_width = 96.0;
+                    let slider = Slider::new(&mut wring, 0.0..=1.0);
+                    let slider = slider
+                        .custom_formatter(|share, _| format!("{:.0}%", 100.0 * share))
+                        .custom_parser(|text| {
+                            let share: f64 = text.trim().trim_end_matches('%').parse().ok()?;
+                            Some(0.01 * share)
+                        });
+                    ui.add(slider)
+                });
+                if slider.inner.on_hover_text(more).changed() {
+                    actions.push(Action::Wring(wring));
+                }
             }
             if way == TurnGrip::Nod && turning != Kind::Cone {
                 ui.label(RichText::new("Blue dot: which way is forward").color(DIM));

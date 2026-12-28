@@ -2,7 +2,12 @@ use std::sync::{Arc, Mutex};
 
 use glam::{Quat, Vec3};
 
-use crate::{Distance, Mouth, TaperedCapsule, Tooth, capsule::square_front, mouth::SWELL};
+use crate::{
+    Distance, Mouth, TaperedCapsule, Tooth,
+    capsule::square_front,
+    memo::{Digest, Memo},
+    mouth::SWELL,
+};
 
 /// Headroom on the slope, which is measured on the surface and not proven.
 const SLOPE_MARGIN: f32 = 1.05;
@@ -44,6 +49,22 @@ pub struct HeadMap {
 pub(crate) const CORE: [f32; 2] = [0.2, 0.8];
 
 impl HeadMap {
+    /// Puts all that it is into a digest.
+    fn digest(&self, digest: &mut Digest) {
+        let Self {
+            radii,
+            spokes,
+            ends,
+            slope,
+            reach,
+        } = self;
+        digest.put((radii.len(), spokes));
+        for radii in radii.chunks(16) {
+            digest.put(radii.iter().map(|n| n.to_bits()).collect::<Vec<_>>());
+        }
+        digest.numbers(*ends).numbers([*slope, *reach]);
+    }
+
     /// The rows and spokes of a new one. That is enough for lids, lips and ridges.
     pub const GRID: [usize; 2] = [33, 21];
     /// The most of each.
@@ -355,6 +376,14 @@ impl Head {
 
     /// Puts it on its bone, with its jaw as far open as `open`, or else as it is at rest.
     /// `None` if the bone has no length.
+    fn teeth_of(&self, mouth: Mouth) -> Vec<Tooth> {
+        static TEETH: Memo<Vec<Tooth>, 64> = Memo::new();
+        let mut digest = Digest::new();
+        self.map.digest(&mut digest);
+        let key = digest.printed(&mouth).key();
+        TEETH.get(key, || mouth.grow_teeth(|q| self.map.height(q)))
+    }
+
     pub(crate) fn placed(
         &self,
         rest: &TaperedCapsule,
@@ -394,7 +423,7 @@ impl Head {
             mouth,
             rest_open,
             is_filled: false,
-            teeth: mouth.map_or(Vec::new(), |mouth| mouth.grow_teeth(|q| self.map.height(q))),
+            teeth: mouth.map_or(Vec::new(), |mouth| self.teeth_of(mouth)),
         })
     }
 }
@@ -643,6 +672,17 @@ impl PosedHead {
     }
 
     /// The same with both at rest.
+    /// Puts all that matters to the resting body into a digest.
+    pub(crate) fn digest_at_rest(&self, digest: &mut Digest) {
+        let mouth = self.mouth.map(|mouth| Mouth {
+            open: self.rest_open,
+            ..mouth
+        });
+        self.map.digest(digest);
+        digest.put(self.is_filled).number(self.softness);
+        digest.printed(&(&self.name, &self.home, self.rest, mouth));
+    }
+
     pub(crate) fn melt_at_rest(&self, flesh: f32, p: Vec3) -> f32 {
         let open = self.rest_open;
         let mouth = self.mouth.map(|mouth| Mouth { open, ..mouth });

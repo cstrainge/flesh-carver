@@ -1,4 +1,6 @@
-use flesh_kernel::{Armature, Bone, CrossSection, Joint, Turning, Vec3};
+use std::f32::consts::TAU;
+
+use flesh_kernel::{Armature, Bone, CrossSection, Joint, Plate, Turning, Vec3};
 
 /// A gaunt arm that ends in a clawed hand, in meters.
 ///
@@ -136,6 +138,7 @@ pub fn clawed_arm() -> Armature {
         range: range.map(f32::to_radians),
         give: give.to_radians(),
         twist: twist.to_radians(),
+        follows: true,
     };
     let named = |joint: &str| arm.find(joint).expect("it was just grown");
     let mut turnings = vec![
@@ -173,4 +176,83 @@ pub fn clawed_arm() -> Armature {
         arm.set_turning(joint, turning);
     }
     arm
+}
+
+/// Something long that crawls on so many legs, each with a muscle, a knee and a kneecap. It
+/// is there to find out whether a creature gets slow when there is a lot of it.
+pub fn many_knees(count: usize) -> Armature {
+    let bone = |front| Bone {
+        front,
+        ..Bone::default()
+    };
+    let rows = count.div_ceil(2);
+    let gap = 0.12;
+    let at = |row: f32| Vec3::new(0.0, 0.1 * (0.5 * row).sin(), gap * row);
+    let mut body = Armature::new("body", Joint::new(at(-1.0), 0.05, 0.03));
+    let mut spine = vec![Armature::ROOT];
+    for row in 0..=rows {
+        let joint = Joint::new(at(row as f32), 0.075, 0.03);
+        let last = spine[row];
+        spine.push(body.grow(last, format!("body.{}", row + 1), joint, bone(Vec3::Y)));
+    }
+    for leg in 0..count {
+        let (row, side) = (leg / 2, if leg % 2 == 0 { 1.0 } else { -1.0 });
+        let name = |joint: &str| format!("leg{leg}.{joint}");
+        let from = at(row as f32 + 0.5);
+        let out = |x: f32, y: f32, z: f32| from + Vec3::new(side * x, y, z);
+        let joint = |at, radius| Joint::new(at, radius, 0.6 * radius);
+        let host = Some((spine[row + 2], 0.5));
+        let hip = body.sprout(
+            spine[row + 1],
+            host,
+            name("hip"),
+            joint(out(0.05, 0.0, 0.0), 0.035),
+        );
+        let [thigh, knee, shin, ankle, toe] = [
+            ("thigh", out(0.15, 0.08, 0.01), 0.034),
+            ("knee", out(0.25, 0.16, 0.02), 0.026),
+            ("shin", out(0.30, 0.03, 0.01), 0.023),
+            ("ankle", out(0.35, -0.10, 0.0), 0.014),
+            ("toe", out(0.41, -0.13, 0.02), 0.007),
+        ]
+        .map(|(joint_name, at, radius)| (name(joint_name), joint(at, radius)));
+        let mut last = hip;
+        let mut joints = Vec::new();
+        for (name, joint) in [thigh, knee, shin, ankle, toe] {
+            last = body.grow(last, name, joint, bone(Vec3::Y));
+            joints.push(last);
+        }
+        body.add_muscle(joints[0], joints[1], 1.5);
+        body.add_muscle(joints[2], joints[3], 1.2);
+    }
+    let bare = body.compile().expect("it is valid");
+    for leg in 0..count {
+        let knee = bare
+            .parts()
+            .iter()
+            .find(|part| *part.name == *format!("leg{leg}.knee"));
+        let knee = knee.expect("every leg has a knee").posed.end();
+        let stroke = (0..40).map(|i| {
+            let (sin, cos) = (i as f32 * TAU / 39.0).sin_cos();
+            let above = knee + Vec3::new(0.014 * cos, 0.2, 0.014 * sin);
+            bare.raycast(above, -Vec3::Y)
+        });
+        let stroke: Vec<Vec3> = stroke.flatten().collect();
+        let cap = Plate::drawn(format!("kneecap{leg}"), &bare, &stroke);
+        body.add_plate(cap.expect("there is room on a knee"));
+    }
+    body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_leg_has_a_knee_and_a_kneecap() {
+        let body = many_knees(45);
+        let flesh = body.compile().unwrap();
+        assert_eq!(flesh.plates().len(), 45);
+        assert!(flesh.parts().len() > 45 * 5);
+    }
 }

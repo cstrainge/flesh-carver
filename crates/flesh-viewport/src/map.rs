@@ -286,31 +286,43 @@ impl SpaceMap {
             Some(bending) if is_bent => bending.get(),
             _ => &self.passes,
         };
+        let of_blocks = blocks.map(|n| n.div_ceil(BLOCK) as u32);
+        let of_cells = blocks.map(|n| n as u32);
         let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_bind_group(0, &group, &[]);
-            pass.set_pipeline(&passes.blocks);
-            let [x, y, z] = blocks.map(|n| n.div_ceil(BLOCK) as u32);
-            pass.dispatch_workgroups(x, y, z);
-            pass.set_pipeline(&passes.touched);
-            pass.dispatch_workgroups(x, y, z);
-            pass.set_pipeline(&passes.cells);
-            let [x, y, z] = blocks.map(|n| n as u32);
-            pass.dispatch_workgroups(x, y, z);
-            pass.set_pipeline(&passes.near);
-            pass.dispatch_workgroups(x, y, z);
-            pass.set_pipeline(&passes.listing);
-            pass.dispatch_workgroups(x, y, z);
+        for (pipeline, [x, y, z]) in [
+            (&passes.blocks, of_blocks),
+            (&passes.touched, of_blocks),
+            (&passes.cells, of_cells),
+            (&passes.near, of_cells),
+            (&passes.listing, of_cells),
+        ] {
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_bind_group(0, &group, &[]);
+                pass.set_pipeline(pipeline);
+                pass.dispatch_workgroups(x, y, z);
+            }
+            if is_all {
+                // All at once could keep the card busy for longer than it stands.
+                let next = device.create_command_encoder(&Default::default());
+                queue.submit([std::mem::replace(&mut encoder, next).finish()]);
+            }
         }
         encoder.copy_buffer_to_buffer(&self.list, 0, &self.groups, 0, 12);
+        if is_bent {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_pipeline(&passes.warps);
+            pass.dispatch_workgroups_indirect(&self.groups, 0);
+            drop(pass);
+            if is_all {
+                let next = device.create_command_encoder(&Default::default());
+                queue.submit([std::mem::replace(&mut encoder, next).finish()]);
+            }
+        }
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_bind_group(0, &group, &[]);
-            if is_bent {
-                pass.set_pipeline(&passes.warps);
-                pass.dispatch_workgroups_indirect(&self.groups, 0);
-            }
             pass.set_pipeline(&passes.samples);
             pass.dispatch_workgroups_indirect(&self.groups, 0);
         }

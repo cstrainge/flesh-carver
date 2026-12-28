@@ -574,6 +574,13 @@ pub(super) mod tests {
         let twin = studio.handle_named("limb_left.1").unwrap();
         assert!((studio.thickness(twin) - 0.08).abs() < 1e-3);
         assert_eq!(studio.tone(twin), 0.8);
+        assert!(studio.set_crease(elbow, 0.6, false));
+        studio.drop_joint();
+        assert_eq!(
+            [elbow, twin].map(|h| studio.crease(h, false)),
+            [Some(0.6); 2]
+        );
+        assert_even(&studio);
         for loose in [0.3, 0.9] {
             assert!(studio.set_loose(elbow, loose));
         }
@@ -605,7 +612,7 @@ pub(super) mod tests {
         assert!(fat("limb_right.1") > 0.1 && fat("limb_right.2") > 0.1);
         assert_eq!(fat("limb_right.1"), fat("limb_left.1"));
         assert_eq!([fat("limb_right.0"), fat("body.0"), studio.fat()], [0.0; 3]);
-        for _ in 0..3 {
+        for _ in 0..4 {
             studio.undo();
         }
 
@@ -1305,7 +1312,7 @@ pub(super) mod tests {
 
         // It keeps the shape that it was pulled into.
         let brow = camera.locate(Vec3::new(0.0, 0.07, 0.25));
-        assert!(studio.press_shape(&camera, camera.ray(brow[0], brow[1])));
+        assert!(studio.press_shape(&camera, camera.ray(brow[0], brow[1]), None));
         let ray = camera.ray(brow[0], brow[1] + 0.1);
         assert!(studio.pull_shape(camera.eye(), ray));
         studio.release_shape();

@@ -305,13 +305,14 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                     spot(false, "All around", "The body gets wider or deeper there."),
                     spot(
                         true,
-                        "Just here",
-                        "Only the skin near it comes along, at the end of any limb.",
+                        "One side",
+                        "Only the skin near it comes along. A limb that you selected before goes \
+                         first where it runs into others.",
                     ),
                 ],
             });
             list.push(hint(if desk.shapes_spot {
-                "Pull brows, cheeks and snouts out of the end of a limb, or push them in."
+                "Pull the ball of a thumb, a calf, a belly or a brow out of any limb, or push it in."
             } else {
                 "Try a broad chest and a narrow waist."
             }));
@@ -693,6 +694,7 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         let slide = Slide::new("Thickness", thickness, [0.002, most], Action::Thickness);
         list.push(Setting::Slide(slide.logarithmic().more("[ and ]")));
     }
+    list.extend(creases(desk));
     if let Some(colors) = desk.solid_colors {
         list.push(Setting::Colors {
             colors: ["Color", "Second"].into_iter().zip(colors).collect(),
@@ -786,6 +788,14 @@ fn tone(desk: &Desk<'_>) -> Option<Setting> {
                 Past the middle it stops the bend, sooner on a thick limb.";
     let slide = Slide::new("Tone", desk.tone?, [0.0, 1.0], Action::Tone);
     Some(Setting::Slide(slide.more(more).between("soft", "dense")))
+}
+
+/// How deep the skin creases at the selected joint, or on all of the limb.
+fn creases(desk: &Desk<'_>) -> Option<Setting> {
+    let more = "Lines in the skin where the joint bends: short ones that crowd on the outside \
+                like on a knuckle, and deep ones underneath that come around the sides.";
+    let slide = Slide::new("Creases", desk.crease?, [0.0, 1.0], Action::Crease);
+    Some(Setting::Slide(slide.more(more)))
 }
 
 /// What the skin does over the plate in hand.
