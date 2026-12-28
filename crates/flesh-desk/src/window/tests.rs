@@ -173,11 +173,7 @@ fn the_mouse_turns_and_zooms_the_view(cx: &mut TestAppContext) {
     let camera =
         |cx: &mut VisualTestContext| shell.update(cx, |shell, _| shell.app.frame().0.camera);
     let start = camera(cx);
-    drag(
-        point(px(900.0), px(200.0)),
-        point(px(700.0), px(200.0)),
-        cx,
-    );
+    drag(point(px(900.0), px(200.0)), point(px(700.0), px(200.0)), cx);
     let turned = camera(cx);
     assert_ne!(turned.yaw, start.yaw);
     let middle = point(px(640.0), px(400.0));
@@ -403,13 +399,17 @@ fn a_size_can_be_typed(cx: &mut TestAppContext) {
     let type_in = |text: &str, cx: &mut VisualTestContext| {
         // Drawing the creature measures it.
         shell.update(cx, |shell, cx| {
-            shell.app.changed();
+            shell.app.frame();
             cx.notify();
         });
         cx.run_until_parked();
         shell.update_in(cx, |shell, window, cx| shell.type_in("Height", window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
         cx.simulate_input(text);
     };
     type_in("80 m", cx);
