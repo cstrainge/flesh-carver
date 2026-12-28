@@ -1835,7 +1835,10 @@ impl App {
                 &path,
                 &settings,
             );
-            let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
+            let told = told.map_or_else(
+                |error| format!("Nothing was exported: {error}"),
+                |exported| exported.told,
+            );
             Picked::Exported(told)
         })));
     }

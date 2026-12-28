@@ -350,6 +350,11 @@ impl Document {
         [text, section]
     }
 
+    /// The texts of the other files that it is made of, which are those that it inherits.
+    pub fn inherited(&self) -> impl Iterator<Item = String> {
+        self.library.files[1..].iter().map(|(_, tree)| tree.text())
+    }
+
     /// What the file held when it was last read or written, and what an older `.carve`
     /// file holds that is not in there yet.
     pub fn saved(&self) -> [String; 2] {
