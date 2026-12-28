@@ -56,7 +56,10 @@ creature, and any part of it will do: you do not have to hit a joint.
   limb about itself. *Twist* sets how far that goes, and *Sideways* how much a hinge gives to
   the side. *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
   shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
-  move as one piece, and the limbs that start there still swing. Limits hold in Pose and
+  move as one piece, and the limbs that start there still swing. *Glide* lets a whole limb
+  slide over the body it grows from, like a shoulder blade over the ribs. It stays as deep in
+  the skin and leans with it, and the yellow line shows how far it goes. Pull its first joint
+  to slide it, or pull further along and it comes with you. Limits hold in Pose and
   Play, are saved with the creature, and shape the bends in an export.
   Pull a lower jaw to open it, or an eyelid to shut it. In Play eyes blink, and a creature
   that has no pose bites.
