@@ -935,11 +935,11 @@ impl App {
             is_secondary: selected
                 .filter(|_| self.sets_thickness())
                 .and_then(|handle| self.studio.is_secondary(handle)),
-            solid_color: selected
+            solid_colors: selected
                 .filter(|_| self.sets_thickness())
                 .and_then(|handle| self.studio.solid(handle))
                 .filter(|(solid, _)| *solid > 0.0)
-                .map(|(_, form)| form.color.into()),
+                .map(|(_, form)| [form.color, form.tip_color].map(|color| color.to_array())),
             tone: selected
                 .filter(|_| !self.sets_thickness())
                 .map(|h| self.studio.tone(h)),
@@ -1268,13 +1268,23 @@ impl App {
                 self.tuning = Some(Tuning::Dial);
                 self.studio.set_eye_colors(colors);
             }
-            Action::SolidColor(color) => {
+            Action::SolidColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
                 if let Some(handle) = self.selected()
                     && let Some((solid, form)) = self.studio.solid(handle)
                 {
-                    let color = Vec3::from(color);
-                    let form = Form { color, ..form };
+                    let [color, tip_color] = colors.map(Vec3::from);
+                    // A second color that was just picked should show.
+                    let fade = match form.fade == 0.0 && tip_color != form.tip_color {
+                        true => 1.0,
+                        false => form.fade,
+                    };
+                    let form = Form {
+                        color,
+                        tip_color,
+                        fade,
+                        ..form
+                    };
                     self.studio.set_solid(handle, solid, form);
                 }
             }
