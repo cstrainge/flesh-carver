@@ -700,7 +700,8 @@ impl Studio {
         let has_come = match clay {
             Some(clay) if is_current(&clay) => self.put_on(clay),
             Some(clay) => {
-                from = clay.is_behind(&rest, &self.strokes).map(|_| clay);
+                let is_known = clay.is_behind(&rest, &self.strokes).is_some();
+                from = (is_known || clay.can_move_to(&rest)).then_some(clay);
                 false
             }
             None => false,
@@ -724,6 +725,8 @@ impl Studio {
             let is_saved = self.changes.is_empty();
             let strokes = self.strokes.clone();
             let is_known = behind.is_some() && !self.clay.is_bare();
+            // Where only a finger changed, the rest of the arm can stay as it is.
+            let is_known = is_known || self.clay.can_move_to(&rest);
             let from = from.or_else(|| is_known.then(|| Clay::clone(&self.clay)));
             // What changed was never kept.
             let shelf = self.shelf().filter(|_| from.is_none());

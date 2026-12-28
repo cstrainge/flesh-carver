@@ -31,8 +31,11 @@ use crate::{
     wrinkle::Wrinkles,
 };
 
+use shift::Shift;
+
 mod between;
 mod pack;
+mod shift;
 mod slide;
 
 pub use between::Between;
@@ -290,6 +293,8 @@ pub struct Clay {
     mold: Arc<Mold>,
     bones: Vec<Bone>,
     voxel: f32,
+    /// How many times bigger a voxel is than it should be, because there was too much clay.
+    coarser: f32,
     /// Where brick 0 starts.
     low: Vec3,
     /// The first coarse brick that there is a place for, and how many along each side. This
@@ -572,6 +577,7 @@ impl Clay {
             bones: body,
             mold,
             voxel,
+            coarser: 1.0,
             low,
             first: [0; 3],
             size,
@@ -759,6 +765,10 @@ impl Clay {
         let all = self.tasks(&creases, strokes);
         let [old, new] = self.compare(&all);
         let fits = rest.is_none_or(|rest| self.fits(rest));
+        if let Some(rest) = rest.filter(|rest| !fits && self.can_move_to(rest)) {
+            let shift = self.shift_to(rest);
+            return self.replace(old, &all[new], Some(shift), stop);
+        }
         if !self.is_bare() && fits && self.remembers(old.start) {
             if old.end == self.strokes.len() {
                 for (_, patch) in self.strokes.split_off(old.start).into_iter().rev() {
@@ -766,7 +776,7 @@ impl Clay {
                 }
                 self.measure();
             } else {
-                return self.replace(old, &all[new], stop);
+                return self.replace(old, &all[new], None, stop);
             }
         } else {
             self.renew(rest);
@@ -819,20 +829,40 @@ impl Clay {
     }
 
     /// Puts strokes in the place of others that have more after them. Those stay as they are
-    /// unless they are on top of something that changes. Returns false if it was stopped.
-    fn replace(&mut self, old: Range<usize>, new: &[Task<'_>], stop: &dyn Fn() -> bool) -> bool {
+    /// unless they are on top of something that changes, or on what is different about the body
+    /// that the clay [moves](Shift) to. Returns false if it was stopped.
+    fn replace(
+        &mut self,
+        old: Range<usize>,
+        new: &[Task<'_>],
+        shift: Option<Shift>,
+        stop: &dyn Fn() -> bool,
+    ) -> bool {
         let mut line = std::mem::take(&mut self.strokes);
-        let marks = Self::marks_of(&line[old.clone()]);
-        let mut top = Self::on_top(&line, old.end, marks, |_| false);
-        top.splice(0..0, old.clone());
+        let mut marks = Marks::default();
+        let mut top = Vec::new();
+        for (i, (deed, patch)) in line.iter().enumerate() {
+            let Some(patch) = patch else {
+                continue;
+            };
+            let is_moved = |shift: &Shift| shift.moves(deed, &patch.marks);
+            let is_out = old.contains(&i) || shift.as_ref().is_some_and(is_moved);
+            if is_out || patch.marks.meets(&marks) {
+                top.push(i);
+                marks.add(&patch.marks);
+            }
+        }
         for i in top.iter().rev() {
             self.revert(line[*i].1.take().unwrap_or_default());
         }
+        if let Some(shift) = shift {
+            self.move_to(shift);
+        }
         let count = new.len();
-        let shift = |i: usize| i + count - old.len();
         let start = old.start;
         let mut to_do: BTreeSet<usize> = (start..start + count).collect();
-        to_do.extend(top.into_iter().filter(|i| *i >= old.end).map(shift));
+        let others = top.into_iter().filter(|i| !old.contains(i));
+        to_do.extend(others.map(|i| if i < start { i } else { i + count - old.len() }));
         line.splice(old.clone(), new.iter().map(|task| (task.deed(), None)));
         while let Some(i) = to_do.first().copied() {
             if stop() {
@@ -895,6 +925,7 @@ impl Clay {
     fn renew(&mut self, rest: Option<&Field>) {
         let made = self.clock + 1;
         let mask = self.mask.take();
+        let coarser = rest.map_or(self.coarser, |_| 1.0);
         *self = match (&*self.mold, rest) {
             (_, None) => Self::with_voxel(None, self.mold.clone(), self.voxel),
             (Mold::Body(_), Some(rest)) => Self::new(rest.clone()),
@@ -902,7 +933,7 @@ impl Clay {
                 Self::on_plate(rest.plate(&plate.name).unwrap_or(plate))
             }
         };
-        self.mask = mask;
+        (self.mask, self.coarser) = (mask, coarser);
         (self.clock, self.made) = (made, made);
     }
 
@@ -1019,8 +1050,9 @@ impl Clay {
             // Coarser clay goes further.
             let deeds: Vec<_> = self.strokes.drain(..).map(|(deed, _)| deed).collect();
             let made = self.clock + 1;
-            let voxel = self.voxel * 1.5;
+            let (voxel, coarser) = (self.voxel * 1.5, self.coarser * 1.5);
             *self = Self::with_voxel(self.mask.clone(), self.mold.clone(), voxel);
+            self.coarser = coarser;
             (self.clock, self.made) = (made, made);
             for deed in deeds {
                 self.carry_out(deed.task());
