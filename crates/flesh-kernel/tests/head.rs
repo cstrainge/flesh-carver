@@ -566,6 +566,41 @@ fn lips_and_teeth_change_where_they_are_pulled() {
 }
 
 #[test]
+fn lower_teeth_stand_outside_where_the_upper_lip_is_pinched() {
+    let mouth = Mouth {
+        fangs: 0.0,
+        overbite: 1.0,
+        ..Mouth::default()
+    };
+    // How far outside of the skin above the lips the tip of each lower tooth is.
+    let outside = |map: Arc<HeadMap>| -> Vec<(f32, f32)> {
+        let lower = |tooth: &flesh_kernel::Tooth| tooth.is_lower;
+        let mut armature = neck();
+        let head = armature.head_mut("head").unwrap();
+        (head.map, head.mouth) = (map.clone(), Some(mouth));
+        let field = armature.compile().unwrap();
+        let teeth = field.heads()[0].teeth.iter().filter(|tooth| lower(tooth));
+        let by = |tip: Vec3| {
+            let around = tip.x.atan2(tip.y) / std::f32::consts::PI;
+            tip.truncate().length() - map.radius(tip.z, around)
+        };
+        teeth.map(|tooth| (tooth.tip.z, by(tooth.tip))).collect()
+    };
+    let map = deer_map();
+    assert!(outside(map.clone()).iter().all(|(_, by)| *by < 0.0));
+    let at = 0.72;
+    let snout = map.pull(at, 0.5, 0.45, 0.07).pull(at, 0.7, 1.3, 0.07);
+    let teeth = outside(snout);
+    let near = |z: f32| (z - at).abs();
+    let (_, pinched) = *teeth
+        .iter()
+        .min_by(|a, b| near(a.0).total_cmp(&near(b.0)))
+        .unwrap();
+    assert!(pinched > 0.0, "{teeth:?}");
+    assert!(teeth.iter().any(|(_, by)| *by < 0.0), "{teeth:?}");
+}
+
+#[test]
 fn an_eye_over_a_mouth_is_on_the_skin() {
     // The bone runs through the hollow there.
     let mut armature = neck();

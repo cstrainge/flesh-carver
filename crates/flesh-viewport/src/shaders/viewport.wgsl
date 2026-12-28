@@ -45,7 +45,6 @@ const SCAR = vec3f(0.19, 0.045, 0.040);
 const WOUND = vec3f(0.10, 0.002, 0.004);
 
 // Skin torn open just now.
-const GUM = vec3f(0.115, 0.010, 0.017);
 const RAW = vec3f(0.27, 0.012, 0.012);
 // Old bone, and bone with blood rubbed into it.
 const TOOTH = vec3f(0.27, 0.21, 0.135);
@@ -213,8 +212,9 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     
     let cut = smoothstep(0.25, 0.75, scar.wound);
     // Wet and dark, down into the throat.
-    let inside = 1.0 - smoothstep(0.001, 0.011, mouth_near(p));
-    let bare_tissue = mix(mix(OXBLOOD, RAW, layers.raw), GUM, inside);
+    let mouth = in_mouth(p);
+    let inside = mouth.w;
+    let bare_tissue = mix(mix(OXBLOOD, RAW, layers.raw), mouth.xyz, inside);
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, 1e6);
