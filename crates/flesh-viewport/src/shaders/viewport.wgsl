@@ -126,42 +126,58 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     let leap = 0.25 * edge;
     let blur = 1.5 * edge / f32(CELL_SAMPLES);
     var t = span.x;
-    // Where it was last, and how far from the skin.
+    // Where it last looked at the flesh itself, and how far from the skin that was.
     var last = vec2f(t, -1.0);
+    var looks = 0;
     for (var i = 0; i < MAX_STEPS && t < span.y; i++) {
         let p = origin + ray * t;
         let cell = cell_at(p);
         if cell.room > leap {
             t += cell.room;
+            last.y = -1.0;
             continue;
         }
         let steep = max(map_number(cell.at + CELL_STEEP), 1.0);
         let around = solid_distance(p, cell) / steep - blur - view.scar_height;
-        if around > 0.0 {
+        if around > 0.0 && last.y < 0.0 {
             t += clamp(around, 0.1 * blur, edge);
             continue;
         }
         let flesh = flesh_in(p, view.flesh_slope, cell.at);
-        let slope = min(flesh.slope, 1.15 * steep);
+        looks++;
+        var slope = min(flesh.slope, 1.15 * steep);
         // Until the flesh is close, scars cannot matter. This keeps their steeper
         // slope from slowing down the whole ray.
-        let clear = (flesh.distance - view.scar_height) / slope;
-        if clear > 0.002 {
-            t += min(clear, flesh.horizon);
+        var away = flesh.distance - view.scar_height;
+        if away < 0.002 * slope {
+            let scar = scarring(p);
+            away = min(flesh.skin - scar.raised + scar.carved, flesh.hard + scar.gouged);
+            slope += view.scar_slope;
+        }
+        // A ray that skims the skin gets a little less careful the longer that takes, and
+        // stays within a pixel. Otherwise those few hold up the whole image.
+        let care = view.pixel * t * clamp(f32(looks) / 24.0, 1.0, 4.0);
+        if away < 0.0 && last.y > 0.0 {
+            // It went too far, so the skin is somewhere in between.
+            let between = mix(last.x, t, last.y / (last.y - away));
+            if t - last.x < 8.0 * care || away > -care {
+                return between;
+            }
+            t = between;
             continue;
         }
-        let scar = scarring(p);
-        let away = min(flesh.skin - scar.raised + scar.carved, flesh.hard + scar.gouged);
-        let step = away / (slope + view.scar_slope);
-        if step < 0.25 * view.pixel * t {
-            if away < 0.0 && last.y > 0.0 {
-                // It went too far, so the skin is somewhere in between.
-                return mix(last.x, t, last.y / (last.y - away));
-            }
+        if away < 0.25 * care * slope {
             return t;
         }
+        var step = away / slope;
+        // How quickly it has been getting closer says where the skin is. Aiming a little
+        // behind it, the skin ends up in between.
+        let closing = (last.y - away) / max(t - last.x, 1e-9);
+        if last.y > 0.0 && closing > 0.0 {
+            step = clamp(1.05 * away / closing, step, 3.0 * step);
+        }
         last = vec2f(t, away);
-        t += min(step, flesh.horizon);
+        t += min(max(step, 0.25 * care), flesh.horizon);
     }
     return -1.0;
 }
