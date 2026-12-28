@@ -341,11 +341,13 @@ is strung. It bunches up when its ends come closer, and thins when they part.
    Without it both are 1.
 7. `soft` is how softly it goes over into what it lies on, from 0, which leaves a groove
    around it and is the default, to 1, which only shows as form.
-8. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
-9. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
+8. `taut` makes it work like a tendon, from 0 to 1. It lies deeper in the skin, stands out
+   where its joints bend toward it, and fades where they bend away. Without it that is 0.
+9. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
+10. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
    be 8 layers.
-10. Muscles with the same `group`, which can be any name, are selected and moved together.
-11. Cutting off a limb takes the muscles on it away too.
+11. Muscles with the same `group`, which can be any name, are selected and moved together.
+12. Cutting off a limb takes the muscles on it away too.
 
 ## Fusing
 
