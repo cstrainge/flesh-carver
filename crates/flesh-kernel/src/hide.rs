@@ -8,7 +8,7 @@
 
 use std::{collections::HashMap, f32::consts::TAU, sync::Arc};
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::{Anchor, Field, Part, TaperedCapsule, field::descend, scar::bind};
 
@@ -294,6 +294,15 @@ impl<'a> Chain<'a> {
                     far += part.rest.length();
                     points.push((part.rest.end(), far, part.rest.radii()[1]));
                 }
+                // A head is as thick as its skin, whatever is inside.
+                let last = parts[parts.len() - 1];
+                if body.heads().iter().any(|head| head.home == last.name) {
+                    let [a, b] = [last.rest.start(), last.rest.end()];
+                    let at = points.len() - 2;
+                    for (point, t) in points[at..].iter_mut().zip([0.05, 0.9]) {
+                        point.2 = point.2.max(width(body, a.lerp(b, t), b - a));
+                    }
+                }
                 let way = points[points.len() - 1].0 - points[0].0;
                 // Creatures face along z, and shingles point to the tail.
                 let is_level = way.y.abs().max(way.x.abs()) < way.z.abs();
@@ -490,6 +499,16 @@ fn leave(body: &Field, from: Vec3, ray: Vec3, far: f32) -> Vec3 {
         return from + ray * (inside + (outside - inside) * share);
     }
     from + ray * far
+}
+
+/// How far the skin is from a point on a line through a limb, on average.
+fn width(body: &Field, from: Vec3, line: Vec3) -> f32 {
+    const RAYS: usize = 8;
+    let (a, b) = line.normalize_or(Vec3::Z).any_orthonormal_pair();
+    let rays = (0..RAYS).map(|k| Vec2::from_angle(TAU * k as f32 / RAYS as f32));
+    let far =
+        rays.map(|ray| leave(body, from, a * ray.x + b * ray.y, line.length()).distance(from));
+    far.sum::<f32>() / RAYS as f32
 }
 
 /// Finds what is close to a point without looking at everything.
