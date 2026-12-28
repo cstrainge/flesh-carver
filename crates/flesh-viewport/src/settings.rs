@@ -36,6 +36,8 @@ pub enum About {
 pub enum Setting {
     /// What to do next.
     Hint(String),
+    /// What the next ones are about, in the color that it has on the creature.
+    Heading(&'static str, Color),
     Slide(Slide),
     /// One of several.
     Choice {
@@ -58,7 +60,7 @@ pub enum Setting {
         label: &'static str,
         more: String,
         value: String,
-        act: fn(String) -> Action,
+        act: Box<dyn Fn(String) -> Action>,
     },
     Buttons(Vec<Press>),
     Colors {
@@ -94,6 +96,8 @@ pub struct Slide {
     pub is_logarithmic: bool,
     /// Whether it goes in whole steps and shows which one it is at.
     pub counts: bool,
+    /// Whether it is an angle, in degrees.
+    pub is_angle: bool,
     /// What its two ends mean.
     pub ends: Option<[&'static str; 2]>,
     pub act: Box<dyn Fn(f32) -> Action>,
@@ -152,6 +156,7 @@ impl Slide {
             range,
             is_logarithmic: false,
             counts: false,
+            is_angle: false,
             ends: None,
             act: Box::new(act),
             menu: Vec::new(),
@@ -161,6 +166,13 @@ impl Slide {
     pub fn more(self, more: impl Into<String>) -> Self {
         let more = more.into();
         Self { more, ..self }
+    }
+
+    pub fn degrees(self) -> Self {
+        Self {
+            is_angle: true,
+            ..self
+        }
     }
 
     fn logarithmic(self) -> Self {
