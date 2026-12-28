@@ -535,6 +535,20 @@ impl PosedHead {
         mouth.hollow(q, self.map.height(mouth.shut(q)))
     }
 
+    /// Whether it bends with the flesh of the bones where it is that of one piece. One with
+    /// a mouth keeps its own shape.
+    pub fn is_one_with_skin(&self) -> bool {
+        self.mouth.is_none()
+    }
+
+    /// The same head on the resting body.
+    pub(crate) fn resting(&self) -> Self {
+        Self {
+            posed: self.rest,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn is_jaw_at_rest(&self) -> bool {
         self.mouth.is_none_or(|mouth| mouth.open == self.rest_open)
     }

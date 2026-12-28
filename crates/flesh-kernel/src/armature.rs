@@ -4,7 +4,7 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Miter, Part, Plate, PosedPlate, Shaped,
+    Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Miter, Part, Plate, PosedHead, PosedPlate, Shaped,
     Side, Strap, Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
@@ -2238,6 +2238,22 @@ impl Armature {
         });
         let heads = heads.collect();
         field.set_heads(heads);
+        let is_shaped = |part: &Part| part.rest.shape().is_some();
+        if field.parts().iter().any(is_shaped) {
+            let bones = field.parts().iter().zip(&owners);
+            let bones = bones.filter(|(part, _)| !part.is_muscle);
+            let (bones, owners): (Vec<_>, Vec<_>) = bones
+                .map(|(part, owner)| {
+                    let posed = part.rest.clone();
+                    (Part { posed, ..part.clone() }, *owner)
+                })
+                .unzip();
+            let mut rest = Field::new(bones);
+            rest.set_anatomy(fleshed.anatomy(&owners, rest.parts(), &at_rest));
+            let heads = field.heads().iter().filter(|head| head.is_one_with_skin());
+            rest.set_heads(heads.map(PosedHead::resting).collect());
+            field.set_one_skin(rest);
+        }
         let eyes = self.eyes.iter().filter_map(|eye| {
             let ends = self.ends_of(&eye.home, eye.along, &field, &frames)?;
             let alone = self.alone(&field, &owners, &eye.home, ends[0].at, 2.0 * eye.size);

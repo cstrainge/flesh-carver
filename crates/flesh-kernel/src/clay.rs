@@ -19,7 +19,7 @@ use std::{
 use glam::{Quat, Vec3};
 
 use crate::{
-    Anchor, Field, Part, PosedHead, PosedPlate, Scar, TaperedCapsule, scar, wound::wound,
+    Anchor, Field, OneSkin, Part, PosedHead, PosedPlate, Scar, TaperedCapsule, scar, wound::wound,
     wrinkle::Wrinkles,
 };
 
@@ -1984,6 +1984,7 @@ pub struct Coat {
     jaws: Vec<PosedHead>,
     /// Whether everything is where it was on the mold.
     is_still: bool,
+    one_skin: Option<Arc<OneSkin>>,
     /// Whether to show the clay as it was when the last stroke began.
     is_before: bool,
 }
@@ -2029,6 +2030,7 @@ impl Coat {
             bones,
             jaws: jaws.cloned().collect(),
             is_still,
+            one_skin: field.one_skin().cloned(),
             is_before: false,
         }
     }
@@ -2133,6 +2135,9 @@ impl Coat {
             return Some(p);
         }
         let p = self.jaws.iter().fold(p, |p, head| head.relaxed(p));
+        if let Some(skin) = &self.one_skin {
+            return skin.to_rest(p);
+        }
         let near = |bone: &CoatBone| {
             let (t, away) = axis(&bone.now, p);
             away - radius(&bone.now, t)
