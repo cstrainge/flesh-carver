@@ -42,17 +42,19 @@ mod graft;
 mod layers;
 mod library;
 pub mod pieces;
+mod reshape;
 mod value;
 
 pub use body::{Body, Handle};
 pub use carving::{Carving, MaskLabel};
 pub use document::{
     Called, Clay, Cleave, Cleft, Document, Draft, Fan, FanNames, FanSide, FanSkin, Graft, Grafted,
-    LimbCopy, New, Ray, Renumbered, SaveError, Shape, Shoot, Slide, Twin, lone,
+    LimbCopy, New, Ray, Renumbered, SaveError, Shape, Shaped, Shoot, Slide, Twin, lone,
 };
 pub use graft::{Fit, Piece};
 pub use layers::{Creature, Slider, SliderSetting};
 pub use library::{Library, LoadError};
+pub use reshape::Mismatch;
 
 use flesh_syntax::{LineCol, Node};
 use std::fmt;

@@ -127,7 +127,7 @@ impl Document {
     /// limb that the body starts with. What was carved into it is not in there.
     pub fn piece(&self, joint: &str, name: &str) -> Option<String> {
         let (limb, _) = place(joint)?;
-        let creature = self.creature_now();
+        let creature = self.creature();
         let built = creature.build();
         let points = built.points.iter().filter(|point| point.spline == limb);
         let points: Vec<_> = points.collect();
