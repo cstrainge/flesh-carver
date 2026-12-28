@@ -683,6 +683,9 @@ fn shader_and_kernel_agree() {
             // Under a jaw, looking for the place on the mold rounds a little differently.
             let is_carried = field.coat().is_some() && !field.heads().is_empty();
             let slack = if is_carried { 2e-4 } else { 1e-4 };
+            // Off the skin, looking for the place under clay rounds a little differently too.
+            let has_coat = field.coat().is_some();
+            let slack = slack + if has_coat { 0.01 * kernel.abs() } else { 0.0 };
             // Far from a solid limb, rounding can pick another piece of it that is as close.
             let has_limbs = field.plates().iter().any(|plate| plate.is_limb);
             let slack = slack + if has_limbs { 0.012 * kernel.abs() } else { 0.0 };

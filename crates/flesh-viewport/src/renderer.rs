@@ -506,13 +506,17 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
         numbers.resize(eyes + (i + 1) * EYE - 2, 0.0);
         numbers.extend([eye.least, eye.skin]);
     }
-    // For each shaped bone, where its contour starts and which piece of it the bone has. The
+    // For each shaped bone, where its contour starts and which piece of it the bone has,
+    // and how much closer the rows are before and after it. The
     // bones of a limb share one contour.
-    let shapes = field.parts().iter().filter_map(|part| part.posed.shape());
+    let shapes = field.parts().iter().filter_map(|part| {
+        let shaped = part.posed.shape()?;
+        Some((shaped, part.posed.miter().paces))
+    });
     let shapes: Vec<_> = shapes.collect();
-    let mut place = contours + shapes.len() * 3;
+    let mut place = contours + shapes.len() * 5;
     let mut written: Vec<(&Arc<Contour>, usize)> = Vec::new();
-    for shaped in &shapes {
+    for (shaped, paces) in &shapes {
         let known = written
             .iter()
             .find(|(contour, _)| Arc::ptr_eq(contour, &shaped.contour));
@@ -522,6 +526,7 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
             place += 2 + shaped.contour.means().len() + shaped.contour.numbers().len();
         }
         numbers.extend([start as f32, shaped.span[0], shaped.span[1]]);
+        numbers.extend(paces);
     }
     for (contour, _) in written {
         numbers.extend([contour.means().len(), contour.spokes()].map(|n| n as f32));
