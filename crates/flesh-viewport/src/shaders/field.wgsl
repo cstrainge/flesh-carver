@@ -1744,6 +1744,9 @@ fn unspun(turn: vec4f, v: vec3f) -> vec3f {
     return spun(vec4f(-turn.xyz, turn.w), v);
 }
 
+// Whether all bones that `hold_carry` found last move as one.
+var<private> is_stiff: bool = false;
+
 fn hold_carry(hold: u32, q: vec3f) -> vec3f {
     let own = hold_at(hold);
     let own_turn = head_four(own + 16u);
@@ -1757,6 +1760,8 @@ fn hold_carry(hold: u32, q: vec3f) -> vec3f {
     var shift = vec4f(0.0);
     var longer = vec3f(0.0);
     var total = 0.0;
+    var kin = -1.0;
+    is_stiff = true;
     for (var i = 0u; i < count; i++) {
         let bone = u32(head_data[first + i]);
         let loose = hold_loose(bone, q) - tightest;
@@ -1765,6 +1770,9 @@ fn hold_carry(hold: u32, q: vec3f) -> vec3f {
         }
         let at = hold_at(bone);
         let weight = exp(-loose) - exp(-HOLD_WEAK);
+        let own_kin = head_data[at + 26u];
+        is_stiff = is_stiff && (kin < 0.0 || kin == own_kin);
+        kin = own_kin;
         let bone_turn = head_four(at + 16u);
         let share = select(weight, -weight, dot(bone_turn, own_turn) < 0.0);
         turn += bone_turn * share;
@@ -2077,10 +2085,16 @@ fn skin_back(p: vec3f, places_only: bool) -> vec4f {
                 }
                 before[k] = q;
             }
-            why = PULL_AT_END;
-            spot = q;
-            here = off + p;
-            is_pulling = true;
+            if is_stiff && !is_second {
+                // Nothing is pulled there.
+                room = 1.0;
+                is_over = true;
+            } else {
+                why = PULL_AT_END;
+                spot = q;
+                here = off + p;
+                is_pulling = true;
+            }
         }
         if is_pulling {
             pulls = 0u;
@@ -2119,6 +2133,9 @@ fn is_one_skin() -> bool {
 // Where the place at hand was on the resting body, once `one_skin` has been there, and 0 if
 // it was too far off to tell.
 var<private> skin_place: vec4f = vec4f(0.0);
+
+// For distances that are only looked at from afar, about the right place will do.
+var<private> near_is_enough: bool = false;
 
 // The same as `skin_back`, starting from what that found close by, which `map_warps` in
 // mapping.wgsl left on a page of the map. Where the skin folds there can be two places.
@@ -2183,7 +2200,7 @@ fn skin_near(p: vec3f, page: u32) -> vec4f {
             unspun(own, vec3f(0.0, 0.0, 1.0)),
         );
         for (var round = 0; round < NEAR_STEPS; round++) {
-            if length(off) < HOLD_EXACT * thick {
+            if near_is_enough || length(off) < HOLD_EXACT * thick {
                 break;
             }
             let step = within(back * off * -1.0, 2.0 * spacing);
@@ -2200,7 +2217,7 @@ fn skin_near(p: vec3f, page: u32) -> vec4f {
                 off = next;
             }
         }
-        let far_off = length(off);
+        let far_off = select(length(off), 0.0, near_is_enough);
         let flesh = resting_flesh(hold, q);
         var away = max(flesh, -0.5 * thick * rooms[i] * rooms[i]);
         if far_off > HOLD_LOST * thick || rooms[i] <= 0.0 {

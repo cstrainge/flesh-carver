@@ -582,19 +582,61 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
         numbers.push(skin.far());
         // Which of the resting segments can matter to the flesh around each bone.
         let resting = Segment::of(skin.rest(), 0);
-        let softest = resting.iter().map(|s| s.softness).fold(0.0, f32::max);
         let near = |hold: &Hold| {
-            let beyond = |center: [f32; 3], radius: f32| {
-                let away = hold.away(center.into()) - radius;
-                away < hold.reach.max(2.2 * hold.thick) + skin.far() + softest
+            let own = hold.reach.max(2.2 * hold.thick) + skin.far().min(hold.thick);
+            // How far a line is from the bone.
+            let away = |from: Vec3, to: Vec3| {
+                let steps = (0..=8).map(|i| hold.away(from.lerp(to, i as f32 / 8.0)));
+                steps.fold(f32::INFINITY, f32::min) - from.distance(to) / 16.0
             };
             let matters = |segment: &Segment| {
-                segment.is_contact == 0 && beyond(segment.center, segment.reach)
-                    || segment.fold_height > 0.0 && beyond(segment.fold_center, segment.fold_radius)
+                let [start, axis, fold, along] = [
+                    segment.start,
+                    segment.axis,
+                    segment.fold_center,
+                    segment.fold_along,
+                ]
+                .map(Vec3::from_array);
+                let end = start + axis * segment.length;
+                let wide = segment.reach - 0.5 * segment.length + segment.softness;
+                segment.is_contact == 0 && away(start, end) < own + wide
+                    || segment.fold_height > 0.0
+                        && away(fold - along, fold + along) < own + segment.fold_radius
             };
-            let near = resting.iter().enumerate();
-            let near = near.filter(|(_, segment)| matters(segment));
-            near.map(|(i, _)| (segments + i) as f32).collect::<Vec<_>>()
+            // Bones can be in several groups. What is left of one here is often all in another.
+            let mut groups: Vec<Vec<usize>> = Vec::new();
+            for (i, segment) in resting.iter().enumerate().filter(|(_, s)| matters(s)) {
+                let is_next = |group: &&mut Vec<usize>| {
+                    let first = &resting[group[0]];
+                    (first.group, first.is_contact) == (segment.group, segment.is_contact)
+                };
+                match groups.last_mut().filter(is_next) {
+                    Some(group) => group.push(i),
+                    None => groups.push(vec![i]),
+                }
+            }
+            let same = |a: usize, b: usize| {
+                let [a, b] = [&resting[a], &resting[b]];
+                (a.start, a.axis, a.length, a.span) == (b.start, b.axis, b.length, b.span)
+                    && (a.fold_height, b.fold_height) == (0.0, 0.0)
+                    && (a.is_contact, b.is_contact) == (0, 0)
+            };
+            let is_in = |some: &[usize], all: &[usize]| {
+                let mut all = all.iter();
+                some.iter().all(|a| all.any(|b| same(*a, *b)))
+            };
+            let mut kept: Vec<Vec<usize>> = Vec::new();
+            for group in groups {
+                if kept.iter().any(|other| is_in(&group, other)) {
+                    continue;
+                }
+                kept.retain(|other| !is_in(other, &group));
+                kept.push(group);
+            }
+            kept.into_iter()
+                .flatten()
+                .map(|i| (segments + i) as f32)
+                .collect::<Vec<_>>()
         };
         let near: Vec<_> = holds.iter().map(near).collect();
         let mut around = start + 3 + holds.len() * HOLD;

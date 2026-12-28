@@ -11,7 +11,7 @@ const BLOCK: usize = 4;
 const HEAD: usize = 16;
 const CELL: usize = 7;
 /// The same as `WARP_WORDS` there, and the most of those pages.
-const WARP: usize = 256;
+const WARP: usize = 108;
 const MOST_WARPS: usize = 60_000;
 /// The same as `CELL_SAMPLES` there.
 const SAMPLES: usize = 4;

@@ -41,7 +41,9 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
             }
             // Skin that bends as one piece can come from any bone, and be near any plate.
             if is_whole {
-                marked |= 1u << bit;
+                if segments[i].strand != 0u {
+                    marked |= 1u << bit;
+                }
                 rise = max(rise, segments[i].rise);
                 continue;
             }
@@ -300,6 +302,7 @@ fn map_samples(
     var d = 0.0;
     if is_near {
         let p = map_low() + (vec3f(id) + 0.5) * edge / f32(CELL_SAMPLES);
+        near_is_enough = true;
         d = flesh_in(p, map_number(MAP_SLOPE), to).distance;
     } else {
         let spot = (vec3f(id) + 0.5) / f32(CELL_SAMPLES) - 0.5;

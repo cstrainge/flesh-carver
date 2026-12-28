@@ -37,8 +37,8 @@ const CELL_SAMPLES = 4u;
 // A page says where the places in a cell that has skin in it were on the resting body. This
 // many along each side, from one face to the other. Each takes 4 words: the place, and the
 // number of the bone that holds it with how much room the skin has there.
-const CELL_WARPS = 4u;
-const WARP_WORDS = 256u;
+const CELL_WARPS = 3u;
+const WARP_WORDS = 108u;
 const WARP_ROOM = 20000.0;
 
 // What a cell says holds for this many cells further out.
