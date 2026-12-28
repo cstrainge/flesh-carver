@@ -3,7 +3,7 @@
 use egui::{Painter, Pos2, Stroke, Ui, pos2, vec2};
 use flesh_viewport::Pull;
 
-use crate::ui::{Action, BONE, Desk, OXBLOOD, PANEL};
+use crate::ui::{BONE, Desk, OXBLOOD, PANEL};
 
 pub fn draw(ui: &Ui, desk: &Desk<'_>) {
     let scale = ui.ctx().pixels_per_point();
@@ -42,40 +42,6 @@ fn bolt(painter: &Painter, at: Pos2) {
     painter.line(line, Stroke::new(2.5, OXBLOOD));
 }
 
-/// What the next drag does.
-pub fn choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
-    ui.add_sized([36.0, 28.0], egui::Label::new("Drag"));
-    for (pull, label, more) in [
-        (
-            Pull::Reach,
-            "Pulls",
-            "Brings the joint to the pointer, and its limb along. Pinned joints stay put.",
-        ),
-        (
-            Pull::Draw,
-            "Draws",
-            "Press where the bend should start and draw. All of the limb from there on lies \
-             along your line. Zigzag across a leg to wind around it.",
-        ),
-        (
-            Pull::Stretch,
-            "Stretches",
-            "Pulls the limb longer or shorter in this pose. Its shape at rest stays as it is.",
-        ),
-        (
-            Pull::Crack,
-            "Cracks",
-            "Bends only the joint before the one you hold, past its limits too. The limits come \
-             back when you heal it.",
-        ),
-    ] {
-        let choice = ui.selectable_label(desk.pull == pull, label);
-        if choice.on_hover_text(more).clicked() {
-            actions.push(Action::Pull(pull));
-        }
-    }
-}
-
 /// What to do with the pointer.
 pub fn hint(pull: Pull) -> &'static str {
     match pull {
@@ -83,28 +49,5 @@ pub fn hint(pull: Pull) -> &'static str {
         Pull::Draw => "Press where the bend starts and draw. The limb lies along your line.",
         Pull::Stretch => "Drag the end of a neck, spine or limb to make it longer or shorter.",
         Pull::Crack => "Drag what is beyond a joint to bend it past where it should stop.",
-    }
-}
-
-/// Pins the selected joint, and heals it.
-pub fn marks(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
-    if let Some(mut is_pinned) = desk.is_pinned {
-        let more = "It stays exactly here while you pull anything else, like a planted foot.";
-        let choice = ui.checkbox(&mut is_pinned, "Pinned").on_hover_text(more);
-        if choice.changed() {
-            actions.push(Action::Pin(is_pinned));
-        }
-    }
-    if !desk.pins.is_empty() {
-        let button = ui.button("Unpin all");
-        if button.on_hover_text("Lets every pin go").clicked() {
-            actions.push(Action::Unpin);
-        }
-    }
-    if desk.is_broken {
-        let more = "Snaps the joint back to where its limits allow";
-        if ui.button("Heal").on_hover_text(more).clicked() {
-            actions.push(Action::Heal);
-        }
     }
 }
