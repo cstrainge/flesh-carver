@@ -650,6 +650,36 @@ fn short_fat_solid_limbs_do_not_fold() {
 }
 
 #[test]
+fn tiny_solid_limbs_are_light() {
+    let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
+    let claws = [("claw", 0.5, 0.05), ("spine", 0.03, 0.004)];
+    for (i, (name, long, radius)) in claws.into_iter().enumerate() {
+        let root = Vec3::new(0.2 * i as f32, 0.48, 0.0);
+        let last = body.sprout(Armature::ROOT, None, name, Joint::new(root, radius, 0.0));
+        body.set_solid(last, 1.0, Form::default());
+        let solid = Bone {
+            solid: 1.0,
+            ..Bone::default()
+        };
+        let tip = Joint::new(root + long * Vec3::Y, 0.5 * radius, 0.0);
+        body.grow(last, format!("{name}_tip"), tip, solid);
+    }
+    let field = body.compile().unwrap();
+    let model = Model::new("spiny", &body, &field).unwrap();
+    let quads = |name: &str| {
+        let piece = model.pieces.iter().find(|piece| piece.name == name);
+        let versions = &piece.unwrap().versions;
+        versions
+            .iter()
+            .map(|shape| shape.mesh.quads.len())
+            .collect::<Vec<_>>()
+    };
+    let (claw, spine) = (quads("claw"), quads("spine"));
+    assert_eq!(4 * spine[0], claw[0]);
+    assert_eq!(spine.last(), claw.last());
+}
+
+#[test]
 fn joints_move_the_flesh_beyond_them() {
     let model = model();
     let joint = |name: &str| {
