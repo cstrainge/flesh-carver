@@ -169,6 +169,12 @@ pub struct Desk<'a> {
     /// Whether that eye has a ball, and the colors of its iris and the rest.
     pub ball: Option<(bool, [[f32; 3]; 2])>,
     pub brushes: Brushes,
+    /// Whether a click picks a stroke that was sculpted before, and whether one is in hand,
+    /// which the brushes then are for.
+    pub picks_strokes: bool,
+    pub has_stroke: bool,
+    /// The lines of the stroke that a click would pick, in pixels of the window.
+    pub faint: Vec<Vec<[f32; 2]>>,
     /// The brush on the skin.
     pub ring: Option<Ring>,
     /// What the dials are for.
@@ -247,6 +253,8 @@ pub enum Saved<'a> {
 /// What the artist asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    /// Whether to change old strokes instead of making new ones.
+    PickStrokes(bool),
     Pick(Tool),
     /// Lists the creatures to choose from.
     Choose,
@@ -523,8 +531,10 @@ fn marks(ui: &Ui, desk: &Desk<'_>) {
     let scale = ui.ctx().pixels_per_point();
     let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
     let painter = ui.painter();
-    for mark in &desk.marks {
-        for (width, color) in [(5.0, PANEL), (2.5, OUT)] {
+    let faint = desk.faint.iter().map(|line| (line, 3.5, 1.5, BONE));
+    let marks = desk.marks.iter().map(|mark| (mark, 5.0, 2.5, OUT));
+    for (mark, edge, line, color) in faint.chain(marks) {
+        for (width, color) in [(edge, PANEL), (line, color)] {
             let stroke = Stroke::new(width, color);
             match &mark[..] {
                 [joint] => {
@@ -1325,7 +1335,24 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         }
         Tool::Sculpt => {
             let mut brushes = desk.brushes;
+            let pick = ui.selectable_label(desk.picks_strokes, "Old strokes");
+            let more = "Change, move or delete what you sculpted before.";
+            if pick.on_hover_text(more).clicked() {
+                actions.push(Action::PickStrokes(!desk.picks_strokes));
+            }
+            ui.separator();
+            if desk.picks_strokes && !desk.has_stroke {
+                let hint = "Click a stroke. Drag moves it, Delete takes it out.";
+                ui.label(RichText::new(hint).color(DIM));
+                return;
+            }
+            let was = desk.brushes.picked;
             for brush in Brushes::ALL {
+                // What was pulled has no other brush to be done with.
+                let is_pull = |brush: Brush| brush == Brush::Move;
+                if desk.has_stroke && is_pull(was) != is_pull(brush) {
+                    continue;
+                }
                 let (label, more) = match brush {
                     Brush::Clay => ("Clay", "Builds up in flat strips. Alt digs."),
                     Brush::Crease => ("Crease", "Cuts a sharp line. Alt raises a ridge."),
@@ -1361,11 +1388,18 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             // What moves goes where the hand goes.
             if brushes.picked != Brush::Move {
                 ui.label("Strength");
-                let mut strength = brushes.strength();
+                let mut digs = brushes.strength() < 0.0;
+                let mut strength = brushes.strength().abs();
                 let slider = Slider::new(&mut strength, 0.0..=1.0).show_value(false);
                 let keys = format!("{}+Shift+wheel", command());
-                if ui.add(slider).on_hover_text(keys).changed() {
-                    brushes.set_strength(strength);
+                let mut is_new = ui.add(slider).on_hover_text(keys).changed();
+                if desk.has_stroke && !matches!(brushes.picked, Brush::Smooth | Brush::Folds) {
+                    is_new |= ui.checkbox(&mut digs, "Dig in").changed();
+                }
+                if is_new {
+                    // At nothing it would forget which way it goes.
+                    let strength = strength.max(if digs { 0.01 } else { 0.0 });
+                    brushes.set_strength(if digs { -strength } else { strength });
                 }
             }
             if brushes != desk.brushes {

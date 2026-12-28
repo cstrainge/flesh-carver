@@ -287,6 +287,22 @@ impl Studio {
         }
     }
 
+    /// Whether a stroke is on both sides, or along the middle.
+    pub(super) fn is_even(&self, stroke: &[Scar]) -> bool {
+        are_twins(stroke) || self.twins_of(stroke).is_empty()
+    }
+
+    /// The scars of a stroke that are on the same side as one of them.
+    pub(super) fn half_of(&self, stroke: usize, scar: usize) -> Range<usize> {
+        let scars = &self.strokes[stroke];
+        let half = scars.len() / 2;
+        match are_twins(scars) {
+            true if scar < half => 0..half,
+            true => half..scars.len(),
+            false => 0..scars.len(),
+        }
+    }
+
     /// Where a new string goes, with the one for the other side.
     pub(super) fn tie_and_twin(&self, mut tie: Tie) -> (Tie, Called<'static>, Option<Tie>) {
         if !self.mirror {

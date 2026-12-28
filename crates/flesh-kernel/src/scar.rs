@@ -58,6 +58,22 @@ impl Scar {
         self.brush
     }
 
+    /// The same stroke with a wider or narrower brush. Its points stay as far apart.
+    pub fn with_width(&self, width: f32) -> Self {
+        Self {
+            width,
+            ..self.clone()
+        }
+    }
+
+    /// The same stroke with another brush.
+    pub fn with_brush(&self, brush: Brush, strength: f32) -> Self {
+        Self {
+            brush: Some((brush, strength)),
+            ..self.clone()
+        }
+    }
+
     /// The same stroke somewhere else.
     pub fn with_points(&self, points: Vec<Vec<Anchor>>) -> Self {
         Self { points, ..*self }

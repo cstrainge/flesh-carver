@@ -147,6 +147,9 @@ pub fn run(
         pointer: CursorIcon::Default,
         selected: None,
         is_whole: false,
+        picks_strokes: false,
+        stroke_under: None,
+        is_repeat: false,
         tuning: None,
         playing: None,
         swung: None,
@@ -205,6 +208,8 @@ enum Drag {
     Face,
     Paint,
     Sculpt,
+    /// A stroke that was made before.
+    Stroke,
     Plate,
     /// Something that the select tool moves.
     Part,
@@ -249,6 +254,7 @@ enum Target {
 #[derive(Clone, Copy, PartialEq)]
 enum Tuning {
     Joint,
+    Stroke,
     Dial,
 }
 
@@ -276,6 +282,12 @@ pub enum Tunes {
 }
 
 struct App {
+    /// Whether the Sculpt tool changes strokes that are there instead of making new ones.
+    picks_strokes: bool,
+    /// The stroke that a click would pick.
+    stroke_under: Option<usize>,
+    /// Whether the press was on the stroke that was picked already.
+    is_repeat: bool,
     dialogs: EventLoopProxy<Picked>,
     /// The joint whose limb is about to become a piece.
     keeping: Option<String>,
@@ -443,6 +455,7 @@ impl App {
             Some((_, Drag::Limit)) => self.pull_limit(),
             Some((_, Drag::Row)) => self.pull_row(),
             Some((_, Drag::Sculpt)) => self.pull_lump(),
+            Some((_, Drag::Stroke)) => self.pull_stroke(),
             Some(_) => {}
             None => self.point(),
         }
@@ -667,10 +680,19 @@ impl App {
         if shows_muscles {
             marks.extend(self.studio.muscle_marks());
         }
+        if is_working && self.picks_strokes {
+            marks.extend(self.studio.stroke_lines(None));
+        }
         let marks = marks.iter().map(|mark| mark.iter().map(pixels).collect());
+        let faint = self
+            .stroke_under
+            .map(|stroke| self.studio.stroke_lines(Some(stroke)));
+        let faint = faint.into_iter().flatten();
+        let faint = faint.map(|line| line.iter().map(pixels).collect());
         let corner = |at: PhysicalPosition<f64>| [at.x as f32, at.y as f32];
         // How wide the brush is on the skin under the pointer.
-        let ring = (is_working && self.tool == Tool::Sculpt && !self.is_over_panel())
+        let shows_ring = self.tool == Tool::Sculpt && !self.picks_strokes;
+        let ring = (is_working && shows_ring && !self.is_over_panel())
             .then(|| {
                 let [x, y] = Self::place(screen, self.cursor);
                 let ray = self.camera.ray(x, y);
@@ -701,6 +723,9 @@ impl App {
             shows_ground: self.shows_ground,
             ring,
             marks: marks.collect(),
+            faint: faint.collect(),
+            picks_strokes: self.picks_strokes,
+            has_stroke: self.studio.has_stroke(),
             can_join: self.studio.can_join(),
             cut: self
                 .studio
@@ -814,7 +839,7 @@ impl App {
                     [eye.iris, eye.white].map(|color| color.to_array()),
                 )
             }),
-            brushes: self.studio.brushes(),
+            brushes: self.brushes(),
             tunes: self.tunes(),
             dials: match self.tunes() {
                 Tunes::Row => self.studio.row_dials(),
@@ -847,6 +872,9 @@ impl App {
             message: match &self.message {
                 Some((text, _)) => Some(text),
                 None if self.studio.is_unveiling() => Some("Bringing your sculpting back..."),
+                None if self.studio.is_catching_up() => {
+                    Some("Redoing what you sculpted on top of that...")
+                }
                 None => None,
             },
             doomed: self.doomed.iter().map(pixels).collect(),
@@ -986,7 +1014,21 @@ impl App {
             }
             Action::LimbFollows(follows) => self.limb_follows = follows,
             Action::Brush(width) => self.studio.set_brush(width),
-            Action::Sculpt(brushes) => self.studio.set_brushes(brushes),
+            Action::Sculpt(brushes) if self.studio.has_stroke() => {
+                let (brush, width) = (brushes.picked, brushes.width());
+                self.studio.stroke_tune(brush, width, brushes.strength());
+                self.tuning = Some(Tuning::Stroke);
+                self.changed = true;
+            }
+            Action::Sculpt(brushes) => {
+                self.studio.set_brushes(brushes);
+                self.picks_strokes = false;
+            }
+            Action::PickStrokes(picks) => {
+                self.studio.drop_stroke();
+                self.picks_strokes = picks;
+                self.changed = true;
+            }
             Action::ShapeSpot(only) => self.studio.shape_spot(only),
             Action::FattenSpot(only) => self.studio.fatten_spot(only),
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
@@ -1065,6 +1107,8 @@ impl App {
 
     fn pick(&mut self, tool: Tool) {
         self.studio.pull_row(false);
+        self.studio.drop_stroke();
+        self.picks_strokes = false;
         self.tool = tool;
         self.message = None;
         if tool == Tool::Fan
@@ -1093,6 +1137,7 @@ impl App {
     fn finish_tuning(&mut self) {
         match self.tuning.take() {
             Some(Tuning::Joint) => self.studio.drop_joint(),
+            Some(Tuning::Stroke) => self.studio.stroke_release(),
             Some(Tuning::Dial) => match self.tunes() {
                 Tunes::Row => self.studio.finish_row_dial(),
                 Tunes::Split => self.studio.finish_split_dial(),
@@ -1690,9 +1735,19 @@ impl App {
         self.grip = None;
         self.limit = None;
         self.splits = None;
+        self.stroke_under = None;
         self.doomed.clear();
         self.pointer = CursorIcon::Grab;
         if self.is_steering() || self.playing.is_some() || self.is_over_panel() {
+            return;
+        }
+        if self.picks_strokes {
+            let ray = self.ray(self.cursor);
+            let under = self.studio.strokes_under(&self.camera, ray);
+            self.stroke_under = under.first().copied();
+            if self.stroke_under.is_some() {
+                self.pointer = CursorIcon::Move;
+            }
             return;
         }
         if let Some(string) = self.string_under_cursor() {
@@ -2178,6 +2233,19 @@ impl App {
                 // A plate, which takes gouges.
                 self.studio.press(eye, ray).then_some(Drag::Paint)
             }
+            Tool::Sculpt if self.picks_strokes => {
+                self.changed = true;
+                self.grabbed_at = self.cursor;
+                // The one in hand can be dragged from where another one is closer.
+                self.is_repeat = self.studio.stroke_press(&self.camera, ray);
+                if !self.is_repeat {
+                    if !self.studio.pick_stroke(&self.camera, ray) {
+                        return None;
+                    }
+                    self.studio.stroke_press(&self.camera, ray);
+                }
+                Some(Drag::Stroke)
+            }
             Tool::Sculpt => {
                 let [smooths, digs] = [self.modifiers.shift_key(), self.modifiers.alt_key()];
                 if self.studio.sculpt_press(&self.camera, ray, smooths, digs) {
@@ -2346,6 +2414,14 @@ impl App {
 
     fn delete(&mut self) {
         self.stop_playing();
+        if self.picks_strokes {
+            if !self.studio.stroke_delete() {
+                self.say("Click a stroke first, then delete it.");
+            }
+            self.stroke_under = None;
+            self.changed = true;
+            return;
+        }
         if self.tool == Tool::Select && !self.studio.group().is_empty() {
             if !self.studio.delete_group() {
                 self.say(
@@ -2597,6 +2673,15 @@ impl App {
         }
     }
 
+    fn pull_stroke(&mut self) {
+        if self.is_dragged && self.cursor != self.grabbed_at {
+            let ray = self.ray(self.cursor);
+            self.studio.stroke_drag(&self.camera, ray);
+            self.grabbed_at = self.cursor;
+            self.changed = true;
+        }
+    }
+
     fn pull_muscle(&mut self) {
         if self.is_still() {
             return;
@@ -2731,6 +2816,7 @@ impl App {
             | Drag::Group
             | Drag::Row
             | Drag::Box
+            | Drag::Stroke
             | Drag::Done => {}
             Drag::Sculpt if self.studio.is_moving_lump() => {}
             Drag::Paint | Drag::Sculpt | Drag::Plate | Drag::String => {
@@ -2882,6 +2968,15 @@ impl App {
                 }
             }
             Some((_, Drag::Paint)) => self.studio.release(),
+            Some((_, Drag::Stroke)) => {
+                self.pull_stroke();
+                self.studio.stroke_release();
+                if self.is_repeat && !self.is_dragged {
+                    let ray = self.ray(self.cursor);
+                    self.studio.pick_stroke(&self.camera, ray);
+                }
+                self.changed = true;
+            }
             Some((_, Drag::Sculpt)) => {
                 self.pull_lump();
                 self.studio.sculpt_release();
@@ -3001,8 +3096,28 @@ impl App {
             return self.resize(amount.exp());
         }
         if self.tool == Tool::Sculpt {
-            let mut brushes = self.studio.brushes();
+            let mut brushes = self.brushes();
             brushes.set_strength(brushes.strength() + 0.5 * amount);
+            self.set_brushes(brushes);
+        }
+    }
+
+    /// The brush in hand, or the one that the stroke in hand was made with.
+    fn brushes(&self) -> Brushes {
+        let brushes = self.studio.brushes();
+        let look = self.studio.stroke_look();
+        look.map_or(brushes, |(brush, width, strength)| {
+            brushes.with(brush, width, strength)
+        })
+    }
+
+    fn set_brushes(&mut self, brushes: Brushes) {
+        if self.studio.has_stroke() {
+            let (brush, width) = (brushes.picked, brushes.width());
+            self.studio.stroke_tune(brush, width, brushes.strength());
+            self.studio.stroke_release();
+            self.changed = true;
+        } else {
             self.studio.set_brushes(brushes);
         }
     }
@@ -3018,9 +3133,9 @@ impl App {
         } else if self.tool == Tool::Scar {
             self.studio.set_brush(self.studio.brush() * factor);
         } else if self.tool == Tool::Sculpt {
-            let mut brushes = self.studio.brushes();
+            let mut brushes = self.brushes();
             brushes.set_width(brushes.width() * factor);
-            self.studio.set_brushes(brushes);
+            self.set_brushes(brushes);
         } else if let Some(handle) = self.selected().filter(|_| self.sets_thickness()) {
             let thickness = self.studio.thickness(handle) * factor;
             self.studio.set_thickness(handle, thickness);
@@ -3215,6 +3330,11 @@ impl App {
             }
             Key::Named(NamedKey::Escape) => {
                 self.stop_playing();
+                if self.studio.has_stroke() {
+                    self.studio.drop_stroke();
+                } else {
+                    self.picks_strokes = false;
+                }
                 self.select(None);
                 self.studio.deselect();
             }

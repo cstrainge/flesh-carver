@@ -9,7 +9,7 @@
 //! The strokes are what gets saved. The grid can always be made from them again.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     num::NonZero,
     ops::Range,
     sync::Arc,
@@ -24,6 +24,7 @@ use crate::{
 };
 
 mod pack;
+mod slide;
 
 /// Voxels along each side of a brick.
 const SIDE: usize = 8;
@@ -153,6 +154,29 @@ struct Patch {
     new: Vec<(u32, [i32; 3])>,
     /// When it began.
     since: u64,
+    marks: Marks,
+}
+
+/// The coarse bricks that a stroke has to do with.
+#[derive(Clone, Debug, Default)]
+struct Marks {
+    /// Where it changed something.
+    changed: HashSet<[i32; 3]>,
+    /// Where it looked, because that made a difference to it or could have.
+    seen: HashSet<[i32; 3]>,
+}
+
+impl Marks {
+    fn add(&mut self, other: &Self) {
+        self.changed.extend(&other.changed);
+        self.seen.extend(&other.seen);
+    }
+
+    /// Whether it makes a difference which of the two strokes is first.
+    fn meets(&self, other: &Self) -> bool {
+        let meets = |a: &HashSet<_>, b: &HashSet<_>| a.iter().any(|at| b.contains(at));
+        meets(&self.seen, &other.changed) || meets(&self.changed, &other.seen)
+    }
 }
 
 /// What clay is on.
@@ -257,7 +281,7 @@ pub struct Clay {
     deepest: f32,
     slope: f32,
     /// The strokes that are in it, each with what it replaced, if that is still known.
-    strokes: Vec<(Vec<Scar>, Option<Patch>)>,
+    strokes: Vec<Done>,
     patch: Patch,
     /// Thin limbs that the dab in hand leaves alone.
     spared: Vec<TaperedCapsule>,
@@ -281,8 +305,13 @@ struct Outcome {
 /// How many coarse bricks the grid has places for at most.
 const MOST_BRICKS: usize = 6_000_000;
 
-/// How many strokes can be taken back without making all of the clay anew.
+/// How many of the last strokes can be taken back or changed without making all of the clay
+/// anew, whatever that costs, and how many pages may be kept to make it more.
 const REMEMBERED: usize = 24;
+const MOST_KEPT: usize = 120_000;
+
+/// A stroke in the clay and what it replaced, if that is still known.
+type Done = (Vec<Scar>, Option<Patch>);
 
 /// Where the middle of a dab is and which way it faces.
 #[derive(Clone, Copy, Debug)]
@@ -516,37 +545,163 @@ impl Clay {
         both.take_while(|((old, _), new)| old == *new).count()
     }
 
-    /// Makes the clay hold the sculpting in these strokes and no other. That is quick if
-    /// only the last few are different. `rest` is the body at rest, to make the clay on
-    /// if it has to be made anew.
+    /// Which strokes in the clay these do not have, and which of these take their place. All
+    /// before and after them are the same.
+    fn compare(&self, strokes: &[&Vec<Scar>]) -> [Range<usize>; 2] {
+        let old = &self.strokes;
+        let both = old.iter().zip(strokes);
+        let first = both.take_while(|((old, _), new)| old == **new).count();
+        let both = old[first..].iter().rev().zip(strokes[first..].iter().rev());
+        let last = both.take_while(|((old, _), new)| old == **new).count();
+        [old.len(), strokes.len()].map(|count| first..count - last)
+    }
+
+    /// Makes the clay hold the sculpting in these strokes and no other. If one of them is
+    /// different, only those on top of it are done again. `rest` is the body at rest, to make
+    /// the clay on if it has to be made anew.
     pub fn follow(&mut self, rest: &Field, strokes: &[Vec<Scar>]) {
-        let same = self.count_same(strokes);
-        let can_undo = self.strokes[same..]
-            .iter()
-            .all(|(_, patch)| patch.is_some());
-        if self.is_bare() || !self.fits(rest) || !can_undo {
-            self.renew(rest);
+        self.catch_up(rest, strokes, &|| false);
+    }
+
+    /// Like [`follow`](Self::follow), but gives up when `stop` says so.
+    pub fn followed(
+        mut self,
+        rest: &Field,
+        strokes: &[Vec<Scar>],
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Self> {
+        self.catch_up(rest, strokes, stop).then_some(self)
+    }
+
+    /// Returns false if it was stopped, which leaves the clay in pieces.
+    fn catch_up(&mut self, rest: &Field, strokes: &[Vec<Scar>], stop: &dyn Fn() -> bool) -> bool {
+        let all: Vec<_> = strokes.iter().filter(|s| self.is_under(s)).collect();
+        let [old, new] = self.compare(&all);
+        if !self.is_bare() && self.fits(rest) && self.remembers(old.start) {
+            if old.end == self.strokes.len() {
+                for (_, patch) in self.strokes.split_off(old.start).into_iter().rev() {
+                    self.revert(patch.unwrap_or_default());
+                }
+                self.measure();
+            } else {
+                return self.replace(old, &all[new], stop);
+            }
         } else {
-            while self.strokes.len() > same {
-                if let Some((_, Some(patch))) = self.strokes.pop() {
-                    self.put_back(patch);
+            self.renew(rest);
+        }
+        for stroke in &all[self.strokes.len()..] {
+            if stop() {
+                return false;
+            }
+            self.add(stroke);
+        }
+        true
+    }
+
+    /// Whether all strokes from this one on can be taken back.
+    fn remembers(&self, from: usize) -> bool {
+        self.strokes[from..]
+            .iter()
+            .all(|(_, patch)| patch.is_some())
+    }
+
+    /// Those of the strokes after `from` that have to be done again after others with these
+    /// marks, or after each other. `is_out` tells which are not in the clay.
+    fn on_top(
+        strokes: &[Done],
+        from: usize,
+        mut marks: Marks,
+        is_out: impl Fn(usize) -> bool,
+    ) -> Vec<usize> {
+        let mut found = Vec::new();
+        for (i, (_, patch)) in strokes.iter().enumerate().skip(from) {
+            if let Some(patch) = patch.as_ref().filter(|_| !is_out(i))
+                && patch.marks.meets(&marks)
+            {
+                found.push(i);
+                marks.add(&patch.marks);
+            }
+        }
+        found
+    }
+
+    /// The marks of some of the strokes together.
+    fn marks_of(strokes: &[Done]) -> Marks {
+        let mut marks = Marks::default();
+        for (_, patch) in strokes {
+            if let Some(patch) = patch {
+                marks.add(&patch.marks);
+            }
+        }
+        marks
+    }
+
+    /// Puts strokes in the place of others that have more after them. Those stay as they are
+    /// unless they are on top of something that changes. Returns false if it was stopped.
+    fn replace(&mut self, old: Range<usize>, new: &[&Vec<Scar>], stop: &dyn Fn() -> bool) -> bool {
+        let mut line = std::mem::take(&mut self.strokes);
+        let marks = Self::marks_of(&line[old.clone()]);
+        let mut top = Self::on_top(&line, old.end, marks, |_| false);
+        top.splice(0..0, old.clone());
+        for i in top.iter().rev() {
+            self.revert(line[*i].1.take().unwrap_or_default());
+        }
+        let count = new.len();
+        let shift = |i: usize| i + count - old.len();
+        let start = old.start;
+        let mut to_do: BTreeSet<usize> = (start..start + count).collect();
+        to_do.extend(top.into_iter().filter(|i| *i >= old.end).map(shift));
+        line.splice(
+            old.clone(),
+            new.iter().map(|stroke| ((*stroke).clone(), None)),
+        );
+        while let Some(i) = to_do.first().copied() {
+            if stop() {
+                return false;
+            }
+            self.begin();
+            self.repeat(&line[i].0);
+            // It can get to more than it did before.
+            let is_out = |i: usize| to_do.contains(&i);
+            let above = Self::on_top(&line, i + 1, self.patch.marks.clone(), is_out);
+            if above.is_empty() {
+                line[i].1 = Some(std::mem::take(&mut self.patch));
+                self.folds = None;
+                to_do.pop_first();
+                continue;
+            }
+            let patch = std::mem::take(&mut self.patch);
+            self.revert(patch);
+            for i in above {
+                to_do.insert(i);
+            }
+            // The last one first.
+            for i in to_do.iter().rev() {
+                if let Some(patch) = line[*i].1.take() {
+                    self.revert(patch);
                 }
             }
         }
-        let new = self.own(strokes).skip(self.strokes.len());
-        for stroke in new.cloned().collect::<Vec<_>>() {
-            self.add(&stroke);
-        }
+        self.strokes = line;
+        self.measure();
+        self.limit();
+        true
     }
 
     /// How many strokes there are to do before the clay holds these and no other, or `None` if
     /// all of it has to be made anew.
     pub fn is_behind(&self, rest: &Field, strokes: &[Vec<Scar>]) -> Option<usize> {
-        let same = self.count_same(strokes);
-        let can_undo = self.strokes[same..]
-            .iter()
-            .all(|(_, patch)| patch.is_some());
-        (can_undo && self.fits(rest)).then(|| self.own(strokes).count() - same)
+        let all: Vec<_> = self.own(strokes).collect();
+        let [old, new] = self.compare(&all);
+        if !self.remembers(old.start) || !self.fits(rest) {
+            return None;
+        }
+        if old.is_empty() && new.is_empty() {
+            return Some(0);
+        }
+        let marks = Self::marks_of(&self.strokes[old.clone()]);
+        let top = Self::on_top(&self.strokes, old.end, marks, |_| false);
+        Some(new.len() + top.len())
     }
 
     /// Takes the place of other clay, for whoever keeps a copy of that.
@@ -591,6 +746,7 @@ impl Clay {
             before: HashMap::new(),
             new: Vec::new(),
             since: self.clock,
+            marks: Marks::default(),
         };
     }
 
@@ -607,8 +763,20 @@ impl Clay {
         self.measure();
         self.folds = None;
         self.strokes.push((stroke.to_vec(), Some(patch)));
-        if let Some(old) = self.strokes.len().checked_sub(REMEMBERED + 1) {
-            self.strokes[old].1 = None;
+        self.limit();
+    }
+
+    /// Forgets what strokes long ago replaced, and makes the clay coarser if it is too much.
+    fn limit(&mut self) {
+        let mut kept = 0;
+        for (i, (_, patch)) in self.strokes.iter_mut().rev().enumerate() {
+            let Some(known) = patch else {
+                break;
+            };
+            kept += known.before.len();
+            if i >= REMEMBERED && kept > MOST_KEPT {
+                *patch = None;
+            }
         }
         let most = match self.mold {
             Mold::Body(_) => MOST_PAGES,
@@ -700,6 +868,12 @@ impl Clay {
     }
 
     fn put_back(&mut self, patch: Patch) {
+        self.revert(patch);
+        self.measure();
+    }
+
+    /// Like [`put_back`](Self::put_back), but leaves how high it is at most too high.
+    fn revert(&mut self, patch: Patch) {
         self.clock += 1;
         for (page, before) in patch.before {
             self.write(page, before);
@@ -714,7 +888,6 @@ impl Clay {
             self.free.push(page);
             self.laid = self.clock;
         }
-        self.measure();
     }
 
     /// Does some of the points of a stroke. A point is best left until the one after it
@@ -759,10 +932,12 @@ impl Clay {
             } else {
                 0.0
             };
-            Some((i, Spot { at, out, along }, gape))
+            Some((i, p, Spot { at, out, along }, gape))
         });
         let dabs: Vec<_> = spots.collect();
-        for (i, spot, gape) in dabs {
+        for (i, p, spot, gape) in dabs {
+            // Smoothing evens out with what is around it.
+            self.look(p, spot.at, 1.3 * width);
             self.spare(&spared[i].0);
             let steep = if brush == Brush::Inflate {
                 self.steep(spot)
@@ -868,6 +1043,9 @@ impl Clay {
         let first = which.start.saturating_sub(STEADY - 1);
         let known: Vec<_> = (first..which.end).filter_map(along).collect();
         let rims = spread(&known, |(p, along)| self.rim(*p, *along, width));
+        for ((p, _), [top, ..]) in known.iter().zip(&rims) {
+            self.look(*p, *top, 2.1 * width);
+        }
         let mut rims = rims.into_iter();
         let rims: Vec<_> = (first..which.end)
             .map(|i| near(i).and_then(|_| rims.next()))
@@ -992,6 +1170,7 @@ impl Clay {
 
     /// Pulls a lump from one place to another, in steps too short to tear it.
     fn pull(&mut self, width: f32, from: Vec3, to: Vec3) {
+        self.look(from, to, width);
         let steps = ((to - from).length() / (0.35 * width)).ceil().max(1.0);
         let spot = Spot {
             at: from,
@@ -1036,6 +1215,31 @@ impl Clay {
         let distance = |p: Vec3| self.mold.distance(p) - self.lookup(p, true);
         let step = out * self.voxel;
         (distance(at + step) - distance(at - step)) / (2.0 * self.voxel)
+    }
+
+    /// Marks that the stroke in hand looks at the clay between two places and as far from
+    /// there as `reach`.
+    fn look(&mut self, from: Vec3, to: Vec3, reach: f32) {
+        let brick = self.voxel * SIDE as f32;
+        let [from, to] = [from, to].map(|p| (p - self.low) / brick);
+        // It looks at the neighbors of nodes too.
+        let reach = (reach + self.voxel) / brick;
+        let way = to - from;
+        let [low, high] = [from.min(to) - reach, from.max(to) + reach];
+        let [low, high] = [low, high].map(|p| p.floor().as_ivec3());
+        for z in low.z..=high.z {
+            for y in low.y..=high.y {
+                for x in low.x..=high.x {
+                    let middle = Vec3::new(x as f32, y as f32, z as f32) + 0.5;
+                    let t = (middle - from).dot(way) / way.length_squared().max(1e-12);
+                    let away = middle.distance(from + way * t.clamp(0.0, 1.0));
+                    // Half the diagonal.
+                    if away < reach + 0.87 {
+                        self.patch.marks.seen.insert([x, y, z]);
+                    }
+                }
+            }
+        }
     }
 
     fn dab(&mut self, dab: Dab) {
@@ -1451,6 +1655,9 @@ impl Clay {
 
     fn commit(&mut self, outcome: Outcome) {
         for (at, new) in outcome.pages {
+            let cell = (0..outcome.grid).fold(at, |at, _| parent(at).0);
+            self.patch.marks.changed.insert(cell);
+            self.patch.marks.seen.insert(cell);
             let page = self.page_at(at, outcome.grid);
             let page = page.unwrap_or_else(|| {
                 // Bricks get their pages only now, because most that a brush reaches stay
