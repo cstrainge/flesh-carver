@@ -278,6 +278,13 @@ To render an image without a window:
 cargo run --release -p flesh-viewport -- --shot arm.png --yaw 200
 ```
 
+To time how fast it draws, poses and sculpts on your computer, for a creature of your own or
+for the demo arm:
+
+```sh
+cargo run --release -p flesh-viewport -- creature.flesh --bench
+```
+
 On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
 
@@ -327,7 +334,8 @@ In Unreal, turn on Flip Green Channel for the normals. How it works is in
   writes scars and poses; `src/carving.rs` describes the `.carve` format.
 - `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
 - `flesh-viewport`: the wgpu window, its tools and its sphere-tracing shader. New tools
-  start in `src/tools.rs`.
+  start in `src/tools.rs`. `src/shaders/map.wgsl` explains the map that keeps rays from
+  looking at every part.
 
 ## License
 
