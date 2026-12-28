@@ -991,10 +991,12 @@ fn beating(seed: u64) -> Result<(), String> {
     // These do not keep it from being beaten further.
     let mut troubles = Vec::new();
     let result = (|| {
-        for i in 0..2 * EDITS {
+        // Hair is one more on top, so that the others are the same as without it.
+        let turns = (0..2 * EDITS).flat_map(|i| [(i, false), (i, true)]);
+        for (i, is_hair) in turns.filter(|(i, is_hair)| !is_hair || i % 8 == 5) {
             // One of the others between each of these.
             let (dice, edits) = match i % 4 {
-                1 if i % 8 == 5 => (&mut hair_dice, &ON_HAIR[..]),
+                _ if is_hair => (&mut hair_dice, &ON_HAIR[..]),
                 1 => (&mut mask_dice, &ON_MASKS[..]),
                 3 => (&mut slider_dice, &ON_SLIDERS[..]),
                 _ => (&mut dice, &ALL[..]),
@@ -1022,7 +1024,7 @@ fn beating(seed: u64) -> Result<(), String> {
             let then = steps(&studio);
             let made_with = brushes(&studio);
             log.push(format!("{edit:?}"));
-            if i % 4 != 1 {
+            if i % 4 != 1 || is_hair {
                 // As when another tool is picked.
                 studio.show_masks(false);
             }
