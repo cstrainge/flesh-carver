@@ -2623,10 +2623,7 @@ impl Coat {
         });
         let plates = field.plates().iter().map(|plate| {
             let there = mold.plate(&plate.name);
-            there.map_or(self.clay.high, |there| {
-                let reach = there.radius + there.softness + there.stray() - there.peel;
-                rise(there.center, reach)
-            })
+            there.map_or(self.clay.high, |there| rise(there.center, there.touches()))
         });
         // Webs and heads are few, so they share one number. They have to be the same ones.
         let is_same =

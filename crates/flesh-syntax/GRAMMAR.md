@@ -286,7 +286,11 @@ blade is a mix of these, and each goes for the whole limb except `solid`.
    back, from 0 to 1.
 4. `hook` is the way it bends to, and how far, up to a length of 1. The tip stays in place.
 5. `cover` is how far the skin climbs over its root. At 1 all of it is under the skin.
-6. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+6. `bulge` is how far the flesh swells up in a ring around its root, from 0 to 1, with a seam
+   right at it. That is what makes a nail, a claw or a horn look set in the flesh.
+7. `ridges` is how deep the grooves around it are, from 0 to 1, and `rings` how many there are
+   along it, up to 60. Without `ridges` there are none.
+8. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
 
 ## Pieces
 
@@ -354,8 +358,9 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 Flesh melts where it is connected: around the joint that two bones share, and near the
 place where a limb leaves the body. Everywhere else it only touches. `fuse fuse1 { parts =
 [arm_left, body] }` melts two limbs together wherever they meet. The viewport writes this
-too. A limb can be fused with itself, and cutting off either of the two takes the `fuse`
-away.
+too. A limb can be fused with itself. `parts` can hold more than two limbs, and then each of
+them melts with all the others. Cutting off a limb takes it out of the list, and a `fuse` with
+less than two goes away.
 
 ## Skin between limbs
 

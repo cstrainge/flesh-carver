@@ -256,6 +256,11 @@ skinny one.
 
 ![Scars across and along an arm, two that cross, and fresh gashes at the wrist and the hand](docs/wounds.png)
 
+Can't find something? Press Ctrl+Shift+P, or Cmd+Shift+P on a Mac, and type what you want to
+do. *Find* at the top opens the same list. It has every tool, brush, setting and command with
+its shortcut, and knows other words for them, such as "horn" or "symmetry". What cannot be
+done yet says what to click first.
+
 Everything has a button. These are quicker:
 
 | Input | Does |
@@ -284,6 +289,7 @@ Everything has a button. These are quicker:
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
 | Ctrl or Cmd with `N`, `O`, `Q` | New creature, open one, quit |
+| Ctrl+Shift+P or Cmd+Shift+P, or Ctrl or Cmd with `K` | Find any tool or command and run it |
 
 Nothing goes to disk until you save. The top bar says when there is something to save,
 and you are asked before you close a creature that has unsaved changes. The first time you
@@ -298,8 +304,8 @@ The shape goes in a `.flesh` file. The scars, the sculpting, the masks and the p
 same name next to it, so keep the two together. Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.
 
-The demo arm is hardcoded in `crates/flesh-viewport/src/demo.rs`. Nothing you do to it
-is saved.
+The sample arm that the app starts with is a creature like any other. It comes from
+`samples/arm.flesh`, and saving makes a copy of your own.
 
 ### Sliders of its own
 
@@ -338,7 +344,7 @@ cargo run --release -p flesh-viewport -- --shot arm.png --yaw 200
 ```
 
 To time how fast it draws, poses and sculpts on your computer, for a creature of your own or
-for the demo arm:
+for the sample arm:
 
 ```sh
 cargo run --release -p flesh-viewport -- creature.flesh --bench
