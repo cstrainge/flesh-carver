@@ -2,7 +2,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use glam::{Quat, Vec2, Vec3};
 
-use crate::{CrossSection, Distance, Shaped};
+use crate::{CrossSection, Distance, Miter, Shaped};
 
 /// Headroom on the sampled slope bound. See [`TaperedCapsule::slope_bound`].
 const SLOPE_MARGIN: f32 = 1.05;
@@ -101,6 +101,7 @@ pub struct TaperedCapsule {
     r1: f32,
     sections: [CrossSection; 2],
     shaped: Option<Shaped>,
+    miter: Miter,
     slope_bound: f32,
 }
 
@@ -183,6 +184,7 @@ impl TaperedCapsule {
                 r1,
                 sections,
                 shaped: None,
+                miter: Miter::default(),
                 slope_bound: 1.0,
             }
         } else {
@@ -205,6 +207,7 @@ impl TaperedCapsule {
                 r1: radius,
                 sections: [section; 2],
                 shaped: None,
+                miter: Miter::default(),
                 slope_bound: 1.0,
             }
         };
@@ -250,6 +253,22 @@ impl TaperedCapsule {
             self.slope_bound = self.sample_slope() * SLOPE_MARGIN;
         }
         self
+    }
+
+    /// The same capsule along the smooth line of its limb. This goes before
+    /// [`shaped`](Self::shaped), and does nothing for a capsule without a shape.
+    pub fn mitred(mut self, miter: Miter) -> Self {
+        self.miter = miter;
+        self
+    }
+
+    /// See [`mitred`](Self::mitred). Straight for a capsule without a shape.
+    pub fn miter(&self) -> Miter {
+        if self.shaped.is_some() && self.inv_length > 0.0 {
+            self.miter
+        } else {
+            Miter::default()
+        }
     }
 
     /// See [`shaped`](Self::shaped).
@@ -330,7 +349,11 @@ impl TaperedCapsule {
 
     /// Distance to the ball of flesh that the bone starts from.
     pub fn start_ball(&self, p: Vec3) -> f32 {
-        let q = self.in_frame(p);
+        let mut q = self.in_frame(p);
+        let miter = self.miter();
+        if !miter.is_straight() {
+            q = miter.frame(0.0).map(|axis| axis.dot(q)).into();
+        }
         let away = q.length();
         let n = if away > 0.0 { q / away } else { Vec3::Z };
         away - self.surface(0.0, n)
@@ -448,7 +471,7 @@ impl TaperedCapsule {
         let half = 0.5 * self.length();
         (
             self.start + self.axis * half,
-            half + reach + self.bow.most(),
+            half + reach + self.bow.most() + self.miter().most() * self.length(),
         )
     }
 
@@ -467,6 +490,7 @@ impl TaperedCapsule {
             && self.swell() == other.swell()
             && self.bend() == other.bend()
             && self.shaped == other.shaped
+            && self.miter() == other.miter()
             && self.bow() == other.bow()
     }
 
@@ -541,6 +565,20 @@ impl TaperedCapsule {
     }
 
     fn project_within(&self, p: Vec3, [from, to]: [f32; 2]) -> (f32, f32, Vec3) {
+        let miter = self.miter();
+        if !miter.is_straight() {
+            let q = self.in_frame(p);
+            let t = miter.section(q * self.inv_length).clamp(from, to);
+            let q = q - miter.middle(t) * self.length();
+            let away = q.length();
+            let n = miter.frame(t).map(|axis| axis.dot(q));
+            let n = if away > 0.0 {
+                Vec3::from(n) / away
+            } else {
+                Vec3::Z
+            };
+            return (t, away, n);
+        }
         let Vec3 { x, y, z } = self.unbowed(self.in_frame(p));
         let off_axis = (x * x + z * z).sqrt();
         let t = ((y + off_axis * self.lean) * self.inv_length).clamp(from, to);
@@ -562,6 +600,12 @@ impl TaperedCapsule {
 
     /// The point offset by `q`, in the bone's frame, from the bone at `t`.
     fn place(&self, t: f32, q: Vec3) -> Vec3 {
+        let miter = self.miter();
+        if !miter.is_straight() {
+            let [side, along, front] = miter.frame(t);
+            let q = miter.middle(t) * self.length() + side * q.x + along * q.y + front * q.z;
+            return self.start + self.side * q.x + self.axis * q.y + self.front * q.z;
+        }
         let goal = Vec3::new(q.x, t * self.length() + q.y, q.z);
         let mut at = goal;
         if self.bow != Bow::default() {
@@ -626,8 +670,13 @@ impl TaperedCapsule {
         let mut steepest = 1.0f32;
         let mut visit = |t: f32, tilt: f32| {
             // Half way around is enough. Sections mirror themselves across their
-            // front.
-            for spoke in 0..=SPOKES / 2 {
+            // front, unless the flesh has a shape of its own.
+            let spokes = if self.shaped.is_some() {
+                SPOKES
+            } else {
+                SPOKES / 2
+            };
+            for spoke in 0..=spokes {
                 let angle = TAU * spoke as f32 / SPOKES as f32;
                 let n = Vec3::new(
                     angle.sin() * tilt.cos(),
