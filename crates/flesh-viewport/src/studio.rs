@@ -200,6 +200,8 @@ pub struct Studio {
     pub(crate) armature: Armature,
     /// The creature's file. It takes the same moves as the armature.
     pub(crate) document: Option<Document>,
+    /// Whether it bends its first hinge when it is played without a pose.
+    flexes: bool,
     /// The joints that can be grabbed.
     pub(crate) points: Vec<JointId>,
     pub(crate) pose: Pose,
@@ -355,6 +357,7 @@ impl Studio {
         let mut studio = Self {
             armature,
             document: None,
+            flexes: true,
             points,
             pose: Pose::default(),
             pulling: Pull::default(),
@@ -498,6 +501,7 @@ impl Studio {
         studio.masks.labels = carving.masks.clone();
         studio.mirror = carving.mirror;
         studio.document = Some(document);
+        studio.flexes = false;
         studio.repose();
         studio.set_clean();
         Some(studio)
@@ -1497,9 +1501,14 @@ impl Studio {
         }
     }
 
-    /// The hinge that the demo arm plays with. Other creatures show off their own poses.
+    /// Bends the first hinge when a creature without a pose is [played](Self::play).
+    pub fn flex_when_played(&mut self) {
+        self.flexes = true;
+    }
+
+    /// The hinge that the sample arm plays with. Other creatures show off their own poses.
     fn hinge(&self) -> Option<Hinge> {
-        if self.document.is_some() {
+        if !self.flexes {
             return None;
         }
         let mut joints = self.points.iter();

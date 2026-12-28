@@ -29,6 +29,12 @@ pub struct Form {
     pub rings: f32,
     /// What it is colored with where it is bare: red, green and blue as on a screen.
     pub color: Vec3,
+    /// What that color runs into toward its end, and how much of it is there at the end,
+    /// from 0 to 1.
+    pub tip_color: Vec3,
+    pub fade: f32,
+    /// How uneven the color is, from 0 for flat to 1 for dark and light blotches.
+    pub mottle: f32,
     /// How glossy it is there, from 0 to 1.
     pub shine: f32,
 }
@@ -46,6 +52,9 @@ impl Default for Form {
             ridges: 0.0,
             rings: 12.0,
             color: Self::BONE,
+            tip_color: Self::DARK,
+            fade: 0.0,
+            mottle: 0.0,
             shine: 0.3,
         }
     }
@@ -54,6 +63,8 @@ impl Default for Form {
 impl Form {
     /// The color of bone, which plates have too.
     pub const BONE: Vec3 = Vec3::new(0.557, 0.498, 0.404);
+    /// What a tip is colored with until an artist picks something else.
+    pub const DARK: Vec3 = Vec3::new(0.2, 0.149, 0.11);
     /// How narrow and how wide it can be.
     pub const WIDTHS: [f32; 2] = [0.05, 8.0];
     /// The fewest and the most rings.
@@ -68,17 +79,21 @@ impl Form {
             self.shine,
             self.bulge,
             self.ridges,
+            self.fade,
+            self.mottle,
         ];
         let [fewest, most] = Self::RINGS;
         let [narrowest, widest] = Self::WIDTHS;
         if !parts.iter().all(|part| (0.0..=1.0).contains(part)) {
-            Some("sharp, full, hollow, cover, bulge, ridges and shine must be within 0 to 1")
+            Some(
+                "sharp, full, hollow, cover, bulge, ridges, fade, mottle and shine must be within 0 to 1",
+            )
         } else if !(fewest..=most).contains(&self.rings) {
             Some("rings must be within 1 to 60")
         } else if !(narrowest..=widest).contains(&self.width) {
             Some("width must be within 0.05 to 8")
-        } else if !(self.hook.is_finite() && self.color.is_finite()) {
-            Some("hook and color must be finite")
+        } else if !(self.hook.is_finite() && self.color.is_finite() && self.tip_color.is_finite()) {
+            Some("hook, color and tip_color must be finite")
         } else {
             None
         }
@@ -224,5 +239,6 @@ impl Run {
             .collared(BULGE[0] * thick * form.bulge, BULGE[1] * thick)
             .ringed(RIDGE * form.ridges, form.rings)
             .painted(form.color, form.shine)
+            .shaded(form.tip_color, form.fade, form.mottle)
     }
 }

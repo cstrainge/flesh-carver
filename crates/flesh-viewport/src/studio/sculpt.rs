@@ -20,17 +20,18 @@ pub(super) const WOUND: f32 = 5.0;
 pub struct Brushes {
     pub picked: Brush,
     /// Relative to the size of the whole creature.
-    widths: [f32; 8],
-    strengths: [f32; 8],
+    widths: [f32; 9],
+    strengths: [f32; 9],
 }
 
 impl Brushes {
-    pub const ALL: [Brush; 7] = [
+    pub const ALL: [Brush; 8] = [
         Brush::Clay,
         Brush::Inflate,
         Brush::Crease,
         Brush::Smooth,
         Brush::Move,
+        Brush::Bone,
         Brush::Folds,
         Brush::Edge,
     ];
@@ -78,8 +79,8 @@ impl Default for Brushes {
         Self {
             picked: Brush::Clay,
             // Clay has to show at the first stroke.
-            widths: [0.07, 0.03, 0.06, 0.08, 0.07, 0.05, 0.12, 0.05],
-            strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.0],
+            widths: [0.07, 0.03, 0.06, 0.08, 0.07, 0.05, 0.12, 0.08, 0.05],
+            strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 1.0],
         }
     }
 }
@@ -235,7 +236,9 @@ impl Studio {
         let brush = blank.brush().map(|(brush, _)| brush);
         let is_hard = self.flesh.is_hard_at(hit);
         // An eye or a tooth, or a plate that is too hard to fold and gets gouges for scars.
-        if is_hard && (plate.is_none() || matches!(brush, Some(Brush::Folds | Brush::Scar))) {
+        if is_hard
+            && (plate.is_none() || matches!(brush, Some(Brush::Folds | Brush::Bone | Brush::Scar)))
+        {
             return false;
         }
         let twin = plate.as_deref().filter(|_| self.mirror);

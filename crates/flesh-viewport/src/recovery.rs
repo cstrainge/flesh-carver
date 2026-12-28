@@ -16,10 +16,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use egui::{Button, Context, Id, Margin, RichText, vec2};
 use flesh_creature::Draft;
-
-use crate::{shelf, ui};
 
 /// The first line of every copy. One from another version is left alone.
 const HEADER: &str = "FleshCarver recovery 1\n";
@@ -108,6 +105,19 @@ pub fn leftovers(folder: &Path) -> Vec<Leftover> {
 }
 
 impl Leftover {
+    /// How long ago it was kept, in words.
+    pub fn ago(&self) -> String {
+        let minutes = self.age.as_secs() / 60;
+        let (count, unit) = match minutes {
+            0 => return "a moment ago".into(),
+            1..60 => (minutes, "minute"),
+            60..1440 => (minutes / 60, "hour"),
+            _ => (minutes / 1440, "day"),
+        };
+        let s = if count == 1 { "" } else { "s" };
+        format!("{count} {unit}{s} ago")
+    }
+
     pub fn throw_away(self) {
         self.place.clear();
     }
@@ -273,52 +283,6 @@ impl Work {
             },
         })
     }
-}
-
-/// Offers what a crash left behind.
-pub fn ask(context: &Context, leftover: &Leftover) -> Option<Answer> {
-    let mut answer = None;
-    let modal = egui::Modal::new(Id::unique("recovery"))
-        .frame(ui::panel().inner_margin(Margin::same(24)))
-        .backdrop_color(egui::Color32::from_black_alpha(140));
-    modal.show(context, |ui| {
-        ui.set_width(400.0);
-        let name = shelf::name(&leftover.work.path);
-        let title = format!("Bring back {name}?");
-        ui.label(RichText::new(title).size(22.0).strong());
-        let told = format!(
-            "FleshCarver stopped before you saved. This is your work from {}.",
-            ago(leftover.age)
-        );
-        ui.label(RichText::new(told).color(ui::DIM));
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            let mut press = |button: Button<'_>, choice| {
-                if ui.add(button.min_size(vec2(0.0, 36.0))).clicked() {
-                    answer = Some(choice);
-                }
-            };
-            press(
-                Button::new("Bring it back").fill(ui::OXBLOOD),
-                Answer::BringBack,
-            );
-            press(Button::new("Throw it away"), Answer::ThrowAway);
-            press(Button::new("Ask me later"), Answer::Later);
-        });
-    });
-    answer
-}
-
-fn ago(age: Duration) -> String {
-    let minutes = age.as_secs() / 60;
-    let (count, unit) = match minutes {
-        0 => return "a moment ago".into(),
-        1..60 => (minutes, "minute"),
-        60..1440 => (minutes / 60, "hour"),
-        _ => (minutes / 1440, "day"),
-    };
-    let s = if count == 1 { "" } else { "s" };
-    format!("{count} {unit}{s} ago")
 }
 
 #[cfg(test)]
