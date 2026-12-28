@@ -623,6 +623,7 @@ fn head(
         ("teeth_count", |m, x| m.teeth = x.round() as usize),
         ("teeth_length", |m, x| m.long = x),
         ("teeth_fangs", |m, x| m.fangs = x),
+        ("mouth_tongue", |m, x| m.tongue = x),
     ] {
         let Some(value) = properties.get(property) else {
             continue;
