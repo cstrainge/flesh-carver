@@ -8,11 +8,13 @@ use std::{
 
 use flesh_kernel::{Follow, Vec3};
 
-use crate::{Frame, Gpu, Ground, OrbitCamera, Renderer, Studio, Tool};
+use crate::{Frame, Gpu, Ground, Lock, OrbitCamera, Renderer, Studio, Tool};
 
 /// The most images of each kind, and how long to keep going on a slow computer.
 const FRAMES: usize = 120;
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How many locks of hair to try.
+const LOCKS: usize = 120;
 
 /// How long something took each time it was done, shortest first.
 pub struct Times(Vec<Duration>);
@@ -107,6 +109,14 @@ pub fn bench(
         ..turned(i)
     };
     rows.push(stage.time("smooth edges", studio, |_, i| smooth(i))?);
+
+    // What hair costs is how much longer this takes than turning without it.
+    let locks = Lock::trial(studio.flesh(), LOCKS);
+    for (what, strands) in [("20,000 hairs", 20_000), ("100,000 hairs", 100_000)] {
+        stage.renderer.set_hair(gpu, studio, &locks, strands);
+        rows.push(stage.time(what, studio, |_, i| turned(i))?);
+    }
+    stage.renderer.set_hair(gpu, studio, &[], 0);
 
     // The joint that is furthest out swings the most.
     let middle = camera.target;
