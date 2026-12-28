@@ -168,7 +168,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     let after = selected.iter().take_while(is_first).count();
     selected.splice(after..after, dials);
     let of_tools = [
-        (desk.tool.card().label, tool(desk)),
+        (desk.tool.card().label, tool(desk, desk.tool)),
         (selected_title(desk), selected),
     ];
     let bones = [("Bones", bones(desk))];
@@ -224,10 +224,17 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
     }
 }
 
-/// What belongs to the tool, whatever is selected.
-fn tool(desk: &Desk<'_>) -> Vec<Setting> {
+/// The brushes to sculpt with, also while old strokes are being changed.
+pub fn brushes(desk: &Desk<'_>) -> Vec<Setting> {
     let mut list = Vec::new();
-    match desk.tool {
+    brush(desk, &mut list);
+    list
+}
+
+/// What belongs to a tool, in hand or not, whatever is selected.
+pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
+    let mut list = Vec::new();
+    match tool {
         Tool::Select => {
             if desk.pulls_row {
                 list.push(hint("Now drag over the body. Go back to make it shorter."));
