@@ -231,7 +231,9 @@ mod tests {
         let bones = [bone(0.0, 1.0, [0.0, 0.5]), bone(1.0, 2.0, [0.5, 1.0])];
         for i in 0..20 {
             let n = Vec3::new((i as f32).sin(), 0.0, (i as f32).cos());
-            let [a, b] = bones.each_ref().map(|bone| bone.distance(Vec3::Y + n * 0.3));
+            let [a, b] = bones
+                .each_ref()
+                .map(|bone| bone.distance(Vec3::Y + n * 0.3));
             assert!((a.value - b.value).abs() < 1e-4, "{a:?} {b:?}");
         }
     }

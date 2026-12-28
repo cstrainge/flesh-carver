@@ -72,6 +72,9 @@ creature, and any part of it will do: you do not have to hit a joint.
   and full it is, how far it hooks and which way, how wide and hollow, how far the skin
   climbs over it, its color and shine. A claw, horn, spike or blade is a mix of those, and so is
   anything you come up with. At 0 it is flesh again.
+- **Secondary bone** keeps a limb out of the exported skeleton. Click one of its joints with
+  Select, Stretch or Grow and tick it. The limb still holds muscles, shapes the flesh and
+  moves, and its bones show as blue dashes. What grows from it stays primary.
 - **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
   broader; turn the view and pull its front and it gets deeper. Push to go the other way.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep
@@ -106,7 +109,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
   the end, into how many blocks they are cut, and which layer they are on. New ones lie on
-  top of what they cross. The arrows, ring and square slide, turn and size them all, here
+  top of what they cross. *Soft* goes from cords with grooves around them to mere form
+  under the skin. The arrows, ring and square slide, turn and size them all, here
   and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
   with Ctrl or Cmd held.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
@@ -212,6 +216,7 @@ Everything has a button. These are quicker:
 | `1` to `9`, `0` | Pick a tool |
 | `H`, `X`, `F`, `S` | Pick Hand and head, Cut, Fuse or Sculpt |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
+| Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |

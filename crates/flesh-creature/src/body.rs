@@ -2,8 +2,9 @@ use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source, pieces};
 use flesh_kernel::{
-    Armature, Beat, Bone, Bulge, Contour, CrossSection, Eye, Form, Head, HeadMap, Hook, Joint, JointId,
-    Lesson, Mouth, Plate, Pupil, Root, Shaped, Shift, Strap, Tie, Turning, Vec2, Vec3, Web,
+    Armature, Beat, Bone, Bulge, Contour, CrossSection, Eye, Form, Head, HeadMap, Hook, Joint,
+    JointId, Lesson, Mouth, Plate, Pupil, Root, Shaped, Shift, Strap, Tie, Turning, Vec2, Vec3,
+    Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
@@ -140,6 +141,8 @@ pub struct Handle {
     pub solid: f32,
     /// What the limb is like where it is solid.
     pub form: Form,
+    /// Whether its limb stays out of the exported skeleton. See [`Bone::is_secondary`].
+    pub is_secondary: bool,
     /// Which way it turns, and how far. See [`Joint::turning`].
     pub turning: Turning,
     pub(crate) spline: String,
@@ -171,6 +174,7 @@ struct Spline<'a> {
     elasticity: f64,
     /// How far it glides over what it grows from.
     glide: f64,
+    is_secondary: bool,
     /// Which way the front of its sections faces.
     front: Vec3,
     /// The shape of its flesh, if it has one.
@@ -312,6 +316,21 @@ impl Creature<'_> {
             for (part, properties) in ties {
                 if let Err(notice) = tie(part, properties, &mut armature, &lengths) {
                     notices.push(notice);
+                }
+            }
+            for (part, properties) in &splines {
+                match properties.get("export") {
+                    None => {}
+                    Some(Value::Path(layer)) => {
+                        let of_limb = points.iter().filter(|point| point.spline == part.name);
+                        for joint in of_limb.map(|point| &*point.joint).chain([part.name]) {
+                            armature.set_export_layer(joint, Some(layer));
+                        }
+                    }
+                    Some(_) => {
+                        let message = format!("`{}` needs a name for `export`", part.name);
+                        notices.push(part.source.notice(message));
+                    }
                 }
             }
             armature
@@ -509,6 +528,7 @@ fn strap(
         bulges,
         flat: number("flat", 0.0)?.clamp(0.0, 1.0),
         tone: number("tone", 0.5)?.clamp(0.0, 1.0),
+        soft: number("soft", 0.0)?.clamp(0.0, 1.0),
         blocks: (number("blocks", 1.0)?.round() as usize).clamp(1, Strap::BLOCKS),
         layer: (number("layer", 1.0)?.round() as usize).clamp(1, Strap::LAYERS),
         group: match properties.get("group") {
@@ -1014,6 +1034,11 @@ impl<'a> Spline<'a> {
         let Some(glide) = number("glide", 0.0) else {
             return fail("needs a number for `glide`");
         };
+        let is_secondary = match properties.get("secondary") {
+            None => false,
+            Some(Value::Bool(is_secondary)) => *is_secondary,
+            Some(_) => return fail("needs `true` or `false` for `secondary`"),
+        };
         let Some(elasticity) = number("elasticity", 0.0) else {
             return fail("needs a number for `elasticity`");
         };
@@ -1027,7 +1052,8 @@ impl<'a> Spline<'a> {
         let contour = match properties.get("skin") {
             None => None,
             Some(skin) => {
-                let contour = rows(skin).and_then(|(numbers, spokes)| Contour::new(numbers, spokes));
+                let contour =
+                    rows(skin).and_then(|(numbers, spokes)| Contour::new(numbers, spokes));
                 let Some(contour) = contour else {
                     return fail("needs a `skin` of even rows of 4 or more numbers above 0");
                 };
@@ -1080,6 +1106,7 @@ impl<'a> Spline<'a> {
             softness: softness.max(0.0),
             elasticity: elasticity.max(0.0),
             glide: glide.max(0.0),
+            is_secondary,
             front: front.normalize(),
             contour,
             form,
@@ -1104,6 +1131,7 @@ impl<'a> Spline<'a> {
                 fat: point.fat as f32,
                 solid: point.solid as f32,
                 form: self.form,
+                is_secondary: self.is_secondary,
                 turning: point.turning,
                 kind: self.kind.to_owned(),
                 offset,
@@ -1375,7 +1403,8 @@ fn grow<'a>(
         }
         return None;
     };
-    let root = waiting.remove(root);
+    let mut root = waiting.remove(root);
+    let asks_to_help = std::mem::take(&mut root.is_secondary);
     let mut joints = root.joints().into_iter();
     let (name, first) = joints.next()?;
     let mut armature = Armature::new(name, joint(&first, first.position, &root));
@@ -1393,6 +1422,13 @@ fn grow<'a>(
     );
 
     handles.extend(root.handles(Vec3::ZERO, None));
+    if asks_to_help {
+        let message = format!(
+            "`{}` is what everything hangs from, so it cannot be secondary",
+            root.name
+        );
+        notices.push(root.source.notice(message));
+    }
 
     // A spline may come before its parent in the file, so go round until no
     // more can be placed.
@@ -1485,11 +1521,21 @@ fn extend(
             }),
             solid: point.solid as f32,
             form: spline.form,
+            is_secondary: false,
         };
         let at = offset + point.position;
         parent = armature.grow(parent, name.clone(), joint(&point, at, spline), bone);
         placed.insert(name, (parent, at));
         previous = point;
+    }
+    if spline.is_secondary {
+        let of_limb = |joint: &str| {
+            let rest = joint.strip_prefix(spline.name);
+            rest.is_some_and(|rest| rest.starts_with('.'))
+        };
+        for (_, (id, _)) in placed.iter().filter(|(joint, _)| of_limb(joint)) {
+            armature.set_secondary(*id, true);
+        }
     }
     for span in 0..spline.muscle.len() {
         if spline.muscle_on(span).is_none() {

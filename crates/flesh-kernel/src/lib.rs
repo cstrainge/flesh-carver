@@ -23,12 +23,12 @@ mod beat;
 mod capsule;
 mod clay;
 mod contact;
+mod contour;
 mod distance;
 mod eye;
 mod fat;
 mod field;
 mod fold;
-mod contour;
 mod glide;
 mod head;
 mod mouth;
@@ -55,11 +55,11 @@ pub use clay::{
     Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, TRIES,
 };
 pub use contact::{Meeting, Member};
+pub use contour::{Contour, Miter, Shaped};
 pub use distance::{Blend, Distance, smooth_min};
 pub use eye::{Eye, PosedEye, Pupil};
 pub use field::{Detail, Field, Part};
 pub use fold::Fold;
-pub use contour::{Contour, Miter, Shaped};
 pub use glam::{Quat, Vec2, Vec3};
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
 pub use mouth::{Mouth, Tooth};

@@ -52,6 +52,8 @@ const TURNING_STAYS: &str = "Something else in the creature's file sets how this
 
 /// How long a message stays.
 const MESSAGE_SECONDS: u64 = 6;
+/// How long to wait before looking again whether new clay is done.
+const CLAY_CHECK: Duration = Duration::from_millis(100);
 
 /// What was picked outside the window: a file in one of the system's dialogs, or Quit.
 #[derive(Debug)]
@@ -385,6 +387,7 @@ impl App {
             self.changed = true;
         }
         self.swing(now);
+        self.changed |= self.studio.tend_clay();
         self.check_unsaved();
         match self.drag {
             Some((_, Drag::Joint)) => self.pull(),
@@ -472,10 +475,18 @@ impl App {
             self.redraw();
         }
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
-        events.set_control_flow(match again.into_iter().chain(message_ends).min() {
-            Some(at) => ControlFlow::WaitUntil(at),
-            None => ControlFlow::Wait,
-        });
+        let clay_comes = self.studio.is_remaking().then(|| now + CLAY_CHECK);
+        events.set_control_flow(
+            match again
+                .into_iter()
+                .chain(message_ends)
+                .chain(clay_comes)
+                .min()
+            {
+                Some(at) => ControlFlow::WaitUntil(at),
+                None => ControlFlow::Wait,
+            },
+        );
     }
 
     /// Lets what is loose swing while the body moves, and after that until they are still.
@@ -617,7 +628,19 @@ impl App {
                 let [right, _, _] = self.camera.axes();
                 let edge = pixels(&(hit + right * self.studio.sculpt_width()));
                 let middle = pixels(&hit);
-                Some((middle, (edge[0] - middle[0]).hypot(edge[1] - middle[1])))
+                let (brushes, shift) = (self.studio.brushes(), self.modifiers.shift_key());
+                Some(ui::Ring {
+                    middle,
+                    radius: (edge[0] - middle[0]).hypot(edge[1] - middle[1]),
+                    strength: brushes.shown(shift && !self.has_command()),
+                    label: match (self.has_command(), shift) {
+                        (false, _) => None,
+                        (true, true) => Some(format!("{:.0}%", 100.0 * brushes.strength())),
+                        (true, false) => {
+                            Some(format!("{:.1} cm", 200.0 * self.studio.sculpt_width()))
+                        }
+                    },
+                })
             })
             .flatten();
         Desk {
@@ -678,6 +701,9 @@ impl App {
             thickness: selected
                 .filter(|_| self.sets_thickness())
                 .map(|h| self.studio.thickness(h)),
+            is_secondary: selected
+                .filter(|_| self.sets_thickness())
+                .and_then(|handle| self.studio.is_secondary(handle)),
             solid_color: selected
                 .filter(|_| self.sets_thickness())
                 .and_then(|handle| self.studio.solid(handle))
@@ -724,7 +750,11 @@ impl App {
             },
             sliders: self.studio.sliders(),
             notices: &self.notices,
-            message: self.message.as_ref().map(|(text, _)| &**text),
+            message: match &self.message {
+                Some((text, _)) => Some(text),
+                None if self.studio.is_unveiling() => Some("Bringing your sculpting back..."),
+                None => None,
+            },
             doomed: self.doomed.iter().map(pixels).collect(),
             cursor: self.pointer,
             choices: self.choices.as_deref().filter(|_| self.crashed.is_empty()),
@@ -784,6 +814,15 @@ impl App {
                     }
                     self.tuning = Some(Tuning::Joint);
                 }
+            }
+            Action::Secondary(is_secondary) => {
+                self.stop_playing();
+                if let Some(joint) = self.selected()
+                    && !self.studio.set_secondary(joint, is_secondary)
+                {
+                    self.say("Something else in the creature's file keeps this from changing.");
+                }
+                self.changed = true;
             }
             Action::Turning(kind) => {
                 self.stop_playing();
@@ -1106,6 +1145,7 @@ impl App {
         }
         self.say("Turning flesh into quads...");
         let (name, armature) = (self.name().to_owned(), self.studio.armature().clone());
+        self.studio.finish_clay();
         let flesh = self.studio.resting_flesh();
         let scars = self.studio.strokes().to_vec();
         let events = self.dialogs.clone();
@@ -2657,6 +2697,28 @@ impl App {
         }
     }
 
+    /// Whether the key that shortcuts go with is down. On a Mac, Ctrl with the wheel zooms the
+    /// whole screen.
+    fn has_command(&self) -> bool {
+        if cfg!(target_os = "macos") {
+            self.modifiers.super_key()
+        } else {
+            self.modifiers.control_key()
+        }
+    }
+
+    /// Makes the brush wider or narrower, or with Shift stronger or weaker.
+    fn tune_brush(&mut self, amount: f32) {
+        if !self.modifiers.shift_key() {
+            return self.resize(amount.exp());
+        }
+        if self.tool == Tool::Sculpt {
+            let mut brushes = self.studio.brushes();
+            brushes.set_strength(brushes.strength() + 0.5 * amount);
+            self.studio.set_brushes(brushes);
+        }
+    }
+
     /// Makes what the tool works with bigger or smaller.
     fn resize(&mut self, factor: f32) {
         if matches!(self.drag, Some((_, Drag::Joint))) && self.tool != Tool::Fan {
@@ -2841,10 +2903,16 @@ impl ApplicationHandler<Picked> for App {
             WindowEvent::CursorMoved { position, .. } => self.moved(position),
             WindowEvent::MouseInput { state, button, .. } => self.button(button, state),
             WindowEvent::MouseWheel { delta, .. } if !self.is_over_panel() => {
-                self.scroll(match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y * 0.12,
-                    MouseScrollDelta::PixelDelta(by) => by.y as f32 * 0.003,
-                });
+                let [x, y] = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => [x * 0.12, y * 0.12],
+                    MouseScrollDelta::PixelDelta(by) => [by.x, by.y].map(|by| by as f32 * 0.003),
+                };
+                if self.has_command() && matches!(self.tool, Tool::Sculpt | Tool::Scar) {
+                    // Some systems turn the wheel sideways while Shift is down.
+                    self.tune_brush(if y == 0.0 { x } else { y });
+                } else {
+                    self.scroll(y);
+                }
             }
             WindowEvent::PinchGesture { delta, .. } if !self.is_over_panel() => {
                 self.camera.zoom(delta as f32);

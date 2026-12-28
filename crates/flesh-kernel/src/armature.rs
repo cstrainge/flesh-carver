@@ -3,8 +3,8 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Miter, Part, Plate, PosedPlate, Shaped, Side, Strap,
-    Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
+    Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Miter, Part, Plate, PosedPlate, Shaped,
+    Side, Strap, Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -82,6 +82,9 @@ pub struct Bone {
     pub solid: f32,
     /// What a solid one is like. That of the first bone goes for the whole piece.
     pub form: Form,
+    /// Whether it only helps to shape the body. It holds flesh and muscles and moves like
+    /// any other, but stays out of the exported skeleton.
+    pub is_secondary: bool,
 }
 
 impl Default for Bone {
@@ -94,6 +97,7 @@ impl Default for Bone {
             shaped: None,
             solid: 0.0,
             form: Form::default(),
+            is_secondary: false,
         }
     }
 }
@@ -113,8 +117,6 @@ const MUSCLE_RISE: f32 = 0.35;
 /// How broadly a muscle melts into its limb, relative to the limb's radius. Low
 /// enough to leave a groove around it.
 const MUSCLE_SOFTNESS: f32 = 0.15;
-/// How broadly a strap melts into what it lies on, relative to how thick its ends are.
-const STRAP_SOFTNESS: f32 = 0.8;
 /// Softness left in a joint that is folded flat, as a fraction.
 const FOLDED_SOFTNESS: f32 = 0.1;
 
@@ -187,6 +189,8 @@ pub struct Armature {
     pub(crate) beats: Vec<Beat>,
     fuses: Vec<[Arc<str>; 2]>,
     fat: Fat,
+    /// Parts and joints that are exported in a layer of their own, with its name.
+    layers: Vec<[Arc<str>; 2]>,
 }
 
 /// What happens to the joints beyond one that moves.
@@ -368,6 +372,7 @@ impl Armature {
             beats: Vec::new(),
             fuses: Vec::new(),
             fat: Fat::default(),
+            layers: Vec::new(),
         }
     }
 
@@ -686,6 +691,38 @@ impl Armature {
         if joint.0 > 0 {
             let bone = &mut self.limbs[joint.0 - 1].bone;
             (bone.solid, bone.form) = (solid, form);
+        }
+    }
+
+    /// Whether the bone to a joint stays out of the exported skeleton. See
+    /// [`Bone::is_secondary`]. What grows from it does not have to. The root always counts
+    /// as primary.
+    pub fn is_secondary(&self, joint: JointId) -> bool {
+        joint.0 > 0 && self.limbs[joint.0 - 1].bone.is_secondary
+    }
+
+    /// Changes that. Nothing happens to the root.
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn set_secondary(&mut self, joint: JointId, is_secondary: bool) {
+        if joint.0 > 0 {
+            self.limbs[joint.0 - 1].bone.is_secondary = is_secondary;
+        }
+    }
+
+    /// The layer that a joint, plate or head is exported in, if someone chose one.
+    pub fn export_layer(&self, name: &str) -> Option<&str> {
+        let layer = self.layers.iter().find(|[part, _]| **part == *name);
+        layer.map(|[_, layer]| &**layer)
+    }
+
+    /// Chooses the layer that a joint, plate or head is exported in.
+    pub fn set_export_layer(&mut self, name: &str, layer: Option<&str>) {
+        self.layers.retain(|[part, _]| **part != *name);
+        if let Some(layer) = layer {
+            self.layers.push([name.into(), layer.into()]);
         }
     }
 
@@ -1829,7 +1866,8 @@ impl Armature {
             let near: Vec<&Part> = near.iter().map(|i| &field.parts()[*i]).collect();
             let swing = sway.of(&plate.name);
             let shifts = [shift, swing];
-            Some(plate.placed(&field, &near, *ends, seat.bed, seat.cover, shifts))
+            let flesh = seat.alone.as_ref().unwrap_or(&field);
+            Some(plate.placed(flesh, &near, *ends, seat.bed, seat.cover, shifts))
         });
         let mut plates: Vec<_> = plates.collect();
         plates.extend(self.solid_limbs(&self.frames(pose)));
@@ -1860,6 +1898,7 @@ impl Armature {
                 detail: None,
                 is_muscle: false,
                 continues: false,
+                is_secondary: false,
             };
             parts.push((0, 0, part));
         }
@@ -1947,6 +1986,7 @@ impl Armature {
                 detail: None,
                 is_muscle: false,
                 continues: false,
+                is_secondary: limb.bone.is_secondary,
             };
             parts.push((limb.depth, index, part));
         }
@@ -1970,6 +2010,7 @@ impl Armature {
                     detail: None,
                     is_muscle: true,
                     continues: half.ends_with("/end"),
+                    is_secondary: false,
                 };
                 // After the limb it lies on, and before whatever comes next.
                 parts.push((limb.depth + 1, index, part));
@@ -2013,7 +2054,9 @@ impl Armature {
         field.set_heads(heads);
         let eyes = self.eyes.iter().filter_map(|eye| {
             let ends = self.ends_of(&eye.home, eye.along, &field, &frames)?;
-            Some(eye.placed(&field, ends[0], ends[1], pose.opening(&eye.name)))
+            let alone = self.alone(&field, &owners, &eye.home, ends[0].at, 2.0 * eye.size);
+            let flesh = alone.as_ref().unwrap_or(&field);
+            Some(eye.placed(flesh, ends[0], ends[1], pose.opening(&eye.name)))
         });
         let eyes = eyes.collect();
         field.set_eyes(eyes);
@@ -2078,7 +2121,9 @@ impl Armature {
             .collect();
         let mut ends = self.ends_of(&plate.home, plate.along, field, frames)?;
         let [rest, _] = ends;
-        let bed = plate.bed(field, rest);
+        let size = plate.outline.iter().map(|p| p.length()).fold(0.0, f32::max);
+        let alone = self.alone(field, owners, &plate.home, rest.at, size);
+        let bed = plate.bed(alone.as_ref().unwrap_or(field), rest);
         let reach = plate.rim().iter().map(|p| rest.outside(*p));
         let reach: Vec<Vec3> = reach.collect();
         ends[1] = self.over_joints(bone, ends[1], rest.outside(bed.middle), &reach, frames);
@@ -2102,12 +2147,70 @@ impl Armature {
             limb: 0.5 * (limb[0] + limb[1]),
         };
         let seat = PlateSeat {
+            alone,
             near,
             ends,
             bed,
             cover,
         };
         Some((seat, place))
+    }
+
+    /// The resting flesh around a place on a bone, without limbs that have nothing to do
+    /// with it and only lie across it at rest. What sits on the skin there would climb on
+    /// top of them. `None` if there are none within `reach` of the skin.
+    fn alone(
+        &self,
+        field: &Field,
+        owners: &[usize],
+        home: &str,
+        at: Vec3,
+        reach: f32,
+    ) -> Option<Field> {
+        // The points of a limb are called after it. Others are not known to be limbs.
+        let limb = |bone: usize| {
+            let (limb, _) = self.name(JointId(bone)).split_once('.')?;
+            Some(limb)
+        };
+        let start = |bone: usize| {
+            let line = std::iter::successors(Some(bone), |at| self.parent(*at));
+            line.take_while(|at| limb(*at) == limb(bone)).last()
+        };
+        let before = |bone: usize| start(self.parent(start(bone)?)?);
+        let JointId(bone) = self.find(home)?;
+        limb(bone)?;
+        let (own, parent) = (start(bone), before(bone));
+        let belongs = |owner: usize| {
+            let from = before(owner);
+            start(owner) == own
+                || start(owner) == parent
+                || from == own
+                || parent.is_some() && from == parent
+        };
+        let parts = || owners.iter().zip(field.parts());
+        // How far out the skin can be there.
+        let skin = parts().filter(|(owner, _)| belongs(**owner));
+        let thick = skin
+            .flat_map(|(_, part)| part.rest.radii())
+            .fold(0.0, f32::max);
+        let is_near = |part: &Part| part.rest.distance(at).value < reach + 2.0 * thick;
+        if parts().all(|(owner, part)| belongs(*owner) || !is_near(part)) {
+            return None;
+        }
+        let kept: Vec<_> = parts()
+            .filter(|(owner, _)| belongs(**owner))
+            .map(|(_, part)| part.clone())
+            .collect();
+        let heads = field.heads().iter();
+        let heads = heads.filter(|head| {
+            let head = self.heads.iter().find(|own| own.name == head.name);
+            let bone = head.and_then(|head| self.find(&head.home));
+            bone.is_some_and(|JointId(bone)| belongs(bone))
+        });
+        let heads = heads.cloned().collect();
+        let mut alone = (!kept.is_empty()).then(|| Field::new(kept))?;
+        alone.set_heads(heads);
+        Some(alone)
     }
 
     /// Turns the posed seat of a plate that reaches over a joint, so that it does not stick
@@ -2284,7 +2387,7 @@ impl Armature {
             Some(limb.depth + 2)
         };
         let depth = bones.iter().filter_map(under).max().unwrap_or(0) + strap.layer - 1;
-        let softness = strap.thickness * STRAP_SOFTNESS;
+        let softness = strap.softness();
         let pieces = pieces.into_iter().enumerate().map(|(i, [rest, posed])| {
             let middle = rest.start().midpoint(rest.end());
             let away = |bone: usize| {
@@ -2302,6 +2405,7 @@ impl Armature {
                 detail: None,
                 is_muscle: true,
                 continues: i > 0,
+                is_secondary: false,
             };
             (depth, owner.unwrap_or(0), part)
         });
@@ -2562,6 +2666,8 @@ pub(crate) struct BodyInPose {
 
 /// What carries a plate.
 struct PlateSeat {
+    /// The flesh without limbs that lie across it at rest. See [`Armature::alone`].
+    alone: Option<Field>,
     /// The parts of the field whose flesh it lies on.
     near: Vec<usize>,
     /// Its seat at rest and in the pose.

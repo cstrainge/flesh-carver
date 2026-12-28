@@ -2,7 +2,7 @@ use std::{error::Error, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{
-    Bow, CrossSection, Detail, Field, Fold, Contour, HeadMap, Part, Rises, ScarRelief, Vec3,
+    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Part, Rises, ScarRelief, Vec3,
 };
 use wgpu::util::DeviceExt;
 
@@ -94,7 +94,9 @@ pub struct Segment {
     twist: [f32; 2],
     /// Which of the shaped bones this is, counting from 1. 0 for a bone without a shape.
     contour: u32,
+    is_secondary: u32,
     seam: f32,
+    pad: [f32; 3],
 }
 
 impl Segment {
@@ -192,15 +194,12 @@ impl Segment {
             span: [0.0, 1.0],
             strand: 0,
             is_bowed: is_bowed.into(),
-            bow: [
-                slopes[0].x,
-                slopes[0].y,
-                slopes[1].x,
-                slopes[1].y,
-            ],
+            bow: [slopes[0].x, slopes[0].y, slopes[1].x, slopes[1].y],
             twist,
             contour: 0,
+            is_secondary: part.is_secondary.into(),
             seam: part.seam(),
+            pad: [0.0; 3],
         }
     }
 }
@@ -496,7 +495,9 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     let mut place = contours + shapes.len() * 3;
     let mut written: Vec<(&Arc<Contour>, usize)> = Vec::new();
     for shaped in &shapes {
-        let known = written.iter().find(|(contour, _)| Arc::ptr_eq(contour, &shaped.contour));
+        let known = written
+            .iter()
+            .find(|(contour, _)| Arc::ptr_eq(contour, &shaped.contour));
         let start = known.map_or(place, |(_, start)| *start);
         if known.is_none() {
             written.push((&shaped.contour, start));
@@ -719,7 +720,10 @@ fn bind(
     let handles: Vec<[f32; 4]> = studio
         .handles()
         .iter()
-        .map(|handle| handle.position.extend(0.0).into())
+        .map(|handle| {
+            let is_secondary = studio.armature().is_secondary(handle.joint);
+            handle.position.extend(f32::from(is_secondary)).into()
+        })
         .collect();
     let handles = storage(device, "handles", bytemuck::cast_slice(&handles));
     let plates = PlateBuffers::new(device, studio.flesh());

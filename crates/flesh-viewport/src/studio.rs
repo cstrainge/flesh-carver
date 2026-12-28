@@ -13,6 +13,8 @@ use crate::{
     shape::{Molding, Pinch, reach},
 };
 
+#[cfg(test)]
+mod beating;
 mod covers;
 mod eyes;
 mod faces;
@@ -52,7 +54,7 @@ pub use muscle_groups::MuscleKind;
 use plates::PlateGrab;
 use rows::Row;
 pub use sculpt::Brushes;
-use sculpt::Sculpting;
+use sculpt::{Remake, Sculpting};
 use select::SelectGrab;
 pub use select::{CornerDot, Gizmo, Grip};
 use straps::StrapGrab;
@@ -186,6 +188,12 @@ pub struct Studio {
     brush: f32,
     /// All sculpting, in one layer on the skin.
     clay: Arc<Clay>,
+    /// New clay that is being made while the old one is still in use.
+    remake: Option<Remake>,
+    /// Whether that may take its time. If not, everything waits for the clay.
+    in_background: bool,
+    /// Whether the clay may not go with the creature anymore.
+    is_clay_due: bool,
     /// The clay on each plate that was sculpted.
     shells: Vec<Arc<Clay>>,
     brushes: Brushes,
@@ -293,6 +301,9 @@ impl Studio {
             scars: ScarRelief::default(),
             brush: Self::BRUSH,
             clay: Arc::new(Clay::new(flesh.clone())),
+            remake: None,
+            in_background: false,
+            is_clay_due: false,
             shells: Vec::new(),
             brushes: Brushes::default(),
             sculpting: None,
@@ -350,10 +361,21 @@ impl Studio {
     /// Nothing that is done to it is on disk until it is [saved](Self::save). Returns
     /// `None` if it has nothing to draw.
     pub fn open(document: Document) -> Option<Self> {
+        Self::open_with(document, false)
+    }
+
+    /// The same, but without waiting for its sculpting. That appears some time after, if
+    /// [`tend_clay`](Self::tend_clay) is called now and then.
+    pub fn open_quickly(document: Document) -> Option<Self> {
+        Self::open_with(document, true)
+    }
+
+    fn open_with(document: Document, in_background: bool) -> Option<Self> {
         let body = document.build();
         let points = own_points(&body);
         let mut studio = Self::new(body.armature?);
         studio.points = points;
+        studio.in_background = in_background;
         let carving = document.carving();
         for (joint, turn) in &carving.turns {
             if let Some(joint) = studio.armature.find(joint) {
@@ -886,6 +908,23 @@ impl Studio {
             self.mirror_pose(&grab.pose);
         } else {
             let radius = before.armature.joint_at_rest(grab.joint).radius * grab.thicker;
+            if grab.to == grab.from && grab.thicker != 1.0 {
+                // What grows from its sides stays on them.
+                let (joint, before) = (grab.joint, before.armature.clone());
+                let aspect = before.aspect(joint);
+                self.grab = Some(grab);
+                if self.set_shapes(
+                    &before,
+                    &[(joint, flesh_creature::Shape { radius, aspect })],
+                ) {
+                    return;
+                }
+                let Some(held) = self.grab.take() else {
+                    return;
+                };
+                grab = held;
+            }
+            let before = &grab.before;
             let (lead, to) = match follow {
                 Follow::Limb if grab.to != grab.from => piece_in_hand(&grab),
                 _ => (grab.joint, grab.to),
@@ -1223,6 +1262,46 @@ impl Studio {
         }
         self.repose();
         true
+    }
+
+    /// Whether the limb of a handle stays out of the exported skeleton. `None` for the one
+    /// that everything hangs from, which never does.
+    pub fn is_secondary(&self, handle: usize) -> Option<bool> {
+        let joint = self.handles.get(handle)?.joint;
+        self.start_of_limb(handle)?;
+        Some(self.armature.is_secondary(joint))
+    }
+
+    /// Keeps the whole limb of a handle out of the exported skeleton, or puts it back, in
+    /// one step to undo. The other side goes along if the mirror is on. Returns false if the
+    /// creature's file keeps it from changing.
+    pub fn set_secondary(&mut self, handle: usize, is_secondary: bool) -> bool {
+        let Some(first) = self.start_of_limb(handle) else {
+            return true;
+        };
+        self.grab = Some(self.hold(first, Tool::Stretch, Vec3::ZERO, Vec3::Z));
+        let joint = self.handles[handle].joint;
+        let twin = self.other(self.armature.name(joint));
+        let mut changed = true;
+        if let Some(document) = &mut self.document {
+            changed = document.set_secondary(self.armature.name(joint), is_secondary);
+            if let Some(twin) = twin.filter(|_| changed) {
+                document.also(|document| document.set_secondary(&twin, is_secondary));
+            }
+            if let Some(armature) = document.build().armature {
+                self.armature = armature;
+            }
+        } else {
+            for joint in self.limb_from(first) {
+                self.armature.set_secondary(joint, is_secondary);
+            }
+        }
+        if let Some(grab) = &mut self.grab {
+            grab.moved = changed;
+        }
+        self.repose();
+        self.drop_joint();
+        changed
     }
 
     /// Lets loose limbs and plates swing after the body for so many seconds. Returns whether any of

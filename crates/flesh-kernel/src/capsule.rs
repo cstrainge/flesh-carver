@@ -426,7 +426,10 @@ impl TaperedCapsule {
 
     /// No part of the flesh is further from the bone than this, but for its sections.
     pub fn thickest(&self) -> f32 {
-        let most = self.shaped.as_ref().map_or(1.0, |shaped| shaped.contour.most());
+        let most = self
+            .shaped
+            .as_ref()
+            .map_or(1.0, |shaped| shaped.contour.most());
         self.r0.max(self.r1) * most
     }
 
@@ -452,7 +455,10 @@ impl TaperedCapsule {
         // A cap that goes on widening reaches furthest at its pole.
         let cap = |t: f32| self.radius(t) / (1.0 - self.cap_slope(t).abs());
         let body = self.r0.max(self.r1) + bulge + self.swell.max(0.0);
-        let most = self.shaped.as_ref().map_or(1.0, |shaped| shaped.contour.most());
+        let most = self
+            .shaped
+            .as_ref()
+            .map_or(1.0, |shaped| shaped.contour.most());
         let reach = body.max(cap(0.0)).max(cap(1.0)) * widest(a).max(widest(b)) * most;
         let half = 0.5 * self.length();
         (
@@ -518,7 +524,8 @@ impl TaperedCapsule {
 
     /// Distance from the bone to its surface at `t` in direction `n`.
     fn surface(&self, t: f32, n: Vec3) -> f32 {
-        self.radius(t) * CrossSection::between(self.sections[0], self.sections[1], t).reach(n)
+        self.radius(t)
+            * CrossSection::between(self.sections[0], self.sections[1], t).reach(n)
             * self.out(t, n)
             / (1.0 - self.cap_slope(t) * n.y)
     }
@@ -557,7 +564,11 @@ impl TaperedCapsule {
             let q = q - miter.middle(t) * self.length();
             let away = q.length();
             let n = miter.frame(t).map(|axis| axis.dot(q));
-            let n = if away > 0.0 { Vec3::from(n) / away } else { Vec3::Z };
+            let n = if away > 0.0 {
+                Vec3::from(n) / away
+            } else {
+                Vec3::Z
+            };
             return (t, away, n);
         }
         let Vec3 { x, y, z } = self.unbowed(self.in_frame(p));
@@ -631,7 +642,11 @@ impl TaperedCapsule {
         let mut visit = |t: f32, tilt: f32| {
             // Half way around is enough. Sections mirror themselves across their
             // front, unless the flesh has a shape of its own.
-            let spokes = if self.shaped.is_some() { SPOKES } else { SPOKES / 2 };
+            let spokes = if self.shaped.is_some() {
+                SPOKES
+            } else {
+                SPOKES / 2
+            };
             for spoke in 0..=spokes {
                 let angle = TAU * spoke as f32 / SPOKES as f32;
                 let n = Vec3::new(

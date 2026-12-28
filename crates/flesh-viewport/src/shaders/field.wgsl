@@ -53,6 +53,7 @@ struct Segment {
     twist: vec2f,
     // Which of the shaped bones it is, counting from 1, or 0.
     contour: u32,
+    is_secondary: u32,
     // How much softness is left where there is no crook.
     seam: f32,
 }
@@ -738,7 +739,7 @@ fn clay_bricks(q: vec3f) -> vec3f {
 fn clay_coarse(q: vec3f) -> f32 {
     let at = clay_bricks(q);
     let cell = clay_cell(at);
-    if cell == 0u {
+    if cell == 0u || clay_data[cell + 1u] == 0u {
         return 0.0;
     }
     return clay_page(clay_data[cell + 1u], fract(at) * 8.0).x;
