@@ -2,10 +2,8 @@
 
 use flesh_kernel::{Armature, Field, JointId, Pose, Scar, Vec3};
 
-use crate::{OrbitCamera, Studio, studio::Body};
+use crate::{Dial, OrbitCamera, Studio, studio::Body};
 
-/// The size of a muscle that only gets a click, relative to its limb.
-const MIDDLING: f32 = 1.25;
 /// What a limb without one starts from, which is about as thick as it was.
 const FLAT: f32 = 0.9;
 /// Pushing a muscle in below this takes it off.
@@ -48,11 +46,67 @@ impl Studio {
     }
 
     fn try_press_muscle(&mut self, camera: &OrbitCamera, ray: Vec3) -> Option<()> {
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let end = self.bone_under(camera.eye(), ray)?;
+        let [_, _, facing] = camera.axes();
+        let mut flexing = self.flexing_of(end, facing)?;
+        flexing.from = flexing.away(camera.eye(), ray)?;
+        self.flexing = Some(flexing);
+        Some(())
+    }
+
+    /// The end of the bone whose flesh a ray hits first.
+    fn bone_under(&self, origin: Vec3, ray: Vec3) -> Option<JointId> {
+        let hit = self.flesh.raycast(origin, ray)?;
         let weights = self.flesh.weights(hit, 0.0);
         let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        self.armature.find(&part.name)
+    }
+
+    /// Whether the limb under a ray has a muscle all along a bone.
+    pub fn has_muscle_under(&self, origin: Vec3, ray: Vec3) -> bool {
         let armature = &self.armature;
-        let end = armature.find(&part.name)?;
+        self.bone_under(origin, ray).is_some_and(|end| {
+            let near = [Some(end), armature.parent_of(end)];
+            near.into_iter().flatten().any(|j| armature.is_belly(j))
+        })
+    }
+
+    /// How big the muscle is on the bone that ends at a joint, if one can be there.
+    pub fn limb_muscle_dial(&self, handle: usize) -> Option<Dial> {
+        let value = match &self.flexing {
+            Some(flexing) => flexing.now,
+            None => {
+                let now = handle;
+                let (then, found) = self.muscle_found.get();
+                if then == Some(now) {
+                    found?
+                } else {
+                    // The panels ask all the time, and this reads the whole creature.
+                    let found = self
+                        .flexing_of(self.handles()[handle].joint, Vec3::Z)
+                        .map(|flexing| flexing.size);
+                    self.muscle_found.set((Some(now), found));
+                    found?
+                }
+            }
+        };
+        Some(Dial {
+            label: "Muscle".to_owned(),
+            value,
+            range: [0.0, LARGEST],
+        })
+    }
+
+    /// Turns that dial. Finish with [`release_muscle`](Self::release_muscle).
+    pub fn set_limb_muscle(&mut self, handle: usize, size: f32) {
+        if self.flexing.is_none() {
+            self.flexing = self.flexing_of(self.handles()[handle].joint, Vec3::Z);
+        }
+        self.set_muscle(size);
+    }
+
+    fn flexing_of(&self, end: JointId, facing: Vec3) -> Option<Flexing> {
+        let armature = &self.armature;
         // A belly divides its bone in two.
         let belly = [Some(end), armature.parent_of(end)];
         let belly = belly.into_iter().flatten().find(|j| armature.is_belly(*j));
@@ -76,8 +130,7 @@ impl Studio {
             None => (Place::Belly(belly?, radius(belly?)), radius(belly?) / limb),
         };
         let place = |joint: JointId| joints.iter().find(|(j, _)| *j == joint).map(|(_, at)| *at);
-        let [_, _, facing] = camera.axes();
-        let mut flexing = Flexing {
+        Some(Flexing {
             on,
             bone: [place(start)?, place(end)?],
             before: self.body(),
@@ -89,10 +142,7 @@ impl Studio {
             size,
             from: 0.0,
             now: size,
-        };
-        flexing.from = flexing.away(camera.eye(), ray)?;
-        self.flexing = Some(flexing);
-        Some(())
+        })
     }
 
     /// The handle at the far end of the limb that the muscle in hand is on.
@@ -133,10 +183,6 @@ impl Studio {
 
     /// Lets go of the muscle in hand.
     pub fn release_muscle(&mut self) {
-        let is_click = self.flexing.as_ref().is_some_and(|f| f.now == f.size);
-        if is_click && self.flexing.as_ref().is_some_and(|f| f.size == 0.0) {
-            self.set_muscle(MIDDLING);
-        }
         let Some(flexing) = self.flexing.take() else {
             return;
         };
@@ -252,10 +298,6 @@ impl Body {
     fn of(built: flesh_creature::Body) -> Option<Self> {
         let points = crate::studio::own_points(&built);
         let armature: Armature = built.armature?;
-        Some(Self {
-            armature,
-            points,
-            joints: Default::default(),
-        })
+        Some(Self { armature, points })
     }
 }

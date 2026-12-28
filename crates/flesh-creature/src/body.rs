@@ -3,10 +3,11 @@ use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source, pieces};
 use flesh_kernel::{
     Armature, Beat, Bone, Bulge, CrossSection, Eye, Form, Head, HeadMap, Hook, Joint, JointId, Lesson,
-    Mouth, Plate, Pupil, Root, Shaped, Shift, Strap, Tie, Vec2, Vec3, Web,
+    Mouth, Plate, Pupil, Root, Shaped, Shift, Strap, Tie, Turning, Vec2, Vec3, Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
+use std::f32::consts::PI;
 use std::sync::Arc;
 
 /// How many straight bones stand in for the curve between two points.
@@ -132,6 +133,8 @@ pub struct Handle {
     pub loose: f32,
     /// How much plumper it is here than the whole creature. See [`Joint::fat`].
     pub fat: f32,
+    /// Which way it turns, and how far. See [`Joint::turning`].
+    pub turning: Turning,
     pub(crate) spline: String,
     pub(crate) kind: String,
     /// What the positions in the file are relative to.
@@ -178,6 +181,7 @@ struct Point {
     tone: f64,
     loose: f64,
     fat: f64,
+    turning: Turning,
 }
 
 impl Creature<'_> {
@@ -973,6 +977,9 @@ impl<'a> Spline<'a> {
         let Some(fat) = spread("fat", 0.0) else {
             return fail("needs numbers for `fat`");
         };
+        let Some(turns) = turns(properties.get("turns"), positions.len()) else {
+            return fail("needs its `turns` written like `[free, lock, hinge(0, 0, 120deg)]`");
+        };
         let Some(softness) = number("softness", 0.0) else {
             return fail("needs a number for `softness`");
         };
@@ -1028,6 +1035,7 @@ impl<'a> Spline<'a> {
                 tone: along(&tone, t).clamp(0.0, 1.0),
                 loose: along(&loose, t).clamp(0.0, 1.0),
                 fat: along(&fat, t).clamp(-2.0, 2.0),
+                turning: turns[i],
             }
         });
         Ok(Spline {
@@ -1059,6 +1067,7 @@ impl<'a> Spline<'a> {
                 tone: point.tone as f32,
                 loose: point.loose as f32,
                 fat: point.fat as f32,
+                turning: point.turning,
                 kind: self.kind.to_owned(),
                 offset,
                 spline: self.name.to_owned(),
@@ -1092,6 +1101,7 @@ impl<'a> Spline<'a> {
                     tone: middle(|p| p.tone),
                     loose: middle(|p| p.loose),
                     fat: middle(|p| p.fat),
+                    turning: Turning::Free,
                 };
                 joints.push((belly_name(name, span), belly));
             }
@@ -1135,6 +1145,66 @@ fn position(value: &Value) -> Option<Vec3> {
         y.number()? as f32,
         z.number()? as f32,
     ))
+}
+
+/// How each point of a limb turns. One goes for all, and points past the end of a list are
+/// free. `None` if it does not say that.
+fn turns(value: Option<&Value>, count: usize) -> Option<Vec<Turning>> {
+    let turning = |value: &Value| match value {
+        Value::Path(name) if name == "free" => Some(Turning::Free),
+        Value::Path(name) if name == "lock" => Some(Turning::Locked),
+        Value::List(items) => {
+            let (Value::Path(name), numbers) = items.split_first()? else {
+                return None;
+            };
+            let numbers = numbers.iter().map(|n| Some(n.number()? as f32));
+            let numbers: Vec<_> = numbers.collect::<Option<_>>()?;
+            let turning = match (&**name, &numbers[..]) {
+                ("hinge", &[way, open, closed, ref room @ ..]) => {
+                    let [give, twist] = match *room {
+                        [] => [0.0; 2],
+                        [give, twist] => [give, twist],
+                        _ => return None,
+                    };
+                    Turning::Hinge {
+                        way,
+                        range: [open, closed],
+                        give,
+                        twist,
+                    }
+                }
+                ("cone", &[width, ref lean @ ..]) => {
+                    let [way, lean, twist] = match *lean {
+                        [] => [0.0, 0.0, PI],
+                        [way, lean] => [way, lean, PI],
+                        [way, lean, twist] => [way, lean, twist],
+                        _ => return None,
+                    };
+                    Turning::Cone {
+                        width,
+                        way,
+                        lean,
+                        twist,
+                    }
+                }
+                _ => return None,
+            };
+            Some(turning.tidy())
+        }
+        _ => None,
+    };
+    let Some(value) = value else {
+        return Some(vec![Turning::Free; count]);
+    };
+    if let Some(all) = turning(value) {
+        return Some(vec![all; count]);
+    }
+    let Value::List(items) = value else {
+        return None;
+    };
+    let mut turns: Vec<_> = items.iter().map(turning).collect::<Option<_>>()?;
+    turns.resize(count, Turning::Free);
+    Some(turns)
 }
 
 /// Reads evenly spaced `values` at `t` from 0 to 1, in straight lines between.
@@ -1202,6 +1272,11 @@ fn curve(points: &[Point], span: usize, t: f32) -> Point {
         tone: value(|p| p.tone),
         loose: value(|p| p.loose),
         fat: value(|p| p.fat),
+        // All of the turning that there is a limit to happens at the points themselves.
+        turning: match b.turning {
+            Turning::Free => Turning::Free,
+            _ => Turning::Locked,
+        },
     }
 }
 
@@ -1353,6 +1428,7 @@ fn joint(point: &Point, position: Vec3, spline: &Spline<'_>) -> Joint {
         tone: point.tone as f32,
         loose: point.loose as f32,
         fat: point.fat as f32,
+        turning: point.turning,
         ..Joint::new(position, point.radius as f32, spline.softness as f32)
     }
 }

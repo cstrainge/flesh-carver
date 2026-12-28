@@ -206,6 +206,23 @@ The specification's example leaves these open:
 9. `front` is the way that the front of the limb faces, and so which way it is wide when
    `aspect` is not 1. Without it that is `(0, 0, 1)`, straight ahead. The viewport writes
    it when a limb slides to another side of the body.
+10. `turns` is how each point turns: `[free, lock, hinge(0, 0, 140deg), cone(60deg)]`. One
+    goes for all, and points past the end of the list are free.
+    - `hinge(way, open, closed)` bends one way. `open` is 0 or less and `closed` 0 or more,
+      counted from rest. `hinge(way, open, closed, give, twist)` also gives that far to
+      either side, and turns that far about itself.
+    - `cone(width)` swings that far from rest. `cone(width, way, lean)` leans the middle of
+      the cone, and a fourth number limits the twist.
+    - A `way` is an angle around the limb beyond the point, from its front.
+    - Rest is always within the limits. On a `spline`, the curve after a point that is
+      limited or locked is stiff.
+
+11. `skin` shapes the flesh of a `bone` freely: a list of rows of numbers that the radius is
+    multiplied by. The rows are spread evenly over the points, from the first to the last.
+    Each goes around the limb, from the front over the side and the back and to the front
+    again: over the creature's left on a limb that runs upward. All rows have equally many
+    numbers, from 4 to 48, and there are 2 to 64 rows. The flesh is smooth between them, and
+    runs across the joints without a seam. `aspect`, `pinch` and `flatten` come on top.
 
 ## Muscles between bones
 

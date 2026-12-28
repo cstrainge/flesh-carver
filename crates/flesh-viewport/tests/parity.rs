@@ -184,7 +184,7 @@ fn tortured() -> Field {
 
 /// The arm with plates and a rod at every depth, and a scar across them.
 fn plated() -> (Field, ScarRelief) {
-    let (mut armature, _) = clawed_arm();
+    let mut armature = clawed_arm();
     let bare = armature.compile().unwrap();
     let hit = |x: f32, y: f32| bare.raycast(Vec3::new(x, y, 1.0), -Vec3::Z);
     for (i, depth) in [1.5, 0.8, 0.3, -0.7].into_iter().enumerate() {
@@ -422,9 +422,10 @@ fn shader_and_kernel_agree() {
             return;
         }
     };
-    let (armature, joints) = clawed_arm();
+    let armature = clawed_arm();
     let arm = armature.compile().unwrap();
-    let elbow = joints.hinges[0];
+    let elbow = armature.find("elbow").unwrap();
+    let elbow = armature.hinge(elbow).unwrap();
     let mut shut = Pose::default();
     shut.bend(
         elbow.joint,

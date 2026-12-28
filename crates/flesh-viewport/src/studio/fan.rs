@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use flesh_creature::{Document, Fan, FanNames, FanSide, FanSkin, Ray};
 use flesh_kernel::{
-    Armature, Bone, Field, Head, Hook, Joint, Joints, Pose, Quat, Side, Vec3, Web, WebPanel,
-    mirrored, mirrored_turn, twin_name,
+    Armature, Bone, Field, Head, Hook, Joint, Pose, Quat, Side, Vec3, Web, WebPanel, mirrored,
+    mirrored_turn, twin_name,
 };
 
 use super::{Body, Change, Studio, own_points};
@@ -434,6 +434,25 @@ impl Studio {
         (self.fan_kind == FanKind::Head && !is_as_made())
             .then(|| self.handle_named(&head.home))
             .flatten()
+    }
+
+    /// Selects the hand or fin under a ray, to tune it. Returns false if there is none, or
+    /// if something else has changed it since it was made.
+    pub fn pick_fan(&mut self, origin: Vec3, ray: Vec3) -> bool {
+        let made = self.flesh.raycast(origin, ray).and_then(|hit| {
+            let web = self.flesh.web_at(hit);
+            let (made, ..) = match web {
+                Some(web) => self.made_of(&web.web, true)?,
+                None => self.made_of(&self.limb_at(hit)?, false)?,
+            };
+            Some(made.clone())
+        });
+        let Some(made) = made else {
+            return false;
+        };
+        self.fans.push(made);
+        self.fan_is_next = false;
+        true
     }
 
     fn grab_fan(&self, hit: Vec3, facing: Vec3) -> Option<FanGrab> {
@@ -1314,7 +1333,6 @@ fn write(
     let body = Body {
         points: own_points(&built),
         armature: built.armature?,
-        joints: Joints::default(),
     };
     Some((body, [names, twins]))
 }
@@ -1350,7 +1368,6 @@ impl Made {
         let bare = Body {
             armature: bare,
             points: Vec::new(),
-            joints: Joints::default(),
         };
         let old = [self.names.clone(), self.twins.clone()];
         let made = build(&bare, &flesh, &self.plan, self.halves, &old);

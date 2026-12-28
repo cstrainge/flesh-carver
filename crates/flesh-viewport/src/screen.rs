@@ -44,10 +44,23 @@ impl Screen {
         studio: &Studio,
         context: &egui::Context,
     ) -> Result<Self, Box<dyn Error>> {
+        // Scaled up, as laptops and Windows do, even a big screen has few points. A window
+        // taller than the screen would have its lower tools below the edge.
+        let room = events
+            .primary_monitor()
+            .or_else(|| events.available_monitors().next())
+            .map(|monitor| monitor.size().to_logical::<f64>(monitor.scale_factor()));
+        // Less what a title, a menu and a task bar take.
+        let room = room.map_or([f64::MAX; 2], |size| {
+            [size.width - 40.0, size.height - 120.0]
+        });
+        let is_tight = room[0] < 1280.0 || room[1] < 800.0;
+        let size = LogicalSize::new(1280.0_f64.min(room[0]), 800.0_f64.min(room[1]));
         let attributes = WindowAttributes::default()
             .with_title("FleshCarver")
-            .with_min_inner_size(LogicalSize::new(820, 720))
-            .with_inner_size(LogicalSize::new(1280, 800));
+            .with_min_inner_size(LogicalSize::new(820, 560))
+            .with_inner_size(size)
+            .with_maximized(is_tight);
         let window = Arc::new(events.create_window(attributes)?);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(events.owned_display_handle()),

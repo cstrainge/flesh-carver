@@ -383,11 +383,12 @@ pub fn web_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     storage(device, "webs", bytemuck::cast_slice(&webs))
 }
 
-/// The heads, eyes and shaped bones of a [`Field`], laid out for the shader.
+/// How many numbers a skin takes in the shader: its rows, its spokes and the grid.
 fn map_size(map: &HeadMap) -> usize {
     map.radii().len() + 2
 }
 
+/// The heads and eyes of a [`Field`], laid out for the shader.
 pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     /// The same as `HEAD_SIZE` in `field.wgsl`.
     const SIZE: usize = 52;

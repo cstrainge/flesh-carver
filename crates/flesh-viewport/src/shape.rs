@@ -595,8 +595,8 @@ mod tests {
 
     #[test]
     fn a_ball_and_the_demo_arm_can_be_shaped_too() {
-        let (arm, joints) = crate::clawed_arm();
-        let mut demo = Studio::new(arm, joints);
+        let arm = crate::clawed_arm();
+        let mut demo = Studio::new(arm);
         let camera = look(&demo, 0.0);
         let (from, to) = (joint(&demo, "shoulder"), joint(&demo, "elbow"));
         let middle = from.lerp(to, 0.5);
