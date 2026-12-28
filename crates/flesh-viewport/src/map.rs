@@ -9,7 +9,9 @@ const MOST_WORDS: usize = 16 << 20;
 const BLOCK: usize = 4;
 /// The words of the head, and those of a cell before its marks. The same as in `map.wgsl`.
 const HEAD: usize = 16;
-const CELL: usize = 4;
+const CELL: usize = 6;
+/// The same as `CELL_SAMPLES` there.
+const SAMPLES: usize = 4;
 
 /// A map of the space around the creature on the graphics card. It says which parts can
 /// matter where, and where there are none at all, so that rays leap over empty space and
@@ -19,19 +21,31 @@ pub struct SpaceMap {
     layout: wgpu::BindGroupLayout,
     blocks: wgpu::ComputePipeline,
     cells: wgpu::ComputePipeline,
+    samples: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
+    /// Samples of the distance in all of it.
+    solid: wgpu::TextureView,
+    format: wgpu::TextureFormat,
 }
 
 impl SpaceMap {
     /// Without anything on it.
     pub fn new(device: &wgpu::Device) -> Self {
         let source = FIELD_SHADER.replace("var<storage, read> map", "var<storage, read_write> map");
-        let drawing = include_str!("shaders/mapping.wgsl");
+        let mut drawing = include_str!("shaders/mapping.wgsl").to_owned();
+        // Where a card cannot write to an image of single small numbers, this one takes up
+        // four times the room.
+        let mut format = wgpu::TextureFormat::R16Float;
+        let own = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        if !device.features().contains(own) {
+            format = wgpu::TextureFormat::Rgba16Float;
+            drawing = drawing.replace("r16float", "rgba16float");
+        }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("map"),
-            source: wgpu::ShaderSource::Wgsl((source + drawing).into()),
+            source: wgpu::ShaderSource::Wgsl((source + &drawing).into()),
         });
-        let entries = [0, 2, 3, 5, 6, 7, 8, 9, 10].map(|binding| wgpu::BindGroupLayoutEntry {
+        let buffers = [0, 2, 3, 5, 6, 7, 8, 9, 10].map(|binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer {
@@ -40,6 +54,17 @@ impl SpaceMap {
                 },
                 has_dynamic_offset: false,
                 min_binding_size: None,
+            },
+            count: None,
+        });
+        let mut entries = buffers.to_vec();
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 11,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format,
+                view_dimension: wgpu::TextureViewDimension::D3,
             },
             count: None,
         });
@@ -65,8 +90,11 @@ impl SpaceMap {
         Self {
             blocks: pipeline("map_blocks"),
             cells: pipeline("map_cells"),
+            samples: pipeline("map_samples"),
             layout,
             buffer: buffer(device, HEAD),
+            solid: solid(device, format, [1; 3]),
+            format,
         }
     }
 
@@ -74,9 +102,15 @@ impl SpaceMap {
         &self.buffer
     }
 
+    /// The distance to the flesh in the box of the map, blurred a little. For `solid` in
+    /// `viewport.wgsl`.
+    pub fn solid(&self) -> &wgpu::TextureView {
+        &self.solid
+    }
+
     /// Draws it anew for a creature that has changed. `shape` has the buffers of that, each
     /// with its binding in `field.wgsl`, and `scar_height` is the most that scars raise it.
-    /// The buffer may be another one afterwards.
+    /// The buffer and the image may be others afterwards.
     pub fn update(
         &mut self,
         device: &wgpu::Device,
@@ -92,7 +126,8 @@ impl SpaceMap {
         let size = (high - low).max(flesh_kernel::Vec3::splat(1e-3));
         let mut edge = (size.element_product() / CELLS).cbrt();
         // For something long and thin.
-        edge = edge.max(size.max_element() / 512.0);
+        let most = device.limits().max_texture_dimension_3d as usize / SAMPLES - BLOCK;
+        edge = edge.max(size.max_element() / most.min(512) as f32);
         let (blocks, all) = loop {
             let blocks = (size / (edge * BLOCK as f32)).ceil();
             let blocks = blocks.to_array().map(|n| (n as usize).max(1));
@@ -110,6 +145,11 @@ impl SpaceMap {
         }
 
         let cells = blocks.map(|n| n * BLOCK);
+        let sides = cells.map(|n| (n * SAMPLES) as u32);
+        let held = self.solid.texture().size();
+        if [held.width, held.height, held.depth_or_array_layers] != sides {
+            self.solid = solid(device, self.format, sides);
+        }
         let count: usize = blocks.iter().product();
         let first_cell = HEAD + count * words;
         let mut head = [0; HEAD];
@@ -127,7 +167,11 @@ impl SpaceMap {
             binding,
             resource: buffer.as_entire_binding(),
         });
-        let entries: Vec<_> = entries.collect();
+        let mut entries: Vec<_> = entries.collect();
+        entries.push(wgpu::BindGroupEntry {
+            binding: 11,
+            resource: wgpu::BindingResource::TextureView(&self.solid),
+        });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("map"),
             layout: &self.layout,
@@ -143,6 +187,9 @@ impl SpaceMap {
             pass.set_pipeline(&self.cells);
             let [x, y, z] = blocks.map(|n| n as u32);
             pass.dispatch_workgroups(x, y, z);
+            pass.set_pipeline(&self.samples);
+            let [x, y, z] = cells.map(|n| n as u32);
+            pass.dispatch_workgroups(x, y, z);
         }
         queue.submit([encoder.finish()]);
     }
@@ -155,4 +202,23 @@ fn buffer(device: &wgpu::Device, words: usize) -> wgpu::Buffer {
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
+}
+
+fn solid(device: &wgpu::Device, format: wgpu::TextureFormat, sides: [u32; 3]) -> wgpu::TextureView {
+    let [width, height, depth_or_array_layers] = sides;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("solid"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format,
+        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    texture.create_view(&Default::default())
 }

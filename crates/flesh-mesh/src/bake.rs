@@ -1,7 +1,7 @@
 //! Paints textures from the real surface and what lies under it.
 
 use bevy_mikktspace::{Geometry, TangentSpace, generate_tangents};
-use flesh_kernel::{Detail, Field, Mask, PosedEye, Pupil, Scar, ScarRelief, Vec3};
+use flesh_kernel::{Detail, Field, Mask, Mouth, PosedEye, Pupil, Scar, ScarRelief, Vec3};
 use glam::Vec2;
 use rayon::prelude::*;
 
@@ -58,7 +58,6 @@ const MEAT: Vec3 = Vec3::new(0.16, 0.013, 0.014);
 const TAUT: Vec3 = Vec3::new(0.21, 0.085, 0.062);
 const SCAR: Vec3 = Vec3::new(0.19, 0.045, 0.040);
 const WOUND: Vec3 = Vec3::new(0.10, 0.002, 0.004);
-const GUM: Vec3 = Vec3::new(0.115, 0.010, 0.017);
 const RAW: Vec3 = Vec3::new(0.27, 0.012, 0.012);
 const PLATE: Vec3 = Vec3::new(0.27, 0.21, 0.135);
 const STAIN: Vec3 = Vec3::new(0.09, 0.018, 0.012);
@@ -473,12 +472,16 @@ impl Ground<'_> {
                 bone = bone.max(1.0 - smoothstep(0.4, 3.0, near));
             }
         }
-        let mouths = field.heads().iter().map(|head| head.from_mouth(p));
-        let inside = 1.0 - smoothstep(0.001, 0.011, mouths.fold(f32::INFINITY, f32::min));
+        let mouths = field.heads().iter().map(|head| {
+            let color = head.mouth.map_or(Mouth::GUM, |mouth| mouth.color);
+            (head.in_mouth(p), color)
+        });
+        let deepest = mouths.max_by(|a, b| a.0.total_cmp(&b.0));
+        let (inside, gum) = deepest.unwrap_or((0.0, Mouth::GUM));
 
         let [open, thick] = spot.light;
         let color = FLESH.lerp(MEAT, 0.8 * muscle).lerp(TAUT, 0.75 * bone);
-        let color = color.lerp(RAW, raw).lerp(GUM, inside);
+        let color = color.lerp(RAW, raw).lerp(gum, inside);
         let color = color.lerp(SCAR, healed).lerp(WOUND, cut) * (1.0 - 0.4 * cut);
         let wet = inside.max(raw).max(cut);
         let rough = 0.55 - 0.08 * muscle - 0.1 * bone - 0.15 * healed;

@@ -13,6 +13,7 @@ mod larder;
 mod look;
 mod map;
 mod muscles;
+mod pace;
 mod renderer;
 mod shape;
 mod snapshot;
@@ -26,6 +27,7 @@ pub use demo::clawed_arm;
 pub use ground::Ground;
 pub use look::{Axis, Face, Glide, Looks, Turn, bearing};
 pub use map::SpaceMap;
+pub use pace::Pace;
 pub use renderer::{
     FIELD_SHADER, Frame, Gpu, MASK_COLORS, PlateBuffers, Renderer, ScarBuffers, Segment,
     head_buffer, web_buffer,
