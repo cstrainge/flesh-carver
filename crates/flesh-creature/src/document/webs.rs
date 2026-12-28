@@ -156,9 +156,15 @@ impl Document {
         };
         let mut names = FanNames::default();
         let count = fan.rays.len();
+        // On its own it keeps the names that pair it up with the other side, and its scars.
+        let kept = |names: &[String], i: usize, count: usize| {
+            let is_same = side == FanSide::Alone && names.len() == count;
+            is_same.then(|| names[i].clone())
+        };
         for (i, ray) in fan.rays.iter().enumerate() {
             let called = side.call(i, count, &names.rays, &twins.rays)?;
-            let name = self.fresh_name("ray", called)?;
+            let kept = kept(&old.rays, i, count);
+            let name = kept.or_else(|| self.fresh_name("ray", called))?;
             let toward = ray.toward.as_ref().map(|(next, t)| (&**next, *t));
             let lines = self.limb_lines(&ray.from, toward, &ray.points, fan.softness)?;
             self.add_block("bone", &name, &lines)?;
@@ -166,7 +172,8 @@ impl Document {
         }
         for i in 0..fan.heads.map_or(0, |_| count) {
             let called = side.call(i, count, &names.heads, &twins.heads)?;
-            let name = self.fresh_name("head", called)?;
+            let kept = kept(&old.heads, i, count);
+            let name = kept.or_else(|| self.fresh_name("head", called))?;
             let mut lines = vec![(
                 "parent",
                 format!("{}.points[{}]", names.rays[i], fan.rays[i].points.len() - 1),
@@ -183,7 +190,8 @@ impl Document {
         };
         for i in 1..count {
             let called = side.call(i - 1, count - 1, &names.webs, &twins.webs)?;
-            let name = self.fresh_name("skin", called)?;
+            let kept = kept(&old.webs, i - 1, count - 1);
+            let name = kept.or_else(|| self.fresh_name("skin", called))?;
             let end = |i: usize| {
                 let (ray, bones) = (&names.rays[i], fan.rays[i].points.len() - 1);
                 let end = to_nearest(skin.reach * bones as f32, 1e4);
