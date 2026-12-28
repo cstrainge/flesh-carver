@@ -1,9 +1,16 @@
-use std::sync::Arc;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+};
 
-use flesh_kernel::{Brush, Clay, Coat, Scar, Vec3};
+use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Vec3};
 
 use super::Studio;
-use crate::OrbitCamera;
+use crate::{OrbitCamera, larder::Shelf};
 
 /// The puckered skin around a scar reaches this much further than the scar.
 pub(super) const WOUND: f32 = 5.0;
@@ -43,6 +50,16 @@ impl Brushes {
         self.strengths[self.picked as usize]
     }
 
+    /// How strong it looks, or how strong Smooth is if that is `smoothing` in its place.
+    /// Moving has no strength.
+    pub fn shown(&self, smoothing: bool) -> f32 {
+        match self.picked {
+            _ if smoothing => self.strengths[Brush::Smooth as usize],
+            Brush::Move => 0.0,
+            _ => self.strength(),
+        }
+    }
+
     pub fn set_strength(&mut self, strength: f32) {
         self.strengths[self.picked as usize] = strength.clamp(0.0, 1.0);
     }
@@ -56,6 +73,78 @@ impl Default for Brushes {
             widths: [0.07, 0.03, 0.06, 0.08, 0.07, 0.05, 0.12],
             strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
         }
+    }
+}
+
+/// How many strokes are worth waiting for.
+const AT_ONCE: usize = 3;
+
+/// Clay that another thread is making. Dropping this stops it.
+pub(super) struct Remake {
+    /// What it is made on and from.
+    bare: Clay,
+    strokes: Vec<Vec<Scar>>,
+    result: mpsc::Receiver<Clay>,
+    is_off: Arc<AtomicBool>,
+}
+
+impl Remake {
+    /// If the clay is on the `shelf` already, that is quicker. `is_saved` says that it should
+    /// be there from now on.
+    fn start(rest: Field, strokes: Vec<Vec<Scar>>, shelf: Option<Shelf>, is_saved: bool) -> Self {
+        let (sender, result) = mpsc::channel();
+        let is_off = Arc::new(AtomicBool::new(false));
+        let bare = Clay::new(rest.clone());
+        let (clay, work, stop) = (bare.clone(), strokes.clone(), is_off.clone());
+        thread::spawn(move || {
+            let kept = shelf.as_ref().and_then(|shelf| shelf.take(&rest, &work));
+            let is_kept = kept.is_some();
+            let Some(clay) = kept.or_else(|| make(clay, &work, &stop)) else {
+                return;
+            };
+            // Nobody may be waiting for it anymore.
+            let _ = sender.send(clay.clone());
+            if let Some(shelf) = shelf.filter(|_| is_saved && !is_kept) {
+                // It is done, so nobody will want to stop this.
+                shelf.put(&clay, &rest, &work, &AtomicBool::new(false));
+            }
+        });
+        Self {
+            bare,
+            strokes,
+            result,
+            is_off,
+        }
+    }
+}
+
+/// Does all strokes, unless it is told to stop.
+fn make(mut clay: Clay, strokes: &[Vec<Scar>], is_off: &AtomicBool) -> Option<Clay> {
+    for stroke in strokes {
+        if is_off.load(Ordering::Relaxed) {
+            return None;
+        }
+        if clay.is_under(stroke) {
+            clay.add(stroke);
+        }
+    }
+    Some(clay)
+}
+
+/// Clay that another thread puts on a shelf. Dropping this stops it.
+pub(super) struct Shelving {
+    is_off: Arc<AtomicBool>,
+}
+
+impl Drop for Shelving {
+    fn drop(&mut self) {
+        self.is_off.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Remake {
+    fn drop(&mut self) {
+        self.is_off.store(true, Ordering::Relaxed);
     }
 }
 
@@ -150,11 +239,18 @@ impl Studio {
             }
         } else {
             let rest = self.armature.compile().expect("the armature is valid");
-            if !self.clay.fits(&rest) || self.clay.is_bare() {
+            let is_new = self.clay.is_bare() && self.remake.is_none();
+            if is_new || !self.clay.fits(&rest) && !self.in_background {
                 self.shape_clay(&None, &None, |clay, strokes| clay.follow(&rest, strokes));
             }
         }
-        let Some(q) = self.on_mold(plate.as_deref(), hit) else {
+        let mut place = self.on_mold(plate.as_deref(), hit);
+        if place.is_none() && self.in_background {
+            // On a limb that the old clay knows nothing of.
+            self.finish_clay();
+            place = self.on_mold(plate.as_deref(), hit);
+        }
+        let Some(q) = place else {
             return false;
         };
         let is_move = brush == Some(Brush::Move);
@@ -427,13 +523,136 @@ impl Studio {
         if self.sculpting.is_none() {
             if !self.clay.holds(&self.strokes) {
                 let rest = self.armature.compile().expect("the armature is valid");
-                self.shape_clay(&None, &None, |clay, strokes| clay.follow(&rest, strokes));
+                let behind = self.clay.is_behind(&rest, &self.strokes);
+                if !self.in_background || behind.is_some_and(|behind| behind <= AT_ONCE) {
+                    self.shape_clay(&None, &None, |clay, strokes| clay.follow(&rest, strokes));
+                }
             }
+            self.is_clay_due = true;
             self.follow_plates();
         }
         self.flesh.set_clay(Some(self.clay.clone()));
         self.flesh.set_shells(&self.shells);
         self.wear_hide();
+    }
+
+    /// Whether sculpting is still being brought up to date.
+    pub fn is_remaking(&self) -> bool {
+        self.remake.is_some()
+    }
+
+    /// Whether there is sculpting that does not show yet.
+    pub fn is_unveiling(&self) -> bool {
+        self.is_remaking() && self.clay.is_bare()
+    }
+
+    /// Makes new clay in the background where the old one does not go with the creature
+    /// anymore, and puts it on when it is done. Returns whether anything changed. Call it
+    /// often, and at least every now and then while [`is_remaking`](Self::is_remaking).
+    pub fn tend_clay(&mut self) -> bool {
+        if !self.in_background || self.sculpting.is_some() || self.grab.is_some() {
+            return false;
+        }
+        let done = self.remake.as_ref().map(|remake| remake.result.try_recv());
+        let clay = match done {
+            Some(Err(mpsc::TryRecvError::Empty)) => None,
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.remake = None;
+                None
+            }
+            Some(Ok(clay)) => {
+                self.remake = None;
+                self.is_clay_due = true;
+                Some(clay)
+            }
+            None => None,
+        };
+        // While it plays, the body stays the same.
+        if !self.is_clay_due || self.resting.is_some() {
+            return clay.is_some_and(|clay| self.put_on(clay));
+        }
+        self.is_clay_due = false;
+        let rest = self.armature.compile().expect("the armature is valid");
+        let is_current = |clay: &Clay| {
+            let behind = clay.is_behind(&rest, &self.strokes);
+            behind.is_some_and(|behind| behind <= AT_ONCE)
+        };
+        let has_come = match clay {
+            Some(clay) if is_current(&clay) => self.put_on(clay),
+            _ => false,
+        };
+        let is_wanted = self.strokes.iter().any(|stroke| self.clay.is_under(stroke));
+        if !is_wanted || self.clay.is_behind(&rest, &self.strokes) == Some(0) {
+            self.remake = None;
+            return has_come;
+        }
+        let is_under_way = self.remake.as_ref().is_some_and(|remake| {
+            let mut strokes = self.strokes.iter();
+            remake.bare.fits(&rest) && remake.strokes.iter().all(|s| strokes.next() == Some(s))
+        });
+        if !is_under_way {
+            let is_saved = self.changes.is_empty();
+            let strokes = self.strokes.clone();
+            self.remake = Some(Remake::start(rest, strokes, self.shelf(), is_saved));
+        }
+        has_come
+    }
+
+    /// Waits until all sculpting is up to date.
+    pub fn finish_clay(&mut self) {
+        self.remake = None;
+        let rest = self.armature.compile().expect("the armature is valid");
+        if self.clay.is_bare() && self.strokes.iter().any(|stroke| self.clay.is_under(stroke)) {
+            let shelf = self.shelf();
+            let kept = shelf.and_then(|shelf| shelf.take(&rest, &self.strokes));
+            if kept.is_some_and(|clay| self.put_on(clay)) {
+                return;
+            }
+        }
+        self.shape_clay(&None, &None, |clay, strokes| clay.follow(&rest, strokes));
+    }
+
+    /// Where the clay of this creature is kept, if it has a file.
+    fn shelf(&self) -> Option<Shelf> {
+        let document = self.document.as_ref().filter(|_| self.in_background)?;
+        Some(Shelf::new(self.shelves.as_deref()?, document.path()))
+    }
+
+    /// Keeps the clay for the next time that the creature is opened. It has to be saved.
+    pub(super) fn shelve_clay(&mut self) {
+        // What is still under way is out of date.
+        self.shelving = None;
+        let is_sculpted = self.strokes.iter().any(|stroke| self.clay.is_under(stroke));
+        let Some(shelf) = self.shelf().filter(|_| is_sculpted) else {
+            return;
+        };
+        let rest = self.armature.compile().expect("the armature is valid");
+        let (clay, strokes) = (self.clay.clone(), self.strokes.clone());
+        let is_off = Arc::new(AtomicBool::new(false));
+        self.shelving = Some(Shelving {
+            is_off: is_off.clone(),
+        });
+        thread::spawn(move || {
+            // Bones can change a little under the same clay. When the creature is opened, it
+            // is made on them as they are now.
+            let is_same = clay.is_behind(&rest, &strokes) == Some(0) && clay.is_on(&rest);
+            let clay = if is_same {
+                clay
+            } else {
+                match make(Clay::new(rest.clone()), &strokes, &is_off) {
+                    Some(clay) => Arc::new(clay),
+                    None => return,
+                }
+            };
+            shelf.put(&clay, &rest, &strokes, &is_off);
+        });
+    }
+
+    fn put_on(&mut self, mut clay: Clay) -> bool {
+        clay.succeed(&self.clay);
+        self.clay = Arc::new(clay);
+        self.repose();
+        true
     }
 
     /// Brings the clay of all plates up to date with the strokes.
@@ -469,7 +688,7 @@ mod tests {
     use std::path::PathBuf;
 
     use flesh_creature::Document;
-    use flesh_kernel::{Field, Follow, mirrored};
+    use flesh_kernel::{Follow, mirrored};
 
     use super::*;
     use crate::{Tool, clawed_arm};
@@ -731,5 +950,99 @@ mod tests {
         studio.pull(camera.eye(), camera.ray(x + 0.01, y), Follow::Limb);
         studio.drop_joint();
         assert_eq!(studio.flesh().coat().unwrap().clay().made(), made);
+    }
+
+    #[test]
+    fn clay_is_made_anew_without_waiting_for_it() {
+        let (mut studio, camera, path) = beast("sculpt-background");
+        for i in 0..6 {
+            let y = 0.05 - 0.02 * i as f32;
+            let [from, to] = [0.02, 0.06].map(|x| Vec3::new(x, y, 0.0));
+            stroke(&mut studio, &camera, from, to, false);
+        }
+        studio.save().unwrap();
+        let wait = |studio: &mut Studio| {
+            while studio.tend_clay() || studio.is_remaking() {
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let mut again = Studio::open_quickly(Document::open(&path).unwrap()).unwrap();
+        assert!(again.clay.is_bare());
+        wait(&mut again);
+        let waited = Studio::open(Document::open(&path).unwrap()).unwrap();
+        let gap = gap(again.flesh(), waited.flesh());
+        assert!(
+            gap < 1e-4,
+            "{gap} {} {}",
+            again.clay.high(),
+            waited.clay.high()
+        );
+
+        // Much thicker, so the clay has to be made anew. Until it is, the old one stays on.
+        let body = 0;
+        again.set_thickness(body, 1.5 * again.thickness(body));
+        again.drop_joint();
+        assert!(!again.clay.is_bare());
+        // A stroke meanwhile is not lost.
+        stroke(&mut again, &camera, Vec3::Y * -0.08, Vec3::X * 0.05, true);
+        wait(&mut again);
+        let rest = again.armature.compile().unwrap();
+        assert_eq!(again.clay.is_behind(&rest, &again.strokes), Some(0));
+        let mut anew = Clay::new(rest);
+        for stroke in &again.strokes {
+            anew.add(stroke);
+        }
+        assert_eq!(anew.pages().len(), again.clay.pages().len());
+        assert!((anew.high() - again.clay.high()).abs() < 1e-6);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn saved_clay_is_kept_for_the_next_time() {
+        let (mut studio, camera, path) = beast("sculpt-shelf");
+        let shelves = path.parent().unwrap().join("shelves");
+        studio.in_background = true;
+        studio.shelves = Some(shelves.clone());
+        let kept = || std::fs::read_dir(&shelves).map_or(0, |files| files.count());
+        for i in 0..3 {
+            let y = 0.05 - 0.02 * i as f32;
+            let [from, to] = [0.02, 0.06].map(|x| Vec3::new(x, y, 0.0));
+            stroke(&mut studio, &camera, from, to, false);
+        }
+        assert_eq!(kept(), 0);
+        studio.save().unwrap();
+        let shelf = studio.shelf().unwrap();
+        let rest = studio.armature.compile().unwrap();
+        let take = |strokes: &[Vec<Scar>]| shelf.take(&rest, strokes);
+        let start = std::time::Instant::now();
+        while take(&studio.strokes).is_none() {
+            assert!(start.elapsed().as_secs() < 60, "it never came");
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let mut again = Studio::open_quickly(Document::open(&path).unwrap()).unwrap();
+        again.shelves = Some(shelves.clone());
+        again.finish_clay();
+        assert!(gap(again.flesh(), studio.flesh()) < 1e-4);
+        // It is good to go on with.
+        for studio in [&mut again, &mut studio] {
+            stroke(studio, &camera, Vec3::Y * -0.08, Vec3::X * 0.05, true);
+        }
+        assert!(gap(again.flesh(), studio.flesh()) < 1e-4);
+        again.undo();
+        assert_eq!(again.strokes.len(), 3);
+
+        // Other strokes or another body need other clay.
+        assert!(take(&studio.strokes).is_none());
+        studio.set_thickness(0, 1.05 * studio.thickness(0));
+        let other = studio.armature.compile().unwrap();
+        assert!(shelf.take(&other, &again.strokes).is_none());
+        // Half a file is no use, and does no harm.
+        let file = std::fs::read_dir(&shelves).unwrap().next().unwrap();
+        let file = file.unwrap().path();
+        let bytes = std::fs::read(&file).unwrap();
+        std::fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(take(&again.strokes).is_none());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

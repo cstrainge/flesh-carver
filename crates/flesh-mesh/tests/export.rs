@@ -567,6 +567,24 @@ fn files_hold_the_quads() {
 }
 
 #[test]
+fn eyes_can_be_as_close_as_they_like() {
+    let joint = |y, radius| Joint::new(Vec3::new(0.0, y, 0.0), radius, 0.03);
+    let mut armature = Armature::new("chest", joint(0.0, 0.1));
+    armature.grow(Armature::ROOT, "neck", joint(0.3, 0.06), Bone::default());
+    let bald = armature.compile().unwrap();
+    for i in 0..5 {
+        for (side, x) in [("left", 1.0), ("right", -1.0)] {
+            let seat = Vec3::new(0.022 * x, 0.2 + 0.03 * i as f32, 0.1);
+            let eye = Eye::on(format!("eye{i}_{side}").as_str(), &bald, seat, 0.02);
+            armature.add_eye(eye.unwrap());
+        }
+    }
+    let field = armature.compile().unwrap();
+    let model = Model::new("creature", &armature, &field).unwrap();
+    assert!(model.sizes()[2] > 100);
+}
+
+#[test]
 fn eyes_have_lids_that_shut() {
     let joint = |y, z, radius| Joint::new(Vec3::new(0.0, y, z), radius, 0.03);
     let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.1));

@@ -81,7 +81,7 @@ impl Studio {
         let Some(worn) = next.and_then(|next| next.try_recv().ok()) else {
             return false;
         };
-        self.put_on(worn);
+        self.dress(worn);
         true
     }
 
@@ -92,11 +92,11 @@ impl Studio {
                 self.wardrobe.next = None;
                 return;
             };
-            self.put_on(worn);
+            self.dress(worn);
         }
     }
 
-    fn put_on(&mut self, worn: Worn) {
+    fn dress(&mut self, worn: Worn) {
         self.wardrobe.next = None;
         self.wardrobe.worn = Some(worn);
         // The body may have changed again since.

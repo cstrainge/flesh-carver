@@ -3,12 +3,13 @@
 use std::{
     error::Error,
     f32::consts::TAU,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use egui::CursorIcon;
+use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError};
 use flesh_kernel::{Follow, Form, Meeting, Vec3};
 use flesh_viewport::{
@@ -52,6 +53,8 @@ const TURNING_STAYS: &str = "Something else in the creature's file sets how this
 
 /// How long a message stays.
 const MESSAGE_SECONDS: u64 = 6;
+/// How long to wait before looking again whether new clay is done.
+const CLAY_CHECK: Duration = Duration::from_millis(100);
 
 /// What was picked outside the window: a file in one of the system's dialogs, or Quit.
 #[derive(Debug)]
@@ -59,6 +62,8 @@ pub enum Picked {
     Open(PathBuf),
     SaveAs(PathBuf),
     Export(PathBuf),
+    /// Where a limb is kept as a piece.
+    Piece(PathBuf),
     /// An export is done, or went wrong.
     Exported(String),
     /// From the Dock, or by logging out.
@@ -97,6 +102,7 @@ pub fn run(
     let camera = between_panels(camera);
     let mut app = App {
         dialogs: events.create_proxy(),
+        keeping: None,
         crashed: folder.as_deref().map_or(Vec::new(), recovery::leftovers),
         keeper: Keeper::start(folder),
         context,
@@ -111,6 +117,7 @@ pub fn run(
         camera,
         show_bones,
         limb_follows: true,
+        touched: None,
         modifiers: ModifiersState::empty(),
         cursor: PhysicalPosition::default(),
         grabbed_at: PhysicalPosition::default(),
@@ -237,6 +244,8 @@ const LAYING: Duration = Duration::from_millis(60);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tunes {
     Row,
+    /// A limb that was split in two.
+    Split,
     /// A strung muscle.
     Strap,
     Plate,
@@ -258,6 +267,8 @@ pub enum Tunes {
 
 struct App {
     dialogs: EventLoopProxy<Picked>,
+    /// The joint whose limb is about to become a piece.
+    keeping: Option<String>,
     /// What crashes left behind, until the artist has decided about it.
     crashed: Vec<Leftover>,
     /// Has a copy of unsaved work, in case of the next one.
@@ -277,6 +288,8 @@ struct App {
     tool: Tool,
     show_bones: bool,
     limb_follows: bool,
+    /// The joint that was taken hold of last, by name.
+    touched: Option<String>,
     modifiers: ModifiersState,
     cursor: PhysicalPosition<f64>,
     /// Where the cursor was when it last took hold of a joint.
@@ -391,6 +404,7 @@ impl App {
         }
         self.swing(now);
         self.changed |= self.studio.change_hide();
+        self.changed |= self.studio.tend_clay();
         self.check_unsaved();
         match self.drag {
             Some((_, Drag::Joint)) => self.pull(),
@@ -478,8 +492,10 @@ impl App {
             self.redraw();
         }
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
+        let clay_comes = self.studio.is_remaking().then(|| now + CLAY_CHECK);
         let laid = self.studio.is_laying().then(|| Instant::now() + LAYING);
-        let next = again.into_iter().chain(message_ends).chain(laid);
+        let next = again.into_iter().chain(message_ends);
+        let next = next.chain(clay_comes).chain(laid);
         events.set_control_flow(match next.min() {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
@@ -625,7 +641,19 @@ impl App {
                 let [right, _, _] = self.camera.axes();
                 let edge = pixels(&(hit + right * self.studio.sculpt_width()));
                 let middle = pixels(&hit);
-                Some((middle, (edge[0] - middle[0]).hypot(edge[1] - middle[1])))
+                let (brushes, shift) = (self.studio.brushes(), self.modifiers.shift_key());
+                Some(ui::Ring {
+                    middle,
+                    radius: (edge[0] - middle[0]).hypot(edge[1] - middle[1]),
+                    strength: brushes.shown(shift && !self.has_command()),
+                    label: match (self.has_command(), shift) {
+                        (false, _) => None,
+                        (true, true) => Some(format!("{:.0}%", 100.0 * brushes.strength())),
+                        (true, false) => {
+                            Some(format!("{:.1} cm", 200.0 * self.studio.sculpt_width()))
+                        }
+                    },
+                })
             })
             .flatten();
         Desk {
@@ -645,6 +673,22 @@ impl App {
                 }
                 _ => Vec::new(),
             },
+            pins: if self.tool == Tool::Pose && self.show_bones {
+                self.studio.pins().iter().map(pixels).collect()
+            } else {
+                Vec::new()
+            },
+            cracks: if self.tool == Tool::Pose && self.show_bones {
+                self.studio.cracks().iter().map(pixels).collect()
+            } else {
+                Vec::new()
+            },
+            drawn: self.studio.drawn_line().iter().map(pixels).collect(),
+            pull: self.studio.pull_kind(),
+            is_pinned: self.pinnable().map(|handle| self.studio.is_pinned(handle)),
+            is_broken: self
+                .turned()
+                .is_some_and(|joint| self.studio.is_broken(joint)),
             glides: self.glide_rim().iter().map(pixels).collect(),
             turning: self.turned().map(|joint| self.studio.turning_kind(joint)),
             rooms: [Room::Twist, Room::Aside, Room::Glide]
@@ -706,11 +750,18 @@ impl App {
             starts_limb: self.tool == Tool::Select
                 && selected.is_some_and(|handle| self.studio.starts_limb(handle)),
             can_row: self.tool == Tool::Select && self.studio.can_row(selected),
+            can_split: self.tool == Tool::Select
+                && selected.is_some_and(|handle| self.studio.can_cleave(handle)),
             pulls_row: self.studio.pulls_row(),
             tunes_row: self.tool == Tool::Select && self.studio.tunes_row(),
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
-            fan: self.studio.fan_kind(),
+            pieces: match self.tool {
+                Tool::Fan => self.studio.piece_names().map(str::to_owned).collect(),
+                _ => Vec::new(),
+            },
+            piece: self.studio.piece().map(str::to_owned),
+            can_keep: selected.is_some_and(|handle| self.studio.can_keep(handle)),
             muscles: self.studio.muscle_kind(),
             feature: self.studio.feature(),
             pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
@@ -721,6 +772,7 @@ impl App {
             tunes: self.tunes(),
             dials: match self.tunes() {
                 Tunes::Row => self.studio.row_dials(),
+                Tunes::Split => self.studio.split_dials(),
                 Tunes::Strap => self.studio.strap_dials(),
                 Tunes::Plate => self.studio.dials(),
                 Tunes::String => self.studio.string_dials(),
@@ -739,7 +791,11 @@ impl App {
             },
             sliders: self.studio.sliders(),
             notices: &self.notices,
-            message: self.message.as_ref().map(|(text, _)| &**text),
+            message: match &self.message {
+                Some((text, _)) => Some(text),
+                None if self.studio.is_unveiling() => Some("Bringing your sculpting back..."),
+                None => None,
+            },
             doomed: self.doomed.iter().map(pixels).collect(),
             cursor: self.pointer,
             choices: self.choices.as_deref().filter(|_| self.crashed.is_empty()),
@@ -772,6 +828,14 @@ impl App {
             Action::Mirror(on) => self.set_mirror(on),
             Action::CopyAcross => self.copy_across(),
             Action::Row(pulls) => self.studio.pull_row(pulls),
+            Action::Split => {
+                self.stop_playing();
+                if let Some(joint) = self.selected()
+                    && let Err(why) = self.studio.cleave(joint)
+                {
+                    self.say(why);
+                }
+            }
             Action::Join => {
                 if self.studio.join() {
                     self.changed = true;
@@ -834,6 +898,23 @@ impl App {
                     self.say(TURNING_STAYS);
                 }
             }
+            Action::Pull(pull) => self.studio.set_pull_kind(pull),
+            Action::Pin(is_pinned) => {
+                self.stop_playing();
+                if let Some(handle) = self.pinnable() {
+                    self.studio.set_pinned(handle, is_pinned);
+                }
+            }
+            Action::Unpin => {
+                self.stop_playing();
+                self.studio.unpin();
+            }
+            Action::Heal => {
+                self.stop_playing();
+                if let Some(joint) = self.turned() {
+                    self.studio.heal(joint);
+                }
+            }
             Action::LockGroup(locks) => {
                 self.stop_playing();
                 if !self.studio.lock_group(locks) {
@@ -857,10 +938,11 @@ impl App {
                 self.studio.finish_dial();
             }
             Action::Muscles(kind) => self.studio.set_muscle_kind(kind),
-            Action::Fan(kind) => {
+            Action::Piece(name) => {
                 self.studio.set_feature(None);
-                self.studio.set_fan_kind(kind);
+                self.studio.set_piece(&name);
             }
+            Action::KeepPiece => self.ask_where_to_keep(),
             Action::Feature(feature) => self.studio.set_feature(Some(feature)),
             Action::Pupil(pupil) => self.studio.set_pupil(pupil),
             Action::HideLook(look) => self.studio.wear_look(look),
@@ -888,6 +970,7 @@ impl App {
                 self.tuning = Some(Tuning::Dial);
                 match self.tunes() {
                     Tunes::Row => self.studio.set_row_dial(index, value),
+                    Tunes::Split => self.studio.set_split_dial(index, value),
                     Tunes::Strap => self.studio.set_strap_dial(index, value),
                     Tunes::Plate => self.studio.set_dial(index, value),
                     Tunes::String => self.studio.set_string_dial(index, value),
@@ -920,6 +1003,11 @@ impl App {
         self.studio.pull_row(false);
         self.tool = tool;
         self.message = None;
+        if tool == Tool::Fan
+            && let Some(problem) = self.studio.find_pieces().first()
+        {
+            self.say(format!("A piece cannot be used. {problem}"));
+        }
         self.stop_playing();
         self.studio.rest_beats();
         self.changed = true;
@@ -943,6 +1031,7 @@ impl App {
             Some(Tuning::Joint) => self.studio.drop_joint(),
             Some(Tuning::Dial) => match self.tunes() {
                 Tunes::Row => self.studio.finish_row_dial(),
+                Tunes::Split => self.studio.finish_split_dial(),
                 Tunes::Strap => self.studio.finish_strap_dial(),
                 Tunes::Plate => self.studio.finish_dial(),
                 Tunes::String => self.studio.finish_string_dial(),
@@ -1126,6 +1215,52 @@ impl App {
         self.finish_saving(saved);
     }
 
+    fn ask_where_to_keep(&mut self) {
+        let joint = self
+            .selected()
+            .map(|handle| self.studio.handles()[handle].joint);
+        self.keeping = joint.map(|joint| self.studio.armature().name(joint).to_owned());
+        let dialog = self.bare_dialog().add_filter("Pieces", &["flesh"]);
+        // Where the app looks for them.
+        let dialog = match pieces::own_folder() {
+            Some(folder) if std::fs::create_dir_all(&folder).is_ok() => {
+                dialog.set_directory(folder)
+            }
+            _ => dialog,
+        };
+        let name = dialog.set_file_name("my_piece.flesh");
+        self.wait_for(name.save_file(), Picked::Piece);
+    }
+
+    /// Writes the limb that was selected as a piece, and has it ready to drag out.
+    fn keep_piece(&mut self, picked: &Path) {
+        let path = shelf::with_ending(picked);
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        if path != picked && path.exists() {
+            return self.say(format!("There already is a {name}. Pick another name."));
+        }
+        let joint = self.keeping.take();
+        let joint = joint.and_then(|joint| self.studio.handle_named(&joint));
+        let text = joint.and_then(|joint| self.studio.as_piece(joint, &name));
+        // One that cannot be used is better not written.
+        let is_good = |text: &String| pieces::read(&name, text).is_ok();
+        let Some(text) = text.filter(is_good) else {
+            return self.say("This limb cannot be a piece. Nothing was saved.");
+        };
+        if let Err(error) = std::fs::write(&path, text) {
+            return self.say(format!("Nothing was saved: {error}"));
+        }
+        self.studio.find_pieces();
+        let is_found = self.studio.piece_names().any(|piece| piece == name);
+        if is_found {
+            self.studio.set_piece(&name);
+        }
+        self.say(match is_found {
+            true => format!("{name} is in the Pieces tool now, for every creature."),
+            false => format!("{name} is saved, but the app only finds pieces in their folder."),
+        });
+    }
+
     fn ask_where_to_export(&mut self) {
         let dialog = self
             .bare_dialog()
@@ -1143,6 +1278,7 @@ impl App {
         }
         self.say("Turning flesh into quads...");
         let (name, armature) = (self.name().to_owned(), self.studio.armature().clone());
+        self.studio.finish_clay();
         let flesh = self.studio.resting_flesh();
         let scars = self.studio.strokes().to_vec();
         let events = self.dialogs.clone();
@@ -1223,6 +1359,13 @@ impl App {
         self.studio.handle_named(self.selected.as_ref()?)
     }
 
+    /// The joint that a pin goes on: the one that was taken hold of, and not the one that
+    /// bent, which is what the other settings are for.
+    fn pinnable(&self) -> Option<usize> {
+        self.selected.as_ref()?;
+        self.studio.handle_named(self.touched.as_ref()?)
+    }
+
     /// The joint whose limits can be set.
     fn turned(&self) -> Option<usize> {
         match self.tool {
@@ -1247,6 +1390,16 @@ impl App {
             needle: on_window(dial.needle),
             ring: line(dial.ring),
             twist: line(dial.twist),
+            bends: dial
+                .bends
+                .into_iter()
+                .map(|(grip, way)| (grip, line(way)))
+                .collect(),
+            stuck: dial
+                .stuck
+                .into_iter()
+                .map(|(way, lock)| (line(way), on_window(lock)))
+                .collect(),
             grips: grips.map(|(grip, at)| (grip, on_window(at))).collect(),
             hot: self.limit,
         })
@@ -1291,6 +1444,12 @@ impl App {
     fn tunes(&self) -> Tunes {
         match self.tool {
             Tool::Select if self.studio.tunes_row() => Tunes::Row,
+            Tool::Select
+                if let Some(joint) = &self.selected
+                    && self.studio.tunes_split(joint) =>
+            {
+                Tunes::Split
+            }
             Tool::Select if self.studio.picked().is_some() => Tunes::Plate,
             Tool::Select if self.studio.has_picked_strap() => Tunes::Strap,
             Tool::Select if let Some(tuned) = self.tuned => tuned,
@@ -1830,6 +1989,7 @@ impl App {
                     return None;
                 }
                 self.select(handle);
+                self.touched.clone_from(&self.selected);
                 self.hovered = handle;
                 self.grabbed_at = self.cursor;
                 Some(Drag::Joint)
@@ -1898,6 +2058,11 @@ impl App {
                 self.studio.grab(nose, &self.camera, ray, Tool::Stretch);
                 self.grabbed_at = self.cursor;
                 Some(Drag::Joint)
+            }
+            Tool::Fan if self.studio.lacks_file() => {
+                self.studio.flesh().raycast(eye, ray)?;
+                self.say("This arm is only a sample. Start a new creature for that piece.");
+                Some(Drag::Done)
             }
             Tool::Fan => {
                 let (at, _) = self.touch()?;
@@ -2704,6 +2869,28 @@ impl App {
         }
     }
 
+    /// Whether the key that shortcuts go with is down. On a Mac, Ctrl with the wheel zooms the
+    /// whole screen.
+    fn has_command(&self) -> bool {
+        if cfg!(target_os = "macos") {
+            self.modifiers.super_key()
+        } else {
+            self.modifiers.control_key()
+        }
+    }
+
+    /// Makes the brush wider or narrower, or with Shift stronger or weaker.
+    fn tune_brush(&mut self, amount: f32) {
+        if !self.modifiers.shift_key() {
+            return self.resize(amount.exp());
+        }
+        if self.tool == Tool::Sculpt {
+            let mut brushes = self.studio.brushes();
+            brushes.set_strength(brushes.strength() + 0.5 * amount);
+            self.studio.set_brushes(brushes);
+        }
+    }
+
     /// Makes what the tool works with bigger or smaller.
     fn resize(&mut self, factor: f32) {
         if matches!(self.drag, Some((_, Drag::Joint))) && self.tool != Tool::Fan {
@@ -2837,6 +3024,7 @@ impl ApplicationHandler<Picked> for App {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
             Picked::Export(path) => self.export(path),
+            Picked::Piece(path) => self.keep_piece(&path),
             Picked::Exported(told) => self.say(told),
             #[cfg(target_os = "macos")]
             Picked::Quit => {
@@ -2888,10 +3076,16 @@ impl ApplicationHandler<Picked> for App {
             WindowEvent::CursorMoved { position, .. } => self.moved(position),
             WindowEvent::MouseInput { state, button, .. } => self.button(button, state),
             WindowEvent::MouseWheel { delta, .. } if !self.is_over_panel() => {
-                self.scroll(match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y * 0.12,
-                    MouseScrollDelta::PixelDelta(by) => by.y as f32 * 0.003,
-                });
+                let [x, y] = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => [x * 0.12, y * 0.12],
+                    MouseScrollDelta::PixelDelta(by) => [by.x, by.y].map(|by| by as f32 * 0.003),
+                };
+                if self.has_command() && matches!(self.tool, Tool::Sculpt | Tool::Scar) {
+                    // Some systems turn the wheel sideways while Shift is down.
+                    self.tune_brush(if y == 0.0 { x } else { y });
+                } else {
+                    self.scroll(y);
+                }
             }
             WindowEvent::PinchGesture { delta, .. } if !self.is_over_panel() => {
                 self.camera.zoom(delta as f32);

@@ -126,7 +126,7 @@ impl Tool {
             },
             Self::Pose => Card {
                 label: "Pose",
-                hint: "Drag any part of a limb to move it. Bones keep their length.",
+                hint: "Drag any part of a limb to pose it. Its shape at rest stays as it is.",
                 icon: Icon {
                     lines: &[
                         &[[4.0, 21.0], [8.0, 10.0], [19.0, 14.0]],
@@ -190,9 +190,9 @@ impl Tool {
                 },
             },
             Self::Fan => Card {
-                label: "Hand, head",
-                hint: "Drag out of the body for a whole hand, a fin or a head. Scroll while you pull \
-                       for more or fewer bones. Then pull one bone aside for a thumb, or the \
+                label: "Pieces",
+                hint: "Drag a hand, a claw or any piece you kept out of the body. Scroll while you \
+                       pull for more bones, or to turn a claw. Then pull one finger aside, or the \
                        skin out for more web.",
                 icon: Icon {
                     lines: &[

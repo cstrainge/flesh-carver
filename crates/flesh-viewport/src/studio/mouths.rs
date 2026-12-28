@@ -7,7 +7,7 @@ use flesh_kernel::{Mouth, Quat, Vec3, twin_name};
 use super::{Studio, faces::Pull};
 use crate::{Dial, OrbitCamera};
 
-/// What a click on a head with the Hand, head tool puts there.
+/// What a click on a head with the Pieces tool puts there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     Eye,
@@ -44,7 +44,7 @@ pub(crate) struct JawGrab {
 }
 
 impl Studio {
-    /// What a click with the Hand, head tool makes, if that is not to pull out a limb.
+    /// What a click with the Pieces tool makes, if that is not to pull out a limb.
     pub fn feature(&self) -> Option<Feature> {
         self.feature
     }
@@ -248,6 +248,7 @@ impl Studio {
             dial("Fangs", mouth.fangs, [0.0, 1.0]),
             dial("Thick", mouth.thick, [0.3, 2.0]),
             dial("Overbite", mouth.overbite, [0.0, 1.0]),
+            dial("Tongue", mouth.tongue, [0.0, 1.0]),
             dial("Lean", mouth.lean, [-0.5, 1.0]),
             dial("Crooked", mouth.uneven, [0.0, 1.0]),
             dial("Hinge", mouth.hinge.x, [-0.1, 0.5]),
@@ -271,8 +272,9 @@ impl Studio {
             6 => mouth.fangs = value,
             7 => mouth.thick = value,
             8 => mouth.overbite = value,
-            9 => mouth.lean = value,
-            10 => mouth.uneven = value,
+            9 => mouth.tongue = value,
+            10 => mouth.lean = value,
+            11 => mouth.uneven = value,
             _ => mouth.hinge.x = value,
         }
         self.set_mouth(&head, mouth.limited());
@@ -373,7 +375,7 @@ mod tests {
         assert_eq!(text(&studio), wide);
 
         // The dials change both, as one step.
-        assert_eq!(studio.mouth_dials().len(), 12);
+        assert_eq!(studio.mouth_dials().len(), 13);
         for value in [3.0, 7.4, 12.2] {
             studio.set_mouth_dial(4, value);
         }

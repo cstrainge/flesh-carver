@@ -14,16 +14,25 @@ use crate::library::creatures;
 /// Properties that hold places, and are flipped on the other side.
 const PLACES: [&str; 2] = ["points", "outline"];
 /// The same for properties that hold only one.
-const OFFSETS: [&str; 6] = [
+const OFFSETS: [&str; 7] = [
     "from_offset",
     "to_offset",
     "front",
     "lift",
     "toward",
     "hook",
+    "up",
 ];
 /// Properties with names that never stand for a part.
-const NO_PARTS: [&str; 5] = ["material", "inner_material", "mask", "turns", "export"];
+pub(crate) const NO_PARTS: [&str; 7] = [
+    "material",
+    "inner_material",
+    "mask",
+    "turns",
+    "export",
+    "shape",
+    "pupil",
+];
 
 /// Old names of parts, with their new ones.
 type Names = HashMap<String, String>;
@@ -305,13 +314,13 @@ fn with_copies(tree: &Tree, creature: &str, body: &Body, named: &Names) -> Optio
 }
 
 /// Where a block says what it is called.
-fn name_of(block: Primitive<'_>) -> Option<Token<'_>> {
+pub(super) fn name_of(block: Primitive<'_>) -> Option<Token<'_>> {
     let mut names = block.node().tokens().filter(|t| t.kind() == Kind::Ident);
     names.find(|token| Some(token.text()) == block.name())
 }
 
 /// The names in a value that can stand for a part: not what comes after a dot.
-pub(super) fn parts_in(value: Node<'_>) -> Vec<Token<'_>> {
+pub(crate) fn parts_in(value: Node<'_>) -> Vec<Token<'_>> {
     let mut last = None;
     let tokens = value.all_tokens().filter(|token| !token.kind().is_trivia());
     let names = tokens.filter(|token| {

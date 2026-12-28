@@ -63,11 +63,16 @@ fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
 }
 
 fn surface_normal(p: vec3f, h: f32) -> vec3f {
-    let k = vec2f(1.0, -1.0);
     clay_measure(p, h * sqrt(3.0));
-    let slope =
-        k.xyy * field_distance(p + k.xyy * h) + k.yyx * field_distance(p + k.yyx * h)
-            + k.yxy * field_distance(p + k.yxy * h) + k.xxx * field_distance(p + k.xxx * h);
+    var slope = vec3f(0.0);
+    // To the four corners of a tetrahedron. Drivers copy the whole field to each place that
+    // asks for it, and then take minutes to compile, so there is only one here.
+    for (var corner = 0u; corner < 4u; corner++) {
+        let bits = vec2u((corner >> 1u) & 1u, corner & 1u);
+        let sides = vec2f(bits) * 2.0 - 1.0;
+        let way = vec3f(sides, sides.x * sides.y);
+        slope += way * field_distance(p + way * h);
+    }
     clay_measured();
     return normalize(slope);
 }
@@ -87,7 +92,7 @@ fn bounds_span(origin: vec3f, ray: vec3f) -> vec2f {
 // or `spread` further out per unit along it. Leaving out the rest does not move the
 // surface where the ray meets it.
 fn look_along(origin: vec3f, ray: vec3f, end: f32, reach: f32, spread: f32) {
-    let count = arrayLength(&segments);
+    let count = sizes.segments;
     // Webs and heads always count.
     var rise = clay_number(CLAY_OTHERS);
     for (var word = 0u; word < MASK_WORDS; word++) {
@@ -114,10 +119,10 @@ fn look_along(origin: vec3f, ray: vec3f, end: f32, reach: f32, spread: f32) {
     }
     // Any past the last bit always count.
     clay_reach = select(1e6, rise + clay_number(CLAY_VOXEL), count <= MASK_WORDS * 32u);
-    if arrayLength(&corners) < 2u {
+    if sizes.corners < 2u {
         return;
     }
-    let plate_count = arrayLength(&plates);
+    let plate_count = sizes.plates;
     for (var word = 0u; word < PLATE_WORDS; word++) {
         var bits = 0u;
         for (var i = word * 32u; i < min(plate_count, word * 32u + 32u); i++) {
@@ -242,7 +247,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     // Wet and dark, down into the throat.
     let inside = 1.0 - smoothstep(0.001, 0.011, mouth_near(p));
     var outside = OXBLOOD;
-    if hide_data[0] != 0u {
+    if sizes.hide != 0u {
         let worn = worn_at(p);
         outside = mix(outside, worn.color, worn.cover);
     }
@@ -286,7 +291,7 @@ fn background(uv: vec2f) -> vec3f {
 // that stay out of the exported skeleton are dashed.
 fn bone_cover(ray: vec3f) -> vec2f {
     var cover = vec2f(0.0);
-    for (var i = 0u; i < arrayLength(&segments); i++) {
+    for (var i = 0u; i < sizes.segments; i++) {
         if segments[i].is_muscle != 0u {
             continue;
         }
@@ -305,7 +310,8 @@ fn bone_cover(ray: vec3f) -> vec2f {
         }
         cover[kind] = max(cover[kind], line);
     }
-    for (var i = 0u; i < arrayLength(&handles) && view.handle_shape != 3u; i++) {
+    let handle_count = arrayLength(&handles);
+    for (var i = 0u; i < handle_count && view.handle_shape != 3u; i++) {
         let away = handle_away(handles[i].xyz - view.eye, ray);
         let kind = u32(handles[i].w);
         if view.handle_shape == 2u {
@@ -340,12 +346,12 @@ fn handle_away(point: vec3f, ray: vec3f) -> f32 {
 // How strongly a plate under the skin shows through it, where the ray meets the skin
 // at `skin`: a faint shape with a clear edge.
 fn buried_cover(ray: vec3f, skin: f32) -> f32 {
-    if arrayLength(&corners) < 2u {
+    if sizes.corners < 2u {
         return 0.0;
     }
     look_along(view.eye, ray, skin + 0.2, 0.01, 0.0);
     var cover = 0.0;
-    for (var i = 0u; i < arrayLength(&plates); i++) {
+    for (var i = 0u; i < sizes.plates; i++) {
         if i < PLATE_WORDS * 32u && (plates_nearby[i / 32u] & (1u << (i % 32u))) == 0u {
             continue;
         }
@@ -402,6 +408,7 @@ fn shade(uv: vec2f) -> vec3f {
 
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    count_all();
     let samples = view.samples;
     var color = vec3f(0.0);
     for (var i = 0u; i < samples * samples; i++) {

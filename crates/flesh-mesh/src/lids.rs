@@ -219,7 +219,8 @@ impl Hole<'_> {
         let (eye, mesh) = (self.eye, self.mesh);
         let seat = eye.center + eye.turn * Vec3::Z * (0.9 * eye.size);
         let away = |i: &usize| mesh.points[*i].distance(seat);
-        let points = 0..mesh.points.len();
+        // Not those of the lids that other eyes got.
+        let points = 0..self.faces.len();
         let nearest = points.min_by(|a, b| away(a).total_cmp(&away(b)))?;
         let mut best = self.grown(&HashSet::new(), nearest);
         if best.is_none() {

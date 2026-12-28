@@ -9,6 +9,7 @@ mod export;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
+mod pulls;
 mod recovery;
 mod screen;
 mod shelf;
@@ -159,6 +160,9 @@ fn load(options: &Options) -> Result<Creature, Box<dyn Error>> {
 }
 
 fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
+    if options.export.is_some() || options.shot.is_some() {
+        creature.studio.finish_clay();
+    }
     if let Some(path) = &options.export {
         if let Some(fat) = options.fat {
             creature.studio.set_fat(fat);

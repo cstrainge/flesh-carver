@@ -12,6 +12,7 @@ bytemuck = { version = "1.25", features = ["derive"] }
 flesh-creature = { path = "../flesh-creature" }
 flesh-kernel = { path = "../flesh-kernel" }
 flesh-mesh = { path = "../flesh-mesh" }
+flate2 = "1"
 glam = "0.34"
 half = "2"
 png = "0.18"

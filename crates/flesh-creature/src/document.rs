@@ -17,7 +17,9 @@ use std::{error::Error, fmt, fs, io};
 const TOLERANCE: f32 = 2e-4;
 
 mod across;
+mod cleave;
 mod eyes;
+mod grafts;
 mod heads;
 mod hides;
 mod points;
@@ -26,6 +28,9 @@ mod slide;
 mod webs;
 
 pub use across::lone;
+pub(crate) use across::{NO_PARTS, parts_in};
+pub use cleave::{Cleave, Cleft};
+pub use grafts::{Graft, Grafted};
 pub use points::Renumbered;
 pub use row::{LimbCopy, New, Twin};
 pub use slide::Slide;
@@ -231,15 +236,7 @@ impl Document {
 
     /// The same, from a lump of clay that may already have a shape.
     pub fn create_from(path: &Path, clay: Clay) -> Result<Self, LoadError> {
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        let is_word = |c: char| c.is_alphanumeric() || c == '_';
-        let mut name: String = stem
-            .chars()
-            .map(|c| if is_word(c) { c } else { '_' })
-            .collect();
-        if !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
-            name.insert(0, '_');
-        }
+        let name = word(&path.file_stem().unwrap_or_default().to_string_lossy());
         let body = clay.body();
         let source = format!(
             "creature {name} {{
@@ -354,11 +351,16 @@ impl Document {
 
     /// Works out the creature as it is now, in the middle of a drag or not.
     pub fn build(&self) -> Body {
+        self.creature_now().build()
+    }
+
+    /// The creature with its sliders where they are now.
+    fn creature_now(&self) -> crate::Creature<'_> {
         let mut creature = self.creature();
         for (name, value) in &self.sliders {
             creature.set_slider(name, *value);
         }
-        creature.build()
+        creature
     }
 
     fn creature(&self) -> crate::Creature<'_> {
@@ -1049,26 +1051,13 @@ impl Document {
         points: &[(Vec3, f32)],
         softness: f32,
     ) -> Option<Vec<(&'static str, String)>> {
-        let (part, mut at) = place(from)?;
-        let armature = self.build().armature?;
-        let position = |joint: &str| {
-            let joint = armature.find(joint)?;
-            Some(armature.joint_at_rest(joint).position)
-        };
-        let mut start = position(from)?;
-        if let Some((next, t)) = toward {
-            let (next_part, next_at) = place(next)?;
-            start = start.lerp(position(next)?, t);
-            if next_part == part {
-                at += (next_at - at) * f64::from(t);
-            }
-        }
+        let (parent, part, start) = self.socket(from, toward)?;
         let places = points.iter().map(|(at, _)| *at);
         let radii = points
             .iter()
             .map(|(_, r)| Num::from(rounded(*r)).to_string());
         let mut lines = vec![
-            ("parent", format!("{part}.points[{}]", Num::from(at))),
+            ("parent", parent),
             ("points", webs::offsets(places, start)),
             (
                 "radius",
@@ -1083,6 +1072,30 @@ impl Document {
         let skin = skin.and_then(|p| Some(p.steps.last()?.1.node.text()));
         lines.extend(skin.map(|skin| ("material", skin)));
         Some(lines)
+    }
+
+    /// A joint, or a place on the way to the next one, as it is written down. Also which
+    /// limb that is on, and where it is at rest.
+    fn socket<'a>(
+        &self,
+        from: &'a str,
+        toward: Option<(&str, f32)>,
+    ) -> Option<(String, &'a str, Vec3)> {
+        let (part, mut at) = place(from)?;
+        let armature = self.build().armature?;
+        let position = |joint: &str| {
+            let joint = armature.find(joint)?;
+            Some(armature.joint_at_rest(joint).position)
+        };
+        let mut start = position(from)?;
+        if let Some((next, t)) = toward {
+            let (next_part, next_at) = place(next)?;
+            start = start.lerp(position(next)?, t);
+            if next_part == part {
+                at += (next_at - at) * f64::from(t);
+            }
+        }
+        Some((format!("{part}.points[{}]", Num::from(at)), part, start))
     }
 
     /// Takes a joint off the creature with everything that grows from it. Parts that
@@ -1963,6 +1976,17 @@ fn adjust<const N: usize>(
     tree.apply(edits).ok()
 }
 
+/// What a creature is called whose file has this name.
+fn word(name: &str) -> String {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let letters = name.chars().map(|c| if is_word(c) { c } else { '_' });
+    let mut word: String = letters.collect();
+    if !word.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+        word.insert(0, '_');
+    }
+    word
+}
+
 /// The last block for a part in the creature's own body.
 fn own_block<'a>(tree: &'a Tree, creature: &str, kind: &str, part: &str) -> Option<Primitive<'a>> {
     let view = creatures(tree).find(|c| c.name() == Some(creature))?;
@@ -2007,7 +2031,7 @@ fn corners(outline: &[Vec3]) -> String {
     format!("[{}]", corners.join(", "))
 }
 
-fn tuple(v: Vec3) -> String {
+pub(crate) fn tuple(v: Vec3) -> String {
     let [x, y, z] = v.to_array().map(|x| Num::from(rounded(x)));
     format!("({x}, {y}, {z})")
 }

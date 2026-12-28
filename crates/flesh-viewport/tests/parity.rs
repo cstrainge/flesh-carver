@@ -36,6 +36,7 @@ const PROBE_SHADER: &str = "
 
 @compute @workgroup_size(64)
 fn probe(@builtin(global_invocation_id) id: vec3u) {
+    count_all();
     if id.x < arrayLength(&points) {
         distances[id.x] = field_distance(points[id.x].xyz);
     }
@@ -316,6 +317,7 @@ fn headed() -> Field {
         overbite: 1.0,
         lean: 0.3,
         uneven: 0.6,
+        tongue: 0.8,
         thick: 0.7,
         ..Mouth::default()
     };

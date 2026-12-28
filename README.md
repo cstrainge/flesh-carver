@@ -43,17 +43,26 @@ creature, and any part of it will do: you do not have to hit a joint.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
   overlapping armor, ribs, spines, teeth. Go back to make the row shorter. Its dials then
   set how close they are and how big the last one is.
+  *Split in two* cuts the limb of the picked joint in two along its length, from that joint
+  on. A hand shares out its fingers, and muscles, plates and clay go with the half that they
+  are on. Its dials then set how far apart the halves are and turn the cut.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
-  turn to follow. Pull a fingertip and only that finger does. *Play* shows the movement
+  turn to follow. Pull a fingertip and only that finger does. *Drag* sets what a pull does.
+  *Draws* lays a whole limb along the line you draw: press where the bend should start. Zigzag
+  across a leg and it winds around it, and a line that crosses itself coils. *Stretches*
+  makes a neck or spine longer in this pose only. *Cracks* bends one joint past its limits,
+  and *Heal* brings them back. *Pinned* keeps a joint where it is while you pull the rest:
+  pin the feet and pull the hips down, and the creature crouches. *Play* shows the movement
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
   to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
   and whips, like a tail or a tentacle.
   *Turns* sets what a joint can do. *Like a hinge* bends one way: drag the green dots for how
   far, and the blue one around the limb for which way. *In a cone* swings within the green
-  rim, and the yellow dot leans it. *Locked* does not turn at all. The purple dot twists the
-  limb about itself. *Twist* sets how far that goes, and *Sideways* how much a hinge gives to
+  rim, and the yellow dot leans it. *Locked* does not turn at all. The orange dot
+  bends the limb forward and back, the teal one bends it to the side, and the purple one twists
+  it about itself. A way that it cannot go is gray, with a lock. *Twist* sets how far that goes, and *Sideways* how much a hinge gives to
   the side. *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
   shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
   move as one piece, and the limbs that start there still swing. *Glide* lets a whole limb
@@ -83,7 +92,11 @@ creature, and any part of it will do: you do not have to hit a joint.
   way. Skin that faces you comes out with a pull up, and both sides go along.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
-- **Hand, head** pulls out a whole hand, paw, hoof, fin or wing in one drag. They are all
+- **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
+  `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
+  piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, apart from
+  sculpted clay and scars, and every creature can use it.
+  Hands, paws, hoofs, fins and wings are a kind that can be tuned. They are all
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
   the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.
   Then pull a finger aside to make it a thumb, or pull the skin out toward the tips. The
@@ -98,7 +111,7 @@ creature, and any part of it will do: you do not have to hit a joint.
   *Mouth* cuts a mouth into a head, or into the end of any limb, where you click. Drag a jaw
   to open it. Drag where the lips meet to bend them, and drag a tooth to make it longer or
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
-  teeth hang over the lip, and all the teeth at once. Pose moves the jaw and the eyelids
+  teeth hang over the lip, the tongue, and all the teeth at once. Pose moves the jaw and the eyelids
   too, and clay on the jaw comes along.
 - **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on
   the body. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
@@ -221,6 +234,7 @@ Everything has a button. These are quicker:
 | `1` to `9`, `0` | Pick a tool |
 | `H`, `X`, `F`, `S` | Pick Hand and head, Cut, Fuse or Sculpt |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
+| Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |

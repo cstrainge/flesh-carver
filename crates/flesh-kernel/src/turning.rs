@@ -4,7 +4,7 @@ use std::f32::consts::{PI, TAU};
 
 use glam::{Quat, Vec3};
 
-use crate::{Armature, JointId, capsule::square_front};
+use crate::{Armature, JointId, Pose, capsule::square_front};
 
 /// How a joint turns. Angles are in radians.
 ///
@@ -323,6 +323,11 @@ impl Armature {
             _ => Quat::from_rotation_arc(along, now),
         };
         untwisted(bend, along, swing)
+    }
+
+    /// Whether a joint can turn this way in a pose, with its limits and its flesh.
+    pub fn allows(&self, pose: &Pose, joint: JointId, bend: Quat) -> bool {
+        !self.is_locked(joint) && self.held_in(pose, joint.0, bend).angle_between(bend) < 2e-3
     }
 
     /// The nearest turn that a joint can make.
