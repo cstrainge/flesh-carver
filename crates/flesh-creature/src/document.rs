@@ -123,6 +123,14 @@ pub struct Shape {
     pub aspect: f32,
 }
 
+/// Unsaved work on a creature: what would be in its `.flesh` and `.carve` files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    pub texts: [String; 2],
+    /// What was in them before.
+    pub saved: [String; 2],
+}
+
 struct Drag {
     /// The joint being pulled. Empty while a limb grows.
     joint: String,
@@ -168,6 +176,27 @@ impl Document {
         Ok(Document {
             carve: CarveFile::open(path, &body)?,
             saved: library.files[0].1.text(),
+            library,
+            name,
+            sliders: Vec::new(),
+            path: path.to_owned(),
+            drag: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        })
+    }
+
+    /// Puts unsaved work back on the table. Nothing is written until it is saved, and that
+    /// still fails if the files are not as they were when the work was done.
+    pub fn restore(path: &Path, draft: Draft) -> Result<Self, LoadError> {
+        let mut library = Library::default();
+        let [text, carving] = draft.texts;
+        let [saved, saved_carving] = draft.saved;
+        let name = library.open_text(path, &text)?;
+        let body = library.creature(&name)?.build();
+        Ok(Document {
+            carve: CarveFile::with_text(path, &body, &carving, saved_carving),
+            saved,
             library,
             name,
             sliders: Vec::new(),
@@ -274,6 +303,11 @@ impl Document {
     pub fn contents(&self, carving: &Carving) -> [String; 2] {
         let body = self.creature().build();
         [self.text(), self.carve.text(carving, &body)]
+    }
+
+    /// What the two files held when they were last read or written.
+    pub fn saved(&self) -> [String; 2] {
+        [self.saved.clone(), self.carve.saved().to_owned()]
     }
 
     /// The names of the creature's sliders.
@@ -1338,8 +1372,14 @@ impl Document {
         let drag = self.start(&strap.name);
         let lines = self.strap(&strap.name).and_then(|old| {
             let old = self.strap_lines(&drag, &old)?;
-            let new = self.strap_lines(&drag, strap)?.into_iter();
-            Some(new.filter(|line| !old.contains(line)).collect())
+            let mut new = self.strap_lines(&drag, strap)?;
+            for property in ["blocks", "layer"] {
+                let is_in = |lines: &[(&str, _)]| lines.iter().any(|(name, _)| *name == property);
+                if is_in(&old) && !is_in(&new) {
+                    new.push((property, "1".to_owned()));
+                }
+            }
+            Some(new.into_iter().filter(|line| !old.contains(line)).collect())
         });
         self.drag = Some(drag);
         self.set_lines("muscle", &strap.name, lines)
@@ -1358,7 +1398,7 @@ impl Document {
             format!("({at}, {radius})")
         };
         let bulges: Vec<_> = strap.bulges.iter().map(bulge).collect();
-        Some(vec![
+        let mut lines = vec![
             ("from", from),
             ("from_offset", from_offset),
             ("to", to),
@@ -1367,7 +1407,17 @@ impl Document {
             ("shape", format!("[{}]", bulges.join(", "))),
             ("flat", to_nearest(strap.flat, 1e2)),
             ("tone", to_nearest(strap.tone, 1e2)),
-        ])
+        ];
+        // Most have none of these.
+        for (property, count) in [("blocks", strap.blocks), ("layer", strap.layer)] {
+            if count > 1 {
+                lines.push((property, count.to_string()));
+            }
+        }
+        if let Some(group) = &strap.group {
+            lines.push(("group", group.to_string()));
+        }
+        Some(lines)
     }
 
     /// Takes a muscle that is strung between bones off the creature. Finish with

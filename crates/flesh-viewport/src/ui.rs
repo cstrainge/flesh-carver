@@ -11,7 +11,9 @@ use egui::{
 };
 use flesh_creature::Clay;
 use flesh_kernel::{Brush, Pupil};
-use flesh_viewport::{Brushes, Dial, FanKind, Feature, Grip, Icon, Kind, Room, Studio, Tool};
+use flesh_viewport::{
+    Brushes, Dial, FanKind, Feature, Grip, Icon, Kind, MuscleKind, Room, Studio, Tool,
+};
 
 use crate::{
     app::Tunes,
@@ -131,6 +133,7 @@ pub struct Desk<'a> {
     pub brush: f32,
     /// What the next fan is.
     pub fan: FanKind,
+    pub muscles: MuscleKind,
     /// What a click makes, if not a fan.
     pub feature: Option<Feature>,
     /// The pupil of the eye that was in hand last.
@@ -245,6 +248,7 @@ pub enum Action {
     DrawRibs(bool),
     StretchSkin(bool),
     Fan(FanKind),
+    Muscles(MuscleKind),
     Feature(Feature),
     Pupil(Pupil),
     Dial(usize, f32),
@@ -324,7 +328,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     }
 }
 
-fn panel() -> Frame {
+pub fn panel() -> Frame {
     Frame::new()
         .fill(PANEL.gamma_multiply(0.94))
         .stroke(Stroke::new(1.0, EDGE))
@@ -917,7 +921,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             ui.label(RichText::new(hint).color(DIM));
         }
         Tool::Select if desk.tunes == Tunes::Strap && !desk.dials.is_empty() => {
-            let hint = "Drag an end to move it, or the flesh between for another bulge.";
+            let hint = "The ring turns them. Click one again to have it alone.";
             ui.label(RichText::new(hint).color(DIM));
         }
         Tool::Select if desk.tunes == Tunes::Eye && !desk.dials.is_empty() => {
@@ -1053,7 +1057,14 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             }
         }
         Tool::Muscle => {
-            let hint = "Click a muscle to tune it.";
+            for kind in MuscleKind::ALL {
+                let choice = ui.selectable_label(desk.muscles == kind, kind.label());
+                if choice.on_hover_text(kind.hint()).clicked() {
+                    actions.push(Action::Muscles(kind));
+                }
+            }
+            ui.separator();
+            let hint = desk.muscles.hint();
             // A strung muscle has a tone of its own.
             if desk.dials.is_empty() {
                 tone_setting(ui, desk, hint, actions);
@@ -1135,7 +1146,10 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 let (label, more) = match brush {
                     Brush::Clay => ("Clay", "Builds up in flat strips. Alt digs."),
                     Brush::Crease => ("Crease", "Cuts a sharp line. Alt raises a ridge."),
-                    Brush::Smooth => ("Smooth", "Melts sculpting away."),
+                    Brush::Inflate => {
+                        ("Inflate", "Swells the flesh straight out. Alt sinks it in.")
+                    }
+                    Brush::Smooth => ("Smooth", "Irons out lumps and creases, in the body too."),
                     Brush::Move => ("Move", "Grabs a lump and pulls it along."),
                     Brush::Folds => ("Folds", "Wrinkles the skin, most of all at the joints."),
                     Brush::Edge => ("Edge", "Sharpens a rim into a blade. Alt cuts it flat."),
@@ -1257,7 +1271,14 @@ fn turn(ui: &mut Ui, dial: &Dial) -> Option<f32> {
         let mut value = dial.value;
         let [low, high] = dial.range;
         ui.label(&dial.label);
-        let slider = Slider::new(&mut value, low..=high).show_value(false);
+        let slider = Slider::new(&mut value, low..=high);
+        // What goes in whole steps shows which one it is at.
+        let counts = low >= 1.0 && low.fract() == 0.0 && high.fract() == 0.0;
+        let slider = if counts {
+            slider.integer()
+        } else {
+            slider.show_value(false)
+        };
         ui.add(slider).changed().then_some(value)
     });
     row.inner

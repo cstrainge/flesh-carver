@@ -1,6 +1,6 @@
 use std::{cell::Cell, path::Path, sync::Arc};
 
-use flesh_creature::{Called, Carving, Document, SaveError, Shoot};
+use flesh_creature::{Called, Carving, Document, Draft, LoadError, SaveError, Shoot};
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Pose, Quat,
     Scar, ScarRelief, Side, Strand, Sway, Vec2, Vec3, mirrored,
@@ -28,6 +28,7 @@ mod limbs;
 mod limits;
 mod mirror;
 mod mouths;
+mod muscle_groups;
 mod plates;
 mod rows;
 mod sculpt;
@@ -48,6 +49,7 @@ pub use limits::{Kind, Room, TurnDial, TurnGrip};
 use mirror::{held_in_middle, stretch_twin};
 pub use mouths::Feature;
 use mouths::JawGrab;
+pub use muscle_groups::MuscleKind;
 use plates::PlateGrab;
 use rows::Row;
 pub use sculpt::Brushes;
@@ -253,6 +255,11 @@ pub struct Studio {
     picked_beat: Option<Arc<str>>,
     /// The strung muscle that was in hand last.
     picked_strap: Option<Arc<str>>,
+    /// Strung muscles that are selected together. They only count while
+    /// `picked_strap` is one of them.
+    picked_muscles: Vec<Arc<str>>,
+    muscles_grab: Option<muscle_groups::MusclesGrab>,
+    muscle_kind: MuscleKind,
 }
 
 impl Studio {
@@ -331,6 +338,9 @@ impl Studio {
             picked: None,
             picked_beat: None,
             picked_strap: None,
+            picked_muscles: Vec::new(),
+            muscles_grab: None,
+            muscle_kind: MuscleKind::default(),
             flesh,
         };
         studio.handles = studio.find_handles(&Pose::default());
@@ -366,6 +376,28 @@ impl Studio {
         studio.repose();
         studio.set_clean();
         Some(studio)
+    }
+
+    /// The same for work that was never saved, and still is not.
+    pub fn restore(path: &Path, draft: Draft) -> Result<Option<Self>, LoadError> {
+        let saved = draft.saved.clone();
+        let studio = Self::open(Document::restore(path, draft)?);
+        Ok(studio.map(|studio| Self {
+            clean: Some(saved),
+            ..studio
+        }))
+    }
+
+    /// What would be lost if the creature were put away now.
+    pub fn unsaved(&self) -> Option<Draft> {
+        let texts = self.contents();
+        if texts == self.clean {
+            return None;
+        }
+        Some(Draft {
+            texts: texts?,
+            saved: self.document.as_ref()?.saved(),
+        })
     }
 
     /// The creature at rest with all that was sculpted on it.
@@ -2784,6 +2816,34 @@ mod tests {
         assert!(everything(&studio) != before);
         studio.undo();
         assert!(everything(&studio) == before);
+    }
+
+    #[test]
+    fn unsaved_work_comes_back_as_it_was() {
+        let path = file("restored", STALKER);
+        let mut studio = reopen(&path);
+        assert_eq!(studio.unsaved(), None);
+        assert!(over_the_middle(&mut studio));
+        let top = *studio.points.last().unwrap();
+        let top = studio.armature.name(top).to_owned();
+        swing(&mut studio, &top, [0.12, -0.05]);
+        assert!(studio.set_fat(0.5));
+        studio.drop_joint();
+        let draft = studio.unsaved().unwrap();
+        let restored = || Studio::restore(&path, draft.clone()).unwrap().unwrap();
+        let mut back = restored();
+        assert_same(&back, &studio);
+        assert_eq!(back.unsaved().as_ref(), Some(&draft));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), STALKER);
+
+        // Once saved it is like any other, and an older one does not write over that.
+        back.save().unwrap();
+        assert_eq!(back.unsaved(), None);
+        assert_same(&reopen(&path), &studio);
+        swing(&mut back, &top, [-0.05, 0.0]);
+        back.save().unwrap();
+        assert!(restored().save().is_err());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
