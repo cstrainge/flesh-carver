@@ -616,7 +616,11 @@ pub(crate) fn bow(ends: [((Vec3, Vec3), Vec3); 2], front: Vec3) -> Bow {
     let side = axis.cross(front);
     let flat = |v: Vec3| Vec2::new(v.dot(side), v.dot(front));
     Bow {
-        slopes: ends.map(|(_, way)| flat(way).clamp_length_max(BOWS) * span.length()),
+        slopes: ends.map(|(_, way)| {
+            // Per unit along the piece, which goes another way than its neighbor.
+            let slope = flat(way) / way.dot(axis).max(0.3);
+            slope.clamp_length_max(BOWS) * span.length()
+        }),
         twist: ends.map(|((_, out), _)| {
             let out = flat(out);
             out.x.atan2(out.y)
