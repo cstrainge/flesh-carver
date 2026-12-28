@@ -264,6 +264,13 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     }
     let plate = mix(solid, STAIN, clamp(stain, 0.0, 1.0) * 0.85);
     var color = mix(tissue * mix(1.0, 0.6, cut), plate, bare) * (direct + sky);
+    // Teeth are hard but no plate, and take no paint.
+    let is_tooth = bare > 0.5 && layers.plate == NO_PLATE;
+    if clay_data[CLAY_MASK] != 0u && !is_tooth {
+        let paint = painted(p, select(NO_PLATE, layers.plate, bare > 0.5));
+        let coat = clay_vector(CLAY_PAINT).xyz * (0.4 * direct + 0.6 * sky + 0.1);
+        color = mix(color, coat, 0.9 * paint);
+    }
 
     let halfway = normalize(key - ray);
     let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * mix(0.16, 0.5, max(max(healed * 0.6, max(cut, max(inside, 1.6 * layers.raw))) * (1.0 - bare), shine * bare));
