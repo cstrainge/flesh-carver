@@ -59,8 +59,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   are on. Its dials then set how far apart the halves are and turn the cut.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
-- **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
-  turn to follow. Pull a fingertip and only that finger does. *Drag* sets what a pull does.
+- **Pose** moves a limb without stretching it. Drag the flesh, and that part swings from the
+  joint where it starts: the palm bends the wrist, and the arm stays. Drag the ring of a
+  joint, and the limb follows: pull the wrist, and the elbow and shoulder turn. *Drag* sets what a pull does.
   *Draws* lays a whole limb along the line you draw: press where the bend should start. Zigzag
   across a leg and it winds around it, and a line that crosses itself coils. *Stretches*
   makes a neck or spine longer in this pose only. *Cracks* bends one joint past its limits,
@@ -70,7 +71,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
   and whips, like a tail or a tentacle.
   The orange dot bends the limb forward and back, the teal one bends it to the side, and the
-  purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
+  purple one twists it about itself. Point at one and it says so, with a faint hint of where
+  the limb would go. A lock takes the place of a dot that cannot go anywhere.
   To give a joint a limit, turn it as far as it should go and press *Stop bending here*, or
   the same for leaning and twisting. Then turn it the other way and do that again. At a limit
   a lock shows up beside the dot, and the button lets the joint go further instead.
@@ -310,7 +312,7 @@ Everything has a button. These are quicker:
 | Drag the ball in the corner | Turn freely. The bars at its rim turn one way only |
 | Click `F`, `B`, `L`, `R`, `T` or `U` on the ball | Look from the front, back, left, right, top or under. Again for the opposite side |
 | `,` | Back to the view before |
-| `G` | Show or hide the ground |
+| `G` | Show or hide the ground. It stays where it is while the creature moves. The *Ground* settings raise, lower and tilt it |
 | `L` | Park the light where it is, to turn the creature under it. Again and it follows your view |
 | Ctrl+L or Cmd+L held, and move the mouse | Swing the light around the creature. It stays parked there |
 | Shift-drag or middle-drag | Slide it |

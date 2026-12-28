@@ -374,6 +374,7 @@ impl Studio {
             }
             Pull::Stretch => armature.stretch_to(pose, joint, to),
             Pull::Crack => armature.crack(pose, joint, to),
+            Pull::Reach if grab.swings => armature.swing(pose, joint, to, grab.facing),
             Pull::Reach if pose.pins().is_empty() => armature.reach(pose, joint, to, grab.facing),
             Pull::Reach => {
                 // The body in between moves too, so both sides are pulled at once.

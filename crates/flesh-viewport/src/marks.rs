@@ -127,6 +127,21 @@ pub fn marks(desk: &Desk<'_>, scale: f32, is_on_creature: bool) -> Vec<Mark> {
     sheet.marks
 }
 
+/// How big a mark on the dial of a joint is, its color, and what it does.
+fn look(grip: TurnGrip) -> (f32, Color, &'static str) {
+    match grip {
+        TurnGrip::Nod => (8.5, NOD, "Bend"),
+        TurnGrip::Sway => (6.0, SWAY, "Lean"),
+        TurnGrip::Twist => (6.0, TWIST, "Twist"),
+        TurnGrip::Open | TurnGrip::Closed => (7.0, NOD, "How far it bends"),
+        TurnGrip::Aside => (6.5, SWAY, "How far it leans"),
+        TurnGrip::Spin => (6.5, TWIST, "How far it twists"),
+        TurnGrip::Way => (6.5, AROUND, "Which way it bends"),
+        TurnGrip::Middle => (6.5, OUT, "Where the middle is"),
+        TurnGrip::Edge => (7.0, ALONG, "How far it swings"),
+    }
+}
+
 struct Sheet {
     scale: f32,
     marks: Vec<Mark>,
@@ -356,24 +371,51 @@ impl Sheet {
             self.padlock(*lock, STUCK);
         }
         for (grip, way) in &limits.bends {
-            let color = if *grip == TurnGrip::Nod { NOD } else { SWAY };
-            self.outlined(way, 2.0, color);
+            // Bending is what most joints are for, so it stands out.
+            let (width, color) = match grip {
+                TurnGrip::Nod => (3.5, NOD),
+                _ => (2.0, SWAY),
+            };
+            self.outlined(way, width, color);
+        }
+        let hot = limits.hot.map(|grip| look(grip).1);
+        for bone in &limits.ghosts {
+            let bone = self.places(bone);
+            self.line(bone, 2.0, hot.unwrap_or(BONE).faded(0.45));
         }
         for (grip, at) in &limits.grips {
-            let (size, color) = match grip {
-                TurnGrip::Way => (6.5, AROUND),
-                TurnGrip::Middle => (6.5, OUT),
-                TurnGrip::Twist | TurnGrip::Spin => (6.5, TWIST),
-                TurnGrip::Nod => (6.5, NOD),
-                TurnGrip::Sway | TurnGrip::Aside => (6.5, SWAY),
-                TurnGrip::Open | TurnGrip::Closed => (7.0, NOD),
-                TurnGrip::Edge => (7.0, ALONG),
-            };
+            let (size, color, _) = look(*grip);
             let (size, color) = match limits.hot {
                 Some(hot) if hot == *grip => (size + 1.5, WHITE),
                 _ => (size, color),
             };
             self.disc(self.place(*at), size, color, Some((2.0, PANEL)));
+        }
+        // On top of everything, or another dot could cover it.
+        let hot = limits.hot.and_then(|hot| {
+            let mut grips = limits.grips.iter();
+            grips.find(|(grip, _)| *grip == hot)
+        });
+        if let Some((grip, at)) = hot {
+            let (size, color, word) = look(*grip);
+            // About as wide as the word, whatever font the window has.
+            let wide = 8.0 * word.len() as f32;
+            let middle = self.place(*at) - vec2(0.0, size + 20.0);
+            let edge = Some((1.0, color));
+            self.square(middle, vec2(wide + 16.0, 24.0), 6.0, PANEL, edge);
+            self.label(middle - vec2(0.5 * wide, 0.0), word, color);
+        }
+    }
+
+    /// A word that is easy to read on any skin.
+    fn label(&mut self, at: Vec2, text: &str, color: Color) {
+        for (offset, color) in [(1.0, PANEL), (0.0, color)] {
+            self.marks.push(Mark::Text {
+                at: at + Vec2::splat(offset),
+                text: text.to_owned(),
+                size: 15.0,
+                color,
+            });
         }
     }
 
@@ -474,15 +516,7 @@ impl Sheet {
             self.circle(middle, radius, (1.4, ring.color.faded(0.8)));
         }
         if let Some(label) = &ring.label {
-            let at = middle + vec2(radius + 10.0, 0.0);
-            for (offset, color) in [(1.0, PANEL), (0.0, ring.color)] {
-                self.marks.push(Mark::Text {
-                    at: at + Vec2::splat(offset),
-                    text: label.clone(),
-                    size: 15.0,
-                    color,
-                });
-            }
+            self.label(middle + vec2(radius + 10.0, 0.0), label, ring.color);
         }
     }
 
