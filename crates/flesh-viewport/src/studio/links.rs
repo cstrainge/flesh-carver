@@ -17,6 +17,8 @@ pub(super) struct Follower {
     echo: Echo,
     /// How many points of the stretch in hand are in the clay.
     done: usize,
+    /// Whether all of it was done on the other side too, if it should be.
+    pub is_whole: bool,
 }
 
 impl Follower {
@@ -27,6 +29,7 @@ impl Follower {
             alike,
             past: Vec::new(),
             done: 0,
+            is_whole: true,
         }
     }
 
@@ -58,6 +61,7 @@ impl Follower {
         self.done = new.end;
         let twin = mirror.and_then(|body| echo.twin(body));
         let twin = twin.filter(|twin| twin.points().len() == count);
+        self.is_whole &= mirror.is_none() || twin.is_some();
         let all = [Some(echo.clone()), twin].into_iter().flatten();
         all.map(|scar| (scar, new.clone())).collect()
     }
@@ -410,6 +414,55 @@ mod tests {
                 assert!((0..3).all(|i| same(now[i][k], uneven[i][k])), "{now:?}");
             }
         }
+    }
+
+    #[test]
+    fn what_shows_while_linked_limbs_are_sculpted_is_what_stays() {
+        let mut studio = beast("live");
+        studio.set_mirror(true);
+        for i in 2..=5 {
+            let first = studio.armature.find(&format!("ray{i}_left.0")).unwrap();
+            studio.link(&[first]);
+        }
+        for brush in [Brush::Clay, Brush::Crease] {
+            stroke_on(&mut studio, "ray3_left", 2, brush);
+        }
+        let rest = studio.armature.compile().unwrap();
+        assert_eq!(studio.clay.is_behind(&rest, &studio.strokes), Some(0));
+        // Once more from the file, and with one of them gone.
+        let compare = |studio: &Studio| {
+            let mut anew = Clay::new(rest.clone());
+            anew.follow(&rest, &studio.strokes);
+            let [a, b] = [&*studio.clay, &anew].map(|clay| {
+                let mut body = rest.clone();
+                body.set_clay(Some(Arc::new(clay.clone())));
+                body
+            });
+            for i in 2..=5 {
+                for side in ["left", "right"] {
+                    let bone = &rest.part(&format!("ray{i}_{side}.2")).unwrap().rest;
+                    for k in 0..200 {
+                        let turn = k as f32 * 2.4;
+                        let direction = Vec3::new(turn.sin(), 0.0, turn.cos());
+                        let t = k as f32 / 200.0;
+                        let height = 1.05 * bone.radii()[0];
+                        let p = bone.point(Coords {
+                            t,
+                            direction,
+                            height,
+                        });
+                        let [a, b] = [&a, &b].map(|body| body.distance(p).value);
+                        assert!((a - b).abs() < 1e-5, "ray{i}_{side} at {t}: {a} {b}");
+                    }
+                }
+            }
+        };
+        compare(&studio);
+        let last = studio.strokes.len() - 2;
+        studio.strokes.remove(last);
+        studio.bundles.clear();
+        studio.repose();
+        compare(&studio);
     }
 
     #[test]

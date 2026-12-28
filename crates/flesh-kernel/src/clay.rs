@@ -331,6 +331,9 @@ pub struct Clay {
     /// The strokes that are in it, each with what it replaced, if that is still known.
     strokes: Vec<Done>,
     patch: Patch,
+    /// The marks of others that go along with the stroke in hand and are to be strokes of their
+    /// own, see [`along`](Self::along).
+    others: Vec<Marks>,
     /// Thin limbs that the dab in hand leaves alone.
     spared: Vec<TaperedCapsule>,
     /// The bones that show under the dab in hand.
@@ -601,6 +604,7 @@ impl Clay {
             slope: 0.0,
             strokes: Vec::new(),
             patch: Patch::default(),
+            others: Vec::new(),
             spared: Vec::new(),
             shown: None,
             folds: None,
@@ -767,7 +771,10 @@ impl Clay {
         let fits = rest.is_none_or(|rest| self.fits(rest));
         if let Some(rest) = rest.filter(|rest| !fits && self.can_move_to(rest)) {
             let shift = self.shift_to(rest);
-            return self.replace(old, &all[new], Some(shift), stop);
+            // If it is most of it anyway, a grid that was made for the new body is better.
+            if 2 * self.moved_by(&shift) < self.strokes.len() {
+                return self.replace(old, &all[new], Some(shift), stop);
+            }
         }
         if !self.is_bare() && fits && self.remembers(old.start) {
             if old.end == self.strokes.len() {
@@ -1008,6 +1015,69 @@ impl Clay {
             since: self.clock,
             marks: Marks::default(),
         };
+        self.others.clear();
+    }
+
+    /// Does some of the points of the `i`th other stroke that goes along with the one in hand.
+    pub fn along(&mut self, i: usize, scar: &Scar, which: Range<usize>) {
+        if self.others.len() <= i {
+            self.others.resize_with(i + 1, Marks::default);
+        }
+        std::mem::swap(&mut self.patch.marks, &mut self.others[i]);
+        self.sculpt(scar, which);
+        std::mem::swap(&mut self.patch.marks, &mut self.others[i]);
+    }
+
+    /// Ends the stroke in hand and those that went [along](Self::along), one after the other,
+    /// if that is the same as if they had been done like that. Otherwise it changes nothing
+    /// and returns false.
+    pub fn finish_all(&mut self, strokes: &[&[Scar]]) -> bool {
+        let own = std::mem::take(&mut self.patch.marks);
+        let others = std::mem::take(&mut self.others);
+        let mut marks = vec![own];
+        marks.extend(others);
+        let apart = |i: usize| marks[i + 1..].iter().all(|other| !marks[i].meets(other));
+        if marks.len() != strokes.len() || !(0..marks.len()).all(apart) {
+            let mut all = Marks::default();
+            for marks in &marks {
+                all.add(marks);
+            }
+            self.patch.marks = all;
+            return false;
+        }
+        let mut patch = std::mem::take(&mut self.patch);
+        let since = patch.since;
+        for (stroke, marks) in strokes.iter().zip(marks) {
+            let new = patch.new.iter().copied();
+            let is_here =
+                |(_, at): &(u32, [i32; 3]), grid| marks.changed.contains(&Self::cell_of(*at, grid));
+            let grid = |page: u32| usize::from(self.grids[page as usize - 1]);
+            let new = new.filter(|page| is_here(page, grid(page.0))).collect();
+            let cells = marks.changed.iter().filter_map(|at| self.cell_at(*at));
+            let pages = cells.flat_map(|cell| self.pages_of(cell));
+            let before = pages.filter_map(|page| Some((page, patch.before.remove(&page)?)));
+            let part = Patch {
+                before: before.collect(),
+                new,
+                since,
+                marks,
+            };
+            self.strokes
+                .push((Deed::Stroke(stroke.to_vec()), Some(part)));
+        }
+        self.measure();
+        self.folds = None;
+        self.limit();
+        true
+    }
+
+    /// All clay in a coarse brick.
+    fn pages_of(&self, cell: &Cell) -> Vec<u32> {
+        let finest = self.table(cell.finest).into_iter().flatten();
+        let finest = finest.filter_map(|table| self.table(*table)).flatten();
+        let pages = cell.fine.iter().chain(finest).copied();
+        let pages = pages.chain([cell.height]);
+        pages.filter(|page| *page > 0).collect()
     }
 
     /// Undoes what was done since the stroke began, and leaves it open.

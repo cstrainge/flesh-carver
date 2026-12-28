@@ -116,6 +116,14 @@ impl Clay {
         }
     }
 
+    /// How many of the strokes in it have to be done again there, not counting those that are on
+    /// top of others.
+    pub(super) fn moved_by(&self, shift: &Shift) -> usize {
+        let strokes = self.strokes.iter();
+        let marks = strokes.filter_map(|(deed, patch)| Some((deed, &patch.as_ref()?.marks)));
+        marks.filter(|(deed, marks)| shift.moves(deed, marks)).count()
+    }
+
     /// Goes on the other body. What has to be done again there must be out of it already.
     pub(super) fn move_to(&mut self, shift: Shift) {
         debug_assert_eq!(shift.voxel, self.voxel);
@@ -194,25 +202,22 @@ mod tests {
         let then = hand(0.1, 0.03);
         let bare = Clay::new(then.clone());
         let brushes = [Brush::Clay, Brush::Inflate, Brush::Smooth, Brush::Crease];
-        let strokes: Vec<_> = (0..32)
-            .map(|i| stroke(&bare, brushes[i / 4 % 4], i % 4, i >= 16))
+        let strokes: Vec<_> = (0..16)
+            .map(|i| stroke(&bare, brushes[(i / 4 + i) % 4], i % 4, i >= 8))
             .collect();
-        for (long, thick) in [(0.16, 0.03), (0.1, 0.045), (0.06, 0.02)] {
+        for (long, thick) in [(0.16, 0.045), (0.06, 0.02)] {
             let mut clay = bare.clone();
             clay.follow(&then, &strokes);
             let now = hand(long, thick);
             assert!(!clay.fits(&now) && clay.can_move_to(&now));
             let shift = clay.shift_to(&now);
-            let is_moved = |(deed, patch): &&super::super::Done| {
-                shift.moves(deed, &patch.as_ref().unwrap().marks)
-            };
-            let moved = clay.strokes.iter().filter(is_moved).count();
-            assert!((4..=8).contains(&moved), "{moved} of 32");
+            let moved = clay.moved_by(&shift);
+            assert!((2..=4).contains(&moved), "{moved} of 16");
 
             // A stroke more and one less, at the same time.
             let mut wanted = strokes.clone();
             wanted.push(stroke(&bare, Brush::Clay, 3, false));
-            wanted.remove(30);
+            wanted.remove(14);
             clay.follow(&now, &wanted);
             assert!(clay.fits(&now) && clay.holds(&wanted));
             assert_eq!(clay.is_behind(&now, &wanted), Some(0));

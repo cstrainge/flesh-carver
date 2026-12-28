@@ -375,6 +375,8 @@ impl Studio {
         let mut stroke = self.strokes.pop().unwrap_or_default();
         self.strands.pop();
         stroke.retain(Scar::is_visible);
+        let all = sculpting.echoes.len();
+        let are_whole = sculpting.echoes.iter().all(|echo| echo.is_whole);
         let echoes = sculpting.echoes.into_iter().map(Follower::into_stroke);
         let mut echoes: Vec<_> = echoes.filter(|echo| !echo.is_empty()).collect();
         if stroke.is_empty() {
@@ -389,9 +391,13 @@ impl Studio {
         // Along the middle only one of the two counts.
         let twins = if sculpting.is_mirrored { count } else { 0 };
         let is_as_shown = stroke.len() == count + twins;
+        // A copy that did not get to its limb leaves no stroke.
+        let mut are_as_shown = are_whole && echoes.len() == all && sculpting.hold.is_none();
         for echo in &mut echoes {
+            let count = echo.len();
             let twins = self.twin_scars(echo);
             echo.extend(twins);
+            are_as_shown &= !self.mirror || echo.len() == 2 * count;
         }
         let ground = self.ground(mask, sculpting.plate.as_deref());
         for scar in stroke.iter_mut().chain(echoes.iter_mut().flatten()) {
@@ -404,15 +410,19 @@ impl Studio {
                 clay.take_back();
                 return;
             }
-            if !is_as_shown || !echoes.is_empty() {
-                clay.redo(&stroke);
-            }
-            clay.finish(&stroke);
             // Each is a stroke of its own from now on.
-            for echo in &echoes {
-                clay.begin();
-                clay.redo(echo);
-                clay.finish(echo);
+            let strokes = [&stroke].into_iter().chain(&echoes);
+            let strokes: Vec<_> = strokes.map(Vec::as_slice).collect();
+            if !(is_as_shown && are_as_shown && clay.finish_all(&strokes)) {
+                if !is_as_shown || !echoes.is_empty() {
+                    clay.redo(&stroke);
+                }
+                clay.finish(&stroke);
+                for echo in &echoes {
+                    clay.begin();
+                    clay.redo(echo);
+                    clay.finish(echo);
+                }
             }
             if !in_background {
                 fill_in(clay);
@@ -511,15 +521,17 @@ impl Studio {
         let on = [sculpting.plate.clone(), sculpting.twin.clone()];
         let mirror = self.mirror.then_some(&self.armature);
         let echoes = sculpting.echoes.iter_mut();
-        let echoes = echoes.flat_map(|copy| copy.follow(&self.clay, &scar, is_end, mirror));
+        let echoes = echoes.map(|copy| copy.follow(&self.clay, &scar, is_end, mirror));
         let echoes: Vec<_> = echoes.collect();
         self.shape_clay(scar.mask(), &on[0], &on[1], |clay, _| {
             clay.sculpt(&scar, new.clone());
             if let Some(twin) = &twin {
                 clay.sculpt(twin, new.clone());
             }
-            for (echo, new) in &echoes {
-                clay.sculpt(echo, new.clone());
+            for (i, echo) in echoes.iter().enumerate() {
+                for (scar, new) in echo {
+                    clay.along(i, scar, new.clone());
+                }
             }
         });
     }
