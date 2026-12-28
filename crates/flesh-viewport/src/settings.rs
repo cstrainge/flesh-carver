@@ -251,6 +251,8 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
         Tunes::Fan => "This piece",
         Tunes::Eye => "This eye",
         Tunes::Mouth => "This mouth",
+        Tunes::Lock if desk.has_lock => "This lock",
+        Tunes::Lock => "The next lock",
         Tunes::Web => "This skin",
         Tunes::Shape => "The pull",
         Tunes::Limb if desk.starts_limb => "This limb",
@@ -402,6 +404,11 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
         }
         Tool::Sculpt => sculpt(desk, &mut list),
         Tool::Mask => mask(desk, &mut list),
+        Tool::Hair => list.push(hint(if desk.has_lock {
+            "The next lock you pull comes out just as thick and as full."
+        } else {
+            "No fill at all makes a single hair, for a whisker or a lash."
+        })),
         Tool::Cut => list.push(hint("Undo brings it back.")),
         Tool::Fuse => {
             if desk.dots.is_empty() && !desk.is_playing {

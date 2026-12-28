@@ -20,6 +20,7 @@ use std::{
 };
 
 use glam::{Quat, Vec3};
+use rayon::prelude::*;
 
 use crate::{
     Anchor, Crease, Field, Part, PosedHead, PosedPlate, Scar, TaperedCapsule,
@@ -30,8 +31,11 @@ use crate::{
     wrinkle::Wrinkles,
 };
 
+mod between;
 mod pack;
 mod slide;
+
+pub use between::Between;
 
 /// Voxels along each side of a brick.
 const SIDE: usize = 8;
@@ -111,6 +115,8 @@ pub enum Brush {
     Scar,
     /// Paints a [`Mask`](crate::Mask) and leaves the shape alone. Below zero it wipes.
     Paint,
+    /// Pulls a lock of hair out of the skin and leaves the shape alone. Clay never sees it.
+    Hair,
 }
 
 type Page = [f32; PAGE];
@@ -162,6 +168,11 @@ pub struct Rises {
     pub plates: Vec<f32>,
     /// From all webs and heads.
     pub others: f32,
+}
+
+/// Whether two strokes leave the same clay.
+pub fn do_same(a: &[Scar], b: &[Scar]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.does_same(b))
 }
 
 /// Which bone is where on the mold.
@@ -370,7 +381,7 @@ impl Deed {
     fn is(&self, task: Task<'_>) -> bool {
         match (self, task) {
             (Self::Crease(own), Task::Crease(other)) => own.is_like(other),
-            (Self::Stroke(own), Task::Stroke(other)) => own == other,
+            (Self::Stroke(own), Task::Stroke(other)) => do_same(own, other),
             _ => false,
         }
     }
@@ -607,7 +618,10 @@ impl Clay {
     pub fn is_under(&self, stroke: &[Scar]) -> bool {
         let is_here = |scar: &Scar| {
             let anchors = scar.points().iter().flatten();
-            let is_kind = scar.brush().is_some() && scar.mask() == self.mask.as_ref();
+            let is_kind = match &self.mask {
+                Some(_) => scar.mask() == self.mask.as_ref(),
+                None => scar.is_clay(),
+            };
             is_kind && anchors.into_iter().any(|a| self.mold.has(&a.bone))
         };
         stroke.iter().any(is_here)
@@ -699,7 +713,7 @@ impl Clay {
     /// different, only those on top of it are done again. `rest` is the body at rest, to make
     /// the clay on if it has to be made anew.
     pub fn follow(&mut self, rest: &Field, strokes: &[Vec<Scar>]) {
-        self.catch_up(rest, strokes, &|| false);
+        self.catch_up(Some(rest), strokes, &|| false);
     }
 
     /// Like [`follow`](Self::follow), but gives up when `stop` says so.
@@ -709,14 +723,32 @@ impl Clay {
         strokes: &[Vec<Scar>],
         stop: &dyn Fn() -> bool,
     ) -> Option<Self> {
-        self.catch_up(rest, strokes, stop).then_some(self)
+        self.catch_up(Some(rest), strokes, stop).then_some(self)
     }
 
-    /// Returns false if it was stopped, which leaves the clay in pieces.
-    fn catch_up(&mut self, rest: &Field, strokes: &[Vec<Scar>], stop: &dyn Fn() -> bool) -> bool {
-        let all = self.tasks(rest.creases(), strokes);
+    /// Without `rest` it stays on the mold that it is on, with the creases that it has. Returns
+    /// false if it was stopped, which leaves the clay in pieces.
+    fn catch_up(
+        &mut self,
+        rest: Option<&Field>,
+        strokes: &[Vec<Scar>],
+        stop: &dyn Fn() -> bool,
+    ) -> bool {
+        let creases = match rest {
+            Some(rest) => rest.creases().to_vec(),
+            None => {
+                let deeds = self.strokes.iter().map(|(deed, _)| deed);
+                let creases = deeds.filter_map(|deed| match deed {
+                    Deed::Crease(crease) => Some(crease.clone()),
+                    Deed::Stroke(_) => None,
+                });
+                creases.collect()
+            }
+        };
+        let all = self.tasks(&creases, strokes);
         let [old, new] = self.compare(&all);
-        if !self.is_bare() && self.fits(rest) && self.remembers(old.start) {
+        let fits = rest.is_none_or(|rest| self.fits(rest));
+        if !self.is_bare() && fits && self.remembers(old.start) {
             if old.end == self.strokes.len() {
                 for (_, patch) in self.strokes.split_off(old.start).into_iter().rev() {
                     self.revert(patch.unwrap_or_default());
@@ -847,13 +879,17 @@ impl Clay {
         (self.clock, self.made) = (made, made);
     }
 
-    /// Bare skin on another body, or the same plate in another shape.
-    fn renew(&mut self, rest: &Field) {
+    /// Bare skin on another body, or the same plate in another shape. Without `rest` it is
+    /// the same body.
+    fn renew(&mut self, rest: Option<&Field>) {
         let made = self.clock + 1;
         let mask = self.mask.take();
-        *self = match &*self.mold {
-            Mold::Body(_) => Self::new(rest.clone()),
-            Mold::Plate(plate) => Self::on_plate(rest.plate(&plate.name).unwrap_or(plate)),
+        *self = match (&*self.mold, rest) {
+            (_, None) => Self::with_voxel(None, self.mold.clone(), self.voxel),
+            (Mold::Body(_), Some(rest)) => Self::new(rest.clone()),
+            (Mold::Plate(plate), Some(rest)) => {
+                Self::on_plate(rest.plate(&plate.name).unwrap_or(plate))
+            }
         };
         self.mask = mask;
         (self.clock, self.made) = (made, made);
@@ -887,8 +923,36 @@ impl Clay {
     }
 
     fn repeat(&mut self, stroke: &[Scar]) {
+        let dose = stroke.first().map_or(1.0, Scar::dose);
+        if dose == 0.0 {
+            return;
+        }
         for scar in stroke {
             self.sculpt(scar, 0..scar.points().len());
+        }
+        if dose != 1.0 {
+            self.dilute(dose);
+        }
+    }
+
+    /// Leaves only so much of what the stroke in hand did, or does the opposite below 0.
+    /// Brushes do not go by how strong they are in proportion, and this does.
+    fn dilute(&mut self, dose: f32) {
+        let new = self.patch.new.iter().map(|(page, _)| (*page, None));
+        let old = self.patch.before.iter();
+        let old = old.map(|(page, before)| (*page, Some(before.clone())));
+        let pages: Vec<_> = new.chain(old).collect();
+        let mixed = pages.into_par_iter().map(|(page, before)| {
+            let mut values = Page::clone(&self.pages[page as usize - 1]);
+            let before = before.as_deref().unwrap_or(&EMPTY);
+            for (value, before) in values.iter_mut().zip(before) {
+                *value = before + dose * (*value - before);
+            }
+            (page, Arc::new(values))
+        });
+        for (page, values) in mixed.collect::<Vec<_>>() {
+            self.write(page, values);
+            self.count(page as usize - 1);
         }
     }
 
@@ -1069,7 +1133,7 @@ impl Clay {
         }
         // Paint does not pull thin limbs out of shape, and knuckles are in a row of them.
         let spared = match brush {
-            Brush::Paint | Brush::Bone => vec![(Vec::new(), false); points.len()],
+            Brush::Paint | Brush::Bone | Brush::Hair => vec![(Vec::new(), false); points.len()],
             _ => self.spared_by(scar, &points),
         };
         for (i, (_, is_on_one)) in spared.iter().enumerate() {
@@ -1443,6 +1507,7 @@ impl Clay {
                     self.work(dab, 0);
                 }
             }
+            Brush::Hair => {}
             Brush::Move => {
                 // All have to see the clay as it was before another one moved.
                 for outcome in [2, 1, 0].map(|grid| self.outcome(dab, grid)) {
@@ -1988,7 +2053,7 @@ impl Clay {
                     before + (around / 6.0 - (before - under)) * weight
                 }
                 // See `paint`.
-                Brush::Paint => before,
+                Brush::Paint | Brush::Hair => before,
                 Brush::Move => {
                     // Back through all steps at once. Taking the clay from where each step
                     // left it would blur it every time.
@@ -2106,6 +2171,11 @@ impl Clay {
         if size.iter().product::<usize>() > MOST_BRICKS {
             return;
         }
+        self.lay_out(first, size);
+    }
+
+    /// Makes the grid this big, which has to be enough for all that is there.
+    fn lay_out(&mut self, first: [i32; 3], size: [usize; 3]) {
         let bricks: Vec<_> = (0..self.index.len())
             .map(|slot| self.brick_of(slot))
             .collect();

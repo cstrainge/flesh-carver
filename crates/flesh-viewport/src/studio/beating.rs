@@ -88,6 +88,10 @@ enum Edit {
     TuneStroke,
     DeleteStroke,
     Scar,
+    PullLock,
+    BendLock,
+    TuneLock,
+    CutLock,
     Paint,
     Mask,
     MakeSlider,
@@ -144,9 +148,16 @@ const ALL: [Edit; 42] = [
 
 /// These come on top, now and then, so that every creature gets some.
 const ON_MASKS: [Edit; 3] = [Edit::Paint, Edit::Paint, Edit::Mask];
+const ON_HAIR: [Edit; 5] = [
+    Edit::PullLock,
+    Edit::PullLock,
+    Edit::BendLock,
+    Edit::TuneLock,
+    Edit::CutLock,
+];
 const ON_SLIDERS: [Edit; 2] = [Edit::MakeSlider, Edit::MoveSlider];
 /// What a slider is made of.
-const RESHAPING: [Edit; 9] = [
+const RESHAPING: [Edit; 14] = [
     Edit::Stretch,
     Edit::Stretch,
     Edit::Thicken,
@@ -156,6 +167,11 @@ const RESHAPING: [Edit; 9] = [
     Edit::Muscle,
     Edit::MovePlate,
     Edit::TuneMuscle,
+    Edit::Sculpt,
+    Edit::Sculpt,
+    Edit::Scar,
+    Edit::Paint,
+    Edit::Undo,
 ];
 
 impl Edit {
@@ -659,6 +675,51 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
             scar(studio, &camera, at, to);
         }
+        Edit::PullLock => {
+            studio.set_lock_dial(0, dice.between(0.0, 1.0));
+            studio.set_lock_dial(1, dice.between(0.0, 1.0));
+            studio.lock_release();
+            studio.drop_lock();
+            if studio.lock_press(&camera, place, REACH) {
+                for at in on_way(place, to, 8) {
+                    studio.lock_drag(&camera, at);
+                }
+                studio.lock_release();
+            }
+        }
+        Edit::BendLock | Edit::TuneLock | Edit::CutLock => {
+            let locks = studio.locks_of_hair();
+            let middles: Vec<Vec3> = locks.iter().map(|lock| lock.points()[8].0).collect();
+            let Some(middle) = dice.pick(&middles) else {
+                return "no hair".to_owned();
+            };
+            let from = camera.locate(middle);
+            // It can be behind the body.
+            let Some((lock, along)) = studio.lock_near(&camera, from, REACH) else {
+                return name;
+            };
+            studio.pick_lock(&camera, from, REACH);
+            match edit {
+                Edit::BendLock => {
+                    let dots = studio.lock_dots();
+                    let from = camera.locate(dice.pick(&dots).unwrap());
+                    studio.lock_press(&camera, from, REACH);
+                    let to = [from[0] + 0.3 * by[0], from[1] + 0.3 * by[1]];
+                    for at in on_way(from, to, 4) {
+                        studio.lock_drag(&camera, at);
+                    }
+                    studio.lock_release();
+                }
+                Edit::TuneLock => {
+                    let dial = dice.below(3);
+                    studio.set_lock_dial(dial, dice.between(0.0, 1.0));
+                    studio.lock_release();
+                }
+                _ => studio.lock_cut(lock, along * dice.between(0.0, 1.0)),
+            }
+            studio.drop_lock();
+            return format!("lock {lock:?}");
+        }
         Edit::Paint => {
             let brush = studio.mask_brush();
             studio.set_mask_brush(MaskBrush {
@@ -822,6 +883,10 @@ impl Places {
                 | Edit::TuneSkin
                 | Edit::Sculpt
                 | Edit::Scar
+                | Edit::PullLock
+                | Edit::BendLock
+                | Edit::TuneLock
+                | Edit::CutLock
                 | Edit::Paint
                 | Edit::Mask
                 | Edit::MovePlate
@@ -913,7 +978,9 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
     // Reading all of the clay again takes a while, so that is only done in the end.
     let mut carving = studio.carving();
     if !with_clay {
-        carving.strokes.clear();
+        for stroke in &mut carving.strokes {
+            stroke.retain(|scar| scar.hair().is_some());
+        }
     }
     let [flesh, carving] = studio.document.as_ref().unwrap().contents(&carving);
     std::fs::write(path, format!("{flesh}\n{carving}")).unwrap();
@@ -932,6 +999,32 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
             return Err(format!("a joint is {apart} away in the file"));
         }
     }
+    let [there, here] = [&again, studio].map(Studio::locks_of_hair);
+    if there.len() != here.len() {
+        return Err(format!(
+            "{} locks of hair, and {} in the file",
+            here.len(),
+            there.len()
+        ));
+    }
+    let locks = studio.strokes.iter().flatten();
+    let locks = locks.filter(|scar| scar.hair().is_some());
+    let is_swallowed = locks.map(|lock| {
+        let root = lock.places(&studio.flesh)[0];
+        root.is_none_or(|root| studio.flesh.distance(root).value < -0.02)
+    });
+    for ((a, b), is_swallowed) in there.iter().zip(here).zip(is_swallowed) {
+        let far = b.points().iter().find(|(p, _)| !is_finite(*p));
+        if let Some((p, _)) = far {
+            return Err(format!("hair is at {p}"));
+        }
+        // Without its clay the skin is somewhere else. A root that a limb has swallowed can come
+        // out on any side.
+        let ends = [0, 15].map(|i| a.points()[i].0.distance(b.points()[i].0));
+        if with_clay && !is_swallowed && ends[0].max(ends[1]) > 1e-2 {
+            return Err(format!("a lock is {ends:?} away in the file"));
+        }
+    }
     for (a, b) in again.flesh().plates().iter().zip(studio.flesh().plates()) {
         let apart = a.origin.distance(b.origin);
         if apart > 5e-3 {
@@ -944,13 +1037,23 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
 /// Everything about the creature that shows or gets saved.
 type All = ([String; 2], Vec<Vec3>, Vec<Vec3>);
 
-/// Whether the files are the same to the letter, and everything is in the same place. That
-/// is worked out anew from numbers that files round, so it can be off by a hair.
+/// Whether the files are the same, and everything is in the same place. That is worked out anew
+/// from numbers that files round, more so with a slider that is not at 0, so it can be off by a
+/// hair. So can the lines that tell where the points of a limb were when it was sculpted.
 fn is_same(a: &All, b: &All) -> bool {
-    let near = |a: &[Vec3], b: &[Vec3]| {
-        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 1e-4)
+    let is_place = |line: &str| {
+        let kind = line.split_whitespace().next();
+        matches!(kind, Some("bone" | "spline")) && line.ends_with(')')
     };
-    a.0 == b.0 && near(&a.1, &b.1) && near(&a.2, &b.2)
+    let lines = |all: &All| -> Vec<String> {
+        let lines = all.0.iter().flat_map(|text| text.lines());
+        let lines = lines.filter(|line| !is_place(line));
+        lines.map(str::to_owned).collect()
+    };
+    let near = |a: &[Vec3], b: &[Vec3]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 5e-4)
+    };
+    lines(a) == lines(b) && near(&a.1, &b.1) && near(&a.2, &b.2)
 }
 
 fn all_of(studio: &Studio) -> All {
@@ -968,15 +1071,19 @@ fn beating(seed: u64) -> Result<(), String> {
     let (mut studio, path) = open(&seed.to_string());
     let mut dice = Dice(seed);
     let mut mask_dice = Dice(!seed);
+    let mut hair_dice = Dice(!seed << 13);
     let mut slider_dice = Dice(!seed << 7);
     let first = all_of(&studio);
     let mut log = Vec::new();
     // These do not keep it from being beaten further.
     let mut troubles = Vec::new();
     let result = (|| {
-        for i in 0..2 * EDITS {
+        // Hair is one more on top, so that the others are the same as without it.
+        let turns = (0..2 * EDITS).flat_map(|i| [(i, false), (i, true)]);
+        for (i, is_hair) in turns.filter(|(i, is_hair)| !is_hair || i % 8 == 5) {
             // One of the others between each of these.
             let (dice, edits) = match i % 4 {
+                _ if is_hair => (&mut hair_dice, &ON_HAIR[..]),
                 1 => (&mut mask_dice, &ON_MASKS[..]),
                 3 => (&mut slider_dice, &ON_SLIDERS[..]),
                 _ => (&mut dice, &ALL[..]),
@@ -1004,7 +1111,7 @@ fn beating(seed: u64) -> Result<(), String> {
             let then = steps(&studio);
             let made_with = brushes(&studio);
             log.push(format!("{edit:?}"));
-            if i % 4 != 1 {
+            if i % 4 != 1 || is_hair {
                 // As when another tool is picked.
                 studio.show_masks(false);
             }
@@ -1044,7 +1151,11 @@ fn beating(seed: u64) -> Result<(), String> {
                 }
                 continue;
             }
-            let done = steps(&studio) - then;
+            let done = match edit {
+                // It is one step, with all the strokes in it.
+                Edit::MakeSlider => 1,
+                _ => steps(&studio) - then,
+            };
             for _ in 0..done {
                 studio.undo();
             }
