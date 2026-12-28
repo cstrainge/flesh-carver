@@ -597,6 +597,11 @@ impl Clay {
         }
     }
 
+    /// The body that it is on, or `None` for a plate.
+    pub(crate) fn body(&self) -> Option<&Field> {
+        self.mold.body()
+    }
+
     /// Whether a stroke is sculpting, not a scar, and some of it is on this clay. If this is
     /// paint, the same for strokes of the same mask.
     pub fn is_under(&self, stroke: &[Scar]) -> bool {

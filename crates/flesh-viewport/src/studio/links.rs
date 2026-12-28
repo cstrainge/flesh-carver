@@ -1,0 +1,304 @@
+//! Linked limbs: what is sculpted on one of them is sculpted on all.
+//!
+//! Every copy is a stroke of its own. So when the link is released, each limb keeps what it
+//! has, and can be changed alone.
+
+use std::{ops::Range, sync::Arc};
+
+use flesh_kernel::{Alike, Armature, Clay, Echo, JointId, Pose, Scar, Vec3};
+
+use super::Studio;
+
+/// The stroke in hand on another limb, which goes along with it.
+pub(super) struct Follower {
+    alike: Arc<Alike>,
+    /// The stretches that are over.
+    past: Vec<Scar>,
+    echo: Echo,
+    /// How many points of the stretch in hand are in the clay.
+    done: usize,
+}
+
+impl Follower {
+    fn new(alike: Alike) -> Self {
+        let alike = Arc::new(alike);
+        Self {
+            echo: Echo::new(alike.clone()),
+            alike,
+            past: Vec::new(),
+            done: 0,
+        }
+    }
+
+    /// Starts another stretch.
+    pub fn land(&mut self) {
+        self.past.extend(self.echo.scar().cloned());
+        self.echo = Echo::new(self.alike.clone());
+        self.done = 0;
+    }
+
+    /// Goes along with the stretch in hand. Returns what to sculpt, and which points of it,
+    /// also on the other side of the body that `mirror` tells.
+    pub fn follow(
+        &mut self,
+        clay: &Clay,
+        scar: &Scar,
+        is_end: bool,
+        mirror: Option<&Armature>,
+    ) -> Vec<(Scar, Range<usize>)> {
+        self.echo.follow(clay, scar);
+        let Some(echo) = self.echo.scar() else {
+            return Vec::new();
+        };
+        let count = echo.points().len();
+        let new = self.done..if is_end { count } else { count.max(1) - 1 };
+        if new.is_empty() {
+            return Vec::new();
+        }
+        self.done = new.end;
+        let twin = mirror.and_then(|body| echo.twin(body));
+        let twin = twin.filter(|twin| twin.points().len() == count);
+        let all = [Some(echo.clone()), twin].into_iter().flatten();
+        all.map(|scar| (scar, new.clone())).collect()
+    }
+
+    /// Pulls a lump along.
+    pub fn pull(&mut self, clay: &Clay, scar: &Scar, mirror: Option<&Armature>) -> Vec<Scar> {
+        self.echo.follow(clay, scar);
+        let echo = self.echo.scar().cloned();
+        let twin = echo.as_ref().zip(mirror);
+        let twin = twin.and_then(|(echo, body)| echo.twin(body));
+        [echo, twin].into_iter().flatten().collect()
+    }
+
+    pub fn into_stroke(mut self) -> Vec<Scar> {
+        self.land();
+        self.past.retain(Scar::is_visible);
+        self.past
+    }
+}
+
+impl Studio {
+    /// Links these limbs, each by the joint that it starts at, and releases all others.
+    /// Returns false, and links nothing, if there are fewer than two.
+    pub fn link(&mut self, limbs: &[JointId]) -> bool {
+        let mut names: Vec<Arc<str>> = Vec::new();
+        for limb in limbs {
+            let name = self.armature.name(*limb);
+            if names.iter().all(|other| **other != *name) {
+                names.push(name.into());
+            }
+        }
+        let is_link = names.len() > 1;
+        self.linked = if is_link { names } else { Vec::new() };
+        is_link
+    }
+
+    /// From now on each limb is sculpted alone. All keep what they have.
+    pub fn release_link(&mut self) {
+        self.linked.clear();
+    }
+
+    /// The limbs that are linked and still there, by the joints that they start at.
+    pub fn linked(&self) -> Vec<JointId> {
+        let names = self.linked.iter();
+        names.filter_map(|name| self.armature.find(name)).collect()
+    }
+
+    /// All limbs like this one, and this one: those with as many joints that hang on the same
+    /// limb, or on limbs that are alike themselves.
+    pub fn limbs_like(&self, first: JointId) -> Vec<JointId> {
+        let joints = self.armature.joints(&Pose::default()).into_iter();
+        let starts = joints.map(|(joint, _)| joint);
+        starts.filter(|joint| self.is_like(first, *joint)).collect()
+    }
+
+    fn is_like(&self, a: JointId, b: JointId) -> bool {
+        let body = &self.armature;
+        let limb = |joint: JointId| body.name(joint).rsplit_once('.').map(|(limb, _)| limb);
+        let count = |first: JointId| {
+            let limb = limb(first)?;
+            let on = |i: &usize| body.find(&format!("{limb}.{i}")).is_some();
+            Some((1..).take_while(on).count())
+        };
+        let home = |first: JointId| {
+            let home = body.parent_of(first).filter(|_| body.is_sprout(first))?;
+            body.find(&format!("{}.0", limb(home)?))
+        };
+        if a == b {
+            return true;
+        }
+        let is_start = |joint: JointId| body.name(joint).ends_with(".0");
+        is_start(b)
+            && count(a) == count(b)
+            && match [home(a), home(b)] {
+                [Some(a), Some(b)] => self.is_like(a, b),
+                _ => false,
+            }
+    }
+
+    /// What goes along with a stroke that starts at this place on the skin at rest.
+    pub(super) fn copies_from(&self, q: Vec3) -> Vec<Follower> {
+        let linked = self.linked();
+        if linked.len() < 2 {
+            return Vec::new();
+        }
+        let anchors = self.clay.bind(q);
+        let holder = anchors.iter().max_by(|a, b| a.weight.total_cmp(&b.weight));
+        let Some(holder) = holder else {
+            return Vec::new();
+        };
+        let body = &self.armature;
+        let twin = |joint: JointId| {
+            body.twin(body.name(joint))
+                .and_then(|name| body.find(&name))
+        };
+        let others = |from: JointId| {
+            let others = linked.iter().filter(move |to| **to != from);
+            others.filter_map(move |to| Some((*to, Alike::new(body, from, *to)?)))
+        };
+        let from = linked.iter().copied().find(|from| {
+            let first = others(*from).next();
+            first.is_some_and(|(_, alike)| alike.has(&holder.bone))
+        });
+        let Some(from) = from else {
+            return Vec::new();
+        };
+        // With the mirror on, a limb gets it from its twin.
+        let mut served = vec![from];
+        let mut copies = Vec::new();
+        for (to, alike) in others(from) {
+            if self.mirror && twin(to).is_some_and(|twin| served.contains(&twin)) {
+                continue;
+            }
+            served.push(to);
+            copies.push(Follower::new(alike));
+        }
+        copies
+    }
+
+    /// Remembers that all strokes from this one on were made at once.
+    pub(super) fn bundle(&mut self, from: usize) {
+        // What was undone is about to be forgotten.
+        self.bundles.retain(|bundle| bundle.end <= from);
+        if self.strokes.len() > from + 1 {
+            self.bundles.push(from..self.strokes.len());
+        }
+    }
+
+    /// Whether the strokes before and after this many belong together.
+    pub(super) fn is_bundled(&self, count: usize) -> bool {
+        let mut bundles = self.bundles.iter();
+        bundles.any(|bundle| bundle.start < count && count < bundle.end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flesh_kernel::{Brush, Coords};
+
+    use super::*;
+    use crate::{OrbitCamera, shelf::Creature};
+
+    /// How far the skin stands out over the bone of a finger, next to its thickness, from the
+    /// root to the tip.
+    fn swell(studio: &Studio, bare: &Studio, limb: &str) -> Vec<f32> {
+        let bones = [1, 2, 3].map(|i| format!("{limb}.{i}"));
+        let spots = bones.iter().flat_map(|bone| {
+            let part = bare.flesh().part(bone).expect("it is there");
+            let front = |t: f32| {
+                let [a, b] = part.posed.radii();
+                let thick = a + (b - a) * t;
+                let direction = Vec3::Z;
+                let out = part.posed.point(Coords {
+                    t,
+                    direction,
+                    height: 6.0 * thick,
+                });
+                let on = part.posed.point(Coords {
+                    t,
+                    direction,
+                    height: 0.0,
+                });
+                let ray = (on - out).normalize();
+                let hits = [studio, bare].map(|studio| studio.flesh().raycast(out, ray));
+                let [with, without] = hits.map(|hit| hit.map_or(0.0, |hit| hit.distance(on)));
+                (with - without) / thick
+            };
+            [0.2, 0.4, 0.6, 0.8].map(front)
+        });
+        spots.collect()
+    }
+
+    fn stroke_on(studio: &mut Studio, limb: &str, bone: usize, brush: Brush) {
+        let part = studio.flesh().part(&format!("{limb}.{bone}")).cloned();
+        let bone = part.expect("it is there").posed;
+        let front = bone.frame()[2];
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        camera.yaw = front.x.atan2(front.z);
+        camera.pitch = front.y.clamp(-1.0, 1.0).asin();
+        let mut brushes = studio.brushes();
+        brushes.picked = brush;
+        brushes.set_width(0.02);
+        studio.set_brushes(brushes);
+        let toward = |t: f32| {
+            let [x, y] = camera.locate(bone.start().lerp(bone.end(), t));
+            camera.ray(x, y)
+        };
+        assert!(studio.sculpt_press(&camera, toward(0.3), false, false));
+        let rays: Vec<_> = (1..=20).map(|i| toward(0.3 + 0.02 * i as f32)).collect();
+        studio.sculpt_along(camera.eye(), &rays);
+        studio.sculpt_release();
+    }
+
+    /// Whether they are, but for what a ray misses the skin by.
+    fn is_same(a: Vec<f32>, b: Vec<f32>) -> bool {
+        a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 2e-3)
+    }
+
+    #[test]
+    fn all_linked_fingers_get_a_stroke_until_they_are_released() {
+        let bare = Creature::demo().studio;
+        let mut studio = Creature::demo().studio;
+        let index = studio.armature.find("index.0").unwrap();
+        let like = studio.limbs_like(index);
+        let mut names: Vec<_> = like.iter().map(|j| studio.armature.name(*j)).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["index.0", "middle.0", "pinky.0", "ring.0"]);
+        assert!(!studio.link(&[index]));
+        assert!(studio.link(&like));
+
+        let count = studio.strokes.len();
+        for brush in [Brush::Inflate, Brush::Move] {
+            let before = studio.strokes.len();
+            stroke_on(&mut studio, "index", 2, brush);
+            assert_eq!(studio.strokes.len(), before + 4);
+            let own = swell(&studio, &bare, "index");
+            let most = own.iter().copied().fold(0.0, f32::max);
+            assert!(most > 0.05, "{brush:?}: {own:?}");
+            for other in ["middle", "ring", "pinky"] {
+                let there = swell(&studio, &bare, other);
+                let off = own.iter().zip(&there).map(|(a, b)| (a - b).abs());
+                let off = off.fold(0.0, f32::max);
+                assert!(off < 0.35 * most, "{brush:?} {other}: {own:?} {there:?}");
+            }
+            // One step takes all of them back, and one brings all of them again.
+            studio.undo();
+            assert_eq!(studio.strokes.len(), before);
+            assert!(is_same(swell(&studio, &bare, "ring"), vec![0.0; 12]));
+            studio.redo();
+            assert_eq!(studio.strokes.len(), before + 4);
+            studio.undo();
+        }
+
+        stroke_on(&mut studio, "index", 2, Brush::Inflate);
+        let [kept, others] = ["ring", "middle"].map(|limb| swell(&studio, &bare, limb));
+        studio.release_link();
+        stroke_on(&mut studio, "ring", 2, Brush::Inflate);
+        assert_eq!(studio.strokes.len(), count + 5);
+        assert!(!is_same(swell(&studio, &bare, "ring"), kept.clone()));
+        assert!(is_same(swell(&studio, &bare, "middle"), others));
+        studio.undo();
+        assert!(is_same(swell(&studio, &bare, "ring"), kept));
+    }
+}

@@ -9,7 +9,7 @@ use std::{
 
 use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Vec3};
 
-use super::{Studio, surveys::fill_in};
+use super::{Studio, links::Follower, surveys::fill_in};
 use crate::{OrbitCamera, larder::Shelf};
 
 /// The puckered skin around a scar reaches this much further than the scar.
@@ -178,6 +178,8 @@ pub(super) struct Sculpting {
     /// For [`Brush::Move`]: where it took hold, there and on the mold, and the way the
     /// camera faced.
     hold: Option<[Vec3; 3]>,
+    /// The same on each limb that is linked with this one.
+    echoes: Vec<Follower>,
 }
 
 impl Studio {
@@ -266,6 +268,11 @@ impl Studio {
         let Some(q) = place else {
             return false;
         };
+        let echoes = if mask.is_none() && plate.is_none() {
+            self.copies_from(q)
+        } else {
+            Vec::new()
+        };
         let is_move = brush == Some(Brush::Move);
         let [_, _, facing] = camera.axes();
         self.strokes.push(Vec::new());
@@ -279,6 +286,7 @@ impl Studio {
             done: 0,
             is_mirrored: self.mirror,
             hold: is_move.then_some([hit, q, facing]),
+            echoes,
         });
         if !is_move {
             self.sculpt_land(hit);
@@ -363,6 +371,8 @@ impl Studio {
         let mut stroke = self.strokes.pop().unwrap_or_default();
         self.strands.pop();
         stroke.retain(Scar::is_visible);
+        let echoes = sculpting.echoes.into_iter().map(Follower::into_stroke);
+        let mut echoes: Vec<_> = echoes.filter(|echo| !echo.is_empty()).collect();
         if stroke.is_empty() {
             self.shape_clay(mask, &sculpting.plate, &sculpting.twin, |clay, _| {
                 clay.take_back();
@@ -375,6 +385,10 @@ impl Studio {
         // Along the middle only one of the two counts.
         let twins = if sculpting.is_mirrored { count } else { 0 };
         let is_as_shown = stroke.len() == count + twins;
+        for echo in &mut echoes {
+            let twins = self.twin_scars(echo);
+            echo.extend(twins);
+        }
         let in_background = self.in_background;
         self.shape_clay(mask, &sculpting.plate, &sculpting.twin, |clay, _| {
             // It may not have come out on the other side.
@@ -382,15 +396,24 @@ impl Studio {
                 clay.take_back();
                 return;
             }
-            if !is_as_shown {
+            if !is_as_shown || !echoes.is_empty() {
                 clay.redo(&stroke);
             }
             clay.finish(&stroke);
+            // Each is a stroke of its own from now on.
+            for echo in &echoes {
+                clay.begin();
+                clay.redo(echo);
+                clay.finish(echo);
+            }
             if !in_background {
                 fill_in(clay);
             }
         });
+        let from = self.strokes.len();
         self.strokes.push(stroke);
+        self.strokes.extend(echoes);
+        self.bundle(from);
         self.undone.clear();
         // Scars lie on top of it.
         self.repose();
@@ -406,6 +429,9 @@ impl Studio {
         let blank = sculpting.blank.clone();
         if let Some(stroke) = self.strokes.last_mut() {
             stroke.push(blank);
+        }
+        for copy in &mut sculpting.echoes {
+            copy.land();
         }
         self.sculpt_point(hit);
     }
@@ -475,10 +501,17 @@ impl Studio {
         let twin = twin.filter(|twin| twin.points().len() == count);
         sculpting.is_mirrored &= twin.is_some();
         let on = [sculpting.plate.clone(), sculpting.twin.clone()];
+        let mirror = self.mirror.then_some(&self.armature);
+        let echoes = sculpting.echoes.iter_mut();
+        let echoes = echoes.flat_map(|copy| copy.follow(&self.clay, &scar, is_end, mirror));
+        let echoes: Vec<_> = echoes.collect();
         self.shape_clay(scar.mask(), &on[0], &on[1], |clay, _| {
             clay.sculpt(&scar, new.clone());
             if let Some(twin) = &twin {
                 clay.sculpt(twin, new.clone());
+            }
+            for (echo, new) in &echoes {
+                clay.sculpt(echo, new.clone());
             }
         });
     }
@@ -503,7 +536,12 @@ impl Studio {
         *stroke = vec![scar.clone()];
         let twin = scar.twin(&self.armature).filter(|_| self.mirror);
         sculpting.is_mirrored = twin.is_some();
-        let both: Vec<_> = [Some(scar), twin].into_iter().flatten().collect();
+        let mirror = self.mirror.then_some(&self.armature);
+        let echoes = sculpting.echoes.iter_mut();
+        let echoes = echoes.flat_map(|copy| copy.pull(&self.clay, &scar, mirror));
+        let echoes: Vec<_> = echoes.collect();
+        let all = [Some(scar), twin].into_iter().flatten().chain(echoes);
+        let both: Vec<_> = all.collect();
         self.shape_clay(None, &on[0], &on[1], |clay, _| clay.redo(&both));
     }
 

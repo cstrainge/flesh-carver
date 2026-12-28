@@ -20,6 +20,7 @@
 //! Voids will follow as step 8. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
 //! into a shader, and its tests check that both sides agree.
 
+mod alike;
 mod armature;
 mod beat;
 mod bony;
@@ -57,6 +58,7 @@ mod web;
 mod wound;
 mod wrinkle;
 
+pub use alike::{Alike, Echo};
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;
 pub use capsule::{Bow, Coords, TaperedCapsule};

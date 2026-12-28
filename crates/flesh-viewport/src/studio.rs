@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -34,6 +35,7 @@ mod joint_gizmo;
 mod joints;
 mod limbs;
 mod limits;
+mod links;
 mod masks;
 mod mirror;
 mod mouths;
@@ -219,6 +221,10 @@ pub struct Studio {
     /// then.
     changes: Vec<(usize, Change)>,
     undone: Vec<Edit>,
+    /// Strokes that one drag made on linked limbs, and that are undone together.
+    bundles: Vec<Range<usize>>,
+    /// The limbs that get what is sculpted on any of them, by their names.
+    linked: Vec<Arc<str>>,
     /// How everything was before the slider that is being made.
     mark: Option<Mark>,
     handles: Vec<Handle>,
@@ -367,6 +373,8 @@ impl Studio {
             clean: None,
             changes: Vec::new(),
             undone: Vec::new(),
+            bundles: Vec::new(),
+            linked: Vec::new(),
             mark: None,
             handles: Vec::new(),
             grab: None,
@@ -1767,6 +1775,11 @@ impl Studio {
         {
             self.pick_mask_of(&stroke);
             self.undone.push(Edit::Stroke(stroke));
+            while self.is_bundled(self.strokes.len())
+                && let Some(stroke) = self.strokes.pop()
+            {
+                self.undone.push(Edit::Stroke(stroke));
+            }
             self.repose();
         }
         self.find_stroke_again();
@@ -1778,6 +1791,12 @@ impl Studio {
             Some(Edit::Stroke(stroke)) => {
                 self.pick_mask_of(&stroke);
                 self.strokes.push(stroke);
+                while self.is_bundled(self.strokes.len())
+                    && let Some(Edit::Stroke(stroke)) =
+                        self.undone.pop_if(|edit| matches!(edit, Edit::Stroke(_)))
+                {
+                    self.strokes.push(stroke);
+                }
                 self.repose();
             }
             Some(Edit::Change(after)) => {
