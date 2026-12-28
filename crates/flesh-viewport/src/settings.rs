@@ -694,10 +694,10 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         list.push(Setting::Slide(slide.logarithmic().more("[ and ]")));
     }
     list.extend(creases(desk));
-    if let Some(color) = desk.solid_color {
+    if let Some(colors) = desk.solid_colors {
         list.push(Setting::Colors {
-            colors: vec![("Color", color)],
-            act: |colors| Action::SolidColor(colors[0]),
+            colors: ["Color", "Second"].into_iter().zip(colors).collect(),
+            act: |colors| Action::SolidColors([colors[0], colors[1]]),
         });
     }
     if desk.turning.is_some() {

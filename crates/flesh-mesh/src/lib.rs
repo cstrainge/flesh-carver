@@ -10,7 +10,11 @@
 //! 4. `cage`: every tube gets rows of quads, closer together where it bends, and tubes
 //!    meet in seams with as few odd corners as there can be. That is the lightest version.
 //!    Cutting all of its quads in four gives the next.
-//! 5. `iron`: what folded over in a narrow crease is pulled flat and laid down again.
+//! 5. `finer`: where the shape is too fine for them, such as in a face, quads are cut in nine,
+//!    with odd ones around that lead back to the large ones.
+//! 6. `iron`: what folded over in a narrow crease is pulled flat and laid down again.
+//!
+//! Most of that only has to be about right, so `quick` measures the surface once on a grid.
 //!
 //! `lids` cuts holes for the eyes and sews in rings of quads that end at the lids. `lips` does
 //! the same for mouths, and lays a palate and a floor inside.
@@ -39,6 +43,7 @@ mod bits;
 mod cage;
 mod dense;
 mod fbx;
+mod finer;
 mod flatten;
 mod flow;
 mod iron;
@@ -49,6 +54,7 @@ mod lips;
 mod model;
 mod obj;
 mod pack;
+mod quick;
 mod sheet;
 mod surface;
 mod twins;

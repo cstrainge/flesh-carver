@@ -1584,6 +1584,17 @@ impl Studio {
         self.repose();
     }
 
+    /// Turns a joint from rest, as far as its limits allow. The rotation is as in
+    /// [`Pose::bend`]. Returns how it is turned then, or `None` if there is no such joint.
+    pub fn turn_joint(&mut self, joint: &str, turn: Quat) -> Option<Quat> {
+        let joint = self.armature.find(joint)?;
+        self.pose.bend(joint, turn);
+        let turned = self.armature.settled(&self.pose).rotation(joint);
+        self.pose.bend(joint, turned);
+        self.repose();
+        Some(turned)
+    }
+
     /// Brings everything up to date with the body and its pose.
     pub(crate) fn repose(&mut self) {
         self.muscle_found.take();

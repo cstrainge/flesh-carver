@@ -250,7 +250,9 @@ The specification's example leaves these open:
     goes for all, and points past the end of the list are free.
     - `hinge(way, open, closed)` bends one way. `open` is 0 or less and `closed` 0 or more,
       counted from rest. `hinge(way, open, closed, give, twist)` also gives that far to
-      either side, and turns that far about itself.
+      either side, and turns that far about itself. The bend turns along with that, like a
+      wrist whose hand is turned over. A sixth number, 0, keeps it where it was, like an
+      elbow.
     - `cone(width)` swings that far from rest. `cone(width, way, lean)` leans the middle of
       the cone, and a fourth number limits the twist.
     - A `way` is an angle around the limb beyond the point, from its front.
@@ -296,6 +298,9 @@ blade is a mix of these, and each goes for the whole limb except `solid`.
 7. `ridges` is how deep the grooves around it are, from 0 to 1, and `rings` how many there are
    along it, up to 60. Without `ridges` there are none.
 8. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+9. `fade` is how much of `tip_color` there is at its end, from 0 to 1. `mottle` is how uneven
+   the color is, from 0 for flat to 1 for dark and light blotches. Without them it is one flat
+   color.
 
 ## Pieces
 

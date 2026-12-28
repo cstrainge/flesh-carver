@@ -1327,6 +1327,13 @@ fn form(properties: &Properties<'_>) -> Result<Form, &'static str> {
             Some(Value::Color(color)) => shown(*color),
             Some(_) => return Err("color"),
         },
+        tip_color: match properties.get("tip_color") {
+            None => plain.tip_color,
+            Some(Value::Color(color)) => shown(*color),
+            Some(_) => return Err("tip_color"),
+        },
+        fade: number("fade", plain.fade, part)?,
+        mottle: number("mottle", plain.mottle, part)?,
         bulge: number("bulge", plain.bulge, part)?,
         ridges: number("ridges", plain.ridges, part)?,
         rings: number("rings", plain.rings, Form::RINGS)?,
@@ -1369,9 +1376,10 @@ fn turns(value: Option<&Value>, count: usize) -> Option<Vec<Turning>> {
             let numbers: Vec<_> = numbers.collect::<Option<_>>()?;
             let turning = match (&**name, &numbers[..]) {
                 ("hinge", &[way, open, closed, ref room @ ..]) => {
-                    let [give, twist] = match *room {
-                        [] => [0.0; 2],
-                        [give, twist] => [give, twist],
+                    let ([give, twist], follows) = match *room {
+                        [] => ([0.0; 2], true),
+                        [give, twist] => ([give, twist], true),
+                        [give, twist, follows] => ([give, twist], follows > 0.5),
                         _ => return None,
                     };
                     Turning::Hinge {
@@ -1379,6 +1387,7 @@ fn turns(value: Option<&Value>, count: usize) -> Option<Vec<Turning>> {
                         range: [open, closed],
                         give,
                         twist,
+                        follows,
                     }
                 }
                 ("cone", &[width, ref lean @ ..]) => {

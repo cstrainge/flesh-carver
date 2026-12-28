@@ -111,7 +111,7 @@ pub struct Desk<'a> {
     /// How thick the selected joint is.
     pub thickness: Option<f32>,
     /// What that is colored with, if it is solid.
-    pub solid_color: Option<[f32; 3]>,
+    pub solid_colors: Option<[[f32; 3]; 2]>,
     /// How firm the flesh is at the selected joint.
     pub tone: Option<f32>,
     /// How deep the skin creases at the selected joint, or on the whole limb in hand.
@@ -210,6 +210,8 @@ pub struct Desk<'a> {
     pub rooms: Vec<(Room, [f32; 2])>,
     /// Whether the rest of its limb turns in another way.
     pub can_share_turning: bool,
+    /// Whether the bend of the joint turns along with its twist, if it has both.
+    pub bend_follows: Option<bool>,
     /// Whether the selected joints are one solid piece. `None` if there are not several.
     pub is_group_locked: Option<bool>,
     /// The edges of all parts that are selected together, or one point for a joint.
@@ -323,6 +325,8 @@ pub enum Action {
     LockWay(TurnGrip, bool),
     Room(Room, f32),
     ShareTurning,
+    /// Lets the bend of a joint turn along with its twist, or keeps it where it is.
+    BendFollows(bool),
     /// What the next drag with Pose does.
     Pull(Pull),
     /// Pins the selected joint where it is, or lets it go.
@@ -360,8 +364,8 @@ pub enum Action {
     MouthColor([f32; 3]),
     EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),
-    /// What a solid limb is colored with.
-    SolidColor([f32; 3]),
+    /// What a solid limb is colored with, and what that runs into toward its tip.
+    SolidColors([[f32; 3]; 2]),
     WholeLimb,
     Slider(String, f32),
     ResetSliders,

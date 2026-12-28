@@ -296,7 +296,7 @@ fn pick(tool: Tool) -> Command {
     let card = tool.card();
     let label = format!("Tool: {}", card.label);
     Command::new(label, card.hint, Action::Pick(tool))
-        .words(words)
+        .words(format!("{words} {}", tool.tab().label().to_lowercase()))
         .keys([plain(tool.key())])
 }
 
@@ -664,7 +664,10 @@ fn fit(command: &Command, word: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{App, tests::table};
+    use crate::{
+        Tab,
+        app::{App, tests::table},
+    };
 
     fn best(app: &App, text: &str) -> String {
         let list = all(&app.desk());
@@ -716,6 +719,21 @@ mod tests {
         app.act(Action::Pick(Tool::Sculpt));
         app.act(Action::PickStrokes(true));
         assert_eq!(best(&app, "clay"), "Sculpt: Clay");
+    }
+
+    #[test]
+    fn the_name_of_a_tab_finds_all_of_its_tools() {
+        let app = table();
+        let list = all(&app.desk());
+        for tab in Tab::ALL {
+            let found = find(&list, tab.label(), &[]);
+            assert!(tab.tools().next().is_some(), "{tab:?} is empty");
+            for tool in tab.tools() {
+                let action = Action::Pick(tool);
+                let has_it = found.iter().any(|it| it.run == [action.clone()]);
+                assert!(has_it, "{tool:?} in {tab:?}");
+            }
+        }
     }
 
     #[test]

@@ -136,6 +136,7 @@ pub fn clawed_arm() -> Armature {
         range: range.map(f32::to_radians),
         give: give.to_radians(),
         twist: twist.to_radians(),
+        follows: true,
     };
     let named = |joint: &str| arm.find(joint).expect("it was just grown");
     let mut turnings = vec![

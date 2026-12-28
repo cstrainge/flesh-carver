@@ -143,8 +143,9 @@ impl Sheet {
             along += long(i);
         }
         let mean = |values: &[DVec2], i: usize| {
-            let near = self.near[i].iter().map(|(n, _)| values[*n]);
-            near.sum::<DVec2>() / self.near[i].len() as f64
+            // Firmly held ones count more, or small quads would grow and large ones shrink.
+            let near = self.near[i].iter().map(|(n, firm)| values[*n] * *firm);
+            near.sum::<DVec2>() / self.firm[i]
         };
         for _ in 0..20_000 {
             let mut most: f64 = 0.0;

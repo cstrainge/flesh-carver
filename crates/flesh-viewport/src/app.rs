@@ -13,6 +13,7 @@ use crate::{
     MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
     commands,
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle},
+    export::{Settings, export},
     hand::{CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
     prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
@@ -896,6 +897,9 @@ impl App {
                 .into_iter()
                 .filter_map(|room| Some((room, self.studio.room(self.turned()?, room)?)))
                 .collect(),
+            bend_follows: self
+                .turned()
+                .and_then(|joint| self.studio.bend_follows(joint)),
             can_share_turning: self
                 .turned()
                 .is_some_and(|joint| self.studio.can_share_turning(joint)),
@@ -935,11 +939,11 @@ impl App {
             is_secondary: selected
                 .filter(|_| self.sets_thickness())
                 .and_then(|handle| self.studio.is_secondary(handle)),
-            solid_color: selected
+            solid_colors: selected
                 .filter(|_| self.sets_thickness())
                 .and_then(|handle| self.studio.solid(handle))
                 .filter(|(solid, _)| *solid > 0.0)
-                .map(|(_, form)| form.color.into()),
+                .map(|(_, form)| [form.color, form.tip_color].map(|color| color.to_array())),
             tone: selected
                 .filter(|_| !self.sets_thickness())
                 .map(|h| self.studio.tone(h)),
@@ -1175,6 +1179,14 @@ impl App {
                     self.tuning = Some(Tuning::Joint);
                 }
             }
+            Action::BendFollows(follows) => {
+                self.stop_playing();
+                if let Some(joint) = self.turned()
+                    && !self.studio.set_bend_follows(joint, follows)
+                {
+                    self.say(TURNING_STAYS);
+                }
+            }
             Action::ShareTurning => {
                 self.stop_playing();
                 if let Some(joint) = self.turned()
@@ -1279,13 +1291,23 @@ impl App {
                 self.tuning = Some(Tuning::Dial);
                 self.studio.set_eye_colors(colors);
             }
-            Action::SolidColor(color) => {
+            Action::SolidColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
                 if let Some(handle) = self.selected()
                     && let Some((solid, form)) = self.studio.solid(handle)
                 {
-                    let color = Vec3::from(color);
-                    let form = Form { color, ..form };
+                    let [color, tip_color] = colors.map(Vec3::from);
+                    // A second color that was just picked should show.
+                    let fade = match form.fade == 0.0 && tip_color != form.tip_color {
+                        true => 1.0,
+                        false => form.fade,
+                    };
+                    let form = Form {
+                        color,
+                        tip_color,
+                        fade,
+                        ..form
+                    };
                     self.studio.set_solid(handle, solid, form);
                 }
             }
@@ -1728,8 +1750,11 @@ impl App {
         let scars = self.studio.strokes().to_vec();
         let masks = self.studio.masks().to_vec();
         self.errands.push(Errand::Work(Box::new(move || {
-            let told =
-                crate::export::export(&name, &armature, &flesh, &scars, &masks, &path, in_layers);
+            let settings = Settings {
+                in_layers,
+                ..Settings::default()
+            };
+            let told = export(&name, &armature, &flesh, &scars, &masks, &path, &settings);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
             Picked::Exported(told)
         })));
@@ -3724,8 +3749,8 @@ impl App {
             self.searches = true;
             return self.redraw();
         }
-        if self.choices.is_some() {
-            if key == Key::Escape && self.has_begun {
+        if self.choices.is_some() && key == Key::Escape {
+            if self.has_begun {
                 self.act(Action::GoBack);
             }
             return self.redraw();
@@ -3914,6 +3939,18 @@ pub mod tests {
         drag(&mut app, Point::new(150.0, 150.0), Point::new(350.0, 150.0));
         assert_ne!(app.camera.yaw, yaw);
         assert!(!app.studio.is_unsaved());
+    }
+
+    #[test]
+    fn the_start_screen_only_takes_keys_for_files() {
+        let mut app = table();
+        app.act(Action::Choose);
+        let tool = app.tool;
+        app.key(Key::Character("s".into()));
+        assert_eq!(app.tool, tool);
+        assert!(app.choices.is_some());
+        command(&mut app, "n");
+        assert!(app.choices.is_none());
     }
 
     #[test]
