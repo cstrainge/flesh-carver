@@ -8,8 +8,9 @@ use std::{
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Miter, Part, Plate, PosedPlate, Shaped,
-    Side, Strap, Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
+    Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hook, Miter, Part, Plate,
+    PosedPlate, PosedTug, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Tug, Turning, Web,
+    WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -20,6 +21,7 @@ use crate::{
     solid::{Run, Stop as Joined},
     strap::{Bend, RootSeat, StrapBed, bow, bunching},
     tie::Place,
+    tug::{Footing, shared},
     web::Stop,
     wring::twist_about,
 };
@@ -210,9 +212,12 @@ pub struct Armature {
     webs: Vec<Web>,
     heads: Vec<Head>,
     eyes: Vec<Eye>,
+    pub(crate) expressions: Vec<Expression>,
+    pub(crate) tugs: Vec<Tug>,
     pub(crate) ties: Vec<Tie>,
     pub(crate) beats: Vec<Beat>,
     fuses: Vec<[Arc<str>; 2]>,
+    pub(crate) bonds: Vec<[Arc<str>; 2]>,
     fat: Fat,
     /// Parts and joints that are exported in a layer of their own, with its name.
     layers: Vec<[Arc<str>; 2]>,
@@ -238,6 +243,11 @@ pub struct Pose {
     /// How far the jaws of heads and the lids of eyes are open, by name. The rest are as
     /// they are at rest.
     openings: Vec<(Arc<str>, f32)>,
+    /// How much of each [`Expression`] there is on the left and on the right, from 0 to 1.
+    /// The rest are not there.
+    pub(crate) expressions: Vec<(Arc<str>, [f32; 2])>,
+    /// The one whose joints and openings are the ones of this pose, while it is being made.
+    pub(crate) shaping: Option<Arc<str>>,
     /// How far the root has moved, and all of the body with it.
     shift: Vec3,
     /// Joints that have been forced past their limits. They turn any way until they heal.
@@ -314,6 +324,7 @@ impl Pose {
         self.shift == Vec3::ZERO
             && self.glides.is_empty()
             && self.openings.is_empty()
+            && self.expressions.is_empty()
             && self
                 .joints
                 .iter()
@@ -376,6 +387,49 @@ impl Pose {
             .map(|(_, to)| *to)
     }
 
+    /// Makes a face, or whatever else an [`Expression`] is: not at all at 0, and fully at 1.
+    pub fn express(&mut self, name: &str, share: f32) -> &mut Self {
+        self.express_sides(name, [share; 2])
+    }
+
+    /// The same for the left and the right side on their own, so that it can wink.
+    pub fn express_sides(&mut self, name: &str, shares: [f32; 2]) -> &mut Self {
+        let shares = shares.map(|share| if share > 0.0 { share.min(1.0) } else { 0.0 });
+        let mut own = self.expressions.iter_mut();
+        // They add up in this order, so that it must not change.
+        match own.find(|(other, _)| **other == *name) {
+            Some((_, own)) => *own = shares,
+            None => self.expressions.push((name.into(), shares)),
+        }
+        self.expressions.retain(|(_, shares)| *shares != [0.0; 2]);
+        self
+    }
+
+    /// How much of an expression there is on the left and on the right, from 0 to 1.
+    pub fn expressed(&self, name: &str) -> [f32; 2] {
+        let mut all = self.expressions.iter();
+        all.find(|(other, _)| **other == *name)
+            .map_or([0.0; 2], |(_, shares)| *shares)
+    }
+
+    /// Takes the joints and openings of this pose for those of an expression, which is all
+    /// there then, or stops that. It lets the artist make one by posing.
+    pub fn shape(&mut self, name: Option<&str>) -> &mut Self {
+        self.shaping = name.map(Arc::from);
+        name.map(|name| self.express(name, 1.0));
+        self
+    }
+
+    /// The expression that this pose is for, if it is for making one.
+    pub fn shaped(&self) -> Option<&Arc<str>> {
+        self.shaping.as_ref()
+    }
+
+    /// Every expression that is there.
+    pub fn expressions(&self) -> &[(Arc<str>, [f32; 2])] {
+        &self.expressions
+    }
+
     /// All jaws and eyes that are not at rest.
     pub fn openings(&self) -> &[(Arc<str>, f32)] {
         &self.openings
@@ -421,6 +475,8 @@ impl Pose {
         let mut pose = Self {
             rhythm: self.rhythm.clone(),
             openings: self.openings.clone(),
+            expressions: self.expressions.clone(),
+            shaping: self.shaping.clone(),
             shift: self.shift,
             ..Self::default()
         };
@@ -432,6 +488,9 @@ impl Pose {
         pose.broken = carry(&self.broken);
         pose.pins = carry(&self.pins);
         pose.openings.retain(|(name, _)| to.opens(name));
+        pose.expressions
+            .retain(|(name, _)| to.expression(name).is_some());
+        pose.shaping = pose.shaping.filter(|name| to.expression(name).is_some());
         for (index, turn) in self.joints.iter().enumerate().take(from.limbs.len() + 1) {
             let name = rename(from.name(JointId(index)));
             if let Some(joint) = name.and_then(|name| to.find(&name)) {
@@ -475,9 +534,12 @@ impl Armature {
             webs: Vec::new(),
             heads: Vec::new(),
             eyes: Vec::new(),
+            expressions: Vec::new(),
+            tugs: Vec::new(),
             ties: Vec::new(),
             beats: Vec::new(),
             fuses: Vec::new(),
+            bonds: Vec::new(),
             fat: Fat::default(),
             layers: Vec::new(),
         }
@@ -625,6 +687,9 @@ impl Armature {
         let mut eyes = std::mem::take(&mut self.eyes);
         eyes.retain(|eye| self.find(&eye.home).is_some());
         self.eyes = eyes;
+        let mut tugs = std::mem::take(&mut self.tugs);
+        tugs.retain(|tug| self.find(&tug.home).is_some());
+        self.tugs = tugs;
         let mut straps = std::mem::take(&mut self.straps);
         straps.retain(|strap| strap.ends.iter().all(|end| self.find(&end.home).is_some()));
         self.straps = straps;
@@ -635,6 +700,7 @@ impl Armature {
         let mut fuses = std::mem::take(&mut self.fuses);
         fuses.retain(|pair| pair.iter().all(|limb| self.has_limb(limb)));
         self.fuses = fuses;
+        self.prune_bonds();
         self.prune_ties();
         true
     }
@@ -756,6 +822,11 @@ impl Armature {
         let limbs = limbs.filter(move |(_, limb)| limb.parent == joint && limb.sprout.is_none());
         // A belly lies on its bone, so it is no end.
         limbs.map(|(index, limb)| limb.muscle.map_or(index, |muscle| muscle.next))
+    }
+
+    /// How many joints there are besides the root.
+    pub(crate) fn count_limbs(&self) -> usize {
+        self.limbs.len()
     }
 
     /// Whether anything grows from a joint, limbs on its side included.
@@ -1408,6 +1479,9 @@ impl Armature {
 
     /// Where each joint ends up, and how everything beyond it is turned.
     pub(crate) fn frames(&self, pose: &Pose) -> Vec<(Vec3, Quat)> {
+        if !pose.expressions.is_empty() {
+            return self.frames(&self.expressed(pose));
+        }
         // A parent always comes before the joints grown from it.
         let mut frames = vec![(self.root.position + pose.shift, pose.at(0).0)];
         let wrings = self.wrings_under(pose);
@@ -1815,6 +1889,19 @@ impl Armature {
                 });
             }
         }
+        for tug in &self.tugs {
+            let problem = if names.insert(&tug.name) {
+                tug.problem()
+            } else {
+                Some("name is used twice")
+            };
+            if let Some(problem) = problem {
+                return Err(ArmatureError {
+                    joint: tug.name.to_string(),
+                    problem,
+                });
+            }
+        }
         for head in &self.heads {
             let problem = if names.insert(&head.name) {
                 head.problem()
@@ -2109,6 +2196,8 @@ impl Armature {
                 problem: "pose shift must be finite",
             });
         }
+        let faces = pose;
+        let pose = &self.expressed(pose);
         let frames = self.frames(pose);
         let wrings = self.wrings(pose);
         let rooms = self.rooms();
@@ -2306,6 +2395,31 @@ impl Armature {
         });
         let eyes = eyes.collect();
         field.set_eyes(eyes);
+        let tugs = self.tugs.iter().filter_map(|tug| {
+            let mut heads = field.heads().iter();
+            let on_head = heads.any(|head| head.home == tug.home);
+            let share = shared(faces.expressed(&tug.of), tug.side(on_head));
+            if share == 0.0 || self.expression(&tug.of).is_none() {
+                return None;
+            }
+            let mut heads = field.heads().iter().enumerate();
+            let head = heads.find(|(_, head)| head.home == tug.home);
+            let footing = match head {
+                Some((_, head)) => Footing::on_head(head),
+                None => {
+                    let [_, posed] = self.ends_of(&tug.home, tug.along, &field, &frames)?;
+                    let [from, to] = field.part(&tug.home)?.rest.radii();
+                    Footing {
+                        at: posed.at,
+                        turn: posed.turn,
+                        size: from + (to - from) * tug.along,
+                    }
+                }
+            };
+            Some(PosedTug::new(tug, footing, head, share))
+        });
+        let tugs = tugs.collect();
+        field.set_tugs(tugs);
         let seat = |plate| self.seat_plate(plate, &field, &keys, &owners, (&frames, &wrings));
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
         field.set_creases(self.creases(&fleshed));

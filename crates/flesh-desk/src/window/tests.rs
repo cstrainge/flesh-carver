@@ -1,0 +1,328 @@
+use gpui::{Entity, FileDropEvent, TestAppContext, TouchPhase, VisualTestContext, point};
+use gpui_component::input::InputState;
+
+use flesh_viewport::Tool;
+
+use super::*;
+
+/// The window without a screen: everything but the creature's picture is real.
+fn open(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    cx.update(set_look);
+    let creature = Creature::demo();
+    let camera = app::first_view(&creature.studio, false);
+    let app = app::start_in(None, creature, camera, true);
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(app, window, cx));
+    cx.simulate_resize(size(px(1280.0), px(800.0)));
+    (shell, cx)
+}
+
+fn stroke(key: &str, typed: Option<&str>, held: gpui::Modifiers) -> Keystroke {
+    Keystroke {
+        modifiers: held,
+        key: key.into(),
+        key_char: typed.map(str::to_owned),
+    }
+}
+
+#[test]
+fn keys_say_what_they_type() {
+    let none = gpui::Modifiers::default();
+    let shift = gpui::Modifiers {
+        shift: true,
+        ..none
+    };
+    let command = gpui::Modifiers {
+        platform: true,
+        ..none
+    };
+    let both = gpui::Modifiers {
+        platform: true,
+        ..shift
+    };
+    let character = |text: &str| Some(Key::Character(text.into()));
+    assert_eq!(key(&stroke("b", Some("b"), none)), character("b"));
+    assert_eq!(key(&stroke("/", Some("?"), shift)), character("?"));
+    assert_eq!(key(&stroke("z", None, command)), character("z"));
+    assert_eq!(key(&stroke("z", None, both)), character("Z"));
+    assert_eq!(key(&stroke("space", Some(" "), none)), Some(Key::Space));
+    assert_eq!(key(&stroke("f5", None, none)), None);
+}
+
+/// The same with the sample arm on the table.
+fn open_arm(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    let (shell, cx) = open(cx);
+    act(&shell, Action::Demo, cx);
+    (shell, cx)
+}
+
+fn act(shell: &Entity<Shell>, action: Action, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| shell.act(action, window, cx));
+    cx.run_until_parked();
+}
+
+fn tool(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Tool {
+    shell.read_with(cx, |shell, _| shell.app.desk().tool)
+}
+
+fn search_keys() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    }
+}
+
+fn drag(from: gpui::Point<Pixels>, to: gpui::Point<Pixels>, cx: &mut VisualTestContext) {
+    let held = gpui::Modifiers::default();
+    cx.simulate_mouse_move(from, None, held);
+    cx.simulate_mouse_down(from, MouseButton::Left, held);
+    for step in 1..=10 {
+        let at = from + (to - from) * (step as f32 / 10.0);
+        cx.simulate_mouse_move(at, MouseButton::Left, held);
+    }
+    cx.simulate_mouse_up(to, MouseButton::Left, held);
+}
+
+fn drop_file(path: &std::path::Path, cx: &mut VisualTestContext) {
+    let position = point(px(640.0), px(400.0));
+    let paths = ExternalPaths([path.to_owned()].into_iter().collect());
+    cx.simulate_event(FileDropEvent::Entered { position, paths });
+    cx.simulate_event(FileDropEvent::Submit { position });
+}
+
+/// Where two joints of the arm are in the window.
+fn bone(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> [gpui::Point<Pixels>; 2] {
+    shell.update_in(cx, |shell, window, _| {
+        let room = window.viewport_size();
+        let camera = shell.app.frame().0.camera;
+        let handles = shell.app.studio().handles();
+        [0, 1].map(|i| {
+            let [x, y] = camera.locate(handles[i].position);
+            point(0.5 * room.width + x * room.height, (0.5 - y) * room.height)
+        })
+    })
+}
+
+/// Something to lose.
+fn sculpt(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    act(shell, Action::Pick(Tool::Sculpt), cx);
+    let [from, to] = bone(shell, cx);
+    drag(from + (to - from) * 0.3, from + (to - from) * 0.7, cx);
+    assert!(shell.read_with(cx, |shell, _| shell.app.desk().can_undo));
+}
+
+#[gpui::test]
+fn a_command_is_found_and_run(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    cx.simulate_keystrokes("2");
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+    cx.simulate_keystrokes(search_keys());
+    assert!(shell.read_with(cx, |shell, _| shell.search.is_some()));
+    // These would each pick a tool if the field did not have the keyboard.
+    cx.simulate_input("sculpt");
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+    let text = shell.read_with(cx, |shell, cx| {
+        let field: &Entity<InputState> = &shell.search.as_ref().unwrap().field;
+        field.read(cx).value()
+    });
+    assert_eq!(text, "sculpt");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(tool(&shell, cx), Tool::Sculpt);
+    assert!(shell.read_with(cx, |shell, _| shell.search.is_none()));
+    // The keys work again.
+    cx.simulate_keystrokes("2");
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+}
+
+#[gpui::test]
+fn the_arrows_go_around_and_escape_closes(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    cx.simulate_keystrokes(search_keys());
+    let marked = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.search.as_ref().map(|it| it.marked))
+    };
+    let count = shell.update(cx, |shell, cx| shell.found(cx).len());
+    assert!(count > 20);
+    cx.simulate_keystrokes("down down up");
+    assert_eq!(marked(cx), Some(1));
+    cx.simulate_keystrokes("up up");
+    assert_eq!(marked(cx), Some(count - 1));
+    cx.simulate_keystrokes("down");
+    assert_eq!(marked(cx), Some(0));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(marked(cx), None);
+}
+
+#[gpui::test]
+fn a_click_beside_the_search_closes_it_and_leaves_the_creature_alone(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    let yaw =
+        |cx: &mut VisualTestContext| shell.update(cx, |shell, _| shell.app.frame().0.camera.yaw);
+    let before = yaw(cx);
+    cx.simulate_keystrokes(search_keys());
+    drag(point(px(60.0), px(600.0)), point(px(200.0), px(600.0)), cx);
+    assert_eq!(yaw(cx), before);
+    cx.simulate_click(point(px(60.0), px(600.0)), Default::default());
+    assert!(shell.read_with(cx, |shell, _| shell.search.is_none()));
+}
+
+#[gpui::test]
+fn the_mouse_turns_and_zooms_the_view(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    let camera =
+        |cx: &mut VisualTestContext| shell.update(cx, |shell, _| shell.app.frame().0.camera);
+    let start = camera(cx);
+    drag(
+        point(px(1100.0), px(200.0)),
+        point(px(900.0), px(200.0)),
+        cx,
+    );
+    let turned = camera(cx);
+    assert_ne!(turned.yaw, start.yaw);
+    let middle = point(px(640.0), px(400.0));
+    cx.simulate_event(ScrollEvent {
+        position: middle,
+        delta: ScrollDelta::Lines(point(0.0, 1.0)),
+        ..Default::default()
+    });
+    let closer = camera(cx);
+    assert!(closer.distance < turned.distance);
+    cx.simulate_event(PinchEvent {
+        position: middle,
+        delta: -0.3,
+        modifiers: Default::default(),
+        phase: TouchPhase::Moved,
+    });
+    assert!(camera(cx).distance > closer.distance);
+}
+
+#[gpui::test]
+fn a_dropped_file_opens_but_not_over_unsaved_work(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let [first, second] = ["first", "second"].map(|name| folder.path().join(name));
+    let [first, second] = [first, second].map(|path| path.with_extension("flesh"));
+    let (shell, cx) = open_arm(cx);
+    let name = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.app.desk().name.to_owned())
+    };
+    for path in [&second, &first] {
+        shell.update_in(cx, |shell, window, cx| {
+            shell.pick_up(Picked::SaveAs(path.clone()), window, cx);
+        });
+    }
+    assert_eq!(name(cx), "first");
+    drop_file(&second, cx);
+    assert_eq!(name(cx), "second");
+
+    sculpt(&shell, cx);
+    drop_file(&first, cx);
+    assert_eq!(name(cx), "second");
+    assert!(shell.read_with(cx, |shell, _| shell.app.desk().asks_to_save));
+    act(&shell, Action::Discard, cx);
+    assert_eq!(name(cx), "first");
+}
+
+#[gpui::test]
+fn a_file_dropped_on_the_search_opens_too(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("other.flesh");
+    let (shell, cx) = open_arm(cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.pick_up(Picked::SaveAs(path.clone()), window, cx);
+    });
+    act(&shell, Action::Demo, cx);
+    cx.simulate_keystrokes(search_keys());
+    drop_file(&path, cx);
+    let name = shell.read_with(cx, |shell, _| shell.app.desk().name.to_owned());
+    assert_eq!(name, "other");
+    assert!(shell.read_with(cx, |shell, _| shell.search.is_none()));
+}
+
+#[gpui::test]
+fn the_window_does_not_close_over_unsaved_work(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    sculpt(&shell, cx);
+    assert!(!cx.simulate_close());
+    assert!(shell.read_with(cx, |shell, _| shell.app.desk().asks_to_save));
+    cx.simulate_keystrokes("escape");
+    assert!(!shell.read_with(cx, |shell, _| shell.app.desk().asks_to_save));
+    assert!(!shell.read_with(cx, |shell, _| shell.app.is_done()));
+}
+
+#[gpui::test]
+fn an_untouched_creature_closes_at_once(cx: &mut TestAppContext) {
+    let (_shell, cx) = open_arm(cx);
+    assert!(cx.simulate_close());
+}
+
+#[gpui::test]
+fn a_held_file_shows_where_it_can_go(cx: &mut TestAppContext) {
+    let (_shell, cx) = open_arm(cx);
+    let shows = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let border = gpui::Hsla::from(tint(OUT));
+        cx.update(|window, _| {
+            let quads = window.painted_quads();
+            quads.iter().any(|quad| quad.border_color == border)
+        })
+    };
+    assert!(!shows(cx));
+    let position = point(px(640.0), px(400.0));
+    let paths = ExternalPaths([PathBuf::from("some.flesh")].into_iter().collect());
+    cx.simulate_event(FileDropEvent::Entered { position, paths });
+    assert!(shows(cx));
+    cx.simulate_event(FileDropEvent::Exited);
+    assert!(!shows(cx));
+}
+
+#[gpui::test]
+fn a_file_can_be_dropped_on_the_first_card(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kept.flesh");
+    let (shell, cx) = open(cx);
+    Creature::demo().studio.save_as(&path).unwrap();
+    assert!(shell.read_with(cx, |shell, _| shell.app.desk().choices.is_some()));
+    drop_file(&path, cx);
+    shell.read_with(cx, |shell, _| {
+        assert!(shell.app.desk().choices.is_none());
+        assert_eq!(shell.app.desk().name, "kept");
+    });
+}
+
+#[gpui::test]
+fn files_can_be_dropped_right_after_a_key(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kept.FLESH");
+    let picture = folder.path().join("picture.png");
+    let (shell, cx) = open_arm(cx);
+    Creature::demo().studio.save_as(&path).unwrap();
+    cx.simulate_keystrokes("2");
+    let position = point(px(640.0), px(400.0));
+    // The creature is found among them.
+    let paths = ExternalPaths([picture.clone(), path].into_iter().collect());
+    cx.simulate_event(FileDropEvent::Entered { position, paths });
+    cx.simulate_event(FileDropEvent::Submit { position });
+    let name = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.app.desk().name.to_owned())
+    };
+    assert_eq!(name(cx), "kept");
+    // Anything else changes nothing, and says why.
+    drop_file(&picture, cx);
+    assert_eq!(name(cx), "kept");
+    assert!(shell.read_with(cx, |shell, _| shell.app.desk().message.is_some()));
+}
+
+#[gpui::test]
+fn a_file_that_left_the_window_is_forgotten(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kept.flesh");
+    let (shell, cx) = open_arm(cx);
+    Creature::demo().studio.save_as(&path).unwrap();
+    let position = point(px(640.0), px(400.0));
+    let paths = ExternalPaths([path].into_iter().collect());
+    cx.simulate_event(FileDropEvent::Entered { position, paths });
+    cx.simulate_event(FileDropEvent::Exited);
+    cx.simulate_click(position, Default::default());
+    let name = shell.read_with(cx, |shell, _| shell.app.desk().name.to_owned());
+    assert_eq!(name, "arm");
+}
