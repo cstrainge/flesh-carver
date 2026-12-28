@@ -26,6 +26,7 @@ mod limbs;
 mod limits;
 mod mirror;
 mod mouths;
+mod muscle_groups;
 mod plates;
 mod rows;
 mod sculpt;
@@ -47,6 +48,7 @@ pub use limits::{Kind, Room, TurnDial, TurnGrip};
 use mirror::{held_in_middle, stretch_twin};
 pub use mouths::Feature;
 use mouths::JawGrab;
+pub use muscle_groups::MuscleKind;
 use plates::PlateGrab;
 use rows::Row;
 pub use sculpt::Brushes;
@@ -252,6 +254,11 @@ pub struct Studio {
     picked_beat: Option<Arc<str>>,
     /// The strung muscle that was in hand last.
     picked_strap: Option<Arc<str>>,
+    /// Strung muscles that are selected together. They only count while
+    /// `picked_strap` is one of them.
+    picked_muscles: Vec<Arc<str>>,
+    muscles_grab: Option<muscle_groups::MusclesGrab>,
+    muscle_kind: MuscleKind,
 }
 
 impl Studio {
@@ -330,6 +337,9 @@ impl Studio {
             picked: None,
             picked_beat: None,
             picked_strap: None,
+            picked_muscles: Vec::new(),
+            muscles_grab: None,
+            muscle_kind: MuscleKind::default(),
             flesh,
         };
         studio.handles = studio.find_handles(&Pose::default());

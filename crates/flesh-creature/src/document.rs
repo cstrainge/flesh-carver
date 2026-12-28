@@ -1458,8 +1458,14 @@ impl Document {
         let drag = self.start(&strap.name);
         let lines = self.strap(&strap.name).and_then(|old| {
             let old = self.strap_lines(&drag, &old)?;
-            let new = self.strap_lines(&drag, strap)?.into_iter();
-            Some(new.filter(|line| !old.contains(line)).collect())
+            let mut new = self.strap_lines(&drag, strap)?;
+            for property in ["blocks", "layer"] {
+                let is_in = |lines: &[(&str, _)]| lines.iter().any(|(name, _)| *name == property);
+                if is_in(&old) && !is_in(&new) {
+                    new.push((property, "1".to_owned()));
+                }
+            }
+            Some(new.into_iter().filter(|line| !old.contains(line)).collect())
         });
         self.drag = Some(drag);
         self.set_lines("muscle", &strap.name, lines)
@@ -1478,7 +1484,7 @@ impl Document {
             format!("({at}, {radius})")
         };
         let bulges: Vec<_> = strap.bulges.iter().map(bulge).collect();
-        Some(vec![
+        let mut lines = vec![
             ("from", from),
             ("from_offset", from_offset),
             ("to", to),
@@ -1487,7 +1493,17 @@ impl Document {
             ("shape", format!("[{}]", bulges.join(", "))),
             ("flat", to_nearest(strap.flat, 1e2)),
             ("tone", to_nearest(strap.tone, 1e2)),
-        ])
+        ];
+        // Most have none of these.
+        for (property, count) in [("blocks", strap.blocks), ("layer", strap.layer)] {
+            if count > 1 {
+                lines.push((property, count.to_string()));
+            }
+        }
+        if let Some(group) = &strap.group {
+            lines.push(("group", group.to_string()));
+        }
+        Some(lines)
     }
 
     /// Takes a muscle that is strung between bones off the creature. Finish with

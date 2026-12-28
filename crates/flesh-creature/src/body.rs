@@ -503,6 +503,13 @@ fn strap(
         bulges,
         flat: number("flat", 0.0)?.clamp(0.0, 1.0),
         tone: number("tone", 0.5)?.clamp(0.0, 1.0),
+        blocks: (number("blocks", 1.0)?.round() as usize).clamp(1, Strap::BLOCKS),
+        layer: (number("layer", 1.0)?.round() as usize).clamp(1, Strap::LAYERS),
+        group: match properties.get("group") {
+            Some(Value::Path(name)) => Some(name.as_str().into()),
+            None => None,
+            _ => return Err(fail("needs a name for `group`")),
+        },
     })
 }
 

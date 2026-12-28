@@ -1937,7 +1937,9 @@ impl Armature {
                 parts.push((limb.depth + 1, index, part));
             }
         }
-        for strap in &self.straps {
+        let mut straps: Vec<_> = self.straps.iter().collect();
+        straps.sort_by_key(|strap| strap.layer);
+        for strap in straps {
             let laid = self.lay_strap(strap, &parts, [&at_rest, &frames]);
             parts.extend(laid.into_iter().flatten());
         }
@@ -2217,7 +2219,21 @@ impl Armature {
                 }
             })
         });
+        // The straps under it that it could touch.
+        let [from, to] = ends[0].map(|end| end.seat.at);
+        let reach = 0.5 * from.distance(to) + 2.0 * strap.ends[0].offset.length();
+        let is_lower = |part: &Part| {
+            let name = part.name.split_once("/strap/").map(|(name, _)| name);
+            let other = self.straps.iter().find(|other| Some(&*other.name) == name);
+            other.is_some_and(|other| other.layer < strap.layer)
+        };
+        let lower = parts.iter().filter(|(.., part)| {
+            let (center, radius) = part.rest.bounding_sphere();
+            center.distance(from.midpoint(to)) < reach + radius && is_lower(part)
+        });
+        let lower: Vec<_> = lower.map(|(.., part)| &part.rest).collect();
         let pieces = strap.shapes(&StrapBed {
+            under: &lower,
             ends,
             flesh: if all.is_empty() { &bare[0] } else { &all },
             bends: &bends,
@@ -2228,7 +2244,7 @@ impl Armature {
             let limb = self.limbs.get(bone.checked_sub(1)?)?;
             Some(limb.depth + 2)
         };
-        let depth = bones.iter().filter_map(under).max().unwrap_or(0);
+        let depth = bones.iter().filter_map(under).max().unwrap_or(0) + strap.layer - 1;
         let softness = strap.thickness * STRAP_SOFTNESS;
         let pieces = pieces.into_iter().enumerate().map(|(i, [rest, posed])| {
             let middle = rest.start().midpoint(rest.end());
