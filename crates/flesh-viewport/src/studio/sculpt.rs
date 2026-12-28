@@ -404,6 +404,7 @@ impl Studio {
             *scar = ground.measured(scar);
         }
         let in_background = self.in_background;
+        let mut is_in_one = false;
         self.shape_clay(mask, &sculpting.plate, &sculpting.twin, |clay, _| {
             // It may not have come out on the other side.
             if !clay.is_under(&stroke) {
@@ -414,6 +415,13 @@ impl Studio {
             let strokes = [&stroke].into_iter().chain(&echoes);
             let strokes: Vec<_> = strokes.map(Vec::as_slice).collect();
             if !(is_as_shown && are_as_shown && clay.finish_all(&strokes)) {
+                if in_background && !echoes.is_empty() {
+                    // They share some clay. It can stay as it is until each has been done on its
+                    // own on another thread.
+                    clay.finish(&strokes.concat());
+                    is_in_one = true;
+                    return;
+                }
                 if !is_as_shown || !echoes.is_empty() {
                     clay.redo(&stroke);
                 }
@@ -431,6 +439,9 @@ impl Studio {
         let from = self.strokes.len();
         self.strokes.push(stroke);
         self.strokes.extend(echoes);
+        if is_in_one {
+            self.in_one.push(from..self.strokes.len());
+        }
         self.bundle(from);
         self.undone.clear();
         // Scars lie on top of it.
@@ -640,7 +651,7 @@ impl Studio {
     /// the strokes.
     pub(super) fn wear_clay(&mut self) {
         self.surveys.is_clay_ready = false;
-        if self.sculpting.is_none() {
+        if self.sculpting.is_none() && !self.wear_in_one() {
             let is_creased = self.clay.is_creased_like(&self.flesh);
             if !self.clay.holds(&self.strokes) || !is_creased {
                 let rest = self.armature.compile().expect("the armature is valid");
@@ -653,6 +664,8 @@ impl Studio {
                     });
                 }
             }
+        }
+        if self.sculpting.is_none() {
             self.is_clay_due = true;
             self.follow_plates();
             self.follow_mask();
@@ -662,6 +675,34 @@ impl Studio {
         let clay = faded.unwrap_or_else(|| self.clay.clone());
         self.flesh.set_clay(Some(clay));
         self.flesh.set_shells(&self.shells);
+    }
+
+    /// Goes on with strokes that are still one in the clay, until they come apart in the
+    /// background. Returns false if there are none, or if that would hold things up.
+    fn wear_in_one(&mut self) -> bool {
+        let count = self.strokes.len();
+        self.in_one.retain(|range| range.end <= count);
+        if self.in_one.is_empty() || !self.clay.is_creased_like(&self.flesh) {
+            return false;
+        }
+        let is_in = |i: usize| self.in_one.iter().any(|one| one.start < i && i < one.end);
+        let mut strokes: Vec<Vec<Scar>> = Vec::new();
+        for (i, stroke) in self.strokes.iter().enumerate() {
+            match strokes.last_mut().filter(|_| is_in(i)) {
+                Some(last) => last.extend_from_slice(stroke),
+                None => strokes.push(stroke.clone()),
+            }
+        }
+        if self.clay.holds(&strokes) {
+            return true;
+        }
+        let rest = self.armature.compile().expect("the armature is valid");
+        let behind = self.clay.is_behind(&rest, &strokes);
+        let is_quick = behind.is_some_and(|behind| behind <= AT_ONCE);
+        if is_quick {
+            self.shape_clay(None, &None, &None, |clay, _| clay.follow(&rest, &strokes));
+        }
+        is_quick
     }
 
     /// Whether sculpting is still being brought up to date.
@@ -774,6 +815,7 @@ impl Studio {
         self.fade = None;
         self.dose_strokes();
         self.remake = None;
+        self.in_one.clear();
         let rest = self.armature.compile().expect("the armature is valid");
         if self.clay.is_bare() && self.clay.is_wanted(&rest, &self.strokes) {
             let shelf = self.shelf();
@@ -832,6 +874,7 @@ impl Studio {
 
     fn put_on(&mut self, mut clay: Clay) -> bool {
         clay.succeed(&self.clay);
+        self.in_one.clear();
         self.clay = Arc::new(clay);
         self.repose();
         true

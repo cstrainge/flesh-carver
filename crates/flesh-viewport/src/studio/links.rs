@@ -418,7 +418,12 @@ mod tests {
 
     #[test]
     fn what_shows_while_linked_limbs_are_sculpted_is_what_stays() {
+        [false, true].map(keeps_what_shows);
+    }
+
+    fn keeps_what_shows(in_background: bool) {
         let mut studio = beast("live");
+        studio.in_background = in_background;
         studio.set_mirror(true);
         for i in 2..=5 {
             let first = studio.armature.find(&format!("ray{i}_left.0")).unwrap();
@@ -428,6 +433,14 @@ mod tests {
             stroke_on(&mut studio, "ray3_left", 2, brush);
         }
         let rest = studio.armature.compile().unwrap();
+        // Something shows at once.
+        assert!(!studio.clay.is_bare());
+        let settle = |studio: &mut Studio| {
+            while studio.tend_clay() || studio.is_remaking() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        settle(&mut studio);
         assert_eq!(studio.clay.is_behind(&rest, &studio.strokes), Some(0));
         // Once more from the file, and with one of them gone.
         let compare = |studio: &Studio| {
@@ -462,6 +475,7 @@ mod tests {
         studio.strokes.remove(last);
         studio.bundles.clear();
         studio.repose();
+        settle(&mut studio);
         compare(&studio);
     }
 

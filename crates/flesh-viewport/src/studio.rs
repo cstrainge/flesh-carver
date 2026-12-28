@@ -257,6 +257,8 @@ pub struct Studio {
     shelves: Option<PathBuf>,
     /// New clay that is being made while the old one is still in use.
     remake: Option<Remake>,
+    /// Which strokes were made at once and are still one in the clay.
+    in_one: Vec<Range<usize>>,
     /// Clay for a slider that moves.
     fade: Option<fades::Fade>,
     surveys: Surveys,
@@ -420,6 +422,7 @@ impl Studio {
             brush: Self::BRUSH,
             clay: Arc::new(Clay::new(flesh.clone())),
             remake: None,
+            in_one: Vec::new(),
             fade: None,
             surveys: Surveys::default(),
             shelving: None,

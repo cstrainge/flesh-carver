@@ -121,7 +121,9 @@ impl Clay {
     pub(super) fn moved_by(&self, shift: &Shift) -> usize {
         let strokes = self.strokes.iter();
         let marks = strokes.filter_map(|(deed, patch)| Some((deed, &patch.as_ref()?.marks)));
-        marks.filter(|(deed, marks)| shift.moves(deed, marks)).count()
+        marks
+            .filter(|(deed, marks)| shift.moves(deed, marks))
+            .count()
     }
 
     /// Goes on the other body. What has to be done again there must be out of it already.
@@ -184,9 +186,9 @@ mod tests {
     /// A stroke up a finger, or across the palm below it.
     fn stroke(clay: &Clay, brush: Brush, finger: usize, is_on_palm: bool) -> Vec<Scar> {
         let mut scar = Scar::sculpting(brush, 0.02, 0.5);
-        for i in 0..20 {
+        for i in 0..10 {
             let x = -0.27 + 0.18 * finger as f32;
-            let along = i as f32 * 0.005;
+            let along = i as f32 * 0.01;
             let (from, way) = match is_on_palm {
                 true => (Vec3::new(x + along - 0.05, -0.04, 0.3), -Vec3::Z),
                 false => (Vec3::new(x, 0.14 + along, 0.3), -Vec3::Z),
