@@ -657,7 +657,12 @@ fn small_pieces_only_list_the_joints_that_move_them() {
         for i in 0..spines {
             let root = Vec3::new(0.02 * i as f32, 0.48, 0.0);
             let name = format!("spine{i}");
-            let last = body.sprout(Armature::ROOT, None, &name, Joint::new(root, 0.004, 0.0));
+            let last = body.sprout(
+                Armature::ROOT,
+                None,
+                name.clone(),
+                Joint::new(root, 0.004, 0.0),
+            );
             body.set_solid(last, 1.0, Form::default());
             let solid = Bone {
                 solid: 1.0,
