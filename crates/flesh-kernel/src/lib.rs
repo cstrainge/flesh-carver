@@ -56,6 +56,7 @@ mod tie;
 mod turning;
 mod web;
 mod wound;
+mod wring;
 mod wrinkle;
 
 pub use alike::{Alike, Echo};

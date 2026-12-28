@@ -788,6 +788,32 @@ impl Document {
         changed
     }
 
+    /// Changes how much of the twist at a point wrings the limb before it. See
+    /// [`Joint::wring`](flesh_kernel::Joint::wring). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_wring(&mut self, joint: &str, wring: f32) -> bool {
+        let drag = self.start(&format!("wring {joint}"));
+        self.set_tree(drag.before.clone());
+        let tree = drag.points.iter().find(|h| h.joint == joint);
+        let tree = tree.and_then(|target| {
+            let limb = drag.points.iter().filter(|h| h.spline == target.spline);
+            let mut shares: Vec<f32> = limb.map(|h| h.wring).collect();
+            *shares.get_mut(target.index)? = wring;
+            self.with_list(&drag, target, "wring", &shares)
+        });
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| (now.wring - wring).abs() < 1e-3)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
     /// Makes the flesh that folds at a point softer or firmer. See
     /// [`Joint::tone`](flesh_kernel::Joint::tone). Call this for every move of the
     /// slider, as with [`drag`](Self::drag).
@@ -1071,7 +1097,7 @@ impl Document {
             edits.push(append(line, count, "free")?);
         }
         for shape in [
-            "aspect", "pinch", "flatten", "tone", "crease", "fat", "loose", "solid",
+            "aspect", "pinch", "flatten", "tone", "crease", "wring", "fat", "loose", "solid",
         ] {
             if let Some(line) = last_line(block, shape)
                 && let Some(Expr::List(items)) = line.value()?.expr()
@@ -1246,8 +1272,8 @@ impl Document {
             for line in block.properties() {
                 let target = line.target().map(|t| t.text());
                 let per_point = [
-                    "points", "radius", "aspect", "pinch", "flatten", "tone", "crease", "fat",
-                    "loose", "solid", "turns",
+                    "points", "radius", "aspect", "pinch", "flatten", "tone", "crease", "wring",
+                    "fat", "loose", "solid", "turns",
                 ];
                 if target.as_deref().is_some_and(|t| per_point.contains(&t))
                     && let Some(Expr::List(items)) = line.value()?.expr()

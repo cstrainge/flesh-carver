@@ -263,9 +263,8 @@ impl Tool {
             },
             Self::Muscle => Card {
                 label: "Muscle",
-                hint: "Pick how muscles lie, then drag over the body. Drag a selected one's \
-                       flesh out to beef it up. The arrows, ring and square move, turn and \
-                       size them.",
+                hint: "Drag over the body to lay a muscle. Drag a dot to move an end or the bulge. \
+                       Drag a selected one's flesh out to beef it up.",
                 icon: Icon {
                     lines: &[
                         &[[2.0, 17.0], [22.0, 17.0]],

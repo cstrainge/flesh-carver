@@ -340,3 +340,20 @@ fn sliders_survive_new_joints_and_go_to_the_other_side() {
     arm.release();
     assert!(!arm.text().contains("hand_right"), "{}", arm.text());
 }
+
+#[test]
+fn all_variants_come_from_the_same_original() {
+    let mut arm = arm("original");
+    let place = |document: &Document| {
+        let armature = document.original().unwrap();
+        let joints = armature.joints(&Default::default()).into_iter();
+        let joints = joints.map(|(id, p)| (p, armature.joint_at_rest(id).radius));
+        joints.collect::<Vec<_>>()
+    };
+    let before = place(&arm);
+    for value in [1.0, -1.0] {
+        arm.set_slider("bulky", value);
+        arm.set_slider("long", value);
+        assert_same(&place(&arm), &before, 1e-6);
+    }
+}

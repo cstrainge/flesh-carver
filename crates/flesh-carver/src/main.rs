@@ -210,6 +210,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
             export::export(
                 &name,
                 creature.studio.armature(),
+                creature.studio.original().as_ref(),
                 &creature.studio.resting_flesh(),
                 creature.studio.strokes(),
                 creature.studio.masks(),
