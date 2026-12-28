@@ -48,6 +48,7 @@ mod select;
 mod solids;
 mod straps;
 mod strings;
+mod surveys;
 mod webs;
 mod whole_limb;
 
@@ -80,6 +81,7 @@ use straps::StrapGrab;
 pub use straps::{Knot, Strung};
 use strings::StringGrab;
 pub use strings::{HungBeat, HungString, Tied};
+use surveys::Surveys;
 use webs::WebGrab;
 use whole_limb::{LimbRoot, Measure};
 
@@ -225,6 +227,7 @@ pub struct Studio {
     shelves: Option<PathBuf>,
     /// New clay that is being made while the old one is still in use.
     remake: Option<Remake>,
+    surveys: Surveys,
     /// Whether that may take its time. If not, everything waits for the clay.
     in_background: bool,
     /// Whether the clay may not go with the creature anymore.
@@ -362,6 +365,7 @@ impl Studio {
             wardrobe: Wardrobe::default(),
             dressing: Dressing::default(),
             remake: None,
+            surveys: Surveys::default(),
             shelving: None,
             // Tests leave the real one alone.
             shelves: larder::folder().filter(|_| !cfg!(test)),

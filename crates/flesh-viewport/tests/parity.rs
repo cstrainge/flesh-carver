@@ -854,3 +854,23 @@ fn shader_and_kernel_agree() {
         }
     }
 }
+
+#[test]
+fn everything_that_draws_counts_first() {
+    let shaders = [
+        include_str!("../src/shaders/viewport.wgsl"),
+        include_str!("../src/shaders/mapping.wgsl"),
+        PROBE_SHADER,
+        PAINT_SHADER,
+    ];
+    for shader in shaders {
+        let starts = shader.split("@fragment").skip(1);
+        for start in starts.chain(shader.split("@compute").skip(1)) {
+            let (_, body) = start.split_once("{\n").unwrap();
+            assert!(
+                body.trim_start().starts_with("count_all();"),
+                "`count_all` has to come first, or there is nothing to see:{start:.200}"
+            );
+        }
+    }
+}

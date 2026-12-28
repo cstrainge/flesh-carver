@@ -452,7 +452,8 @@ fn pixels_away(point: vec3f, ray: vec3f) -> f32 {
     return length(point - ray * depth) / (depth * view.pixel * scale);
 }
 
-fn shade(uv: vec2f) -> vec3f {
+// The color, and how far straight ahead the body is, or 0 where there is none.
+fn shade(uv: vec2f) -> vec4f {
     let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
     var color = background(uv);
     let t = march(view.eye, ray);
@@ -472,7 +473,7 @@ fn shade(uv: vec2f) -> vec3f {
         let cover = bone_cover(ray);
         color = mix(mix(color, HELPER, cover.y), BONE, cover.x);
     }
-    return min(color, vec3f(1.0));
+    return vec4f(min(color, vec3f(1.0)), max(t, 0.0) * dot(ray, view.forward));
 }
 
 @fragment
@@ -483,7 +484,31 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     for (var i = 0u; i < samples * samples; i++) {
         let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
         let uv = (position.xy + offset) / view.size * 2.0 - 1.0;
-        color += shade(vec2f(uv.x, -uv.y));
+        color += shade(vec2f(uv.x, -uv.y)).xyz;
     }
     return vec4f(color / f32(samples * samples), 1.0);
+}
+
+struct Deep {
+    @location(0) color: vec4f,
+    @location(1) ahead: f32,
+}
+
+// The same for a body with hair, which needs to know what hides it.
+@fragment
+fn deep_fragment(@builtin(position) position: vec4f) -> Deep {
+    count_all();
+    let samples = view.samples;
+    var color = vec3f(0.0);
+    var ahead = 0.0;
+    for (var i = 0u; i < samples * samples; i++) {
+        let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
+        let uv = (position.xy + offset) / view.size * 2.0 - 1.0;
+        let seen = shade(vec2f(uv.x, -uv.y));
+        color += seen.xyz;
+        if seen.w > 0.0 {
+            ahead = select(min(ahead, seen.w), seen.w, ahead == 0.0);
+        }
+    }
+    return Deep(vec4f(color / f32(samples * samples), 1.0), ahead);
 }
