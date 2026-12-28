@@ -2359,13 +2359,15 @@ impl Armature {
                 || parent.is_some() && from == parent
         };
         let parts = || owners.iter().zip(field.parts());
+        // A strung muscle must not decide it, or changing one would move what is far from it.
+        let bare = || parts().filter(|(_, part)| !is_strap(part));
         // How far out the skin can be there.
-        let skin = parts().filter(|(owner, _)| belongs(**owner));
+        let skin = bare().filter(|(owner, _)| belongs(**owner));
         let thick = skin
             .flat_map(|(_, part)| part.rest.radii())
             .fold(0.0, f32::max);
         let is_near = |part: &Part| part.rest.distance(at).value < reach + 2.0 * thick;
-        if parts().all(|(owner, part)| belongs(*owner) || !is_near(part)) {
+        if bare().all(|(owner, part)| belongs(*owner) || !is_near(part)) {
             return None;
         }
         let kept: Vec<_> = parts()

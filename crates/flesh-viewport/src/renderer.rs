@@ -6,7 +6,7 @@ use flesh_kernel::{
 };
 use wgpu::util::DeviceExt;
 
-use crate::{ClayBuffer, Markers, OrbitCamera, SpaceMap, Studio, Tool};
+use crate::{ClayBuffer, Ground, Markers, OrbitCamera, SpaceMap, Studio, Tool};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
@@ -559,7 +559,13 @@ struct View {
     hot_handle: u32,
     handle_shape: u32,
     show_plates: u32,
-    pad: u32,
+    // The shader starts the next one at a multiple of 8.
+    gap: u32,
+    ground_middle: [f32; 2],
+    ground_height: f32,
+    ground_square: f32,
+    ground_reach: f32,
+    pad: [u32; 3],
 }
 
 /// Everything that can change between two images of the same creature.
@@ -574,6 +580,8 @@ pub struct Frame {
     pub hot_handle: Option<usize>,
     /// Picks the shape of the handles.
     pub tool: Tool,
+    /// The grid under the creature, if it shows.
+    pub ground: Option<Ground>,
 }
 
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
@@ -697,7 +705,12 @@ impl Renderer {
                 Tool::Select | Tool::Plate | Tool::String | Tool::Cut
             )
             .into(),
-            pad: 0,
+            gap: 0,
+            ground_middle: frame.ground.map_or([0.0; 2], |ground| ground.middle),
+            ground_height: frame.ground.map_or(0.0, |ground| ground.height),
+            ground_square: frame.ground.map_or(1.0, |ground| ground.square),
+            ground_reach: frame.ground.map_or(0.0, |ground| ground.reach),
+            pad: [0; 3],
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));

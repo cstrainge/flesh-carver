@@ -22,6 +22,12 @@ struct View {
     handle_shape: u32,
     // 1 to show plates through the skin.
     show_plates: u32,
+    // The grid on the ground. It is gone this far from its middle, and a reach of 0 means
+    // that there is none.
+    ground_middle: vec2f,
+    ground_height: f32,
+    ground_square: f32,
+    ground_reach: f32,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -243,6 +249,45 @@ fn background(uv: vec2f) -> vec3f {
     return SLATE * mix(1.7, 0.7, smoothstep(0.0, 1.5, length(uv)));
 }
 
+// How much of a pixel the lines of a grid cover, if it is `wide` pixels to the next line and
+// `off` pixels to the closest one. A line is `thick` pixels wide.
+fn grid_line(off: vec2f, wide: vec2f, thick: f32) -> f32 {
+    let line = clamp(0.5 * thick + 0.5 - off, vec2f(0.0), vec2f(1.0));
+    // Where the squares get as small as the pixels, lines would only flicker.
+    let clear = smoothstep(vec2f(3.0), vec2f(10.0), wide);
+    return max(line.x * clear.x, line.y * clear.y);
+}
+
+// How strongly the grid on the ground covers what is behind it. There is none from below.
+fn ground_cover(ray: vec3f) -> f32 {
+    let above = view.eye.y - view.ground_height;
+    if view.ground_reach <= 0.0 || above <= 0.0 || ray.y > -1e-5 {
+        return 0.0;
+    }
+    let t = above / -ray.y;
+    let p = view.eye + ray * t;
+    let away = length(p.xz - view.ground_middle) / view.ground_reach;
+    if away >= 1.0 {
+        return 0.0;
+    }
+    // How far a pixel to the right and one up go on the ground.
+    let step = view.pixel * t * dot(ray, view.forward);
+    let right = normalize(view.right) * step;
+    let up = normalize(view.up) * step;
+    let over = abs(right.xz - ray.xz * (right.y / ray.y));
+    let up_over = abs(up.xz - ray.xz * (up.y / ray.y));
+    let pixel = max(sqrt(over * over + up_over * up_over), vec2f(1e-9));
+    let scale = max(view.size.y / 900.0, 1.0);
+    let small = p.xz / view.ground_square;
+    let big = small / 10.0;
+    let square = view.ground_square / pixel;
+    let thin = grid_line(abs(small - round(small)) * square, square, scale);
+    let bold = grid_line(abs(big - round(big)) * square * 10.0, square * 10.0, 1.4 * scale);
+    // Going under it, it thins out before it is seen from the edge.
+    let height = smoothstep(0.0, 0.02 * view.ground_reach, above);
+    return max(0.035 * thin, 0.10 * bold) * (1.0 - smoothstep(0.25, 1.0, away)) * height;
+}
+
 // How strongly the armature's lines cover this ray.
 // How much of the primary bones and of the secondary ones covers what is behind them. Those
 // that stay out of the exported skeleton are dashed.
@@ -356,6 +401,8 @@ fn shade(uv: vec2f) -> vec3f {
                 color = mix(color, BONE, buried_cover(ray, t));
             }
         }
+    } else {
+        color = mix(color, BONE, ground_cover(ray));
     }
     if view.show_bones != 0u {
         let cover = bone_cover(ray);

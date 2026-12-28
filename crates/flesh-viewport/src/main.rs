@@ -1,14 +1,16 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
-use flesh_viewport::{Frame, Gpu, Tool, bench, snapshot};
+use flesh_viewport::{Frame, Gpu, Ground, Tool, bench, snapshot};
 
 use shelf::Creature;
 
 mod app;
+mod ball;
 mod export;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
+mod prefs;
 mod pulls;
 mod recovery;
 mod screen;
@@ -34,6 +36,7 @@ exist yet starts out as a bare torso.
   --bend DEGREES   Close the demo arm's elbow, or open it if negative
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
   --no-bones       Hide the armature lines
+  --ground         Show the grid under the creature in an image
 
 Nothing is saved until you press Save. The shape goes in the .flesh file, the scars
 and the pose in a .carve file next to it.";
@@ -49,6 +52,7 @@ struct Options {
     bend: f32,
     fat: Option<f32>,
     show_bones: bool,
+    shows_ground: bool,
 }
 
 /// Changes to the camera's starting view.
@@ -73,6 +77,7 @@ impl Options {
             bend: 0.0,
             fat: None,
             show_bones: true,
+            shows_ground: false,
         };
         while let Some(flag) = args.next() {
             let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -108,6 +113,7 @@ impl Options {
                 "--bend" => options.bend = number(value()?)?.to_radians(),
                 "--fat" => options.fat = Some(number(value()?)?),
                 "--no-bones" => options.show_bones = false,
+                "--ground" => options.shows_ground = true,
                 "--set" => {
                     let text = value()?;
                     let slider = text
@@ -210,6 +216,9 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         show_bones: options.show_bones,
         hot_handle: None,
         tool: Tool::Stretch,
+        ground: options
+            .shows_ground
+            .then(|| Ground::under(creature.studio.flesh())),
     };
     snapshot(&gpu, &creature.studio, &frame, path)
 }
