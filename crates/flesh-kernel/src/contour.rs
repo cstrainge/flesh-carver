@@ -239,6 +239,28 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_bone_stays_inside_the_narrow_one_after_it() {
+        let widths = [2.0, 2.0, 2.0, 1.6, 0.8, 0.4, 0.4];
+        let contour = Contour::new(widths.iter().flat_map(|w| [*w; 6]).collect(), 6).unwrap();
+        let bone = |a: f32, span| {
+            let round = [CrossSection::ROUND; 2];
+            let (a, b) = (Vec3::Y * a, Vec3::Y * (a + 1.0));
+            let contour = contour.clone();
+            TaperedCapsule::curved(a, b, [0.2; 2], [0.0; 2], Vec3::Z, round)
+                .shaped(Some(Shaped { contour, span }))
+        };
+        let [wide, narrow] = [bone(0.0, [0.0, 0.5]), bone(1.0, [0.5, 1.0])];
+        for i in 1..20 {
+            // Out to the skin of the narrow one.
+            let at = Vec3::Y * (1.0 + 0.02 * i as f32);
+            let out = 0.2 * contour.at(0.5 * at.y, Vec3::X);
+            let skin = at + Vec3::X * out;
+            assert!(narrow.distance(skin).value.abs() < 1e-4);
+            assert!(wide.distance(skin).value > -1e-4, "{at}");
+        }
+    }
+
+    #[test]
     fn a_bent_limb_is_smooth_across_its_joint() {
         let numbers = (0..6 * 7).map(|i| 1.0 + 0.3 * (i as f32 * 1.7).sin());
         let contour = Contour::new(numbers.collect(), 7).unwrap();

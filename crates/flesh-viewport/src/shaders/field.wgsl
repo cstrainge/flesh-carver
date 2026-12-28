@@ -255,12 +255,12 @@ fn start_ball(index: u32, p: vec3f) -> f32 {
     let away = length(q);
     let n = select(vec3f(0.0, 0.0, 1.0), q / max(away, 1e-20), away > 0.0);
     return away - (*s).radii.x * section_reach((*s).section0, n)
-        * contour_out(index, 0.0, (*s).radii.x, n) / (1.0 - cap_slope(index, 0.0) * n.y);
+        * contour_out(index, 0.0, (*s).radii.x, n, away) / (1.0 - cap_slope(index, 0.0) * n.y);
 }
 
 // How much further out the skin of a bone is for the shape of its flesh, at `t` along it in
-// the direction `n`. The same as `Contour::at` in contour.rs.
-fn contour_out(index: u32, t: f32, radius: f32, n: vec3f) -> f32 {
+// the direction `n`, seen from `away` from it. The same as `TaperedCapsule::out`.
+fn contour_out(index: u32, t: f32, radius: f32, n: vec3f, away: f32) -> f32 {
     let contour = segments[index].contour;
     if contour == 0u {
         return 1.0;
@@ -271,7 +271,7 @@ fn contour_out(index: u32, t: f32, radius: f32, n: vec3f) -> f32 {
     let spokes = u32(head_data[start + 1u]);
     let means = start + 2u;
     let numbers = means + rows;
-    let on_bone = t + n.y * radius * segments[index].inv_length;
+    let on_bone = t + n.y * min(away, radius * 8.0) * segments[index].inv_length;
     let along = clamp(mix(head_data[bone + 1u], head_data[bone + 2u], on_bone), 0.0, 1.0);
     let row = along * f32(rows - 1u);
     let first_row = min(u32(row), rows - 2u);
@@ -330,7 +330,7 @@ fn segment_within(index: u32, p: vec3f, span: vec2f) -> f32 {
     let curve = t * (1.0 - t) * ((*s).bend.x * (1.0 - t) - (*s).bend.y * t);
     let hump = 4.0 * t * (1.0 - t);
     let radius = mix((*s).radii.x, (*s).radii.y, t) + curve + (*s).swell * hump * hump;
-    return away - radius * section_reach(section, n) * contour_out(index, t, radius, n)
+    return away - radius * section_reach(section, n) * contour_out(index, t, radius, n, away)
         / (1.0 - cap_slope(index, t) * n.y);
 }
 
