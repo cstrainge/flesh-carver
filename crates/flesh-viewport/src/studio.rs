@@ -274,6 +274,8 @@ pub struct Studio {
     /// How long the limb was when its dial was grabbed.
     limb_length: f32,
     turn_grab: Option<TurnGrab>,
+    /// Whether the dial sets limits, and does not pose.
+    sets_limits: bool,
     row: Option<Row>,
     split: Option<cleave::Split>,
     /// Whether the next drag with Select pulls out a row.
@@ -377,6 +379,7 @@ impl Studio {
             limb_measure: RefCell::default(),
             limb_length: 0.0,
             turn_grab: None,
+            sets_limits: false,
             row: None,
             split: None,
             pulls_row: false,

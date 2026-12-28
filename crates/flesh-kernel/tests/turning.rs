@@ -405,3 +405,18 @@ fn a_blade_glides_around_the_ribs_before_the_arm_stops() {
     // Together they lift the arm further than either could.
     assert!(blade > 0.4 && arm > 1.3, "{blade} {arm}");
 }
+
+#[test]
+fn a_hinge_that_bends_straight_back_is_tidy() {
+    use std::f32::consts::PI;
+    for way in [PI, -PI, 3.0 * PI, -3.0 * PI, 1.5 * PI] {
+        let hinge = Turning::Hinge {
+            way,
+            range: [-0.5, 1.0],
+            give: 0.0,
+            twist: 0.0,
+        };
+        assert_eq!(hinge.tidy(), hinge.tidy().tidy(), "{way}");
+        assert_eq!(hinge.mirrored(), hinge.mirrored().tidy(), "{way}");
+    }
+}

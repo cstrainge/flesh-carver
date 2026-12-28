@@ -13,7 +13,7 @@ use flesh_creature::Clay;
 use flesh_kernel::{Brush, Pupil};
 use flesh_viewport::{
     Axis, Brushes, Dial, Face, Feature, Grip, Icon, Kind, MuscleKind, OrbitCamera, Pull, Room,
-    Studio, Tool,
+    Studio, Tool, TurnGrip,
 };
 
 use crate::{
@@ -202,7 +202,11 @@ pub struct Desk<'a> {
     pub turning: Option<Kind>,
     /// Whether the selected limb stays out of the exported skeleton, if it can.
     pub is_secondary: Option<bool>,
-    /// How much it twists and gives to the side, if that has a limit.
+    /// Whether the limits of joints are being set, and not poses.
+    pub sets_limits: bool,
+    /// Whether it cannot bend forward and back, bend to the side, or twist.
+    pub locked_ways: [bool; 3],
+    /// How far it goes each way that it can, and the most that it could.
     pub rooms: Vec<(Room, [f32; 2])>,
     /// Whether the rest of its limb turns in another way.
     pub can_share_turning: bool,
@@ -291,6 +295,10 @@ pub enum Action {
     /// Keeps the limb out of the exported skeleton, or puts it back.
     Secondary(bool),
     Turning(Kind),
+    /// Shows the limits of joints to change them, or puts them away.
+    SetLimits(bool),
+    /// Locks one of the ways a joint turns, or lets it go.
+    LockWay(TurnGrip, bool),
     Room(Room, f32),
     ShareTurning,
     /// What the next drag with Pose does.
@@ -393,7 +401,11 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     ball::show(&context, desk, vec2(-GAP, UNDER_FILE_BAR), actions);
     tool_bar(&context, desk, actions);
     tray(&context, desk, actions);
-    creature_sliders(&context, desk, actions);
+    if desk.sets_limits {
+        limits_panel(&context, desk, actions);
+    } else {
+        creature_sliders(&context, desk, actions);
+    }
     if let Some(choices) = desk.choices {
         chooser(&context, desk, choices, actions);
     }
@@ -956,6 +968,7 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(card.label).strong());
                         let hint = match desk.tool {
+                            Tool::Pose if desk.sets_limits => limits::HINT,
                             Tool::Pose => pulls::hint(desk.pull),
                             _ => card.hint,
                         };
@@ -1039,7 +1052,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 actions,
             );
             pulls::marks(ui, desk, actions);
-            limits::choice(ui, desk, actions);
+            limits::open_button(ui, desk, actions);
         }
         Tool::Select if desk.pulls_row => {
             row_button(ui, desk, actions);
@@ -1120,6 +1133,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 }
             }
             limits::lock(ui, desk, actions);
+            limits::open_button(ui, desk, actions);
             if let Some(mut is_secondary) = desk.is_secondary {
                 let more = "This limb still holds muscles, shapes the flesh and moves, but it is \
                             not in the exported skeleton. Its bones show as blue dashes. What \
@@ -1488,6 +1502,17 @@ fn turn(ui: &mut Ui, dial: &Dial) -> Option<f32> {
 }
 
 /// The sliders that the creature's own file defines.
+fn limits_panel(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    Area::new(Id::unique("limits"))
+        .anchor(Align2::RIGHT_BOTTOM, vec2(-GAP, -GAP))
+        .show(context, |ui| {
+            panel().show(ui, |ui| {
+                ui.set_width(230.0);
+                limits::settings(ui, desk, actions);
+            });
+        });
+}
+
 fn creature_sliders(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     if desk.sliders.is_empty() {
         return;
