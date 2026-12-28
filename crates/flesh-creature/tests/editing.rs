@@ -1225,7 +1225,7 @@ fn a_whole_limb_slides_with_all_that_is_on_it() {
     assert!(base.text().contains("parent = body.points[1.75]"));
 
     // A limb cannot sit on itself, and the body has nowhere to go.
-    slide.home = "finger.1";
+    slide.home = Some("finger.1");
     assert!(!base.slide(&slide));
     assert_eq!(base.text(), text);
     slide.limb = "body.0";

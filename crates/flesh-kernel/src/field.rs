@@ -3,11 +3,11 @@ use std::{fmt::Debug, sync::Arc};
 use glam::Vec3;
 
 use crate::{
-    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate,
+    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate, Shaped,
     TaperedCapsule, WebPanel,
     contact::{Anatomy, Layout},
-    distance::{BLEND_SLOPE, NO_BALL},
-    eye, smooth_min,
+    distance::{BLEND_SLOPE, NO_BALL, melt, seam},
+    eye,
 };
 
 /// Sculpted relief that sits on top of the smooth flesh.
@@ -154,7 +154,19 @@ impl Part {
         } else {
             self.posed.start_ball(p)
         };
-        smooth_min(flesh, self.distance_within(p, span), softness, ball)
+        melt(
+            flesh,
+            self.distance_within(p, span),
+            softness,
+            ball,
+            self.seam(),
+        )
+    }
+
+    /// How much softness is left where it meets the bone before it without a crook,
+    /// relative to its own.
+    pub fn seam(&self) -> f32 {
+        seam(self.posed.shape().is_some_and(Shaped::goes_on))
     }
 
     fn slope(&self) -> f32 {
@@ -764,7 +776,13 @@ impl Field {
             } else {
                 part.rest.start_ball(p)
             };
-            let melted = smooth_min(under, part.rest.distance(p), part.softness, ball);
+            let melted = melt(
+                under,
+                part.rest.distance(p),
+                part.softness,
+                ball,
+                part.seam(),
+            );
             total.value = total.value.min(melted.distance.value);
         }
         let heads = self.heads.iter();
@@ -1027,6 +1045,41 @@ impl Field {
         let piece: usize = piece.parse().ok()?;
         let (from, to) = (line.get(piece)?.0, line.get(piece + 1)?.0);
         Some((name, from + (to - from) * nearest.posed.coords(p).t))
+    }
+
+    /// The lowest and the highest corner of a box that contains the whole surface. Often a
+    /// much tighter fit than the [sphere](Self::bounding_sphere).
+    pub fn bounding_box(&self) -> (Vec3, Vec3) {
+        let coat = self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
+        // What many blends in one place add up to.
+        let softest = self.parts.iter().map(|part| part.softness);
+        let swell = softest.fold(0.0, f32::max) + self.fold_height();
+        let parts = self.parts.iter().map(|part| {
+            let (center, radius) = part.posed.bounding_sphere();
+            (center, radius + swell + part.max_relief())
+        });
+        let webs = self.webs.iter().map(|web| {
+            let radius = web.panel.radius + 0.25 * web.softness;
+            (web.panel.center, radius + swell)
+        });
+        let heads = self.heads.iter().map(|head| {
+            let (middle, radius) = head.bounding_sphere();
+            let blend = 0.25 * head.softness * head.posed.length;
+            (middle, radius + blend + swell)
+        });
+        let plates = self.plates.iter().zip(&self.shells).map(|(plate, shell)| {
+            let clay = shell.as_ref().map_or(0.0, |clay| clay.high());
+            (plate.center, plate.reach() + clay)
+        });
+        let eyes = self.eyes.iter().map(|eye| eye.sphere());
+        let more = coat + max_relief(self.joint_detail.as_ref());
+        let spheres = parts.chain(webs).chain(heads).chain(plates).chain(eyes);
+        let (low, high) = spheres.fold(
+            (Vec3::INFINITY, Vec3::NEG_INFINITY),
+            |(low, high), (c, r)| (low.min(c - r - more), high.max(c + r + more)),
+        );
+        let (center, radius) = self.bounding_sphere();
+        (low.max(center - radius), high.min(center + radius))
     }
 
     /// Center and radius of a sphere that contains the whole surface.

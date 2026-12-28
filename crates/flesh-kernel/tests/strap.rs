@@ -1,4 +1,4 @@
-use flesh_kernel::{Armature, Bone, Bulge, Field, Joint, JointId, Pose, Quat, Strap, Vec3};
+use flesh_kernel::{Armature, Bone, Bulge, Field, Joint, JointId, Pose, Quat, Strap, Vec2, Vec3};
 
 const RADII: [f32; 3] = [0.07, 0.06, 0.04];
 
@@ -198,4 +198,61 @@ fn a_soft_strap_has_no_groove_and_stays_on_its_side() {
         }
     }
     assert!(lifts[1] > lifts[0] + 0.002, "{lifts:?}");
+}
+
+#[test]
+fn a_strap_from_the_body_follows_a_limb_that_glides_and_swings() {
+    let joint = |y, radius| Joint::new(Vec3::Y * y, radius, 0.03);
+    let mut body = Armature::new("hips", joint(0.0, 0.12));
+    let waist = body.grow(Armature::ROOT, "waist", joint(0.2, 0.12), Bone::default());
+    let chest = body.grow(waist, "chest", joint(0.45, 0.13), Bone::default());
+    let joint = |x, y, z, radius| Joint::new(Vec3::new(x, y, z), radius, 0.015);
+    let blade = body.sprout(
+        waist,
+        Some((chest, 0.7)),
+        "blade",
+        joint(0.06, 0.38, -0.11, 0.02),
+    );
+    let shoulder = joint(0.17, 0.44, -0.05, 0.03);
+    let shoulder = body.grow(blade, "shoulder", shoulder, Bone::default());
+    let elbow = joint(0.2, 0.15, -0.05, 0.03);
+    body.grow(shoulder, "elbow", elbow, Bone::default());
+    body.set_glide(blade, 0.12);
+
+    let flesh = body.compile().unwrap();
+    let on = |x: f32, y: f32| {
+        let from = Vec3::new(x, y, -1.0);
+        flesh.raycast(from, Vec3::Z).unwrap()
+    };
+    let strap = Strap::between("muscle1", &flesh, [on(0.02, 0.1), on(0.18, 0.34)]).unwrap();
+    body.add_strap(strap);
+    let rest = body.compile().unwrap();
+    let line = |field: &Field| {
+        let ends = field.strap("muscle1").map(|part| part.posed.end());
+        ends.collect::<Vec<_>>()
+    };
+    let mut last: Option<Vec<Vec3>> = None;
+    for i in 0..=60 {
+        let t = i as f32 / 60.0;
+        let mut pose = Pose::default();
+        pose.glide(blade, Vec2::new(0.08, 0.04) * t);
+        pose.bend(shoulder, Quat::from_rotation_z(2.4 * t));
+        let field = body.compile_posed(&pose).unwrap();
+        let line = line(&field);
+        let flesh = field.parts().iter().filter(|part| !part.is_muscle);
+        let flesh: Vec<_> = flesh.collect();
+        for p in &line[..line.len() - 1] {
+            let gaps = flesh.iter().map(|part| part.posed.distance(*p).value);
+            let gap = gaps.fold(f32::INFINITY, f32::min);
+            assert!(gap > -5e-3, "{i}: {gap} into the ribs");
+        }
+        for (a, b) in last.iter().flatten().zip(&line) {
+            assert!(a.distance(*b) < 0.04, "{i}: jumped {}", a.distance(*b));
+        }
+        if i == 60 {
+            assert!(length(&field) > 1.2 * length(&rest));
+            assert!(thickest(&field) < 0.95 * thickest(&rest));
+        }
+        last = Some(line);
+    }
 }
