@@ -112,8 +112,11 @@ impl Studio {
         let pose = std::mem::replace(&mut self.pose, pose);
         let strokes = self.strokes.clone();
         if let (Ok(old), Ok(new)) = (before.armature.compile(), armature.compile()) {
-            for scar in self.strokes.iter_mut().flatten() {
-                relay(scar, [&old, &new], &changes);
+            for stroke in &mut self.strokes {
+                let scars = stroke.iter();
+                *stroke = scars
+                    .flat_map(|scar| relaid(scar, [&old, &new], &changes))
+                    .collect();
             }
         }
         self.remember_bones(before, pose, strokes);
@@ -142,17 +145,20 @@ fn carried(pose: &Pose, [from, to]: [&Armature; 2], changes: &[Renumbered]) -> P
     carried
 }
 
-/// Lays a scar on a changed limb onto its new bones, where it was at rest.
-fn relay(scar: &mut Scar, [old, new]: [&Field; 2], changes: &[Renumbered]) {
+/// A scar or some sculpting on a changed limb, on its new bones where it was at rest.
+fn relaid(scar: &Scar, [old, new]: [&Field; 2], changes: &[Renumbered]) -> Vec<Scar> {
     let mut anchors = scar.points().iter().flatten();
     if !anchors.any(|anchor| changes.iter().any(|change| change.is_on(&anchor.bone))) {
-        return;
+        return vec![scar.clone()];
+    }
+    if scar.brush().is_some() {
+        return scar.moved_over(old, new);
     }
     let mut moved = Scar::new(scar.width());
     for point in scar.strand(old).points() {
         moved.push(new, point.position);
     }
-    *scar = moved;
+    vec![moved]
 }
 
 #[cfg(test)]

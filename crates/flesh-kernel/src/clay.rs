@@ -8,7 +8,13 @@
 //!
 //! The strokes are what gets saved. The grid can always be made from them again.
 
-use std::{collections::HashMap, num::NonZero, ops::Range, sync::Arc, thread};
+use std::{
+    collections::{HashMap, HashSet},
+    num::NonZero,
+    ops::Range,
+    sync::Arc,
+    thread,
+};
 
 use glam::{Quat, Vec3};
 
@@ -82,6 +88,7 @@ pub enum Brush {
 }
 
 type Page = [f32; PAGE];
+const EMPTY: Page = [0.0; PAGE];
 
 /// A coarse brick and the fine ones in it. Pages count from 1, and 0 is none.
 #[derive(Clone, Debug)]
@@ -92,6 +99,8 @@ pub struct Cell {
     pub height: u32,
     /// The same on the fine grid, which adds to it.
     pub fine: [u32; CHILDREN],
+    /// How many cells around it there have to be.
+    margin: i32,
 }
 
 /// Some clay that stands out, see [`Clay::heaps`].
@@ -124,8 +133,10 @@ struct Bone {
 #[derive(Clone, Debug, Default)]
 struct Patch {
     before: HashMap<u32, Box<Page>>,
-    /// Pages from here on were empty.
-    pages: usize,
+    /// Pages that there were not before, and the bricks that they are for.
+    new: Vec<(u32, [i32; 3])>,
+    /// When it began.
+    since: u64,
 }
 
 /// What clay is on.
@@ -210,6 +221,11 @@ pub struct Clay {
     slopes: Vec<f32>,
     is_fine: Vec<bool>,
     stamps: Vec<u64>,
+    /// When each page was given to its brick, and pages that no brick has.
+    births: Vec<u64>,
+    free: Vec<u32>,
+    /// When a brick was last given a page.
+    laid: u64,
     clock: u64,
     /// When all of it was last made anew.
     made: u64,
@@ -229,7 +245,13 @@ pub struct Clay {
 #[derive(Clone, Debug)]
 struct Folds {
     wrinkles: Wrinkles,
-    pages: HashMap<u32, Box<Page>>,
+    pages: HashMap<[i32; 3], Box<Page>>,
+}
+
+/// What a dab makes of the bricks of one grid that it changes.
+struct Outcome {
+    fine: bool,
+    pages: Vec<([i32; 3], Box<Page>)>,
 }
 
 /// How many strokes can be taken back without making all of the clay anew.
@@ -243,6 +265,32 @@ struct Spot {
     along: Vec3,
 }
 
+/// How far apart neighbors along each axis are in a page.
+const STRIDES: [usize; 3] = [1, NODES, NODES * NODES];
+
+/// A slice of the grid that is some way off, see [`Clay::star`].
+struct Ends<'a> {
+    height: Option<&'a Page>,
+    base: Option<&'a Page>,
+    offset: usize,
+    /// Where it starts, if only the mold itself knows how far away it is there.
+    mold: Option<(&'a Clay, [i32; 3])>,
+}
+
+impl Ends<'_> {
+    /// How far a node is inside the surface. `i` is its number in the page, not counting
+    /// the axis along which this is off.
+    fn stands(&self, i: usize) -> f32 {
+        let height = self.height.map_or(0.0, |page| page[i + self.offset]);
+        let base = self.base.map_or(0.0, |page| page[i + self.offset]);
+        let far = self.mold.map_or(0.0, |(clay, corner)| {
+            let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
+            clay.base_node([0, 1, 2].map(|axis| corner[axis] + node[axis] as i32))
+        });
+        height - base - far
+    }
+}
+
 /// Something to do to all the clay near a spot.
 #[derive(Clone, Copy)]
 struct Dab {
@@ -250,8 +298,9 @@ struct Dab {
     spot: Spot,
     width: f32,
     strength: f32,
-    /// How far a [`Brush::Move`] pulls.
+    /// How far a [`Brush::Move`] pulls in each of its steps, and how many there are.
     pull: Vec3,
+    steps: usize,
     /// How far along the stroke it is, in widths, and how much a [`Brush::Scar`] gapes.
     run: f32,
     gape: f32,
@@ -281,6 +330,14 @@ impl Dab {
             let up = (q - self.spot.at).dot(self.spot.out);
             distance.max(up - 0.3 * self.strength * self.width)
         }
+    }
+
+    /// Where a [`Brush::Move`] brings what ends up at a place from.
+    fn source(&self, q: Vec3) -> Vec3 {
+        (0..self.steps).rev().fold(q, |q, step| {
+            let at = self.spot.at + self.pull * step as f32;
+            q - self.pull * fade(q.distance(at) / self.width)
+        })
     }
 
     /// How far off [`Brush::Smooth`] looks for what to even out.
@@ -342,6 +399,9 @@ impl Clay {
             slopes: Vec::new(),
             is_fine: Vec::new(),
             stamps: Vec::new(),
+            births: Vec::new(),
+            free: Vec::new(),
+            laid: 1,
             clock: 1,
             made: 1,
             high: 0.0,
@@ -446,6 +506,22 @@ impl Clay {
         }
     }
 
+    /// How many strokes there are to do before the clay holds these and no other, or `None` if
+    /// all of it has to be made anew.
+    pub fn is_behind(&self, rest: &Field, strokes: &[Vec<Scar>]) -> Option<usize> {
+        let same = self.count_same(strokes);
+        let can_undo = self.strokes[same..]
+            .iter()
+            .all(|(_, patch)| patch.is_some());
+        (can_undo && self.fits(rest)).then(|| self.own(strokes).count() - same)
+    }
+
+    /// Takes the place of other clay, for whoever keeps a copy of that.
+    pub fn succeed(&mut self, other: &Self) {
+        let made = self.clock.max(other.clock) + 1;
+        (self.clock, self.made) = (made, made);
+    }
+
     /// Bare skin on another body, or the same plate in another shape.
     fn renew(&mut self, rest: &Field) {
         let made = self.clock + 1;
@@ -480,7 +556,8 @@ impl Clay {
     pub fn begin(&mut self) {
         self.patch = Patch {
             before: HashMap::new(),
-            pages: self.pages.len(),
+            new: Vec::new(),
+            since: self.clock,
         };
     }
 
@@ -503,7 +580,7 @@ impl Clay {
             Mold::Body(_) => MOST_PAGES,
             Mold::Plate(_) => MOST_ON_PLATE,
         };
-        if self.pages.len() > most {
+        if self.pages.len() - self.free.len() > most {
             // Coarser clay goes further.
             let strokes: Vec<_> = self.strokes.iter().map(|(s, _)| s.clone()).collect();
             let made = self.clock + 1;
@@ -596,10 +673,15 @@ impl Clay {
         for (page, before) in patch.before {
             self.write(page, before);
         }
-        for page in patch.pages..self.pages.len() {
-            if self.slopes[page] > 0.0 {
-                self.write(page as u32 + 1, Box::new([0.0; PAGE]));
+        for (page, at) in patch.new {
+            let is_fine = self.is_fine[page as usize - 1];
+            if let Some(place) = self.page_mut(at, is_fine) {
+                *place = 0;
             }
+            // Nothing refers to it, but it counts for the highest and steepest.
+            self.write(page, Box::new(EMPTY));
+            self.free.push(page);
+            self.laid = self.clock;
         }
         self.measure();
     }
@@ -659,6 +741,7 @@ impl Clay {
                 width,
                 strength,
                 pull: Vec3::ZERO,
+                steps: 1,
                 run,
                 gape,
                 flanks,
@@ -789,6 +872,7 @@ impl Clay {
                 width,
                 strength,
                 pull: Vec3::ZERO,
+                steps: 1,
                 run: 0.0,
                 gape: 0.0,
                 flanks,
@@ -871,24 +955,22 @@ impl Clay {
     /// Pulls a lump from one place to another, in steps too short to tear it.
     fn pull(&mut self, width: f32, from: Vec3, to: Vec3) {
         let steps = ((to - from).length() / (0.35 * width)).ceil().max(1.0);
-        let pull = (to - from) / steps;
-        for i in 0..steps as usize {
-            let spot = Spot {
-                at: from + pull * i as f32,
-                out: Vec3::Y,
-                along: Vec3::X,
-            };
-            self.dab(Dab {
-                brush: Brush::Move,
-                spot,
-                width,
-                strength: 1.0,
-                pull,
-                run: 0.0,
-                gape: 0.0,
-                flanks: [(spot.at, spot.out); 2],
-            });
-        }
+        let spot = Spot {
+            at: from,
+            out: Vec3::Y,
+            along: Vec3::X,
+        };
+        self.dab(Dab {
+            brush: Brush::Move,
+            spot,
+            width,
+            strength: 1.0,
+            pull: (to - from) / steps,
+            steps: steps as usize,
+            run: 0.0,
+            gape: 0.0,
+            flanks: [(from, spot.out); 2],
+        });
     }
 
     /// The nearest place on the surface as it was when the stroke began, and the way out
@@ -943,7 +1025,7 @@ impl Clay {
     }
 
     /// What a dab makes of each page of one grid that it reaches.
-    fn outcome(&mut self, dab: Dab, fine: bool) -> Vec<(u32, Box<Page>)> {
+    fn outcome(&mut self, dab: Dab, fine: bool) -> Outcome {
         let bricks = self.reached(&dab, fine);
         let voxel = self.step(fine);
         let brick = voxel * SIDE as f32;
@@ -952,8 +1034,11 @@ impl Clay {
         // Smoothing has nothing to do where there is nothing, and moving only where there
         // is something to bring.
         let reach = match dab.brush {
+            // A wide one evens out what is there with nothing around it, which does not
+            // have to spread.
+            Brush::Smooth if fine && dab.blur() > brick => Some(0.0),
             Brush::Smooth if fine => Some(dab.blur().max(voxel)),
-            Brush::Move if fine => Some(dab.pull.length()),
+            Brush::Move if fine => Some(dab.pull.length() * dab.steps as f32),
             _ => None,
         };
         // Where there is nothing, and nothing gets there, nothing changes.
@@ -972,19 +1057,35 @@ impl Clay {
         if let Some(reach) = reach {
             bricks = self.near_clay(bricks, reach, fine);
         }
-        let is_missing = |at: &&[i32; 3]| self.page_at(**at, fine).is_none();
-        let new: Vec<_> = bricks.iter().filter(is_missing).copied().collect();
-        self.reserve(&new, fine, dab.width);
-
-        let pages: Vec<_> = bricks
-            .iter()
-            .filter_map(|at| Some((*at, self.page_at(*at, fine)?)))
-            .collect();
+        if dab.brush == Brush::Move && fine {
+            // Most of those get nothing, because it was not pulled exactly there.
+            let gets_clay = |at: &[i32; 3]| {
+                let brought = (0..8).map(|i| {
+                    let end = [0, 1, 2].map(|axis| at[axis] + (i >> axis & 1));
+                    (dab.source(corner(end)) - self.low) / brick
+                });
+                let ends: Vec<_> = brought.collect();
+                // The way there is not straight.
+                let low = ends.iter().copied().reduce(Vec3::min).unwrap_or_default() - 0.5;
+                let high = ends.iter().copied().reduce(Vec3::max).unwrap_or_default() + 0.5;
+                let [low, high] = [low, high].map(|p| p.floor().as_ivec3());
+                let has_clay = |at: [i32; 3]| {
+                    let page = self.page_at(at, true);
+                    page.is_some_and(|page| self.slopes[page as usize - 1] > 0.0)
+                };
+                has_clay(*at)
+                    || (low.z..=high.z).any(|z| {
+                        (low.y..=high.y).any(|y| (low.x..=high.x).any(|x| has_clay([x, y, z])))
+                    })
+            };
+            bricks.retain(gets_clay);
+        }
+        self.reserve(&bricks, fine, dab.width);
         if dab.brush == Brush::Folds {
-            self.fold(&pages, dab.width, voxel);
+            self.fold(&bricks, dab.width, voxel);
         }
         let this = &*self;
-        let results = spread(&pages, |(at, page)| {
+        let results = spread(&bricks, |at| {
             let evened;
             let base = if fine {
                 let needs = matches!(dab.brush, Brush::Clay | Brush::Folds | Brush::Edge);
@@ -995,19 +1096,49 @@ impl Clay {
                 Some(&*this.pages[cell.base as usize - 1])
             };
             let corner = this.low + Vec3::from_array(at.map(|i| i as f32)) * brick;
-            let old = &this.pages[*page as usize - 1];
+            let old = this.page_at(*at, fine);
+            let old = old.map_or(&EMPTY, |page| &*this.pages[page as usize - 1]);
             let folds = this
                 .folds
                 .as_ref()
-                .and_then(|(_, folds)| folds.pages.get(page));
+                .and_then(|(_, folds)| folds.pages.get(at));
             let new = this.shape(&dab, fine, corner, old, base, folds.map(|page| &**page));
-            new.map(|new| (*page, new))
+            new.map(|new| (*at, new))
         });
-        results.into_iter().flatten().collect()
+        Outcome {
+            fine,
+            pages: results.into_iter().flatten().collect(),
+        }
+    }
+
+    /// What [`Brush::Smooth`] looks at from the page that starts at a node, `reach` to
+    /// either side along each axis, for each of the places along that axis. The fine grid
+    /// evens out what is on it. The coarse one evens out the whole surface, and so the
+    /// creases of the flesh under the clay too.
+    fn star(&self, first: [i32; 3], reach: i32, fine: bool) -> [[Ends<'_>; NODES]; 6] {
+        let side = SIDE as i32;
+        std::array::from_fn(|k| {
+            let (axis, step) = (k / 2, if k % 2 == 0 { -reach } else { reach });
+            std::array::from_fn(|n| {
+                let along = first[axis] + n as i32 + step;
+                let mut brick = first.map(|i| i.div_euclid(side));
+                brick[axis] = along.div_euclid(side);
+                let page = |page: u32| (page > 0).then(|| &*self.pages[page as usize - 1]);
+                let cell = (!fine).then(|| self.cell_at(brick)).flatten();
+                let mut corner = first;
+                corner[axis] = along;
+                Ends {
+                    height: self.page_at(brick, fine).and_then(page),
+                    base: cell.and_then(|cell| page(cell.base)),
+                    offset: along.rem_euclid(side) as usize * STRIDES[axis],
+                    mold: (!fine && cell.is_none()).then_some((self, corner)),
+                }
+            })
+        })
     }
 
     /// Finds out how the skin folds on pages that this stroke has not been to.
-    fn fold(&mut self, pages: &[([i32; 3], u32)], width: f32, voxel: f32) {
+    fn fold(&mut self, bricks: &[[i32; 3]], width: f32, voxel: f32) {
         let Some(body) = self.mold.body() else {
             return;
         };
@@ -1019,10 +1150,10 @@ impl Clay {
             },
             |(_, folds)| folds,
         );
-        let is_new = |(_, page): &&([i32; 3], u32)| !folds.pages.contains_key(page);
-        let new: Vec<_> = pages.iter().filter(is_new).copied().collect();
+        let is_new = |at: &&[i32; 3]| !folds.pages.contains_key(*at);
+        let new: Vec<_> = bricks.iter().filter(is_new).copied().collect();
         let brick = voxel * SIDE as f32;
-        let made = spread(&new, |(at, page)| {
+        let made = spread(&new, |at| {
             let corner = self.low + Vec3::from_array(at.map(|i| i as f32)) * brick;
             let near = folds.wrinkles.near(corner + 0.5 * brick, 0.87 * brick);
             let mut heights = Box::new([0.0; PAGE]);
@@ -1031,7 +1162,7 @@ impl Clay {
                 let q = corner + Vec3::from_array(node.map(|i| i as f32)) * voxel;
                 *height = folds.wrinkles.height(q, &near);
             }
-            (*page, heights)
+            (*at, heights)
         });
         folds.pages.extend(made);
         self.folds = Some((width, folds));
@@ -1059,13 +1190,16 @@ impl Clay {
             center.distance(at) < radius + (1.0 + SPARED) * width
         };
         let spared: Vec<_> = self.spared.iter().filter(is_near).collect();
+        let is_smooth = dab.brush == Brush::Smooth;
+        let star = is_smooth.then(|| self.star(first, reach, fine));
+        let star = star.as_ref().map_or(&[][..], |star| &star[..]);
         let mut new: Option<Box<Page>> = None;
         for (i, &before) in old.iter().enumerate() {
             let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
             let q = corner + Vec3::from_array(node.map(|i| i as f32)) * voxel;
             let from = (q - at) / width;
             let away = from.length_squared();
-            if away >= 1.0 {
+            if away >= 1.0 && dab.brush != Brush::Move {
                 continue;
             }
             let up = from.dot(out);
@@ -1162,25 +1296,28 @@ impl Clay {
                     if weight <= 0.0 {
                         continue;
                     }
-                    // The fine grid evens out what is on it. The coarse one evens out the
-                    // whole surface, and so the creases of the flesh under the clay too.
-                    let stands = |at: [i32; 3]| {
-                        let under = if fine { 0.0 } else { self.base_node(at) };
-                        self.node(at, fine) - under
+                    let around: f32 = star
+                        .iter()
+                        .enumerate()
+                        .map(|(k, ends)| {
+                            let axis = k / 2;
+                            ends[node[axis]].stands(i - node[axis] * STRIDES[axis])
+                        })
+                        .sum();
+                    let under = if fine {
+                        0.0
+                    } else {
+                        base.map_or(0.0, |base| base[i])
                     };
-                    let here = [0, 1, 2].map(|i| first[i] + node[i] as i32);
-                    let mut sum = 0.0;
-                    for axis in 0..3 {
-                        for step in [-reach, reach] {
-                            let mut at = here;
-                            at[axis] += step;
-                            sum += stands(at);
-                        }
-                    }
-                    before + (sum / 6.0 - stands(here)) * weight
+                    before + (around / 6.0 - (before - under)) * weight
                 }
                 Brush::Move => {
-                    let source = q - dab.pull * fade(away.sqrt());
+                    // Back through all steps at once. Taking the clay from where each step
+                    // left it would blur it every time.
+                    let source = dab.source(q);
+                    if source == q {
+                        continue;
+                    }
                     if fine {
                         self.sample(source, true, false)
                     } else {
@@ -1203,9 +1340,20 @@ impl Clay {
         new
     }
 
-    fn commit(&mut self, outcome: Vec<(u32, Box<Page>)>) {
-        for (page, new) in outcome {
-            if (page as usize) <= self.patch.pages {
+    fn commit(&mut self, outcome: Outcome) {
+        for (at, new) in outcome.pages {
+            let page = self.page_at(at, outcome.fine);
+            let page = page.unwrap_or_else(|| {
+                // Bricks get their pages only now, because most that a brush reaches stay
+                // empty.
+                let page = self.new_page(Box::new(EMPTY), outcome.fine);
+                self.patch.new.push((page, at));
+                if let Some(place) = self.page_mut(at, outcome.fine) {
+                    *place = page;
+                }
+                page
+            });
+            if self.births[page as usize - 1] <= self.patch.since {
                 let old = &self.pages[page as usize - 1];
                 let before = &mut self.patch.before;
                 before.entry(page).or_insert_with(|| old.clone());
@@ -1246,8 +1394,11 @@ impl Clay {
         let last = self
             .size
             .map(|n| (n * if fine { FINER } else { 1 }) as i32 - 1);
-        let low = (from - reach).to_array().map(|x| x.floor() as i32);
-        let high = (from + reach).to_array().map(|x| x.floor() as i32);
+        // Where the last step is.
+        let last_step = from + dab.pull * (dab.steps - 1) as f32 / brick;
+        let low = from.min(last_step) - reach;
+        let high = from.max(last_step) + reach;
+        let [low, high] = [low, high].map(|at| at.to_array().map(|x| x.floor() as i32));
         // Only moving reaches further out or in than this.
         let thick = 0.6 * reach + 0.87;
         let is_flat = !matches!(dab.brush, Brush::Move | Brush::Edge | Brush::Inflate);
@@ -1260,12 +1411,15 @@ impl Clay {
             for y in low[1].max(0)..=high[1].min(last[1]) {
                 for x in low[0].max(0)..=high[0].min(last[0]) {
                     let corner = Vec3::new(x as f32, y as f32, z as f32);
-                    let nearest = from.clamp(corner, corner + 1.0) - from;
+                    let is_near = (0..dab.steps).any(|step| {
+                        let from = from + dab.pull * step as f32 / brick;
+                        from.clamp(corner, corner + 1.0).distance(from) < reach
+                    });
                     let middle = corner + 0.5 - from;
                     let is_off = is_flat && middle.dot(out).abs() > thick
                         || is_edge && middle.dot(ahead).abs() > 0.6 * reach + 0.87
                         || is_line && middle.dot(across).abs() > LINE * reach + 0.87;
-                    if nearest.length() < reach && !is_off {
+                    if !is_off && is_near {
                         bricks.push([x, y, z]);
                     }
                 }
@@ -1274,8 +1428,7 @@ impl Clay {
         bricks
     }
 
-    /// Makes room for new bricks, and for the coarse ones around them, which know where
-    /// the mold is.
+    /// Finds out where the mold is around some bricks.
     fn reserve(&mut self, bricks: &[[i32; 3]], fine: bool, width: f32) {
         if bricks.is_empty() {
             return;
@@ -1283,8 +1436,13 @@ impl Clay {
         // A flexed muscle carries the skin this far off.
         let margin = (0.5 * width / (self.voxel * SIDE as f32)).ceil().min(2.0) as i32;
         let mut cells = Vec::new();
+        let mut done = HashSet::new();
         for brick in bricks {
-            let cell = brick.map(|i| if fine { i.div_euclid(FINER as i32) } else { i });
+            let cell = if fine { parent(*brick).0 } else { *brick };
+            let known = self.cell_at(cell).map_or(-1, |cell| cell.margin);
+            if known >= margin || !done.insert(cell) {
+                continue;
+            }
             for i in 0..(2 * margin + 1).pow(3) {
                 let n = 2 * margin + 1;
                 let offset = [i % n - margin, i / n % n - margin, i / n / n - margin];
@@ -1311,24 +1469,35 @@ impl Clay {
                 self.highs[base as usize - 1],
                 self.slopes[base as usize - 1],
             ) = (0.0, 0.0);
-            let height = self.new_page(Box::new([0.0; PAGE]), false);
             self.cells.push(Cell {
                 base,
-                height,
+                height: 0,
                 fine: [0; CHILDREN],
+                margin: -1,
             });
             self.index[slot] = self.cells.len() as u32;
         }
-        if fine {
-            for at in bricks {
-                let page = self.new_page(Box::new([0.0; PAGE]), true);
-                let (cell, child) = parent(*at);
-                if let Some(slot) = self.slot(cell) {
-                    let cell = self.index[slot] as usize - 1;
-                    self.cells[cell].fine[child] = page;
-                }
+        for at in done {
+            if let Some(cell) = self
+                .slot(at)
+                .and_then(|slot| self.index[slot].checked_sub(1))
+            {
+                self.cells[cell as usize].margin = margin;
             }
         }
+    }
+
+    /// Where the number of a brick's page is kept, if there is a cell for it.
+    fn page_mut(&mut self, at: [i32; 3], fine: bool) -> Option<&mut u32> {
+        let (cell, child) = if fine { parent(at) } else { (at, 0) };
+        let slot = self.slot(cell)?;
+        let cell = self.index[slot].checked_sub(1)?;
+        let cell = &mut self.cells[cell as usize];
+        Some(if fine {
+            &mut cell.fine[child]
+        } else {
+            &mut cell.height
+        })
     }
 
     /// The mold's distance on a fine brick, from the coarse grid. The nodes next to it
@@ -1392,12 +1561,21 @@ impl Clay {
     }
 
     fn new_page(&mut self, values: Box<Page>, fine: bool) -> u32 {
+        self.laid = self.clock;
+        if let Some(page) = self.free.pop() {
+            let i = page as usize - 1;
+            self.is_fine[i] = fine;
+            self.births[i] = self.clock;
+            self.write(page, values);
+            return page;
+        }
         self.pages.push(values);
         self.highs.push(0.0);
         self.lows.push(0.0);
         self.slopes.push(0.0);
         self.is_fine.push(fine);
         self.stamps.push(self.clock);
+        self.births.push(self.clock);
         self.pages.len() as u32
     }
 
@@ -1429,16 +1607,6 @@ impl Clay {
             self.cell_at(at)?.height
         };
         (page > 0).then_some(page)
-    }
-
-    /// What one of the grids holds at a corner of its voxels.
-    fn node(&self, at: [i32; 3], fine: bool) -> f32 {
-        let side = SIDE as i32;
-        let Some(page) = self.page_at(at.map(|i| i.div_euclid(side)), fine) else {
-            return 0.0;
-        };
-        let [x, y, z] = at.map(|i| i.rem_euclid(side) as usize);
-        self.pages[page as usize - 1][x + NODES * (y + NODES * z)]
     }
 
     /// Those of some bricks that have clay in them, or within `reach` of them.
@@ -1496,7 +1664,7 @@ impl Clay {
         };
         let values = if !before {
             &self.pages[page as usize - 1]
-        } else if page as usize > self.patch.pages {
+        } else if self.births[page as usize - 1] > self.patch.since {
             return 0.0;
         } else {
             let old = self.patch.before.get(&page);
@@ -1578,6 +1746,11 @@ impl Clay {
 
     pub fn pages(&self) -> &[Box<Page>] {
         &self.pages
+    }
+
+    /// When a brick was last given a page.
+    pub fn laid(&self) -> u64 {
+        self.laid
     }
 
     /// When each page last changed, by [`clock`](Self::clock).

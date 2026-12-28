@@ -220,6 +220,7 @@ Everything has a button. These are quicker:
 | `1` to `9`, `0` | Pick a tool |
 | `H`, `X`, `F`, `S` | Pick Hand and head, Cut, Fuse or Sculpt |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
+| Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |

@@ -2,6 +2,7 @@
 //! nothing about any of them.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
@@ -208,22 +209,32 @@ pub fn text(name: &str) -> Option<String> {
 /// the animal that theirs came from.
 pub(crate) fn skin(name: &str) -> Option<Arc<HeadMap>> {
     static KNOWN: Mutex<Option<HashMap<String, Option<Arc<HeadMap>>>>> = Mutex::new(None);
+    thread_local! {
+        /// What this thread is reading. A piece that names itself gets nothing, instead of
+        /// going around forever.
+        static READING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
     let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(skin) = known().get_or_insert_default().get(name) {
         return skin.clone();
     }
+    if READING.with_borrow(|reading| reading.iter().any(|piece| piece == name)) {
+        return None;
+    }
     let text = text(name)?;
-    // A piece that names itself gets nothing, instead of going around forever.
-    known()
-        .get_or_insert_default()
-        .insert(name.to_owned(), None);
-    let mut library = Library::default();
-    library.add(name, &text).ok()?;
-    let first = creatures(&library.files[0].1).next()?.name()?.to_owned();
-    let armature = library.creature(&first).ok()?.build().armature?;
-    let skin = armature.heads().first().map(|head| head.map.clone());
+    READING.with_borrow_mut(|reading| reading.push(name.to_owned()));
+    let skin = first_skin(name, &text);
+    READING.with_borrow_mut(|reading| reading.pop());
     known()
         .get_or_insert_default()
         .insert(name.to_owned(), skin.clone());
     skin
+}
+
+fn first_skin(name: &str, text: &str) -> Option<Arc<HeadMap>> {
+    let mut library = Library::default();
+    library.add(name, text).ok()?;
+    let first = creatures(&library.files[0].1).next()?.name()?.to_owned();
+    let armature = library.creature(&first).ok()?.build().armature?;
+    armature.heads().first().map(|head| head.map.clone())
 }

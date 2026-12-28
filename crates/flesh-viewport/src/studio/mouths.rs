@@ -7,7 +7,7 @@ use flesh_kernel::{Mouth, Quat, Vec3, twin_name};
 use super::{Studio, faces::Pull};
 use crate::{Dial, OrbitCamera};
 
-/// What a click on a head with the Hand, head tool puts there.
+/// What a click on a head with the Pieces tool puts there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     Eye,
@@ -44,7 +44,7 @@ pub(crate) struct JawGrab {
 }
 
 impl Studio {
-    /// What a click with the Hand, head tool makes, if that is not to pull out a limb.
+    /// What a click with the Pieces tool makes, if that is not to pull out a limb.
     pub fn feature(&self) -> Option<Feature> {
         self.feature
     }
