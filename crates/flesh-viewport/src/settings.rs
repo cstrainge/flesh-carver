@@ -194,6 +194,9 @@ fn bones(desk: &Desk<'_>) -> Vec<Setting> {
 }
 
 fn selected_title(desk: &Desk<'_>) -> &'static str {
+    if desk.has_stroke {
+        return "This stroke";
+    }
     match desk.tunes {
         Tunes::Row => "This row",
         Tunes::Split => "The split",
@@ -356,8 +359,37 @@ fn tool(desk: &Desk<'_>) -> Vec<Setting> {
 }
 
 fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
+    let picks = |picks, label: &str, more: &str| {
+        Press::new(label, more, Action::PickStrokes(picks)).picked(desk.picks_strokes == picks)
+    };
+    let more = "Change, move or delete what you sculpted before.";
+    list.push(Setting::Choice {
+        label: "Work on",
+        options: vec![
+            picks(false, "New strokes", "Every drag sculpts."),
+            picks(true, "Old strokes", more),
+        ],
+    });
+    if !desk.picks_strokes {
+        brush(desk, list);
+    } else if desk.has_stroke {
+        list.push(hint(
+            "Drag it to move it. Click it again for the one below.",
+        ));
+    } else {
+        list.push(hint("Click a stroke to move it, change it or delete it."));
+    }
+}
+
+/// The brush in hand, or the one that the stroke in hand was made with.
+fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let brushes = desk.brushes;
-    let options = Brushes::ALL.into_iter().filter_map(|brush| {
+    // What was pulled has no other brush to be done with.
+    let is_pull = |brush| brush == Brush::Move;
+    let all = Brushes::ALL.into_iter();
+    let fitting =
+        all.filter(|&brush| !desk.has_stroke || is_pull(brush) == is_pull(brushes.picked));
+    let options = fitting.filter_map(|brush| {
         let (label, more) = match brush {
             Brush::Clay => ("Clay", "Builds up in flat strips. Alt digs."),
             Brush::Crease => ("Crease", "Cuts a sharp line. Alt raises a ridge."),
@@ -371,6 +403,11 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         };
         let mut next = brushes;
         next.picked = brush;
+        // Another brush for the same stroke, as wide and as strong as it is.
+        if desk.has_stroke {
+            next.set_width(brushes.width());
+            next.set_strength(brushes.strength());
+        }
         Some(Press::new(label, more, Action::Sculpt(next)).picked(brushes.picked == brush))
     });
     list.push(Setting::Choice {
@@ -386,18 +423,33 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     list.push(Setting::Slide(size.logarithmic().more(keys)));
     // What moves goes where the hand goes.
     if brushes.picked != Brush::Move {
-        let strength = Slide::new(
-            "Strength",
-            brushes.strength(),
-            [0.0, 1.0],
-            move |strength| {
-                let mut brushes = brushes;
-                brushes.set_strength(strength);
-                Action::Sculpt(brushes)
-            },
-        );
+        let digs = brushes.strength() < 0.0;
+        let with = move |strength: f32, digs| {
+            // At nothing it would forget which way it goes.
+            let strength = strength.max(if digs { 0.01 } else { 0.0 });
+            let mut brushes = brushes;
+            brushes.set_strength(if digs { -strength } else { strength });
+            Action::Sculpt(brushes)
+        };
+        let strength = brushes.strength().abs();
+        let slide = Slide::new("Strength", strength, [0.0, 1.0], move |to| with(to, digs));
         let keys = format!("{}+Shift+wheel", command());
-        list.push(Setting::Slide(strength.more(keys)));
+        list.push(Setting::Slide(slide.more(keys)));
+        // A new stroke has Alt for that.
+        if desk.has_stroke && !matches!(brushes.picked, Brush::Smooth | Brush::Folds) {
+            let [plain, other] = match brushes.picked {
+                Brush::Crease | Brush::Scar => ["Cut", "Raise"],
+                Brush::Inflate => ["Swell", "Sink"],
+                Brush::Edge => ["Sharpen", "Flatten"],
+                _ => ["Build up", "Dig"],
+            };
+            let way =
+                |to, label: &str| Press::new(label, "", with(strength, to)).picked(digs == to);
+            list.push(Setting::Choice {
+                label: "Way",
+                options: vec![way(false, plain), way(true, other)],
+            });
+        }
     }
 }
 
@@ -469,6 +521,10 @@ fn fan(desk: &Desk<'_>, list: &mut Vec<Setting>) {
 /// What belongs to the part that is selected, besides its dials.
 fn selected(desk: &Desk<'_>) -> Vec<Setting> {
     let mut list = Vec::new();
+    if desk.has_stroke {
+        brush(desk, &mut list);
+        return list;
+    }
     match (desk.tool, desk.tunes) {
         (Tool::Select, _) if desk.pulls_row => list.push(row(desk)),
         (Tool::Select, Tunes::Row) => {

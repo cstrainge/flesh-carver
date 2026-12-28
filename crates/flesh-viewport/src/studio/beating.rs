@@ -77,6 +77,9 @@ enum Edit {
     Fan,
     Row,
     Sculpt,
+    MoveStroke,
+    TuneStroke,
+    DeleteStroke,
     Scar,
     Paint,
     Mask,
@@ -85,7 +88,7 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 32] = [
+const ALL: [Edit; 35] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
@@ -114,6 +117,9 @@ const ALL: [Edit; 32] = [
     Edit::Fan,
     Edit::Row,
     Edit::Sculpt,
+    Edit::MoveStroke,
+    Edit::TuneStroke,
+    Edit::DeleteStroke,
     Edit::Scar,
     Edit::Mirror,
     Edit::Undo,
@@ -490,6 +496,30 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.set_brushes(brushes);
             let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
             sculpt(studio, &camera, at, to);
+        }
+        Edit::MoveStroke | Edit::TuneStroke | Edit::DeleteStroke => {
+            let ray = camera.ray(at[0], at[1]);
+            if studio.pick_stroke(&camera, ray)
+                && let Some((brush, width, strength)) = studio.stroke_look()
+            {
+                match edit {
+                    Edit::MoveStroke => {
+                        studio.stroke_press(&camera, ray);
+                        for i in 1..=4 {
+                            let [x, y] = [0, 1].map(|k| at[k] + 0.05 * by[k] * i as f32);
+                            studio.stroke_drag(&camera, camera.ray(x, y));
+                        }
+                    }
+                    Edit::TuneStroke => {
+                        let width = width * dice.between(0.5, 2.0);
+                        studio.stroke_tune(brush, width, strength * dice.between(-1.0, 1.0));
+                    }
+                    _ => {
+                        studio.stroke_delete();
+                    }
+                }
+            }
+            studio.drop_stroke();
         }
         Edit::Scar => {
             let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
