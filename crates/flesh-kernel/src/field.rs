@@ -730,7 +730,14 @@ impl Field {
     /// no scars on it.
     pub fn whole_skin(&self, p: Vec3) -> f32 {
         let covered = self.plates.iter().filter(|plate| plate.peel <= 0.0);
-        self.coated(p, self.lidded(p, self.draped(p, covered)))
+        let mut skin = self.draped(p, covered);
+        // The flesh swells up around those that came through all the same.
+        for plate in self.plates.iter().filter(|plate| plate.peel > 0.0) {
+            if plate.at_least(p) < plate.collar {
+                skin = plate.swollen(skin, plate.distance(p));
+            }
+        }
+        self.coated(p, self.lidded(p, skin))
     }
 
     /// Distance to the body as it is without plates and detail.
@@ -778,9 +785,8 @@ impl Field {
     fn draped<'a>(&self, p: Vec3, plates: impl Iterator<Item = &'a PosedPlate>) -> f32 {
         let mut skin = self.body(p);
         for plate in plates {
-            // Further away than this it neither lifts the skin nor shows through.
-            let margin = plate.softness + plate.stray() - plate.peel;
-            if plate.at_least(p) < skin + margin {
+            // Further away it neither lifts the skin nor shows through.
+            if plate.matters(p, skin) {
                 skin = plate.drape(p, skin, plate.distance(p));
             }
         }

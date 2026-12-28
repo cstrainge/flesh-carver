@@ -22,6 +22,11 @@ pub struct Form {
     pub hook: Vec3,
     /// How far the skin climbs over it, from 0 for a clean edge to 1 for all the way.
     pub cover: f32,
+    /// How far the flesh swells up in a ring around its root, from 0 to 1.
+    pub bulge: f32,
+    /// How deep the rings around it are cut, from 0 to 1, and how many there are.
+    pub ridges: f32,
+    pub rings: f32,
     /// What it is colored with where it is bare: red, green and blue as on a screen.
     pub color: Vec3,
     /// How glossy it is there, from 0 to 1.
@@ -37,6 +42,9 @@ impl Default for Form {
             hollow: 0.0,
             hook: Vec3::ZERO,
             cover: 0.35,
+            bulge: 0.0,
+            ridges: 0.0,
+            rings: 12.0,
             color: Self::BONE,
             shine: 0.3,
         }
@@ -48,12 +56,25 @@ impl Form {
     pub const BONE: Vec3 = Vec3::new(0.557, 0.498, 0.404);
     /// How narrow and how wide it can be.
     pub const WIDTHS: [f32; 2] = [0.05, 8.0];
+    /// The fewest and the most rings.
+    pub const RINGS: [f32; 2] = [1.0, 60.0];
 
     pub(crate) fn problem(&self) -> Option<&'static str> {
-        let parts = [self.sharp, self.full, self.hollow, self.cover, self.shine];
+        let parts = [
+            self.sharp,
+            self.full,
+            self.hollow,
+            self.cover,
+            self.shine,
+            self.bulge,
+            self.ridges,
+        ];
+        let [fewest, most] = Self::RINGS;
         let [narrowest, widest] = Self::WIDTHS;
         if !parts.iter().all(|part| (0.0..=1.0).contains(part)) {
-            Some("sharp, full, hollow, cover and shine must be within 0 to 1")
+            Some("sharp, full, hollow, cover, bulge, ridges and shine must be within 0 to 1")
+        } else if !(fewest..=most).contains(&self.rings) {
+            Some("rings must be within 1 to 60")
         } else if !(narrowest..=widest).contains(&self.width) {
             Some("width must be within 0.05 to 8")
         } else if !(self.hook.is_finite() && self.color.is_finite()) {
@@ -76,6 +97,12 @@ const HOLLOW: f32 = 1.0;
 /// full, in radii of the root.
 const PEEL: [f32; 2] = [1.1, -0.36];
 const RIM: [f32; 2] = [0.5, 2.9];
+
+/// How high the fullest ring of flesh around the root is and how far out it goes, in radii
+/// of the root.
+const BULGE: [f32; 2] = [0.6, 1.1];
+/// How deep the deepest rings are cut, in radii.
+const RIDGE: f32 = 0.22;
 
 /// One joint of a solid piece.
 pub(crate) struct Stop {
@@ -194,6 +221,8 @@ impl Run {
         PosedPlate::tapered(name, origin, turn, path, radii)
             .squashed(deep / wide.max(1e-6), 1.0 + HOLLOW * form.hollow)
             .skinned(peel, rim)
+            .collared(BULGE[0] * thick * form.bulge, BULGE[1] * thick)
+            .ringed(RIDGE * form.ridges, form.rings)
             .painted(form.color, form.shine)
     }
 }

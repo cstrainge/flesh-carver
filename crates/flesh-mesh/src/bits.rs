@@ -171,6 +171,8 @@ pub(crate) fn teeth(head: &PosedHead, count: usize, joints: [usize; 2]) -> Shape
 
 /// How many times more rows a solid limb has along it than there are on each of its sides.
 const ROWS: i32 = 3;
+/// The most of them, however many rings are cut into it.
+const MOST_ROWS: i32 = 12;
 
 /// A solid limb, with quads that run around it and along it to the tip. `distance` is how
 /// far its surface is, with what is sculpted on it, and `shares` tells what moves a point.
@@ -181,7 +183,13 @@ pub(crate) fn limb(
     shares: impl Fn(Vec3) -> Vec<(usize, f32)>,
 ) -> Shape {
     let count = 2 << cuts;
-    let (post, quads) = post(count, ROWS * count);
+    // The finest mesh needs four rows for each ring to show it.
+    let rings = plate.rings * (plate.path.len() - 1) as f32;
+    let rows = match plate.ridge > 0.0 {
+        true => ((0.5 * rings).ceil() as i32).clamp(ROWS, MOST_ROWS),
+        false => ROWS,
+    };
+    let (post, quads) = post(count, rows * count);
     let place = |p: &Vec3| {
         // Squares in a square become circles in a circle, and the ends are round.
         let flat = Vec3::new(p.x, 0.0, p.z);

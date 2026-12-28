@@ -246,7 +246,11 @@ blade is a mix of these, and each goes for the whole limb except `solid`.
    back, from 0 to 1.
 4. `hook` is the way it bends to, and how far, up to a length of 1. The tip stays in place.
 5. `cover` is how far the skin climbs over its root. At 1 all of it is under the skin.
-6. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+6. `bulge` is how far the flesh swells up in a ring around its root, from 0 to 1, with a seam
+   right at it. That is what makes a nail, a claw or a horn look set in the flesh.
+7. `ridges` is how deep the grooves around it are, from 0 to 1, and `rings` how many there are
+   along it, up to 60. Without `ridges` there are none.
+8. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
 
 ## Pieces
 

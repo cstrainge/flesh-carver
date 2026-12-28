@@ -309,6 +309,10 @@ struct PlateShape {
     hollow: f32,
     shine: f32,
     color: [f32; 3],
+    bulge: f32,
+    collar: f32,
+    ridge: f32,
+    rings: f32,
     pad: u32,
 }
 
@@ -347,6 +351,10 @@ impl PlateBuffers {
                 hollow: plate.hollow,
                 shine: plate.shine,
                 color: plate.light().into(),
+                bulge: plate.bulge,
+                collar: plate.collar,
+                ridge: plate.ridge,
+                rings: plate.rings,
                 pad: 0,
             });
             let start = corners.len();
