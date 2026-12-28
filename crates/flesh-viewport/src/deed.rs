@@ -90,7 +90,7 @@ impl Deed {
             }
             Brush::Edge => [
                 ("Edge", "Sharpens a rim into a blade", colors::KEEN),
-                ("Flatten edge", "Cuts a rim flat", colors::BLUNT),
+                ("Blunt", "Cuts a rim flat", colors::BLUNT),
             ],
             Brush::Paint => [
                 ("Paint", "Paints the mask", colors::PAINT),
