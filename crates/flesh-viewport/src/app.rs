@@ -12,10 +12,10 @@ use flesh_mesh::Print;
 
 use crate::studio::WHOLE;
 use crate::{
-    Axis, Brushes, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers,
-    MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
-    commands,
-    desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle},
+    Axis, Brushes, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Light, Looks,
+    Markers, MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn,
+    TurnGrip, commands,
+    desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle, Sun},
     export::{self, Settings, export},
     expressions,
     hand::{Bend, CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
@@ -37,6 +37,8 @@ const DOUBLE: Duration = Duration::from_millis(500);
 
 /// How far the view turns for a drag as long as the window is high, in radians.
 const TURN: f32 = 4.0;
+/// The same for the light. It goes about as fast as the hand on the globe that it moves on.
+const LIGHT_TURN: f32 = 4.0;
 /// How long the view takes to go somewhere by itself.
 const GLIDE_SECONDS: f32 = 0.25;
 
@@ -156,6 +158,8 @@ fn start_in(
         gliding: None,
         ground: None,
         shows_ground: prefs::shows_ground(),
+        parked: None,
+        aim: None,
         bone_strength: prefs::bone_strength(),
         show_bones,
         lit_bone: None,
@@ -270,6 +274,19 @@ enum Drag {
     Done,
 }
 
+/// The light on its way to another place. Nothing on the creature is in hand then.
+struct Aim {
+    /// Where the light and the pointer were.
+    from: Light,
+    start: Point,
+    /// What to go back to if it was a mistake.
+    before: Option<Light>,
+    /// The middle of the creature.
+    around: Vec3,
+    /// Whether it ends with the key. Otherwise it takes a click.
+    is_held: bool,
+}
+
 /// Something that can be taken off the creature.
 enum Target {
     String(Arc<str>),
@@ -379,6 +396,10 @@ pub struct App {
     /// Where the ground was when the creature was last still.
     ground: Option<Ground>,
     shows_ground: bool,
+    /// Where the light stays, or `None` while it goes along with the view.
+    parked: Option<Light>,
+    /// The light being moved.
+    aim: Option<Aim>,
     tool: Tool,
     show_bones: bool,
     /// How strongly the bones cover what is behind them.
@@ -536,7 +557,7 @@ impl App {
             Some(_) => {}
             None => self.point(),
         }
-        let is_pointing = !self.is_steering() && !self.is_over_panel();
+        let is_pointing = !self.is_steering() && self.aim.is_none() && !self.is_over_panel();
         self.lit_bone = match self.drag {
             None if is_pointing => self.bone_under_cursor(),
             Some((_, Drag::Joint)) => self.bone_under_cursor(),
@@ -582,6 +603,7 @@ impl App {
             && self.swung.is_none()
             && self.gliding.is_none()
             && self.turn.is_none()
+            && self.aim.is_none()
             && self.tuning.is_none();
         // While a hand is on the creature, the ground stays where it is.
         if self.changed && is_still {
@@ -608,6 +630,7 @@ impl App {
                 None => self.tool,
             },
             ground: self.ground.filter(|_| self.shows_ground),
+            light: self.light(),
         };
         (frame, is_still)
     }
@@ -875,7 +898,7 @@ impl App {
             Tool::Sculpt => !self.picks_strokes,
             tool => tool == Tool::Mask,
         };
-        let ring = (is_working && has_ring && !self.is_over_panel())
+        let ring = (is_working && has_ring && self.aim.is_none() && !self.is_over_panel())
             .then(|| {
                 let [x, y] = self.place(self.cursor);
                 let ray = self.camera.ray(x, y);
@@ -902,6 +925,8 @@ impl App {
             spindle: self.spindle(pixels),
             can_look_back: !self.looks.is_empty(),
             shows_ground: self.shows_ground,
+            parked: self.parked,
+            sun: self.sun(on_window),
             ring,
             marks: marks.collect(),
             faint: faint.collect(),
@@ -1174,6 +1199,8 @@ impl App {
             Action::Spin(spin) => self.spin(spin),
             Action::LookBack => self.look_back(),
             Action::ShowGround(shows) => self.show_ground(shows),
+            Action::ParkLight(parks) => self.park_light(parks),
+            Action::MoveLight => self.start_aim(),
             Action::Play => self.toggle_playing(),
             Action::Relax => {
                 self.stop_playing();
@@ -1703,6 +1730,8 @@ impl App {
         self.turn = None;
         self.gliding = None;
         self.ground = None;
+        self.parked = None;
+        self.aim = None;
         self.tool = first_tool(starts_empty);
         self.choices = None;
         self.has_begun = true;
@@ -2300,7 +2329,8 @@ impl App {
         self.doomed.clear();
         self.hinted.clear();
         self.pointer = CursorIcon::Grab;
-        if self.is_steering() || self.playing.is_some() || self.is_over_panel() {
+        let is_elsewhere = self.is_over_panel() || self.aim.is_some();
+        if self.is_steering() || self.playing.is_some() || is_elsewhere {
             return;
         }
         if self.picks_strokes {
@@ -3423,6 +3453,9 @@ impl App {
 
     pub fn moved(&mut self, to: Point) {
         let mut from = std::mem::replace(&mut self.cursor, to);
+        if self.aim.is_some() {
+            return self.pull_light();
+        }
         let Some((_, drag)) = self.drag else {
             return;
         };
@@ -3539,6 +3572,12 @@ impl App {
 
     pub fn button(&mut self, button: MouseButton, is_down: bool) {
         self.follow_trail();
+        if let Some(aim) = &self.aim {
+            if is_down && !aim.is_held {
+                self.finish_aim();
+            }
+            return;
+        }
         match (is_down, self.drag) {
             (true, None) if !self.is_over_panel() => {
                 self.pressed_at = self.cursor;
@@ -3978,6 +4017,72 @@ impl App {
         prefs::show_ground(shows);
     }
 
+    fn light(&self) -> Light {
+        let follows = || Light::following(&self.camera);
+        self.parked.unwrap_or_else(follows)
+    }
+
+    fn park_light(&mut self, parks: bool) {
+        self.parked = parks.then(|| self.light());
+        self.say(match parks {
+            true => format!(
+                "The light stays here. {}+L and the mouse move it, and L lets it follow you again.",
+                desk::command()
+            ),
+            false => "The light follows you again.".to_owned(),
+        });
+    }
+
+    fn start_aim(&mut self) {
+        if self.aim.is_some() {
+            return;
+        }
+        self.aim = Some(Aim {
+            from: self.light(),
+            start: self.cursor,
+            before: self.parked,
+            around: self.studio.framed_middle(&self.camera),
+            is_held: self.modifiers.control_key() || self.modifiers.super_key(),
+        });
+        self.parked = Some(self.light());
+    }
+
+    fn pull_light(&mut self) {
+        if let Some(aim) = &self.aim {
+            let height = f64::from(self.sheet.size[1]);
+            let by = [self.cursor.x - aim.start.x, aim.start.y - self.cursor.y];
+            let [around, up] = by.map(|way| (way / height) as f32 * LIGHT_TURN);
+            self.parked = Some(aim.from.swung(around, up));
+            self.redraw();
+        }
+    }
+
+    /// Leaves the light where it is now.
+    fn finish_aim(&mut self) {
+        if let Some(aim) = self.aim.take() {
+            if aim.before.is_none() {
+                self.say("The light stays here. Press L to let it follow you again.");
+            }
+            self.redraw();
+        }
+    }
+
+    /// The light on a globe around the creature, while it is being moved.
+    fn sun(&self, on_window: impl Fn([f32; 2]) -> [f32; 2]) -> Option<Sun> {
+        const RADIUS: f32 = 0.24;
+        let aim = self.aim.as_ref()?;
+        let [right, up, forward] = self.camera.axes();
+        let lamp = self.light().lamp;
+        let [x, y] = self.camera.locate(aim.around);
+        let at = [x + RADIUS * lamp.dot(right), y + RADIUS * lamp.dot(up)];
+        Some(Sun {
+            middle: on_window([x, y]),
+            radius: RADIUS * self.sheet.size[1] as f32,
+            at: on_window(at),
+            is_behind: lamp.dot(forward) > 0.0,
+        })
+    }
+
     /// The axes that the view turns around, in the scene.
     fn spindle(&self, pixels: impl Fn(&Vec3) -> [f32; 2]) -> Option<Spindle> {
         let turn = self.turn.as_ref()?;
@@ -4020,6 +4125,14 @@ impl App {
         self.follow_trail();
         if self.is_typing {
             return self.key_while_typing(&key);
+        }
+        if let Some(aim) = &self.aim {
+            if key == Key::Escape {
+                self.parked = aim.before;
+                self.aim = None;
+                self.redraw();
+            }
+            return;
         }
         let is_command = self.modifiers.control_key() || self.modifiers.super_key();
         let is_growing = self.tool == Tool::Grow && matches!(self.drag, Some((_, Drag::Joint)));
@@ -4084,6 +4197,31 @@ impl App {
         self.redraw();
     }
 
+    /// Whether a key does nothing more while it stays down. Otherwise the light would go on
+    /// and off.
+    pub fn ignores_repeats(key: &Key) -> bool {
+        is_for_light(key)
+    }
+
+    /// A key that is no longer down.
+    pub fn key_up(&mut self, key: &Key) {
+        if is_for_light(key) {
+            self.let_light_go();
+        }
+    }
+
+    /// The window no longer hears of keys that are let go.
+    pub fn look_away(&mut self) {
+        self.let_light_go();
+    }
+
+    /// Ends moving the light if that goes on for as long as the keys are held.
+    fn let_light_go(&mut self) {
+        if self.aim.as_ref().is_some_and(|aim| aim.is_held) {
+            self.finish_aim();
+        }
+    }
+
     fn deselect(&mut self) {
         if self.studio.sets_limits() {
             return self.studio.set_sets_limits(false);
@@ -4112,6 +4250,9 @@ impl App {
 
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
         self.modifiers = modifiers;
+        if !modifiers.control_key() && !modifiers.super_key() {
+            self.let_light_go();
+        }
     }
 
     /// The wheel, sideways and up.
@@ -4161,6 +4302,10 @@ impl App {
             Picked::Quit => self.quit(),
         }
     }
+}
+
+fn is_for_light(key: &Key) -> bool {
+    matches!(key.as_ref(), Key::Character("l" | "L"))
 }
 
 #[cfg(test)]
@@ -4297,6 +4442,72 @@ pub mod tests {
         drag(&mut app, Point::new(150.0, 150.0), Point::new(350.0, 150.0));
         assert_ne!(app.camera.yaw, yaw);
         assert!(!app.studio.is_unsaved());
+    }
+
+    fn hold(app: &mut App, control: bool) {
+        app.set_modifiers(Modifiers {
+            control,
+            ..Modifiers::default()
+        });
+    }
+
+    #[test]
+    fn the_light_follows_until_it_is_parked() {
+        let mut app = table();
+        let light_key = || Key::Character("l".into());
+        let turned_light = |app: &mut App| {
+            let was = app.light();
+            drag(app, Point::new(150.0, 150.0), Point::new(350.0, 150.0));
+            app.light() != was
+        };
+        assert!(turned_light(&mut app));
+        app.key(light_key());
+        app.key_up(&light_key());
+        assert!(!turned_light(&mut app));
+        app.key(light_key());
+        app.key_up(&light_key());
+        assert_eq!(app.light(), Light::following(&app.camera));
+        assert!(!app.studio.is_unsaved());
+    }
+
+    #[test]
+    fn holding_the_keys_moves_the_light() {
+        let mut app = table();
+        let light_key = || Key::Character("l".into());
+        let start = app.light();
+        app.moved(Point::new(500.0, 400.0));
+        hold(&mut app, true);
+        app.key(light_key());
+        assert!(app.desk().sun.is_some());
+        app.moved(Point::new(600.0, 300.0));
+        let moved = app.light();
+        assert!(moved.lamp.x > start.lamp.x && moved.lamp.y > start.lamp.y);
+        // Whichever key goes up first, it stays there.
+        hold(&mut app, false);
+        app.moved(Point::new(700.0, 300.0));
+        app.key_up(&light_key());
+        assert_eq!(app.parked, Some(moved));
+        assert!(app.desk().sun.is_none());
+
+        hold(&mut app, true);
+        app.key(light_key());
+        app.moved(Point::new(100.0, 300.0));
+        app.key(Key::Escape);
+        app.key_up(&light_key());
+        assert_eq!(app.parked, Some(moved));
+    }
+
+    #[test]
+    fn without_the_keys_a_click_ends_moving_the_light() {
+        let mut app = table();
+        app.act(Action::MoveLight);
+        app.moved(Point::new(300.0, 300.0));
+        app.button(MouseButton::Left, true);
+        app.button(MouseButton::Left, false);
+        let light = app.light();
+        app.moved(Point::new(500.0, 300.0));
+        assert_eq!(app.light(), light);
+        assert!(app.drag.is_none() && app.parked.is_some());
     }
 
     #[test]

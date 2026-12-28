@@ -10,6 +10,9 @@ struct View {
     pixel: f32,
     forward: vec3f,
     samples: u32,
+    // Toward the lamp, and toward the brighter side of the sky.
+    lamp: vec3f,
+    sky: vec3f,
     bounds_center: vec3f,
     show_bones: u32,
     size: vec2f,
@@ -66,7 +69,6 @@ const STAIN = vec3f(0.09, 0.018, 0.012);
 const IRIS_EDGE = vec3f(0.333, 0.183, 0.229);
 const PUPIL = vec3f(0.003);
 
-const KEY_LIGHT = vec3f(-0.42, 0.74, 0.52);
 const MAX_STEPS = 256;
 
 @vertex
@@ -220,21 +222,21 @@ fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32
     if q.z < 0.0 {
         color = eye.white;
     }
-    let key = normalize(KEY_LIGHT);
+    let key = view.lamp;
     let direct = max((dot(n, key) + 0.35) / 1.35, 0.0) * mix(0.25, 1.0, shadow) * 2.4;
-    color *= direct + mix(0.35, 1.1, 0.5 + 0.5 * n.y) * mix(0.35, 1.0, occlusion);
+    color *= direct + mix(0.35, 1.1, 0.5 + 0.5 * dot(n, view.sky)) * mix(0.35, 1.0, occlusion);
     // Wet, so a lamp and the sky show in it even in the shade.
     let halfway = normalize(key - ray);
     let glint = smoothstep(0.985, 0.992, dot(n, halfway));
     let mirrored = reflect(ray, n);
-    let sheen = pow(clamp(1.0 + dot(n, ray), 0.0, 1.0), 3.0) * (0.5 + 0.5 * mirrored.y);
+    let sheen = pow(clamp(1.0 + dot(n, ray), 0.0, 1.0), 3.0) * (0.5 + 0.5 * dot(mirrored, view.sky));
     return color + vec3f(0.85) * glint + vec3f(0.16, 0.19, 0.25) * sheen * occlusion;
 }
 
 fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     // Before the light looks along other rays.
     let layers = flesh_near(p, 1.0);
-    let key = normalize(KEY_LIGHT);
+    let key = view.lamp;
     let facing = dot(n, key);
     let shadow = soft_shadow(p + n * 0.003, key);
     let occlusion = ambient_occlusion(p, n);
@@ -242,7 +244,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     // Wrapped, so light creeps past the edge the way it does in flesh.
     let wrapped = pow(max((facing + 0.35) / 1.35, 0.0), 1.5);
     let direct = wrapped * mix(0.12, 1.0, shadow) * vec3f(1.0, 0.94, 0.86) * 3.4;
-    let sky = mix(0.35, 1.1, 0.5 + 0.5 * n.y) * vec3f(0.80, 0.90, 1.1) * occlusion;
+    let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(n, view.sky)) * vec3f(0.80, 0.90, 1.1) * occlusion;
     let scar = skin_scarring(p);
     let healed = smoothstep(0.05, 1.0, scar.swelling);
     
@@ -286,7 +288,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     color += BONE * gloss * shadow * max(facing, 0.0);
 
     let rim = pow(clamp(1.0 - dot(n, -ray), 0.0, 1.0), 3.5);
-    color += vec3f(0.16, 0.19, 0.25) * rim * occlusion * (0.35 + 0.65 * max(n.y, 0.0));
+    color += vec3f(0.16, 0.19, 0.25) * rim * occlusion * (0.35 + 0.65 * max(dot(n, view.sky), 0.0));
     return color;
 }
 

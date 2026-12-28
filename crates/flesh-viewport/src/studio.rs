@@ -1294,11 +1294,12 @@ impl Studio {
             None => grab.moved,
         };
         let posed = grab.poses();
+        let mut is_rounded = false;
         if let Some(document) = &mut self.document
             && !posed
         {
             changed = grab.text != Some(document.text());
-            document.release();
+            is_rounded = document.release();
         }
         if changed {
             if posed {
@@ -1308,6 +1309,9 @@ impl Studio {
             let change = Change::Shape(grab.before);
             self.changes.push((self.strokes.len(), change));
             self.undone.clear();
+            if is_rounded {
+                self.rebuild();
+            }
         } else if grab.moved {
             // It ended up back where it was.
             self.pose = grab.pose;
