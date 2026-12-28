@@ -127,6 +127,7 @@ fn start_in(
     let is_asking = creature.is_sample;
     let camera = between_panels(camera);
     App {
+        has_own_place: false,
         errands: Vec::new(),
         wants_drawing: Cell::new(true),
         is_covered: false,
@@ -331,6 +332,8 @@ pub struct App {
     errands: Vec<Errand>,
     /// Whether something looks different now.
     wants_drawing: Cell<bool>,
+    /// Whether the panels lie beside the creature and not over it.
+    has_own_place: bool,
     /// Whether the cursor is over a panel.
     is_covered: bool,
     /// Whether a field in the panels has the keyboard.
@@ -631,6 +634,22 @@ impl App {
 
     pub fn set_sheet(&mut self, sheet: Sheet) {
         self.sheet = sheet;
+    }
+
+    /// Tells it that the panels lie beside the creature, so that it goes in the middle.
+    pub fn give_own_place(&mut self) {
+        self.has_own_place = true;
+        self.home = first_view(&self.studio, self.is_new && !self.has_begun);
+        self.camera = self.home;
+    }
+
+    /// Where to look at the creature from, for one that would see it if there were no panels.
+    fn framed(&self, camera: OrbitCamera) -> OrbitCamera {
+        if self.has_own_place {
+            camera
+        } else {
+            between_panels(camera)
+        }
     }
 
     /// Whether a panel covers the creature where the cursor is, and whether a field in the
@@ -1610,7 +1629,7 @@ impl App {
         self.is_new = creature.is_new;
         let starts_empty = creature.is_new && !creature.is_sample;
         self.notices = creature.notices;
-        self.home = between_panels(first_view(&self.studio, starts_empty));
+        self.home = self.framed(first_view(&self.studio, starts_empty));
         self.camera = self.home;
         self.looks.clear();
         self.turn = None;
@@ -3682,7 +3701,7 @@ impl App {
     fn reset_view(&mut self) {
         // The creature may have outgrown its first view.
         let fit = OrbitCamera::framing(self.studio.flesh().bounding_sphere());
-        let fit = between_panels(OrbitCamera {
+        let fit = self.framed(OrbitCamera {
             yaw: self.home.yaw,
             pitch: self.home.pitch,
             ..fit

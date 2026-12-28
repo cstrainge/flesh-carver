@@ -6,18 +6,26 @@
 //! cause, not proven, is one sharp image that takes the card too long. `flesh-carver` draws
 //! with the same renderer, but nobody has seen it there.
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod bar;
 #[cfg(all(feature = "check", target_os = "macos"))]
 mod check;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod copied;
 #[cfg(target_os = "macos")]
 mod live;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod look;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod paint;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod path;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod rooms;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod side;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod view;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

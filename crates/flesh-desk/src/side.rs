@@ -1,0 +1,556 @@
+//! The right side: everything there is to set about the tool in hand, about what is selected
+//! and about the whole creature, each in a tab. It draws the app's own [`settings`], so a new
+//! one needs nothing here.
+
+use std::{cell::Cell, collections::HashSet, rc::Rc};
+
+use flesh_viewport::{
+    colors::{BONE, DIM, EDGE, OXBLOOD, PANEL, RAISED},
+    desk::{Action, Desk},
+    settings::{self, About, Group, Own, Press, Setting, Slide},
+};
+use gpui::{
+    AnyElement, Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point,
+    SharedString, Window, canvas, div, prelude::*, px,
+};
+
+use crate::{
+    look::{DEEP, button, dead_button, with_tip},
+    paint::color as tint,
+    rooms::Rooms,
+    window::Shell,
+};
+
+const TABS: [(About, &str); 3] = [
+    (About::Tool, "Tool"),
+    (About::Selected, "Selected"),
+    (About::Creature, "Creature"),
+];
+
+/// What the right side remembers.
+pub struct Side {
+    tab: About,
+    /// The groups that were folded, by their titles.
+    folded: HashSet<String>,
+    /// What the hand is on.
+    pull: Option<Pull>,
+    had_selection: bool,
+    /// The tool that the settings were shown for last.
+    tool: Option<flesh_viewport::Tool>,
+}
+
+/// A slider in hand.
+struct Pull {
+    group: String,
+    label: String,
+    track: Bounds<Pixels>,
+}
+
+impl Default for Side {
+    fn default() -> Self {
+        Self {
+            tab: About::Tool,
+            folded: HashSet::new(),
+            pull: None,
+            had_selection: false,
+            tool: None,
+        }
+    }
+}
+
+impl Side {
+    /// Opens the tab that the artist most likely wants when something else is in hand.
+    fn follow(&mut self, desk: &Desk<'_>, groups: &[Group]) {
+        let has = |tab| groups.iter().any(|group| group.about == tab);
+        let has_selection = has(About::Selected);
+        if self.tool.replace(desk.tool) != Some(desk.tool) {
+            self.tab = About::Tool;
+        }
+        if has_selection != self.had_selection {
+            self.tab = if has_selection {
+                About::Selected
+            } else {
+                About::Tool
+            };
+        }
+        self.had_selection = has_selection;
+        // Nothing is ever hidden behind an empty tab.
+        if !has(self.tab)
+            && let Some((tab, _)) = TABS.iter().find(|(tab, _)| has(*tab))
+        {
+            self.tab = *tab;
+        }
+    }
+
+    pub fn is_pulling(&self) -> bool {
+        self.pull.is_some()
+    }
+}
+
+/// Where a value lies between the ends of its slider, from 0 to 1.
+fn share(slide: &Slide) -> f32 {
+    let [low, high] = slide.range;
+    let share = if slide.is_logarithmic {
+        (slide.value / low).ln() / (high / low).ln()
+    } else {
+        (slide.value - low) / (high - low)
+    };
+    if share.is_finite() {
+        share.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// The value there.
+fn value(slide: &Slide, share: f32) -> f32 {
+    let [low, high] = slide.range;
+    let share = share.clamp(0.0, 1.0);
+    let value = if slide.is_logarithmic {
+        low * (high / low).powf(share)
+    } else {
+        low + (high - low) * share
+    };
+    if slide.counts { value.round() } else { value }
+}
+
+/// What stands beside the name of a slider.
+fn reading(slide: &Slide) -> String {
+    match slide.ends {
+        Some([low, high]) => format!("{low} to {high}"),
+        None if slide.counts => format!("{:.0}", slide.value),
+        None if slide.range[0] < 0.0 => {
+            let [low, high] = slide.range;
+            format!("{:+.0}%", 100.0 * slide.value / high.max(-low))
+        }
+        None => format!("{:.0}%", 100.0 * share(slide)),
+    }
+}
+
+impl Shell {
+    pub fn side(&mut self, rooms: &Rooms, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let desk = self.app.desk();
+        let groups = settings::groups(&desk);
+        self.side.follow(&desk, &groups);
+        let tabs = TABS.map(|(tab, label)| {
+            let is_open = tab == self.side.tab;
+            let has_any = groups.iter().any(|group| group.about == tab);
+            div()
+                .id(label)
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tint(match (is_open, has_any) {
+                    (true, _) => BONE,
+                    (_, true) => DIM,
+                    _ => DIM.faded(0.45),
+                }))
+                .when(is_open, |tab| tab.bg(tint(PANEL)))
+                .when(has_any, |button| {
+                    button
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(tint(BONE)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.side.tab = tab;
+                            cx.notify();
+                        }))
+                })
+                .child(label)
+        });
+        let shown = groups.iter().filter(|group| group.about == self.side.tab);
+        let shown: Vec<_> = shown.map(|group| self.group(group, &desk, cx)).collect();
+        div()
+            .absolute()
+            .right_0()
+            .top(px(rooms.top))
+            .bottom(px(rooms.bottom))
+            .w(px(rooms.side))
+            .occlude()
+            .flex()
+            .flex_col()
+            .bg(tint(PANEL))
+            .when(rooms.is_drawer, |side| {
+                side.border_l_1().border_color(tint(EDGE)).shadow_lg()
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .h(px(36.0))
+                    .bg(tint(DEEP))
+                    .children(tabs),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("settings {:?}", self.side.tab)))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .p_3()
+                    .gap_3()
+                    .overflow_y_scroll()
+                    .children(shown),
+            )
+    }
+
+    fn group(&self, group: &Group, desk: &Desk<'_>, cx: &mut Context<Self>) -> Div {
+        let title = group.title.clone();
+        let is_folded = self.side.folded.contains(&title);
+        // The brushes are in the tool bar.
+        let is_in_bar = |setting: &Setting| {
+            group.about == About::Tool && matches!(setting, Setting::Choice { label: "Brush", .. })
+        };
+        let settings = group.settings.iter().enumerate();
+        let settings = settings.filter(|(_, setting)| !is_in_bar(setting));
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_3()
+            .child(
+                div()
+                    .id(SharedString::from(format!("group {title}")))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(16.0))
+                    .child(div().min_w_0().truncate().child(title.clone()))
+                    .child(div().text_color(tint(DIM)).child(if is_folded {
+                        "+"
+                    } else {
+                        "\u{2013}"
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.side.folded.remove(&title) {
+                            this.side.folded.insert(title.clone());
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(!is_folded, |rows| {
+                rows.children(settings.map(|(i, setting)| {
+                    self.setting(&format!("{} {i}", group.title), group, setting, desk, cx)
+                }))
+            })
+    }
+
+    fn setting(
+        &self,
+        id: &str,
+        group: &Group,
+        setting: &Setting,
+        desk: &Desk<'_>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = |text: &str| div().text_color(tint(DIM)).child(text.to_owned());
+        match setting {
+            Setting::Hint(text) => name(text).into_any_element(),
+            Setting::Slide(slide) => self.slide(id, group, slide, cx).into_any_element(),
+            Setting::Choice { label, options } => div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(name(label))
+                .child(self.presses(id, options, cx))
+                .into_any_element(),
+            Setting::Buttons(presses) => self.presses(id, presses, cx).into_any_element(),
+            Setting::Switch {
+                label,
+                more,
+                is_on,
+                act,
+            } => {
+                let action = act(!is_on);
+                self.switch(id, label, more, *is_on, action, cx)
+            }
+            Setting::Colors { colors, .. } => div()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .children(colors.iter().map(|(label, color)| {
+                    let rgb = color.map(|part| (255.0 * linear_to_srgb(part)).round() as u8);
+                    let color = flesh_viewport::colors::Color { rgb, strength: 1.0 };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().size(px(22.0)).rounded(px(6.0)).bg(tint(color)))
+                        .child(*label)
+                }))
+                .into_any_element(),
+            Setting::Own(own) => self.own(id, *own, desk, cx),
+        }
+    }
+
+    fn presses(&self, id: &str, presses: &[Press], cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(5.0))
+            .children(presses.iter().enumerate().map(|(i, press)| {
+                let id = SharedString::from(format!("{id} {i}"));
+                if let Some(why) = press.why_not {
+                    return dead_button(id, why).child(press.label.clone());
+                }
+                let action = press.act.clone();
+                with_tip(button(id, press.is_on), press.more.clone())
+                    .child(press.label.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.act(action.clone(), window, cx);
+                    }))
+            }))
+    }
+
+    fn switch(
+        &self,
+        id: &str,
+        label: &str,
+        more: &str,
+        is_on: bool,
+        action: Action,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let knob = div().size(px(14.0)).rounded_full().bg(tint(BONE));
+        let track = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .w(px(34.0))
+            .h(px(20.0))
+            .p(px(3.0))
+            .rounded_full()
+            .bg(tint(if is_on { OXBLOOD } else { EDGE }))
+            .when(is_on, |track| track.justify_end())
+            .child(knob);
+        let row = div()
+            .id(SharedString::from(id.to_owned()))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .cursor_pointer()
+            .child(label.to_owned())
+            .child(track)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.act(action.clone(), window, cx);
+            }));
+        with_tip(row, more.to_owned()).into_any_element()
+    }
+
+    fn slide(&self, id: &str, group: &Group, slide: &Slide, cx: &mut Context<Self>) -> AnyElement {
+        const KNOB: f32 = 14.0;
+        let share = share(slide);
+        // What has a middle does not fill up from one end.
+        let from = match slide.range {
+            [low, high] if low < 0.0 => (-low / (high - low)).clamp(0.0, 1.0),
+            _ => 0.0,
+        };
+        let [start, end] = [from.min(share), from.max(share)];
+        // Where the track is, known once it is laid out.
+        let place: Rc<Cell<Bounds<Pixels>>> = Rc::default();
+        let placed = place.clone();
+        let names = [group.title.clone(), slide.label.clone()];
+        let bar = |color| {
+            div()
+                .absolute()
+                .top(px(7.0))
+                .h(px(6.0))
+                .rounded_full()
+                .bg(tint(color))
+        };
+        let track = div()
+            .id(SharedString::from(format!("{id} track")))
+            .relative()
+            .h(px(20.0))
+            .cursor_pointer()
+            .child(
+                canvas(move |bounds, _, _| placed.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(bar(EDGE).left_0().right_0())
+            .child(
+                bar(OXBLOOD)
+                    .left(gpui::relative(start))
+                    .w(gpui::relative(end - start)),
+            )
+            .child(
+                // Half a knob off at each end, so that it never leaves the track.
+                div()
+                    .absolute()
+                    .left_0()
+                    .right(px(KNOB))
+                    .top(px(3.0))
+                    .h(px(KNOB))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(gpui::relative(share))
+                            .size(px(KNOB))
+                            .rounded_full()
+                            .bg(tint(BONE)),
+                    ),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    let [group, label] = names.clone();
+                    this.side.pull = Some(Pull {
+                        group,
+                        label,
+                        track: place.get(),
+                    });
+                    this.pull_slider(event.position, window, cx);
+                }),
+            );
+        let menu =
+            (!slide.menu.is_empty()).then(|| self.presses(&format!("{id} menu"), &slide.menu, cx));
+        let name = div()
+            .flex()
+            .justify_between()
+            .gap_2()
+            .child(div().min_w_0().truncate().child(slide.label.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(tint(DIM))
+                    .child(reading(slide)),
+            );
+        let all = div()
+            .id(SharedString::from(id.to_owned()))
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .child(name)
+            .child(track)
+            .children(menu);
+        with_tip(all, slide.more.clone()).into_any_element()
+    }
+
+    /// Sets the slider in hand to where the pointer is. Returns whether there is one.
+    pub fn pull_slider(
+        &mut self,
+        to: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        const HALF_KNOB: f32 = 7.0;
+        let Some(pull) = &self.side.pull else {
+            return false;
+        };
+        let start = f32::from(pull.track.left()) + HALF_KNOB;
+        let length = (f32::from(pull.track.size.width) - 2.0 * HALF_KNOB).max(1.0);
+        let share = (f32::from(to.x) - start) / length;
+        // The settings are made anew each time, so it is looked up by its name.
+        let groups = settings::groups(&self.app.desk());
+        let group = groups.iter().find(|group| group.title == pull.group);
+        let slide = group.and_then(|group| {
+            group.settings.iter().find_map(|setting| match setting {
+                Setting::Slide(slide) if slide.label == pull.label => Some(slide),
+                _ => None,
+            })
+        });
+        if let Some(slide) = slide {
+            let value = value(slide, share);
+            if value != slide.value {
+                let action = (slide.act)(value);
+                self.app.answer(vec![action], None, true);
+                self.follow(window, cx);
+                cx.notify();
+            }
+        }
+        true
+    }
+
+    /// The hand lets go of the slider, and all it did is one step to undo.
+    pub fn drop_slider(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.side.pull.take().is_none() {
+            return false;
+        }
+        self.app.answer(Vec::new(), None, false);
+        self.follow(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// What needs a drawing of its own.
+    fn own(&self, id: &str, own: Own, desk: &Desk<'_>, cx: &mut Context<Self>) -> AnyElement {
+        use flesh_viewport::Kind;
+        match own {
+            Own::Lock => {
+                let is_locked = desk.turning == Some(Kind::Locked);
+                let next = if is_locked { Kind::Free } else { Kind::Locked };
+                let more = "Both sides of it move as one piece. To move one joint alone, hold \
+                            Ctrl or Cmd as you drag it.";
+                self.switch(id, "Locked", more, is_locked, Action::Turning(next), cx)
+            }
+            Own::GroupLock => {
+                let is_locked = desk.is_group_locked == Some(true);
+                let more = "Makes one solid piece of these joints, like a hip or a shoulder. The \
+                            limbs that start there still swing.";
+                let action = Action::LockGroup(!is_locked);
+                self.switch(id, "Locked together", more, is_locked, action, cx)
+            }
+            Own::Limits | Own::Masks | Own::SliderForm => div()
+                .p_2()
+                .rounded(px(7.0))
+                .bg(tint(RAISED))
+                .child("This one is still only in flesh-carver.")
+                .into_any_element(),
+        }
+    }
+}
+
+fn linear_to_srgb(part: f32) -> f32 {
+    if part <= 0.003_130_8 {
+        12.92 * part
+    } else {
+        1.055 * part.powf(1.0 / 2.4) - 0.055
+    }
+    .clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slide(value: f32, range: [f32; 2]) -> Slide {
+        Slide::new("Size", value, range, Action::Brush)
+    }
+
+    #[test]
+    fn a_value_comes_back_from_where_it_is_shown() {
+        for is_logarithmic in [false, true] {
+            for at in [0.002, 0.01, 0.2] {
+                let slide = Slide {
+                    is_logarithmic,
+                    ..slide(at, [0.0015, 0.2])
+                };
+                assert!((value(&slide, share(&slide)) - at).abs() < 1e-5);
+            }
+        }
+        let steps = Slide {
+            counts: true,
+            ..slide(3.0, [1.0, 5.0])
+        };
+        assert_eq!(value(&steps, 0.6), 3.0);
+        assert_eq!(value(&steps, 7.0), 5.0);
+    }
+
+    #[test]
+    fn a_slider_with_one_place_to_be_stays_there() {
+        assert_eq!(share(&slide(1.0, [1.0, 1.0])), 0.0);
+    }
+
+    #[test]
+    fn a_middle_reads_as_nothing() {
+        assert_eq!(reading(&slide(0.0, [-1.0, 1.0])), "+0%");
+        assert_eq!(reading(&slide(-0.5, [-1.0, 1.0])), "-50%");
+        assert_eq!(reading(&slide(0.25, [0.0, 0.5])), "50%");
+    }
+}
