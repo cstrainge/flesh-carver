@@ -50,7 +50,9 @@ struct Segment {
     bow1: vec2f,
     // How far the section is turned at each end.
     twist: vec2f,
-    pad: vec2f,
+    // Which of the shaped bones it is, counting from 1, or 0.
+    contour: u32,
+    is_secondary: u32,
 }
 
 struct ScarChunk {
@@ -84,10 +86,16 @@ struct Plate {
     torn: f32,
     // How it curves.
     dome: vec3f,
-    // 1 for a tube along the points, 0 for a sheet inside them.
+    // 1 for a tube along the points, 2 for one along a curve through them, and 0 for a
+    // sheet inside them.
     is_rod: u32,
     // How far clay stands out from it at most.
     rise: f32,
+    // How much narrower a rod is than deep, and how much shallower on the back.
+    narrow: f32,
+    hollow: f32,
+    shine: f32,
+    color: vec3f,
 }
 
 // A piece of the thin skin between two bones.
@@ -118,7 +126,8 @@ struct Web {
 // cannot be empty.
 @group(0) @binding(3) var<storage, read> scar_points: array<vec4f>;
 @group(0) @binding(5) var<storage, read> plates: array<Plate>;
-// The last number is which corner comes next, counted from the plate's first.
+// The last number is which corner comes next, counted from the plate's first. For a rod,
+// where that is always the next one, it is how thick the rod is there.
 // Without plates there is one unused corner and one unused plate.
 @group(0) @binding(6) var<storage, read> corners: array<vec4f>;
 
@@ -138,9 +147,9 @@ var<private> nearby: array<u32, MASK_WORDS> =
     );
 
 // The same for plates.
-const PLATE_WORDS = 2u;
+const PLATE_WORDS = 4u;
 var<private> plates_nearby: array<u32, PLATE_WORDS> =
-    array<u32, PLATE_WORDS>(0xffffffffu, 0xffffffffu);
+    array<u32, PLATE_WORDS>(0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
 
 fn section_reach(section: vec3f, n: vec3f) -> f32 {
     let w = sqrt(section.x);
@@ -178,7 +187,44 @@ fn start_ball(index: u32, p: vec3f) -> f32 {
     let q = in_frame(index, p);
     let away = length(q);
     let n = select(vec3f(0.0, 0.0, 1.0), q / max(away, 1e-20), away > 0.0);
-    return away - (*s).radii.x * section_reach((*s).section0, n) / (1.0 - cap_slope(index, 0.0) * n.y);
+    return away - (*s).radii.x * section_reach((*s).section0, n)
+        * contour_out(index, 0.0, (*s).radii.x, n) / (1.0 - cap_slope(index, 0.0) * n.y);
+}
+
+// How much further out the skin of a bone is for the shape of its flesh, at `t` along it in
+// the direction `n`. The same as `Contour::at` in contour.rs.
+fn contour_out(index: u32, t: f32, radius: f32, n: vec3f) -> f32 {
+    let contour = segments[index].contour;
+    if contour == 0u {
+        return 1.0;
+    }
+    let bone = u32(head_data[3]) + (contour - 1u) * 3u;
+    let start = u32(head_data[bone]);
+    let rows = u32(head_data[start]);
+    let spokes = u32(head_data[start + 1u]);
+    let means = start + 2u;
+    let numbers = means + rows;
+    let on_bone = t + n.y * radius * segments[index].inv_length;
+    let along = clamp(mix(head_data[bone + 1u], head_data[bone + 2u], on_bone), 0.0, 1.0);
+    let row = along * f32(rows - 1u);
+    let first_row = min(u32(row), rows - 2u);
+    let level = dot(n.xz, n.xz);
+    // Along the bone there is no angle.
+    let turn = atan2(n.x, select(n.z, 1.0, level == 0.0)) / 6.28318531;
+    let spoke = (turn - floor(turn)) * f32(spokes);
+    let first_spoke = min(u32(spoke), spokes - 1u);
+    let across = curve_weights(row - f32(first_row));
+    let down = curve_weights(spoke - f32(first_spoke));
+    let around = (vec4u(0u, 1u, 2u, 3u) + first_spoke + spokes - 1u) % spokes;
+    var out = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let at = clamp(first_row + i, 1u, rows) - 1u;
+        let four = numbers + at * spokes + around;
+        let mean = head_data[means + at];
+        let here = dot(down, vec4f(head_data[four.x], head_data[four.y], head_data[four.z], head_data[four.w]));
+        out += across[i] * mix(mean, here, level);
+    }
+    return out;
 }
 
 // How fast the radius of a cap changes along the bone. Only a curved bone's do.
@@ -210,7 +256,8 @@ fn segment_within(index: u32, p: vec3f, span: vec2f) -> f32 {
     let section = mix((*s).section0, (*s).section1, t * t * (3.0 - 2.0 * t));
     let curve = t * (1.0 - t) * ((*s).bend.x * (1.0 - t) - (*s).bend.y * t);
     let hump = 4.0 * t * (1.0 - t);
-    return away - (mix((*s).radii.x, (*s).radii.y, t) + curve + (*s).swell * hump * hump) * section_reach(section, n)
+    let radius = mix((*s).radii.x, (*s).radii.y, t) + curve + (*s).swell * hump * hump;
+    return away - radius * section_reach(section, n) * contour_out(index, t, radius, n)
         / (1.0 - cap_slope(index, t) * n.y);
 }
 
@@ -303,36 +350,119 @@ fn in_plate(index: u32, p: vec3f) -> vec3f {
     );
 }
 
+// How a tube that goes `away` from its middle and is `radius` thick there is squashed.
+fn off_rod(index: u32, away: vec3f, radius: f32) -> f32 {
+    let deep = select(1.0, plates[index].hollow, away.z < 0.0);
+    let narrow = plates[index].narrow;
+    let squash = vec3f(narrow, 1.0, deep);
+    let whole = away * squash;
+    let far = length(whole);
+    let near = (far - radius) * max(far, 1e-9) / max(length(whole * squash), 1e-9);
+    return max(near, length(away) - radius * max(1.0 / narrow, 1.0));
+}
+
+fn rod_slope(first: u32, i: u32, last: u32) -> vec4f {
+    let before = max(i, 1u) - 1u;
+    let after = min(i + 1u, last);
+    return (corners[first + after] - corners[first + before]) / f32(after - before);
+}
+
+// Distance to the curve through the points of a tube, from a place that is close: `t` of
+// the way along a piece of it.
+fn off_curve(index: u32, q: vec3f, near: u32, t: f32) -> f32 {
+    let first = plates[index].first;
+    let last = plates[index].count - 1u;
+    var piece = near;
+    var along = t;
+    var least = 1e6;
+    // Each step goes to where the tube is closest, counting how fast it gets thinner. If
+    // that is not where every step ends up, the light shows a ring at each point.
+    for (var step = 0u; step < 5u; step++) {
+        let a = corners[first + piece];
+        let b = corners[first + piece + 1u];
+        let start = rod_slope(first, piece, last);
+        let end = rod_slope(first, piece + 1u, last);
+        let u = clamp(along, 0.0, 1.0);
+        let s = 1.0 - u;
+        let spot = a * (s * s * (1.0 + 2.0 * u)) + b * (u * u * (3.0 - 2.0 * u))
+            + start * (u * s * s) - end * (u * u * s);
+        let away = q - spot.xyz;
+        least = min(least, off_rod(index, away, spot.w));
+        let way = (b - a) * (6.0 * u * s) + start * (s * (1.0 - 3.0 * u))
+            + end * (u * (3.0 * u - 2.0));
+        let squash = vec3f(plates[index].narrow, 1.0,
+            select(1.0, plates[index].hollow, away.z < 0.0));
+        let whole = away * squash;
+        let pace = way.xyz * squash;
+        let more = (dot(whole, pace) + length(whole) * way.w) / max(dot(pace, pace), 1e-12);
+        along = u + more;
+        if along > 1.0 && piece + 1u < last {
+            piece++;
+            along = min(along - 1.0, 1.0);
+        } else if along < 0.0 && piece > 0u {
+            piece--;
+            along = max(along + 1.0, 0.0);
+        } else if abs(clamp(along, 0.0, 1.0) - u) < 1e-3 {
+            break;
+        }
+    }
+    return least;
+}
+
+// Distance to a tube along the points, as thick at each as its last number says.
+fn rod_distance(index: u32, q: vec3f) -> f32 {
+    let first = plates[index].first;
+    let count = plates[index].count;
+    var least = 1e6;
+    var piece = 0u;
+    var along = 0.0;
+    for (var i = 0u; i + 1u < count; i++) {
+        let a = corners[first + i];
+        let step = corners[first + i + 1u] - a;
+        let offset = q - a.xyz;
+        let t = clamp(dot(offset, step.xyz) / max(dot(step.xyz, step.xyz), 1e-12), 0.0, 1.0);
+        let away = offset - step.xyz * t;
+        let far = off_rod(index, away, a.w + step.w * t);
+        if far < least {
+            least = far;
+            piece = i;
+            along = t;
+        }
+    }
+    if plates[index].is_rod == 1u {
+        return least;
+    }
+    return off_curve(index, q, piece, along);
+}
+
 // Distance to the hard surface of a plate, without the skin. `q` is in its frame.
 fn plate_distance(index: u32, q: vec3f) -> f32 {
+    if plates[index].is_rod != 0u {
+        return rod_distance(index, q);
+    }
     var nearest = vec3f(1e6, 0.0, 0.0);
     var within = false;
     let first = plates[index].first;
     let count = plates[index].count;
-    let is_rod = plates[index].is_rod != 0u;
-    for (var i = 0u; i < count - plates[index].is_rod; i++) {
+    for (var i = 0u; i < count; i++) {
         let a = corners[first + i].xyz;
         let along = corners[first + u32(corners[first + i].w)].xyz - a;
         var offset = q - a;
-        if !is_rod {
-            offset.z = 0.0;
-            if (offset.y < 0.0) != (offset.y < along.y) && offset.x < along.x * offset.y / along.y {
-                within = !within;
-            }
+        offset.z = 0.0;
+        if (offset.y < 0.0) != (offset.y < along.y) && offset.x < along.x * offset.y / along.y {
+            within = !within;
         }
         offset -= along * clamp(dot(offset, along) / max(dot(along, along), 1e-12), 0.0, 1.0);
         if dot(offset, offset) < dot(nearest, nearest) {
             nearest = offset;
         }
     }
-    if !is_rod {
-        if within {
-            nearest = vec3f(0.0);
-        }
-        let c = q.xy - nearest.xy;
-        let dome = plates[index].dome;
-        nearest.z = q.z - 0.5 * (dome.x * c.x * c.x + dome.z * c.y * c.y) - dome.y * c.x * c.y;
+    if within {
+        nearest = vec3f(0.0);
     }
+    let c = q.xy - nearest.xy;
+    let dome = plates[index].dome;
+    nearest.z = q.z - 0.5 * (dome.x * c.x * c.x + dome.z * c.y * c.y) - dome.y * c.x * c.y;
     return length(nearest) - plates[index].thickness;
 }
 
@@ -341,6 +471,8 @@ fn tatter(q: vec3f) -> f32 {
     return 0.6 * sin(0.5 * q.x + 1.7 * sin(0.34 * q.y + 1.1) + 0.2 * q.z)
         + 0.4 * sin(1.05 * q.y + 1.9 * sin(0.55 * q.x + 0.25 * q.z));
 }
+
+const NO_PLATE = 0xffffffffu;
 
 struct Layers {
     skin: f32,
@@ -353,11 +485,13 @@ struct Layers {
     torn: f32,
     // How far on the clay on plates is as here.
     clear: f32,
+    // Which plate is nearest.
+    plate: u32,
 }
 
 // Drapes skin over the plates, or tears it open around them.
 fn plated(p: vec3f, flesh: f32, slope: f32) -> Layers {
-    var layers = Layers(flesh, 1e6, slope, 0.0, 0.0, 1e6);
+    var layers = Layers(flesh, 1e6, slope, 0.0, 0.0, 1e6, NO_PLATE);
     if arrayLength(&corners) < 2u {
         return layers;
     }
@@ -390,6 +524,7 @@ fn plated(p: vec3f, flesh: f32, slope: f32) -> Layers {
         if surface.distance < layers.hard {
             layers.hard = surface.distance;
             layers.torn = plates[i].torn;
+            layers.plate = i;
         }
         layers.slope = max(layers.slope, surface.slope);
         layers.clear = min(layers.clear, surface.clear);
@@ -739,7 +874,8 @@ fn clay_measured() {
     clay_spread = vec2f(1.0);
 }
 
-// How many heads there are, then HEAD_SIZE numbers for each, and then their maps, as
+// How many heads and eyes there are, where the eyes and the shaped bones start, then
+// HEAD_SIZE numbers for each head, and then their maps and the rest, as
 // `head_buffer` in renderer.rs lays them out.
 @group(0) @binding(9) var<storage, read> head_data: array<f32>;
 // The numbers for each eye, and what the lids look like. See `eye.rs` in the kernel.
@@ -752,6 +888,7 @@ const EYE_LOWER = 0.55;
 const EYE_RIM = 0.09;
 const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
+const HEAD_START = 4u;
 const HEAD_SIZE = 53u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
@@ -1036,7 +1173,7 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
     var p = posed;
     let count = u32(head_data[0]);
     for (var i = 0u; i < count; i++) {
-        let at = 3u + i * HEAD_SIZE;
+        let at = HEAD_START + i * HEAD_SIZE;
         let mouth = mouth_of(at);
         let rest = head_data[at + 27u];
         if mouth.open == rest {
@@ -1111,7 +1248,7 @@ fn mouth_near(p: vec3f) -> f32 {
     var nearest = 1e6;
     let count = u32(head_data[0]);
     for (var i = 0u; i < count; i++) {
-        let at = 3u + i * HEAD_SIZE;
+        let at = HEAD_START + i * HEAD_SIZE;
         if head_data[at + 19u] <= 0.0 {
             continue;
         }
@@ -1142,7 +1279,7 @@ fn with_heads(p: vec3f, flesh: f32, slope: f32) -> Melted {
     var melted = Melted(flesh, slope, 1e6, 1e6);
     let count = u32(head_data[0]);
     for (var i = 0u; i < count; i++) {
-        let at = 3u + i * HEAD_SIZE;
+        let at = HEAD_START + i * HEAD_SIZE;
         let size = head_data[at + 3u];
         let softness = head_data[at + 13u];
         let offset = p - head_vector(at);
@@ -1197,6 +1334,8 @@ struct Flesh {
     // far away that still holds.
     slope: f32,
     horizon: f32,
+    // Which plate is nearest, or `NO_PLATE` where teeth are nearer.
+    plate: u32,
 }
 
 // The blended bones, what their folds push out, and plates, without scars. `slope` is that
@@ -1310,7 +1449,10 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     // A fold cannot matter before the bones are closer than it is high.
     var horizon_from_here = max(horizon + 1e-4, (d - height) / steepest);
     var layers = plated(p, d, steepest);
-    layers.hard = min(layers.hard, melted.hard);
+    if melted.hard < layers.hard {
+        layers.hard = melted.hard;
+        layers.plate = NO_PLATE;
+    }
     horizon_from_here = min(horizon_from_here, min(melted.horizon, layers.clear));
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, layers.skin);
@@ -1334,6 +1476,7 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
         layers.torn,
         layers.slope,
         horizon_from_here,
+        layers.plate,
     );
 }
 

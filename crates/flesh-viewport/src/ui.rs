@@ -112,6 +112,8 @@ pub struct Desk<'a> {
     pub is_posed: bool,
     /// How thick the selected joint is.
     pub thickness: Option<f32>,
+    /// What that is colored with, if it is solid.
+    pub solid_color: Option<[f32; 3]>,
     /// How firm the flesh is at the selected joint.
     pub tone: Option<f32>,
     /// How bony or plump the creature is, from -1 to 1.
@@ -159,6 +161,8 @@ pub struct Desk<'a> {
     pub locks: Vec<[f32; 2]>,
     /// How the selected joint turns, if it can.
     pub turning: Option<Kind>,
+    /// Whether the selected limb stays out of the exported skeleton, if it can.
+    pub is_secondary: Option<bool>,
     /// How much it twists and gives to the side, if that has a limit.
     pub rooms: Vec<(Room, [f32; 2])>,
     /// Whether the rest of its limb turns in another way.
@@ -234,6 +238,8 @@ pub enum Action {
     Relax,
     Thickness(f32),
     Tone(f32),
+    /// Keeps the limb out of the exported skeleton, or puts it back.
+    Secondary(bool),
     Turning(Kind),
     Room(Room, f32),
     ShareTurning,
@@ -252,6 +258,8 @@ pub enum Action {
     Feature(Feature),
     Pupil(Pupil),
     Dial(usize, f32),
+    /// What a solid limb is colored with.
+    SolidColor([f32; 3]),
     Slider(String, f32),
 }
 
@@ -846,12 +854,20 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                         ui.set_min_height(30.0);
                         tool_settings(ui, desk, actions);
                     });
-                    // Two in a row, so that they do not cover the creature.
-                    for (row, dials) in desk.dials.chunks(2).enumerate() {
+                    // Side by side, so that they do not cover the creature.
+                    let columns = if desk.dials.len() > 6 { 3 } else { 2 };
+                    for (row, dials) in desk.dials.chunks(columns).enumerate() {
                         ui.horizontal(|ui| {
+                            if columns == 3 {
+                                ui.spacing_mut().slider_width = 90.0;
+                            }
                             for (i, dial) in dials.iter().enumerate() {
+                                if columns == 3 {
+                                    let left = ui.min_rect().left() + 188.0 * i as f32;
+                                    ui.add_space((left - ui.cursor().left()).max(0.0));
+                                }
                                 if let Some(value) = turn(ui, dial) {
-                                    actions.push(Action::Dial(2 * row + i, value));
+                                    actions.push(Action::Dial(columns * row + i, value));
                                 }
                             }
                         });
@@ -981,7 +997,22 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     ui.label(RichText::new(hint).color(DIM));
                 }
             }
+            if let Some(mut color) = desk.solid_color {
+                ui.label("Color");
+                if ui.color_edit_button_rgb(&mut color).changed() {
+                    actions.push(Action::SolidColor(color));
+                }
+            }
             limits::lock(ui, desk, actions);
+            if let Some(mut is_secondary) = desk.is_secondary {
+                let more = "This limb still holds muscles, shapes the flesh and moves, but it is \
+                            not in the exported skeleton. Its bones show as blue dashes. What \
+                            grows from it can still be primary.";
+                let choice = ui.checkbox(&mut is_secondary, "Secondary bone");
+                if choice.on_hover_text(more).changed() {
+                    actions.push(Action::Secondary(is_secondary));
+                }
+            }
             row_button(ui, desk, actions);
             copy_button(ui, desk, actions);
             if desk.starts_limb {

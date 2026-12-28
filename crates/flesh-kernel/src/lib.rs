@@ -10,6 +10,7 @@
 //!    Then hang the skin of each [`Web`] between the bones that hold it.
 //! 4. Push the flesh out where joints [`Fold`] shut and where parts touch.
 //! 5. Drape that skin over each [`Plate`], or tear it open around one.
+//!    Bones that are [`solid`](Bone::solid) are laid in the same way.
 //! 6. Subtract the sculpted [`Clay`] from the skin.
 //! 7. Subtract detail that spans joints, such as [`Scar`]s, from the skin or from
 //!    the plates.
@@ -22,6 +23,7 @@ mod beat;
 mod capsule;
 mod clay;
 mod contact;
+mod contour;
 mod distance;
 mod eye;
 mod fat;
@@ -37,6 +39,7 @@ mod row;
 mod scar;
 mod section;
 mod side;
+mod solid;
 mod strap;
 mod sway;
 mod tie;
@@ -52,6 +55,7 @@ pub use clay::{
     Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, TRIES,
 };
 pub use contact::{Meeting, Member};
+pub use contour::{Contour, Shaped};
 pub use distance::{Blend, Distance, smooth_min};
 pub use eye::{Eye, PosedEye, Pupil};
 pub use field::{Detail, Field, Part};
@@ -65,6 +69,7 @@ pub use row::{Row, Spacing, Spot};
 pub use scar::{Anchor, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;
 pub use side::{Side, mirrored, mirrored_turn, twin_name};
+pub use solid::Form;
 pub use strap::{Bulge, Root, Strap};
 pub use sway::Sway;
 pub use tie::{Lesson, Shift, Tie};

@@ -218,6 +218,35 @@ The specification's example leaves these open:
       limited or locked is stiff.
 11. `glide` is how far the whole limb slides over the skin of what it grows from, in meters.
     It needs a parent, and its first point has to be off the middle of the parent.
+12. `skin` shapes the flesh of a `bone` freely: a list of rows of numbers that the radius is
+    multiplied by. The rows are spread evenly over the points, from the first to the last.
+    Each goes around the limb, from the front over the side and the back and to the front
+    again: over the creature's left on a limb that runs upward. All rows have equally many
+    numbers, from 4 to 48, and there are 2 to 64 rows. The flesh is smooth between them, and
+    runs across the joints without a seam. `aspect`, `pinch` and `flatten` come on top.
+
+### What is exported
+
+1. `secondary = true` keeps the bones of a limb out of the exported skeleton. In the
+   viewport it works like any other: muscles hold on to it, and flesh follows it. Only that
+   one limb is secondary, not what grows from it. The limb without a parent never is.
+2. `export` is the name of the layer that a limb, plate, rod or head is exported in, such as
+   `bones`. Without it, the exporter decides.
+
+### Solid limbs
+
+Any `bone` can be hard instead of flesh. There are no kinds of limb: a claw, a horn or a
+blade is a mix of these, and each goes for the whole limb except `solid`.
+
+1. `solid` is how little it bends, from 0, which is flesh, to 1. A list is spread along the
+   limb like `radius`, so that a toe can end in a claw. A bone is solid from its own point on.
+2. `sharp` is how much it narrows to a tip, and `full` how long it stays thick on the way,
+   both from 0 to 1.
+3. `width` squeezes it from the sides below 1 and flattens it above. `hollow` flattens its
+   back, from 0 to 1.
+4. `hook` is the way it bends to, and how far, up to a length of 1. The tip stays in place.
+5. `cover` is how far the skin climbs over its root. At 1 all of it is under the skin.
+6. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
 
 ## Muscles between bones
 
@@ -234,11 +263,13 @@ is strung. It bunches up when its ends come closer, and thins when they part.
    radius on the resting body.
 4. `flat` goes from 0, a round cord, to 1, a broad band.
 5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
-6. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
-7. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
+6. `soft` is how softly it goes over into what it lies on, from 0, which leaves a groove
+   around it and is the default, to 1, which only shows as form.
+7. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
+8. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
    be 8 layers.
-8. Muscles with the same `group`, which can be any name, are selected and moved together.
-9. Cutting off a limb takes the muscles on it away too.
+9. Muscles with the same `group`, which can be any name, are selected and moved together.
+10. Cutting off a limb takes the muscles on it away too.
 
 ## Fusing
 

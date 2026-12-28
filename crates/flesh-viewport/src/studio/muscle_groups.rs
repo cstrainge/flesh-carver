@@ -197,6 +197,9 @@ fn new_name(index: usize) -> Arc<str> {
     format!("{NEW}{index}").into()
 }
 
+/// How softly new ones go over into the body.
+const SOFT: f32 = 0.35;
+
 /// The dials that go in whole steps: how many blocks a muscle is cut into, and on which
 /// layer it is.
 pub(super) fn step_dials(strap: &Strap) -> [Dial; 2] {
@@ -219,7 +222,8 @@ pub(super) fn tuned(strap: &Strap, index: usize, factor: f32, value: f32) -> Str
         0 => return thickened(&strap, factor),
         1 => strap.flat = value.clamp(0.0, 1.0),
         2 => strap.tone = value.clamp(0.0, 1.0),
-        3 => strap.blocks = step(Strap::BLOCKS),
+        3 => strap.soft = value.clamp(0.0, 1.0),
+        4 => strap.blocks = step(Strap::BLOCKS),
         _ => strap.layer = step(Strap::LAYERS),
     }
     strap
@@ -715,7 +719,7 @@ impl Studio {
         let limb = [from, to].map(|p| {
             let home = skin.part(&skin.bone_at_rest(p));
             home.map_or(0.0, |home| {
-                let bone = home.rest;
+                let bone = &home.rest;
                 p.distance(bone.start().lerp(bone.end(), bone.coords(p).t))
             })
         });
@@ -871,6 +875,7 @@ impl Studio {
             dial("Size", biggest(&straps), [0.001, most]),
             dial("Flat", mean(|strap| strap.flat), [0.0, 1.0]),
             dial("Tone", mean(|strap| strap.tone), [0.0, 1.0]),
+            dial("Soft", mean(|strap| strap.soft), [0.0, 1.0]),
         ];
         dials.extend(step_dials(first));
         if let Some((_, row)) = self.whole_group()
@@ -911,8 +916,8 @@ impl Studio {
         };
         if let Work::Tune(tune) = &grab.work {
             match (index, &tune.group) {
-                (5.., Some(group)) => {
-                    let row = respread(&grab.skin, &tune.row, index - 5, value);
+                (6.., Some(group)) => {
+                    let row = respread(&grab.skin, &tune.row, index - 6, value);
                     let new = self.paired(&grab.skin, row, group);
                     self.armature = grab.before.armature.clone();
                     for strap in &tune.row {
@@ -924,7 +929,7 @@ impl Studio {
                     }
                     self.add_new(new);
                 }
-                (0..5, _) => {
+                (0..6, _) => {
                     let biggest = tune.straps.iter().map(size).fold(0.001, f32::max);
                     let factor = value.max(0.001) / biggest;
                     let straps = tune.straps.iter();
@@ -1169,6 +1174,7 @@ impl Recipe {
                 }],
                 flat: self.flat,
                 tone: 0.5,
+                soft: SOFT,
                 blocks: 1,
                 layer: 1,
                 group: None,
@@ -1296,9 +1302,9 @@ mod tests {
 
         // More of them share the same room.
         let dials = studio.strap_dials();
-        assert_eq!((&*dials[5].label, dials[5].value), ("Muscles", 4.0));
+        assert_eq!((&*dials[6].label, dials[6].value), ("Muscles", 4.0));
         for count in [5.0, 8.0, 6.0] {
-            studio.set_strap_dial(5, count);
+            studio.set_strap_dial(6, count);
         }
         studio.finish_strap_dial();
         assert_eq!(studio.armature.straps().len(), 12);
@@ -1306,10 +1312,10 @@ mod tests {
         assert!(size(&studio.armature.straps()[0]) < size(&turned[0]));
         assert_even(&studio);
         // Wider where they start.
-        let wide = studio.strap_dials()[6].value;
-        studio.set_strap_dial(6, 1.5 * wide);
+        let wide = studio.strap_dials()[7].value;
+        studio.set_strap_dial(7, 1.5 * wide);
         studio.finish_strap_dial();
-        let now = studio.strap_dials()[6].value;
+        let now = studio.strap_dials()[7].value;
         assert!((now / wide - 1.5).abs() < 0.1, "{now} {wide}");
 
         studio.save().unwrap();
@@ -1334,11 +1340,11 @@ mod tests {
         // Both sides are in it, so none are doubled.
         assert_eq!(studio.armature.straps().len(), 4);
         assert_eq!(studio.muscles().len(), 4);
-        studio.set_strap_dial(5, 2.0);
+        studio.set_strap_dial(6, 2.0);
         studio.finish_strap_dial();
         assert_eq!(studio.armature.straps().len(), 2);
         assert_even(&studio);
-        studio.set_strap_dial(3, 4.0);
+        studio.set_strap_dial(4, 4.0);
         studio.finish_strap_dial();
         for strap in studio.armature.straps() {
             assert_eq!(studio.flesh.strap(&strap.name).count(), 4);
@@ -1347,7 +1353,7 @@ mod tests {
         studio.save().unwrap();
         assert_eq!(reopen(&path).armature.straps(), studio.armature.straps());
         // Whole again.
-        studio.set_strap_dial(3, 1.0);
+        studio.set_strap_dial(4, 1.0);
         studio.finish_strap_dial();
         studio.save().unwrap();
         assert_eq!(reopen(&path).armature.straps()[0].blocks, 1);

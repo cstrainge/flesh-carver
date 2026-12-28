@@ -15,8 +15,8 @@ fn body(side: f32) -> (Armature, [JointId; 4]) {
         ..Bone::default()
     };
     let mut body = Armature::new("hips", joint(0.0, 0.11));
-    let waist = body.grow(Armature::ROOT, "waist", joint(0.2, 0.11), wide);
-    let chest = body.grow(waist, "chest", joint(0.45, 0.13), wide);
+    let waist = body.grow(Armature::ROOT, "waist", joint(0.2, 0.11), wide.clone());
+    let chest = body.grow(waist, "chest", joint(0.45, 0.13), wide.clone());
     body.grow(chest, "neck", joint(0.6, 0.05), wide);
     let joint = |x, y, z, radius| Joint::new(Vec3::new(side * x, y, z), radius, 0.015);
     let next = Some((chest, 0.6));

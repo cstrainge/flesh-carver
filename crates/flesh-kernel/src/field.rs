@@ -114,6 +114,9 @@ pub struct Part {
     /// pieces melt into the body as one shape. One by one they would melt in twice
     /// where they meet, and show a ring there.
     pub continues: bool,
+    /// Whether its bone stays out of the exported skeleton. See
+    /// [`Bone::is_secondary`](crate::Bone::is_secondary).
+    pub is_secondary: bool,
 }
 
 impl Part {
@@ -173,7 +176,7 @@ impl Part {
             .max(ratio(r0, p0))
             .max(ratio(r1, p1))
             .max(1.0);
-        let [rest_caps, posed_caps] = [self.rest, self.posed].map(|c| c.cap_spans());
+        let [rest_caps, posed_caps] = [&self.rest, &self.posed].map(|c| c.cap_spans());
         let fan = ratio(rest_caps[0], posed_caps[0]).max(ratio(rest_caps[1], posed_caps[1]));
         spread * fan.max(1.0) * self.rest.slope_bound() * self.posed.slope_bound()
     }
@@ -520,8 +523,19 @@ impl Field {
         let low = spheres().fold(Vec3::INFINITY, |low, (c, r)| low.min(c - r));
         let high = spheres().fold(Vec3::NEG_INFINITY, |high, (c, r)| high.max(c + r));
         let center = (low + high) * 0.5;
-        // Each blend can push the surface out by at most a quarter of its softness.
-        let swell: f32 = self.parts.iter().map(|part| part.softness * 0.25).sum();
+        // Each blend pushes the surface out by at most a quarter of its softness. All the
+        // muscles together add no more than the softest of them: the further out the
+        // surface is already, the less the next one adds.
+        let (mut swell, mut muscles, mut softest) = (0.0, 0.0, 0.0f32);
+        for part in &self.parts {
+            if part.is_muscle {
+                muscles += 0.25 * part.softness;
+                softest = softest.max(part.softness);
+            } else {
+                swell += 0.25 * part.softness;
+            }
+        }
+        swell += softest.min(muscles);
         let reach = self
             .parts
             .iter()
