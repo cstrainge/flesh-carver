@@ -10,6 +10,8 @@ use std::{
 use flesh_creature::{Clay, Document};
 use flesh_viewport::{Studio, clawed_arm};
 
+use crate::recovery::Work;
+
 /// A creature that is ready to work on.
 pub struct Creature {
     pub studio: Studio,
@@ -74,6 +76,17 @@ impl Creature {
             path: Some(path.to_owned()),
             is_new,
             notices,
+        })
+    }
+
+    /// Puts back what was not saved before a crash.
+    pub fn restore(work: Work) -> Result<Self, Box<dyn Error>> {
+        let studio = Studio::restore(&work.path, work.draft)?;
+        Ok(Self {
+            studio: studio.ok_or("it has nothing to draw")?,
+            path: Some(work.path),
+            is_new: work.is_new,
+            notices: Vec::new(),
         })
     }
 

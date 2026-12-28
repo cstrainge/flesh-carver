@@ -806,7 +806,7 @@ impl Clay {
     /// Leaves these parts alone from now on.
     fn spare(&mut self, parts: &[usize]) {
         let body = self.mold.body();
-        let parts = parts.iter().filter_map(|i| Some(body?.parts()[*i].rest));
+        let parts = parts.iter().filter_map(|i| Some(body?.parts()[*i].rest.clone()));
         self.spared = parts.collect();
     }
 
@@ -1807,8 +1807,8 @@ impl Coat {
                 around.filter_map(|i| find(&clay.bones[*i].name)).collect()
             });
             CoatBone {
-                now: part.posed,
-                mold: bone.map_or(part.rest, |bone| bone.rest),
+                now: part.posed.clone(),
+                mold: bone.map_or(&part.rest, |bone| &bone.rest).clone(),
                 around,
             }
         });
@@ -2051,7 +2051,7 @@ fn bones(mold: &Field) -> Vec<Bone> {
         .enumerate()
         .map(|(i, part)| Bone {
             name: part.name.clone(),
-            rest: part.rest,
+            rest: part.rest.clone(),
             around: around(i),
         })
         .collect()

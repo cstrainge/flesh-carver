@@ -88,8 +88,10 @@ impl Armature {
         let mut pivots = Vec::new();
         let mut at = joint.0;
         while let Some(parent) = self.parent(at) {
-            // A muscle never turns, and neither does what is locked. What sprouts from one does not make it a fork.
-            if self.is_belly(JointId(parent)) || self.is_locked(JointId(parent)) {
+            // A muscle never turns, and neither does what is locked or solid. What sprouts
+            // from one does not make it a fork.
+            let is_stiff = self.is_locked(JointId(parent)) || self.give_in(parent) == 0.0;
+            if self.is_belly(JointId(parent)) || is_stiff {
                 // The limb still ends where it leaves the body.
                 let is_end = self.children(parent) > 1 || self.is_sprout(JointId(parent));
                 if is_end && !pivots.is_empty() {

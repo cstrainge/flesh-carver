@@ -14,7 +14,14 @@ use crate::library::creatures;
 /// Properties that hold places, and are flipped on the other side.
 const PLACES: [&str; 2] = ["points", "outline"];
 /// The same for properties that hold only one.
-const OFFSETS: [&str; 5] = ["from_offset", "to_offset", "front", "lift", "toward"];
+const OFFSETS: [&str; 6] = [
+    "from_offset",
+    "to_offset",
+    "front",
+    "lift",
+    "toward",
+    "hook",
+];
 /// Properties with names that never stand for a part.
 const NO_PARTS: [&str; 4] = ["material", "inner_material", "mask", "turns"];
 
@@ -326,6 +333,12 @@ fn flips(block: Primitive<'_>, body: &Body) -> Option<Vec<Edit>> {
             edits.push(Edit::replace(line.value()?, turns_text(turns))?);
             continue;
         }
+        // The skin of a head is the same on both sides.
+        if property == "skin" && block.kind() != Some("head") {
+            let skin = line.value()?;
+            edits.push(Edit::replace(skin, mirrored_skin(skin)?)?);
+            continue;
+        }
         let places = if PLACES.contains(&&*property) {
             let Expr::List(places) = line.value()?.expr()? else {
                 return None;
@@ -353,6 +366,25 @@ fn flips(block: Primitive<'_>, body: &Body) -> Option<Vec<Edit>> {
         }
     }
     Some(edits)
+}
+
+/// The skin of a limb as it is on the other side: each row starts at the front too, but
+/// goes around the other way.
+pub(super) fn mirrored_skin(skin: Node<'_>) -> Option<String> {
+    let Expr::List(rows) = skin.expr()? else {
+        return None;
+    };
+    let mut text = String::from("[");
+    for row in rows {
+        let Expr::List(numbers) = row.expr()? else {
+            return None;
+        };
+        let (front, others) = numbers.split_first()?;
+        let numbers = std::iter::once(front).chain(others.iter().rev());
+        let numbers: Vec<_> = numbers.map(|number| number.text().to_string()).collect();
+        text += &format!("\n        [{}],", numbers.join(", "));
+    }
+    Some(text + "\n      ]")
 }
 
 /// Whether nothing but the names changed, and each part with a new one has its twin.

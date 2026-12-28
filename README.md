@@ -67,6 +67,11 @@ creature, and any part of it will do: you do not have to hit a joint.
   comes along, unless you turn that off. Click a joint to set its thickness.
   The limb of a selected joint has a small dot halfway along each bone. Click or drag one
   for another joint there.
+- **Solid** turns flesh hard, with Select, Stretch or Grow. Click a joint and pull up
+  *Solid*, and the limb is solid from there to its tip. That brings more dials: how sharp
+  and full it is, how far it hooks and which way, how wide and hollow, how far the skin
+  climbs over it, its color and shine. A claw, horn, spike or blade is a mix of those, and so is
+  anything you come up with. At 0 it is flesh again.
 - **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
   broader; turn the view and pull its front and it gets deeper. Push to go the other way.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep
@@ -97,6 +102,14 @@ creature, and any part of it will do: you do not have to hit a joint.
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
   into it. The dots at the ends move the ends. Dragging a bare limb swells all of it
   instead.
+  *Fan*, *Sheet* and *Row* lay several at once wherever you drag, on any body: a fan from its
+  wide end to where the muscles come together, a sheet along its fibers, and a row across
+  the way you drag. The sliders set how many there are, how wide they lie at the start and
+  the end, into how many blocks they are cut, and which layer they are on. New ones lie on
+  top of what they cross. *Soft* goes from cords with grooves around them to mere form
+  under the skin. The arrows, ring and square slide, turn and size them all, here
+  and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
+  with Ctrl or Cmd held.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
   use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
@@ -216,6 +229,10 @@ Nothing goes to disk until you save. The top bar says when there is something to
 and you are asked before you close a creature that has unsaved changes. The first time you
 save a new one, you pick its name and folder. The `FleshCarver` folder in your documents
 is suggested.
+
+There is one exception. While you have unsaved changes, a hidden copy of them stays in a
+folder of the app's own, away from your files. If FleshCarver crashes, it offers to bring
+them back the next time it starts. Saving or quitting throws the copy away.
 
 The shape goes in a `.flesh` file. The scars, the sculpting and the pose go in a `.carve` file of the
 same name next to it, so keep the two together. Undo still works after saving, and goes

@@ -72,6 +72,43 @@ impl Pattern {
         Some(pattern)
     }
 
+    /// Lifts points off the resting skin, to move them over it together. They bend with
+    /// it all the way around. `None` if there are none.
+    pub fn over(flesh: &Field, points: &[Vec3]) -> Option<Self> {
+        let sum: Vec3 = points.iter().sum();
+        let middle = flesh.settle_at_rest(sum / points.len().max(1) as f32);
+        let out = flesh.normal_at_rest(middle);
+        // Only its corners matter.
+        let plate = Plate {
+            name: "".into(),
+            home: "".into(),
+            along: 0.0,
+            outline: Vec::new(),
+            sharp: Vec::new(),
+            holes: Vec::new(),
+            dome: 0.0,
+            lift: Vec3::ZERO,
+            is_rod: true,
+            thickness: 0.0,
+            depth: 0.0,
+            stretches: false,
+            raw: 0.0,
+            swell: 0.0,
+            loose: 0.0,
+        };
+        let mut pattern = Self {
+            middle,
+            frame: Quat::from_rotation_arc(Vec3::Z, out),
+            lift: Vec3::ZERO,
+            corners: Vec::new(),
+            holes: Vec::new(),
+            plate,
+        };
+        let corners = points.iter().map(|p| pattern.corner_at(flesh, *p));
+        pattern.corners = corners.collect();
+        (!points.is_empty()).then_some(pattern)
+    }
+
     pub fn len(&self) -> usize {
         self.corners.len()
     }
@@ -431,7 +468,7 @@ impl Pattern {
     /// compiled in any pose.
     pub fn laid(&self, body: &Armature, flesh: &Field) -> Option<Plate> {
         let home = flesh.bone_at_rest(self.middle);
-        let bone = flesh.part(&home)?.rest;
+        let bone = &flesh.part(&home)?.rest;
         let along = match bone.coords(self.middle).t {
             // Right at the start it would be hard to tell from the bone before.
             along if bone.length() > 0.0 => along.clamp(0.01, 1.0),
@@ -673,6 +710,17 @@ impl Walk {
 }
 
 impl Field {
+    /// Goes straight ahead over the resting skin from a point on it, as far as `way` is
+    /// long.
+    pub fn walk_at_rest(&self, from: Vec3, way: Vec3) -> Vec3 {
+        let frame = Quat::from_rotation_arc(Vec3::Z, self.normal_at_rest(from));
+        let mut walk = Walk::new(from, frame, way);
+        for _ in 0..2 * STEPS {
+            walk.step(self, way.length() / (2 * STEPS) as f32);
+        }
+        walk.at
+    }
+
     /// The bone that a point near the resting body belongs to.
     pub fn bone_at_rest(&self, p: Vec3) -> Arc<str> {
         let bones = self.parts().iter().filter(|part| !part.is_muscle);
@@ -689,7 +737,7 @@ impl Field {
         let Some((bone, _)) = nearest else {
             return p;
         };
-        let bone = bone.posed;
+        let bone = &bone.posed;
         let radius = p.distance(bone.start().lerp(bone.end(), bone.coords(p).t));
         // Over a joint it goes smoothly from bone to bone.
         let weights = self.weights(p, radius);

@@ -3,7 +3,8 @@ use crate::carving::CarveFile;
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
 use flesh_kernel::{
-    Armature, Beat, Bulge, Field, Hook, Plate, Root, Side, Strap, Tie, Turning, Vec3, twin_name,
+    Armature, Beat, Bulge, Field, Form, Hook, Plate, Root, Side, Strap, Tie, Turning, Vec3,
+    twin_name,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
@@ -58,6 +59,20 @@ pub enum Called<'a> {
     On(Side),
     /// It is the twin of this part, or of the part that this joint is on.
     TwinOf(&'a str),
+}
+
+/// Where to start making a limb solid from the bone that ends at point `at`: with the first
+/// bone of the solid piece it is in, or with itself. A limb with a single bone is solid
+/// down to where it leaves the body.
+fn first_solid(solid: &[f32], at: usize) -> usize {
+    if at == 1 && solid.len() == 2 {
+        return 0;
+    }
+    let mut first = at;
+    while first > 0 && solid[at] > 0.0 && solid[first - 1] > 0.0 {
+        first -= 1;
+    }
+    first
 }
 
 /// A new piece of limb, pulled out of the body.
@@ -123,6 +138,14 @@ pub struct Shape {
     pub aspect: f32,
 }
 
+/// Unsaved work on a creature: what would be in its `.flesh` and `.carve` files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    pub texts: [String; 2],
+    /// What was in them before.
+    pub saved: [String; 2],
+}
+
 struct Drag {
     /// The joint being pulled. Empty while a limb grows.
     joint: String,
@@ -168,6 +191,27 @@ impl Document {
         Ok(Document {
             carve: CarveFile::open(path, &body)?,
             saved: library.files[0].1.text(),
+            library,
+            name,
+            sliders: Vec::new(),
+            path: path.to_owned(),
+            drag: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        })
+    }
+
+    /// Puts unsaved work back on the table. Nothing is written until it is saved, and that
+    /// still fails if the files are not as they were when the work was done.
+    pub fn restore(path: &Path, draft: Draft) -> Result<Self, LoadError> {
+        let mut library = Library::default();
+        let [text, carving] = draft.texts;
+        let [saved, saved_carving] = draft.saved;
+        let name = library.open_text(path, &text)?;
+        let body = library.creature(&name)?.build();
+        Ok(Document {
+            carve: CarveFile::with_text(path, &body, &carving, saved_carving),
+            saved,
             library,
             name,
             sliders: Vec::new(),
@@ -274,6 +318,11 @@ impl Document {
     pub fn contents(&self, carving: &Carving) -> [String; 2] {
         let body = self.creature().build();
         [self.text(), self.carve.text(carving, &body)]
+    }
+
+    /// What the two files held when they were last read or written.
+    pub fn saved(&self) -> [String; 2] {
+        [self.saved.clone(), self.carve.saved().to_owned()]
     }
 
     /// The names of the creature's sliders.
@@ -699,6 +748,75 @@ impl Document {
         changed
     }
 
+    /// Makes a bone and all that come after it on its limb solid, or turns a solid piece
+    /// back into flesh at 0, as a move in a drag. `joint` is where the bone ends. `form`
+    /// goes for the whole limb. See [`Bone::solid`](flesh_kernel::Bone::solid).
+    ///
+    /// Returns false, and leaves the creature as it was, if the file keeps it from changing.
+    pub fn set_solid(&mut self, joint: &str, solid: f32, form: &Form) -> bool {
+        let drag = self.start(&format!("solid {joint}"));
+        self.set_tree(drag.before.clone());
+        let written = self.write_solid(&drag, joint, solid, form);
+        if !written {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        written
+    }
+
+    fn write_solid(&mut self, drag: &Drag, joint: &str, solid: f32, form: &Form) -> bool {
+        let Some(target) = drag.points.iter().find(|h| h.joint == joint) else {
+            return false;
+        };
+        let limb = drag.points.iter().filter(|h| h.spline == target.spline);
+        let mut all: Vec<f32> = limb.map(|h| h.solid).collect();
+        let first = first_solid(&all, target.index);
+        all[first..].fill(solid.clamp(0.0, 1.0));
+        let number = |number: f32| Num::from(rounded(number)).to_string();
+        let is_same = all.iter().all(|one| *one == all[0]);
+        let list = match is_same {
+            true => number(all[0]),
+            false => {
+                let all: Vec<_> = all.iter().map(|one| number(*one)).collect();
+                format!("[{}]", all.join(", "))
+            }
+        };
+        let mut lines = vec![("solid", list)];
+        let (old, plain) = (target.form, Form::default());
+        // Only what is not as usual goes in the file, unless there is something to undo.
+        let mut say = |name, new: f32, old: f32, plain: f32| {
+            if new != plain || old != plain {
+                lines.push((name, number(new)));
+            }
+        };
+        say("sharp", form.sharp, old.sharp, plain.sharp);
+        say("full", form.full, old.full, plain.full);
+        say("width", form.width, old.width, plain.width);
+        say("hollow", form.hollow, old.hollow, plain.hollow);
+        say("cover", form.cover, old.cover, plain.cover);
+        say("shine", form.shine, old.shine, plain.shine);
+        if form.hook != plain.hook || old.hook != plain.hook {
+            lines.push(("hook", tuple(form.hook)));
+        }
+        if form.color != plain.color || old.color != plain.color {
+            let color = form.color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0;
+            let [r, g, b] = color.to_array().map(|part| part.round() as u8);
+            lines.push(("color", format!("#{r:02X}{g:02X}{b:02X}")));
+        }
+        let (kind, limb) = (target.kind.clone(), target.spline.clone());
+        if !self.write_lines(&kind, &limb, Some(lines)) {
+            return false;
+        }
+        // Something later in the file, or a formula, can have the last word.
+        let points = self.build().points;
+        let now = points.iter().find(|h| h.joint == joint);
+        now.is_some_and(|now| {
+            (now.solid - all[target.index]).abs() < 2e-3
+                && (now.form.sharp - form.sharp).abs() < 2e-3
+                && now.form.hook.distance(form.hook) < 1e-2
+        })
+    }
+
     /// Makes the whole creature bonier or plumper, from -1 to 1. Call this for every move
     /// of the pointer, as with [`drag`](Self::drag).
     ///
@@ -873,7 +991,9 @@ impl Document {
         {
             edits.push(append(line, count, "free")?);
         }
-        for shape in ["aspect", "pinch", "flatten", "tone", "fat", "loose"] {
+        for shape in [
+            "aspect", "pinch", "flatten", "tone", "fat", "loose", "solid",
+        ] {
             if let Some(line) = last_line(block, shape)
                 && let Some(Expr::List(items)) = line.value()?.expr()
                 && items.len() > 1
@@ -1029,7 +1149,7 @@ impl Document {
                 let target = line.target().map(|t| t.text());
                 let per_point = [
                     "points", "radius", "aspect", "pinch", "flatten", "tone", "fat", "loose",
-                    "turns",
+                    "solid", "turns",
                 ];
                 if target.as_deref().is_some_and(|t| per_point.contains(&t))
                     && let Some(Expr::List(items)) = line.value()?.expr()
@@ -1338,8 +1458,14 @@ impl Document {
         let drag = self.start(&strap.name);
         let lines = self.strap(&strap.name).and_then(|old| {
             let old = self.strap_lines(&drag, &old)?;
-            let new = self.strap_lines(&drag, strap)?.into_iter();
-            Some(new.filter(|line| !old.contains(line)).collect())
+            let mut new = self.strap_lines(&drag, strap)?;
+            for (property, usual) in [("soft", "0"), ("blocks", "1"), ("layer", "1")] {
+                let is_in = |lines: &[(&str, _)]| lines.iter().any(|(name, _)| *name == property);
+                if is_in(&old) && !is_in(&new) {
+                    new.push((property, usual.to_owned()));
+                }
+            }
+            Some(new.into_iter().filter(|line| !old.contains(line)).collect())
         });
         self.drag = Some(drag);
         self.set_lines("muscle", &strap.name, lines)
@@ -1358,7 +1484,7 @@ impl Document {
             format!("({at}, {radius})")
         };
         let bulges: Vec<_> = strap.bulges.iter().map(bulge).collect();
-        Some(vec![
+        let mut lines = vec![
             ("from", from),
             ("from_offset", from_offset),
             ("to", to),
@@ -1367,7 +1493,20 @@ impl Document {
             ("shape", format!("[{}]", bulges.join(", "))),
             ("flat", to_nearest(strap.flat, 1e2)),
             ("tone", to_nearest(strap.tone, 1e2)),
-        ])
+        ];
+        // Most have none of these.
+        if strap.soft > 0.0 {
+            lines.push(("soft", to_nearest(strap.soft, 1e2)));
+        }
+        for (property, count) in [("blocks", strap.blocks), ("layer", strap.layer)] {
+            if count > 1 {
+                lines.push((property, count.to_string()));
+            }
+        }
+        if let Some(group) = &strap.group {
+            lines.push(("group", group.to_string()));
+        }
+        Some(lines)
     }
 
     /// Takes a muscle that is strung between bones off the creature. Finish with

@@ -2,7 +2,7 @@ use flesh_creature::{
     Called, Document, Fan, FanNames, FanSide, FanSkin, Ray, SaveError, Shape, Shoot, Slide, lone,
 };
 use flesh_kernel::{
-    Beat, Bulge, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, Web, mirrored,
+    Beat, Bulge, Form, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, Web, mirrored,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -701,13 +701,19 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
             radius: 0.05,
         },
     );
-    calf.tone = 0.8;
+    (calf.tone, calf.soft) = (0.8, 0.6);
     assert!(arm.set_strap(&calf));
     arm.release();
     arm.save().unwrap();
     let again = Document::open(&path).unwrap();
     assert_eq!(straps(&again), straps(&arm));
-    assert_eq!(straps(&again)[0].tone, 0.8);
+    assert_eq!((straps(&again)[0].tone, straps(&again)[0].soft), (0.8, 0.6));
+    // Hard again.
+    calf.soft = 0.0;
+    assert!(arm.set_strap(&calf));
+    arm.release();
+    arm.save().unwrap();
+    assert_eq!(straps(&Document::open(&path).unwrap())[0].soft, 0.0);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("0.05)"), "{text}");
     assert!(arm.build().notices.is_empty(), "{:?}", arm.build().notices);
@@ -1094,7 +1100,7 @@ fn a_joint_partway_along_a_ray_leaves_the_skin_where_it_is() {
         let body = fish.build().armature.unwrap();
         let spot = body.webs()[0].sides[0][1].clone();
         let flesh = body.compile().unwrap();
-        let bone = flesh.part(&spot.home).unwrap().rest;
+        let bone = &flesh.part(&spot.home).unwrap().rest;
         bone.start().lerp(bone.end(), spot.along)
     };
     let before = end(&fish);
@@ -1349,4 +1355,106 @@ fn a_flat_limb_keeps_its_flat_side_when_it_slides() {
         let front = |name: &str| body.bone(body.find(name).unwrap()).unwrap().front;
         assert!(front("arm_right.1").distance(mirrored(front("arm_left.1"))) < 1e-4);
     }
+}
+
+#[test]
+fn a_shaped_limb_is_mirrored_with_its_skin() {
+    let source = "creature one { anatomy {
+        bone body {
+          points = [(0, 0, 0), (0, 0.4, 0)]
+          radius = 0.1
+        }
+        bone arm {
+          parent = body.points[1]
+          points = [(0.2, 0, 0), (0.4, 0.3, 0)]
+          radius = 0.05
+          skin = [[1, 2, 1, 1, 1, 1], [1, 1, 1.5, 1, 1, 0.6]]
+        }
+      } }";
+    let (mut document, _) = open("across-skin", &[("one.flesh", source)]);
+    let flat = document.build().armature.unwrap().compile().unwrap();
+    // The second number of a row is towards the creature's left.
+    let across = Vec3::new(0.3, -0.2, 0.0).normalize();
+    let out = |by: f32| flat.distance(Vec3::new(0.25, 0.475, 0.02) + across * by).value;
+    assert!(out(0.09) < out(-0.09) - 0.01);
+    document.copy_across("arm", Side::Left).unwrap();
+    document.release();
+    let after = document.build();
+    assert!(after.notices.is_empty(), "{:?}", after.notices);
+    let flesh = after.armature.unwrap().compile().unwrap();
+    for i in 0..200 {
+        let i = i as f32;
+        let p = Vec3::new(0.3 + 0.2 * i.sin(), 0.55 + 0.2 * (i * 1.3).cos(), 0.1 * (i * 0.7).sin());
+        let [a, b] = [p, mirrored(p)].map(|p| flesh.distance(p).value);
+        assert!((a - b).abs() < 1e-4, "{p} {a} {b}");
+    }
+}
+
+#[test]
+fn a_limb_becomes_solid_and_flesh_again() {
+    let body = "creature beast {
+  anatomy {
+    bone trunk {
+      points = [(0, 1, 0), (0, 1.5, 0)]
+      radius = 0.2
+    }
+    bone toe_left {
+      parent = trunk.points[1]
+      points = [(0.1, 0, 0.1), (0.2, 0, 0.3), (0.2, -0.1, 0.5), (0.2, -0.1, 0.6)]
+      radius = 0.05
+    }
+  }
+}
+";
+    let (mut beast, _) = open("solid", &[("beast.flesh", body)]);
+    let solids = |beast: &Document| -> Vec<f32> {
+        let points = beast.build().points.into_iter();
+        let toe = points.filter(|p| p.joint.starts_with("toe_left."));
+        toe.map(|p| p.solid).collect()
+    };
+    let form = Form {
+        sharp: 0.9,
+        hook: Vec3::new(0.2, -0.4, 0.0),
+        color: Vec3::new(1.0, 0.0, 0.2),
+        ..Form::default()
+    };
+    // From the joint on, to the end of the limb.
+    assert!(beast.set_solid("toe_left.2", 1.0, &form));
+    beast.release();
+    assert_eq!(solids(&beast), [0.0, 0.0, 1.0, 1.0]);
+    let text = beast.text();
+    assert!(
+        text.contains("= [0, 0, 1, 1]") && text.contains("= #FF0033"),
+        "{text}"
+    );
+    assert!(!text.contains("width"), "only what is not as usual");
+    let flesh = beast.build().armature.unwrap().compile().unwrap();
+    assert_eq!(&*flesh.plates()[0].name, "toe_left.2");
+
+    // The whole piece changes, wherever it is taken hold of.
+    assert!(beast.set_solid("toe_left.3", 0.5, &form));
+    beast.release();
+    assert_eq!(solids(&beast), [0.0, 0.0, 0.5, 0.5]);
+
+    // It stays what it is as joints come and go.
+    let split = beast.split("toe_left.2", 0.5);
+    beast.release();
+    assert!(split.is_some());
+    assert_eq!(solids(&beast), [0.0, 0.0, 0.5, 0.5, 0.5]);
+    assert!(beast.delete("toe_left.4"));
+    beast.release();
+    assert_eq!(solids(&beast), [0.0, 0.0, 0.5, 0.5]);
+
+    // The copy on the other side hooks the other way.
+    assert!(beast.copy_across("toe_left", Side::Left).is_some());
+    beast.release();
+    let points = beast.build().points;
+    let form_of = |joint: &str| points.iter().find(|p| p.joint == joint).unwrap().form;
+    let [left, right] = ["toe_left.3", "toe_right.3"].map(form_of);
+    assert_eq!(mirrored(left.hook), right.hook);
+    assert_eq!(left.sharp, right.sharp);
+
+    assert!(beast.set_solid("toe_left.3", 0.0, &Form::default()));
+    beast.release();
+    assert_eq!(solids(&beast), [0.0; 4]);
 }
