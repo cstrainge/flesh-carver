@@ -26,6 +26,7 @@ use winit::{
 };
 
 use crate::{
+    about,
     ball::{Spin, Spindle},
     limits::Limits,
     prefs,
@@ -3556,6 +3557,12 @@ impl App {
             }
             return self.redraw();
         }
+        if about::is_open(&self.context) {
+            if key == Key::Named(NamedKey::Escape) {
+                about::close(&self.context);
+            }
+            return self.redraw();
+        }
         if self.choices.is_some() {
             if key == Key::Named(NamedKey::Escape) && self.has_begun {
                 self.act(Action::GoBack);
@@ -3631,7 +3638,10 @@ impl ApplicationHandler<Picked> for App {
             Err(error) => self.fail(events, error),
         }
         #[cfg(target_os = "macos")]
-        crate::mac::catch_quit(self.dialogs.clone());
+        {
+            crate::mac::show_icon();
+            crate::mac::catch_quit(self.dialogs.clone());
+        }
         self.redraw();
     }
 

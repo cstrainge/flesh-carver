@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="160" alt="A ball of red clay with a cleaver sunk in the top">
+
 # FleshCarver
 
 An expressive creature design suite, for a deer as much as a demon. It is parametric
