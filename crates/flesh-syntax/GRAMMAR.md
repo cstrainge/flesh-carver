@@ -454,6 +454,45 @@ A pose in a `.carve` file opens all lids of an eye with `open gill 0.2`, one of 
 `open gill.lid1 0.2`, and turns its ball with `open eye1_left.look_front 0.3` and
 `look_up`.
 
+## Expressions
+
+An `expression` is something that the creature can do, such as a snarl, a blink or a breath.
+It says what is different when it is fully there. Several can happen at once.
+
+```
+expression noseSneer {
+  open = [(face, 0.35), (eye1_left, 0.4)]
+  bend = [(ear_left.points[1], (0deg, -30deg, 0deg))]
+}
+
+tug tug1_left {
+  of = noseSneer
+  parent = snout.points[0.8]
+  at = (0.09, 0.05, 0.8)
+  reach = 0.16
+  pull = (0, 0.05, -0.01)
+}
+```
+
+1. `open` lists jaws, eyes, single lids and looks by the names that a pose uses, and how far
+   each is open then.
+2. `bend` lists points of limbs and how the limb beyond turns there: an axis, as long as the
+   angle.
+3. A `tug` pulls skin for the expression in `of`. `at` is where it holds the resting skin,
+   `reach` how far around that the skin comes along, and `pull` where it goes. It never goes
+   further than 0.4 of `reach`.
+4. If the limb in `parent` has a `head`, those three are in the head's own frame, relative to
+   its length: side, up, and along from 0 at the back to 1 at the nose. Otherwise they are
+   from the place on the bone, relative to how thick the limb is there: side, along, front.
+5. A tug on a lip leaves the other lip alone. Teeth, eyeballs and plates stay where they are.
+6. What the creature does not have does nothing.
+
+A pose in a `.carve` file has `express noseSneer 0.8` for how much of it there is, or two
+numbers for the left and the right.
+
+Programs for face capture look for names such as `eyeBlink`, `jawOpen` and `noseSneer`. Those
+are the ones of ARKit without `Left` and `Right`. The app lists them.
+
 ## Fat
 
 `layer fat { amount = 0.4 }` sets how plump the whole creature is, from -1 for skin and

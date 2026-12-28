@@ -10,7 +10,7 @@ use flesh_viewport::{Brushes, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio
 
 use crate::{
     app::Tunes,
-    limits, masks,
+    expressions, limits, masks,
     ui::{Action, Desk, command},
 };
 
@@ -54,6 +54,8 @@ pub struct Slide {
     pub counts: bool,
     /// What its two ends mean.
     pub ends: Option<[&'static str; 2]>,
+    /// Something to click beside its name.
+    pub beside: Option<Press>,
     pub act: Box<dyn Fn(f32) -> Action>,
 }
 
@@ -106,6 +108,7 @@ impl Slide {
             is_logarithmic: false,
             counts: false,
             ends: None,
+            beside: None,
             act: Box::new(act),
         }
     }
@@ -162,9 +165,13 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         slide.more = "It goes back to where it was when you close the creature".to_owned();
         Setting::Slide(slide)
     });
+    let making = desk.shaped.as_ref();
+    let making = making.map(|name| expressions::label(name));
     [
+        (making.as_deref().unwrap_or_default(), shaped(desk)),
         (desk.tool.card().label, tool(desk)),
         (selected_title(desk), selected),
+        ("What it can do", expressed(desk)),
         ("Try it out", sliders.collect()),
         ("Bones", bones(desk)),
     ]
@@ -175,6 +182,71 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         settings,
     })
     .collect()
+}
+
+/// For the expression that is being made.
+fn shaped(desk: &Desk<'_>) -> Vec<Setting> {
+    let Some(name) = &desk.shaped else {
+        return Vec::new();
+    };
+    let way = |pulls: bool, label: &str, more: &str| {
+        Press::new(label, more, Action::PullSkin(pulls)).picked(desk.pulls_skin == pulls)
+    };
+    let done = Press::new(
+        "Done",
+        "Goes back to your pose. A slider plays this from now on.",
+        Action::FinishExpression,
+    );
+    let more = "Takes it out of the creature, with all that it does";
+    let delete = Press::new("Delete", more, Action::DeleteExpression(name.clone()));
+    let text = if desk.has_tug {
+        "Scroll while you drag to take more or less skin along. Delete lets this place go."
+    } else {
+        "Jaw, lips, lids, eyes, brows, ears: whatever you move belongs to it."
+    };
+    vec![
+        Setting::Own(expressions::name),
+        Setting::Buttons(vec![done, delete]),
+        Setting::Choice {
+            label: "A drag",
+            options: vec![
+                way(
+                    false,
+                    "Moves parts",
+                    "Jaws, lids and eyes move and limbs bend. Lips and the skin of a head pull.",
+                ),
+                way(
+                    true,
+                    "Pulls skin",
+                    "Pulls the skin wherever it starts, on limbs and jaws too",
+                ),
+            ],
+        },
+        // Last, because it changes and nothing should jump away from the pointer.
+        hint(text),
+    ]
+}
+
+/// The expressions, to play and to change.
+fn expressed(desk: &Desk<'_>) -> Vec<Setting> {
+    if desk.tool != Tool::Pose || desk.shaped.is_some() || !desk.can_express {
+        return Vec::new();
+    }
+    let slides = desk.expressions.iter().map(|(name, share)| {
+        let own = name.clone();
+        let mut slide = Slide::new(expressions::label(name), *share, [0.0, 1.0], move |to| {
+            Action::Express(own.clone(), to)
+        });
+        let more = "Drag the face to change what this does";
+        slide.beside = Some(Press::new(
+            "Change",
+            more,
+            Action::EditExpression(name.clone()),
+        ));
+        Setting::Slide(slide)
+    });
+    let new = Setting::Own(expressions::new);
+    slides.chain([new]).collect()
 }
 
 /// Only while they show.
@@ -229,6 +301,8 @@ fn tool(desk: &Desk<'_>) -> Vec<Setting> {
                 )));
             }
         }
+        // It has settings of its own while an expression is being made.
+        Tool::Pose if desk.shaped.is_some() => {}
         Tool::Pose => {
             let relax = Press::new("Relax", "Let everything go back to rest", Action::Relax);
             list.push(Setting::Buttons(vec![

@@ -2,9 +2,9 @@ use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source, pieces};
 use flesh_kernel::{
-    Armature, Beat, Bone, Bulge, Contour, CrossSection, Eye, Form, Head, HeadMap, Hook, Joint,
-    JointId, Lesson, Mouth, Plate, Pupil, Root, Shaped, Shift, Strap, Tie, Turning, Vec2, Vec3,
-    Web,
+    Armature, Beat, Bone, Bulge, Contour, CrossSection, Expression, Eye, Form, Head, HeadMap, Hook,
+    Joint, JointId, Lesson, Mouth, Plate, Pupil, Quat, Root, Shaped, Shift, Strap, Tie, Tug,
+    Turning, Vec2, Vec3, Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
@@ -51,6 +51,11 @@ pub(crate) fn is_head(kind: &str) -> bool {
 /// yet.
 pub(crate) fn is_web(part: &Part<'_>) -> bool {
     part.kind == "tarp" && part.properties.iter().any(|p| p.name == "from")
+}
+
+/// Whether a part is something that a face can do, or skin that it pulls at.
+pub(crate) fn is_face(kind: &str) -> bool {
+    matches!(kind, "expression" | "tug")
 }
 
 /// Whether a kind of part makes others move.
@@ -214,6 +219,7 @@ impl Creature<'_> {
                 || is_head(part.kind)
                 || is_eye(part.kind)
                 || is_motion(part.kind)
+                || is_face(part.kind)
                 || is_fuse(part.kind)
                 || is_fat(part.kind, part.name);
             if is_known {
@@ -264,6 +270,19 @@ impl Creature<'_> {
                 match fused(part, properties, &armature) {
                     Ok([a, b]) => armature.set_fused(a, b, true),
                     Err(notice) => notices.push(notice),
+                }
+            }
+            let (faces, plates): (Vec<_>, Vec<_>) =
+                plates.into_iter().partition(|(part, _)| is_face(part.kind));
+            for (part, properties) in faces {
+                let added = if part.kind == "tug" {
+                    tug(part, properties, &armature, &lengths).map(|tug| armature.add_tug(tug))
+                } else {
+                    expression(part, properties, &armature, &lengths)
+                        .map(|expression| armature.set_expression(expression))
+                };
+                if let Err(notice) = added {
+                    notices.push(notice);
                 }
             }
             let (straps, plates): (Vec<_>, Vec<_>) =
@@ -852,6 +871,85 @@ fn plate(
     let [deepest, highest] = plate.depths();
     plate.depth = plate.depth.clamp(deepest, highest);
     Ok(plate)
+}
+
+/// Works out what a face can do. A name that the creature does not have does nothing, so that
+/// the same expressions fit any face.
+fn expression(
+    part: &Part<'_>,
+    properties: &Properties<'_>,
+    armature: &Armature,
+    lengths: &Lengths<'_>,
+) -> Result<Expression, Notice> {
+    let pairs = |property: &str, like: &str| {
+        let fail = || {
+            let name = part.name;
+            let message = format!("`{name}` needs `{property}` written like `{like}`");
+            part.source.notice(message)
+        };
+        let pairs = match properties.get(property) {
+            None => &[][..],
+            Some(Value::List(pairs)) => pairs,
+            Some(_) => return Err(fail()),
+        };
+        let pairs = pairs.iter().map(|pair| match pair {
+            Value::List(pair) => match &pair[..] {
+                [Value::Path(name), to] => Ok((name.as_str(), to)),
+                _ => Err(fail()),
+            },
+            _ => Err(fail()),
+        });
+        pairs.collect::<Result<Vec<_>, _>>()
+    };
+    let openings = pairs("open", "[(head, 0.4), (eye.lid1, 0)]")?;
+    let openings = openings.into_iter();
+    let openings = openings.filter_map(|(name, to)| Some((name.into(), to.number()? as f32)));
+    let bends = pairs("bend", "[(ear.points[2], (0, 20deg, 0))]")?;
+    let bends = bends.into_iter().filter_map(|(name, turn)| {
+        let turn = Quat::from_scaled_axis(position(turn)?);
+        let joint = match armature.find(name) {
+            Some(_) => name.to_owned(),
+            None => spot(name, armature, lengths)?.0,
+        };
+        Some((joint.into(), turn))
+    });
+    Ok(Expression {
+        name: part.name.into(),
+        openings: openings.collect(),
+        bends: bends.collect(),
+    })
+}
+
+/// Works out what pulls at the skin.
+fn tug(
+    part: &Part<'_>,
+    properties: &Properties<'_>,
+    armature: &Armature,
+    lengths: &Lengths<'_>,
+) -> Result<Tug, Notice> {
+    let fail = |problem: &str| {
+        let message = format!("`{}` {problem}, so it does not pull", part.name);
+        part.source.notice(message)
+    };
+    let (home, along) = seat(properties, "parent", armature, lengths).map_err(|e| fail(&e))?;
+    let place = |property: &str| {
+        let place = properties.get(property).and_then(position);
+        place.ok_or_else(|| fail(&format!("needs `{property}` written like `(0, 0.1, 0.8)`")))
+    };
+    let Some(Value::Path(of)) = properties.get("of") else {
+        return Err(fail("needs the name of an expression for `of`"));
+    };
+    let reach = properties.get("reach").and_then(Value::number);
+    let reach = reach.filter(|reach| *reach > 0.0);
+    Ok(Tug {
+        name: part.name.into(),
+        of: of.as_str().into(),
+        home: home.into(),
+        along,
+        at: place("at")?,
+        reach: reach.ok_or_else(|| fail("needs a `reach` above zero"))? as f32,
+        pull: place("pull")?,
+    })
 }
 
 /// Works out a beat.

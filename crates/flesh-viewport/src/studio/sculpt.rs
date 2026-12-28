@@ -524,7 +524,7 @@ impl Studio {
         let paint = mask.and(self.shown_mask());
         let clay = paint.and_then(|mask| mask.clay(None));
         let coat = Coat::new(clay.unwrap_or(&self.clay).clone(), &self.flesh);
-        coat.to_mold(p, self.flesh.bare_skin(p))
+        coat.to_mold(self.flesh.untugged(p), self.flesh.bare_skin(p))
     }
 
     /// Changes the clay on a plate and on the one on the other side, or that on the skin.

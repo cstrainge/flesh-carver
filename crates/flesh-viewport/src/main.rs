@@ -7,6 +7,7 @@ use shelf::Creature;
 mod app;
 mod ball;
 mod export;
+mod expressions;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;

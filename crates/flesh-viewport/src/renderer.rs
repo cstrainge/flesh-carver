@@ -450,13 +450,23 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     const TOOTH: usize = 8;
     /// The same as `EYE_SIZE`.
     const EYE: usize = 115;
-    const START: usize = 4;
+    const START: usize = 6;
+    /// The same as `TUG_SIZE`.
+    const TUG: usize = 9;
     let maps = START + heads.len() * SIZE;
     let mut map = maps;
     let mut teeth = maps + heads.iter().map(|head| map_size(&head.map)).sum::<usize>();
     let eyes = teeth + heads.iter().map(|head| head.teeth.len()).sum::<usize>() * TOOTH;
-    let contours = eyes + field.eyes().len() * EYE;
-    let counts = [heads.len(), field.eyes().len(), eyes, contours];
+    let tugs = eyes + field.eyes().len() * EYE;
+    let contours = tugs + field.tugs().len() * TUG;
+    let counts = [
+        heads.len(),
+        field.eyes().len(),
+        eyes,
+        contours,
+        field.tugs().len(),
+        tugs,
+    ];
     let mut numbers = counts.map(|count| count as f32).to_vec();
     for (i, head) in heads.iter().enumerate() {
         let place = head.posed;
@@ -520,6 +530,16 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
         }
         numbers.resize(eyes + (i + 1) * EYE - 2, 0.0);
         numbers.extend([eye.least, eye.skin]);
+    }
+    for tug in field.tugs() {
+        numbers.extend(tug.center.to_array());
+        numbers.push(tug.reach);
+        numbers.extend(tug.pull.to_array());
+        let lip = tug
+            .lip
+            .map_or(0, |lip| 1 + 2 * lip.head + usize::from(lip.is_lower));
+        numbers.push(lip as f32);
+        numbers.push(field.strain_of(tug));
     }
     // For each shaped bone, where its contour starts and which piece of it the bone has,
     // and how much closer the rows are before and after it. The

@@ -3,7 +3,7 @@
 //!
 //! They show a [`Desk`] and answer with [`Action`]s. They change nothing themselves.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Id,
@@ -186,6 +186,15 @@ pub struct Desk<'a> {
     pub tunes: Tunes,
     pub dials: Vec<Dial>,
     pub sliders: Vec<Dial>,
+    /// What the face can do, and how much of each there is.
+    pub expressions: Vec<(Arc<str>, f32)>,
+    pub can_express: bool,
+    /// The expression that is being made by posing.
+    pub shaped: Option<Arc<str>>,
+    /// Whether a drag for that takes hold of skin wherever it starts.
+    pub pulls_skin: bool,
+    /// Whether a pull at the skin was in hand last.
+    pub has_tug: bool,
     pub notices: &'a [String],
     pub message: Option<&'a str>,
     pub strings: Vec<Line>,
@@ -347,6 +356,14 @@ pub enum Action {
     SolidColor([f32; 3]),
     WholeLimb,
     Slider(String, f32),
+    Express(Arc<str>, f32),
+    /// Starts to make an expression, by what the artist calls it.
+    NewExpression(String),
+    EditExpression(Arc<str>),
+    RenameExpression(String, String),
+    DeleteExpression(Arc<str>),
+    FinishExpression,
+    PullSkin(bool),
 }
 
 pub fn set_look(context: &Context) {
@@ -986,6 +1003,9 @@ fn tray(context: &Context, desk: &Desk<'_>) {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 let card = desk.tool.card();
                 let hint = match desk.tool {
+                    Tool::Pose if desk.shaped.is_some() => {
+                        "Drag the face to where this takes it. Press Done when it is there."
+                    }
                     Tool::Pose => pulls::hint(desk.pull),
                     Tool::Sculpt if desk.picks_strokes => {
                         "Click a stroke and drag it over the skin. Delete takes it out. Esc goes \

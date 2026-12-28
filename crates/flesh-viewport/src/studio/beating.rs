@@ -74,6 +74,7 @@ enum Edit {
     TuneEye,
     TuneMouth,
     CloseMouth,
+    Express,
     Fan,
     Row,
     Sculpt,
@@ -88,7 +89,7 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 35] = [
+const ALL: [Edit; 36] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
@@ -114,6 +115,7 @@ const ALL: [Edit; 35] = [
     Edit::TuneEye,
     Edit::TuneMouth,
     Edit::CloseMouth,
+    Edit::Express,
     Edit::Fan,
     Edit::Row,
     Edit::Sculpt,
@@ -464,6 +466,40 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         }
         Edit::CloseMouth => {
             studio.mouth_delete();
+        }
+        Edit::Express => {
+            let old = dice.pick(&studio.expressions());
+            match old {
+                Some((name, _)) if dice.below(6) == 0 => {
+                    studio.delete_expression(&name);
+                    return name.to_string();
+                }
+                Some((name, _)) if dice.below(2) == 0 => studio.edit_expression(&name),
+                _ => {
+                    let name = ["snarl", "eyeBlink", "breath", "jawOpen"][dice.below(4)];
+                    studio.new_expression(name);
+                }
+            }
+            studio.set_pulls_skin(dice.below(2) == 0);
+            if studio.tug_press(&camera, ray(place)) {
+                for at in on_way(place, to, 3) {
+                    studio.tug_drag(camera.eye(), ray(at));
+                }
+                studio.tug_wheel(dice.between(0.5, 2.0));
+                studio.tug_release();
+            } else if studio.face_press(&camera, ray(place)) {
+                studio.face_drag(camera.eye(), ray(to));
+                studio.face_release();
+            }
+            if dice.below(4) == 0 {
+                studio.undo();
+            }
+            studio.finish_expression();
+            for (name, _) in studio.expressions() {
+                // Little enough to leave the rest where it is.
+                studio.express(&name, 0.0);
+            }
+            studio.face_release();
         }
         Edit::Fan => {
             if studio.fan_press(&camera, place) {

@@ -100,7 +100,7 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
             d = min(d, web_distance(i, c));
         }
     }
-    let melted = with_heads(c, d, steepest);
+    let melted = with_heads(c, Pulled(c, 1.0, 1e6, 0u, c, c), d, steepest);
     var skin = melted.distance;
     let soft_doubt = melted.slope * r;
     let plate_count = arrayLength(&plates);
@@ -168,6 +168,7 @@ fn map_blocks(@builtin(global_invocation_id) block: vec3u) {
     if any(block * 4u >= vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u])) {
         return;
     }
+    is_mapping = true;
     let edge = 4.0 * map_number(MAP_EDGE);
     let c = map_low() + (vec3f(block) + 0.5) * edge;
     let to = block_words(block);
@@ -178,6 +179,7 @@ fn map_blocks(@builtin(global_invocation_id) block: vec3u) {
 @compute @workgroup_size(4, 4, 4)
 fn map_cells(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) block: vec3u) {
     let size = vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u]);
+    is_mapping = true;
     let edge = map_number(MAP_EDGE);
     let c = map_low() + (vec3f(cell) + 0.5) * edge;
     let parent = block_words(block);

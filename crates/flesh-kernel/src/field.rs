@@ -3,11 +3,12 @@ use std::{fmt::Debug, sync::Arc};
 use glam::Vec3;
 
 use crate::{
-    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate, Shaped,
-    TaperedCapsule, WebPanel,
+    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate, PosedTug,
+    Shaped, TaperedCapsule, WebPanel,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL, melt, seam},
     eye,
+    tug::{self, Pulled},
 };
 
 /// How far away flesh can still pull on other flesh, relative to the softest there is.
@@ -212,6 +213,8 @@ struct Steepness {
     /// The steepest of what else melts into the flesh.
     heads: f32,
     folds: f32,
+    /// How much tugs stretch all of that.
+    strain: f32,
     plates: f32,
     /// What lies on all of it.
     cover: f32,
@@ -220,7 +223,8 @@ struct Steepness {
 impl Steepness {
     /// The most where these parts are the only ones near.
     fn with(&self, flesh: f32) -> f32 {
-        (flesh.max(self.heads) + self.folds).max(self.plates) + self.cover
+        let flesh = flesh.max(self.heads) + self.folds + self.cover;
+        (flesh * (1.0 + self.strain)).max(self.plates + self.cover)
     }
 }
 
@@ -245,6 +249,8 @@ pub struct Field {
     webs: Vec<WebPanel>,
     heads: Vec<PosedHead>,
     eyes: Vec<PosedEye>,
+    /// What pulls at the skin.
+    tugs: Vec<PosedTug>,
     plates: Vec<PosedPlate>,
     coat: Option<Coat>,
     /// The clay on each of the plates.
@@ -288,6 +294,7 @@ impl Field {
             webs: Vec::new(),
             heads: Vec::new(),
             eyes: Vec::new(),
+            tugs: Vec::new(),
             plates: Vec::new(),
             coat: None,
             shells: Vec::new(),
@@ -406,6 +413,53 @@ impl Field {
 
     pub fn eyes(&self) -> &[PosedEye] {
         &self.eyes
+    }
+
+    pub(crate) fn set_tugs(&mut self, tugs: Vec<PosedTug>) {
+        self.tugs = tug::eased(tugs);
+        self.measure();
+    }
+
+    /// What pulls at the skin in this pose.
+    pub fn tugs(&self) -> &[PosedTug] {
+        &self.tugs
+    }
+
+    /// Where the skin at a point would be if nothing [pulled](crate::Tug) at it.
+    pub fn untugged(&self, p: Vec3) -> Vec3 {
+        self.pulled(p).at
+    }
+
+    fn pulled(&self, p: Vec3) -> Pulled {
+        match self.tugs[..] {
+            [] => Pulled { at: p, lips: None },
+            _ => tug::pulled_back(&self.tugs, &self.heads, p),
+        }
+    }
+
+    /// How much more distances change per unit travelled where a tug is.
+    pub fn strain_of(&self, tug: &PosedTug) -> f32 {
+        // Close to the corner of a mouth it also fades out along the lips.
+        let head = tug.lip.map(|lip| &self.heads[lip.head]);
+        let fades = head.map_or(0.0, |head| head.lip_fade());
+        tug.strain() + fades * tug.pull.length()
+    }
+
+    /// The furthest that tugs take the skin.
+    fn furthest_tug(&self) -> f32 {
+        self.tugs.iter().map(|tug| tug.pull.length()).sum()
+    }
+
+    /// The most that tugs strain the skin in one place.
+    fn strain(&self) -> f32 {
+        let around = |tug: &PosedTug| -> f32 {
+            let near = self.tugs.iter().filter(|other| {
+                let away = other.center.distance(tug.center);
+                away < other.reach + tug.reach
+            });
+            near.map(|tug| self.strain_of(tug)).sum()
+        };
+        self.tugs.iter().map(around).fold(0.0, f32::max)
     }
 
     /// The same creature with smooth skin where its eyes are.
@@ -639,6 +693,7 @@ impl Field {
             plate.center.distance(center) + plate.reach() + shell.map_or(0.0, |clay| clay.high())
         });
         self.radius = plates.fold(body, f32::max)
+            + self.furthest_tug()
             + max_relief(joint_detail)
             + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
         self.flesh_slope = steepest;
@@ -660,6 +715,7 @@ impl Field {
             parts: slopes,
             heads,
             folds: self.most_from_folds(Fold::slope),
+            strain: self.strain(),
             plates: plates.fold(0.0, f32::max),
             cover: clay + joint_detail.map_or(0.0, |detail| detail.slope()),
         };
@@ -715,7 +771,7 @@ impl Field {
     pub fn distance(&self, p: Vec3) -> Distance {
         let (mut skin, mut hard) = (self.skin(p), self.hard(p));
         if let Some(detail) = &self.joint_detail {
-            skin -= detail.relief(p);
+            skin -= detail.relief(self.untugged(p));
             hard -= detail.plate_relief(p);
         }
         Distance {
@@ -730,11 +786,18 @@ impl Field {
     /// no scars on it.
     pub fn whole_skin(&self, p: Vec3) -> f32 {
         let covered = self.plates.iter().filter(|plate| plate.peel <= 0.0);
-        self.coated(p, self.lidded(p, self.draped(p, covered)))
+        let pulled = self.pulled(p);
+        let skin = self.lidded(pulled.at, self.draped(p, pulled, covered));
+        self.coated(pulled.at, skin)
     }
 
     /// Distance to the body as it is without plates and detail.
     pub(crate) fn body(&self, p: Vec3) -> f32 {
+        self.flesh(self.pulled(p))
+    }
+
+    fn flesh(&self, pulled: Pulled) -> f32 {
+        let p = pulled.at;
         let nearest = self.groups().iter().fold(f32::INFINITY, |nearest, group| {
             nearest.min(self.group_height(group, p, nearest))
         });
@@ -748,13 +811,17 @@ impl Field {
         let nearest = self
             .heads
             .iter()
-            .fold(nearest, |nearest, head| head.melt(nearest, p));
+            .enumerate()
+            .fold(nearest, |nearest, (i, head)| {
+                head.melt(nearest, p, pulled.lips_of(i))
+            });
         nearest - self.squeezed(p)
     }
 
     /// Distance to the skin with the clay on it.
     fn skin(&self, p: Vec3) -> f32 {
-        self.coated(p, self.bare_skin(p))
+        let pulled = self.pulled(p);
+        self.coated(pulled.at, self.skin_under_clay(p, pulled))
     }
 
     fn coated(&self, p: Vec3, skin: f32) -> f32 {
@@ -766,7 +833,11 @@ impl Field {
 
     /// Distance to the skin without clay, draped over the plates or torn open around them.
     pub fn bare_skin(&self, p: Vec3) -> f32 {
-        self.lidded(p, self.draped(p, self.plates.iter()))
+        self.skin_under_clay(p, self.pulled(p))
+    }
+
+    fn skin_under_clay(&self, p: Vec3, pulled: Pulled) -> f32 {
+        self.lidded(pulled.at, self.draped(p, pulled, self.plates.iter()))
     }
 
     /// Wraps the lids around the eyes in skin that is `skin` away from `p`.
@@ -775,8 +846,14 @@ impl Field {
         eyes.fold(skin, |skin, eye| eye.lids(p, skin))
     }
 
-    fn draped<'a>(&self, p: Vec3, plates: impl Iterator<Item = &'a PosedPlate>) -> f32 {
-        let mut skin = self.body(p);
+    /// Plates stay where they are when the skin over them is pulled.
+    fn draped<'a>(
+        &self,
+        p: Vec3,
+        pulled: Pulled,
+        plates: impl Iterator<Item = &'a PosedPlate>,
+    ) -> f32 {
+        let mut skin = self.flesh(pulled);
         for plate in plates {
             // Further away than this it neither lifts the skin nor shows through.
             let margin = plate.softness + plate.stray() - plate.peel;
@@ -1190,7 +1267,7 @@ impl Field {
             (plate.center, plate.reach() + clay)
         });
         let eyes = self.eyes.iter().map(|eye| eye.sphere());
-        let more = coat + max_relief(self.joint_detail.as_ref());
+        let more = coat + max_relief(self.joint_detail.as_ref()) + self.furthest_tug();
         let spheres = parts.chain(webs).chain(heads).chain(plates).chain(eyes);
         let (low, high) = spheres.fold(
             (Vec3::INFINITY, Vec3::NEG_INFINITY),

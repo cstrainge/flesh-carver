@@ -111,9 +111,7 @@ fn draw(ui: &mut Ui, setting: &Setting, desk: &Desk<'_>, actions: &mut Vec<Actio
             ui.label(RichText::new(text).color(DIM));
         }
         Setting::Slide(slide) => {
-            if let Some(value) = turn(ui, slide) {
-                actions.push((slide.act)(value));
-            }
+            actions.extend(turn(ui, slide));
         }
         Setting::Choice { label, options } => {
             ui.label(RichText::new(*label).color(DIM));
@@ -178,13 +176,23 @@ fn with_more(response: egui::Response, more: &str) -> egui::Response {
     }
 }
 
-/// A slider under its name, as wide as the panel. Returns the value if it moved.
-fn turn(ui: &mut Ui, slide: &Slide) -> Option<f32> {
+/// A slider under its name, as wide as the panel. Returns what the artist wants with it.
+fn turn(ui: &mut Ui, slide: &Slide) -> Option<Action> {
     let mut value = slide.value;
+    let mut clicked = None;
     let shown = ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.horizontal(|ui| {
             ui.label(&slide.label);
+            if let Some(press) = &slide.beside {
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    let button = Button::new(RichText::new(&press.label).size(12.5).color(DIM));
+                    if with_more(ui.add(button.frame(false)), &press.more).clicked() {
+                        clicked = Some(press.act.clone());
+                    }
+                });
+                return;
+            }
             let beside = match slide.ends {
                 Some([low, high]) => format!("{low} to {high}"),
                 None if slide.counts => format!("{:.0}", slide.value),
@@ -206,7 +214,6 @@ fn turn(ui: &mut Ui, slide: &Slide) -> Option<f32> {
         }
         ui.add(slider)
     });
-    with_more(shown.inner, &slide.more)
-        .changed()
-        .then_some(value)
+    let has_moved = with_more(shown.inner, &slide.more).changed();
+    clicked.or(has_moved.then(|| (slide.act)(value)))
 }

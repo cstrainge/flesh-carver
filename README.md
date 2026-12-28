@@ -76,6 +76,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   Play, are saved with the creature, and shape the bends in an export.
   Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around. In Play eyes blink, and a creature
   that has no pose bites.
+  *New expression* teaches the creature something to do, such as a snarl. Pick a name, drag the
+  face to where the snarl takes it, and press *Done*. From then on a slider plays it. Jaws,
+  lids, eyes and limbs move as always. Drag a lip, a brow or a cheek and the skin comes along,
+  with a dot where you hold it. Scroll while you drag to take more skin along, and press Delete
+  to let it go. *Pulls skin* does that anywhere on the body. The names in the list are the ones that
+  face capture knows.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
   comes along, unless you turn that off. Click a joint to set its thickness.
   The limb of a selected joint has a small dot halfway along each bone. Click or drag one
