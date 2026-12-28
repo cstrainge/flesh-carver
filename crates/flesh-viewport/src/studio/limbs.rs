@@ -3,17 +3,18 @@
 use std::sync::Arc;
 
 use flesh_creature::Slide;
-use flesh_kernel::{Armature, Field, Pose, Quat, Scar, Vec3, mirrored, mirrored_turn};
+use flesh_kernel::{Armature, Field, JointId, Pose, Quat, Scar, Vec3, mirrored, mirrored_turn};
 
 use super::{
     Body, Studio, own_points,
     select::{SHAKE, length, minus, plus},
+    whole_limb::LimbWork,
 };
 use crate::OrbitCamera;
 
 /// A limb in the hand, by its first joint.
 pub(super) struct LimbGrab {
-    limb: Arc<str>,
+    pub(super) limb: Arc<str>,
     before: Body,
     pose: Pose,
     strokes: Vec<Vec<Scar>>,
@@ -22,16 +23,35 @@ pub(super) struct LimbGrab {
     /// The creature's file when it was grabbed.
     text: String,
     /// The body without the limb, and without plates.
-    skin: Field,
-    /// Where the limb comes out of the resting skin, and where that is now.
-    start: Vec3,
-    at: Vec3,
-    /// How it has turned with the skin.
-    turn: Quat,
-    from: [f32; 2],
+    pub(super) skin: Field,
+    /// Where the limb comes out of the resting skin, and how it lies now.
+    pub(super) start: Vec3,
+    lay: Lay,
+    /// What a drag does to it.
+    pub(super) work: LimbWork,
+    pub(super) from: [f32; 2],
     /// From the pointer to where the limb comes out.
     hold: [f32; 2],
     has_moved: bool,
+}
+
+/// How a limb lies, next to where it was when it was grabbed.
+#[derive(Clone, Copy)]
+pub(super) struct Lay {
+    /// Where it comes out of the resting skin.
+    pub(super) at: Vec3,
+    /// How far it is pulled out of there, in meters.
+    pub(super) lift: f32,
+    pub(super) turn: Quat,
+    /// How much bigger all of it is, and how much longer the limb itself on top of that.
+    pub(super) size: f32,
+    pub(super) length: f32,
+}
+
+impl Lay {
+    fn to(&self, skin: &Field) -> Vec3 {
+        self.at + skin.normal_at_rest(self.at) * self.lift
+    }
 }
 
 /// A piece of a scar that is all on one side of where a limb starts.
@@ -49,37 +69,57 @@ enum Piece {
 impl Studio {
     /// Whether a joint starts a limb that can slide over the body.
     pub fn starts_limb(&self, handle: usize) -> bool {
-        let joint = self.handles[handle].joint;
+        self.is_start(self.handles[handle].joint)
+    }
+
+    /// The same for a joint, which has no handle if it is right on another one.
+    pub(super) fn is_start(&self, joint: JointId) -> bool {
         let host = self.armature.parent_of(joint);
         self.document.is_some()
             && host.is_some_and(|host| !self.armature.is_locked(host))
-            && self.handle_name(handle).ends_with(".0")
+            && self.armature.name(joint).ends_with(".0")
     }
 
     /// Takes hold of a limb by its first joint. Returns false if it is not one.
     pub fn limb_press(&mut self, handle: usize, camera: &OrbitCamera, at: [f32; 2]) -> bool {
-        if !self.starts_limb(handle) {
-            return false;
-        }
-        let Some(text) = self.document.as_ref().map(|document| document.text()) else {
+        self.limb_press_at(self.handles[handle].joint, camera, at)
+    }
+
+    pub(super) fn limb_press_at(
+        &mut self,
+        first: JointId,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+    ) -> bool {
+        let Some(mut grab) = self.hold_limb(first, at) else {
             return false;
         };
-        let joint = self.handles[handle].joint;
+        let place = grab.skin.in_pose(grab.start);
+        grab.hold = minus(camera.locate(place), at);
+        self.limb_grab = Some(grab);
+        true
+    }
+
+    /// The body without a limb, and without plates.
+    pub(super) fn skin_without(&self, first: JointId) -> Option<Field> {
         let mut rest = self.armature.clone();
-        if !rest.remove(joint) {
-            return false;
+        if !rest.remove(first) {
+            return None;
         }
         let pose = self.pose.carried(&self.armature, &rest);
-        let Ok(skin) = rest.compile_posed(&pose) else {
-            return false;
-        };
-        let skin = skin.bare();
-        let start = self.way_out(handle, &skin);
-        let limb = self.handle_name(handle);
-        let Some(pieces) = self.scars_in_pieces(limb) else {
-            return false;
-        };
-        self.limb_grab = Some(LimbGrab {
+        Some(rest.compile_posed(&pose).ok()?.bare())
+    }
+
+    pub(super) fn hold_limb(&self, first: JointId, at: [f32; 2]) -> Option<LimbGrab> {
+        if !self.is_start(first) {
+            return None;
+        }
+        let text = self.document.as_ref()?.text();
+        let skin = self.skin_without(first)?;
+        let start = self.way_out(first, &skin);
+        let limb = self.armature.name(first);
+        let pieces = self.scars_in_pieces(limb)?;
+        Some(LimbGrab {
             limb: limb.into(),
             before: self.body(),
             pose: self.pose.clone(),
@@ -87,14 +127,19 @@ impl Studio {
             pieces,
             text,
             start,
-            at: start,
-            turn: Quat::IDENTITY,
+            lay: Lay {
+                at: start,
+                lift: 0.0,
+                turn: Quat::IDENTITY,
+                size: 1.0,
+                length: 1.0,
+            },
+            work: LimbWork::Follow,
             from: at,
-            hold: minus(camera.locate(skin.in_pose(start)), at),
+            hold: [0.0; 2],
             has_moved: false,
             skin,
-        });
-        true
+        })
     }
 
     /// Cuts the scars where they cross onto a limb or its twin.
@@ -149,8 +194,8 @@ impl Studio {
     }
 
     /// Where a limb comes out of the rest of the body, on the resting skin.
-    pub(super) fn way_out(&self, handle: usize, skin: &Field) -> Vec3 {
-        let name = self.handle_name(handle);
+    pub(super) fn way_out(&self, first: JointId, skin: &Field) -> Vec3 {
+        let name = self.armature.name(first);
         let limb = name.strip_suffix(".0").unwrap_or(name);
         let points = (0..).map_while(|i| {
             let joint = self.armature.find(&format!("{limb}.{i}"))?;
@@ -163,21 +208,20 @@ impl Studio {
             (0..=STEPS).map(move |i| a.lerp(b, i as f32 / STEPS as f32))
         });
         let out = along.into_iter().find(|p| skin.body_at_rest(*p) > 0.0);
-        let first = self
-            .armature
-            .joint_at_rest(self.handles[handle].joint)
-            .position;
+        let first = self.armature.joint_at_rest(first).position;
         skin.settle_at_rest(out.unwrap_or(first))
     }
 
-    /// Slides the limb to the pointer. Returns false if none is in hand.
+    /// Slides the limb to the pointer, or does what its gizmo is held for. Returns false if none is in hand.
     pub fn limb_drag(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
         let Some(mut grab) = self.limb_grab.take() else {
             return false;
         };
         grab.has_moved |= length(minus(at, grab.from)) > SHAKE;
         let [x, y] = plus(at, grab.hold);
-        if grab.has_moved {
+        if grab.has_moved && !matches!(grab.work, LimbWork::Follow) {
+            self.work_limb(&mut grab, at);
+        } else if grab.has_moved {
             // Limbs come out right at the edge of what the camera sees, so with the pointer
             // off the body, this follows the edge.
             let hit = grab.skin.closest_on_ray(camera.eye(), camera.ray(x, y));
@@ -188,61 +232,89 @@ impl Studio {
     }
 
     fn slide_limb(&mut self, grab: &mut LimbGrab, hit: Vec3) {
+        let to = grab.skin.at_rest(hit);
+        let turn = grab.lay.turn;
+        self.walk_limb(grab, grab.lay.at, to, turn);
+    }
+
+    /// Slides the limb over the resting skin from one place, with how it is turned there,
+    /// to another.
+    pub(super) fn walk_limb(&mut self, grab: &mut LimbGrab, from: Vec3, to: Vec3, turn: Quat) {
         let before = &grab.before.armature;
         let skin = &grab.skin;
-        let mut to = skin.at_rest(hit);
+        let mut to = to;
         let limb = before.find(&grab.limb);
         let stays = self.mirror && limb.is_some_and(|limb| before.is_in_middle(limb));
         if stays {
             to.x = before.middle();
             to = skin.settle_at_rest(to);
         }
-        let outs = [grab.at, to].map(|p| skin.normal_at_rest(p));
-        let mut turn = (Quat::from_rotation_arc(outs[0], outs[1]) * grab.turn).normalize();
-        if stays {
-            // It only nods, and does not lean to a side.
-            turn = Quat::from_xyzw(turn.x, 0.0, 0.0, turn.w).normalize();
-        }
-        let Some((home, along)) = seat(before, skin, to) else {
-            return;
+        let outs = [from, to].map(|p| skin.normal_at_rest(p));
+        let turn = (Quat::from_rotation_arc(outs[0], outs[1]) * turn).normalize();
+        let lay = Lay {
+            at: to,
+            turn,
+            ..grab.lay
         };
+        self.lay_limb(grab, lay);
+    }
+
+    /// Puts the limb somewhere. It stays where it was put last if it cannot be there.
+    pub(super) fn lay_limb(&mut self, grab: &mut LimbGrab, mut lay: Lay) {
+        let before = &grab.before.armature;
+        let skin = &grab.skin;
+        let limb = before.find(&grab.limb);
+        if self.mirror && limb.is_some_and(|limb| before.is_in_middle(limb)) {
+            // It only nods, and does not lean to a side.
+            lay.turn = Quat::from_xyzw(lay.turn.x, 0.0, 0.0, lay.turn.w).normalize();
+        }
         let twin = self.other(&grab.limb);
+        // What only turns or grows stays on the bone that it is on.
+        let seat_at = |at: Vec3| match at == grab.start {
+            true => Some((None, 0.0)),
+            false => seat_of_limb(before, skin, &grab.limb, at),
+        };
         let Some(document) = &mut self.document else {
             return;
         };
-        let slide = Slide {
-            limb: &grab.limb,
-            home: &home,
-            along,
-            from: grab.start,
-            to,
-            turn,
+        let Some((mut home, mut along)) = seat_at(lay.at) else {
+            return;
         };
-        if !document.slide(&slide) {
-            // It stays where it was put last.
-            let Some((home, along)) = seat(before, skin, grab.at) else {
+        let slide = |lay: Lay, home: Option<&str>, along: f32| {
+            let slide = Slide {
+                limb: &grab.limb,
+                home,
+                along,
+                from: grab.start,
+                to: lay.to(skin),
+                turn: lay.turn,
+                size: lay.size,
+                length: lay.length,
+            };
+            document.slide(&slide)
+        };
+        let mut slide = slide;
+        if slide(lay, home.as_deref(), along) {
+            grab.lay = lay;
+        } else {
+            let Some(last) = seat_at(grab.lay.at) else {
                 return;
             };
-            document.slide(&Slide {
-                home: &home,
-                along,
-                to: grab.at,
-                turn: grab.turn,
-                ..slide
-            });
-        } else {
-            (grab.at, grab.turn) = (to, turn);
+            (home, along) = last;
+            slide(grab.lay, home.as_deref(), along);
         }
         if let Some(twin) = &twin {
             // What is in the middle is its own twin.
-            let home = before.twin(&home).unwrap_or(home);
+            let home = home.map(|home| before.twin(&home).unwrap_or(home));
             let slide = Slide {
                 limb: twin,
-                home: &home,
+                home: home.as_deref(),
                 along,
                 from: mirrored(grab.start),
-                to: mirrored(grab.at),
-                turn: mirrored_turn(grab.turn),
+                to: mirrored(grab.lay.to(skin)),
+                turn: mirrored_turn(grab.lay.turn),
+                size: grab.lay.size,
+                length: grab.lay.length,
             };
             document.also(|document| document.slide(&slide));
         }
@@ -255,7 +327,9 @@ impl Studio {
         if grab.pieces.iter().flatten().any(Piece::moves)
             && let Ok(flesh) = armature.compile()
         {
-            let lay = |piece: &Piece| piece.lay(&flesh, grab);
+            let root = |name: &str| Some(before.joint_at_rest(before.find(name)?).position);
+            let root = root(&grab.limb).unwrap_or(grab.start);
+            let lay = |piece: &Piece| piece.lay(&flesh, grab, root);
             let strokes = grab.pieces.iter();
             self.strokes = strokes
                 .map(|stroke| stroke.iter().map(lay).collect())
@@ -287,7 +361,7 @@ impl Piece {
     }
 
     /// The piece on the body with the limb where it is now.
-    fn lay(&self, flesh: &Field, grab: &LimbGrab) -> Scar {
+    fn lay(&self, flesh: &Field, grab: &LimbGrab, root: Vec3) -> Scar {
         match self {
             Self::Stays(scar) => scar.clone(),
             Self::Moves {
@@ -295,7 +369,12 @@ impl Piece {
                 points,
                 is_twin,
             } => {
-                let moved = |p: Vec3| grab.at + grab.turn * (p - grab.start);
+                let lay = &grab.lay;
+                let to = lay.to(&grab.skin);
+                let moved = |p: Vec3| {
+                    let grown = root + lay.size * lay.length * (p - root);
+                    to + lay.turn * (grown - grab.start)
+                };
                 let points = points.iter().map(|p| match is_twin {
                     true => mirrored(moved(mirrored(*p))),
                     false => moved(*p),
@@ -330,9 +409,9 @@ fn turned_pose(grab: &LimbGrab, armature: &Armature, twin: Option<&str>) -> Pose
     for (joint, _) in armature.joints(&Pose::default()) {
         let name = armature.name(joint);
         let turn = if hangs_from(armature, name, &grab.limb) {
-            grab.turn
+            grab.lay.turn
         } else if twin.is_some_and(|twin| hangs_from(armature, name, twin)) {
-            mirrored_turn(grab.turn)
+            mirrored_turn(grab.lay.turn)
         } else {
             continue;
         };
@@ -355,6 +434,29 @@ pub(super) fn seat(body: &Armature, skin: &Field, at: Vec3) -> Option<(Arc<str>,
     let parent = body.parent_of(body.find(&home)?);
     let parent = parent.unwrap_or(Armature::ROOT);
     Some((body.name(parent).into(), 1.0))
+}
+
+/// What a limb hangs on from now, and how far along. `None` if it is what it was on.
+fn seat_of_limb(
+    body: &Armature,
+    skin: &Field,
+    limb: &str,
+    at: Vec3,
+) -> Option<(Option<Arc<str>>, f32)> {
+    let (home, along) = seat(body, skin, at)?;
+    // In the palm of a hand, a finger goes on hanging on what all of them hang on. It would
+    // go away with its neighbor otherwise.
+    let parent = |name: &str| body.parent_of(body.find(name)?);
+    let host = parent(limb);
+    let mut hooks = body
+        .webs()
+        .iter()
+        .flat_map(|web| web.sides.iter().flatten());
+    let is_palm = home.ends_with(".1")
+        && host.is_some()
+        && body.parent_of(parent(&home)?) == host
+        && hooks.any(|hook| hook.home == home);
+    Some((Some(home).filter(|_| !is_palm), along))
 }
 
 #[cfg(test)]

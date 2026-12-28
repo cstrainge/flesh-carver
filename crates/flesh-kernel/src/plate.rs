@@ -232,7 +232,7 @@ impl Plate {
         let (sum, total) = weights.fold((Vec3::ZERO, 0.0), |(sum, total), (ends, long)| {
             (sum + ends * 0.5 * long, total + long)
         });
-        let middle = flesh.settle_at_rest(rest.outside(sum / total.max(1e-9)));
+        let middle = flesh.surface_at_rest(rest.outside(sum / total.max(1e-9)), self.is_buried());
         let out = rest.turn.inverse() * flesh.normal_at_rest(middle);
         let along = square_front(Vec3::Y, out);
         Bed {
@@ -277,7 +277,8 @@ impl Plate {
         };
         let rise = |swell: f32| swell * lifted + r * (depth - BED);
         let normal = |p: Vec3| rest.turn.inverse() * flesh.normal_at_rest(rest.outside(p));
-        let settle = |p: Vec3| rest.inside(flesh.settle_at_rest(rest.outside(p)));
+        let settle =
+            |p: Vec3| rest.inside(flesh.surface_at_rest(rest.outside(p), self.is_buried()));
 
         let rim = self.rim();
         let count = rim.len() as f32;

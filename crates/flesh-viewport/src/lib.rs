@@ -3,11 +3,13 @@
 //! The binary opens a window. The pieces live here so tests can run the same
 //! shader without one.
 
+mod bench;
 mod camera;
 mod clay;
 mod demo;
 mod fat;
 mod larder;
+mod map;
 mod muscles;
 mod renderer;
 mod shape;
@@ -15,9 +17,11 @@ mod snapshot;
 mod studio;
 mod tools;
 
+pub use bench::{Report, bench};
 pub use camera::OrbitCamera;
 pub use clay::ClayBuffer;
 pub use demo::clawed_arm;
+pub use map::SpaceMap;
 pub use renderer::{
     FIELD_SHADER, Frame, Gpu, PlateBuffers, Renderer, ScarBuffers, Segment, head_buffer, web_buffer,
 };
