@@ -95,6 +95,8 @@ impl Pattern {
             raw: 0.0,
             swell: 0.0,
             loose: 0.0,
+            ride: None,
+            sink: 0.0,
         };
         let mut pattern = Self {
             middle,
