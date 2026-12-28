@@ -17,6 +17,7 @@ mod args;
 mod creature;
 mod export;
 mod info;
+mod print;
 mod set;
 
 use std::{error::Error, path::Path, process::ExitCode};
@@ -26,6 +27,7 @@ pub const USAGE: &str = "\
 Commands, which open no window and need no graphics card:
 
   export CREATURE...  Make .fbx or .obj files for a game engine
+  print CREATURE      Make an .stl file for a resin printer
   set CREATURE        Move sliders or joints and save the result
   info CREATURE...    List sliders, joints, masks and layers
   check CREATURE...   Fail if anything in a creature cannot be read
@@ -58,6 +60,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Option<ExitCode> {
     let args: Vec<String> = args.collect();
     let (run, usage): (Command, _) = match &*command {
         "export" => (export::run, export::USAGE),
+        "print" => (print::run, print::USAGE),
         "set" => (set::run, set::USAGE),
         "info" => (info::run, info::USAGE),
         "check" => (info::check, info::CHECK_USAGE),

@@ -81,6 +81,12 @@ pub fn main() -> ExitCode {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn platform() -> Result<Rc<dyn gpui::Platform>, Box<dyn Error>> {
+    Ok(gpui_platform_linux::current_platform(false))
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn platform() -> Result<Rc<dyn gpui::Platform>, Box<dyn Error>> {
     #[cfg(target_os = "macos")]
     let platform = gpui_platform_macos::MacPlatform::new(false);
