@@ -12,6 +12,7 @@ use winit::{
 };
 
 use crate::{
+    about,
     app::{self, App, Errand, Picked},
     hand::{Key, Modifiers, MouseButton, Point, Sheet},
     recovery,
@@ -82,7 +83,7 @@ impl Shell {
         );
         self.app.set_panels(
             ui::covers(&self.context, at),
-            self.context.egui_wants_keyboard_input(),
+            self.context.egui_wants_keyboard_input() || self.app.searches(),
         );
     }
 
@@ -218,7 +219,10 @@ impl ApplicationHandler<Picked> for Shell {
             Err(error) => self.fail(events, error),
         }
         #[cfg(target_os = "macos")]
-        crate::mac::catch_quit(self.returns.clone());
+        {
+            crate::mac::show_icon();
+            crate::mac::catch_quit(self.returns.clone());
+        }
     }
 
     fn user_event(&mut self, events: &ActiveEventLoop, picked: Picked) {
@@ -245,7 +249,7 @@ impl ApplicationHandler<Picked> for Shell {
         // While a name is being typed, keys are for that, except a few. All others are for the
         // table.
         let is_key = matches!(event, WindowEvent::KeyboardInput { .. });
-        let is_typing = self.context.egui_wants_keyboard_input();
+        let is_typing = self.context.egui_wants_keyboard_input() || self.app.searches();
         if (!is_key || is_typing)
             && let Some(screen) = &mut self.screen
         {
@@ -267,8 +271,22 @@ impl ApplicationHandler<Picked> for Shell {
                     use winit::platform::macos::ActiveEventLoopExtMacOS;
                     return events.hide_application();
                 }
-                if let Some(key) = key(event.logical_key) {
-                    self.app.key(key);
+                match key(event.logical_key) {
+                    // The creature is out of reach behind it, for keys as well.
+                    Some(key) if about::is_open(&self.context) && !self.app.asks_to_save() => {
+                        let quits = (self.held.logo || self.held.control)
+                            && key == Key::Character("q".into());
+                        if quits {
+                            self.app.key(key);
+                        } else if key == Key::Escape {
+                            about::close(&self.context);
+                            if let Some(screen) = &self.screen {
+                                screen.window.request_redraw();
+                            }
+                        }
+                    }
+                    Some(key) => self.app.key(key),
+                    None => {}
                 }
             }
             WindowEvent::Resized(size) => {
