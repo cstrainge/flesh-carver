@@ -300,7 +300,7 @@ impl Screen {
             let (view, rows) = (&scene.sharp.view, &mut scene.rows);
             scene.is_sharp = creature.draw_until(gpu, view, &frame, rows, until);
         }
-        if scene.share < 1.0 && !scene.is_sharp {
+        if self.creature.is_some() && scene.share < 1.0 && !scene.is_sharp {
             again = Some(again.map_or(sharpen_at, |at| at.min(sharpen_at)));
         }
 
@@ -375,7 +375,7 @@ impl Screen {
 
 /// Says over the creature what is going on.
 fn tell(context: &egui::Context, news: &str) {
-    egui::Area::new("news".into())
+    egui::Area::new(egui::Id::new("news").into())
         .anchor(egui::Align2::CENTER_TOP, [0.0, 72.0])
         .interactable(false)
         .show(context, |ui| {
