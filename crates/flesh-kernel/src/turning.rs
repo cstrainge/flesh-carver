@@ -4,7 +4,7 @@ use std::f32::consts::{PI, TAU};
 
 use glam::{Quat, Vec3};
 
-use crate::{Armature, JointId, capsule::square_front};
+use crate::{Armature, JointId, Pose, capsule::square_front};
 
 /// How a joint turns. Angles are in radians.
 ///
@@ -46,21 +46,26 @@ pub enum Turning {
     },
 }
 
-/// Further to the side it would be another way to bend.
-const MOST_GIVE: f32 = 80.0 / 180.0 * PI;
 /// How far off still counts as within a limit, so that a limb at its stop stays put.
 const SLACK: f32 = 1e-5;
 
 impl Turning {
     /// Nothing goes all the way around, or front and back would be the same.
     pub const FARTHEST: f32 = 175.0 / 180.0 * PI;
+    /// The most that a hinge gives. Further to the side it would be another way to bend.
+    pub const MOST_GIVE: f32 = 80.0 / 180.0 * PI;
 
     /// The same with numbers that make sense.
     pub fn tidy(self) -> Self {
         let sane = |x: f32| if x.is_finite() { x } else { 0.0 };
         let around = |way: f32| {
             let way = sane(way);
-            way - TAU * (way / TAU).round()
+            // Straight back is the same either way, and would go back and forth.
+            if way.abs() <= PI {
+                way
+            } else {
+                (way - TAU * (way / TAU).round()).clamp(-PI, PI)
+            }
         };
         match self {
             Self::Free | Self::Locked => self,
@@ -70,7 +75,7 @@ impl Turning {
                 give,
                 twist,
             } => Self::Hinge {
-                give: sane(give).clamp(0.0, MOST_GIVE),
+                give: sane(give).clamp(0.0, Self::MOST_GIVE),
                 twist: sane(twist).clamp(0.0, Self::FARTHEST),
                 way: around(way),
                 range: [
@@ -323,6 +328,11 @@ impl Armature {
             _ => Quat::from_rotation_arc(along, now),
         };
         untwisted(bend, along, swing)
+    }
+
+    /// Whether a joint can turn this way in a pose, with its limits and its flesh.
+    pub fn allows(&self, pose: &Pose, joint: JointId, bend: Quat) -> bool {
+        !self.is_locked(joint) && self.held_in(pose, joint.0, bend).angle_between(bend) < 2e-3
     }
 
     /// The nearest turn that a joint can make.

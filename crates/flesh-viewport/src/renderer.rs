@@ -1,16 +1,26 @@
-use std::error::Error;
+use std::{error::Error, ops::Range, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{CrossSection, Detail, Field, Fold, HeadMap, Part, Rises, ScarRelief, Vec3};
+use flesh_kernel::{
+    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Mask, Part, Rises, ScarRelief, Vec3,
+    quantized,
+};
 use wgpu::util::DeviceExt;
 
-use crate::{ClayBuffer, Markers, OrbitCamera, Studio, Tool};
+use crate::{
+    Change, ClayBuffer, Ground, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
+    change::Shape,
+    hair::{self, HairLayer},
+};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
-/// [`PlateBuffers`] at bindings 5 and 6, [`web_buffer`] at binding 7, [`head_buffer`] at binding 9, and [`ClayBuffer`]
-/// at binding 8.
-pub const FIELD_SHADER: &str = include_str!("shaders/field.wgsl");
+/// [`PlateBuffers`] at bindings 5 and 6, [`web_buffer`] at binding 7, [`head_buffer`] at binding 9, [`ClayBuffer`]
+/// at binding 8, and a [`SpaceMap`] of all that at binding 10.
+pub const FIELD_SHADER: &str = concat!(
+    include_str!("shaders/map.wgsl"),
+    include_str!("shaders/field.wgsl")
+);
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
 /// A graphics device and its queue.
@@ -40,8 +50,21 @@ impl Gpu {
             ..wgpu::Limits::default()
         };
         let limits = limits.using_resolution(most);
+        // To write the distances of a [`SpaceMap`] as small numbers.
+        let small = adapter.get_texture_format_features(wgpu::TextureFormat::R16Float);
+        let mut features = wgpu::Features::empty();
+        if small
+            .allowed_usages
+            .contains(wgpu::TextureUsages::STORAGE_BINDING)
+        {
+            features =
+                adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        }
+        // For a [`Pace`].
+        features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
                 required_limits: limits,
                 ..Default::default()
             }))?;
@@ -86,7 +109,15 @@ pub struct Segment {
     rise: f32,
     span: [f32; 2],
     strand: u32,
-    pad2: u32,
+    is_bowed: u32,
+    /// Sideways and to the front at the start, and then at the end.
+    bow: [f32; 4],
+    twist: [f32; 2],
+    /// Which of the shaped bones this is, counting from 1. 0 for a bone without a shape.
+    contour: u32,
+    is_secondary: u32,
+    seam: f32,
+    pad: [f32; 3],
 }
 
 impl Segment {
@@ -96,6 +127,13 @@ impl Segment {
         let rises = rises(field).parts;
         let mut folds = field.folds().to_vec();
         let mut has_bone = vec![false; field.parts().len()];
+        let mut contours = 0;
+        let contours = field.parts().iter().map(|part| {
+            let is_shaped = part.posed.shape().is_some();
+            contours += u32::from(is_shaped);
+            if is_shaped { contours } else { 0 }
+        });
+        let contours: Vec<_> = contours.collect();
         let mut segments = Vec::new();
         for (group, members) in (0..).zip(field.groups()) {
             for member in members {
@@ -106,6 +144,7 @@ impl Segment {
                 segment.rise = rises[member.part];
                 segment.span = member.span;
                 segment.strand = field.strands()[member.part];
+                segment.contour = contours[member.part];
                 let is_repeat = std::mem::replace(&mut has_bone[member.part], true);
                 segment.is_muscle |= u32::from(is_repeat);
                 segments.push(segment);
@@ -121,6 +160,23 @@ impl Segment {
         segments
     }
 
+    /// One that is not there.
+    pub(crate) fn nothing() -> Self {
+        Self {
+            is_muscle: 1,
+            is_contact: 1,
+            ..Self::zeroed()
+        }
+    }
+
+    pub(crate) fn in_group(self, group: u32) -> Self {
+        Self { group, ..self }
+    }
+
+    pub(crate) fn contour(&self) -> u32 {
+        self.contour
+    }
+
     fn new(part: &Part, fold: Option<Fold>) -> Self {
         let slope = fold.map_or(0.0, |fold| fold.slope());
         let fold = fold.unwrap_or(Fold {
@@ -132,6 +188,15 @@ impl Segment {
             width: 1.0,
         });
         let capsule = &part.posed;
+        let bow = capsule.bow();
+        let is_bowed = bow != Bow::default();
+        // A bone that is shaped is not bowed, so its miter goes in the same place.
+        let miter = capsule.miter();
+        let (slopes, twist) = if is_bowed {
+            (bow.slopes, bow.twist)
+        } else {
+            (miter.slopes, [miter.tip, 0.0])
+        };
         let (center, reach) = capsule.bounding_sphere();
         let [side, axis, front] = capsule.frame();
         let [section0, section1] = capsule
@@ -166,12 +231,18 @@ impl Segment {
             rise: 0.0,
             span: [0.0, 1.0],
             strand: 0,
-            pad2: 0,
+            is_bowed: is_bowed.into(),
+            bow: [slopes[0].x, slopes[0].y, slopes[1].x, slopes[1].y],
+            twist,
+            contour: 0,
+            is_secondary: part.is_secondary.into(),
+            seam: part.seam(),
+            pad: [0.0; 3],
         }
     }
 }
 
-/// How far clay can stand out from each part and each plate.
+/// How far clay can stand out from each part and each plate, at least.
 fn rises(field: &Field) -> Rises {
     let none = || Rises {
         parts: vec![0.0; field.parts().len()],
@@ -182,6 +253,9 @@ fn rises(field: &Field) -> Rises {
     for (rise, clay) in rises.plates.iter_mut().zip(field.shells()) {
         // That on the plate itself.
         *rise = rise.max(clay.as_ref().map_or(0.0, |clay| clay.reach()));
+    }
+    for rise in rises.parts.iter_mut().chain(&mut rises.plates) {
+        *rise = quantized(*rise);
     }
     rises
 }
@@ -238,7 +312,7 @@ impl ScarBuffers {
 /// `Plate` in `field.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct PlateShape {
+pub(crate) struct PlateShape {
     center: [f32; 3],
     radius: f32,
     origin: [f32; 3],
@@ -256,7 +330,24 @@ struct PlateShape {
     dome: [f32; 3],
     is_rod: u32,
     rise: f32,
-    pad: [u32; 3],
+    narrow: f32,
+    hollow: f32,
+    shine: f32,
+    color: [f32; 3],
+    pad: u32,
+}
+
+impl PlateShape {
+    /// Where its corners are.
+    pub fn corners(&self) -> Range<usize> {
+        self.first as usize..(self.first + self.count) as usize
+    }
+
+    /// The same but for that.
+    pub fn is_like(&self, other: &Self) -> bool {
+        let first = self.first;
+        bytemuck::bytes_of(self) == bytemuck::bytes_of(&Self { first, ..*other })
+    }
 }
 
 /// The plates of a [`Field`], laid out for the shader.
@@ -267,54 +358,73 @@ pub struct PlateBuffers {
 
 impl PlateBuffers {
     pub fn new(device: &wgpu::Device, field: &Field) -> Self {
-        let posed = field.plates();
-        let rises = rises(field).plates;
-        let mut plates = Vec::with_capacity(posed.len());
-        let mut corners: Vec<[f32; 4]> = Vec::new();
-        for (plate, rise) in posed.iter().zip(rises) {
-            plates.push(PlateShape {
-                center: plate.center.into(),
-                radius: plate.radius,
-                origin: plate.origin.into(),
-                thickness: plate.thickness,
-                side: (plate.turn * Vec3::X).into(),
-                peel: plate.peel,
-                along: (plate.turn * Vec3::Y).into(),
-                softness: plate.softness,
-                front: (plate.turn * Vec3::Z).into(),
-                stray: plate.stray(),
-                first: corners.len() as u32,
-                count: plate.path.len() as u32,
-                slope: plate.slope(),
-                torn: plate.torn,
-                dome: plate.dome,
-                is_rod: plate.is_rod.into(),
-                rise,
-                pad: [0; 3],
-            });
-            let start = corners.len();
-            let points = plate.path.iter();
-            corners.extend(points.map(|p| <[f32; 4]>::from(p.extend(0.0))));
+        let (plates, corners) = plate_shapes(field);
+        Self::of(device, &plates, &corners)
+    }
+
+    pub(crate) fn of(device: &wgpu::Device, plates: &[PlateShape], corners: &[[f32; 4]]) -> Self {
+        // Buffers cannot be empty. The shader takes a single corner for no plates.
+        let none = [PlateShape::zeroed()];
+        let is_empty = plates.is_empty();
+        let plates = if is_empty { &none } else { plates };
+        let corners = if is_empty { &[[0.0; 4]] } else { corners };
+        Self {
+            plates: storage(device, "plates", bytemuck::cast_slice(plates)),
+            corners: storage(device, "plate corners", bytemuck::cast_slice(corners)),
+        }
+    }
+}
+
+pub(crate) fn plate_shapes(field: &Field) -> (Vec<PlateShape>, Vec<[f32; 4]>) {
+    let posed = field.plates();
+    let rises = rises(field).plates;
+    let mut plates = Vec::with_capacity(posed.len());
+    let mut corners: Vec<[f32; 4]> = Vec::new();
+    for (plate, rise) in posed.iter().zip(rises) {
+        plates.push(PlateShape {
+            center: plate.center.into(),
+            radius: plate.radius,
+            origin: plate.origin.into(),
+            thickness: plate.thickness,
+            side: (plate.turn * Vec3::X).into(),
+            peel: plate.peel,
+            along: (plate.turn * Vec3::Y).into(),
+            softness: plate.softness,
+            front: (plate.turn * Vec3::Z).into(),
+            stray: plate.stray(),
+            first: corners.len() as u32,
+            count: plate.path.len() as u32,
+            slope: plate.slope(),
+            torn: plate.torn,
+            dome: plate.dome,
+            is_rod: u32::from(plate.is_rod) + u32::from(plate.is_limb),
+            rise,
+            narrow: plate.narrow,
+            hollow: plate.hollow,
+            shine: plate.shine,
+            color: plate.light().into(),
+            pad: 0,
+        });
+        let start = corners.len();
+        let points = plate.path.iter();
+        corners.extend(points.map(|p| <[f32; 4]>::from(p.extend(0.0))));
+        if plate.is_rod {
+            for (i, corner) in corners[start..].iter_mut().enumerate() {
+                corner[3] = plate.radius_at(i);
+            }
+        } else {
             for (i, next) in plate.links() {
                 corners[start + i][3] = next as f32;
             }
         }
-        // Buffers cannot be empty. The shader takes a single corner for no plates.
-        if plates.is_empty() {
-            plates.push(PlateShape::zeroed());
-            corners.push([0.0; 4]);
-        }
-        Self {
-            plates: storage(device, "plates", bytemuck::cast_slice(&plates)),
-            corners: storage(device, "plate corners", bytemuck::cast_slice(&corners)),
-        }
     }
+    (plates, corners)
 }
 
 /// `Web` in `field.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct WebShape {
+pub(crate) struct WebShape {
     a0: [f32; 3],
     thick0: f32,
     a1: [f32; 3],
@@ -332,11 +442,26 @@ struct WebShape {
     pad: f32,
 }
 
+impl WebShape {
+    /// Where it changes the flesh.
+    pub fn reach(&self) -> (Vec3, f32) {
+        let radius = self.radius + 2.0 * self.steep * self.softness;
+        (self.center.into(), radius)
+    }
+}
+
 /// The skin between the bones of a [`Field`], laid out for the shader next to
 /// [`Segment::all`] of the same field.
 pub fn web_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     let members: Vec<usize> = field.groups().iter().flatten().map(|m| m.part).collect();
-    let segment = |part: usize| members.iter().position(|member| *member == part);
+    let webs = web_shapes(field, |part| {
+        members.iter().position(|there| *there == part)
+    });
+    storage(device, "webs", bytemuck::cast_slice(&webs))
+}
+
+/// The same, where `segment` tells which one is that of a part.
+pub(crate) fn web_shapes(field: &Field, segment: impl Fn(usize) -> Option<usize>) -> Vec<WebShape> {
     let webs = field.webs().iter().filter_map(|web| {
         let panel = &web.panel;
         let [a0, a1, b0, b1] = panel.corners.map(<[f32; 3]>::from);
@@ -371,20 +496,36 @@ pub fn web_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
             ..WebShape::zeroed()
         });
     }
-    storage(device, "webs", bytemuck::cast_slice(&webs))
+    webs
 }
+
+/// How many numbers a skin takes in the shader: its rows, its spokes and the grid.
+fn map_size(map: &HeadMap) -> usize {
+    map.radii().len() + 2
+}
+
+/// The same as `HEAD_START`, `HEAD_SIZE` and `EYE_SIZE` in `field.wgsl`.
+pub(crate) const HEADS_START: usize = 4;
+pub(crate) const HEAD_NUMBERS: usize = 57;
+pub(crate) const EYE_NUMBERS: usize = 115;
 
 /// The heads and eyes of a [`Field`], laid out for the shader.
 pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
-    /// The same as `HEAD_SIZE` in `field.wgsl`.
-    const SIZE: usize = 28;
+    storage(device, "heads", bytemuck::cast_slice(&head_numbers(field)))
+}
+
+pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
+    const SIZE: usize = HEAD_NUMBERS;
     let heads = field.heads();
     const TOOTH: usize = 8;
-    const START: usize = 3;
+    const EYE: usize = EYE_NUMBERS;
+    const START: usize = HEADS_START;
     let maps = START + heads.len() * SIZE;
-    let mut teeth = maps + heads.len() * HeadMap::ROWS * HeadMap::SPOKES;
+    let mut map = maps;
+    let mut teeth = maps + heads.iter().map(|head| map_size(&head.map)).sum::<usize>();
     let eyes = teeth + heads.iter().map(|head| head.teeth.len()).sum::<usize>() * TOOTH;
-    let counts = [heads.len(), field.eyes().len(), eyes];
+    let contours = eyes + field.eyes().len() * EYE;
+    let counts = [heads.len(), field.eyes().len(), eyes, contours];
     let mut numbers = counts.map(|count| count as f32).to_vec();
     for (i, head) in heads.iter().enumerate() {
         let place = head.posed;
@@ -399,17 +540,27 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
             head.reach() * place.length,
         ]);
         numbers.extend(head.map.ends());
-        numbers.push((maps + i * HeadMap::ROWS * HeadMap::SPOKES) as f32);
+        numbers.push(map as f32);
+        map += map_size(&head.map);
         if let Some(mouth) = head.mouth {
             numbers.extend([1.0, mouth.line, mouth.corner, mouth.open, mouth.smile]);
             numbers.extend([teeth, head.teeth.len()].map(|n| n as f32));
             numbers.extend([head.overbite(), head.rest_open]);
+            numbers.extend([mouth.hinge.x, mouth.hinge.y]);
+            numbers.extend([mouth.steepness(), mouth.bends as f32]);
+            numbers.extend(mouth.lips);
+            numbers.push(mouth.tongue);
+            numbers.extend(mouth.color.to_array());
+            numbers.push(head.lip() / place.length);
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
     }
     for head in heads {
-        numbers.extend(head.map.radii());
+        let radii = head.map.radii();
+        let spokes = head.map.spokes();
+        numbers.extend([radii.len() / spokes, spokes].map(|n| n as f32));
+        numbers.extend(radii);
     }
     for tooth in heads.iter().flat_map(|head| &head.teeth) {
         numbers.extend(tooth.root.to_array());
@@ -417,15 +568,56 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
         numbers.extend(tooth.tip.to_array());
         numbers.push(f32::from(tooth.is_lower));
     }
-    for eye in field.eyes() {
+    for (i, eye) in field.eyes().iter().enumerate() {
         numbers.extend(eye.center.to_array());
         numbers.push(eye.size);
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
             numbers.extend((eye.turn * axis).to_array());
         }
-        numbers.extend([eye.open, eye.pupil as u32 as f32, 0.0]);
+        numbers.push(if eye.has_ball { 1.0 } else { 0.0 });
+        numbers.push(eye.floor);
+        numbers.push(eye.lids.len() as f32);
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            numbers.extend((eye.gaze * axis).to_array());
+        }
+        numbers.extend([eye.cornea(), eye.pupil as u32 as f32]);
+        numbers.extend(eye.iris.to_array());
+        numbers.extend(eye.white.to_array());
+        numbers.extend(eye.rim);
+        for lid in &eye.lids {
+            numbers.extend([lid.way.x, lid.way.y, lid.open, lid.shut]);
+        }
+        numbers.resize(eyes + (i + 1) * EYE - 2, 0.0);
+        numbers.extend([eye.least, eye.skin]);
     }
-    storage(device, "heads", bytemuck::cast_slice(&numbers))
+    // For each shaped bone, where its contour starts and which piece of it the bone has,
+    // and how much closer the rows are before and after it. The
+    // bones of a limb share one contour.
+    let shapes = field.parts().iter().filter_map(|part| {
+        let shaped = part.posed.shape()?;
+        Some((shaped, part.posed.miter().paces))
+    });
+    let shapes: Vec<_> = shapes.collect();
+    let mut place = contours + shapes.len() * 5;
+    let mut written: Vec<(&Arc<Contour>, usize)> = Vec::new();
+    for (shaped, paces) in &shapes {
+        let known = written
+            .iter()
+            .find(|(contour, _)| Arc::ptr_eq(contour, &shaped.contour));
+        let start = known.map_or(place, |(_, start)| *start);
+        if known.is_none() {
+            written.push((&shaped.contour, start));
+            place += 2 + shaped.contour.means().len() + shaped.contour.numbers().len();
+        }
+        numbers.extend([start as f32, shaped.span[0], shaped.span[1]]);
+        numbers.extend(paces);
+    }
+    for (contour, _) in written {
+        numbers.extend([contour.means().len(), contour.spokes()].map(|n| n as f32));
+        numbers.extend(contour.means());
+        numbers.extend(contour.numbers());
+    }
+    numbers
 }
 
 fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer {
@@ -455,9 +647,31 @@ struct View {
     scar_height: f32,
     hot_handle: u32,
     handle_shape: u32,
-    fold_height: f32,
     show_plates: u32,
+    lights_bone: u32,
+    ground_middle: [f32; 2],
+    ground_height: f32,
+    ground_square: f32,
+    ground_reach: f32,
+    bone_strength: f32,
+    // The shader starts what follows at multiples of 16.
+    gap: [u32; 2],
+    lit_start: [f32; 3],
+    pad: u32,
+    lit_end: [f32; 3],
+    end: u32,
 }
+
+/// The colors of the masks, one after the other, as the screen takes them. None of them looks
+/// like flesh or bone.
+pub const MASK_COLORS: [[u8; 3]; 6] = [
+    [0x2F, 0xD0, 0xC0],
+    [0xF5, 0xB8, 0x2E],
+    [0x8E, 0x7C, 0xFF],
+    [0x7E, 0xD9, 0x4B],
+    [0xFF, 0x6F, 0xC8],
+    [0x4B, 0x9C, 0xFF],
+];
 
 /// Everything that can change between two images of the same creature.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -467,22 +681,31 @@ pub struct Frame {
     /// Samples along each side of a pixel, so cost grows with its square.
     pub samples: u32,
     pub show_bones: bool,
-    /// Index of the [`Handle`](crate::Handle) to light up.
+    /// How strongly the bones cover what is behind them, from 0 to 1.
+    pub bone_strength: f32,
+    /// The ends of a bone to light up. It shows even if the others do not.
+    pub lit_bone: Option<[Vec3; 2]>,
+    /// Index of the [`Handle`](crate::Handle) to light up. It shows even if the bones do not.
     pub hot_handle: Option<usize>,
     /// Picks the shape of the handles.
     pub tool: Tool,
+    /// The grid under the creature, if it shows.
+    pub ground: Option<Ground>,
 }
 
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
 pub struct Renderer {
+    format: wgpu::TextureFormat,
+    hair: Option<HairLayer>,
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     view_buffer: wgpu::Buffer,
     clay: ClayBuffer,
+    map: SpaceMap,
+    shape: Shape,
     flesh_slope: f32,
     scar_slope: f32,
     scar_height: f32,
-    fold_height: f32,
     bounds: (Vec3, f32),
 }
 
@@ -490,31 +713,7 @@ impl Renderer {
     /// `format` must be an sRGB format, because the shader outputs linear color.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
         let device = &gpu.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("viewport"),
-            source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("viewport"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(format.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = body_pipeline(device, format, false);
 
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
@@ -523,31 +722,70 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut clay = ClayBuffer::new(device);
-        clay.update(device, &gpu.queue, studio.flesh());
+        clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
+        let mut map = SpaceMap::new(device);
+        let shape = Shape::new(studio.flesh());
         let mut renderer = Self {
-            bind_group: bind(device, &pipeline, &view_buffer, &clay, studio),
+            bind_group: bind(
+                gpu,
+                &pipeline,
+                &view_buffer,
+                &clay,
+                (&mut map, &shape, &Change::all()),
+                studio,
+            ),
+            shape,
+            format,
+            hair: None,
             clay,
+            map,
             pipeline,
             view_buffer,
             flesh_slope: 1.0,
             scar_slope: 0.0,
             scar_height: 0.0,
-            fold_height: 0.0,
             bounds: (Vec3::ZERO, 0.0),
         };
         renderer.measure(studio);
         renderer
     }
 
+    /// Puts this many strands on the creature, shared out between the locks, or takes the hair
+    /// off if there are none. A creature without hair costs no more to draw than before.
+    pub fn set_hair(&mut self, gpu: &Gpu, studio: &Studio, locks: &[Lock], strands: u32) {
+        let had_hair = self.hair.is_some();
+        self.hair = (!locks.is_empty() && strands > 0)
+            .then(|| HairLayer::new(gpu, self.format, locks, strands));
+        if self.hair.is_some() != had_hair {
+            self.pipeline = body_pipeline(&gpu.device, self.format, !had_hair);
+            self.load(gpu, studio);
+        }
+    }
+
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
-        let device = &gpu.device;
-        self.clay.update(device, &gpu.queue, studio.flesh());
+        self.clay
+            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
+        let change = self.shape.update(studio.flesh());
+        self.show(gpu, studio, &change);
+    }
+
+    /// The same, but forgets all it knew about the creature. It takes longer.
+    pub fn load_anew(&mut self, gpu: &Gpu, studio: &Studio) {
+        self.clay = ClayBuffer::new(&gpu.device);
+        self.clay
+            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
+        self.shape = Shape::new(studio.flesh());
+        self.show(gpu, studio, &Change::all());
+    }
+
+    fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
         self.bind_group = bind(
-            device,
+            gpu,
             &self.pipeline,
             &self.view_buffer,
             &self.clay,
+            (&mut self.map, &self.shape, change),
             studio,
         );
         self.measure(studio);
@@ -556,18 +794,44 @@ impl Renderer {
     fn measure(&mut self, studio: &Studio) {
         let (flesh, scars) = (studio.flesh(), studio.scars());
         self.flesh_slope = flesh.flesh_slope();
-        self.fold_height = flesh.fold_height();
         self.scar_slope = scars.slope();
         self.scar_height = scars.max_relief();
         let (center, radius) = flesh.bounding_sphere();
         self.bounds = (center, radius + self.scar_height);
     }
 
+    /// Fills as much of the target as the size of the frame, from its top left corner.
     pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, frame: &Frame) {
+        self.draw_timed(gpu, target, frame, None);
+    }
+
+    /// The same, and lets `pace` know how long it takes. It has this share of the pixels that
+    /// a sharp one has along each side.
+    pub fn draw_at(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        pace: &mut Pace,
+        share: f32,
+    ) {
+        pace.learn();
+        self.draw_timed(gpu, target, frame, Some(pace));
+        pace.submitted(share);
+    }
+
+    fn draw_timed(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        pace: Option<&Pace>,
+    ) {
         let [width, height] = frame.size.map(|side| side as f32);
         let [right, up, forward] = frame.camera.axes();
         let half_height = OrbitCamera::HALF_HEIGHT;
         let (center, radius) = self.bounds;
+        let lit = frame.lit_bone.unwrap_or_default();
         let view = View {
             eye: frame.camera.eye().into(),
             scar_slope: self.scar_slope,
@@ -589,18 +853,44 @@ impl Renderer {
                 Markers::Pluses => 2,
                 Markers::None => 3,
             },
-            fold_height: self.fold_height,
             show_plates: matches!(
                 frame.tool,
                 Tool::Select | Tool::Plate | Tool::String | Tool::Cut
             )
             .into(),
+            lights_bone: frame.lit_bone.is_some().into(),
+            ground_middle: frame.ground.map_or([0.0; 2], |ground| ground.middle),
+            ground_height: frame.ground.map_or(0.0, |ground| ground.height),
+            ground_square: frame.ground.map_or(1.0, |ground| ground.square),
+            ground_reach: frame.ground.map_or(0.0, |ground| ground.reach),
+            bone_strength: frame.bone_strength,
+            gap: [0; 2],
+            lit_start: lit[0].into(),
+            pad: 0,
+            lit_end: lit[1].into(),
+            end: 0,
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
 
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
+        let draw_body = |pass: &mut wgpu::RenderPass<'_>| {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        };
+        let times = pace.and_then(Pace::start);
+        if let Some(hair) = &self.hair {
+            hair.draw(
+                gpu,
+                &mut encoder,
+                target,
+                &self.view_buffer,
+                [width, height],
+                times.as_ref().map(|times| times.query_set),
+                draw_body,
+            );
+        } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("viewport"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -612,50 +902,131 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: times,
                 ..Default::default()
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.draw(0..3, 0..1);
+            pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
+            draw_body(&mut pass);
+        }
+        if let Some(pace) = pace {
+            pace.stop(&mut encoder);
         }
         gpu.queue.submit([encoder.finish()]);
     }
 }
 
-fn bind(
+/// Draws the creature without hair. If it `has_hair`, it also tells how far away it is.
+fn body_pipeline(
     device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    has_hair: bool,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("viewport"),
+        source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
+    });
+    let targets = [Some(format.into()), Some(hair::DEPTH.into())];
+    let (entry, targets) = if has_hair {
+        ("deep_fragment", &targets[..])
+    } else {
+        ("fragment", &targets[..1])
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("viewport"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The mask that shows, and what it is drawn with.
+fn paint(studio: &Studio) -> Option<(&Mask, Vec3)> {
+    let mask = studio.shown_mask()?;
+    let color = MASK_COLORS[studio.picked_mask()? % MASK_COLORS.len()];
+    // From what screens take to amounts of light.
+    let light = color.map(|v| (f32::from(v) / 255.0).powf(2.2));
+    Some((mask, light.into()))
+}
+
+fn bind(
+    gpu: &Gpu,
     pipeline: &wgpu::RenderPipeline,
     view: &wgpu::Buffer,
     clay: &ClayBuffer,
+    (map, shape, change): (&mut SpaceMap, &Shape, &Change),
     studio: &Studio,
 ) -> wgpu::BindGroup {
-    let segments = Segment::all(studio.flesh());
-    let segments = storage(device, "segments", bytemuck::cast_slice(&segments));
+    let device = &gpu.device;
+    let segments = storage(device, "segments", bytemuck::cast_slice(&shape.segments));
     let scars = ScarBuffers::new(device, studio.scars());
     let handles: Vec<[f32; 4]> = studio
         .handles()
         .iter()
-        .map(|handle| handle.position.extend(0.0).into())
+        .map(|handle| {
+            let is_secondary = studio.armature().is_secondary(handle.joint);
+            handle.position.extend(f32::from(is_secondary)).into()
+        })
         .collect();
     let handles = storage(device, "handles", bytemuck::cast_slice(&handles));
-    let plates = PlateBuffers::new(device, studio.flesh());
-    let webs = web_buffer(device, studio.flesh());
-    let heads = head_buffer(device, studio.flesh());
-    let entries = [
+    let plates = PlateBuffers::of(device, &shape.plates, &shape.corners);
+    let webs = storage(device, "webs", bytemuck::cast_slice(&shape.webs));
+    let heads = storage(device, "heads", bytemuck::cast_slice(&shape.heads));
+    let shape = [
         (0, &segments),
-        (1, view),
         (2, &scars.chunks),
         (3, &scars.points),
-        (4, &handles),
         (5, &plates.plates),
         (6, &plates.corners),
         (7, &webs),
         (8, clay.buffer()),
         (9, &heads),
-    ]
-    .map(|(binding, buffer)| wgpu::BindGroupEntry {
+    ];
+    let scar_height = studio.scars().max_relief();
+    map.update(
+        device,
+        &gpu.queue,
+        studio.flesh(),
+        scar_height,
+        &shape,
+        change,
+    );
+    let rest = [(1, view), (4, &handles), (10, map.buffer())];
+    let entries = shape.into_iter().chain(rest);
+    let entries = entries.map(|(binding, buffer)| wgpu::BindGroupEntry {
         binding,
         resource: buffer.as_entire_binding(),
+    });
+    let mut entries: Vec<_> = entries.collect();
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("solid"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    for (binding, view) in (11..).zip(map.solid()) {
+        entries.push(wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+    }
+    entries.push(wgpu::BindGroupEntry {
+        binding: 13,
+        resource: wgpu::BindingResource::Sampler(&sampler),
     });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("viewport"),

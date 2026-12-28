@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use flesh_kernel::{Armature, Hook, Side, Vec3, Web};
+use flesh_kernel::{Armature, Head, Hook, Side, Vec3, Web};
 use flesh_syntax::Edit;
 
-use super::{Called, Document, mouth_lines, pulls, to_nearest, tuple};
+use super::{Called, Document, heads::head_lines, to_nearest, tuple};
 use crate::body::{place, steps};
 use crate::library::creatures;
 
@@ -143,7 +143,7 @@ impl Document {
         let shape = |name: &String| {
             let mut heads = body.iter().flat_map(Armature::heads);
             let head = heads.find(|head| *head.name == **name);
-            head.map(|head| (head.map.pulls().to_vec(), head.mouth))
+            head.cloned()
         };
         let shapes: Vec<_> = old.heads.iter().map(shape).collect();
         let tree = self.tree().apply(edits).ok()?;
@@ -156,9 +156,15 @@ impl Document {
         };
         let mut names = FanNames::default();
         let count = fan.rays.len();
+        // On its own it keeps the names that pair it up with the other side, and its scars.
+        let kept = |names: &[String], i: usize, count: usize| {
+            let is_same = side == FanSide::Alone && names.len() == count;
+            is_same.then(|| names[i].clone())
+        };
         for (i, ray) in fan.rays.iter().enumerate() {
             let called = side.call(i, count, &names.rays, &twins.rays)?;
-            let name = self.fresh_name("ray", called)?;
+            let kept = kept(&old.rays, i, count);
+            let name = kept.or_else(|| self.fresh_name("ray", called))?;
             let toward = ray.toward.as_ref().map(|(next, t)| (&**next, *t));
             let lines = self.limb_lines(&ray.from, toward, &ray.points, fan.softness)?;
             self.add_block("bone", &name, &lines)?;
@@ -166,22 +172,16 @@ impl Document {
         }
         for i in 0..fan.heads.map_or(0, |_| count) {
             let called = side.call(i, count, &names.heads, &twins.heads)?;
-            let name = self.fresh_name("head", called)?;
+            let kept = kept(&old.heads, i, count);
+            let name = kept.or_else(|| self.fresh_name("head", called))?;
             let mut lines = vec![(
                 "parent",
                 format!("{}.points[{}]", names.rays[i], fan.rays[i].points.len() - 1),
             )];
-            // The file leaves out what goes without saying.
-            if let Some(up) = fan.heads.filter(|up| *up != Vec3::Y) {
-                lines.push(("up", tuple(up)));
-            }
             let shape = shapes.get(i).or(shapes.last()).and_then(Option::as_ref);
-            if let Some((shape, mouth)) = shape {
-                if !shape.is_empty() {
-                    lines.push(("pulls", pulls(shape)));
-                }
-                lines.extend(mouth.iter().flat_map(mouth_lines));
-            }
+            let shape = shape.cloned().unwrap_or_else(|| Head::plain("", ""));
+            let up = fan.heads.unwrap_or(Vec3::Y);
+            lines.extend(head_lines(&Head { up, ..shape }));
             self.add_block("head", &name, &lines)?;
             names.heads.push(name);
         }
@@ -190,7 +190,8 @@ impl Document {
         };
         for i in 1..count {
             let called = side.call(i - 1, count - 1, &names.webs, &twins.webs)?;
-            let name = self.fresh_name("skin", called)?;
+            let kept = kept(&old.webs, i - 1, count - 1);
+            let name = kept.or_else(|| self.fresh_name("skin", called))?;
             let end = |i: usize| {
                 let (ray, bones) = (&names.rays[i], fan.rays[i].points.len() - 1);
                 let end = to_nearest(skin.reach * bones as f32, 1e4);

@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flesh_viewport::{Frame, Gpu, Renderer, Studio};
+use flesh_viewport::{Frame, Gpu, Pace, Renderer, Studio};
 use wgpu::CurrentSurfaceTexture;
 use winit::{
     dpi::LogicalSize,
@@ -15,9 +15,15 @@ use winit::{
     window::{Window, WindowAttributes},
 };
 
+use crate::icon;
+
 /// The creature is drawn here, and only when it looks different from last time, so
 /// that moving the pointer over a button does not draw it again.
 const SCENE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// Something that has changed again within this time is moving. Once nothing has for as long,
+/// the creature is drawn sharp.
+const REST: Duration = Duration::from_millis(200);
 
 pub struct Screen {
     pub window: Arc<Window>,
@@ -34,8 +40,14 @@ pub struct Screen {
 struct Scene {
     view: wgpu::TextureView,
     image: egui::TextureId,
+    /// The same, for when it has fewer pixels than the screen.
+    soft_image: egui::TextureId,
     /// What is on it now.
     shown: Option<Frame>,
+    /// How many of the pixels along each side are in use.
+    share: f32,
+    changed_at: Option<Instant>,
+    pace: Pace,
 }
 
 impl Screen {
@@ -61,6 +73,7 @@ impl Screen {
             .with_min_inner_size(LogicalSize::new(820, 560))
             .with_inner_size(size)
             .with_maximized(is_tight);
+        let attributes = icon::on(attributes);
         let window = Arc::new(events.create_window(attributes)?);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(events.owned_display_handle()),
@@ -82,6 +95,9 @@ impl Screen {
         let view = scene_view(&gpu, &config);
         let image =
             panels.register_native_texture(&gpu.device, &stored(&view), wgpu::FilterMode::Nearest);
+        let soft_image =
+            panels.register_native_texture(&gpu.device, &stored(&view), wgpu::FilterMode::Linear);
+        let pace = Pace::new(&gpu.device, &gpu.queue);
         let input = egui_winit::State::new(
             context.clone(),
             egui::ViewportId::ROOT,
@@ -100,7 +116,11 @@ impl Screen {
             scene: Scene {
                 view,
                 image,
+                soft_image,
                 shown: None,
+                share: 1.0,
+                changed_at: None,
+                pace,
             },
             input,
             panels,
@@ -122,12 +142,17 @@ impl Screen {
         self.surface.configure(&self.gpu.device, &self.config);
         self.scene.view = scene_view(&self.gpu, &self.config);
         self.scene.shown = None;
-        self.panels.update_egui_texture_from_wgpu_texture(
-            &self.gpu.device,
-            &stored(&self.scene.view),
-            wgpu::FilterMode::Nearest,
-            self.scene.image,
-        );
+        for (image, filter) in [
+            (self.scene.image, wgpu::FilterMode::Nearest),
+            (self.scene.soft_image, wgpu::FilterMode::Linear),
+        ] {
+            self.panels.update_egui_texture_from_wgpu_texture(
+                &self.gpu.device,
+                &stored(&self.scene.view),
+                filter,
+                image,
+            );
+        }
     }
 
     /// Catches up with a creature that has changed.
@@ -148,11 +173,13 @@ impl Screen {
     }
 
     /// Draws the creature with the panels over it. Returns when to draw again, if the
-    /// panels are in the middle of something.
+    /// panels are in the middle of something or the creature is not sharp yet. `is_still` is
+    /// false while something moves for sure.
     pub fn draw(
         &mut self,
         mut frame: Frame,
         output: egui::FullOutput,
+        is_still: bool,
     ) -> Result<Option<Instant>, Box<dyn Error>> {
         self.input
             .handle_platform_output(&self.window, output.platform_output);
@@ -168,7 +195,7 @@ impl Screen {
         let again = delays
             .min()
             .and_then(|delay| Instant::now().checked_add(delay));
-        let again = again.filter(|at| *at < Instant::now() + Duration::from_secs(3600));
+        let mut again = again.filter(|at| *at < Instant::now() + Duration::from_secs(3600));
 
         let image = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(image) | CurrentSurfaceTexture::Suboptimal(image) => {
@@ -197,17 +224,46 @@ impl Screen {
         };
 
         frame.size = self.size();
-        if self.scene.shown != Some(frame) {
-            self.creature.draw(gpu, &self.scene.view, &frame);
-            self.scene.shown = Some(frame);
+        let scene = &mut self.scene;
+        let now = Instant::now();
+        let is_new = scene.shown != Some(frame);
+        let has_rested = scene.changed_at.is_none_or(|at| now >= at + REST);
+        if is_new || (scene.share < 1.0 && has_rested) {
+            let is_moving = is_new && (!is_still || !has_rested);
+            let share = if is_moving { scene.pace.share() } else { 1.0 };
+            let part = Frame {
+                size: frame.size.map(|side| soft_side(side, share)),
+                ..frame
+            };
+            self.creature
+                .draw_at(gpu, &scene.view, &part, &mut scene.pace, share);
+            scene.shown = Some(frame);
+            scene.share = share;
+            if is_new {
+                scene.changed_at = Some(now);
+            }
+        }
+        if scene.share < 1.0 {
+            let rested = scene.changed_at.unwrap_or(now) + REST;
+            again = Some(again.map_or(rested, |at| at.min(rested)));
         }
 
         let scale = output.pixels_per_point;
         let size = egui::vec2(frame.size[0] as f32, frame.size[1] as f32) / scale;
-        let mut scene = egui::Mesh::with_texture(self.scene.image);
+        // Only the part that was drawn, and not half a pixel further.
+        let mut used = egui::pos2(1.0, 1.0);
+        let mut image_id = self.scene.image;
+        if self.scene.share < 1.0 {
+            let [x, y] = frame
+                .size
+                .map(|side| (soft_side(side, self.scene.share) as f32 - 0.5) / side as f32);
+            used = egui::pos2(x, y);
+            image_id = self.scene.soft_image;
+        }
+        let mut scene = egui::Mesh::with_texture(image_id);
         scene.add_rect_with_uv(
             egui::Rect::from_min_size(egui::Pos2::ZERO, size),
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), used),
             egui::Color32::WHITE,
         );
         let mut shapes = output.shapes;
@@ -258,6 +314,11 @@ impl Screen {
         gpu.queue.present(image);
         Ok(again)
     }
+}
+
+/// How many pixels to draw for a side of the image that is this long.
+fn soft_side(side: u32, share: f32) -> u32 {
+    ((side as f32 * share).round() as u32).clamp(1, side)
 }
 
 fn scene_view(gpu: &Gpu, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {

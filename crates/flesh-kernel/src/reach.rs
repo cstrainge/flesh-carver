@@ -1,12 +1,19 @@
-use glam::{Mat3, Quat, Vec3};
+use glam::{Mat3, Quat, Vec2, Vec3};
 
-use crate::{Armature, Hinge, JointId, Pose, Turning};
+use crate::{Armature, Hinge, JointId, Pose, Turning, glide::Ground};
 
 /// A joint on the way to the one being pulled.
-struct Pivot {
-    index: usize,
-    hinge: Option<Hinge>,
+pub(crate) struct Pivot {
+    pub index: usize,
+    pub hinge: Option<Hinge>,
+    /// What the limb glides over, if this is about that and not about how the joint turns.
+    /// Its turns then count along the bone beneath, relative to how thick the body is, and
+    /// around it.
+    pub ground: Option<Ground>,
 }
+
+/// How readily a limb glides, compared with how readily its joints turn.
+pub(crate) const GLIDES: f32 = 0.6;
 
 impl Armature {
     /// Turns the limb that `joint` is on so that it gets to `to`, or as close as
@@ -16,6 +23,9 @@ impl Armature {
     /// finger, a knuckle turns the hand, and a wrist swings the arm. A joint that is
     /// [locked](crate::Turning::Locked) passes the pull on to the one before it.
     ///
+    /// [Pinned](Pose::set_pin) joints stay where they are. What is between them and the
+    /// limb bends to make up for it, and if the limb is too short, the whole body follows.
+    ///
     /// `facing` is the way the artist looks. A limb that is perfectly straight
     /// folds in the plane they see.
     ///
@@ -23,7 +33,15 @@ impl Armature {
     ///
     /// If `joint` belongs to another armature and does not exist here.
     pub fn reach(&self, pose: &Pose, joint: JointId, to: Vec3, facing: Vec3) -> Pose {
-        let pivots = self.pivots(joint);
+        if pose.pins().iter().any(|pin| *pin != joint) {
+            return self.reach_pinned(pose, &[(joint, to)], facing);
+        }
+        self.reach_alone(pose, joint, to, facing)
+    }
+
+    /// The same, where no pin is in the way.
+    pub(crate) fn reach_alone(&self, pose: &Pose, joint: JointId, to: Vec3, facing: Vec3) -> Pose {
+        let pivots = self.pivots(pose, joint);
         let Some(base) = pivots.last() else {
             return pose.clone();
         };
@@ -41,7 +59,8 @@ impl Armature {
         let mut best = (pose.clone(), missed);
         for side in [1.0, -1.0] {
             let mut folded = pose.clone();
-            for (i, pivot) in pivots.iter().enumerate() {
+            let turning = pivots.iter().filter(|pivot| pivot.ground.is_none());
+            for (i, pivot) in turning.enumerate() {
                 let way = if i % 2 == 0 { side } else { -side };
                 self.nudge(&mut folded, pivot, facing * way * 0.15);
             }
@@ -55,21 +74,31 @@ impl Armature {
 
     /// How a joint is turned in a pose before its own bend.
     pub fn turn_before(&self, pose: &Pose, joint: JointId) -> Quat {
-        self.outer_turn(&self.frames(pose), joint.0)
+        self.outer_turn(pose, &self.frames(pose), joint.0)
     }
 
     /// Whether pulling on a joint can turn anything. Not if all before it is locked.
     pub fn can_reach(&self, joint: JointId) -> bool {
-        !self.pivots(joint).is_empty()
+        !self.pivots(&Pose::default(), joint).is_empty()
     }
 
-    /// The joints that turn when `joint` is pulled, nearest first.
-    fn pivots(&self, joint: JointId) -> Vec<Pivot> {
+    /// The joints that turn when `joint` is pulled, nearest first, and the limb that glides.
+    pub(crate) fn pivots(&self, pose: &Pose, joint: JointId) -> Vec<Pivot> {
+        let glide = |index: usize| self.glide_pivot(index);
+        // The start of a limb that glides only does that.
+        if let Some(glide) = glide(joint.0) {
+            return vec![glide];
+        }
         let mut pivots = Vec::new();
         let mut at = joint.0;
         while let Some(parent) = self.parent(at) {
-            // A muscle never turns, and neither does what is locked. What sprouts from one does not make it a fork.
-            if self.is_belly(JointId(parent)) || self.is_locked(JointId(parent)) {
+            if pose.is_pinned(JointId(parent)) {
+                pivots.extend(self.turn_pivot(pose, parent));
+                break;
+            }
+            // A muscle never turns, and neither does what is locked or solid. What sprouts
+            // from one does not make it a fork.
+            if self.turn_pivot(pose, parent).is_none() {
                 // The limb still ends where it leaves the body.
                 let is_end = self.children(parent) > 1 || self.is_sprout(JointId(parent));
                 if is_end && !pivots.is_empty() {
@@ -81,10 +110,8 @@ impl Armature {
             if self.children(parent) > 1 && !pivots.is_empty() {
                 break;
             }
-            pivots.push(Pivot {
-                index: parent,
-                hinge: self.strict_hinge(JointId(parent)),
-            });
+            pivots.extend(self.turn_pivot(pose, parent));
+            pivots.extend(glide(parent));
             // A limb on the side of the body swings from where it starts.
             if self.children(parent) > 1 || self.is_sprout(JointId(parent)) {
                 break;
@@ -92,6 +119,31 @@ impl Armature {
             at = parent;
         }
         pivots
+    }
+
+    /// A joint that turns. `None` for a muscle and for what is locked or solid.
+    pub(crate) fn turn_pivot(&self, pose: &Pose, index: usize) -> Option<Pivot> {
+        let joint = JointId(index);
+        let is_stiff = self.is_locked(joint) || self.give_in(index) == 0.0;
+        if self.is_belly(joint) || is_stiff {
+            return None;
+        }
+        let hinge = self.strict_hinge(joint);
+        Some(Pivot {
+            index,
+            hinge: hinge.filter(|_| !pose.is_broken(joint)),
+            ground: None,
+        })
+    }
+
+    /// The start of a limb that glides.
+    pub(crate) fn glide_pivot(&self, index: usize) -> Option<Pivot> {
+        let ground = self.glides(JointId(index)).then(|| self.ground(index))?;
+        Some(Pivot {
+            index,
+            hinge: None,
+            ground: Some(ground?),
+        })
     }
 
     /// Damped least squares: every step makes the smallest turns that bring the
@@ -110,7 +162,10 @@ impl Armature {
             }
             let longest = pivots
                 .iter()
-                .map(|pivot| frames[pivot.index].0.distance(at))
+                .map(|pivot| match &pivot.ground {
+                    Some(ground) => ground.radius,
+                    None => frames[pivot.index].0.distance(at),
+                })
                 .fold(0.0, f32::max);
             if missed <= 1e-4 * longest {
                 break;
@@ -161,14 +216,15 @@ impl Armature {
     ) -> (Pose, f32) {
         const PASSES: usize = 8;
         let is_limited = |pivot: &Pivot| {
-            pivot.hinge.is_none() && self.turning(JointId(pivot.index)) != Turning::Free
+            pivot.ground.is_some()
+                || pivot.hinge.is_none() && self.turning(JointId(pivot.index)) != Turning::Free
         };
         if !pivots.iter().any(is_limited) {
             return (pose, missed);
         }
         for _ in 0..PASSES {
             let before = missed;
-            for pivot in pivots {
+            for pivot in pivots.iter().filter(|pivot| pivot.ground.is_none()) {
                 let frames = self.frames(&pose);
                 let from = frames[pivot.index].0;
                 let now = (self.flex(&frames)[joint.0].0 - from).try_normalize();
@@ -205,10 +261,20 @@ impl Armature {
         let mut axes: Vec<(usize, Vec3, Vec3)> = Vec::new();
         for (i, (pivot, blocked)) in pivots.iter().zip(blocked).enumerate() {
             let arm = at - frames[pivot.index].0;
+            if let Some(ground) = &pivot.ground {
+                for way in [Vec3::X, Vec3::Y] {
+                    let way = blocked
+                        .iter()
+                        .fold(way, |way, block| way.reject_from(*block));
+                    let slide = self.slide(pose, frames, (pivot.index, ground), way, at);
+                    axes.push((i, way * GLIDES, slide * GLIDES));
+                }
+                continue;
+            }
             let mut add = |axis: Vec3| axes.push((i, axis, axis.cross(arm)));
             match pivot.hinge {
                 Some(hinge) => {
-                    let axis = self.outer_turn(frames, pivot.index) * hinge.axis;
+                    let axis = self.outer_turn(pose, frames, pivot.index) * hinge.axis;
                     // A hinge at its stop cannot help push further.
                     let angle = hinge.angle(pose.rotation(hinge.joint));
                     let push = axis.cross(arm).dot(step);
@@ -242,13 +308,43 @@ impl Armature {
             .collect()
     }
 
+    /// How a place on a limb moves as the limb glides one way.
+    pub(crate) fn slide(
+        &self,
+        pose: &Pose,
+        frames: &[(Vec3, Quat)],
+        (limb, ground): (usize, &Ground),
+        way: Vec3,
+        at: Vec3,
+    ) -> Vec3 {
+        // Only limbs that sprout from something glide.
+        let parent = self.parent(limb).unwrap_or(0);
+        let (from, turn) = frames[parent];
+        let middle = ground.middle(pose.glided(JointId(limb)));
+        let middle = from + turn * (middle - self.joint_at_rest(JointId(parent)).position);
+        let along = turn * ground.axis;
+        along * way.x * ground.radius + along.cross(at - middle) * way.y
+    }
+
     /// How much of a turn in the world the limits of a pivot take away.
-    fn lost(&self, pose: &Pose, frames: &[(Vec3, Quat)], pivot: &Pivot, turn: Vec3) -> Vec3 {
+    pub(crate) fn lost(
+        &self,
+        pose: &Pose,
+        frames: &[(Vec3, Quat)],
+        pivot: &Pivot,
+        turn: Vec3,
+    ) -> Vec3 {
         let joint = JointId(pivot.index);
-        if pivot.hinge.is_some() || self.turning(joint) == Turning::Free {
+        if let Some(ground) = &pivot.ground {
+            let asked = pose.glided(joint) + turn.truncate() * ground.radius;
+            let lost = asked - self.glide_held(pivot.index, asked);
+            return (lost / ground.radius).extend(0.0);
+        }
+        let is_free = self.turning(joint) == Turning::Free || pose.is_broken(joint);
+        if pivot.hinge.is_some() || is_free {
             return Vec3::ZERO;
         }
-        let outer = self.outer_turn(frames, pivot.index);
+        let outer = self.outer_turn(pose, frames, pivot.index);
         let now = pose.rotation(joint);
         let asked = Quat::from_scaled_axis(outer.inverse() * turn) * now;
         let given = self.limited(joint, asked.normalize());
@@ -259,8 +355,14 @@ impl Armature {
     }
 
     /// Turns a pivot about an axis in the world, by the axis's length.
-    fn nudge(&self, pose: &mut Pose, pivot: &Pivot, turn: Vec3) {
-        let outer = self.outer_turn(&self.frames(pose), pivot.index);
+    pub(crate) fn nudge(&self, pose: &mut Pose, pivot: &Pivot, turn: Vec3) {
+        if let Some(ground) = &pivot.ground {
+            let joint = JointId(pivot.index);
+            let by: Vec2 = pose.glided(joint) + turn.truncate() * ground.radius;
+            pose.glide(joint, self.glide_held(pivot.index, by));
+            return;
+        }
+        let outer = self.outer_turn(pose, &self.frames(pose), pivot.index);
         let turn = outer.inverse() * turn;
         let joint = JointId(pivot.index);
         let now = pose.rotation(joint);
@@ -272,12 +374,16 @@ impl Armature {
             }
             None => (Quat::from_scaled_axis(turn) * now).normalize(),
         };
-        pose.bend(joint, self.held(pivot.index, next));
+        let next = self.held_in(pose, pivot.index, next);
+        pose.bend(joint, next);
     }
 
     /// How a joint is turned before its own bend.
-    fn outer_turn(&self, frames: &[(Vec3, Quat)], index: usize) -> Quat {
-        self.parent(index)
-            .map_or(Quat::IDENTITY, |parent| frames[parent].1)
+    pub(crate) fn outer_turn(&self, pose: &Pose, frames: &[(Vec3, Quat)], index: usize) -> Quat {
+        let parent = self.parent(index);
+        let turn = parent.map_or(Quat::IDENTITY, |parent| frames[parent].1);
+        // A limb leans with the skin that it glides over.
+        let glided = self.glided(index, pose);
+        glided.map_or(turn, |glided| turn * glided.tilt)
     }
 }

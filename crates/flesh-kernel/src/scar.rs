@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use glam::Vec3;
+use rayon::prelude::*;
 
 use crate::{Brush, Coords, Detail, Field, Part, PosedPlate, TaperedCapsule};
 
@@ -25,6 +26,8 @@ pub struct Scar {
     width: f32,
     /// What it was sculpted with and how strongly. None for a scar.
     brush: Option<(Brush, f32)>,
+    /// The [`Mask`](crate::Mask) that it is painted on, instead of changing the shape.
+    mask: Option<Arc<str>>,
     points: Vec<Vec<Anchor>>,
 }
 
@@ -53,14 +56,57 @@ impl Scar {
         }
     }
 
+    /// A stroke of paint on the mask of this name. `strength` is how much of it one stroke
+    /// lays down at most, up to 1. Below zero it takes paint off.
+    pub fn painting(mask: Arc<str>, width: f32, strength: f32) -> Self {
+        Self {
+            mask: Some(mask),
+            ..Self::sculpting(Brush::Paint, width, strength)
+        }
+    }
+
+    /// The mask that it is painted on, or `None` if it changes the shape.
+    pub fn mask(&self) -> Option<&Arc<str>> {
+        self.mask.as_ref()
+    }
+
+    /// The same stroke on another mask.
+    pub fn on_mask(&self, mask: Arc<str>) -> Self {
+        Self {
+            mask: Some(mask),
+            ..self.clone()
+        }
+    }
+
     /// What it was sculpted with and how strongly, or `None` for a scar.
     pub fn brush(&self) -> Option<(Brush, f32)> {
         self.brush
     }
 
+    /// The same stroke with a wider or narrower brush. Its points stay as far apart.
+    pub fn with_width(&self, width: f32) -> Self {
+        Self {
+            width,
+            ..self.clone()
+        }
+    }
+
+    /// The same stroke with another brush.
+    pub fn with_brush(&self, brush: Brush, strength: f32) -> Self {
+        Self {
+            brush: Some((brush, strength)),
+            ..self.clone()
+        }
+    }
+
     /// The same stroke somewhere else.
     pub fn with_points(&self, points: Vec<Vec<Anchor>>) -> Self {
-        Self { points, ..*self }
+        Self {
+            width: self.width,
+            brush: self.brush,
+            mask: self.mask.clone(),
+            points,
+        }
     }
 
     /// Continues some sculpting to a point that [`Clay::bind`](crate::Clay::bind) gave.
@@ -74,6 +120,7 @@ impl Scar {
         Self {
             width,
             brush: None,
+            mask: None,
             points,
         }
     }
@@ -144,6 +191,54 @@ impl Scar {
         });
     }
 
+    /// The same sculpting on a body whose bones or plates have changed, where it was on the
+    /// creature. Both bodies are at rest and carry no clay. It comes in more than one piece
+    /// if the plate that it was on does.
+    pub fn moved_over(&self, old: &Field, new: &Field) -> Vec<Self> {
+        let is_pull = matches!(self.brush, Some((Brush::Move, _)));
+        let mut pieces: Vec<Self> = Vec::new();
+        let mut last: Option<Arc<str>> = None;
+        let mut shift = Vec3::ZERO;
+        for (i, anchors) in self.points.iter().enumerate() {
+            let Some(p) = place_freely(old, anchors) else {
+                continue;
+            };
+            let is_end = is_pull && i > 0 && !pieces.is_empty();
+            // Where a pull let go is off the skin, and stays as far from where it took hold.
+            let plate = if is_end {
+                last.as_deref().and_then(|name| new.plate(name))
+            } else {
+                let on = old.plate(&anchors[0].bone).map(|plate| plate.settle(p));
+                on.and_then(|p| new.plate_at(p))
+            };
+            let anchors = match plate {
+                Some(plate) => vec![bind_to_plate(plate, p)],
+                None => {
+                    if !is_end {
+                        shift = new.settle(p) - p;
+                    }
+                    bind(new, p + shift)
+                }
+            };
+            let plate = plate.map(|plate| plate.name.clone());
+            if pieces.is_empty() || plate != last {
+                pieces.push(self.with_points(Vec::new()));
+                last = plate;
+            }
+            if let Some(piece) = pieces.last_mut() {
+                piece.points.push(anchors);
+            }
+        }
+        pieces.retain(Self::is_visible);
+        pieces
+    }
+
+    /// Where the bones hold each point. `None` for those whose bones are all gone.
+    pub fn places(&self, flesh: &Field) -> Vec<Option<Vec3>> {
+        let points = self.points.iter();
+        points.map(|anchors| place_freely(flesh, anchors)).collect()
+    }
+
     /// Where the scar runs in the pose of `flesh`.
     ///
     /// Bones that no longer exist lose their say. A point that has lost all of
@@ -153,8 +248,9 @@ impl Scar {
         let last = self.points.len().saturating_sub(1);
         let holder = self.points.first().and_then(|anchors| anchors.first());
         let on_plate = holder.is_some_and(|anchor| flesh.plate(&anchor.bone).is_some());
-        for (i, anchors) in self.points.iter().enumerate() {
-            let Some(position) = place(flesh, anchors) else {
+        let places = self.points.par_iter().map(|anchors| place(flesh, anchors));
+        for (i, position) in places.collect::<Vec<_>>().into_iter().enumerate() {
+            let Some(position) = position else {
                 continue;
             };
             // Skin bunches up inside a bent joint. Points pressed together there
@@ -269,12 +365,11 @@ pub(crate) fn bind_to_plate(plate: &PosedPlate, p: Vec3) -> Anchor {
     }
 }
 
-fn place(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
-    if let Some(Anchor { bone, coords, .. }) = anchors.first()
-        && let Some(plate) = flesh.plate(bone)
-    {
-        // It may have been made thicker since.
-        return Some(plate.settle(plate.outside(coords.direction * coords.height)));
+/// Where the bones or the plate hold a point, which need not be on the skin.
+fn place_freely(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
+    let Anchor { bone, coords, .. } = anchors.first()?;
+    if let Some(plate) = flesh.plate(bone) {
+        return Some(plate.outside(coords.direction * coords.height));
     }
     let mut sum = Vec3::ZERO;
     let mut total = 0.0;
@@ -284,8 +379,18 @@ fn place(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
             total += anchor.weight;
         }
     }
+    (total > 0.0).then(|| sum / total)
+}
+
+fn place(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
+    if let Some(Anchor { bone, coords, .. }) = anchors.first()
+        && let Some(plate) = flesh.plate(bone)
+    {
+        // It may have been made thicker since.
+        return Some(plate.settle(plate.outside(coords.direction * coords.height)));
+    }
     // The average cuts the corner of a bent joint, so bring it back to the skin.
-    (total > 0.0).then(|| flesh.lay_down(flesh.settle(sum / total)))
+    place_freely(flesh, anchors).map(|p| flesh.lay_down(flesh.settle(p)))
 }
 
 /// The path of one scar in one pose.

@@ -2,7 +2,7 @@
 
 use std::{error::Error, ptr::NonNull, time::Instant};
 
-use flesh_viewport::{Frame, Gpu, Renderer, Studio};
+use flesh_viewport::{Frame, Gpu, Pace, Renderer, Studio};
 use gpui::{App, NativeView, Window};
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::NSView;
@@ -17,6 +17,7 @@ pub struct Live {
     config: wgpu::SurfaceConfiguration,
     gpu: Gpu,
     creature: Renderer,
+    pace: Pace,
     /// What is on it now.
     shown: Option<Frame>,
 }
@@ -42,6 +43,7 @@ impl Live {
         // The renderer outputs linear color.
         config.format = config.format.add_srgb_suffix();
         let creature = Renderer::new(&gpu, config.format, studio);
+        let pace = Pace::new(&gpu.device, &gpu.queue);
         Ok(Self {
             element,
             layer,
@@ -49,6 +51,7 @@ impl Live {
             config,
             gpu,
             creature,
+            pace,
             shown: None,
         })
     }
@@ -59,16 +62,22 @@ impl Live {
         self.shown = None;
     }
 
+    /// How many of the pixels along each side to draw while something moves.
+    pub fn share(&self) -> f32 {
+        self.pace.share()
+    }
+
     /// Draws the creature, if it would look different from last time. Returns whether
-    /// it did.
-    pub fn draw(&mut self, frame: Frame, scale: f32) -> Result<bool, Box<dyn Error>> {
+    /// it did. `share` is how many of the pixels along each side the frame has, on a display
+    /// with this `scale`.
+    pub fn draw(&mut self, frame: Frame, share: f32, scale: f32) -> Result<bool, Box<dyn Error>> {
         let [width, height] = frame.size;
         if width == 0 || height == 0 || self.shown == Some(frame) {
             return Ok(false);
         }
         if [self.config.width, self.config.height] != frame.size {
             (self.config.width, self.config.height) = (width, height);
-            self.layer.setContentsScale(scale.into());
+            self.layer.setContentsScale((scale * share).into());
             self.surface.configure(&self.gpu.device, &self.config);
         }
         let image = match self.surface.get_current_texture() {
@@ -85,7 +94,8 @@ impl Live {
             }
         };
         let view = image.texture.create_view(&Default::default());
-        self.creature.draw(&self.gpu, &view, &frame);
+        self.creature
+            .draw_at(&self.gpu, &view, &frame, &mut self.pace, share);
         self.gpu.queue.present(image);
         self.shown = Some(frame);
         Ok(true)

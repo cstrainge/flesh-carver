@@ -1,18 +1,24 @@
 use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
-use crate::{Notice, Source};
+use crate::{Notice, Source, pieces};
 use flesh_kernel::{
-    Armature, Beat, Bone, Bulge, CrossSection, Eye, Head, HeadMap, Hook, Joint, JointId, Lesson,
-    Mouth, Plate, Pupil, Root, Shift, Strap, Tie, Turning, Vec3, Web,
+    Armature, Beat, Bone, Bulge, Contour, CrossSection, Eye, Form, Head, HeadMap, Hook, Joint,
+    JointId, Lesson, Mouth, Plate, Pupil, Root, Shaped, Shift, Strap, Tie, Turning, Vec2, Vec3,
+    Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
 use std::f32::consts::PI;
+use std::sync::Arc;
 
 /// How many straight bones stand in for the curve between two points.
 ///
 /// Bone names count these, so sculpting would lose its place if this changed.
 const STEPS: usize = 6;
+
+/// The piece that a head looks like in files from before heads had a `skin`, unless they
+/// name another one as their `shape`.
+const OLD_SHAPE: &str = "deer";
 
 /// Whether a kind of part is a limb: points with flesh around them. A `spline`
 /// curves through its points, and a `bone` is straight between them.
@@ -126,8 +132,17 @@ pub struct Handle {
     pub tone: f32,
     /// How much what is beyond it swings. See [`Joint::loose`].
     pub loose: f32,
+    /// How far its limb glides over the body, in meters. See [`Joint::glide`].
+    pub glide: f32,
     /// How much plumper it is here than the whole creature. See [`Joint::fat`].
     pub fat: f32,
+    /// How solid the bone is that ends here. See [`Bone::solid`]. For the first one, that
+    /// is the piece that leads out of the body.
+    pub solid: f32,
+    /// What the limb is like where it is solid.
+    pub form: Form,
+    /// Whether its limb stays out of the exported skeleton. See [`Bone::is_secondary`].
+    pub is_secondary: bool,
     /// Which way it turns, and how far. See [`Joint::turning`].
     pub turning: Turning,
     pub(crate) spline: String,
@@ -140,7 +155,7 @@ pub struct Handle {
     pub(crate) parent: Option<String>,
 }
 
-type Properties<'a> = HashMap<&'a str, Value>;
+pub(crate) type Properties<'a> = HashMap<&'a str, Value>;
 /// Joints that are in the armature, and where they are.
 type Placed = HashMap<String, (JointId, Vec3)>;
 /// How many points each limb has, and how many bones there are to a point.
@@ -157,13 +172,22 @@ struct Spline<'a> {
     muscle: Vec<f64>,
     softness: f64,
     elasticity: f64,
+    /// How far it glides over what it grows from.
+    glide: f64,
+    is_secondary: bool,
     /// Which way the front of its sections faces.
     front: Vec3,
+    /// The shape of its flesh, if it has one.
+    contour: Option<Arc<Contour>>,
+    form: Form,
 }
 
 #[derive(Clone, Copy)]
 struct Point {
     position: Vec3,
+    /// How far along the limb it is, from 0 to 1, with the same way between all points
+    /// that the artist placed.
+    along: f32,
     radius: f64,
     aspect: f64,
     pinch: f64,
@@ -171,6 +195,8 @@ struct Point {
     tone: f64,
     loose: f64,
     fat: f64,
+    /// Goes for the whole bone that ends here.
+    solid: f64,
     turning: Turning,
 }
 
@@ -200,6 +226,8 @@ impl Creature<'_> {
                 notices.push(part.source.notice(message));
             }
         }
+        let changes = self.changes(&sliders, &mut notices);
+        self.reshape(&mut splines, &changes, &mut notices);
         for &(source, reaction) in &self.reactions {
             if let Err(notice) = self.react(source, reaction, &sliders, &mut splines) {
                 notices.push(notice);
@@ -291,6 +319,29 @@ impl Creature<'_> {
                 if let Err(notice) = tie(part, properties, &mut armature, &lengths) {
                     notices.push(notice);
                 }
+            }
+            for (part, properties) in &splines {
+                match properties.get("export") {
+                    None => {}
+                    Some(Value::Path(layer)) => {
+                        let of_limb = points.iter().filter(|point| point.spline == part.name);
+                        for joint in of_limb.map(|point| &*point.joint).chain([part.name]) {
+                            armature.set_export_layer(joint, Some(layer));
+                        }
+                    }
+                    Some(_) => {
+                        let message = format!("`{}` needs a name for `export`", part.name);
+                        notices.push(part.source.notice(message));
+                    }
+                }
+            }
+            // The first slider that fattens a creature has no `layer` to change yet.
+            let is_fat_part = |part: &Part<'_>| is_fat(part.kind, part.name);
+            let fat = changes.get(&("fat".to_owned(), "amount".to_owned()));
+            if let Some(fat) = fat.filter(|_| !self.parts.iter().any(is_fat_part))
+                && let Some(amount) = fat.apply("layer", "amount", None, 0)
+            {
+                armature.set_fat(amount.number().unwrap_or(0.0) as f32);
             }
             armature
         });
@@ -466,6 +517,17 @@ fn strap(
         })
     };
     let [thinnest, thickest] = Strap::THICKNESS;
+    let [least, most] = Strap::WIDTHS;
+    let wide = match properties.get("wide") {
+        None => Some([1.0; 2]),
+        Some(Value::List(ends)) => match &ends[..] {
+            [start, end] => start.number().zip(end.number()).map(|(a, b)| [a, b]),
+            _ => None,
+        },
+        _ => None,
+    };
+    let wide = wide.ok_or_else(|| fail("needs two widths written like `wide = [3, 1]`"))?;
+    let wide = wide.map(|wide| wide as f32);
     let shape = match properties.get("shape") {
         None => Some(Vec::new()),
         Some(Value::List(bulges)) => bulges.iter().map(bulge).collect::<Option<Vec<_>>>(),
@@ -487,6 +549,16 @@ fn strap(
         bulges,
         flat: number("flat", 0.0)?.clamp(0.0, 1.0),
         tone: number("tone", 0.5)?.clamp(0.0, 1.0),
+        soft: number("soft", 0.0)?.clamp(0.0, 1.0),
+        taut: number("taut", 0.0)?.clamp(0.0, 1.0),
+        wide: wide.map(|wide| wide.clamp(least, most)),
+        blocks: (number("blocks", 1.0)?.round() as usize).clamp(1, Strap::BLOCKS),
+        layer: (number("layer", 1.0)?.round() as usize).clamp(1, Strap::LAYERS),
+        group: match properties.get("group") {
+            Some(Value::Path(name)) => Some(name.as_str().into()),
+            None => None,
+            _ => return Err(fail("needs a name for `group`")),
+        },
     })
 }
 
@@ -517,23 +589,39 @@ fn head(
         part.source.notice(message)
     };
     let (home, _) = seat(properties, "parent", armature, lengths).map_err(|e| fail(&e))?;
-    let map = match properties.get("shape") {
-        None => HeadMap::deer(),
-        Some(Value::Path(shape)) if shape == "deer" => HeadMap::deer(),
-        Some(_) => return Err(fail("needs `deer` for its `shape`")),
+    let pair = |property: &str, usual: [f32; 2]| match properties.get(property) {
+        None => Ok(usual),
+        Some(value) => match numbers(value).as_deref() {
+            Some(&[a, b]) => Ok([a, b]),
+            _ => Err(fail(&format!("needs two numbers for `{property}`"))),
+        },
     };
-    let count = HeadMap::PULL_ROWS * HeadMap::PULL_SPOKES;
-    let pulls = match properties.get("pulls") {
-        None => Some(Vec::new()),
-        Some(Value::List(pulls)) => {
-            let pulls = pulls.iter().map(|pull| Some(pull.number()? as f32));
-            pulls.collect::<Option<Vec<_>>>()
+    let map = match properties.get("skin") {
+        Some(skin) => {
+            let ends = pair("ends", [0.15, 0.12])?;
+            let map = rows(skin).and_then(|(numbers, spokes)| HeadMap::new(numbers, spokes, ends));
+            map.ok_or_else(|| fail("needs a `skin` of even rows of numbers above 0"))?
         }
-        Some(_) => None,
+        // From before every head had a skin of its own.
+        None => {
+            let piece = match properties.get("shape") {
+                None => OLD_SHAPE,
+                Some(Value::Path(shape)) => shape,
+                Some(_) => return Err(fail("needs the name of a piece for its `shape`")),
+            };
+            let map = pieces::skin(piece);
+            let map = map.ok_or_else(|| fail(&format!("needs the piece `{piece}`")))?;
+            match properties.get("pulls") {
+                None => map,
+                Some(pulls) => {
+                    let pulls = numbers(pulls).filter(|pulls| !pulls.is_empty());
+                    let map = pulls.and_then(|pulls| map.with_old_pulls(&pulls));
+                    map.ok_or_else(|| fail("needs 60 numbers for its `pulls`"))?
+                }
+            }
+        }
     };
-    let pulls = pulls.filter(|pulls| pulls.is_empty() || pulls.len() == count);
-    let pulls = pulls.ok_or_else(|| fail(&format!("needs {count} numbers for its `pulls`")))?;
-    let map = map.with_pulls(&pulls);
+    let overhang = pair("overhang", Head::OVERHANG)?;
     let up = match properties.get("up") {
         None => Some(Vec3::Y),
         Some(value) => position(value),
@@ -551,9 +639,15 @@ fn head(
         ("mouth_corner", |m, x| m.corner = x),
         ("mouth_open", |m, x| m.open = x),
         ("mouth_smile", |m, x| m.smile = x),
+        ("mouth_overbite", |m, x| m.overbite = x),
+        ("teeth_thickness", |m, x| m.thick = x),
+        ("teeth_lean", |m, x| m.lean = x),
+        ("teeth_uneven", |m, x| m.uneven = x),
         ("teeth_count", |m, x| m.teeth = x.round() as usize),
         ("teeth_length", |m, x| m.long = x),
         ("teeth_fangs", |m, x| m.fangs = x),
+        ("mouth_tongue", |m, x| m.tongue = x),
+        ("mouth_full", |m, x| m.full = x),
     ] {
         let Some(value) = properties.get(property) else {
             continue;
@@ -562,14 +656,53 @@ fn head(
         let number = number.ok_or_else(|| fail(&format!("needs a number for `{property}`")))?;
         set(mouth.get_or_insert(shut), number as f32);
     }
+    match properties.get("mouth_color") {
+        None => {}
+        Some(Value::Color(color)) => mouth.get_or_insert(shut).color = light(shown(*color)),
+        Some(_) => return Err(fail("needs a color like `#5c1a22` for `mouth_color`")),
+    }
+    for (property, set) in [
+        (
+            "mouth_hinge",
+            (|m, x| {
+                if let [along, up] = x {
+                    m.hinge = Vec2::new(*along, *up);
+                }
+            }) as fn(&mut Mouth, &[f32]),
+        ),
+        ("mouth_lips", |m, x| {
+            m.bends = x.len().min(Mouth::MOST_BENDS);
+            // Fewer than a curve needs is straight.
+            if m.bends < 4 {
+                m.bends = 0;
+            }
+            m.lips[..m.bends].copy_from_slice(&x[..m.bends]);
+        }),
+        ("teeth_upper", |m, x| longer(&mut m.longer[0], x)),
+        ("teeth_lower", |m, x| longer(&mut m.longer[1], x)),
+    ] {
+        let Some(value) = properties.get(property) else {
+            continue;
+        };
+        let numbers = numbers(value).filter(|numbers| !numbers.is_empty());
+        let numbers = numbers.ok_or_else(|| fail(&format!("needs numbers for `{property}`")))?;
+        set(mouth.get_or_insert(shut), &numbers);
+    }
     Ok(Head {
         name: name.into(),
         home: home.into(),
         map,
+        overhang,
         up,
         softness,
         mouth: mouth.map(Mouth::limited),
     })
+}
+
+/// How much longer each tooth of a jaw is. The last number goes for the rest of them.
+fn longer(teeth: &mut [f32; Mouth::MOST_TEETH], by: &[f32]) {
+    let last = by.last().copied().unwrap_or(1.0);
+    *teeth = std::array::from_fn(|i| by.get(i).copied().unwrap_or(last));
 }
 
 /// The eye that a part describes.
@@ -606,11 +739,50 @@ fn eye(
         },
         Some(_) => None,
     };
+    let color = |property: &str, default: Vec3| match properties.get(property) {
+        None => Ok(default),
+        Some(Value::Color(color)) => Ok(light(shown(*color))),
+        Some(_) => Err(fail(&format!(
+            "needs a color like `#c08030` for `{property}`"
+        ))),
+    };
+    let has_ball = match properties.get("ball") {
+        None => true,
+        Some(Value::Bool(has_ball)) => *has_ball,
+        Some(_) => return Err(fail("needs `true` or `false` for `ball`")),
+    };
+    let rim = match properties.get("rim") {
+        None => Some(Eye::almond()),
+        Some(Value::List(points)) => points.iter().map(position).collect(),
+        Some(_) => None,
+    };
+    let rim = rim.ok_or_else(|| {
+        fail("needs a `rim` written like `[(0.9, 0, 1), (0, 0.8, 0), (-0.9, 0, 1), (0, -0.6, 0)]`")
+    })?;
+    let quarter = std::f32::consts::FRAC_PI_2;
     Ok(Eye {
         name: name.into(),
         home: home.into(),
         along,
         toward,
+        rim,
+        has_ball,
+        sunk: number(
+            "sunk",
+            if has_ball { Eye::SUNK } else { Eye::HOLE },
+            [-0.5, 1.2],
+        )?,
+        depth: number("depth", 1.0, [0.1, 2.0])?,
+        lids: number("lids", 2.0, [0.0, Eye::MOST_LIDS as f32])?.round() as usize,
+        lids_from: number("lids_from", quarter, [-10.0, 10.0])?,
+        meet: number("meet", 0.0, [-0.8, 0.8])?,
+        look: Vec2::new(
+            number("look_front", 0.0, [-quarter, quarter])?,
+            number("look_up", 0.0, [-quarter, quarter])?,
+        ),
+        bulge: number("bulge", 0.0, [0.0, 1.0])?,
+        iris: color("iris", Eye::IRIS)?,
+        white: color("white", Eye::WHITE)?,
         size: number("size", 0.02, [0.001, 1.0])?,
         open: number("open", 0.75, [0.0, 1.0])?,
         tilt: number("tilt", 0.0, [-1.0, 1.0])?,
@@ -827,7 +999,7 @@ fn tie(
 }
 
 /// Works out a part's properties. One that fails is left out.
-fn properties<'a>(
+pub(crate) fn properties<'a>(
     part: &Part<'a>,
     sliders: &Sliders<'_>,
     notices: &mut Vec<Notice>,
@@ -915,11 +1087,26 @@ impl<'a> Spline<'a> {
         let Some(fat) = spread("fat", 0.0) else {
             return fail("needs numbers for `fat`");
         };
+        let Some(solid) = spread("solid", 0.0) else {
+            return fail("needs numbers for `solid`");
+        };
+        let form = match form(properties) {
+            Ok(form) => form,
+            Err(property) => return fail(&format!("cannot use its `{property}`")),
+        };
         let Some(turns) = turns(properties.get("turns"), positions.len()) else {
             return fail("needs its `turns` written like `[free, lock, hinge(0, 0, 120deg)]`");
         };
         let Some(softness) = number("softness", 0.0) else {
             return fail("needs a number for `softness`");
+        };
+        let Some(glide) = number("glide", 0.0) else {
+            return fail("needs a number for `glide`");
+        };
+        let is_secondary = match properties.get("secondary") {
+            None => false,
+            Some(Value::Bool(is_secondary)) => *is_secondary,
+            Some(_) => return fail("needs `true` or `false` for `secondary`"),
         };
         let Some(elasticity) = number("elasticity", 0.0) else {
             return fail("needs a number for `elasticity`");
@@ -930,6 +1117,17 @@ impl<'a> Spline<'a> {
         };
         let Some(front) = front else {
             return fail("needs its `front` written like `(0, 0, 1)`");
+        };
+        let contour = match properties.get("skin") {
+            None => None,
+            Some(skin) => {
+                let contour =
+                    rows(skin).and_then(|(numbers, spokes)| Contour::new(numbers, spokes));
+                let Some(contour) = contour else {
+                    return fail("needs a `skin` of even rows of 4 or more numbers above 0");
+                };
+                Some(contour)
+            }
         };
         let bones = positions.len() - 1;
         let muscle = match properties.get("muscle") {
@@ -955,6 +1153,7 @@ impl<'a> Spline<'a> {
             // Sliders can push a shape past what flesh can do. Stop at the edge.
             Point {
                 position,
+                along: t as f32,
                 radius: along(&radius, t).max(MIN_RADIUS),
                 aspect: along(&aspect, t).max(0.05),
                 pinch: along(&pinch, t).clamp(0.0, 1.0),
@@ -962,6 +1161,7 @@ impl<'a> Spline<'a> {
                 tone: along(&tone, t).clamp(0.0, 1.0),
                 loose: along(&loose, t).clamp(0.0, 1.0),
                 fat: along(&fat, t).clamp(-2.0, 2.0),
+                solid: along(&solid, t).clamp(0.0, 1.0),
                 turning: turns[i],
             }
         });
@@ -974,7 +1174,11 @@ impl<'a> Spline<'a> {
             muscle,
             softness: softness.max(0.0),
             elasticity: elasticity.max(0.0),
+            glide: glide.max(0.0),
+            is_secondary,
             front: front.normalize(),
+            contour,
+            form,
         })
     }
 
@@ -992,7 +1196,11 @@ impl<'a> Spline<'a> {
                     .then(|| self.muscle_on(index - 1).unwrap_or(0.0) as f32),
                 tone: point.tone as f32,
                 loose: point.loose as f32,
+                glide: self.glide as f32,
                 fat: point.fat as f32,
+                solid: point.solid as f32,
+                form: self.form,
+                is_secondary: self.is_secondary,
                 turning: point.turning,
                 kind: self.kind.to_owned(),
                 offset,
@@ -1005,7 +1213,8 @@ impl<'a> Spline<'a> {
     /// The size of the muscle on a bone, if it has one.
     fn muscle_on(&self, span: usize) -> Option<f64> {
         let size = self.muscle.get(span).copied()?;
-        (size > 0.0).then_some(size)
+        let is_solid = self.points[span + 1].solid > 0.0;
+        (size > 0.0 && !is_solid).then_some(size)
     }
 
     /// Joints along the curve, each with its name.
@@ -1019,6 +1228,7 @@ impl<'a> Spline<'a> {
                 let middle = |of: fn(&Point) -> f64| (of(&a) + of(&b)) / 2.0;
                 let belly = Point {
                     position: a.position.lerp(b.position, 0.5),
+                    along: 0.5 * (a.along + b.along),
                     radius: (middle(|p| p.radius) * size).max(MIN_RADIUS),
                     aspect: middle(|p| p.aspect),
                     pinch: middle(|p| p.pinch),
@@ -1026,6 +1236,7 @@ impl<'a> Spline<'a> {
                     tone: middle(|p| p.tone),
                     loose: middle(|p| p.loose),
                     fat: middle(|p| p.fat),
+                    solid: 0.0,
                     turning: Turning::Free,
                 };
                 joints.push((belly_name(name, span), belly));
@@ -1040,7 +1251,73 @@ impl<'a> Spline<'a> {
     }
 }
 
-fn position(value: &Value) -> Option<Vec3> {
+/// Rows of equally many numbers, one after the other, and how many are in each.
+fn rows(value: &Value) -> Option<(Vec<f32>, usize)> {
+    let Value::List(rows) = value else {
+        return None;
+    };
+    let rows: Vec<_> = rows.iter().map(numbers).collect::<Option<_>>()?;
+    let count = rows.first()?.len();
+    let is_even = rows.iter().all(|row| row.len() == count);
+    is_even.then(|| (rows.concat(), count))
+}
+
+/// The parts of a color, each from 0 to 1.
+fn shown(color: u32) -> Vec3 {
+    let part = |bits: u32| (color >> bits & 0xff) as f32 / 255.0;
+    Vec3::new(part(16), part(8), part(0))
+}
+
+/// The light that a color on a screen gives off.
+fn light(shown: Vec3) -> Vec3 {
+    shown.map(|x| match x <= 0.040_45 {
+        true => x / 12.92,
+        false => ((x + 0.055) / 1.055).powf(2.4),
+    })
+}
+
+/// What a limb is like where it is solid, or the property that makes no sense.
+fn form(properties: &Properties<'_>) -> Result<Form, &'static str> {
+    let plain = Form::default();
+    let number =
+        |name: &'static str, default: f32, [low, high]: [f32; 2]| match properties.get(name) {
+            None => Ok(default),
+            Some(value) => {
+                let number = value.number().ok_or(name)?;
+                Ok((number as f32).clamp(low, high))
+            }
+        };
+    let three = |name: &'static str, default: Vec3| match properties.get(name) {
+        None => Ok(default),
+        Some(value) => position(value).ok_or(name),
+    };
+    let part = [0.0, 1.0];
+    Ok(Form {
+        sharp: number("sharp", plain.sharp, part)?,
+        full: number("full", plain.full, part)?,
+        width: number("width", plain.width, Form::WIDTHS)?,
+        hollow: number("hollow", plain.hollow, part)?,
+        hook: three("hook", plain.hook)?,
+        cover: number("cover", plain.cover, part)?,
+        color: match properties.get("color") {
+            None => plain.color,
+            Some(Value::Color(color)) => shown(*color),
+            Some(_) => return Err("color"),
+        },
+        shine: number("shine", plain.shine, part)?,
+    })
+}
+
+/// A list of numbers.
+fn numbers(value: &Value) -> Option<Vec<f32>> {
+    let Value::List(items) = value else {
+        return None;
+    };
+    let numbers = items.iter().map(|item| Some(item.number()? as f32));
+    numbers.collect()
+}
+
+pub(crate) fn position(value: &Value) -> Option<Vec3> {
     let Value::List(items) = value else {
         return None;
     };
@@ -1169,6 +1446,7 @@ fn curve(points: &[Point], span: usize, t: f32) -> Point {
     };
     Point {
         position,
+        along: b.along + (c.along - b.along) * t,
         radius: value(|p| p.radius),
         aspect: value(|p| p.aspect),
         pinch: value(|p| p.pinch),
@@ -1176,6 +1454,7 @@ fn curve(points: &[Point], span: usize, t: f32) -> Point {
         tone: value(|p| p.tone),
         loose: value(|p| p.loose),
         fat: value(|p| p.fat),
+        solid: c.solid,
         // All of the turning that there is a limit to happens at the points themselves.
         turning: match b.turning {
             Turning::Free => Turning::Free,
@@ -1201,7 +1480,8 @@ fn grow<'a>(
         }
         return None;
     };
-    let root = waiting.remove(root);
+    let mut root = waiting.remove(root);
+    let asks_to_help = std::mem::take(&mut root.is_secondary);
     let mut joints = root.joints().into_iter();
     let (name, first) = joints.next()?;
     let mut armature = Armature::new(name, joint(&first, first.position, &root));
@@ -1219,6 +1499,13 @@ fn grow<'a>(
     );
 
     handles.extend(root.handles(Vec3::ZERO, None));
+    if asks_to_help {
+        let message = format!(
+            "`{}` is what everything hangs from, so it cannot be secondary",
+            root.name
+        );
+        notices.push(root.source.notice(message));
+    }
 
     // A spline may come before its parent in the file, so go round until no
     // more can be placed.
@@ -1248,7 +1535,10 @@ fn grow<'a>(
             elasticity: spline.elasticity as f32,
             ..Bone::default()
         };
-        let start = joint(&first, at, &spline);
+        let start = Joint {
+            glide: spline.glide as f32,
+            ..joint(&first, at, &spline)
+        };
         let next_bone = next.map(|((next, _), t)| (next, t));
         // Only a curve in one piece with its parent takes on its parent's thickness.
         let id = if spline.kind == "bone" || next_bone.is_some() {
@@ -1256,6 +1546,7 @@ fn grow<'a>(
         } else {
             armature.grow(parent, name.clone(), start, bone)
         };
+        armature.set_solid(id, first.solid as f32, spline.form);
         placed.insert(name, (id, at));
         lengths.insert(spline.name, (spline.points.len(), steps(spline.kind)));
         let from = next_bone.is_none().then_some(&*from);
@@ -1301,11 +1592,27 @@ fn extend(
             // The steps of a curve are too short to level off at each.
             is_level: spline.kind == "bone" && sections != [CrossSection::ROUND; 2],
             elasticity: spline.elasticity as f32,
+            shaped: spline.contour.clone().map(|contour| Shaped {
+                contour,
+                span: [previous.along, point.along],
+            }),
+            solid: point.solid as f32,
+            form: spline.form,
+            is_secondary: false,
         };
         let at = offset + point.position;
         parent = armature.grow(parent, name.clone(), joint(&point, at, spline), bone);
         placed.insert(name, (parent, at));
         previous = point;
+    }
+    if spline.is_secondary {
+        let of_limb = |joint: &str| {
+            let rest = joint.strip_prefix(spline.name);
+            rest.is_some_and(|rest| rest.starts_with('.'))
+        };
+        for (_, (id, _)) in placed.iter().filter(|(joint, _)| of_limb(joint)) {
+            armature.set_secondary(*id, true);
+        }
     }
     for span in 0..spline.muscle.len() {
         if spline.muscle_on(span).is_none() {

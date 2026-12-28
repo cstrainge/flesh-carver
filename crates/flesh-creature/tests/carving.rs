@@ -1,8 +1,8 @@
 //! Scars and poses have to find their bones again, whatever happened to the
 //! creature's file in the meantime.
 
-use flesh_creature::{Called, Carving, Document, SaveError, Shoot};
-use flesh_kernel::{Field, Pose, Quat, Scar, Vec3};
+use flesh_creature::{Called, Carving, Document, MaskLabel, SaveError, Shoot};
+use flesh_kernel::{Field, Pose, Quat, Scar, Vec2, Vec3};
 use std::fs;
 use std::path::PathBuf;
 
@@ -81,7 +81,7 @@ fn scarred(folder: &str, kind: &str) -> PathBuf {
     let carving = Carving {
         mirror: false,
         turns: vec![("spine.2".into(), Quat::from_rotation_z(0.6))],
-        openings: Vec::new(),
+        glides: vec![("arm.0".to_owned(), Vec2::new(0.03, -0.05))],
         strokes: vec![
             paint(
                 &flesh,
@@ -90,6 +90,7 @@ fn scarred(folder: &str, kind: &str) -> PathBuf {
             ),
             paint(&flesh, Vec3::new(0.2, 0.6, 0.05), Vec3::new(0.4, 0.6, 0.05)),
         ],
+        ..Carving::default()
     };
     document.save_carving(&carving).unwrap();
     path
@@ -116,9 +117,14 @@ fn saving_again_changes_nothing() {
         let path = scarred(&format!("again-{kind}"), kind);
         let text = carve(&path);
         assert!(text.contains("\nturn spine.2 (0, 0, 34.38)\n"), "{text}");
+        assert!(text.contains("\nglide arm.0 0.03 -0.05\n"), "{text}");
         let mut document = Document::open(&path).unwrap();
         assert_eq!(document.carving_notices(), []);
         let carving = document.carving().clone();
+        assert_eq!(
+            carving.glides,
+            [("arm.0".to_owned(), Vec2::new(0.03, -0.05))]
+        );
         document.save_carving(&carving).unwrap();
         assert!(carve(&path) == text);
     }
@@ -273,4 +279,86 @@ fn what_makes_no_sense_is_kept() {
     let saved = document.save_carving(&Carving::default());
     assert!(matches!(saved, Err(SaveError::ChangedOnDisk(p)) if p == file));
     assert_eq!(carve(&path), "// all gone\n");
+}
+
+/// Masks keep their order, their names and whether they are exported, also without paint.
+/// Their strokes know what they are for.
+#[test]
+fn masks_come_back_with_their_paint() {
+    let path = write("masks", &beast("bone", SPINE, ""));
+    let mut document = Document::open(&path).unwrap();
+    let flesh = posed(&document, &[]);
+    let masks: Vec<_> = [("mist-leak", true), ("Glow_2", false), ("empty", true)]
+        .map(|(name, exports)| MaskLabel {
+            name: name.into(),
+            exports,
+        })
+        .into();
+    let mut strokes = Vec::new();
+    for (mask, strength) in [(1, 0.75), (0, 1.0), (1, -0.5)] {
+        let mut scar = Scar::painting(masks[mask].name.clone(), 0.03, strength);
+        for i in 0..20 {
+            scar.push(&flesh, Vec3::new(0.0, 0.2 + 0.02 * i as f32, 0.1));
+        }
+        strokes.push(vec![scar]);
+    }
+    document
+        .save_carving(&Carving {
+            strokes: strokes.clone(),
+            masks: masks.clone(),
+            ..Carving::default()
+        })
+        .unwrap();
+    let text = carve(&path);
+    assert!(text.contains("\nmask Glow_2 kept\n"), "{text}");
+
+    let mut again = Document::open(&path).unwrap();
+    assert_eq!(again.carving().masks, masks);
+    let kinds = |strokes: &[Vec<Scar>]| -> Vec<_> {
+        let scars = strokes.iter().flatten();
+        scars
+            .map(|scar| (scar.brush(), scar.mask().cloned(), scar.width()))
+            .collect()
+    };
+    assert_eq!(kinds(&again.carving().strokes), kinds(&strokes));
+    let same = again.carving().clone();
+    again.save_carving(&same).unwrap();
+    assert_eq!(carve(&path), text);
+}
+
+#[test]
+fn a_forced_pose_is_kept_line_by_line() {
+    let path = write("forced", &beast("bone", SPINE, ARM));
+    let mut document = Document::open(&path).unwrap();
+    let carving = Carving {
+        stretches: vec![("spine.1".to_owned(), 1.35)],
+        broken: vec!["spine.1".to_owned()],
+        pins: vec!["arm.1".to_owned()],
+        shift: Vec3::new(0.0, -0.12, 0.05),
+        ..Carving::default()
+    };
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    for line in [
+        "stretch spine.1 1.35",
+        "broken spine.1",
+        "pin arm.1",
+        "shift (0, -0.12, 0.05)",
+    ] {
+        assert!(text.lines().any(|other| other == line), "{line}: {text}");
+    }
+    let document = Document::open(&path).unwrap();
+    let read = document.carving();
+    assert_eq!(read.stretches, carving.stretches);
+    assert_eq!(read.broken, carving.broken);
+    assert_eq!(read.pins, carving.pins);
+    assert_eq!(read.shift, carving.shift);
+    // The arm comes back with its pin.
+    fs::write(&path, beast("bone", SPINE, "")).unwrap();
+    let mut document = Document::open(&path).unwrap();
+    assert!(document.carving().pins.is_empty());
+    document.save_carving(&Carving::default()).unwrap();
+    fs::write(&path, beast("bone", SPINE, ARM)).unwrap();
+    let document = Document::open(&path).unwrap();
+    assert_eq!(document.carving().pins, carving.pins);
 }

@@ -1,0 +1,199 @@
+use std::sync::Arc;
+
+use glam::{Mat3, Quat, Vec3};
+
+use crate::{CrossSection, PosedPlate, capsule::square_front, plate::rounded};
+
+/// How a solid bone looks and how it meets the skin. None of it matters for flesh.
+///
+/// There are no kinds of solid parts. A claw, a horn or a scale is only a mix of these.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Form {
+    /// How much thinner the tip is than its joint says, from 0 for a blunt end to 1.
+    pub sharp: f32,
+    /// How long it stays thick on the way to the tip, from 0 for a cone to 1.
+    pub full: f32,
+    /// Width over depth. The depth is the way that it hooks. 1 is round.
+    pub width: f32,
+    /// How much flatter it is on the inside of its hook, from 0 to 1.
+    pub hollow: f32,
+    /// Which way it hooks at rest, as long as it hooks far, up to 1. Only the part of it
+    /// square to the limb gives the direction.
+    pub hook: Vec3,
+    /// How far the skin climbs over it, from 0 for a clean edge to 1 for all the way.
+    pub cover: f32,
+    /// What it is colored with where it is bare: red, green and blue as on a screen.
+    pub color: Vec3,
+    /// How glossy it is there, from 0 to 1.
+    pub shine: f32,
+}
+
+impl Default for Form {
+    fn default() -> Self {
+        Self {
+            sharp: 0.0,
+            full: 0.5,
+            width: 1.0,
+            hollow: 0.0,
+            hook: Vec3::ZERO,
+            cover: 0.35,
+            color: Self::BONE,
+            shine: 0.3,
+        }
+    }
+}
+
+impl Form {
+    /// The color of bone, which plates have too.
+    pub const BONE: Vec3 = Vec3::new(0.557, 0.498, 0.404);
+    /// How narrow and how wide it can be.
+    pub const WIDTHS: [f32; 2] = [0.05, 8.0];
+
+    pub(crate) fn problem(&self) -> Option<&'static str> {
+        let parts = [self.sharp, self.full, self.hollow, self.cover, self.shine];
+        let [narrowest, widest] = Self::WIDTHS;
+        if !parts.iter().all(|part| (0.0..=1.0).contains(part)) {
+            Some("sharp, full, hollow, cover and shine must be within 0 to 1")
+        } else if !(narrowest..=widest).contains(&self.width) {
+            Some("width must be within 0.05 to 8")
+        } else if !(self.hook.is_finite() && self.color.is_finite()) {
+            Some("hook and color must be finite")
+        } else {
+            None
+        }
+    }
+}
+
+/// How many pieces a solid limb is drawn with.
+const PIECES: usize = 8;
+/// How thin the sharpest tip is, compared with its joint.
+const POINT: f32 = 0.04;
+/// How far the longest hook bends the middle out, compared with the length.
+const HOOK: f32 = 0.45;
+/// How deep the inside of the most hollow one is pressed in.
+const HOLLOW: f32 = 1.0;
+/// How far the skin stays away from it, and how broadly it blends, at no cover and at
+/// full, in radii of the root.
+const PEEL: [f32; 2] = [1.1, -0.36];
+const RIM: [f32; 2] = [0.5, 2.9];
+
+/// One joint of a solid piece.
+pub(crate) struct Stop {
+    pub rest: Vec3,
+    pub radius: f32,
+    /// Where it is in the pose, and how what comes after it is turned.
+    pub posed: Vec3,
+    pub turn: Quat,
+}
+
+/// Solid bones in a row, which make one piece.
+pub(crate) struct Run {
+    pub form: Form,
+    /// Its joints from where it leaves the flesh.
+    pub stops: Vec<Stop>,
+    /// Whether the first bone only leads up to it from inside of the body.
+    pub has_stub: bool,
+    pub front: Vec3,
+    pub section: CrossSection,
+}
+
+impl Run {
+    fn root(&self) -> usize {
+        usize::from(self.has_stub && self.stops.len() > 2)
+    }
+
+    /// The piece in the pose.
+    pub fn placed(&self, name: Arc<str>) -> PosedPlate {
+        let form = &self.form;
+        let root = self.root();
+        let end = self.stops.len() - 1;
+        let start = self.stops[root].rest;
+        let axis = (self.stops[end].rest - start).normalize_or(Vec3::Y);
+        let hook = form.hook.reject_from_normalized(axis);
+        let way = hook.normalize_or_zero();
+        // The front of the bone tells how a shaped section lies, and how one that does not
+        // hook does.
+        let is_shaped = self.section != CrossSection::ROUND || way == Vec3::ZERO;
+        let out = if is_shaped {
+            square_front(self.front, axis)
+        } else {
+            -way
+        };
+        let frame = Quat::from_mat3(&Mat3::from_cols(axis.cross(out), axis, out)).normalize();
+
+        // Its bones as a curve, by how far along they are.
+        let places: Vec<Vec3> = self.stops.iter().map(|stop| stop.rest).collect();
+        let curve = rounded(&places, &[], false);
+        let mut gone = vec![0.0];
+        for pair in curve.windows(2) {
+            gone.push(gone[gone.len() - 1] + pair[0].distance(pair[1]));
+        }
+        let steps = (curve.len() - 1) / end;
+        let joints: Vec<f32> = gone.iter().copied().step_by(steps).collect();
+        let whole = joints[end].max(1e-6);
+        let long = (whole - joints[root]).max(1e-6);
+        let spot = |s: f32| {
+            let next = gone.partition_point(|there| *there < s);
+            let i = next.clamp(1, gone.len() - 1);
+            let span = (gone[i] - gone[i - 1]).max(1e-9);
+            curve[i - 1].lerp(curve[i], ((s - gone[i - 1]) / span).clamp(0.0, 1.0))
+        };
+        // Which bone a place is on, and how far along that.
+        let bone = |s: f32| {
+            let i = joints.partition_point(|there| *there < s).clamp(1, end);
+            let span = (joints[i] - joints[i - 1]).max(1e-9);
+            (i, ((s - joints[i - 1]) / span).clamp(0.0, 1.0))
+        };
+        let radius = |s: f32| {
+            let (i, t) = bone(s);
+            let [from, to] = [i - 1, i].map(|i| self.stops[i].radius);
+            if i < end || form.sharp == 0.0 {
+                return from + (to - from) * t;
+            }
+            let tip = to * (1.0 - form.sharp * (1.0 - POINT));
+            // Only as much as it is sharp, so that turning it down leaves the limb as is.
+            tip + (from - tip) * (1.0 - t.powf(1.0 + form.full * form.sharp))
+        };
+        // The bones turn less and less apart the more solid they are, so that all of them
+        // together keep the shape or bend a little.
+        let carry = |p: Vec3, s: f32| {
+            let (i, t) = bone(s);
+            let on = |i: usize| {
+                let stop = &self.stops[i];
+                stop.posed + stop.turn * (p - stop.rest)
+            };
+            let here = on(i - 1);
+            // Halfway between both at the joint.
+            if t < 0.5 && i > 1 {
+                on(i - 2).lerp(here, 0.5 + t)
+            } else if t > 0.5 && i < end {
+                here.lerp(on(i), t - 0.5)
+            } else {
+                here
+            }
+        };
+        // Its tip stays where the artist put it, and the middle bends out.
+        let bend = -way * form.hook.length().min(1.0) * HOOK * long;
+        let deep = self.section.reach(Vec3::Z);
+        let wide = self.section.reach(Vec3::X) * form.width;
+        let turn = (self.stops[0].turn * frame).normalize();
+        let origin = carry(start, joints[root]);
+        let points = (0..=PIECES).map(|i| {
+            let s = whole * i as f32 / PIECES as f32;
+            let t = ((s - joints[root]) / long).max(0.0);
+            let p = spot(s) + bend * (t * (1.0 - t) * (2.0 + 3.4 * t));
+            (turn.inverse() * (carry(p, s) - origin), radius(s) * deep)
+        });
+        let (path, radii): (Vec<_>, Vec<_>) = points.unzip();
+        // The rim belongs to the root, however thick it gets further out.
+        let thick = radii[0].max(1e-6);
+        let [peel, rim] = [PEEL, RIM].map(|[bare, covered]| {
+            let cover = form.cover;
+            thick * (bare + (covered - bare) * cover)
+        });
+        PosedPlate::tapered(name, origin, turn, path, radii)
+            .squashed(deep / wide.max(1e-6), 1.0 + HOLLOW * form.hollow)
+            .skinned(peel, rim)
+            .painted(form.color, form.shine)
+    }
+}

@@ -14,7 +14,7 @@ use std::{
     time::Instant,
 };
 
-use flesh_viewport::{Frame, Gpu, Renderer, Studio};
+use flesh_viewport::{Frame, Gpu, Pace, Renderer, Studio};
 use gpui::{Bounds, Corners, Pixels, RenderImage, Window};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
@@ -25,6 +25,7 @@ const ABREAST: usize = 2;
 pub struct Copied {
     gpu: Gpu,
     creature: Renderer,
+    pace: Pace,
     canvas: Option<(wgpu::Texture, wgpu::TextureView)>,
     on_the_way: VecDeque<Copy>,
     /// The frame that was drawn last.
@@ -54,6 +55,7 @@ impl Copied {
         let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
         Ok(Self {
             creature: Renderer::new(&gpu, FORMAT, studio),
+            pace: Pace::new(&gpu.device, &gpu.queue),
             gpu,
             canvas: None,
             on_the_way: VecDeque::new(),
@@ -68,11 +70,18 @@ impl Copied {
         self.drawn = None;
     }
 
+    /// How many of the pixels along each side to draw while something moves.
+    pub fn share(&self) -> f32 {
+        self.pace.share()
+    }
+
     /// Shows the latest picture that has arrived, and draws the next one if the creature
-    /// would look different on it.
+    /// would look different on it. `share` is how many of the pixels along each side the
+    /// frame has.
     pub fn draw(
         &mut self,
         frame: Frame,
+        share: f32,
         area: Bounds<Pixels>,
         window: &mut Window,
     ) -> Result<Drawn, Box<dyn Error>> {
@@ -90,7 +99,7 @@ impl Copied {
         }
         let [width, height] = frame.size;
         if width > 0 && height > 0 && self.drawn != Some(frame) && self.on_the_way.len() < ABREAST {
-            self.send(frame);
+            self.send(frame, share);
         }
         if let Some(image) = &self.image {
             window.paint_image(area, area, Corners::default(), image.clone(), 0, false)?;
@@ -101,7 +110,7 @@ impl Copied {
         })
     }
 
-    fn send(&mut self, frame: Frame) {
+    fn send(&mut self, frame: Frame, share: f32) {
         let start = Instant::now();
         let device = &self.gpu.device;
         let [width, height] = frame.size;
@@ -127,7 +136,8 @@ impl Copied {
                 (canvas, view)
             }
         };
-        self.creature.draw(&self.gpu, &view, &frame);
+        self.creature
+            .draw_at(&self.gpu, &view, &frame, &mut self.pace, share);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("copy"),
             size: u64::from(padded_row(width)) * u64::from(height),

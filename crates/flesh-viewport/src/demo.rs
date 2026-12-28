@@ -61,35 +61,40 @@ pub fn clawed_arm() -> Armature {
     // Starts out like the end of the forearm, so the wrist has no step.
     let palm = [shaped(1.4, 0.0, 0.1), shaped(1.2, 0.0, 0.15)];
 
-    for (finger, place, length) in [
-        ("pinky", -1.5, 0.88),
-        ("ring", -0.5, 1.0),
-        ("middle", 0.5, 0.97),
-        ("index", 1.5, 0.78),
+    // As long as the bones of a human hand are to each other, but for the claws. The middle
+    // finger is the longest, and the palm is as long as it is. The knuckles make an arch
+    // that falls away to the pinky, and each finger is curled a little more than the next.
+    for (finger, place, palm_bone, bones, low, curl) in [
+        ("pinky", -1.5, 0.134, [0.056, 0.033, 0.045], 0.17, 0.52),
+        ("ring", -0.5, 0.146, [0.070, 0.044, 0.049], 0.07, 0.42),
+        ("middle", 0.5, 0.155, [0.076, 0.046, 0.050], 0.03, 0.34),
+        ("index", 1.5, 0.157, [0.068, 0.040, 0.046], 0.08, 0.27),
     ] {
         let name = |joint: &str| format!("{finger}.{joint}");
-        let mut at = wrist_at + towards(place * 0.27, 0.05) * 0.125;
+        // The pinky is the thinnest.
+        let thick = if finger == "pinky" { 0.87 } else { 1.0 };
+        let mut at = wrist_at + towards(place * 0.215, low) * palm_bone;
         let knuckle = arm.grow(
             wrist,
             name("knuckle"),
-            Joint::new(at, 0.020, 0.010),
+            Joint::new(at, 0.0205 * thick, 0.010),
             bone(back_of_hand, palm[0], palm[1]),
         );
-        at += towards(place * 0.20, 0.25) * 0.085 * length;
+        at += towards(place * 0.13, curl) * bones[0];
         let middle = arm.grow(
             knuckle,
             name("middle"),
-            Joint::new(at, 0.0145, 0.008),
+            Joint::new(at, 0.0155 * thick, 0.008),
             bone(back_of_hand, palm[1], round),
         );
-        at += towards(place * 0.12, 0.85) * 0.062 * length;
+        at += towards(place * 0.07, curl + 0.45) * bones[1];
         let last = arm.grow(
             middle,
             name("last"),
-            Joint::new(at, 0.0125, 0.006),
+            Joint::new(at, 0.0135 * thick, 0.006),
             Bone::default(),
         );
-        at += towards(place * 0.06, 1.35) * 0.060 * length;
+        at += towards(place * 0.03, curl + 0.75) * bones[2];
         arm.grow(
             last,
             name("tip"),
@@ -98,21 +103,23 @@ pub fn clawed_arm() -> Armature {
         );
     }
 
-    let mut at = wrist_at + towards(1.1, 0.5) * 0.075;
+    // It starts at the side of the wrist, with the ball of the thumb on it, and reaches the
+    // middle of the first bone of the index finger.
+    let mut at = wrist_at + towards(0.85, 0.55) * 0.106;
     let thumb = arm.grow(
         wrist,
         "thumb.knuckle",
-        Joint::new(at, 0.021, 0.012),
+        Joint::new(at, 0.0215, 0.014),
         Bone::default(),
     );
-    at += towards(0.9, 0.7) * 0.065;
+    at += towards(0.62, 0.62) * 0.050;
     let last = arm.grow(
         thumb,
         "thumb.last",
-        Joint::new(at, 0.0145, 0.006),
+        Joint::new(at, 0.0160, 0.007),
         Bone::default(),
     );
-    at += towards(0.2, 1.0) * 0.062;
+    at += towards(0.38, 0.85) * 0.046;
     arm.grow(
         last,
         "thumb.tip",
@@ -120,15 +127,50 @@ pub fn clawed_arm() -> Armature {
         Bone::default(),
     );
 
-    let upper = Vec3::new(0.21, -0.16, 0.02);
-    let lower = Vec3::new(0.11, 0.12, 0.03);
-    let axis = upper.cross(lower);
-    let turning = Turning::Hinge {
-        way: arm.way_toward(elbow, axis.cross(lower)),
-        range: [-1.15, 0.75],
-        give: 0.0,
-        twist: 0.0,
+    // About as far as a human arm goes. The first angle is back from how it is here, and the
+    // second is further the way that the joint closes.
+    let palm = -back_of_hand;
+    let upper_arm = Vec3::new(-0.27, 0.06, -0.02) - Vec3::new(-0.06, -0.10, 0.0);
+    let hinge = |toward: Vec3, joint, range: [f32; 2], give: f32, twist: f32| Turning::Hinge {
+        way: arm.way_toward(joint, toward),
+        range: range.map(f32::to_radians),
+        give: give.to_radians(),
+        twist: twist.to_radians(),
     };
-    arm.set_turning(elbow, turning);
+    let named = |joint: &str| arm.find(joint).expect("it was just grown");
+    let mut turnings = vec![
+        (
+            Armature::ROOT,
+            Turning::Cone {
+                width: 85.0_f32.to_radians(),
+                way: 0.0,
+                lean: 0.0,
+                twist: 60.0_f32.to_radians(),
+            },
+        ),
+        (elbow, hinge(upper_arm, elbow, [-82.0, 55.0], 0.0, 0.0)),
+        // Here because the forearm turns the hand and not the elbow.
+        (wrist, hinge(palm, wrist, [-60.0, 70.0], 20.0, 80.0)),
+    ];
+    for finger in ["pinky", "ring", "middle", "index"] {
+        for (joint, range, give) in [
+            ("knuckle", [-35.0, 70.0], 12.0),
+            ("middle", [-25.0, 80.0], 0.0),
+            ("last", [-17.0, 60.0], 0.0),
+        ] {
+            let joint = named(&format!("{finger}.{joint}"));
+            turnings.push((joint, hinge(palm, joint, range, give, 0.0)));
+        }
+    }
+    for (joint, range, give) in [
+        ("thumb.knuckle", [-15.0, 50.0], 10.0),
+        ("thumb.last", [-20.0, 70.0], 0.0),
+    ] {
+        let joint = named(joint);
+        turnings.push((joint, hinge(palm, joint, range, give, 0.0)));
+    }
+    for (joint, turning) in turnings {
+        arm.set_turning(joint, turning);
+    }
     arm
 }

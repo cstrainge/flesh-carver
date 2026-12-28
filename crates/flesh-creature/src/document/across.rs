@@ -14,9 +14,25 @@ use crate::library::creatures;
 /// Properties that hold places, and are flipped on the other side.
 const PLACES: [&str; 2] = ["points", "outline"];
 /// The same for properties that hold only one.
-const OFFSETS: [&str; 5] = ["from_offset", "to_offset", "front", "lift", "toward"];
+const OFFSETS: [&str; 7] = [
+    "from_offset",
+    "to_offset",
+    "front",
+    "lift",
+    "toward",
+    "hook",
+    "up",
+];
 /// Properties with names that never stand for a part.
-const NO_PARTS: [&str; 4] = ["material", "inner_material", "mask", "turns"];
+pub(crate) const NO_PARTS: [&str; 7] = [
+    "material",
+    "inner_material",
+    "mask",
+    "turns",
+    "export",
+    "shape",
+    "pupil",
+];
 
 /// Old names of parts, with their new ones.
 type Names = HashMap<String, String>;
@@ -293,18 +309,37 @@ fn with_copies(tree: &Tree, creature: &str, body: &Body, named: &Names) -> Optio
             }
         }
     }
+    for line in view.sliders().flat_map(|slider| slider.lines()) {
+        let Some(Expr::Field { base, name }) = line.target().and_then(Node::expr) else {
+            continue;
+        };
+        let Some(new) = named.get(&base.text()) else {
+            continue;
+        };
+        let op = line.node().text();
+        let op = op.get(line.target()?.text().len()..)?.trim_start();
+        let op = op.get(..2)?;
+        let value = super::sliders::mirrored_value(name, line)?;
+        let twin = format!("{}.{name} {op} {value}", twin_name(new)?);
+        edits.extend(
+            parts_in(base)
+                .first()
+                .and_then(|name| Edit::rename(*name, new)),
+        );
+        edits.push(Edit::add_below(line.node(), &twin)?);
+    }
     // Anything else comes from a base, or is in two pieces.
     (copied == named.len()).then(|| tree.apply(edits).ok())?
 }
 
 /// Where a block says what it is called.
-fn name_of(block: Primitive<'_>) -> Option<Token<'_>> {
+pub(super) fn name_of(block: Primitive<'_>) -> Option<Token<'_>> {
     let mut names = block.node().tokens().filter(|t| t.kind() == Kind::Ident);
     names.find(|token| Some(token.text()) == block.name())
 }
 
 /// The names in a value that can stand for a part: not what comes after a dot.
-pub(super) fn parts_in(value: Node<'_>) -> Vec<Token<'_>> {
+pub(crate) fn parts_in(value: Node<'_>) -> Vec<Token<'_>> {
     let mut last = None;
     let tokens = value.all_tokens().filter(|token| !token.kind().is_trivia());
     let names = tokens.filter(|token| {
@@ -324,6 +359,12 @@ fn flips(block: Primitive<'_>, body: &Body) -> Option<Vec<Edit>> {
             let own = own.filter(|point| Some(&*point.spline) == block.name());
             let turns = own.map(|point| point.turning.mirrored());
             edits.push(Edit::replace(line.value()?, turns_text(turns))?);
+            continue;
+        }
+        // The skin of a head is the same on both sides.
+        if property == "skin" && block.kind() != Some("head") {
+            let skin = line.value()?;
+            edits.push(Edit::replace(skin, mirrored_skin(skin)?)?);
             continue;
         }
         let places = if PLACES.contains(&&*property) {
@@ -353,6 +394,25 @@ fn flips(block: Primitive<'_>, body: &Body) -> Option<Vec<Edit>> {
         }
     }
     Some(edits)
+}
+
+/// The skin of a limb as it is on the other side: each row starts at the front too, but
+/// goes around the other way.
+pub(super) fn mirrored_skin(skin: Node<'_>) -> Option<String> {
+    let Expr::List(rows) = skin.expr()? else {
+        return None;
+    };
+    let mut text = String::from("[");
+    for row in rows {
+        let Expr::List(numbers) = row.expr()? else {
+            return None;
+        };
+        let (front, others) = numbers.split_first()?;
+        let numbers = std::iter::once(front).chain(others.iter().rev());
+        let numbers: Vec<_> = numbers.map(|number| number.text().to_string()).collect();
+        text += &format!("\n        [{}],", numbers.join(", "));
+    }
+    Some(text + "\n      ]")
 }
 
 /// Whether nothing but the names changed, and each part with a new one has its twin.

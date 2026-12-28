@@ -7,7 +7,7 @@ use flesh_kernel::{
     Armature, Follow, HeadMap, HeadSpot, JointId, Pose, TaperedCapsule, Vec3, twin_name,
 };
 
-use crate::{OrbitCamera, Studio};
+use crate::{Dial, OrbitCamera, Studio};
 
 /// How far the pointer has to go before it is clear which way it pulls, relative to the
 /// thickness of the body there.
@@ -23,6 +23,11 @@ const FLATTEST: f32 = 5.0;
 const ROUND: f32 = 0.04;
 /// The thinnest and thickest that a body gets, in meters.
 const THICKNESS: [f32; 2] = [0.001, 2.0];
+
+/// How far around a pull on a head reaches at first, relative to the length of that, and
+/// the least and the most that it does.
+pub(crate) const PINCH: f32 = 0.13;
+const PINCHES: [f32; 2] = [0.03, 0.4];
 
 /// The side of a body in the hand.
 pub(crate) struct Molding {
@@ -48,6 +53,8 @@ pub(crate) struct Pinch {
     /// The head on this side, as it was.
     head: Arc<str>,
     map: Arc<HeadMap>,
+    /// How far around the pull reaches, relative to the length of the head.
+    size: f32,
     spot: HeadSpot,
 }
 
@@ -120,10 +127,43 @@ impl Studio {
     /// Takes hold of the skin under a ray. Returns false if there is none.
     pub fn press_shape(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
         self.pinch = self.pinch(camera, ray);
+        if self.pinch.is_none() && self.shapes_spot {
+            let hit = self.flesh.raycast(camera.eye(), ray);
+            if hit.and_then(|hit| self.cover(hit, None)).is_none() {
+                self.drop_joint();
+                return false;
+            }
+            self.pinch = self.pinch(camera, ray);
+        }
         if self.pinch.is_none() {
             self.molding = self.mold(camera, ray);
         }
         self.pinch.is_some() || self.molding.is_some()
+    }
+
+    /// Whether a pull only changes the skin near it, and not how thick the body is there.
+    pub fn shapes_spot(&self) -> bool {
+        self.shapes_spot
+    }
+
+    pub fn shape_spot(&mut self, only: bool) {
+        self.shapes_spot = only;
+    }
+
+    /// How far around such a pull reaches.
+    pub fn shape_dials(&self) -> Vec<Dial> {
+        let has_heads = !self.armature.heads().is_empty();
+        let reach = Dial {
+            label: "Reach".to_owned(),
+            value: self.pinch_size,
+            range: PINCHES,
+        };
+        let is_used = self.shapes_spot || has_heads;
+        is_used.then_some(reach).into_iter().collect()
+    }
+
+    pub fn set_shape_reach(&mut self, reach: f32) {
+        self.pinch_size = reach.clamp(PINCHES[0], PINCHES[1]);
     }
 
     /// Takes hold of the head under a ray, if the skin there is that of one.
@@ -140,6 +180,7 @@ impl Studio {
             seen: if seen.length() < LEAST_SEEN { up } else { seen },
             head: head.name.clone(),
             map: head.map.clone(),
+            size: self.pinch_size,
             spot,
         })
     }
@@ -155,22 +196,22 @@ impl Studio {
         let by = pull.dot(pinch.seen) / pinch.seen.length_squared();
         let away = pinch.spot.away.max(1e-4);
         let HeadSpot { along, around, .. } = pinch.spot;
-        let pulls = pinch.map.pull(along, around, 1.0 + by / away);
+        let skin = pinch.map.pull(along, around, 1.0 + by / away, pinch.size);
         let name = pinch.head.clone();
         let twin = twin_name(&name).filter(|_| self.is_mirrored());
         self.hold_all();
         let Some(document) = &mut self.document else {
             if let Some(head) = self.armature.head_mut(&name) {
-                head.map = head.map.with_pulls(&pulls);
+                head.map = skin;
             }
             self.reshaped();
             return true;
         };
-        if !document.set_pulls(&name, &pulls) {
+        if !document.set_skin(&name, &skin) {
             return false;
         }
         if let Some(twin) = twin {
-            document.also(|document| document.set_pulls(&twin, &pulls));
+            document.also(|document| document.set_skin(&twin, &skin));
         }
         let Some(armature) = document.build().armature else {
             return false;
@@ -184,13 +225,13 @@ impl Studio {
         let hit = self.flesh.raycast(camera.eye(), ray)?;
         let weights = self.flesh.weights(hit, 0.0);
         let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
-        let bone = part.posed;
+        let bone = &part.posed;
         let along = bone.start().lerp(bone.end(), bone.coords(hit).t);
         let [_, _, facing] = camera.axes();
         Some(Molding {
             hit,
             facing,
-            bone,
+            bone: bone.clone(),
             along,
             spot: self.around(&part.name, hit)?,
             way: None,
@@ -252,7 +293,7 @@ impl Studio {
 
     /// Gives points of one limb another shape than they had in `before`, and their twins
     /// if the mirror is on. The limbs on the sides of the body there come along.
-    fn set_shapes(&mut self, before: &Armature, shapes: &[(JointId, Shape)]) -> bool {
+    pub(crate) fn set_shapes(&mut self, before: &Armature, shapes: &[(JointId, Shape)]) -> bool {
         let name = |joint: JointId| before.name(joint).to_owned();
         if self.document.is_none() {
             let mut armature = before.clone();

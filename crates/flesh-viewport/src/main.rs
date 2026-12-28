@@ -1,17 +1,31 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
-use flesh_viewport::{Frame, Gpu, Tool, snapshot};
+use flesh_viewport::{Frame, Gpu, Ground, Lock, Tool, bench, snapshot};
 
 use shelf::Creature;
 
+mod about;
 mod app;
+mod ball;
+mod commands;
 mod export;
+mod hand;
+mod icon;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
+mod masks;
+mod palette;
+mod prefs;
+mod pulls;
+mod recovery;
 mod screen;
+mod settings;
 mod shelf;
+mod side;
+mod sliders;
 mod ui;
+mod window;
 const USAGE: &str = "\
 Usage: flesh-viewport [CREATURE.flesh] [options]
 
@@ -21,15 +35,21 @@ exist yet starts out as a bare torso.
 
   --set NAME=VALUE Move one of the creature's sliders. Can be repeated
   --shot FILE.png  Write an image instead of opening a window
+  --bench          Time how fast it draws, poses and sculpts instead, for a full window on
+                   a dense screen unless --size says otherwise. Saves nothing
   --export FILE    Write a mesh instead: .fbx with bones for Blender and game engines,
                    or .obj with the quads alone
+  --layers         With --export: bones and flesh in a file each
   --size WxH       Image size (default 1600x1000)
   --yaw DEGREES    Camera angle around the creature
   --pitch DEGREES  Camera angle above it
   --zoom FACTOR    2 is twice as close
   --bend DEGREES   Close the demo arm's elbow, or open it if negative
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
+  --mask NAME      Show one of its masks. Only for an image
+  --trial-hair N   Hang this many strands of hair on it. Only for an image
   --no-bones       Hide the armature lines
+  --ground         Show the grid under the creature in an image
 
 Nothing is saved until you press Save. The shape goes in the .flesh file, the scars
 and the pose in a .carve file next to it.";
@@ -39,11 +59,16 @@ struct Options {
     sliders: Vec<(String, f64)>,
     shot: Option<PathBuf>,
     export: Option<PathBuf>,
-    size: [u32; 2],
+    in_layers: bool,
+    bench: bool,
+    size: Option<[u32; 2]>,
     view: View,
     bend: f32,
     fat: Option<f32>,
+    mask: Option<String>,
+    trial_hair: u32,
     show_bones: bool,
+    shows_ground: bool,
 }
 
 /// Changes to the camera's starting view.
@@ -62,11 +87,16 @@ impl Options {
             sliders: Vec::new(),
             shot: None,
             export: None,
-            size: [1600, 1000],
+            in_layers: false,
+            bench: false,
+            size: None,
             view: View::default(),
             bend: 0.0,
             fat: None,
+            mask: None,
+            trial_hair: 0,
             show_bones: true,
+            shows_ground: false,
         };
         while let Some(flag) = args.next() {
             let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -78,12 +108,15 @@ impl Options {
                 "-h" | "--help" => return Ok(None),
                 "--shot" => options.shot = Some(value()?.into()),
                 "--export" => options.export = Some(value()?.into()),
+                "--layers" => options.in_layers = true,
+                "--bench" => options.bench = true,
                 "--size" => {
                     let text = value()?;
-                    options.size = text
+                    let size = text
                         .split_once('x')
                         .and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?]))
                         .ok_or(format!("--size needs WIDTHxHEIGHT, not {text:?}"))?;
+                    options.size = Some(size);
                 }
                 "--yaw" => options.view.yaw = Some(number(value()?)?.to_radians()),
                 "--pitch" => {
@@ -99,7 +132,15 @@ impl Options {
                 }
                 "--bend" => options.bend = number(value()?)?.to_radians(),
                 "--fat" => options.fat = Some(number(value()?)?),
+                "--mask" => options.mask = Some(value()?),
+                "--trial-hair" => {
+                    let text = value()?;
+                    let strands = text.parse();
+                    options.trial_hair = strands
+                        .map_err(|_| format!("--trial-hair needs a whole number, not {text:?}"))?;
+                }
                 "--no-bones" => options.show_bones = false,
+                "--ground" => options.shows_ground = true,
                 "--set" => {
                     let text = value()?;
                     let slider = text
@@ -158,6 +199,9 @@ fn load(options: &Options) -> Result<Creature, Box<dyn Error>> {
 }
 
 fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
+    if options.export.is_some() || options.shot.is_some() {
+        creature.studio.finish_clay();
+    }
     if let Some(path) = &options.export {
         if let Some(fat) = options.fat {
             creature.studio.set_fat(fat);
@@ -170,7 +214,9 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
                 creature.studio.armature(),
                 &creature.studio.resting_flesh(),
                 creature.studio.strokes(),
-                path
+                creature.studio.masks(),
+                path,
+                options.in_layers,
             )?
         );
         return Ok(());
@@ -179,20 +225,43 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
     camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
     camera.pitch = options.view.pitch.unwrap_or(camera.pitch);
     camera.zoom(options.view.zoom);
+    if options.bench {
+        let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
+        let size = options.size.unwrap_or([2560, 1600]);
+        print!("{}", bench(&gpu, &mut creature.studio, camera, size)?);
+        return Ok(());
+    }
     let Some(path) = &options.shot else {
-        return app::run(creature, camera, options.show_bones);
+        return window::run(creature, camera, options.show_bones);
     };
     if let Some(fat) = options.fat {
         creature.studio.set_fat(fat);
     }
+    if let Some(name) = &options.mask {
+        let mut masks = creature.studio.masks().iter();
+        let mask = masks.position(|mask| *mask.name == **name);
+        let mask = mask.ok_or_else(|| format!("there is no mask {name:?}"))?;
+        creature.studio.pick_mask(mask);
+        creature.studio.show_masks(true);
+    }
     let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
     let frame = Frame {
         camera,
-        size: options.size,
+        size: options.size.unwrap_or([1600, 1000]),
         samples: 3,
         show_bones: options.show_bones,
+        bone_strength: 1.0,
+        lit_bone: None,
         hot_handle: None,
         tool: Tool::Stretch,
+        ground: options
+            .shows_ground
+            .then(|| Ground::under(creature.studio.flesh())),
     };
-    snapshot(&gpu, &creature.studio, &frame, path)
+    let locks = match options.trial_hair {
+        0 => Vec::new(),
+        _ => Lock::trial(creature.studio.flesh(), 120),
+    };
+    let strands = options.trial_hair;
+    snapshot(&gpu, &creature.studio, &frame, &locks, strands, path)
 }

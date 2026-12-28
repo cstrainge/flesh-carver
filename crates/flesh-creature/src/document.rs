@@ -3,8 +3,8 @@ use crate::carving::CarveFile;
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
 use flesh_kernel::{
-    Armature, Beat, Bulge, Field, HeadMap, Hook, Mouth, Plate, Root, Side, Strap, Tie, Turning,
-    Vec3, twin_name,
+    Armature, Beat, Bulge, Field, Form, Hook, Plate, Root, Side, Strap, Tie, Turning, Vec3,
+    twin_name,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
@@ -17,16 +17,26 @@ use std::{error::Error, fmt, fs, io};
 const TOLERANCE: f32 = 2e-4;
 
 mod across;
+mod cleave;
+mod contours;
 mod eyes;
+mod grafts;
+mod heads;
 mod points;
 mod row;
 mod slide;
+mod sliders;
 mod webs;
 
 pub use across::lone;
+pub(crate) use across::{NO_PARTS, parts_in};
+pub use cleave::{Cleave, Cleft};
+pub use grafts::{Graft, Grafted, alike};
 pub use points::Renumbered;
 pub use row::{LimbCopy, New, Twin};
 pub use slide::Slide;
+pub use sliders::Shaped;
+use sliders::{Settled, Shaping};
 pub use webs::{Fan, FanNames, FanSide, FanSkin, Ray};
 
 /// A creature open for editing, and the file it is saved in.
@@ -37,7 +47,9 @@ pub use webs::{Fan, FanNames, FanSide, FanSkin, Ray};
 pub struct Document {
     library: Library,
     name: String,
-    sliders: Vec<(String, f64)>,
+    /// What the sliders have put into the numbers of the first file.
+    settled: Settled,
+    shaping: Option<Shaping>,
     path: PathBuf,
     /// What the file held when it was last read or written.
     saved: String,
@@ -58,6 +70,20 @@ pub enum Called<'a> {
     On(Side),
     /// It is the twin of this part, or of the part that this joint is on.
     TwinOf(&'a str),
+}
+
+/// Where to start making a limb solid from the bone that ends at point `at`: with the first
+/// bone of the solid piece it is in, or with itself. A limb with a single bone is solid
+/// down to where it leaves the body.
+fn first_solid(solid: &[f32], at: usize) -> usize {
+    if at == 1 && solid.len() == 2 {
+        return 0;
+    }
+    let mut first = at;
+    while first > 0 && solid[at] > 0.0 && solid[first - 1] > 0.0 {
+        first -= 1;
+    }
+    first
 }
 
 /// A new piece of limb, pulled out of the body.
@@ -123,6 +149,14 @@ pub struct Shape {
     pub aspect: f32,
 }
 
+/// Unsaved work on a creature: what would be in its `.flesh` and `.carve` files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    pub texts: [String; 2],
+    /// What was in them before.
+    pub saved: [String; 2],
+}
+
 struct Drag {
     /// The joint being pulled. Empty while a limb grows.
     joint: String,
@@ -131,6 +165,9 @@ struct Drag {
     /// The file before the drag. Every move starts over from here, so a long
     /// drag gathers no rounding errors.
     before: Tree,
+    settled: Settled,
+    /// The file that goes with that, once a slider needs it.
+    file: Option<Tree>,
 }
 
 /// Why the file was not written. The creature itself is kept, and the next save
@@ -165,17 +202,40 @@ impl Document {
         let mut library = Library::default();
         let name = library.open(path)?;
         let body = library.creature(&name)?.build();
-        Ok(Document {
+        Ok(Self::with_sliders(Document {
             carve: CarveFile::open(path, &body)?,
             saved: library.files[0].1.text(),
             library,
             name,
-            sliders: Vec::new(),
+            settled: Settled::new(),
+            shaping: None,
             path: path.to_owned(),
             drag: None,
             undo: Vec::new(),
             redo: Vec::new(),
-        })
+        }))
+    }
+
+    /// Puts unsaved work back on the table. Nothing is written until it is saved, and that
+    /// still fails if the files are not as they were when the work was done.
+    pub fn restore(path: &Path, draft: Draft) -> Result<Self, LoadError> {
+        let mut library = Library::default();
+        let [text, carving] = draft.texts;
+        let [saved, saved_carving] = draft.saved;
+        let name = library.open_text(path, &text)?;
+        let body = library.creature(&name)?.build();
+        Ok(Self::with_sliders(Document {
+            carve: CarveFile::with_text(path, &body, &carving, saved_carving),
+            saved,
+            library,
+            name,
+            settled: Settled::new(),
+            shaping: None,
+            path: path.to_owned(),
+            drag: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }))
     }
 
     /// Starts a new creature as a single ball of clay. Nothing is written until it is
@@ -186,15 +246,7 @@ impl Document {
 
     /// The same, from a lump of clay that may already have a shape.
     pub fn create_from(path: &Path, clay: Clay) -> Result<Self, LoadError> {
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        let is_word = |c: char| c.is_alphanumeric() || c == '_';
-        let mut name: String = stem
-            .chars()
-            .map(|c| if is_word(c) { c } else { '_' })
-            .collect();
-        if !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
-            name.insert(0, '_');
-        }
+        let name = word(&path.file_stem().unwrap_or_default().to_string_lossy());
         let body = clay.body();
         let source = format!(
             "creature {name} {{
@@ -203,20 +255,33 @@ impl Document {
 }}
 "
         );
+        Self::create_with(path, &source)
+    }
+
+    fn with_sliders(mut document: Self) -> Self {
+        let file = document.tree().clone();
+        document.put_on_table(file);
+        document
+    }
+
+    /// Starts a new creature with the text of a file, such as a sample. Nothing is written
+    /// until it is saved.
+    pub fn create_with(path: &Path, source: &str) -> Result<Self, LoadError> {
         let mut library = Library::default();
-        library.add(path.display().to_string(), &source)?;
+        let name = library.open_text(path, source)?;
         let body = library.creature(&name)?.build();
-        Ok(Document {
+        Ok(Self::with_sliders(Document {
             carve: CarveFile::open(path, &body)?,
             library,
             name,
-            sliders: Vec::new(),
+            settled: Settled::new(),
+            shaping: None,
             path: path.to_owned(),
             saved: String::new(),
             drag: None,
             undo: Vec::new(),
             redo: Vec::new(),
-        })
+        }))
     }
 
     pub fn name(&self) -> &str {
@@ -264,7 +329,6 @@ impl Document {
     /// Saves the scars and the pose next to the creature, unless another program has
     /// changed them there.
     pub fn save_carving(&mut self, carving: &Carving) -> Result<(), SaveError> {
-        // Sliders only change what is on the table, so they stay out of the file.
         let body = self.creature().build();
         self.carve.save(carving, &body)
     }
@@ -276,51 +340,34 @@ impl Document {
         [self.text(), self.carve.text(carving, &body)]
     }
 
+    /// What the two files held when they were last read or written.
+    pub fn saved(&self) -> [String; 2] {
+        [self.saved.clone(), self.carve.saved().to_owned()]
+    }
+
     /// The names of the creature's sliders.
     pub fn sliders(&self) -> Vec<String> {
-        let creature = self.creature();
-        let names = creature.sliders().iter().map(|s| s.name().to_owned());
-        names.collect()
+        let settings = self.slider_settings().into_iter();
+        settings.map(|slider| slider.name).collect()
     }
 
     /// The creature's sliders, with their values and limits.
     pub fn slider_settings(&self) -> Vec<SliderSetting> {
-        let mut creature = self.creature();
-        for (name, value) in &self.sliders {
-            creature.set_slider(name, *value);
-        }
-        creature.slider_settings()
-    }
-
-    /// Moves a slider without changing the file. Returns whether it exists.
-    pub fn set_slider(&mut self, name: &str, value: f64) -> bool {
-        let found = self.creature().set_slider(name, value);
-        if found {
-            self.sliders.retain(|(n, _)| n != name);
-            self.sliders.push((name.to_owned(), value));
-        }
-        found
+        self.creature().slider_settings()
     }
 
     /// Works out the creature as it is now, in the middle of a drag or not.
     pub fn build(&self) -> Body {
-        let mut creature = self.creature();
-        for (name, value) in &self.sliders {
-            creature.set_slider(name, *value);
-        }
-        creature.build()
+        self.creature().build()
     }
 
     fn creature(&self) -> crate::Creature<'_> {
-        // Edits change values and never what a creature inherits.
-        self.library
-            .creature(&self.name)
-            .expect("the creature was there when it was opened")
+        sliders::on_table(&self.library, &self.name)
     }
 
     /// The file's text, with every edit so far.
     pub fn text(&self) -> String {
-        self.tree().text()
+        self.file().text()
     }
 
     /// The creature's own file is the first that the library read.
@@ -435,6 +482,8 @@ impl Document {
             joint: joint.to_owned(),
             points: self.build().points,
             before: self.tree().clone(),
+            settled: self.settled.clone(),
+            file: None,
         })
     }
 
@@ -622,6 +671,50 @@ impl Document {
         changed
     }
 
+    /// Lets the whole limb that a point is in glide this far over the body, in meters. See
+    /// [`Joint::glide`](flesh_kernel::Joint::glide). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_glide(&mut self, joint: &str, glide: f32) -> bool {
+        let drag = self.start(&format!("glide {joint}"));
+        self.set_tree(drag.before.clone());
+        let target = drag.points.iter().find(|h| h.joint == joint);
+        let number = Num::from((f64::from(glide) * 1e3).round() / 1e3).to_string();
+        let tree = target.and_then(|target| self.with_line(&drag, target, "glide", number));
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| (now.glide - glide).abs() < 6e-4)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
+    /// Keeps the whole limb that a point is in out of the exported skeleton, or puts it back.
+    /// See [`Bone::is_secondary`](flesh_kernel::Bone::is_secondary). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_secondary(&mut self, joint: &str, is_secondary: bool) -> bool {
+        let drag = self.start(&format!("secondary {joint}"));
+        self.set_tree(drag.before.clone());
+        let target = drag.points.iter().find(|h| h.joint == joint);
+        let text = is_secondary.to_string();
+        let tree = target.and_then(|target| self.with_line(&drag, target, "secondary", text));
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| now.is_secondary == is_secondary)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
     /// Locks a joint, limits it or lets it go. See
     /// [`Joint::turning`](flesh_kernel::Joint::turning). It works like
     /// [`set_tone`](Self::set_tone).
@@ -677,45 +770,73 @@ impl Document {
         changed
     }
 
-    /// Pulls a head into another shape, as a move in a drag. See
-    /// [`HeadMap::pulls`](flesh_kernel::HeadMap::pulls). Returns false if there is no such
-    /// head, or if the file keeps it from changing.
-    pub fn set_pulls(&mut self, head: &str, to: &[f32]) -> bool {
-        let written = self.set_lines("head", head, Some(vec![("pulls", pulls(to))]));
-        let armature = self.build().armature;
-        let changed = armature.is_some_and(|armature| {
-            let mut heads = armature.heads().iter();
-            let now = heads.find(|now| *now.name == *head);
-            now.is_some_and(|now| {
-                let mut both = now.map.pulls().iter().zip(to);
-                now.map.pulls().len() == to.len() && both.all(|(a, b)| (a - b).abs() < 1e-3)
-            })
-        });
-        if !(written && changed)
-            && let Some(before) = self.drag.as_ref().map(|drag| drag.before.clone())
-        {
-            self.set_tree(before);
-            return false;
+    /// Makes a bone and all that come after it on its limb solid, or turns a solid piece
+    /// back into flesh at 0, as a move in a drag. `joint` is where the bone ends. `form`
+    /// goes for the whole limb. See [`Bone::solid`](flesh_kernel::Bone::solid).
+    ///
+    /// Returns false, and leaves the creature as it was, if the file keeps it from changing.
+    pub fn set_solid(&mut self, joint: &str, solid: f32, form: &Form) -> bool {
+        let drag = self.start(&format!("solid {joint}"));
+        self.set_tree(drag.before.clone());
+        let written = self.write_solid(&drag, joint, solid, form);
+        if !written {
+            self.set_tree(drag.before.clone());
         }
-        written && changed
+        self.drag = Some(drag);
+        written
     }
 
-    /// Gives a head this mouth, as a move in a drag. Returns false if there is no such head,
-    /// or if the file keeps it from changing.
-    pub fn set_mouth(&mut self, head: &str, mouth: &Mouth) -> bool {
-        let written = self.set_lines("head", head, Some(mouth_lines(mouth)));
-        let armature = self.build().armature;
-        let now = armature.as_ref().and_then(|armature| {
-            let mut heads = armature.heads().iter();
-            heads.find(|now| *now.name == *head)?.mouth
-        });
-        let changed = now.is_some_and(|now| mouth_lines(&now) == mouth_lines(mouth));
-        if !(written && changed)
-            && let Some(before) = self.drag.as_ref().map(|drag| drag.before.clone())
-        {
-            self.set_tree(before);
+    fn write_solid(&mut self, drag: &Drag, joint: &str, solid: f32, form: &Form) -> bool {
+        let Some(target) = drag.points.iter().find(|h| h.joint == joint) else {
+            return false;
+        };
+        let limb = drag.points.iter().filter(|h| h.spline == target.spline);
+        let mut all: Vec<f32> = limb.map(|h| h.solid).collect();
+        let first = first_solid(&all, target.index);
+        all[first..].fill(solid.clamp(0.0, 1.0));
+        let number = |number: f32| Num::from(rounded(number)).to_string();
+        let is_same = all.iter().all(|one| *one == all[0]);
+        let list = match is_same {
+            true => number(all[0]),
+            false => {
+                let all: Vec<_> = all.iter().map(|one| number(*one)).collect();
+                format!("[{}]", all.join(", "))
+            }
+        };
+        let mut lines = vec![("solid", list)];
+        let (old, plain) = (target.form, Form::default());
+        // Only what is not as usual goes in the file, unless there is something to undo.
+        let mut say = |name, new: f32, old: f32, plain: f32| {
+            if new != plain || old != plain {
+                lines.push((name, number(new)));
+            }
+        };
+        say("sharp", form.sharp, old.sharp, plain.sharp);
+        say("full", form.full, old.full, plain.full);
+        say("width", form.width, old.width, plain.width);
+        say("hollow", form.hollow, old.hollow, plain.hollow);
+        say("cover", form.cover, old.cover, plain.cover);
+        say("shine", form.shine, old.shine, plain.shine);
+        if form.hook != plain.hook || old.hook != plain.hook {
+            lines.push(("hook", tuple(form.hook)));
         }
-        written && changed
+        if form.color != plain.color || old.color != plain.color {
+            let color = form.color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0;
+            let [r, g, b] = color.to_array().map(|part| part.round() as u8);
+            lines.push(("color", format!("#{r:02X}{g:02X}{b:02X}")));
+        }
+        let (kind, limb) = (target.kind.clone(), target.spline.clone());
+        if !self.write_lines(&kind, &limb, Some(lines)) {
+            return false;
+        }
+        // Something later in the file, or a formula, can have the last word.
+        let points = self.build().points;
+        let now = points.iter().find(|h| h.joint == joint);
+        now.is_some_and(|now| {
+            (now.solid - all[target.index]).abs() < 2e-3
+                && (now.form.sharp - form.sharp).abs() < 2e-3
+                && now.form.hook.distance(form.hook) < 1e-2
+        })
     }
 
     /// Makes the whole creature bonier or plumper, from -1 to 1. Call this for every move
@@ -892,7 +1013,9 @@ impl Document {
         {
             edits.push(append(line, count, "free")?);
         }
-        for shape in ["aspect", "pinch", "flatten", "tone", "fat", "loose"] {
+        for shape in [
+            "aspect", "pinch", "flatten", "tone", "fat", "loose", "solid",
+        ] {
             if let Some(line) = last_line(block, shape)
                 && let Some(Expr::List(items)) = line.value()?.expr()
                 && items.len() > 1
@@ -900,6 +1023,11 @@ impl Document {
                 edits.push(append(line, count, &items.last()?.text())?);
             }
         }
+        // The new bone goes on as thick as the old end was all around.
+        let old_end = (count - 1) as f64;
+        edits.extend(contours::respread(block, count, count, |at| {
+            at.min(old_end)
+        })?);
         let tree = drag.before.apply(edits).ok()?;
         Some((tree, format!("{part}.{count}")))
     }
@@ -925,26 +1053,13 @@ impl Document {
         points: &[(Vec3, f32)],
         softness: f32,
     ) -> Option<Vec<(&'static str, String)>> {
-        let (part, mut at) = place(from)?;
-        let armature = self.build().armature?;
-        let position = |joint: &str| {
-            let joint = armature.find(joint)?;
-            Some(armature.joint_at_rest(joint).position)
-        };
-        let mut start = position(from)?;
-        if let Some((next, t)) = toward {
-            let (next_part, next_at) = place(next)?;
-            start = start.lerp(position(next)?, t);
-            if next_part == part {
-                at += (next_at - at) * f64::from(t);
-            }
-        }
+        let (parent, part, start) = self.socket(from, toward)?;
         let places = points.iter().map(|(at, _)| *at);
         let radii = points
             .iter()
             .map(|(_, r)| Num::from(rounded(*r)).to_string());
         let mut lines = vec![
-            ("parent", format!("{part}.points[{}]", Num::from(at))),
+            ("parent", parent),
             ("points", webs::offsets(places, start)),
             (
                 "radius",
@@ -959,6 +1074,30 @@ impl Document {
         let skin = skin.and_then(|p| Some(p.steps.last()?.1.node.text()));
         lines.extend(skin.map(|skin| ("material", skin)));
         Some(lines)
+    }
+
+    /// A joint, or a place on the way to the next one, as it is written down. Also which
+    /// limb that is on, and where it is at rest.
+    fn socket<'a>(
+        &self,
+        from: &'a str,
+        toward: Option<(&str, f32)>,
+    ) -> Option<(String, &'a str, Vec3)> {
+        let (part, mut at) = place(from)?;
+        let armature = self.build().armature?;
+        let position = |joint: &str| {
+            let joint = armature.find(joint)?;
+            Some(armature.joint_at_rest(joint).position)
+        };
+        let mut start = position(from)?;
+        if let Some((next, t)) = toward {
+            let (next_part, next_at) = place(next)?;
+            start = start.lerp(position(next)?, t);
+            if next_part == part {
+                at += (next_at - at) * f64::from(t);
+            }
+        }
+        Some((format!("{part}.points[{}]", Num::from(at)), part, start))
     }
 
     /// Takes a joint off the creature with everything that grows from it. Parts that
@@ -1044,11 +1183,14 @@ impl Document {
                 continue;
             }
             let count = count(block.name()?);
+            if keep > 1 {
+                edits.extend(contours::respread(block, count, keep - 1, |at| at)?);
+            }
             for line in block.properties() {
                 let target = line.target().map(|t| t.text());
                 let per_point = [
                     "points", "radius", "aspect", "pinch", "flatten", "tone", "fat", "loose",
-                    "turns",
+                    "solid", "turns",
                 ];
                 if target.as_deref().is_some_and(|t| per_point.contains(&t))
                     && let Some(Expr::List(items)) = line.value()?.expr()
@@ -1357,8 +1499,20 @@ impl Document {
         let drag = self.start(&strap.name);
         let lines = self.strap(&strap.name).and_then(|old| {
             let old = self.strap_lines(&drag, &old)?;
-            let new = self.strap_lines(&drag, strap)?.into_iter();
-            Some(new.filter(|line| !old.contains(line)).collect())
+            let mut new = self.strap_lines(&drag, strap)?;
+            for (property, usual) in [
+                ("soft", "0"),
+                ("taut", "0"),
+                ("wide", "[1, 1]"),
+                ("blocks", "1"),
+                ("layer", "1"),
+            ] {
+                let is_in = |lines: &[(&str, _)]| lines.iter().any(|(name, _)| *name == property);
+                if is_in(&old) && !is_in(&new) {
+                    new.push((property, usual.to_owned()));
+                }
+            }
+            Some(new.into_iter().filter(|line| !old.contains(line)).collect())
         });
         self.drag = Some(drag);
         self.set_lines("muscle", &strap.name, lines)
@@ -1377,7 +1531,7 @@ impl Document {
             format!("({at}, {radius})")
         };
         let bulges: Vec<_> = strap.bulges.iter().map(bulge).collect();
-        Some(vec![
+        let mut lines = vec![
             ("from", from),
             ("from_offset", from_offset),
             ("to", to),
@@ -1386,7 +1540,27 @@ impl Document {
             ("shape", format!("[{}]", bulges.join(", "))),
             ("flat", to_nearest(strap.flat, 1e2)),
             ("tone", to_nearest(strap.tone, 1e2)),
-        ])
+        ];
+        // Most have none of these.
+        if strap.soft > 0.0 {
+            lines.push(("soft", to_nearest(strap.soft, 1e2)));
+        }
+        if strap.taut > 0.0 {
+            lines.push(("taut", to_nearest(strap.taut, 1e2)));
+        }
+        if strap.wide != [1.0; 2] {
+            let [start, end] = strap.wide.map(|wide| to_nearest(wide, 1e2));
+            lines.push(("wide", format!("[{start}, {end}]")));
+        }
+        for (property, count) in [("blocks", strap.blocks), ("layer", strap.layer)] {
+            if count > 1 {
+                lines.push((property, count.to_string()));
+            }
+        }
+        if let Some(group) = &strap.group {
+            lines.push(("group", group.to_string()));
+        }
+        Some(lines)
     }
 
     /// Takes a muscle that is strung between bones off the creature. Finish with
@@ -1618,7 +1792,8 @@ impl Document {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        let before = drag.before.text();
+        self.tidy_sliders();
+        let before = self.file_of(&drag.before, &drag.settled).text();
         if before != self.text() {
             self.undo.push(before);
             self.redo.clear();
@@ -1629,6 +1804,7 @@ impl Document {
     pub fn cancel(&mut self) {
         if let Some(drag) = self.drag.take() {
             self.set_tree(drag.before);
+            self.settled = drag.settled;
         }
     }
 
@@ -1638,8 +1814,8 @@ impl Document {
         let Some(text) = self.undo.pop() else {
             return false;
         };
-        let old = self.set_tree(parse(&text).tree);
-        self.redo.push(old.text());
+        self.redo.push(self.text());
+        self.put_on_table(parse(&text).tree);
         true
     }
 
@@ -1649,8 +1825,8 @@ impl Document {
         let Some(text) = self.redo.pop() else {
             return false;
         };
-        let old = self.set_tree(parse(&text).tree);
-        self.undo.push(old.text());
+        self.undo.push(self.text());
+        self.put_on_table(parse(&text).tree);
         true
     }
 
@@ -1820,6 +1996,17 @@ fn adjust<const N: usize>(
     tree.apply(edits).ok()
 }
 
+/// What a creature is called whose file has this name.
+fn word(name: &str) -> String {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let letters = name.chars().map(|c| if is_word(c) { c } else { '_' });
+    let mut word: String = letters.collect();
+    if !word.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+        word.insert(0, '_');
+    }
+    word
+}
+
 /// The last block for a part in the creature's own body.
 fn own_block<'a>(tree: &'a Tree, creature: &str, kind: &str, part: &str) -> Option<Primitive<'a>> {
     let view = creatures(tree).find(|c| c.name() == Some(creature))?;
@@ -1864,29 +2051,7 @@ fn corners(outline: &[Vec3]) -> String {
     format!("[{}]", corners.join(", "))
 }
 
-/// A mouth as it is written in a head.
-fn mouth_lines(mouth: &Mouth) -> Vec<(&'static str, String)> {
-    vec![
-        ("mouth_line", to_nearest(mouth.line, 1e3)),
-        ("mouth_corner", to_nearest(mouth.corner, 1e3)),
-        ("mouth_open", to_nearest(mouth.open, 1e3)),
-        ("mouth_smile", to_nearest(mouth.smile, 1e2)),
-        ("teeth_count", mouth.teeth.to_string()),
-        ("teeth_length", to_nearest(mouth.long, 1e4)),
-        ("teeth_fangs", to_nearest(mouth.fangs, 1e2)),
-    ]
-}
-
-/// The pulls on a head, with a line for each step from the back to the nose.
-fn pulls(pulls: &[f32]) -> String {
-    let rows = pulls.chunks(HeadMap::PULL_SPOKES).map(|row| {
-        let row: Vec<_> = row.iter().map(|pull| to_nearest(*pull, 1e3)).collect();
-        format!("\n      {},", row.join(", "))
-    });
-    format!("[{}\n    ]", rows.collect::<String>())
-}
-
-fn tuple(v: Vec3) -> String {
+pub(crate) fn tuple(v: Vec3) -> String {
     let [x, y, z] = v.to_array().map(|x| Num::from(rounded(x)));
     format!("({x}, {y}, {z})")
 }

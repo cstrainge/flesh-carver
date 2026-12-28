@@ -1,0 +1,360 @@
+use flesh_kernel::{Field, Vec3};
+use wgpu::util::DeviceExt;
+
+use crate::{
+    Change,
+    renderer::{FIELD_SHADER, Segment},
+};
+
+/// About how many cells there are, and the most words that they take.
+const CELLS: f32 = 200_000.0;
+const MOST_WORDS: usize = 16 << 20;
+/// Cells along each side of a block.
+const BLOCK: usize = 4;
+/// The words of the head, and those of a cell before its marks. The same as in `map.wgsl`.
+const HEAD: usize = 20;
+const CELL: usize = 5;
+/// The same as `CELL_SAMPLES` there.
+const SAMPLES: usize = 4;
+/// The words of the list of cells before the cells. The first of them say how many workgroups
+/// there are, `LIST_ROW` to a row.
+const LIST_HEAD: usize = 4;
+const LIST_ROW: u32 = 256;
+
+/// A map of the space around the creature on the graphics card. It says which parts can
+/// matter where, and where there are none at all, so that rays leap over empty space and
+/// only look at what is near. Without it everything looks the same, only slower. See
+/// `map.wgsl`.
+pub struct SpaceMap {
+    layout: wgpu::BindGroupLayout,
+    blocks: wgpu::ComputePipeline,
+    touched: wgpu::ComputePipeline,
+    cells: wgpu::ComputePipeline,
+    near: wgpu::ComputePipeline,
+    listing: wgpu::ComputePipeline,
+    samples: wgpu::ComputePipeline,
+    buffer: wgpu::Buffer,
+    /// The cells near the skin.
+    list: wgpu::Buffer,
+    groups: wgpu::Buffer,
+    /// Samples of the distance near the skin, and one for each cell.
+    solid: wgpu::TextureView,
+    rough: wgpu::TextureView,
+    format: wgpu::TextureFormat,
+    grid: Option<Grid>,
+}
+
+/// Where the cells are. It stays the same while a creature moves inside of it, so that what
+/// does not move stays in the same cells.
+#[derive(Clone, PartialEq)]
+struct Grid {
+    low: Vec3,
+    edge: f32,
+    blocks: [usize; 3],
+    /// Words of marks for segments and for plates.
+    marks: [usize; 2],
+    /// At least as steep and as high as everything is.
+    slope: f32,
+    scars: f32,
+}
+
+impl SpaceMap {
+    /// Without anything on it.
+    pub fn new(device: &wgpu::Device) -> Self {
+        let source = FIELD_SHADER.replace("var<storage, read> map", "var<storage, read_write> map");
+        let mut drawing = include_str!("shaders/mapping.wgsl").to_owned();
+        // Where a card cannot write to an image of single small numbers, this one takes up
+        // four times the room.
+        let mut format = wgpu::TextureFormat::R16Float;
+        let own = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        if !device.features().contains(own) {
+            format = wgpu::TextureFormat::Rgba16Float;
+            drawing = drawing.replace("r16float", "rgba16float");
+        }
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("map"),
+            source: wgpu::ShaderSource::Wgsl((source + &drawing).into()),
+        });
+        let buffers =
+            [0, 2, 3, 5, 6, 7, 8, 9, 10, 13, 14].map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage {
+                        read_only: binding != 10 && binding != 13,
+                    },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            });
+        let mut entries = buffers.to_vec();
+        entries.extend([11, 12].map(|binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format,
+                view_dimension: wgpu::TextureViewDimension::D3,
+            },
+            count: None,
+        }));
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("map"),
+            entries: &entries,
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("map"),
+            bind_group_layouts: &[Some(&layout)],
+            ..Default::default()
+        });
+        let pipeline = |name| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: Some(&pipeline_layout),
+                module: &shader,
+                entry_point: Some(name),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        Self {
+            blocks: pipeline("map_blocks"),
+            touched: pipeline("map_touched"),
+            cells: pipeline("map_cells"),
+            near: pipeline("map_near"),
+            listing: pipeline("map_list"),
+            samples: pipeline("map_samples"),
+            layout,
+            buffer: buffer(device, HEAD),
+            list: buffer(device, LIST_HEAD),
+            groups: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("map groups"),
+                size: 12,
+                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            solid: solid(device, format, [1; 3]),
+            rough: solid(device, format, [1; 3]),
+            format,
+            grid: None,
+        }
+    }
+
+    pub fn buffer(&self) -> &wgpu::Buffer {
+        &self.buffer
+    }
+
+    /// The distance to the flesh in the box of the map: blurred a little near the skin, and
+    /// roughly everywhere. For `solid` and `rough` in `viewport.wgsl`.
+    pub fn solid(&self) -> [&wgpu::TextureView; 2] {
+        [&self.solid, &self.rough]
+    }
+
+    /// Catches up with a creature that has changed, as `change` says since the last time. `shape` has the buffers of that, each
+    /// with its binding in `field.wgsl`, and `scar_height` is the most that scars raise it.
+    /// The buffer and the image may be others afterwards.
+    pub fn update(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        field: &Field,
+        scar_height: f32,
+        shape: &[(u32, &wgpu::Buffer)],
+        change: &Change,
+    ) {
+        let segments = shape.iter().find(|(binding, _)| *binding == 0);
+        let segments = segments.map_or(0, |(_, buffer)| buffer.size() as usize);
+        let marks = [segments / size_of::<Segment>(), field.plates().len()];
+        let marks = marks.map(|count| count.div_ceil(32));
+        let held = self.grid.take();
+        let kept = held.as_ref().filter(|grid| {
+            grid.marks == marks && grid.holds(field) && grid.is_right_for(field, scar_height)
+        });
+        let grid = kept.cloned().unwrap_or_else(|| {
+            let most = device.limits().max_texture_dimension_3d as usize / SAMPLES - BLOCK;
+            Grid::new(field, scar_height, marks, held.is_some(), most)
+        });
+        let mut is_all = change.is_all || held.as_ref() != Some(&grid);
+        let Grid {
+            low, edge, blocks, ..
+        } = grid;
+        let words = grid.words();
+        let all = grid.all_words();
+        if self.buffer.size() < 4 * all as u64 {
+            // Some to spare, or every pull at a limb would need a new one.
+            self.buffer = buffer(device, all + all / 4);
+            is_all = true;
+        }
+
+        let cells = blocks.map(|n| n * BLOCK);
+        let sides = cells.map(|n| (n * SAMPLES) as u32);
+        let there = self.solid.texture().size();
+        if [there.width, there.height, there.depth_or_array_layers] != sides {
+            self.solid = solid(device, self.format, sides);
+            self.rough = solid(device, self.format, cells.map(|n| n as u32));
+            is_all = true;
+        }
+        let count: usize = blocks.iter().product();
+        let listed = LIST_HEAD + count * BLOCK.pow(3);
+        if self.list.size() < 4 * listed as u64 {
+            self.list = buffer(device, listed + listed / 4);
+        }
+        queue.write_buffer(&self.list, 0, bytemuck::cast_slice(&[LIST_ROW, 0, 1, 0]));
+        let first_cell = HEAD + 2 * count * words;
+        let mut head = [0; HEAD];
+        head[..3].copy_from_slice(&low.to_array().map(f32::to_bits));
+        head[3] = edge.to_bits();
+        head[4..7].copy_from_slice(&cells.map(|n| n as u32));
+        head[7..10].copy_from_slice(&[marks[0], words, first_cell].map(|n| n as u32));
+        head[10] = grid.slope.to_bits();
+        head[11] = grid.scars.to_bits();
+        head[12..15].copy_from_slice(&cells.map(|n| (n as f32 * edge).to_bits()));
+        head[15] = (HEAD + count * words) as u32;
+        let folds: f32 = field.folds().iter().flatten().map(|fold| fold.height).sum();
+        let creases = field.contacts().iter().map(|fold| fold.height.powi(4));
+        head[16] = (folds + creases.sum::<f32>().sqrt().sqrt()).to_bits();
+        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&head));
+
+        let mut changes = vec![u32::from(is_all), change.spheres.len() as u32, 0, 0];
+        for (bits, count) in [&change.segments, &change.plates].into_iter().zip(marks) {
+            changes.extend((0..count).map(|i| bits.get(i).copied().unwrap_or(0)));
+        }
+        changes.extend(change.spheres.as_flattened().iter().map(|n| n.to_bits()));
+        let changes = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("changes"),
+            contents: bytemuck::cast_slice(&changes),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        self.grid = Some(grid);
+
+        let entries =
+            shape
+                .iter()
+                .copied()
+                .chain([(10, &self.buffer), (13, &self.list), (14, &changes)]);
+        let entries = entries.map(|(binding, buffer)| wgpu::BindGroupEntry {
+            binding,
+            resource: buffer.as_entire_binding(),
+        });
+        let mut entries: Vec<_> = entries.collect();
+        for (binding, view) in [(11, &self.solid), (12, &self.rough)] {
+            entries.push(wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            });
+        }
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("map"),
+            layout: &self.layout,
+            entries: &entries,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_pipeline(&self.blocks);
+            let [x, y, z] = blocks.map(|n| n.div_ceil(BLOCK) as u32);
+            pass.dispatch_workgroups(x, y, z);
+            pass.set_pipeline(&self.touched);
+            pass.dispatch_workgroups(x, y, z);
+            pass.set_pipeline(&self.cells);
+            let [x, y, z] = blocks.map(|n| n as u32);
+            pass.dispatch_workgroups(x, y, z);
+            pass.set_pipeline(&self.near);
+            pass.dispatch_workgroups(x, y, z);
+            pass.set_pipeline(&self.listing);
+            pass.dispatch_workgroups(x, y, z);
+        }
+        encoder.copy_buffer_to_buffer(&self.list, 0, &self.groups, 0, 12);
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_pipeline(&self.samples);
+            pass.dispatch_workgroups_indirect(&self.groups, 0);
+        }
+        queue.submit([encoder.finish()]);
+    }
+}
+
+impl Grid {
+    /// One that fits the creature. If it `grew` out of the last one, it may go on.
+    fn new(field: &Field, scars: f32, marks: [usize; 2], grew: bool, most: usize) -> Self {
+        let (low, high) = field.bounding_box();
+        let size = (high - low).max(Vec3::splat(1e-3));
+        let room = if grew { 0.06 } else { 0.01 } * size.max_element();
+        let (low, size) = (low - room, size + 2.0 * room);
+        let mut edge = (size.element_product() / CELLS).cbrt();
+        // For something long and thin.
+        edge = edge.max(size.max_element() / most.min(512) as f32);
+        loop {
+            let blocks = (size / (edge * BLOCK as f32)).ceil();
+            let grid = Self {
+                low,
+                edge,
+                blocks: blocks.to_array().map(|n| (n as usize).max(1)),
+                marks,
+                slope: 1.05 * field.flesh_slope(),
+                scars,
+            };
+            if grid.all_words() <= MOST_WORDS {
+                return grid;
+            }
+            edge *= 1.1;
+        }
+    }
+
+    /// The words of a cell.
+    fn words(&self) -> usize {
+        CELL + self.marks[0] + self.marks[1]
+    }
+
+    fn all_words(&self) -> usize {
+        let count: usize = self.blocks.iter().product();
+        HEAD + count * (2 + BLOCK.pow(3)) * self.words()
+    }
+
+    /// Whether the creature is in it, and not lost in there.
+    fn holds(&self, field: &Field) -> bool {
+        let size = Vec3::from(self.blocks.map(|n| (n * BLOCK) as f32)) * self.edge;
+        let (low, high) = field.bounding_box();
+        low.cmpge(self.low).all()
+            && high.cmple(self.low + size).all()
+            && (high - low).element_product() > 0.4 * size.element_product()
+    }
+
+    fn is_right_for(&self, field: &Field, scars: f32) -> bool {
+        let slope = field.flesh_slope();
+        slope <= self.slope && slope > 0.8 * self.slope && scars == self.scars
+    }
+}
+
+fn buffer(device: &wgpu::Device, words: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("map"),
+        size: 4 * words as u64,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    })
+}
+
+fn solid(device: &wgpu::Device, format: wgpu::TextureFormat, sides: [u32; 3]) -> wgpu::TextureView {
+    let [width, height, depth_or_array_layers] = sides;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("solid"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format,
+        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    texture.create_view(&Default::default())
+}

@@ -38,18 +38,23 @@
 mod body;
 mod carving;
 mod document;
+mod graft;
 mod layers;
 mod library;
+pub mod pieces;
+mod reshape;
 mod value;
 
 pub use body::{Body, Handle};
-pub use carving::Carving;
+pub use carving::{Carving, MaskLabel};
 pub use document::{
-    Called, Clay, Document, Fan, FanNames, FanSide, FanSkin, LimbCopy, New, Ray, Renumbered,
-    SaveError, Shape, Shoot, Slide, Twin, lone,
+    Called, Clay, Cleave, Cleft, Document, Draft, Fan, FanNames, FanSide, FanSkin, Graft, Grafted,
+    LimbCopy, New, Ray, Renumbered, SaveError, Shape, Shaped, Shoot, Slide, Twin, alike, lone,
 };
+pub use graft::{Fit, Piece, arc};
 pub use layers::{Creature, Slider, SliderSetting};
 pub use library::{Library, LoadError};
+pub use reshape::Mismatch;
 
 use flesh_syntax::{LineCol, Node};
 use std::fmt;

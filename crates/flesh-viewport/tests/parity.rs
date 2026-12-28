@@ -3,14 +3,32 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Head, HeadMap, Hook, Joint, Mouth, Part,
-    Plate, Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3, Web,
+    Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Eye, Field, Form, Head, HeadMap,
+    Hook, Joint, Mask, Miter, Mouth, Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped, Strap,
+    TaperedCapsule, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
-    ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, head_buffer,
-    web_buffer,
+    Change, ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap,
+    clawed_arm, head_buffer, web_buffer,
 };
 use wgpu::util::DeviceExt;
+
+/// The skin of the deer in `pieces`.
+fn deer_map() -> Arc<HeadMap> {
+    let file = include_str!("../../../pieces/deer.flesh");
+    let list = |name: &str| {
+        let from = file.find(&format!("{name} = [")).unwrap();
+        file[from..].split_once('[').unwrap().1
+    };
+    let numbers = |text: &str| -> Vec<f32> {
+        let numbers = text.split(|c: char| !(c.is_ascii_digit() || c == '.'));
+        numbers.filter_map(|number| number.parse().ok()).collect()
+    };
+    let rows = list("skin").split("ends").next().unwrap();
+    let spokes = numbers(rows.split(']').next().unwrap()).len();
+    let ends = numbers(list("ends").split(']').next().unwrap());
+    HeadMap::new(numbers(rows), spokes, [ends[0], ends[1]]).unwrap()
+}
 
 const PROBE_SHADER: &str = "
 @group(1) @binding(0) var<storage, read> points: array<vec4f>;
@@ -24,11 +42,63 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
 }
 ";
 
+/// The same for paint. The last number of a point is its plate, or below 0 for the skin.
+const PAINT_SHADER: &str = "
+@group(1) @binding(0) var<storage, read> points: array<vec4f>;
+@group(1) @binding(1) var<storage, read_write> distances: array<f32>;
+
+@compute @workgroup_size(64)
+fn probe(@builtin(global_invocation_id) id: vec3u) {
+    if id.x < arrayLength(&points) {
+        let p = points[id.x];
+        // So that the layout has all buffers.
+        let distance = field_distance(p.xyz);
+        let paint = painted(p.xyz, select(NO_PLATE, u32(max(p.w, 0.0)), p.w >= 0.0));
+        distances[id.x] = select(paint, 9.0, distance > 1e9);
+    }
+}
+";
+
+/// The distances without a map of the space around the creature. With one they have to be
+/// the same.
 fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32; 4]]) -> Vec<f32> {
+    let [mapped, plain] =
+        [true, false].map(|is_mapped| probe(gpu, field, scars, points, is_mapped));
+    let has_clay = field.coat().is_some() || field.shells().iter().any(Option::is_some);
+    for ((point, a), b) in points.iter().zip(&mapped).zip(&plain) {
+        // Out where clay does not get to, the map leaves it out.
+        let is_clear = has_clay && *b > 0.002 && a > b;
+        assert!(
+            is_clear || (a - b).abs() < 1e-5,
+            "at {point:?}: {a} with a map, {b} without"
+        );
+    }
+    plain
+}
+
+fn probe(
+    gpu: &Gpu,
+    field: &Field,
+    scars: &ScarRelief,
+    points: &[[f32; 4]],
+    is_mapped: bool,
+) -> Vec<f32> {
+    run(gpu, field, scars, None, points, is_mapped, PROBE_SHADER)
+}
+
+fn run(
+    gpu: &Gpu,
+    field: &Field,
+    scars: &ScarRelief,
+    mask: Option<&Mask>,
+    points: &[[f32; 4]],
+    is_mapped: bool,
+    probe: &str,
+) -> Vec<f32> {
     let device = &gpu.device;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
-        source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{PROBE_SHADER}").into()),
+        source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{probe}").into()),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,
@@ -56,12 +126,14 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
     };
     let result = output(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
     let readback = output(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let scar_height = scars.max_relief();
     let scars = ScarBuffers::new(device, scars);
     let plates = PlateBuffers::new(device, field);
     let webs = web_buffer(device, field);
     let heads = head_buffer(device, field);
     let mut clay = ClayBuffer::new(device);
-    clay.update(device, &gpu.queue, field);
+    let mask = mask.map(|mask| (mask, Vec3::X));
+    clay.update(device, &gpu.queue, field, mask);
     let segments = input(bytemuck::cast_slice(&segments));
     let points_in = input(bytemuck::cast_slice(points));
     let group = |index, buffers: &[(u32, &wgpu::Buffer)]| {
@@ -78,19 +150,29 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
             entries: &entries,
         })
     };
-    let shape = group(
-        0,
-        &[
-            (0, &segments),
-            (2, &scars.chunks),
-            (3, &scars.points),
-            (5, &plates.plates),
-            (6, &plates.corners),
-            (7, &webs),
-            (8, clay.buffer()),
-            (9, &heads),
-        ],
-    );
+    let mut shape = vec![
+        (0, &segments),
+        (2, &scars.chunks),
+        (3, &scars.points),
+        (5, &plates.plates),
+        (6, &plates.corners),
+        (7, &webs),
+        (8, clay.buffer()),
+        (9, &heads),
+    ];
+    let mut map = SpaceMap::new(device);
+    if is_mapped {
+        map.update(
+            device,
+            &gpu.queue,
+            field,
+            scar_height,
+            &shape,
+            &Change::all(),
+        );
+    }
+    shape.push((10, map.buffer()));
+    let shape = group(0, &shape);
     let probe = group(1, &[(0, &points_in), (1, &result)]);
     let mut encoder = device.create_command_encoder(&Default::default());
     {
@@ -108,16 +190,52 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
     bytemuck::cast_slice(&mapped).to_vec()
 }
 
+/// A bent limb of two bones that share one lumpy contour.
+fn contoured() -> Field {
+    let spokes = 9;
+    let numbers = (0..7 * spokes).map(|i| 1.0 + 0.4 * (i as f32 * 1.7).sin());
+    let contour = Contour::new(numbers.collect(), spokes).unwrap();
+    let knee = Vec3::new(0.1, 0.0, 0.0);
+    let ends = [Vec3::new(-0.5, 0.1, 0.0), Vec3::new(0.3, -0.5, 0.2)];
+    let bone = |a, b, radii, span| {
+        let sections = [CrossSection::new(1.3, 0.2, 0.1), CrossSection::ROUND];
+        let contour = contour.clone();
+        let axis = |a: Vec3, b: Vec3| (b - a).normalize();
+        let way = (axis(ends[0], knee) + axis(knee, ends[1])).normalize();
+        let own = axis(a, b);
+        let ways = if a == knee { [way, own] } else { [own, way] };
+        let miter = Miter::new(own, ways, Vec3::Z);
+        TaperedCapsule::curved(a, b, radii, [0.02, -0.02], Vec3::Z, sections)
+            .mitred(miter)
+            .shaped(Some(Shaped { contour, span }))
+    };
+    let part = |name: &str, capsule: TaperedCapsule, continues| Part {
+        name: name.into(),
+        rest: capsule.clone(),
+        posed: capsule,
+        softness: 0.06,
+        detail: None,
+        is_muscle: false,
+        continues,
+        is_secondary: false,
+    };
+    Field::new(vec![
+        part("upper", bone(ends[0], knee, [0.2, 0.15], [0.0, 0.5]), false),
+        part("lower", bone(knee, ends[1], [0.15, 0.1], [0.5, 1.0]), true),
+    ])
+}
+
 /// Two crossing bones with every section control turned up, plus a lone sphere.
 fn tortured() -> Field {
-    let part = |name: &str, capsule, softness| Part {
+    let part = |name: &str, capsule: TaperedCapsule, softness| Part {
         name: name.into(),
-        rest: capsule,
+        rest: capsule.clone(),
         posed: capsule,
         softness,
         detail: None,
         is_muscle: false,
         continues: false,
+        is_secondary: false,
     };
     let bone =
         |along: Vec3, sections| TaperedCapsule::new(-along, along, 0.2, 0.08, Vec3::Z, sections);
@@ -138,7 +256,7 @@ fn tortured() -> Field {
 }
 
 /// The arm with plates and a rod at every depth, and a scar across them.
-fn plated() -> (Field, ScarRelief) {
+fn plated_arm() -> Armature {
     let mut armature = clawed_arm();
     let bare = armature.compile().unwrap();
     let hit = |x: f32, y: f32| bare.raycast(Vec3::new(x, y, 1.0), -Vec3::Z);
@@ -167,7 +285,12 @@ fn plated() -> (Field, ScarRelief) {
     let line = (0..40).filter_map(|i| hit(0.05 + 0.003 * i as f32, 0.03 + 0.0028 * i as f32));
     let rod = Plate::drawn("rod", &bare, &line.collect::<Vec<_>>()).unwrap();
     armature.add_plate(rod);
-    let flesh = armature.compile().unwrap();
+    armature
+}
+
+/// It again, with scars across the plates.
+fn plated() -> (Field, ScarRelief) {
+    let flesh = plated_arm().compile().unwrap();
     let mut scars = vec![Scar::new(0.01)];
     for i in 0..150 {
         let (x, y) = (-0.44 + 0.0025 * i as f32, 0.2 - 0.0021 * i as f32);
@@ -182,6 +305,37 @@ fn plated() -> (Field, ScarRelief) {
     let relief = ScarRelief::new(&strands);
     assert!(relief.chunks().iter().any(|chunk| chunk.on_plate));
     (flesh, relief)
+}
+
+/// A finger with a claw that bends a little, and one with skin over its solid end.
+fn solid() -> Field {
+    let mut armature = Armature::new("palm", Joint::new(Vec3::ZERO, 0.08, 0.05));
+    let mut pose = Pose::default();
+    for (i, x) in [-0.05, 0.05].into_iter().enumerate() {
+        let form = Form {
+            sharp: 0.9,
+            width: [0.6, 1.4][i],
+            hollow: 0.6,
+            hook: Vec3::new(0.1, -0.5, 0.0),
+            cover: [0.2, 0.9][i],
+            ..Form::default()
+        };
+        let mut last = Armature::ROOT;
+        for bone in 0..4 {
+            let at = Vec3::new(x, 0.0, 0.1 + 0.08 * bone as f32);
+            let solid = Bone {
+                solid: if bone > 1 { 0.7 } else { 0.0 },
+                form,
+                ..Bone::default()
+            };
+            let joint = Joint::new(at, 0.025, 0.02);
+            last = armature.grow(last, format!("bone{i}.{bone}"), joint, solid);
+            pose.bend(last, Quat::from_rotation_x(0.3));
+        }
+    }
+    let field = armature.compile_posed(&pose).unwrap();
+    assert_eq!(field.plates().iter().filter(|p| p.is_limb).count(), 2);
+    field
 }
 
 /// Two fingers with skin between them, apart and half shut.
@@ -232,14 +386,24 @@ fn headed() -> Field {
     let roar = Mouth {
         open: 0.8,
         teeth: 11,
+        overbite: 1.0,
+        lean: 0.3,
+        uneven: 0.6,
+        tongue: 0.8,
+        full: 0.0,
+        thick: 0.7,
         ..Mouth::default()
     };
+    let mut roar = roar.bent(0.3, 0.03, 0.06).bent(0.7, -0.02, 0.04);
+    roar.hinge = Vec2::new(0.05, 0.02);
+    roar.longer[0][4] = 2.5;
     for ((name, end), mouth) in ends.into_iter().zip([roar, grin]) {
         armature.grow(neck, name, end, Bone::default());
         armature.add_head(Head {
             name: format!("head on {name}").into(),
             home: name.into(),
-            map: HeadMap::deer(),
+            map: deer_map(),
+            overhang: Head::OVERHANG,
             up: Vec3::Y,
             softness: 0.12,
             mouth: Some(mouth),
@@ -260,6 +424,14 @@ fn headed() -> Field {
         let hit = rest.raycast(from, (to - from).normalize()).unwrap();
         let mut eye = Eye::on(format!("eye{i}"), &rest, hit, 0.012 + 0.008 * i as f32).unwrap();
         eye.open = 0.5 * i as f32;
+        if i == 1 {
+            // Shuts like a purse, and looks aside.
+            (eye.lids, eye.bulge, eye.rim) = (5, 1.0, Eye::ring());
+            eye.look = Vec2::new(0.4, -0.3);
+        } else if i == 2 {
+            // A gill.
+            (eye.lids, eye.has_ball, eye.open, eye.depth) = (1, false, 0.4, 1.5);
+        }
         armature.add_eye(eye);
     }
     let mut pose = Pose::default();
@@ -281,7 +453,8 @@ fn chewing() -> Field {
     armature.add_head(Head {
         name: "head".into(),
         home: "nose".into(),
-        map: HeadMap::deer(),
+        map: deer_map(),
+        overhang: Head::OVERHANG,
         up: Vec3::Y,
         softness: 0.12,
         mouth: Some(Mouth {
@@ -321,6 +494,10 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
         (Brush::Folds, 0.06, 1.0),
         (Brush::Scar, 0.03, -1.0),
         (Brush::Edge, 0.04, 0.8),
+        (Brush::Inflate, 0.05, 0.6),
+        // These are for the finest grid.
+        (Brush::Crease, 0.0025, 1.0),
+        (Brush::Inflate, 0.003, 1.0),
     ];
     let mut clay = Clay::new(arm.clone());
     for (i, (brush, width, strength)) in (0..).zip(strokes) {
@@ -338,7 +515,80 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
         clay.add(&[sculpt]);
     }
     assert!(clay.high() > 0.01 && clay.depth() > 0.005);
+    assert!(!clay.tables().is_empty());
     Arc::new(clay)
+}
+
+/// Paint is looked up in the same place on both sides: on the skin and on plates, next to
+/// clay, at rest and bent.
+#[test]
+fn the_shader_finds_the_same_paint() {
+    let instance = wgpu::Instance::default();
+    let Ok(gpu) = Gpu::open(&instance, None) else {
+        eprintln!("no graphics, so nothing to compare");
+        return;
+    };
+    let armature = plated_arm();
+    let mut flesh = armature.compile().unwrap();
+    let rest = flesh.clone();
+    let mut strokes = Vec::new();
+    let body = Clay::new(rest.clone());
+    for (width, strength) in [(0.08, 0.9), (0.015, 1.0), (0.03, -0.6)] {
+        let mut stroke = Scar::painting("mist".into(), width, strength);
+        for k in 0..40 {
+            let from = Vec3::new(-0.3 + 0.01 * k as f32, 0.12 - 0.006 * k as f32, 1.0);
+            if let Some(p) = rest.raycast(from, -Vec3::Z) {
+                stroke.extend(body.bind(p));
+            }
+        }
+        strokes.push(vec![stroke]);
+    }
+    let bare = rest.plates().iter().filter(|plate| plate.peel > 0.0);
+    for plate in bare {
+        let mut stroke = Scar::painting("mist".into(), 1.5 * plate.radius, 1.0);
+        stroke.extend(Clay::on_plate(plate).bind(plate.on_sheet(Vec3::ZERO)));
+        strokes.push(vec![stroke]);
+    }
+    let mut mask = Mask::new("mist".into(), &rest);
+    mask.follow(&rest, &strokes);
+    flesh.set_clay(Some(sculpted(&rest)));
+
+    let mut pose = Pose::default();
+    pose.bend(armature.find("elbow").unwrap(), Quat::from_rotation_z(0.7));
+    let bent = armature.compile_posed(&pose).unwrap();
+    for field in [&flesh, &bent] {
+        let posed = mask.on(field);
+        let mut points = Vec::new();
+        for i in 0..160 * 160 {
+            let at = Vec3::new((i % 160) as f32, (i / 160) as f32, 0.0) / 160.0 - 0.5;
+            let hit = field.raycast(Vec3::new(1.2 * at.x, 1.2 * at.y, 1.0), -Vec3::Z);
+            let Some(p) = hit else {
+                continue;
+            };
+            let near = field.plate_at(p);
+            let mut plates = field.plates().iter();
+            let plate = near.and_then(|near| plates.position(|plate| plate.name == near.name));
+            points.push(p.extend(plate.map_or(-1.0, |i| i as f32)).into());
+        }
+        let scars = ScarRelief::default();
+        let shown = run(
+            &gpu,
+            field,
+            &scars,
+            Some(&mask),
+            &points,
+            true,
+            PAINT_SHADER,
+        );
+        let mut painted = [0; 2];
+        for ([x, y, z, plate], shown) in points.iter().zip(&shown) {
+            let p = Vec3::new(*x, *y, *z);
+            let paint = posed.at(p, (*plate >= 0.0).then_some(*plate as usize));
+            painted[usize::from(*plate >= 0.0)] += usize::from(paint > 0.5);
+            assert!((paint - shown).abs() < 0.02, "{p} {plate}: {paint} {shown}");
+        }
+        assert!(painted.iter().all(|n| *n > 10), "{painted:?}");
+    }
 }
 
 /// Strokes over the bare plates, each of which has clay of its own.
@@ -359,6 +609,44 @@ fn sculpted_plates(plated: &Field) -> Field {
     let mut flesh = plated.clone();
     flesh.set_shells(&shells);
     flesh
+}
+
+/// A bent limb with bands of muscle that go around it, whole and cut into blocks.
+fn strapped() -> Field {
+    let mut arm = Armature::new("shoulder", Joint::new(Vec3::NEG_X * 0.4, 0.09, 0.03));
+    let elbow = arm.grow(
+        Armature::ROOT,
+        "elbow",
+        Joint::new(Vec3::ZERO, 0.08, 0.03),
+        Bone::default(),
+    );
+    let hand = Joint::new(Vec3::X * 0.4, 0.06, 0.03);
+    arm.grow(elbow, "hand", hand, Bone::default());
+    let flesh = arm.compile().unwrap();
+    let on = |x: f32, turn: f32| {
+        let out = Vec3::new(0.0, turn.sin(), turn.cos());
+        flesh.settle_at_rest(Vec3::X * x + out * 0.07)
+    };
+    for (i, (blocks, layer, ends)) in [
+        (1, 1, [on(-0.3, 0.0), on(0.2, 0.5)]),
+        (4, 1, [on(-0.35, 1.5), on(0.25, 1.4)]),
+        (1, 2, [on(-0.25, 2.5), on(-0.05, 0.3)]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut strap = Strap::between(format!("m{i}"), &flesh, ends).unwrap();
+        strap.bulges[0].radius = 0.035;
+        (strap.flat, strap.blocks, strap.layer) = (0.8, blocks, layer);
+        strap.soft = 0.4 * i as f32;
+        strap.wide = [1.0 + i as f32, 1.0];
+        arm.add_strap(strap);
+    }
+    let mut pose = Pose::default();
+    pose.bend(elbow, Quat::from_rotation_z(0.9));
+    let field = arm.compile_posed(&pose).unwrap();
+    assert_eq!(field.strap("m1").count(), 4);
+    field
 }
 
 #[test]
@@ -430,8 +718,11 @@ fn shader_and_kernel_agree() {
     let headed = headed();
     assert_eq!(headed.heads().len(), 2);
     for (mut field, scars) in [
+        (contoured(), smooth()),
+        (solid(), smooth()),
         (headed, smooth()),
         (chewing(), smooth()),
+        (strapped(), smooth()),
         (open, smooth()),
         (closing, smooth()),
         (carved, smooth()),
@@ -469,7 +760,7 @@ fn shader_and_kernel_agree() {
                 Some((p + Vec3::Z * 0.01 * turn.sin()).extend(0.0).into())
             });
         let on_plates = field.plates().iter().zip(field.shells());
-        let on_plates = on_plates.filter(|(_, clay)| clay.is_some());
+        let on_plates = on_plates.filter(|(plate, clay)| plate.is_limb || clay.is_some());
         let on_plates = on_plates.flat_map(|(plate, _)| {
             (0..1500).map(move |i| {
                 let [x, y, z] = [0.8191725, 0.6710436, 0.5497005]
@@ -512,6 +803,12 @@ fn shader_and_kernel_agree() {
             // Under a jaw, looking for the place on the mold rounds a little differently.
             let is_carried = field.coat().is_some() && !field.heads().is_empty();
             let slack = if is_carried { 2e-4 } else { 1e-4 };
+            // Off the skin, looking for the place under clay rounds a little differently too.
+            let has_coat = field.coat().is_some();
+            let slack = slack + if has_coat { 0.01 * kernel.abs() } else { 0.0 };
+            // Far from a solid limb, rounding can pick another piece of it that is as close.
+            let has_limbs = field.plates().iter().any(|plate| plate.is_limb);
+            let slack = slack + if has_limbs { 0.012 * kernel.abs() } else { 0.0 };
             // Away from a mouth the shader leaves the teeth out, and takes shorter steps.
             let has_teeth = field.heads().iter().any(|head| !head.teeth.is_empty());
             let is_left_out = has_teeth && kernel > 0.002 && shader > kernel;

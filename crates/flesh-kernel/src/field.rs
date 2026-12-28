@@ -1,14 +1,23 @@
-use std::{fmt::Debug, sync::Arc};
+use std::{
+    fmt::Debug,
+    sync::{Arc, OnceLock},
+};
 
 use glam::Vec3;
 
 use crate::{
-    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate,
+    Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate, Shaped,
     TaperedCapsule, WebPanel,
     contact::{Anatomy, Layout},
-    distance::{BLEND_SLOPE, NO_BALL},
-    eye, smooth_min,
+    distance::{BLEND_SLOPE, NO_BALL, melt, seam},
+    eye,
 };
+
+/// How far away flesh can still pull on other flesh, relative to the softest there is.
+/// Several pieces in a row can hand it on.
+const PULL: f32 = 3.0;
+/// Something laid this far above the bare flesh, in meters, was laid on the muscle there.
+const ON_TOP: f32 = 0.01;
 
 /// Sculpted relief that sits on top of the smooth flesh.
 pub trait Detail: Debug + Send + Sync {
@@ -24,71 +33,94 @@ pub trait Detail: Debug + Send + Sync {
     fn max_relief(&self) -> f32;
 }
 
+/// What melts together in one cell of the [`Shortcuts`], without what cannot matter there.
+#[derive(Clone, Debug, Default)]
+struct Near {
+    members: Vec<Member>,
+    /// Which of those are in each group.
+    groups: Vec<Vec<usize>>,
+}
+
+/// How far a point is from each of some members and from the balls they start from, once
+/// that is known. The same bone is in many groups, and measuring it is most of the work.
+type Memo = [[Option<f32>; 2]];
+
+/// How many members a point is measured from at most to remember them.
+const MEMO: usize = 48;
+
 /// Which parts can matter where, in a grid around the whole creature.
 #[derive(Debug)]
 struct Shortcuts {
     low: Vec3,
-    /// Side of a cell.
-    cell: f32,
-    /// How many numbers there are for each cell. Every part has a bit in them.
-    words: usize,
-    near: Vec<u64>,
+    /// Side of a block.
+    block: f32,
+    /// The cells of each block, once something was measured in it.
+    blocks: Vec<OnceLock<Vec<Near>>>,
 }
 
 impl Shortcuts {
     /// Blocks along each side, and cells along each side of a block.
     const BLOCKS: usize = 8;
     const CELLS: usize = 5;
-    const SIDE: usize = Self::BLOCKS * Self::CELLS;
 
     fn new(field: &Field) -> Self {
         let radius = 1.05 * field.radius;
-        let cell = 2.0 * radius / Self::SIDE as f32;
-        let block = cell * Self::CELLS as f32;
-        let low = field.center - Vec3::splat(radius);
-        let words = field.parts.len().div_ceil(64);
-        let mut near = vec![0; Self::SIDE.pow(3) * words];
+        Self {
+            low: field.center - Vec3::splat(radius),
+            block: 2.0 * radius / Self::BLOCKS as f32,
+            blocks: vec![OnceLock::new(); Self::BLOCKS.pow(3)],
+        }
+    }
+
+    /// Finds out what matters in each cell of a block that starts at `corner`.
+    fn look(&self, field: &Field, corner: Vec3) -> Vec<Near> {
         let all: Vec<usize> = (0..field.parts.len()).collect();
-        for i in 0..Self::BLOCKS.pow(3) {
-            let first = spot(i, Self::BLOCKS);
-            let corner = low + Vec3::from(first.map(|v| v as f32)) * block;
-            // What does not matter in all of a block does not matter in its cells.
-            let some = field.reaching(&all, corner, block);
-            for j in 0..Self::CELLS.pow(3) {
-                let own = spot(j, Self::CELLS);
-                let corner = corner + Vec3::from(own.map(|v| v as f32)) * cell;
-                let at = std::array::from_fn(|k| first[k] * Self::CELLS + own[k]);
-                let bits = Self::place(at) * words;
-                for part in field.reaching(&some, corner, cell) {
-                    near[bits + part / 64] |= 1 << (part % 64);
+        // What does not matter in all of a block does not matter in its cells.
+        let some = field.reaching(&all, corner, self.block);
+        let cell = self.block / Self::CELLS as f32;
+        let cells = (0..Self::CELLS.pow(3)).map(|i| {
+            let own = [i, i / Self::CELLS, i / Self::CELLS / Self::CELLS];
+            let own = Vec3::from(own.map(|v| (v % Self::CELLS) as f32));
+            let mut is_near = vec![false; field.parts.len()];
+            for part in field.reaching(&some, corner + own * cell, cell) {
+                is_near[part] = true;
+            }
+            // Many groups only differ in what is far from here.
+            let mut near = Near::default();
+            for group in field.groups() {
+                let group = group.iter().filter(|member| is_near[member.part]);
+                let group = group.map(|member| {
+                    let known = near.members.iter().position(|other| other == member);
+                    known.unwrap_or_else(|| {
+                        near.members.push(*member);
+                        near.members.len() - 1
+                    })
+                });
+                let group: Vec<_> = group.collect();
+                if !group.is_empty() && !near.groups.contains(&group) {
+                    near.groups.push(group);
                 }
             }
-        }
-        Self {
-            low,
-            cell,
-            words,
-            near,
-        }
+            near
+        });
+        cells.collect()
     }
 
-    fn place([x, y, z]: [usize; 3]) -> usize {
-        (z * Self::SIDE + y) * Self::SIDE + x
-    }
-
-    fn near(&self, p: Vec3) -> Option<&[u64]> {
-        let at = ((p - self.low) / self.cell).floor();
-        if at.min_element() < 0.0 || at.max_element() >= Self::SIDE as f32 {
+    fn near(&self, field: &Field, p: Vec3) -> Option<&Near> {
+        let place = |at: Vec3, side: usize| {
+            let [x, y, z] = at.to_array().map(|v| v as usize);
+            (z * side + y) * side + x
+        };
+        let from = (p - self.low) / self.block;
+        let at = from.floor();
+        if !(at.min_element() >= 0.0 && at.max_element() < Self::BLOCKS as f32) {
             return None;
         }
-        let first = Self::place(at.to_array().map(|v| v as usize)) * self.words;
-        Some(&self.near[first..first + self.words])
+        let block = &self.blocks[place(at, Self::BLOCKS)];
+        let cells = block.get_or_init(|| self.look(field, self.low + at * self.block));
+        let own = ((from - at) * Self::CELLS as f32).min(Vec3::splat(Self::CELLS as f32 - 1.0));
+        Some(&cells[place(own, Self::CELLS)])
     }
-}
-
-/// The place of the `i`th cell of a cube with so many along each side.
-fn spot(i: usize, side: usize) -> [usize; 3] {
-    [i % side, i / side % side, i / side / side]
 }
 
 /// One bone's flesh.
@@ -114,6 +146,9 @@ pub struct Part {
     /// pieces melt into the body as one shape. One by one they would melt in twice
     /// where they meet, and show a ring there.
     pub continues: bool,
+    /// Whether its bone stays out of the exported skeleton. See
+    /// [`Bone::is_secondary`](crate::Bone::is_secondary).
+    pub is_secondary: bool,
 }
 
 impl Part {
@@ -129,29 +164,34 @@ impl Part {
 
     /// Distance to this bone alone, with its detail.
     pub fn distance(&self, p: Vec3) -> Distance {
-        self.distance_within(p, [0.0, 1.0])
-    }
-
-    /// Distance to the piece of it between two places along the bone.
-    fn distance_within(&self, p: Vec3, span: [f32; 2]) -> Distance {
-        let mut value = self.posed.distance_within(p, span);
-        if let Some(detail) = &self.detail {
-            value -= detail.relief(self.to_rest(p));
-        }
         Distance {
-            value,
+            value: self.height_within(p, [0.0, 1.0]),
             slope: self.slope(),
         }
     }
 
-    /// Adds this bone to the flesh it grows from, or this muscle to what it lies on.
-    fn melt_into(&self, flesh: Distance, p: Vec3, softness: f32, span: [f32; 2]) -> Blend {
-        let ball = if self.is_muscle {
+    /// Distance to the piece of it between two places along the bone.
+    fn height_within(&self, p: Vec3, span: [f32; 2]) -> f32 {
+        let height = self.posed.distance_within(p, span);
+        match &self.detail {
+            Some(detail) => height - detail.relief(self.to_rest(p)),
+            None => height,
+        }
+    }
+
+    /// Distance to the ball of flesh that it starts from, if it has one.
+    fn start_ball(&self, p: Vec3) -> f32 {
+        if self.is_muscle {
             NO_BALL
         } else {
             self.posed.start_ball(p)
-        };
-        smooth_min(flesh, self.distance_within(p, span), softness, ball)
+        }
+    }
+
+    /// How much softness is left where it meets the bone before it without a crook,
+    /// relative to its own.
+    pub fn seam(&self) -> f32 {
+        seam(self.posed.shape().is_some_and(Shaped::goes_on))
     }
 
     fn slope(&self) -> f32 {
@@ -173,7 +213,7 @@ impl Part {
             .max(ratio(r0, p0))
             .max(ratio(r1, p1))
             .max(1.0);
-        let [rest_caps, posed_caps] = [self.rest, self.posed].map(|c| c.cap_spans());
+        let [rest_caps, posed_caps] = [&self.rest, &self.posed].map(|c| c.cap_spans());
         let fan = ratio(rest_caps[0], posed_caps[0]).max(ratio(rest_caps[1], posed_caps[1]));
         spread * fan.max(1.0) * self.rest.slope_bound() * self.posed.slope_bound()
     }
@@ -183,10 +223,37 @@ impl Part {
     }
 }
 
+/// What the slope of a [`Field`] comes from.
+#[derive(Clone, Debug, Default)]
+struct Steepness {
+    /// Each part, melted into the others.
+    parts: Vec<f32>,
+    /// The steepest of what else melts into the flesh.
+    heads: f32,
+    folds: f32,
+    plates: f32,
+    /// What lies on all of it.
+    cover: f32,
+}
+
+impl Steepness {
+    /// The most where these parts are the only ones near.
+    fn with(&self, flesh: f32) -> f32 {
+        (flesh.max(self.heads) + self.folds).max(self.plates) + self.cover
+    }
+}
+
 /// A whole creature as one distance function.
 #[derive(Clone, Debug)]
 pub struct Field {
     parts: Vec<Part>,
+    /// The sphere around each, with its detail.
+    spheres: Vec<(Vec3, f32)>,
+    /// The same at rest, without its detail.
+    rest_spheres: Vec<(Vec3, f32)>,
+    steepness: Steepness,
+    /// The softest of all parts.
+    softest: f32,
     /// One for each part: 0 for a bone, and the same number for all pieces of a muscle.
     strands: Vec<u32>,
     /// What melts with what, and where the rest touches.
@@ -229,6 +296,10 @@ impl Field {
             });
         }
         let mut field = Self {
+            spheres: Vec::new(),
+            rest_spheres: Vec::new(),
+            steepness: Steepness::default(),
+            softest: 0.0,
             strands,
             layout: Layout::melted(parts.len()),
             folds: vec![None; parts.len()],
@@ -516,12 +587,32 @@ impl Field {
     }
 
     fn measure(&mut self) {
+        let around = self.parts.iter().map(|part| {
+            let (center, radius) = part.posed.bounding_sphere();
+            (center, radius + part.max_relief())
+        });
+        self.spheres = around.collect();
+        let resting = self.parts.iter().map(|part| part.rest.bounding_sphere());
+        self.rest_spheres = resting.collect();
+        let softness = self.parts.iter().map(|part| part.softness);
+        self.softest = softness.fold(0.0, f32::max);
         let spheres = || self.parts.iter().map(|part| part.posed.bounding_sphere());
         let low = spheres().fold(Vec3::INFINITY, |low, (c, r)| low.min(c - r));
         let high = spheres().fold(Vec3::NEG_INFINITY, |high, (c, r)| high.max(c + r));
         let center = (low + high) * 0.5;
-        // Each blend can push the surface out by at most a quarter of its softness.
-        let swell: f32 = self.parts.iter().map(|part| part.softness * 0.25).sum();
+        // Each blend pushes the surface out by at most a quarter of its softness. All the
+        // muscles together add no more than the softest of them: the further out the
+        // surface is already, the less the next one adds.
+        let (mut swell, mut muscles, mut softest) = (0.0, 0.0, 0.0f32);
+        for part in &self.parts {
+            if part.is_muscle {
+                muscles += 0.25 * part.softness;
+                softest = softest.max(part.softness);
+            } else {
+                swell += 0.25 * part.softness;
+            }
+        }
+        swell += softest.min(muscles);
         let reach = self
             .parts
             .iter()
@@ -532,10 +623,13 @@ impl Field {
                 c.start().distance(center).max(c.end().distance(center)) + flesh + part.max_relief()
             })
             .fold(0.0, f32::max);
-        let mut steepest = self.parts.iter().map(Part::slope).fold(1.0, f32::max);
-        if self.parts[1..].iter().any(|part| part.softness > 0.0) {
-            steepest *= BLEND_SLOPE;
-        }
+        let blend = match self.parts[1..].iter().any(|part| part.softness > 0.0) {
+            true => BLEND_SLOPE,
+            false => 1.0,
+        };
+        let slopes = self.parts.iter().map(|part| part.slope().max(1.0) * blend);
+        let slopes: Vec<f32> = slopes.collect();
+        let steepest = slopes.iter().fold(1.0, |a: f32, b| a.max(*b));
 
         let joint_detail = self.joint_detail.as_ref();
         self.center = center;
@@ -567,17 +661,12 @@ impl Field {
             + max_relief(joint_detail)
             + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
         self.flesh_slope = steepest;
-        let steepest = self
-            .heads
-            .iter()
-            .map(PosedHead::slope)
-            .fold(steepest, f32::max);
-        let steepest = if self.eyes.is_empty() {
-            steepest
+        let heads = self.heads.iter().map(PosedHead::slope).fold(1.0, f32::max);
+        let heads = if self.eyes.is_empty() {
+            heads
         } else {
-            steepest.max(eye::SLOPE)
+            heads.max(eye::SLOPE)
         };
-        let body = steepest + self.most_from_folds(Fold::slope);
         let plates =
             shells().map(|(plate, shell)| plate.slope() + shell.map_or(0.0, |clay| clay.slope()));
         // The clay is stretched and squeezed a little on its way.
@@ -586,8 +675,14 @@ impl Field {
             true => coat.clay().slope(),
             false => 1.3 * coat.clay().slope(),
         });
-        self.slope_bound =
-            plates.fold(body, f32::max) + clay + joint_detail.map_or(0.0, |detail| detail.slope());
+        self.steepness = Steepness {
+            parts: slopes,
+            heads,
+            folds: self.most_from_folds(Fold::slope),
+            plates: plates.fold(0.0, f32::max),
+            cover: clay + joint_detail.map_or(0.0, |detail| detail.slope()),
+        };
+        self.slope_bound = self.steepness.with(steepest);
     }
 
     /// The most of `value` that everything that pushes flesh out in one place comes to.
@@ -603,11 +698,19 @@ impl Field {
         self.squeezes().map(around).fold(0.0, f32::max)
     }
 
-    /// The same flesh, which is quicker to measure from now on. It takes a moment to find
-    /// out what is near where, so it is worth it only for something that measures a lot.
+    /// The same flesh, which is quicker to measure from now on. It finds out what is near
+    /// where when that is first needed, so it is worth it only for something that measures a
+    /// lot. Do not change it afterwards.
     pub fn with_shortcuts(mut self) -> Self {
         self.shortcuts = Some(Arc::new(Shortcuts::new(&self)));
         self
+    }
+
+    pub(crate) fn without_shortcuts(self) -> Self {
+        Self {
+            shortcuts: None,
+            ..self
+        }
     }
 
     /// Those of some parts that can matter to the skin anywhere in a cube.
@@ -659,9 +762,20 @@ impl Field {
 
     /// Distance to the body as it is without plates and detail.
     pub(crate) fn body(&self, p: Vec3) -> f32 {
-        let nearest = self.groups().iter().fold(f32::INFINITY, |nearest, group| {
-            nearest.min(self.group_height(group, p, nearest))
-        });
+        let shortcuts = self.shortcuts.as_ref();
+        let near = shortcuts.and_then(|shortcuts| shortcuts.near(self, p));
+        let nearest = if let Some(Near { members, groups }) = near {
+            let mut memo = [[None; 2]; MEMO];
+            groups.iter().fold(f32::INFINITY, |nearest, group| {
+                let group = group.iter().map(|i| (*i, members[*i]));
+                let blend = self.blend(group, &mut memo, p, 0.0, nearest, |_, _| {});
+                nearest.min(blend.value)
+            })
+        } else {
+            self.groups().iter().fold(f32::INFINITY, |nearest, group| {
+                nearest.min(self.group_height(group, p, nearest))
+            })
+        };
         let nearest = self.webs.iter().fold(nearest, |nearest, web| {
             // Further away than this it does not reach past the flesh.
             if web.panel.at_least(p) >= nearest + web.softness {
@@ -736,21 +850,55 @@ impl Field {
 
     /// Distance to the resting body, without plates and detail.
     pub fn body_at_rest(&self, p: Vec3) -> f32 {
+        self.resting(p, |_| true)
+    }
+
+    /// The same with only some of the parts.
+    fn resting(&self, p: Vec3, is_in: impl Fn(&Part) -> bool) -> f32 {
+        self.resting_within(p, is_in, PULL * self.softest)
+    }
+
+    fn resting_within(&self, p: Vec3, is_in: impl Fn(&Part) -> bool, pull: f32) -> f32 {
+        // Nothing much further away than the part with the nearest sphere can matter.
+        let away = |i: usize| {
+            let (center, radius) = self.rest_spheres[i];
+            p.distance(center) - radius
+        };
+        let mut parts: Vec<(usize, f32)> = (0..self.parts.len()).map(|i| (i, away(i))).collect();
+        let known = |(i, _): &&(usize, f32)| is_in(&self.parts[*i]);
+        let first = parts.iter().filter(known);
+        let first = first.min_by(|a, b| a.1.total_cmp(&b.1));
+        let skin = first.map_or(0.0, |(i, _)| self.parts[*i].rest.distance(p).value);
+        // The nearest one itself must not get lost to rounding.
+        let far = skin + pull + 1e-4;
+        parts.retain(|(i, away)| *away <= far && is_in(&self.parts[*i]));
+        let parts = parts
+            .iter()
+            .map(|(i, _)| (&self.parts[*i], self.strands[*i]));
+        // The first piece of a muscle can be out of reach when the next is not.
+        let mut strand = 0;
         let mut total = Distance {
             value: 1e6,
             slope: 1.0,
         };
         let mut under = total;
-        for part in &self.parts {
-            if !part.continues {
+        for (part, piece) in parts {
+            if !part.continues || piece != strand {
                 under = total;
             }
+            strand = piece;
             let ball = if part.is_muscle {
                 NO_BALL
             } else {
                 part.rest.start_ball(p)
             };
-            let melted = smooth_min(under, part.rest.distance(p), part.softness, ball);
+            let melted = melt(
+                under,
+                part.rest.distance(p),
+                part.softness,
+                ball,
+                part.seam(),
+            );
             total.value = total.value.min(melted.distance.value);
         }
         let heads = self.heads.iter();
@@ -765,6 +913,36 @@ impl Field {
     /// The closest point of the resting skin.
     pub fn settle_at_rest(&self, p: Vec3) -> Vec3 {
         descend(p, |p| self.body_at_rest(p))
+    }
+
+    /// Where something lies on the resting skin that was laid at `p`, before a strung muscle
+    /// may have grown over it: straight above that. The closest skin can be around the side
+    /// of the muscle, or on its far end. What `is_buried` stays under muscles that it was
+    /// not laid on, like a rib.
+    pub(crate) fn surface_at_rest(&self, p: Vec3, is_buried: bool) -> Vec3 {
+        let is_strap = |part: &Part| part.is_muscle && part.name.contains("/strap/");
+        let bare = |p: Vec3| self.resting(p, |part| !is_strap(part));
+        let height = bare(p);
+        if !self.parts.iter().any(is_strap) || self.body_at_rest(p) > height - 1e-6 {
+            return self.settle_at_rest(p);
+        }
+        let foot = descend(p, bare);
+        let out = gradient(foot, bare).normalize_or(Vec3::Y);
+        let mut top = 0.0;
+        for _ in 0..64 {
+            let gap = self.body_at_rest(foot + out * top);
+            if gap > -1e-6 {
+                break;
+            }
+            top -= gap;
+        }
+        if is_buried {
+            // One laid on the muscle still goes up and down with it.
+            let laid = height.clamp(0.0, top);
+            let on = (laid / ON_TOP).min(1.0);
+            top = laid + (top - laid) * on * on * (3.0 - 2.0 * on);
+        }
+        foot + out * top
     }
 
     pub(crate) fn normal(&self, p: Vec3) -> Vec3 {
@@ -820,27 +998,43 @@ impl Field {
         // pose, or the shares could jump on the way along a limb.
         let bones = bones.filter(|i| self.layout.is_skin_shared(nearest, *i));
         let bones = bones.map(Member::whole);
-        self.blend(bones, p, width, f32::INFINITY, |part, share| {
-            for (_, weight) in &mut weights {
-                *weight *= 1.0 - share;
-            }
-            weights.push((part, share));
-        });
+        self.blend(
+            bones.enumerate(),
+            &mut [],
+            p,
+            width,
+            f32::INFINITY,
+            |part, share| {
+                for (_, weight) in &mut weights {
+                    *weight *= 1.0 - share;
+                }
+                weights.push((part, share));
+            },
+        );
         weights.retain(|(_, weight)| *weight > 0.0);
         weights
     }
 
     /// Distance to one group, or something above `nearest` if it is further than that.
     fn group_height(&self, group: &[Member], p: Vec3, nearest: f32) -> f32 {
-        self.blend(group.iter().copied(), p, 0.0, nearest, |_, _| {})
-            .value
+        self.blend(
+            group.iter().copied().enumerate(),
+            &mut [],
+            p,
+            0.0,
+            nearest,
+            |_, _| {},
+        )
+        .value
     }
 
     /// Blends the bones around `p`, reporting each one's share as it joins. Those that
-    /// only matter further away than `nearest` may be left out.
+    /// only matter further away than `nearest` may be left out. Members come with their place
+    /// in the `memo`, which may be too short for them.
     fn blend<'a>(
         &'a self,
-        members: impl Iterator<Item = Member>,
+        members: impl Iterator<Item = (usize, Member)>,
+        memo: &mut Memo,
         p: Vec3,
         width: f32,
         nearest: f32,
@@ -855,34 +1049,38 @@ impl Field {
         // nearest of the results is the whole muscle melted in once.
         let mut under = total;
         let mut strand = 0;
-        // Wider blends than those of the flesh reach further than it says.
-        let shortcuts = self.shortcuts.as_ref().filter(|_| width == 0.0);
-        let near = shortcuts.and_then(|shortcuts| shortcuts.near(p));
-        for Member { part, span } in members {
-            if near.is_some_and(|near| near[part / 64] & (1 << (part % 64)) == 0) {
-                continue;
-            }
+        for (place, Member { part, span }) in members {
             let next = self.strands[part];
             if next == 0 || next != strand {
                 (under, strand) = (total, next);
             }
+            let (center, radius) = self.spheres[part];
             let part = &self.parts[part];
             let softness = part.softness.max(width);
             // A bone this far beyond the flesh so far cannot change the blend.
             // Comparing with the running result keeps skipping exact. Comparing
             // with the nearest bone overall would drop bones that still matter
             // to a blend further down the chain.
-            let (center, radius) = part.posed.bounding_sphere();
-            let at_least = p.distance(center) - radius - part.max_relief();
+            let at_least = p.distance(center) - radius;
             if at_least >= (total.value + softness).min(nearest + 2.0 * softness) {
                 continue;
             }
+            let mut memo = memo.get_mut(place);
+            let mut measure = |what: usize, work: &dyn Fn() -> f32| match &mut memo {
+                Some(known) => *known[what].get_or_insert_with(work),
+                None => work(),
+            };
+            let away = Distance {
+                value: measure(0, &|| part.height_within(p, span)),
+                slope: part.slope(),
+            };
             if std::mem::take(&mut is_first) {
-                total = part.distance_within(p, span);
+                total = away;
                 joined(part, 1.0);
                 continue;
             }
-            let blend = part.melt_into(under, p, softness, span);
+            let ball = measure(1, &|| part.start_ball(p));
+            let blend = melt(under, away, softness, ball, part.seam());
             total = Distance {
                 value: blend.distance.value.min(total.value),
                 slope: blend.distance.slope.max(total.slope),
@@ -911,9 +1109,19 @@ impl Field {
             if distance.value < 5e-5 {
                 return Some(p);
             }
-            t += distance.step();
+            t += distance.value / self.slope_within(p, distance.value);
         }
         None
+    }
+
+    /// The most that distances change per unit travelled, no further than `reach` from
+    /// `p`. One steep part does not slow down rays that pass far from it.
+    fn slope_within(&self, p: Vec3, reach: f32) -> f32 {
+        let reach = reach + PULL * self.softest;
+        let parts = self.spheres.iter().zip(&self.steepness.parts);
+        let near = parts.filter(|((center, radius), _)| p.distance(*center) < radius + reach);
+        self.steepness
+            .with(near.map(|(_, slope)| *slope).fold(1.0, f32::max))
     }
 
     /// The point of a ray that comes closest to the surface, or where it meets it.
@@ -1015,6 +1223,41 @@ impl Field {
         Some((name, from + (to - from) * nearest.posed.coords(p).t))
     }
 
+    /// The lowest and the highest corner of a box that contains the whole surface. Often a
+    /// much tighter fit than the [sphere](Self::bounding_sphere).
+    pub fn bounding_box(&self) -> (Vec3, Vec3) {
+        let coat = self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
+        // What many blends in one place add up to.
+        let softest = self.parts.iter().map(|part| part.softness);
+        let swell = softest.fold(0.0, f32::max) + self.fold_height();
+        let parts = self.parts.iter().map(|part| {
+            let (center, radius) = part.posed.bounding_sphere();
+            (center, radius + swell + part.max_relief())
+        });
+        let webs = self.webs.iter().map(|web| {
+            let radius = web.panel.radius + 0.25 * web.softness;
+            (web.panel.center, radius + swell)
+        });
+        let heads = self.heads.iter().map(|head| {
+            let (middle, radius) = head.bounding_sphere();
+            let blend = 0.25 * head.softness * head.posed.length;
+            (middle, radius + blend + swell)
+        });
+        let plates = self.plates.iter().zip(&self.shells).map(|(plate, shell)| {
+            let clay = shell.as_ref().map_or(0.0, |clay| clay.high());
+            (plate.center, plate.reach() + clay)
+        });
+        let eyes = self.eyes.iter().map(|eye| eye.sphere());
+        let more = coat + max_relief(self.joint_detail.as_ref());
+        let spheres = parts.chain(webs).chain(heads).chain(plates).chain(eyes);
+        let (low, high) = spheres.fold(
+            (Vec3::INFINITY, Vec3::NEG_INFINITY),
+            |(low, high), (c, r)| (low.min(c - r - more), high.max(c + r + more)),
+        );
+        let (center, radius) = self.bounding_sphere();
+        (low.max(center - radius), high.min(center + radius))
+    }
+
     /// Center and radius of a sphere that contains the whole surface.
     pub fn bounding_sphere(&self) -> (Vec3, f32) {
         (self.center, self.radius)
@@ -1043,4 +1286,58 @@ fn gradient(p: Vec3, distance: impl Fn(Vec3) -> f32) -> Vec3 {
 
 fn max_relief(detail: Option<&Arc<dyn Detail>>) -> f32 {
     detail.map_or(0.0, |detail| detail.max_relief().max(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Armature, Bone, Joint, Pose, Strap};
+
+    #[test]
+    fn what_is_far_away_does_not_matter() {
+        let joint = |x: f32, y: f32| Joint::new(Vec3::new(x, y, 0.0), 0.05, 0.05);
+        let mut body = Armature::new("hip", joint(0.0, 0.0));
+        let chest = body.grow(Armature::ROOT, "chest", joint(0.0, 0.4), Bone::default());
+        let elbow = body.grow(chest, "elbow", joint(0.3, 0.45), Bone::default());
+        body.grow(elbow, "hand", joint(0.35, 0.2), Bone::default());
+        body.grow(Armature::ROOT, "knee", joint(0.1, -0.4), Bone::default());
+        let flesh = body.compile().unwrap();
+        let on = |x: f32, y: f32| {
+            let from = Vec3::new(x, y, 1.0);
+            flesh.raycast(from, Vec3::NEG_Z).unwrap()
+        };
+        for (i, ends) in [
+            [on(0.0, 0.1), on(0.2, 0.43)],
+            [on(0.01, 0.2), on(0.32, 0.35)],
+            [on(0.0, 0.05), on(0.07, -0.3)],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut strap = Strap::between(format!("m{i}"), &flesh, ends).unwrap();
+            strap.soft = 0.5 * i as f32;
+            body.add_strap(strap);
+        }
+        let flesh = body.compile_posed(&Pose::default()).unwrap();
+        let mut seed = 7u32;
+        let mut roll = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+        // A ball by itself, right on its skin.
+        let ball = Armature::new("ball", Joint::new(Vec3::ZERO, 0.1, 0.03));
+        let ball = ball.compile().unwrap();
+        for i in 0..100 {
+            let on = Vec3::new(roll() - 0.5, roll() - 0.5, 0.3).normalize() * 0.1;
+            assert!(ball.body_at_rest(on).abs() < 1e-6, "{i}");
+        }
+        for _ in 0..4000 {
+            let p = Vec3::new(roll() - 0.3, 1.4 * roll() - 0.7, 0.4 * roll() - 0.2);
+            let all = flesh.resting_within(p, |_| true, 1e6);
+            let near = flesh.body_at_rest(p);
+            assert!((all - near).abs() < 1e-6, "{p}: {all} {near}");
+            let slope = flesh.slope_within(p, 0.1);
+            assert!(slope <= flesh.slope_bound() + 1e-6);
+        }
+    }
 }

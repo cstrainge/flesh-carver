@@ -10,9 +10,12 @@
 //!    Then hang the skin of each [`Web`] between the bones that hold it.
 //! 4. Push the flesh out where joints [`Fold`] shut and where parts touch.
 //! 5. Drape that skin over each [`Plate`], or tear it open around one.
+//!    Bones that are [`solid`](Bone::solid) are laid in the same way.
 //! 6. Subtract the sculpted [`Clay`] from the skin.
 //! 7. Subtract detail that spans joints, such as [`Scar`]s, from the skin or from
 //!    the plates.
+//!
+//! A [`Mask`] is painted on the same places as the clay. It changes nothing about the shape.
 //!
 //! Voids will follow as step 8. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
 //! into a shader, and its tests check that both sides agree.
@@ -22,20 +25,27 @@ mod beat;
 mod capsule;
 mod clay;
 mod contact;
+mod contour;
 mod distance;
 mod eye;
 mod fat;
 mod field;
 mod fold;
+mod force;
+mod glide;
 mod head;
+mod lay;
+mod mask;
 mod mouth;
 mod pattern;
+mod pins;
 mod plate;
 mod reach;
 mod row;
 mod scar;
 mod section;
 mod side;
+mod solid;
 mod strap;
 mod sway;
 mod tie;
@@ -46,17 +56,20 @@ mod wrinkle;
 
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;
-pub use capsule::{Coords, TaperedCapsule};
+pub use capsule::{Bow, Coords, TaperedCapsule};
 pub use clay::{
-    Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, TRIES,
+    Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, Survey,
+    Surveyed, TRIES, quantized,
 };
 pub use contact::{Meeting, Member};
+pub use contour::{Contour, Miter, Shaped};
 pub use distance::{Blend, Distance, smooth_min};
-pub use eye::{Eye, PosedEye, Pupil};
+pub use eye::{Eye, Lid, PosedEye, Pupil, SPOKES as EYE_SPOKES};
 pub use field::{Detail, Field, Part};
 pub use fold::Fold;
-pub use glam::{Quat, Vec3};
+pub use glam::{Quat, Vec2, Vec3};
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
+pub use mask::{Mask, PosedMask};
 pub use mouth::{Mouth, Tooth};
 pub use pattern::Pattern;
 pub use plate::{Plate, PosedPlate, Seat};
@@ -64,6 +77,7 @@ pub use row::{Row, Spacing, Spot};
 pub use scar::{Anchor, Scar, ScarChunk, ScarPoint, ScarRelief, Strand};
 pub use section::CrossSection;
 pub use side::{Side, mirrored, mirrored_turn, twin_name};
+pub use solid::Form;
 pub use strap::{Bulge, Root, Strap};
 pub use sway::Sway;
 pub use tie::{Lesson, Shift, Tie};

@@ -28,7 +28,7 @@ fn grid(field: &Field, steps: usize) -> impl Iterator<Item = Vec3> {
 fn arm(softness: f32, bone: Bone) -> (Armature, JointId, JointId) {
     let joint = |x, radius| Joint::new(Vec3::new(x, 0.0, 0.0), radius, softness);
     let mut arm = Armature::new("shoulder", joint(-0.3, 0.055));
-    let elbow = arm.grow(Armature::ROOT, "elbow", joint(0.0, 0.045), bone);
+    let elbow = arm.grow(Armature::ROOT, "elbow", joint(0.0, 0.045), bone.clone());
     let wrist = arm.grow(elbow, "wrist", joint(0.3, 0.035), bone);
     (arm, elbow, wrist)
 }
@@ -597,7 +597,7 @@ fn closing_the_elbow_bunches_the_muscle_up() {
     let look = |angle: f32| {
         let pose = elbow_at(elbow, angle);
         let field = arm.compile_posed(&pose).unwrap();
-        let bone = field.part("biceps/front/origin").unwrap().posed;
+        let bone = &field.part("biceps/front/origin").unwrap().posed;
         let at = arm.joints(&pose)[1];
         assert_eq!(at.0, biceps);
         let next = field.part("biceps/front/end").unwrap().posed.start();
@@ -650,10 +650,9 @@ fn a_muscles_belly_is_not_a_joint_to_pose() {
         arm.compile_posed(Pose::default().bend(biceps, turn))
             .is_err()
     );
-    assert!(
-        arm.compile_posed(Pose::default().stretch(elbow, 1.2))
-            .is_err()
-    );
+    // Its bone can be stretched, and takes it along.
+    arm.compile_posed(Pose::default().stretch(elbow, 1.2))
+        .unwrap();
 }
 
 #[test]
@@ -731,7 +730,7 @@ fn steps_stay_safe_around_muscles() {
 fn a_muscled_limb_has_no_ring_at_its_belly() {
     let (arm, _) = muscled();
     let field = arm.compile().unwrap();
-    let [upper, lower] = ["biceps", "elbow"].map(|name| field.part(name).unwrap().posed);
+    let [upper, lower] = ["biceps", "elbow"].map(|name| &field.part(name).unwrap().posed);
     let radius = |bone: &TaperedCapsule, t: f32| {
         let p = bone.start().lerp(bone.end(), t);
         -bone.distance(p + bone.frame()[2] * 1e-4).value
@@ -1032,4 +1031,50 @@ fn shortcuts_change_nothing() {
             "{p}"
         );
     }
+}
+
+#[test]
+fn a_muscle_winds_and_stretches_with_the_joint_it_ends_at() {
+    let joint = |x: f32, radius| Joint::new(Vec3::X * x, radius, 0.03);
+    let mut arm = Armature::new("elbow", joint(0.0, 0.05));
+    let belly = arm.grow(
+        Armature::ROOT,
+        "forearm",
+        joint(0.14, 0.06),
+        Bone::default(),
+    );
+    let wrist = arm.grow(belly, "wrist", joint(0.36, 0.03), Bone::default());
+    arm.grow(wrist, "hand", joint(0.5, 0.03), Bone::default());
+    arm.add_muscle(belly, wrist, 1.0);
+    let front = |turn: Quat| {
+        let mut pose = Pose::default();
+        pose.bend(wrist, turn);
+        let field = arm.compile_posed(&pose).unwrap();
+        let half = |name: &str| field.part(name).unwrap().posed.clone();
+        ["forearm/front/origin", "forearm/front/end"].map(half)
+    };
+    let around = |p: Vec3| p.y.atan2(p.z);
+    let [_, rest] = front(Quat::IDENTITY);
+    assert!(around(rest.end()).abs() < 1e-3);
+    let mut last = 0.0;
+    for i in 1..=30 {
+        let twist = 0.1 * i as f32;
+        let [before, after] = front(Quat::from_rotation_x(-twist));
+        // It holds on where it starts, and goes along where it ends.
+        assert!(around(before.start()).abs() < 1e-3);
+        assert!((around(after.end()) - twist).abs() < 1e-3, "{twist}");
+        let belly = around(after.start());
+        assert!(belly > last && belly < 0.6 * twist, "{twist}: {belly}");
+        assert!(before.end().distance(after.start()) < 1e-6);
+        assert!(after.radii()[0] < rest.radii()[0]);
+        last = belly;
+    }
+    // The front of the hand is +Z. Bending away from there pulls the front thin.
+    let bent = |angle: f32| front(Quat::from_rotation_y(angle))[0].radii()[1];
+    let (closed, open) = (bent(-1.0), bent(1.0));
+    let usual = rest.radii()[0];
+    assert!(
+        open < 0.95 * usual && closed > 1.05 * usual,
+        "{open} {usual} {closed}"
+    );
 }

@@ -1,8 +1,10 @@
 use std::{f32::consts::PI, ops::Range, sync::Arc};
 
-use glam::{Mat3, Quat, Vec3};
+use glam::{Mat3, Quat, Vec2, Vec3, Vec4};
 
-use crate::{Field, Part, Shift, TaperedCapsule, capsule::square_front, fat::Fat, field::descend};
+use crate::{
+    Field, Form, Part, Shift, TaperedCapsule, capsule::square_front, fat::Fat, field::descend,
+};
 
 /// The most corners that a drawn plate or rod keeps.
 const PLATE_CORNERS: usize = 9;
@@ -166,7 +168,7 @@ impl Plate {
         let middle = stroke.iter().sum::<Vec3>() / stroke.len() as f32;
         let weights = flesh.weights(flesh.settle(middle), 0.0);
         let (home, _) = weights.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
-        let bone = home.posed;
+        let bone = &home.posed;
         // Right at the start it would be hard to tell from the bone before.
         let along = match bone.coords(middle).t {
             along if bone.length() > 0.0 => along.max(0.01),
@@ -230,7 +232,7 @@ impl Plate {
         let (sum, total) = weights.fold((Vec3::ZERO, 0.0), |(sum, total), (ends, long)| {
             (sum + ends * 0.5 * long, total + long)
         });
-        let middle = flesh.settle_at_rest(rest.outside(sum / total.max(1e-9)));
+        let middle = flesh.surface_at_rest(rest.outside(sum / total.max(1e-9)), self.is_buried());
         let out = rest.turn.inverse() * flesh.normal_at_rest(middle);
         let along = square_front(Vec3::Y, out);
         Bed {
@@ -262,20 +264,21 @@ impl Plate {
         let shown = if self.stretches { 0.0 } else { lifted };
         let tent = if self.stretches { depth.max(0.0) } else { 0.0 };
         // Where flesh swells or thins in this pose, what lies on it comes along.
-        let height = |p: Vec3, place: &dyn Fn(&Part) -> TaperedCapsule| {
+        let height = |p: Vec3, place: fn(&Part) -> &TaperedCapsule| {
             let heights = near.iter().map(|part| place(part).distance(p).value);
             heights.fold(f32::INFINITY, f32::min)
         };
         let swell = |p: Vec3| match near {
             [] => 0.0,
             _ => {
-                height(rest.outside(p), &|part| part.rest)
-                    - height(posed.outside(p), &|part| part.posed)
+                height(rest.outside(p), |part| &part.rest)
+                    - height(posed.outside(p), |part| &part.posed)
             }
         };
         let rise = |swell: f32| swell * lifted + r * (depth - BED);
         let normal = |p: Vec3| rest.turn.inverse() * flesh.normal_at_rest(rest.outside(p));
-        let settle = |p: Vec3| rest.inside(flesh.settle_at_rest(rest.outside(p)));
+        let settle =
+            |p: Vec3| rest.inside(flesh.surface_at_rest(rest.outside(p), self.is_buried()));
 
         let rim = self.rim();
         let count = rim.len() as f32;
@@ -384,6 +387,12 @@ impl Plate {
             height: r * tent,
             torn,
             home,
+            is_limb: false,
+            color: Form::BONE,
+            shine: 0.0,
+            radii: Vec::new(),
+            narrow: 1.0,
+            hollow: 1.0,
         }
     }
 
@@ -464,7 +473,7 @@ fn simplified(stroke: &[Vec3], most: usize, closed: bool) -> Vec<Vec3> {
 }
 
 /// A smooth curve through corners, closed or not. It has a kink at the `sharp` ones.
-fn rounded(corners: &[Vec3], sharp: &[usize], closed: bool) -> Vec<Vec3> {
+pub(crate) fn rounded(corners: &[Vec3], sharp: &[usize], closed: bool) -> Vec<Vec3> {
     let n = corners.len();
     let at = |i: isize| match closed {
         true => corners[i.rem_euclid(n as isize) as usize],
@@ -582,7 +591,7 @@ impl Bed {
         if shift.slide != Vec3::ZERO {
             // It may go around the limb, but not off the end of its bone.
             let ends = near.iter().find(|part| !part.is_muscle).map(|part| {
-                let bone = part.rest;
+                let bone = &part.rest;
                 let [low, high] = [bone.start(), bone.end()].map(|p| rest.inside(p).y);
                 let [a, b] = bone.radii();
                 [low - a, high + b]
@@ -668,9 +677,179 @@ pub struct PosedPlate {
     pub torn: f32,
     /// Where it would be if it did not swing. Only for a loose one.
     pub(crate) home: Bed,
+    /// Whether it is a solid piece of a limb, by the name of its first joint, and not a
+    /// plate that was drawn.
+    pub is_limb: bool,
+    /// See [`Form`]. Drawn plates are all of bone.
+    pub color: Vec3,
+    pub shine: f32,
+    /// How thick a rod is at each point of its path. Empty if it is as thick everywhere.
+    pub radii: Vec<f32>,
+    /// How much narrower a rod is than deep.
+    pub narrow: f32,
+    /// How much shallower a rod is on the back than on the front.
+    pub hollow: f32,
 }
 
 impl PosedPlate {
+    /// A rod that is as thick at every point of its path as `radii` say.
+    pub(crate) fn tapered(
+        name: Arc<str>,
+        origin: Vec3,
+        turn: Quat,
+        path: Vec<Vec3>,
+        radii: Vec<f32>,
+    ) -> Self {
+        let low = path.iter().copied().fold(Vec3::INFINITY, Vec3::min);
+        let high = path.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max);
+        let bounds = (low + high) * 0.5;
+        let thickness = radii.iter().copied().fold(1e-6, f32::max);
+        let away = path.iter().zip(&radii);
+        let away = away.map(|(p, r)| p.distance(bounds) + r);
+        let radius = away.fold(0.0, f32::max) * 1.02;
+        let steps = path.windows(2).zip(radii.windows(2));
+        let taper = steps.map(|(p, r)| (r[1] - r[0]).abs() / p[0].distance(p[1]).max(1e-6));
+        let taper = taper.fold(0.0, f32::max).min(2.0);
+        Self {
+            name,
+            origin,
+            turn,
+            path,
+            holes: Vec::new(),
+            is_rod: true,
+            dome: [0.0; 3],
+            steepness: taper.hypot(1.0) * 1.05,
+            center: origin + turn * bounds,
+            radius,
+            thickness,
+            peel: thickness,
+            softness: thickness,
+            height: 0.0,
+            torn: 0.0,
+            home: Bed {
+                middle: origin,
+                frame: turn,
+            },
+            is_limb: true,
+            color: Form::BONE,
+            shine: 0.0,
+            radii,
+            narrow: 1.0,
+            hollow: 1.0,
+        }
+    }
+
+    pub(crate) fn squashed(mut self, narrow: f32, hollow: f32) -> Self {
+        (self.narrow, self.hollow) = (narrow, hollow);
+        let widest = (1.0 / narrow).max(1.0);
+        self.radius += (widest - 1.0) * self.thickness;
+        // Away from an ellipse the estimate is a little steeper than the distance.
+        let most = narrow.max(1.0 / narrow).max(hollow);
+        self.steepness *= 1.0 + 0.35 * (1.0 - 1.0 / most);
+        self
+    }
+
+    pub(crate) fn skinned(mut self, peel: f32, softness: f32) -> Self {
+        (self.peel, self.softness) = (peel, softness);
+        self
+    }
+
+    pub(crate) fn painted(mut self, color: Vec3, shine: f32) -> Self {
+        (self.color, self.shine) = (color, shine);
+        self
+    }
+
+    /// The light that its color stands for, rather than the numbers that a screen shows.
+    pub fn light(&self) -> Vec3 {
+        self.color.map(|shown| match shown {
+            dark if dark <= 0.04045 => dark / 12.92,
+            light => ((light + 0.055) / 1.055).powf(2.4),
+        })
+    }
+
+    /// How thick a rod is at each point of its path.
+    pub fn radius_at(&self, point: usize) -> f32 {
+        self.radii.get(point).copied().unwrap_or(self.thickness)
+    }
+
+    /// A point on the curve through the points of a solid limb, in its own frame, with how
+    /// thick it is there and which way it goes: `t` of the way along the piece after a
+    /// point of the path.
+    fn curve(&self, piece: usize, t: f32) -> (Vec4, Vec4) {
+        let last = self.path.len() - 1;
+        let at = |i: usize| self.path[i].extend(self.radius_at(i));
+        let slope = |i: usize| {
+            let (before, after) = (i.saturating_sub(1), (i + 1).min(last));
+            (at(after) - at(before)) / (after - before) as f32
+        };
+        let [a, b, from, to] = [at(piece), at(piece + 1), slope(piece), slope(piece + 1)];
+        let s = 1.0 - t;
+        let spot =
+            a * (s * s * (1.0 + 2.0 * t)) + b * (t * t * (3.0 - 2.0 * t)) + from * (t * s * s)
+                - to * (t * t * s);
+        let way =
+            (b - a) * (6.0 * t * s) + from * (s * (1.0 - 3.0 * t)) + to * (t * (3.0 * t - 2.0));
+        (spot, way)
+    }
+
+    /// The point of the surface of a solid limb that is `along` it, from 0 to 1, on the
+    /// side that `out` points to from its middle, which has x to the side and y to the
+    /// front. `beyond` goes on around an end, in radii.
+    pub fn limb_spot(&self, along: f32, out: Vec2, beyond: f32) -> Vec3 {
+        let last = self.path.len() - 1;
+        let at = along.clamp(0.0, 1.0) * last as f32;
+        let piece = (at as usize).min(last - 1);
+        let (spot, way) = self.curve(piece, at - piece as f32);
+        let way = way.truncate().normalize_or(Vec3::Y);
+        let side = way.cross(Vec3::Z).normalize_or(Vec3::X);
+        let front = side.cross(way);
+        let deep = if out.y < 0.0 { self.hollow } else { 1.0 };
+        let off = side * (out.x / self.narrow) + front * (out.y / deep) + way * beyond;
+        self.outside(spot.truncate() + off * spot.w)
+    }
+
+    /// Distance to a solid limb, whose path is a curve through its points. The straight
+    /// `piece` from one point to the next is closest, `t` of the way along.
+    fn off_limb(&self, q: Vec3, mut piece: usize, mut t: f32) -> f32 {
+        let mut least = f32::INFINITY;
+        // Each step goes to where the limb is closest, counting how fast it gets thinner. If
+        // that is not where every step ends up, the light shows a ring at each point.
+        for _ in 0..5 {
+            let from = t.clamp(0.0, 1.0);
+            let (spot, way) = self.curve(piece, from);
+            let away = q - spot.truncate();
+            least = least.min(self.off_rod(away, spot.w));
+            let deep = if away.z < 0.0 { self.hollow } else { 1.0 };
+            let squash = Vec3::new(self.narrow, 1.0, deep);
+            let (round, pace) = (away * squash, way.truncate() * squash);
+            t = from
+                + (round.dot(pace) + round.length() * way.w) / pace.length_squared().max(1e-12);
+            if t > 1.0 && piece + 2 < self.path.len() {
+                piece += 1;
+                t = (t - 1.0).min(1.0);
+            } else if t < 0.0 && piece > 0 {
+                piece -= 1;
+                t = (t + 1.0).max(0.0);
+            } else if (t.clamp(0.0, 1.0) - from).abs() < 1e-3 {
+                break;
+            }
+        }
+        least
+    }
+
+    /// Distance to a rod that is `radius` thick, from a point that is `away` from the
+    /// line through its middle.
+    fn off_rod(&self, away: Vec3, radius: f32) -> f32 {
+        let deep = if away.z < 0.0 { self.hollow } else { 1.0 };
+        let squash = Vec3::new(self.narrow, 1.0, deep);
+        let round = away * squash;
+        let length = round.length();
+        // As far as the way there is steep, which makes up for being squashed.
+        let near = (length - radius) * length.max(1e-9) / (round * squash).length().max(1e-9);
+        // Far away that is too careful. It is no closer than the widest round rod.
+        near.max(away.length() - radius * (1.0 / self.narrow).max(1.0))
+    }
+
     /// Whether the skin around two of them is the same, give or take what rounding does.
     pub(crate) fn is_like(&self, other: &Self) -> bool {
         self.name == other.name
@@ -682,6 +861,11 @@ impl PosedPlate {
             && self.peel == other.peel
             && self.softness == other.softness
             && self.height == other.height
+            && self.color == other.color
+            && self.shine == other.shine
+            && self.radii == other.radii
+            && self.narrow == other.narrow
+            && self.hollow == other.hollow
     }
 
     /// Whether it is cut and curved the same, wherever it is, give or take what a different
@@ -695,6 +879,9 @@ impl PosedPlate {
             && self.path.len() == other.path.len()
             && self.path.iter().zip(&other.path).all(is_near)
             && (self.thickness - other.thickness).abs() < 0.1 * self.thickness
+            && self.radii == other.radii
+            && self.narrow == other.narrow
+            && self.hollow == other.hollow
     }
 
     /// Which way is out of the body in the middle of the plate.
@@ -707,6 +894,8 @@ impl PosedPlate {
         let q = self.inside(p);
         let mut nearest = Vec3::INFINITY;
         let mut within = false;
+        // The distance to a rod, and the piece of it that is closest.
+        let mut least = (f32::INFINITY, 0, 0.0);
         for (i, next) in self.links() {
             let (a, b) = (self.path[i], self.path[next]);
             let (along, mut from) = (b - a, q - a);
@@ -717,17 +906,30 @@ impl PosedPlate {
                 }
             }
             let t = from.dot(along) / along.length_squared().max(1e-12);
-            let from = from - along * t.clamp(0.0, 1.0);
-            if from.length_squared() < nearest.length_squared() {
+            let t = t.clamp(0.0, 1.0);
+            let from = from - along * t;
+            if self.is_rod {
+                let radius = self.radius_at(i);
+                let radius = radius + (self.radius_at(next) - radius) * t;
+                let away = self.off_rod(from, radius);
+                if away < least.0 {
+                    least = (away, i, t);
+                }
+            } else if from.length_squared() < nearest.length_squared() {
                 nearest = from;
             }
         }
-        if !self.is_rod {
-            if within {
-                nearest = Vec3::ZERO;
-            }
-            nearest.z = q.z - domed(self.dome, q - nearest);
+        if self.is_limb {
+            let (_, piece, t) = least;
+            return self.off_limb(q, piece, t);
         }
+        if self.is_rod {
+            return least.0;
+        }
+        if within {
+            nearest = Vec3::ZERO;
+        }
+        nearest.z = q.z - domed(self.dome, q - nearest);
         nearest.length() - self.thickness
     }
 

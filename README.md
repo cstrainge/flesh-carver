@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="160" alt="A ball of red clay with a cleaver sunk in the top">
+
 # FleshCarver
 
 An expressive creature design suite, for a deer as much as a demon. It is parametric
@@ -12,17 +14,27 @@ vertices exist until export.
 cargo run --release -p flesh-viewport
 ```
 
+On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
+
 Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
 `.flesh` file on the window.
 
-![A creature with bone plates and unsaved changes, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
+![A creature with bone plates and unsaved changes, in the app as it was before the settings moved to the right](docs/tools.png)
 
 Pick a tool from the bar, then drag on the creature. The same tools work on every
-creature, and any part of it will do: you do not have to hit a joint.
+creature, and any part of it will do: you do not have to hit a joint. What
+you can set about the tool and about the part that is selected is in the panel on the right,
+and only that. *Hide* folds it away, and *Settings* brings it back.
 
 - **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
-  A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone.
+  A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone. The
+  gizmo then has the whole limb, be it a leg or a finger: drag its middle or its arrows to
+  slide the limb over the body, the round dot to swing it, the ring to turn which way it
+  faces, and the square to size it. *Length* and *Thickness* do only that. So any finger
+  makes a thumb, and a hand has as many of them as you like. A click on a joint has only that joint.
+  Drag the skin of a fin or a palm to pull its edge further out or back in. Its sliders set how
+  far it goes, how scalloped and how thick it is. In a fan that you just made, click it twice.
   `Delete` removes what is picked. No tool makes a muscle, plate or limb from a click: that takes
   a drag. Drag a plate and it slides over
   the body, around the back or onto another limb. For exact moves it has a gizmo: the
@@ -35,63 +47,104 @@ creature, and any part of it will do: you do not have to hit a joint.
   Drop a dot on one across the plate to cut the plate in two between them. *Dome* puffs a plate up or hollows it out, and *Arch* bows a rib.
   A joint has arrows too, along its bone, sideways and out of its front, and the square
   makes it thicker.
-  Drag the first joint of a limb and all of it slides over the body, turning with the
-  skin.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
   With two plates picked, *Join* makes them one.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
   overlapping armor, ribs, spines, teeth. Go back to make the row shorter. Its dials then
   set how close they are and how big the last one is.
+  *Split in two* cuts the limb of the picked joint in two along its length, from that joint
+  on. A hand shares out its fingers, and muscles, plates and clay go with the half that they
+  are on. Its dials then set how far apart the halves are and turn the cut.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder
-  turn to follow. Pull a fingertip and only that finger does. *Play* shows the movement
+  turn to follow. Pull a fingertip and only that finger does. *Drag* sets what a pull does.
+  *Draws* lays a whole limb along the line you draw: press where the bend should start. Zigzag
+  across a leg and it winds around it, and a line that crosses itself coils. *Stretches*
+  makes a neck or spine longer in this pose only. *Cracks* bends one joint past its limits,
+  and *Heal* brings them back. *Pinned* keeps a joint where it is while you pull the rest:
+  pin the feet and pull the hips down, and the creature crouches. *Play* shows the movement
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
   to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
   and whips, like a tail or a tentacle.
-  *Turns* sets what a joint can do. *Like a hinge* bends one way: drag the green dots for how
-  far, and the blue one around the limb for which way. *In a cone* swings within the green
-  rim, and the yellow dot leans it. *Locked* does not turn at all. The purple dot twists the
-  limb about itself. *Twist* sets how far that goes, and *Sideways* how much a hinge gives to
-  the side. *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
+  The orange dot bends the limb forward and back, the teal one bends it to the side, and the
+  purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
+  *Set limits* shows how far the joint goes, and is the same for every joint. *Forward and
+  back*, *Side to side* and *Twist* each have a *Lock* and a slider, and a dot of the same
+  color to drag on the creature. The blue dot turns which way a joint bends. *Hinge* and
+  *Ball* are good places to start from. Click another joint to go on with that one, and press
+  *Done* or Esc to go back to posing. The limits stay on, and their dots are out of the way.
+  *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
   shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
-  move as one piece, and the limbs that start there still swing. Limits hold in Pose and
+  move as one piece, and the limbs that start there still swing. *Glide* lets a whole limb
+  slide over the body it grows from, like a shoulder blade over the ribs. It stays as deep in
+  the skin and leans with it, and the yellow line shows how far it goes. Pull its first joint
+  to slide it, or pull further along and it comes with you. Limits hold in Pose and
   Play, are saved with the creature, and shape the bends in an export.
-  Pull a lower jaw to open it, or an eyelid to shut it. In Play eyes blink, and a creature
+  Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around. In Play eyes blink, and a creature
   that has no pose bites.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
   comes along, unless you turn that off. Click a joint to set its thickness.
   The limb of a selected joint has a small dot halfway along each bone. Click or drag one
   for another joint there.
+- **Solid** turns flesh hard, with Select, Stretch or Grow. Click a joint and pull up
+  *Solid*, and the limb is solid from there to its tip. That brings more dials: how sharp
+  and full it is, how far it hooks and which way, how wide and hollow, how far the skin
+  climbs over it, its color and shine. A claw, horn, spike or blade is a mix of those, and so is
+  anything you come up with. At 0 it is flesh again.
+- **Secondary bone** keeps a limb out of the exported skeleton. Click one of its joints with
+  Select, Stretch or Grow and tick it. The limb still holds muscles, shapes the flesh and
+  moves, and its bones show as blue dashes. What grows from it stays primary.
 - **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
   broader; turn the view and pull its front and it gets deeper. Push to go the other way.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep
-  their place on the skin. On a head, pull out a brow, cheek, jaw or snout, or push it in.
-  Skin that faces you comes out with a pull up. Both sides of the head go along.
+  their place on the skin. Pick *Just here* to pull a brow, cheek or snout out of the end of
+  any limb, or push it in, and set how much comes along with *Reach*. Heads always work that
+  way. Skin that faces you comes out with a pull up, and both sides go along.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
-- **Hand, head** pulls out a whole hand, paw, hoof, fin or wing in one drag. They are all
+- **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
+  `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
+  piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, apart from
+  sculpted clay and scars, and every creature can use it.
+  Pull a claw out of one toe, select it and click *Copy to the rest*, and every toe gets one.
+  Change it and click again, and they all follow.
+  Hands, paws, hoofs, fins and wings are a kind that can be tuned. They are all
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
   the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.
-  Then pull a finger aside to make it a thumb, or pull the skin out toward the tips. The
+  Then pull a finger aside, or pull the skin out toward the tips. The
   sliders change the last one, or the one you click. Wings and fins lie on the skin where you
   grab it. After that its bones are limbs like any
   others.
-  *Head* pulls a head out of a neck, with its nose at the pointer. It is one skin,
-  measured on the skull of a deer, and every head starts from that so far. Pull the snout
-  to aim it.
-  *Eye* opens an eye anywhere on the skin with a click. Drag it to move it, scroll while you
-  drag for a bigger one, and set how wide, how angry and what pupil below. With the mirror
-  on you get two, or one in the middle of a face.
-  *Mouth* cuts a mouth into a head where you click. Drag a jaw to open it. The sliders set
-  how wide the mouth is, its smile, and its teeth and fangs. Pose moves the jaw and
-  the eyelids too, and clay on the jaw comes along.
-- **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on
-  the body. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
+  *Head* pulls a plain head out of a neck, with its nose at the pointer. It is one skin that
+  the Shape tool can pull into anything. Pull the snout to aim it.
+  *Eye* opens an eye anywhere on the skin with a click. Drag its middle to move it, or its
+  edge to shape the opening. Scroll while you drag for a bigger one. The sliders on the right set
+  how wide it is, how angry, and where it looks. With the mirror on you get two, or one in
+  the middle of a face. It takes from no lids to eight, coming from any side: two make an
+  eye, one a gill, and five shut like a purse. Turn *Ball* off for an empty hole.
+  *Mouth* cuts a mouth into a head, or into the end of any limb, where you click. Drag a jaw
+  to open it. Drag where the lips meet to bend them, and drag a tooth to make it longer or
+  shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
+  teeth hang over the lip, the tongue, and all the teeth at once. Pose moves the jaw and the eyelids
+  too, and clay on the jaw comes along.
+- **Muscle** strings a muscle between any two places. With *Single*, drag from one to the
+  other. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
-  into it. The dots at the ends move the ends. Dragging a bare limb swells all of it
-  instead.
+  into it. *Swell* makes the whole flesh of a limb thicker or thinner instead, and strings
+  a muscle if you drag from a joint.
+  *Fan*, *Sheet* and *Row* lay several at once wherever you drag, on any body: a fan from its
+  wide end to where the muscles come together, a sheet along its fibers, and a row across
+  the way you drag. The sliders set how many there are, how wide they lie at the start and
+  the end, into how many blocks they are cut, and which layer they are on. New ones lie on
+  top of what they cross. *Soft* goes from cords with grooves around them to mere form
+  under the skin. *Tendon* makes one a cord that stands out when its joints bend toward it,
+  such as those on the back of a hand, and fades when they bend away. If one came out wrong, drag the dots to move where it holds on, or
+  press *Quarter turn* or *Swap ends* to make it run another way. The *Muscles* slider turns
+  one into several, or several into one. The arrows, ring and square slide, turn and size them all, here
+  and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
+  with Ctrl or Cmd held.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
   use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
@@ -116,8 +169,9 @@ creature, and any part of it will do: you do not have to hit a joint.
 - **Scar** leaves an old scar where you drag. It knows which way the limb runs: a cut
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
-- **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Crease* cuts a sharp fold,
-  *Smooth* irons it out and *Move* pulls a whole lump along. *Folds* wrinkles the skin
+- **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Inflate*
+  swells it straight out, *Crease* cuts a sharp fold, *Smooth* irons out lumps and
+  creases, in the body too, and *Move* pulls a whole lump along. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
   around a plate under the skin, like a kneecap. *Edge* finds the rim next to the
   pointer and sharpens it into a blade; Alt cuts it flat. Hold Shift to smooth with any
@@ -125,6 +179,15 @@ creature, and any part of it will do: you do not have to hit a joint.
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
+  Nothing you sculpt is final: pick *Old strokes* on the right and click any stroke, however
+  old, to drag it elsewhere, give it another brush, size or strength, or delete it. What you
+  sculpted over it later stays and adapts.
+- **Mask** marks places for other programs: where mist leaks out, what glows, what is wet.
+  What a mask means is up to you. Make as many as you like, name them, and paint each one on
+  the creature with a soft brush. Hold Alt to wipe. A mask changes nothing about the shape,
+  and its paint stays where it is when you pose or reshape the body. Export makes a gray
+  texture of every mask, except those where you turn *Export* off. Eyes and teeth take no
+  paint.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
   crossed out before you click.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
@@ -139,6 +202,13 @@ creature, and any part of it will do: you do not have to hit a joint.
 ![A plate pulled into a jagged shape by the dots on its edge, with the gizmo around it](docs/select.png)
 
 ![A round tube of a body, the torso that a new creature starts from, and the same one with a broader chest and a narrow waist, each from the front, the side and at an angle](docs/torso.png)
+
+The ball in the corner shows which way you look. Up always stays up. While the view turns, a
+dashed line shows the axis, and the dot on it is the point that stays put: the spot you
+pressed on, or else what is selected, or else the middle of what you see. The grid under the
+creature shows level, and is gone when you look from below.
+
+![The view turning around a hand, with the axis standing in it and the ball in the corner](docs/turning.png)
 
 *Mirror*, under the tools, does everything on both sides at once: grow one arm and get
 two, draw one rib and get a pair. New creatures start with it on. What comes out of the
@@ -184,42 +254,75 @@ skinny one.
 
 ![Scars across and along an arm, two that cross, and fresh gashes at the wrist and the hand](docs/wounds.png)
 
+Can't find something? Press Ctrl+Shift+P, or Cmd+Shift+P on a Mac, and type what you want to
+do. *Find* at the top opens the same list. It has every tool, brush, setting and command with
+its shortcut, and knows other words for them, such as "horn" or "symmetry". What cannot be
+done yet says what to click first.
+
 Everything has a button. These are quicker:
 
 | Input | Does |
 | --- | --- |
-| Drag beside the creature, right-drag or Alt-drag | Turn it |
+| Drag beside the creature, or Alt-drag | Turn the view. Sideways goes around, up and down tilts, aslant does both |
+| Right-drag on the creature | Turn the view around that spot |
+| Shift, while turning | Stop at every 15 degrees |
+| Drag the ball in the corner | Turn freely. The bars at its rim turn one way only |
+| Click `F`, `B`, `L`, `R`, `T` or `U` on the ball | Look from the front, back, left, right, top or under. Again for the opposite side |
+| `,` | Back to the view before |
+| `G` | Show or hide the ground |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S` | Pick Hand and head, Cut, Fuse or Sculpt |
+| `H`, `X`, `F`, `S`, `K` | Pick Hand and head, Cut, Fuse, Sculpt or Mask |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
+| Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
-| `B`, `R` | Hide the bones, show the whole creature |
+| `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
+| Click beside the creature | Let go of everything that is selected |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
 | Ctrl or Cmd with `N`, `O`, `Q` | New creature, open one, quit |
+| Ctrl+Shift+P or Cmd+Shift+P, or Ctrl or Cmd with `K` | Find any tool or command and run it |
 
 Nothing goes to disk until you save. The top bar says when there is something to save,
 and you are asked before you close a creature that has unsaved changes. The first time you
 save a new one, you pick its name and folder. The `FleshCarver` folder in your documents
 is suggested.
 
-The shape goes in a `.flesh` file. The scars, the sculpting and the pose go in a `.carve` file of the
+There is one exception. While you have unsaved changes, a hidden copy of them stays in a
+folder of the app's own, away from your files. If FleshCarver crashes, it offers to bring
+them back the next time it starts. Saving or quitting throws the copy away.
+
+The shape goes in a `.flesh` file. The scars, the sculpting, the masks and the pose go in a `.carve` file of the
 same name next to it, so keep the two together. Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.
 
 The demo arm is hardcoded in `crates/flesh-viewport/src/demo.rs`. Nothing you do to it
 is saved.
 
-A creature's file can define sliders. They show up on the right. Moving them changes
-what you see and not the file. To try the example, take a copy, so that saving
-does not change the original:
+### Sliders of its own
+
+Every creature can have its own panel of sliders on the right, such as *Bulky* or *Long
+claws*, that reshape it in ways that make sense for that creature.
+
+To make one, press *+ New slider*, reshape the creature with any tool, type a name and press
+*Done*. The way it looks then is the slider all the way up. Its other end does the opposite.
+*Cancel* puts everything back. A title groups several sliders together. The *...* next to a
+slider gives it another shape or name, or deletes it. *Reset* puts them all to 0, and *Surprise me*
+puts them somewhere at random.
+
+Sliders can be mixed, and you can go on reshaping the creature wherever they stand. They are saved in its
+file, and moving one changes a single line there. With Mirror on, a slider works on both
+sides. A slider cannot add or remove parts or joints. What you sculpt, scar or paint while
+you make one stays on the creature, wherever the slider is.
+
+Numbers that a file defines for its formulas show up in the same place. To try the example,
+take a copy, so that saving does not change the original:
 
 ```sh
 cp crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh stalker.flesh
@@ -238,6 +341,19 @@ To render an image without a window:
 cargo run --release -p flesh-viewport -- --shot arm.png --yaw 200
 ```
 
+To time how fast it draws, poses and sculpts on your computer, for a creature of your own or
+for the demo arm:
+
+```sh
+cargo run --release -p flesh-viewport -- creature.flesh --bench
+```
+
+Two of its rows hang hair on the creature, to see what that costs. There is no tool for hair
+yet. `--trial-hair 100000` shows the same hair in an image.
+
+If a creature is too much for the graphics card to draw 60 times a second, the window shows
+it a little softer while something moves, and sharp again as soon as it stops.
+
 On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
 
@@ -254,8 +370,8 @@ cargo run --release -p flesh-viewport -- creature.flesh --export creature.fbx
 
 Plates that came through the skin, eyeballs and teeth are pieces of their own. The thin
 skin of a fin or wing runs in straight rows from bone to bone. A head with a
-mouth has loops along its lips and gets a jaw bone, and an eye gets three: one to look
-around and one for each lid. Turn them around their x axis to bite and blink. For every
+mouth has loops along its lips and gets a jaw bone, an eyeball gets one to look around,
+and so does every lid of an opening. Turn those of a jaw or of two lids around their x axis to bite and blink. For every
 joint that folds there are two shapes, such as `elbow_bend` and `elbow_back`, which bunch up
 its muscles and roll its flesh. Fade one in as far as the joint is bent. Plates over a joint
 turn halfway, and the same shapes keep them stiff. A clip in the file bends one joint after
@@ -272,11 +388,39 @@ color and the normals by itself. For the skin these are:
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it |
 | `skin_id` | a color for each limb |
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
+| `skin_mask_NAME`, `plate_mask_NAME` | your own masks: white where you painted, black elsewhere. They are plain amounts, so turn sRGB off for them in Unreal |
 
 In Unreal, turn on Flip Green Channel for the normals. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
+
+### Bones and flesh apart
+
+**Export**, then **Bones and flesh apart** (`--layers` without the window), writes two files on
+the same skeleton, for flesh that an engine draws in its own way, like mist or slime:
+
+- `creature_bones.fbx` has everything hard: solid limbs, plates, rods, eyeballs and teeth. They
+  come out whole, also where they are deep in the flesh.
+- `creature_flesh.fbx` is a closed shell. It also covers solid limbs that something else grows
+  from, while claws and other solid tips stay bare. Its shape `tight` draws it onto the bones, so
+  fading that in and out makes it cling and swell. A second UV channel, `Depth`, has the depth
+  of the nearest bone in U and how far `tight` moves the skin in V, both in centimeters.
+
+`export = NAME` on a limb, plate or head in the `.flesh` file puts that in a file of its own
+instead, on the same skeleton.
+
+A **secondary** bone is not in the exported skeleton, in layers or not. Its flesh follows the
+nearest bone further in that is. If it glides, like a shoulder blade, there are shapes such as
+`blade_glide_on` that slide the skin along with it. What it did by itself, such as bending or
+swinging loosely, is lost.
+
+To fill the shell in Unreal, import both onto one skeleton with **Import Morph Targets** on,
+and give the flesh a translucent material that marches from the surface into the shell. The
+bones are opaque, so stop at the scene depth. Take the noise from **Pre-Skinned Local
+Position**, moved along the view ray, and it sticks to the body when that moves. Unreal's own
+Heterogeneous Volumes play back frames and do not follow a skeleton. We have not run this in
+Unreal yet.
 
 ## Crates
 
@@ -287,7 +431,8 @@ In Unreal, turn on Flip Green Channel for the normals. How it works is in
   writes scars and poses; `src/carving.rs` describes the `.carve` format.
 - `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
 - `flesh-viewport`: the wgpu window, its tools and its sphere-tracing shader. New tools
-  start in `src/tools.rs`.
+  start in `src/tools.rs`. `src/shaders/map.wgsl` explains the map that keeps rays from
+  looking at every part.
 
 ## License
 

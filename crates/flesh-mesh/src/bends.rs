@@ -1,7 +1,7 @@
-use flesh_kernel::{Armature, Field, JointId, Pose, Quat, Vec3};
+use flesh_kernel::{Armature, Field, JointId, Pose, Quat, Vec2, Vec3};
 use rayon::prelude::*;
 
-use crate::{Joint, Kind, Piece, Shape, Surface};
+use crate::{Joint, Kind, Piece, Shape, Surface, model::Skeleton};
 
 /// How far a joint is bent for its shape, in radians.
 const BENT: f32 = std::f32::consts::FRAC_PI_2;
@@ -17,7 +17,7 @@ const STRAIGHT: f32 = 0.2;
 /// the limb.
 const SEEN: f32 = 0.04;
 /// How far a point may go to find the bent skin, relative to the thickness of the limb.
-const FAR: f32 = 0.7;
+const FAR: f32 = 0.9;
 /// Rounds of filling in what is hidden in the crease from the skin around it.
 const FILL: usize = 40;
 /// Rounds of evening out the shape, or it would show the borders of the crease.
@@ -29,35 +29,75 @@ const EVEN: usize = 3;
 #[derive(Clone, Debug)]
 pub struct Bend {
     pub name: String,
-    /// The joint of the model that bends.
-    pub joint: usize,
-    /// How it is turned where the whole shape counts, from rest.
+    /// The joints of the model that move, which is one if it bends. A limb that is not in the
+    /// skeleton can glide, and then it takes along whatever grows from it. None if that is
+    /// nothing.
+    pub joints: Vec<usize>,
+    /// How they are turned where the whole shape counts, from rest.
     pub turn: Quat,
-    /// For each version of the skin.
+    /// How far each of them goes there. A joint that only bends stays.
+    pub shifts: Vec<Vec3>,
+    /// For each version of the skin. None if the model has no skin.
     pub moves: Vec<Moves>,
     /// The same for plates that do not simply go along with the skeleton, by their place
     /// among the pieces of the model.
     pub plates: Vec<(usize, Vec<Moves>)>,
 }
 
+/// Around a limb that glides, the skin is dragged along this many times as far as it goes.
+const DRAG: f32 = 2.5;
+
+/// Rounds of spreading out the skin that is dragged.
+const SLACK: usize = 30;
+
+/// The ways a limb glides: along the bone beneath it, and around that.
+const GLIDES: [(&str, Vec2); 4] = [
+    ("glide_on", Vec2::X),
+    ("glide_back", Vec2::NEG_X),
+    ("glide_around", Vec2::Y),
+    ("glide_around_back", Vec2::NEG_Y),
+];
+
 /// The points that a shape moves, and how they and their normals change.
 pub type Moves = Vec<(u32, Vec3, Vec3)>;
 
+/// What bends, and how.
+#[derive(Clone, Copy)]
+pub(crate) struct Bending<'a> {
+    pub armature: &'a Armature,
+    /// The same creature with the skin that it has here.
+    pub cover: &'a Armature,
+    pub rest: &'a Field,
+    pub joints: &'a [Joint],
+    pub ids: &'a [(JointId, usize)],
+    pub whole: &'a Skeleton,
+    pub secondary: &'a [JointId],
+    /// Whether to leave out what hardly shows.
+    pub is_whole: bool,
+}
+
 /// The shapes of every joint that folds. `ids` tells the armature's joints from the
-/// model's.
-pub(crate) fn bends(
-    armature: &Armature,
-    rest: &Field,
-    joints: &[Joint],
-    ids: &[(JointId, usize)],
-    pieces: &[Piece],
-) -> Vec<Bend> {
-    let skin = &pieces[0].versions;
-    let near: Vec<_> = skin.iter().map(|shape| shape.mesh.neighbors()).collect();
+/// model's, and `whole` is the skeleton with the secondary joints as well.
+pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
+    let Bending {
+        armature,
+        cover,
+        rest,
+        joints,
+        ids,
+        whole,
+        secondary,
+        is_whole,
+    } = *of;
+    let posed = |pose: &Pose| cover.compile_posed(&armature.settled(pose)).ok();
+    let skin = pieces.iter().filter(|piece| piece.kind == Kind::Skin);
+    let skin = skin.flat_map(|piece| &piece.versions);
+    let near: Vec<_> = skin.map(|shape| shape.mesh.neighbors()).collect();
     // What is locked never needs a shape.
     let folding = ids
         .iter()
-        .filter(|(id, _)| armature.folds(*id) && !armature.is_locked(*id));
+        .filter(|(id, _)| armature.folds(*id) && !armature.is_locked(*id))
+        .filter(|(id, _)| !secondary.contains(id));
     let turns = folding.flat_map(|(id, joint)| {
         let turns = turns(armature, *id, joints, *joint);
         turns.map(|(name, turn)| (*id, *joint, name, turn))
@@ -71,34 +111,78 @@ pub(crate) fn bends(
         if turn.angle_between(Quat::IDENTITY) < STILL {
             return None;
         }
-        let posed = armature.compile_posed(&pose).ok()?;
+        let posed = posed(&pose)?;
         let bent = Bent {
             rest: Surface::skin(rest),
             fields: [rest, &posed],
             pivot: joints[joint].position,
             turn,
+            shift: Vec3::ZERO,
             posed: Surface::skin(&posed),
             thick: armature.joint_at_rest(id).radius,
             moved: (0..joints.len())
                 .map(|i| is_beyond(joints, i, joint))
                 .collect(),
+            glide: None,
         };
-        let moves = skin.iter().zip(&near);
-        let moves: Vec<_> = moves.map(|(shape, near)| bent.moves(shape, near)).collect();
-        let plates = pieces.iter().enumerate();
-        let plates = plates.filter_map(|(i, piece)| Some((i, bent.plate(piece)?)));
-        let plates: Vec<_> = plates.collect();
-        let most = moves[0].iter().map(|(_, way, _)| way.length());
-        let most = most.fold(0.0, f32::max);
-        (most > SEEN * bent.thick || !plates.is_empty()).then(|| Bend {
-            name: format!("{}_{name}", joints[joint].name),
-            joint,
-            turn,
-            moves,
-            plates,
-        })
+        let name = format!("{}_{name}", joints[joint].name);
+        bent.bend(name, vec![joint], vec![Vec3::ZERO], pieces, &near, is_whole)
     });
-    bends.collect()
+    let mut bends: Vec<Bend> = bends.collect();
+    let gliding = secondary.iter().filter(|id| armature.glides(**id));
+    let glides = gliding.flat_map(|id| GLIDES.map(|(name, way)| (*id, name, way)));
+    let glides: Vec<_> = glides.collect();
+    let glides = glides.into_par_iter().filter_map(|(id, name, way)| {
+        let mut pose = Pose::default();
+        pose.glide(id, way * armature.joint_at_rest(id).glide);
+        let posed = posed(&pose)?;
+        let turn = armature.turn_before(&pose, id);
+        let place = |pose: &Pose, id: JointId| {
+            let mut places = armature.joints(pose).into_iter();
+            places.find(|(other, _)| *other == id).map(|(_, p)| p)
+        };
+        // What grows from the limb and is in the skeleton.
+        let is_carried = |mut joint: JointId| loop {
+            match armature.parent_of(joint) {
+                Some(parent) if parent == id => return true,
+                Some(parent) if secondary.contains(&parent) => joint = parent,
+                _ => return false,
+            }
+        };
+        let carried = ids.iter().filter(|(other, _)| !secondary.contains(other));
+        let carried = carried.filter(|(other, _)| !armature.is_belly(*other) && is_carried(*other));
+        let carried: Vec<_> = carried.collect();
+        let shifts = carried.iter().map(|(other, _)| {
+            let there = place(&pose, *other);
+            there.map_or(Vec3::ZERO, |p| p - armature.joint_at_rest(*other).position)
+        });
+        let shifts: Vec<Vec3> = shifts.collect();
+        let carried: Vec<usize> = carried.iter().map(|(_, joint)| *joint).collect();
+        let start = armature.joint_at_rest(id).position;
+        let bent = Bent {
+            rest: Surface::skin(rest),
+            fields: [rest, &posed],
+            pivot: start,
+            turn,
+            shift: place(&pose, id)? - start,
+            posed: Surface::skin(&posed),
+            thick: beneath(armature, id),
+            moved: (0..joints.len())
+                .map(|i| carried.iter().any(|joint| is_beyond(joints, i, *joint)))
+                .collect(),
+            glide: Some((armature, whole, id)),
+        };
+        let name = format!("{}_{name}", armature.name(id));
+        bent.bend(name, carried, shifts, pieces, &near, is_whole)
+    });
+    bends.extend(glides.collect::<Vec<_>>());
+    bends
+}
+
+/// How thick the body is under a limb that glides over it.
+fn beneath(armature: &Armature, id: JointId) -> f32 {
+    let own = armature.joint_at_rest(id).radius;
+    armature.ground_beneath(id).unwrap_or(own)
 }
 
 fn is_beyond(joints: &[Joint], mut joint: usize, from: usize) -> bool {
@@ -154,13 +238,146 @@ struct Bent<'a> {
     fields: [&'a Field; 2],
     pivot: Vec3,
     turn: Quat,
+    /// How far the pivot itself goes.
+    shift: Vec3,
     posed: Surface<'a>,
     thick: f32,
     /// Which joints of the model turn along.
     moved: Vec<bool>,
+    /// The limb that glides, if this is no bend.
+    glide: Option<(&'a Armature, &'a Skeleton, JointId)>,
 }
 
 impl Bent<'_> {
+    /// How much of the way each point really goes with a limb that glides, by all joints
+    /// that there are.
+    fn whole_shares(&self, piece: &Piece, shape: &Shape) -> Option<Vec<f32>> {
+        let (armature, whole, limb) = self.glide?;
+        let (_, start) = whole.places.iter().find(|(id, _)| *id == limb)?;
+        let shares = shape.mesh.points.par_iter().map(|p| {
+            let shares = match piece.kind {
+                Kind::Plate => whole.on_solid(armature, &piece.name, *p),
+                _ => whole.shares(self.fields[0], *p),
+            };
+            let along = shares.iter();
+            let along = along.filter(|(joint, _)| is_beyond(&whole.joints, *joint, *start));
+            along.map(|(_, share)| share).sum()
+        });
+        Some(shares.collect())
+    }
+
+    /// Where a point goes that gets a share of the turn.
+    fn placed(&self, p: Vec3, share: f32) -> Vec3 {
+        p.lerp(
+            self.pivot + self.shift + self.turn * (p - self.pivot),
+            share,
+        )
+    }
+
+    /// What has to be added to a point so that the skeleton takes it there.
+    fn way(&self, p: Vec3, share: f32, there: Vec3) -> Vec3 {
+        self.linear(share).inverse() * (there - self.placed(p, share))
+    }
+
+    /// The skin when a limb glides under it. The skin on the limb goes along, and that
+    /// around it is dragged, less and less with the distance.
+    fn slides(&self, shape: &Shape, near: &[Vec<u32>], whole: Vec<f32>) -> Moves {
+        let points = &shape.mesh.points;
+        let reach = DRAG * self.shift.length().max(1e-6);
+        // How far each point is from the limb along the skin.
+        let mut far: Vec<f32> = whole.iter().map(|share| (1.0 - share) * reach).collect();
+        let mut open: std::collections::VecDeque<usize> =
+            (0..points.len()).filter(|i| whole[*i] > 0.0).collect();
+        while let Some(i) = open.pop_front() {
+            for n in near[i].iter().map(|n| *n as usize) {
+                let there = far[i] + points[i].distance(points[n]);
+                if there < far[n] - 1e-3 * reach {
+                    far[n] = there;
+                    open.push_back(n);
+                }
+            }
+        }
+        let drag = |far: f32| {
+            let t = (1.0 - far / reach).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let drags: Vec<f32> = far.into_iter().map(drag).collect();
+        let settled = |i: usize, there: Vec3| match drags[i] > 0.0 {
+            true => self.posed.settle(there),
+            false => there,
+        };
+        let there = (0..points.len()).into_par_iter();
+        let there = there.map(|i| settled(i, self.placed(points[i], drags[i])));
+        let mut there: Vec<Vec3> = there.collect();
+        // Creases that open or close leave the points in heaps. Each goes to where its
+        // neighbors went, more so the less it is a part of the limb itself.
+        for _ in 0..SLACK {
+            let next = (0..points.len()).into_par_iter().map(|i| {
+                if drags[i] == 0.0 || whole[i] > 0.95 {
+                    return there[i];
+                }
+                let ways = near[i].iter().map(|n| *n as usize);
+                let ways = ways.map(|n| there[n] - points[n]);
+                let even = points[i] + ways.sum::<Vec3>() / near[i].len() as f32;
+                let middle = near[i].iter().map(|n| there[*n as usize]).sum::<Vec3>();
+                let even = even.lerp(middle / near[i].len() as f32, 0.5);
+                settled(i, there[i].lerp(even, 0.6 * (1.0 - whole[i])))
+            });
+            there = next.collect();
+        }
+        let own = self.shares(shape);
+        let moves = (0..points.len()).into_par_iter().filter_map(|i| {
+            let there = there[i];
+            let way = self.way(points[i], own[i], there);
+            let turn = Quat::IDENTITY.slerp(self.turn, own[i]);
+            let normal = self.posed.gradient(there).normalize_or(Vec3::Y);
+            let normal = turn.inverse() * normal - shape.normals[i];
+            (way.length() > 2e-3 * self.thick).then_some((i as u32, way, normal))
+        });
+        moves.collect()
+    }
+
+    /// The shape, if there is anything to see.
+    fn bend(
+        &self,
+        name: String,
+        joints: Vec<usize>,
+        shifts: Vec<Vec3>,
+        pieces: &[Piece],
+        near: &[Vec<Vec<u32>>],
+        is_whole: bool,
+    ) -> Option<Bend> {
+        let skin = pieces.iter().find(|piece| piece.kind == Kind::Skin);
+        let moves = skin
+            .into_iter()
+            .flat_map(|skin| skin.versions.iter().map(move |shape| (skin, shape)));
+        let moves = moves.zip(near);
+        let moves = moves.map(
+            |((skin, shape), near)| match self.whole_shares(skin, shape) {
+                Some(whole) => self.slides(shape, near, whole),
+                None => self.moves(shape, near),
+            },
+        );
+        let moves: Vec<_> = moves.collect();
+        let plates = pieces.iter().enumerate();
+        let plates = plates.filter_map(|(i, piece)| Some((i, self.plate(piece)?)));
+        let plates: Vec<_> = plates.collect();
+        let most = moves
+            .first()
+            .into_iter()
+            .flatten()
+            .map(|(_, way, _)| way.length());
+        let most = most.fold(0.0, f32::max);
+        (!is_whole || most > SEEN * self.thick || !plates.is_empty()).then_some(Bend {
+            name,
+            joints,
+            turn: self.turn,
+            shifts,
+            moves,
+            plates,
+        })
+    }
+
     /// How far the skin over a point sticks out of what the skeleton makes of it, or
     /// `None` if there is no skin near, as inside a crease.
     fn height(&self, p: Vec3, out: Vec3) -> Option<f32> {
@@ -205,6 +422,28 @@ impl Bent<'_> {
             plates.find(|plate| *plate.name == *piece.name)
         });
         let (rest, posed) = (rest?, posed?);
+        if rest.is_limb {
+            // Its joints move it just as they should, if they are all there.
+            let versions = piece.versions.iter().map(|shape| {
+                let whole = self.whole_shares(piece, shape)?;
+                let shares = self.shares(shape).into_iter().zip(whole);
+                let points = shape.mesh.points.iter().zip(shares).enumerate();
+                let moves = points.filter(|(_, (_, (own, whole)))| (own - whole).abs() > 1e-3);
+                let moves = moves.map(|(i, (p, (own, whole)))| {
+                    let normal = shape.normals[i];
+                    let [own_turn, turn] =
+                        [own, whole].map(|share| Quat::IDENTITY.slerp(self.turn, share));
+                    let way = self.way(*p, own, self.placed(*p, whole));
+                    (i as u32, way, own_turn.inverse() * turn * normal - normal)
+                });
+                Some(moves.collect::<Moves>())
+            });
+            let versions = versions.collect::<Option<Vec<Moves>>>()?;
+            return versions
+                .iter()
+                .any(|moves| !moves.is_empty())
+                .then_some(versions);
+        }
         let turn = posed.turn * rest.turn.inverse();
         let mut most: f32 = 0.0;
         let versions = piece.versions.iter().map(|shape| {
@@ -213,7 +452,7 @@ impl Bent<'_> {
             let moves = points.map(|(i, ((p, share), normal))| {
                 let linear = self.linear(share);
                 let there = posed.origin + turn * (*p - rest.origin);
-                let away = there - (self.pivot + linear * (*p - self.pivot));
+                let away = there - (self.pivot + self.shift * share + linear * (*p - self.pivot));
                 most = most.max(away.length());
                 let own = Quat::IDENTITY.slerp(self.turn, share);
                 let normal = own.inverse() * turn * *normal - *normal;
@@ -229,7 +468,7 @@ impl Bent<'_> {
         let points = &shape.mesh.points;
         let shares = self.shares(shape);
         let bent = |i: usize| {
-            let turned = self.pivot + self.turn * (points[i] - self.pivot);
+            let turned = self.pivot + self.shift + self.turn * (points[i] - self.pivot);
             points[i].lerp(turned, shares[i])
         };
         let turn = |i: usize| Quat::IDENTITY.slerp(self.turn, shares[i]);

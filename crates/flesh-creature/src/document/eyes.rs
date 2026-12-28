@@ -1,8 +1,8 @@
 //! Eyes in the creature's file.
 
-use flesh_kernel::{Eye, Pupil};
+use flesh_kernel::{Eye, Pupil, Vec2, Vec3};
 
-use super::{Called, Document, to_nearest, tuple};
+use super::{Called, Document, corners, to_nearest, tuple};
 
 impl Document {
     /// Opens an eye in the skin, and returns its name. The one that it comes with does not
@@ -13,7 +13,21 @@ impl Document {
         self.cancel();
         let name = self.fresh_name("eye", called)?;
         let drag = self.start("");
-        let added = self.eye_lines(eye).and_then(|lines| {
+        let plain = Eye {
+            sunk: if eye.has_ball { Eye::SUNK } else { Eye::HOLE },
+            depth: 1.0,
+            rim: Eye::almond(),
+            lids: 2,
+            lids_from: std::f32::consts::FRAC_PI_2,
+            meet: 0.0,
+            has_ball: true,
+            look: Vec2::ZERO,
+            bulge: 0.0,
+            iris: Eye::IRIS,
+            white: Eye::WHITE,
+            ..eye.clone()
+        };
+        let added = self.eye_lines(eye, &plain).and_then(|lines| {
             self.add_block("eye", &name, &lines)?;
             self.eye(&name)
         });
@@ -33,8 +47,8 @@ impl Document {
     /// Changes an eye to `eye`, which has the same name, as a move in a drag. Returns false
     /// if there is no such eye.
     pub fn set_eye(&mut self, eye: &Eye) -> bool {
-        let is_there = self.eye(&eye.name).is_some();
-        let lines = self.eye_lines(eye).filter(|_| is_there);
+        let old = self.eye(&eye.name);
+        let lines = old.and_then(|old| self.eye_lines(eye, &old));
         self.set_lines("eye", &eye.name, lines)
     }
 
@@ -44,7 +58,8 @@ impl Document {
         self.remove_part(name) && self.eye(name).is_none()
     }
 
-    fn eye_lines(&mut self, eye: &Eye) -> Option<Vec<(&'static str, String)>> {
+    /// What to write for an eye. What few eyes have is only there if it is not as in `old`.
+    fn eye_lines(&mut self, eye: &Eye, old: &Eye) -> Option<Vec<(&'static str, String)>> {
         let field = self.build().armature?.compile().ok()?;
         let drag = self.drag.take().unwrap_or_else(|| self.start(&eye.name));
         let seat = self.seat_on(&field, &drag, &eye.home, eye.along);
@@ -55,13 +70,49 @@ impl Document {
             Pupil::Slit => "slit",
             Pupil::Bar => "bar",
         };
-        Some(vec![
+        let mut lines = vec![
             ("parent", parent),
             ("toward", tuple(eye.toward)),
             ("size", to_nearest(eye.size, 1e4)),
             ("open", to_nearest(eye.open, 1e2)),
             ("tilt", to_nearest(eye.tilt, 1e2)),
             ("pupil", pupil.to_owned()),
-        ])
+        ];
+        let rest = extras(eye).into_iter().zip(extras(old));
+        lines.extend(rest.filter(|(new, old)| new != old).map(|(new, _)| new));
+        Some(lines)
     }
+}
+
+/// The lines that most eyes do without.
+fn extras(eye: &Eye) -> [(&'static str, String); 12] {
+    let hundredths = |x: f32| to_nearest(x, 1e2);
+    [
+        ("ball", eye.has_ball.to_string()),
+        ("rim", corners(&eye.rim)),
+        ("sunk", hundredths(eye.sunk)),
+        ("depth", hundredths(eye.depth)),
+        ("lids", eye.lids.to_string()),
+        ("lids_from", hundredths(eye.lids_from)),
+        ("meet", hundredths(eye.meet)),
+        ("look_front", hundredths(eye.look.x)),
+        ("look_up", hundredths(eye.look.y)),
+        ("bulge", hundredths(eye.bulge)),
+        ("iris", color(eye.iris)),
+        ("white", color(eye.white)),
+    ]
+}
+
+/// A color as on a screen.
+pub(super) fn color(light: Vec3) -> String {
+    let [r, g, b] = light.to_array().map(|x| {
+        let x = x.clamp(0.0, 1.0);
+        let shown = if x <= 0.003_130_8 {
+            12.92 * x
+        } else {
+            1.055 * x.powf(1.0 / 2.4) - 0.055
+        };
+        (shown * 255.0).round() as u8
+    });
+    format!("#{r:02x}{g:02x}{b:02x}")
 }

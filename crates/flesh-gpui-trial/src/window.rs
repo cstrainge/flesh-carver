@@ -9,7 +9,7 @@ use std::{
 };
 
 use flesh_creature::Document;
-use flesh_viewport::{Frame, OrbitCamera, Studio, Tool, clawed_arm};
+use flesh_viewport::{Frame, Ground, OrbitCamera, Studio, Tool, clawed_arm};
 use gpui::{
     App, Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Point, ScrollDelta, ScrollHandle, Window, WindowBounds, WindowOptions, canvas, div,
@@ -18,7 +18,7 @@ use gpui::{
 
 #[cfg(target_os = "macos")]
 use crate::{check, live::Live};
-use crate::{copied::Copied, timing::Timing};
+use crate::{copied::Copied, pen::Pen, timing::Timing};
 
 const USAGE: &str = "\
 Usage: flesh-gpui-trial [CREATURE.flesh] [--measure SECONDS] [--moving PART]
@@ -26,8 +26,8 @@ Usage: flesh-gpui-trial [CREATURE.flesh] [--measure SECONDS] [--moving PART]
 
 Drag to orbit, drag with the right button to pan, scroll or pinch to zoom.
 --measure turns the creature by itself for a while, prints how smooth it was, and quits.
---moving draws at part of the resolution while things move. It is 0.5 unless
-you say otherwise.
+--moving draws at this part of the resolution while things move. Otherwise it is
+as sharp as the graphics card can keep up with.
 --check drags the creature and the slider by itself, saves pictures, and quits.
 --copy shows the creature the way Windows has to, through memory.";
 
@@ -37,7 +37,7 @@ const SPIN: f32 = 0.15;
 pub fn main() -> ExitCode {
     let mut creature = None;
     let mut measure = None;
-    let mut sharpness = 0.5;
+    let mut sharpness = None;
     let mut check_into = None;
     let mut window_size: [f32; 2] = [1280.0, 800.0];
     let mut copies = cfg!(not(target_os = "macos"));
@@ -64,7 +64,7 @@ pub fn main() -> ExitCode {
                 None => return complain("--check needs a folder for its pictures"),
             },
             "--moving" => match args.next().and_then(|text| text.parse::<f32>().ok()) {
-                Some(part) if (0.1..=1.0).contains(&part) => sharpness = part,
+                Some(part) if (0.1..=1.0).contains(&part) => sharpness = Some(part),
                 _ => return complain("--moving needs a part of the resolution, from 0.1 to 1"),
             },
             _ if arg.starts_with('-') || creature.is_some() => return complain(USAGE),
@@ -92,7 +92,8 @@ pub fn main() -> ExitCode {
             window.set_window_title("FleshCarver in GPUI (trial)");
             let live = Picture::new(&studio, copies, window, cx)
                 .expect("the creature needs somewhere to draw");
-            cx.new(|_| Trial::new(studio, live, measure, sharpness))
+            let pen = Pen::listen(window);
+            cx.new(|_| Trial::new(studio, live, pen, measure, sharpness))
         });
         cx.spawn(async move |cx| {
             let window = match opened.await {
@@ -135,6 +136,12 @@ async fn rehearse(window: gpui::WindowHandle<Trial>, folder: &Path, cx: &mut gpu
         })
     };
     wait(cx).await;
+    for pressure in [Some(0.25), Some(0.8), None] {
+        let was_sent = check::pen(pressure).is_some();
+        wait(cx).await;
+        let heard = window.update(cx, |this, _, _| this.pen.as_ref().and_then(Pen::touch));
+        println!("pen {pressure:?}: sent {was_sent}, heard {heard:?}");
+    }
     let Ok(middle) = state(cx) else { return };
     let right = [middle[0] + 90.0, middle[1]];
     for (name, drag) in [
@@ -192,6 +199,14 @@ impl Picture {
         }
     }
 
+    fn share(&self) -> f32 {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Native(live) => live.share(),
+            Self::Copied(copied) => copied.share(),
+        }
+    }
+
     fn element(&self) -> Option<gpui::NativeView> {
         match self {
             #[cfg(target_os = "macos")]
@@ -223,9 +238,11 @@ enum Drag {
 struct Trial {
     studio: Studio,
     live: Picture,
+    pen: Option<Pen>,
+    ground: Ground,
     camera: OrbitCamera,
     show_bones: bool,
-    moving_sharpness: f32,
+    moving_sharpness: Option<f32>,
     drag: Option<Drag>,
     cursor: Point<Pixels>,
     /// Where the creature and the slider were last laid out.
@@ -244,15 +261,18 @@ impl Trial {
     fn new(
         studio: Studio,
         live: Picture,
+        pen: Option<Pen>,
         measure: Option<Duration>,
-        moving_sharpness: f32,
+        moving_sharpness: Option<f32>,
     ) -> Self {
         let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         camera.zoom(-0.25);
         let now = Instant::now();
         Self {
+            ground: Ground::under(studio.flesh()),
             studio,
             live,
+            pen,
             camera,
             show_bones: false,
             moving_sharpness,
@@ -285,11 +305,19 @@ impl Trial {
         self.cursor = to;
         let [dx, dy] = [by.x / self.area.size.height, by.y / self.area.size.height];
         match drag {
-            Drag::Orbit => self.camera.orbit(dx, dy),
+            Drag::Orbit => self.orbit(dx, dy),
             Drag::Pan => self.camera.pan(dx, -dy),
             Drag::Fat => self.slide(to),
         }
         cx.notify();
+    }
+
+    /// Turns the view, by parts of the height of the window.
+    fn orbit(&mut self, dx: f32, dy: f32) {
+        let OrbitCamera {
+            yaw, pitch, target, ..
+        } = self.camera;
+        self.camera = self.camera.turned(yaw - 4.0 * dx, pitch + 4.0 * dy, target);
     }
 
     fn slide(&mut self, to: Point<Pixels>) {
@@ -303,18 +331,19 @@ impl Trial {
         self.area = area;
         let start = Instant::now();
         let frame = self.frame(window);
-        let scale = window.scale_factor() * self.sharpness();
+        let share = self.sharpness();
         let drawn = match &mut self.live {
             #[cfg(target_os = "macos")]
-            Picture::Native(live) => live.draw(frame, scale).map(|drew| (drew, None)),
-            Picture::Copied(copied) => copied.draw(frame, area, window).map(|drawn| {
+            Picture::Native(live) => live
+                .draw(frame, share, window.scale_factor())
+                .map(|drew| (drew, None)),
+            Picture::Copied(copied) => copied.draw(frame, share, area, window).map(|drawn| {
                 if drawn.again {
                     cx.on_next_frame(window, |_, _, cx| cx.notify());
                 }
                 (drawn.arrived.is_some(), drawn.arrived)
             }),
         };
-        let _ = scale;
         match drawn {
             Ok((true, late)) => self.timing.add(start, late),
             Ok((false, _)) => {}
@@ -329,7 +358,7 @@ impl Trial {
         if let Some(last) = &mut self.spinning {
             let seconds = last.elapsed().as_secs_f32();
             *last = Instant::now();
-            self.camera.orbit(SPIN * seconds, 0.0);
+            self.orbit(SPIN * seconds, 0.0);
             window.request_animation_frame();
         }
         if self
@@ -351,7 +380,7 @@ impl Trial {
     fn sharpness(&self) -> f32 {
         let is_moving = self.drag.is_some() || self.spinning.is_some();
         if is_moving {
-            self.moving_sharpness
+            self.moving_sharpness.unwrap_or(self.live.share())
         } else {
             1.0
         }
@@ -365,8 +394,11 @@ impl Trial {
             size: [pixels(self.area.size.width), pixels(self.area.size.height)],
             samples: 1,
             show_bones: self.show_bones,
+            bone_strength: 1.0,
+            lit_bone: None,
             hot_handle: None,
             tool: Tool::Scar,
+            ground: Some(self.ground),
         }
     }
 
@@ -520,6 +552,15 @@ impl Trial {
                     .text_color(rgba(0xf3e9dc99))
                     .child(format!("{:.0} fps", self.timing.rate())),
             )
+            .child(div().w(px(92.0)).text_color(rgba(0xf3e9dc99)).child(
+                match self.pen.as_ref().and_then(Pen::touch) {
+                    Some(touch) if touch.is_eraser => {
+                        format!("Eraser {:.0}%", 100.0 * touch.pressure)
+                    }
+                    Some(touch) => format!("Pen {:.0}%", 100.0 * touch.pressure),
+                    None => "No pen".to_owned(),
+                },
+            ))
     }
 }
 

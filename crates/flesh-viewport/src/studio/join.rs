@@ -118,6 +118,9 @@ fn relaid(scar: &Scar, [old, new]: [&Field; 2], changed: &[Arc<str>]) -> Vec<Sca
     if !anchors.any(|anchor| changed.contains(&anchor.bone)) {
         return vec![scar.clone()];
     }
+    if scar.brush().is_some() {
+        return scar.moved_over(old, new);
+    }
     let mut pieces = vec![Scar::new(scar.width())];
     for point in scar.strand(old).points() {
         // What was in the plate where the cut is now, falls onto the skin.

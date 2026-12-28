@@ -19,14 +19,25 @@ wgpu = "30"
 [target.'cfg(target_os = "windows")'.dependencies]
 gpui = { version = "0.3", default-features = false, features = ["font-kit", "windows-manifest"] }
 gpui_platform_windows = "0.3"
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Controls",
+    "Win32_UI_Input_Pointer",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui = { version = "0.3", default-features = false, features = ["font-kit"] }
 # Compiles GPUI's shaders when the window opens. Otherwise the build needs Apple's Metal
 # toolchain, which is a separate download.
 gpui_platform_macos = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
+block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
+    "block2",
     "NSApplication",
     "NSBitmapImageRep",
     "NSEvent",

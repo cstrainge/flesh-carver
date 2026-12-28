@@ -1,0 +1,478 @@
+//! Masks that the artist paints on the creature, for other programs.
+
+use std::sync::Arc;
+
+use flesh_creature::MaskLabel;
+use flesh_kernel::{Mask, Scar, Vec3};
+
+use super::{Change, Studio};
+use crate::OrbitCamera;
+
+/// The masks of a creature, and the one in hand.
+pub(super) struct Masks {
+    pub labels: Vec<MaskLabel>,
+    picked: usize,
+    brush: MaskBrush,
+    /// Whether the one in hand shows.
+    is_open: bool,
+    /// Its paint. It is only worked out while it shows.
+    pub shown: Option<Mask>,
+}
+
+/// The brush for masks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaskBrush {
+    /// Relative to the size of the whole creature.
+    pub width: f32,
+    /// How much paint one stroke leaves at most, up to 1.
+    pub strength: f32,
+}
+
+impl Default for Masks {
+    fn default() -> Self {
+        Self {
+            labels: Vec::new(),
+            picked: 0,
+            brush: MaskBrush {
+                width: 0.07,
+                strength: 1.0,
+            },
+            is_open: false,
+            shown: None,
+        }
+    }
+}
+
+impl Studio {
+    /// All masks, in the order in which they were made.
+    pub fn masks(&self) -> &[MaskLabel] {
+        &self.masks.labels
+    }
+
+    /// The number of the mask in hand, if there are any.
+    pub fn picked_mask(&self) -> Option<usize> {
+        let last = self.masks.labels.len().checked_sub(1)?;
+        Some(self.masks.picked.min(last))
+    }
+
+    pub fn pick_mask(&mut self, mask: usize) {
+        self.masks.picked = mask;
+        self.follow_mask();
+    }
+
+    /// Shows the mask in hand on the creature, or none.
+    pub fn show_masks(&mut self, shows: bool) {
+        self.masks.is_open = shows;
+        self.follow_mask();
+    }
+
+    /// The mask that shows on the creature.
+    pub fn shown_mask(&self) -> Option<&Mask> {
+        self.masks.shown.as_ref()
+    }
+
+    pub fn mask_brush(&self) -> MaskBrush {
+        self.masks.brush
+    }
+
+    pub fn set_mask_brush(&mut self, brush: MaskBrush) {
+        let [narrow, wide] = super::Brushes::WIDTHS;
+        self.masks.brush = MaskBrush {
+            width: brush.width.clamp(narrow, wide),
+            strength: brush.strength.clamp(0.05, 1.0),
+        };
+    }
+
+    /// How wide the brush for masks is.
+    pub fn mask_width(&self) -> f32 {
+        self.masks.brush.width * self.size
+    }
+
+    /// Starts to paint the mask in hand, or to wipe it off. The first stroke makes a mask if
+    /// there is none. Go on as with [sculpting](Self::sculpt_drag). Returns false if the ray
+    /// misses, or if it hits an eye or a tooth.
+    pub fn mask_press(&mut self, camera: &OrbitCamera, ray: Vec3, wipes: bool) -> bool {
+        let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
+            return false;
+        };
+        if self.flesh.is_hard_at(hit) && self.flesh.plate_at(hit).is_none() {
+            return false;
+        }
+        self.masks.is_open = true;
+        if self.masks.labels.is_empty() {
+            self.add_mask();
+        }
+        self.follow_mask();
+        let Some(picked) = self.picked_mask() else {
+            return false;
+        };
+        let name = self.masks.labels[picked].name.clone();
+        let strength = self.masks.brush.strength;
+        let strength = if wipes { -strength } else { strength };
+        let blank = Scar::painting(name, self.mask_width(), strength);
+        self.sculpt_with(blank, camera, ray)
+    }
+
+    /// Makes another mask and takes it in hand.
+    pub fn add_mask(&mut self) {
+        let mut labels = self.masks.labels.clone();
+        labels.push(MaskLabel {
+            name: self.free_name("mask", None),
+            exports: true,
+        });
+        self.masks.picked = labels.len() - 1;
+        self.change_masks(labels, |scar| Some(scar.clone()));
+    }
+
+    /// Calls a mask something else, as close to `text` as the name of a file can be. Returns
+    /// false if that leaves no name.
+    pub fn rename_mask(&mut self, mask: usize, text: &str) -> bool {
+        let Some(name) = MaskLabel::name_from(text) else {
+            return false;
+        };
+        let Some(old) = self.masks.labels.get(mask).map(|label| label.name.clone()) else {
+            return false;
+        };
+        if *old == *name {
+            return true;
+        }
+        let name = self.free_name(&name, Some(mask));
+        let mut labels = self.masks.labels.clone();
+        labels[mask].name = name.clone();
+        self.change_masks(labels, |scar| match scar.mask() {
+            Some(mask) if *mask == old => Some(scar.on_mask(name.clone())),
+            _ => Some(scar.clone()),
+        });
+        true
+    }
+
+    /// Whether a mask comes out as a texture.
+    pub fn export_mask(&mut self, mask: usize, exports: bool) {
+        let mut labels = self.masks.labels.clone();
+        if let Some(label) = labels.get_mut(mask) {
+            label.exports = exports;
+            self.change_masks(labels, |scar| Some(scar.clone()));
+        }
+    }
+
+    /// Takes all paint off a mask.
+    pub fn clear_mask(&mut self, mask: usize) {
+        if let Some(MaskLabel { name, .. }) = self.masks.labels.get(mask).cloned() {
+            let labels = self.masks.labels.clone();
+            self.change_masks(labels, |scar| {
+                (scar.mask() != Some(&name)).then(|| scar.clone())
+            });
+        }
+    }
+
+    pub fn remove_mask(&mut self, mask: usize) {
+        if mask >= self.masks.labels.len() {
+            return;
+        }
+        let mut labels = self.masks.labels.clone();
+        let gone = labels.remove(mask);
+        if self.masks.picked > mask {
+            self.masks.picked -= 1;
+        }
+        self.change_masks(labels, |scar| {
+            (scar.mask() != Some(&gone.name)).then(|| scar.clone())
+        });
+    }
+
+    /// Makes one step to undo of new masks and of what `keep` leaves of every scar.
+    fn change_masks(&mut self, labels: Vec<MaskLabel>, keep: impl Fn(&Scar) -> Option<Scar>) {
+        // The place of a stroke stays, because undo goes by the number of strokes.
+        let strokes = self.strokes.iter();
+        let strokes = strokes
+            .map(|stroke| stroke.iter().filter_map(&keep).collect())
+            .collect();
+        let labels = self.swap_labels(labels);
+        let change = Change::Masks(labels, std::mem::replace(&mut self.strokes, strokes));
+        self.changes.push((self.strokes.len(), change));
+        self.undone.clear();
+        self.repose();
+    }
+
+    /// Returns the masks that there were.
+    pub(super) fn swap_labels(&mut self, labels: Vec<MaskLabel>) -> Vec<MaskLabel> {
+        // What is new or different is what the artist wants to see.
+        let old = std::mem::replace(&mut self.masks.labels, labels);
+        let labels = self.masks.labels.iter();
+        if let Some(new) = labels.clone().position(|label| !old.contains(label)) {
+            self.masks.picked = new;
+        }
+        old
+    }
+
+    /// Takes the mask in hand that a stroke is on, if it is on one.
+    pub(super) fn pick_mask_of(&mut self, stroke: &[Scar]) {
+        let mask = stroke.first().and_then(Scar::mask);
+        let mut labels = self.masks.labels.iter();
+        if let Some(mask) = labels.position(|label| Some(&label.name) == mask) {
+            self.masks.picked = mask;
+        }
+    }
+
+    /// A name that no other mask has, also for those who do not tell capitals apart.
+    fn free_name(&self, wanted: &str, own: Option<usize>) -> Arc<str> {
+        let is_free = |name: &str| {
+            let mut others = self.masks.labels.iter().enumerate();
+            others.all(|(i, label)| {
+                Some(i) == own || label.name.to_lowercase() != name.to_lowercase()
+            })
+        };
+        let numbered = (2..).map(|i| format!("{wanted}_{i}"));
+        let mut names = std::iter::once(wanted.to_owned()).chain(numbered);
+        names.find(|name| is_free(name)).unwrap_or_default().into()
+    }
+
+    /// Brings the paint of the mask in hand up to date with the strokes.
+    pub(super) fn follow_mask(&mut self) {
+        if self.sculpting.is_some() {
+            return;
+        }
+        let picked = self.picked_mask().filter(|_| self.masks.is_open);
+        let Some(name) = picked.map(|picked| self.masks.labels[picked].name.clone()) else {
+            self.masks.shown = None;
+            return;
+        };
+        let rest = self.armature.compile().expect("the armature is valid");
+        let shown = self.masks.shown.take();
+        let mut mask = shown
+            .filter(|mask| *mask.name() == name)
+            .unwrap_or_else(|| Mask::new(name, &rest));
+        mask.follow(&rest, &self.strokes);
+        self.masks.shown = Some(mask);
+    }
+
+    /// Gets the mask that shows ready for a stroke on the skin or on these plates.
+    pub(super) fn prepare_mask(&mut self, plates: [&Option<Arc<str>>; 2]) {
+        let rest = self.armature.compile().expect("the armature is valid");
+        let plates = plates.into_iter().flatten();
+        let plates: Vec<_> = plates.filter_map(|name| rest.plate(name)).collect();
+        if let Some(mask) = &mut self.masks.shown {
+            mask.prepare(&rest, &self.strokes, &plates);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use flesh_creature::Document;
+    use flesh_kernel::{Follow, mirrored};
+
+    use super::*;
+
+    /// A ball of clay with an arm on either side, seen from the front.
+    fn beast(name: &str) -> (Studio, OrbitCamera, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("flesh-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("beast.flesh");
+        let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
+        studio.set_mirror(true);
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        camera.zoom(-1.0);
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+        let [x, y] = camera.locate(Vec3::X * 0.1);
+        assert!(studio.grab_flesh(&camera, camera.ray(x, y)));
+        for i in 1..=10 {
+            let ray = camera.ray(x + 0.02 * i as f32, y);
+            studio.pull(camera.eye(), ray, Follow::Limb);
+        }
+        studio.drop_joint();
+        (studio, camera, path)
+    }
+
+    fn stroke(studio: &mut Studio, camera: &OrbitCamera, from: Vec3, to: Vec3, wipes: bool) {
+        let [a, b] = [from, to].map(|p| camera.locate(p));
+        let ray = |t: f32| camera.ray(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+        assert!(studio.mask_press(camera, ray(0.0), wipes));
+        for i in 1..=40 {
+            studio.sculpt_drag(camera.eye(), ray(i as f32 / 40.0));
+        }
+        studio.sculpt_release();
+    }
+
+    /// How much paint shows at a place, looking from the front.
+    fn paint(studio: &Studio, x: f32, y: f32) -> f32 {
+        let flesh = studio.flesh();
+        let hit = flesh.raycast(Vec3::new(x, y, 5.0), -Vec3::Z).unwrap();
+        let plate = flesh.plate_at(hit).map(|there| {
+            let mut plates = flesh.plates().iter();
+            plates.position(|plate| plate.name == there.name).unwrap()
+        });
+        studio.shown_mask().unwrap().on(flesh).at(hit, plate)
+    }
+
+    #[test]
+    fn paint_shows_on_both_sides_and_changes_no_shape() {
+        let (mut studio, camera, path) = beast("mask-paint");
+        let bare = studio.flesh().clone();
+        let [from, to] = [0.03, 0.09].map(|x| Vec3::X * x);
+        stroke(&mut studio, &camera, from, to, false);
+        assert_eq!(&*studio.masks()[0].name, "mask");
+        for x in [0.06, -0.06] {
+            assert!(paint(&studio, x, 0.0) > 0.95, "{}", paint(&studio, x, 0.0));
+        }
+        let back = bare.raycast(Vec3::new(0.06, 0.0, -5.0), Vec3::Z).unwrap();
+        let mask = studio.shown_mask().unwrap().on(studio.flesh());
+        assert_eq!(mask.at(back, None), 0.0);
+        // The nearest place counts for points in the air.
+        let hit = bare.raycast(Vec3::new(0.06, 0.0, 5.0), -Vec3::Z).unwrap();
+        assert!(mask.at(hit + Vec3::Z * 0.05, None) > 0.9);
+        assert!(studio.flesh().coat().is_none());
+        assert!(studio.scars().chunks().is_empty());
+
+        // Half as strong, twice over the same place in one go, is still half.
+        let brush = studio.mask_brush();
+        studio.set_mask_brush(MaskBrush {
+            strength: 0.5,
+            ..brush
+        });
+        stroke(&mut studio, &camera, from, to, true);
+        let half = paint(&studio, 0.06, 0.0);
+        assert!((half - 0.5).abs() < 0.03, "{half}");
+        studio.undo();
+        assert!(paint(&studio, 0.06, 0.0) > 0.95);
+        studio.redo();
+        assert_eq!(paint(&studio, 0.06, 0.0), half);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn wiping_with_a_broad_brush_takes_fine_paint_off_whole() {
+        let (mut studio, camera, path) = beast("mask-wipe");
+        for width in [0.01, 0.1] {
+            let brush = studio.mask_brush();
+            studio.set_mask_brush(MaskBrush { width, ..brush });
+            stroke(&mut studio, &camera, Vec3::X * 0.03, Vec3::X * 0.09, false);
+        }
+        let brush = studio.mask_brush();
+        let brush = MaskBrush {
+            width: 0.2,
+            ..brush
+        };
+        studio.set_mask_brush(brush);
+        stroke(&mut studio, &camera, Vec3::X * 0.03, Vec3::X * 0.09, true);
+        // The end of the stroke is soft.
+        for i in 0..45 {
+            let left = paint(&studio, 0.03 + 0.001 * i as f32, 0.0);
+            assert!(left < 0.01, "{i}: {left}");
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn masks_are_saved_and_stay_apart() {
+        let (mut studio, camera, path) = beast("mask-save");
+        studio.show_masks(true);
+        studio.add_mask();
+        assert!(studio.rename_mask(0, " Mist leak! "));
+        assert!(!studio.rename_mask(0, "?!"));
+        stroke(&mut studio, &camera, Vec3::X * 0.03, Vec3::X * 0.09, false);
+        studio.add_mask();
+        // Capitals make no other file.
+        assert!(studio.rename_mask(1, "mist_LEAK"));
+        studio.export_mask(1, false);
+        let names = |studio: &Studio| -> Vec<(String, bool)> {
+            let masks = studio.masks().iter();
+            masks.map(|m| (m.name.to_string(), m.exports)).collect()
+        };
+        let expected = [
+            ("Mist_leak".to_owned(), true),
+            ("mist_LEAK_2".to_owned(), false),
+        ];
+        assert_eq!(names(&studio), expected);
+        assert_eq!(paint(&studio, 0.06, 0.0), 0.0);
+        let up = Vec3::Y * 0.05;
+        stroke(&mut studio, &camera, up, up + Vec3::X * 0.03, false);
+        studio.save().unwrap();
+
+        let mut again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert!(!again.is_unsaved());
+        assert_eq!(names(&again), expected);
+        assert!(again.shown_mask().is_none());
+        for (picked, x, y) in [(0, 0.06, 0.0), (1, 0.02, 0.05), (1, 0.06, 0.0)] {
+            for studio in [&mut studio, &mut again] {
+                studio.show_masks(true);
+                studio.pick_mask(picked);
+            }
+            let [a, b] = [&studio, &again].map(|studio| paint(studio, x, y));
+            assert!((a - b).abs() < 0.02, "{a} {b}");
+        }
+
+        // Undo brings a whole mask back, with its paint and its name.
+        studio.remove_mask(0);
+        assert_eq!(names(&studio), expected[1..]);
+        studio.undo();
+        assert_eq!(names(&studio), expected);
+        assert_eq!(studio.picked_mask(), Some(0));
+        assert!(paint(&studio, 0.06, 0.0) > 0.95);
+        studio.clear_mask(0);
+        assert_eq!(paint(&studio, 0.06, 0.0), 0.0);
+        assert!(studio.shown_mask().unwrap().is_blank());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn paint_goes_along_when_the_body_is_reshaped() {
+        let (mut studio, camera, path) = beast("mask-reshape");
+        let tip = |studio: &Studio| {
+            let handles = studio.handles().iter().map(|handle| handle.position);
+            handles.max_by(|a, b| a.x.total_cmp(&b.x)).unwrap()
+        };
+        let end = tip(&studio);
+        let brush = studio.mask_brush();
+        studio.set_mask_brush(MaskBrush {
+            width: 0.05,
+            ..brush
+        });
+        let on_skin = |p: Vec3| {
+            let flesh = studio.flesh();
+            flesh.raycast(p.with_z(5.0), -Vec3::Z).unwrap()
+        };
+        let [from, to] = [on_skin(end * 0.9), on_skin(end * 1.05)];
+        stroke(&mut studio, &camera, from, to, false);
+        assert!(paint(&studio, end.x, end.y) > 0.9);
+        let handle = studio.handles().iter().position(|h| h.position == end);
+        let [x, y] = camera.locate(end);
+        studio.grab(
+            handle.unwrap(),
+            &camera,
+            camera.ray(x, y),
+            crate::Tool::Stretch,
+        );
+        studio.pull(camera.eye(), camera.ray(x + 0.1, y + 0.05), Follow::Limb);
+        studio.drop_joint();
+        let there = tip(&studio);
+        assert!(there.distance(end) > 0.04);
+        assert!(paint(&studio, there.x, there.y) > 0.9);
+        let other = mirrored(there);
+        assert!(paint(&studio, other.x, other.y) > 0.9);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn plates_are_painted_apart_from_the_skin() {
+        let (mut studio, camera, path) = beast("mask-plates");
+        let place = |i: usize| {
+            let (sin, cos) = (i as f32 * 0.105).sin_cos();
+            camera.locate(Vec3::new(0.07 + 0.035 * cos, 0.02 + 0.035 * sin, 0.12))
+        };
+        assert!(studio.plate_press(&camera, place(0)));
+        (1..60).for_each(|i| studio.plate_drag(&camera, place(i)));
+        studio.plate_release();
+        let [from, to] = [0.05, 0.09].map(|x| Vec3::new(x, 0.02, 0.12));
+        stroke(&mut studio, &camera, from, to, false);
+        for x in [0.07, -0.07] {
+            assert!(paint(&studio, x, 0.02) > 0.9, "{}", paint(&studio, x, 0.02));
+        }
+        let mask = studio.shown_mask().unwrap().on(studio.flesh());
+        assert!(mask.skin().is_none());
+        assert_eq!(mask.plates().count(), 2);
+        assert!(studio.flesh().shells().iter().all(Option::is_none));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}

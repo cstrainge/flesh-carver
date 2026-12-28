@@ -6,7 +6,7 @@ use fbxcel::{
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
-use crate::{Kind, Model, Moves, Shape, bake::file};
+use crate::{Kind, Model, Moves, Piece, Shape, bake::file};
 
 /// FBX files are in centimeters.
 const SCALE: f32 = 100.0;
@@ -197,16 +197,19 @@ impl<W: Write + Seek> Scene<W> {
         let versions = model.pieces.iter().map(|piece| piece.versions.len());
         let shapes: usize = versions.sum();
         let clusters = shapes * model.joints.len();
-        let skins = model.pieces.first().map_or(0, |skin| skin.versions.len());
-        let targets = model
-            .bends
-            .iter()
-            .map(|bend| skins * (1 + bend.plates.len()));
-        let targets = targets.sum::<usize>();
-        let bending = bending_joints(model).len();
+        let pieces = model.pieces.iter().enumerate();
+        let of_piece = |(i, piece): (usize, &Piece)| {
+            let shapes = shapes_of(model, i).count();
+            [shapes, usize::from(shapes > 0)].map(|count| count * piece.versions.len())
+        };
+        let shaped = pieces.map(of_piece);
+        let [targets, blends] = shaped.fold([0; 2], |[a, b], [c, d]| [a + c, b + d]);
+        let is_shifted = |bend: &&crate::Bend| bend.shifts.iter().any(|by| *by != Vec3::ZERO);
+        let shifted = model.bends.iter().filter(is_shifted);
+        let shifted = shifted.flat_map(|bend| bend.joints.iter().copied());
+        let shifted = shifted.collect::<std::collections::BTreeSet<usize>>().len();
+        let bending = bending_joints(model).len() + shifted;
         let clips = usize::from(clip_length(model) > 0);
-        let with_shapes = |i: &usize| shapes_of(model, *i).next().is_some();
-        let blends = skins * (0..model.pieces.len()).filter(with_shapes).count();
         let pictures = used_kinds(model).map(|kind| match kind {
             Kind::Skin | Kind::Plate => 2,
             Kind::Eye | Kind::Tooth => 1,
@@ -431,6 +434,20 @@ impl<W: Write + Seek> Scene<W> {
         self.node("UVIndex", &[Ints(corners.collect())])?;
         self.close()?;
 
+        if !shape.depths.is_empty() {
+            self.open("LayerElementUV", &[Int(1)])?;
+            self.node("Version", &[Int(101)])?;
+            self.node("Name", &[Text("Depth")])?;
+            self.node("MappingInformationType", &[Text("ByPolygonVertex")])?;
+            self.node("ReferenceInformationType", &[Text("IndexToDirect")])?;
+            let depths = shape.depths.iter().map(|depths| *depths * SCALE);
+            let depths = depths.flat_map(|p| [p.x.into(), p.y.into()]);
+            self.node("UV", &[Doubles(depths.collect())])?;
+            let corners = shape.mesh.quads.iter().flatten().map(|i| *i as i32);
+            self.node("UVIndex", &[Ints(corners.collect())])?;
+            self.close()?;
+        }
+
         self.open("LayerElementMaterial", &[Int(0)])?;
         self.node("Version", &[Int(101)])?;
         self.node("Name", &[Text("")])?;
@@ -452,6 +469,15 @@ impl<W: Write + Seek> Scene<W> {
             self.close()?;
         }
         self.close()?;
+        if !shape.depths.is_empty() {
+            self.open("Layer", &[Int(1)])?;
+            self.node("Version", &[Int(100)])?;
+            self.open("LayerElement", &[])?;
+            self.node("Type", &[Text("LayerElementUV")])?;
+            self.node("TypedIndex", &[Int(1)])?;
+            self.close()?;
+            self.close()?;
+        }
         self.close()?;
         Ok(id)
     }
@@ -527,36 +553,60 @@ impl<W: Write + Seek> Scene<W> {
                 .map(|parent| model.joints[parent].turn.inverse());
             let back = back.unwrap_or_default();
             let mut turns: Vec<(i64, Vec3)> = Vec::new();
-            let bends = model.bends.iter().map(|bend| (bend.joint, bend.turn));
-            let bends = bends.enumerate();
-            let blink = model.blink.iter().map(|lid| (model.bends.len(), *lid));
-            let moves = bends.chain(blink).filter(|(_, (other, _))| *other == joint);
-            for (which, (_, turn)) in moves {
+            let mut places: Vec<(i64, Vec3)> = Vec::new();
+            let start = here.parent.map_or(Vec3::ZERO, |parent| {
+                let parent = &model.joints[parent];
+                parent.turn.inverse() * (here.position - parent.position)
+            });
+            let bends = model.bends.iter().enumerate().flat_map(|(which, bend)| {
+                let moved = bend.joints.iter().zip(&bend.shifts);
+                moved.map(move |(other, shift)| (which, *other, bend.turn, *shift))
+            });
+            let blink = model.blink.iter();
+            let blink = blink.map(|(lid, turn)| (model.bends.len(), *lid, *turn, Vec3::ZERO));
+            let moves = bends.chain(blink).filter(|(_, other, ..)| *other == joint);
+            for (which, _, turn, shift) in moves {
                 for key in 0..=KEYS {
                     let bent = Quat::IDENTITY.slerp(turn, strength(key)) * here.turn;
                     let last = turns.last().map(|(_, angles)| *angles);
                     let angles = euler(back * bent, last);
                     if turns.last().is_none_or(|(at, _)| *at < time(which, key)) {
                         turns.push((time(which, key), angles));
+                        let place = start + back * shift * strength(key);
+                        places.push((time(which, key), place * SCALE));
                     }
                 }
             }
-            let rest = turns[0].1;
-            let node = self.object("AnimationCurveNode", "R", ["AnimCurveNode", ""])?;
-            self.open("Properties70", &[])?;
-            let axes = ["d|X", "d|Y", "d|Z"];
-            for (axis, value) in axes.iter().zip(rest.to_array()) {
-                self.property(axis, ["Number", "", "A"], vec![Double(value.into())])?;
+            self.track(layer, joints[joint], ["R", "Lcl Rotation"], &turns)?;
+            if places.iter().any(|(_, place)| *place != places[0].1) {
+                self.track(layer, joints[joint], ["T", "Lcl Translation"], &places)?;
             }
-            self.close()?;
-            self.close()?;
-            self.links.push((node, layer));
-            self.drives.push((node, joints[joint], "Lcl Rotation"));
-            for (i, axis) in axes.into_iter().enumerate() {
-                let keys: Vec<_> = turns.iter().map(|(at, angles)| (*at, angles[i])).collect();
-                let curve = self.curve(&keys)?;
-                self.drives.push((curve, node, axis));
-            }
+        }
+        Ok(())
+    }
+
+    /// How a joint turns or moves over time.
+    fn track(
+        &mut self,
+        layer: i64,
+        joint: i64,
+        [name, property]: [&'static str; 2],
+        keys: &[(i64, Vec3)],
+    ) -> Result<(), Error> {
+        let node = self.object("AnimationCurveNode", name, ["AnimCurveNode", ""])?;
+        self.open("Properties70", &[])?;
+        let axes = ["d|X", "d|Y", "d|Z"];
+        for (axis, value) in axes.iter().zip(keys[0].1.to_array()) {
+            self.property(axis, ["Number", "", "A"], vec![Double(value.into())])?;
+        }
+        self.close()?;
+        self.close()?;
+        self.links.push((node, layer));
+        self.drives.push((node, joint, property));
+        for (i, axis) in axes.into_iter().enumerate() {
+            let keys: Vec<_> = keys.iter().map(|(at, value)| (*at, value[i])).collect();
+            let curve = self.curve(&keys)?;
+            self.drives.push((curve, node, axis));
         }
         Ok(())
     }
@@ -652,8 +702,8 @@ fn used_kinds(model: &Model) -> impl Iterator<Item = Kind> {
 fn shapes_of(model: &Model, piece: usize) -> impl Iterator<Item = (usize, &str, &[Moves])> {
     let bends = model.bends.iter().enumerate();
     bends.filter_map(move |(which, bend)| {
-        let versions = match piece {
-            0 => &bend.moves,
+        let versions = match model.pieces[piece].kind {
+            Kind::Skin => Some(&bend.moves).filter(|moves| !moves.is_empty())?,
             _ => &bend.plates.iter().find(|(plate, _)| *plate == piece)?.1,
         };
         Some((which, bend.name.as_str(), versions.as_slice()))
@@ -667,7 +717,10 @@ fn clip_length(model: &Model) -> usize {
 
 /// The joints that turn in the clip.
 fn bending_joints(model: &Model) -> std::collections::BTreeSet<usize> {
-    let bends = model.bends.iter().map(|bend| bend.joint);
+    let bends = model
+        .bends
+        .iter()
+        .flat_map(|bend| bend.joints.iter().copied());
     bends.chain(model.blink.iter().map(|lid| lid.0)).collect()
 }
 

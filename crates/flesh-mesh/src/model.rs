@@ -6,8 +6,8 @@ use rayon::prelude::*;
 
 use crate::{
     Bend, Density, Mesh, MeshError, Surface,
-    bends::{bends, plate_shares},
-    bits::{ball, teeth},
+    bends::{Bending, bends, plate_shares},
+    bits::{ball, limb, teeth},
     mesh,
     pack::pack,
     unwrap::{Flat, unwrap},
@@ -78,6 +78,17 @@ pub enum Kind {
     Tooth,
 }
 
+/// What of a creature a model has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Layer {
+    /// All that shows.
+    All,
+    /// Everything hard, as a whole, also where it is deep in the flesh.
+    Bones,
+    /// The skin alone.
+    Flesh,
+}
+
 /// Something with a surface of its own.
 #[derive(Clone, Debug)]
 pub struct Piece {
@@ -99,6 +110,9 @@ pub struct Shape {
     pub uvs: Vec<[Vec2; 4]>,
     /// Where the points of the skin are with its mouths open, if it has any.
     pub(crate) open: Vec<Vec3>,
+    /// For every point, how deep the nearest bone is and how far the skin sinks when it is
+    /// drawn tight, if this is flesh around bones.
+    pub depths: Vec<Vec2>,
 }
 
 impl Shape {
@@ -137,9 +151,26 @@ impl Shape {
 
 impl Model {
     /// `flesh` is the armature's own at rest, with whatever was sculpted on it.
+    ///
+    /// [Secondary](Armature::is_secondary) joints are not in the skeleton. Their flesh is a
+    /// part of the skin like any other, and follows the nearest joint further in that is.
     pub fn new(name: &str, armature: &Armature, flesh: &Field) -> Result<Self, MeshError> {
+        let secondary = &secondary(armature);
+        let skeleton = Skeleton::new(armature, flesh, secondary);
+        Self::build(name, [armature; 2], flesh, skeleton, secondary, Layer::All)
+    }
+
+    /// `cover` is what the skin is made of, which is the armature itself or the same with
+    /// flesh over its solid limbs. `flesh` is the field of that one, and `skeleton` fits it.
+    pub(crate) fn build(
+        name: &str,
+        [armature, cover]: [&Armature; 2],
+        flesh: &Field,
+        skeleton: Skeleton,
+        secondary: &[JointId],
+        layer: Layer,
+    ) -> Result<Self, MeshError> {
         let field = &flesh.clone().with_shortcuts();
-        let skeleton = Skeleton::new(armature, field);
         let density = Density {
             edge: EDGE * field.bounding_sphere().1,
             cuts: CUTS,
@@ -147,7 +178,10 @@ impl Model {
 
         let ajar = field.with_mouths_open(AJAR);
         let shares = |p: Vec3| skeleton.shares(&ajar, p);
-        let mut skin = versions(Surface::skin(&ajar), density, shares)?;
+        let mut skin = match layer {
+            Layer::Bones => Vec::new(),
+            _ => versions(Surface::skin(&ajar), density, shares)?,
+        };
         let shut = field.without_openings();
         for shape in &mut skin {
             let closed = shape.mesh.points.iter().map(|p| ajar.closed(*p));
@@ -159,14 +193,27 @@ impl Model {
                 shape.open = old;
             }
         }
-        let mut pieces = vec![Piece {
-            name: "skin".into(),
-            kind: Kind::Skin,
-            versions: skin,
-        }];
+        let mut pieces = Vec::new();
+        if !skin.is_empty() {
+            pieces.push(Piece {
+                name: "skin".into(),
+                kind: Kind::Skin,
+                versions: skin,
+            });
+        }
         let mut notices = Vec::new();
         let stiff = armature.without_strings();
-        let plates = field.plates().par_iter().enumerate().map(|(i, plate)| {
+        let is_hard = layer != Layer::Flesh;
+        let plates = field.plates().par_iter().enumerate();
+        let plates = plates.filter(|_| is_hard).map(|(i, plate)| {
+            if plate.is_limb {
+                let versions = (0..=CUTS).map(|cut| {
+                    let distance = |p: Vec3| field.plate_distance(i, p);
+                    let shares = |p: Vec3| skeleton.on_solid(armature, &plate.name, p);
+                    limb(plate, CUTS - cut, distance, shares)
+                });
+                return (plate, Ok(versions.collect()));
+            }
             let home = armature.plates().iter().find(|p| p.name == plate.name);
             let joint = home.map_or(0, |plate| skeleton.mover(armature, &plate.home));
             let (places, joints) = (&skeleton.places, &skeleton.joints);
@@ -181,7 +228,7 @@ impl Model {
                 Ok(versions) => {
                     let points = &versions[0].mesh.points;
                     let shows = |p: &Vec3| field.whole_skin(*p) > 0.0;
-                    if points.iter().any(shows) {
+                    if layer == Layer::Bones || points.iter().any(shows) {
                         pieces.push(Piece {
                             name: plate.name.to_string(),
                             kind: Kind::Plate,
@@ -192,16 +239,19 @@ impl Model {
                 Err(MeshError(why)) => notices.push(format!("{} is missing: {why}", plate.name)),
             }
         }
-        for (eye, [joint, ..]) in field.eyes().iter().zip(&skeleton.eyes) {
+        let eyes = field.eyes().iter().zip(&skeleton.eyes);
+        for (eye, joints) in eyes.filter(|_| is_hard) {
+            let Some(joint) = joints.ball else {
+                continue;
+            };
             pieces.push(Piece {
                 name: eye.name.to_string(),
                 kind: Kind::Eye,
-                versions: (0..=CUTS)
-                    .map(|cut| ball(eye, CUTS - cut, *joint))
-                    .collect(),
+                versions: (0..=CUTS).map(|cut| ball(eye, CUTS - cut, joint)).collect(),
             });
         }
-        for (head, jaw) in field.heads().iter().zip(&skeleton.jaws) {
+        let heads = field.heads().iter().zip(&skeleton.jaws);
+        for (head, jaw) in heads.filter(|_| is_hard) {
             let (Some(jaw), false) = (jaw, head.teeth.is_empty()) else {
                 continue;
             };
@@ -216,16 +266,24 @@ impl Model {
         }
         lay_out(&mut pieces, &skeleton.joints, &ajar);
         let blink = field.eyes().iter().zip(&skeleton.eyes);
-        let blink = blink.flat_map(|(eye, [_, upper, lower])| {
-            let axis = eye.turn * Vec3::X;
-            let [down, up] = eye.shut_angles();
-            [(*upper, down), (*lower, -up)]
-                .map(|(joint, angle)| (joint, Quat::from_axis_angle(axis, angle)))
-        });
+        let blink = blink.flat_map(|(eye, joints)| joints.lids.iter().copied().zip(eye.shutting()));
+        // Where flesh goes that is not in the skeleton is only known with all joints.
+        let whole = Skeleton::new(armature, field, &[]);
+        let of = Bending {
+            armature,
+            cover,
+            rest: field,
+            joints: &skeleton.joints,
+            ids: &skeleton.places,
+            whole: &whole,
+            secondary,
+            // Layers that go together have the same clip, also where one of them is still.
+            is_whole: layer == Layer::All,
+        };
         Ok(Self {
             name: name.to_owned(),
             blink: blink.collect(),
-            bends: bends(armature, field, &skeleton.joints, &skeleton.places, &pieces),
+            bends: bends(&of, &pieces),
             joints: skeleton.joints,
             pieces,
             notices,
@@ -244,6 +302,15 @@ impl Model {
         };
         (0..=CUTS).map(size).collect()
     }
+}
+
+/// The joints that stay out of the skeleton.
+pub(crate) fn secondary(armature: &Armature) -> Vec<JointId> {
+    let joints = armature.joints(&flesh_kernel::Pose::default()).into_iter();
+    let joints = joints.map(|(joint, _)| joint);
+    joints
+        .filter(|joint| armature.is_secondary(*joint))
+        .collect()
 }
 
 /// The area of the quads around each point.
@@ -357,6 +424,7 @@ fn versions(
             weights,
             uvs: Vec::new(),
             open: Vec::new(),
+            depths: Vec::new(),
             mesh,
         }
     };
@@ -439,26 +507,45 @@ fn shown(shape: &Shape, field: &Field) -> Vec<f32> {
     shown.collect()
 }
 
-struct Skeleton {
-    joints: Vec<Joint>,
+/// The joints of an eye.
+struct EyeJoints {
+    /// `None` for an opening without a ball.
+    ball: Option<usize>,
+    lids: Vec<usize>,
+}
+
+pub(crate) struct Skeleton {
+    pub(crate) joints: Vec<Joint>,
     /// The place in the skeleton of each joint of the armature, in order. The belly of a
-    /// muscle has none of its own, because it does not bend.
-    places: Vec<(JointId, usize)>,
+    /// muscle has none of its own, because it does not bend, and neither have secondary
+    /// joints.
+    pub(crate) places: Vec<(JointId, usize)>,
     /// The joint that moves each part of the field.
     movers: Vec<usize>,
     /// The joint of the jaw in each head of the field that has a mouth.
     jaws: Vec<Option<usize>>,
     /// The joints of each eye of the field: the ball, the upper and the lower lid.
-    eyes: Vec<[usize; 3]>,
+    eyes: Vec<EyeJoints>,
 }
 
 impl Skeleton {
-    fn new(armature: &Armature, field: &Field) -> Self {
+    /// The same skeleton for another field of the same creature.
+    pub(crate) fn wearing(self, armature: &Armature, field: &Field) -> Self {
+        let movers = field.parts().iter();
+        let movers = movers.map(|part| self.mover(armature, &part.name));
+        Self {
+            movers: movers.collect(),
+            ..self
+        }
+    }
+
+    pub(crate) fn new(armature: &Armature, field: &Field, secondary: &[JointId]) -> Self {
         let mut joints: Vec<Joint> = Vec::new();
         let mut places: Vec<(JointId, usize)> = Vec::new();
         for (id, position) in armature.joints(&flesh_kernel::Pose::default()) {
             let parent = armature.parent_of(id).map(|parent| place(&places, parent));
-            if let (true, Some(parent)) = (armature.is_belly(id), parent) {
+            let is_left_out = armature.is_belly(id) || secondary.contains(&id);
+            if let (true, Some(parent)) = (is_left_out, parent) {
                 places.push((id, parent));
                 continue;
             }
@@ -487,7 +574,12 @@ impl Skeleton {
         // Along the first bone that goes on from there. A tip points like the one before.
         let mut is_turned = vec![false; skeleton.joints.len()];
         for (part, mover) in field.parts().iter().zip(&skeleton.movers) {
-            if !part.is_muscle && !is_turned[*mover] {
+            // What is left out does not show which way the joint before it points.
+            let start = armature
+                .find(&part.name)
+                .and_then(|id| armature.parent_of(id));
+            let is_own = start.is_none_or(|start| !secondary.contains(&start));
+            if is_own && !part.is_muscle && !is_turned[*mover] {
                 is_turned[*mover] = true;
                 let [side, axis, front] = part.rest.frame();
                 let turn = glam::Mat3::from_cols(side, axis, front);
@@ -524,9 +616,9 @@ impl Skeleton {
                 .iter()
                 .find_map(|side| Some((eye.name.strip_suffix(side)?, *side)))
                 .unwrap_or((&eye.name, ""));
-            let [across, up, out] = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| eye.turn * way);
-            let turn = glam::Mat3::from_cols(across, out, -up);
-            let joints = ["", "_upper_lid", "_lower_lid"].map(|part| {
+            let mut add = |part: &str, turn: Quat| {
+                let [across, up, out] = [Vec3::X, Vec3::Y, Vec3::Z].map(|way| turn * way);
+                let turn = glam::Mat3::from_cols(across, out, -up);
                 skeleton.joints.push(Joint {
                     name: format!("{name}{part}{side}"),
                     role: Role::Eye,
@@ -535,8 +627,16 @@ impl Skeleton {
                     turn: Quat::from_mat3(&turn).normalize(),
                 });
                 skeleton.joints.len() - 1
+            };
+            let ball = eye.has_ball.then(|| add("", eye.gaze));
+            let lids = (1..=eye.lids.len()).map(|i| match (eye.lids.len(), i) {
+                (1, _) => add("_lid", eye.turn),
+                (2, 1) => add("_upper_lid", eye.turn),
+                (2, _) => add("_lower_lid", eye.turn),
+                _ => add(&format!("_lid{i}"), eye.turn),
             });
-            skeleton.eyes.push(joints);
+            let lids = lids.collect();
+            skeleton.eyes.push(EyeJoints { ball, lids });
         }
         skeleton
     }
@@ -549,7 +649,43 @@ impl Skeleton {
         place(&self.places, armature.parent_of(joint).unwrap_or(joint))
     }
 
-    fn shares(&self, field: &Field, p: Vec3) -> Vec<(usize, f32)> {
+    /// What moves a point of the solid piece that starts with the bone called `first`. The
+    /// joints in it share, as they can bend a little if it is not all solid.
+    pub(crate) fn on_solid(&self, armature: &Armature, first: &str, p: Vec3) -> Vec<(usize, f32)> {
+        let Some(first) = armature.find(first) else {
+            return vec![(0, 1.0)];
+        };
+        let at = |joint: JointId| armature.joint_at_rest(joint).position;
+        let mover = |bone: JointId| self.mover(armature, armature.name(bone));
+        let mut bones = armature.solid_piece(first);
+        // The first bone of one that sprouts turns together with the next.
+        if armature.is_sprout(first) && bones.len() > 1 {
+            bones.remove(0);
+        }
+        let place = |bone: &JointId| {
+            let start = armature.parent_of(*bone).map_or(Vec3::ZERO, at);
+            let along = at(*bone) - start;
+            let t = (p - start).dot(along) / along.length_squared().max(1e-12);
+            let t = t.clamp(0.0, 1.0);
+            (t, p.distance(start + along * t))
+        };
+        let places: Vec<(f32, f32)> = bones.iter().map(place).collect();
+        let nearest = (0..bones.len()).min_by(|a, b| places[*a].1.total_cmp(&places[*b].1));
+        let nearest = nearest.expect("a piece has a bone");
+        let (t, _) = places[nearest];
+        // Halfway between both at a joint, as in the kernel.
+        let (other, share) = match t < 0.5 {
+            true => (nearest.checked_sub(1), 0.5 - t),
+            false => (Some(nearest + 1), t - 0.5),
+        };
+        let own = mover(bones[nearest]);
+        match other.and_then(|other| bones.get(other)) {
+            Some(other) if share > 1e-3 => vec![(own, 1.0 - share), (mover(*other), share)],
+            _ => vec![(own, 1.0)],
+        }
+    }
+
+    pub(crate) fn shares(&self, field: &Field, p: Vec3) -> Vec<(usize, f32)> {
         let nearest = field.weights(p, 0.0);
         let nearest = nearest.iter().max_by(|a, b| a.1.total_cmp(&b.1));
         let thick = nearest.map_or(0.0, |(part, _)| {
@@ -578,9 +714,9 @@ impl Skeleton {
                 .for_each(|(_, other)| *other *= 1.0 - share);
             shares.push((*jaw, share));
         }
-        for (eye, [_, upper, lower]) in field.eyes().iter().zip(&self.eyes) {
+        for (eye, joints) in field.eyes().iter().zip(&self.eyes) {
             let lids = eye.lid_shares(p);
-            for (joint, share) in [*upper, *lower].into_iter().zip(lids) {
+            for (joint, share) in joints.lids.iter().copied().zip(lids) {
                 if share > 0.0 {
                     shares
                         .iter_mut()

@@ -258,9 +258,19 @@ impl Studio {
         };
         let twin = self.other(end);
         let is_end = |bone: &str| bone == end || twin.as_deref() == Some(bone);
+        // Sculpting is held at rest, however the limb is bent.
+        let rest = [&flexing.before.armature, &self.armature].map(|body| body.compile());
         for scar in self.strokes.iter_mut().flatten() {
             let mut anchors = scar.points().iter().flatten();
             if anchors.all(|anchor| is_there(&anchor.bone) && !is_end(&anchor.bone)) {
+                continue;
+            }
+            if scar.brush().is_some() {
+                if let [Ok(old), Ok(new)] = &rest
+                    && let Some(moved) = scar.moved_over(old, new).pop()
+                {
+                    *scar = moved;
+                }
                 continue;
             }
             let strand = scar.strand(&flexing.flesh);

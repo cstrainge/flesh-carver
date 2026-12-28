@@ -43,7 +43,7 @@ pub(crate) fn place(surface: Surface, mesh: &mut Mesh) {
         } else {
             // Skin that flows into the lids can lift them a bit.
             let on = surface.settle(p);
-            p + (on - p).clamp_length_max(0.15 * eye.size)
+            p + (on - p).clamp_length_max(if eye.has_ball { 0.15 } else { 0.5 } * eye.size)
         };
     }
 }
@@ -219,7 +219,8 @@ impl Hole<'_> {
         let (eye, mesh) = (self.eye, self.mesh);
         let seat = eye.center + eye.turn * Vec3::Z * (0.9 * eye.size);
         let away = |i: &usize| mesh.points[*i].distance(seat);
-        let points = 0..mesh.points.len();
+        // Not those of the lids that other eyes got.
+        let points = 0..self.faces.len();
         let nearest = points.min_by(|a, b| away(a).total_cmp(&away(b)))?;
         let mut best = self.grown(&HashSet::new(), nearest);
         if best.is_none() {

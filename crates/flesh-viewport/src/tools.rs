@@ -28,6 +28,8 @@ pub enum Tool {
     Scar,
     /// Pushes the flesh around like clay.
     Sculpt,
+    /// Paints masks for other programs, which change nothing about the shape.
+    Mask,
     /// Puts hard pieces in the body: plates of bone, and ribs.
     Plate,
     /// Takes limbs, plates and scars off.
@@ -61,7 +63,7 @@ pub enum Markers {
 
 impl Tool {
     /// In the order of the bar.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Select,
         Self::Sculpt,
         Self::Pose,
@@ -74,6 +76,7 @@ impl Tool {
         Self::Plate,
         Self::String,
         Self::Scar,
+        Self::Mask,
         Self::Cut,
         Self::Fuse,
     ];
@@ -96,6 +99,7 @@ impl Tool {
             Self::Fuse => 'F',
             Self::Fan => 'H',
             Self::Sculpt => 'S',
+            Self::Mask => 'K',
         }
     }
 
@@ -122,7 +126,7 @@ impl Tool {
             },
             Self::Pose => Card {
                 label: "Pose",
-                hint: "Drag any part of a limb to move it. Bones keep their length.",
+                hint: "Drag any part of a limb to pose it. Its shape at rest stays as it is.",
                 icon: Icon {
                     lines: &[
                         &[[4.0, 21.0], [8.0, 10.0], [19.0, 14.0]],
@@ -186,9 +190,9 @@ impl Tool {
                 },
             },
             Self::Fan => Card {
-                label: "Hand, head",
-                hint: "Drag out of the body for a whole hand, a fin or a head. Scroll while you pull \
-                       for more or fewer bones. Then pull one bone aside for a thumb, or the \
+                label: "Pieces",
+                hint: "Drag a hand, a claw or any piece you kept out of the body. Scroll while you \
+                       pull for more bones, or to turn a claw. Then pull one finger aside, or the \
                        skin out for more web.",
                 icon: Icon {
                     lines: &[
@@ -211,9 +215,9 @@ impl Tool {
             },
             Self::Muscle => Card {
                 label: "Muscle",
-                hint: "Drag from a joint to anywhere on the body to string a muscle. Drag its \
-                       flesh out to beef it up, or along to move the bulk. Drag a bare limb \
-                       to swell all of it.",
+                hint: "Pick how muscles lie, then drag over the body. Drag a selected one's \
+                       flesh out to beef it up. The arrows, ring and square move, turn and \
+                       size them.",
                 icon: Icon {
                     lines: &[
                         &[[2.0, 17.0], [22.0, 17.0]],
@@ -313,7 +317,7 @@ impl Tool {
             Self::Sculpt => Card {
                 label: "Sculpt",
                 hint: "Drag on the creature to add clay right there. Hold Alt to dig in instead, \
-                       or Shift to smooth. Pick another brush below.",
+                       or Shift to smooth. Pick another brush on the right.",
                 icon: Icon {
                     lines: &[
                         &[[20.0, 3.0], [11.0, 12.0]],
@@ -326,6 +330,29 @@ impl Tool {
                             [11.0, 12.0],
                         ],
                         &[[2.0, 21.0], [8.0, 21.0], [14.0, 20.0], [22.0, 21.0]],
+                    ],
+                    dots: &[],
+                },
+            },
+            Self::Mask => Card {
+                label: "Mask",
+                hint: "Paint where something special goes, like glow or escaping mist. Hold Alt \
+                       to wipe it off. Export turns every mask into a texture for other programs.",
+                icon: Icon {
+                    lines: &[
+                        &[
+                            [4.0, 5.0],
+                            [12.0, 7.0],
+                            [20.0, 5.0],
+                            [20.0, 13.0],
+                            [16.0, 19.0],
+                            [12.0, 21.0],
+                            [8.0, 19.0],
+                            [4.0, 13.0],
+                            [4.0, 5.0],
+                        ],
+                        &[[7.0, 11.0], [10.0, 12.0]],
+                        &[[14.0, 12.0], [17.0, 11.0]],
                     ],
                     dots: &[],
                 },
@@ -372,6 +399,7 @@ impl Tool {
             | Self::Plate
             | Self::Scar
             | Self::Sculpt
+            | Self::Mask
             | Self::Fuse => Markers::None,
         }
     }

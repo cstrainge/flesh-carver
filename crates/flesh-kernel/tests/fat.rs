@@ -188,7 +188,12 @@ fn the_belly_of_a_muscle_shows_no_ring() {
             let heights: Vec<f32> = (0..=40)
                 .map(|i| {
                     let at = Vec3::new(0.11 + 0.002 * i as f32, 0.0, 0.0);
-                    (flesh.raycast(at + way, -way).unwrap() - at).dot(way)
+                    // A ray stops just before the skin, sooner or later.
+                    let mut p = flesh.raycast(at + way, -way).unwrap();
+                    for _ in 0..12 {
+                        p -= way * flesh.distance(p).value;
+                    }
+                    (p - at).dot(way)
                 })
                 .collect();
             // A ring makes the surface cave in on both sides of it. A muscle only

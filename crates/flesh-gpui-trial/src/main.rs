@@ -9,6 +9,8 @@ mod copied;
 #[cfg(target_os = "macos")]
 mod live;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+mod pen;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod timing;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod window;
