@@ -128,10 +128,12 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Head* pulls a plain head out of a neck, with its nose at the pointer. It is one skin that
   the Shape tool can pull into anything. Pull the snout to aim it.
   *Eye* opens an eye anywhere on the skin with a click. Drag its middle to move it, or its
-  edge to shape the opening. Scroll while you drag for a bigger one. The sliders on the right set
+  edge to shape the opening. Seen from the side, that pulls the lid out from the face or
+  sinks it in. Scroll while you drag for a bigger one. The sliders on the right set
   how wide it is, how angry, and where it looks. With the mirror on you get two, or one in
   the middle of a face. It takes from no lids to eight, coming from any side: two make an
-  eye, one a gill, and five shut like a purse. Turn *Ball* off for an empty hole.
+  eye, one a gill, and five shut like a purse. Turn *Ball* off for an empty
+  socket, *Round* behind its lids like a real one or *Straight* like a hole.
   *Mouth* cuts a mouth into a head, or into the end of any limb, where you click. Drag a jaw
   to open it. Drag where the lips meet to bend them, and drag a tooth to make it longer or
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper

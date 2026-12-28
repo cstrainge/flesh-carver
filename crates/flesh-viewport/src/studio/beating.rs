@@ -491,7 +491,10 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let Some(eye) = dice.pick(&eyes) else {
                 return name;
             };
-            let from = camera.locate(eye);
+            // Its rim gives another shape, or pulls the lid out from the side.
+            let off = dice.pick(&[0.0, 0.0, 0.02, 0.05]).unwrap();
+            let [x, y] = camera.locate(eye);
+            let from = [x + off, y];
             if studio.eye_under(camera.eye(), ray(from)).is_none() {
                 return "an eye that is out of sight".to_owned();
             }
@@ -506,6 +509,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 if dice.below(4) == 0 {
                     let has_ball = studio.tuned_eye().is_some_and(|eye| eye.has_ball);
                     studio.set_ball(!has_ball);
+                    studio.set_socket(dice.below(2) == 0);
                 }
                 let dials = studio.eye_dials();
                 let index = dice.below(dials.len());
@@ -929,13 +933,14 @@ fn all_of(studio: &Studio) -> ([String; 2], Vec<Vec3>, Vec<Vec3>) {
 }
 
 /// Whether two of these are the same creature. The files have to be, but carrying a pose from
-/// body to body and back rounds the places a little.
+/// body to body and back rounds the places a little,
+/// and a long limb makes more of that.
 fn is_same(
     a: &([String; 2], Vec<Vec3>, Vec<Vec3>),
     b: &([String; 2], Vec<Vec3>, Vec<Vec3>),
 ) -> bool {
     let close = |a: &[Vec3], b: &[Vec3]| {
-        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 2e-5)
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 2e-4)
     };
     a.0 == b.0 && close(&a.1, &b.1) && close(&a.2, &b.2)
 }
