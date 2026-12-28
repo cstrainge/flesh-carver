@@ -28,12 +28,19 @@ pub struct Entry {
     pub skeleton: Skeleton,
 }
 
-/// One number for all that an export depends on: the creature with its sliders set and what
-/// it inherits, the options, and this version of the program.
-pub fn key(name: &str, document: &Document, changes: &Changes, settings: &Settings) -> String {
+/// One number for all that an export depends on: the creature before and after its
+/// sliders were set, what it inherits, the options, and this version of the program.
+pub fn key(
+    name: &str,
+    [original, document]: [&Document; 2],
+    changes: &Changes,
+    settings: &Settings,
+) -> String {
     let mut hasher = DefaultHasher::new();
     program().hash(&mut hasher);
     name.hash(&mut hasher);
+    // Its bones come from there.
+    original.text().hash(&mut hasher);
     document.contents(document.carving()).hash(&mut hasher);
     document.inherited().for_each(|text| text.hash(&mut hasher));
     // The skin of an old head is in a file of its own.

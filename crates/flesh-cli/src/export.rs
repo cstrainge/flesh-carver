@@ -10,6 +10,7 @@ use std::{
     time::Instant,
 };
 
+use flesh_creature::Document;
 use flesh_kernel::Quat;
 use flesh_viewport::export::{Settings, Skeleton, export};
 
@@ -228,7 +229,7 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
 }
 
 fn has_sliders<'a>(from: &Path, names: impl Iterator<Item = &'a str>) -> Result<(), Failure> {
-    let has = flesh_creature::Document::open(from)?.sliders();
+    let has = Document::open(from)?.sliders();
     let mut missing: Vec<&str> = names
         .filter(|name| !has.iter().any(|has| has == name))
         .collect();
@@ -301,8 +302,11 @@ fn run_all(jobs: &[Job], run: &Run, at_once: usize) -> Vec<Option<Skeleton>> {
 
 /// Returns what to tell, or none if there was nothing to do.
 fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
+    // Before anything is changed, so that all variants of a file have the same bones.
+    let original = Document::open(&job.from)?;
     let document = open(&job.from, &job.changes, run.strict)?;
-    let key = ledger::key(&job.name, &document, &job.changes, &run.settings);
+    let documents = [&original, &document];
+    let key = ledger::key(&job.name, documents, &job.changes, &run.settings);
     if run.notes
         && !run.rebuilds
         && let Some(entry) = ledger::find(&job.to, &key)
@@ -317,6 +321,7 @@ fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
     let exported = export(
         &job.name,
         studio.armature(),
+        original.original().as_ref(),
         &studio.resting_flesh(),
         studio.strokes(),
         studio.masks(),
