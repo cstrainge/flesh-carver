@@ -221,6 +221,8 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         size: options.size.unwrap_or([1600, 1000]),
         samples: 3,
         show_bones: options.show_bones,
+        bone_strength: 1.0,
+        lit_bone: None,
         hot_handle: None,
         tool: Tool::Stretch,
         ground: options
