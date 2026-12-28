@@ -369,3 +369,23 @@ fn a_table_with_a_mistake_makes_nothing() {
     }
     assert!(!Path::new(&out).exists());
 }
+
+#[test]
+fn a_print_is_as_large_as_asked() {
+    let folder = Folder::new("print");
+    let imp = folder.write("imp.flesh", IMP);
+    ends_with(0, &["print", &imp, "--size", "40"]);
+    let stl = fs::read(folder.0.join("imp.stl")).unwrap();
+    let number = |at: usize| f32::from_le_bytes(stl[at..at + 4].try_into().unwrap());
+    // After the 84 bytes of the header, every triangle has 50: its normal and three corners.
+    let triangles = (84..stl.len()).step_by(50);
+    let z = triangles.flat_map(|at| [1, 2, 3].map(|corner| number(at + corner * 12 + 8)));
+    let [low, high] = z.fold([f32::MAX, f32::MIN], |[low, high], z| {
+        [low.min(z), high.max(z)]
+    });
+    assert!(
+        low.abs() < 0.1 && (high - 40.0).abs() < 0.5,
+        "{low} to {high}"
+    );
+    ends_with(2, &["print", &imp, "--size", "wide"]);
+}
