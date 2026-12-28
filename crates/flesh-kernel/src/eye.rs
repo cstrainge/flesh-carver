@@ -216,14 +216,24 @@ impl Eye {
         }
     }
 
-    /// Puts it in the skin of `flesh`, whose seats for it are `rest` and `posed`.
-    pub(crate) fn placed(&self, flesh: &Field, rest: Seat, posed: Seat, pose: &Pose) -> PosedEye {
+    /// Where it leaves the resting skin, and the way out of that there.
+    pub(crate) fn bed(&self, flesh: &Field, rest: Seat) -> [Vec3; 2] {
         let way = rest.turn * self.toward.normalize();
         let skin = leave(flesh, rest.at, way);
         let h = 0.5 * self.size;
         let slope = [Vec3::X, Vec3::Y, Vec3::Z]
             .map(|e| flesh.body_at_rest(skin + e * h) - flesh.body_at_rest(skin - e * h));
-        let out = Vec3::from_array(slope).normalize_or(way);
+        [skin, Vec3::from_array(slope).normalize_or(way)]
+    }
+
+    /// Puts it in the skin of `flesh`, whose seats for it are `rest` and `posed`.
+    pub(crate) fn placed(
+        &self,
+        [skin, out]: [Vec3; 2],
+        rest: Seat,
+        posed: Seat,
+        pose: &Pose,
+    ) -> PosedEye {
         let up = square_front(Vec3::Y, out);
         let side = up.cross(out);
         // Creatures face along z, and that is where the inner corner is.
@@ -391,7 +401,7 @@ fn evened(beyond: f32, grows: f32, least: f32) -> f32 {
 
 /// Where the resting skin is on the way out of the body.
 fn leave(flesh: &Field, from: Vec3, way: Vec3) -> Vec3 {
-    let far = 2.0 * flesh.bounding_sphere().1;
+    let far = flesh.rest_size();
     let mut t = 0.0;
     // It may start in the hollow of a mouth.
     for _ in 0..400 {

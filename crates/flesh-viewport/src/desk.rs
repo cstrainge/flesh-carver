@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use flesh_creature::{Clay, MaskLabel};
 use flesh_kernel::Pupil;
+use flesh_mesh::Print;
 
 use crate::{
     Axis, Brushes, Dial, Face, Feature, Grip, Kind, Light, MaskBrush, MuscleKind, OrbitCamera,
@@ -101,6 +102,8 @@ pub struct Desk<'a> {
     pub saved: Saved<'a>,
     /// Whether to ask what to do with unsaved work.
     pub asks_to_save: bool,
+    /// How to print the creature, while that is being asked.
+    pub print: Option<Print>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub show_bones: bool,
@@ -118,6 +121,8 @@ pub struct Desk<'a> {
     pub solid_colors: Option<[[f32; 3]; 2]>,
     /// How firm the flesh is at the selected joint.
     pub tone: Option<f32>,
+    /// How deep the skin creases at the selected joint, or on the whole limb in hand.
+    pub crease: Option<f32>,
     /// How bony or plump the creature is, from -1 to 1.
     pub fat: f32,
     /// Whether a drag only fattens one place.
@@ -212,6 +217,8 @@ pub struct Desk<'a> {
     pub rooms: Vec<(Room, [f32; 2])>,
     /// Whether the rest of its limb turns in another way.
     pub can_share_turning: bool,
+    /// Whether the bend of the joint turns along with its twist, if it has both.
+    pub bend_follows: Option<bool>,
     /// Whether the selected joints are one solid piece. `None` if there are not several.
     pub is_group_locked: Option<bool>,
     /// The edges of all parts that are selected together, or one point for a joint.
@@ -272,6 +279,12 @@ pub enum Action {
     Export {
         in_layers: bool,
     },
+    /// Asks how to print the creature.
+    AskToPrint,
+    /// Changes the answer to that.
+    SetPrint(Print),
+    /// Prints it like that, or lets it be.
+    Print(bool),
     /// Goes on without saving.
     Discard,
     /// Stays with the creature after all.
@@ -319,6 +332,7 @@ pub enum Action {
     Relax,
     Thickness(f32),
     Tone(f32),
+    Crease(f32),
     /// Keeps the limb out of the exported skeleton, or puts it back.
     Secondary(bool),
     Turning(Kind),
@@ -328,6 +342,8 @@ pub enum Action {
     LockWay(TurnGrip, bool),
     Room(Room, f32),
     ShareTurning,
+    /// Lets the bend of a joint turn along with its twist, or keeps it where it is.
+    BendFollows(bool),
     /// What the next drag with Pose does.
     Pull(Pull),
     /// Pins the selected joint where it is, or lets it go.

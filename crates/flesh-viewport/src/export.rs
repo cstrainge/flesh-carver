@@ -10,7 +10,7 @@ use std::{
 
 use flesh_creature::MaskLabel;
 use flesh_kernel::{Armature, Field, Mask, Scar};
-use flesh_mesh::{Model, Texture, bake, write_fbx, write_obj};
+use flesh_mesh::{Model, Print, Solid, Texture, bake, write_fbx, write_obj};
 use rayon::prelude::*;
 
 /// What to write, and how fine.
@@ -76,6 +76,26 @@ pub fn export(
         write(model, scars, &masks, &path.with_file_name(file), settings)
     });
     Ok(told.collect::<Result<Vec<_>, _>>()?.join(" "))
+}
+
+/// Writes a creature as one solid for a resin printer. `flesh` is how it
+/// [stands](crate::Studio::standing_flesh). Returns what to tell the artist.
+pub fn print(flesh: &Field, print: &Print, path: &Path) -> Result<String, Box<dyn Error>> {
+    let solid = Solid::new(flesh, print)?;
+    solid.write_stl(BufWriter::new(File::create(path)?))?;
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut told = format!(
+        "Exported {file}, {:.0} mm at its longest, with {:.0} ml of resin",
+        print.size,
+        solid.volume.max(1.0)
+    );
+    if solid.drains > 0 {
+        told += &format!(" and {} drain holes", solid.drains);
+    }
+    for notice in &solid.notices {
+        told += &format!(". {notice}");
+    }
+    Ok(told + ".")
 }
 
 fn write(

@@ -269,6 +269,7 @@ impl ApplicationHandler<Picked> for Shell {
                     return events.hide_application();
                 }
                 match key(event.logical_key) {
+                    Some(key) if event.repeat && App::ignores_repeats(&key) => {}
                     // The creature is out of reach behind it, for keys as well.
                     Some(key) if about::is_open(&self.context) && !self.app.asks_to_save() => {
                         let quits = (self.held.logo || self.held.control)

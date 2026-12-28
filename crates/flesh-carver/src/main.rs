@@ -48,8 +48,8 @@ exist yet starts out as a bare torso.
   --follow-light   Light an image from beside the camera, as in the window. Otherwise the
                    light always comes from above the creature's front
 
-Nothing is saved until you press Save. The shape goes in the .flesh file, the scars
-and the pose in a .carve file next to it.";
+Nothing is saved until you press Save. It all goes in the .flesh file: the shape, and
+the scars and the pose below it.";
 
 struct Options {
     creature: Option<PathBuf>,

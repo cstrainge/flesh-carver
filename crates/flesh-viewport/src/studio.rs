@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -246,6 +246,9 @@ pub struct Studio {
     sculpting: Option<Sculpting>,
     /// The stroke that was picked to be changed.
     picked_stroke: Option<PickedStroke>,
+    /// The same as `strands` for scars that are sculpted into the clay. They are only to find
+    /// those by, so they wait until somebody looks.
+    wounds: OnceCell<Vec<Vec<Strand>>>,
     /// Where all strokes run, until something moves.
     courses: RefCell<Option<Vec<Course>>>,
     /// Whether the clay was made once more to know what each stroke did.
@@ -383,6 +386,7 @@ impl Studio {
             masks: Masks::default(),
             sculpting: None,
             picked_stroke: None,
+            wounds: OnceCell::default(),
             courses: RefCell::default(),
             has_recalled: false,
             size: flesh.bounding_sphere().1,
@@ -455,6 +459,12 @@ impl Studio {
     /// [`tend_clay`](Self::tend_clay) is called now and then.
     pub fn open_quickly(document: Document) -> Option<Self> {
         Self::open_with(document, true)
+    }
+
+    /// From now on it does not wait for clay that can be made on the side, like a creature
+    /// that was [opened quickly](Self::open_quickly).
+    pub fn hurry(&mut self) {
+        self.in_background = true;
     }
 
     fn open_with(document: Document, in_background: bool) -> Option<Self> {
@@ -563,7 +573,6 @@ impl Studio {
     pub fn save(&mut self) -> Result<(), SaveError> {
         let carving = self.carving();
         if let Some(document) = &mut self.document {
-            document.save()?;
             document.save_carving(&carving)?;
             self.set_clean();
             self.shelve_clay();
@@ -577,6 +586,11 @@ impl Studio {
             document.save_as(path)?;
         }
         self.save()
+    }
+
+    /// An older file that is not needed any more. See [`Document::take_merged`].
+    pub fn take_merged(&mut self) -> Option<PathBuf> {
+        self.document.as_mut()?.take_merged()
     }
 
     /// What saving would write, or `None` for the demo arm.
@@ -629,6 +643,13 @@ impl Studio {
     /// The creature in its current pose, without scars.
     pub fn flesh(&self) -> &Field {
         &self.flesh
+    }
+
+    /// The creature as it stands there, with everything that shows on it.
+    pub fn standing_flesh(&self) -> Field {
+        let mut flesh = self.flesh.clone();
+        flesh.set_joint_detail(Some(Arc::new(self.scars.clone())));
+        flesh.with_shortcuts()
     }
 
     pub fn scars(&self) -> &ScarRelief {
@@ -1047,6 +1068,60 @@ impl Studio {
         true
     }
 
+    /// How deep the skin creases at a handle, or on average at the joints of its whole limb.
+    /// `None` if nothing bends there.
+    pub fn crease(&self, handle: usize, is_whole: bool) -> Option<f32> {
+        let on_it = self.creased(handle, is_whole);
+        let depths = on_it
+            .iter()
+            .map(|joint| self.armature.joint_at_rest(*joint).crease);
+        (!on_it.is_empty()).then(|| depths.sum::<f32>() / on_it.len() as f32)
+    }
+
+    fn creased(&self, handle: usize, is_whole: bool) -> Vec<JointId> {
+        let own = self.handle_name(handle);
+        let limb = |name: &str| name.split('.').next().map(str::to_owned);
+        let joints = self.handles.iter().map(|handle| handle.joint);
+        let joints = joints.filter(|joint| self.armature.folds(*joint));
+        let joints = joints.filter(|joint| {
+            let name = self.armature.name(*joint);
+            name == own || is_whole && limb(name) == limb(own)
+        });
+        joints.collect()
+    }
+
+    /// Creases the skin at a handle, or all along its limb. Returns false if the creature's
+    /// file keeps it from changing. Finish with [`drop_joint`](Self::drop_joint).
+    pub fn set_crease(&mut self, handle: usize, crease: f32, is_whole: bool) -> bool {
+        let Handle { joint, position } = self.handles[handle];
+        if self.grab.is_none() {
+            self.grab = Some(self.hold(joint, Tool::Stretch, position, Vec3::Z));
+        }
+        let crease = (crease.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        let twin = self.other(self.armature.name(joint));
+        if self.document.is_none() {
+            for joint in self.creased(handle, is_whole) {
+                self.armature.set_crease(joint, crease);
+            }
+        } else if let Some(document) = &mut self.document {
+            if !document.set_crease(self.armature.name(joint), crease, is_whole) {
+                return false;
+            }
+            if let Some(twin) = twin {
+                document.also(|document| document.set_crease(&twin, crease, is_whole));
+            }
+            let Some(armature) = document.build().armature else {
+                return false;
+            };
+            self.armature = armature;
+        }
+        if let Some(grab) = &mut self.grab {
+            grab.moved = true;
+        }
+        self.repose();
+        true
+    }
+
     /// Brings the body up to date with the joint in hand.
     fn carry_on(&mut self) {
         let Some(mut grab) = self.grab.take() else {
@@ -1217,6 +1292,27 @@ impl Studio {
         true
     }
 
+    /// Where a scar runs, whether it is in the clay or not.
+    fn run_of(&self, stroke: usize, scar: usize) -> &Strand {
+        let Some((Brush::Scar, _)) = self.strokes[stroke][scar].brush() else {
+            return &self.strands[stroke][scar];
+        };
+        let wound = |scar: &Scar| match scar.brush() {
+            Some((Brush::Scar, _)) => {
+                let points = scar.points().to_vec();
+                Scar::from_points(scar.width() / sculpt::WOUND, points).strand(&self.flesh)
+            }
+            _ => Strand::default(),
+        };
+        let wounds = self.wounds.get_or_init(|| {
+            let strokes = self.strokes.iter();
+            strokes
+                .map(|stroke| stroke.iter().map(wound).collect())
+                .collect()
+        });
+        &wounds[stroke][scar]
+    }
+
     /// The stroke under a ray, and which of its scars.
     fn scar_under(&self, origin: Vec3, ray: Vec3) -> Option<(usize, usize)> {
         let hit = self.flesh.raycast(origin, ray)?;
@@ -1228,8 +1324,8 @@ impl Studio {
         };
         let strokes = self.strands.iter().enumerate();
         let scars = strokes.flat_map(|(stroke, strands)| {
-            let scars = strands.iter().enumerate();
-            scars.map(move |(scar, strand)| ((stroke, scar), away(strand)))
+            let scars = 0..strands.len();
+            scars.map(move |scar| ((stroke, scar), away(self.run_of(stroke, scar))))
         });
         let (nearest, _) = scars
             .filter(|(_, away)| *away < 2.0)
@@ -1242,8 +1338,8 @@ impl Studio {
         let Some((stroke, scar)) = self.scar_under(origin, ray) else {
             return Vec::new();
         };
-        let wiped = &self.strands[stroke][self.wiped(stroke, scar)];
-        let points = wiped.iter().flat_map(Strand::points);
+        let wiped = self.wiped(stroke, scar);
+        let points = wiped.flat_map(|scar| self.run_of(stroke, scar).points());
         points.map(|point| point.position).collect()
     }
 
@@ -1815,11 +1911,7 @@ impl Studio {
 
     fn trace(&self, stroke: &[Scar]) -> Vec<Strand> {
         let strand = |scar: &Scar| match scar.brush() {
-            // It is in the clay, and this is only to find it by.
-            Some((Brush::Scar, _)) => {
-                let points = scar.points().to_vec();
-                Scar::from_points(scar.width() / sculpt::WOUND, points).strand(&self.flesh)
-            }
+            // It is in the clay.
             Some(_) => Strand::default(),
             None => scar.strand(&self.flesh),
         };
@@ -1843,6 +1935,7 @@ impl Studio {
 
     fn settle(&mut self) {
         self.courses.take();
+        self.wounds.take();
         let strokes = self.strokes.iter().zip(&self.strands);
         let scars = strokes.flat_map(|(stroke, strands)| stroke.iter().zip(strands));
         let scars = scars.filter(|(scar, _)| scar.brush().is_none());
@@ -2332,7 +2425,12 @@ mod tests {
     fn moving_a_point_of_a_creature_changes_its_file() {
         let source = STALKER;
         let path = file("moving", source);
-        let read = || std::fs::read_to_string(&path).unwrap();
+        // The shape alone, without what is below it.
+        let read = || {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let shape = text.split("\ncarving {").next().unwrap_or_default();
+            shape.to_owned()
+        };
         let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
         assert!(studio.handles().len() < studio.armature.joints(&Pose::default()).len());
         assert!(over_the_middle(&mut studio));
@@ -2351,7 +2449,7 @@ mod tests {
             assert!(a.position.distance(b.position) < 1e-5);
         }
 
-        // A pose is not part of the body, so that file stays as it is.
+        // A pose is not part of the body, so that text stays as it is.
         let top = studio
             .armature
             .name(*studio.points.last().unwrap())
@@ -2615,10 +2713,13 @@ mod tests {
     #[test]
     fn scars_and_poses_are_there_after_reopening() {
         let path = file("reopen", STALKER);
-        let carve = path.with_extension("carve");
-        let read = || std::fs::read_to_string(&carve).unwrap();
+        let block = || {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let (_, block) = text.split_once("\ncarving {").unwrap();
+            block.to_owned()
+        };
+        let read = || block().trim_end_matches("}\n").to_owned();
         let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
-        assert!(!carve.exists());
         assert!(over_the_middle(&mut studio));
         assert!(studio.scars().points().len() > 5);
         studio.save().unwrap();
@@ -2633,7 +2734,10 @@ mod tests {
         studio.save().unwrap();
         let posed = read();
         // A pose is new lines, and leaves the scars alone.
-        let kept: Vec<_> = posed.lines().filter(|l| !l.starts_with("turn ")).collect();
+        let kept: Vec<_> = posed
+            .lines()
+            .filter(|l| !l.starts_with("  turn "))
+            .collect();
         assert_eq!(kept, scarred.lines().collect::<Vec<_>>());
         assert!(posed != scarred);
         studio.save().unwrap();
@@ -2711,7 +2815,7 @@ mod tests {
         let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
         // Looking is not doing.
         studio.undo();
-        assert!(!path.exists() && !path.with_extension("carve").exists());
+        assert!(!path.exists());
         assert!(stroke(&mut studio, [-0.1, 0.0], [0.1, 0.05]));
         assert!(studio.scars().points().len() > 5);
         studio.save().unwrap();
@@ -3068,8 +3172,7 @@ mod tests {
     #[test]
     fn nothing_is_written_until_it_is_saved() {
         let path = file("choice", STALKER);
-        let carve = path.with_extension("carve");
-        let is_untouched = || std::fs::read_to_string(&path).unwrap() == STALKER && !carve.exists();
+        let is_untouched = || std::fs::read_to_string(&path).unwrap() == STALKER;
         let mut studio = reopen(&path);
         let clean = everything(&studio);
         let name = studio.armature.name(studio.points[1]).to_owned();
@@ -3113,13 +3216,13 @@ mod tests {
         assert!(studio.is_unsaved() && is_untouched());
         studio.redo();
         studio.save().unwrap();
-        assert!(!studio.is_unsaved() && carve.exists());
+        assert!(!studio.is_unsaved() && !is_untouched());
         assert_same(&studio, &reopen(&path));
         // Undo goes back past the save, on the table only.
-        let saved = std::fs::read_to_string(&carve).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
         studio.undo();
         assert!(studio.is_unsaved());
-        assert_eq!(std::fs::read_to_string(&carve).unwrap(), saved);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

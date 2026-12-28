@@ -1,0 +1,780 @@
+//! The window: it tells the [`App`] what the hand does, and shows what the app says.
+
+use std::{
+    error::Error,
+    path::PathBuf,
+    process::ExitCode,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use flesh_creature::Clay;
+use flesh_viewport::{
+    app::{self, App, Errand, Picked},
+    colors::{ALARM, BONE, Color, DIM, EDGE, OXBLOOD, PANEL, RAISED},
+    desk::Action,
+    hand::{self, CursorIcon, Key, Point, Sheet},
+    marks::marks,
+    recovery::Answer,
+    shelf::{self, Creature},
+};
+use gpui::{
+    AnyElement, Bounds, Context, CursorStyle, ExternalPaths, FocusHandle, KeyDownEvent, KeyUpEvent,
+    Keystroke, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PinchEvent, Pixels, ScrollDelta, ScrollEvent, Task, Window, WindowBounds, WindowOptions,
+    canvas, div, prelude::*, px, rgba, size,
+};
+
+#[cfg(target_os = "macos")]
+use crate::live::{self, Live, Place};
+use crate::{
+    copied::Copied,
+    paint::{color as tint, paint},
+    path::Path,
+    view::{Sharpness, View},
+};
+
+const USAGE: &str = "\
+Usage: flesh-desk [CREATURE.flesh] [--copy]
+
+FleshCarver's next window. It has no panels yet: pick tools with their keys. Use
+flesh-carver for everything else.
+
+--copy shows the creature the way Windows has to, through memory.";
+
+pub fn main() -> ExitCode {
+    let mut path = None;
+    let mut copies = cfg!(not(target_os = "macos"));
+    let mut check = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            "--copy" => copies = true,
+            "--check" if cfg!(all(feature = "check", target_os = "macos")) => {
+                check = args.next().map(PathBuf::from);
+            }
+            _ if arg.starts_with('-') || path.is_some() => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+            _ => path = Some(PathBuf::from(arg)),
+        }
+    }
+    let creature = match path {
+        Some(path) => Creature::open(&path, &[]),
+        None => Ok(Creature::demo()),
+    };
+    match creature.and_then(|creature| run(creature, copies, check)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("flesh-desk: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn platform() -> Result<Rc<dyn gpui::Platform>, Box<dyn Error>> {
+    Ok(gpui_platform_linux::current_platform(false))
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn platform() -> Result<Rc<dyn gpui::Platform>, Box<dyn Error>> {
+    #[cfg(target_os = "macos")]
+    let platform = gpui_platform_macos::MacPlatform::new(false);
+    #[cfg(target_os = "windows")]
+    let platform = gpui_platform_windows::WindowsPlatform::new(false)?;
+    Ok(Rc::new(platform))
+}
+
+fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+    let camera = app::first_view(&creature.studio, creature.is_new && !creature.is_sample);
+    let app = app::start(creature, camera, true);
+    let platform = platform()?;
+    gpui::Application::with_platform(platform).run(move |cx: &mut gpui::App| {
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(640.0), px(420.0))),
+            ..Default::default()
+        };
+        let opened = cx.open_window(options, move |window, cx| {
+            window.set_window_title("FleshCarver");
+            cx.new(|cx| Shell::new(app, copies, window, cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = match opened.await {
+                Ok(window) => window,
+                Err(error) => {
+                    eprintln!("flesh-desk: {error}");
+                    return cx.update(|cx| cx.quit());
+                }
+            };
+            #[cfg(all(feature = "check", target_os = "macos"))]
+            if let Some(folder) = check {
+                rehearsal::run(window, &folder, cx).await;
+                cx.update(|cx| cx.quit());
+            }
+            #[cfg(not(all(feature = "check", target_os = "macos")))]
+            let _ = (window, check);
+        })
+        .detach();
+        cx.activate(true);
+    });
+    Ok(())
+}
+
+#[cfg(all(feature = "check", target_os = "macos"))]
+#[path = "rehearsal.rs"]
+mod rehearsal;
+
+struct Shell {
+    app: App,
+    view: Option<View>,
+    /// Why there is no view, if there never will be.
+    problem: Option<String>,
+    sharpness: Sharpness,
+    path: Path,
+    focus: FocusHandle,
+    /// Draws again at that time.
+    alarm: Option<(Instant, Task<()>)>,
+}
+
+impl Shell {
+    fn new(app: App, copies: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let may_close = shell.update(cx, |this, cx| {
+                this.app.quit();
+                this.follow(window, cx);
+                this.app.is_done()
+            });
+            may_close.unwrap_or(true)
+        });
+        #[cfg(target_os = "macos")]
+        {
+            // The event can come while GPUI is in the middle of something.
+            let shell = cx.weak_entity();
+            let context = window.to_async(cx);
+            crate::mac::catch_quit(move || {
+                let shell = shell.clone();
+                let quit = context.spawn(async move |cx| {
+                    let _ = shell.update_in(cx, |this, window, cx| {
+                        // It may be behind others or in the Dock, and have a question.
+                        window.activate_window();
+                        this.pick_up(Picked::Quit, window, cx);
+                    });
+                });
+                quit.detach();
+            });
+        }
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.app.look_away();
+                this.follow(window, cx);
+            }
+        })
+        .detach();
+        warm_up(copies, window, cx);
+        Self {
+            app,
+            view: None,
+            problem: None,
+            sharpness: Sharpness::default(),
+            path: Path::default(),
+            focus,
+            alarm: None,
+        }
+    }
+
+    fn arrive(&mut self, view: Result<View, String>, cx: &mut Context<Self>) {
+        match view {
+            Ok(mut view) => {
+                view.load(self.app.studio());
+                self.view = Some(view);
+            }
+            Err(problem) => self.problem = Some(problem),
+        }
+        cx.notify();
+    }
+
+    fn pick_up(&mut self, picked: Picked, window: &mut Window, cx: &mut Context<Self>) {
+        self.app.pick_up(picked);
+        self.follow(window, cx);
+        cx.notify();
+    }
+
+    fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.app.answer(vec![action], None, false);
+        self.follow(window, cx);
+        cx.notify();
+    }
+
+    fn recover(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        self.app.answer(Vec::new(), Some(answer), false);
+        self.follow(window, cx);
+        cx.notify();
+    }
+
+    /// Does what the app cannot do by itself.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // There is no field for the search yet, and it would take all keys.
+        if self.app.searches() {
+            self.app.answer(vec![Action::Search(false)], None, false);
+        }
+        for errand in self.app.errands() {
+            self.run_errand(errand, window, cx);
+        }
+        if self.app.is_done() {
+            cx.quit();
+        }
+        if self.app.wants_drawing() {
+            cx.notify();
+        }
+    }
+
+    /// Runs it on the side, so that it does not hold up the window.
+    fn run_errand(&self, errand: Errand, window: &mut Window, cx: &mut Context<Self>) {
+        match errand {
+            Errand::File {
+                dialog,
+                saves,
+                picked,
+            } => {
+                let dialog = dialog.set_parent(&*window);
+                // Opening it here would call back into GPUI while it is busy with us.
+                cx.spawn_in(window, async move |this, cx| {
+                    let file = if saves {
+                        dialog.save_file().await
+                    } else {
+                        dialog.pick_file().await
+                    };
+                    if let Some(file) = file {
+                        let picked = picked(PathBuf::from(file.path()));
+                        // It fails if the window is gone, and then nobody needs the answer.
+                        let _ =
+                            this.update_in(cx, |this, window, cx| this.pick_up(picked, window, cx));
+                    }
+                })
+                .detach();
+            }
+            Errand::Work(work) => {
+                let work = cx.background_spawn(async move { work() });
+                cx.spawn_in(window, async move |this, cx| {
+                    let picked = work.await;
+                    let _ = this.update_in(cx, |this, window, cx| this.pick_up(picked, window, cx));
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Goes on to this moment, before anything is laid out.
+    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let scale = window.scale_factor();
+        let room = window.viewport_size();
+        let pixels = |side: Pixels| ((f32::from(side) * scale).round() as u32).max(1);
+        self.app.set_sheet(Sheet {
+            size: [pixels(room.width), pixels(room.height)],
+            scale: scale.into(),
+        });
+        self.app.go_on_to(Instant::now());
+        window.set_window_edited(self.app.is_unsaved());
+        let brush = self.app.desk().ring.map(|ring| ring.at);
+        self.app.set_brush(brush);
+        self.app.answer(Vec::new(), None, false);
+        self.follow(window, cx);
+    }
+
+    /// Draws the creature under what was laid out.
+    fn draw(&mut self, area: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = &mut self.view else {
+            return;
+        };
+        let now = Instant::now();
+        let (frame, is_still) = self.app.frame();
+        if let Some(studio) = self.app.changed() {
+            view.load(studio);
+            self.sharpness.reset();
+        }
+        let (part, share) = self.sharpness.settle(frame, is_still, view.share(), now);
+        let is_behind = match view.draw(part, share, area, window) {
+            Ok(is_behind) => is_behind,
+            Err(error) => {
+                self.view = None;
+                self.problem = Some(error.to_string());
+                return cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
+        };
+        let again = is_behind.then_some(now);
+        let next = again
+            .into_iter()
+            .chain(self.sharpness.sharpens_at())
+            .chain(self.app.next_change(now))
+            .min();
+        self.wake_at(next, window, cx);
+        let marks = marks(
+            &self.app.desk(),
+            window.scale_factor(),
+            window.is_window_hovered(),
+        );
+        paint(&marks, area.origin, window, cx);
+    }
+
+    fn wake_at(&mut self, at: Option<Instant>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = at else {
+            self.alarm = None;
+            return;
+        };
+        let wait = at.saturating_duration_since(Instant::now());
+        if wait < Duration::from_millis(1) {
+            self.alarm = None;
+            return cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        if self.alarm.as_ref().is_some_and(|(set, _)| *set == at) {
+            return;
+        }
+        let timer = cx.background_executor().timer(wait);
+        let ring = cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        });
+        self.alarm = Some((at, ring));
+    }
+
+    fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(button) = button(event.button) else {
+            return;
+        };
+        self.path.start();
+        self.app.set_modifiers(modifiers(event.modifiers));
+        self.app.moved(place(event.position, window));
+        self.app.button(button, true);
+        self.follow(window, cx);
+        cx.notify();
+    }
+
+    fn released(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(button) = button(event.button) else {
+            return;
+        };
+        self.path.stop();
+        self.app.set_modifiers(modifiers(event.modifiers));
+        self.app.button(button, false);
+        self.follow(window, cx);
+        cx.notify();
+    }
+
+    fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.app.set_modifiers(modifiers(event.modifiers));
+        for missed in self.path.missed(window) {
+            self.app.moved(missed);
+        }
+        self.app.moved(place(event.position, window));
+        self.follow(window, cx);
+        cx.notify();
+    }
+
+    fn typed(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.app.set_modifiers(modifiers(event.keystroke.modifiers));
+        #[cfg(target_os = "macos")]
+        if event.keystroke.modifiers.platform && event.keystroke.key == "h" {
+            return cx.hide();
+        }
+        if let Some(key) = key(&event.keystroke)
+            && !(event.is_held && App::ignores_repeats(&key))
+        {
+            self.app.key(key);
+            self.follow(window, cx);
+        }
+    }
+
+    fn untyped(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = key(&event.keystroke) {
+            self.app.key_up(&key);
+            self.follow(window, cx);
+        }
+    }
+
+    /// What has to be answered before anything else, if there is something.
+    fn question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let desk = self.app.desk();
+        if desk.asks_to_save {
+            let answers = [
+                ("Save", OXBLOOD, Action::Save),
+                ("Don't save", RAISED, Action::Discard),
+                ("Keep working", RAISED, Action::KeepWorking),
+            ];
+            return Some(card(
+                format!("Save {} first?", desk.name),
+                "What you did since you last saved is gone otherwise.".into(),
+                div().flex().flex_wrap().gap_2().children(
+                    answers
+                        .map(|(text, color, action)| self.choice(text.into(), color, action, cx)),
+                ),
+            ));
+        }
+        if let Some(leftover) = self.app.leftover() {
+            let answers = [
+                ("Bring it back", OXBLOOD, Answer::BringBack),
+                ("Throw it away", RAISED, Answer::ThrowAway),
+                ("Ask me later", RAISED, Answer::Later),
+            ];
+            let answers = answers.map(|(text, color, answer)| {
+                button_like(text.into(), color).on_click(
+                    cx.listener(move |this, _, window, cx| this.recover(answer, window, cx)),
+                )
+            });
+            return Some(card(
+                format!("Bring back {}?", shelf::name(&leftover.work.path)),
+                format!(
+                    "FleshCarver stopped before you saved. This is your work from {}.",
+                    leftover.ago()
+                ),
+                div().flex().flex_wrap().gap_2().children(answers),
+            ));
+        }
+        let choices = desk.choices?;
+        let mut list = div()
+            .id("choices")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(self.choice("New creature".into(), OXBLOOD, Action::New(Clay::Torso), cx))
+            .child(self.choice(
+                "Start from a ball of clay".into(),
+                RAISED,
+                Action::New(Clay::Ball),
+                cx,
+            ))
+            .children(choices.iter().map(|path| {
+                self.choice(
+                    shelf::name(path).into(),
+                    PANEL,
+                    Action::Open(path.clone()),
+                    cx,
+                )
+            }))
+            .child(self.choice("Open a file".into(), RAISED, Action::Browse, cx))
+            .child(self.choice("Try the sample arm".into(), RAISED, Action::Demo, cx));
+        if desk.can_go_back {
+            list = list.child(self.choice("Never mind".into(), PANEL, Action::GoBack, cx));
+        }
+        let told = desk.message.unwrap_or("What are we making?").to_owned();
+        Some(card("FleshCarver".into(), told, list))
+    }
+
+    fn choice(
+        &self,
+        text: gpui::SharedString,
+        color: Color,
+        action: Action,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        button_like(text, color)
+            .on_click(cx.listener(move |this, _, window, cx| this.act(action.clone(), window, cx)))
+    }
+
+    /// Which tool is in hand and what there is to say, until there are panels.
+    fn status(&self) -> impl IntoElement + use<> {
+        let desk = self.app.desk();
+        let told = desk.message.map(str::to_owned);
+        div()
+            .absolute()
+            .left(px(16.0))
+            .bottom(px(16.0))
+            .max_w(px(520.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .bg(tint(PANEL.faded(0.82)))
+            .text_sm()
+            .child(format!("{}: {}", desk.name, desk.tool.card().label))
+            .children(told.map(|told| div().text_color(tint(DIM)).child(told)))
+    }
+}
+
+/// Gets the view ready while the window already shows.
+fn warm_up(copies: bool, window: &mut Window, cx: &mut Context<Shell>) {
+    #[cfg(target_os = "macos")]
+    if !copies {
+        let (place, instance, surface) = match Place::new(window, cx) {
+            Ok(place) => place,
+            Err(error) => {
+                let problem = Err(error.to_string());
+                return cx.on_next_frame(window, |this, _, cx| this.arrive(problem, cx));
+            }
+        };
+        let ready = cx.background_spawn(async move {
+            live::engine(&instance, surface).map_err(|error| error.to_string())
+        });
+        return cx
+            .spawn(async move |this, cx| {
+                let view = ready
+                    .await
+                    .map(|(engine, canvas)| View::Live(Box::new(Live::new(place, engine, canvas))));
+                let _ = this.update(cx, |this, cx| this.arrive(view, cx));
+            })
+            .detach();
+    }
+    let _ = (copies, window);
+    let ready = cx.background_spawn(async { Copied::engine().map_err(|error| error.to_string()) });
+    cx.spawn(async move |this, cx| {
+        let view = ready.await;
+        let view = view.map(|engine| View::Copied(Box::new(Copied::new(engine))));
+        let _ = this.update(cx, |this, cx| this.arrive(view, cx));
+    })
+    .detach();
+}
+
+fn button_like(text: gpui::SharedString, color: Color) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(text.clone())
+        .flex_none()
+        .px_4()
+        .py_2()
+        .rounded_lg()
+        .border_1()
+        .border_color(tint(EDGE))
+        .bg(tint(color))
+        .hover(|style| style.border_color(tint(DIM)))
+        .cursor_pointer()
+        .child(text)
+}
+
+/// Lies over everything, so that nothing else can be reached before it is answered.
+fn card(title: String, told: String, answers: impl IntoElement) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_4()
+        .bg(rgba(0x00000080))
+        .child(
+            div()
+                .w(px(420.0))
+                .max_w_full()
+                .max_h_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_6()
+                .rounded_xl()
+                .border_1()
+                .border_color(tint(EDGE))
+                .bg(tint(PANEL))
+                .child(div().flex_none().text_2xl().child(title))
+                .child(div().flex_none().text_color(tint(DIM)).child(told))
+                .child(answers),
+        )
+        .into_any_element()
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.go_on(window, cx);
+        let shell = cx.entity();
+        let creature = canvas(
+            |_, _, _| {},
+            move |area, _, window, cx| {
+                shell.update(cx, |this, cx| this.draw(area, window, cx));
+                // A drag goes on over the panels and outside the window.
+                let moves = shell.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase.bubble() {
+                        moves.update(cx, |this, cx| this.moved(event, window, cx));
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase.bubble() {
+                        shell.update(cx, |this, cx| this.released(event, window, cx));
+                    }
+                });
+            },
+        );
+        let hand = div()
+            .id("hand")
+            .absolute()
+            .inset_0()
+            // The creature's own view would keep the mouse to itself.
+            .occlude()
+            .cursor(cursor(self.app.desk().cursor))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::pressed))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::pressed))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                this.app.set_modifiers(modifiers(event.modifiers));
+                this.app.wheel(match event.delta {
+                    ScrollDelta::Lines(by) => [by.x * 0.12, by.y * 0.12],
+                    // GPUI counts points, and the app wants pixels.
+                    ScrollDelta::Pixels(by) => {
+                        [by.x, by.y].map(|by| f32::from(by) * window.scale_factor() * 0.003)
+                    }
+                });
+                this.follow(window, cx);
+                cx.notify();
+            }))
+            .on_pinch(cx.listener(|this, event: &PinchEvent, window, cx| {
+                this.app.pinch(event.delta);
+                this.follow(window, cx);
+                cx.notify();
+            }))
+            .on_drop(cx.listener(|this, dropped: &ExternalPaths, window, cx| {
+                if let Some(path) = dropped.paths().first() {
+                    this.app.drop_file(path.clone());
+                    this.follow(window, cx);
+                    cx.notify();
+                }
+            }));
+        let waiting = self.view.is_none().then(|| {
+            let (text, color) = match &self.problem {
+                Some(problem) => (format!("The creature cannot be drawn: {problem}"), ALARM),
+                None => (
+                    "Getting the graphics card ready. The first time can take a minute.".into(),
+                    DIM,
+                ),
+            };
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_6()
+                .bg(tint(PANEL))
+                .text_color(tint(color))
+                .child(text)
+        });
+        div()
+            .relative()
+            .size_full()
+            .track_focus(&self.focus)
+            .text_color(tint(BONE))
+            .on_key_down(cx.listener(Self::typed))
+            .on_key_up(cx.listener(Self::untyped))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                this.app.set_modifiers(modifiers(event.modifiers));
+                cx.notify();
+            }))
+            .children(self.view.as_ref().and_then(View::element))
+            .child(creature.absolute().size_full())
+            .children(waiting)
+            .child(hand)
+            .child(self.status())
+            .children(self.question(cx))
+    }
+}
+
+/// In pixels of the window, which is what the app counts in.
+fn place(at: gpui::Point<Pixels>, window: &Window) -> Point {
+    let scale = f64::from(window.scale_factor());
+    Point::new(f64::from(at.x) * scale, f64::from(at.y) * scale)
+}
+
+fn button(button: MouseButton) -> Option<hand::MouseButton> {
+    match button {
+        MouseButton::Left => Some(hand::MouseButton::Left),
+        MouseButton::Right => Some(hand::MouseButton::Right),
+        MouseButton::Middle => Some(hand::MouseButton::Middle),
+        _ => None,
+    }
+}
+
+fn modifiers(held: gpui::Modifiers) -> hand::Modifiers {
+    hand::Modifiers {
+        shift: held.shift,
+        control: held.control,
+        alt: held.alt,
+        logo: held.platform,
+    }
+}
+
+/// The key, if it means something to the app.
+fn key(stroke: &Keystroke) -> Option<Key> {
+    Some(match stroke.key.as_str() {
+        "enter" => Key::Enter,
+        "escape" => Key::Escape,
+        "space" => Key::Space,
+        "delete" => Key::Delete,
+        "backspace" => Key::Backspace,
+        key => {
+            let held = stroke.modifiers;
+            let is_shortcut = held.control || held.platform || held.alt;
+            match &stroke.key_char {
+                Some(typed) if !is_shortcut => Key::Character(typed.clone()),
+                // With these held, GPUI names the key and not what it types.
+                _ if key.chars().count() != 1 => return None,
+                _ if held.shift => Key::Character(key.to_uppercase()),
+                _ => Key::Character(key.to_owned()),
+            }
+        }
+    })
+}
+
+fn cursor(icon: CursorIcon) -> CursorStyle {
+    match icon {
+        CursorIcon::Default => CursorStyle::Arrow,
+        CursorIcon::Copy => CursorStyle::DragCopy,
+        CursorIcon::Alias => CursorStyle::DragLink,
+        CursorIcon::Crosshair => CursorStyle::Crosshair,
+        CursorIcon::Grab | CursorIcon::Move => CursorStyle::OpenHand,
+        CursorIcon::Grabbing => CursorStyle::ClosedHand,
+        CursorIcon::NotAllowed => CursorStyle::OperationNotAllowed,
+        CursorIcon::PointingHand => CursorStyle::PointingHand,
+        CursorIcon::ResizeHorizontal => CursorStyle::ResizeLeftRight,
+        CursorIcon::ResizeVertical => CursorStyle::ResizeUpDown,
+        CursorIcon::ResizeNwSe => CursorStyle::ResizeUpLeftDownRight,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stroke(key: &str, typed: Option<&str>, held: gpui::Modifiers) -> Keystroke {
+        Keystroke {
+            modifiers: held,
+            key: key.into(),
+            key_char: typed.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn keys_say_what_they_type() {
+        let none = gpui::Modifiers::default();
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..none
+        };
+        let command = gpui::Modifiers {
+            platform: true,
+            ..none
+        };
+        let both = gpui::Modifiers {
+            platform: true,
+            ..shift
+        };
+        let character = |text: &str| Some(Key::Character(text.into()));
+        assert_eq!(key(&stroke("b", Some("b"), none)), character("b"));
+        assert_eq!(key(&stroke("/", Some("?"), shift)), character("?"));
+        assert_eq!(key(&stroke("z", None, command)), character("z"));
+        assert_eq!(key(&stroke("z", None, both)), character("Z"));
+        assert_eq!(key(&stroke("space", Some(" "), none)), Some(Key::Space));
+        assert_eq!(key(&stroke("f5", None, none)), None);
+    }
+}
