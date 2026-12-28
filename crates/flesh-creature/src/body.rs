@@ -552,17 +552,20 @@ fn strap(
     })
 }
 
-/// Where a muscle is how thick, from a pair of numbers.
+/// Where a muscle is how thick, and how far to the side it runs there.
 fn bulge(value: &Value) -> Option<Bulge> {
     let Value::List(pair) = value else {
         return None;
     };
-    let [at, radius] = &pair[..] else {
-        return None;
+    let (at, radius, aside) = match &pair[..] {
+        [at, radius] => (at, radius, 0.0),
+        [at, radius, aside] => (at, radius, aside.number()? as f32),
+        _ => return None,
     };
     Some(Bulge {
         at: at.number()? as f32,
         radius: radius.number()? as f32,
+        aside,
     })
 }
 

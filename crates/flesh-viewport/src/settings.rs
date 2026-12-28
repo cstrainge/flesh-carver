@@ -562,7 +562,7 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
             list.push(rerun());
             list.push(hint(
                 "Drag a dot to move where they hold on. The ring turns them. Click one again to \
-                 have it alone.",
+                 have it alone, and drag its middle dot to steer it.",
             ));
         }
         (Tool::Select | Tool::Fan, Tunes::Eye) => eye(desk, &mut list),
@@ -645,8 +645,8 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
             } else {
                 list.push(rerun());
                 list.push(hint(
-                    "Drag a dot to move where it holds on, or anywhere between them for another \
-                     bulge or a pinch.",
+                    "Drag a dot at an end to move where it holds on, or one in the middle to steer \
+                     it around things. Drag its flesh for another bulge or a pinch.",
                 ));
             }
         }

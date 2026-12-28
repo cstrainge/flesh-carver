@@ -128,7 +128,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Muscle** strings a muscle between any two places. With *Single*, drag from one to the
   other. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
-  into it. *Swell* makes the whole flesh of a limb thicker or thinner instead, and strings
+  into it. Drag the dot in its middle to steer it around things. *Swell* makes the whole flesh of a limb thicker or thinner instead, and strings
   a muscle if you drag from a joint.
   *Fan*, *Sheet* and *Row* lay several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
