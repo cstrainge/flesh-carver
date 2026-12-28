@@ -117,8 +117,6 @@ const MUSCLE_RISE: f32 = 0.35;
 /// How broadly a muscle melts into its limb, relative to the limb's radius. Low
 /// enough to leave a groove around it.
 const MUSCLE_SOFTNESS: f32 = 0.15;
-/// How broadly a strap melts into what it lies on, relative to how thick its ends are.
-const STRAP_SOFTNESS: f32 = 0.8;
 /// Softness left in a joint that is folded flat, as a fraction.
 const FOLDED_SOFTNESS: f32 = 0.1;
 
@@ -2293,7 +2291,7 @@ impl Armature {
             Some(limb.depth + 2)
         };
         let depth = bones.iter().filter_map(under).max().unwrap_or(0) + strap.layer - 1;
-        let softness = strap.thickness * STRAP_SOFTNESS;
+        let softness = strap.softness();
         let pieces = pieces.into_iter().enumerate().map(|(i, [rest, posed])| {
             let middle = rest.start().midpoint(rest.end());
             let away = |bone: usize| {

@@ -109,7 +109,8 @@ creature, and any part of it will do: you do not have to hit a joint.
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
   the end, into how many blocks they are cut, and which layer they are on. New ones lie on
-  top of what they cross. The arrows, ring and square slide, turn and size them all, here
+  top of what they cross. *Soft* goes from cords with grooves around them to mere form
+  under the skin. The arrows, ring and square slide, turn and size them all, here
   and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
   with Ctrl or Cmd held.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
