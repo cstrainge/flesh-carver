@@ -273,6 +273,8 @@ Everything has a button. These are quicker:
 | Click `F`, `B`, `L`, `R`, `T` or `U` on the ball | Look from the front, back, left, right, top or under. Again for the opposite side |
 | `,` | Back to the view before |
 | `G` | Show or hide the ground |
+| `L` | Park the light where it is, to turn the creature under it. Again and it follows your view |
+| Ctrl+L or Cmd+L held, and move the mouse | Swing the light around the creature. It stays parked there |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
@@ -343,6 +345,9 @@ To render an image without a window:
 ```sh
 cargo run --release -p flesh-carver -- --shot arm.png --yaw 200
 ```
+
+The light in an image stays in front of the creature. With `--follow-light` it goes along with
+the camera, as it does in the window.
 
 To time how fast it draws, poses and sculpts on your computer, for a creature of your own or
 for the sample arm:

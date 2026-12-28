@@ -286,6 +286,12 @@ impl ApplicationHandler<Picked> for Shell {
                     None => {}
                 }
             }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let Some(key) = key(event.logical_key) {
+                    self.app.key_up(&key);
+                }
+            }
+            WindowEvent::Focused(false) => self.app.look_away(),
             WindowEvent::Resized(size) => {
                 if let Some(screen) = &mut self.screen {
                     screen.resize(size.width, size.height);

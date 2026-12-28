@@ -8,7 +8,7 @@ use std::{
 
 use flesh_kernel::{Follow, Vec3};
 
-use crate::{Frame, Gpu, Ground, Lock, OrbitCamera, Renderer, Studio, Tool};
+use crate::{Frame, Gpu, Ground, Light, Lock, OrbitCamera, Renderer, Studio, Tool};
 
 /// The most images of each kind, and how long to keep going on a slow computer.
 const FRAMES: usize = 120;
@@ -95,13 +95,19 @@ pub fn bench(
         tool: Tool::Pose,
         // It shows unless someone turns it off.
         ground: Some(Ground::under(studio.flesh())),
+        light: Light::following(&camera),
     };
     let mut rows = Vec::new();
 
     let turned = |i: usize| {
         let mut camera = camera;
         camera.yaw -= i as f32 / FRAMES as f32 * std::f32::consts::TAU;
-        Frame { camera, ..frame }
+        let light = Light::following(&camera);
+        Frame {
+            camera,
+            light,
+            ..frame
+        }
     };
     rows.push(stage.time("turning", studio, |_, i| turned(i))?);
     let smooth = |i| Frame {
