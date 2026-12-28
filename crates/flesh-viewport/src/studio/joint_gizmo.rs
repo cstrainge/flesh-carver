@@ -60,7 +60,7 @@ impl Studio {
         let side = KNOB * FRAC_1_SQRT_2;
         Gizmo {
             middle,
-            arrows,
+            arrows: arrows.into(),
             ring: None,
             knob: plus(middle, [side, -side]),
             aim: None,

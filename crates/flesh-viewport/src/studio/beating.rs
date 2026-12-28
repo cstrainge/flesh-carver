@@ -278,6 +278,8 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
     let at = camera.locate(position);
     let by = [0, 1].map(|_| dice.between(-0.6, 0.6));
     let to = [at[0] + by[0], at[1] + by[1]];
+    // What an artist does with the key held.
+    let leaps = by[0] > 3.0 * by[1].abs();
     let ray = |at: [f32; 2]| camera.ray(at[0], at[1]);
     // On the body, but anywhere.
     let place = [at[0] + 0.05 * by[0], at[1] + 0.05 * by[1]];
@@ -490,11 +492,22 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.pick_muscle(&strap);
             }
             let from = camera.locate(on);
-            if studio.strap_press(&camera, from, REACH, false) {
+            let hold = studio.muscle_hold(&camera, from, REACH, dice.below(4) == 0);
+            let is_held = match hold {
+                Some(MuscleHold::Knot(kind)) => studio.knot_press(kind, &camera, from, REACH),
+                Some(MuscleHold::Grip(grip)) => studio.muscle_grip_press(&camera, from, grip),
+                None => studio.muscles_press(&camera, from),
+            };
+            if is_held && matches!(hold, Some(MuscleHold::Knot(_))) {
                 for at in on_way(from, to, 4) {
-                    studio.strap_drag(&camera, at);
+                    studio.strap_drag(&camera, at, leaps);
                 }
                 studio.strap_release();
+            } else if is_held {
+                for at in on_way(from, to, 4) {
+                    studio.muscles_drag(&camera, at, leaps);
+                }
+                studio.muscles_release();
             }
             return strap.to_string();
         }
@@ -510,7 +523,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::StringMuscle => {
             if studio.strap_press(&camera, at, REACH, true) {
                 for at in on_way(at, to, 4) {
-                    studio.strap_drag(&camera, at);
+                    studio.strap_drag(&camera, at, leaps);
                 }
                 studio.strap_release();
             }
@@ -519,7 +532,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.set_muscle_kind(dice.pick(&MuscleKind::ALL).unwrap());
             if studio.lay_press(&camera, at) {
                 for at in on_way(at, to, 4) {
-                    studio.muscles_drag(&camera, at);
+                    studio.muscles_drag(&camera, at, leaps);
                 }
                 studio.muscles_release();
             }
@@ -532,11 +545,11 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 1 => _ = studio.flip_muscles(),
                 _ => {
                     let ends = studio.muscle_ends(&camera);
-                    if let Some((_, from)) = dice.pick(&ends)
-                        && studio.muscle_grip_press(&camera, from, REACH)
+                    if let Some((grip, from)) = dice.pick(&ends)
+                        && studio.muscle_grip_press(&camera, from, grip)
                     {
                         for at in on_way(from, to, 4) {
-                            studio.muscles_drag(&camera, at);
+                            studio.muscles_drag(&camera, at, leaps);
                         }
                         studio.muscles_release();
                     }

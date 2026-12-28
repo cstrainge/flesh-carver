@@ -70,6 +70,8 @@ pub enum Look {
     Point,
     /// A place for one more.
     Between,
+    /// Makes a muscle thicker here.
+    Thick,
     /// Letting go removes it.
     Doomed,
     /// Two limbs touch here.
@@ -81,7 +83,7 @@ pub enum Look {
 /// The gizmo, in pixels of the window.
 pub struct Handles {
     pub middle: [f32; 2],
-    pub arrows: [(Grip, Vec<[f32; 2]>); 3],
+    pub arrows: Vec<(Grip, Vec<[f32; 2]>)>,
     pub ring: Option<f32>,
     pub knob: [f32; 2],
     pub aim: Option<[f32; 2]>,

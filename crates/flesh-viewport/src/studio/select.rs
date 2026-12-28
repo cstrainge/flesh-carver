@@ -55,8 +55,8 @@ pub enum Grip {
 #[derive(Clone, Debug)]
 pub struct Gizmo {
     pub middle: [f32; 2],
-    /// Along, around and out. Each starts in the middle.
-    pub arrows: [(Grip, Vec<[f32; 2]>); 3],
+    /// Along, around and out, as far as it can go there. Each starts in the middle.
+    pub arrows: Vec<(Grip, Vec<[f32; 2]>)>,
     /// How big the ring is that turns it, if it can turn.
     pub ring: Option<f32>,
     /// The square that sizes it.
@@ -224,6 +224,13 @@ impl Gizmo {
         tip.map(|(grip, _)| *grip)
     }
 
+    /// The knob and the tips of the arrows.
+    pub(super) fn ends(&self) -> impl Iterator<Item = (Grip, [f32; 2])> {
+        let tips = self.arrows.iter();
+        let tips = tips.filter_map(|(grip, line)| Some((*grip, *line.last()?)));
+        tips.chain([(Grip::Size, self.knob)])
+    }
+
     /// Whatever is at a point of the image.
     pub(super) fn grip_near(&self, at: [f32; 2], reach: f32) -> Option<Grip> {
         let end = self.end_near(at, reach);
@@ -352,7 +359,7 @@ impl Studio {
         let side = ring * FRAC_1_SQRT_2;
         Some(Gizmo {
             middle,
-            arrows: [
+            arrows: vec![
                 (Grip::Along, over_skin(along)),
                 (Grip::Around, over_skin(around)),
                 (Grip::Out, vec![middle, plus(middle, out)]),

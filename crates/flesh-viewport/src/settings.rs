@@ -735,7 +735,8 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                 list.push(rerun());
                 list.push(hint(
                     "Drag a dot at an end to move where it holds on, or one in the middle to steer \
-                     it around things. Drag its flesh for another bulge or a pinch.",
+                     it around things. Drag its flesh or an arrow to move all of it, and the \
+                     square beside a bulge to make that thicker.",
                 ));
             }
         }
