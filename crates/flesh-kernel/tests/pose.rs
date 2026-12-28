@@ -1041,25 +1041,34 @@ fn a_long_body_of_level_bones_has_no_rings() {
         let i = i as f32;
         Joint::new(Vec3::Y * 0.3 * i, 0.12 - 0.02 * i, 0.1)
     };
-    let mut tail = Armature::new("0", joint(0));
-    let mut last = tail.find("0").unwrap();
     let bone = Bone {
         is_level: true,
         sections: [CrossSection::new(0.6, 0.0, 0.1); 2],
         ..Bone::default()
     };
-    for i in 1..5 {
-        last = tail.grow(last, i.to_string(), joint(i), bone);
-    }
-    let tail = tail.compile().unwrap();
-    let half_width = |y: f32| {
-        let hit = tail.raycast(Vec3::new(1.0, y, 0.0), Vec3::NEG_X);
-        hit.unwrap().x
-    };
-    // Never thicker than closer to the root.
-    for i in 0..220 {
-        let y = 0.02 + 0.005 * i as f32;
-        let thicker = half_width(y + 0.005) - half_width(y);
-        assert!(thicker < 2e-4, "{thicker} at {y}");
+    // In one piece, or as a second limb that goes on from the end or the start of another.
+    for splits_at in [None, Some(2), Some(0)] {
+        let mut tail = Armature::new("0", joint(0));
+        let mut last = tail.find("0").unwrap();
+        if splits_at == Some(0) {
+            tail.grow(last, "back", joint(-1), bone);
+        }
+        for i in 1..5 {
+            if splits_at == Some(i - 1) {
+                last = tail.sprout(last, None, "stub", joint(i - 1));
+            }
+            last = tail.grow(last, i.to_string(), joint(i), bone);
+        }
+        let tail = tail.compile().unwrap();
+        let half_width = |y: f32| {
+            let hit = tail.raycast(Vec3::new(1.0, y, 0.0), Vec3::NEG_X);
+            hit.unwrap().x
+        };
+        // Never thicker than closer to the root.
+        for i in 0..220 {
+            let y = 0.02 + 0.005 * i as f32;
+            let thicker = half_width(y + 0.005) - half_width(y);
+            assert!(thicker < 2e-4, "{thicker} at {y}, {splits_at:?}");
+        }
     }
 }

@@ -1320,7 +1320,7 @@ impl Armature {
         let before = self.runs_on_from(index).map(|before| {
             let (slope, way) = taper(before);
             // Two bones that leave the root point away from each other.
-            match self.limbs[index - 1].parent == self.limbs[before - 1].parent {
+            match self.grown_from(index) == self.grown_from(before) {
                 true => (-slope, -way),
                 false => (slope, way),
             }
@@ -1335,11 +1335,39 @@ impl Armature {
     /// The only level bone that starts at a joint, besides `not`.
     fn level_after(&self, joint: usize, not: usize) -> Option<usize> {
         let limbs = (1..).zip(&self.limbs).filter(|(i, limb)| {
-            *i != not && limb.parent == joint && limb.sprout.is_none() && limb.bone.is_level
+            let is_next = limb.sprout.is_none() && limb.bone.is_level;
+            *i != not && is_next && self.grown_from(*i) == joint
         });
         let mut limbs = limbs.map(|(i, _)| i);
         // Where it forks there is no telling which one it goes on into.
         limbs.next().filter(|_| limbs.next().is_none())
+    }
+
+    /// The joint that a bone starts at. If its limb goes on from the end of another one that
+    /// is just as thick, that is the joint there.
+    fn grown_from(&self, index: usize) -> usize {
+        let mut start = self.limbs[index - 1].parent;
+        while self.goes_on(start) {
+            start = self.limbs[start - 1].parent;
+        }
+        start
+    }
+
+    /// Whether a limb that sprouts at this joint goes on from where another one ends, with
+    /// level flesh that is just as thick.
+    fn goes_on(&self, index: usize) -> bool {
+        let Some(Sprout { next: None, .. }) = self.sprout_at(index) else {
+            return false;
+        };
+        let (_, joint) = self.joint(index);
+        let (_, host) = self.joint(self.limbs[index - 1].parent);
+        let is_level = |limb: &Limb| limb.sprout.is_none() && limb.bone.is_level;
+        joint.position.distance(host.position) < 1e-5
+            && (joint.radius - host.radius).abs() < 0.1 * host.radius
+            && self
+                .limbs
+                .iter()
+                .any(|limb| limb.parent == index && is_level(limb))
     }
 
     /// The level bone that a level bone goes on from as one piece of flesh. From the root,
@@ -1349,10 +1377,10 @@ impl Armature {
         if limb.sprout.is_some() || !limb.bone.is_level {
             return None;
         }
-        if limb.parent == 0 {
+        let before = self.grown_from(index);
+        if before == 0 {
             return self.level_after(0, index);
         }
-        let before = limb.parent;
         let is_whole = self.limbs[before - 1].bone.is_level;
         (is_whole && self.level_after(before, index).is_none()).then_some(before)
     }
@@ -1926,7 +1954,8 @@ impl Armature {
             parts.push((0, 0, part));
         }
         for (index, limb) in (1..).zip(&self.limbs) {
-            if self.is_solid(JointId(index)) {
+            // Where a limb only goes on, its stub would show as a ring.
+            if self.is_solid(JointId(index)) || self.goes_on(index) {
                 continue;
             }
             let (_, stretch) = pose.at(index);
