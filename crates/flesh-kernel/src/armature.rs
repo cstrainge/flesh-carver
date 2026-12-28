@@ -1423,7 +1423,21 @@ impl Armature {
         // Halfway between the two bones, wherever they point.
         let ways = [before, after]
             .map(|next| next.map_or(axis, |next| (axis + way(next)).normalize_or(axis)));
-        Miter::new(axis, ways, own.bone.front)
+        let length = |index: usize| self.joint(index).1.position.distance(self.anchor(index));
+        let pace = |next: usize| length(index) / length(next).max(1e-6);
+        let paces = [before, after].map(|next| next.map_or(1.0, pace));
+        Miter::new(axis, ways, own.bone.front).paced(paces)
+    }
+
+    /// How thick the stub is that connects a limb to the body, relative to the start of the
+    /// limb. It stays inside one with a shape.
+    fn stub(&self, index: usize) -> f32 {
+        let is_stub = self.limbs[index - 1].sprout.is_some();
+        let first = self.limbs.iter().find(|limb| limb.parent == index);
+        let shape = first.and_then(|limb| limb.bone.shaped.as_ref());
+        shape
+            .filter(|_| is_stub)
+            .map_or(1.0, |shape| shape.contour.thinnest_start().min(1.0))
     }
 
     /// Like [`anchor`](Self::anchor), with the bone it is on stretched but not
@@ -2108,7 +2122,8 @@ impl Armature {
                 .mitred(miter)
                 .shaped(limb.bone.shaped.clone()),
                 None => {
-                    let radii = [start_joint.radius, end.radius].map(|r| r * thickness);
+                    let stub = self.stub(index);
+                    let radii = [start_joint.radius, end.radius].map(|r| r * thickness * stub);
                     let bone = if limb.bone.is_level || limb.bone.shaped.is_some() {
                         TaperedCapsule::curved(from, to, radii, [0.0; 2], front, sections)
                     } else {

@@ -13,8 +13,8 @@ use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError};
 use flesh_kernel::{Follow, Form, JointId, Meeting, Vec3};
 use flesh_viewport::{
-    Dial, Feature, Frame, Grip, HungString, Markers, MuscleKind, OrbitCamera, Part, Room, Strung,
-    Studio, Tied, Tool, TurnGrip,
+    Axis, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers, MuscleKind,
+    OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
 };
 use winit::{
     application::ApplicationHandler,
@@ -26,7 +26,9 @@ use winit::{
 };
 
 use crate::{
+    ball::{Spin, Spindle},
     limits::Limits,
+    prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
     screen::Screen,
     shelf::{self, Creature},
@@ -40,6 +42,11 @@ const HANDLE_REACH: f32 = 12.0;
 const SHAKE: f64 = 4.0;
 /// The second click has to come this soon to count with the first.
 const DOUBLE: Duration = Duration::from_millis(500);
+
+/// How far the view turns for a drag as long as the window is high, in radians.
+const TURN: f32 = 4.0;
+/// How long the view takes to go somewhere by itself.
+const GLIDE_SECONDS: f32 = 0.25;
 
 /// How long it takes to play a movement, there and back.
 const PLAY_SECONDS: f32 = 4.0;
@@ -115,6 +122,11 @@ pub fn run(
         notices: creature.notices,
         home: camera,
         camera,
+        looks: Looks::default(),
+        turn: None,
+        gliding: None,
+        ground: None,
+        shows_ground: prefs::shows_ground(),
         show_bones,
         limb_follows: true,
         touched: None,
@@ -283,6 +295,15 @@ struct App {
     has_begun: bool,
     home: OrbitCamera,
     camera: OrbitCamera,
+    /// The views to go back to.
+    looks: Looks,
+    /// The turn of the view that is going on.
+    turn: Option<Turn>,
+    /// Where the view is going by itself, and since when.
+    gliding: Option<(Glide, Instant)>,
+    /// Where the ground was when the creature was last still.
+    ground: Option<Ground>,
+    shows_ground: bool,
     tool: Tool,
     show_bones: bool,
     limb_follows: bool,
@@ -402,6 +423,7 @@ impl App {
             self.studio.play(0.5 - 0.5 * phase.cos(), seconds);
             self.changed = true;
         }
+        self.glide(now);
         self.swing(now);
         self.changed |= self.studio.tend_clay();
         self.check_unsaved();
@@ -458,7 +480,16 @@ impl App {
         let is_still = self.drag.is_none()
             && self.playing.is_none()
             && self.swung.is_none()
+            && self.gliding.is_none()
+            && self.turn.is_none()
             && self.tuning.is_none();
+        // While a hand is on the creature, the ground stays where it is.
+        if self.changed && is_still {
+            self.ground = None;
+        }
+        if self.shows_ground && self.ground.is_none() {
+            self.ground = Some(Ground::under(self.studio.flesh()));
+        }
         let Some(screen) = &mut self.screen else {
             return;
         };
@@ -480,13 +511,14 @@ impl App {
                 Some(_) => Tool::Scar,
                 None => self.tool,
             },
+            ground: self.ground.filter(|_| self.shows_ground),
         };
         let again = match screen.draw(frame, output) {
             Ok(again) => again,
             Err(error) => return self.fail(events, error),
         };
         // The panels show what was there before the actions.
-        let is_moving = self.playing.is_some() || self.swung.is_some();
+        let is_moving = self.playing.is_some() || self.swung.is_some() || self.gliding.is_some();
         if is_moving || acted || again.is_some_and(|at| at <= Instant::now()) {
             self.redraw();
         }
@@ -662,6 +694,11 @@ impl App {
             })
             .flatten();
         Desk {
+            camera: self.camera,
+            turns: self.turn.and_then(|turn| turn.axis),
+            spindle: self.spindle(pixels),
+            can_look_back: !self.looks.is_empty(),
+            shows_ground: self.shows_ground,
             ring,
             marks: marks.collect(),
             can_join: self.studio.can_join(),
@@ -855,6 +892,10 @@ impl App {
                 }
             }
             Action::ResetView => self.reset_view(),
+            Action::Face(face) => self.face(face),
+            Action::Spin(spin) => self.spin(spin),
+            Action::LookBack => self.look_back(),
+            Action::ShowGround(shows) => self.show_ground(shows),
             Action::Play => self.toggle_playing(),
             Action::Relax => {
                 self.stop_playing();
@@ -1145,6 +1186,10 @@ impl App {
         self.notices = creature.notices;
         self.home = between_panels(first_view(&self.studio, self.is_new));
         self.camera = self.home;
+        self.looks.clear();
+        self.turn = None;
+        self.gliding = None;
+        self.ground = None;
         self.tool = first_tool(self.is_new);
         self.choices = None;
         self.has_begun = true;
@@ -2658,7 +2703,12 @@ impl App {
         let (dx, dy) = (to.x - from.x, to.y - from.y);
         let turn = [(dx / height) as f32, (dy / height) as f32];
         match drag {
-            Drag::Orbit => self.camera.orbit(turn[0], turn[1]),
+            Drag::Orbit => {
+                // All the way from the press, so that going back undoes it exactly.
+                let by = [to.x - self.pressed_at.x, to.y - self.pressed_at.y];
+                let scale = screen.window.scale_factor();
+                self.steer(by.map(|way| (way / scale) as f32));
+            }
             Drag::Pan => self.camera.pan(turn[0], turn[1]),
             // Drawing moves what is in hand, so a fast mouse costs nothing extra.
             Drag::Joint
@@ -2730,7 +2780,11 @@ impl App {
                     MouseButton::Middle => Drag::Pan,
                     _ => return,
                 };
+                if drag == Drag::Orbit {
+                    self.start_turn();
+                }
                 if matches!(drag, Drag::Orbit | Drag::Pan) {
+                    self.gliding = None;
                     self.pointer = CursorIcon::Grabbing;
                     self.hovered = None;
                     self.doomed.clear();
@@ -2757,6 +2811,7 @@ impl App {
         {
             self.pick_flesh();
         }
+        self.turn = None;
         match self.drag.take() {
             Some((_, Drag::Joint)) => {
                 self.pull();
@@ -2901,6 +2956,14 @@ impl App {
         }
     }
 
+    fn zoom(&mut self, amount: f32) {
+        // A turn starts from where the camera was, and would undo it.
+        if self.turn.is_none() {
+            self.gliding = None;
+            self.camera.zoom(amount);
+        }
+    }
+
     /// Scrolling brings the creature closer, or thickens what is in hand.
     fn scroll(&mut self, amount: f32) {
         if matches!(self.drag, Some((_, Drag::Joint))) && self.tool != Tool::Fan {
@@ -2913,7 +2976,7 @@ impl App {
             self.studio.fan_wheel(amount);
             self.changed = true;
         } else {
-            self.camera.zoom(amount);
+            self.zoom(amount);
         }
     }
 
@@ -2968,11 +3031,119 @@ impl App {
             pitch: self.home.pitch,
             ..fit
         });
-        self.camera = if fit.distance > self.home.distance {
+        let to = if fit.distance > self.home.distance {
             fit
         } else {
             self.home
         };
+        self.glide_to(to, None);
+    }
+
+    /// Gets ready to turn the view with a drag of the pointer.
+    fn start_turn(&mut self) {
+        let ray = self.ray(self.cursor);
+        let under = self.studio.flesh().raycast(self.camera.eye(), ray);
+        let around = under.unwrap_or_else(|| self.pivot());
+        let screen = self.screen.as_ref();
+        let height = screen.map_or(1.0, |screen| {
+            f64::from(screen.size()[1]) / screen.window.scale_factor()
+        });
+        self.turn = Some(Turn::new(self.camera, around, TURN / height as f32, None));
+    }
+
+    /// What the view turns around unless the pointer is on something: what is selected if
+    /// it can be seen, or else the middle of what is framed.
+    fn pivot(&self) -> Vec3 {
+        let joint = || Some(self.studio.handles()[self.selected()?].position);
+        let held = self.studio.held_middle().or_else(joint);
+        let [width, height] = self
+            .screen
+            .as_ref()
+            .map_or([1.0; 2], |screen| screen.size().map(|side| side as f32));
+        let shows = |at: &Vec3| {
+            let [x, y] = self.camera.locate(*at);
+            let is_ahead = (*at - self.camera.eye()).dot(self.camera.axes()[2]) > 0.0;
+            is_ahead && x.abs() < 0.5 * width / height && y.abs() < 0.5
+        };
+        held.filter(shows)
+            .unwrap_or_else(|| self.studio.framed_middle(&self.camera))
+    }
+
+    /// Turns the view, given how far the drag went in all, in points.
+    fn steer(&mut self, by: [f32; 2]) {
+        let snaps = self.modifiers.shift_key();
+        let Some(turn) = &mut self.turn else {
+            return;
+        };
+        let to = turn.drag(by, snaps);
+        if to != self.camera {
+            self.looks.mark(turn.from());
+        }
+        self.camera = to;
+    }
+
+    fn spin(&mut self, spin: Spin) {
+        match spin {
+            Spin::Start(axis, pace) => {
+                self.gliding = None;
+                self.turn = Some(Turn::new(self.camera, self.pivot(), pace, Some(axis)));
+            }
+            Spin::By(by) => self.steer(by),
+            Spin::End => self.turn = None,
+        }
+    }
+
+    fn face(&mut self, face: Face) {
+        let around = self.pivot();
+        let to = face.seen_from(&self.camera, around);
+        self.glide_to(to, Some(around));
+    }
+
+    fn look_back(&mut self) {
+        self.gliding = None;
+        if let Some(to) = self.looks.back(&self.camera) {
+            self.gliding = Some((Glide::new(self.camera, to, None), Instant::now()));
+        }
+    }
+
+    fn glide_to(&mut self, to: OrbitCamera, around: Option<Vec3>) {
+        if to != self.camera {
+            self.looks.mark(self.camera);
+            self.gliding = Some((Glide::new(self.camera, to, around), Instant::now()));
+        }
+    }
+
+    /// Follows the view to where it is going by itself.
+    fn glide(&mut self, now: Instant) {
+        if let Some((glide, since)) = &self.gliding {
+            let time = (now - *since).as_secs_f32() / GLIDE_SECONDS;
+            self.camera = glide.at(time);
+            if time >= 1.0 {
+                self.gliding = None;
+            }
+        }
+    }
+
+    fn show_ground(&mut self, shows: bool) {
+        self.shows_ground = shows;
+        prefs::show_ground(shows);
+    }
+
+    /// The axes that the view turns around, in the scene.
+    fn spindle(&self, pixels: impl Fn(&Vec3) -> [f32; 2]) -> Option<Spindle> {
+        let turn = self.turn.as_ref()?;
+        let [right, _, forward] = self.camera.axes();
+        let long = 0.2 * (turn.around - self.camera.eye()).dot(forward);
+        let axes = match turn.axis? {
+            Axis::Around => vec![Vec3::Y],
+            Axis::Tilt => vec![right],
+            Axis::Both => vec![Vec3::Y, right],
+        };
+        let ends = |axis: Vec3| [-long, long].map(|far| pixels(&(turn.around + axis * far)));
+        Some(Spindle {
+            around: pixels(&turn.around),
+            axes: axes.into_iter().map(ends).collect(),
+        })
     }
 
     fn key(&mut self, key: Key) {
@@ -3027,6 +3198,8 @@ impl App {
             Key::Character("b" | "B") => self.show_bones = !self.show_bones,
             Key::Character("m" | "M") => self.set_mirror(!self.studio.is_mirrored()),
             Key::Character("r" | "R") => self.reset_view(),
+            Key::Character(",") => self.look_back(),
+            Key::Character("g" | "G") => self.show_ground(!self.shows_ground),
             Key::Character("p" | "P") => self.toggle_playing(),
             Key::Character(key) => {
                 let is_it = |tool: &Tool| key.eq_ignore_ascii_case(&tool.key().to_string());
@@ -3136,7 +3309,7 @@ impl ApplicationHandler<Picked> for App {
                 }
             }
             WindowEvent::PinchGesture { delta, .. } if !self.is_over_panel() => {
-                self.camera.zoom(delta as f32);
+                self.zoom(delta as f32);
             }
             WindowEvent::DroppedFile(path) if self.drag.is_none() => {
                 self.put_away(Next::Open(path));

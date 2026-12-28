@@ -247,6 +247,40 @@ impl Studio {
         self.picked_strap = None;
     }
 
+    /// The middle of the plates, muscles and joints that are selected, if any. A joint that
+    /// is selected alone is not known here.
+    pub fn held_middle(&self) -> Option<Vec3> {
+        let mut marks = self.group_marks();
+        marks.extend(self.muscles().iter().map(|muscle| self.strap_line(muscle)));
+        if marks.is_empty() {
+            let plate = || Some(self.flesh.plate(self.picked()?)?.origin);
+            let strap = || Some(self.strap_line(&self.picked_strap()?.name));
+            marks.extend(plate().map(|at| vec![at]).or_else(strap));
+        }
+        let middles = marks.iter().filter(|mark| !mark.is_empty());
+        let middles = middles.map(|mark| mark.iter().sum::<Vec3>() / mark.len() as f32);
+        let middles: Vec<Vec3> = middles.collect();
+        let count = middles.len() as f32;
+        (count > 0.0).then(|| middles.into_iter().sum::<Vec3>() / count)
+    }
+
+    /// Inside of what is in the middle of the image, or as deep as what is closest to it.
+    pub fn framed_middle(&self, camera: &OrbitCamera) -> Vec3 {
+        let ray = camera.ray(0.0, 0.0);
+        let front = self.flesh.closest_on_ray(camera.eye(), ray);
+        // On to the far side, or not at all if this is beside the creature.
+        let (_, radius) = self.flesh.bounding_sphere();
+        let mut deep = 0.0;
+        for _ in 0..256 {
+            let distance = self.flesh.distance(front + ray * (deep + 1e-3 * radius));
+            if distance.value > 0.0 || deep > 2.0 * radius {
+                break;
+            }
+            deep += distance.step().abs().max(1e-3 * radius);
+        }
+        front + ray * (0.5 * deep)
+    }
+
     /// Lets go of what was selected last, except for a joint.
     pub fn deselect(&mut self) {
         self.group.clear();
