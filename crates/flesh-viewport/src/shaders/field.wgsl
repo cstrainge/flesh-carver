@@ -680,9 +680,11 @@ fn clay_coat(p: vec3f, bare: f32, slope: f32, most: f32) -> Coated {
     if clear >= brick {
         return Coated(bare, slope, clear);
     }
-    // Or a ray that skims past just out of reach would creep.
+    // Or a ray that skims past just out of reach would creep. The points that a normal is
+    // measured from must all have the clay, though, or it would come out bent where only
+    // some are in reach.
     let clay = clay_height(p, bare);
-    return Coated(bare - select(0.0, clay.x, gap < 0.0), slope + clay.y, clay.z * brick);
+    return Coated(bare - select(0.0, clay.x, gap < 0.0 || clay_step > 0.0), slope + clay.y, clay.z * brick);
 }
 
 // Where the clay on a plate starts, or 0 for none.

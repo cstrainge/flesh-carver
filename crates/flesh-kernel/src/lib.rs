@@ -27,6 +27,7 @@ mod eye;
 mod fat;
 mod field;
 mod fold;
+mod glide;
 mod head;
 mod mouth;
 mod pattern;

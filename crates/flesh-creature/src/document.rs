@@ -123,6 +123,14 @@ pub struct Shape {
     pub aspect: f32,
 }
 
+/// Unsaved work on a creature: what would be in its `.flesh` and `.carve` files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    pub texts: [String; 2],
+    /// What was in them before.
+    pub saved: [String; 2],
+}
+
 struct Drag {
     /// The joint being pulled. Empty while a limb grows.
     joint: String,
@@ -168,6 +176,27 @@ impl Document {
         Ok(Document {
             carve: CarveFile::open(path, &body)?,
             saved: library.files[0].1.text(),
+            library,
+            name,
+            sliders: Vec::new(),
+            path: path.to_owned(),
+            drag: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        })
+    }
+
+    /// Puts unsaved work back on the table. Nothing is written until it is saved, and that
+    /// still fails if the files are not as they were when the work was done.
+    pub fn restore(path: &Path, draft: Draft) -> Result<Self, LoadError> {
+        let mut library = Library::default();
+        let [text, carving] = draft.texts;
+        let [saved, saved_carving] = draft.saved;
+        let name = library.open_text(path, &text)?;
+        let body = library.creature(&name)?.build();
+        Ok(Document {
+            carve: CarveFile::with_text(path, &body, &carving, saved_carving),
+            saved,
             library,
             name,
             sliders: Vec::new(),
@@ -274,6 +303,11 @@ impl Document {
     pub fn contents(&self, carving: &Carving) -> [String; 2] {
         let body = self.creature().build();
         [self.text(), self.carve.text(carving, &body)]
+    }
+
+    /// What the two files held when they were last read or written.
+    pub fn saved(&self) -> [String; 2] {
+        [self.saved.clone(), self.carve.saved().to_owned()]
     }
 
     /// The names of the creature's sliders.
@@ -614,6 +648,28 @@ impl Document {
             let points = self.build().points;
             let now = points.iter().find(|h| h.joint == joint);
             now.is_some_and(|now| (now.loose - loose).abs() < 6e-3)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
+    /// Lets the whole limb that a point is in glide this far over the body, in meters. See
+    /// [`Joint::glide`](flesh_kernel::Joint::glide). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_glide(&mut self, joint: &str, glide: f32) -> bool {
+        let drag = self.start(&format!("glide {joint}"));
+        self.set_tree(drag.before.clone());
+        let target = drag.points.iter().find(|h| h.joint == joint);
+        let number = Num::from((f64::from(glide) * 1e3).round() / 1e3).to_string();
+        let tree = target.and_then(|target| self.with_line(&drag, target, "glide", number));
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| (now.glide - glide).abs() < 6e-4)
         });
         if !changed {
             self.set_tree(drag.before.clone());

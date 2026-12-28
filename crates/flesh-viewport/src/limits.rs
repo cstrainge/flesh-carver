@@ -31,6 +31,9 @@ pub fn draw(ui: &Ui, desk: &Desk<'_>) {
     for lock in &desk.locks {
         padlock(painter, place(*lock));
     }
+    let rim: Vec<Pos2> = desk.glides.iter().map(|at| place(*at)).collect();
+    painter.line(rim.clone(), Stroke::new(4.0, PANEL));
+    painter.line(rim, Stroke::new(2.0, OUT));
     let Some(limits) = &desk.limits else {
         return;
     };
@@ -143,9 +146,9 @@ pub fn choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         ui.end_row();
     }
     let hint = match turning {
-        Kind::Locked => return,
+        Kind::Locked => "",
         // There is no space for both.
-        Kind::Free if desk.can_share_turning => return,
+        Kind::Free if desk.can_share_turning => "",
         Kind::Free => "Purple dot: twist it.",
         Kind::Cone => "Drag the rim or yellow dot.",
         Kind::Hinge => "Drag the green or blue dots.",
@@ -162,13 +165,20 @@ pub fn choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             "Sideways",
             "How far the hinge gives to the side, like a knee.",
         ),
+        (
+            Room::Glide,
+            "Glide",
+            "How far the whole limb slides over the body it grows from, like a shoulder blade \
+             over the ribs. Pull its first joint to slide it.",
+        ),
     ] {
-        let Some(&(_, mut angle)) = desk.rooms.iter().find(|(other, _)| *other == room) else {
+        let Some(&(_, [mut angle, most])) = desk.rooms.iter().find(|(other, _)| *other == room)
+        else {
             continue;
         };
         let width = 7.0 * label.len() as f32;
         ui.add_sized([width, 28.0], egui::Label::new(label));
-        let slider = Slider::new(&mut angle, 0.0..=room.most()).show_value(false);
+        let slider = Slider::new(&mut angle, 0.0..=most).show_value(false);
         if ui.add(slider).on_hover_text(more).changed() {
             actions.push(Action::Room(room, angle));
         }
