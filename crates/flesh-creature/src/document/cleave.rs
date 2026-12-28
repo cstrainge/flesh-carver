@@ -19,6 +19,9 @@ const THIN: f32 = 0.72;
 const APART: f32 = 0.5;
 /// The same at the very start of the limb, where the halves still look like one.
 const APART_AT_START: f32 = 0.15;
+/// How softly the halves join the body, at least, compared with how thick they are. A limb
+/// that was fitted to the body without any melting would leave a ledge around its root.
+const SOFT: f32 = 1.0;
 /// What is nearer to the cut than this, compared with how thick it is, gets cut too.
 const MIDDLE: f32 = 0.5;
 
@@ -429,6 +432,20 @@ impl Document {
                 let [old, new] = halves(&points, half.from, cleft.across, spread);
                 edits.extend(thinned(block, &points, 0, &old)?);
                 let mut changes = thinned(block, &points, half.from, &new)?;
+                let soft = rounded(SOFT * points[half.from].radius);
+                let is_hard = last_line(block, "softness")
+                    .and_then(|line| line.value()?.text().parse::<f32>().ok())
+                    .is_some_and(|softness| softness < soft as f32);
+                if name == start && is_hard {
+                    let soften = || {
+                        let soft = Num::from(soft).to_string();
+                        Edit::set_property(block.node(), "softness", soft)
+                    };
+                    changes.push(soften()?);
+                    if half.from == 0 {
+                        edits.push(soften()?);
+                    }
+                }
                 changes.push(Edit::rename(name_of(block)?, &half.name)?);
                 if half.from > 0 {
                     let parent = last_line(block, "parent")?.value()?;

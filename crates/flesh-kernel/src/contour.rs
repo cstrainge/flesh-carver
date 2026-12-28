@@ -73,6 +73,15 @@ impl Contour {
         self.most
     }
 
+    /// No part of the piece from here to there along the limb is further out than this.
+    pub fn most_in(&self, span: [f32; 2]) -> f32 {
+        let rows = self.means.len();
+        let first = cell(span[0], rows).0.saturating_sub(1);
+        let end = (cell(span[1], rows).0 + 3).min(rows);
+        let out = &self.out[first * self.spokes..end * self.spokes];
+        out.iter().copied().fold(0.0, f32::max)
+    }
+
     /// How far out the skin is, `along` the limb from 0 to 1, in a direction in the bone's
     /// frame: side, along, front.
     pub fn at(&self, along: f32, n: Vec3) -> f32 {
@@ -127,6 +136,9 @@ impl Miter {
     /// The steepest slope. That is a limb with a right angle at the joint.
     const STEEPEST: f32 = 1.0;
     const ROUNDS: usize = 3;
+    /// How much closer together two sections may get on the inside of a bend, relative to
+    /// how far apart they are on the bone. They would cross at 1.
+    const TIGHTEST: f32 = 0.75;
 
     /// For a bone along the unit vector `axis`, with the ways that the limb goes at its two
     /// ends and the front of the limb.
@@ -146,6 +158,19 @@ impl Miter {
             slopes: slopes.map(|slope| slope.clamp_length_max(Self::STEEPEST)),
             tip,
             ..Self::default()
+        }
+    }
+
+    /// Leans less where the limb is so wide that its sections would run into each other on
+    /// the inside of a bend. `width` is how far out the skin goes, relative to the length of
+    /// the bone.
+    pub fn eased(self, width: f32) -> Self {
+        let [a, b] = self.slopes;
+        let tight = width * a.distance(b);
+        let share = (Self::TIGHTEST / tight.max(1e-6)).min(1.0);
+        Self {
+            slopes: self.slopes.map(|slope| slope * share),
+            ..self
         }
     }
 
@@ -296,6 +321,35 @@ mod tests {
             assert!(narrow.distance(skin).value.abs() < 1e-4);
             assert!(wide.distance(skin).value > -1e-4, "{at}");
         }
+    }
+
+    #[test]
+    fn a_wide_limb_does_not_fold_over_itself_in_a_tight_bend() {
+        let contour = Contour::new([1.8, 1.0, 1.7, 1.1, 1.6, 1.0].repeat(4), 6).unwrap();
+        let ways = [Vec3::new(-0.6, 0.8, 0.0), Vec3::new(0.6, 0.8, 0.0)];
+        let bone = |width| {
+            let round = [CrossSection::ROUND; 2];
+            let shape = Shaped {
+                contour: contour.clone(),
+                span: [0.3, 0.6],
+            };
+            TaperedCapsule::curved(
+                Vec3::ZERO,
+                Vec3::Y * 0.1,
+                [0.1; 2],
+                [0.0; 2],
+                Vec3::Z,
+                round,
+            )
+            .mitred(Miter::new(Vec3::Y, ways, Vec3::Z).eased(width))
+            .shaped(Some(shape))
+        };
+        let folded = bone(0.0).slope_bound();
+        let eased = bone(1.8).slope_bound();
+        assert!(folded > 3.0 * eased, "{folded} {eased}");
+        // One that is narrow leans all the way.
+        let miter = Miter::new(Vec3::Y, ways, Vec3::Z);
+        assert_eq!(miter.eased(0.3), miter);
     }
 
     #[test]
