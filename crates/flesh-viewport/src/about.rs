@@ -43,7 +43,7 @@ pub fn show(context: &Context) {
             ui.add_space(4.0);
             ui.label("An expressive creature design suite,\nfor a deer as much as a demon.");
             ui.hyperlink_to("Source code on GitHub", env!("CARGO_PKG_REPOSITORY"));
-            let license = "Open source under MIT or Apache 2.0, whichever you like";
+            let license = "Open source, under MIT or Apache 2.0";
             ui.label(RichText::new(license).small().color(DIM));
             ui.add_space(6.0);
             ui.button("Close").clicked()

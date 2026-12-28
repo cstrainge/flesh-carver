@@ -7,6 +7,16 @@ use crate::{Bow, CrossSection, Field, TaperedCapsule, capsule::square_front, pla
 /// How far a strap lifts off the bone inside a bend, relative to how thick it is.
 /// Further and there would be a gap.
 const LIFT: f32 = 0.6;
+/// How far a taut one sits in the skin at rest, how much farther out it comes when it is
+/// pulled, and how much deeper it goes when it is let go. All relative to how thick it is.
+/// Out of the skin altogether there would be a gap under it.
+const REST: f32 = -0.4;
+const PULLED: f32 = 1.0;
+const LOOSE: f32 = 0.7;
+/// How much shorter its way has to get for half of that, in thicknesses.
+const PULL: f32 = 3.0;
+/// Into how many pieces a taut one is divided, to follow the skin.
+const HELD: usize = 6;
 /// How deep the ends sit in the skin, in thicknesses.
 const ROOT: f32 = 0.6;
 /// How much deeper a wide end goes that has swung to the side, relative to half its width.
@@ -112,6 +122,9 @@ pub struct Strap {
     /// How softly it goes over into what it lies on, from 0 to 1. A soft one shows as
     /// form, and fades out toward its ends. A hard one has a groove around it.
     pub soft: f32,
+    /// How much it works like a tendon, from 0 to 1. One lies deeper in the skin, and
+    /// stands out where its joints bend toward it.
+    pub taut: f32,
     /// Into how many blocks it is cut across, like the muscles of a belly.
     pub blocks: usize,
     /// It lies on top of those with a lower one. The lowest is 1, right on the bones.
@@ -202,6 +215,7 @@ impl Strap {
             wide: [1.0; 2],
             tone: 0.5,
             soft: 0.0,
+            taut: 0.0,
             blocks: 1,
             layer: 1,
             group: None,
@@ -307,11 +321,11 @@ impl Strap {
             .all(|wide| (Self::WIDTHS[0]..=Self::WIDTHS[1]).contains(wide))
         {
             Some("ends can be 0.2 to 12 times as wide")
-        } else if [self.flat, self.tone, self.soft]
+        } else if [self.flat, self.tone, self.soft, self.taut]
             .iter()
             .any(|value| !(0.0..=1.0).contains(value))
         {
-            Some("flat, tone and soft must be within 0 to 1")
+            Some("flat, tone, soft and taut must be within 0 to 1")
         } else if !(1..=Self::BLOCKS).contains(&self.blocks) {
             Some("there can be 1 to 8 blocks")
         } else if !(1..=Self::LAYERS).contains(&self.layer) {
@@ -393,10 +407,17 @@ impl Strap {
             at: 1.0,
             radius: self.thickness,
         });
-        for joint in passed {
-            let is_free = |other: &Bulge| (other.at - joint.at).abs() > APART;
-            if (0.0..1.0).contains(&joint.at) && stations.iter().all(is_free) {
-                stations.push(joint);
+        // A tendon is held down to the skin all along. In the air it would be a string.
+        let held = (1..HELD).map(|i| {
+            let at = i as f32 / HELD as f32;
+            let radius = self.profile(at);
+            Bulge { at, radius }
+        });
+        let held = held.filter(|_| self.taut > 0.0);
+        for more in passed.chain(held) {
+            let is_free = |other: &Bulge| (other.at - more.at).abs() > APART;
+            if (0.0..1.0).contains(&more.at) && stations.iter().all(is_free) {
+                stations.push(more);
             }
         }
         stations.sort_by(|a, b| a.at.total_cmp(&b.at));
@@ -449,6 +470,14 @@ impl Strap {
         }
     }
 
+    /// How far out of the skin a taut one is, relative to how thick it is there, once its
+    /// way from end to end has become this much shorter.
+    fn springs(&self, shorter: f32) -> f32 {
+        let pull = shorter / (PULL * self.thickness);
+        let pull = pull / (1.0 + pull.abs());
+        self.taut * (REST + pull * if pull > 0.0 { PULLED } else { LOOSE })
+    }
+
     fn section(&self) -> CrossSection {
         CrossSection::new(1.0 + 2.0 * self.flat, 0.0, 0.0)
     }
@@ -492,11 +521,22 @@ impl Strap {
                 }
                 height -= gap;
             }
-            if height <= lowest {
+            if height <= lowest && self.taut == 0.0 {
                 // There is nothing under it here.
                 return (at, out);
             }
-            let at = at + out * height;
+            let mut at = at + out * height.max(lowest);
+            if self.taut > 0.0 {
+                // Where the limb is narrow the straight way misses it, but tendons are
+                // strapped down there.
+                for _ in 0..8 {
+                    let off = gap(&bed, at) - clear;
+                    if off < 1e-5 {
+                        break;
+                    }
+                    at -= square(slant(&bed, at), chord) * off;
+                }
+            }
             // It lies flat on what it is on.
             let up = square(slant(&bed, at), chord);
             (at, if up.dot(out) > 0.5 { up } else { out })
@@ -588,6 +628,8 @@ impl Strap {
             false => self.posed(&stations, &rest, bed),
         };
         let [least, most] = STRETCH;
+        let shorter = length(&rest) - long;
+        let springs = [0.0, shorter].map(|shorter| self.springs(shorter));
         let stretch = (long / length(&rest).max(1e-6)).clamp(least, most);
         let swell = stretch.powf(-0.5 * bunching(self.tone));
         // Strands that swing around where they hold on lie closer together there, like the
@@ -601,8 +643,11 @@ impl Strap {
             let was = posed_seat * rest_seat.inverse() * first(&rest);
             was.dot(first(&posed)).clamp(0.0, 1.0)
         });
-        let pieces = [(rest, 1.0, [1.0; 2]), (posed, swell, swung)];
-        let pieces = pieces.map(|(mut line, swell, open)| {
+        let pieces = [
+            (rest, 1.0, [1.0; 2], springs[0]),
+            (posed, swell, swung, springs[1]),
+        ];
+        let pieces = pieces.map(|(mut line, swell, open, springs)| {
             // Tendons keep their thickness.
             let fat = stations.iter().map(|Bulge { radius, .. }| {
                 self.thickness.min(*radius) + (radius - self.thickness).max(0.0) * swell
@@ -611,6 +656,10 @@ impl Strap {
             // More of it stands out as it swells.
             for ((at, out), (now, station)) in line.iter_mut().zip(fat.iter().zip(&stations)) {
                 *at += *out * (self.ride(*now) - self.ride(station.radius));
+            }
+            let inner = 1..line.len() - 1;
+            for ((at, out), now) in line[inner.clone()].iter_mut().zip(&fat[inner]) {
+                *at += *out * (springs * now);
             }
             // One that has swung lies askew, so a corner of its end would come out.
             let last = line.len() - 1;
