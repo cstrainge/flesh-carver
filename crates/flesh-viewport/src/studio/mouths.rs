@@ -255,6 +255,18 @@ impl Studio {
         ]
     }
 
+    /// The color inside of the mouth that was in hand last.
+    pub fn mouth_color(&self) -> Option<Vec3> {
+        Some(self.tuned_mouth()?.1.color)
+    }
+
+    /// Finish with [`jaw_release`](Self::jaw_release).
+    pub fn set_mouth_color(&mut self, color: Vec3) {
+        if let Some((head, mouth)) = self.tuned_mouth() {
+            self.set_mouth(&head, Mouth { color, ..mouth });
+        }
+    }
+
     pub fn set_mouth_dial(&mut self, index: usize, value: f32) {
         let Some((head, mut mouth)) = self.tuned_mouth() else {
             return;
@@ -383,6 +395,14 @@ mod tests {
         let teeth = |mouth: &Option<Mouth>| mouth.unwrap().teeth;
         assert!(mouths(&studio).iter().all(|mouth| teeth(mouth) == 12));
         assert_eq!(studio.flesh.heads()[0].teeth.len(), 24);
+
+        // So does the color, and it comes back from the file.
+        let plain = text(&studio);
+        studio.set_mouth_color(Vec3::new(0.0, 1.0, 0.0));
+        studio.jaw_release();
+        assert_eq!(text(&studio).matches("mouth_color  = #00ff00").count(), 2);
+        studio.undo();
+        assert_eq!(text(&studio), plain);
 
         // A mouth can be taken off again, on both sides, and cut anew.
         let toothy = text(&studio);

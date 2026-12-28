@@ -1614,7 +1614,11 @@ fn a_free_shape_stays_where_it_is_when_joints_come_and_go() {
 #[test]
 fn a_hand_that_bends_away_is_shared_out_between_the_halves_of_its_arm() {
     let mut text = "creature c { anatomy {
-        bone spine { points = [(0, 0, 0), (0, 1, 0)] radius = [0.1, 0.1] softness = 0.1 }
+        bone spine {
+        points = [(0, 0, 0), (0, 1, 0)]
+        radius = [0.1, 0.1]
+        softness = 0.1
+        }
         bone arm {
             parent = spine.points[1]
             points = [(0.1, 0, 0), (0.6, 0, 0)]
@@ -1625,8 +1629,8 @@ fn a_hand_that_bends_away_is_shared_out_between_the_halves_of_its_arm() {
     // Down and to the front, so that every one of them is on the same side of the arm.
     for (i, z) in [0.05, 0.1, 0.15, 0.2].into_iter().enumerate() {
         text += &format!(
-            "bone finger{i} {{ parent = arm.points[1] points = [(0, -0.02, {z}), (0, -0.2, {})] \
-             radius = [0.01, 0.01] }}\n",
+            "bone finger{i} {{\nparent = arm.points[1]\n\
+             points = [(0, -0.02, {z}), (0, -0.2, {})]\nradius = [0.01, 0.01]\n}}\n",
             1.5 * z
         );
     }
