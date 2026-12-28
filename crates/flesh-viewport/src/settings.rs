@@ -402,6 +402,11 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         };
         let mut next = brushes;
         next.picked = brush;
+        // Another brush for the same stroke, as wide and as strong as it is.
+        if desk.has_stroke {
+            next.set_width(brushes.width());
+            next.set_strength(brushes.strength());
+        }
         Some(Press::new(label, more, Action::Sculpt(next)).picked(brushes.picked == brush))
     });
     list.push(Setting::Choice {

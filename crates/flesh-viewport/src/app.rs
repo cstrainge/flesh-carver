@@ -701,7 +701,11 @@ impl App {
         if shows_muscles {
             marks.extend(self.studio.muscle_marks());
         }
-        if is_working && self.picks_strokes {
+        // Its lines would cover what is changing.
+        let changes_stroke = self.is_over_panel()
+            || self.tuning == Some(Tuning::Stroke)
+            || matches!(self.drag, Some((_, Drag::Stroke)));
+        if is_working && self.picks_strokes && !changes_stroke {
             marks.extend(self.studio.stroke_lines(None));
         }
         let marks = marks.iter().map(|mark| mark.iter().map(pixels).collect());

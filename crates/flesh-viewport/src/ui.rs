@@ -976,6 +976,10 @@ fn tray(context: &Context, desk: &Desk<'_>) {
                 let card = desk.tool.card();
                 let hint = match desk.tool {
                     Tool::Pose => pulls::hint(desk.pull),
+                    Tool::Sculpt if desk.picks_strokes => {
+                        "Click a stroke and drag it over the skin. Delete takes it out. Esc goes \
+                         back to sculpting."
+                    }
                     _ => card.hint,
                 };
                 ui.label(hint);
