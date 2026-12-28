@@ -16,10 +16,12 @@ Pick **New creature** to get a torso to pull limbs out of, or start from a bare 
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
 `.flesh` file on the window.
 
-![A creature with bone plates and unsaved changes, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
+![A creature with bone plates and unsaved changes, in the app as it was before the settings moved to the right](docs/tools.png)
 
 Pick a tool from the bar, then drag on the creature. The same tools work on every
-creature, and any part of it will do: you do not have to hit a joint.
+creature, and any part of it will do: you do not have to hit a joint. What
+you can set about the tool and about the part that is selected is in the panel on the right,
+and only that. *Hide* folds it away, and *Settings* brings it back.
 
 - **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
   A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone. The
@@ -110,7 +112,7 @@ creature, and any part of it will do: you do not have to hit a joint.
   *Head* pulls a plain head out of a neck, with its nose at the pointer. It is one skin that
   the Shape tool can pull into anything. Pull the snout to aim it.
   *Eye* opens an eye anywhere on the skin with a click. Drag its middle to move it, or its
-  edge to shape the opening. Scroll while you drag for a bigger one. The sliders below set
+  edge to shape the opening. Scroll while you drag for a bigger one. The sliders on the right set
   how wide it is, how angry, and where it looks. With the mirror on you get two, or one in
   the middle of a face. It takes from no lids to eight, coming from any side: two make an
   eye, one a gill, and five shut like a purse. Turn *Ball* off for an empty hole.
@@ -277,7 +279,7 @@ back to how the creature was when you opened it. To get rid of an older scar, us
 The demo arm is hardcoded in `crates/flesh-viewport/src/demo.rs`. Nothing you do to it
 is saved.
 
-A creature's file can define sliders. They show up on the right. Moving them changes
+A creature's file can define sliders. They show up on the right, under *Try it out*. Moving them changes
 what you see and not the file. To try the example, take a copy, so that saving
 does not change the original:
 

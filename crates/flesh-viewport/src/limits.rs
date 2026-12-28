@@ -1,7 +1,7 @@
 //! Shows how far joints turn, and which ones are locked.
 
 use egui::{
-    Align, Button, Color32, Layout, Painter, Pos2, Rect, RichText, Sense, Shape, Slider, Stroke,
+    Align, Color32, Layout, Painter, Pos2, Rect, RichText, Sense, Shape, Slider, Stroke,
     StrokeKind, Ui, pos2, vec2,
 };
 use flesh_viewport::{Kind, Room, TurnGrip};
@@ -121,29 +121,19 @@ fn padlock(painter: &Painter, at: Pos2, color: Color32) {
 /// What to do with the pointer while limits are set.
 pub const HINT: &str = "Click a joint, then drag its dots for how far it goes.";
 
-/// Shows the limits, so that they can be changed.
-pub fn open_button(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
-    if desk.turning.is_none() && !desk.sets_limits {
-        return;
-    }
-    let more = "How far this joint bends and twists, so that you cannot overextend it.";
-    let button = ui.add(Button::new("Set limits").selected(desk.sets_limits));
-    if button.on_hover_text(more).clicked() {
-        actions.push(Action::SetLimits(!desk.sets_limits));
-    }
-}
-
 /// The limits of the selected joint, from top to bottom.
 pub fn settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Joint limits").strong());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let more = "Back to posing (Esc). The limits stay on.";
-            if ui.button("Done").on_hover_text(more).clicked() {
-                actions.push(Action::SetLimits(false));
-            }
-        });
+    ui.vertical(|ui| {
+        rows(ui, desk, actions);
+        ui.add_space(6.0);
+        let more = "Back to posing (Esc). The limits stay on.";
+        if ui.button("Done").on_hover_text(more).clicked() {
+            actions.push(Action::SetLimits(false));
+        }
     });
+}
+
+fn rows(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     let Some(turning) = desk.turning else {
         ui.label(RichText::new("Click a joint on the creature.").color(DIM));
         return;
