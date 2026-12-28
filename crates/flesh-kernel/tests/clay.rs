@@ -347,3 +347,122 @@ fn pores_stay_sharp_when_they_are_moved_and_go_when_smoothed() {
     clay.follow(&blade(), &strokes[..4]);
     assert_eq!(rough(&clay, 0.012), moved);
 }
+
+/// Strokes of all sorts, all over a limb and on top of each other.
+fn mess(count: usize) -> Vec<Vec<Scar>> {
+    let clay = Clay::new(blade());
+    let brushes = [
+        Brush::Clay,
+        Brush::Crease,
+        Brush::Inflate,
+        Brush::Smooth,
+        Brush::Move,
+        Brush::Edge,
+    ];
+    let stroke = |i: usize| {
+        let spin = |step: f32| (i as f32 * step).sin();
+        let brush = brushes[i % brushes.len()];
+        let width = 0.012 + 0.008 * spin(2.3);
+        let mut stroke = Scar::sculpting(brush, width, 0.7 * spin(1.1).signum());
+        let from = Vec3::new(0.35 * spin(1.7), 0.4, 0.03 * spin(0.9));
+        let p = blade().raycast(from, -Vec3::Y);
+        let p = p.unwrap_or(Vec3::ZERO);
+        let steps = if brush == Brush::Move { 2 } else { 9 };
+        for k in 0..steps {
+            let along = 0.2 * k as f32 * width * 9.0 / steps as f32;
+            stroke.extend(clay.bind(p + Vec3::new(along, 0.0, 0.1 * along * spin(3.1))));
+        }
+        vec![stroke]
+    };
+    (0..count).map(stroke).collect()
+}
+
+#[test]
+fn an_old_stroke_changes_as_if_it_had_always_been_so() {
+    let strokes = mess(60);
+    let mut clay = Clay::new(blade());
+    clay.follow(&blade(), &strokes);
+    let other = mess(75);
+    let mut now = strokes.clone();
+    let mut fewest = usize::MAX;
+    let edits: [(usize, Option<usize>); 6] = [
+        (3, Some(61)),
+        (20, None),
+        (27, Some(70)),
+        (40, None),
+        (0, Some(66)),
+        (20, Some(20)),
+    ];
+    for (i, new) in edits {
+        now[i] = new.map_or(Vec::new(), |new| other[new].clone());
+        let behind = clay.is_behind(&blade(), &now).expect("it is known");
+        fewest = fewest.min(behind);
+        clay.follow(&blade(), &now);
+        assert!(clay.holds(&now));
+        assert_eq!(clay.is_behind(&blade(), &now), Some(0));
+        let mut anew = Clay::new(blade());
+        anew.follow(&blade(), &now);
+        let [a, b] = [&clay, &anew].map(|clay| {
+            let mut body = blade();
+            body.set_clay(Some(Arc::new(clay.clone())));
+            body
+        });
+        for k in 0..40_000 {
+            let at = |step: f32| (k as f32 * step).fract() - 0.5;
+            let p = Vec3::new(
+                0.85 * at(0.618_034),
+                0.3 * at(0.754_878),
+                0.1 * at(0.569_84),
+            );
+            let [a, b] = [&a, &b].map(|body| body.distance(p).value);
+            assert_eq!(a, b, "after changing {i}, at {p}");
+        }
+        assert!((clay.high() - anew.high()).abs() < 1e-6);
+        assert!((clay.depth() - anew.depth()).abs() < 1e-6);
+    }
+    // Some of them were far from most others.
+    assert!(fewest < 25, "{fewest}");
+    // All of it can still be taken back.
+    clay.follow(&blade(), &now[..1]);
+    let mut anew = Clay::new(blade());
+    anew.follow(&blade(), &now[..1]);
+    assert_eq!(rim(&clay), rim(&anew));
+}
+
+#[test]
+fn a_stroke_slides_around_a_limb_and_keeps_its_length() {
+    let mut clay = Clay::new(blade());
+    let mut stroke = Scar::sculpting(Brush::Clay, 0.02, 0.6);
+    for i in 0..30 {
+        let from = Vec3::new(-0.05 + 0.003 * i as f32, 0.0, 1.0);
+        let p = blade().raycast(from, -Vec3::Z).expect("it is behind");
+        stroke.extend(clay.bind(p));
+    }
+    clay.add(std::slice::from_ref(&stroke));
+    let length = |scar: &Scar| -> f32 {
+        let course = clay.course(scar);
+        course.windows(2).map(|w| w[0].distance(w[1])).sum()
+    };
+    let from = clay.course(&stroke)[12];
+    let rim = blade().raycast(Vec3::new(0.05, 1.0, 0.0), -Vec3::Y);
+    let back = blade().raycast(Vec3::new(0.05, 0.01, -1.0), Vec3::Z);
+    for to in [rim, back] {
+        let to = to.expect("it is there");
+        let moved = clay.slide(&stroke, from, to);
+        let course = clay.course(&moved);
+        assert_eq!(course.len(), 30);
+        assert!(course[12].distance(to) < 1e-3, "{} {to}", course[12]);
+        for q in &course {
+            assert!(blade().distance(*q).value.abs() < 3e-3, "{q}");
+        }
+        assert!((length(&moved) - length(&stroke)).abs() < 0.1 * length(&stroke));
+    }
+    let wide = clay.resized(&stroke, 0.04);
+    assert_eq!(wide.width(), 0.04);
+    assert!(
+        (14..=17).contains(&wide.points().len()),
+        "{}",
+        wide.points().len()
+    );
+    assert!((length(&wide) - length(&stroke)).abs() < 0.01);
+}
