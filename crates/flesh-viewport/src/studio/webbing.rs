@@ -861,6 +861,31 @@ mod tests {
         assert_eq!(done, Webbed::Web);
         assert_eq!(studio.armature.webs().len(), webs + 1);
         check(studio, &before);
+
+        // It still fills the gap when the thumb closes, and gets smaller.
+        let path = std::env::temp_dir().join("flesh-webbing-arm.flesh");
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        let edge = |studio: &Studio| {
+            let webs = studio.flesh.webs().iter();
+            let panel = &webs.last().unwrap().panel;
+            [0.0, 0.5, 1.0].map(|u| panel.point(u, 1.0))
+        };
+        let open = edge(&studio);
+        let base = studio.armature.find("thumb.0").unwrap();
+        let knuckle = at(&studio, "thumb.0");
+        let axis = (thumb - knuckle).cross(finger - knuckle).normalize();
+        studio.pose.bend(base, Quat::from_axis_angle(axis, 0.4));
+        studio.rebuild();
+        let shut = edge(&studio);
+        let wide = |edge: [Vec3; 3]| edge[0].distance(edge[2]);
+        assert!(
+            wide(shut) < 0.8 * wide(open),
+            "{open} {shut}",
+            open = wide(open),
+            shut = wide(shut)
+        );
+        assert!(studio.flesh.distance(shut[1]).value < 0.003);
+        crate::studio::beating::keep(&mut studio, "arm-closed");
     }
 
     #[test]

@@ -376,6 +376,56 @@ fn webbed() -> [Field; 2] {
     [Pose::default(), shut].map(|pose| armature.compile_posed(&pose).unwrap())
 }
 
+/// A body with a wing and a fin that were drawn onto it, on places beside the bone, as it stands
+/// and with the arm down.
+fn drawn() -> [Field; 2] {
+    let joint = |x: f32, y: f32, radius| Joint::new(Vec3::new(x, y, 0.0), radius, 0.04);
+    let mut body = Armature::new("hip", joint(0.0, 0.0, 0.1));
+    let neck = body.grow(
+        Armature::ROOT,
+        "neck",
+        joint(0.0, 0.5, 0.08),
+        Bone::default(),
+    );
+    let shoulder = body.sprout(
+        Armature::ROOT,
+        Some((neck, 0.8)),
+        "arm.0",
+        joint(0.06, 0.4, 0.04),
+    );
+    body.grow(shoulder, "arm.1", joint(0.4, 0.45, 0.03), Bone::default());
+    let on = |home: &str, along, offset| Root {
+        offset,
+        ..Root::on(home, along)
+    };
+    let side = |y: f32| Vec3::new(0.08, 0.0, y);
+    body.add_web(Web {
+        name: "wing".into(),
+        sides: [
+            [0.2, 0.5, 0.8].map(|t| on("neck", t, side(0.01))).into(),
+            [0.7, 0.3]
+                .map(|t| on("arm.1", t, Vec3::new(0.0, -0.01, 0.02)))
+                .into(),
+        ],
+        thickness: 0.02,
+        hollow: 0.4,
+    });
+    let fin = |far: f32| {
+        [0.1, 0.4, 0.8]
+            .map(|t| on("neck", t, Vec3::new(-far, 0.0, 0.02)))
+            .into()
+    };
+    body.add_web(Web {
+        name: "fin".into(),
+        sides: [fin(0.07), fin(0.25)],
+        thickness: 0.006,
+        hollow: 0.3,
+    });
+    let mut down = Pose::default();
+    down.bend(shoulder, Quat::from_rotation_z(-0.7));
+    [Pose::default(), down].map(|pose| body.compile_posed(&pose).unwrap())
+}
+
 /// A deer's head on a bent neck, and a small one on the side of that.
 /// Two heads and an odd eye or two, which `snarl` this much.
 fn headed(snarl: f32) -> Field {
@@ -769,6 +819,8 @@ fn shader_and_kernel_agree() {
     assert!(!carved_shut.coat().unwrap().is_still());
     let [open, closing] = webbed();
     assert_eq!(open.webs().len(), 2);
+    let [spread, down] = drawn();
+    assert!(spread.webs().iter().any(|web| web.is_frill));
     let [headed, snarling] = [0.0, 1.0].map(headed);
     assert_eq!(headed.heads().len(), 2);
     let fields = [
@@ -782,6 +834,8 @@ fn shader_and_kernel_agree() {
         (strapped(), smooth()),
         (open, smooth()),
         (closing, smooth()),
+        (spread, smooth()),
+        (down, smooth()),
         (carved, smooth()),
         (hard, smooth()),
         (both, smooth()),

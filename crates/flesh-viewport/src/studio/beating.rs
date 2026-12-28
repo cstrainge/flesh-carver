@@ -93,6 +93,9 @@ enum Edit {
     BendLock,
     TuneLock,
     CutLock,
+    PullWeb,
+    MoveWeb,
+    TuneWeb,
     Paint,
     Mask,
     MakeSlider,
@@ -158,6 +161,13 @@ const ON_HAIR: [Edit; 5] = [
     Edit::BendLock,
     Edit::TuneLock,
     Edit::CutLock,
+];
+const ON_WEBS: [Edit; 5] = [
+    Edit::PullWeb,
+    Edit::PullWeb,
+    Edit::PullWeb,
+    Edit::MoveWeb,
+    Edit::TuneWeb,
 ];
 const ON_SLIDERS: [Edit; 2] = [Edit::MakeSlider, Edit::MoveSlider];
 /// What a slider is made of.
@@ -737,6 +747,56 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.drop_lock();
             return format!("lock {lock:?}");
         }
+        Edit::PullWeb => {
+            // From here to another joint, which draws lines down a limb and from one to another.
+            let other = dice.below(studio.handles().len());
+            let end = camera.locate(studio.handles()[other].position);
+            if !studio.line_press(&camera, place) {
+                return name;
+            }
+            for at in on_way(place, end, 12) {
+                studio.web_line_drag(&camera, at);
+            }
+            if studio.web_line_release() == Webbed::Line {
+                let line = studio.web_line();
+                let from = camera.locate(line[line.len() / 2]);
+                if studio.line_grab(&camera, from, REACH) {
+                    let to = [from[0] + 0.5 * by[0], from[1] + 0.5 * by[1]];
+                    for at in on_way(from, to, 4) {
+                        studio.web_line_drag(&camera, at);
+                    }
+                    studio.web_wheel(dice.between(0.5, 3.0));
+                    studio.web_line_release();
+                }
+            }
+            studio.drop_line();
+        }
+        Edit::MoveWeb | Edit::TuneWeb => {
+            let marks: Vec<Vec3> = studio
+                .flesh()
+                .webs()
+                .iter()
+                .map(|w| w.panel.point(0.5, 0.5))
+                .collect();
+            let Some(middle) = dice.pick(&marks) else {
+                return "no web".to_owned();
+            };
+            let from = camera.locate(middle);
+            if !studio.pick_web(camera.eye(), ray(from)) {
+                return "a hidden web".to_owned();
+            }
+            if edit == Edit::TuneWeb {
+                let dials = studio.web_dials().len();
+                studio.set_web_dial(dice.below(dials), dice.between(0.0, 1.0));
+                studio.web_release();
+            } else if studio.web_press(&camera, ray(from)) {
+                let to = [from[0] + 0.3 * by[0], from[1] + 0.3 * by[1]];
+                for at in on_way(from, to, 4) {
+                    studio.web_drag(camera.eye(), ray(at));
+                }
+                studio.web_release();
+            }
+        }
         Edit::Paint => {
             let brush = studio.mask_brush();
             studio.set_mask_brush(MaskBrush {
@@ -914,6 +974,9 @@ impl Places {
                 | Edit::BendLock
                 | Edit::TuneLock
                 | Edit::CutLock
+                | Edit::PullWeb
+                | Edit::MoveWeb
+                | Edit::TuneWeb
                 | Edit::Paint
                 | Edit::Mask
                 | Edit::MovePlate
@@ -1106,24 +1169,32 @@ fn beating(seed: u64) -> Result<(), String> {
     let mut dice = Dice(seed);
     let mut mask_dice = Dice(!seed);
     let mut hair_dice = Dice(!seed << 13);
+    let mut web_dice = Dice(!seed << 21);
     let mut slider_dice = Dice(!seed << 7);
     let first = all_of(&studio);
     let mut log = Vec::new();
     // These do not keep it from being beaten further.
     let mut troubles = Vec::new();
     let result = (|| {
-        // Hair is one more on top, so that the others are the same as without it.
-        let turns = (0..2 * EDITS).flat_map(|i| [(i, false), (i, true)]);
-        for (i, is_hair) in turns.filter(|(i, is_hair)| !is_hair || i % 8 == 5) {
+        // Hair and webs are more on top, so that the others are the same as without them.
+        let turns =
+            (0..2 * EDITS).flat_map(|i| [(i, false, false), (i, true, false), (i, false, true)]);
+        let is_on = |(i, is_hair, is_web): &(usize, bool, bool)| match (is_hair, is_web) {
+            (true, _) => i % 8 == 5,
+            (_, true) => i % 8 == 3,
+            _ => true,
+        };
+        for (i, is_hair, is_web) in turns.filter(is_on) {
             // One of the others between each of these.
             let (dice, edits) = match i % 4 {
                 _ if is_hair => (&mut hair_dice, &ON_HAIR[..]),
+                _ if is_web => (&mut web_dice, &ON_WEBS[..]),
                 1 => (&mut mask_dice, &ON_MASKS[..]),
                 3 => (&mut slider_dice, &ON_SLIDERS[..]),
                 _ => (&mut dice, &ALL[..]),
             };
             let edit = match i % 20 {
-                19 => Edit::Reread,
+                19 if !is_web => Edit::Reread,
                 _ => dice.pick(edits).unwrap(),
             };
             let before = parts(&studio);

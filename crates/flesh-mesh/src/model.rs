@@ -848,9 +848,8 @@ impl Skeleton {
                 let thick = end.radius.max(near.min(2.0 * end.radius));
                 Some((bones, [start, end.position], thick))
             };
-            let is_long = |([a, b], thick): ([Vec3; 2], f32)| {
-                a.distance(b) > (LONG * thick).max(BIG * size)
-            };
+            let is_long =
+                |([a, b], thick): ([Vec3; 2], f32)| a.distance(b) > (LONG * thick).max(BIG * size);
             let is_long = long(original).is_some_and(|(_, ends, thick)| is_long((ends, thick)));
             let Some((bones, ends, thick)) = long(armature).filter(|_| is_long) else {
                 continue;

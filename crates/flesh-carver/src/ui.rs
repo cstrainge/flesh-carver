@@ -640,7 +640,9 @@ mod tests {
 
     #[test]
     fn the_tools_stand_in_more_columns_in_a_low_window() {
-        assert_eq!(tools_abreast(800.0), 1);
+        assert_eq!(tools_abreast(900.0), 1);
+        // One column of 17 tools needs 830.
+        assert_eq!(tools_abreast(800.0), 2);
         // Full HD at 150%, less the title and task bars.
         assert_eq!(tools_abreast(640.0), 2);
         assert_eq!(tools_abreast(560.0), 2);
