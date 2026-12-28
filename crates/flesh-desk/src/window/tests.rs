@@ -1,7 +1,7 @@
 use gpui::{Entity, FileDropEvent, TestAppContext, TouchPhase, VisualTestContext, point};
 use gpui_component::input::InputState;
 
-use flesh_viewport::Tool;
+use flesh_viewport::{Tool, settings::About};
 
 use super::*;
 
@@ -400,6 +400,7 @@ fn a_size_can_be_typed(cx: &mut TestAppContext) {
         // Drawing the creature measures it.
         shell.update(cx, |shell, cx| {
             shell.app.frame();
+            shell.side.open(About::Creature);
             cx.notify();
         });
         cx.run_until_parked();

@@ -325,7 +325,6 @@ impl Shell {
                     .min_w_0()
                     .group(name.clone())
                     .flex()
-                    .flex_none()
                     .items_center()
                     .gap_2()
                     .h(px(high))
@@ -368,9 +367,14 @@ impl Shell {
                 _ => lines.push((entry.pair, vec![cell])),
             }
         }
-        let lines = lines
-            .into_iter()
-            .map(|(_, cells)| div().flex().flex_none().gap(px(2.0)).children(cells));
+        let lines = lines.into_iter().map(|(_, cells)| {
+            div()
+                .w_full()
+                .flex()
+                .flex_none()
+                .gap(px(2.0))
+                .children(cells)
+        });
         div()
             // So that each tab scrolls by itself.
             .id(SharedString::from(format!("shelf {}", tab.label())))

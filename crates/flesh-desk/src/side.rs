@@ -107,6 +107,11 @@ impl Side {
         self.pull.is_some()
     }
 
+    #[cfg(test)]
+    pub fn open(&mut self, tab: About) {
+        self.tab = tab;
+    }
+
     /// The field that has the keyboard.
     fn typed_in(&self, window: &Window, cx: &App) -> Option<&Field> {
         let has_keys = |field: &&Field| field.input.focus_handle(cx).is_focused(window);

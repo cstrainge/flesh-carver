@@ -557,6 +557,10 @@ impl Shell {
         if event.keystroke.modifiers.platform && event.keystroke.key == "h" {
             return cx.hide();
         }
+        // Letters go into the field and are no keys for tools then.
+        if self.side.is_typing(window, cx) {
+            self.app.set_panels(true, true);
+        }
         if let Some(key) = key(&event.keystroke)
             && !(event.is_held && App::ignores_repeats(&key))
         {
