@@ -985,10 +985,13 @@ const MOUTH_HOLLOW = 0.04;
 const MOUTH_CHEEK = 0.9;
 const MOUTH_ROUND = 0.09;
 const TOOTH_SIZE = 8u;
-const TOOTH_HOOK = 0.22;
+const TOOTH_HOOK = 0.1;
 const TOOTH_STEP = 0.7;
-const MOUTH_AHEAD = 0.02;
+const MOUTH_AHEAD = 0.055;
 const MOUTH_THROAT = 1.9;
+const MOUTH_DRAPE = 0.4;
+const MOUTH_BEHIND_CORNER = 0.12;
+const DRAPE_STEPS = 16;
 
 struct Mouth {
     line: f32,
@@ -1009,16 +1012,42 @@ fn turned(v: vec2f, angle: f32) -> vec2f {
     return vec2f(c * v.x - s * v.y, s * v.x + c * v.y);
 }
 
+// How far below the line of a shut mouth the skin of a cheek is that is this far below it in
+// a mouth that is `open`.
+fn draped(below: f32, open: f32) -> f32 {
+    let over = MOUTH_DRAPE * open;
+    let wide = open + 2.0 * over;
+    if below <= -over || open == 0.0 {
+        return below;
+    }
+    if below >= open + over {
+        return below - open;
+    }
+    let t = (below + over) / wide;
+    let rise = 2.0 * over;
+    return -over + t * (wide + t * (3.0 * rise - 3.0 * wide + t * (2.0 * wide - 2.0 * rise)));
+}
+
+// How much the skin at this distance from the hinge stretches as a cheek.
+fn mouth_drapes(mouth: Mouth, away: f32) -> f32 {
+    return smoothstep(0.0, 1.0, (mouth.corner - mouth.hinge.x - away) / MOUTH_BEHIND_CORNER);
+}
+
 // Where the skin at `q` is while the mouth is shut.
 fn mouth_shut(mouth: Mouth, q: vec3f) -> vec3f {
     let hinged = q.zy - mouth.hinge;
     let on_line = turned(hinged, mouth.line);
-    if on_line.y >= 0.0 || mouth.open == 0.0 {
+    if mouth.open == 0.0 {
         return q;
     }
     let below = -atan2(on_line.y, on_line.x);
+    if below <= -MOUTH_DRAPE * mouth.open {
+        return q;
+    }
     let back = max((below - MOUTH_THROAT) / (3.14159265 - MOUTH_THROAT), 0.0);
-    let turn = min(mouth.open * (1.0 - back), below);
+    var turn = min(mouth.open * (1.0 - back), max(below, 0.0));
+    let drape = mouth_drapes(mouth, length(on_line));
+    turn += drape * (below - draped(below, mouth.open) - turn);
     let shut = turned(hinged, turn) + mouth.hinge;
     return vec3f(q.x, shut.y, shut.x);
 }
@@ -1100,7 +1129,8 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
         let q = (offset * axes) / head_data[at + 3u];
         let on_line = turned(q.zy - mouth.hinge, mouth.line);
         let below = -atan2(on_line.y, on_line.x);
-        if below <= 0.0 {
+        let drape = mouth_drapes(mouth, length(on_line));
+        if below <= 0.0 && drape == 0.0 {
             continue;
         }
         let throat = 3.14159265 - MOUTH_THROAT;
@@ -1112,7 +1142,21 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
         );
         var turn = below - relaxed;
         if below < mouth.open {
-            turn = (mouth.open - rest) * below / mouth.open;
+            turn = (mouth.open - rest) * max(below, 0.0) / mouth.open;
+        }
+        let cheek = draped(below, mouth.open);
+        if drape > 0.0 && cheek < MOUTH_THROAT - rest {
+            var low = cheek;
+            var high = cheek + rest;
+            for (var step = 0; step < DRAPE_STEPS; step++) {
+                let middle = 0.5 * (low + high);
+                if draped(middle, rest) < cheek {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            turn += drape * (below - 0.5 * (low + high) - turn);
         }
         let ends = vec2f(head_data[at + 16u], head_data[at + 17u]);
         let skin = head_height(u32(head_data[at + 18u]), ends, mouth_shut(mouth, q));

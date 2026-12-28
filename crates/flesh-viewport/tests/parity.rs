@@ -281,6 +281,8 @@ fn headed() -> Field {
         open: 0.8,
         teeth: 11,
         overbite: 1.0,
+        lean: 0.3,
+        uneven: 0.6,
         thick: 0.7,
         ..Mouth::default()
     };

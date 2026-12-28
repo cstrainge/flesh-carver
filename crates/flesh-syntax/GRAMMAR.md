@@ -338,7 +338,11 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
    the corner to the front, on a smooth curve. There are up to 20, and at least 4.
 10. `mouth_overbite` is how far the upper teeth hang outside the lower lip, from 0 to 1.
 11. `teeth_thickness` is how thick the teeth are for their length. 1 is as usual.
-12. `teeth_upper` and `teeth_lower` are how much longer each tooth is than the rest says,
+12. `teeth_lean` is how far the teeth lean out of the mouth, in radians. Below zero they
+    lean in.
+13. `teeth_uneven` is how much each tooth differs from the next in place, length and lean,
+    from 0 to 1.
+14. `teeth_upper` and `teeth_lower` are how much longer each tooth is than the rest says,
     from the corner to the front. The last number goes for all that are left.
 
 ## Eyes
