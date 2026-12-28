@@ -3,7 +3,7 @@
 //! The [`App`](crate::app::App) fills in a [`Desk`]. Whatever draws the panels shows it, and
 //! answers with [`Action`]s. That is all that they know of each other.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, MaskLabel, Unit};
 use flesh_kernel::Pupil;
@@ -184,6 +184,15 @@ pub struct Desk<'a> {
     /// What the dials are for.
     pub tunes: Tunes,
     pub dials: Vec<Dial>,
+    /// What the face can do, and how much of each there is.
+    pub expressions: Vec<(Arc<str>, f32)>,
+    pub can_express: bool,
+    /// The expression that is being made by posing.
+    pub shaped: Option<Arc<str>>,
+    /// Whether a drag for that takes hold of skin wherever it starts.
+    pub pulls_skin: bool,
+    /// Whether a pull at the skin was in hand last.
+    pub has_tug: bool,
     pub sliders: Vec<OwnSlider>,
     /// How tall the real creature is at rest, in meters, if it has a file to keep that in.
     pub height: Option<f64>,
@@ -418,6 +427,15 @@ pub enum Action {
     },
     ReleaseLink,
     Slider(String, f32),
+    Express(Arc<str>, f32),
+    /// Starts to make an expression, by what the artist calls it.
+    NewExpression(String),
+    EditExpression(Arc<str>),
+    RenameExpression(String, String),
+    DeleteExpression(Arc<str>),
+    FinishExpression,
+    CancelExpression,
+    PullSkin(bool),
     ResetSliders,
     ShuffleSliders,
     /// From now on, all that is reshaped goes into a new slider.

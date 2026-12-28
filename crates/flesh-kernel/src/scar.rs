@@ -28,6 +28,9 @@ pub struct Scar {
     brush: Option<(Brush, f32)>,
     /// The [`Mask`](crate::Mask) that it is painted on, instead of changing the shape.
     mask: Option<Arc<str>>,
+    /// The slider of the creature that it belongs to, and how much of it shows.
+    slider: Option<Arc<str>>,
+    dose: f32,
     points: Vec<Vec<Anchor>>,
 }
 
@@ -78,6 +81,46 @@ impl Scar {
         }
     }
 
+    /// The slider that it comes and goes with, or `None` if it is always there.
+    pub fn slider(&self) -> Option<&Arc<str>> {
+        self.slider.as_ref()
+    }
+
+    /// The same stroke as part of a slider, or of none. All of it shows until
+    /// [`set_dose`](Self::set_dose) says something else.
+    pub fn on_slider(&self, slider: Option<Arc<str>>) -> Self {
+        Self {
+            slider,
+            dose: 1.0,
+            ..self.clone()
+        }
+    }
+
+    /// How much of the stroke shows: nothing at 0, all of it at 1, and the opposite below 0.
+    pub fn dose(&self) -> f32 {
+        match self.brush {
+            // There is no opposite of these.
+            None | Some((Brush::Scar, _)) => self.dose.max(0.0),
+            Some((Brush::Paint, _)) => self.dose.clamp(0.0, 1.0),
+            // Roughening skin up would be noise.
+            Some((Brush::Smooth, _)) => self.dose.abs().min(1.0),
+            Some(_) => self.dose,
+        }
+    }
+
+    pub fn set_dose(&mut self, dose: f32) {
+        self.dose = dose;
+    }
+
+    /// Whether two strokes do the same, whatever sliders they belong to.
+    pub(crate) fn does_same(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.brush == other.brush
+            && self.dose() == other.dose()
+            && self.mask == other.mask
+            && self.points == other.points
+    }
+
     /// What it was sculpted with and how strongly, or `None` for a scar.
     pub fn brush(&self) -> Option<(Brush, f32)> {
         self.brush
@@ -105,6 +148,8 @@ impl Scar {
             width: self.width,
             brush: self.brush,
             mask: self.mask.clone(),
+            slider: self.slider.clone(),
+            dose: self.dose,
             points,
         }
     }
@@ -121,6 +166,8 @@ impl Scar {
             width,
             brush: None,
             mask: None,
+            slider: None,
+            dose: 1.0,
             points,
         }
     }
@@ -244,6 +291,16 @@ impl Scar {
     /// Bones that no longer exist lose their say. A point that has lost all of
     /// them is left out.
     pub fn strand(&self, flesh: &Field) -> Strand {
+        // It grows from nothing instead of fading.
+        let dose = self.dose();
+        if dose <= 0.0 {
+            return Strand::default();
+        }
+        if dose != 1.0 {
+            let mut scar = self.with_width(self.width * dose);
+            scar.dose = 1.0;
+            return scar.strand(flesh);
+        }
         let mut points: Vec<ScarPoint> = Vec::with_capacity(self.points.len());
         let last = self.points.len().saturating_sub(1);
         let holder = self.points.first().and_then(|anchors| anchors.first());

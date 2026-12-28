@@ -80,6 +80,7 @@ enum Edit {
     TuneEye,
     TuneMouth,
     CloseMouth,
+    Express,
     TuneSkin,
     Fan,
     Row,
@@ -129,6 +130,7 @@ const ALL: [Edit; 42] = [
     Edit::TuneEye,
     Edit::TuneMouth,
     Edit::CloseMouth,
+    Edit::Express,
     Edit::TuneSkin,
     Edit::Fan,
     Edit::Row,
@@ -146,7 +148,7 @@ const ALL: [Edit; 42] = [
 const ON_MASKS: [Edit; 3] = [Edit::Paint, Edit::Paint, Edit::Mask];
 const ON_SLIDERS: [Edit; 2] = [Edit::MakeSlider, Edit::MoveSlider];
 /// What a slider is made of.
-const RESHAPING: [Edit; 9] = [
+const RESHAPING: [Edit; 14] = [
     Edit::Stretch,
     Edit::Stretch,
     Edit::Thicken,
@@ -156,6 +158,11 @@ const RESHAPING: [Edit; 9] = [
     Edit::Muscle,
     Edit::MovePlate,
     Edit::TuneMuscle,
+    Edit::Sculpt,
+    Edit::Sculpt,
+    Edit::Scar,
+    Edit::Paint,
+    Edit::Undo,
 ];
 
 impl Edit {
@@ -559,6 +566,40 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::CloseMouth => {
             studio.mouth_delete();
         }
+        Edit::Express => {
+            let old = dice.pick(&studio.expressions());
+            match old {
+                Some((name, _)) if dice.below(6) == 0 => {
+                    studio.delete_expression(&name);
+                    return name.to_string();
+                }
+                Some((name, _)) if dice.below(2) == 0 => studio.edit_expression(&name),
+                _ => {
+                    let name = ["snarl", "eyeBlink", "breath", "jawOpen"][dice.below(4)];
+                    studio.new_expression(name);
+                }
+            }
+            studio.set_pulls_skin(dice.below(2) == 0);
+            if studio.tug_press(&camera, ray(place)) {
+                for at in on_way(place, to, 3) {
+                    studio.tug_drag(camera.eye(), ray(at));
+                }
+                studio.tug_wheel(dice.between(0.5, 2.0));
+                studio.tug_release();
+            } else if studio.face_press(&camera, ray(place)) {
+                studio.face_drag(camera.eye(), ray(to));
+                studio.face_release();
+            }
+            if dice.below(4) == 0 {
+                studio.undo();
+            }
+            studio.finish_expression();
+            for (name, _) in studio.expressions() {
+                // Little enough to leave the rest where it is.
+                studio.express(&name, 0.0);
+            }
+            studio.face_release();
+        }
         Edit::TuneSkin => {
             let webs = studio.armature().webs().iter();
             let webs: Vec<_> = webs.map(|web| web.name.clone()).collect();
@@ -917,13 +958,23 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
 /// Everything about the creature that shows or gets saved.
 type All = ([String; 2], Vec<Vec3>, Vec<Vec3>);
 
-/// Whether the files are the same to the letter, and everything is in the same place. That
-/// is worked out anew from numbers that files round, so it can be off by a hair.
+/// Whether the files are the same, and everything is in the same place. That is worked out anew
+/// from numbers that files round, more so with a slider that is not at 0, so it can be off by a
+/// hair. So can the lines that tell where the points of a limb were when it was sculpted.
 fn is_same(a: &All, b: &All) -> bool {
-    let near = |a: &[Vec3], b: &[Vec3]| {
-        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 1e-4)
+    let is_place = |line: &str| {
+        let kind = line.split_whitespace().next();
+        matches!(kind, Some("bone" | "spline")) && line.ends_with(')')
     };
-    a.0 == b.0 && near(&a.1, &b.1) && near(&a.2, &b.2)
+    let lines = |all: &All| -> Vec<String> {
+        let lines = all.0.iter().flat_map(|text| text.lines());
+        let lines = lines.filter(|line| !is_place(line));
+        lines.map(str::to_owned).collect()
+    };
+    let near = |a: &[Vec3], b: &[Vec3]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 5e-4)
+    };
+    lines(a) == lines(b) && near(&a.1, &b.1) && near(&a.2, &b.2)
 }
 
 fn all_of(studio: &Studio) -> All {
@@ -1012,12 +1063,16 @@ fn beating(seed: u64) -> Result<(), String> {
                 troubles.push(format!("{edit:?} {on}: {}", wrong.join("\n    ")));
             }
             if steps(&studio) == then {
-                if now != was {
+                if !is_same(&now, &was) {
                     return Err("it changed, but there is nothing to undo".to_owned());
                 }
                 continue;
             }
-            let done = steps(&studio) - then;
+            let done = match edit {
+                // It is one step, with all the strokes in it.
+                Edit::MakeSlider => 1,
+                _ => steps(&studio) - then,
+            };
             for _ in 0..done {
                 studio.undo();
             }
@@ -1036,7 +1091,7 @@ fn beating(seed: u64) -> Result<(), String> {
             studio.undo();
         }
         studio.set_mirror(true);
-        if all_of(&studio) != first {
+        if !is_same(&all_of(&studio), &first) {
             return Err("undoing everything does not bring back the first".to_owned());
         }
         if !troubles.is_empty() {

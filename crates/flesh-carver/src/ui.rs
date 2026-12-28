@@ -405,6 +405,9 @@ fn tray(context: &Context, desk: &Desk<'_>) {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 let card = desk.tool.card();
                 let hint = match desk.tool {
+                    Tool::Pose if desk.shaped.is_some() => {
+                        "Drag the face to where this takes it. Press Done when it is there."
+                    }
                     Tool::Pose if desk.sets_limits => limits::HINT,
                     Tool::Pose if desk.stop.is_some_and(|stop| stop.is_limit) => {
                         "The joint is at its limit. On the right you can let it go further."

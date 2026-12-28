@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Eye, Field, Form, Head, HeadMap,
-    Hook, Joint, Mask, Miter, Mouth, Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped, Strap,
-    TaperedCapsule, Turning, Vec2, Vec3, Web,
+    Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Expression, Eye, Field, Form, Head,
+    HeadMap, Hook, Joint, Mask, Miter, Mouth, Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped,
+    Strap, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
     Change, ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap,
@@ -371,7 +371,8 @@ fn webbed() -> [Field; 2] {
 }
 
 /// A deer's head on a bent neck, and a small one on the side of that.
-fn headed() -> Field {
+/// Two heads and an odd eye or two, which `snarl` this much.
+fn headed(snarl: f32) -> Field {
     let joint = |x: f32, y: f32, z: f32, radius| Joint::new(Vec3::new(x, y, z), radius, 0.03);
     let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.0, 0.07));
     let neck = joint(0.0, 0.3, 0.1, 0.045);
@@ -438,9 +439,35 @@ fn headed() -> Field {
         }
         armature.add_eye(eye);
     }
+    // It snarls with one lip each and wrinkles its nose.
+    armature.set_expression(Expression {
+        name: "snarl".into(),
+        openings: vec![("eye0".into(), 0.2)],
+        ..Expression::default()
+    });
+    let tugs = [
+        ("nose", [0.06, 0.02, 0.8], 0.25, [0.02, 0.09, -0.02]),
+        ("nose", [0.05, -0.12, 0.72], 0.2, [0.0, -0.07, 0.0]),
+        ("other", [0.0, 0.12, 0.6], 0.3, [0.0, 0.05, -0.09]),
+        ("neck", [0.0, 0.0, 1.0], 1.5, [0.3, 0.1, 0.4]),
+    ];
+    for (i, (home, at, reach, pull)) in tugs.into_iter().enumerate() {
+        armature.add_tug(Tug {
+            name: format!("tug{i}").into(),
+            of: "snarl".into(),
+            home: home.into(),
+            along: 0.5,
+            at: at.into(),
+            reach,
+            pull: pull.into(),
+        });
+    }
     let mut pose = Pose::default();
     pose.bend(neck, Quat::from_rotation_x(0.5));
-    armature.compile_posed(&pose).unwrap()
+    pose.express("snarl", snarl);
+    let field = armature.compile_posed(&pose).unwrap();
+    assert_eq!(field.tugs().len(), if snarl > 0.0 { 4 } else { 0 });
+    field
 }
 
 /// A jaw that is posed open, with clay on it.
@@ -736,7 +763,7 @@ fn shader_and_kernel_agree() {
     assert!(!carved_shut.coat().unwrap().is_still());
     let [open, closing] = webbed();
     assert_eq!(open.webs().len(), 2);
-    let headed = headed();
+    let [headed, snarling] = [0.0, 1.0].map(headed);
     assert_eq!(headed.heads().len(), 2);
     for (mut field, scars) in [
         (contoured([0.0; 2]), smooth()),
@@ -744,6 +771,7 @@ fn shader_and_kernel_agree() {
         (wrung, smooth()),
         (solid(), smooth()),
         (headed, smooth()),
+        (snarling, smooth()),
         (chewing(), smooth()),
         (strapped(), smooth()),
         (open, smooth()),

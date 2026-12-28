@@ -59,8 +59,9 @@ pub(crate) enum Change {
 /// what it grows from.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Bends {
-    /// Logarithms of how much longer they get.
+    /// Logarithms of how much longer they get, each and all of them.
     stretch: Vec<f64>,
+    all: f64,
     /// Axes that they turn about, as long as the angle.
     turn: Vec<Triple>,
     /// How far the whole limb moves.
@@ -225,7 +226,11 @@ fn add(
                 }
                 None => fail("a move like `(0, 0.1, 0)`"),
             },
-            ("stretch", ..) => fail("a list after `*=`"),
+            ("stretch", Value::Number(factor), true) if *factor > 0.0 => {
+                bends.all += factor.ln() * at;
+                Ok(())
+            }
+            ("stretch", ..) => fail("a number or a list after `*=`"),
             _ => fail("a value after `+=`"),
         };
     }
@@ -587,7 +592,7 @@ impl Bends {
         self.walk(
             points,
             |way, i| {
-                let long = self.stretch.get(i).copied().unwrap_or(0.0).exp();
+                let long = self.longer(i).exp();
                 times(turned(way, self.turn_at(i)), long)
             },
             self.start,
@@ -599,12 +604,16 @@ impl Bends {
         self.walk(
             points,
             |way, i| {
-                let long = (-self.stretch.get(i).copied().unwrap_or(0.0)).exp();
+                let long = (-self.longer(i)).exp();
                 times(turned(way, times(self.turn_at(i), -1.0)), long)
             },
             [0.0; 3],
             times(self.start, -1.0),
         )
+    }
+
+    fn longer(&self, i: usize) -> f64 {
+        self.all + self.stretch.get(i).copied().unwrap_or(0.0)
     }
 
     fn turn_at(&self, i: usize) -> Triple {
@@ -674,6 +683,7 @@ impl std::fmt::Display for Mismatch {
 impl std::error::Error for Mismatch {}
 
 /// The lines of a slider, and what it had to leave out.
+#[derive(Default)]
 pub(crate) struct Difference {
     pub lines: Vec<String>,
     /// What changed that a slider cannot change, such as a color.
@@ -801,6 +811,7 @@ fn bends_between(old: &Value, new: &Value, is_rooted: bool) -> Option<Bends> {
     let count = old.len();
     let mut bends = Bends {
         stretch: vec![0.0; count],
+        all: 0.0,
         turn: vec![[0.0; 3]; count],
         start: [0.0; 3],
     };
