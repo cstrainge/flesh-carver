@@ -6,8 +6,9 @@
 //! through itself. The hollow inside and the holes that drain it are carved out of the same
 //! shape before that, and not added as another mesh.
 
+use crate::maps::{HashMap, HashSet};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     io::{self, Write},
 };
 
@@ -249,7 +250,7 @@ impl Hollow {
         let count = ((high - low) / cell + 3.0).to_array().map(|v| v as usize);
         // Which points of the surface are where, in cubes as large as the wall is thick.
         let cube = |p: Vec3| ((p - low) / wall).floor().as_ivec3().to_array();
-        let mut near: HashMap<[i32; 3], Vec<Vec3>> = HashMap::new();
+        let mut near: HashMap<[i32; 3], Vec<Vec3>> = HashMap::default();
         for p in &skin.points {
             near.entry(cube(*p)).or_default().push(*p);
         }
@@ -335,7 +336,7 @@ impl Hollow {
         [wall, hole]: [f32; 2],
     ) -> Vec<Drain> {
         let [x, y, z] = self.count;
-        let own: std::collections::HashSet<usize> = room.iter().copied().collect();
+        let own: HashSet<usize> = room.iter().copied().collect();
         let is_own = |p: Vec3| {
             let at = ((p - self.low) / self.cell).round().as_ivec3().to_array();
             let [a, b, c] = at.map(|v| v.max(0) as usize);
@@ -443,7 +444,7 @@ fn loops(is_in: [bool; 8]) -> Vec<Vec<(usize, usize)>> {
     // On each side, a line goes from where the shape starts to where it ends. Where two
     // corners across from each other are inside, both are cut off by themselves. The cube
     // next to this one does the same, so that they always fit together.
-    let mut next = HashMap::new();
+    let mut next = HashMap::default();
     for side in SIDES {
         for k in 0..4 {
             let (before, at) = (side[(k + 3) % 4], side[k]);
@@ -501,7 +502,7 @@ impl Skin {
             let values: Vec<f32> = own
                 .map(|own| shape.distance(at(std::array::from_fn(|k| first[k] + own[k]))))
                 .collect();
-            let mut cuts: HashMap<Edge, Vec3> = HashMap::new();
+            let mut cuts: HashMap<Edge, Vec3> = HashMap::default();
             for i in 0..BLOCK.pow(3) {
                 let cube = [i % BLOCK, i / BLOCK % BLOCK, i / BLOCK / BLOCK];
                 let own: [[i32; 3]; 8] = std::array::from_fn(|k| {
@@ -540,7 +541,7 @@ impl Skin {
             found
         });
         let found: Vec<[(Edge, Vec3); 3]> = found.collect();
-        let mut ids = HashMap::new();
+        let mut ids = HashMap::default();
         let mut skin = Self::default();
         for corners in found {
             skin.faces.push(corners.map(|(edge, p)| {

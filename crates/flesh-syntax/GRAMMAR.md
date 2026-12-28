@@ -601,6 +601,10 @@ drive it: `fat.amount -= starvation`.
 A limb's own `fat` goes on top of that, as one number or a list spread along it like
 `radius`: `fat = [0, 1.2, 0]` is a big belly.
 
+`jiggle` in the same `layer` sets how loose the flesh is, from 0, which keeps still, to 1 for
+a waterbed: `layer fat { jiggle = 0.3 }`. It hangs, ripples and slides over what is under it
+while the creature moves. The file keeps the shape that it has at rest.
+
 No other kind of `layer` can be drawn yet.
 
 ## Plates and rods

@@ -165,7 +165,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
   use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
-  big belly on skinny legs.
+  big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
+  waterbed. It hangs, ripples and slides over the bones while you pose or play.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up
@@ -428,6 +429,12 @@ joint that folds there are two shapes, such as `elbow_bend` and `elbow_back`, wh
 its muscles and roll its flesh. Fade one in as far as the joint is bent. Plates over a joint
 turn halfway, and the same shapes keep them stiff. A clip in the file bends one joint after
 the other and does just that, then blinks, so press play in Blender to see it.
+
+A hand that turns over wrings the whole forearm. For that, a long limb whose end can twist has
+two more bones along it, such as `hand_twist1_left` halfway and `hand_twist2_left` at its end.
+They do not turn by themselves: give the first half of the hand's twist and the second all of
+it, or the skin pinches at the wrist. The clip shows it last. Engines have ready-made nodes for
+this, and in Blender a Copy Rotation constraint does it.
 
 Every expression becomes a blend shape that holds all it does: skin, jaw, lids, eyes and ears.
 Those with a name that face capture knows are called just what it calls them, so a `noseSneer`

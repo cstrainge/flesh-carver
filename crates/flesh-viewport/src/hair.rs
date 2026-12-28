@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{Field, Vec3};
+use flesh_kernel::{Drift, Field, Vec3};
 
 use crate::Gpu;
 
@@ -29,6 +29,15 @@ pub struct Lock {
 }
 
 impl Lock {
+    /// The same on skin that has moved. It goes along with its root.
+    pub(crate) fn carried(&self, drift: &Drift) -> Self {
+        let root = self.points[0].0;
+        let by = drift.carried(root) - root;
+        let mut lock = self.clone();
+        lock.points.iter_mut().for_each(|(at, _)| *at += by);
+        lock
+    }
+
     /// A lock along `run`, from its root to its tip, that lies on the body where it would go
     /// through it. `fill` is how much hair is in it, from 0 for a single one to 1.
     pub(crate) fn draped(flesh: &Field, run: &[Vec3], width: f32, fill: f32, seed: u32) -> Self {
