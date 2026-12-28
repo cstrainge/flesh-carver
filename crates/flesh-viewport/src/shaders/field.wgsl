@@ -56,6 +56,8 @@ struct Segment {
     is_secondary: u32,
     // How much softness is left where there is no crook.
     seam: f32,
+    // Which part it is. One can be in many groups, which have their parts in the same order.
+    part: u32,
     // How far its flesh is wrung about it at each end.
     wring: vec2f,
 }
@@ -1654,6 +1656,16 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
     return flesh_in(p, slope, cell_at(p).at);
 }
 
+// The segments that can matter in a ball, in order. A cell of the map is many pixels wide and
+// marks a lot of them, and looks at the skin for one pixel stay close together. So the first
+// one notes what the others need. There are none if the count is 0.
+const NEARBY = 64u;
+var<private> nearby: array<u32, NEARBY>;
+var<private> nearby_count: u32;
+var<private> nearby_ball: vec4f;
+// How big a ball the next look at another place should note them for, or 0 for not at all.
+var<private> nearby_wanted: f32;
+
 // The same, where only the parts can matter that are marked in the cell whose words start at
 // `cell`. All of them can if that is 0.
 fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
@@ -1681,20 +1693,42 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
         height = map_number(MAP_FOLDS);
         horizon = MAP_BEYOND * map_number(MAP_EDGE);
     }
+    let left = nearby_ball.w - distance(p, nearby_ball.xyz);
+    let is_listed = cell != 0u && nearby_count != 0u && left > 0.0;
+    // How far around here to note what can matter, and how much closer it can be there.
+    var ball_radius = 0.0;
+    if is_listed {
+        horizon = left;
+    } else if cell != 0u {
+        ball_radius = nearby_wanted;
+    }
+    let doubt = ball_radius * max(map_number(MAP_SLOPE), 1.0);
+    var noted = 0u;
+    var at = 0u;
     loop {
-        // The next segment that is marked.
-        while bits == 0u && (word + 1u) * 32u < count {
-            word++;
-            bits = 0xffffffffu;
-            if cell != 0u {
-                bits = map[cell + CELL_MASKS + word];
+        var i = 0u;
+        if is_listed {
+            if at >= nearby_count {
+                break;
             }
+            i = nearby[at];
+            at++;
+        } else {
+            // The next segment that is marked.
+            while bits == 0u && (word + 1u) * 32u < count {
+                word++;
+                bits = 0xffffffffu;
+                if cell != 0u {
+                    bits = map[cell + CELL_MASKS + word];
+                }
+            }
+            i = word * 32u + countTrailingZeros(bits);
+            if bits == 0u || i >= count {
+                break;
+            }
+            bits &= bits - 1u;
         }
-        let i = word * 32u + countTrailingZeros(bits);
-        if bits == 0u || i >= count {
-            break;
-        }
-        bits &= bits - 1u;
+        var is_noted = false;
         if segments[i].fold_height > 0.0 {
             let line = segments[i].fold_along;
             let from_center = p - segments[i].fold_center;
@@ -1702,6 +1736,7 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
             let from_fold = from_center - line * on_line;
             let radius = segments[i].fold_radius;
             let away = length(from_fold);
+            is_noted = away < radius + ball_radius;
             if away < radius {
                 let near = 1.0 - away * away / (radius * radius);
                 let across = dot(from_fold, segments[i].fold_normal) / segments[i].fold_width;
@@ -1727,29 +1762,40 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
                 }
             }
         }
-        if segments[i].is_contact != 0u {
-            continue;
+        if segments[i].is_contact == 0u {
+            if segments[i].group != group {
+                group = segments[i].group;
+                nearest_group = min(nearest_group, d);
+                d = 1e6;
+                strand = 0u;
+            }
+            if segments[i].strand == 0u || segments[i].strand != strand {
+                strand = segments[i].strand;
+                under = d;
+            }
+            let softness = segments[i].softness;
+            let limit = min(d + softness, nearest_group + 2.0 * softness) + doubt;
+            // Otherwise it is too far beyond the flesh so far to change the blend.
+            if length(p - segments[i].center) - segments[i].reach - ball_radius < limit {
+                var ball = 1e6;
+                if strand == 0u {
+                    ball = start_ball(i, p);
+                }
+                let away = segment_distance(i, p);
+                is_noted = is_noted || away - doubt < limit;
+                d = min(d, smooth_min(under, away, softness, ball, segments[i].seam));
+            }
         }
-        if segments[i].group != group {
-            group = segments[i].group;
-            nearest_group = min(nearest_group, d);
-            d = 1e6;
-            strand = 0u;
+        if is_noted && ball_radius > 0.0 {
+            if noted < NEARBY {
+                nearby[noted] = i;
+            }
+            noted++;
         }
-        if segments[i].strand == 0u || segments[i].strand != strand {
-            strand = segments[i].strand;
-            under = d;
-        }
-        let softness = segments[i].softness;
-        // Too far beyond the flesh so far to change the blend.
-        if length(p - segments[i].center) - segments[i].reach >= min(d + softness, nearest_group + 2.0 * softness) {
-            continue;
-        }
-        var ball = 1e6;
-        if strand == 0u {
-            ball = start_ball(i, p);
-        }
-        d = min(d, smooth_min(under, segment_distance(i, p), softness, ball, segments[i].seam));
+    }
+    if ball_radius > 0.0 {
+        nearby_ball = vec4f(p, ball_radius);
+        nearby_count = select(0u, noted, noted <= NEARBY);
     }
     d = min(d, nearest_group);
     for (var i = 0u; i < web_count; i++) {

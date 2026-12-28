@@ -39,6 +39,8 @@ const CELL_SAMPLES = 4u;
 
 // What a cell says holds for this many cells further out.
 const MAP_BEYOND = 2.0;
+// How many cells further out everything that can matter is still marked.
+const MAP_SPARE = 0.25;
 
 fn map_number(i: u32) -> f32 {
     return bitcast<f32>(map[i]);

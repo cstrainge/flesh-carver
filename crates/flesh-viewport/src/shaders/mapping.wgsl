@@ -27,6 +27,58 @@ fn change_number(i: u32) -> f32 {
     return bitcast<f32>(changes[i]);
 }
 
+// The marked segments with flesh, group by group, and where each group starts.
+const MOST_KEPT = 192u;
+const MOST_GROUPS = 32u;
+var<private> kept: array<u32, MOST_KEPT>;
+var<private> kept_from: array<u32, MOST_GROUPS + 1u>;
+
+// Whether one group has all that another has, and at least as much of each bone. Then it is
+// as close to everything, and the other one makes no difference.
+fn covers(group: u32, other: u32) -> bool {
+    var at = kept_from[group];
+    let end = kept_from[group + 1u];
+    for (var i = kept_from[other]; i < kept_from[other + 1u]; i++) {
+        let part = segments[kept[i]].part;
+        while at < end && segments[kept[at]].part != part {
+            at++;
+        }
+        if at >= end {
+            return false;
+        }
+        let span = segments[kept[i]].span;
+        let whole = segments[kept[at]].span;
+        if span.x < whole.x || span.y > whole.y {
+            return false;
+        }
+        at++;
+    }
+    return true;
+}
+
+// Takes back the marks of groups that make no difference here. Limbs that are fused are in
+// many groups, which are only different elsewhere.
+fn thin_out(to: u32, count: u32, groups: u32) {
+    kept_from[groups] = count;
+    var gone = 0u;
+    for (var other = 0u; other < groups; other++) {
+        for (var group = 0u; group < groups; group++) {
+            if group == other || (gone & (1u << group)) != 0u || !covers(group, other) {
+                continue;
+            }
+            gone |= 1u << other;
+            for (var i = kept_from[other]; i < kept_from[other + 1u]; i++) {
+                let segment = kept[i];
+                // Its fold is in no other group.
+                if segments[segment].fold_height == 0.0 {
+                    map[to + CELL_MASKS + segment / 32u] &= ~(1u << (segment % 32u));
+                }
+            }
+            break;
+        }
+    }
+}
+
 // Marks what can matter within `r` of `c` out of what `parent` has marked. The same walk as
 // `flesh_near`, but each part gets the benefit of the doubt. A block also marks what its
 // clay can come from.
@@ -44,6 +96,9 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
     var rise = 0.0;
     let count = arrayLength(&segments);
     let words = map[MAP_SEGMENT_WORDS];
+    var kept_count = 0u;
+    var groups = 0u;
+    var kept_group = 0u;
     for (var word = 0u; word < words; word++) {
         var marked = 0u;
         for (var bit = 0u; bit < 32u; bit++) {
@@ -97,11 +152,25 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
             let away = segment_distance(i, c);
             if away - doubt < close {
                 marked |= 1u << bit;
+                if groups == 0u || kept_group != group {
+                    kept_group = group;
+                    if groups < MOST_GROUPS {
+                        kept_from[groups] = min(kept_count, MOST_KEPT);
+                    }
+                    groups++;
+                }
+                if kept_count < MOST_KEPT {
+                    kept[kept_count] = i;
+                }
+                kept_count++;
             }
             clay = min(clay, away - segments[i].rise - softness);
             d = min(d, smooth_min(under, away, softness, ball, segments[i].seam));
         }
         map[to + CELL_MASKS + word] = marked;
+    }
+    if groups > 1u && groups <= MOST_GROUPS && kept_count <= MOST_KEPT {
+        thin_out(to, kept_count, groups);
     }
     d = min(d, nearest_group);
 
@@ -208,7 +277,7 @@ fn map_blocks(@builtin(global_invocation_id) block: vec3u) {
     let c = map_low() + (vec3f(block) + 0.5) * edge;
     let to = block_words(block);
     let fresh = to - MAP_HEAD + map[MAP_FRESH];
-    mark(fresh, 0u, c, 0.8661 * edge, true);
+    mark(fresh, 0u, c, (0.8661 + 0.25 * MAP_SPARE) * edge, true);
     let flesh = flesh_in(c, map_number(MAP_SLOPE), 0u);
     map[fresh + CELL_ROOM] = bitcast<u32>(room_of(flesh));
     map[fresh + CELL_DISTANCE] = bitcast<u32>(flesh.distance);
@@ -264,7 +333,7 @@ fn map_cells(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) 
         is_close = room <= MAP_CLOSE * edge && d + steepest * MAP_CLOSE * edge >= 0.0;
     }
     if is_close {
-        mark(to, parent, c, 0.8661 * edge, false);
+        mark(to, parent, c, (0.8661 + MAP_SPARE) * edge, false);
     } else {
         for (var i = 0u; i < words; i++) {
             map[to + i] = map[parent + i];
@@ -394,14 +463,15 @@ fn map_samples(
     samples[sample_index(local)] = d;
     workgroupBarrier();
 
-    var change = vec3f(0.0);
-    for (var i = 0; i < 3; i++) {
-        var next = local;
-        next[i] += 1u;
-        if next[i] < CELL_SAMPLES {
-            change[i] = samples[sample_index(next)] - d;
-        }
-    }
+    // One by one, because writing a component by its number in a loop goes wrong on NVIDIA.
+    let is_last = local + 1u >= vec3u(CELL_SAMPLES);
+    let next = min(local + 1u, vec3u(CELL_SAMPLES - 1u));
+    let there = vec3f(
+        samples[sample_index(vec3u(next.x, local.yz))],
+        samples[sample_index(vec3u(local.x, next.y, local.z))],
+        samples[sample_index(vec3u(local.xy, next.z))],
+    );
+    let change = select(there - d, vec3f(0.0), is_last);
     let steep = length(change) * f32(CELL_SAMPLES) / edge;
     // Positive numbers are in the same order as their bits.
     atomicMax(&steepest_sample, bitcast<u32>(max(steep, around)));

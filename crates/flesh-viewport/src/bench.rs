@@ -158,6 +158,8 @@ pub fn bench(
         studio.drop_joint();
     }
 
+    rows.extend(edits(&mut stage, studio, frame)?);
+
     if let Some(at) = skin_near_middle(studio, &camera) {
         let sculpting = Frame {
             tool: Tool::Sculpt,
@@ -185,6 +187,63 @@ pub fn bench(
         size,
         rows,
     })
+}
+
+/// Reshapes the body itself, which moves everything that rests on it as well.
+fn edits(
+    stage: &mut Stage<'_>,
+    studio: &mut Studio,
+    frame: Frame,
+) -> Result<Vec<Row>, Box<dyn Error>> {
+    let camera = frame.camera;
+    let [right, up, _] = camera.axes();
+    let eye = camera.eye();
+    let around = |i: usize, reach: f32| {
+        let angle = i as f32 * 0.1;
+        [angle.sin() * reach, (1.0 - angle.cos()) * reach]
+    };
+    let mut rows = Vec::new();
+
+    // A knuckle, or whatever else is about as far out.
+    let far = |i: &usize| studio.handles()[*i].position.distance(camera.target);
+    let mut handles: Vec<usize> = (0..studio.handles().len()).collect();
+    handles.sort_by(|a, b| far(a).total_cmp(&far(b)));
+    if let Some(knuckle) = handles.get(handles.len() * 2 / 3) {
+        let position = studio.handles()[*knuckle].position;
+        let stretching = Frame {
+            tool: Tool::Stretch,
+            ..frame
+        };
+        let ray = (position - eye).normalize();
+        studio.grab(*knuckle, &camera, ray, Tool::Stretch);
+        rows.push(stage.time("stretching", studio, |studio, i| {
+            let [x, y] = around(i, 0.05 * camera.distance);
+            let to = position + right * x + up * y;
+            studio.pull(eye, (to - eye).normalize(), Follow::Limb);
+            stretching
+        })?);
+        studio.drop_joint();
+    }
+
+    // The outermost limb that can be moved, such as a claw.
+    let moving = Frame {
+        tool: Tool::Select,
+        ..frame
+    };
+    let place = |studio: &Studio, handle: usize| camera.locate(studio.handles()[handle].position);
+    let held = handles.iter().rev().find_map(|handle| {
+        let at = place(studio, *handle);
+        studio.limb_press(*handle, &camera, at).then_some(at)
+    });
+    if let Some(at) = held {
+        rows.push(stage.time("moving a limb", studio, |studio, i| {
+            let [x, y] = around(i, 0.05);
+            studio.limb_drag(&camera, [at[0] + x, at[1] + y]);
+            moving
+        })?);
+        studio.limb_release();
+    }
+    Ok(rows)
 }
 
 /// Where in the image there is skin, as close to the middle as can be.
@@ -241,7 +300,8 @@ impl<'a> Stage<'a> {
         studio: &mut Studio,
         mut step: impl FnMut(&mut Studio, usize) -> Frame,
     ) -> Result<Row, Box<dyn Error>> {
-        let changes = what.starts_with("posing") || what == "sculpting";
+        let changes = ["posing", "stretching", "moving", "sculpting"];
+        let changes = changes.iter().any(|change| what.starts_with(change));
         let [mut thinking, mut drawing, mut whole] = [const { Vec::new() }; 3];
         let started = Instant::now();
         for i in 0..FRAMES {
