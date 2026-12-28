@@ -400,7 +400,16 @@ impl<W: Write + Seek> Scene<W> {
                     self.channels[which].push(channel);
                 }
             }
+            // The first piece knows every joint, and the others only those that move them. With
+            // hundreds of pieces, all the rest would fill most of the file.
+            let is_moved = |joint: usize| {
+                let mut shares = shape.weights.iter().flatten();
+                shares.any(|(other, _)| *other == joint)
+            };
             for (which, joint) in joints.iter().enumerate() {
+                if index > 0 && !is_moved(which) {
+                    continue;
+                }
                 let cluster = self.cluster(model, which, shape)?;
                 self.links.extend([(cluster, skin), (*joint, cluster)]);
             }

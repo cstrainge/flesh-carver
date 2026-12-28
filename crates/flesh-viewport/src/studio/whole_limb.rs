@@ -91,12 +91,17 @@ pub(super) enum LimbWork {
     Tune,
 }
 
+/// How many dials there are for a whole limb.
+pub const WHOLE: usize = 3;
+
 /// How long and thick a limb was when it was selected.
 #[derive(Clone)]
 pub(super) struct Measure {
     limb: Arc<str>,
     length: f32,
     thick: f32,
+    /// Where it starts.
+    start: f32,
 }
 
 impl Studio {
@@ -384,11 +389,12 @@ impl Studio {
             limb: self.armature.name(first).into(),
             length: bones.map(|b| b[0].position.distance(b[1].position)).sum(),
             thick: joints.iter().map(|j| 2.0 * j.radius).sum::<f32>() / joints.len().max(1) as f32,
+            start: joints.first().map_or(0.0, |j| 2.0 * j.radius),
         }
     }
 
     /// How long and thick a limb is, in centimeters, by its first joint.
-    pub fn whole_limb_dials(&self, first: JointId) -> [Dial; 2] {
+    pub fn whole_limb_dials(&self, first: JointId) -> [Dial; WHOLE] {
         let now = self.measure(first);
         let mut base = self.limb_measure.borrow_mut();
         let is_in = |now: f32, was: f32| (TUNED[0] * was..=TUNED[1] * was).contains(&now);
@@ -396,7 +402,8 @@ impl Studio {
             Some(base)
                 if base.limb == now.limb
                     && is_in(now.length, base.length * 1.001)
-                    && is_in(now.thick, base.thick * 1.001) =>
+                    && is_in(now.thick, base.thick * 1.001)
+                    && is_in(now.start, base.start * 1.001) =>
             {
                 base.clone()
             }
@@ -410,6 +417,7 @@ impl Studio {
         [
             dial("Length (cm)", now.length, base.length),
             dial("Thickness (cm)", now.thick, base.thick),
+            dial("Thickness at its start (cm)", now.start, base.start),
         ]
     }
 
@@ -450,6 +458,7 @@ impl Studio {
             return false;
         };
         let radius = |joint| before.joint_at_rest(joint).radius;
+        let joints = if index == 2 { &joints[..1] } else { &joints };
         let thick = joints.iter().map(|joint| 2.0 * radius(*joint)).sum::<f32>();
         let factor = value * joints.len() as f32 / thick.max(1e-6);
         let shapes = joints.iter().map(|joint| {

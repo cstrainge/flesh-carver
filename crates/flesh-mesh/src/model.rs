@@ -1,4 +1,7 @@
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+};
 
 use flesh_kernel::{Armature, Field, JointId, Quat, Vec3};
 use glam::Vec2;
@@ -60,6 +63,13 @@ pub struct Size {
     /// How long the unit is that the file is in, in meters. `None` is what other tools expect:
     /// centimeters in an `.fbx`, which says so itself, and meters in an `.obj`, which cannot.
     pub unit: Option<f32>,
+}
+
+impl Hash for Size {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.scale.to_bits().hash(state);
+        self.unit.map(f32::to_bits).hash(state);
+    }
 }
 
 impl Default for Size {
