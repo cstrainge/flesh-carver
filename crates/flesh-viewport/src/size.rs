@@ -66,7 +66,7 @@ pub fn group(desk: &Desk<'_>) -> Option<Group> {
                        6 ft 2 in. All of it grows or shrinks along, and your tools feel the same."
                     .to_owned(),
                 value: shown.show(height),
-                act: Action::Height,
+                act: Box::new(Action::Height),
             },
             Setting::Choice {
                 label: "Show sizes in",
