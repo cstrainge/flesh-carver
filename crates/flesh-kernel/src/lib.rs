@@ -39,6 +39,7 @@ mod glide;
 mod head;
 mod lay;
 mod mask;
+mod memo;
 mod mouth;
 mod pattern;
 mod pins;

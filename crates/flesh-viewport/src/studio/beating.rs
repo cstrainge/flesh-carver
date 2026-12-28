@@ -891,8 +891,7 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
         carving.strokes.clear();
     }
     let [flesh, carving] = studio.document.as_ref().unwrap().contents(&carving);
-    std::fs::write(path, flesh).unwrap();
-    std::fs::write(path.with_extension("carve"), carving).unwrap();
+    std::fs::write(path, format!("{flesh}\n{carving}")).unwrap();
     let document = Document::open(path).map_err(|error| format!("cannot be opened: {error}"))?;
     let again = Studio::open(document).ok_or("the file has no body")?;
     if parts(&again) != parts(studio) {
