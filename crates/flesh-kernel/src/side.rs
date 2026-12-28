@@ -230,8 +230,11 @@ impl Strap {
             let near = (ends[0].along - to.along).abs() < 0.1;
             near && is_same(&level(&ends[0]), &level(to))
         };
+        let group = self.group.as_ref();
+        let twin_of = |group: &Arc<str>| twin_name(group).map_or_else(|| group.clone(), Into::into);
         (!is_along && !is_across).then(|| Self {
             ends,
+            group: group.map(twin_of),
             ..self.clone()
         })
     }

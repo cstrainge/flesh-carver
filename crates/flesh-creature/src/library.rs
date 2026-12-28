@@ -72,6 +72,18 @@ impl Library {
     pub fn open(&mut self, path: &Path) -> Result<String, LoadError> {
         let first = self.files.len();
         self.read(path)?;
+        self.open_bases(path, first)
+    }
+
+    /// The same, but the first file holds this text and not what is on disk.
+    pub(crate) fn open_text(&mut self, path: &Path, source: &str) -> Result<String, LoadError> {
+        let first = self.files.len();
+        self.add(path.display().to_string(), source)?;
+        self.open_bases(path, first)
+    }
+
+    /// Reads what the file at `path` inherits, which is number `first`.
+    fn open_bases(&mut self, path: &Path, first: usize) -> Result<String, LoadError> {
         let folder = path.parent().unwrap_or(Path::new(""));
         let mut next = first;
         while next < self.files.len() {

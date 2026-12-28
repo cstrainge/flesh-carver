@@ -100,12 +100,20 @@ impl CarveFile {
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(LoadError::Read { file, error }),
         };
+        let text = saved.clone();
+        Ok(Self::with_text(creature, body, &text, saved))
+    }
+
+    /// Goes on from a text that is not in the file, which last held `saved`.
+    pub fn with_text(creature: &Path, body: &Body, text: &str, saved: String) -> Self {
+        let path = creature.with_extension("carve");
+        let file = path.display().to_string();
         let Contents {
             mut carving,
             mut limbs,
             unread,
             mut notices,
-        } = read(&saved, &file);
+        } = read(text, &file);
 
         let now = limbs_of(body);
         let plates = body.armature.iter().flat_map(Armature::plates);
@@ -142,7 +150,7 @@ impl CarveFile {
             let mut anchors = stroke.iter().flat_map(Scar::points).flatten();
             anchors.all(|anchor| is_lost(&anchor.bone))
         });
-        Ok(Self {
+        Self {
             path,
             saved,
             opened: Carving {
@@ -163,7 +171,12 @@ impl CarveFile {
             missing,
             unread,
             notices,
-        })
+        }
+    }
+
+    /// What the file held when it was last read or written.
+    pub fn saved(&self) -> &str {
+        &self.saved
     }
 
     pub fn opened(&self) -> &Carving {
