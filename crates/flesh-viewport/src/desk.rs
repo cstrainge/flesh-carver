@@ -12,7 +12,7 @@ use flesh_mesh::Print;
 use crate::{
     Axis, Brushes, Dial, Face, Feature, Grip, HideLook, HideZone, Kind, Light, MaskBrush,
     MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes,
-    colors::Color, hand::CursorIcon,
+    colors::Color, export::Parcel, hand::CursorIcon,
 };
 
 /// The brush, in pixels of the window.
@@ -117,6 +117,8 @@ pub struct Desk<'a> {
     pub asks_which: bool,
     /// How to print the creature, while that is being asked.
     pub print: Option<Print>,
+    /// The same for an export.
+    pub order: Option<Parcel>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub show_bones: bool,
@@ -326,10 +328,15 @@ pub enum Action {
     Browse,
     Save,
     SaveAs,
-    /// To another tool, as one or with its bones and its flesh in a file each.
-    Export {
+    /// Asks how to export the creature for other tools: as one, or with its bones and its
+    /// flesh in a file each.
+    AskToExport {
         in_layers: bool,
     },
+    /// Changes the answer to that.
+    SetExport(Parcel),
+    /// Exports it like that, or lets it be.
+    Export(bool),
     /// Asks how to print the creature.
     AskToPrint,
     /// Changes the answer to that.

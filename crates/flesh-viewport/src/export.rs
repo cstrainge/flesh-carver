@@ -18,6 +18,25 @@ use serde::{Deserialize, Serialize};
 /// How many textures are written at the same time.
 const PACKERS: usize = 3;
 
+/// How many pixels most textures have along each side.
+pub const NORMAL: usize = 4096;
+/// The same for a creature that fills the screen.
+pub const HERO: usize = 8192;
+/// Sizes for crowds and small devices.
+pub const SMALLER: [usize; 2] = [2048, 1024];
+
+/// What to say to that.
+pub const TEXTURES: &str = "With its bones, every level of detail and its textures. Larger ones show \
+                            finer sculpting up close, and take longer to make.";
+
+/// What the artist picks before an export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Parcel {
+    pub in_layers: bool,
+    /// How many pixels the textures have along each side.
+    pub side: usize,
+}
+
 /// What to write, and how fine.
 #[derive(Clone, Copy, Debug, Hash)]
 pub struct Settings {
@@ -37,7 +56,7 @@ impl Default for Settings {
             in_layers: false,
             version: 0,
             size: Size::default(),
-            side: 2048,
+            side: NORMAL,
         }
     }
 }

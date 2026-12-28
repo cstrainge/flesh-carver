@@ -16,7 +16,7 @@ use crate::{
     Markers, MaskBrush, OrbitCamera, Part, Pulled, Room, Strung, Studio, Tied, Tool, Turn,
     TurnGrip, commands,
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle, Sun},
-    export::{self, Settings, export},
+    export::{self, Parcel, Settings, export},
     expressions,
     hand::{Bend, CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
     prefs,
@@ -75,7 +75,7 @@ pub enum Picked {
     SaveAs(PathBuf),
     Export {
         path: PathBuf,
-        in_layers: bool,
+        order: Parcel,
     },
     Print {
         path: PathBuf,
@@ -218,6 +218,11 @@ pub fn start_in(
         searches: false,
         print: Print::default(),
         asks_to_print: false,
+        order: Parcel {
+            in_layers: false,
+            side: export::NORMAL,
+        },
+        asks_to_export: false,
         recent: Vec::new(),
         changed: false,
     }
@@ -511,6 +516,9 @@ pub struct App {
     /// How the last creature was printed, and whether that is being asked.
     print: Print,
     asks_to_print: bool,
+    /// The same for exports.
+    order: Parcel,
+    asks_to_export: bool,
     /// The names of the commands that were picked there, the last one first.
     recent: Vec<String>,
     /// Whether the creature differs from what the screen has.
@@ -1290,6 +1298,7 @@ impl App {
             cursor: self.pointer,
             searches: self.searches,
             print: self.asks_to_print.then_some(self.print),
+            order: self.asks_to_export.then_some(self.order),
             recent: &self.recent,
             choices: self.choices.as_deref().filter(|_| self.crashed.is_empty()),
             can_go_back: self.has_begun,
@@ -1312,7 +1321,17 @@ impl App {
             Action::Browse => self.browse(),
             Action::Save => self.save(),
             Action::SaveAs => self.ask_where_to_save(),
-            Action::Export { in_layers } => self.ask_where_to_export(in_layers),
+            Action::AskToExport { in_layers } => {
+                self.order.in_layers = in_layers;
+                self.asks_to_export = !self.is_kept_by_slider();
+            }
+            Action::SetExport(order) => self.order = order,
+            Action::Export(does) => {
+                self.asks_to_export = false;
+                if does {
+                    self.ask_where_to_export();
+                }
+            }
             Action::AskToPrint => self.asks_to_print = !self.is_kept_by_slider(),
             Action::SetPrint(print) => self.print = print,
             Action::Print(does) => {
@@ -2133,7 +2152,8 @@ impl App {
         });
     }
 
-    fn ask_where_to_export(&mut self, in_layers: bool) {
+    fn ask_where_to_export(&mut self) {
+        let order = self.order;
         if self.is_kept_by_slider() {
             return;
         }
@@ -2142,7 +2162,7 @@ impl App {
             .add_filter("FBX, with bones", &["fbx"])
             .add_filter("OBJ, only the quads", &["obj"])
             .set_file_name(format!("{}.fbx", self.name()));
-        self.ask_for_file(dialog, true, move |path| Picked::Export { path, in_layers });
+        self.ask_for_file(dialog, true, move |path| Picked::Export { path, order });
     }
 
     fn ask_where_to_print(&mut self) {
@@ -2169,9 +2189,9 @@ impl App {
         })));
     }
 
-    /// Writes the creature for other tools. That takes a few seconds, so it happens on
+    /// Writes the creature for other tools. That takes a minute or more, so it happens on
     /// the side.
-    fn export(&mut self, mut path: PathBuf, in_layers: bool) {
+    fn export(&mut self, mut path: PathBuf, order: Parcel) {
         if path.extension().is_none() {
             path.set_extension("fbx");
         }
@@ -2188,7 +2208,8 @@ impl App {
         let masks = self.studio.masks().to_vec();
         self.errands.push(Errand::Work(Box::new(move || {
             let settings = Settings {
-                in_layers,
+                in_layers: order.in_layers,
+                side: order.side,
                 size,
                 ..Settings::default()
             };
@@ -4553,6 +4574,14 @@ impl App {
             }
             return self.redraw();
         }
+        if self.asks_to_export {
+            match key {
+                Key::Enter => self.act(Action::Export(true)),
+                Key::Escape => self.act(Action::Export(false)),
+                _ => {}
+            }
+            return self.redraw();
+        }
         if self.asks_to_print {
             match key {
                 Key::Enter => self.act(Action::Print(true)),
@@ -4721,7 +4750,7 @@ impl App {
         match picked {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
-            Picked::Export { path, in_layers } => self.export(path, in_layers),
+            Picked::Export { path, order } => self.export(path, order),
             Picked::Print { path, print } => self.print(path, print),
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Exported(told) => self.say(told),

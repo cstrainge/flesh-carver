@@ -333,14 +333,14 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         Command::new(
             "Export whole creature",
             "Quads and bones in one file, for Blender and game engines",
-            Action::Export { in_layers: false },
+            Action::AskToExport { in_layers: false },
         )
         .under(Menu::File, 2)
         .words("fbx mesh unreal unity game rig topology"),
         Command::new(
             "Export bones and flesh apart",
             "Two files on the same skeleton",
-            Action::Export { in_layers: true },
+            Action::AskToExport { in_layers: true },
         )
         .under(Menu::File, 2)
         .words("fbx mesh unreal unity game rig layers"),

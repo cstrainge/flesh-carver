@@ -3,7 +3,9 @@
 use std::ops::Range;
 
 use bevy_mikktspace::{Geometry, TangentSpace, generate_tangents};
-use flesh_kernel::{Detail, Field, Mask, Mouth, PosedEye, Pupil, Scar, ScarRelief, TaperedCapsule, Vec3};
+use flesh_kernel::{
+    Detail, Field, Mask, Mouth, PosedEye, Pupil, Scar, ScarRelief, TaperedCapsule, Vec3,
+};
 use glam::Vec2;
 use rayon::prelude::*;
 

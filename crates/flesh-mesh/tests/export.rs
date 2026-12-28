@@ -568,6 +568,36 @@ fn every_quad_has_its_own_place_in_the_textures() {
     }
 }
 
+/// One set of textures is for all of them.
+#[test]
+fn lighter_versions_have_the_same_places_in_the_textures() {
+    let body = creature();
+    let model = Model::new("imp", &body, &body.compile().unwrap()).unwrap();
+    let mut seen = 0;
+    for piece in &model.pieces {
+        let corners = |version: usize| {
+            let shape = &piece.versions[version];
+            let quads = shape.mesh.quads.iter().zip(&shape.uvs);
+            quads.flat_map(|(quad, uvs)| {
+                let points = quad.map(|i| shape.mesh.points[i as usize]);
+                points.into_iter().zip(*uvs)
+            })
+        };
+        let key = |uv: Vec2| (uv * 8192.0).round().as_ivec2();
+        let finest: HashMap<_, _> = corners(0).map(|(p, uv)| (key(uv), p)).collect();
+        for version in 1..piece.versions.len() {
+            for (p, uv) in corners(version) {
+                let same = finest.get(&key(uv));
+                let same = same.unwrap_or_else(|| panic!("{}: nothing at {uv}", piece.name));
+                let off = same.distance(p);
+                assert!(off < 0.02, "{} {version}: {off} off", piece.name);
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 1000);
+}
+
 #[test]
 fn textures_show_what_is_in_the_skin() {
     const SIDE: usize = 256;
@@ -580,8 +610,8 @@ fn textures_show_what_is_in_the_skin() {
         let p = Vec3::new(0.0, 0.15 + 0.02 * i as f32, 0.3);
         scar.push(&field, Surface::skin(&field).settle(p));
     }
-    let bare = bake(&model, [], &[], SIDE);
-    let cut = bake(&model, [&scar], &[], SIDE);
+    let bare = baked(&model, [], &[], SIDE);
+    let cut = baked(&model, [&scar], &[], SIDE);
     let find = |all: &[Texture], shows: &str| -> Vec<u8> {
         let texture = all.iter().find(|texture| texture.shows == shows).unwrap();
         assert_eq!(texture.pixels.len(), SIDE * SIDE * texture.channels);
@@ -619,7 +649,7 @@ fn masks_become_textures() {
         mask.follow(&field, &strokes);
         mask
     });
-    let textures = bake(&model, strokes.iter().flatten(), &masks, SIDE);
+    let textures = baked(&model, strokes.iter().flatten(), &masks, SIDE);
     let find = |shows: &str| {
         let mut skin = textures.iter().filter(|t| t.kind == flesh_mesh::Kind::Skin);
         skin.find(|texture| texture.shows == shows).unwrap()
@@ -1472,7 +1502,7 @@ fn bones_and_flesh_come_apart_whole() {
     assert_eq!(layers, [("flesh", 1), ("bones", 2), ("weapons", 1)]);
     for model in [bones, flesh] {
         write_fbx(model, None, &mut Cursor::new(Vec::new())).unwrap();
-        assert!(!bake(model, [], &[], 64).is_empty());
+        assert!(!baked(model, [], &[], 64).is_empty());
     }
 }
 
@@ -1633,4 +1663,19 @@ fn solid_clay_keeps_its_shape_when_a_joint_bends() {
     });
     let [soft, solid] = worst;
     assert!(soft > 0.005 && solid < 0.0015, "soft {soft}, solid {solid}");
+}
+
+fn baked<'a>(
+    model: &Model,
+    scars: impl IntoIterator<Item = &'a Scar>,
+    masks: &[Mask],
+    side: usize,
+) -> Vec<Texture> {
+    let mut all = Vec::new();
+    let done = |texture| {
+        all.push(texture);
+        Ok::<_, ()>(())
+    };
+    bake(model, scars, masks, side, done).unwrap();
+    all
 }
