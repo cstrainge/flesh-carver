@@ -29,6 +29,8 @@
 //! - `broken` is a joint that is forced past its limits.
 //! - `pin` is a joint that stays where it is while others are pulled.
 //! - `shift` is how far the whole body has moved from where it is at rest.
+//! - `floor` is what the creature stands on: how high it is in the middle, and if it is not
+//!   level, how many degrees it climbs toward the front and toward the left.
 //! - `open` is a jaw, an eye or one of its lids, and how far it is open.
 //! - `express` is an expression and how much of it there is, from 0 to 1. Two numbers are for
 //!   the left and the right.
@@ -42,7 +44,9 @@
 //!   strokes of sculpting, written like a scar. A `wound` is what the Scar tool leaves in
 //!   skin, and `scar` is
 //!   the older kind, and a gouge in a plate.
-//!   The strength of the brush comes after its width, and is negative if it dug.
+//!   The strength of the brush comes after its width, and is negative if it dug. A third
+//!   number is how thick the limb was there. If it is thicker now, the stroke is bigger by as
+//!   much.
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
 //!   the name keeps it out of exports. `paint` is a stroke on one: the name of the mask,
 //!   the width, and how much paint, which is negative if it wiped paint off.
@@ -66,7 +70,7 @@
 
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
-use flesh_kernel::{Anchor, Armature, Brush, Coords, Quat, Scar, Vec2, Vec3};
+use flesh_kernel::{Anchor, Armature, Brush, Coords, Floor, Quat, Scar, Vec2, Vec3};
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -102,6 +106,8 @@ pub struct Carving {
     pub pins: Vec<String>,
     /// How far the whole body has moved from where it is at rest.
     pub shift: Vec3,
+    /// What it stands on, unless that was never settled.
+    pub floor: Option<Floor>,
     /// How far jaws and eyes are open that are not at rest, by the name of the head or eye.
     pub openings: Vec<(String, f32)>,
     /// How much of each expression there is on the left and on the right, by name.
@@ -317,6 +323,7 @@ impl Carved {
                 broken,
                 pins,
                 shift: carving.shift,
+                floor: carving.floor,
                 openings,
                 expressions,
                 masks: carving.masks,
@@ -330,6 +337,7 @@ impl Carved {
                 broken: lost_broken,
                 pins: lost_pins,
                 shift: Vec3::ZERO,
+                floor: None,
                 openings: lost_openings,
                 expressions: lost_expressions,
                 masks: Vec::new(),
@@ -462,6 +470,14 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
     if shift != "(0, 0, 0)" {
         set(format!("shift {shift}"));
     }
+    if let Some(floor) = carving.floor {
+        let mut text = format!("floor {}", number(floor.height, 1e4));
+        let tilt = floor.tilt.map(|tilt| number(tilt.to_degrees(), 1e2));
+        if tilt.iter().any(|tilt| tilt.value != 0.0) {
+            text += &format!(" {} {}", tilt[0], tilt[1]);
+        }
+        set(text);
+    }
     for (name, to) in &carving.openings {
         set(format!("open {name} {}", number(*to, 1e3)));
     }
@@ -494,7 +510,7 @@ fn key(line: &str) -> String {
     let word = words.next().unwrap_or_default();
     let name = words.next().unwrap_or_default();
     match word {
-        "mirror" | "shift" => word.to_owned(),
+        "mirror" | "shift" | "floor" => word.to_owned(),
         // One can become the other.
         word if is_limb(word) => format!("limb {name}"),
         _ => format!("{word} {name}"),
@@ -517,6 +533,9 @@ fn stroke_text(stroke: &[Scar]) -> String {
         let _ = write!(text, " {}", number(scar.width(), 1e5));
         if let Some((_, strength)) = brush {
             let _ = write!(text, " {}", number(strength, 1e3));
+            if let Some(girth) = scar.girth() {
+                let _ = write!(text, " {}", number(girth, 1e5));
+            }
         }
         if let (0, Some(slider)) = (i, scar.slider()) {
             let _ = write!(text, " {ON_SLIDER} {slider}");
@@ -663,6 +682,7 @@ fn example(word: &str) -> Option<String> {
         "stretch" => "stretch limb.1 1.2".to_owned(),
         "broken" | "pin" => format!("{word} limb.1"),
         "shift" => "shift (0, -0.1, 0)".to_owned(),
+        "floor" => "floor -0.1 5 0".to_owned(),
         "open" => "open jaw 0.5".to_owned(),
         "express" => "express snarl 0.5".to_owned(),
         "mask" => "mask glow".to_owned(),
@@ -881,29 +901,34 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                 Scar::new(width)
             } else {
                 let (first, _) = strokes.last()?.first()?;
-                match (first.brush(), numbers.next()) {
+                let strength = numbers.next();
+                let girth = read_girth(&mut numbers)?;
+                let scar = match (first.brush(), strength) {
                     (Some((Brush::Paint, _)), Some(strength)) => {
                         Scar::painting(first.mask()?.clone(), width, strength?)
                     }
                     (Some((brush, _)), Some(strength)) => Scar::sculpting(brush, width, strength?),
                     (None, None) => Scar::new(width),
                     _ => return None,
-                }
-                .on_slider(first.slider().cloned())
+                };
+                scar.with_girth(girth).on_slider(first.slider().cloned())
             };
             strokes.last_mut()?.push((scar, Vec::new()));
         }
         "paint" => {
             let mut words = rest.split_whitespace();
             let name = words.next()?;
-            let mut next = || read_number(words.next()?);
+            let mut numbers = words.map(read_number);
+            let mut next = || numbers.next()?;
             let (width, strength) = (next()?, next()?.clamp(-1.0, 1.0));
-            if width <= 0.0 || words.next().is_some() {
+            let girth = read_girth(&mut numbers)?;
+            if width <= 0.0 {
                 return None;
             }
             let masks = &mut contents.carving.masks;
             let name = label(masks, name)?.name.clone();
-            strokes.push(vec![(Scar::painting(name, width, strength), Vec::new())]);
+            let scar = Scar::painting(name, width, strength).with_girth(girth);
+            strokes.push(vec![(scar, Vec::new())]);
         }
         "mask" => {
             let (name, exports) = match rest.split_once(' ') {
@@ -941,6 +966,17 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             };
             contents.carving.shift = shift;
         }
+        "floor" => {
+            let numbers: Option<Vec<f32>> = rest.split_whitespace().map(read_number).collect();
+            let (height, tilt) = match numbers?[..] {
+                [height] => (height, [0.0; 2]),
+                [height, front, side] => (height, [front, side]),
+                _ => return None,
+            };
+            let steepest = Floor::STEEPEST;
+            let tilt = tilt.map(|tilt| tilt.to_radians().clamp(-steepest, steepest));
+            contents.carving.floor = Some(Floor { height, tilt });
+        }
         "open" => {
             let (name, to) = rest.split_once(' ')?;
             let to = read_number(to)?;
@@ -966,13 +1002,24 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         }
         _ => {
             let brush = BRUSHES.into_iter().find(|brush| word_for(*brush) == word)?;
-            let (width, strength) = rest.split_once(' ')?;
-            let width = read_number(width).filter(|width| *width > 0.0)?;
-            let strength = read_number(strength)?.clamp(-1.0, 1.0);
-            strokes.push(vec![(Scar::sculpting(brush, width, strength), Vec::new())]);
+            let mut numbers = rest.split_whitespace().map(read_number);
+            let width = numbers.next()?.filter(|width| *width > 0.0)?;
+            let strength = numbers.next()??.clamp(-1.0, 1.0);
+            let girth = read_girth(&mut numbers)?;
+            let scar = Scar::sculpting(brush, width, strength).with_girth(girth);
+            strokes.push(vec![(scar, Vec::new())]);
         }
     }
     Some(())
+}
+
+/// Reads how thick the limb was, which older files do not tell, as the last number of a line.
+fn read_girth(numbers: &mut dyn Iterator<Item = Option<f32>>) -> Option<Option<f32>> {
+    let girth = match numbers.next() {
+        Some(girth) => Some(girth.filter(|girth| *girth > 0.0)?),
+        None => None,
+    };
+    numbers.next().is_none().then_some(girth)
 }
 
 /// The mask of this name, which is a new one if there is none yet.
