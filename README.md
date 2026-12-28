@@ -1,7 +1,8 @@
 # FleshCarver
 
-Parametric flesh CAD: a creature modeler where the armature is the rig, the
-surface is a signed distance field, and no vertices exist until export.
+An expressive creature design suite, for a deer as much as a demon. It is parametric
+flesh CAD: the armature is the rig, the surface is a signed distance field, and no
+vertices exist until export.
 
 ![A clawed arm of oxblood clay with its bone-white armature showing](docs/clawed-arm.png)
 
@@ -11,16 +12,19 @@ surface is a signed distance field, and no vertices exist until export.
 cargo run --release -p flesh-viewport
 ```
 
-Pick **New monster** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
+Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
 `.flesh` file on the window.
 
-![A monster with bone plates and unsaved changes, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
+![A creature with bone plates and unsaved changes, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
 
 Pick a tool from the bar, then drag on the creature. The same tools work on every
 creature, and any part of it will do: you do not have to hit a joint.
 
-- **Select** picks up a plate, rib, strung muscle or joint. Drag a plate and it slides over
+- **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
+  A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone.
+  `Delete` removes what is picked. No tool makes a muscle, plate or limb from a click: that takes
+  a drag. Drag a plate and it slides over
   the body, around the back or onto another limb. For exact moves it has a gizmo: the
   green arrow goes along the limb, the blue one goes around it, and both follow the skin.
   The yellow arrow pulls it out or pushes it in, the ring turns it and the square sizes
@@ -46,6 +50,14 @@ creature, and any part of it will do: you do not have to hit a joint.
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
   to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
   and whips, like a tail or a tentacle.
+  *Turns* sets what a joint can do. *Like a hinge* bends one way: drag the green dots for how
+  far, and the blue one around the limb for which way. *In a cone* swings within the green
+  rim, and the yellow dot leans it. *Locked* does not turn at all. The purple dot twists the
+  limb about itself. *Twist* sets how far that goes, and *Sideways* how much a hinge gives to
+  the side. *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
+  shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
+  move as one piece, and the limbs that start there still swing. Limits hold in Pose and
+  Play, are saved with the creature, and shape the bends in an export.
   Pull a lower jaw to open it, or an eyelid to shut it. In Play eyes blink, and a creature
   that has no pose bites.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
@@ -55,8 +67,9 @@ creature, and any part of it will do: you do not have to hit a joint.
 - **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
   broader; turn the view and pull its front and it gets deeper. Push to go the other way.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep
-  their place on the skin. On a head, pull out a brow, cheek, jaw or snout, or push it in.
-  Skin that faces you comes out with a pull up. Both sides of the head go along.
+  their place on the skin. Pick *Just here* to pull a brow, cheek or snout out of the end of
+  any limb, or push it in, and set how much comes along with *Reach*. Heads always work that
+  way. Skin that faces you comes out with a pull up, and both sides go along.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
 - **Hand, head** pulls out a whole hand, paw, hoof, fin or wing in one drag. They are all
@@ -66,15 +79,16 @@ creature, and any part of it will do: you do not have to hit a joint.
   sliders change the last one, or the one you click. Wings and fins lie on the skin where you
   grab it. After that its bones are limbs like any
   others.
-  *Head* pulls a head out of a neck, with its nose at the pointer. It is one skin,
-  measured on the skull of a deer, and every head starts from that so far. Pull the snout
-  to aim it.
+  *Head* pulls a plain head out of a neck, with its nose at the pointer. It is one skin that
+  the Shape tool can pull into anything. Pull the snout to aim it.
   *Eye* opens an eye anywhere on the skin with a click. Drag it to move it, scroll while you
   drag for a bigger one, and set how wide, how angry and what pupil below. With the mirror
   on you get two, or one in the middle of a face.
-  *Mouth* cuts a mouth into a head where you click. Drag a jaw to open it. The sliders set
-  how wide the mouth is, its smile, and its teeth and fangs. Pose moves the jaw and
-  the eyelids too, and clay on the jaw comes along.
+  *Mouth* cuts a mouth into a head, or into the end of any limb, where you click. Drag a jaw
+  to open it. Drag where the lips meet to bend them, and drag a tooth to make it longer or
+  shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
+  teeth hang over the lip, and all the teeth at once. Pose moves the jaw and the eyelids
+  too, and clay on the jaw comes along.
 - **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on
   the body. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
@@ -104,7 +118,7 @@ creature, and any part of it will do: you do not have to hit a joint.
 - **Scar** leaves an old scar where you drag. It knows which way the limb runs: a cut
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
-- **Sculpt** works the skin like clay. *Clay* builds it up, *Crease* cuts a sharp fold,
+- **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Crease* cuts a sharp fold,
   *Smooth* irons it out and *Move* pulls a whole lump along. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
   around a plate under the skin, like a kneecap. *Edge* finds the rim next to the
@@ -126,14 +140,14 @@ creature, and any part of it will do: you do not have to hit a joint.
 
 ![A plate pulled into a jagged shape by the dots on its edge, with the gizmo around it](docs/select.png)
 
-![A round tube of a body, the torso that a new monster starts from, and the same one with a broader chest and a narrow waist, each from the front, the side and at an angle](docs/torso.png)
+![A round tube of a body, the torso that a new creature starts from, and the same one with a broader chest and a narrow waist, each from the front, the side and at an angle](docs/torso.png)
 
 *Mirror*, under the tools, does everything on both sides at once: grow one arm and get
-two, draw one rib and get a pair. New monsters start with it on. What comes out of the
+two, draw one rib and get a pair. New creatures start with it on. What comes out of the
 middle, like a neck, stays there and stays single. Turn it off to change one side alone.
 The sides keep their differences when you turn it on again.
 
-![A monster that was only worked on from one side: its arms, horns, legs, muscles, scars and ribs are all in pairs](docs/mirror.png)
+![A creature that was only worked on from one side: its arms, horns, legs, muscles, scars and ribs are all in pairs](docs/mirror.png)
 
 ![A ball of clay, then with a neck and arms pulled out of it, then a long-armed creature with antlers and fingers](docs/growing.png)
 
@@ -231,13 +245,13 @@ On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
 ## Take it to Blender or a game engine
 
-**Export** writes the monster at rest as an `.fbx`: quads that loop around every limb, the
+**Export** writes the creature at rest as an `.fbx`: quads that loop around every limb, the
 skeleton with its weights, and two lighter versions for when it is far away. All versions
 share their loops. The lighter ones are hidden when you open the file in Blender. An `.obj`
 has the quads alone. Without the window:
 
 ```sh
-cargo run --release -p flesh-viewport -- monster.flesh --export monster.fbx
+cargo run --release -p flesh-viewport -- creature.flesh --export creature.fbx
 ```
 
 Plates that came through the skin, eyeballs and teeth are pieces of their own. The thin

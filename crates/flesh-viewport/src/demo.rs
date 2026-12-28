@@ -1,10 +1,10 @@
-use flesh_kernel::{Armature, Bone, CrossSection, Hinge, Joint, Joints, Vec3};
+use flesh_kernel::{Armature, Bone, CrossSection, Joint, Turning, Vec3};
 
 /// A gaunt arm that ends in a clawed hand, in meters.
 ///
 /// It stands in until armatures can be edited, and uses every control the
 /// kernel has: taper, softness, aspect, pinch and flatten.
-pub fn clawed_arm() -> (Armature, Joints) {
+pub fn clawed_arm() -> Armature {
     let round = CrossSection::ROUND;
     let shaped = CrossSection::new;
     let bone = |front, start, end| Bone {
@@ -122,13 +122,13 @@ pub fn clawed_arm() -> (Armature, Joints) {
 
     let upper = Vec3::new(0.21, -0.16, 0.02);
     let lower = Vec3::new(0.11, 0.12, 0.03);
-    let hinge = Hinge {
-        joint: elbow,
-        axis: upper.cross(lower).normalize(),
+    let axis = upper.cross(lower);
+    let turning = Turning::Hinge {
+        way: arm.way_toward(elbow, axis.cross(lower)),
         range: [-1.15, 0.75],
+        give: 0.0,
+        twist: 0.0,
     };
-    let joints = Joints {
-        hinges: vec![hinge],
-    };
-    (arm, joints)
+    arm.set_turning(elbow, turning);
+    arm
 }

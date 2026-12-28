@@ -264,9 +264,9 @@ impl PosedEye {
     fn slot(&self, q: Vec3, away: f32) -> f32 {
         let across = (q.x / CORNER).abs().min(1.5);
         let arch = self.open * (1.0 - across * across);
-        let lid = if q.y > 0.0 { UPPER } else { LOWER };
-        let steep = 2.0 * self.open * lid * across / CORNER;
-        let gap = (q.y.abs() - lid * arch) / (1.0 + steep * steep).sqrt();
+        let steep = 2.0 * self.open * UPPER * across / CORNER;
+        let gap = (q.y - UPPER * arch).max(-q.y - LOWER * arch);
+        let gap = gap / (1.0 + steep * steep).sqrt();
         // A shut eye still shows a line.
         let gap = gap - 0.02;
         gap.max(0.2 - q.z).max(away - REACH)

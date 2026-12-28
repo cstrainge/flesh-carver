@@ -6,7 +6,7 @@ use flesh_kernel::{Armature, JointId, Side, Vec3, mirrored, twin_name};
 use flesh_syntax::ast::{Expr, Primitive};
 use flesh_syntax::{Edit, Kind, Node, Token, Tree};
 
-use super::{Called, Document, names, own_block};
+use super::{Called, Document, names, own_block, turns_text};
 use crate::Body;
 use crate::body::place;
 use crate::library::creatures;
@@ -22,8 +22,8 @@ const OFFSETS: [&str; 6] = [
     "toward",
     "hook",
 ];
-/// Properties that name a material and never a part.
-const SKINS: [&str; 3] = ["material", "inner_material", "mask"];
+/// Properties with names that never stand for a part.
+const NO_PARTS: [&str; 4] = ["material", "inner_material", "mask", "turns"];
 
 /// Old names of parts, with their new ones.
 type Names = HashMap<String, String>;
@@ -269,7 +269,7 @@ fn with_copies(tree: &Tree, creature: &str, body: &Body, named: &Names) -> Optio
         let mut mentions = vec![];
         for line in block.properties() {
             let property = line.target().map(Node::text).unwrap_or_default();
-            if !SKINS.contains(&&*property) {
+            if !NO_PARTS.contains(&&*property) {
                 mentions.extend(line.value().into_iter().flat_map(parts_in));
             }
         }
@@ -288,7 +288,7 @@ fn with_copies(tree: &Tree, creature: &str, body: &Body, named: &Names) -> Optio
                 .iter()
                 .filter_map(|name| Edit::rename(*name, &twin_of(name.text())?));
             let mut changes: Vec<_> = twins.collect();
-            changes.extend(flips(block)?);
+            changes.extend(flips(block, body)?);
             edits.push(Edit::copy(block.node(), changes)?);
             copied += 1;
         }
@@ -322,10 +322,17 @@ pub(super) fn parts_in(value: Node<'_>) -> Vec<Token<'_>> {
 }
 
 /// Puts the places in a block on the other side.
-fn flips(block: Primitive<'_>) -> Option<Vec<Edit>> {
+fn flips(block: Primitive<'_>, body: &Body) -> Option<Vec<Edit>> {
     let mut edits = Vec::new();
     for line in block.properties() {
         let property = line.target().map(Node::text).unwrap_or_default();
+        if property == "turns" {
+            let own = body.points.iter();
+            let own = own.filter(|point| Some(&*point.spline) == block.name());
+            let turns = own.map(|point| point.turning.mirrored());
+            edits.push(Edit::replace(line.value()?, turns_text(turns))?);
+            continue;
+        }
         let places = if PLACES.contains(&&*property) {
             let Expr::List(places) = line.value()?.expr()? else {
                 return None;

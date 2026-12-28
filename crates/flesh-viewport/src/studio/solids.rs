@@ -39,6 +39,47 @@ impl Studio {
         Some((bone.solid, bone.form))
     }
 
+    /// Everything that can be tuned about the limb at a handle. What is solid has no muscle,
+    /// and what has a muscle stays at 0, where it is shown so that no dial moves while the
+    /// muscle grows.
+    pub fn limb_dials(&self, handle: usize) -> Vec<Dial> {
+        let mut dials = self.solid_dials(handle);
+        if dials.len() < 2 {
+            let muscle = self.limb_muscle_dial(handle);
+            if dials.is_empty() && muscle.is_some() {
+                let (label, range) = DIALS[0];
+                dials.push(Dial {
+                    label: label.to_owned(),
+                    value: 0.0,
+                    range,
+                });
+            }
+            dials.extend(muscle);
+        }
+        dials
+    }
+
+    /// Turns one of those. Returns why not if it cannot be changed. Finish with
+    /// [`release_muscle`](Self::release_muscle) and [`drop_joint`](Self::drop_joint).
+    pub fn set_limb_dial(
+        &mut self,
+        handle: usize,
+        index: usize,
+        value: f32,
+    ) -> Result<(), &'static str> {
+        if index == 1 && self.solid_dials(handle).len() < 2 {
+            self.set_limb_muscle(handle, value);
+            return Ok(());
+        }
+        if self.solid(handle).is_none() {
+            return Err("This bone has a muscle on it. Turn that down to 0 to make it solid.");
+        }
+        match self.set_solid_dial(handle, index, value) {
+            true => Ok(()),
+            false => Err("Something else in the creature's file sets what this limb is like."),
+        }
+    }
+
     /// What can be tuned about a limb at a handle: how solid it is, and more if it is.
     pub fn solid_dials(&self, handle: usize) -> Vec<Dial> {
         let Some((solid, form)) = self.solid(handle) else {
@@ -281,8 +322,7 @@ mod tests {
 
     #[test]
     fn the_demo_arm_can_be_solid_too() {
-        let (armature, joints) = crate::clawed_arm();
-        let mut studio = Studio::new(armature, joints);
+        let mut studio = Studio::new(crate::clawed_arm());
         let tip = studio.handles().len() - 1;
         assert!(studio.set_solid(tip, 1.0, Form::default()));
         studio.drop_joint();

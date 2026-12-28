@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use flesh_kernel::{Armature, Hook, Side, Vec3, Web};
+use flesh_kernel::{Armature, Head, Hook, Side, Vec3, Web};
 use flesh_syntax::Edit;
 
-use super::{Called, Document, mouth_lines, pulls, to_nearest, tuple};
+use super::{Called, Document, heads::head_lines, to_nearest, tuple};
 use crate::body::{place, steps};
 use crate::library::creatures;
 
@@ -143,7 +143,7 @@ impl Document {
         let shape = |name: &String| {
             let mut heads = body.iter().flat_map(Armature::heads);
             let head = heads.find(|head| *head.name == **name);
-            head.map(|head| (head.map.pulls().to_vec(), head.mouth))
+            head.cloned()
         };
         let shapes: Vec<_> = old.heads.iter().map(shape).collect();
         let tree = self.tree().apply(edits).ok()?;
@@ -171,17 +171,10 @@ impl Document {
                 "parent",
                 format!("{}.points[{}]", names.rays[i], fan.rays[i].points.len() - 1),
             )];
-            // The file leaves out what goes without saying.
-            if let Some(up) = fan.heads.filter(|up| *up != Vec3::Y) {
-                lines.push(("up", tuple(up)));
-            }
             let shape = shapes.get(i).or(shapes.last()).and_then(Option::as_ref);
-            if let Some((shape, mouth)) = shape {
-                if !shape.is_empty() {
-                    lines.push(("pulls", pulls(shape)));
-                }
-                lines.extend(mouth.iter().flat_map(mouth_lines));
-            }
+            let shape = shape.cloned().unwrap_or_else(|| Head::plain("", ""));
+            let up = fan.heads.unwrap_or(Vec3::Y);
+            lines.extend(head_lines(&Head { up, ..shape }));
             self.add_block("head", &name, &lines)?;
             names.heads.push(name);
         }

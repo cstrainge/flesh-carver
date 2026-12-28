@@ -67,6 +67,14 @@ pub(crate) fn evaluate(source: Source<'_>, sliders: &Sliders<'_>) -> Result<Valu
                 _ => fail(format!("`{}` has no item {at}", base.text())),
             }
         }
+        // What a joint does is a name with numbers.
+        Expr::Call { callee, args } if matches!(&*callee.text(), "hinge" | "cone") => {
+            let mut items = vec![Value::Path(callee.text().to_string())];
+            for arg in &args {
+                items.push(sub(arg.value)?);
+            }
+            Ok(Value::List(items))
+        }
         Expr::Call { callee, args } => {
             let result = call(&callee.text(), &args, |arg| Ok(sub(arg.value)?.number()))?;
             result.map(Value::Number).or_else(fail)

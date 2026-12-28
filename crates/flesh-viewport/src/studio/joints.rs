@@ -117,11 +117,7 @@ impl Studio {
             }
         }
         self.remember_bones(before, pose, strokes);
-        self.set_body(Body {
-            armature,
-            points,
-            joints: Default::default(),
-        });
+        self.set_body(Body { armature, points });
         self.repose();
         true
     }

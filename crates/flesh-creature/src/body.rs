@@ -1,17 +1,22 @@
 use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
-use crate::{Notice, Source};
+use crate::{Notice, Source, pieces};
 use flesh_kernel::{
     Armature, Beat, Bone, Bulge, CrossSection, Eye, Form, Head, HeadMap, Hook, Joint, JointId,
-    Lesson, Mouth, Plate, Pupil, Root, Shift, Strap, Tie, Vec3, Web,
+    Lesson, Mouth, Plate, Pupil, Root, Shift, Strap, Tie, Turning, Vec2, Vec3, Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
 use std::collections::HashMap;
+use std::f32::consts::PI;
 
 /// How many straight bones stand in for the curve between two points.
 ///
 /// Bone names count these, so sculpting would lose its place if this changed.
 const STEPS: usize = 6;
+
+/// The piece that a head looks like in files from before heads had a `skin`, unless they
+/// name another one as their `shape`.
+const OLD_SHAPE: &str = "deer";
 
 /// Whether a kind of part is a limb: points with flesh around them. A `spline`
 /// curves through its points, and a `bone` is straight between them.
@@ -132,6 +137,8 @@ pub struct Handle {
     pub solid: f32,
     /// What the limb is like where it is solid.
     pub form: Form,
+    /// Which way it turns, and how far. See [`Joint::turning`].
+    pub turning: Turning,
     pub(crate) spline: String,
     pub(crate) kind: String,
     /// What the positions in the file are relative to.
@@ -176,6 +183,7 @@ struct Point {
     fat: f64,
     /// Goes for the whole bone that ends here.
     solid: f64,
+    turning: Turning,
 }
 
 impl Creature<'_> {
@@ -521,23 +529,47 @@ fn head(
         part.source.notice(message)
     };
     let (home, _) = seat(properties, "parent", armature, lengths).map_err(|e| fail(&e))?;
-    let map = match properties.get("shape") {
-        None => HeadMap::deer(),
-        Some(Value::Path(shape)) if shape == "deer" => HeadMap::deer(),
-        Some(_) => return Err(fail("needs `deer` for its `shape`")),
+    let pair = |property: &str, usual: [f32; 2]| match properties.get(property) {
+        None => Ok(usual),
+        Some(value) => match numbers(value).as_deref() {
+            Some(&[a, b]) => Ok([a, b]),
+            _ => Err(fail(&format!("needs two numbers for `{property}`"))),
+        },
     };
-    let count = HeadMap::PULL_ROWS * HeadMap::PULL_SPOKES;
-    let pulls = match properties.get("pulls") {
-        None => Some(Vec::new()),
-        Some(Value::List(pulls)) => {
-            let pulls = pulls.iter().map(|pull| Some(pull.number()? as f32));
-            pulls.collect::<Option<Vec<_>>>()
+    let map = match properties.get("skin") {
+        Some(skin) => {
+            let ends = pair("ends", [0.15, 0.12])?;
+            let rows = match skin {
+                Value::List(rows) => rows.iter().map(numbers).collect::<Option<Vec<_>>>(),
+                _ => None,
+            };
+            let map = rows.and_then(|rows| {
+                let spokes = rows.first()?.len();
+                let is_even = rows.iter().all(|row| row.len() == spokes);
+                is_even.then(|| HeadMap::new(rows.concat(), spokes, ends))?
+            });
+            map.ok_or_else(|| fail("needs a `skin` of even rows of numbers above 0"))?
         }
-        Some(_) => None,
+        // From before every head had a skin of its own.
+        None => {
+            let piece = match properties.get("shape") {
+                None => OLD_SHAPE,
+                Some(Value::Path(shape)) => shape,
+                Some(_) => return Err(fail("needs the name of a piece for its `shape`")),
+            };
+            let map = pieces::skin(piece);
+            let map = map.ok_or_else(|| fail(&format!("needs the piece `{piece}`")))?;
+            match properties.get("pulls") {
+                None => map,
+                Some(pulls) => {
+                    let pulls = numbers(pulls).filter(|pulls| !pulls.is_empty());
+                    let map = pulls.and_then(|pulls| map.with_old_pulls(&pulls));
+                    map.ok_or_else(|| fail("needs 60 numbers for its `pulls`"))?
+                }
+            }
+        }
     };
-    let pulls = pulls.filter(|pulls| pulls.is_empty() || pulls.len() == count);
-    let pulls = pulls.ok_or_else(|| fail(&format!("needs {count} numbers for its `pulls`")))?;
-    let map = map.with_pulls(&pulls);
+    let overhang = pair("overhang", Head::OVERHANG)?;
     let up = match properties.get("up") {
         None => Some(Vec3::Y),
         Some(value) => position(value),
@@ -555,6 +587,8 @@ fn head(
         ("mouth_corner", |m, x| m.corner = x),
         ("mouth_open", |m, x| m.open = x),
         ("mouth_smile", |m, x| m.smile = x),
+        ("mouth_overbite", |m, x| m.overbite = x),
+        ("teeth_thickness", |m, x| m.thick = x),
         ("teeth_count", |m, x| m.teeth = x.round() as usize),
         ("teeth_length", |m, x| m.long = x),
         ("teeth_fangs", |m, x| m.fangs = x),
@@ -566,14 +600,48 @@ fn head(
         let number = number.ok_or_else(|| fail(&format!("needs a number for `{property}`")))?;
         set(mouth.get_or_insert(shut), number as f32);
     }
+    for (property, set) in [
+        (
+            "mouth_hinge",
+            (|m, x| {
+                if let [along, up] = x {
+                    m.hinge = Vec2::new(*along, *up);
+                }
+            }) as fn(&mut Mouth, &[f32]),
+        ),
+        ("mouth_lips", |m, x| {
+            m.bends = x.len().min(Mouth::MOST_BENDS);
+            // Fewer than a curve needs is straight.
+            if m.bends < 4 {
+                m.bends = 0;
+            }
+            m.lips[..m.bends].copy_from_slice(&x[..m.bends]);
+        }),
+        ("teeth_upper", |m, x| longer(&mut m.longer[0], x)),
+        ("teeth_lower", |m, x| longer(&mut m.longer[1], x)),
+    ] {
+        let Some(value) = properties.get(property) else {
+            continue;
+        };
+        let numbers = numbers(value).filter(|numbers| !numbers.is_empty());
+        let numbers = numbers.ok_or_else(|| fail(&format!("needs numbers for `{property}`")))?;
+        set(mouth.get_or_insert(shut), &numbers);
+    }
     Ok(Head {
         name: name.into(),
         home: home.into(),
         map,
+        overhang,
         up,
         softness,
         mouth: mouth.map(Mouth::limited),
     })
+}
+
+/// How much longer each tooth of a jaw is. The last number goes for the rest of them.
+fn longer(teeth: &mut [f32; Mouth::MOST_TEETH], by: &[f32]) {
+    let last = by.last().copied().unwrap_or(1.0);
+    *teeth = std::array::from_fn(|i| by.get(i).copied().unwrap_or(last));
 }
 
 /// The eye that a part describes.
@@ -926,6 +994,9 @@ impl<'a> Spline<'a> {
             Ok(form) => form,
             Err(property) => return fail(&format!("cannot use its `{property}`")),
         };
+        let Some(turns) = turns(properties.get("turns"), positions.len()) else {
+            return fail("needs its `turns` written like `[free, lock, hinge(0, 0, 120deg)]`");
+        };
         let Some(softness) = number("softness", 0.0) else {
             return fail("needs a number for `softness`");
         };
@@ -971,6 +1042,7 @@ impl<'a> Spline<'a> {
                 loose: along(&loose, t).clamp(0.0, 1.0),
                 fat: along(&fat, t).clamp(-2.0, 2.0),
                 solid: along(&solid, t).clamp(0.0, 1.0),
+                turning: turns[i],
             }
         });
         Ok(Spline {
@@ -1004,6 +1076,7 @@ impl<'a> Spline<'a> {
                 fat: point.fat as f32,
                 solid: point.solid as f32,
                 form: self.form,
+                turning: point.turning,
                 kind: self.kind.to_owned(),
                 offset,
                 spline: self.name.to_owned(),
@@ -1038,6 +1111,7 @@ impl<'a> Spline<'a> {
                     loose: middle(|p| p.loose),
                     fat: middle(|p| p.fat),
                     solid: 0.0,
+                    turning: Turning::Free,
                 };
                 joints.push((belly_name(name, span), belly));
             }
@@ -1089,6 +1163,15 @@ fn form(properties: &Properties<'_>) -> Result<Form, &'static str> {
     })
 }
 
+/// A list of numbers.
+fn numbers(value: &Value) -> Option<Vec<f32>> {
+    let Value::List(items) = value else {
+        return None;
+    };
+    let numbers = items.iter().map(|item| Some(item.number()? as f32));
+    numbers.collect()
+}
+
 fn position(value: &Value) -> Option<Vec3> {
     let Value::List(items) = value else {
         return None;
@@ -1099,6 +1182,66 @@ fn position(value: &Value) -> Option<Vec3> {
         y.number()? as f32,
         z.number()? as f32,
     ))
+}
+
+/// How each point of a limb turns. One goes for all, and points past the end of a list are
+/// free. `None` if it does not say that.
+fn turns(value: Option<&Value>, count: usize) -> Option<Vec<Turning>> {
+    let turning = |value: &Value| match value {
+        Value::Path(name) if name == "free" => Some(Turning::Free),
+        Value::Path(name) if name == "lock" => Some(Turning::Locked),
+        Value::List(items) => {
+            let (Value::Path(name), numbers) = items.split_first()? else {
+                return None;
+            };
+            let numbers = numbers.iter().map(|n| Some(n.number()? as f32));
+            let numbers: Vec<_> = numbers.collect::<Option<_>>()?;
+            let turning = match (&**name, &numbers[..]) {
+                ("hinge", &[way, open, closed, ref room @ ..]) => {
+                    let [give, twist] = match *room {
+                        [] => [0.0; 2],
+                        [give, twist] => [give, twist],
+                        _ => return None,
+                    };
+                    Turning::Hinge {
+                        way,
+                        range: [open, closed],
+                        give,
+                        twist,
+                    }
+                }
+                ("cone", &[width, ref lean @ ..]) => {
+                    let [way, lean, twist] = match *lean {
+                        [] => [0.0, 0.0, PI],
+                        [way, lean] => [way, lean, PI],
+                        [way, lean, twist] => [way, lean, twist],
+                        _ => return None,
+                    };
+                    Turning::Cone {
+                        width,
+                        way,
+                        lean,
+                        twist,
+                    }
+                }
+                _ => return None,
+            };
+            Some(turning.tidy())
+        }
+        _ => None,
+    };
+    let Some(value) = value else {
+        return Some(vec![Turning::Free; count]);
+    };
+    if let Some(all) = turning(value) {
+        return Some(vec![all; count]);
+    }
+    let Value::List(items) = value else {
+        return None;
+    };
+    let mut turns: Vec<_> = items.iter().map(turning).collect::<Option<_>>()?;
+    turns.resize(count, Turning::Free);
+    Some(turns)
 }
 
 /// Reads evenly spaced `values` at `t` from 0 to 1, in straight lines between.
@@ -1166,6 +1309,11 @@ fn curve(points: &[Point], span: usize, t: f32) -> Point {
         loose: value(|p| p.loose),
         fat: value(|p| p.fat),
         solid: c.solid,
+        // All of the turning that there is a limit to happens at the points themselves.
+        turning: match b.turning {
+            Turning::Free => Turning::Free,
+            _ => Turning::Locked,
+        },
     }
 }
 
@@ -1316,6 +1464,7 @@ fn joint(point: &Point, position: Vec3, spline: &Spline<'_>) -> Joint {
         tone: point.tone as f32,
         loose: point.loose as f32,
         fat: point.fat as f32,
+        turning: point.turning,
         ..Joint::new(position, point.radius as f32, spline.softness as f32)
     }
 }

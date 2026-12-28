@@ -1,32 +1,6 @@
 use glam::{Mat3, Quat, Vec3};
 
-use crate::{Armature, JointId, Pose};
-
-/// A joint that bends one way, like an elbow.
-#[derive(Clone, Copy, Debug)]
-pub struct Hinge {
-    pub joint: JointId,
-    /// Unit axis at rest. Positive angles close the joint.
-    pub axis: Vec3,
-    /// How far it opens and closes from rest, in radians.
-    pub range: [f32; 2],
-}
-
-impl Hinge {
-    /// The angle of a rotation about the hinge's axis.
-    pub fn angle(&self, rotation: Quat) -> f32 {
-        let half = rotation.xyz().dot(self.axis).atan2(rotation.w);
-        // The same rotation can be written with either sign.
-        let angle = 2.0 * half;
-        angle - std::f32::consts::TAU * (angle / std::f32::consts::TAU).round()
-    }
-}
-
-/// How the joints of a body turn. A joint that is not mentioned turns freely.
-#[derive(Clone, Debug, Default)]
-pub struct Joints {
-    pub hinges: Vec<Hinge>,
-}
+use crate::{Armature, Hinge, JointId, Pose, Turning};
 
 /// A joint on the way to the one being pulled.
 struct Pivot {
@@ -39,7 +13,8 @@ impl Armature {
     /// the limb can reach. Bones keep their length.
     ///
     /// The limb starts at the last fork before the joint, so a fingertip curls its
-    /// finger, a knuckle turns the hand, and a wrist swings the arm.
+    /// finger, a knuckle turns the hand, and a wrist swings the arm. A joint that is
+    /// [locked](crate::Turning::Locked) passes the pull on to the one before it.
     ///
     /// `facing` is the way the artist looks. A limb that is perfectly straight
     /// folds in the plane they see.
@@ -47,15 +22,8 @@ impl Armature {
     /// # Panics
     ///
     /// If `joint` belongs to another armature and does not exist here.
-    pub fn reach(
-        &self,
-        pose: &Pose,
-        joint: JointId,
-        to: Vec3,
-        joints: &Joints,
-        facing: Vec3,
-    ) -> Pose {
-        let pivots = self.pivots(joint, joints);
+    pub fn reach(&self, pose: &Pose, joint: JointId, to: Vec3, facing: Vec3) -> Pose {
+        let pivots = self.pivots(joint);
         let Some(base) = pivots.last() else {
             return pose.clone();
         };
@@ -85,13 +53,30 @@ impl Armature {
         best.0
     }
 
+    /// How a joint is turned in a pose before its own bend.
+    pub fn turn_before(&self, pose: &Pose, joint: JointId) -> Quat {
+        self.outer_turn(&self.frames(pose), joint.0)
+    }
+
+    /// Whether pulling on a joint can turn anything. Not if all before it is locked.
+    pub fn can_reach(&self, joint: JointId) -> bool {
+        !self.pivots(joint).is_empty()
+    }
+
     /// The joints that turn when `joint` is pulled, nearest first.
-    fn pivots(&self, joint: JointId, joints: &Joints) -> Vec<Pivot> {
+    fn pivots(&self, joint: JointId) -> Vec<Pivot> {
         let mut pivots = Vec::new();
         let mut at = joint.0;
         while let Some(parent) = self.parent(at) {
-            // A muscle never turns. What sprouts from one does not make it a fork.
-            if self.is_belly(JointId(parent)) || self.give_in(parent) == 0.0 {
+            // A muscle never turns, and neither does what is locked or solid. What sprouts
+            // from one does not make it a fork.
+            let is_stiff = self.is_locked(JointId(parent)) || self.give_in(parent) == 0.0;
+            if self.is_belly(JointId(parent)) || is_stiff {
+                // The limb still ends where it leaves the body.
+                let is_end = self.children(parent) > 1 || self.is_sprout(JointId(parent));
+                if is_end && !pivots.is_empty() {
+                    break;
+                }
                 at = parent;
                 continue;
             }
@@ -100,7 +85,7 @@ impl Armature {
             }
             pivots.push(Pivot {
                 index: parent,
-                hinge: joints.hinges.iter().copied().find(|h| h.joint.0 == parent),
+                hinge: self.strict_hinge(JointId(parent)),
             });
             // A limb on the side of the body swings from where it starts.
             if self.children(parent) > 1 || self.is_sprout(JointId(parent)) {
@@ -115,6 +100,8 @@ impl Armature {
     /// joint closer. Returns how far off it ends up.
     fn turn(&self, mut pose: Pose, pivots: &[Pivot], joint: JointId, to: Vec3) -> (Pose, f32) {
         const STEPS: usize = 60;
+        const ROUNDS: usize = 4;
+        const PROBE: f32 = 0.02;
         let mut best = (pose.clone(), f32::INFINITY);
         for _ in 0..=STEPS {
             let frames = self.frames(&pose);
@@ -133,42 +120,144 @@ impl Armature {
             // Turning is only straight for short steps.
             let step = (to - at).clamp_length_max(0.25 * longest);
 
-            // How the joint moves per turn of each axis, and that times its own
-            // transpose.
-            let mut axes: Vec<(usize, Vec3, Vec3)> = Vec::new();
-            for (i, pivot) in pivots.iter().enumerate() {
-                let arm = at - frames[pivot.index].0;
-                let mut add = |axis: Vec3| axes.push((i, axis, axis.cross(arm)));
-                match pivot.hinge {
-                    Some(hinge) => {
-                        let axis = self.outer_turn(&frames, pivot.index) * hinge.axis;
-                        // A hinge at its stop cannot help push further.
-                        let angle = hinge.angle(pose.rotation(hinge.joint));
-                        let push = axis.cross(arm).dot(step);
-                        let [open, closed] = hinge.range;
-                        if (push < 0.0 && angle > open + 1e-4)
-                            || (push > 0.0 && angle < closed - 1e-4)
-                        {
-                            add(axis);
-                        }
+            // What one joint may not do, the others have to make up for. So see which way
+            // each is blocked, and ask again without that.
+            let mut blocked: Vec<Vec<Vec3>> = vec![Vec::new(); pivots.len()];
+            let mut turns;
+            let mut round = 0;
+            loop {
+                turns = self.turns_toward(&pose, &frames, pivots, &blocked, [at, step], longest);
+                let mut is_blocked = false;
+                for ((pivot, turn), blocked) in pivots.iter().zip(&turns).zip(&mut blocked) {
+                    // Only the start of it, because an edge that curves away blocks nothing.
+                    let turn = turn.clamp_length_max(PROBE);
+                    let lost = self.lost(&pose, &frames, pivot, turn);
+                    let lost = blocked
+                        .iter()
+                        .fold(lost, |lost, way| lost.reject_from(*way));
+                    if lost.length() > 0.05 * turn.length() + 1e-5 {
+                        blocked.push(lost.normalize());
+                        is_blocked = true;
                     }
-                    None => Vec3::AXES.into_iter().for_each(add),
+                }
+                round += 1;
+                if !is_blocked || round > ROUNDS {
+                    break;
                 }
             }
-            let mut square = Mat3::from_diagonal(Vec3::splat(1e-4 * longest * longest));
-            for (_, _, slide) in &axes {
-                square += Mat3::from_cols(*slide * slide.x, *slide * slide.y, *slide * slide.z);
-            }
-            let force = square.inverse() * step;
-            let mut turns = vec![Vec3::ZERO; pivots.len()];
-            for (i, axis, slide) in axes {
-                turns[i] += axis * slide.dot(force);
-            }
             for (pivot, turn) in pivots.iter().zip(turns) {
-                self.nudge(&mut pose, pivot, turn.clamp_length_max(0.5));
+                self.nudge(&mut pose, pivot, turn);
             }
         }
-        best
+        self.settle_at_limits(best, pivots, joint, to)
+    }
+
+    /// Small steps can get stuck in the corner of two limits. So let every joint in turn aim
+    /// straight for the goal, and keep what its limits leave of that if it gets closer.
+    fn settle_at_limits(
+        &self,
+        (mut pose, mut missed): (Pose, f32),
+        pivots: &[Pivot],
+        joint: JointId,
+        to: Vec3,
+    ) -> (Pose, f32) {
+        const PASSES: usize = 8;
+        let is_limited = |pivot: &Pivot| {
+            pivot.hinge.is_none() && self.turning(JointId(pivot.index)) != Turning::Free
+        };
+        if !pivots.iter().any(is_limited) {
+            return (pose, missed);
+        }
+        for _ in 0..PASSES {
+            let before = missed;
+            for pivot in pivots {
+                let frames = self.frames(&pose);
+                let from = frames[pivot.index].0;
+                let now = (self.flex(&frames)[joint.0].0 - from).try_normalize();
+                let Some((now, goal)) = now.zip((to - from).try_normalize()) else {
+                    continue;
+                };
+                let mut aimed = pose.clone();
+                let turn = Quat::from_rotation_arc(now, goal).to_scaled_axis();
+                self.nudge(&mut aimed, pivot, turn);
+                let off = self.flex(&self.frames(&aimed))[joint.0].0.distance(to);
+                if off < missed {
+                    (pose, missed) = (aimed, off);
+                }
+            }
+            if missed > 0.999 * before {
+                break;
+            }
+        }
+        (pose, missed)
+    }
+
+    /// The smallest turns that take the joint at `at` one step further, in the world. No
+    /// pivot turns in the ways that it is `blocked`.
+    fn turns_toward(
+        &self,
+        pose: &Pose,
+        frames: &[(Vec3, Quat)],
+        pivots: &[Pivot],
+        blocked: &[Vec<Vec3>],
+        [at, step]: [Vec3; 2],
+        longest: f32,
+    ) -> Vec<Vec3> {
+        // How the joint moves per turn of each axis, and that times its own transpose.
+        let mut axes: Vec<(usize, Vec3, Vec3)> = Vec::new();
+        for (i, (pivot, blocked)) in pivots.iter().zip(blocked).enumerate() {
+            let arm = at - frames[pivot.index].0;
+            let mut add = |axis: Vec3| axes.push((i, axis, axis.cross(arm)));
+            match pivot.hinge {
+                Some(hinge) => {
+                    let axis = self.outer_turn(frames, pivot.index) * hinge.axis;
+                    // A hinge at its stop cannot help push further.
+                    let angle = hinge.angle(pose.rotation(hinge.joint));
+                    let push = axis.cross(arm).dot(step);
+                    let [open, closed] = hinge.range;
+                    if (push < 0.0 && angle > open + 1e-4) || (push > 0.0 && angle < closed - 1e-4)
+                    {
+                        add(axis);
+                    }
+                }
+                None => {
+                    for axis in Vec3::AXES {
+                        add(blocked
+                            .iter()
+                            .fold(axis, |axis, way| axis.reject_from(*way)));
+                    }
+                }
+            }
+        }
+        let mut square = Mat3::from_diagonal(Vec3::splat(1e-4 * longest * longest));
+        for (_, _, slide) in &axes {
+            square += Mat3::from_cols(*slide * slide.x, *slide * slide.y, *slide * slide.z);
+        }
+        let force = square.inverse() * step;
+        let mut turns = vec![Vec3::ZERO; pivots.len()];
+        for (i, axis, slide) in axes {
+            turns[i] += axis * slide.dot(force);
+        }
+        turns
+            .iter()
+            .map(|turn| turn.clamp_length_max(0.5))
+            .collect()
+    }
+
+    /// How much of a turn in the world the limits of a pivot take away.
+    fn lost(&self, pose: &Pose, frames: &[(Vec3, Quat)], pivot: &Pivot, turn: Vec3) -> Vec3 {
+        let joint = JointId(pivot.index);
+        if pivot.hinge.is_some() || self.turning(joint) == Turning::Free {
+            return Vec3::ZERO;
+        }
+        let outer = self.outer_turn(frames, pivot.index);
+        let now = pose.rotation(joint);
+        let asked = Quat::from_scaled_axis(outer.inverse() * turn) * now;
+        let given = self.limited(joint, asked.normalize());
+        let lost = (asked * given.inverse()).normalize();
+        // Not the long way around.
+        let lost = if lost.w < 0.0 { -lost } else { lost };
+        outer * lost.to_scaled_axis()
     }
 
     /// Turns a pivot about an axis in the world, by the axis's length.
