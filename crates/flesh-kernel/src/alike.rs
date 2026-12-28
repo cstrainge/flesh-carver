@@ -111,6 +111,13 @@ impl Alike {
         from.any(|line| *line.stub == *bone || line.bones.iter().any(|own| **own == *bone))
     }
 
+    /// Where a place on the resting skin of one limb is on the other, given by what holds it,
+    /// and how much bigger all is there.
+    pub fn counterpart(&self, clay: &Clay, anchors: &[Anchor]) -> Option<(Vec3, f32)> {
+        let spot = self.place(clay.body()?, anchors)?;
+        Some((clay.surface(spot.at, 0.0).0, spot.bigger))
+    }
+
     fn across(&self, anchor: &Anchor) -> Option<Anchor> {
         let mut limbs = self.limbs.iter();
         let found = limbs.find_map(|[from, to]| from.across(to, &anchor.bone, anchor.coords.t));

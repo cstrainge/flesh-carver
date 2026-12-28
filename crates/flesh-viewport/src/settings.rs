@@ -396,6 +396,36 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
     list
 }
 
+/// What links limbs, so that all of them are sculpted at once, for the one in hand.
+fn link(desk: &Desk<'_>) -> Vec<Press> {
+    let mut buttons = Vec::new();
+    if !desk.is_linked {
+        if desk.like > 1 {
+            let more = "Sculpt one of them and all get it, each at its own size, until you \
+                        release them.";
+            let all = Action::Link { all: true };
+            buttons.push(Press::new(format!("Link all {}", desk.like), more, all));
+        }
+        let more = "Links this one with the others that you link. Sculpt one and all get it.";
+        let label = if desk.linked > 0 {
+            "Link it too"
+        } else {
+            "Link"
+        };
+        buttons.push(Press::new(label, more, Action::Link { all: false }));
+    }
+    buttons.extend(release(desk));
+    buttons
+}
+
+fn release(desk: &Desk<'_>) -> Option<Press> {
+    let more = "Each limb keeps what was sculpted on it, and is on its own from now on.";
+    (desk.linked > 0).then(|| {
+        let label = format!("Release {} linked", desk.linked);
+        Press::new(label, more, Action::ReleaseLink)
+    })
+}
+
 fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let picks = |picks, label: &str, more: &str| {
         Press::new(label, more, Action::PickStrokes(picks)).picked(desk.picks_strokes == picks)
@@ -409,6 +439,13 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         ],
     });
     if !desk.picks_strokes {
+        if desk.linked > 1 {
+            let text = "What you sculpt on one linked limb goes on all of them.";
+            list.push(hint(text));
+        }
+        if let Some(release) = release(desk) {
+            list.push(Setting::Buttons(vec![release]));
+        }
         brush(desk, list);
     } else if desk.has_stroke {
         list.push(hint(
@@ -721,6 +758,9 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         let more = "Save this limb and all that is on it, to drag it out of any creature. \
                     Sculpted clay and scars do not come along yet.";
         buttons.push(Press::new("Keep as piece", more, Action::KeepPiece));
+    }
+    if desk.starts_limb {
+        buttons.extend(link(desk));
     }
     if desk.alike > 0 {
         let more = "Every finger, toe or spine like the one that this grows from gets the \

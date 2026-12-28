@@ -450,6 +450,11 @@ impl Sheet {
         // The dark one keeps it in sight on bright skin.
         self.circle(middle, radius, (3.6, PANEL.faded(0.45)));
         self.circle(middle, radius, (1.8, ring.color));
+        for (middle, radius) in &ring.echoes {
+            let (middle, radius) = (self.place(*middle), radius / self.scale);
+            self.disc(middle, radius, ring.color.faded(0.1), None);
+            self.circle(middle, radius, (1.4, ring.color.faded(0.8)));
+        }
         if let Some(label) = &ring.label {
             let at = middle + vec2(radius + 10.0, 0.0);
             for (offset, color) in [(1.0, PANEL), (0.0, ring.color)] {
@@ -546,6 +551,7 @@ mod tests {
                 radius: 40.0,
                 strength,
                 color: crate::colors::CLAY,
+                echoes: Vec::new(),
                 label: None,
             });
             marks(&desk, 2.0, true)

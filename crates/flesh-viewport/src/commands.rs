@@ -534,7 +534,7 @@ fn press(press: Press) -> Command {
 
 /// What only shows once something is selected. Someone who looks for it finds out what to
 /// click first. The name is the one that the setting has.
-const NEEDS: [(&str, &str, &str); 17] = [
+const NEEDS: [(&str, &str, &str); 18] = [
     ("Thickness", "wide thin size joint", "Click a joint first"),
     ("Tone", "firm soft muscle", "Click a joint with Pose first"),
     ("Locked", "lock joint solid stiff", "Click a joint first"),
@@ -559,6 +559,11 @@ const NEEDS: [(&str, &str, &str); 17] = [
         "Click a joint first",
     ),
     ("Whole limb", "select arm leg", "Click a joint first"),
+    (
+        "Link",
+        "same several clone instance fingers toes sculpt together",
+        "Click a limb with Select first",
+    ),
     (
         "Split in two",
         "divide limb fingers",

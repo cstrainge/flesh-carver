@@ -826,7 +826,8 @@ impl App {
         let faint = self
             .stroke_under
             .map(|stroke| self.studio.stroke_lines(Some(stroke)));
-        let faint = faint.into_iter().flatten();
+        let linked = matches!(self.tool, Tool::Select).then(|| self.studio.linked_lines());
+        let faint = faint.into_iter().chain(linked).flatten();
         let faint = faint.map(|line| line.iter().map(pixels).collect());
         let corner = |at: Point| [at.x as f32, at.y as f32];
         // How wide the brush is on the skin under the pointer.
@@ -863,7 +864,17 @@ impl App {
                 let [right, _, _] = self.camera.axes();
                 let edge = pixels(&(hit + right * width));
                 let middle = pixels(&hit);
+                let echoes = match self.tool {
+                    Tool::Sculpt => self.studio.linked_places(hit),
+                    _ => Vec::new(),
+                };
+                let echoes = echoes.iter().map(|(at, bigger)| {
+                    let [middle, edge] = [*at, *at + right * width * *bigger].map(|p| pixels(&p));
+                    let radius = (edge[0] - middle[0]).hypot(edge[1] - middle[1]);
+                    (middle, radius)
+                });
                 Some(desk::Ring {
+                    echoes: echoes.collect(),
                     at: hit,
                     middle,
                     radius: (edge[0] - middle[0]).hypot(edge[1] - middle[1]),
@@ -999,6 +1010,13 @@ impl App {
                 _ => Vec::new(),
             },
             piece: self.studio.piece().map(str::to_owned),
+            linked: self.studio.linked().len(),
+            is_linked: self
+                .limb_in_hand()
+                .is_some_and(|limb| self.studio.linked().contains(&limb)),
+            like: self
+                .limb_in_hand()
+                .map_or(0, |limb| self.studio.limbs_like(limb).len()),
             alike: selected.map_or(0, |handle| self.studio.alike(handle)),
             can_keep: selected.is_some_and(|handle| self.studio.can_keep(handle)),
             muscles: self.studio.muscle_kind(),
@@ -1352,6 +1370,17 @@ impl App {
                 }
             }
             Action::WholeLimb => self.is_whole = true,
+            Action::Link { all } => {
+                if let Some(limb) = self.limb_in_hand() {
+                    let limbs = if all {
+                        self.studio.limbs_like(limb)
+                    } else {
+                        vec![limb]
+                    };
+                    self.studio.link(&limbs);
+                }
+            }
+            Action::ReleaseLink => self.studio.release_link(),
             Action::Dial(index, value) => {
                 self.tuning = Some(Tuning::Dial);
                 match self.tunes() {

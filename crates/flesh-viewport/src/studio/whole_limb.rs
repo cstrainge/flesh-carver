@@ -152,7 +152,7 @@ impl Studio {
     }
 
     /// The joints of a limb in order, and where they are.
-    fn limb_line(&self, first: JointId) -> Vec<(JointId, Vec3)> {
+    pub(super) fn limb_line(&self, first: JointId) -> Vec<(JointId, Vec3)> {
         let name = self.armature.name(first);
         let limb = name.strip_suffix(".0").unwrap_or(name);
         let pose = self.sway.pose(&self.armature, &self.pose);

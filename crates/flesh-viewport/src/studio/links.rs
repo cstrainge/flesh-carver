@@ -79,19 +79,15 @@ impl Follower {
 }
 
 impl Studio {
-    /// Links these limbs, each by the joint that it starts at, and releases all others.
-    /// Returns false, and links nothing, if there are fewer than two.
-    pub fn link(&mut self, limbs: &[JointId]) -> bool {
-        let mut names: Vec<Arc<str>> = Vec::new();
+    /// Links these limbs, each by the joint that it starts at, with those that are linked
+    /// already.
+    pub fn link(&mut self, limbs: &[JointId]) {
         for limb in limbs {
             let name = self.armature.name(*limb);
-            if names.iter().all(|other| **other != *name) {
-                names.push(name.into());
+            if self.linked.iter().all(|other| **other != *name) {
+                self.linked.push(name.into());
             }
         }
-        let is_link = names.len() > 1;
-        self.linked = if is_link { names } else { Vec::new() };
-        is_link
     }
 
     /// From now on each limb is sculpted alone. All keep what they have.
@@ -135,6 +131,30 @@ impl Studio {
                 [Some(a), Some(b)] => self.is_like(a, b),
                 _ => false,
             }
+    }
+
+    /// Where a brush at this place on the skin works too, and how much bigger it is there.
+    pub fn linked_places(&self, p: Vec3) -> Vec<(Vec3, f32)> {
+        if self.linked.len() < 2 || self.flesh.is_hard_at(p) {
+            return Vec::new();
+        }
+        let Some(q) = self.on_mold(None, None, p) else {
+            return Vec::new();
+        };
+        let anchors = self.clay.bind(q);
+        let copies = self.copies_from(q).into_iter().filter_map(|copy| {
+            let (at, bigger) = copy.alike.counterpart(&self.clay, &anchors)?;
+            let there = Scar::from_points(1.0, vec![self.clay.bind(at)]);
+            Some(((*there.places(&self.flesh).first()?)?, bigger))
+        });
+        copies.collect()
+    }
+
+    /// The bones of the linked limbs, to show which ones they are.
+    pub fn linked_lines(&self) -> Vec<Vec<Vec3>> {
+        let limbs = self.linked().into_iter();
+        let lines = limbs.map(|first| self.limb_line(first).into_iter().map(|(_, p)| p).collect());
+        lines.collect()
     }
 
     /// What goes along with a stroke that starts at this place on the skin at rest.
@@ -265,8 +285,9 @@ mod tests {
         let mut names: Vec<_> = like.iter().map(|j| studio.armature.name(*j)).collect();
         names.sort_unstable();
         assert_eq!(names, ["index.0", "middle.0", "pinky.0", "ring.0"]);
-        assert!(!studio.link(&[index]));
-        assert!(studio.link(&like));
+        studio.link(&[index]);
+        studio.link(&like);
+        assert_eq!(studio.linked().len(), 4);
 
         let count = studio.strokes.len();
         for brush in [Brush::Inflate, Brush::Move] {
