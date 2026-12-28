@@ -81,6 +81,8 @@ enum Edit {
     TuneStroke,
     DeleteStroke,
     Scar,
+    Paint,
+    Mask,
     Mirror,
     Undo,
     Redo,
@@ -123,6 +125,9 @@ const ALL: [Edit; 35] = [
     Edit::Undo,
     Edit::Redo,
 ];
+
+/// These come on top, now and then, so that every creature gets some.
+const ON_MASKS: [Edit; 3] = [Edit::Paint, Edit::Paint, Edit::Mask];
 
 impl Edit {
     /// Whether something is meant to go.
@@ -520,6 +525,36 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
             scar(studio, &camera, at, to);
         }
+        Edit::Paint => {
+            let brush = studio.mask_brush();
+            studio.set_mask_brush(MaskBrush {
+                width: dice.between(0.006, 0.2),
+                ..brush
+            });
+            let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
+            let wipes = dice.below(3) == 0;
+            if studio.mask_press(&camera, ray(at), wipes) {
+                for at in on_way(at, to, 8) {
+                    studio.sculpt_drag(camera.eye(), ray(at));
+                }
+                studio.sculpt_release();
+            }
+        }
+        Edit::Mask => {
+            let mask = dice.below(studio.masks().len());
+            studio.show_masks(dice.below(2) == 0);
+            match dice.below(6) {
+                _ if studio.masks().is_empty() => studio.add_mask(),
+                0 => studio.add_mask(),
+                1 => studio.remove_mask(mask),
+                2 => studio.clear_mask(mask),
+                3 => studio.export_mask(mask, dice.below(2) == 0),
+                4 => {
+                    studio.rename_mask(mask, ["mist", "Glow", "a b"][dice.below(3)]);
+                }
+                _ => studio.pick_mask(mask),
+            }
+        }
         Edit::Mirror => studio.set_mirror(!studio.is_mirrored()),
         Edit::Undo => {
             for _ in 0..(1 + dice.below(4)).min(steps(studio) - PREPARED) {
@@ -611,6 +646,8 @@ impl Places {
                 | Edit::CloseMouth
                 | Edit::Sculpt
                 | Edit::Scar
+                | Edit::Paint
+                | Edit::Mask
                 | Edit::MovePlate
                 | Edit::ReshapePlate
                 | Edit::TunePlate
@@ -736,13 +773,19 @@ fn all_of(studio: &Studio) -> ([String; 2], Vec<Vec3>, Vec<Vec3>) {
 fn beating(seed: u64) -> Result<(), String> {
     let (mut studio, path) = open(&seed.to_string());
     let mut dice = Dice(seed);
+    let mut mask_dice = Dice(!seed);
     let first = all_of(&studio);
     let mut log = Vec::new();
     // These do not keep it from being beaten further.
     let mut troubles = Vec::new();
     let result = (|| {
-        for _ in 0..EDITS {
-            let edit = dice.pick(&ALL).unwrap();
+        for i in 0..EDITS + EDITS / 2 {
+            // Two of the others, then one of these.
+            let (dice, edits) = match i % 3 {
+                1 => (&mut mask_dice, &ON_MASKS[..]),
+                _ => (&mut dice, &ALL[..]),
+            };
+            let edit = dice.pick(edits).unwrap();
             let before = parts(&studio);
             let was = all_of(&studio);
             let places = Places::of(&studio);
@@ -765,7 +808,11 @@ fn beating(seed: u64) -> Result<(), String> {
             let then = steps(&studio);
             let made_with = brushes(&studio);
             log.push(format!("{edit:?}"));
-            let on = beat(&mut studio, &mut dice, edit);
+            if i % 3 != 1 {
+                // As when another tool is picked.
+                studio.show_masks(false);
+            }
+            let on = beat(&mut studio, dice, edit);
             *log.last_mut().unwrap() = format!("{edit:?} {on}");
             check(&studio, &path, false)?;
             if !edit.removes() {

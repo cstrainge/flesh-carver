@@ -9,10 +9,11 @@ use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Id,
     Layout, Margin, Order, Pos2, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
-use flesh_creature::Clay;
+use flesh_creature::{Clay, MaskLabel};
 use flesh_kernel::Pupil;
 use flesh_viewport::{
-    Axis, Brushes, Dial, Face, Feature, Grip, Icon, Kind, MuscleKind, OrbitCamera, Pull, Room, Tool,
+    Axis, Brushes, Dial, Face, Feature, Grip, Icon, Kind, MaskBrush, MuscleKind, OrbitCamera, Pull,
+    Room, Tool,
 };
 
 use crate::{
@@ -176,6 +177,9 @@ pub struct Desk<'a> {
     pub has_stroke: bool,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
+    pub masks: &'a [MaskLabel],
+    pub picked_mask: Option<usize>,
+    pub mask_brush: MaskBrush,
     /// The brush on the skin.
     pub ring: Option<Ring>,
     /// What the dials are for.
@@ -320,6 +324,13 @@ pub enum Action {
     LimbFollows(bool),
     Brush(f32),
     Sculpt(Brushes),
+    AddMask,
+    PickMask(usize),
+    RenameMask(usize, String),
+    ExportMask(bool),
+    ClearMask(usize),
+    RemoveMask(usize),
+    MaskBrush(MaskBrush),
     DrawRibs(bool),
     StretchSkin(bool),
     Piece(String),

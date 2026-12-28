@@ -83,7 +83,7 @@ impl Studio {
         let Some((plate, q)) = self.sculpted_at(camera, ray) else {
             return Vec::new();
         };
-        let clay = self.clay_on(plate.as_deref());
+        let clay = self.ground(None, plate.as_deref());
         let out = clay.surface(q, 0.0).1;
         let mut courses = self.courses.borrow_mut();
         let courses = courses.get_or_insert_with(|| self.find_courses());
@@ -108,7 +108,7 @@ impl Studio {
         if plate.is_none() && self.flesh.is_hard_at(hit) {
             return None;
         }
-        let q = self.on_mold(plate.as_deref(), hit)?;
+        let q = self.on_mold(None, plate.as_deref(), hit)?;
         Some((plate, q))
     }
 
@@ -119,9 +119,10 @@ impl Studio {
             scars.map(move |(i, scar)| (stroke, i, scar))
         });
         let courses = scars.filter_map(|(stroke, i, scar)| {
-            scar.brush()?;
+            // The paint of a mask is not clay.
+            scar.brush().filter(|_| scar.mask().is_none())?;
             let plate = self.plate_of(scar);
-            let points = self.clay_on(plate.as_deref()).course(scar);
+            let points = self.ground(None, plate.as_deref()).course(scar);
             let bound = |pick: fn(Vec3, Vec3) -> Vec3| points.iter().copied().reduce(pick);
             let middle = bound(Vec3::min)?.midpoint(bound(Vec3::max)?);
             let away = points.iter().map(|q| q.distance(middle));
@@ -239,7 +240,7 @@ impl Studio {
         };
         // The side that the hand is on.
         let side = self.half_of(picked.index, scar);
-        let clay = self.clay_on(plate.as_deref()).clone();
+        let clay = self.ground(None, plate.as_deref()).clone();
         let picked = self.picked_stroke.as_mut().expect("it is there");
         picked.is_other = side.start > 0;
         picked.from = self.strokes[picked.index][side].to_vec();
@@ -280,7 +281,7 @@ impl Studio {
             let scar = if (scar.width() - width).abs() < 1e-6 * width {
                 scar.clone()
             } else {
-                self.clay_on(plate.as_deref()).resized(scar, width)
+                self.ground(None, plate.as_deref()).resized(scar, width)
             };
             scar.with_brush(if can_be { brush } else { own }, strength)
         });
@@ -346,7 +347,10 @@ impl Studio {
             0
         };
         let index = picked.index;
-        if count == 0 || self.strokes[index][0].brush().is_none() {
+        if count == 0
+            || self.strokes[index][0].brush().is_none()
+            || self.strokes[index][0].mask().is_some()
+        {
             self.picked_stroke = None;
             return;
         }

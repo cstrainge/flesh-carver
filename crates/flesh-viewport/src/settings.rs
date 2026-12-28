@@ -6,11 +6,11 @@
 
 use egui::Ui;
 use flesh_kernel::{Brush, Pupil};
-use flesh_viewport::{Brushes, Dial, Feature, MuscleKind, Pull, Studio, Tool};
+use flesh_viewport::{Brushes, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio, Tool};
 
 use crate::{
     app::Tunes,
-    limits,
+    limits, masks,
     ui::{Action, Desk, command},
 };
 
@@ -346,6 +346,7 @@ fn tool(desk: &Desk<'_>) -> Vec<Setting> {
             list.push(Setting::Slide(width.more("[ and ]")));
         }
         Tool::Sculpt => sculpt(desk, &mut list),
+        Tool::Mask => mask(desk, &mut list),
         Tool::Cut => list.push(hint("Undo brings it back.")),
         Tool::Fuse => {
             if desk.dots.is_empty() && !desk.is_playing {
@@ -397,8 +398,8 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             Brush::Move => ("Move", "Grabs a lump and pulls it along."),
             Brush::Folds => ("Folds", "Wrinkles the skin, most of all at the joints."),
             Brush::Edge => ("Edge", "Sharpens a rim into a blade. Alt cuts it flat."),
-            // It is a tool of its own.
-            Brush::Scar => return None,
+            // They are tools of their own.
+            Brush::Scar | Brush::Paint => return None,
         };
         let mut next = brushes;
         next.picked = brush;
@@ -450,6 +451,42 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             });
         }
     }
+}
+
+fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
+    list.push(Setting::Own(masks::list));
+    let brush = desk.mask_brush;
+    let size = Slide::new("Size", brush.width, Brushes::WIDTHS, move |width| {
+        Action::MaskBrush(MaskBrush { width, ..brush })
+    });
+    let keys = format!("{}+wheel, or [ and ]", command());
+    list.push(Setting::Slide(size.logarithmic().more(keys)));
+    let strength = Slide::new("Strength", brush.strength, [0.05, 1.0], move |strength| {
+        Action::MaskBrush(MaskBrush { strength, ..brush })
+    });
+    let more = format!(
+        "How much one stroke leaves. Go over it again for more. {}+Shift+wheel",
+        command()
+    );
+    list.push(Setting::Slide(strength.more(more)));
+    let Some(picked) = desk.picked_mask else {
+        return;
+    };
+    let Some(mask) = desk.masks.get(picked) else {
+        return;
+    };
+    list.push(Setting::Switch {
+        label: "Export",
+        more: "Whether this mask comes out as a texture".to_owned(),
+        is_on: mask.exports,
+        act: Action::ExportMask,
+    });
+    let clear = "Take all paint off this mask";
+    let delete = "Undo brings it back";
+    list.push(Setting::Buttons(vec![
+        Press::new("Clear", clear, Action::ClearMask(picked)),
+        Press::new("Delete mask", delete, Action::RemoveMask(picked)),
+    ]));
 }
 
 fn fan(desk: &Desk<'_>, list: &mut Vec<Setting>) {
