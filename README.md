@@ -369,6 +369,9 @@ for the sample arm:
 cargo run --release -p flesh-carver -- creature.flesh --bench
 ```
 
+Its last column is how far the image is behind your hand. `--knees 45` instead of a creature
+times something with 45 legs, each with a muscle and a kneecap.
+
 Two of its rows hang hair on the creature, to see what that costs. There is no tool for hair
 yet. `--trial-hair 100000` shows the same hair in an image.
 
@@ -430,13 +433,38 @@ flesh-carver check creatures                                 # can all of it be 
 
 - `export` never changes a creature. `--texture-size 512` is quicker for a trial build,
   `--layers` splits bones and flesh, and `--format obj --lod 2` gives the lightest quads.
+- All variants of a creature have the same bones, turned the same way at rest, and shapes with
+  the same names. Only where the bones are differs, so one set of animations fits all of them.
+  Keep the lengths of each variant when you put a clip on it. In Unreal that is **Skeleton**
+  under Translation Retargeting. We have not run this in an engine yet.
 - `set` saves the result as another creature. It only replaces a file with `--force`, and only
   changes the creature itself with `--in-place`. An export is always at rest, whatever the pose.
+- What `export` already put in an `--out-dir` is skipped as long as nothing about it has
+  changed: the creature, what it inherits, the options and FleshCarver itself. A hidden file
+  there, `.flesh-carver.json`, keeps track. `--rebuild` makes everything again.
 - They end with 0 if all went well, 1 if a creature failed and 2 if the command makes no sense.
   A bad creature does not stop the others. With `--strict`, `export` and `set` also fail when
   something in the file would be left out.
 - On the same computer, the same creature and options give the same files, byte for byte.
 - `info --json` is for other programs. `flesh-carver export --help` lists every option.
+
+A crowd comes from one creature with sliders and a table, with a row for each variant and a
+column for each slider. A cell that is empty leaves the slider where the creature has it:
+
+```csv
+name,bulky,hunch
+grunt_01,0.3,-0.2
+grunt_02,-0.6,0.8
+```
+
+```sh
+flesh-carver export imp.flesh --variants crowd.csv --out-dir build
+my_script | flesh-carver export imp.flesh --variants - --out-dir build
+```
+
+A script can write JSON instead: `[{"name": "grunt_01", "bulky": 0.3}, ...]`. Several are made
+at once, and `--jobs` sets how many. At the end it compares
+the skeletons, and says so if the variants cannot share animations.
 
 ### Bones and flesh apart
 

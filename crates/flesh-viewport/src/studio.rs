@@ -1154,6 +1154,44 @@ impl Studio {
         true
     }
 
+    /// How much of a joint's twist wrings the limb before it, from 0 to 1. `None` if nothing
+    /// there can wring.
+    pub fn wring(&self, handle: usize) -> Option<f32> {
+        let joint = self.handles.get(handle)?.joint;
+        let can = self.armature.can_wring(joint);
+        can.then(|| self.armature.joint_at_rest(joint).wring)
+    }
+
+    /// Changes how much of a joint's twist wrings the limb before it. Returns
+    /// false if the creature's file keeps it from changing. Finish with [`drop_joint`](Self::drop_joint).
+    pub fn set_wring(&mut self, handle: usize, wring: f32) -> bool {
+        let Handle { joint, position } = self.handles[handle];
+        if self.grab.is_none() {
+            self.grab = Some(self.hold(joint, Tool::Stretch, position, Vec3::Z));
+        }
+        let wring = (wring.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        let twin = self.other(self.armature.name(joint));
+        if self.document.is_none() {
+            self.armature.set_wring(joint, wring);
+        } else if let Some(document) = &mut self.document {
+            if !document.set_wring(self.armature.name(joint), wring) {
+                return false;
+            }
+            if let Some(twin) = twin {
+                document.also(|document| document.set_wring(&twin, wring));
+            }
+            let Some(armature) = document.build().armature else {
+                return false;
+            };
+            self.armature = armature;
+        }
+        if let Some(grab) = &mut self.grab {
+            grab.moved = true;
+        }
+        self.repose();
+        true
+    }
+
     /// Brings the body up to date with the joint in hand.
     fn carry_on(&mut self) {
         let Some(mut grab) = self.grab.take() else {

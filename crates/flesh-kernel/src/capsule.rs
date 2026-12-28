@@ -103,6 +103,8 @@ pub struct TaperedCapsule {
     swell: f32,
     /// See [`bowed`](Self::bowed). Zero when it is straight.
     bow: Bow,
+    /// See [`wrung`](Self::wrung).
+    wring: [f32; 2],
     r0: f32,
     r1: f32,
     sections: [CrossSection; 2],
@@ -186,6 +188,7 @@ impl TaperedCapsule {
                 bend: slopes.map_or([0.0; 2], |slopes| slopes.map(|m| m * length - (r1 - r0))),
                 swell: 0.0,
                 bow: Bow::default(),
+                wring: [0.0; 2],
                 r0,
                 r1,
                 sections,
@@ -209,6 +212,7 @@ impl TaperedCapsule {
                 bend: [0.0; 2],
                 swell: 0.0,
                 bow: Bow::default(),
+                wring: [0.0; 2],
                 r0: radius,
                 r1: radius,
                 sections: [section; 2],
@@ -275,6 +279,45 @@ impl TaperedCapsule {
         } else {
             Miter::default()
         }
+    }
+
+    /// The same capsule with its flesh turned about the bone, by this much at its start and
+    /// at its end and evenly in between, on top of any other turn. The bone stays as it is.
+    /// This goes last, because the rest of its shape decides how steep that makes it.
+    pub fn wrung(mut self, wring: [f32; 2]) -> Self {
+        if wring == [0.0; 2] {
+            return self;
+        }
+        self.wring = wring;
+        let is_round = self.sections == [CrossSection::ROUND; 2] && self.shaped.is_none();
+        if self.inv_length > 0.0 && !is_round {
+            // How steep it is around the bone, at most, is how steep it gets along it.
+            let around = (self.slope_bound * self.slope_bound - 1.0).max(0.0).sqrt();
+            let turning = (wring[1] - wring[0]).abs() * self.inv_length;
+            self.slope_bound += around * turning * self.widest();
+        }
+        self
+    }
+
+    /// See [`wrung`](Self::wrung).
+    pub fn wring(&self) -> [f32; 2] {
+        self.wring
+    }
+
+    /// How far its flesh is turned about the bone at `t`.
+    fn wrung_by(&self, t: f32) -> f32 {
+        let [from, to] = self.wring;
+        from + (to - from) * t.clamp(0.0, 1.0)
+    }
+
+    /// A direction in the frame of the bone, or of a section, seen from the flesh at `t`.
+    /// With `is_back`, the other way around.
+    fn unwrung(&self, t: f32, n: Vec3, is_back: bool) -> Vec3 {
+        if self.wring == [0.0; 2] {
+            return n;
+        }
+        let angle = self.wrung_by(t);
+        Quat::from_rotation_y(if is_back { angle } else { -angle }) * n
     }
 
     /// See [`shaped`](Self::shaped).
@@ -364,6 +407,7 @@ impl TaperedCapsule {
         if !miter.is_straight() {
             q = miter.frame(0.0).map(|axis| axis.dot(q)).into();
         }
+        q = self.unwrung(0.0, q, false);
         let away = q.length();
         let n = if away > 0.0 { q / away } else { Vec3::Z };
         away - self.surface_near(0.0, n, away)
@@ -423,6 +467,12 @@ impl TaperedCapsule {
         [self.side, self.axis, self.front]
     }
 
+    /// The same for the flesh at `t`, which may be [wrung](Self::wrung).
+    pub fn frame_at(&self, t: f32) -> [Vec3; 3] {
+        let turn = Quat::from_axis_angle(self.axis, self.wrung_by(t));
+        self.frame().map(|way| turn * way)
+    }
+
     pub fn inv_length(&self) -> f32 {
         self.inv_length
     }
@@ -473,6 +523,15 @@ impl TaperedCapsule {
     /// The distance is never less than the distance to this sphere, which makes
     /// it a cheap test for skipping the capsule.
     pub fn bounding_sphere(&self) -> (Vec3, f32) {
+        let half = 0.5 * self.length();
+        (
+            self.start + self.axis * half,
+            half + self.widest() + self.bow.most() + self.miter().most() * self.length(),
+        )
+    }
+
+    /// No part of the flesh is further from the bone than this.
+    fn widest(&self) -> f32 {
         // Between its ends the section never reaches further than the wider of
         // the two aspects with the stronger pinch.
         let [a, b] = self.sections;
@@ -486,12 +545,7 @@ impl TaperedCapsule {
             .shaped
             .as_ref()
             .map_or(1.0, |shaped| shaped.contour.most());
-        let reach = body.max(cap(0.0)).max(cap(1.0)) * widest(a).max(widest(b)) * most;
-        let half = 0.5 * self.length();
-        (
-            self.start + self.axis * half,
-            half + reach + self.bow.most() + self.miter().most() * self.length(),
-        )
+        body.max(cap(0.0)).max(cap(1.0)) * widest(a).max(widest(b)) * most
     }
 
     /// Whether two of them are the same, give or take what rounding does.
@@ -510,6 +564,7 @@ impl TaperedCapsule {
             && self.bend() == other.bend()
             && self.shaped == other.shaped
             && self.miter() == other.miter()
+            && self.wring == other.wring
             && self.bow() == other.bow()
     }
 
@@ -616,14 +671,15 @@ impl TaperedCapsule {
             } else {
                 Vec3::Z
             };
-            return (t, away, n);
+            return (t, away, self.unwrung(t, n, false));
         }
         let Vec3 { x, y, z } = self.unbowed(self.in_frame(p));
         let off_axis = (x * x + z * z).sqrt();
         let t = ((y + off_axis * self.lean) * self.inv_length).clamp(from, to);
         let q = Vec3::new(x, y - t * self.length(), z);
         let away = q.length();
-        (t, away, if away > 0.0 { q / away } else { Vec3::Z })
+        let n = if away > 0.0 { q / away } else { Vec3::Z };
+        (t, away, self.unwrung(t, n, false))
     }
 
     /// `p` relative to the start of the bone, in the bone's frame.
@@ -639,6 +695,7 @@ impl TaperedCapsule {
 
     /// The point offset by `q`, in the bone's frame, from the bone at `t`.
     fn place(&self, t: f32, q: Vec3) -> Vec3 {
+        let q = self.unwrung(t, q, true);
         let miter = self.miter();
         if !miter.is_straight() {
             let [side, along, front] = miter.frame(t);
@@ -738,6 +795,7 @@ impl TaperedCapsule {
             },
             r0: round(self.r0 * share),
             r1: round(self.r1 * share),
+            wring: [0.0; 2],
             sections: self.sections.map(|section| CrossSection {
                 aspect: round(section.aspect),
                 pinch: round(section.pinch),
@@ -771,6 +829,7 @@ impl TaperedCapsule {
             bend,
             swell,
             bow: Bow { slopes, twist },
+            wring,
             r0,
             r1,
             sections,
@@ -786,7 +845,7 @@ impl TaperedCapsule {
         for slope in slopes {
             digest.numbers(slope.to_array());
         }
-        digest.numbers(*twist);
+        digest.numbers(*twist).numbers(*wring);
         for CrossSection {
             aspect,
             pinch,

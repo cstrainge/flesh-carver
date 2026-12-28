@@ -3,16 +3,23 @@
 use std::{
     collections::HashMap,
     fs,
+    num::NonZero,
     path::{Path, PathBuf},
+    sync::{Mutex, mpsc},
+    thread,
+    time::Instant,
 };
 
-use flesh_viewport::export::{Settings, export};
+use flesh_creature::Document;
+use flesh_kernel::Quat;
+use flesh_viewport::export::{Settings, Skeleton, export};
 
 use crate::{
     Failure, Problem,
     args::{creatures, fat, number, slider, value},
-    creature::{Changes, studio},
-    each,
+    complain,
+    creature::{Changes, open, ready},
+    ledger, variants,
 };
 
 pub const USAGE: &str = "\
@@ -31,7 +38,41 @@ that were exported before are replaced, creatures never are.
   --layers           Bones and flesh in a file each
   --lod N            For obj: which level of detail, from 0, the finest (default), to 2
   --texture-size N   Pixels along each side of a texture (default 2048)
-  --strict           Fail if anything in a creature cannot be read, instead of leaving it out";
+  --strict           Fail if anything in a creature cannot be read, instead of leaving it out
+
+Many variants of a single creature:
+
+  --variants FILE    Export every row of a table instead, named after the row. It is
+                     name,SLIDER,SLIDER... with a line for each variant, or JSON:
+                     [{\"name\": \"a\", \"SLIDER\": 0.5}, ...]. With - it comes from another program
+
+With --out-dir, what has not changed since the last time is skipped.
+
+  --rebuild          Make everything again
+  --jobs N           How many to work on at once. More take more memory";
+
+/// How far a bone can be turned at rest before an animation from another variant shows it.
+const TURNED: f32 = 0.5;
+
+struct Job {
+    from: PathBuf,
+    /// What to call it in messages.
+    called: String,
+    /// The name that goes in the file.
+    name: String,
+    to: PathBuf,
+    changes: Changes,
+}
+
+/// What goes for all jobs.
+struct Run {
+    settings: Settings,
+    strict: bool,
+    /// Whether to write down what was exported, so that it can be skipped the next time.
+    notes: bool,
+    /// Whether to make it all again anyway.
+    rebuilds: bool,
+}
 
 pub fn run(args: Vec<String>) -> Result<(), Problem> {
     let mut args = args.into_iter();
@@ -39,7 +80,7 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
     let mut changes = Changes::default();
     let mut settings = Settings::default();
     let (mut out, mut folder, mut format, mut strict) = (None, None, None, false);
-    let mut lod = None;
+    let (mut lod, mut table, mut rebuild, mut at_once) = (None, None, false, None);
     while let Some(flag) = args.next() {
         let mut value = || value(&flag, &mut args);
         match &*flag {
@@ -52,6 +93,9 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
             "--lod" => lod = Some(number::<usize>(&flag, &value()?)?),
             "--texture-size" => settings.side = number(&flag, &value()?)?,
             "--strict" => strict = true,
+            "--variants" => table = Some(PathBuf::from(value()?)),
+            "--rebuild" => rebuild = true,
+            "--jobs" => at_once = Some(number::<NonZero<usize>>(&flag, &value()?)?.get()),
             _ if flag.starts_with('-') => return Err(format!("unknown option {flag:?}").into()),
             _ => named.push(flag.into()),
         }
@@ -88,59 +132,259 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
         let problem = "--out is for a single creature. Use --out-dir for several";
         return Err(problem.to_owned().into());
     }
-    let jobs: Vec<(PathBuf, PathBuf)> = from
-        .into_iter()
-        .map(|from| {
-            let to = out.clone().unwrap_or_else(|| {
-                let mut file = from.file_stem().unwrap_or_default().to_owned();
-                file.push(format!(".{ending}"));
-                match &folder {
-                    Some(folder) => folder.join(file),
-                    None => from.with_file_name(file),
-                }
-            });
-            (from, to)
-        })
-        .collect();
+    let called = |path: &Path| {
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into()
+    };
+    let to = |from: &Path, name: &str| {
+        let file = format!("{name}.{ending}");
+        match (&out, &folder) {
+            (Some(out), _) => out.clone(),
+            (None, Some(folder)) => folder.join(file),
+            (None, None) => from.with_file_name(file),
+        }
+    };
+    let jobs: Vec<Job> = if let Some(table) = &table {
+        if out.is_some() {
+            return Err("--variants needs --out-dir, not --out".to_owned().into());
+        }
+        let [from] = &from[..] else {
+            return Err("--variants is for a single creature".to_owned().into());
+        };
+        let variants = variants::read(table)?.into_iter();
+        let job = |variant: variants::Variant| {
+            let mut changes = changes.clone();
+            changes.sliders.extend(variant.sliders);
+            Job {
+                from: from.clone(),
+                called: variant.name.clone(),
+                to: to(from, &variant.name),
+                name: variant.name,
+                changes,
+            }
+        };
+        variants.map(job).collect()
+    } else {
+        let job = |from: PathBuf| {
+            // The same name that the window gives it.
+            let name: String = called(&from);
+            Job {
+                called: from.display().to_string(),
+                to: to(&from, &name),
+                name,
+                from,
+                changes: changes.clone(),
+            }
+        };
+        from.into_iter().map(job).collect()
+    };
     let mut taken = HashMap::new();
-    for (from, to) in &jobs {
+    for job in &jobs {
         // Some disks take `Imp` and `imp` for the same file.
-        if let Some(other) = taken.insert(to.to_string_lossy().to_lowercase(), from) {
-            let [other, from, to] = [other, from, to].map(|path| path.display());
-            return Err(format!("{other} and {from} would both become {to}").into());
+        let to = job.to.to_string_lossy().to_lowercase();
+        if let Some(other) = taken.insert(to, &job.called) {
+            let to = job.to.display();
+            return Err(format!("{other} and {} would both become {to}", job.called).into());
         }
     }
-    each(
-        &jobs,
-        |(from, _)| from,
-        |(from, to)| one(from, to, &changes, &settings, strict),
-    )
+    if let (Some(table), Some(job)) = (&table, jobs.first()) {
+        // Said once, and not for every variant.
+        let names = jobs.iter().flat_map(|job| &job.changes.sliders);
+        if let Err(error) = has_sliders(&job.from, names.map(|(name, _)| &**name)) {
+            complain(&table.display().to_string(), &error.to_string());
+            return Err(Problem::Failed);
+        }
+    }
+    let run = Run {
+        settings,
+        strict,
+        notes: folder.is_some(),
+        rebuilds: rebuild,
+    };
+    // One creature keeps about three or four cores busy.
+    let cores = thread::available_parallelism().map_or(1, NonZero::get);
+    let at_once = at_once.unwrap_or(1 + cores / 4).min(jobs.len());
+    let skeletons = run_all(&jobs, &run, at_once);
+    let failed = skeletons
+        .iter()
+        .filter(|skeleton| skeleton.is_none())
+        .count();
+    if table.is_some() && ending == "fbx" {
+        let named = jobs.iter().map(|job| &*job.called).zip(&skeletons);
+        let made: Vec<_> = named
+            .filter_map(|(name, s)| Some((name, s.as_ref()?)))
+            .collect();
+        let is_same = compare(&made);
+        if strict && !is_same {
+            return Err(Problem::Failed);
+        }
+    }
+    if failed > 0 {
+        Err(Problem::Failed)
+    } else {
+        Ok(())
+    }
 }
 
-fn one(
-    from: &Path,
-    to: &Path,
-    changes: &Changes,
-    settings: &Settings,
-    strict: bool,
-) -> Result<(), Failure> {
-    let studio = studio(from, changes, strict)?;
-    if let Some(folder) = to.parent() {
+fn has_sliders<'a>(from: &Path, names: impl Iterator<Item = &'a str>) -> Result<(), Failure> {
+    let has = Document::open(from)?.sliders();
+    let mut missing: Vec<&str> = names
+        .filter(|name| !has.iter().any(|has| has == name))
+        .collect();
+    missing.sort_unstable();
+    missing.dedup();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let has = if has.is_empty() {
+        "none".into()
+    } else {
+        has.join(", ")
+    };
+    let missing = missing.join(", ");
+    Err(format!("the creature has no slider {missing}. Its sliders: {has}").into())
+}
+
+/// Does some jobs at once, and tells about each when it is done. Returns the skeletons in the
+/// order of the jobs, without those of jobs that failed.
+fn run_all(jobs: &[Job], run: &Run, at_once: usize) -> Vec<Option<Skeleton>> {
+    let start = Instant::now();
+    let mut skeletons: Vec<Option<Skeleton>> = jobs.iter().map(|_| None).collect();
+    let next = Mutex::new(jobs.iter().enumerate());
+    let (done, results) = mpsc::channel();
+    let mut skipped = 0;
+    thread::scope(|scope| {
+        for _ in 0..at_once {
+            let (done, next) = (done.clone(), &next);
+            scope.spawn(move || {
+                loop {
+                    let job = next.lock().ok().and_then(|mut next| next.next());
+                    let Some((index, job)) = job else {
+                        break;
+                    };
+                    let result = one(job, run).map_err(|error| error.to_string());
+                    if done.send((index, result)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(done);
+        for (count, (index, result)) in (1..).zip(&results) {
+            let called = &jobs[index].called;
+            let place = match jobs.len() {
+                1 => String::new(),
+                all => format!("[{count}/{all}] "),
+            };
+            match result {
+                Ok((told, skeleton)) => {
+                    skipped += usize::from(told.is_none());
+                    let told = told.unwrap_or("nothing has changed".into());
+                    println!("{place}{called}: {told}");
+                    skeletons[index] = Some(skeleton);
+                }
+                Err(problem) => complain(called, &problem),
+            }
+        }
+    });
+    if jobs.len() > 1 {
+        let made = skeletons.iter().flatten().count() - skipped;
+        let failed = jobs.len() - made - skipped;
+        println!(
+            "{made} exported, {skipped} had not changed, {failed} failed, in {:.0} seconds",
+            start.elapsed().as_secs_f32()
+        );
+    }
+    skeletons
+}
+
+/// Returns what to tell, or none if there was nothing to do.
+fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
+    // Before anything is changed, so that all variants of a file have the same bones.
+    let original = Document::open(&job.from)?;
+    let document = open(&job.from, &job.changes, run.strict)?;
+    let documents = [&original, &document];
+    let key = ledger::key(&job.name, documents, &job.changes, &run.settings);
+    if run.notes
+        && !run.rebuilds
+        && let Some(entry) = ledger::find(&job.to, &key)
+    {
+        return Ok((None, entry.skeleton));
+    }
+    let studio = ready(document, &job.changes)?;
+    if let Some(folder) = job.to.parent() {
         fs::create_dir_all(folder)
             .map_err(|error| format!("cannot make {}: {error}", folder.display()))?;
     }
-    // The same name that the window gives it.
-    let name = from.file_stem().unwrap_or_default().to_string_lossy();
-    let told = export(
-        &name,
+    let exported = export(
+        &job.name,
         studio.armature(),
+        original.original().as_ref(),
         &studio.resting_flesh(),
         studio.strokes(),
         studio.masks(),
-        to,
-        settings,
+        &job.to,
+        &run.settings,
     )
-    .map_err(|error| format!("cannot export to {}: {error}", to.display()))?;
-    println!("{}: {told}", from.display());
-    Ok(())
+    .map_err(|error| format!("cannot export to {}: {error}", job.to.display()))?;
+    if run.notes {
+        ledger::note(&job.to, key, &exported);
+    }
+    Ok((Some(exported.told), exported.skeleton))
+}
+
+/// Tells where the skeletons of variants differ from the first, which keeps them from sharing
+/// animations. Returns whether all have the same bones and shapes.
+fn compare(made: &[(&str, &Skeleton)]) -> bool {
+    let Some(((first, reference), others)) = made.split_first() else {
+        return true;
+    };
+    let mut is_same = true;
+    let mut turned: Vec<(&str, f32)> = Vec::new();
+    for (name, skeleton) in others {
+        let bones = |s: &Skeleton| -> Vec<_> {
+            s.bones.iter().map(|b| (b.name.clone(), b.parent)).collect()
+        };
+        for (what, differs) in [
+            ("bones", bones(skeleton) != bones(reference)),
+            ("shapes", skeleton.shapes != reference.shapes),
+        ] {
+            if differs {
+                is_same = false;
+                eprintln!(
+                    "{name}: its {what} are not those of {first}, so animations will not fit both"
+                );
+            }
+        }
+        for (bone, usual) in skeleton.bones.iter().zip(&reference.bones) {
+            let [turn, usual] = [bone, usual].map(|bone| Quat::from_array(bone.turn));
+            let by = turn.angle_between(usual).to_degrees();
+            match turned.iter_mut().find(|(name, _)| *name == bone.name) {
+                _ if by < TURNED || bone.name.is_empty() => {}
+                Some((_, most)) => *most = most.max(by),
+                None => turned.push((&bone.name, by)),
+            }
+        }
+    }
+    if is_same {
+        println!("All variants have the same {} bones", reference.bones.len());
+    }
+    turned.sort_by(|a, b| b.1.total_cmp(&a.1));
+    if !turned.is_empty() {
+        let most: Vec<_> = turned
+            .iter()
+            .take(5)
+            .map(|(n, by)| format!("{n} by {by:.0}"))
+            .collect();
+        eprintln!(
+            "{} bones are turned at rest in some variants, the most: {} degrees. An animation \
+             made for one variant turns them back in the others, unless the engine adds it to \
+             the rest pose",
+            turned.len(),
+            most.join(", ")
+        );
+    }
+    is_same
 }

@@ -1,7 +1,10 @@
 use flesh_kernel::{Armature, Field, JointId, Pose, Quat, Vec2, Vec3};
 use rayon::prelude::*;
 
-use crate::{Joint, Kind, Piece, Shape, Surface, model::Skeleton};
+use crate::{
+    Joint, Kind, Piece, Shape, Surface,
+    model::{Original, Skeleton},
+};
 
 /// How far a joint is bent for its shape, in radians.
 const BENT: f32 = std::f32::consts::FRAC_PI_2;
@@ -75,6 +78,8 @@ pub(crate) struct Bending<'a> {
     pub ids: &'a [(JointId, usize)],
     pub whole: &'a Skeleton,
     pub secondary: &'a [JointId],
+    /// What it is a variant of. That decides which shapes there are.
+    pub original: Option<&'a Original<'a>>,
     /// Whether to leave out what hardly shows.
     pub is_whole: bool,
 }
@@ -90,8 +95,13 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
         ids,
         whole,
         secondary,
+        original,
         is_whole,
     } = *of;
+    let (first, first_joints) = match original {
+        Some(original) => (original.armature, &*original.joints),
+        None => (armature, joints),
+    };
     let posed = |pose: &Pose| cover.compile_posed(&armature.settled(pose)).ok();
     let skin = pieces.iter().filter(|piece| piece.kind == Kind::Skin);
     let skin = skin.flat_map(|piece| &piece.versions);
@@ -105,10 +115,10 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
     // What is locked never needs a shape.
     let folding = ids
         .iter()
-        .filter(|(id, _)| armature.folds(*id) && !armature.is_locked(*id))
+        .filter(|(id, _)| first.folds(*id) && !first.is_locked(*id))
         .filter(|(id, _)| !secondary.contains(id));
     let turns = folding.flat_map(|(id, joint)| {
-        let turns = turns(armature, *id, joints, *joint);
+        let turns = turns(first, *id, first_joints, *joint);
         turns.map(|(name, turn)| (*id, *joint, name, turn))
     });
     let turns: Vec<_> = turns.collect();
@@ -116,10 +126,11 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
         let mut pose = Pose::default();
         pose.bend(id, turn);
         // Its limits and firm flesh may stop it short.
-        let turn = armature.settled(&pose).rotation(id);
-        if turn.angle_between(Quat::IDENTITY) < STILL {
+        let settled = first.settled(&pose).rotation(id);
+        if settled.angle_between(Quat::IDENTITY) < STILL {
             return None;
         }
+        let turn = armature.settled(&pose).rotation(id);
         let posed = posed(&pose)?;
         let bent = Bent {
             fields: [rest, &posed],
@@ -137,7 +148,7 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
         bent.bend(name, vec![joint], vec![Vec3::ZERO], pieces, &near, is_whole)
     });
     let mut bends: Vec<Bend> = bends.collect();
-    let gliding = secondary.iter().filter(|id| armature.glides(**id));
+    let gliding = secondary.iter().filter(|id| first.glides(**id));
     let glides = gliding.flat_map(|id| GLIDES.map(|(name, way)| (*id, name, way)));
     let glides: Vec<_> = glides.collect();
     let glides = glides.into_par_iter().filter_map(|(id, name, way)| {

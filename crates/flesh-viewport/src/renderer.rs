@@ -1,4 +1,4 @@
-use std::{error::Error, ops::Range, sync::Arc};
+use std::{error::Error, ops::Range, sync::Arc, time::Instant};
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{
@@ -11,6 +11,7 @@ use crate::{
     Change, ClayBuffer, Ground, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
     change::Shape,
     hair::{self, HairLayer},
+    strips::Strips,
 };
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
@@ -117,7 +118,9 @@ pub struct Segment {
     contour: u32,
     is_secondary: u32,
     seam: f32,
-    pad: [f32; 3],
+    pad: f32,
+    /// How far its flesh is wrung about it at each end.
+    wring: [f32; 2],
 }
 
 impl Segment {
@@ -237,7 +240,8 @@ impl Segment {
             contour: 0,
             is_secondary: part.is_secondary.into(),
             seam: part.seam(),
-            pad: [0.0; 3],
+            pad: 0.0,
+            wring: capsule.wring(),
         }
     }
 }
@@ -708,6 +712,9 @@ pub struct Frame {
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
 pub struct Renderer {
     format: wgpu::TextureFormat,
+    strips: Strips,
+    /// How many segments the creature has.
+    parts: usize,
     hair: Option<HairLayer>,
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
@@ -748,6 +755,8 @@ impl Renderer {
             ),
             shape,
             format,
+            strips: Strips::new(),
+            parts: studio.flesh().parts().len(),
             hair: None,
             clay,
             map,
@@ -792,6 +801,11 @@ impl Renderer {
     }
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
+        let parts = studio.flesh().parts().len();
+        if change.is_all || parts > self.parts + self.parts / 4 {
+            self.strips.doubt();
+        }
+        self.parts = parts;
         self.bind_group = bind(
             gpu,
             &self.pipeline,
@@ -812,13 +826,50 @@ impl Renderer {
         self.bounds = (center, radius + self.scar_height);
     }
 
-    /// Fills as much of the target as the size of the frame, from its top left corner.
+    /// Fills as much of the target as the size of the frame, from its top left corner. Returns
+    /// once it is done, because it never leaves the card with more than one short strip.
     pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, frame: &Frame) {
-        self.draw_timed(gpu, target, frame, None);
+        let mut row = 0;
+        while !self.draw_until(gpu, target, frame, &mut row, None) {}
     }
 
-    /// The same, and lets `pace` know how long it takes. It has this share of the pixels that
-    /// a sharp one has along each side.
+    /// Goes on with an image from this `row`, and stops soon after `until`. Returns whether it
+    /// is finished. Nothing else may be drawn with this renderer in between.
+    pub fn draw_until(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        row: &mut u32,
+        until: Option<Instant>,
+    ) -> bool {
+        let samples = frame.samples.max(1);
+        self.look(gpu, frame);
+        // What is still under way would count as time for the first strip.
+        wait(gpu);
+        while *row < frame.size[1] {
+            let rows = self.strips.next(*row, frame.size, samples);
+            *row = rows.end;
+            let count = rows.len() as f32 * (frame.size[0] * samples * samples) as f32;
+            let start = Instant::now();
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            self.draw_strip(gpu, &mut encoder, target, frame, rows, [None, None]);
+            gpu.queue.submit([encoder.finish()]);
+            wait(gpu);
+            self.strips.learn(count, start.elapsed());
+            if until.is_some_and(|until| Instant::now() >= until) {
+                break;
+            }
+        }
+        let is_done = *row >= frame.size[1];
+        if is_done {
+            self.strips.finish();
+        }
+        is_done
+    }
+
+    /// Draws a whole image without waiting for it, and lets `pace` know how long it takes. It
+    /// has this share of the pixels that a sharp one has along each side.
     pub fn draw_at(
         &self,
         gpu: &Gpu,
@@ -827,18 +878,39 @@ impl Renderer {
         pace: &mut Pace,
         share: f32,
     ) {
-        pace.learn();
-        self.draw_timed(gpu, target, frame, Some(pace));
-        pace.submitted(share);
+        if !pace.has_clock() {
+            // Otherwise nobody would know how high the strips can be.
+            return self.draw(gpu, target, frame);
+        }
+        let samples = frame.samples.max(1);
+        let [columns, height] = frame.size;
+        if let Some((count, took)) = pace.learn() {
+            self.strips.learn(count, took);
+            self.strips.finish();
+        }
+        self.look(gpu, frame);
+        let mut row = 0;
+        while row < height {
+            let rows = self.strips.next(row, frame.size, samples);
+            let is_first = row == 0;
+            row = rows.end;
+            let is_last = row == height;
+            let clock = pace.queries();
+            let times = [clock.filter(|_| is_first), clock.filter(|_| is_last)];
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            self.draw_strip(gpu, &mut encoder, target, frame, rows, times);
+            if is_last {
+                pace.stop(&mut encoder);
+            }
+            // By itself, so that other programs get a turn as well.
+            gpu.queue.submit([encoder.finish()]);
+        }
+        let count = height as f32 * (columns * samples * samples) as f32;
+        pace.submitted(share, count);
     }
 
-    fn draw_timed(
-        &self,
-        gpu: &Gpu,
-        target: &wgpu::TextureView,
-        frame: &Frame,
-        pace: Option<&Pace>,
-    ) {
+    /// Lets the shaders know what to look at.
+    fn look(&self, gpu: &Gpu, frame: &Frame) {
         let [width, height] = frame.size.map(|side| side as f32);
         let [right, up, forward] = frame.camera.axes();
         let half_height = OrbitCamera::HALF_HEIGHT;
@@ -884,47 +956,77 @@ impl Renderer {
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
+    }
 
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    /// Draws these rows of the image, and the hair along with the last ones. `clock` notes when
+    /// that starts and when it is done.
+    fn draw_strip(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        rows: Range<u32>,
+        clock: [Option<&wgpu::QuerySet>; 2],
+    ) {
+        let size = frame.size.map(|side| side as f32);
+        let is_first = rows.start == 0;
+        let is_last = rows.end == frame.size[1];
         let draw_body = |pass: &mut wgpu::RenderPass<'_>| {
+            pass.set_viewport(0.0, 0.0, size[0], size[1], 0.0, 1.0);
+            pass.set_scissor_rect(0, rows.start, frame.size[0], rows.len() as u32);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
         };
-        let times = pace.and_then(Pace::start);
         if let Some(hair) = &self.hair {
-            hair.draw(
+            hair.draw_body(
                 gpu,
-                &mut encoder,
+                encoder,
                 target,
                 &self.view_buffer,
-                [width, height],
-                times.as_ref().map(|times| times.query_set),
+                is_first,
+                clock[0],
                 draw_body,
             );
+            if is_last {
+                hair.draw(encoder, target, size, clock[1]);
+            }
+            return;
+        }
+        let load = if is_first {
+            wgpu::LoadOp::Clear(wgpu::Color::BLACK)
         } else {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("viewport"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                timestamp_writes: times,
-                ..Default::default()
-            });
-            pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
-            draw_body(&mut pass);
-        }
-        if let Some(pace) = pace {
-            pace.stop(&mut encoder);
-        }
-        gpu.queue.submit([encoder.finish()]);
+            wgpu::LoadOp::Load
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("viewport"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            timestamp_writes: clock[0].or(clock[1]).map(|query_set| {
+                wgpu::RenderPassTimestampWrites {
+                    query_set,
+                    beginning_of_pass_write_index: clock[0].map(|_| 0),
+                    end_of_pass_write_index: clock[1].map(|_| 1),
+                }
+            }),
+            ..Default::default()
+        });
+        draw_body(&mut pass);
     }
+}
+
+/// Until the card has nothing left to do.
+fn wait(gpu: &Gpu) {
+    // This only fails if the card is lost, and then the next surface or image says so.
+    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
 }
 
 /// Draws the creature without hair. If it `has_hair`, it also tells how far away it is.

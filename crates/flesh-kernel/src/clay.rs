@@ -2848,7 +2848,7 @@ impl Coat {
                 let weight = pull(&bone.mold, q);
                 let place = carry(&bone.mold, &bone.now, q);
                 at += place * weight;
-                back += turned_back(bone, p - place) * weight;
+                back += turned_back(bone, q, p - place) * weight;
                 total += weight;
             }
             // Every bone says how far off it is, seen from its side.
@@ -2886,7 +2886,7 @@ impl Coat {
             return v;
         };
         let bones = owner.around.iter().map(|i| &self.bones[*i]);
-        let turned = bones.map(|bone| turned_back(bone, v) * pull(&bone.mold, q));
+        let turned = bones.map(|bone| turned_back(bone, q, v) * pull(&bone.mold, q));
         turned.sum::<Vec3>().normalize_or_zero() * v.length()
     }
 }
@@ -2899,10 +2899,11 @@ fn pull(bone: &TaperedCapsule, q: Vec3) -> f32 {
     (-PULL * away * away).exp() + 1e-12
 }
 
-/// Turns a direction with a bone, from now back to the mold.
-fn turned_back(bone: &CoatBone, v: Vec3) -> Vec3 {
-    let [side, axis, front] = bone.now.frame();
-    let [to_side, to_axis, to_front] = bone.mold.frame();
+/// Turns a direction with the flesh of a bone at `q` on the mold, from now back to that.
+fn turned_back(bone: &CoatBone, q: Vec3, v: Vec3) -> Vec3 {
+    let (t, _) = axis(&bone.mold, q);
+    let [side, axis, front] = bone.now.frame_at(t);
+    let [to_side, to_axis, to_front] = bone.mold.frame_at(t);
     to_side * v.dot(side) + to_axis * v.dot(axis) + to_front * v.dot(front)
 }
 
@@ -2921,11 +2922,12 @@ fn radius(bone: &TaperedCapsule, t: f32) -> f32 {
 
 /// Takes a point along from one shape of a bone to another.
 fn carry(from: &TaperedCapsule, to: &TaperedCapsule, p: Vec3) -> Vec3 {
-    let [side, along, front] = from.frame();
-    let [to_side, to_along, to_front] = to.frame();
     let offset = p - from.start();
+    let [_, along, _] = from.frame();
     let y = offset.dot(along);
     let t = (y * from.inv_length()).clamp(0.0, 1.0);
+    let [side, _, front] = from.frame_at(t);
+    let [to_side, to_along, to_front] = to.frame_at(t);
     let scale = radius(to, t) / radius(from, t).max(1e-6);
     to.start()
         + to_side * (offset.dot(side) * scale)
