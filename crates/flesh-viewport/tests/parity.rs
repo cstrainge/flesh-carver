@@ -147,6 +147,7 @@ fn contoured() -> Field {
         detail: None,
         is_muscle: false,
         continues,
+        is_secondary: false,
     };
     Field::new(vec![
         part("upper", bone(ends[0], knee, [0.2, 0.15], [0.0, 0.5]), false),
@@ -164,6 +165,7 @@ fn tortured() -> Field {
         detail: None,
         is_muscle: false,
         continues: false,
+        is_secondary: false,
     };
     let bone =
         |along: Vec3, sections| TaperedCapsule::new(-along, along, 0.2, 0.08, Vec3::Z, sections);
@@ -475,6 +477,7 @@ fn strapped() -> Field {
         let mut strap = Strap::between(format!("m{i}"), &flesh, ends).unwrap();
         strap.bulges[0].radius = 0.035;
         (strap.flat, strap.blocks, strap.layer) = (0.8, blocks, layer);
+        strap.soft = 0.4 * i as f32;
         arm.add_strap(strap);
     }
     let mut pose = Pose::default();

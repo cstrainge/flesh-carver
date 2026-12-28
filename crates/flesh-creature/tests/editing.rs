@@ -701,13 +701,19 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
             radius: 0.05,
         },
     );
-    calf.tone = 0.8;
+    (calf.tone, calf.soft) = (0.8, 0.6);
     assert!(arm.set_strap(&calf));
     arm.release();
     arm.save().unwrap();
     let again = Document::open(&path).unwrap();
     assert_eq!(straps(&again), straps(&arm));
-    assert_eq!(straps(&again)[0].tone, 0.8);
+    assert_eq!((straps(&again)[0].tone, straps(&again)[0].soft), (0.8, 0.6));
+    // Hard again.
+    calf.soft = 0.0;
+    assert!(arm.set_strap(&calf));
+    arm.release();
+    arm.save().unwrap();
+    assert_eq!(straps(&Document::open(&path).unwrap())[0].soft, 0.0);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("0.05)"), "{text}");
     assert!(arm.build().notices.is_empty(), "{:?}", arm.build().notices);
@@ -1458,4 +1464,50 @@ fn a_limb_becomes_solid_and_flesh_again() {
     assert!(beast.set_solid("toe_left.3", 0.0, &Form::default()));
     beast.release();
     assert_eq!(solids(&beast), [0.0; 4]);
+}
+
+#[test]
+fn a_limb_stays_out_of_the_exported_skeleton() {
+    let body = "creature beast {
+  anatomy {
+    bone trunk {
+      points = [(0, 1, 0), (0, 1.5, 0)]
+      radius = 0.2
+      export = meat
+    }
+    bone blade_left {
+      parent = trunk.points[1]
+      points = [(0.1, 0, 0), (0.3, 0, 0)]
+      radius = 0.05
+    }
+    bone arm_left {
+      parent = blade_left.points[1]
+      points = [(0.05, 0, 0), (0.1, -0.3, 0)]
+      radius = 0.05
+    }
+  }
+}
+";
+    let (mut beast, _) = open("secondary", &[("beast.flesh", body)]);
+    let secondary = |beast: &Document| -> Vec<bool> {
+        let built = beast.build();
+        assert!(built.notices.is_empty(), "{:?}", built.notices);
+        let armature = built.armature.unwrap();
+        let joints = ["trunk.1", "blade_left.0", "blade_left.1", "arm_left.0"];
+        let joints = joints.map(|joint| armature.find(joint).unwrap());
+        joints.map(|joint| armature.is_secondary(joint)).to_vec()
+    };
+    assert!(beast.set_secondary("blade_left.1", true));
+    beast.release();
+    assert_eq!(secondary(&beast), [false, true, true, false]);
+    assert!(beast.text().contains("secondary = true"));
+    assert!(beast.set_secondary("blade_left.0", false));
+    beast.release();
+    assert_eq!(secondary(&beast), [false; 4]);
+    // Everything hangs from the first limb.
+    assert!(!beast.set_secondary("trunk.1", true));
+
+    let armature = beast.build().armature.unwrap();
+    assert_eq!(armature.export_layer("trunk.0"), Some("meat"));
+    assert_eq!(armature.export_layer("arm_left.0"), None);
 }

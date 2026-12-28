@@ -94,7 +94,7 @@ pub struct Segment {
     twist: [f32; 2],
     /// Which of the shaped bones this is, counting from 1. 0 for a bone without a shape.
     contour: u32,
-    pad: u32,
+    is_secondary: u32,
 }
 
 impl Segment {
@@ -192,7 +192,7 @@ impl Segment {
             ],
             twist: bow.twist,
             contour: 0,
-            pad: 0,
+            is_secondary: part.is_secondary.into(),
         }
     }
 }
@@ -713,7 +713,10 @@ fn bind(
     let handles: Vec<[f32; 4]> = studio
         .handles()
         .iter()
-        .map(|handle| handle.position.extend(0.0).into())
+        .map(|handle| {
+            let is_secondary = studio.armature().is_secondary(handle.joint);
+            handle.position.extend(f32::from(is_secondary)).into()
+        })
         .collect();
     let handles = storage(device, "handles", bytemuck::cast_slice(&handles));
     let plates = PlateBuffers::new(device, studio.flesh());

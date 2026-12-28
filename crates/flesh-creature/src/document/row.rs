@@ -189,6 +189,8 @@ impl Document {
             "color",
             "shine",
             "glide",
+            "secondary",
+            "export",
             "material",
         ] {
             if let Some(line) = last_line(block, same) {

@@ -161,6 +161,8 @@ pub struct Desk<'a> {
     pub locks: Vec<[f32; 2]>,
     /// How the selected joint turns, if it can.
     pub turning: Option<Kind>,
+    /// Whether the selected limb stays out of the exported skeleton, if it can.
+    pub is_secondary: Option<bool>,
     /// How much it twists and gives to the side, if that has a limit.
     pub rooms: Vec<(Room, [f32; 2])>,
     /// Whether the rest of its limb turns in another way.
@@ -236,6 +238,8 @@ pub enum Action {
     Relax,
     Thickness(f32),
     Tone(f32),
+    /// Keeps the limb out of the exported skeleton, or puts it back.
+    Secondary(bool),
     Turning(Kind),
     Room(Room, f32),
     ShareTurning,
@@ -1000,6 +1004,15 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 }
             }
             limits::lock(ui, desk, actions);
+            if let Some(mut is_secondary) = desk.is_secondary {
+                let more = "This limb still holds muscles, shapes the flesh and moves, but it is \
+                            not in the exported skeleton. Its bones show as blue dashes. What \
+                            grows from it can still be primary.";
+                let choice = ui.checkbox(&mut is_secondary, "Secondary bone");
+                if choice.on_hover_text(more).changed() {
+                    actions.push(Action::Secondary(is_secondary));
+                }
+            }
             row_button(ui, desk, actions);
             copy_button(ui, desk, actions);
             if desk.starts_limb {

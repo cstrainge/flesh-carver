@@ -14,7 +14,8 @@ pub(crate) enum Value {
     Path(String),
     /// Red, green and blue as on a screen, in the lowest 24 bits.
     Color(u32),
-    /// A string or boolean. Nothing uses these yet.
+    Bool(bool),
+    /// A string. Nothing uses these yet.
     Other,
 }
 
@@ -86,7 +87,8 @@ pub(crate) fn evaluate(source: Source<'_>, sliders: &Sliders<'_>) -> Result<Valu
         }
         Expr::Binary { op, lhs, rhs } => combine(op, &sub(lhs)?, &sub(rhs)?).or_else(fail),
         Expr::Color(color) => Ok(Value::Color(color)),
-        Expr::Str(_) | Expr::Bool(_) => Ok(Value::Other),
+        Expr::Bool(is) => Ok(Value::Bool(is)),
+        Expr::Str(_) => Ok(Value::Other),
     }
 }
 
