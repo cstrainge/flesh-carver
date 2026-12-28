@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Expression, Eye, Field, Form, Head,
-    HeadMap, Hook, Joint, Mask, Miter, Mouth, Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped,
+    HeadMap, Joint, Mask, Miter, Mouth, Part, Plate, Pose, Quat, Root, Scar, ScarRelief, Shaped,
     Skin, Strap, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
@@ -364,10 +364,9 @@ fn webbed() -> [Field; 2] {
     armature.add_web(Web {
         name: "skin".into(),
         sides: [-1.0, 1.0].map(|side| {
-            [(1, 0.0), (2, 0.9)].map(|(i, along)| Hook {
-                home: format!("finger{side}.{i}").into(),
-                along,
-            })
+            [(1, 0.0), (2, 0.9)]
+                .map(|(i, along)| Root::on(format!("finger{side}.{i}"), along))
+                .into()
         }),
         thickness: 0.004,
         hollow: 0.6,

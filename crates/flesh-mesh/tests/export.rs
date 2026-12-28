@@ -1,8 +1,8 @@
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Expression, Eye, Follow, Form, Head, HeadMap, Hook,
-    Joint, JointId, Mask, Mouth, Plate, Pose, Scar, Tug, Turning, Vec2, Vec3, Web,
+    Armature, Bone, Brush, Clay, CrossSection, Expression, Eye, Follow, Form, Head, HeadMap, Joint,
+    JointId, Mask, Mouth, Plate, Pose, Root, Scar, Tug, Turning, Vec2, Vec3, Web,
 };
 use flesh_mesh::{Density, Model, Surface, Texture, bake, write_fbx, write_obj};
 
@@ -1034,13 +1034,14 @@ fn finned(meat: f32) -> Armature {
                 from = body.grow(from, name, joint(way * far, 0.012), Bone::default());
             }
         }
-        let hook = |ray: usize, i: usize, along| Hook {
+        let hook = |ray: usize, i: usize, along| Root {
             home: format!("ray{ray}_{side}.{i}").into(),
             along,
+            offset: Vec3::ZERO,
         };
         let webs = [0, 1].map(|first| Web {
             name: format!("skin{first}_{side}").into(),
-            sides: [first, first + 1].map(|ray| [hook(ray, 1, 0.0), hook(ray, 2, 0.9)]),
+            sides: [first, first + 1].map(|ray| vec![hook(ray, 1, 0.0), hook(ray, 2, 0.9)]),
             thickness: 0.012 * meat,
             hollow: 0.2,
         });
@@ -1118,15 +1119,16 @@ fn a_hand_keeps_all_its_fingers() {
             }
             tips.push(to + (to - from).normalize() * 0.0112);
         }
-        let hook = |finger: usize, i: usize, along| Hook {
+        let hook = |finger: usize, i: usize, along| Root {
             home: format!("finger{finger}_{side}.{i}").into(),
             along,
+            offset: Vec3::ZERO,
         };
         for first in 0..4 {
             arm.add_web(Web {
                 name: format!("palm{first}_{side}").into(),
                 sides: [first, first + 1]
-                    .map(|finger| [hook(finger, 1, 0.0), hook(finger, 2, 0.26)]),
+                    .map(|finger| vec![hook(finger, 1, 0.0), hook(finger, 2, 0.26)]),
                 thickness: 0.0128,
                 hollow: 0.15,
             });

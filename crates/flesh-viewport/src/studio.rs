@@ -58,6 +58,7 @@ mod solids;
 mod straps;
 mod strings;
 mod surveys;
+mod webbing;
 mod webs;
 mod whole_limb;
 
@@ -95,6 +96,7 @@ pub use straps::{Knot, Strung};
 use strings::StringGrab;
 pub use strings::{HungBeat, HungString, Tied};
 use surveys::Surveys;
+pub use webbing::Webbed;
 use webs::WebGrab;
 pub(crate) use whole_limb::WHOLE;
 use whole_limb::{LimbRoot, Measure};
@@ -328,6 +330,7 @@ pub struct Studio {
     web_grab: Option<WebGrab>,
     /// The skin between limbs that was selected last.
     web_in_hand: Option<Arc<str>>,
+    webbing: webbing::Webbing,
     eye_grab: Option<EyeGrab>,
     /// The eye that was in hand last.
     eye_in_hand: Option<Arc<str>>,
@@ -462,6 +465,7 @@ impl Studio {
             mouth_in_hand: None,
             web_grab: None,
             web_in_hand: None,
+            webbing: webbing::Webbing::default(),
             eye_grab: None,
             eye_in_hand: None,
             pieces: Vec::new(),

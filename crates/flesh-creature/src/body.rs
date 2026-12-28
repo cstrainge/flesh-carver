@@ -2,7 +2,7 @@ use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source, pieces};
 use flesh_kernel::{
-    Armature, Beat, Bone, Bulge, Contour, CrossSection, Expression, Eye, Form, Head, HeadMap, Hook,
+    Armature, Beat, Bone, Bulge, Contour, CrossSection, Expression, Eye, Form, Head, HeadMap,
     Joint, JointId, Lesson, Mouth, Plate, Pupil, Quat, Root, Shaped, Shift, Strap, Tie, Tug,
     Turning, Vec2, Vec3, Web,
 };
@@ -479,31 +479,60 @@ fn web(
             None => Err(fail(&format!("needs a number for `{property}`"))),
         },
     };
+    let offsets = |property: &str, count: usize| match properties.get(property) {
+        None => Ok(None),
+        Some(value) => {
+            let places = match value {
+                Value::List(places) if places.len() == count => {
+                    places.iter().map(position).collect::<Option<Vec<_>>>()
+                }
+                _ => None,
+            };
+            let need = format!("needs {count} offsets like `[(0, 0, 0.05)]` for `{property}`");
+            places.map(Some).ok_or_else(|| fail(&need))
+        }
+    };
     let side = |property: &str| {
         let places = match properties.get(property) {
-            Some(Value::List(places)) if places.len() == 2 => places,
+            Some(Value::List(places)) if (2..=Web::PLACES).contains(&places.len()) => places,
             _ => {
                 let need = format!("needs two places for `{property}`, where it starts and ends");
                 return Err(fail(&need));
             }
         };
-        let spot = |place: &Value| {
+        let offsets = offsets(&format!("{property}_offsets"), places.len())?;
+        let spot = |(i, place): (usize, &Value)| {
             let Value::Path(place) = place else {
                 return Err(fail(&format!("needs names of parts for `{property}`")));
             };
             let (home, along) = spot(place, armature, lengths)
                 .ok_or_else(|| fail(&format!("cannot find `{place}`")))?;
-            Ok(Hook {
-                home: home.into(),
-                along,
+            Ok(Root {
+                offset: offsets.as_ref().map_or(Vec3::ZERO, |offsets| offsets[i]),
+                ..Root::on(home, along)
             })
         };
-        Ok([spot(&places[0])?, spot(&places[1])?])
+        places
+            .iter()
+            .enumerate()
+            .map(spot)
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let from = side("from")?;
+    let to = match offsets("edge", from.len())? {
+        // It is not held by anything there.
+        Some(edge) => {
+            let spots = from.iter().cloned().zip(edge);
+            spots
+                .map(|(spot, offset)| Root { offset, ..spot })
+                .collect()
+        }
+        None => side("to")?,
     };
     let [thin, thick] = Web::THICKNESS;
     Ok(Web {
         name: name.into(),
-        sides: [side("from")?, side("to")?],
+        sides: [from, to],
         thickness: number("thickness", 0.003)?.clamp(thin, thick),
         hollow: number("hollow", 0.0)?.clamp(0.0, 1.0),
     })
