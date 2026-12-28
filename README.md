@@ -71,6 +71,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   and whips, like a tail or a tentacle.
   The orange dot bends the limb forward and back, the teal one bends it to the side, and the
   purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
+  To give a joint a limit, turn it as far as it should go and press *Stop bending here*, or
+  the same for leaning and twisting. Then turn it the other way and do that again. At a limit
+  a lock shows up beside the dot, and the button lets the joint go further instead.
   *Set limits* shows how far the joint goes, and is the same for every joint. *Forward and
   back*, *Side to side* and *Twist* each have a *Lock* and a slider, and a dot of the same
   color to drag on the creature. A bend turns along with the twist, so a hand that is turned
@@ -79,13 +82,22 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Done* or Esc to go back to posing. The limits stay on, and their dots are out of the way.
   *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
   shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
-  move as one piece, and the limbs that start there still swing. *Glide* lets a whole limb
+  move as one piece, and the limbs that start there still swing. To
+  make two hands grow into one lump, pick a joint of each arm and press *Tie ends together*.
+  Wherever one goes, the other comes along, as far as the limits of both let it. Melt the
+  flesh with Fuse. *Glide* lets a whole limb
   slide over the body it grows from, like a shoulder blade over the ribs. It stays as deep in
   the skin and leans with it, and the yellow line shows how far it goes. Pull its first joint
   to slide it, or pull further along and it comes with you. Limits hold in Pose and
   Play, are saved with the creature, and shape the bends in an export.
   Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around. In Play eyes blink, and a creature
   that has no pose bites.
+  *New expression* teaches the creature something to do, such as a snarl. Pick a name, drag the
+  face to where the snarl takes it, and press *Done*. From then on a slider plays it. Jaws,
+  lids, eyes and limbs move as always. Drag a lip, a brow or a cheek and the skin comes along,
+  with a dot where you hold it. Scroll while you drag to take more skin along, and press Delete
+  to let it go. *Pulls skin* does that anywhere on the body. The names in the list are the ones that
+  face capture knows.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
   comes along, unless you turn that off. Click a joint to set its thickness.
   The limb of a selected joint has a small dot halfway along each bone. Click or drag one
@@ -132,15 +144,13 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
   teeth hang over the lip, the tongue, and all the teeth at once. Pose moves the jaw and the eyelids
   too, and clay on the jaw comes along.
-- **Muscle** strings a muscle between any two places. With *Single*, drag from one to the
-  other. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
-  somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
-  into it. Point at a muscle to see its dots. A drag that starts on a dot moves it, whatever
-  is picked to lay down: the ends move where it holds on, and the middle one moves the bulge
-  along the muscle or steers it around things. *Bulge at* does the first of those too. A drag
-  that starts anywhere else makes a new muscle. *Swell* makes the whole flesh of a limb
-  thicker or thinner instead, and strings a muscle if you drag from a joint.
-  *Fan*, *Sheet* and *Row* lay several at once wherever you drag, on any body: a fan from its
+- **Muscle** strings muscles between any two places. Hold Ctrl (Cmd on a Mac) and drag from one
+  place to the other to make one. Without the key a drag never makes anything: it selects and
+  changes what is there. Drag its flesh out to beef it up, or along to move its bulge. Drag
+  its dots to move the ends, and the one in its middle to move the bulge or steer it around
+  things. The small dots between them make another bulge, and one that is dragged into the
+  next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
+  *Fan*, *Sheet* and *Row* make several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
   the end, into how many blocks they are cut, and which layer they are on. New ones lie on
@@ -150,16 +160,17 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   drag its dots, or press *Quarter turn* or *Swap ends* to make it run another way. The
   *Muscles* slider turns one into several, or several into one. The arrows, ring and square
   slide, turn and size them all, here and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
-  with Ctrl or Cmd held.
+  from beside the creature with Ctrl or Cmd held.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
   use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
-  big belly on skinny legs.
+  big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
+  waterbed. It hangs, ripples and slides over the bones while you pose or play.
 - **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
   *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
   a limb first to dress only that one. The back, the sides and the belly can each look
   different, and the dials take it from fish scales to armor or tree bark. Spots and their
-  colors come with it.
+  colors come with it, and *Speckle* breaks them up into fine specks.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up
@@ -187,21 +198,29 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   around a plate under the skin, like a kneecap. *Bone* brings out the skeleton where you
   rub: joints knob out of a hollow, shafts show as a ridge, and so does a plate under the
   skin. Alt buries them again. *Edge* finds the rim next to the
-  pointer and sharpens it into a blade; Alt cuts it flat. Hold Shift to smooth with any
-  brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
+  pointer and sharpens it into a blade; Alt cuts it flat. Most brushes have an opposite next
+  to them, such as Inflate and Deflate. Hold Alt for the opposite of the one in hand, and
+  Shift to smooth. The ring shows the size, and has the color of what the brush will do. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds and bones. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
   Nothing you sculpt is final: pick *Old strokes* on the right and click any stroke, however
   old, to drag it elsewhere, give it another brush, size or strength, or delete it. What you
   sculpted over it later stays and adapts.
+- **Hair** pulls locks of hair out of the skin: manes, beards, tendrils, whiskers. Drag out
+  of the skin, and the lock goes where you go. It lies on the body where it meets it and
+  hangs free where it does not. Click a lock to pick it. Then drag its first dot to move it
+  over the skin and the others to bend it, and set how thick, full and long it is on the
+  right. With no fill at all it is a single hair. Hair goes along when you pose or reshape
+  the body and stays out of its way. It does not swing yet, and exports leave it out.
 - **Mask** marks places for other programs: where mist leaks out, what glows, what is wet.
   What a mask means is up to you. Make as many as you like, name them, and paint each one on
   the creature with a soft brush. Hold Alt to wipe. A mask changes nothing about the shape,
   and its paint stays where it is when you pose or reshape the body. Export makes a gray
   texture of every mask, except those where you turn *Export* off. Eyes and teeth take no
   paint.
-- **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
+- **Cut** chops off a limb, takes out a plate or string or wipes off a scar. It cuts a lock of
+  hair right where you click, like scissors. What would go is
   crossed out before you click.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
   thighs press flat against each other, with a crease between them. With this tool in hand
@@ -292,12 +311,13 @@ Everything has a button. These are quicker:
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `D`, `K` | Pick Hand and head, Cut, Fuse, Sculpt, Skin or Mask |
+| `H`, `X`, `F`, `S`, `D`, `K`, `A` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask or Hair |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
-| `[` and `]` | Thinner or thicker, for the selected joint, the next scar or the brush |
+| `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
-| `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |
+| `Delete` or `Backspace` | Take off the joint, plate, muscle, string, scar or lock of hair under the pointer, with any tool. A limb closes up around a joint that goes |
+| Ctrl or Cmd and drag, with Muscle | Make a new one. Without the key a drag only changes what is there |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
@@ -318,14 +338,18 @@ folder of the app's own, away from your files. If FleshCarver crashes, it offers
 them back the next time it starts. Saving or quitting throws the copy away.
 
 A creature is one `.flesh` file. The shape comes first, and the scars, the sculpting, the
-masks and the pose are in a `carving` block at the end. Creatures from before that have a
+masks, the hair and the pose are in a `carving` block at the end. Creatures from before that have a
 `.carve` file next to them. They open as always, and the next time you save they become one
 file. The `.carve` file stays where it is until you delete it.
 
 You can edit the file by hand. Saving keeps your comments, your order and your spacing, and
 new lines are indented like the rest of the file. A line in the `carving` block that makes no
-sense does nothing, stays where it is, and the app tells you which one it is. If the file
-changes while the creature is open, saving does not write over it.
+sense does nothing, stays where it is, and the app tells you which one it is.
+
+The creature follows its file while it is open. Save the text in your editor and the creature
+changes within a second, in one step to undo. If you have unsaved changes in the app, it asks
+which of the two to keep. A file with a mistake in it changes nothing: the creature stays as it
+was, and the app names the line.
 
 Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.
@@ -347,7 +371,9 @@ puts them somewhere at random.
 Sliders can be mixed, and you can go on reshaping the creature wherever they stand. They are saved in its
 file, and moving one changes a single line there. With Mirror on, a slider works on both
 sides. A slider cannot add or remove parts or joints. What you sculpt, scar or paint while
-you make one stays on the creature, wherever the slider is.
+you make one comes and goes with it: wrinkles for *Old*, scabs for *Sick*. At the other end a
+lump becomes a dent, but scars and paint just stay away. What you sculpt at any other time
+stays, wherever the sliders are.
 
 Numbers that a file defines for its formulas show up in the same place. To try the example,
 take a copy, so that saving does not change the original:
@@ -382,8 +408,8 @@ cargo run --release -p flesh-carver -- creature.flesh --bench
 Its last column is how far the image is behind your hand. `--knees 45` instead of a creature
 times something with 45 legs, each with a muscle and a kneecap.
 
-Two of its rows hang hair on the creature, to see what that costs. There is no tool for hair
-yet. `--trial-hair 100000` shows the same hair in an image.
+Two of its rows hang hair on the creature, to see what that costs. `--trial-hair 100000`
+shows the same hair in an image.
 
 If a creature is too much for the graphics card to draw 60 times a second, the window shows
 it a little softer while something moves, and sharp again as soon as it stops.
@@ -407,6 +433,12 @@ joint that folds there are two shapes, such as `elbow_bend` and `elbow_back`, wh
 its muscles and roll its flesh. Fade one in as far as the joint is bent. Plates over a joint
 turn halfway, and the same shapes keep them stiff. A clip in the file bends one joint after
 the other and does just that, then blinks, so press play in Blender to see it.
+
+Every expression becomes a blend shape that holds all it does: skin, jaw, lids, eyes and ears.
+Those with a name that face capture knows are called just what it calls them, so a `noseSneer`
+comes out as `noseSneerLeft` and `noseSneerRight`. Names of your own stay as they are, and what
+a creature has no expression for is left out. Use either the shapes or the bones of a jaw or a
+lid, because the two add up. In Unreal, turn on **Import Morph Targets**. Nanite ignores them.
 
 All skin is laid out flat for textures, with seams where they show least, and all versions
 share that layout. Next to the `.fbx` you get a folder of textures, and Blender shows the

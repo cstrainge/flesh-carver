@@ -30,10 +30,14 @@ fn change_number(i: u32) -> f32 {
 // Marks what can matter within `r` of `c` out of what `parent` has marked. The same walk as
 // `flesh_near`, but each part gets the benefit of the doubt. A block also marks what its
 // clay can come from.
-fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
+fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     let steepest = map_number(MAP_SLOPE);
     let doubt = steepest * r;
+    // Flesh is measured where its skin was before it moved, which can be further apart there.
+    let c = undrifted(here);
+    let wide = r * drift_steep();
     let beyond = r + MAP_BEYOND * map_number(MAP_EDGE);
+    let wide_beyond = beyond * drift_steep();
     var nearest_group = 1e6;
     var group = 0u;
     var d = 1e6;
@@ -58,7 +62,7 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
                 let line = segments[i].fold_along;
                 let from_center = c - segments[i].fold_center;
                 let on_line = clamp(dot(from_center, line) / max(dot(line, line), 1e-20), -1.0, 1.0);
-                if length(from_center - line * on_line) - segments[i].fold_radius < beyond {
+                if length(from_center - line * on_line) - segments[i].fold_radius < wide_beyond {
                     marked |= 1u << bit;
                 }
             }
@@ -86,7 +90,7 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
             let limit = min(close, nearest_group + softness + reach + doubt);
             rise = max(rise, segments[i].rise);
             let at_least = length(c - segments[i].center) - segments[i].reach;
-            if at_least - r >= limit {
+            if at_least - wide >= limit {
                 clay = min(clay, at_least - segments[i].rise - softness);
                 continue;
             }
@@ -113,7 +117,7 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
             d = min(d, web_distance(i, c));
         }
     }
-    let melted = with_heads(c, d, steepest);
+    let melted = with_heads(here, Pulled(c, 1.0, 1e6, 0u, c, c), d, steepest);
     var skin = melted.distance;
     let soft_doubt = melted.slope * r;
     let plate_count = sizes.plates;
@@ -138,10 +142,10 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
             margin = max(margin, 2.6 * plates[i].thickness * plates[i].torn);
             let steep = max(plates[i].slope, 1.0);
             let close = max(skin + margin + soft_doubt, collar) + (steep - 1.0) * (beyond - r);
-            if distance(c, plates[i].center) - plates[i].radius - r >= close {
+            if distance(here, plates[i].center) - plates[i].radius - r >= close {
                 continue;
             }
-            let hard = plate_distance(i, in_plate(i, c));
+            let hard = plate_distance(i, in_plate(i, here));
             if hard - steep * r < close {
                 marked |= 1u << bit;
                 rise = max(rise, plates[i].rise);
@@ -205,6 +209,7 @@ fn map_blocks(@builtin(global_invocation_id) block: vec3u) {
     if any(block >= blocks_size()) {
         return;
     }
+    is_mapping = true;
     let edge = 4.0 * map_number(MAP_EDGE);
     let c = map_low() + (vec3f(block) + 0.5) * edge;
     let to = block_words(block);
@@ -261,6 +266,7 @@ fn map_cells(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) 
     var is_close = room <= 4.0 * edge && deep >= 0.0;
     var d = FAR;
     if is_close {
+        is_mapping = true;
         let flesh = flesh_in(c, steepest, parent);
         d = flesh.distance;
         room = max(room, room_of(flesh));

@@ -1,5 +1,6 @@
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Joint, Part, Scar, TaperedCapsule, Vec3,
+    Armature, Between, Bone, Brush, Clay, CrossSection, Eye, Field, Joint, Part, Scar,
+    TaperedCapsule, Vec3,
 };
 use std::sync::Arc;
 
@@ -467,6 +468,122 @@ fn a_stroke_slides_around_a_limb_and_keeps_its_length() {
         wide.points().len()
     );
     assert!((length(&wide) - length(&stroke)).abs() < 0.01);
+}
+
+/// The clay on a limb at many places.
+fn heights(clay: &Clay) -> Vec<f32> {
+    let mut body = blade();
+    body.set_clay(Some(Arc::new(clay.clone())));
+    let at = |k: usize, step: f32| (k as f32 * step).fract() - 0.5;
+    (0..40_000)
+        .map(|k| {
+            let [x, y, z] = [0.618_034, 0.754_878, 0.569_84].map(|step| at(k, step));
+            body.distance(Vec3::new(0.85 * x, 0.3 * y, 0.1 * z)).value
+        })
+        .collect()
+}
+
+fn furthest(a: &[f32], b: &[f32]) -> f32 {
+    let gaps = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+    gaps.fold(0.0, f32::max)
+}
+
+/// Every third stroke belongs to a slider, which stands here.
+fn dosed(strokes: &[Vec<Scar>], dose: f32) -> Vec<Vec<Scar>> {
+    let mut strokes = strokes.to_vec();
+    for stroke in strokes.iter_mut().step_by(3) {
+        for scar in stroke {
+            *scar = scar.on_slider(Some("scabs".into()));
+            scar.set_dose(dose);
+        }
+    }
+    strokes
+}
+
+#[test]
+fn strokes_of_a_slider_come_and_go_with_it() {
+    let strokes = mess(24);
+    let whole = dosed(&strokes, 1.0);
+    let made = |strokes: &[Vec<Scar>]| {
+        let mut clay = Clay::new(blade());
+        clay.follow(&blade(), strokes);
+        clay
+    };
+    let mut clay = made(&strokes);
+    assert!(clay.holds(&whole));
+    let mut without = strokes.clone();
+    for stroke in without.iter_mut().step_by(3) {
+        stroke.clear();
+    }
+    for dose in [0.4, -0.6, 0.0, 1.0] {
+        let now = dosed(&strokes, dose);
+        assert!(!clay.holds(&now));
+        clay.follow(&blade(), &now);
+        assert!(clay.holds(&now));
+        assert_eq!(heights(&clay), heights(&made(&now)), "at {dose}");
+        if dose == 0.0 {
+            assert_eq!(heights(&clay), heights(&made(&without)));
+        }
+    }
+    assert_eq!(heights(&clay), heights(&made(&strokes)));
+}
+
+#[test]
+fn half_a_stroke_does_half_of_it() {
+    let bare = heights(&Clay::new(blade()));
+    for i in [0, 1, 2, 4, 5] {
+        let whole = mess(6)[i].clone();
+        let lift = |dose: f32| {
+            let mut stroke = whole.clone();
+            stroke[0].set_dose(dose);
+            let mut clay = Clay::new(blade());
+            clay.add(&stroke);
+            clay
+        };
+        // Between the nodes, and where it is steep, it is not quite the same.
+        let height = |clay: &Clay| clay.high() + clay.depth();
+        let [half, all] = [0.5, 1.0].map(|dose| height(&lift(dose)));
+        assert!((half - 0.5 * all).abs() < 0.2 * all, "{i}: {half} {all}");
+        assert_eq!(heights(&lift(0.0)), bare);
+    }
+}
+
+#[test]
+fn a_mix_of_clay_is_right_where_it_was_made_and_goes_smoothly_between() {
+    let strokes = mess(24);
+    let mut clay = Clay::new(blade());
+    clay.follow(&blade(), &dosed(&strokes, 0.3));
+    let knots = [-1.0, 0.0, 1.0].map(|at| (at, dosed(&strokes, at)));
+    let mut between = Between::new(&clay, &knots, &|| false).expect("nothing stops it");
+    for (at, strokes) in &knots {
+        let mut real = Clay::new(blade());
+        real.follow(&blade(), strokes);
+        let mixed = between.go_to(*at);
+        assert_eq!(heights(&mixed), heights(&real), "at {at}");
+        assert!(mixed.high() >= real.high() - 1e-6);
+    }
+    // Far from the skin, distances are only rough.
+    let skin = blade();
+    let near: Vec<bool> = heights(&Clay::new(skin))
+        .iter()
+        .map(|d| d.abs() < 0.003)
+        .collect();
+    let near_skin = |clay: &Clay| -> Vec<f32> {
+        let all = heights(clay).into_iter().zip(&near);
+        all.filter(|(_, near)| **near).map(|(d, _)| d).collect()
+    };
+    let all = furthest(
+        &near_skin(&between.go_to(0.0)),
+        &near_skin(&between.go_to(1.0)),
+    );
+    let mut last = near_skin(&between.go_to(-1.0));
+    for i in -19..=20 {
+        let next = near_skin(&between.go_to(i as f32 * 0.05));
+        let gap = furthest(&last, &next);
+        assert!(gap < 0.15 * all, "{i}: {gap} of {all}");
+        last = next;
+    }
+    assert!(Between::new(&clay, &knots, &|| true).is_none());
 }
 
 #[test]

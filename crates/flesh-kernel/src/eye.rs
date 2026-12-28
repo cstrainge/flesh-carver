@@ -591,6 +591,12 @@ impl PosedEye {
         (along / ring).clamp(-1.0, 1.0).asin()
     }
 
+    /// Where a ball looks that is turned this far to the front and up, from its frame to the
+    /// world.
+    pub fn gaze_to(&self, look: Vec2) -> Quat {
+        self.turn * Quat::from_rotation_y(look.x * self.front) * Quat::from_rotation_x(-look.y)
+    }
+
     /// The turns around the middle of the ball that shut each lid, in the world.
     pub fn shutting(&self) -> Vec<Quat> {
         let turns = self.lids.iter().map(|lid| {
