@@ -207,6 +207,8 @@ enum Drag {
     Fan,
     Eye,
     Jaw,
+    /// Skin between limbs that is pulled further out.
+    Web,
     /// A jaw or an eyelid that is being posed.
     Face,
     Paint,
@@ -276,6 +278,8 @@ pub enum Tunes {
     Fan,
     Eye,
     Mouth,
+    /// The skin between two limbs.
+    Web,
     /// How solid a limb is, and the muscle that all of a bone wears.
     Limb,
     /// How far a pull on the skin reaches.
@@ -451,6 +455,7 @@ impl App {
             Some((_, Drag::Fan)) => self.pull_fan(),
             Some((_, Drag::Eye)) => self.pull_eye(),
             Some((_, Drag::Jaw)) => self.pull_jaw(),
+            Some((_, Drag::Web)) => self.pull_web(),
             Some((_, Drag::Face)) => self.pull_face(),
             Some((_, Drag::Part)) => self.pull_part(),
             Some((_, Drag::Group)) => self.pull_group(),
@@ -691,6 +696,9 @@ impl App {
         if shows_muscles {
             marks.extend(self.studio.muscle_marks());
         }
+        if is_working && self.tunes() == Tunes::Web {
+            marks.extend(self.studio.web_marks());
+        }
         let marks = marks.iter().map(|mark| mark.iter().map(pixels).collect());
         let corner = |at: PhysicalPosition<f64>| [at.x as f32, at.y as f32];
         // How wide the brush is on the skin under the pointer.
@@ -866,6 +874,7 @@ impl App {
                 Tunes::Fan => self.studio.fan_dials(),
                 Tunes::Eye => self.studio.eye_dials(),
                 Tunes::Mouth => self.studio.mouth_dials(),
+                Tunes::Web => self.studio.web_dials(),
                 Tunes::Limb => {
                     let whole = self.limb_in_hand();
                     let whole = whole.map(|first| self.studio.whole_limb_dials(first));
@@ -1092,6 +1101,11 @@ impl App {
                     Tunes::Fan => self.studio.set_fan_dial(index, value),
                     Tunes::Eye => self.studio.set_eye_dial(index, value),
                     Tunes::Mouth => self.studio.set_mouth_dial(index, value),
+                    Tunes::Web => {
+                        if !self.studio.set_web_dial(index, value) {
+                            self.say("This skin comes from another creature.");
+                        }
+                    }
                     Tunes::Limb => {
                         self.stop_playing();
                         let whole = self.limb_in_hand();
@@ -1170,6 +1184,7 @@ impl App {
                 }
                 Tunes::Eye => self.studio.eye_release(),
                 Tunes::Mouth => self.studio.jaw_release(),
+                Tunes::Web => self.studio.web_release(),
                 Tunes::Limb => {
                     self.studio.limb_release();
                     self.studio.release_muscle();
@@ -1916,6 +1931,7 @@ impl App {
             let is_on_part = || {
                 self.studio.strap_under(eye, ray).is_some()
                     || self.studio.eye_under(eye, ray).is_some()
+                    || self.studio.web_under(eye, ray).is_some()
             };
             if self.hovered.is_some() || is_on_part() {
                 self.pointer = CursorIcon::Move;
@@ -2146,7 +2162,9 @@ impl App {
                     self.select(None);
                     return Some(Drag::Muscles);
                 }
-                None
+                self.studio
+                    .web_press(&self.camera, ray)
+                    .then_some(Drag::Web)
             }
             Tool::Pose | Tool::Stretch | Tool::Grow => {
                 if let Some(limit) = self.limit_under_cursor()
@@ -2447,6 +2465,9 @@ impl App {
                 Some(Target::Strap(strap))
             }
             Tool::Select if self.tuned == Some(Tunes::Mouth) => Some(Target::Mouth),
+            Tool::Select if self.tuned == Some(Tunes::Web) => {
+                self.studio.picked_web_name().map(Target::Web)
+            }
             Tool::Select if self.tuned == Some(Tunes::Eye) => {
                 let eye = self.studio.tuned_eye()?;
                 Some(Target::Eye(eye.name.clone()))
@@ -2495,12 +2516,17 @@ impl App {
     /// Selects what a click on bare flesh means, or nothing beside the creature.
     fn pick_flesh(&mut self) {
         self.changed = true;
+        let before = self.tuned;
         self.studio.deselect();
         self.select(None);
         let (eye, ray) = (self.camera.eye(), self.ray(self.cursor));
         if self.studio.web_under(eye, ray).is_some() {
-            if self.studio.pick_fan(eye, ray) {
+            // The whole hand or fin first, and with another click this skin alone.
+            let is_again = matches!(before, Some(Tunes::Fan | Tunes::Web));
+            if !is_again && self.studio.pick_fan(eye, ray) {
                 self.tuned = Some(Tunes::Fan);
+            } else if self.studio.pick_web(eye, ray) {
+                self.tuned = Some(Tunes::Web);
             }
         } else if self.studio.pick_mouth(eye, ray) {
             self.tuned = Some(Tunes::Mouth);
@@ -2774,6 +2800,14 @@ impl App {
         }
     }
 
+    fn pull_web(&mut self) {
+        if !self.is_still() {
+            let ray = self.ray(self.cursor);
+            self.studio.web_drag(self.camera.eye(), ray);
+            self.changed = true;
+        }
+    }
+
     fn pull_jaw(&mut self) {
         if !self.is_still() {
             let ray = self.ray(self.cursor);
@@ -2836,6 +2870,7 @@ impl App {
             | Drag::Fan
             | Drag::Eye
             | Drag::Jaw
+            | Drag::Web
             | Drag::Face
             | Drag::Part
             | Drag::Limit
@@ -2971,6 +3006,17 @@ impl App {
             Some((_, Drag::Face)) => {
                 self.pull_face();
                 self.studio.face_release();
+            }
+            Some((_, Drag::Web)) => {
+                self.pull_web();
+                self.studio.web_release();
+                if self.is_dragged {
+                    self.studio.deselect();
+                    self.select(None);
+                    self.tuned = Some(Tunes::Web);
+                } else {
+                    self.pick_flesh();
+                }
             }
             Some((_, Drag::Jaw)) => {
                 self.pull_jaw();
