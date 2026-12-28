@@ -358,8 +358,11 @@ impl Parser<'_> {
                         p.block(|p| p.statement(Kind::Assignment, Self::reaction))
                     })
                 }),
+                "size" => p.section(Kind::SizeSection, Self::property),
                 _ => p.statement(Kind::Error, |p| {
-                    p.fail("expected `params`, `materials`, `anatomy`, `sliders` or `react`")
+                    p.fail(
+                        "expected `params`, `materials`, `anatomy`, `sliders`, `size` or `react`",
+                    )
                 }),
             }
         })

@@ -185,8 +185,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   around a plate under the skin, like a kneecap. *Bone* brings out the skeleton where you
   rub: joints knob out of a hollow, shafts show as a ridge, and so does a plate under the
   skin. Alt buries them again. *Edge* finds the rim next to the
-  pointer and sharpens it into a blade; Alt cuts it flat. Hold Shift to smooth with any
-  brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
+  pointer and sharpens it into a blade; Alt cuts it flat. Most brushes have an opposite next
+  to them, such as Inflate and Deflate. Hold Alt for the opposite of the one in hand, and
+  Shift to smooth. The ring shows the size, and has the color of what the brush will do. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds and bones. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
@@ -473,6 +474,18 @@ my_script | flesh-carver export imp.flesh --variants - --out-dir build
 A script can write JSON instead: `[{"name": "grunt_01", "bulky": 0.3}, ...]`. Several are made
 at once, and `--jobs` sets how many. At the end it compares
 the skeletons, and says so if the variants cannot share animations.
+
+### Real size and units
+
+Type a creature's **Height** under **Size**, such as `80 m`, `12 mm` or `6 ft 2 in`, and all of
+it gets that large. You sculpt a kaiju exactly like a bug, because only its file knows the real
+size. Sizes show in millimeters, or in meters for giants, unless you pick another unit.
+
+Every export has the real size. An `.fbx` is in centimeters and says so, which Blender, Unreal,
+Unity and Godot all read. An `.obj` cannot say what it is in, so it is in meters. For a tool that
+wants another unit there is `flesh-carver export --unit mm`, and `flesh-carver set imp.flesh
+--height 80m --out kaiju.flesh` sets the size without the window. We have measured this in
+Blender only. A resin print is as long as you ask for, whatever the real size is.
 
 ### Bones and flesh apart
 

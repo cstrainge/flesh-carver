@@ -5,13 +5,13 @@
 
 use std::path::PathBuf;
 
-use flesh_creature::{Clay, MaskLabel};
+use flesh_creature::{Clay, MaskLabel, Unit};
 use flesh_kernel::Pupil;
 use flesh_mesh::Print;
 
 use crate::{
     Axis, Brushes, Dial, Face, Feature, Grip, Kind, Light, MaskBrush, MuscleKind, OrbitCamera,
-    OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes, hand::CursorIcon,
+    OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes, colors::Color, hand::CursorIcon,
 };
 
 /// The brush, in pixels of the window.
@@ -22,6 +22,10 @@ pub struct Ring {
     pub radius: f32,
     /// From 0 for an empty circle to 1 for a full one.
     pub strength: f32,
+    /// That of what the brush will do.
+    pub color: Color,
+    /// The middles and radii of the same on the limbs that are linked.
+    pub echoes: Vec<([f32; 2], f32)>,
     /// What is being changed about it, and to what.
     pub label: Option<String>,
 }
@@ -151,6 +155,11 @@ pub struct Desk<'a> {
     pub can_keep: bool,
     /// How many limbs are like the one that it is on.
     pub alike: usize,
+    /// How many limbs are linked, so that all are sculpted at once.
+    pub linked: usize,
+    /// Whether the limb in hand is one of them, and how many there are like it, if a limb is.
+    pub is_linked: bool,
+    pub like: usize,
     pub muscles: MuscleKind,
     /// What a click makes, if not a fan.
     pub feature: Option<Feature>,
@@ -176,6 +185,10 @@ pub struct Desk<'a> {
     pub tunes: Tunes,
     pub dials: Vec<Dial>,
     pub sliders: Vec<OwnSlider>,
+    /// How tall the real creature is at rest, in meters, if it has a file to keep that in.
+    pub height: Option<f64>,
+    /// What the artist picked to see sizes in.
+    pub unit: Option<Unit>,
     /// Whether the creature has a file to keep sliders in.
     pub can_make_sliders: bool,
     /// The slider that the creature is reshaped for, or `Some(None)` for a new one.
@@ -392,10 +405,18 @@ pub enum Action {
     /// What a solid limb is colored with, and what that runs into toward its tip.
     SolidColors([[f32; 3]; 2]),
     WholeLimb,
+    /// Links the limb in hand with those that are linked, or also all that are like it.
+    Link {
+        all: bool,
+    },
+    ReleaseLink,
     Slider(String, f32),
     ResetSliders,
     ShuffleSliders,
     /// From now on, all that is reshaped goes into a new slider.
+    /// How tall the creature is, as it was typed.
+    Height(String),
+    Unit(Option<Unit>),
     NewSlider,
     /// The same to change one.
     EditSlider(String),
