@@ -34,9 +34,12 @@ const PROBE: f32 = 0.02;
 /// relative to its length. The hold then passes evenly from one bone to the next.
 const CORE: [f32; 2] = [0.9, 0.42];
 /// How far around a bone others have a say, in its own thickness and in theirs.
-const AROUND: [f32; 2] = [2.0, 3.6];
+const AROUND: [f32; 2] = [1.5, 2.7];
 /// Holds weaker than this, relative to the strongest, are left out.
-const WEAK: f32 = 11.0;
+const WEAK: f32 = 6.0;
+/// Flesh is no further from its bone than this, in the thickness of the bone. The nearest
+/// bone gets a try even if it is.
+const NEAR: f32 = 2.2;
 
 /// How a bone moves the skin around it.
 #[derive(Clone, Debug)]
@@ -96,7 +99,7 @@ impl Hold {
     }
 
     /// How far a point is from the resting bone.
-    fn away(&self, q: Vec3) -> f32 {
+    pub fn away(&self, q: Vec3) -> f32 {
         from_line(self.start, self.axis, self.length, q)
     }
 
@@ -343,6 +346,9 @@ impl OneSkin {
             let Some(mut hold) = self.holds.get(start) else {
                 break;
             };
+            if k > 0 && near[k] > NEAR {
+                break;
+            }
             let (mut q, mut off);
             (hold, q, off) = self.settle(hold, p, hold.carried_back(p));
             let is_known = |other: &Vec3| other.distance(q) < 2.0 * EXACT * hold.thick;

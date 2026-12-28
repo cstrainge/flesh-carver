@@ -2,7 +2,8 @@ use std::{error::Error, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{
-    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Mask, Part, Rises, ScarRelief, Vec3,
+    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Hold, Mask, Part, Rises, ScarRelief,
+    Vec3,
 };
 use wgpu::util::DeviceExt;
 
@@ -573,16 +574,31 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     }
     if let Some(skin) = skin {
         /// The same as `HOLD_SIZE`.
-        const HOLD: usize = 27;
+        const HOLD: usize = 29;
         let start = numbers.len();
         numbers[5] = start as f32;
         let holds = skin.holds();
         numbers.extend([holds.len(), skin.rest().heads().len()].map(|n| n as f32));
-        let resting = skin.rest();
-        let resting = resting.groups().iter().flatten().count() + resting.contacts().len();
-        numbers.extend([skin.far(), (segments + resting) as f32]);
-        let mut around = start + 4 + holds.len() * HOLD;
-        for hold in holds {
+        numbers.push(skin.far());
+        // Which of the resting segments can matter to the flesh around each bone.
+        let resting = Segment::of(skin.rest(), 0);
+        let softest = resting.iter().map(|s| s.softness).fold(0.0, f32::max);
+        let near = |hold: &Hold| {
+            let beyond = |center: [f32; 3], radius: f32| {
+                let away = hold.away(center.into()) - radius;
+                away < hold.reach.max(2.2 * hold.thick) + skin.far() + softest
+            };
+            let matters = |segment: &Segment| {
+                segment.is_contact == 0 && beyond(segment.center, segment.reach)
+                    || segment.fold_height > 0.0 && beyond(segment.fold_center, segment.fold_radius)
+            };
+            let near = resting.iter().enumerate();
+            let near = near.filter(|(_, segment)| matters(segment));
+            near.map(|(i, _)| (segments + i) as f32).collect::<Vec<_>>()
+        };
+        let near: Vec<_> = holds.iter().map(near).collect();
+        let mut around = start + 3 + holds.len() * HOLD;
+        for (hold, near) in holds.iter().zip(&near) {
             for (place, more) in [
                 (hold.start, hold.length),
                 (hold.axis, hold.thick),
@@ -593,15 +609,15 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
             }
             numbers.extend(hold.turn.to_array());
             numbers.extend(hold.shift.to_array());
+            let listed = around + hold.around.len();
             numbers.extend([around, hold.around.len(), hold.kin].map(|n| n as f32));
-            around += hold.around.len();
+            numbers.extend([listed, near.len()].map(|n| n as f32));
+            around = listed + near.len();
         }
-        numbers.extend(
-            holds
-                .iter()
-                .flat_map(|hold| &hold.around)
-                .map(|i| *i as f32),
-        );
+        for (hold, near) in holds.iter().zip(&near) {
+            numbers.extend(hold.around.iter().map(|i| *i as f32));
+            numbers.extend(near);
+        }
     }
     storage(device, "heads", bytemuck::cast_slice(&numbers))
 }

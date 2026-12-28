@@ -1565,9 +1565,10 @@ struct Walked {
     horizon: f32,
 }
 
-// Goes through the segments from `first` up to `count`. `cell` is as for `flesh_in`. With
+// Goes through the first `count` segments, or through that many in the list that starts at
+// `list` in `head_data`, if that is not 0. `cell` is as for `flesh_in`. With
 // `only_muscles` it lays those on flesh that is `start` away, and leaves out the rest.
-fn walk(p: vec3f, start: f32, cell: u32, first: u32, count: u32, only_muscles: bool) -> Walked {
+fn walk(p: vec3f, start: f32, cell: u32, count: u32, list: u32, only_muscles: bool) -> Walked {
     // The nearest of the groups before, and the one that is being melted together.
     var nearest_group = 1e6;
     var group = 0u;
@@ -1582,28 +1583,37 @@ fn walk(p: vec3f, start: f32, cell: u32, first: u32, count: u32, only_muscles: b
     var contact_height = 0.0;
     var contact_slope = 0.0;
     var horizon = 1e6;
-    // Marks are for the segments from 0 on.
-    var word = first / 32u;
-    var bits = 0xffffffffu << (first % 32u);
+    var word = 0u;
+    var bits = 0xffffffffu;
+    var listed = 0u;
     if cell != 0u {
         bits = map[cell + CELL_MASKS];
         height = map_number(cell + CELL_FOLDS);
         horizon = MAP_BEYOND * map_number(MAP_EDGE);
     }
     loop {
-        // The next segment that is marked.
-        while bits == 0u && (word + 1u) * 32u < count {
-            word++;
-            bits = 0xffffffffu;
-            if cell != 0u {
-                bits = map[cell + CELL_MASKS + word];
+        var i = 0u;
+        if list != 0u {
+            if listed >= count {
+                break;
             }
+            i = u32(head_data[list + listed]);
+            listed++;
+        } else {
+            // The next segment that is marked.
+            while bits == 0u && (word + 1u) * 32u < count {
+                word++;
+                bits = 0xffffffffu;
+                if cell != 0u {
+                    bits = map[cell + CELL_MASKS + word];
+                }
+            }
+            i = word * 32u + countTrailingZeros(bits);
+            if bits == 0u || i >= count {
+                break;
+            }
+            bits &= bits - 1u;
         }
-        let i = word * 32u + countTrailingZeros(bits);
-        if bits == 0u || i >= count {
-            break;
-        }
-        bits &= bits - 1u;
         if only_muscles && segments[i].strand == 0u {
             continue;
         }
@@ -1674,7 +1684,7 @@ fn walk(p: vec3f, start: f32, cell: u32, first: u32, count: u32, only_muscles: b
 }
 
 // Skin that bends as one piece. See one_skin.rs in the kernel for all of this.
-const HOLD_SIZE = 27u;
+const HOLD_SIZE = 29u;
 const HOLD_STARTS = 5u;
 const HOLD_STEPS = 24;
 const HOLDERS = 4;
@@ -1685,7 +1695,8 @@ const HOLD_EXACT = 4e-4;
 const HOLD_LOST = 0.02;
 const HOLD_PROBE = 0.02;
 const HOLD_CORE = vec2f(0.9, 0.42);
-const HOLD_WEAK = 11.0;
+const HOLD_WEAK = 6.0;
+const HOLD_NEAR = 2.2;
 const NO_HOLD = 0xffffffffu;
 const NEAR_STEPS = 8;
 // Whether to go looking for the skin where the map has no page about it. That takes long, so
@@ -1697,7 +1708,7 @@ fn head_four(at: u32) -> vec4f {
 }
 
 fn hold_at(hold: u32) -> u32 {
-    return u32(head_data[5]) + 4u + hold * HOLD_SIZE;
+    return u32(head_data[5]) + 3u + hold * HOLD_SIZE;
 }
 
 fn hold_thick(hold: u32) -> f32 {
@@ -1793,12 +1804,11 @@ fn is_around(hold: u32, other: u32) -> bool {
     return is_there;
 }
 
-// The flesh of the bones at a place of the resting body.
-fn resting_flesh(q: vec3f) -> f32 {
-    let at = u32(head_data[5]);
-    // `arrayLength` in here crashed CPU Vulkan, as the loop in `skin_back` calls this.
-    let walked = walk(q, 1e6, 0u, u32(head_data[4]), u32(head_data[at + 3u]), false);
-    let heads = u32(head_data[at + 1u]);
+// The flesh of the bones at a place of the resting body that a bone holds.
+fn resting_flesh(hold: u32, q: vec3f) -> f32 {
+    let own = hold_at(hold);
+    let walked = walk(q, 1e6, 0u, u32(head_data[own + 28u]), u32(head_data[own + 27u]), false);
+    let heads = u32(head_data[u32(head_data[5]) + 1u]);
     let melted = with_heads(q, walked.distance, 1.0, u32(head_data[0]), heads);
     return melted.distance - walked.relief - walked.pressed;
 }
@@ -1826,7 +1836,7 @@ var<private> back_room: f32 = 0.0;
 // In the kernel this is `back`, `settle`, `follow`, `pull` and `unfolded`. Here they are all
 // one loop that looks at one place each time round, as graphics cards copy each function to
 // wherever it is called from, and would choke on hundreds of copies of `hold_carry`.
-fn skin_back(p: vec3f) -> vec4f {
+fn skin_back(p: vec3f, places_only: bool) -> vec4f {
     let count = u32(head_data[u32(head_data[5])]);
     var starts: array<u32, HOLD_STARTS>;
     var near: array<f32, HOLD_STARTS>;
@@ -1900,7 +1910,7 @@ fn skin_back(p: vec3f) -> vec4f {
                 break;
             }
             hold = starts[k];
-            if hold == NO_HOLD {
+            if hold == NO_HOLD || (k > 0u && near[k] > HOLD_NEAR) {
                 break;
             }
             let at = hold_at(hold);
@@ -2080,7 +2090,11 @@ fn skin_back(p: vec3f) -> vec4f {
             continue;
         }
         if is_over {
-            let flesh = resting_flesh(q);
+            var flesh = 0.0;
+            // With nothing to compare it to, only the place counts for a page.
+            if !places_only || k > 0u || (starts[1] != NO_HOLD && near[1] <= HOLD_NEAR) {
+                flesh = resting_flesh(hold, q);
+            }
             let own = hold_thick(hold);
             var away = max(flesh, -0.5 * own * room * room);
             if far_off > HOLD_LOST * own || room <= 0.0 {
@@ -2187,7 +2201,7 @@ fn skin_near(p: vec3f, page: u32) -> vec4f {
             }
         }
         let far_off = length(off);
-        let flesh = resting_flesh(q);
+        let flesh = resting_flesh(hold, q);
         var away = max(flesh, -0.5 * thick * rooms[i] * rooms[i]);
         if far_off > HOLD_LOST * thick || rooms[i] <= 0.0 {
             away = max(flesh, 0.0) + far_off;
@@ -2217,32 +2231,30 @@ fn warp_at(page: u32, id: vec3u) -> Warp {
 
 // Distance to the flesh of the bones that bend as one piece. `cell` is as for `flesh_in`.
 fn one_skin(p: vec3f, cell: u32) -> f32 {
-    let at = u32(head_data[5]);
-    let count = u32(head_data[at]);
-    var least = 1e6;
-    for (var i = 0u; i < count; i++) {
-        least = min(least, hold_away_now(i, p) - head_data[hold_at(i) + 15u]);
-    }
-    let is_far = least > head_data[at + 2u];
-    var needed = 0.0;
-    if (clay_data[CLAY_STATE] & 3u) != 0u {
-        // Clay stands out from it, and the grid is looked at a brick ahead.
-        needed = clay_number(CLAY_REACH) + 8.0 * clay_number(CLAY_VOXEL);
-    }
     var page = 0u;
     if cell != 0u {
         page = map[cell + CELL_WARP];
     }
+    var least = 1e6;
     skin_place = vec4f(0.0);
     if page != 0u {
         let back = skin_near(p, page);
         skin_place = vec4f(back.xyz, 1.0);
-        if !is_far {
-            least = back.w;
-        }
+        least = back.w;
     } else if FINDS_ALL {
+        let at = u32(head_data[5]);
+        let count = u32(head_data[at]);
+        for (var i = 0u; i < count; i++) {
+            least = min(least, hold_away_now(i, p) - head_data[hold_at(i) + 15u]);
+        }
+        let is_far = least > head_data[at + 2u];
+        var needed = 0.0;
+        if (clay_data[CLAY_STATE] & 3u) != 0u {
+            // Clay stands out from it, and the grid is looked at a brick ahead.
+            needed = clay_number(CLAY_REACH) + 8.0 * clay_number(CLAY_VOXEL);
+        }
         if !is_far || least <= needed {
-            let back = skin_back(p);
+            let back = skin_back(p, false);
             skin_place = vec4f(back.xyz, 1.0);
             if !is_far {
                 least = back.w;
@@ -2274,7 +2286,7 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
     if is_one_skin() {
         start = one_skin(p, cell);
     }
-    let walked = walk(p, start, cell, 0u, u32(head_data[4]), is_one_skin());
+    let walked = walk(p, start, cell, u32(head_data[4]), 0u, is_one_skin());
     var d = walked.distance;
     var steepest = slope + walked.slope;
     for (var i = 0u; i < web_count; i++) {

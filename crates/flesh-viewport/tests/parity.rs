@@ -930,7 +930,9 @@ fn stretched_skin_agrees() {
                 let kernel = field
                     .distance(Vec3::new(point[0], point[1], point[2]))
                     .value;
-                if (kernel - shader).abs() > 3e-4 + 0.02 * kernel.abs() {
+                // Far off, the kernel is content with something in front of the skin.
+                let is_far = kernel > field.one_skin().unwrap().far() && shader > kernel;
+                if !is_far && (kernel - shader).abs() > 3e-4 + 0.02 * kernel.abs() {
                     far_off.push((point, kernel, shader));
                 }
             }

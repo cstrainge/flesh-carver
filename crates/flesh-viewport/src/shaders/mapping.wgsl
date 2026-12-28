@@ -265,7 +265,7 @@ fn map_warps(
         return;
     }
     let p = map_low() + (vec3f(cell) + vec3f(local) / f32(CELL_WARPS - 1u)) * edge;
-    let back = skin_back(p);
+    let back = skin_back(p, true);
     let at = page + 4u * (local.x + CELL_WARPS * (local.y + CELL_WARPS * local.z));
     map[at] = bitcast<u32>(back.x);
     map[at + 1u] = bitcast<u32>(back.y);
