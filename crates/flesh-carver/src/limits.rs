@@ -81,6 +81,29 @@ fn rows(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     actions.push(Action::BendFollows(follows));
                 }
             }
+            if way == TurnGrip::Twist
+                && let Some(mut wring) = desk.wring
+            {
+                let more = "How much of the twist runs back up the limb before it, the way a \
+                            whole forearm turns with the hand. At 0% it all happens right at \
+                            the joint.";
+                let slider = ui.horizontal(|ui| {
+                    let label = egui::Label::new(RichText::new("Up the limb").color(DIM));
+                    ui.add_sized([62.0, 18.0], label);
+                    ui.spacing_mut().slider_width = 96.0;
+                    let slider = Slider::new(&mut wring, 0.0..=1.0);
+                    let slider = slider
+                        .custom_formatter(|share, _| format!("{:.0}%", 100.0 * share))
+                        .custom_parser(|text| {
+                            let share: f64 = text.trim().trim_end_matches('%').parse().ok()?;
+                            Some(0.01 * share)
+                        });
+                    ui.add(slider)
+                });
+                if slider.inner.on_hover_text(more).changed() {
+                    actions.push(Action::Wring(wring));
+                }
+            }
             if way == TurnGrip::Nod && turning != Kind::Cone {
                 ui.label(RichText::new("Blue dot: which way is forward").color(DIM));
             }

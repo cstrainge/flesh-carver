@@ -1,6 +1,9 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 /// How many milliseconds the creature may take to draw while it moves. The rest of a 60th of
@@ -23,15 +26,17 @@ struct Clock {
     readback: wgpu::Buffer,
     /// Milliseconds.
     tick: f32,
-    /// The share of the last image that was timed. None if none is under way.
-    timed: Option<f32>,
+    /// The share of the last image that was timed, and how many samples it had. None if none
+    /// is under way.
+    timed: Option<(f32, f32)>,
     is_ready: Arc<AtomicBool>,
 }
 
 const BYTES: u64 = 2 * wgpu::QUERY_SIZE as u64;
 
 impl Pace {
-    /// On a card that cannot tell the time everything stays sharp.
+    /// On a card that cannot tell the time everything stays sharp. Otherwise it starts out
+    /// coarse, because the first image can be of anything.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let has_clock = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let buffer = |usage| {
@@ -54,7 +59,12 @@ impl Pace {
             timed: None,
             is_ready: Arc::default(),
         });
-        Self { share: 1.0, clock }
+        let share = if has_clock { LEAST } else { 1.0 };
+        Self { share, clock }
+    }
+
+    pub(crate) fn has_clock(&self) -> bool {
+        self.clock.is_some()
     }
 
     /// How many of the pixels along each side to draw while something moves.
@@ -62,17 +72,14 @@ impl Pace {
         self.share
     }
 
-    /// For the pass that is to be timed, unless the last one still is.
-    pub(crate) fn start(&self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+    /// Where to note when the next image starts (0) and is done (1), unless the last one is
+    /// still being timed.
+    pub(crate) fn queries(&self) -> Option<&wgpu::QuerySet> {
         let clock = self.clock.as_ref().filter(|clock| clock.timed.is_none())?;
-        Some(wgpu::RenderPassTimestampWrites {
-            query_set: &clock.queries,
-            beginning_of_pass_write_index: Some(0),
-            end_of_pass_write_index: Some(1),
-        })
+        Some(&clock.queries)
     }
 
-    /// Call after a pass with what [`start`](Self::start) returned, before it is submitted.
+    /// Call after the pass that notes when it is done, before that is submitted.
     pub(crate) fn stop(&self, encoder: &mut wgpu::CommandEncoder) {
         if let Some(clock) = &self.clock
             && clock.timed.is_none()
@@ -82,12 +89,13 @@ impl Pace {
         }
     }
 
-    /// Call after it was submitted, with the share of the pixels it drew along each side.
-    pub(crate) fn submitted(&mut self, share: f32) {
+    /// Call after it was submitted, with the share of the pixels it drew along each side
+    /// and how many samples that made.
+    pub(crate) fn submitted(&mut self, share: f32, samples: f32) {
         if let Some(clock) = &mut self.clock
             && clock.timed.is_none()
         {
-            clock.timed = Some(share);
+            clock.timed = Some((share, samples));
             let is_ready = clock.is_ready.clone();
             clock
                 .readback
@@ -97,25 +105,21 @@ impl Pace {
         }
     }
 
-    /// Learns from the last image that was timed, if the card is done with it.
-    pub(crate) fn learn(&mut self) {
-        let Some(clock) = &mut self.clock else {
-            return;
-        };
+    /// Learns from the last image that was timed, if the card is done with it. Returns how
+    /// many samples it had and how long it took.
+    pub(crate) fn learn(&mut self) -> Option<(f32, Duration)> {
+        let clock = self.clock.as_mut()?;
         if !clock.is_ready.swap(false, Ordering::Acquire) {
-            return;
+            return None;
         }
-        let Some(share) = clock.timed.take() else {
-            return;
-        };
+        let (share, samples) = clock.timed.take()?;
         let ticks = clock.readback.get_mapped_range(..);
         let ticks = ticks.map(|bytes| bytemuck::pod_read_unaligned::<[u64; 2]>(&bytes));
         clock.readback.unmap();
-        let Ok(ticks) = ticks else {
-            return;
-        };
+        let ticks = ticks.ok()?;
         let took = ticks[1].saturating_sub(ticks[0]) as f32 * clock.tick;
         self.share = next_share(self.share, share, took);
+        Some((samples, Duration::from_secs_f32(took / 1000.0)))
     }
 }
 

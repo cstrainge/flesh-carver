@@ -5,7 +5,7 @@ use std::sync::Arc;
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Expression, Eye, Field, Form, Head,
     HeadMap, Hook, Joint, Mask, Miter, Mouth, Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped,
-    Strap, TaperedCapsule, Tug, Vec2, Vec3, Web,
+    Strap, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
     Change, ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap,
@@ -191,7 +191,7 @@ fn run(
 }
 
 /// A bent limb of two bones that share one lumpy contour.
-fn contoured() -> Field {
+fn contoured(wring: [f32; 2]) -> Field {
     let spokes = 9;
     let numbers = (0..7 * spokes).map(|i| 1.0 + 0.4 * (i as f32 * 1.7).sin());
     let contour = Contour::new(numbers.collect(), spokes).unwrap();
@@ -208,6 +208,7 @@ fn contoured() -> Field {
         TaperedCapsule::curved(a, b, radii, [0.02, -0.02], Vec3::Z, sections)
             .mitred(miter)
             .shaped(Some(Shaped { contour, span }))
+            .wrung(wring)
     };
     let part = |name: &str, capsule: TaperedCapsule, continues| Part {
         name: name.into(),
@@ -740,6 +741,22 @@ fn shader_and_kernel_agree() {
     let (plated, gouged) = plated();
     let clay = sculpted(&arm);
     let [mut carved, mut carved_shut] = [arm.clone(), folded.clone()];
+    // A hand that is turned over wrings the forearm.
+    let wrist = armature.find("wrist").unwrap();
+    let [along, _] = armature.limb_beyond(wrist);
+    let turn = Quat::from_axis_angle(along, 1.2);
+    let mut armature = armature.clone();
+    armature.set_turning(wrist, Turning::Free);
+    let mut wrung = armature
+        .compile_posed(Pose::default().bend(wrist, turn))
+        .unwrap();
+    assert!(
+        wrung
+            .parts()
+            .iter()
+            .any(|part| part.posed.wring() != [0.0; 2])
+    );
+    wrung.set_clay(Some(clay.clone()));
     carved.set_clay(Some(clay.clone()));
     carved_shut.set_clay(Some(clay));
     // With and without clay on the skin next to them.
@@ -754,7 +771,9 @@ fn shader_and_kernel_agree() {
     let [headed, snarling] = [0.0, 1.0].map(headed);
     assert_eq!(headed.heads().len(), 2);
     for (mut field, scars) in [
-        (contoured(), smooth()),
+        (contoured([0.0; 2]), smooth()),
+        (contoured([0.2, 1.3]), smooth()),
+        (wrung, smooth()),
         (solid(), smooth()),
         (headed, smooth()),
         (snarling, smooth()),
