@@ -18,8 +18,8 @@ use crate::{
 const EDGE: f32 = 0.055;
 /// How often every quad of the lightest version is cut in four.
 const CUTS: usize = 2;
-/// How long a tiny solid limb is at most, for the size of the creature.
-const TINY: f32 = 0.06;
+/// How thick a tiny solid limb is at most, for the size of the creature.
+const TINY: f32 = 0.012;
 /// The most joints that move one point. Game engines like few.
 const MOST: usize = 4;
 /// How broadly skin stretches over a joint, relative to how thick the limb is.
@@ -209,10 +209,9 @@ impl Model {
         let plates = field.plates().par_iter().enumerate();
         let plates = plates.filter(|_| is_hard).map(|(i, plate)| {
             if plate.is_limb {
-                // A spine as small as this looks the same with a quarter of the quads.
-                let steps = plate.path.windows(2);
-                let long: f32 = steps.map(|step| step[0].distance(step[1])).sum();
-                let spared = usize::from(long < TINY * field.bounding_sphere().1);
+                // A spine as thin as this looks the same with a quarter of the quads.
+                let is_tiny = plate.thickness < TINY * field.bounding_sphere().1;
+                let spared = usize::from(is_tiny);
                 let versions = (0..=CUTS).map(|cut| {
                     let cuts = (CUTS - cut).saturating_sub(spared);
                     let distance = |p: Vec3| field.plate_distance(i, p);

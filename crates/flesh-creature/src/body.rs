@@ -1304,6 +1304,13 @@ fn form(properties: &Properties<'_>) -> Result<Form, &'static str> {
             Some(Value::Color(color)) => shown(*color),
             Some(_) => return Err("color"),
         },
+        tip_color: match properties.get("tip_color") {
+            None => plain.tip_color,
+            Some(Value::Color(color)) => shown(*color),
+            Some(_) => return Err("tip_color"),
+        },
+        fade: number("fade", plain.fade, part)?,
+        mottle: number("mottle", plain.mottle, part)?,
         bulge: number("bulge", plain.bulge, part)?,
         ridges: number("ridges", plain.ridges, part)?,
         rings: number("rings", plain.rings, Form::RINGS)?,

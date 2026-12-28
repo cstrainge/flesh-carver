@@ -819,14 +819,21 @@ impl Document {
         say("bulge", form.bulge, old.bulge, plain.bulge);
         say("ridges", form.ridges, old.ridges, plain.ridges);
         say("rings", form.rings, old.rings, plain.rings);
+        say("fade", form.fade, old.fade, plain.fade);
+        say("mottle", form.mottle, old.mottle, plain.mottle);
         say("shine", form.shine, old.shine, plain.shine);
         if form.hook != plain.hook || old.hook != plain.hook {
             lines.push(("hook", tuple(form.hook)));
         }
-        if form.color != plain.color || old.color != plain.color {
-            let color = form.color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0;
-            let [r, g, b] = color.to_array().map(|part| part.round() as u8);
-            lines.push(("color", format!("#{r:02X}{g:02X}{b:02X}")));
+        for (name, new, old, plain) in [
+            ("color", form.color, old.color, plain.color),
+            ("tip_color", form.tip_color, old.tip_color, plain.tip_color),
+        ] {
+            if new != plain || old != plain {
+                let color = new.clamp(Vec3::ZERO, Vec3::ONE) * 255.0;
+                let [r, g, b] = color.to_array().map(|part| part.round() as u8);
+                lines.push((name, format!("#{r:02X}{g:02X}{b:02X}")));
+            }
         }
         let (kind, limb) = (target.kind.clone(), target.spline.clone());
         if !self.write_lines(&kind, &limb, Some(lines)) {

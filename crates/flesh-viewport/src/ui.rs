@@ -139,7 +139,7 @@ pub struct Desk<'a> {
     /// How thick the selected joint is.
     pub thickness: Option<f32>,
     /// What that is colored with, if it is solid.
-    pub solid_color: Option<[f32; 3]>,
+    pub solid_colors: Option<[[f32; 3]; 2]>,
     /// How firm the flesh is at the selected joint.
     pub tone: Option<f32>,
     /// How bony or plump the creature is, from -1 to 1.
@@ -386,7 +386,8 @@ pub enum Action {
     EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),
     /// What a solid limb is colored with.
-    SolidColor([f32; 3]),
+    /// Its color, and the one toward its tip.
+    SolidColors([[f32; 3]; 2]),
     WholeLimb,
     Slider(String, f32),
     ResetSliders,
