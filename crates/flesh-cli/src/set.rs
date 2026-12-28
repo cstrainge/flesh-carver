@@ -10,7 +10,7 @@ use flesh_kernel::{Quat, Vec3};
 
 use crate::{
     Failure, Problem,
-    args::{fat, is_creature, pair, slider, value},
+    args::{fat, is_creature, length, pair, slider, value},
     creature::{Changes, studio},
     each,
 };
@@ -22,6 +22,8 @@ Moves a creature's sliders and joints and saves the result as another creature.
 
   NAME=VALUE         Move a slider. `flesh-carver info` lists them
   --fat AMOUNT       From -1, skin and bones, to 1, plump
+  --height LENGTH    How tall the real creature is, such as 80m, 12mm or 6ft. Everything
+                     on it grows or shrinks along
   --relax            Turn all joints back to rest first
   --turn JOINT=X,Y,Z Turn a joint from rest, by degrees around an axis that is as long as
                      the angle: 0,0,90 is a quarter turn around z. Can be repeated
@@ -32,6 +34,7 @@ Moves a creature's sliders and joints and saves the result as another creature.
 
 #[derive(Default)]
 struct Pose {
+    height: Option<f64>,
     relaxes: bool,
     turns: Vec<(String, Quat)>,
 }
@@ -52,6 +55,7 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
         let mut value = || value(&flag, &mut args);
         match &*flag {
             "--fat" => changes.fat = Some(fat(&value()?)?),
+            "--height" => pose.height = Some(length(&flag, &value()?)?),
             "--relax" => pose.relaxes = true,
             "--turn" => pose.turns.push(turn(&value()?)?),
             "--out" => out = Some(PathBuf::from(value()?)),
@@ -112,6 +116,11 @@ fn one(
         }
     }
     let mut studio = studio(from, changes, strict)?;
+    if let Some(height) = pose.height
+        && !studio.set_height(height)
+    {
+        return Err("something in it keeps its size from changing".into());
+    }
     if pose.relaxes {
         studio.relax();
     }

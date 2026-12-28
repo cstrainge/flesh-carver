@@ -16,6 +16,7 @@ use crate::{
     fat::Kneading,
     larder,
     muscles::Flexing,
+    one_side::SidePull,
     shape::{Molding, Pinch, reach},
 };
 
@@ -83,6 +84,7 @@ use strings::StringGrab;
 pub use strings::{HungBeat, HungString, Tied};
 use surveys::Surveys;
 use webs::WebGrab;
+pub(crate) use whole_limb::WHOLE;
 use whole_limb::{LimbRoot, Measure};
 
 /// A joint that can be grabbed, and where it is in the current pose.
@@ -266,6 +268,7 @@ pub struct Studio {
     /// The side of a body in the hand, to make it wider or deeper.
     pub(crate) molding: Option<Molding>,
     pub(crate) pinch: Option<Pinch>,
+    pub(crate) side_pull: Option<SidePull>,
     /// The pose to go back to after playing.
     resting: Option<Pose>,
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
@@ -397,6 +400,7 @@ impl Studio {
             pinch_size: crate::shape::PINCH,
             molding: None,
             pinch: None,
+            side_pull: None,
             resting: None,
             touch: None,
             plate_grab: None,
@@ -594,7 +598,7 @@ impl Studio {
     }
 
     /// What saving would write, or `None` for the demo arm.
-    fn contents(&self) -> Option<[String; 2]> {
+    pub(crate) fn contents(&self) -> Option<[String; 2]> {
         let document = self.document.as_ref()?;
         Some(document.contents(&self.carving()))
     }
@@ -663,9 +667,36 @@ impl Studio {
     /// The handle that shows up closest to a point of the image, if any is within
     /// `reach`. All in window heights, as for [`OrbitCamera::ray`].
     pub fn handle_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<usize> {
+        self.handles_near(camera, at, reach).next()
+    }
+
+    /// The same, but those on the limb of the selected joint go before others. Where many
+    /// limbs start in one place, that is how to get at one of them.
+    pub fn handle_near_on(
+        &self,
+        selected: Option<usize>,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> Option<usize> {
+        let limb = |handle: usize| self.handle_name(handle).rsplit_once('.').map(|name| name.0);
+        let own = selected.and_then(limb);
+        let mut near = self.handles_near(camera, at, reach);
+        let on_it = near.find(|handle| own.is_some() && limb(*handle) == own);
+        on_it.or_else(|| self.handle_near(camera, at, reach))
+    }
+
+    /// All within `reach`, the closest first.
+    fn handles_near(
+        &self,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> impl Iterator<Item = usize> {
         let [_, _, forward] = camera.axes();
         let eye = camera.eye();
-        self.handles
+        let near = self
+            .handles
             .iter()
             .enumerate()
             .filter(|(_, handle)| (handle.position - eye).dot(forward) > 0.0)
@@ -673,9 +704,10 @@ impl Studio {
                 let [x, y] = camera.locate(handle.position);
                 (i, (x - at[0]).hypot(y - at[1]))
             })
-            .filter(|(_, away)| *away <= reach)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
+            .filter(|(_, away)| *away <= reach);
+        let mut near: Vec<_> = near.collect();
+        near.sort_by(|a, b| a.1.total_cmp(&b.1));
+        near.into_iter().map(|(i, _)| i)
     }
 
     /// The ends of the bone that leads to a joint.
@@ -1239,11 +1271,12 @@ impl Studio {
             None => grab.moved,
         };
         let posed = grab.poses();
+        let mut is_rounded = false;
         if let Some(document) = &mut self.document
             && !posed
         {
             changed = grab.text != Some(document.text());
-            document.release();
+            is_rounded = document.release();
         }
         if changed {
             let change = if posed {
@@ -1253,6 +1286,9 @@ impl Studio {
             };
             self.changes.push((self.strokes.len(), change));
             self.undone.clear();
+            if is_rounded {
+                self.rebuild();
+            }
         } else if grab.moved {
             // It ended up back where it was.
             self.pose = grab.pose;

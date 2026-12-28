@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use flesh_kernel::Armature;
 use flesh_syntax::ast::Expr;
-use flesh_syntax::{Edit, Tree, parse};
+use flesh_syntax::{Edit, Tree, Unit, parse};
 
 use super::{Document, own_block, word};
 use crate::body::{is_fat, properties};
@@ -517,6 +517,55 @@ impl Document {
                 tree = tree.apply(vec![edit]).ok()?;
             }
             Some(tree)
+        })
+    }
+
+    /// How many times larger the real creature is than its numbers.
+    pub fn scale(&self) -> f64 {
+        self.creature().scale()
+    }
+
+    /// Returns whether it could be changed.
+    pub fn set_scale(&mut self, scale: f64) -> bool {
+        if !(scale.is_finite() && scale > 0.0) {
+            return false;
+        }
+        // Exact enough that a size that was typed comes back the same.
+        let digits = (6 - scale.log10().floor() as i32).clamp(0, 12) as usize;
+        let text = format!("{scale:.digits$}");
+        let text = match text.contains('.') {
+            true => text.trim_end_matches('0').trim_end_matches('.'),
+            false => &text,
+        };
+        self.set_size("scale", Some(text.to_owned()))
+    }
+
+    /// What the artist picked to see its size in.
+    pub fn unit(&self) -> Option<Unit> {
+        self.creature().unit()
+    }
+
+    /// `None` picks the one that fits best. Returns whether it could be changed.
+    pub fn set_unit(&mut self, unit: Option<Unit>) -> bool {
+        self.set_size("unit", unit.map(|unit| format!("\"{}\"", unit.name())))
+    }
+
+    fn set_size(&mut self, property: &str, value: Option<String>) -> bool {
+        self.edit_file(|document| {
+            let tree = document.tree();
+            let view = creatures(tree).find(|c| c.name() == Some(&document.name))?;
+            let mut lines = view.size();
+            let line = lines
+                .find(|line| matches!(target(*line), Some(Expr::Name(name)) if name == property));
+            let edit = match (line, value) {
+                (Some(line), Some(value)) => {
+                    Edit::set_property(line.node().parent()?, property, value)?
+                }
+                (Some(line), None) => Edit::remove(line.node()),
+                (None, Some(value)) => Edit::add_size(view, &format!("{property} = {value}"))?,
+                (None, None) => return Some(tree.clone()),
+            };
+            tree.apply(vec![edit]).ok()
         })
     }
 

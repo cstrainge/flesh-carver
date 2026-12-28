@@ -12,7 +12,7 @@ use crate::{
     colors::{
         ALARM, ALONG, AROUND, BONE, Color, DIM, NOD, OUT, OXBLOOD, PANEL, STUCK, SWAY, TWIST, WHITE,
     },
-    desk::{Desk, Dot, Handles, Heart, Limits, Line, Look, Ring, Spindle},
+    desk::{Desk, Dot, Handles, Heart, Limits, Line, Look, Ring, Spindle, Sun},
 };
 
 /// How wide a line is, and its color.
@@ -112,6 +112,9 @@ pub fn marks(desk: &Desk<'_>, scale: f32, is_on_creature: bool) -> Vec<Mark> {
     sheet.sketch(&desk.sketch);
     if let Some(spindle) = &desk.spindle {
         sheet.spindle(spindle);
+    }
+    if let Some(sun) = &desk.sun {
+        sheet.sun(sun);
     }
     if is_on_creature {
         for doomed in &desk.doomed {
@@ -492,6 +495,35 @@ impl Sheet {
             }
         }
         self.disc(self.place(spindle.around), 5.0, WHITE, Some((1.5, PANEL)));
+    }
+
+    /// The way that the light shines, on a globe around the creature. The sun is hollow while
+    /// it is behind it.
+    fn sun(&mut self, sun: &Sun) {
+        let (middle, at) = (self.place(sun.middle), self.place(sun.at));
+        self.circle(middle, sun.radius / self.scale, (3.5, PANEL.faded(0.5)));
+        self.circle(middle, sun.radius / self.scale, (1.5, OUT.faded(0.6)));
+        let way = (middle - at).normalize_or_zero();
+        let side = vec2(-way.y, way.x);
+        for (width, color) in [(6.0, PANEL), (2.5, OUT)] {
+            self.marks.push(Mark::Dashes {
+                ends: [at, middle],
+                stroke: (width, color),
+                dash: 9.0,
+                gap: if sun.is_behind { 7.0 } else { 0.01 },
+            });
+            let barbs = [1.0, -1.0].map(|to| middle - 13.0 * way + to * 7.0 * side);
+            self.line(vec![barbs[0], middle, barbs[1]], width, color);
+        }
+        for (width, color) in [(6.0, PANEL), (2.5, OUT)] {
+            for i in 0..8 {
+                let ray = Vec2::from_angle(PI * i as f32 / 4.0);
+                self.line(vec![at + 13.0 * ray, at + 18.0 * ray], width, color);
+            }
+        }
+        let fill = if sun.is_behind { PANEL } else { OUT };
+        self.disc(at, 10.0, PANEL, None);
+        self.disc(at, 7.0, fill, Some((2.5, OUT)));
     }
 
     fn cross(&mut self, at: [f32; 2]) {

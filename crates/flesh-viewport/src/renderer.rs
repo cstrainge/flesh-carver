@@ -8,7 +8,7 @@ use flesh_kernel::{
 use wgpu::util::DeviceExt;
 
 use crate::{
-    Change, ClayBuffer, Ground, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
+    Change, ClayBuffer, Ground, Light, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
     change::Shape,
     hair::{self, HairLayer},
     strips::Strips,
@@ -656,6 +656,10 @@ struct View {
     pixel: f32,
     forward: [f32; 3],
     samples: u32,
+    lamp: [f32; 3],
+    lamp_pad: u32,
+    sky: [f32; 3],
+    sky_pad: u32,
     bounds_center: [f32; 3],
     show_bones: u32,
     size: [f32; 2],
@@ -707,6 +711,7 @@ pub struct Frame {
     pub tool: Tool,
     /// The grid under the creature, if it shows.
     pub ground: Option<Ground>,
+    pub light: Light,
 }
 
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
@@ -925,6 +930,10 @@ impl Renderer {
             pixel: 2.0 * half_height / height,
             forward: forward.into(),
             samples: frame.samples.max(1),
+            lamp: frame.light.lamp.into(),
+            lamp_pad: 0,
+            sky: frame.light.sky.into(),
+            sky_pad: 0,
             bounds_center: center.into(),
             show_bones: frame.show_bones.into(),
             size: [width, height],
