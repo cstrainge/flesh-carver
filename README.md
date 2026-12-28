@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="160" alt="A ball of red clay with a cleaver sunk in the top">
+
 # FleshCarver
 
 An expressive creature design suite, for a deer as much as a demon. It is parametric
@@ -11,6 +13,8 @@ vertices exist until export.
 ```sh
 cargo run --release -p flesh-viewport
 ```
+
+On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
 
 Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
@@ -125,17 +129,20 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
   teeth hang over the lip, the tongue, and all the teeth at once. Pose moves the jaw and the eyelids
   too, and clay on the jaw comes along.
-- **Muscle** strings a muscle between any two places. Drag from a joint to anywhere on
-  the body. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
+- **Muscle** strings a muscle between any two places. With *Single*, drag from one to the
+  other. Then drag its flesh out to beef it up, or along to move the bulk, and grab it
   somewhere else for another bulge or a pinch. A bulge dragged into the next one melts
-  into it. The dots at the ends move the ends. Dragging a bare limb swells all of it
-  instead.
+  into it. *Swell* makes the whole flesh of a limb thicker or thinner instead, and strings
+  a muscle if you drag from a joint.
   *Fan*, *Sheet* and *Row* lay several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
   the end, into how many blocks they are cut, and which layer they are on. New ones lie on
   top of what they cross. *Soft* goes from cords with grooves around them to mere form
-  under the skin. The arrows, ring and square slide, turn and size them all, here
+  under the skin. *Tendon* makes one a cord that stands out when its joints bend toward it,
+  such as those on the back of a hand, and fades when they bend away. If one came out wrong, drag the dots to move where it holds on, or
+  press *Quarter turn* or *Swap ends* to make it run another way. The *Muscles* slider turns
+  one into several, or several into one. The arrows, ring and square slide, turn and size them all, here
   and with Select. Click one again to have it alone, Shift-click to add more, or drag a box
   with Ctrl or Cmd held.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
@@ -296,9 +303,24 @@ back to how the creature was when you opened it. To get rid of an older scar, us
 The demo arm is hardcoded in `crates/flesh-viewport/src/demo.rs`. Nothing you do to it
 is saved.
 
-A creature's file can define sliders. They show up on the right, under *Try it out*. Moving them changes
-what you see and not the file. To try the example, take a copy, so that saving
-does not change the original:
+### Sliders of its own
+
+Every creature can have its own panel of sliders on the right, such as *Bulky* or *Long
+claws*, that reshape it in ways that make sense for that creature.
+
+To make one, press *+ New slider*, reshape the creature with any tool, type a name and press
+*Done*. The way it looks then is the slider all the way up. Its other end does the opposite.
+*Cancel* puts everything back. A title groups several sliders together. The *...* next to a
+slider gives it another shape or name, or deletes it. *Reset* puts them all to 0, and *Surprise me*
+puts them somewhere at random.
+
+Sliders can be mixed, and you can go on reshaping the creature wherever they stand. They are saved in its
+file, and moving one changes a single line there. With Mirror on, a slider works on both
+sides. A slider cannot add or remove parts or joints. What you sculpt, scar or paint while
+you make one stays on the creature, wherever the slider is.
+
+Numbers that a file defines for its formulas show up in the same place. To try the example,
+take a copy, so that saving does not change the original:
 
 ```sh
 cp crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh stalker.flesh
@@ -323,6 +345,9 @@ for the demo arm:
 ```sh
 cargo run --release -p flesh-viewport -- creature.flesh --bench
 ```
+
+Two of its rows hang hair on the creature, to see what that costs. There is no tool for hair
+yet. `--trial-hair 100000` shows the same hair in an image.
 
 If a creature is too much for the graphics card to draw 60 times a second, the window shows
 it a little softer while something moves, and sharp again as soon as it stops.

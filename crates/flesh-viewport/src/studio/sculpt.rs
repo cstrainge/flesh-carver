@@ -9,7 +9,7 @@ use std::{
 
 use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Vec3};
 
-use super::Studio;
+use super::{Studio, surveys::fill_in};
 use crate::{OrbitCamera, larder::Shelf};
 
 /// The puckered skin around a scar reaches this much further than the scar.
@@ -252,13 +252,7 @@ impl Studio {
                 }
             }
         } else {
-            let rest = self.armature.compile().expect("the armature is valid");
-            let is_new = self.clay.is_bare() && self.remake.is_none();
-            if is_new || !self.clay.fits(&rest) && !self.in_background {
-                self.shape_clay(None, &None, &None, |clay, strokes| {
-                    clay.follow(&rest, strokes)
-                });
-            }
+            self.ready_clay();
         }
         let mut place = self.on_mold(mask.as_ref(), plate.as_deref(), hit);
         if place.is_none() && self.in_background && mask.is_none() {
@@ -365,6 +359,7 @@ impl Studio {
         // Along the middle only one of the two counts.
         let twins = if sculpting.is_mirrored { count } else { 0 };
         let is_as_shown = stroke.len() == count + twins;
+        let in_background = self.in_background;
         self.shape_clay(mask, &sculpting.plate, &sculpting.twin, |clay, _| {
             // It may not have come out on the other side.
             if !clay.is_under(&stroke) {
@@ -375,6 +370,9 @@ impl Studio {
                 clay.redo(&stroke);
             }
             clay.finish(&stroke);
+            if !in_background {
+                fill_in(clay);
+            }
         });
         self.strokes.push(stroke);
         self.undone.clear();
@@ -529,12 +527,12 @@ impl Studio {
 
     /// Changes the clay on a plate and on the one on the other side, or that on the skin.
     /// With a mask it is the paint there.
-    fn shape_clay(
+    pub(super) fn shape_clay(
         &mut self,
         mask: Option<&Arc<str>>,
         plate: &Option<Arc<str>>,
         twin: &Option<Arc<str>>,
-        work: impl Fn(&mut Clay, &[Vec<Scar>]),
+        mut work: impl FnMut(&mut Clay, &[Vec<Scar>]),
     ) {
         if mask.is_some() {
             if let Some(mask) = &mut self.masks.shown {
@@ -567,6 +565,7 @@ impl Studio {
     /// Puts the clay on flesh that has just been made, after bringing it up to date with
     /// the strokes.
     pub(super) fn wear_clay(&mut self) {
+        self.surveys.is_clay_ready = false;
         if self.sculpting.is_none() {
             let is_creased = self.clay.is_creased_like(&self.flesh);
             if !self.clay.holds(&self.strokes) || !is_creased {
@@ -722,6 +721,10 @@ impl Studio {
             is_off: is_off.clone(),
         });
         thread::spawn(move || {
+            let mut clay = clay;
+            if !clay.is_filled_in() {
+                fill_in(Arc::make_mut(&mut clay));
+            }
             // Bones can change a little under the same clay. When the creature is opened, it
             // is made on them as they are now.
             let is_same = clay.is_behind(&rest, &strokes) == Some(0) && clay.is_on(&rest);

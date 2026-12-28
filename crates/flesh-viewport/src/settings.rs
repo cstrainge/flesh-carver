@@ -10,7 +10,7 @@ use flesh_viewport::{Brushes, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio
 
 use crate::{
     app::Tunes,
-    limits, masks,
+    limits, masks, sliders,
     ui::{Action, Desk, command},
 };
 
@@ -55,6 +55,8 @@ pub struct Slide {
     /// What its two ends mean.
     pub ends: Option<[&'static str; 2]>,
     pub act: Box<dyn Fn(f32) -> Action>,
+    /// What else can be done with it.
+    pub menu: Vec<Press>,
 }
 
 /// Something to click.
@@ -69,7 +71,7 @@ pub struct Press {
 }
 
 impl Press {
-    fn new(label: impl Into<String>, more: impl Into<String>, act: Action) -> Self {
+    pub fn new(label: impl Into<String>, more: impl Into<String>, act: Action) -> Self {
         Self {
             label: label.into(),
             more: more.into(),
@@ -83,7 +85,7 @@ impl Press {
         Self { is_on, ..self }
     }
 
-    fn unless(self, is_blocked: bool, why: &'static str) -> Self {
+    pub fn unless(self, is_blocked: bool, why: &'static str) -> Self {
         Self {
             why_not: is_blocked.then_some(why),
             ..self
@@ -92,7 +94,7 @@ impl Press {
 }
 
 impl Slide {
-    fn new(
+    pub fn new(
         label: impl Into<String>,
         value: f32,
         range: [f32; 2],
@@ -107,10 +109,11 @@ impl Slide {
             counts: false,
             ends: None,
             act: Box::new(act),
+            menu: Vec::new(),
         }
     }
 
-    fn more(self, more: impl Into<String>) -> Self {
+    pub fn more(self, more: impl Into<String>) -> Self {
         let more = more.into();
         Self { more, ..self }
     }
@@ -155,33 +158,32 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     let dials = desk.dials.iter().enumerate();
     let dials = dials
         .map(|(i, dial)| Setting::Slide(Slide::dial(dial, move |value| Action::Dial(i, value))));
-    // After the first one, which says how big or how firm it is.
-    let after = selected
-        .iter()
-        .take_while(|setting| matches!(setting, Setting::Slide(_)))
-        .count();
+    // After the first one, which says how big or how firm it is. What puts a muscle right
+    // comes before them too, because there are many.
+    let is_first = |setting: &&Setting| match setting {
+        Setting::Slide(_) => true,
+        Setting::Buttons(_) => desk.tunes == Tunes::Strap,
+        _ => false,
+    };
+    let after = selected.iter().take_while(is_first).count();
     selected.splice(after..after, dials);
-    // What the file of the creature defines.
-    let sliders = desk.sliders.iter().map(|dial| {
-        let name = dial.label.clone();
-        let mut slide = Slide::dial(dial, move |value| Action::Slider(name.clone(), value));
-        slide.label = slide.label.replace('_', " ");
-        slide.more = "It goes back to where it was when you close the creature".to_owned();
-        Setting::Slide(slide)
-    });
-    [
+    let of_tools = [
         (desk.tool.card().label, tool(desk)),
         (selected_title(desk), selected),
-        ("Try it out", sliders.collect()),
-        ("Bones", bones(desk)),
-    ]
-    .into_iter()
-    .filter(|(_, settings)| !settings.is_empty())
-    .map(|(title, settings)| Group {
+    ];
+    let bones = [("Bones", bones(desk))];
+    let titled = |(title, settings): (&str, _)| Group {
         title: title.to_owned(),
         settings,
-    })
-    .collect()
+    };
+    // A slider that is being made comes first, because everything else goes into it.
+    let shaping = sliders::shaping(desk).into_iter();
+    shaping
+        .chain(of_tools.into_iter().map(titled))
+        .chain(sliders::groups(desk))
+        .chain(bones.into_iter().map(titled))
+        .filter(|group| !group.settings.is_empty())
+        .collect()
 }
 
 /// Only while they show.
@@ -526,6 +528,22 @@ fn fan(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     }
 }
 
+/// For muscles that run the wrong way.
+fn rerun() -> Setting {
+    Setting::Buttons(vec![
+        Press::new(
+            "Quarter turn",
+            "They run across the way they do now",
+            Action::TurnMuscles,
+        ),
+        Press::new(
+            "Swap ends",
+            "What holds on at one end goes to the other, such as the wide side of a fan",
+            Action::FlipMuscles,
+        ),
+    ])
+}
+
 /// What belongs to the part that is selected, besides its dials.
 fn selected(desk: &Desk<'_>) -> Vec<Setting> {
     let mut list = Vec::new();
@@ -540,8 +558,11 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
             list.push(hint(format!("{count} in a row. Drag one and they all go.")));
         }
         (Tool::Select, Tunes::Strap) if !desk.dials.is_empty() => {
-            let text = "The ring turns them. Click one again to have it alone.";
-            list.push(hint(text));
+            list.push(rerun());
+            list.push(hint(
+                "Drag a dot to move where they hold on. The ring turns them. Click one again to \
+                 have it alone.",
+            ));
         }
         (Tool::Select | Tool::Fan, Tunes::Eye) => eye(desk, &mut list),
         (Tool::Select | Tool::Fan, Tunes::Mouth) if !desk.dials.is_empty() => {
@@ -621,8 +642,11 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
             if desk.dials.is_empty() {
                 list.extend(tone(desk));
             } else {
-                let text = "Grab it anywhere between the dots for another bulge or a pinch.";
-                list.push(hint(text));
+                list.push(rerun());
+                list.push(hint(
+                    "Drag a dot to move where it holds on, or anywhere between them for another \
+                     bulge or a pinch.",
+                ));
             }
         }
         _ => {}
