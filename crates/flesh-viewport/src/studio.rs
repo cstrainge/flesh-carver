@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -234,6 +234,9 @@ pub struct Studio {
     sculpting: Option<Sculpting>,
     /// The stroke that was picked to be changed.
     picked_stroke: Option<PickedStroke>,
+    /// The same as `strands` for scars that are sculpted into the clay. They are only to find
+    /// those by, so they wait until somebody looks.
+    wounds: OnceCell<Vec<Vec<Strand>>>,
     /// Where all strokes run, until something moves.
     courses: RefCell<Option<Vec<Course>>>,
     /// Whether the clay was made once more to know what each stroke did.
@@ -369,6 +372,7 @@ impl Studio {
             masks: Masks::default(),
             sculpting: None,
             picked_stroke: None,
+            wounds: OnceCell::default(),
             courses: RefCell::default(),
             has_recalled: false,
             size: flesh.bounding_sphere().1,
@@ -1202,6 +1206,27 @@ impl Studio {
         true
     }
 
+    /// Where a scar runs, whether it is in the clay or not.
+    fn run_of(&self, stroke: usize, scar: usize) -> &Strand {
+        let Some((Brush::Scar, _)) = self.strokes[stroke][scar].brush() else {
+            return &self.strands[stroke][scar];
+        };
+        let wound = |scar: &Scar| match scar.brush() {
+            Some((Brush::Scar, _)) => {
+                let points = scar.points().to_vec();
+                Scar::from_points(scar.width() / sculpt::WOUND, points).strand(&self.flesh)
+            }
+            _ => Strand::default(),
+        };
+        let wounds = self.wounds.get_or_init(|| {
+            let strokes = self.strokes.iter();
+            strokes
+                .map(|stroke| stroke.iter().map(wound).collect())
+                .collect()
+        });
+        &wounds[stroke][scar]
+    }
+
     /// The stroke under a ray, and which of its scars.
     fn scar_under(&self, origin: Vec3, ray: Vec3) -> Option<(usize, usize)> {
         let hit = self.flesh.raycast(origin, ray)?;
@@ -1213,8 +1238,8 @@ impl Studio {
         };
         let strokes = self.strands.iter().enumerate();
         let scars = strokes.flat_map(|(stroke, strands)| {
-            let scars = strands.iter().enumerate();
-            scars.map(move |(scar, strand)| ((stroke, scar), away(strand)))
+            let scars = 0..strands.len();
+            scars.map(move |scar| ((stroke, scar), away(self.run_of(stroke, scar))))
         });
         let (nearest, _) = scars
             .filter(|(_, away)| *away < 2.0)
@@ -1227,8 +1252,8 @@ impl Studio {
         let Some((stroke, scar)) = self.scar_under(origin, ray) else {
             return Vec::new();
         };
-        let wiped = &self.strands[stroke][self.wiped(stroke, scar)];
-        let points = wiped.iter().flat_map(Strand::points);
+        let wiped = self.wiped(stroke, scar);
+        let points = wiped.flat_map(|scar| self.run_of(stroke, scar).points());
         points.map(|point| point.position).collect()
     }
 
@@ -1802,11 +1827,7 @@ impl Studio {
 
     fn trace(&self, stroke: &[Scar]) -> Vec<Strand> {
         let strand = |scar: &Scar| match scar.brush() {
-            // It is in the clay, and this is only to find it by.
-            Some((Brush::Scar, _)) => {
-                let points = scar.points().to_vec();
-                Scar::from_points(scar.width() / sculpt::WOUND, points).strand(&self.flesh)
-            }
+            // It is in the clay.
             Some(_) => Strand::default(),
             None => scar.strand(&self.flesh),
         };
@@ -1830,6 +1851,7 @@ impl Studio {
 
     fn settle(&mut self) {
         self.courses.take();
+        self.wounds.take();
         let strokes = self.strokes.iter().zip(&self.strands);
         let scars = strokes.flat_map(|(stroke, strands)| stroke.iter().zip(strands));
         let scars = scars.filter(|(scar, _)| scar.brush().is_none());

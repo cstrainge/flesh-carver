@@ -1,8 +1,16 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use glam::{Quat, Vec2, Vec3};
 
-use crate::{Bow, CrossSection, Field, TaperedCapsule, capsule::square_front, plate::Seat};
+use crate::{
+    Bow, CrossSection, Field, TaperedCapsule,
+    capsule::square_front,
+    memo::{Digest, Key, Memo},
+    plate::Seat,
+};
+
+/// See [`Strap::shapes`].
+static SHAPES: Memo<Vec<[TaperedCapsule; 2]>, 2048> = Memo::new();
 
 /// How far a strap lifts off the bone inside a bend, relative to how thick it is.
 /// Further and there would be a gap.
@@ -155,6 +163,57 @@ pub(crate) struct StrapBed<'a> {
 }
 
 impl<'a> StrapBed<'a> {
+    /// Stands for all of it.
+    fn digest(&self, digest: &mut Digest) {
+        // The same bones come up again and again.
+        let mut known: HashMap<*const TaperedCapsule, Key> = HashMap::new();
+        let mut put = |digest: &mut Digest, flesh: &[&TaperedCapsule]| {
+            digest.put(flesh.len());
+            for capsule in flesh {
+                let key = known.entry(std::ptr::from_ref(*capsule));
+                digest.put(key.or_insert_with(|| {
+                    let mut own = Digest::new();
+                    capsule.digest(&mut own);
+                    own.key()
+                }));
+            }
+        };
+        let Self {
+            ends,
+            flesh,
+            under,
+            bends,
+            is_off_body,
+        } = self;
+        for RootSeat { seat, flesh } in ends.iter().flatten() {
+            digest.point(seat.at).turn(seat.turn);
+            put(digest, flesh);
+        }
+        for flesh in flesh.iter().chain(under) {
+            put(digest, flesh);
+        }
+        digest.put(bends.len()).put(is_off_body);
+        for bend in *bends {
+            let Bend {
+                joint,
+                radius,
+                ways,
+                turns,
+                flesh,
+            } = bend;
+            for p in joint.iter().chain(ways) {
+                digest.point(*p);
+            }
+            digest.number(*radius);
+            for turn in turns {
+                digest.turn(*turn);
+            }
+            for flesh in flesh.iter().flatten() {
+                put(digest, flesh);
+            }
+        }
+    }
+
     fn all(&self, pose: usize) -> Vec<&'a TaperedCapsule> {
         let flesh = self.flesh[pose].iter().chain(self.under[pose]);
         flesh.copied().collect()
@@ -621,6 +680,12 @@ impl Strap {
 
     /// Its pieces at rest and in the pose.
     pub(crate) fn shapes(&self, bed: &StrapBed<'_>) -> Vec<[TaperedCapsule; 2]> {
+        let mut digest = Digest::new();
+        bed.digest(digest.printed(self));
+        SHAPES.get(digest.key(), || self.shaped(bed))
+    }
+
+    fn shaped(&self, bed: &StrapBed<'_>) -> Vec<[TaperedCapsule; 2]> {
         let stations = self.stations(bed);
         let rest = self.laid(&stations, bed);
         let (posed, long) = match bed.is_off_body {
