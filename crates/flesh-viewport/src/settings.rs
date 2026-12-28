@@ -443,7 +443,13 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
             list.push(hint(text));
         }
         (Tool::Select | Tool::Fan, Tunes::Eye) => eye(desk, &mut list),
-        (Tool::Select, Tunes::Mouth) => {
+        (Tool::Select | Tool::Fan, Tunes::Mouth) if !desk.dials.is_empty() => {
+            if let Some(color) = desk.mouth_color {
+                list.push(Setting::Colors {
+                    colors: vec![("Inside", color)],
+                    act: |colors| Action::MouthColor(colors[0]),
+                });
+            }
             list.push(hint("Click a joint of the head to move that instead."));
         }
         (Tool::Select, Tunes::Fan) => {

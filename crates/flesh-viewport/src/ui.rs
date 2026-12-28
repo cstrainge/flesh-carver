@@ -165,6 +165,8 @@ pub struct Desk<'a> {
     pub feature: Option<Feature>,
     /// The pupil of the eye that was in hand last.
     pub pupil: Option<Pupil>,
+    /// The color inside of the mouth that was in hand last.
+    pub mouth_color: Option<[f32; 3]>,
     /// Whether that eye has a ball, and the colors of its iris and the rest.
     pub ball: Option<(bool, [[f32; 3]; 2])>,
     pub brushes: Brushes,
@@ -319,6 +321,7 @@ pub enum Action {
     Feature(Feature),
     Pupil(Pupil),
     Ball(bool),
+    MouthColor([f32; 3]),
     EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),
     /// What a solid limb is colored with.

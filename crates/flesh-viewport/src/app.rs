@@ -534,7 +534,7 @@ impl App {
             },
             ground: self.ground.filter(|_| self.shows_ground),
         };
-        let again = match screen.draw(frame, output) {
+        let again = match screen.draw(frame, output, is_still) {
             Ok(again) => again,
             Err(error) => return self.fail(events, error),
         };
@@ -829,6 +829,7 @@ impl App {
             muscles: self.studio.muscle_kind(),
             feature: self.studio.feature(),
             pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
+            mouth_color: self.studio.mouth_color().map(|color| color.to_array()),
             ball: self.studio.tuned_eye().map(|eye| {
                 (
                     eye.has_ball,
@@ -1028,6 +1029,10 @@ impl App {
             Action::Feature(feature) => self.studio.set_feature(Some(feature)),
             Action::Pupil(pupil) => self.studio.set_pupil(pupil),
             Action::Ball(has_ball) => self.studio.set_ball(has_ball),
+            Action::MouthColor(color) => {
+                self.tuning = Some(Tuning::Dial);
+                self.studio.set_mouth_color(color.into());
+            }
             Action::EyeColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
                 self.studio.set_eye_colors(colors);
