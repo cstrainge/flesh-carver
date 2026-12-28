@@ -704,6 +704,7 @@ dependencies = [
  "flesh-creature",
  "flesh-kernel",
  "flesh-viewport",
+ "serde",
  "serde_json",
 ]
 
@@ -753,6 +754,7 @@ dependencies = [
  "pollster",
  "rayon",
  "rfd",
+ "serde",
  "wgpu",
 ]
 

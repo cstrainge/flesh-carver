@@ -419,11 +419,34 @@ flesh-carver check creatures                                 # can all of it be 
   `--layers` splits bones and flesh, and `--format obj --lod 2` gives the lightest quads.
 - `set` saves the result as another creature. It only replaces a file with `--force`, and only
   changes the creature itself with `--in-place`. An export is always at rest, whatever the pose.
+- What `export` already put in an `--out-dir` is skipped as long as nothing about it has
+  changed: the creature, what it inherits, the options and FleshCarver itself. A hidden file
+  there, `.flesh-carver.json`, keeps track. `--rebuild` makes everything again.
 - They end with 0 if all went well, 1 if a creature failed and 2 if the command makes no sense.
   A bad creature does not stop the others. With `--strict`, `export` and `set` also fail when
   something in the file would be left out.
 - On the same computer, the same creature and options give the same files, byte for byte.
 - `info --json` is for other programs. `flesh-carver export --help` lists every option.
+
+A crowd comes from one creature with sliders and a table, with a row for each variant and a
+column for each slider. A cell that is empty leaves the slider where the creature has it:
+
+```csv
+name,bulky,hunch
+grunt_01,0.3,-0.2
+grunt_02,-0.6,0.8
+```
+
+```sh
+flesh-carver export imp.flesh --variants crowd.csv --out-dir build
+my_script | flesh-carver export imp.flesh --variants - --out-dir build
+```
+
+A script can write JSON instead: `[{"name": "grunt_01", "bulky": 0.3}, ...]`. Several are made
+at once, and `--jobs` sets how many. At the end it compares the skeletons and says so if the
+variants cannot share animations. A slider with `turn` in it turns bones at rest, and an
+animation made for another variant turns those back, unless the engine adds it to the rest
+pose.
 
 ### Bones and flesh apart
 

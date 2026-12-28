@@ -340,6 +340,11 @@ impl Document {
         [self.text(), self.carve.text(carving, &body)]
     }
 
+    /// The texts of the other files that it is made of, which are those that it inherits.
+    pub fn inherited(&self) -> impl Iterator<Item = String> {
+        self.library.files[1..].iter().map(|(_, tree)| tree.text())
+    }
+
     /// What the two files held when they were last read or written.
     pub fn saved(&self) -> [String; 2] {
         [self.saved.clone(), self.carve.saved().to_owned()]

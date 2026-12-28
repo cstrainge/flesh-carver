@@ -108,7 +108,7 @@ fn the_same_creature_gives_the_same_files() {
         files
     };
     let [a, b] = ["a", "b"].map(|name| folder.0.join(name));
-    assert_eq!(files(&a), ["imp.fbx", "imp_textures"]);
+    assert_eq!(files(&a), [".flesh-carver.json", "imp.fbx", "imp_textures"]);
     assert!(fs::read(a.join("imp.fbx")).unwrap() == fs::read(b.join("imp.fbx")).unwrap());
     let [a, b] = [a, b].map(|folder| folder.join("imp_textures"));
     assert!(files(&a).len() > 5);
@@ -243,6 +243,129 @@ fn a_command_that_makes_no_sense_says_so_before_any_work() {
         &["check", "--all"],
     ] {
         ends_with(2, args);
+    }
+    assert!(!Path::new(&out).exists());
+}
+
+const TABLE: &str = "name,size,bulky\nshort,0.5,\ntall,2,1\nplain,,\n";
+
+#[test]
+fn a_table_makes_a_file_for_each_row() {
+    let folder = Folder::new("table");
+    let imp = folder.write("imp.flesh", IMP);
+    let table = folder.write("crowd.csv", TABLE);
+    let out = folder.at("out");
+    let args = ["export", &imp, "--variants", &table, "--out-dir", &out];
+    ends_with(0, &[&args[..], &["--format", "obj", "--lod", "2"]].concat());
+    let [short, tall, plain] =
+        ["short", "tall", "plain"].map(|name| height(&folder.read(&format!("out/{name}.obj"))));
+    assert!(
+        short + 0.4 < plain && plain + 0.9 < tall,
+        "{short} {plain} {tall}"
+    );
+
+    // One at a time or many at once, they are the same.
+    let again = folder.at("again");
+    let args = ["export", &imp, "--variants", &table, "--out-dir", &again];
+    let rest = ["--format", "obj", "--lod", "2", "--jobs", "1"];
+    ends_with(0, &[&args[..], &rest].concat());
+    for name in ["short", "tall", "plain"] {
+        let [a, b] = ["out", "again"].map(|out| folder.read(&format!("{out}/{name}.obj")));
+        assert!(a == b, "{name}");
+    }
+}
+
+#[test]
+fn only_what_changed_is_made_again() {
+    let folder = Folder::new("changed");
+    let imp = folder.write("imp.flesh", IMP);
+    let table = folder.write("crowd.csv", "name,size\nshort,0.5\ntall,2\n");
+    let out = folder.at("out");
+    let export = |more: &[&str]| {
+        let args = ["export", &imp, "--variants", &table, "--out-dir", &out];
+        let rest = ["--format", "obj", "--lod", "2"];
+        ends_with(0, &[&args[..], &rest, more].concat());
+    };
+    let names = ["short", "tall"];
+    // A mark of the same length shows whether a file was written again.
+    let mark = || {
+        for name in names {
+            let file = format!("out/{name}.obj");
+            let text = folder.read(&file).replacen('#', "!", 1);
+            folder.write(&file, &text);
+        }
+    };
+    let made = || names.map(|name| folder.read(&format!("out/{name}.obj")).starts_with('#'));
+
+    export(&[]);
+    mark();
+    export(&[]);
+    assert_eq!(made(), [false; 2]);
+
+    folder.write("crowd.csv", "name,size\nshort,0.6\ntall,2\n");
+    export(&[]);
+    assert_eq!(made(), [true, false]);
+
+    mark();
+    fs::remove_file(folder.0.join("out/tall.obj")).unwrap();
+    export(&[]);
+    assert_eq!(made(), [false, true]);
+
+    mark();
+    folder.write("imp.flesh", &IMP.replace("0.12", "0.13"));
+    export(&[]);
+    assert_eq!(made(), [true; 2]);
+
+    mark();
+    export(&["--rebuild"]);
+    assert_eq!(made(), [true; 2]);
+}
+
+#[test]
+fn a_change_in_what_it_inherits_counts() {
+    let folder = Folder::new("inherits");
+    folder.write(
+        "base_imp.flesh",
+        &IMP.replace("creature imp", "creature base_imp"),
+    );
+    let imp = folder.write("imp.flesh", "creature imp : base_imp {\n}\n");
+    let out = folder.at("out");
+    let args = [
+        "export",
+        &imp,
+        "--out-dir",
+        &out,
+        "--format",
+        "obj",
+        "--lod",
+        "2",
+    ];
+    ends_with(0, &args);
+    let before = height(&folder.read("out/imp.obj"));
+    let base = folder
+        .read("base_imp.flesh")
+        .replace("size = 1 ", "size = 1.5 ");
+    folder.write("base_imp.flesh", &base);
+    ends_with(0, &args);
+    assert!(height(&folder.read("out/imp.obj")) > before + 0.4);
+}
+
+#[test]
+fn a_table_with_a_mistake_makes_nothing() {
+    let folder = Folder::new("mistake");
+    let imp = folder.write("imp.flesh", IMP);
+    let out = folder.at("out");
+    for (code, table) in [
+        (2, "name,size\na,1\nA,2\n"),
+        (2, "name,size\na,big\n"),
+        (2, "name\n../a\n"),
+        (1, "name,sise\na,1\n"),
+    ] {
+        let table = folder.write("crowd.csv", table);
+        ends_with(
+            code,
+            &["export", &imp, "--variants", &table, "--out-dir", &out],
+        );
     }
     assert!(!Path::new(&out).exists());
 }

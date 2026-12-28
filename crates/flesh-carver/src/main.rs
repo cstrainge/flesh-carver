@@ -219,6 +219,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
                     ..Default::default()
                 },
             )?
+            .told
         );
         return Ok(());
     }

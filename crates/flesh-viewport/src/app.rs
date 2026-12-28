@@ -1755,7 +1755,10 @@ impl App {
                 ..Settings::default()
             };
             let told = export(&name, &armature, &flesh, &scars, &masks, &path, &settings);
-            let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
+            let told = told.map_or_else(
+                |error| format!("Nothing was exported: {error}"),
+                |exported| exported.told,
+            );
             Picked::Exported(told)
         })));
     }

@@ -5,16 +5,17 @@ use std::{
     ffi::OsStr,
     fs::{self, File},
     io::{self, BufWriter},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use flesh_creature::MaskLabel;
 use flesh_kernel::{Armature, Field, Mask, Scar};
 use flesh_mesh::{Model, Texture, bake, write_fbx, write_obj};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 /// What to write, and how fine.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Hash)]
 pub struct Settings {
     /// A file for each layer, named after the one that was asked for.
     pub in_layers: bool,
@@ -34,9 +35,53 @@ impl Default for Settings {
     }
 }
 
+/// What came of an export.
+#[derive(Clone, Debug)]
+pub struct Exported {
+    /// What to tell the artist.
+    pub told: String,
+    pub files: Vec<PathBuf>,
+    pub skeleton: Skeleton,
+}
+
+/// What an animation has to fit. Creatures can share their animations if this is the same.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Skeleton {
+    /// Parents come before their children.
+    pub bones: Vec<Bone>,
+    /// The names of the shapes that go with bends.
+    pub shapes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bone {
+    pub name: String,
+    pub parent: Option<usize>,
+    /// How it is turned at rest, relative to its parent: a quaternion, w last.
+    pub turn: [f32; 4],
+}
+
+impl Skeleton {
+    fn of(model: &Model) -> Self {
+        let bones = model.joints.iter().map(|joint| {
+            let parent = joint.parent.map(|parent| model.joints[parent].turn);
+            let turn = parent.map_or(joint.turn, |parent| parent.inverse() * joint.turn);
+            Bone {
+                name: joint.name.clone(),
+                parent: joint.parent,
+                turn: turn.to_array(),
+            }
+        });
+        Self {
+            bones: bones.collect(),
+            shapes: model.bends.iter().map(|bend| bend.name.clone()).collect(),
+        }
+    }
+}
+
 /// Writes a creature for Blender, a game engine or a cloth tool. The ending of the file
-/// picks the format. An `.fbx` gets a folder with textures next to it. Returns what to tell
-/// the artist.
+/// picks the format. An `.fbx` gets a folder with textures next to it. A new one in the
+/// same place replaces it.
 pub fn export(
     name: &str,
     armature: &Armature,
@@ -45,7 +90,7 @@ pub fn export(
     masks: &[MaskLabel],
     path: &Path,
     settings: &Settings,
-) -> Result<String, Box<dyn Error>> {
+) -> Result<Exported, Box<dyn Error>> {
     let masks = masks.iter().filter(|mask| mask.exports);
     let masks: Vec<_> = masks
         .map(|label| {
@@ -75,7 +120,13 @@ pub fn export(
         let file = format!("{stem}_{layer}.{ending}");
         write(model, scars, &masks, &path.with_file_name(file), settings)
     });
-    Ok(told.collect::<Result<Vec<_>, _>>()?.join(" "))
+    let mut all = told.collect::<Result<Vec<_>, _>>()?.into_iter();
+    let mut first = all.next().expect("there are at least two");
+    for layer in all {
+        first.told += &format!(" {}", layer.told);
+        first.files.extend(layer.files);
+    }
+    Ok(first)
 }
 
 fn write(
@@ -84,7 +135,7 @@ fn write(
     masks: &[Mask],
     path: &Path,
     settings: &Settings,
-) -> Result<String, Box<dyn Error>> {
+) -> Result<Exported, Box<dyn Error>> {
     let ending = path
         .extension()
         .and_then(OsStr::to_str)
@@ -95,6 +146,7 @@ fn write(
     };
     let file = path.file_name().unwrap_or_default().to_string_lossy();
     let mut told = format!("Exported {file} with {} quads", model.sizes()[version]);
+    let mut files = vec![path.to_owned()];
     match ending.as_deref() {
         Some("obj") => {
             whole(path, |to| write_obj(model, version, to))?;
@@ -108,6 +160,7 @@ fn write(
             fs::create_dir_all(&there)?;
             let saved = textures.par_iter().map(|texture| save(texture, &there));
             saved.collect::<io::Result<()>>()?;
+            files.extend(textures.iter().map(|texture| there.join(texture.file())));
             whole(path, |to| write_fbx(model, Some(&folder), to))?;
             told += &format!(". Its textures are in {folder}.");
         }
@@ -116,7 +169,11 @@ fn write(
     for notice in &model.notices {
         told += &format!(" {notice}.");
     }
-    Ok(told)
+    Ok(Exported {
+        told,
+        files,
+        skeleton: Skeleton::of(model),
+    })
 }
 
 /// Writes a file in one step. A build that is stopped halfway must not take half a mesh for

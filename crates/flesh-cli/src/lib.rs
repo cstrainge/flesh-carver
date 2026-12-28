@@ -11,13 +11,16 @@
 //!   the file in front.
 //! - The same creature and options give the same files, byte for byte, on the same
 //!   computer.
+//! - What was exported to a folder is not made again as long as nothing about it changed.
 //! - A creature's file is only written by `set`, and replaced only if that was asked for.
 
 mod args;
 mod creature;
 mod export;
 mod info;
+mod ledger;
 mod set;
+mod variants;
 
 use std::{error::Error, path::Path, process::ExitCode};
 
@@ -87,17 +90,20 @@ fn each<T>(
     for item in items {
         if let Err(error) = work(&item) {
             failed = true;
-            let path = path(&item).display().to_string();
-            for line in error.to_string().lines() {
-                // Problems in the text of a file have its name and the line in front.
-                let told = if line.starts_with(&path) {
-                    line.to_owned()
-                } else {
-                    format!("{path}: {line}")
-                };
-                eprintln!("{told}");
-            }
+            complain(&path(&item).display().to_string(), &error.to_string());
         }
     }
     if failed { Err(Problem::Failed) } else { Ok(()) }
+}
+
+/// Tells what is wrong with something.
+fn complain(about: &str, problem: &str) {
+    for line in problem.lines() {
+        // Problems in the text of a file have its name and the line in front.
+        if line.starts_with(about) {
+            eprintln!("{line}");
+        } else {
+            eprintln!("{about}: {line}");
+        }
+    }
 }
