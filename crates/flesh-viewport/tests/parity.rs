@@ -838,8 +838,12 @@ fn shader_and_kernel_agree() {
             let is_carried = field.coat().is_some() && !field.heads().is_empty();
             let slack = if is_carried { 2e-4 } else { 1e-4 };
             // Off the skin, looking for the place under clay rounds a little differently too.
-            let has_coat = field.coat().is_some();
-            let slack = slack + if has_coat { 0.01 * kernel.abs() } else { 0.0 };
+            // Next to solid clay places go by faster there, and so does what is rounded.
+            let coat = field.coat().map_or(0.0, |coat| match coat.stiff() {
+                Some(_) => coat.stretch() / 1.3,
+                None => 1.0,
+            });
+            let slack = slack + 0.01 * coat * kernel.abs();
             // Far from a solid limb, rounding can pick another piece of it that is as close.
             let has_limbs = field.plates().iter().any(|plate| plate.is_limb);
             let slack = slack + if has_limbs { 0.012 * kernel.abs() } else { 0.0 };
