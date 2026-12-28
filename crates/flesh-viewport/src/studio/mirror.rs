@@ -377,7 +377,7 @@ mod tests {
     use super::*;
     use crate::studio::{FanKind, fan::Halves};
     use crate::{OrbitCamera, Tool};
-    use flesh_kernel::Follow;
+    use flesh_kernel::{Follow, HeadMap};
     use std::path::PathBuf;
 
     const REACH: f32 = 0.014;
@@ -1192,8 +1192,8 @@ mod tests {
         let ray = camera.ray(brow[0], brow[1] + 0.1);
         assert!(studio.pull_shape(camera.eye(), ray));
         studio.release_shape();
-        let shape = studio.armature.heads()[0].map.pulls().to_vec();
-        assert!(shape.iter().any(|pull| *pull > 0.1));
+        let shape = studio.armature.heads()[0].map.clone();
+        assert_ne!(shape, HeadMap::plain());
         // And its mouth.
         let lip = camera.locate(Vec3::new(0.0, -0.02, 0.33));
         assert!(studio.jaw_press(&camera, camera.ray(lip[0], lip[1])));
@@ -1202,7 +1202,7 @@ mod tests {
         assert!(mouth.is_some());
         pull_fan(&mut studio, &camera, camera.locate(there), [0.0, 0.1]);
         assert_eq!(studio.armature.heads().len(), 1);
-        assert_eq!(studio.armature.heads()[0].map.pulls(), shape);
+        assert_eq!(studio.armature.heads()[0].map, shape);
         assert_eq!(studio.armature.heads()[0].mouth, mouth);
         studio.undo();
         studio.undo();

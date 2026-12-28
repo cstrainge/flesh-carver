@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use flesh_creature::{Document, Fan, FanNames, FanSide, FanSkin, Ray};
 use flesh_kernel::{
-    Armature, Bone, Field, Head, HeadMap, Hook, Joint, Pose, Quat, Side, Vec3, Web, WebPanel,
-    mirrored, mirrored_turn, twin_name,
+    Armature, Bone, Field, Head, Hook, Joint, Pose, Quat, Side, Vec3, Web, WebPanel, mirrored,
+    mirrored_turn, twin_name,
 };
 
 use super::{Body, Change, Studio, own_points};
@@ -1279,13 +1279,11 @@ fn add(body: &mut Body, fan: &Fan, names: &FanNames) -> Option<()> {
         }
     }
     for ((name, ray), limb) in names.heads.iter().zip(&fan.rays).zip(&names.rays) {
+        let home = format!("{limb}.{}", ray.points.len() - 1);
+        let up = fan.heads?;
         armature.add_head(Head {
-            name: name.as_str().into(),
-            home: format!("{limb}.{}", ray.points.len() - 1).into(),
-            map: HeadMap::deer(),
-            up: fan.heads?,
-            softness: Head::SOFTNESS,
-            mouth: None,
+            up,
+            ..Head::plain(name.as_str(), home)
         });
     }
     let Some(skin) = fan.skin else {

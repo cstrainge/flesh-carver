@@ -258,8 +258,9 @@ A `tarp` without `from` cannot be drawn yet.
 
 ## Heads
 
-A `head` puts one smooth skin over a straight limb, such as a `bone` with two points. The
-nose is at the limb's end, and the neck melts into the back.
+A `head` puts one smooth skin over a straight limb, such as a `bone` with two points, or
+over the last bone of a longer one. It can have any shape, and it does not have to be a
+head. The nose is at the limb's end, and the neck melts into the back.
 
 ```
 bone snout {
@@ -267,25 +268,41 @@ bone snout {
   points = [(0, 0, 0), (0, -0.02, 0.25)]
   radius = 0.02
 }
-head face { parent = snout.points[1] }
+head face {
+  parent = snout.points[1]
+  skin = [
+    [0.21, 0.22, 0.24, 0.22, 0.2],
+    [0.22, 0.24, 0.27, 0.24, 0.21],
+    [0.12, 0.13, 0.14, 0.13, 0.12],
+    [0.1, 0.1, 0.11, 0.1, 0.1],
+  ]
+  ends = [0.2, 0.12]
+}
 ```
 
-1. `parent` is the end of the limb that it covers. Its length sets the size of the head.
-2. `shape` is the animal that it starts from. So far there is only `deer`.
-3. `up` is which way the top of the head faces at rest, `(0, 1, 0)` unless it says so.
-4. `softness` is how broadly the neck melts into it, relative to the length of the head.
-   It is 0.12 unless it says so.
-5. `pulls` is what the Shape tool did to it: 60 numbers, 10 rows from the back of the head
-   to the nose with 6 each from the top to the bottom. 0 leaves the skin where it was, and
-   0.1 puts it about a tenth further out. They go from -0.9 to 0.9.
+1. `parent` is the end of the limb that it covers. Its length sets the size of the head,
+   and all the numbers below are relative to that.
+2. `skin` says how far the skin is from the line through the head. Each row goes from the
+   top around one side to the bottom, and the rows go from the back to the nose. All have
+   as many numbers, from 4 to 65, and there are 4 to 96 rows. The skin is smooth between
+   them, and the same on both sides.
+3. `ends` is how much of the length rounds off at the back and at the nose, `[0.15, 0.12]`
+   unless it says so.
+4. `overhang` is how far the skin sticks out behind the bone and past its end, `[0.16, 0]`
+   unless it says so.
+5. `up` is which way the top of the head faces at rest, `(0, 1, 0)` unless it says so.
+6. `softness` is how broadly the neck melts into it. It is 0.12 unless it says so.
 
-A head has a mouth as soon as one of these is there. Lengths are relative to the length of
-the head, and angles are in radians.
+Files from before heads had a `skin` name a piece instead, as `shape = deer`, or nothing,
+which means the same. The skin then comes from the first head in the file `deer.flesh` in
+the folder `pieces`. Their `pulls` are 60 numbers that change that skin.
+
+A head has a mouth as soon as one of these is there. Angles are in radians.
 
 1. `mouth_line` is how far the line of the mouth goes down from the hinge of the jaw to the
    nose. It is 0.03 unless it says so.
-2. `mouth_corner` is how far along the head its corners are, from 0.4 to 0.95, which leaves
-   no mouth. It is 0.58 unless it says so.
+2. `mouth_corner` is how far along the head its corners are, up to 0.95, which leaves no
+   mouth. It is 0.58 unless it says so.
 3. `mouth_open` is how far the jaw is open, from 0 to 1.1.
 4. `mouth_smile` bends the front of the lips down below the corners, from 0 for straight to
    1. Below 0 bends it up.
@@ -294,6 +311,14 @@ the head, and angles are in radians.
 6. `teeth_length` is how long they are, 0.035 unless it says so.
 7. `teeth_fangs` is how much longer the fangs are than the rest, from 0 to 1. It is 0.5
    unless it says so.
+8. `mouth_hinge` is where the jaw hangs, along from the back of the head and up from the
+   line through it. It is `[0.27, -0.05]` unless it says so.
+9. `mouth_lips` bends the line of the lips. The numbers are how far up it goes, evenly from
+   the corner to the front, on a smooth curve. There are up to 20, and at least 4.
+10. `mouth_overbite` is how far the upper teeth hang outside the lower lip, from 0 to 1.
+11. `teeth_thickness` is how thick the teeth are for their length. 1 is as usual.
+12. `teeth_upper` and `teeth_lower` are how much longer each tooth is than the rest says,
+    from the corner to the front. The last number goes for all that are left.
 
 ## Eyes
 

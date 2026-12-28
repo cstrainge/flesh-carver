@@ -61,10 +61,12 @@ pub struct TaperedCapsule {
 /// The part of `front` square to a bone, or an arbitrary side if it runs along
 /// the bone.
 pub(crate) fn square_front(front: Vec3, axis: Vec3) -> Vec3 {
-    front
-        .reject_from_normalized(axis)
-        .try_normalize()
-        .unwrap_or_else(|| axis.any_orthonormal_vector())
+    let square = front.reject_from_normalized(axis);
+    // Rounding leaves a little of a front that runs along the bone.
+    if square.length() <= 1e-5 * front.length() {
+        return axis.any_orthonormal_vector();
+    }
+    square.normalize()
 }
 
 impl TaperedCapsule {

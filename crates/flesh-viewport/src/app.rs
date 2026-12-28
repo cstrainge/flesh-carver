@@ -244,6 +244,8 @@ pub enum Tunes {
     Skin,
     /// The muscle that all of a bone wears.
     Limb,
+    /// How far a pull on the skin reaches.
+    Shape,
     Nothing,
 }
 
@@ -648,6 +650,7 @@ impl App {
                 .map(|h| self.studio.tone(h)),
             fat: self.studio.fat(),
             fattens_spot: self.studio.fattens_spot(),
+            shapes_spot: self.studio.shapes_spot(),
             can_copy: self
                 .to_copy()
                 .is_some_and(|name| self.studio.can_copy_across(&name)),
@@ -684,6 +687,7 @@ impl App {
                     .and_then(|joint| self.studio.limb_muscle_dial(joint))
                     .into_iter()
                     .collect(),
+                Tunes::Shape => self.studio.shape_dials(),
                 Tunes::Nothing => Vec::new(),
             },
             sliders: self.studio.sliders(),
@@ -789,6 +793,7 @@ impl App {
             Action::LimbFollows(follows) => self.limb_follows = follows,
             Action::Brush(width) => self.studio.set_brush(width),
             Action::Sculpt(brushes) => self.studio.set_brushes(brushes),
+            Action::ShapeSpot(only) => self.studio.shape_spot(only),
             Action::FattenSpot(only) => self.studio.fatten_spot(only),
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
             Action::StretchSkin(stretches) => {
@@ -829,6 +834,7 @@ impl App {
                             self.studio.set_limb_muscle(joint, value);
                         }
                     }
+                    Tunes::Shape => self.studio.set_shape_reach(value),
                     Tunes::Nothing => {}
                 }
             }
@@ -879,7 +885,7 @@ impl App {
                 Tunes::Skin => self.studio.hide_release(),
                 Tunes::Mouth => self.studio.jaw_release(),
                 Tunes::Limb => self.studio.release_muscle(),
-                Tunes::Loose | Tunes::Nothing => {}
+                Tunes::Loose | Tunes::Shape | Tunes::Nothing => {}
             },
             None => return,
         }
@@ -1176,6 +1182,7 @@ impl App {
             Tool::Plate => Tunes::Plate,
             Tool::String => Tunes::String,
             Tool::Pose => Tunes::Loose,
+            Tool::Shape => Tunes::Shape,
             Tool::Muscle => Tunes::Strap,
             Tool::Skin => Tunes::Skin,
             Tool::Fan => match self.studio.feature() {
@@ -1709,16 +1716,22 @@ impl App {
                 );
                 Some(Drag::Done)
             }
-            Tool::Shape => self
-                .studio
-                .press_shape(&self.camera, ray)
-                .then_some(Drag::Shape),
+            Tool::Shape => {
+                self.studio.flesh().raycast(eye, ray)?;
+                if self.studio.press_shape(&self.camera, ray) {
+                    return Some(Drag::Shape);
+                }
+                if self.studio.shapes_spot() {
+                    self.say("This only works at the end of a limb. Try All around, or Sculpt.");
+                }
+                Some(Drag::Done)
+            }
             Tool::Fan if self.studio.feature() == Some(Feature::Mouth) => {
                 // Beside the creature it turns the view.
                 self.studio.flesh().raycast(eye, ray)?;
                 self.grabbed_at = self.cursor;
                 if !self.studio.jaw_press(&self.camera, ray) {
-                    self.say("A mouth goes on a head. Pull one out with Head first.");
+                    self.say("A mouth goes on the end of a limb that is thick enough for one.");
                     return Some(Drag::Done);
                 }
                 Some(Drag::Jaw)

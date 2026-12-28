@@ -2,8 +2,25 @@ use std::sync::Arc;
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Eye, Field, Head, HeadMap, Joint, Mouth, Pose, PosedHead, Quat,
-    Scar, Vec3,
+    Scar, Vec2, Vec3,
 };
+
+/// The skin of the deer in `pieces`.
+fn deer_map() -> Arc<HeadMap> {
+    let file = include_str!("../../../pieces/deer.flesh");
+    let list = |name: &str| {
+        let from = file.find(&format!("{name} = [")).unwrap();
+        file[from..].split_once('[').unwrap().1
+    };
+    let numbers = |text: &str| -> Vec<f32> {
+        let numbers = text.split(|c: char| !(c.is_ascii_digit() || c == '.'));
+        numbers.filter_map(|number| number.parse().ok()).collect()
+    };
+    let rows = list("skin").split("ends").next().unwrap();
+    let spokes = numbers(rows.split(']').next().unwrap()).len();
+    let ends = numbers(list("ends").split(']').next().unwrap());
+    HeadMap::new(numbers(rows), spokes, [ends[0], ends[1]]).unwrap()
+}
 
 /// A neck with a deer's head on it.
 fn neck() -> Armature {
@@ -19,7 +36,8 @@ fn neck() -> Armature {
     armature.add_head(Head {
         name: "head".into(),
         home: "nose".into(),
-        map: HeadMap::deer(),
+        map: deer_map(),
+        overhang: Head::OVERHANG,
         up: Vec3::Y,
         softness: 0.12,
         mouth: None,
@@ -50,6 +68,18 @@ fn mouths() -> Vec<(Mouth, Field)> {
         teeth: Mouth::MOST_TEETH,
         long: 0.08,
         fangs: 1.0,
+        ..usual
+    };
+    // Like a crocodile's.
+    let wavy = [0.0, -0.03, 0.02, -0.01, 0.03, -0.03, 0.01, 0.0];
+    let snap = Mouth {
+        hinge: Vec2::new(0.02, 0.0),
+        corner: 0.3,
+        lips: std::array::from_fn(|i| wavy.get(i).copied().unwrap_or(0.0)),
+        bends: wavy.len(),
+        overbite: 1.0,
+        open: 0.3,
+        ..usual
     };
     let open = |open: f32| Mouth { open, ..usual };
     let mouths = [
@@ -58,6 +88,7 @@ fn mouths() -> Vec<(Mouth, Field)> {
         open(0.9),
         odd,
         Mouth { smile: -1.0, ..odd },
+        snap,
     ];
     let with = |mouth: Mouth| {
         let mut armature = neck();
@@ -122,7 +153,7 @@ fn stays_inside_its_sphere() {
 
 #[test]
 fn has_the_proportions_of_a_deer() {
-    let map = HeadMap::deer();
+    let map = deer_map();
     let wide = |along: f32| map.radius(along, 0.4);
     // The skull is widest around the eyes, and the muzzle is slim.
     assert!(wide(0.45) > 1.6 * wide(0.85));
@@ -166,31 +197,30 @@ fn melts_into_the_neck() {
 
 #[test]
 fn a_pull_takes_the_skin_along_and_leaves_the_rest() {
-    let deer = HeadMap::deer();
+    let deer = deer_map();
     // The brow, the cheek, the top of the snout and the chin, both ways.
     for (along, around) in [(0.45, 0.25), (0.4, 0.6), (0.8, 0.0), (0.85, 1.0)] {
         for by in [0.75, 1.4] {
-            let pulled = deer.with_pulls(&deer.pull(along, around, by));
+            let pulled = deer.pull(along, around, by, 0.13);
             let grown = |along, around| pulled.radius(along, around) / deer.radius(along, around);
             assert!((grown(along, around) - by).abs() < 0.03, "{along} {around}");
             let far = if along < 0.6 { 1.0 } else { 0.0 };
             assert!((grown(far, 1.0 - around) - 1.0).abs() < 0.03);
             // Pulling it back again makes it the deer that it was.
-            let back = pulled.with_pulls(&pulled.pull(along, around, 1.0 / by));
+            let back = pulled.pull(along, around, 1.0 / by, 0.13);
             assert!((back.radius(along, around) / deer.radius(along, around) - 1.0).abs() < 0.03);
             assert!(pulled.slope() < 3.0, "{}", pulled.slope());
         }
     }
-    assert!(Arc::ptr_eq(&deer.with_pulls(&[]), &deer));
 }
 
 #[test]
 fn no_pull_turns_a_head_inside_out() {
-    let mut map = HeadMap::deer();
+    let mut map = deer_map();
     for i in 0..12 {
         let by = if i % 2 == 0 { 0.0 } else { 100.0 };
         let around = (i % 5) as f32 / 4.0;
-        map = map.with_pulls(&map.pull(i as f32 / 11.0, around, by));
+        map = map.pull(i as f32 / 11.0, around, by, 0.13);
     }
     assert!(map.radii().iter().all(|radius| *radius > 0.0));
     assert!(map.slope() < 8.0, "{}", map.slope());
@@ -423,4 +453,35 @@ fn clay_goes_along_with_the_jaw() {
             );
         }
     }
+}
+
+#[test]
+fn lips_and_teeth_change_where_they_are_pulled() {
+    let mouth = Mouth::default();
+    let bent = mouth.bent(0.4, 0.03, 0.05);
+    let above = |mouth: &Mouth, ahead: f32| {
+        let along = mouth.corner + ahead * (1.0 - mouth.corner);
+        // The line of the mouth is almost level.
+        mouth.from_lips(Vec3::Z * along)[1]
+    };
+    let moved = |ahead: f32| above(&mouth, ahead) - above(&bent, ahead);
+    assert!((moved(0.4) - 0.03).abs() < 3e-3, "{}", moved(0.4));
+    assert!(moved(0.0).abs() < 1e-3 && moved(0.9).abs() < 1e-3);
+
+    let mut long = mouth;
+    long.longer[1][3] = 2.0;
+    let teeth = |mouth: Mouth| {
+        let mut armature = neck();
+        armature.head_mut("head").unwrap().mouth = Some(mouth);
+        armature.compile().unwrap().heads()[0].teeth.clone()
+    };
+    for (a, b) in teeth(mouth).iter().zip(teeth(long)) {
+        let by = (b.tip - b.root).length() / (a.tip - a.root).length();
+        let is_it = b.is_lower && b.index == 3;
+        assert_eq!(by > 1.3, is_it, "{by}");
+    }
+    // More teeth still have the long one in the same place.
+    let more = long.with_teeth(17);
+    assert_eq!(more.longer[1][6], 2.0);
+    assert_eq!(more.longer[1][0], 1.0);
 }
