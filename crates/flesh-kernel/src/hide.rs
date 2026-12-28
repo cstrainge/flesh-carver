@@ -23,7 +23,9 @@ const FAR: f32 = 3.0;
 /// How large the pieces are that fill the gaps which the rows leave, relative to theirs.
 const FILLING: f32 = 0.7;
 /// Skin this far from the next piece, in halves of its size, needs one of its own.
-const GAP: f32 = 1.08;
+const GAP: f32 = 1.2;
+/// How often a piece at most is moved to get it back onto bent skin.
+const RETURNS: usize = 4;
 /// Rays around a limb that find its skin.
 const SPOKES: usize = 96;
 /// More pieces than this are too many to draw.
@@ -605,12 +607,16 @@ impl Pelt {
                     {
                         continue;
                     }
+                    let at = &descend(*at, |p| body.bare_skin(p));
+                    if body.bare_skin(*at).abs() > 1e-3 || near.is_covered(&pieces, *at) {
+                        continue;
+                    }
                     let zone = covering.hide.zone(*up);
                     let grain = &covering.hide.zones[zone];
                     // Thin limbs take smaller ones.
                     let size = [grain.size, grain.size * grain.long]
                         .map(|side| FILLING * side.min(1.2 * radius));
-                    let piece = covering.piece(*at, *way, zone, size, *seed);
+                    let piece = covering.piece(*at, *way, zone, size, *seed, 0.0);
                     if let Some(piece) = piece.filter(|_| size[1] > 5e-4) {
                         near.add(pieces.len(), piece.at);
                         pieces.push(piece);
@@ -643,7 +649,7 @@ impl Pelt {
             .filter(|part| !part.is_muscle)
             .map(|part| (&*part.name, part))
             .collect();
-        let pieces = self.pieces.iter().filter_map(|piece| {
+        let pieces = spread(&self.pieces, |piece| {
             let mut at = Vec3::ZERO;
             let (mut out, mut along, mut total) = (Vec3::ZERO, Vec3::ZERO, 0.0);
             for anchor in &piece.anchors {
@@ -657,15 +663,27 @@ impl Pelt {
             }
             let out = out.try_normalize()?;
             let along = (along - out * along.dot(out)).try_normalize()?;
-            (total > 0.0).then(|| Tile {
-                at: at / total,
+            if total <= 0.0 {
+                return None;
+            }
+            let mut at = at / total;
+            // The average cuts the corner of a bent joint, so bring it back to the skin.
+            for _ in 0..RETURNS {
+                let away = body.bare_skin(at);
+                if away.abs() < 1e-3 {
+                    break;
+                }
+                at -= out * away;
+            }
+            Some(Tile {
+                at,
                 across: along.cross(out),
                 along,
                 out,
                 look: piece.look,
             })
         });
-        PosedPelt::new(pieces.collect(), self.skin)
+        PosedPelt::new(pieces.into_iter().flatten().collect(), self.skin)
     }
 }
 
@@ -685,7 +703,7 @@ struct Covering<'a> {
     rings: Vec<Option<Ring>>,
     low: f32,
     step: f32,
-    /// Places all over its skin.
+    /// Places all over its skin, or close to it.
     skin: Vec<Place>,
 }
 
@@ -740,11 +758,8 @@ impl<'a> Covering<'a> {
             let steps = (at.distance(to) / apart).ceil().clamp(1.0, 40.0) as usize;
             for step in 0..steps {
                 let p = at.lerp(to, step as f32 / steps as f32);
-                let p = descend(p, |p| self.body.bare_skin(p));
-                if self.body.bare_skin(p).abs() < 1e-3 {
-                    let seed = [i as u32, k as u32, 7 + step as u32];
-                    places.push((seed, p, ring.ups[k], ring.way, ring.radius));
-                }
+                let seed = [i as u32, k as u32, 7 + step as u32];
+                places.push((seed, p, ring.ups[k], ring.way, ring.radius));
             }
         }
         places
@@ -790,6 +805,7 @@ impl<'a> Covering<'a> {
             if pitch < 5e-4 {
                 continue;
             }
+            let stray = 0.76 * grain.uneven;
             for row in 0..(whole / pitch).ceil() as usize {
                 let Some(ring) = self.ring(self.low + (row as f32 + 0.5) * pitch) else {
                     continue;
@@ -806,7 +822,7 @@ impl<'a> Covering<'a> {
                             false => i.min(last - 1 - i),
                         };
                         let seed = [row as u32, from_end as u32, zone as u32];
-                        let piece = self.piece(at, ring.way, zone, [width, pitch], seed);
+                        let piece = self.piece(at, ring.way, zone, [width, pitch], seed, stray);
                         pieces.extend(piece.filter(|piece| self.owns(piece.at)));
                     }
                 }
@@ -815,7 +831,8 @@ impl<'a> Covering<'a> {
         pieces
     }
 
-    /// A piece of this size at a place. `way` is where the limb goes there.
+    /// A piece of this size at a place, or up to `stray` of that away. `way` is where the
+    /// limb goes there.
     fn piece(
         &self,
         at: Vec3,
@@ -823,6 +840,7 @@ impl<'a> Covering<'a> {
         zone: usize,
         [width, pitch]: [f32; 2],
         seed: [u32; 3],
+        stray: f32,
     ) -> Option<Piece> {
         let grain = &self.hide.zones[zone];
         let [a, b, c, d] = [0, 1, 2, 3].map(|n| dice(seed, n));
@@ -831,7 +849,6 @@ impl<'a> Covering<'a> {
         let along = (way - out * way.dot(out)).try_normalize()?;
         let across = along.cross(out);
         let outward = if at.x < 0.0 { -1.0 } else { 1.0 } * across.x.signum();
-        let stray = 0.76 * grain.uneven;
         let at = at
             + across * (outward * (a - 0.5) * stray * width)
             + along * ((b - 0.5) * stray * pitch);

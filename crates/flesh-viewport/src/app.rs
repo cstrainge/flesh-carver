@@ -12,7 +12,8 @@ use egui::CursorIcon;
 use flesh_creature::{Clay, SaveError};
 use flesh_kernel::{Follow, Meeting, Vec3};
 use flesh_viewport::{
-    Dial, Feature, Frame, Grip, HungString, Markers, OrbitCamera, Part, Strung, Studio, Tied, Tool,
+    Dial, Feature, Frame, Grip, HungString, Markers, OrbitCamera, Part, Room, Strung, Studio, Tied,
+    Tool, TurnGrip,
 };
 use winit::{
     application::ApplicationHandler,
@@ -24,6 +25,7 @@ use winit::{
 };
 
 use crate::{
+    limits::Limits,
     screen::Screen,
     shelf::{self, Creature},
     ui::{self, Action, Desk, Look, Saved},
@@ -32,6 +34,8 @@ use crate::{
 /// How close to a joint counts as on it, in pixels of a window 900 high. The
 /// markers are drawn at the same scale.
 const HANDLE_REACH: f32 = 12.0;
+/// How far a hand shakes in a click, in points.
+const SHAKE: f64 = 4.0;
 /// The second click has to come this soon to count with the first.
 const DOUBLE: Duration = Duration::from_millis(500);
 
@@ -42,6 +46,8 @@ const PLAY_SECONDS: f32 = 4.0;
 const LONGEST_FRAME: f32 = 0.1;
 
 const FAN_STAYS: &str = "Something else in the creature's file keeps this from changing.";
+
+const TURNING_STAYS: &str = "Something else in the creature's file sets how this turns.";
 
 /// How long a message stays.
 const MESSAGE_SECONDS: u64 = 6;
@@ -104,10 +110,14 @@ pub fn run(
         modifiers: ModifiersState::empty(),
         cursor: PhysicalPosition::default(),
         grabbed_at: PhysicalPosition::default(),
+        pressed_at: PhysicalPosition::default(),
+        is_dragged: false,
+        tuned: None,
         drag: None,
         clicked: None,
         splits: None,
         grip: None,
+        limit: None,
         hovered: None,
         doomed: Vec::new(),
         pointer: CursorIcon::Default,
@@ -173,6 +183,8 @@ enum Drag {
     Part,
     /// Several of them.
     Group,
+    /// How far a joint turns, or which way.
+    Limit,
     /// A row of copies.
     Row,
     /// A box around what to select.
@@ -191,6 +203,8 @@ enum Target {
     Scar,
     Plate(Arc<str>),
     Eye(Arc<str>),
+    /// The one that is being tuned.
+    Mouth,
     /// A strung muscle.
     Strap(Arc<str>),
     /// Skin between limbs.
@@ -207,6 +221,30 @@ enum Target {
 enum Tuning {
     Joint,
     Dial,
+}
+
+/// How often to look whether scales are ready to put on.
+const LAYING: Duration = Duration::from_millis(60);
+
+/// What the dials are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tunes {
+    Row,
+    /// A strung muscle.
+    Strap,
+    Plate,
+    String,
+    /// How loose a limb is.
+    Loose,
+    /// A hand, fin or bunch of heads.
+    Fan,
+    Eye,
+    Mouth,
+    /// Scales and the like.
+    Skin,
+    /// The muscle that all of a bone wears.
+    Limb,
+    Nothing,
 }
 
 struct App {
@@ -230,6 +268,12 @@ struct App {
     cursor: PhysicalPosition<f64>,
     /// Where the cursor was when it last took hold of a joint.
     grabbed_at: PhysicalPosition<f64>,
+    /// Where the button went down.
+    pressed_at: PhysicalPosition<f64>,
+    /// Whether the pointer went far enough since then to be more than a click.
+    is_dragged: bool,
+    /// What the Select tool picked, if it is no joint, plate or strung muscle.
+    tuned: Option<Tunes>,
     /// The button that started the drag, and what it does.
     drag: Option<(MouseButton, Drag)>,
     /// What was clicked last, where and when. A second click makes a corner sharp, or a
@@ -239,6 +283,8 @@ struct App {
     splits: Option<usize>,
     /// The part of the gizmo in hand, or the one a click would grab.
     grip: Option<Grip>,
+    /// The mark on a joint's limits in hand, or the one a click would grab.
+    limit: Option<TurnGrip>,
     /// The joint in hand, or the one a click would grab.
     hovered: Option<usize>,
     /// What a click would cut off.
@@ -336,6 +382,7 @@ impl App {
             Some((_, Drag::Face)) => self.pull_face(),
             Some((_, Drag::Part)) => self.pull_part(),
             Some((_, Drag::Group)) => self.pull_group(),
+            Some((_, Drag::Limit)) => self.pull_limit(),
             Some((_, Drag::Row)) => self.pull_row(),
             Some((_, Drag::Sculpt)) => self.pull_lump(),
             Some(_) => {}
@@ -398,7 +445,9 @@ impl App {
             self.redraw();
         }
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
-        events.set_control_flow(match again.into_iter().chain(message_ends).min() {
+        let laid = self.studio.is_laying().then(|| Instant::now() + LAYING);
+        let next = again.into_iter().chain(message_ends).chain(laid);
+        events.set_control_flow(match next.min() {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         });
@@ -547,6 +596,25 @@ impl App {
                 .map(|ends| ends.each_ref().map(pixels)),
             frame: matches!(self.drag, Some((_, Drag::Box)))
                 .then(|| [self.grabbed_at, self.cursor].map(corner)),
+            limits: self.limits_on(on_window),
+            locks: match self.tool {
+                Tool::Select | Tool::Pose | Tool::Stretch if self.show_bones => {
+                    self.studio.locks().iter().map(pixels).collect()
+                }
+                _ => Vec::new(),
+            },
+            turning: self.turned().map(|joint| self.studio.turning_kind(joint)),
+            rooms: [Room::Twist, Room::Aside]
+                .into_iter()
+                .filter_map(|room| Some((room, self.studio.room(self.turned()?, room)?)))
+                .collect(),
+            can_share_turning: self
+                .turned()
+                .is_some_and(|joint| self.studio.can_share_turning(joint)),
+            is_group_locked: match self.tool {
+                Tool::Select => self.studio.is_group_locked(),
+                _ => None,
+            },
             hearts: beats.collect(),
             dots,
             gizmo,
@@ -593,24 +661,30 @@ impl App {
             fan: self.studio.fan_kind(),
             feature: self.studio.feature(),
             pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
+            dressed: self.studio.dressed_limb(),
+            hide_zone: self.studio.hide_zone(),
+            hide_colors: self.studio.hide_colors(),
             brushes: self.studio.brushes(),
-            dials: match self.tool {
-                Tool::Select if self.studio.tunes_row() => self.studio.row_dials(),
-                Tool::Select if self.tunes_strap() => self.studio.strap_dials(),
-                Tool::Select | Tool::Plate => self.studio.dials(),
-                Tool::String => self.studio.string_dials(),
-                Tool::Pose => self
+            tunes: self.tunes(),
+            dials: match self.tunes() {
+                Tunes::Row => self.studio.row_dials(),
+                Tunes::Strap => self.studio.strap_dials(),
+                Tunes::Plate => self.studio.dials(),
+                Tunes::String => self.studio.string_dials(),
+                Tunes::Loose => self
                     .limb()
                     .map(|limb| self.loose_dial(limb))
                     .into_iter()
                     .collect(),
-                Tool::Muscle => self.studio.strap_dials(),
-                Tool::Fan => match self.studio.feature() {
-                    Some(Feature::Eye) => self.studio.eye_dials(),
-                    Some(Feature::Mouth) => self.studio.mouth_dials(),
-                    None => self.studio.fan_dials(),
-                },
-                _ => Vec::new(),
+                Tunes::Fan => self.studio.fan_dials(),
+                Tunes::Eye => self.studio.eye_dials(),
+                Tunes::Skin => self.studio.hide_dials(),
+                Tunes::Mouth => self.studio.mouth_dials(),
+                Tunes::Limb => selected
+                    .and_then(|joint| self.studio.limb_muscle_dial(joint))
+                    .into_iter()
+                    .collect(),
+                Tunes::Nothing => Vec::new(),
             },
             sliders: self.studio.sliders(),
             notices: &self.notices,
@@ -675,6 +749,37 @@ impl App {
                     self.tuning = Some(Tuning::Joint);
                 }
             }
+            Action::Turning(kind) => {
+                self.stop_playing();
+                if let Some(joint) = self.turned()
+                    && !self.studio.set_turning_kind(joint, kind)
+                {
+                    self.say(TURNING_STAYS);
+                }
+            }
+            Action::Room(room, angle) => {
+                self.stop_playing();
+                if let Some(joint) = self.turned() {
+                    if !self.studio.set_room(joint, room, angle) {
+                        self.say(TURNING_STAYS);
+                    }
+                    self.tuning = Some(Tuning::Joint);
+                }
+            }
+            Action::ShareTurning => {
+                self.stop_playing();
+                if let Some(joint) = self.turned()
+                    && !self.studio.share_turning(joint)
+                {
+                    self.say(TURNING_STAYS);
+                }
+            }
+            Action::LockGroup(locks) => {
+                self.stop_playing();
+                if !self.studio.lock_group(locks) {
+                    self.say(TURNING_STAYS);
+                }
+            }
             Action::Fat(fat) => {
                 self.stop_playing();
                 let has_changed = self.studio.set_fat(fat);
@@ -696,21 +801,35 @@ impl App {
             }
             Action::Feature(feature) => self.studio.set_feature(Some(feature)),
             Action::Pupil(pupil) => self.studio.set_pupil(pupil),
+            Action::HideLook(look) => self.studio.wear_look(look),
+            Action::HideZone(zone) => self.studio.set_hide_zone(zone),
+            Action::HideColors(colors) => {
+                self.tuning = Some(Tuning::Dial);
+                self.studio.set_hide_colors(colors);
+            }
+            Action::Undress => {
+                if !self.studio.undress() {
+                    self.say("This comes from another creature.");
+                }
+            }
             Action::Dial(index, value) => {
                 self.tuning = Some(Tuning::Dial);
-                match self.tool {
-                    Tool::Pose => self.loosen(value),
-                    Tool::String => self.studio.set_string_dial(index, value),
-                    Tool::Fan => match self.studio.feature() {
-                        Some(Feature::Eye) => self.studio.set_eye_dial(index, value),
-                        Some(Feature::Mouth) => self.studio.set_mouth_dial(index, value),
-                        None => self.studio.set_fan_dial(index, value),
-                    },
-                    Tool::Select if self.studio.tunes_row() => {
-                        self.studio.set_row_dial(index, value);
+                match self.tunes() {
+                    Tunes::Row => self.studio.set_row_dial(index, value),
+                    Tunes::Strap => self.studio.set_strap_dial(index, value),
+                    Tunes::Plate => self.studio.set_dial(index, value),
+                    Tunes::String => self.studio.set_string_dial(index, value),
+                    Tunes::Loose => self.loosen(value),
+                    Tunes::Fan => self.studio.set_fan_dial(index, value),
+                    Tunes::Eye => self.studio.set_eye_dial(index, value),
+                    Tunes::Skin => self.studio.set_hide_dial(index, value),
+                    Tunes::Mouth => self.studio.set_mouth_dial(index, value),
+                    Tunes::Limb => {
+                        if let Some(joint) = self.selected() {
+                            self.studio.set_limb_muscle(joint, value);
+                        }
                     }
-                    _ if self.tunes_strap() => self.studio.set_strap_dial(index, value),
-                    _ => self.studio.set_dial(index, value),
+                    Tunes::Nothing => {}
                 }
             }
             Action::Slider(name, value) => {
@@ -746,23 +865,22 @@ impl App {
     fn finish_tuning(&mut self) {
         match self.tuning.take() {
             Some(Tuning::Joint) => self.studio.drop_joint(),
-            Some(Tuning::Dial) if self.tool == Tool::Fan && self.studio.feature().is_some() => {
-                match self.studio.feature() {
-                    Some(Feature::Mouth) => self.studio.jaw_release(),
-                    _ => self.studio.eye_release(),
+            Some(Tuning::Dial) => match self.tunes() {
+                Tunes::Row => self.studio.finish_row_dial(),
+                Tunes::Strap => self.studio.finish_strap_dial(),
+                Tunes::Plate => self.studio.finish_dial(),
+                Tunes::String => self.studio.finish_string_dial(),
+                Tunes::Fan => {
+                    if !self.studio.fan_release() {
+                        self.say(FAN_STAYS);
+                    }
                 }
-            }
-            Some(Tuning::Dial) if self.tool == Tool::Fan => {
-                if !self.studio.fan_release() {
-                    self.say(FAN_STAYS);
-                }
-            }
-            Some(Tuning::Dial) if self.tool == Tool::String => self.studio.finish_string_dial(),
-            Some(Tuning::Dial) if self.tool == Tool::Select && self.studio.tunes_row() => {
-                self.studio.finish_row_dial();
-            }
-            Some(Tuning::Dial) if self.tunes_strap() => self.studio.finish_strap_dial(),
-            Some(Tuning::Dial) => self.studio.finish_dial(),
+                Tunes::Eye => self.studio.eye_release(),
+                Tunes::Skin => self.studio.hide_release(),
+                Tunes::Mouth => self.studio.jaw_release(),
+                Tunes::Limb => self.studio.release_muscle(),
+                Tunes::Loose | Tunes::Nothing => {}
+            },
             None => return,
         }
         self.changed = true;
@@ -954,6 +1072,7 @@ impl App {
             Tool::Shape
             | Tool::Fan
             | Tool::Fat
+            | Tool::Skin
             | Tool::Plate
             | Tool::String
             | Tool::Scar
@@ -990,6 +1109,44 @@ impl App {
         self.studio.handle_named(self.selected.as_ref()?)
     }
 
+    /// The joint whose limits can be set.
+    fn turned(&self) -> Option<usize> {
+        match self.tool {
+            Tool::Pose => self.studio.turning_handle(self.limb()?),
+            Tool::Select | Tool::Stretch => self.limb().filter(|joint| self.studio.turns(*joint)),
+            _ => None,
+        }
+    }
+
+    /// The dial for the limits of the joint in hand.
+    fn limits_on(&self, on_window: impl Fn([f32; 2]) -> [f32; 2]) -> Option<Limits> {
+        if self.tool != Tool::Pose || self.playing.is_some() || !self.show_bones {
+            return None;
+        }
+        let dial = self.studio.turn_dial(self.turned()?, &self.camera)?;
+        let line = |line: Vec<[f32; 2]>| line.into_iter().map(&on_window).collect();
+        let grips = dial.grips.into_iter();
+        Some(Limits {
+            middle: on_window(dial.middle),
+            is_cone: dial.is_cone,
+            edge: line(dial.edge),
+            needle: on_window(dial.needle),
+            ring: line(dial.ring),
+            twist: line(dial.twist),
+            grips: grips.map(|(grip, at)| (grip, on_window(at))).collect(),
+            hot: self.limit,
+        })
+    }
+
+    fn limit_under_cursor(&self) -> Option<TurnGrip> {
+        if self.tool != Tool::Pose || !self.show_bones {
+            return None;
+        }
+        let (at, reach) = self.touch()?;
+        self.studio
+            .turn_grip_near(self.turned()?, &self.camera, at, reach)
+    }
+
     fn loose_dial(&self, limb: usize) -> Dial {
         Dial {
             label: "Loose limb".to_owned(),
@@ -1008,12 +1165,25 @@ impl App {
         self.tuning = Some(Tuning::Joint);
     }
 
-    /// Whether the dials are those of a strung muscle.
-    fn tunes_strap(&self) -> bool {
+    /// What the dials are for.
+    fn tunes(&self) -> Tunes {
         match self.tool {
-            Tool::Muscle => true,
-            Tool::Select => self.studio.picked().is_none(),
-            _ => false,
+            Tool::Select if self.studio.tunes_row() => Tunes::Row,
+            Tool::Select if self.studio.picked().is_some() => Tunes::Plate,
+            Tool::Select if self.studio.has_picked_strap() => Tunes::Strap,
+            Tool::Select if let Some(tuned) = self.tuned => tuned,
+            Tool::Select if self.selected.is_some() => Tunes::Limb,
+            Tool::Plate => Tunes::Plate,
+            Tool::String => Tunes::String,
+            Tool::Pose => Tunes::Loose,
+            Tool::Muscle => Tunes::Strap,
+            Tool::Skin => Tunes::Skin,
+            Tool::Fan => match self.studio.feature() {
+                Some(Feature::Eye) => Tunes::Eye,
+                Some(Feature::Mouth) => Tunes::Mouth,
+                None => Tunes::Fan,
+            },
+            _ => Tunes::Nothing,
         }
     }
 
@@ -1023,6 +1193,7 @@ impl App {
     }
 
     fn select(&mut self, handle: Option<usize>) {
+        self.tuned = None;
         self.selected = handle.map(|handle| self.studio.handle_name(handle).to_owned());
     }
 
@@ -1082,6 +1253,7 @@ impl App {
             Tool::Shape
             | Tool::Fan
             | Tool::Fat
+            | Tool::Skin
             | Tool::Scar
             | Tool::Sculpt
             | Tool::Plate
@@ -1160,6 +1332,7 @@ impl App {
     fn point(&mut self) {
         self.hovered = None;
         self.grip = None;
+        self.limit = None;
         self.splits = None;
         self.doomed.clear();
         self.pointer = CursorIcon::Grab;
@@ -1234,6 +1407,11 @@ impl App {
             self.pointer = CursorIcon::Crosshair;
             return;
         }
+        self.limit = self.limit_under_cursor();
+        if self.limit.is_some() {
+            self.pointer = CursorIcon::Move;
+            return;
+        }
         self.splits = self.split_under_cursor();
         if self.splits.is_some() {
             self.pointer = CursorIcon::Copy;
@@ -1272,8 +1450,12 @@ impl App {
         }
         let ray = self.ray(self.cursor);
         if self.tool == Tool::Select {
-            let is_on_strap = || self.studio.strap_under(self.camera.eye(), ray).is_some();
-            if self.hovered.is_some() || is_on_strap() {
+            let eye = self.camera.eye();
+            let is_on_part = || {
+                self.studio.strap_under(eye, ray).is_some()
+                    || self.studio.eye_under(eye, ray).is_some()
+            };
+            if self.hovered.is_some() || is_on_part() {
                 self.pointer = CursorIcon::Move;
             }
             return;
@@ -1285,8 +1467,17 @@ impl App {
                 .is_some()
         };
         if self.hovered.is_some() || is_on_flesh() {
+            let on_joint = self.hovered.is_some();
+            let is_on_muscle = self.tool == Tool::Muscle
+                && self.touch().is_some_and(|(at, reach)| {
+                    self.studio.is_on_strap(&self.camera, at, reach, on_joint)
+                });
             self.pointer = match self.tool {
+                Tool::Muscle if is_on_muscle => CursorIcon::Move,
                 Tool::Muscle if self.hovered.is_some() => CursorIcon::Alias,
+                Tool::Muscle if !self.studio.has_muscle_under(self.camera.eye(), ray) => {
+                    CursorIcon::Copy
+                }
                 Tool::Pose | Tool::Stretch | Tool::Shape | Tool::Muscle | Tool::Fat => {
                     CursorIcon::Move
                 }
@@ -1307,6 +1498,7 @@ impl App {
                     CursorIcon::Move
                 }
                 Tool::Fan if self.studio.is_on_fan(self.camera.eye(), ray) => CursorIcon::Move,
+                Tool::Skin => CursorIcon::PointingHand,
                 Tool::Grow | Tool::Fan => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
                 Tool::Select | Tool::Plate | Tool::Scar | Tool::Sculpt | Tool::Cut | Tool::Fuse => {
@@ -1433,6 +1625,15 @@ impl App {
                     self.grip = self.studio.joint_grip_in_hand();
                     return Some(Drag::Part);
                 }
+                if self.studio.grip_near(&self.camera, at, reach).is_none()
+                    && self.studio.eye_under(eye, ray).is_some()
+                    && self.studio.eye_press(&self.camera, ray)
+                {
+                    self.studio.deselect();
+                    self.select(None);
+                    self.tuned = Some(Tunes::Eye);
+                    return Some(Drag::Eye);
+                }
                 if self.studio.select_press(&self.camera, at, reach) {
                     self.grip = self.studio.grip_in_hand();
                     self.select(None);
@@ -1460,8 +1661,19 @@ impl App {
                 None
             }
             Tool::Pose | Tool::Stretch | Tool::Grow => {
+                if let Some(limit) = self.limit_under_cursor()
+                    && let (Some(joint), Some((at, reach))) = (self.turned(), self.touch())
+                    && self.studio.turn_press(joint, &self.camera, at, reach)
+                {
+                    self.limit = Some(limit);
+                    self.grabbed_at = self.cursor;
+                    return Some(Drag::Limit);
+                }
                 let handle = self.joint_under_cursor();
                 if let Some(handle) = handle {
+                    if self.tool == Tool::Pose && self.studio.is_stuck(handle) {
+                        self.say("Everything from here to the middle of the body is locked.");
+                    }
                     self.studio.grab(handle, &self.camera, ray, self.tool);
                 } else if self.tool == Tool::Pose && self.studio.face_press(&self.camera, ray) {
                     self.select(None);
@@ -1477,13 +1689,13 @@ impl App {
             }
             Tool::Muscle => {
                 let joint = self.joint_under_cursor();
+                self.grabbed_at = self.cursor;
                 if let Some((at, reach)) = self.touch()
                     && self
                         .studio
                         .strap_press(&self.camera, at, reach, joint.is_some())
                 {
                     self.select(None);
-                    self.grabbed_at = self.cursor;
                     return Some(Drag::Strap);
                 }
                 if self.studio.press_muscle(&self.camera, ray) {
@@ -1525,6 +1737,12 @@ impl App {
                 let (at, _) = self.touch()?;
                 self.grabbed_at = self.cursor;
                 self.studio.fan_press(&self.camera, at).then_some(Drag::Fan)
+            }
+            Tool::Skin => {
+                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.dress_press(eye, ray);
+                self.changed = true;
+                Some(Drag::Done)
             }
             Tool::Fat => self
                 .studio
@@ -1612,6 +1830,10 @@ impl App {
                 self.studio.eye_delete(&name),
                 "This eye comes from another creature.",
             ),
+            Target::Mouth => (
+                self.studio.mouth_delete(),
+                "This mouth comes from another creature.",
+            ),
             Target::Plate(name) => (
                 self.studio.plate_delete(&name),
                 "This plate comes from another creature.",
@@ -1692,6 +1914,14 @@ impl App {
             Tool::Select if self.studio.picked().is_some() => {
                 self.studio.picked().cloned().map(Target::Plate)
             }
+            Tool::Select | Tool::Muscle if let Some(strap) = self.studio.picked_strap_name() => {
+                Some(Target::Strap(strap))
+            }
+            Tool::Select if self.tuned == Some(Tunes::Mouth) => Some(Target::Mouth),
+            Tool::Select if self.tuned == Some(Tunes::Eye) => {
+                let eye = self.studio.tuned_eye()?;
+                Some(Target::Eye(eye.name.clone()))
+            }
             _ => self.selected().map(Target::Joint),
         }
     }
@@ -1726,10 +1956,40 @@ impl App {
         }
     }
 
+    /// Selects what a click on bare flesh means, or nothing beside the creature.
+    fn pick_flesh(&mut self) {
+        self.changed = true;
+        self.studio.deselect();
+        self.select(None);
+        let (eye, ray) = (self.camera.eye(), self.ray(self.cursor));
+        if self.studio.web_under(eye, ray).is_some() {
+            if self.studio.pick_fan(eye, ray) {
+                self.tuned = Some(Tunes::Fan);
+            }
+        } else if self.studio.pick_mouth(eye, ray) {
+            self.tuned = Some(Tunes::Mouth);
+        } else {
+            self.select(self.studio.handle_under(eye, ray, false));
+        }
+    }
+
+    /// Selects the muscle under a click on a joint, or else the joint.
+    fn pick_muscle(&mut self) {
+        let ray = self.ray(self.cursor);
+        if !self.studio.pick_strap_under(self.camera.eye(), ray) {
+            self.select(self.marker_under_cursor());
+        }
+    }
+
+    /// Whether what is in hand should stay where it is.
+    fn is_still(&self) -> bool {
+        !self.is_dragged || self.cursor == self.grabbed_at
+    }
+
     /// Selects one part alone, or nothing.
     fn pick_part(&mut self, part: Option<Part>) {
         self.studio.deselect();
-        self.selected = None;
+        self.select(None);
         match part {
             Some(Part::Plate(name)) => self.studio.pick_plate(name),
             Some(Part::Joint(name)) => self.selected = Some(name.to_string()),
@@ -1779,7 +2039,7 @@ impl App {
             self.pick_part(alone);
         } else {
             self.studio.deselect_alone();
-            self.selected = None;
+            self.select(None);
         }
         self.changed = true;
     }
@@ -1796,7 +2056,7 @@ impl App {
 
     /// Brings all selected parts along with the cursor.
     fn pull_row(&mut self) {
-        if self.cursor == self.grabbed_at {
+        if self.is_still() {
             return;
         }
         if let Some((at, _)) = self.touch() {
@@ -1806,7 +2066,7 @@ impl App {
     }
 
     fn pull_group(&mut self) {
-        if self.cursor == self.grabbed_at {
+        if self.is_still() {
             return;
         }
         if let Some((at, _)) = self.touch() {
@@ -1817,7 +2077,7 @@ impl App {
 
     /// Brings what the select tool holds to the cursor.
     fn pull_part(&mut self) {
-        if self.cursor == self.grabbed_at {
+        if self.is_still() {
             return;
         }
         if let Some((at, _)) = self.touch() {
@@ -1830,9 +2090,22 @@ impl App {
         }
     }
 
+    /// Brings the mark on a joint's limits to the cursor.
+    fn pull_limit(&mut self) {
+        if self.cursor == self.grabbed_at {
+            return;
+        }
+        if let Some((at, _)) = self.touch() {
+            if !self.studio.turn_drag(&self.camera, at) {
+                self.say(TURNING_STAYS);
+            }
+            self.changed = true;
+        }
+    }
+
     /// Brings the joint in hand to the cursor.
     fn pull(&mut self) {
-        if self.cursor == self.grabbed_at {
+        if self.is_still() {
             return;
         }
         let follow = self.follow();
@@ -1853,13 +2126,16 @@ impl App {
     }
 
     fn pull_muscle(&mut self) {
+        if self.is_still() {
+            return;
+        }
         let ray = self.ray(self.cursor);
         self.studio.pull_muscle(self.camera.eye(), ray);
         self.changed = true;
     }
 
     fn pull_strap(&mut self) {
-        if self.cursor == self.grabbed_at {
+        if self.is_still() {
             return;
         }
         if let Some((at, _)) = self.touch() {
@@ -1869,6 +2145,9 @@ impl App {
     }
 
     fn pull_fat(&mut self) {
+        if !self.is_dragged {
+            return;
+        }
         let ray = self.ray(self.cursor);
         let has_changed = self.studio.pull_fat(self.camera.eye(), ray);
         self.check_fat(has_changed);
@@ -1876,6 +2155,9 @@ impl App {
     }
 
     fn pull_shape(&mut self) {
+        if !self.is_dragged {
+            return;
+        }
         let ray = self.ray(self.cursor);
         if !self.studio.pull_shape(self.camera.eye(), ray) {
             self.say("Something else in the creature's file sets the shape here.");
@@ -1884,7 +2166,7 @@ impl App {
     }
 
     fn pull_eye(&mut self) {
-        if self.cursor != self.grabbed_at {
+        if !self.is_still() {
             let ray = self.ray(self.cursor);
             self.studio.eye_drag(self.camera.eye(), ray);
             self.changed = true;
@@ -1892,7 +2174,7 @@ impl App {
     }
 
     fn pull_face(&mut self) {
-        if self.cursor != self.grabbed_at {
+        if !self.is_still() {
             let ray = self.ray(self.cursor);
             self.studio.face_drag(self.camera.eye(), ray);
             self.changed = true;
@@ -1900,7 +2182,7 @@ impl App {
     }
 
     fn pull_jaw(&mut self) {
-        if self.cursor != self.grabbed_at {
+        if !self.is_still() {
             let ray = self.ray(self.cursor);
             self.studio.jaw_drag(self.camera.eye(), ray);
             self.changed = true;
@@ -1908,7 +2190,7 @@ impl App {
     }
 
     fn pull_fan(&mut self) {
-        if self.cursor == self.grabbed_at {
+        if self.is_still() {
             return;
         }
         if let Some((at, _)) = self.touch() {
@@ -1924,10 +2206,22 @@ impl App {
     }
 
     fn moved(&mut self, to: PhysicalPosition<f64>) {
-        let from = std::mem::replace(&mut self.cursor, to);
+        let mut from = std::mem::replace(&mut self.cursor, to);
         let (Some(screen), Some((_, drag))) = (&self.screen, self.drag) else {
             return;
         };
+        if !self.is_dragged {
+            let shake = SHAKE * screen.window.scale_factor();
+            let away = (to.x - self.pressed_at.x).hypot(to.y - self.pressed_at.y);
+            self.is_dragged = away > shake;
+            // Brushes work at once. The rest may still be a click.
+            if !matches!(drag, Drag::Paint | Drag::Sculpt) {
+                if !self.is_dragged {
+                    return;
+                }
+                from = self.pressed_at;
+            }
+        }
         let height = f64::from(screen.size()[1]);
         let (dx, dy) = (to.x - from.x, to.y - from.y);
         let turn = [(dx / height) as f32, (dy / height) as f32];
@@ -1945,6 +2239,7 @@ impl App {
             | Drag::Jaw
             | Drag::Face
             | Drag::Part
+            | Drag::Limit
             | Drag::Group
             | Drag::Row
             | Drag::Box
@@ -1981,6 +2276,8 @@ impl App {
     fn button(&mut self, button: MouseButton, state: ElementState) {
         match (state, self.drag) {
             (ElementState::Pressed, None) if !self.is_over_panel() => {
+                self.pressed_at = self.cursor;
+                self.is_dragged = false;
                 let drag = match button {
                     MouseButton::Left if self.modifiers.shift_key() && self.add_part() => {
                         Drag::Done
@@ -2023,11 +2320,9 @@ impl App {
         // Turning the view keeps what is selected. A click on nothing does not.
         if self.tool == Tool::Select
             && matches!(self.drag, Some((MouseButton::Left, Drag::Orbit)))
-            && (self.cursor.x - self.grabbed_at.x).hypot(self.cursor.y - self.grabbed_at.y) < 4.0
+            && !self.is_dragged
         {
-            self.changed = true;
-            self.studio.deselect();
-            self.select(None);
+            self.pick_flesh();
         }
         match self.drag.take() {
             Some((_, Drag::Joint)) => {
@@ -2036,6 +2331,9 @@ impl App {
                 // After a pose it is the joint that bent, to set its tone.
                 if let Some(held) = self.studio.most_bent().or(self.studio.held()) {
                     self.select(Some(held));
+                } else if !self.is_dragged && self.selected.is_none() {
+                    let ray = self.ray(self.cursor);
+                    self.select(self.studio.handle_under(self.camera.eye(), ray, false));
                 }
                 self.studio.drop_joint()
             }
@@ -2071,7 +2369,10 @@ impl App {
             }
             Some((_, Drag::Strap)) => {
                 self.pull_strap();
-                if self.studio.strap_release() == Strung::TooShort {
+                let strung = self.studio.strap_release();
+                if strung == Strung::TooShort && !self.is_dragged {
+                    self.pick_muscle();
+                } else if strung == Strung::TooShort {
                     self.say("Drag it to another place on the body to string a muscle.");
                 }
             }
@@ -2085,6 +2386,10 @@ impl App {
                 if !self.studio.joint_grip_release() && !self.studio.limb_release() {
                     self.studio.select_release();
                 }
+            }
+            Some((_, Drag::Limit)) => {
+                self.pull_limit();
+                self.studio.turn_release();
             }
             Some((_, Drag::Group)) => {
                 self.pull_group();
@@ -2257,7 +2562,7 @@ impl App {
             }
             Key::Named(NamedKey::Escape) => {
                 self.stop_playing();
-                self.selected = None;
+                self.select(None);
                 self.studio.deselect();
             }
             _ => return,

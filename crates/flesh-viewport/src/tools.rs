@@ -28,6 +28,8 @@ pub enum Tool {
     Scar,
     /// Pushes the flesh around like clay.
     Sculpt,
+    /// Dresses the creature in scales, bark and the like.
+    Skin,
     /// Puts hard pieces in the body: plates of bone, and ribs.
     Plate,
     /// Takes limbs, plates and scars off.
@@ -61,7 +63,7 @@ pub enum Markers {
 
 impl Tool {
     /// In the order of the bar.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Select,
         Self::Sculpt,
         Self::Pose,
@@ -71,6 +73,7 @@ impl Tool {
         Self::Fan,
         Self::Muscle,
         Self::Fat,
+        Self::Skin,
         Self::Plate,
         Self::String,
         Self::Scar,
@@ -96,6 +99,7 @@ impl Tool {
             Self::Fuse => 'F',
             Self::Fan => 'H',
             Self::Sculpt => 'S',
+            Self::Skin => 'K',
         }
     }
 
@@ -330,6 +334,37 @@ impl Tool {
                     dots: &[],
                 },
             },
+            Self::Skin => Card {
+                label: "Skin",
+                hint: "Pick a look, and the whole creature wears it. Click a limb first to \
+                       dress only that one. Click it again to go back to all.",
+                icon: Icon {
+                    lines: &[
+                        &[
+                            [3.0, 6.0],
+                            [3.0, 10.0],
+                            [7.5, 13.0],
+                            [12.0, 10.0],
+                            [12.0, 6.0],
+                        ],
+                        &[
+                            [12.0, 6.0],
+                            [12.0, 10.0],
+                            [16.5, 13.0],
+                            [21.0, 10.0],
+                            [21.0, 6.0],
+                        ],
+                        &[
+                            [7.5, 13.0],
+                            [7.5, 17.0],
+                            [12.0, 20.0],
+                            [16.5, 17.0],
+                            [16.5, 13.0],
+                        ],
+                    ],
+                    dots: &[],
+                },
+            },
             Self::Fuse => Card {
                 label: "Fuse",
                 hint: "Click a mark where two parts touch, and their flesh melts together. \
@@ -369,6 +404,7 @@ impl Tool {
             Self::Shape
             | Self::Fan
             | Self::Fat
+            | Self::Skin
             | Self::Plate
             | Self::Scar
             | Self::Sculpt

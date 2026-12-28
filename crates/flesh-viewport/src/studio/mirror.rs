@@ -8,7 +8,7 @@ use std::{ops::Range, sync::Arc};
 
 use flesh_creature::{Called, Document, lone};
 use flesh_kernel::{
-    Armature, Field, JointId, Joints, Plate, Pose, Quat, Scar, Side, Strand, Tie, Vec3, mirrored,
+    Armature, Field, JointId, Plate, Pose, Quat, Scar, Side, Strand, Tie, Vec3, mirrored,
     mirrored_turn, twin_name,
 };
 
@@ -89,11 +89,7 @@ impl Studio {
                 *picked = Some(name.into());
             }
         }
-        self.set_body(Body {
-            armature,
-            points,
-            joints: Joints::default(),
-        });
+        self.set_body(Body { armature, points });
         self.repose();
 
         for i in 0..self.strokes.len() {
@@ -159,6 +155,7 @@ impl Studio {
             let twin = self.other(self.armature.name(joint));
             if let Some(twin) = twin.and_then(|twin| self.armature.find(&twin))
                 && self.pose.rotation(joint) != before.rotation(joint)
+                && !self.armature.is_locked(twin)
             {
                 let turned = mirrored_turn(turn) * before.rotation(twin);
                 pose.bend(twin, turned.normalize());

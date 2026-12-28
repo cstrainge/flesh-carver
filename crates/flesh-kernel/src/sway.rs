@@ -197,6 +197,7 @@ fn loose_joints(armature: &Armature, held: Option<JointId>) -> Vec<(JointId, usi
             i > 0
                 && armature.joint_at_rest(joint).loose > STIFF
                 && !armature.is_belly(joint)
+                && !armature.is_locked(joint)
                 && armature.children(i) > 0
         })
         .collect();

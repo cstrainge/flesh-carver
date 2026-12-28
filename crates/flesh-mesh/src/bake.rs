@@ -50,6 +50,8 @@ struct Look {
     bone: u8,
     scar: u8,
     thickness: u8,
+    /// How high what is on the skin stands, relative to the highest.
+    height: u8,
 }
 
 /// The same colors as in the window.
@@ -90,6 +92,7 @@ pub fn bake<'a>(
         field,
         relief: ScarRelief::new(&strands),
         size: field.bounding_sphere().1,
+        high: field.hide().map_or(1.0, |hide| hide.high().max(1e-6)),
         limbs: limbs(&model.joints)
             .into_iter()
             .map(|limb| hue(&model.joints[limb].name))
@@ -134,6 +137,9 @@ pub fn bake<'a>(
             add("bone", 1, &|look| [look.bone; 3]);
             add("scar", 1, &|look| [look.scar; 3]);
             add("thickness", 1, &|look| [look.thickness; 3]);
+            if field.hide().is_some() {
+                add("height", 1, &|look| [look.height; 3]);
+            }
         }
     }
     textures
@@ -144,6 +150,8 @@ struct Ground<'a> {
     field: &'a Field,
     relief: ScarRelief,
     size: f32,
+    /// How far the skin's scales and the like stand out at most.
+    high: f32,
     /// A color for the limb of every joint.
     limbs: Vec<[u8; 3]>,
 }
@@ -417,7 +425,10 @@ impl Ground<'_> {
 
     fn skin(&self, piece: &Patch, spot: &Spot) -> Look {
         let field = self.field;
-        let (p, normal) = settled(spot, |p| field.whole_skin(p) - self.relief.relief(p));
+        let worn = |p: Vec3| field.worn(p).map_or(0.0, |worn| worn.height);
+        let skin = |p: Vec3| field.whole_skin(p) - self.relief.relief(p) - worn(p);
+        let (p, normal) = settled(spot, skin);
+        let worn = field.worn(p);
         let [healed, open] = self.relief.marks(p);
         let healed = smoothstep(0.05, 1.0, healed);
         let cut = smoothstep(0.25, 0.75, open);
@@ -446,6 +457,7 @@ impl Ground<'_> {
 
         let [open, thick] = spot.light;
         let color = FLESH.lerp(MEAT, 0.8 * muscle).lerp(TAUT, 0.75 * bone);
+        let color = worn.map_or(color, |worn| color.lerp(worn.color, worn.cover));
         let color = color.lerp(RAW, raw).lerp(GUM, inside);
         let color = color.lerp(SCAR, healed).lerp(WOUND, cut) * (1.0 - 0.4 * cut);
         let wet = inside.max(raw).max(cut);
@@ -464,6 +476,7 @@ impl Ground<'_> {
             bone: bits(bone),
             scar: bits(healed.max(cut)),
             thickness: bits(thick),
+            height: worn.map_or(0, |worn| bits(worn.height / self.high)),
         }
     }
 

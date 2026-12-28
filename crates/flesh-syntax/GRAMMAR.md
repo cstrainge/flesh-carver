@@ -206,6 +206,16 @@ The specification's example leaves these open:
 9. `front` is the way that the front of the limb faces, and so which way it is wide when
    `aspect` is not 1. Without it that is `(0, 0, 1)`, straight ahead. The viewport writes
    it when a limb slides to another side of the body.
+10. `turns` is how each point turns: `[free, lock, hinge(0, 0, 140deg), cone(60deg)]`. One
+    goes for all, and points past the end of the list are free.
+    - `hinge(way, open, closed)` bends one way. `open` is 0 or less and `closed` 0 or more,
+      counted from rest. `hinge(way, open, closed, give, twist)` also gives that far to
+      either side, and turns that far about itself.
+    - `cone(width)` swings that far from rest. `cone(width, way, lean)` leans the middle of
+      the cone, and a fourth number limits the twist.
+    - A `way` is an angle around the limb beyond the point, from its front.
+    - Rest is always within the limits. On a `spline`, the curve after a point that is
+      limited or locked is stiff.
 
 ## Muscles between bones
 
@@ -307,6 +317,41 @@ eye eye1_left {
 3. `open` goes from 0 for shut to 1 for wide open. It is 0.75 unless it says so.
 4. `tilt` turns the front corner down, in radians, which looks angry. Below 0 looks sad.
 5. `pupil` is `round`, `slit` or `bar`.
+
+## Hides
+
+A `hide` lays pieces side by side all over the skin: scales, studs, cobbles, shingles, bark.
+They go along when the creature moves.
+
+```
+hide hide1 {
+  on = [tail, leg_left, leg_right]
+  size = (0.05, 0.02, 0.03)
+  long = 1.4
+  color = (#3b3a26, #5d5836, #a39a6b)
+  mark = #26231a
+  marks = 0.4
+  bands = 0.8
+}
+```
+
+1. `on` lists the limbs that wear it. A hide without it, or with an empty list, is worn by
+   all limbs that are in no other. A limb in several wears the first.
+2. Each of these is one value for all of the skin, or three: for the upper side, the flanks
+   and the underside. Numbers go from 0 to 1 where nothing else is said.
+   - `size` is how wide a piece is in meters. 0 leaves the skin bare. `long` is its length
+     along the limb relative to that, from 0.2 to 5.
+   - `square` goes from round to cornered, and `stagger` up to 0.5 shifts every other row,
+     like bricks. `uneven` lets them stray and differ in size.
+   - `gap` is how broad the grooves are, and `dirt` how dark.
+   - `relief` is how high a piece stands relative to its size, `dome` how round its top is,
+     `ridge` up to 3 how high its keel is, and `rough` how cracked it is. `lean` raises the
+     far edge, so that it seems to lie over the next.
+   - `color` is that of the skin, `mark` that of its spots, and `marks` how many there are.
+3. `mark_size` is how large the spots are in meters. `bands` turns them into bands around
+   the limb.
+4. `edges = (0.6, -0.6)` says how far up the skin has to face to be the upper side, and
+   below which it is the underside, from 1 for straight up to -1.
 
 ## Fat
 

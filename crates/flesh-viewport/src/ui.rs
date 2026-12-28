@@ -10,22 +10,28 @@ use egui::{
     Layout, Margin, Order, Pos2, RichText, Sense, Slider, Stroke, Ui, Vec2, pos2, vec2,
 };
 use flesh_creature::Clay;
-use flesh_kernel::{Brush, Pupil};
-use flesh_viewport::{Brushes, Dial, FanKind, Feature, Grip, Icon, Studio, Tool};
+use flesh_kernel::{Brush, Pupil, Vec3};
+use flesh_viewport::{
+    Brushes, Dial, FanKind, Feature, Grip, HideLook, HideZone, Icon, Kind, Room, Studio, Tool,
+};
 
-use crate::shelf;
+use crate::{
+    app::Tunes,
+    limits::{self, Limits},
+    shelf,
+};
 
-const PANEL: Color32 = Color32::from_rgb(0x16, 0x19, 0x1F);
+pub const PANEL: Color32 = Color32::from_rgb(0x16, 0x19, 0x1F);
 const RAISED: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x39);
 const EDGE: Color32 = Color32::from_rgb(0x3A, 0x40, 0x4C);
-const OXBLOOD: Color32 = Color32::from_rgb(0x7A, 0x23, 0x2D);
-const BONE: Color32 = Color32::from_rgb(0xF7, 0xF5, 0xF0);
-const DIM: Color32 = Color32::from_rgb(0xA9, 0xAD, 0xB6);
+pub const OXBLOOD: Color32 = Color32::from_rgb(0x7A, 0x23, 0x2D);
+pub const BONE: Color32 = Color32::from_rgb(0xF7, 0xF5, 0xF0);
+pub const DIM: Color32 = Color32::from_rgb(0xA9, 0xAD, 0xB6);
 const ALARM: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x7A);
 /// The gizmo's arrows. None of them looks like flesh or bone.
-const ALONG: Color32 = Color32::from_rgb(0x8F, 0xD1, 0x5A);
-const AROUND: Color32 = Color32::from_rgb(0x5A, 0xB4, 0xF0);
-const OUT: Color32 = Color32::from_rgb(0xF2, 0xC1, 0x4E);
+pub const ALONG: Color32 = Color32::from_rgb(0x8F, 0xD1, 0x5A);
+pub const AROUND: Color32 = Color32::from_rgb(0x5A, 0xB4, 0xF0);
+pub const OUT: Color32 = Color32::from_rgb(0xF2, 0xC1, 0x4E);
 
 /// How far the panels stay from the edges of the window.
 const GAP: f32 = 12.0;
@@ -130,9 +136,16 @@ pub struct Desk<'a> {
     pub feature: Option<Feature>,
     /// The pupil of the eye that was in hand last.
     pub pupil: Option<Pupil>,
+    /// The limb that is dressed alone.
+    pub dressed: Option<&'a str>,
+    pub hide_zone: HideZone,
+    /// The colors of the skin and of its spots, if it wears anything.
+    pub hide_colors: Option<[Vec3; 2]>,
     pub brushes: Brushes,
     /// The brush on the skin: where, and how wide it is.
     pub ring: Option<([f32; 2], f32)>,
+    /// What the dials are for.
+    pub tunes: Tunes,
     pub dials: Vec<Dial>,
     pub sliders: Vec<Dial>,
     pub notices: &'a [String],
@@ -141,6 +154,18 @@ pub struct Desk<'a> {
     pub hearts: Vec<Heart>,
     pub dots: Vec<Dot>,
     pub gizmo: Option<Handles>,
+    /// How far the selected joint turns, to drag.
+    pub limits: Option<Limits>,
+    /// The joints that are locked, in pixels of the window.
+    pub locks: Vec<[f32; 2]>,
+    /// How the selected joint turns, if it can.
+    pub turning: Option<Kind>,
+    /// How much it twists and gives to the side, if that has a limit.
+    pub rooms: Vec<(Room, f32)>,
+    /// Whether the rest of its limb turns in another way.
+    pub can_share_turning: bool,
+    /// Whether the selected joints are one solid piece. `None` if there are not several.
+    pub is_group_locked: Option<bool>,
     /// The edges of all parts that are selected together, or one point for a joint.
     pub marks: Vec<Vec<[f32; 2]>>,
     /// Whether two plates are selected that could be one.
@@ -210,6 +235,11 @@ pub enum Action {
     Relax,
     Thickness(f32),
     Tone(f32),
+    Turning(Kind),
+    Room(Room, f32),
+    ShareTurning,
+    /// Makes one solid piece of the joints that are selected, or not.
+    LockGroup(bool),
     Fat(f32),
     FattenSpot(bool),
     LimbFollows(bool),
@@ -220,6 +250,10 @@ pub enum Action {
     Fan(FanKind),
     Feature(Feature),
     Pupil(Pupil),
+    HideLook(HideLook),
+    HideZone(HideZone),
+    HideColors([Vec3; 2]),
+    Undress,
     Dial(usize, f32),
     Slider(String, f32),
 }
@@ -276,6 +310,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     hearts(ui, desk);
     marks(ui, desk);
     gizmo(ui, desk);
+    limits::draw(ui, desk);
     dots(ui, desk);
     ring(ui, desk);
     sketch(ui, desk);
@@ -846,6 +881,61 @@ fn play_button(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     }
 }
 
+fn pupil_choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    for (pupil, label) in [
+        (Pupil::Round, "Round"),
+        (Pupil::Slit, "Slit"),
+        (Pupil::Bar, "Goat"),
+    ] {
+        let choice = ui.selectable_label(desk.pupil == Some(pupil), label);
+        if choice.clicked() {
+            actions.push(Action::Pupil(pupil));
+        }
+    }
+}
+
+fn skin_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    for look in HideLook::ALL {
+        if ui.button(look.label()).clicked() {
+            actions.push(Action::HideLook(look));
+        }
+    }
+    let bare = ui.add_enabled(desk.hide_colors.is_some(), Button::new("Take off"));
+    if bare.clicked() {
+        actions.push(Action::Undress);
+    }
+    ui.end_row();
+    let who = match desk.dressed {
+        Some(limb) => format!("Only {}:", limb.replace('_', " ")),
+        None => "Whole creature:".to_owned(),
+    };
+    ui.label(who);
+    for zone in HideZone::ALL {
+        if ui
+            .selectable_label(desk.hide_zone == zone, zone.label())
+            .clicked()
+        {
+            actions.push(Action::HideZone(zone));
+        }
+    }
+    let Some(mut colors) = desk.hide_colors else {
+        return;
+    };
+    ui.separator();
+    let mut has_changed = false;
+    for (color, label) in colors.iter_mut().zip(["Color", "Spots"]) {
+        ui.label(label);
+        let mut light = color.to_array();
+        if ui.color_edit_button_rgb(&mut light).changed() {
+            *color = light.into();
+            has_changed = true;
+        }
+    }
+    if has_changed {
+        actions.push(Action::HideColors(colors));
+    }
+}
+
 fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     match desk.tool {
         Tool::Pose => {
@@ -861,9 +951,10 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             tone_setting(
                 ui,
                 desk,
-                "Drag a limb, jaw or eyelid. Click a joint to set how firm or floppy it is.",
+                "Drag a limb, jaw or eyelid. Click a joint to lock it or set how it turns.",
                 actions,
             );
+            limits::choice(ui, desk, actions);
         }
         Tool::Select if desk.pulls_row => {
             row_button(ui, desk, actions);
@@ -874,13 +965,29 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             let hint = format!("A row of {}. Drag one and they all go.", desk.marks.len());
             ui.label(RichText::new(hint).color(DIM));
         }
-        Tool::Select if !desk.dials.is_empty() => {
+        Tool::Select if desk.tunes == Tunes::Strap && !desk.dials.is_empty() => {
+            let hint = "Drag an end to move it, or the flesh between for another bulge.";
+            ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Select if desk.tunes == Tunes::Eye && !desk.dials.is_empty() => {
+            pupil_choice(ui, desk, actions);
+        }
+        Tool::Select if desk.tunes == Tunes::Mouth => {
+            let hint = "Click a joint of the head to move that instead.";
+            ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Select if desk.tunes == Tunes::Fan => {
+            let hint = "Click a finger to change that one alone.";
+            ui.label(RichText::new(hint).color(DIM));
+        }
+        Tool::Select if desk.tunes == Tunes::Plate && !desk.dials.is_empty() => {
             row_button(ui, desk, actions);
             let hint = "Double-click a plate for a hole, or a dot for a sharp corner.";
             ui.label(RichText::new(hint).color(DIM));
             skin_choice(ui, desk, actions);
             copy_button(ui, desk, actions);
         }
+        // Without a part there is no thickness either.
         Tool::Select if desk.thickness.is_none() => {
             let key = if cfg!(target_os = "macos") {
                 "Cmd"
@@ -892,6 +999,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 count => format!("{count} parts. Drag one and they all go. Delete takes them out."),
             };
             ui.label(RichText::new(hint).color(DIM));
+            limits::group_lock(ui, desk, actions);
             if desk.can_join
                 && ui
                     .button("Join")
@@ -918,6 +1026,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     ui.label(RichText::new(hint).color(DIM));
                 }
             }
+            limits::lock(ui, desk, actions);
             row_button(ui, desk, actions);
             copy_button(ui, desk, actions);
             if desk.starts_limb {
@@ -967,20 +1076,11 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 ui.label(RichText::new(eye).color(DIM));
             } else if desk.feature.is_some() {
                 ui.end_row();
-                for (pupil, label) in [
-                    (Pupil::Round, "Round"),
-                    (Pupil::Slit, "Slit"),
-                    (Pupil::Bar, "Goat"),
-                ] {
-                    let choice = ui.selectable_label(desk.pupil == Some(pupil), label);
-                    if choice.clicked() {
-                        actions.push(Action::Pupil(pupil));
-                    }
-                }
+                pupil_choice(ui, desk, actions);
             }
         }
         Tool::Muscle => {
-            let hint = "A click puts on a muscle of a middling size.";
+            let hint = "Click a muscle to tune it.";
             // A strung muscle has a tone of its own.
             if desk.dials.is_empty() {
                 tone_setting(ui, desk, hint, actions);
@@ -1019,6 +1119,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             }
             ui.label("Plump");
         }
+        Tool::Skin => skin_settings(ui, desk, actions),
         Tool::Plate => {
             ui.label("Draw a");
             for (ribs, label, more) in [

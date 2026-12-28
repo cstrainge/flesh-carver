@@ -4,7 +4,7 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     Beat, CrossSection, Eye, Field, Fold, Head, Hide, Hook, Part, Plate, Side, Strap, Sway,
-    TaperedCapsule, Tie, Web, WebPanel,
+    TaperedCapsule, Tie, Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -34,6 +34,8 @@ pub struct Joint {
     /// How much plumper the flesh is around here than the whole creature, or bonier
     /// below zero. See [`Armature::set_fat`].
     pub fat: f32,
+    /// Which way it turns, and how far.
+    pub turning: Turning,
 }
 
 impl Joint {
@@ -49,6 +51,7 @@ impl Joint {
             tone: Self::TONE,
             loose: 0.0,
             fat: 0.0,
+            turning: Turning::Free,
         }
     }
 }
@@ -550,6 +553,19 @@ impl Armature {
         }
     }
 
+    /// Locks a joint, limits it or lets it go. See [`Turning`].
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn set_turning(&mut self, joint: JointId, turning: Turning) {
+        let turning = turning.tidy();
+        match joint.0 {
+            0 => self.root.turning = turning,
+            i => self.limbs[i - 1].joint.turning = turning,
+        }
+    }
+
     /// Makes the limb that a joint is in this loose, from where it leaves the body to its
     /// end. Limbs that sprout from it stay as they are. See [`Joint::loose`].
     pub fn set_loose(&mut self, joint: JointId, loose: f32) {
@@ -578,13 +594,18 @@ impl Armature {
         limbs.map(|(index, limb)| limb.muscle.map_or(index, |muscle| muscle.next))
     }
 
+    /// Whether anything grows from a joint, limbs on its side included.
+    pub(crate) fn has_beyond(&self, joint: usize) -> bool {
+        self.limbs.iter().any(|limb| limb.parent == joint)
+    }
+
     /// Whether flesh can fold at a joint, so that its [tone](Joint::tone) matters. It
     /// needs a bone on both sides.
     pub fn folds(&self, joint: JointId) -> bool {
         joint.0 > 0 && !self.is_belly(joint) && !self.is_sprout(joint) && self.children(joint.0) > 0
     }
 
-    /// The pose as the body can take it. Firm flesh stops some joints short.
+    /// The pose as the body can take it. Limits and firm flesh stop some joints short.
     ///
     /// Everything that takes a pose allows for this by itself.
     pub fn settled(&self, pose: &Pose) -> Pose {
@@ -597,8 +618,23 @@ impl Armature {
         settled
     }
 
-    /// Opens a joint again as far as its flesh is too firm to bend.
+    /// The nearest turn that the limits of a joint and its flesh allow.
     pub(crate) fn held(&self, index: usize, bend: Quat) -> Quat {
+        let joint = JointId(index);
+        let mut held = self.limited(joint, bend);
+        // Firm flesh pushes straight back, which may not be the way that the joint turns.
+        for _ in 0..8 {
+            let next = self.limited(joint, self.firm(index, held));
+            if next.angle_between(held) < 1e-5 {
+                break;
+            }
+            held = next;
+        }
+        held
+    }
+
+    /// Opens a joint again as far as its flesh is too firm to bend.
+    fn firm(&self, index: usize, bend: Quat) -> Quat {
         let joint = *self.joint(index).1;
         let firm = (2.0 * (joint.tone - Joint::TONE)).max(0.0).sqrt();
         if firm <= 0.0 || bend == Quat::IDENTITY || !self.folds(JointId(index)) {
@@ -1286,6 +1322,9 @@ impl Armature {
             }
             if !joint.fat.is_finite() {
                 return fail("fat must be finite");
+            }
+            if joint.turning != joint.turning.tidy() {
+                return fail("turning must have its limits around rest");
             }
             let (rotation, stretch) = pose.at(index);
             if !(rotation.is_finite() && rotation.is_normalized()) {

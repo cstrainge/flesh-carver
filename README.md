@@ -21,7 +21,10 @@ saved until you press **Save**. You can also open a creature from anywhere, or d
 Pick a tool from the bar, then drag on the creature. The same tools work on every
 creature, and any part of it will do: you do not have to hit a joint.
 
-- **Select** picks up a plate, rib, strung muscle or joint. Drag a plate and it slides over
+- **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
+  A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone.
+  `Delete` removes what is picked. No tool makes a muscle, plate or limb from a click: that takes
+  a drag. Drag a plate and it slides over
   the body, around the back or onto another limb. For exact moves it has a gizmo: the
   green arrow goes along the limb, the blue one goes around it, and both follow the skin.
   The yellow arrow pulls it out or pushes it in, the ring turns it and the square sizes
@@ -47,6 +50,14 @@ creature, and any part of it will do: you do not have to hit a joint.
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
   to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
   and whips, like a tail or a tentacle.
+  *Turns* sets what a joint can do. *Like a hinge* bends one way: drag the green dots for how
+  far, and the blue one around the limb for which way. *In a cone* swings within the green
+  rim, and the yellow dot leans it. *Locked* does not turn at all. The purple dot twists the
+  limb about itself. *Twist* sets how far that goes, and *Sideways* how much a hinge gives to
+  the side. *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
+  shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
+  move as one piece, and the limbs that start there still swing. Limits hold in Pose and
+  Play, are saved with the creature, and shape the bends in an export.
   Pull a lower jaw to open it, or an eyelid to shut it. In Play eyes blink, and a creature
   that has no pose bites.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
@@ -85,6 +96,11 @@ creature, and any part of it will do: you do not have to hit a joint.
   use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
   big belly on skinny legs.
+- **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
+  *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
+  a limb first to dress only that one. The back, the sides and the belly can each look
+  different, and the dials take it from fish scales to armor or tree bark. Spots and their
+  colors come with it.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up
@@ -256,9 +272,10 @@ color and the normals by itself. For the skin these are:
 
 | File | What it shows |
 | --- | --- |
-| `skin_color` | flesh, redder over muscle and paler over buried bone, with its scars |
+| `skin_color` | flesh, redder over muscle and paler over buried bone, or what the Skin tool put on it, with its scars |
 | `skin_normal` | everything finer than the quads, scars included; green points up (OpenGL) |
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it |
+| `skin_height` | how far scales and the like stand out, to push the surface out with |
 | `skin_id` | a color for each limb |
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
 

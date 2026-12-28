@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Head, HeadMap, Hook, Joint, Mouth, Part,
-    Plate, Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3, Web,
+    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Grain, Head, HeadMap, Hide, Hook, Joint,
+    Mouth, Part, Pelt, Plate, Pose, Quat, Scar, ScarRelief, TaperedCapsule, Vec3, Web,
 };
 use flesh_viewport::{
     ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, head_buffer,
@@ -141,7 +141,7 @@ fn tortured() -> Field {
 
 /// The arm with plates and a rod at every depth, and a scar across them.
 fn plated() -> (Field, ScarRelief) {
-    let (mut armature, _) = clawed_arm();
+    let mut armature = clawed_arm();
     let bare = armature.compile().unwrap();
     let hit = |x: f32, y: f32| bare.raycast(Vec3::new(x, y, 1.0), -Vec3::Z);
     for (i, depth) in [1.5, 0.8, 0.3, -0.7].into_iter().enumerate() {
@@ -270,7 +270,7 @@ fn headed() -> Field {
 }
 
 /// A jaw that is posed open, with clay on it.
-fn chewing() -> Field {
+fn chewing() -> [Field; 2] {
     let joint = |y: f32, z: f32, radius| Joint::new(Vec3::new(0.0, y, z), radius, 0.03);
     let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.07));
     let neck = armature.grow(
@@ -308,6 +308,24 @@ fn chewing() -> Field {
     pose.open("head", Some(0.8));
     let mut field = armature.compile_posed(&pose).unwrap();
     field.set_clay(Some(Arc::new(clay)));
+    [mold, field]
+}
+
+/// The field with ridged and cracked scales all over it.
+fn dressed(rest: &Field, field: &Field) -> Field {
+    let grain = |size: f32| Grain {
+        size,
+        ridge: 1.0,
+        lean: 0.4,
+        rough: 0.8,
+        ..Grain::default()
+    };
+    let hide = Hide {
+        zones: [0.05, 0.03, 0.04].map(grain),
+        ..Hide::default()
+    };
+    let mut field = field.clone();
+    field.set_hide(Some(&Pelt::lay(rest, &[hide]).unwrap()));
     field
 }
 
@@ -372,9 +390,10 @@ fn shader_and_kernel_agree() {
             return;
         }
     };
-    let (armature, joints) = clawed_arm();
+    let armature = clawed_arm();
     let arm = armature.compile().unwrap();
-    let elbow = joints.hinges[0];
+    let elbow = armature.find("elbow").unwrap();
+    let elbow = armature.hinge(elbow).unwrap();
     let mut shut = Pose::default();
     shut.bend(
         elbow.joint,
@@ -430,9 +449,15 @@ fn shader_and_kernel_agree() {
     assert_eq!(open.webs().len(), 2);
     let headed = headed();
     assert_eq!(headed.heads().len(), 2);
+    let [scaly, scaly_shut] = [&arm, &folded].map(|field| dressed(&arm, field));
+    let [shut_head, chewing] = chewing();
+    let scaly_head = dressed(&shut_head, &chewing);
     for (mut field, scars) in [
+        (scaly, smooth()),
+        (scaly_shut, smooth()),
+        (scaly_head, smooth()),
         (headed, smooth()),
-        (chewing(), smooth()),
+        (chewing, smooth()),
         (open, smooth()),
         (closing, smooth()),
         (carved, smooth()),
@@ -469,6 +494,15 @@ fn shader_and_kernel_agree() {
                 let p = field.raycast(Vec3::new(x, y, 1.0), -Vec3::Z)?;
                 Some((p + Vec3::Z * 0.01 * turn.sin()).extend(0.0).into())
             });
+        // Around the pieces that lie on it.
+        let on_hide = field.hide().into_iter().flat_map(|hide| hide.tiles());
+        let on_hide = on_hide.take(3000).enumerate().map(|(i, tile)| {
+            let [a, b, c] = [0.618, 0.755, 0.57].map(|step| (i as f32 * step).fract() - 0.5);
+            let [wide, long] = tile.look.half;
+            let aside = tile.across * a * 2.4 * wide + tile.along * b * 2.4 * long;
+            (tile.at + aside + tile.out * c * 0.02).extend(0.0).into()
+        });
+        let on_hide: Vec<[f32; 4]> = on_hide.collect();
         let on_plates = field.plates().iter().zip(field.shells());
         let on_plates = on_plates.filter(|(_, clay)| clay.is_some());
         let on_plates = on_plates.flat_map(|(plate, _)| {
@@ -500,6 +534,7 @@ fn shader_and_kernel_agree() {
             })
             .chain(on_scars)
             .chain(on_clay)
+            .chain(on_hide)
             .chain(on_plates)
             .chain(in_mouths)
             .collect();
