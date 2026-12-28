@@ -4,7 +4,8 @@ use crate::carving::{Carved, older_file};
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
 use flesh_kernel::{
-    Armature, Beat, Bulge, Field, Form, Plate, Root, Side, Strap, Tie, Turning, Vec3, twin_name,
+    Armature, Beat, Bulge, Field, Form, Plate, Quat, Root, Side, Strap, Tie, Turning, Vec3,
+    twin_name,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
@@ -475,11 +476,37 @@ impl Document {
             }
             by += missed / gain;
         }
-        if !moved {
+        if moved {
+            self.turn_hook(&drag.points, &handle.spline);
+        } else {
             self.set_tree(drag.before.clone());
         }
         self.drag = Some(drag);
         moved
+    }
+
+    /// Turns the way that a solid limb hooks along with it, after its points have moved.
+    fn turn_hook(&mut self, before: &[Handle], spline: &str) {
+        // From where it is solid to its tip.
+        let aim = |points: &[Handle]| {
+            let limb: Vec<_> = points.iter().filter(|h| *h.spline == *spline).collect();
+            let first = limb.iter().position(|h| h.solid > 0.0)?;
+            let ends = [limb[first.saturating_sub(1)], *limb.last()?].map(|h| h.position);
+            (ends[1] - ends[0]).try_normalize()
+        };
+        let Some(limb) = before
+            .iter()
+            .find(|h| *h.spline == *spline && h.solid > 0.0)
+        else {
+            return;
+        };
+        let (Some(old), Some(new)) = (aim(before), aim(&self.build().points)) else {
+            return;
+        };
+        let hook = Quat::from_rotation_arc(old, new) * limb.form.hook;
+        if hook.distance(limb.form.hook) > 1e-3 {
+            self.write_lines(&limb.kind, &limb.spline, Some(vec![("hook", tuple(hook))]));
+        }
     }
 
     /// Makes one more edit in the same drag, such as the same thing on the other side of

@@ -12,7 +12,7 @@ field, and no vertices exist until export.
 ## Run it
 
 ```sh
-cargo run --release -p flesh-carver
+cargo run --release
 ```
 
 On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
@@ -214,6 +214,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   and its paint stays where it is when you pose or reshape the body. Export makes a gray
   texture of every mask, except those where you turn *Export* off. Eyes and teeth take no
   paint.
+  *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
+  moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
+  back, and the skin between the patches does the stretching. Leave gaps where it should bend.
 - **Web** pulls skin out of a line. Hold Ctrl (Cmd on a Mac) and draw a line on the skin, then
   drag the line. Let go on another limb and the web hangs between the two, like a bat's wing.
   Let go in the open for a fin or crest. A line that dips from one limb into the
@@ -381,7 +384,7 @@ take a copy, so that saving does not change the original:
 
 ```sh
 cp crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh stalker.flesh
-cargo run --release -p flesh-carver -- stalker.flesh
+cargo run --release -- stalker.flesh
 ```
 
 Only splines and bones are drawn so far, so the stalker is a spine. The top
@@ -393,7 +396,7 @@ off yet.
 To render an image without a window:
 
 ```sh
-cargo run --release -p flesh-carver -- --shot arm.png --yaw 200
+cargo run --release -- --shot arm.png --yaw 200
 ```
 
 The light in an image stays in front of the creature. With `--follow-light` it goes along with
@@ -403,7 +406,7 @@ To time how fast it draws, poses and sculpts on your computer, for a creature of
 for the sample arm:
 
 ```sh
-cargo run --release -p flesh-carver -- creature.flesh --bench
+cargo run --release -- creature.flesh --bench
 ```
 
 Its last column is how far the image is behind your hand. `--knees 45` instead of a creature
@@ -582,7 +585,8 @@ From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out
   that keeps rays from looking at every part.
 - `flesh-cli`: the commands for scripts and build processes.
 - `flesh-carver`: the program itself, with its window and its panels.
-- `flesh-desk`: the next window, made with GPUI. It has no panels yet. On Linux it needs
+- `flesh-desk`: the next window, made with GPUI, which gets the new layout. Start it with
+  `cargo run --release -p flesh-desk`. On Linux it needs
   `libxkbcommon-x11-dev` to build.
   Do not run it on a Mac for now: it made the graphics card of one restart.
 

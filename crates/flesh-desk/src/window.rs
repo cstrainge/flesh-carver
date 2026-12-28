@@ -13,7 +13,7 @@ use flesh_viewport::{
     Tool,
     app::{self, App, Errand, Picked},
     colors::{ALARM, BONE, Color, DIM, EDGE, OUT, OXBLOOD, PANEL, RAISED},
-    desk::{Action, WHICH},
+    desk::{Action, Saved, WHICH},
     hand::{self, CursorIcon, Key, Point, Sheet},
     marks::marks,
     recovery::Answer,
@@ -21,10 +21,10 @@ use flesh_viewport::{
     watch::Watch,
 };
 use gpui::{
-    AnyElement, Bounds, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle,
-    KeyDownEvent, KeyUpEvent, Keystroke, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, ScrollDelta, ScrollEvent, Task, Window,
-    WindowBounds, WindowOptions, canvas, div, prelude::*, px, rgba, size,
+    AnyElement, Bounds, ContentMask, Context, CursorStyle, DragMoveEvent, ExternalPaths,
+    FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, ScrollDelta, ScrollEvent,
+    Task, Window, WindowBounds, WindowOptions, canvas, div, prelude::*, px, rgba, size,
 };
 
 use gpui_component::{Theme, ThemeMode};
@@ -33,10 +33,15 @@ use self::search::Search;
 #[cfg(target_os = "macos")]
 use crate::live::{self, Live, Place};
 use crate::{
+    bar::Bar,
     copied::Copied,
+    look::{self, DEEP, FONT},
+    menus,
     paint::{color as tint, paint},
     path::Path,
     pen::Pen,
+    rooms::{Folds, Rooms},
+    side::Side,
     view::{Sharpness, View},
 };
 
@@ -107,6 +112,7 @@ fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), B
     gpui::Application::with_platform(platform).run(move |cx: &mut gpui::App| {
         set_look(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
+        look::load_fonts(cx);
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -159,8 +165,12 @@ fn set_look(cx: &mut gpui::App) {
     theme.selection = tint(OXBLOOD).into();
 }
 
-struct Shell {
-    app: App,
+pub struct Shell {
+    pub app: App,
+    pub bar: Bar,
+    pub side: Side,
+    folds: Folds,
+    rooms: Rooms,
     view: Option<View>,
     /// Why there is no view, if there never will be.
     problem: Option<String>,
@@ -168,15 +178,17 @@ struct Shell {
     path: Path,
     pen: Option<Pen>,
     search: Option<Search>,
+    pub menu: Option<menus::Open>,
+    pub shows_about: bool,
     /// The file that is held over the window, to be dropped on it.
     held: Option<PathBuf>,
-    focus: FocusHandle,
+    pub focus: FocusHandle,
     /// Draws again at that time.
     alarm: Option<(Instant, Task<()>)>,
 }
 
 impl Shell {
-    fn new(app: App, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(mut app: App, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let shell = cx.weak_entity();
@@ -188,14 +200,21 @@ impl Shell {
             });
             may_close.unwrap_or(true)
         });
+        app.give_own_place();
         Self {
             app,
+            bar: Bar::default(),
+            side: Side::default(),
+            folds: Folds::default(),
+            rooms: Rooms::new([1280.0, 800.0], Folds::default()),
             view: None,
             problem: None,
             sharpness: Sharpness::default(),
             path: Path::default(),
             pen: None,
             search: None,
+            menu: None,
+            shows_about: false,
             held: None,
             focus,
             alarm: None,
@@ -249,8 +268,15 @@ impl Shell {
         cx.notify();
     }
 
-    fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        self.app.answer(vec![action], None, false);
+    pub fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.act_all(vec![action], window, cx);
+    }
+
+    pub fn act_all(&mut self, actions: Vec<Action>, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_field(window, cx);
+        self.close_menu(cx);
+        self.expect(&actions);
+        self.app.answer(actions, None, false);
         self.follow(window, cx);
         cx.notify();
     }
@@ -262,14 +288,19 @@ impl Shell {
     }
 
     /// Does what the app cannot do by itself.
-    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Something waits for the field, which is only ever the one of the search so far.
-        if self.app.leaves_field() && self.search.is_some() {
+    pub fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Something waits until the typing is over.
+        if self.app.leaves_field() {
+            self.leave_field(window, cx);
             // Or it would go on waiting.
             self.app.set_panels(false, false);
-            self.app.answer(vec![Action::Search(false)], None, false);
+            let closed = self.search.is_some().then_some(Action::Search(false));
+            self.app.answer(closed.into_iter().collect(), None, false);
         }
         self.follow_search(window, cx);
+        if self.app.unfolds() {
+            self.folds.side = Some(false);
+        }
         for errand in self.app.errands() {
             self.run_errand(errand, window, cx);
         }
@@ -340,16 +371,17 @@ impl Shell {
     fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let scale = window.scale_factor();
         let room = window.viewport_size();
-        let pixels = |side: Pixels| ((f32::from(side) * scale).round() as u32).max(1);
+        self.rooms = Rooms::new([room.width, room.height].map(f32::from), self.folds);
+        let [_, _, width, height] = self.rooms.view();
         self.app.set_sheet(Sheet {
-            size: [pixels(room.width), pixels(room.height)],
+            size: [width, height].map(|side| ((side * scale).round() as u32).max(1)),
             scale: scale.into(),
         });
         self.app.go_on_to(Instant::now());
         window.set_window_edited(self.app.is_unsaved());
         let brush = self.app.desk().ring.map(|ring| ring.at);
         self.app.set_brush(brush);
-        self.app.answer(Vec::new(), None, false);
+        self.app.answer(Vec::new(), None, self.side.is_pulling());
         self.follow(window, cx);
     }
 
@@ -360,8 +392,8 @@ impl Shell {
         };
         let now = Instant::now();
         let (frame, is_still) = self.app.frame();
-        if let Some(studio) = self.app.changed() {
-            view.load(studio);
+        let changed = self.app.changed().map(|studio| view.load(studio));
+        if changed.is_some() {
             self.sharpness.reset();
         } else if view.has_hair_come() {
             view.load(self.app.studio());
@@ -380,7 +412,8 @@ impl Shell {
                 return cx.on_next_frame(window, |_, _, cx| cx.notify());
             }
         };
-        let again = is_behind.then_some(now);
+        // The panels were laid out before the creature was measured anew.
+        let again = (is_behind || changed.is_some()).then_some(now);
         let next = again
             .into_iter()
             .chain(self.sharpness.sharpens_at())
@@ -391,9 +424,25 @@ impl Shell {
         let marks = marks(
             &self.app.desk(),
             window.scale_factor(),
-            window.is_window_hovered(),
+            window.is_window_hovered() && self.shows_creature_at(window.mouse_position()),
         );
-        paint(&marks, area.origin, window, cx);
+        // What sticks out would lie over the panels.
+        let mask = Some(ContentMask { bounds: area });
+        window.with_content_mask(mask, |window| paint(&marks, area.origin, window, cx));
+    }
+
+    fn shows_creature_at(&self, at: gpui::Point<Pixels>) -> bool {
+        self.rooms.shows_creature_at([at.x, at.y].map(f32::from))
+    }
+
+    /// In pixels of the creature's place, which is what the app counts in.
+    fn place(&self, at: gpui::Point<Pixels>, window: &Window) -> Point {
+        let [left, top, ..] = self.rooms.view();
+        let scale = f64::from(window.scale_factor());
+        Point::new(
+            (f64::from(at.x) - f64::from(left)) * scale,
+            (f64::from(at.y) - f64::from(top)) * scale,
+        )
     }
 
     fn wake_at(&mut self, at: Option<Instant>, window: &mut Window, cx: &mut Context<Self>) {
@@ -421,10 +470,12 @@ impl Shell {
         let Some(button) = button(event.button) else {
             return;
         };
+        self.leave_field(window, cx);
         self.path.start();
         self.feel_pen();
         self.app.set_modifiers(modifiers(event.modifiers));
-        self.app.moved(place(event.position, window));
+        self.app.set_panels(false, false);
+        self.app.moved(self.place(event.position, window));
         self.app.button(button, true);
         self.follow(window, cx);
         cx.notify();
@@ -443,6 +494,9 @@ impl Shell {
         let Some(button) = button(event.button) else {
             return;
         };
+        if self.drop_slider(window, cx) {
+            return;
+        }
         self.path.stop();
         self.app.set_modifiers(modifiers(event.modifiers));
         self.app.button(button, false);
@@ -484,12 +538,22 @@ impl Shell {
     }
 
     fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.app.set_modifiers(modifiers(event.modifiers));
-        self.feel_pen();
-        for missed in self.path.missed(window) {
-            self.app.moved(missed);
+        if self.pull_slider(event.position, window, cx) {
+            return;
         }
-        self.app.moved(place(event.position, window));
+        self.app.set_modifiers(modifiers(event.modifiers));
+        let is_typing = self.search.is_some() || self.side.is_typing(window, cx);
+        let is_covered = is_typing || !self.shows_creature_at(event.position);
+        self.app.set_panels(is_covered, is_typing);
+        self.feel_pen();
+        let [left, top, ..] = self
+            .rooms
+            .view()
+            .map(|at| f64::from(at * window.scale_factor()));
+        for missed in self.path.missed(window) {
+            self.app.moved(Point::new(missed.x - left, missed.y - top));
+        }
+        self.app.moved(self.place(event.position, window));
         self.follow(window, cx);
         cx.notify();
     }
@@ -499,6 +563,20 @@ impl Shell {
         #[cfg(target_os = "macos")]
         if event.keystroke.modifiers.platform && event.keystroke.key == "h" {
             return cx.hide();
+        }
+        if self.shows_about {
+            if matches!(event.keystroke.key.as_str(), "escape" | "enter") {
+                self.shows_about = false;
+                cx.notify();
+            }
+            return;
+        }
+        if self.menu_key(&event.keystroke.key, window, cx) {
+            return;
+        }
+        // Letters go into the field and are no keys for tools then.
+        if self.side.is_typing(window, cx) {
+            self.app.set_panels(true, true);
         }
         if let Some(key) = key(&event.keystroke)
             && !(event.is_held && App::ignores_repeats(&key))
@@ -513,6 +591,98 @@ impl Shell {
             self.app.key_up(&key);
             self.follow(window, cx);
         }
+    }
+
+    pub fn show_side(&mut self) {
+        self.folds.side = Some(false);
+    }
+
+    fn top(&self, rooms: &Rooms, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let desk = self.app.desk();
+        let press = |label: &'static str, why: Option<&'static str>, action: Action| match why {
+            None => look::button(label, false).child(label).on_click(
+                cx.listener(move |this, _, window, cx| this.act(action.clone(), window, cx)),
+            ),
+            Some(why) => look::dead_button(label, why).child(label),
+        };
+        let undo = (!desk.can_undo).then_some("There is nothing to undo");
+        let redo = (!desk.can_redo).then_some("There is nothing to redo");
+        let save = match desk.saved {
+            Saved::Never => Some("The demo arm cannot be saved"),
+            Saved::Yes => Some("Everything is saved"),
+            Saved::No | Saved::New | Saved::Failed(_) => None,
+        };
+        let buttons = [
+            press("Save", save, Action::Save),
+            press("Undo", undo, Action::Undo),
+            press("Redo", redo, Action::Redo),
+        ];
+        let name = match desk.saved {
+            Saved::No | Saved::Failed(_) => format!("{}, not saved", desk.name),
+            _ => desk.name.to_owned(),
+        };
+        let is_open = rooms.side > 0.0;
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(rooms.top))
+            .occlude()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(8.0))
+            .bg(tint(DEEP))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.close_menu(cx)),
+            )
+            .child(div().flex().flex_none().children(self.menu_bar(rooms, cx)))
+            .children(buttons)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_center()
+                    .child(name),
+            )
+            .child(self.find_button(cx))
+            .child(
+                look::button("side", false)
+                    .child(if is_open { "Hide settings" } else { "Settings" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.folds.side = Some(is_open);
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// What this program is.
+    fn about(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lines = [
+            "An expressive creature design suite, for your dreams as much as your nightmares.",
+            "Open source, under MIT or Apache 2.0.",
+        ];
+        let source = button_like("Source code on GitHub".into(), RAISED)
+            .on_click(|_, _, cx| cx.open_url(env!("CARGO_PKG_REPOSITORY")));
+        let close = button_like("Close".into(), OXBLOOD).on_click(cx.listener(|this, _, _, cx| {
+            this.shows_about = false;
+            cx.notify();
+        }));
+        self.shows_about.then(|| {
+            card(
+                "FleshCarver".into(),
+                concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .children(lines)
+                    .child(div().flex().flex_wrap().gap_2().child(close).child(source)),
+            )
+        })
     }
 
     /// What has to be answered before anything else, if there is something.
@@ -617,19 +787,24 @@ impl Shell {
         let told = desk.message.map(str::to_owned);
         div()
             .absolute()
-            .left(px(16.0))
-            .bottom(px(16.0))
-            .max_w(px(520.0))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(px(self.rooms.bottom))
+            .occlude()
             .flex()
-            .flex_col()
-            .gap_1()
+            .items_center()
+            .gap_4()
             .px_3()
-            .py_2()
-            .rounded_lg()
-            .bg(tint(PANEL.faded(0.82)))
-            .text_sm()
-            .child(format!("{}: {}", desk.name, desk.tool.card().label))
-            .children(told.map(|told| div().text_color(tint(DIM)).child(told)))
+            .bg(tint(DEEP))
+            .text_size(px(13.0))
+            .child(div().min_w_0().truncate().child(told.unwrap_or_else(|| {
+                let hint = match desk.sets_limits {
+                    true => "Click a joint, then drag its dots for how far it goes.",
+                    false => desk.tool.card().hint,
+                };
+                hint.to_owned()
+            })))
     }
 }
 
@@ -802,9 +977,16 @@ impl Render for Shell {
             .bg(tint(PANEL.faded(0.6)))
             .text_2xl()
             .child("Let go to open it");
+        let [left, top, width, height] = self.rooms.view().map(px);
+        let place = move |place: gpui::Div| place.absolute().left(left).top(top).w(width).h(height);
+        let rooms = self.rooms;
         div()
             .relative()
             .size_full()
+            .bg(tint(DEEP))
+            .font_family(FONT)
+            .text_size(px(14.0))
+            .line_height(px(19.0))
             .track_focus(&self.focus)
             .text_color(tint(BONE))
             .on_key_down(cx.listener(Self::typed))
@@ -813,21 +995,23 @@ impl Render for Shell {
                 this.app.set_modifiers(modifiers(event.modifiers));
                 cx.notify();
             }))
-            .children(self.view.as_ref().and_then(View::element))
-            .child(creature.absolute().size_full())
-            .children(waiting)
-            .child(hand)
+            .child(
+                place(div())
+                    .children(self.view.as_ref().and_then(View::element))
+                    .child(creature.absolute().size_full())
+                    .children(waiting)
+                    .child(hand),
+            )
+            .children((rooms.tools > 0.0).then(|| self.tool_bar(&rooms, cx)))
+            .children((rooms.side > 0.0).then(|| self.side(&rooms, window, cx)))
             .child(self.status())
+            .children(self.behind_menu(cx))
+            .child(self.top(&rooms, cx))
             .children(self.question(cx))
             .children(self.show_search(window, cx))
+            .children(self.about(cx))
             .child(landing)
     }
-}
-
-/// In pixels of the window, which is what the app counts in.
-fn place(at: gpui::Point<Pixels>, window: &Window) -> Point {
-    let scale = f64::from(window.scale_factor());
-    Point::new(f64::from(at.x) * scale, f64::from(at.y) * scale)
 }
 
 fn button(button: MouseButton) -> Option<hand::MouseButton> {

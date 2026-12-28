@@ -1,8 +1,8 @@
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Expression, Eye, Follow, Form, Head, HeadMap, Joint,
-    JointId, Mask, Mouth, Plate, Pose, Root, Scar, Tug, Turning, Vec2, Vec3, Web,
+    Armature, Bone, Brush, Clay, CrossSection, Expression, Eye, Field, Follow, Form, Head, HeadMap,
+    Joint, JointId, Mask, Mouth, Plate, Pose, Root, Scar, Stiff, Tug, Turning, Vec2, Vec3, Web,
 };
 use flesh_mesh::{Density, Model, Role, Surface, Texture, bake, write_fbx, write_obj};
 
@@ -1590,4 +1590,99 @@ fn fine_shape_gets_small_quads() {
     };
     let (near, far) = (mean(&|away| away < 0.05), mean(&|away| away > 0.25));
     assert!(near * 4.0 < far, "{near} at the bump and {far} elsewhere");
+}
+
+/// A straight arm with two scutes over the elbow and a lump far from it.
+fn scuted(is_solid: bool) -> (Armature, JointId, Field, [Vec3; 3]) {
+    let joint = |x: f32| Joint::new(Vec3::X * x, 0.1, 0.02);
+    let mut armature = Armature::new("root", joint(-0.6));
+    let elbow = armature.grow(Armature::ROOT, "elbow", joint(0.0), Bone::default());
+    armature.grow(elbow, "hand", joint(0.6), Bone::default());
+    let mut field = armature.compile().unwrap();
+    let mut clay = Clay::new(field.clone());
+    let places = [-0.05, 0.05, -0.45].map(|x| {
+        let from = Vec3::new(x, 1.0, 0.0);
+        field.raycast(from, -Vec3::Y).unwrap()
+    });
+    let mut paint = Vec::new();
+    for p in places {
+        let mut lump = Scar::sculpting(Brush::Clay, 0.08, 1.0);
+        let mut dab = Scar::painting("solid".into(), 0.045, 1.0);
+        for i in 0..4 {
+            lump.extend(clay.bind(p + Vec3::Z * 0.004 * i as f32));
+            dab.extend(clay.bind(p + Vec3::Z * 0.004 * i as f32));
+        }
+        clay.add(&[lump]);
+        paint.push(vec![dab]);
+    }
+    let mask = Mask::over(&clay, None, &"solid".into(), &paint).unwrap();
+    let stiff = Stiff::new(&mask, clay.high()).unwrap();
+    assert_eq!(stiff.patches().len(), 3);
+    assert!(clay.high() > 0.01, "{}", clay.high());
+    field.set_stiff(is_solid.then(|| Arc::new(stiff)));
+    field.set_clay(Some(Arc::new(clay)));
+    (armature, elbow, field, places)
+}
+
+/// Where the points of the finest skin are when the elbow bends as far as its shape goes.
+fn posed_skin(model: &Model, elbow: usize, is_back: bool) -> (Vec<Vec3>, Vec<Vec3>) {
+    let name = if is_back { "elbow_back" } else { "elbow_bend" };
+    let bend = model.bends.iter().find(|bend| bend.name == name).unwrap();
+    let shape = &model.pieces[0].versions[0];
+    let mut points = shape.mesh.points.clone();
+    for (i, way, _) in &bend.moves[0] {
+        points[*i as usize] += *way;
+    }
+    let at = model.joints[elbow].position;
+    let hand = model.joints.iter().position(|joint| joint.name == "hand");
+    let moved = |joint: usize| joint == elbow || Some(joint) == hand;
+    let posed = points.iter().zip(&shape.weights).map(|(p, weights)| {
+        let shares = weights.iter().filter(|(joint, _)| moved(*joint));
+        let share: f32 = shares.map(|(_, share)| share).sum();
+        p.lerp(at + bend.turn * (*p - at), share)
+    });
+    (shape.mesh.points.clone(), posed.collect())
+}
+
+#[test]
+fn sculpted_skin_stays_sculpted_when_a_joint_bends() {
+    let (armature, _, field, [.., far]) = scuted(false);
+    let model = Model::new("arm", &armature, &field).unwrap();
+    let elbow = model.joints.iter().position(|joint| joint.name == "elbow");
+    let (rest, posed) = posed_skin(&model, elbow.unwrap(), false);
+    let mut count = 0;
+    for (p, there) in rest.iter().zip(&posed) {
+        if p.distance(far) < 0.08 {
+            count += 1;
+            assert!(p.distance(*there) < 2e-3, "{p} went to {there}");
+        }
+    }
+    assert!(count > 20, "{count}");
+}
+
+#[test]
+fn solid_clay_keeps_its_shape_when_a_joint_bends() {
+    let worst = [false, true].map(|is_solid| {
+        let (armature, _, field, places) = scuted(is_solid);
+        let model = Model::new("arm", &armature, &field).unwrap();
+        let elbow = model.joints.iter().position(|joint| joint.name == "elbow");
+        let mut worst: f32 = 0.0;
+        for is_back in [false, true] {
+            let (rest, posed) = posed_skin(&model, elbow.unwrap(), is_back);
+            for place in &places[..2] {
+                let near = (0..rest.len()).filter(|i| rest[*i].distance(*place) < 0.03);
+                let near: Vec<usize> = near.collect();
+                assert!(near.len() > 8, "{}", near.len());
+                for (n, i) in near.iter().enumerate() {
+                    for j in &near[..n] {
+                        let [then, now] = [&rest, &posed].map(|all| all[*i].distance(all[*j]));
+                        worst = worst.max((now - then).abs());
+                    }
+                }
+            }
+        }
+        worst
+    });
+    let [soft, solid] = worst;
+    assert!(soft > 0.005 && solid < 0.0015, "soft {soft}, solid {solid}");
 }
