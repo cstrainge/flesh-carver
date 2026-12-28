@@ -381,6 +381,14 @@ fn headed() -> Field {
         let hit = rest.raycast(from, (to - from).normalize()).unwrap();
         let mut eye = Eye::on(format!("eye{i}"), &rest, hit, 0.012 + 0.008 * i as f32).unwrap();
         eye.open = 0.5 * i as f32;
+        if i == 1 {
+            // Shuts like a purse, and looks aside.
+            (eye.lids, eye.bulge, eye.rim) = (5, 1.0, Eye::ring());
+            eye.look = Vec2::new(0.4, -0.3);
+        } else if i == 2 {
+            // A gill.
+            (eye.lids, eye.has_ball, eye.open, eye.depth) = (1, false, 0.4, 1.5);
+        }
         armature.add_eye(eye);
     }
     let mut pose = Pose::default();
@@ -444,6 +452,9 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
         (Brush::Scar, 0.03, -1.0),
         (Brush::Edge, 0.04, 0.8),
         (Brush::Inflate, 0.05, 0.6),
+        // These are for the finest grid.
+        (Brush::Crease, 0.0025, 1.0),
+        (Brush::Inflate, 0.003, 1.0),
     ];
     let mut clay = Clay::new(arm.clone());
     for (i, (brush, width, strength)) in (0..).zip(strokes) {
@@ -461,6 +472,7 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
         clay.add(&[sculpt]);
     }
     assert!(clay.high() > 0.01 && clay.depth() > 0.005);
+    assert!(!clay.tables().is_empty());
     Arc::new(clay)
 }
 

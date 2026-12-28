@@ -336,8 +336,9 @@ impl Pose {
         self.at(joint.0).0
     }
 
-    /// Opens the jaw of a head, in radians, or the lids of an eye, from 0 to 1. `None` puts
-    /// them back to rest.
+    /// Opens the jaw of a head, in radians, or all lids of an eye, from 0 to 1. `None` puts
+    /// them back to rest. `eye.lid1` is only the first lid, and `eye.look_front` and
+    /// `eye.look_up` turn the ball, in radians.
     pub fn open(&mut self, name: &str, to: Option<f32>) -> &mut Self {
         self.openings.retain(|(other, _)| **other != *name);
         if let Some(to) = to.filter(|to| to.is_finite()) {
@@ -438,7 +439,7 @@ impl Armature {
     pub fn opens(&self, name: &str) -> bool {
         let mut heads = self.heads.iter();
         heads.any(|head| *head.name == *name && head.mouth.is_some())
-            || self.eyes.iter().any(|eye| *eye.name == *name)
+            || self.eyes.iter().any(|eye| eye.opens(name))
     }
 
     pub const ROOT: JointId = JointId(0);
@@ -2241,7 +2242,7 @@ impl Armature {
             let ends = self.ends_of(&eye.home, eye.along, &field, &frames)?;
             let alone = self.alone(&field, &owners, &eye.home, ends[0].at, 2.0 * eye.size);
             let flesh = alone.as_ref().unwrap_or(&field);
-            Some(eye.placed(flesh, ends[0], ends[1], pose.opening(&eye.name)))
+            Some(eye.placed(flesh, ends[0], ends[1], pose))
         });
         let eyes = eyes.collect();
         field.set_eyes(eyes);

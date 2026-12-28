@@ -72,7 +72,7 @@ creature, and any part of it will do: you do not have to hit a joint.
   the skin and leans with it, and the yellow line shows how far it goes. Pull its first joint
   to slide it, or pull further along and it comes with you. Limits hold in Pose and
   Play, are saved with the creature, and shape the bends in an export.
-  Pull a lower jaw to open it, or an eyelid to shut it. In Play eyes blink, and a creature
+  Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around. In Play eyes blink, and a creature
   that has no pose bites.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
   comes along, unless you turn that off. Click a joint to set its thickness.
@@ -107,9 +107,11 @@ creature, and any part of it will do: you do not have to hit a joint.
   others.
   *Head* pulls a plain head out of a neck, with its nose at the pointer. It is one skin that
   the Shape tool can pull into anything. Pull the snout to aim it.
-  *Eye* opens an eye anywhere on the skin with a click. Drag it to move it, scroll while you
-  drag for a bigger one, and set how wide, how angry and what pupil below. With the mirror
-  on you get two, or one in the middle of a face.
+  *Eye* opens an eye anywhere on the skin with a click. Drag its middle to move it, or its
+  edge to shape the opening. Scroll while you drag for a bigger one. The sliders below set
+  how wide it is, how angry, and where it looks. With the mirror on you get two, or one in
+  the middle of a face. It takes from no lids to eight, coming from any side: two make an
+  eye, one a gill, and five shut like a purse. Turn *Ball* off for an empty hole.
   *Mouth* cuts a mouth into a head, or into the end of any limb, where you click. Drag a jaw
   to open it. Drag where the lips meet to bend them, and drag a tooth to make it longer or
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
@@ -316,8 +318,8 @@ cargo run --release -p flesh-viewport -- creature.flesh --export creature.fbx
 
 Plates that came through the skin, eyeballs and teeth are pieces of their own. The thin
 skin of a fin or wing runs in straight rows from bone to bone. A head with a
-mouth has loops along its lips and gets a jaw bone, and an eye gets three: one to look
-around and one for each lid. Turn them around their x axis to bite and blink. For every
+mouth has loops along its lips and gets a jaw bone, an eyeball gets one to look around,
+and so does every lid of an opening. Turn those of a jaw or of two lids around their x axis to bite and blink. For every
 joint that folds there are two shapes, such as `elbow_bend` and `elbow_back`, which bunch up
 its muscles and roll its flesh. Fade one in as far as the joint is bent. Plates over a joint
 turn halfway, and the same shapes keep them stiff. A clip in the file bends one joint after
@@ -339,6 +341,33 @@ In Unreal, turn on Flip Green Channel for the normals. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
+
+### Bones and flesh apart
+
+**Export**, then **Bones and flesh apart** (`--layers` without the window), writes two files on
+the same skeleton, for flesh that an engine draws in its own way, like mist or slime:
+
+- `creature_bones.fbx` has everything hard: solid limbs, plates, rods, eyeballs and teeth. They
+  come out whole, also where they are deep in the flesh.
+- `creature_flesh.fbx` is a closed shell. It also covers solid limbs that something else grows
+  from, while claws and other solid tips stay bare. Its shape `tight` draws it onto the bones, so
+  fading that in and out makes it cling and swell. A second UV channel, `Depth`, has the depth
+  of the nearest bone in U and how far `tight` moves the skin in V, both in centimeters.
+
+`export = NAME` on a limb, plate or head in the `.flesh` file puts that in a file of its own
+instead, on the same skeleton.
+
+A **secondary** bone is not in the exported skeleton, in layers or not. Its flesh follows the
+nearest bone further in that is. If it glides, like a shoulder blade, there are shapes such as
+`blade_glide_on` that slide the skin along with it. What it did by itself, such as bending or
+swinging loosely, is lost.
+
+To fill the shell in Unreal, import both onto one skeleton with **Import Morph Targets** on,
+and give the flesh a translucent material that marches from the surface into the shell. The
+bones are opaque, so stop at the scene depth. Take the noise from **Pre-Skinned Local
+Position**, moved along the view ray, and it sticks to the body when that moves. Unreal's own
+Heterogeneous Volumes play back frames and do not follow a skeleton. We have not run this in
+Unreal yet.
 
 ## Crates
 

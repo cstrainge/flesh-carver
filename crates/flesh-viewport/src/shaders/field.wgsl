@@ -632,10 +632,11 @@ const CLAY_LOW = 8u;
 const CLAY_STRETCH = 11u;
 const CLAY_SIZE = 12u;
 const CLAY_OTHERS = 15u;
-const CLAY_HEAD = 16u;
+const CLAY_TABLES = 16u;
+const CLAY_HEAD = 17u;
 // The words of one bone, of one cell and of one page.
 const BONE_WORDS = 32u;
-const CELL_WORDS = 66u;
+const CELL_WORDS = 67u;
 const PAGE_WORDS = 365u;
 // The same as in clay.rs of the kernel.
 const CLAY_TRIES = 4;
@@ -647,7 +648,7 @@ var<private> clay_at: u32 = 0u;
 // While a normal is measured, the grid is looked at more broadly around this place on the
 // mold than the flesh is, or its facets would show. The numbers say how much more.
 var<private> clay_middle: vec3f;
-var<private> clay_spread: vec2f = vec2f(1.0);
+var<private> clay_spread: vec3f = vec3f(1.0);
 // The same place now, and how far around it is measured. 0 is when nothing is.
 var<private> clay_spot: vec3f;
 var<private> clay_step: f32 = 0.0;
@@ -788,6 +789,30 @@ fn clay_fine(q: vec3f) -> f32 {
     return clay_page(page, (at - brick) * 8.0).x;
 }
 
+// The finest grid is only in a few places. A cell names a table that says for each fine brick
+// which table has the pages in there. Tables count from 1 too.
+fn clay_finest(q: vec3f) -> f32 {
+    let at = clay_bricks(q) * 16.0;
+    let brick = floor(at);
+    let cell = clay_cell((brick + 0.5) / 16.0);
+    if cell == 0u || clay_data[cell + 66u] == 0u {
+        return 0.0;
+    }
+    let tables = clay_data[clay_at + CLAY_TABLES] - 64u;
+    let b = vec3u(brick) % 16u;
+    let above = b / 4u;
+    let second = clay_data[tables + 64u * clay_data[cell + 66u] + above.x + 4u * (above.y + 4u * above.z)];
+    if second == 0u {
+        return 0.0;
+    }
+    let child = b % 4u;
+    let page = clay_data[tables + 64u * second + child.x + 4u * (child.y + 4u * child.z)];
+    if page == 0u {
+        return 0.0;
+    }
+    return clay_page(page, (at - brick) * 8.0).x;
+}
+
 // Where a point near the skin was on the mold, and 1, or 0 if the mold does not have that
 // part of the body.
 fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
@@ -868,11 +893,13 @@ fn clay_height(p: vec3f, skin: f32) -> vec3f {
     }
     let slope = outlook * clay_number(clay_at + CLAY_STRETCH);
     let offset = place.xyz - clay_middle;
-    if clay_spread.x == 1.0 && clay_spread.y == 1.0 {
-        return vec3f(clay_coarse(place.xyz) + clay_fine(place.xyz), slope, 1.0);
+    if all(clay_spread == vec3f(1.0)) {
+        let fine = clay_fine(place.xyz) + clay_finest(place.xyz);
+        return vec3f(clay_coarse(place.xyz) + fine, slope, 1.0);
     }
     let height = clay_coarse(clay_middle + offset * clay_spread.x) / clay_spread.x
-        + clay_fine(clay_middle + offset * clay_spread.y) / clay_spread.y;
+        + clay_fine(clay_middle + offset * clay_spread.y) / clay_spread.y
+        + clay_finest(clay_middle + offset * clay_spread.z) / clay_spread.z;
     return vec3f(height, slope, 1.0);
 }
 
@@ -892,9 +919,9 @@ fn clay_measure(p: vec3f, reach: f32) {
 }
 
 // How much more broadly to look at the clay at hand.
-fn clay_spread_for(reach: f32) -> vec2f {
+fn clay_spread_for(reach: f32) -> vec3f {
     let voxel = clay_number(clay_at + CLAY_VOXEL);
-    return max(vec2f(0.6 * voxel, 0.15 * voxel) / reach, vec2f(1.0));
+    return max(vec3f(0.6, 0.15, 0.0375) * voxel / reach, vec3f(1.0));
 }
 
 struct Coated {
@@ -947,7 +974,7 @@ fn clay_coat_plate(index: u32, q: vec3f, bare: f32) -> Coated {
 
 fn clay_measured() {
     clay_step = 0.0;
-    clay_spread = vec2f(1.0);
+    clay_spread = vec3f(1.0);
 }
 
 // How many heads and eyes there are, where the eyes and the shaped bones start, then
@@ -955,13 +982,18 @@ fn clay_measured() {
 // `head_buffer` in renderer.rs lays them out.
 @group(0) @binding(9) var<storage, read> head_data: array<f32>;
 // The numbers for each eye, and what the lids look like. See `eye.rs` in the kernel.
-const EYE_SIZE = 16u;
+const EYE_SIZE = 115u;
+const EYE_SPOKES = 48u;
+const EYE_RIMS = 33u;
+const EYE_FLAPS = 81u;
 const EYE_LIDS = 1.13;
 const EYE_SOCKET = 0.55;
-const EYE_CORNER = 0.95;
-const EYE_UPPER = 0.8;
-const EYE_LOWER = 0.55;
 const EYE_RIM = 0.09;
+const EYE_LINE = 0.02;
+const EYE_GROOVE = 0.035;
+const EYE_NEAR = 0.05;
+const EYE_FOLDED = 0.02;
+const EYE_CORNEA = 0.62;
 const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
 const HEAD_START = 4u;
@@ -1034,9 +1066,10 @@ fn head_height(map: u32, ends: vec2f, q: vec3f) -> f32 {
 struct Eye {
     center: vec3f,
     size: f32,
-    turn: mat3x3f,
-    open: f32,
+    gaze: mat3x3f,
     pupil: f32,
+    iris: vec3f,
+    white: vec3f,
 }
 
 fn eye_at(i: u32) -> Eye {
@@ -1044,19 +1077,61 @@ fn eye_at(i: u32) -> Eye {
     return Eye(
         head_vector(at),
         head_data[at + 3u],
-        mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u)),
-        head_data[at + 13u],
-        head_data[at + 14u],
+        mat3x3f(head_vector(at + 16u), head_vector(at + 19u), head_vector(at + 22u)),
+        head_data[at + 26u],
+        head_vector(at + 27u),
+        head_vector(at + 30u),
     );
 }
 
+// How much further out than the edge of an open eye a place is, relative to that, and which
+// way that grows.
+fn eye_rim(at: u32, q: vec2f) -> vec3f {
+    let away = length(q);
+    let still = away == 0.0;
+    let turn = atan2(q.y, select(q.x, 1.0, still)) / 6.2831853;
+    let step = (turn + 1.0) * f32(EYE_SPOKES);
+    let first = u32(step);
+    let t = step - f32(first);
+    let a = head_data[at + EYE_RIMS + (first + EYE_SPOKES - 1u) % EYE_SPOKES];
+    let b = head_data[at + EYE_RIMS + first % EYE_SPOKES];
+    let c = head_data[at + EYE_RIMS + (first + 1u) % EYE_SPOKES];
+    let d = head_data[at + EYE_RIMS + (first + 2u) % EYE_SPOKES];
+    let one = 0.5 * (c - a);
+    let two = a - 2.5 * b + 2.0 * c - 0.5 * d;
+    let three = 0.5 * (d - a) + 1.5 * (b - c);
+    let radius = b + t * (one + t * (two + t * three));
+    let slope = (one + t * (2.0 * two + t * 3.0 * three)) * f32(EYE_SPOKES) / 6.2831853;
+    let out = select(q / max(away, 1e-9), vec2f(1.0, 0.0), still);
+    return vec3f(away / radius - 1.0, (out - vec2f(-out.y, out.x) * (slope / radius)) / radius);
+}
+
+fn eye_evened(beyond: f32, grows: f32, least: f32) -> f32 {
+    let near = clamp(beyond, -EYE_NEAR, EYE_NEAR);
+    return near / grows + (beyond - near) * least;
+}
+
 // Distance to the opening between the lids, relative to the size of the eye.
-fn eye_slot(open: f32, q: vec3f, away: f32) -> f32 {
-    let across = min(abs(q.x / EYE_CORNER), 1.5);
-    let steep = 2.0 * open * EYE_UPPER * across / EYE_CORNER;
-    let arch = open * (1.0 - across * across);
-    let gap = max(q.y - EYE_UPPER * arch, -q.y - EYE_LOWER * arch) / sqrt(1.0 + steep * steep) - 0.02;
-    return max(max(gap, 0.2 - q.z), away - EYE_REACH);
+fn eye_slot(at: u32, q: vec3f, away: f32) -> f32 {
+    let open = eye_rim(at, q.xy);
+    let least = head_data[at + 113u];
+    var gap = eye_evened(open.x, length(open.yz), least);
+    let lids = u32(head_data[at + 15u]);
+    for (var i = 0u; i < lids; i++) {
+        let lid = at + EYE_FLAPS + i * 4u;
+        let way = vec2f(head_data[lid], head_data[lid + 1u]);
+        let beyond = dot(q.xy, way) - head_data[lid + 3u];
+        let past = max(-beyond, 0.0);
+        let folds = 1.0 / max(head_data[lid + 2u], EYE_FOLDED);
+        let more = folds - 1.0;
+        let own = eye_rim(at, q.xy + way * (past + max(beyond, 0.0) * more));
+        let steep = length(own.yz + way * (dot(own.yz, way) * more));
+        gap = max(gap, eye_evened(own.x, steep, least / folds) - past);
+    }
+    let has_ball = head_data[at + 13u] > 0.0;
+    let groove = select(head_data[at + 114u] - q.z, EYE_LIDS - away, has_ball) - EYE_GROOVE;
+    gap = min(gap + EYE_LINE, max(gap - EYE_LINE, groove));
+    return max(max(gap, head_data[at + 14u] - q.z), away - EYE_REACH);
 }
 
 struct Eyed {
@@ -1073,21 +1148,28 @@ fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
         let at = u32(head_data[2]) + i * EYE_SIZE;
         let size = head_data[at + 3u];
         let away = distance(p, head_vector(at)) / size;
-        let ball = (away - 1.0) * size;
-        if ball < eyed.ball {
-            eyed.ball = ball;
-            eyed.index = i;
+        let has_ball = head_data[at + 13u] > 0.0;
+        if has_ball {
+            let ahead = head_vector(at + 22u) * (head_data[at + 25u] * size);
+            let front = distance(p, head_vector(at) + ahead) - EYE_CORNEA * size;
+            let ball = min((away - 1.0) * size, front);
+            if ball < eyed.ball {
+                eyed.ball = ball;
+                eyed.index = i;
+            }
         }
         var skin = eyed.skin / size;
         if away - EYE_REACH >= max(skin + EYE_SOCKET, EYE_RIM - skin) {
             continue;
         }
-        let eye = eye_at(i);
-        let q = (p - eye.center) * eye.turn / size;
-        let socket = away - EYE_LIDS;
-        let flows = max(EYE_SOCKET - abs(skin - socket), 0.0);
-        skin = min(skin, socket) - flows * flows / (4.0 * EYE_SOCKET);
-        let slot = eye_slot(eye.open, q, away);
+        let turn = mat3x3f(head_vector(at + 4u), head_vector(at + 7u), head_vector(at + 10u));
+        let q = (p - head_vector(at)) * turn / size;
+        if has_ball {
+            let socket = away - EYE_LIDS;
+            let flows = max(EYE_SOCKET - abs(skin - socket), 0.0);
+            skin = min(skin, socket) - flows * flows / (4.0 * EYE_SOCKET);
+        }
+        let slot = eye_slot(at, q, away);
         let rim = max(EYE_RIM - abs(skin + slot), 0.0);
         eyed.skin = (max(skin, -slot) + rim * rim / (4.0 * EYE_RIM)) * size;
     }
