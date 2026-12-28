@@ -1594,7 +1594,7 @@ fn flesh_in(p: vec3f, slope: f32, cell: u32) -> Flesh {
     var bits = 0xffffffffu;
     if cell != 0u {
         bits = map[cell + CELL_MASKS];
-        height = map_number(cell + CELL_FOLDS);
+        height = map_number(MAP_FOLDS);
         horizon = MAP_BEYOND * map_number(MAP_EDGE);
     }
     loop {

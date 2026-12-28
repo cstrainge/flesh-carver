@@ -22,7 +22,7 @@
 //! assert_eq!(tree.text(), src.replace("lean * 2", "lean * 2 + 0.25"));
 //! ```
 
-use crate::ast::{AssignOp, Assignment, BinaryOp, Creature, Expr};
+use crate::ast::{AssignOp, Assignment, BinaryOp, Creature, Expr, Slider};
 use crate::error::ParseError;
 use crate::tree::{Element, Kind, Node, Token, Tree};
 use std::fmt;
@@ -239,6 +239,11 @@ impl Edit {
         insert(block, last.map(Assignment::node), &[(0, line.to_owned())])
     }
 
+    /// Adds a line below another one, with the same spacing.
+    pub fn add_below(line: Node<'_>, text: &str) -> Option<Edit> {
+        insert(line.parent()?, Some(line), &[(0, text.to_owned())])
+    }
+
     /// Adds a primitive at the end of a creature's `anatomy`, creating the
     /// section if there is none.
     pub fn add_primitive(
@@ -259,28 +264,38 @@ impl Edit {
                 .map(|(n, v)| (1, format!("{n:width$} = {v}"))),
         );
         lines.push((0, "}".to_owned()));
+        add_to_section(creature, Kind::AnatomySection, lines, true)
+    }
 
-        let sections = creature
-            .node()
-            .children()
-            .filter(|n| n.kind() != Kind::Bases);
-        let anatomy = creature
-            .node()
-            .children()
-            .filter(|n| n.kind() == Kind::AnatomySection);
-        let (block, after) = match anatomy.last() {
-            Some(anatomy) => (anatomy, anatomy.children().last()),
-            None => {
-                lines.iter_mut().for_each(|(depth, _)| *depth += 1);
-                lines.insert(0, (0, "anatomy {".to_owned()));
-                lines.push((0, "}".to_owned()));
-                (creature.node(), sections.last())
-            }
-        };
-        if after.is_some() {
-            lines.insert(0, (0, String::new()));
-        }
-        insert(block, after, &lines)
+    /// Adds a line such as `size = 2` at the end of a creature's `params`, creating the
+    /// section if there is none.
+    pub fn add_param(creature: Creature<'_>, line: &str) -> Option<Edit> {
+        let lines = vec![(0, line.to_owned())];
+        add_to_section(creature, Kind::ParamsSection, lines, false)
+    }
+
+    /// Adds a block with these lines at the end of a creature's `sliders`, creating the
+    /// section if there is none.
+    pub fn add_slider(creature: Creature<'_>, name: &str, lines: &[String]) -> Option<Edit> {
+        let lines = slider_block(name, lines);
+        add_to_section(creature, Kind::SlidersSection, lines, true)
+    }
+
+    /// Writes the block of a slider anew, with these lines and none of the old ones.
+    pub fn rewrite_slider(slider: Slider<'_>, lines: &[String]) -> Option<Edit> {
+        let block = slider.node();
+        let source = block.tree().source();
+        let outer = indent(source, block.span().start);
+        let step = first_indent(source);
+        let lines = slider_block(slider.name()?, lines).into_iter();
+        let lines = lines.enumerate().map(|(i, (depth, line))| match i {
+            0 => line,
+            _ => format!("{outer}{}{line}", step.repeat(depth)),
+        });
+        Some(Edit {
+            span: block.span(),
+            text: lines.collect::<Vec<_>>().join(line_break(source)),
+        })
     }
 
     /// Calls a part something else in one place. Every other mention needs an edit of
@@ -421,6 +436,49 @@ fn offset(num: Num) -> String {
     }
 }
 
+fn slider_block(name: &str, lines: &[String]) -> Vec<(usize, String)> {
+    let mut block = vec![(0, format!("{name} {{"))];
+    block.extend(lines.iter().map(|line| (1, line.clone())));
+    block.push((0, "}".to_owned()));
+    block
+}
+
+/// Adds lines at the end of a section of a creature, creating it if there is none. `apart`
+/// leaves a blank line above them.
+fn add_to_section(
+    creature: Creature<'_>,
+    kind: Kind,
+    mut lines: Vec<(usize, String)>,
+    apart: bool,
+) -> Option<Edit> {
+    let title = match kind {
+        Kind::ParamsSection => "params {",
+        Kind::SlidersSection => "sliders {",
+        _ => "anatomy {",
+    };
+    let node = creature.node();
+    let (block, after) = match node.children().filter(|n| n.kind() == kind).last() {
+        Some(section) => {
+            let after = section.children().last();
+            if after.is_some() && apart {
+                lines.insert(0, (0, String::new()));
+            }
+            (section, after)
+        }
+        None => {
+            lines.iter_mut().for_each(|(depth, _)| *depth += 1);
+            lines.insert(0, (0, title.to_owned()));
+            lines.push((0, "}".to_owned()));
+            let after = node.children().filter(|n| n.kind() != Kind::Bases).last();
+            if after.is_some() {
+                lines.insert(0, (0, String::new()));
+            }
+            (node, after)
+        }
+    };
+    insert(block, after, &lines)
+}
+
 fn start_of_line(source: &str, at: usize) -> usize {
     source[..at].rfind('\n').map_or(0, |i| i + 1)
 }
@@ -436,21 +494,25 @@ fn indent(source: &str, at: usize) -> &str {
     &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
 
+fn line_break(source: &str) -> &str {
+    match source.contains("\r\n") {
+        true => "\r\n",
+        false => "\n",
+    }
+}
+
+/// One step of indentation is whatever the first indented line uses.
+fn first_indent(source: &str) -> &str {
+    let mut indents = source.lines().map(|line| indent(line, 0));
+    indents.find(|i| !i.is_empty()).unwrap_or("  ")
+}
+
 /// Adds lines to a block, after the child `after` or at the block's start.
 /// Each line comes with its depth relative to the block's contents.
 fn insert(block: Node<'_>, after: Option<Node<'_>>, lines: &[(usize, String)]) -> Option<Edit> {
     let source = block.tree().source();
-    let newline = if source.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    // One step of indentation is whatever the first indented line uses.
-    let step = source
-        .lines()
-        .map(|l| indent(l, 0))
-        .find(|i| !i.is_empty())
-        .unwrap_or("  ");
+    let newline = line_break(source);
+    let step = first_indent(source);
     let outer = indent(source, block.span().start);
 
     let mut elements = block.elements();

@@ -133,7 +133,7 @@ fn errors_give_line_and_column() {
         ("creature {}", "1:10: expected a creature name, found `{`"),
         (
             "creature c {\n  parms {\n a = 1 }\n}",
-            "2:3: expected `params`, `materials`, `anatomy` or `react`, found `parms`",
+            "2:3: expected `params`, `materials`, `anatomy`, `sliders` or `react`, found `parms`",
         ),
         (
             "creature c {\n  params {\n    a 1\n  }\n}",
@@ -212,7 +212,7 @@ fn one_mistake_does_not_hide_the_next() {
         [
             "4:5: expected `,` or `]`, found `b`",
             "5:9: expected a value, found `=`",
-            "7:3: expected `params`, `materials`, `anatomy` or `react`, found `oops`",
+            "7:3: expected `params`, `materials`, `anatomy`, `sliders` or `react`, found `oops`",
         ]
     );
     let parsed = parse(source);
