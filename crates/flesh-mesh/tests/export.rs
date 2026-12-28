@@ -330,10 +330,17 @@ fn a_shut_mouth_opens_on_its_jaw() {
 
 #[test]
 fn what_is_sculpted_on_a_plate_comes_along() {
+    // Wherever the points of the coarsest version happen to end up.
+    for nudge in [-0.004, 0.0, 0.001] {
+        sculpted_plate_comes_along(nudge);
+    }
+}
+
+fn sculpted_plate_comes_along(nudge: f32) {
     let mut armature = creature();
     let mut field = armature.compile().unwrap();
     let around = (0..24).map(|i| (i as f32 * std::f32::consts::TAU / 24.0).sin_cos());
-    let ring = around.map(|(sin, cos)| Vec3::new(0.08 * cos, 0.25 + 0.11 * sin, 0.2));
+    let ring = around.map(|(sin, cos)| Vec3::new(0.08 * cos, 0.25 + nudge + 0.11 * sin, 0.2));
     let ring: Vec<Vec3> = ring.map(|p| Surface::skin(&field).settle(p)).collect();
     armature.add_plate(Plate::drawn("shell", &field, &ring).unwrap());
     field = armature.compile().unwrap();

@@ -40,6 +40,8 @@ pub const GAP: f32 = 12.0;
 
 /// The brush, in pixels of the window.
 pub struct Ring {
+    /// Where that is on the skin.
+    pub at: flesh_kernel::Vec3,
     pub middle: [f32; 2],
     pub radius: f32,
     /// From 0 for an empty circle to 1 for a full one.
@@ -161,6 +163,8 @@ pub struct Desk<'a> {
     pub piece: Option<String>,
     /// Whether the selected joint's limb can become another piece.
     pub can_keep: bool,
+    /// How many limbs are like the one that it is on.
+    pub alike: usize,
     pub muscles: MuscleKind,
     /// What a click makes, if not a fan.
     pub feature: Option<Feature>,
@@ -344,6 +348,8 @@ pub enum Action {
     Piece(String),
     /// Makes a piece of the selected limb.
     KeepPiece,
+    /// Copies the selected limb to those like the one that it is on.
+    GiveToAlike,
     Muscles(MuscleKind),
     Feature(Feature),
     Pupil(Pupil),
