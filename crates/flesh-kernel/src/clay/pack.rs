@@ -107,7 +107,8 @@ impl Clay {
         }
 
         // Pages that no brick has are free.
-        clay.pages = vec![Arc::new(EMPTY); pages];
+        let empty = Arc::new(EMPTY);
+        clay.pages = (0..pages).map(|_| empty.clone()).collect();
         let is_mold = clay.which_are_mold();
         let mut is_used = is_mold.clone();
         let mut grids = vec![0; pages];

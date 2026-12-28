@@ -127,15 +127,50 @@ pub fn clawed_arm() -> Armature {
         Bone::default(),
     );
 
-    let upper = Vec3::new(0.21, -0.16, 0.02);
-    let lower = Vec3::new(0.11, 0.12, 0.03);
-    let axis = upper.cross(lower);
-    let turning = Turning::Hinge {
-        way: arm.way_toward(elbow, axis.cross(lower)),
-        range: [-1.15, 0.75],
-        give: 0.0,
-        twist: 0.0,
+    // About as far as a human arm goes. The first angle is back from how it is here, and the
+    // second is further the way that the joint closes.
+    let palm = -back_of_hand;
+    let upper_arm = Vec3::new(-0.27, 0.06, -0.02) - Vec3::new(-0.06, -0.10, 0.0);
+    let hinge = |toward: Vec3, joint, range: [f32; 2], give: f32, twist: f32| Turning::Hinge {
+        way: arm.way_toward(joint, toward),
+        range: range.map(f32::to_radians),
+        give: give.to_radians(),
+        twist: twist.to_radians(),
     };
-    arm.set_turning(elbow, turning);
+    let named = |joint: &str| arm.find(joint).expect("it was just grown");
+    let mut turnings = vec![
+        (
+            Armature::ROOT,
+            Turning::Cone {
+                width: 85.0_f32.to_radians(),
+                way: 0.0,
+                lean: 0.0,
+                twist: 60.0_f32.to_radians(),
+            },
+        ),
+        (elbow, hinge(upper_arm, elbow, [-82.0, 55.0], 0.0, 0.0)),
+        // Here because the forearm turns the hand and not the elbow.
+        (wrist, hinge(palm, wrist, [-60.0, 70.0], 20.0, 80.0)),
+    ];
+    for finger in ["pinky", "ring", "middle", "index"] {
+        for (joint, range, give) in [
+            ("knuckle", [-35.0, 70.0], 12.0),
+            ("middle", [-25.0, 80.0], 0.0),
+            ("last", [-17.0, 60.0], 0.0),
+        ] {
+            let joint = named(&format!("{finger}.{joint}"));
+            turnings.push((joint, hinge(palm, joint, range, give, 0.0)));
+        }
+    }
+    for (joint, range, give) in [
+        ("thumb.knuckle", [-15.0, 50.0], 10.0),
+        ("thumb.last", [-20.0, 70.0], 0.0),
+    ] {
+        let joint = named(joint);
+        turnings.push((joint, hinge(palm, joint, range, give, 0.0)));
+    }
+    for (joint, turning) in turnings {
+        arm.set_turning(joint, turning);
+    }
     arm
 }

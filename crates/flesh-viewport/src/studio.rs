@@ -48,6 +48,7 @@ mod solids;
 mod straps;
 mod strings;
 mod surveys;
+mod webs;
 mod whole_limb;
 
 pub use drags::Pull;
@@ -78,6 +79,7 @@ pub use straps::{Knot, Strung};
 use strings::StringGrab;
 pub use strings::{HungBeat, HungString, Tied};
 use surveys::Surveys;
+use webs::WebGrab;
 use whole_limb::{LimbRoot, Measure};
 
 /// A joint that can be grabbed, and where it is in the current pose.
@@ -273,6 +275,9 @@ pub struct Studio {
     face_grab: Option<FaceGrab>,
     /// The head whose mouth was in hand last.
     mouth_in_hand: Option<Arc<str>>,
+    web_grab: Option<WebGrab>,
+    /// The skin between limbs that was selected last.
+    web_in_hand: Option<Arc<str>>,
     eye_grab: Option<EyeGrab>,
     /// The eye that was in hand last.
     eye_in_hand: Option<Arc<str>>,
@@ -293,6 +298,8 @@ pub struct Studio {
     /// How long the limb was when its dial was grabbed.
     limb_length: f32,
     turn_grab: Option<TurnGrab>,
+    /// Whether the dial sets limits, and does not pose.
+    sets_limits: bool,
     row: Option<Row>,
     split: Option<cleave::Split>,
     /// Whether the next drag with Select pulls out a row.
@@ -387,6 +394,8 @@ impl Studio {
             jaw_grab: None,
             face_grab: None,
             mouth_in_hand: None,
+            web_grab: None,
+            web_in_hand: None,
             eye_grab: None,
             eye_in_hand: None,
             pieces: Vec::new(),
@@ -401,6 +410,7 @@ impl Studio {
             limb_measure: RefCell::default(),
             limb_length: 0.0,
             turn_grab: None,
+            sets_limits: false,
             row: None,
             split: None,
             pulls_row: false,
