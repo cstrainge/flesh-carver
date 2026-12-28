@@ -806,7 +806,9 @@ impl Clay {
     /// Leaves these parts alone from now on.
     fn spare(&mut self, parts: &[usize]) {
         let body = self.mold.body();
-        let parts = parts.iter().filter_map(|i| Some(body?.parts()[*i].rest.clone()));
+        let parts = parts
+            .iter()
+            .filter_map(|i| Some(body?.parts()[*i].rest.clone()));
         self.spared = parts.collect();
     }
 

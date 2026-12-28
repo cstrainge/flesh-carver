@@ -3,10 +3,10 @@
 use flesh_kernel::{Armature, Field, Plate, Side, Turning, Vec3, mirrored, mirrored_turn};
 use flesh_syntax::{Edit, Num};
 
+use super::across::mirrored_skin;
 use super::{
     Called, Document, Drag, Slide, corners, last_line, own_block, rounded, tuple, turns_text,
 };
-use super::across::mirrored_skin;
 use crate::library::creatures;
 
 /// A new part.
@@ -189,6 +189,8 @@ impl Document {
             "color",
             "shine",
             "glide",
+            "secondary",
+            "export",
             "material",
         ] {
             if let Some(line) = last_line(block, same) {

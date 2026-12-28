@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Contour, CrossSection, Eye, Field, Form, Head, HeadMap, Hook, Joint, Mouth,
-    Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped, Strap, TaperedCapsule, Vec2, Vec3, Web,
+    Armature, Bone, Brush, Clay, Contour, CrossSection, Eye, Field, Form, Head, HeadMap, Hook,
+    Joint, Mouth, Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped, Strap, TaperedCapsule, Vec2,
+    Vec3, Web,
 };
 use flesh_viewport::{
     ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, head_buffer,
@@ -146,6 +147,7 @@ fn contoured() -> Field {
         detail: None,
         is_muscle: false,
         continues,
+        is_secondary: false,
     };
     Field::new(vec![
         part("upper", bone(ends[0], knee, [0.2, 0.15], [0.0, 0.5]), false),
@@ -163,6 +165,7 @@ fn tortured() -> Field {
         detail: None,
         is_muscle: false,
         continues: false,
+        is_secondary: false,
     };
     let bone =
         |along: Vec3, sections| TaperedCapsule::new(-along, along, 0.2, 0.08, Vec3::Z, sections);

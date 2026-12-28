@@ -34,6 +34,7 @@ struct View {
 const OXBLOOD = vec3f(0.0685, 0.0075, 0.0110); // #4A151B
 const SLATE = vec3f(0.0130, 0.0160, 0.0222); // #1E2229
 const BONE = vec3f(0.9301, 0.9131, 0.8714); // #F7F5F0
+const HELPER = vec3f(0.1590, 0.4735, 0.8070); // #6FB7E8
 
 // Shiny healed tissue, and the wet flesh showing through it.
 const SCAR = vec3f(0.19, 0.045, 0.040);
@@ -276,8 +277,10 @@ fn background(uv: vec2f) -> vec3f {
 }
 
 // How strongly the armature's lines cover this ray.
-fn bone_cover(ray: vec3f) -> f32 {
-    var cover = 0.0;
+// How much of the primary bones and of the secondary ones covers what is behind them. Those
+// that stay out of the exported skeleton are dashed.
+fn bone_cover(ray: vec3f) -> vec2f {
+    var cover = vec2f(0.0);
     for (var i = 0u; i < arrayLength(&segments); i++) {
         if segments[i].is_muscle != 0u {
             continue;
@@ -288,17 +291,25 @@ fn bone_cover(ray: vec3f) -> f32 {
         let along = dot(bone, ray);
         let spread = dot(bone, bone) - along * along;
         let u = clamp((dot(start, ray) * along - dot(start, bone)) / max(spread, 1e-9), 0.0, 1.0);
-        cover = max(cover, 0.7 * (1.0 - smoothstep(0.5, 1.5, pixels_away(start + bone * u, ray))));
+        var line = 0.7 * (1.0 - smoothstep(0.5, 1.5, pixels_away(start + bone * u, ray)));
+        let kind = min(segments[i].is_secondary, 1u);
+        if kind == 1u {
+            // As long on the screen for a long bone as for a short one.
+            let long = length(bone - ray * along) / (dot(start, ray) * view.pixel * 14.0);
+            line *= step(fract(u * max(round(long), 1.0) + 0.25), 0.6);
+        }
+        cover[kind] = max(cover[kind], line);
     }
     for (var i = 0u; i < arrayLength(&handles) && view.handle_shape != 3u; i++) {
         let away = handle_away(handles[i].xyz - view.eye, ray);
+        let kind = u32(handles[i].w);
         if view.handle_shape == 2u {
             let edge = select(0.0, 1.5, i == view.hot_handle);
-            cover = max(cover, 1.0 - smoothstep(edge - 0.5, edge + 0.5, away));
+            cover[kind] = max(cover[kind], 1.0 - smoothstep(edge - 0.5, edge + 0.5, away));
         } else if i == view.hot_handle {
-            cover = max(cover, 1.0 - smoothstep(7.5, 8.5, away));
+            cover[kind] = max(cover[kind], 1.0 - smoothstep(7.5, 8.5, away));
         } else {
-            cover = max(cover, 1.0 - smoothstep(0.6, 1.6, abs(away - 5.0)));
+            cover[kind] = max(cover[kind], 1.0 - smoothstep(0.6, 1.6, abs(away - 5.0)));
         }
     }
     return cover;
@@ -378,7 +389,8 @@ fn shade(uv: vec2f) -> vec3f {
         }
     }
     if view.show_bones != 0u {
-        color = mix(color, BONE, bone_cover(ray));
+        let cover = bone_cover(ray);
+        color = mix(mix(color, HELPER, cover.y), BONE, cover.x);
     }
     return min(color, vec3f(1.0));
 }

@@ -72,6 +72,9 @@ creature, and any part of it will do: you do not have to hit a joint.
   and full it is, how far it hooks and which way, how wide and hollow, how far the skin
   climbs over it, its color and shine. A claw, horn, spike or blade is a mix of those, and so is
   anything you come up with. At 0 it is flesh again.
+- **Secondary bone** keeps a limb out of the exported skeleton. Click one of its joints with
+  Select, Stretch or Grow and tick it. The limb still holds muscles, shapes the flesh and
+  moves, and its bones show as blue dashes. What grows from it stays primary.
 - **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
   broader; turn the view and pull its front and it gets deeper. Push to go the other way.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep

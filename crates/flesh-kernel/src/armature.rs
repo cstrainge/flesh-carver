@@ -3,8 +3,8 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Part, Plate, PosedPlate, Shaped, Side, Strap,
-    Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
+    Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Part, Plate, PosedPlate, Shaped, Side,
+    Strap, Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -82,6 +82,9 @@ pub struct Bone {
     pub solid: f32,
     /// What a solid one is like. That of the first bone goes for the whole piece.
     pub form: Form,
+    /// Whether it only helps to shape the body. It holds flesh and muscles and moves like
+    /// any other, but stays out of the exported skeleton.
+    pub is_secondary: bool,
 }
 
 impl Default for Bone {
@@ -94,6 +97,7 @@ impl Default for Bone {
             shaped: None,
             solid: 0.0,
             form: Form::default(),
+            is_secondary: false,
         }
     }
 }
@@ -185,6 +189,8 @@ pub struct Armature {
     pub(crate) beats: Vec<Beat>,
     fuses: Vec<[Arc<str>; 2]>,
     fat: Fat,
+    /// Parts and joints that are exported in a layer of their own, with its name.
+    layers: Vec<[Arc<str>; 2]>,
 }
 
 /// What happens to the joints beyond one that moves.
@@ -366,6 +372,7 @@ impl Armature {
             beats: Vec::new(),
             fuses: Vec::new(),
             fat: Fat::default(),
+            layers: Vec::new(),
         }
     }
 
@@ -684,6 +691,38 @@ impl Armature {
         if joint.0 > 0 {
             let bone = &mut self.limbs[joint.0 - 1].bone;
             (bone.solid, bone.form) = (solid, form);
+        }
+    }
+
+    /// Whether the bone to a joint stays out of the exported skeleton. See
+    /// [`Bone::is_secondary`]. What grows from it does not have to. The root always counts
+    /// as primary.
+    pub fn is_secondary(&self, joint: JointId) -> bool {
+        joint.0 > 0 && self.limbs[joint.0 - 1].bone.is_secondary
+    }
+
+    /// Changes that. Nothing happens to the root.
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn set_secondary(&mut self, joint: JointId, is_secondary: bool) {
+        if joint.0 > 0 {
+            self.limbs[joint.0 - 1].bone.is_secondary = is_secondary;
+        }
+    }
+
+    /// The layer that a joint, plate or head is exported in, if someone chose one.
+    pub fn export_layer(&self, name: &str) -> Option<&str> {
+        let layer = self.layers.iter().find(|[part, _]| **part == *name);
+        layer.map(|[_, layer]| &**layer)
+    }
+
+    /// Chooses the layer that a joint, plate or head is exported in.
+    pub fn set_export_layer(&mut self, name: &str, layer: Option<&str>) {
+        self.layers.retain(|[part, _]| **part != *name);
+        if let Some(layer) = layer {
+            self.layers.push([name.into(), layer.into()]);
         }
     }
 
@@ -1827,6 +1866,7 @@ impl Armature {
                 detail: None,
                 is_muscle: false,
                 continues: false,
+                is_secondary: false,
             };
             parts.push((0, 0, part));
         }
@@ -1870,7 +1910,8 @@ impl Armature {
                     } else {
                         TaperedCapsule::new(from, to, radii[0], radii[1], front, sections)
                     };
-                    bone.swollen(swell * thickness).shaped(limb.bone.shaped.clone())
+                    bone.swollen(swell * thickness)
+                        .shaped(limb.bone.shaped.clone())
                 }
             };
             // Settled at rest: a front that runs along the bone picks an arbitrary
@@ -1911,6 +1952,7 @@ impl Armature {
                 detail: None,
                 is_muscle: false,
                 continues: false,
+                is_secondary: limb.bone.is_secondary,
             };
             parts.push((limb.depth, index, part));
         }
@@ -1934,6 +1976,7 @@ impl Armature {
                     detail: None,
                     is_muscle: true,
                     continues: half.ends_with("/end"),
+                    is_secondary: false,
                 };
                 // After the limb it lies on, and before whatever comes next.
                 parts.push((limb.depth + 1, index, part));
@@ -2266,6 +2309,7 @@ impl Armature {
                 detail: None,
                 is_muscle: true,
                 continues: i > 0,
+                is_secondary: false,
             };
             (depth, owner.unwrap_or(0), part)
         });

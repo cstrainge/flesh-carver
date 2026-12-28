@@ -701,6 +701,9 @@ impl App {
             thickness: selected
                 .filter(|_| self.sets_thickness())
                 .map(|h| self.studio.thickness(h)),
+            is_secondary: selected
+                .filter(|_| self.sets_thickness())
+                .and_then(|handle| self.studio.is_secondary(handle)),
             solid_color: selected
                 .filter(|_| self.sets_thickness())
                 .and_then(|handle| self.studio.solid(handle))
@@ -811,6 +814,15 @@ impl App {
                     }
                     self.tuning = Some(Tuning::Joint);
                 }
+            }
+            Action::Secondary(is_secondary) => {
+                self.stop_playing();
+                if let Some(joint) = self.selected()
+                    && !self.studio.set_secondary(joint, is_secondary)
+                {
+                    self.say("Something else in the creature's file keeps this from changing.");
+                }
+                self.changed = true;
             }
             Action::Turning(kind) => {
                 self.stop_playing();

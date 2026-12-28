@@ -1375,7 +1375,10 @@ fn a_shaped_limb_is_mirrored_with_its_skin() {
     let flat = document.build().armature.unwrap().compile().unwrap();
     // The second number of a row is towards the creature's left.
     let across = Vec3::new(0.3, -0.2, 0.0).normalize();
-    let out = |by: f32| flat.distance(Vec3::new(0.25, 0.475, 0.02) + across * by).value;
+    let out = |by: f32| {
+        flat.distance(Vec3::new(0.25, 0.475, 0.02) + across * by)
+            .value
+    };
     assert!(out(0.09) < out(-0.09) - 0.01);
     document.copy_across("arm", Side::Left).unwrap();
     document.release();
@@ -1384,7 +1387,11 @@ fn a_shaped_limb_is_mirrored_with_its_skin() {
     let flesh = after.armature.unwrap().compile().unwrap();
     for i in 0..200 {
         let i = i as f32;
-        let p = Vec3::new(0.3 + 0.2 * i.sin(), 0.55 + 0.2 * (i * 1.3).cos(), 0.1 * (i * 0.7).sin());
+        let p = Vec3::new(
+            0.3 + 0.2 * i.sin(),
+            0.55 + 0.2 * (i * 1.3).cos(),
+            0.1 * (i * 0.7).sin(),
+        );
         let [a, b] = [p, mirrored(p)].map(|p| flesh.distance(p).value);
         assert!((a - b).abs() < 1e-4, "{p} {a} {b}");
     }
@@ -1457,4 +1464,50 @@ fn a_limb_becomes_solid_and_flesh_again() {
     assert!(beast.set_solid("toe_left.3", 0.0, &Form::default()));
     beast.release();
     assert_eq!(solids(&beast), [0.0; 4]);
+}
+
+#[test]
+fn a_limb_stays_out_of_the_exported_skeleton() {
+    let body = "creature beast {
+  anatomy {
+    bone trunk {
+      points = [(0, 1, 0), (0, 1.5, 0)]
+      radius = 0.2
+      export = meat
+    }
+    bone blade_left {
+      parent = trunk.points[1]
+      points = [(0.1, 0, 0), (0.3, 0, 0)]
+      radius = 0.05
+    }
+    bone arm_left {
+      parent = blade_left.points[1]
+      points = [(0.05, 0, 0), (0.1, -0.3, 0)]
+      radius = 0.05
+    }
+  }
+}
+";
+    let (mut beast, _) = open("secondary", &[("beast.flesh", body)]);
+    let secondary = |beast: &Document| -> Vec<bool> {
+        let built = beast.build();
+        assert!(built.notices.is_empty(), "{:?}", built.notices);
+        let armature = built.armature.unwrap();
+        let joints = ["trunk.1", "blade_left.0", "blade_left.1", "arm_left.0"];
+        let joints = joints.map(|joint| armature.find(joint).unwrap());
+        joints.map(|joint| armature.is_secondary(joint)).to_vec()
+    };
+    assert!(beast.set_secondary("blade_left.1", true));
+    beast.release();
+    assert_eq!(secondary(&beast), [false, true, true, false]);
+    assert!(beast.text().contains("secondary = true"));
+    assert!(beast.set_secondary("blade_left.0", false));
+    beast.release();
+    assert_eq!(secondary(&beast), [false; 4]);
+    // Everything hangs from the first limb.
+    assert!(!beast.set_secondary("trunk.1", true));
+
+    let armature = beast.build().armature.unwrap();
+    assert_eq!(armature.export_layer("trunk.0"), Some("meat"));
+    assert_eq!(armature.export_layer("arm_left.0"), None);
 }

@@ -52,7 +52,7 @@ struct Segment {
     twist: vec2f,
     // Which of the shaped bones it is, counting from 1, or 0.
     contour: u32,
-    pad: u32,
+    is_secondary: u32,
 }
 
 struct ScarChunk {

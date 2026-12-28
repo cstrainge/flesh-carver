@@ -114,6 +114,9 @@ pub struct Part {
     /// pieces melt into the body as one shape. One by one they would melt in twice
     /// where they meet, and show a ring there.
     pub continues: bool,
+    /// Whether its bone stays out of the exported skeleton. See
+    /// [`Bone::is_secondary`](crate::Bone::is_secondary).
+    pub is_secondary: bool,
 }
 
 impl Part {
