@@ -2,9 +2,10 @@
 
 # FleshCarver
 
-An expressive creature design suite, for a deer as much as a demon. It is parametric
-flesh CAD: the armature is the rig, the surface is a signed distance field, and no
-vertices exist until export.
+An expressive creature design suite, for your dreams as much as your nightmares.
+
+It is parametric flesh CAD: the armature is the rig, the surface is a signed distance
+field, and no vertices exist until export.
 
 ![A clawed arm of oxblood clay with its bone-white armature showing](docs/clawed-arm.png)
 
