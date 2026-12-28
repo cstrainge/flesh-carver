@@ -171,6 +171,12 @@ pub struct Desk<'a> {
     /// Whether that eye has a ball, and the colors of its iris and the rest.
     pub ball: Option<(bool, [[f32; 3]; 2])>,
     pub brushes: Brushes,
+    /// Whether a click picks a stroke that was sculpted before, and whether one is in hand,
+    /// which the brushes then are for.
+    pub picks_strokes: bool,
+    pub has_stroke: bool,
+    /// The lines of the stroke that a click would pick, in pixels of the window.
+    pub faint: Vec<Vec<[f32; 2]>>,
     pub masks: &'a [MaskLabel],
     pub picked_mask: Option<usize>,
     pub mask_brush: MaskBrush,
@@ -252,6 +258,8 @@ pub enum Saved<'a> {
 /// What the artist asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    /// Whether to change old strokes instead of making new ones.
+    PickStrokes(bool),
     Pick(Tool),
     /// Lists the creatures to choose from.
     Choose,
@@ -542,8 +550,10 @@ fn marks(ui: &Ui, desk: &Desk<'_>) {
     let scale = ui.ctx().pixels_per_point();
     let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
     let painter = ui.painter();
-    for mark in &desk.marks {
-        for (width, color) in [(5.0, PANEL), (2.5, OUT)] {
+    let faint = desk.faint.iter().map(|line| (line, 3.5, 1.5, BONE));
+    let marks = desk.marks.iter().map(|mark| (mark, 5.0, 2.5, OUT));
+    for (mark, edge, line, color) in faint.chain(marks) {
+        for (width, color) in [(edge, PANEL), (line, color)] {
             let stroke = Stroke::new(width, color);
             match &mark[..] {
                 [joint] => {
@@ -977,6 +987,10 @@ fn tray(context: &Context, desk: &Desk<'_>) {
                 let card = desk.tool.card();
                 let hint = match desk.tool {
                     Tool::Pose => pulls::hint(desk.pull),
+                    Tool::Sculpt if desk.picks_strokes => {
+                        "Click a stroke and drag it over the skin. Delete takes it out. Esc goes \
+                         back to sculpting."
+                    }
                     _ => card.hint,
                 };
                 ui.label(hint);

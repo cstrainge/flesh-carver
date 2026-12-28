@@ -258,11 +258,9 @@ fn contour_out(index: u32, t: f32, radius: f32, n: vec3f, away: f32) -> f32 {
     let means = start + 2u;
     let numbers = means + rows;
     var on_bone = t + n.y * min(away, radius * 8.0) * segments[index].inv_length;
-    if on_bone < 0.0 {
-        on_bone *= head_data[bone + 3u];
-    } else if on_bone > 1.0 {
-        on_bone = 1.0 + (on_bone - 1.0) * head_data[bone + 4u];
-    }
+    // Read either way. Doing it only where needed crashed CPU Vulkan.
+    let paces = vec2f(head_data[bone + 3u], head_data[bone + 4u]);
+    on_bone = clamp(on_bone, 0.0, 1.0) + min(on_bone, 0.0) * paces.x + max(on_bone - 1.0, 0.0) * paces.y;
     let along = clamp(mix(head_data[bone + 1u], head_data[bone + 2u], on_bone), 0.0, 1.0);
     let row = along * f32(rows - 1u);
     let first_row = min(u32(row), rows - 2u);
@@ -1044,7 +1042,7 @@ const EYE_CORNEA = 0.62;
 const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
 const HEAD_START = 6u;
-const HEAD_SIZE = 56u;
+const HEAD_SIZE = 57u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
 const HEAD_CORE = vec2f(0.2, 0.8);
@@ -1224,8 +1222,8 @@ fn with_eyes(p: vec3f, flesh: f32) -> Eyed {
 }
 
 // The same as in mouth.rs.
-const MOUTH_LINE = 0.005;
-const MOUTH_LIP = 0.014;
+// How far apart shut lips are, for how round they are.
+const MOUTH_LINE = 0.35714287;
 const MOUTH_THICK = 0.026;
 const MOUTH_RISE = 0.5;
 const MOUTH_HOLLOW = 0.04;
@@ -1255,6 +1253,8 @@ struct Mouth {
     bends: u32,
     lips: u32,
     tongue: f32,
+    // How round the lips are.
+    lip: f32,
 }
 
 fn turned(v: vec2f, angle: f32) -> vec2f {
@@ -1348,15 +1348,15 @@ fn mouth_hollow(mouth: Mouth, q: vec3f, skin: f32) -> f32 {
     let tongue = mouth.tongue * level(MOUTH_SWELL * max(deep - MOUTH_FURROW, 0.0), MOUTH_TONGUE);
     let furrow = min(level(MOUTH_RISE * MOUTH_FURROW, MOUTH_HOLLOW), rise);
     let floor = rise + mouth.tongue * (furrow - rise) - tongue;
-    let gap = max(above / mouth.steep - rise, below / mouth.steep - floor) - MOUTH_LINE;
+    let gap = max(above / mouth.steep - rise, below / mouth.steep - floor) - MOUTH_LINE * mouth.lip;
     let between = min(round_max(above, below, MOUTH_ROUND), 0.0);
     let corner = mouth.corner - mouth.hinge.x - max(upper.x, lower.x) + MOUTH_CHEEK * between;
     let back = (corner - 2.0 * rise) / (1.0 + MOUTH_CHEEK);
     return max(round_max(gap, back, 0.3 * MOUTH_ROUND), skin - MOUTH_AHEAD);
 }
 
-fn mouth_carve(flesh: f32, hollow: f32) -> f32 {
-    return round_max(flesh, -hollow, MOUTH_LIP);
+fn mouth_carve(mouth: Mouth, flesh: f32, hollow: f32) -> f32 {
+    return round_max(flesh, -hollow, mouth.lip);
 }
 
 fn mouth_of(at: u32) -> Mouth {
@@ -1370,6 +1370,7 @@ fn mouth_of(at: u32) -> Mouth {
         u32(head_data[at + 31u]),
         at + 32u,
         head_data[at + 52u],
+        head_data[at + 56u],
     );
 }
 
@@ -1528,7 +1529,7 @@ fn with_heads(p: vec3f, flesh: f32, slope: f32, first: u32, count: u32) -> Melte
                 melted.hard = min(melted.hard, head_teeth(at, mouth, q / size) * size);
             }
             let hollow = mouth_hollow(mouth, q / size, skin);
-            melted.distance = mouth_carve(melted.distance / size, hollow) * size;
+            melted.distance = mouth_carve(mouth, melted.distance / size, hollow) * size;
         }
         melted.slope = max(melted.slope, head_data[at + 14u]);
     }
@@ -1692,7 +1693,7 @@ fn head_four(at: u32) -> vec4f {
 }
 
 fn hold_at(hold: u32) -> u32 {
-    return u32(head_data[5]) + 3u + hold * HOLD_SIZE;
+    return u32(head_data[5]) + 4u + hold * HOLD_SIZE;
 }
 
 fn hold_thick(hold: u32) -> f32 {
@@ -1791,8 +1792,10 @@ fn is_around(hold: u32, other: u32) -> bool {
 
 // The flesh of the bones at a place of the resting body.
 fn resting_flesh(q: vec3f) -> f32 {
-    let walked = walk(q, 1e6, 0u, u32(head_data[4]), arrayLength(&segments), false);
-    let heads = u32(head_data[u32(head_data[5]) + 1u]);
+    let at = u32(head_data[5]);
+    // `arrayLength` in here crashed CPU Vulkan, as the loop in `skin_back` calls this.
+    let walked = walk(q, 1e6, 0u, u32(head_data[4]), u32(head_data[at + 3u]), false);
+    let heads = u32(head_data[at + 1u]);
     let melted = with_heads(q, walked.distance, 1.0, u32(head_data[0]), heads);
     return melted.distance - walked.relief - walked.pressed;
 }

@@ -166,6 +166,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
+  Nothing you sculpt is final: pick *Old strokes* on the right and click any stroke, however
+  old, to drag it elsewhere, give it another brush, size or strength, or delete it. What you
+  sculpted over it later stays and adapts.
 - **Mask** marks places for other programs: where mist leaks out, what glows, what is wet.
   What a mask means is up to you. Make as many as you like, name them, and paint each one on
   the creature with a soft brush. Hold Alt to wipe. A mask changes nothing about the shape,
