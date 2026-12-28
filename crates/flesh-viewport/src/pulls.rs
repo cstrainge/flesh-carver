@@ -1,9 +1,9 @@
 //! What a drag with the Pose tool does, and the marks it leaves: pins and cracked joints.
 
-use egui::{Painter, Pos2, RichText, Stroke, Ui, pos2, vec2};
+use egui::{Painter, Pos2, Stroke, Ui, pos2, vec2};
 use flesh_viewport::Pull;
 
-use crate::ui::{Action, BONE, DIM, Desk, OXBLOOD, PANEL};
+use crate::ui::{Action, BONE, Desk, OXBLOOD, PANEL};
 
 pub fn draw(ui: &Ui, desk: &Desk<'_>) {
     let scale = ui.ctx().pixels_per_point();
@@ -74,13 +74,16 @@ pub fn choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             actions.push(Action::Pull(pull));
         }
     }
-    let hint = match desk.pull {
-        Pull::Reach => "",
-        Pull::Draw => "Press where the bend starts and draw.",
-        Pull::Stretch => "Pull the end of a neck, spine or limb.",
-        Pull::Crack => "Pull past where the joint should stop.",
-    };
-    ui.label(RichText::new(hint).color(DIM));
+}
+
+/// What to do with the pointer.
+pub fn hint(pull: Pull) -> &'static str {
+    match pull {
+        Pull::Reach => "Drag any part of a limb to move it. Bones keep their length.",
+        Pull::Draw => "Press where the bend starts and draw. The limb lies along your line.",
+        Pull::Stretch => "Drag the end of a neck, spine or limb to make it longer or shorter.",
+        Pull::Crack => "Drag what is beyond a joint to bend it past where it should stop.",
+    }
 }
 
 /// Pins the selected joint, and heals it.

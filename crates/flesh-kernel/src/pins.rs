@@ -192,9 +192,16 @@ impl Armature {
     /// Finds a pose that brings every goal's joint where it should be, or as close as it
     /// gets. A straight limb gives no hint which way to fold, so that is tried out.
     fn meet(&self, pose: Pose, rig: &Rig, goals: &[Goal], facing: Vec3) -> Pose {
-        let (pose, cost) = self.approach(pose, rig, goals);
         let close = 1e-3 * self.longest(&self.frames(&pose));
-        if cost <= f64::from(close * close) {
+        let close = f64::from(close * close);
+        if let Some(ready) = self.unlocked(&pose, rig) {
+            let (pose, cost) = self.approach(ready, rig, goals);
+            if cost <= close {
+                return pose;
+            }
+        }
+        let (pose, cost) = self.approach(pose, rig, goals);
+        if cost <= close {
             return pose;
         }
         let mut best = (pose.clone(), cost);
@@ -222,6 +229,45 @@ impl Armature {
             }
         }
         best.0
+    }
+
+    /// The pose with straight limbs bent a little the way that a knee goes, or the way that
+    /// their hinges do, so that they do not give to the side. `None` if none is straight.
+    fn unlocked(&self, pose: &Pose, rig: &Rig) -> Option<Pose> {
+        const STRAIGHT: f32 = 0.1;
+        const BEND: f32 = 0.15;
+        if !rig.floats {
+            return None;
+        }
+        let frames = self.frames(pose);
+        let mut unlocked = None;
+        for pivot in rig.pivots.iter().filter(|pivot| pivot.ground.is_none()) {
+            let joint = JointId(pivot.index);
+            let before = self.parent(pivot.index).and_then(|before| {
+                let mut pivots = rig.pivots.iter();
+                pivots.find(|pivot| pivot.index == before && pivot.ground.is_none())
+            });
+            let (Some(before), true) = (before, self.folds(joint)) else {
+                continue;
+            };
+            let turn = frames[pivot.index].1;
+            let [along, front] = self.limb_beyond(joint).map(|way| turn * way);
+            let into = (frames[pivot.index].0 - frames[before.index].0).normalize_or_zero();
+            if into.angle_between(along) > STRAIGHT {
+                continue;
+            }
+            let axis = match pivot.hinge {
+                Some(hinge) => {
+                    let closes = hinge.range[1] >= -hinge.range[0];
+                    turn * hinge.axis * if closes { 1.0 } else { -1.0 }
+                }
+                None => front.cross(along),
+            };
+            let pose = unlocked.get_or_insert_with(|| pose.clone());
+            self.nudge(pose, before, -axis * BEND);
+            self.nudge(pose, pivot, axis * 2.0 * BEND);
+        }
+        unlocked
     }
 
     /// Damped least squares, as for a single joint, but for all goals at once.

@@ -111,6 +111,7 @@ pub fn run(
         camera,
         show_bones,
         limb_follows: true,
+        touched: None,
         modifiers: ModifiersState::empty(),
         cursor: PhysicalPosition::default(),
         grabbed_at: PhysicalPosition::default(),
@@ -272,6 +273,8 @@ struct App {
     tool: Tool,
     show_bones: bool,
     limb_follows: bool,
+    /// The joint that was taken hold of last, by name.
+    touched: Option<String>,
     modifiers: ModifiersState,
     cursor: PhysicalPosition<f64>,
     /// Where the cursor was when it last took hold of a joint.
@@ -649,7 +652,7 @@ impl App {
             },
             drawn: self.studio.drawn_line().iter().map(pixels).collect(),
             pull: self.studio.pull_kind(),
-            is_pinned: selected.map(|handle| self.studio.is_pinned(handle)),
+            is_pinned: self.pinnable().map(|handle| self.studio.is_pinned(handle)),
             is_broken: self
                 .turned()
                 .is_some_and(|joint| self.studio.is_broken(joint)),
@@ -827,7 +830,7 @@ impl App {
             Action::Pull(pull) => self.studio.set_pull_kind(pull),
             Action::Pin(is_pinned) => {
                 self.stop_playing();
-                if let Some(handle) = self.selected() {
+                if let Some(handle) = self.pinnable() {
                     self.studio.set_pinned(handle, is_pinned);
                 }
             }
@@ -1198,6 +1201,13 @@ impl App {
     /// A joint of the limb that was touched last.
     fn limb(&self) -> Option<usize> {
         self.studio.handle_named(self.selected.as_ref()?)
+    }
+
+    /// The joint that a pin goes on: the one that was taken hold of, and not the one that
+    /// bent, which is what the other settings are for.
+    fn pinnable(&self) -> Option<usize> {
+        self.selected.as_ref()?;
+        self.studio.handle_named(self.touched.as_ref()?)
     }
 
     /// The joint whose limits can be set.
@@ -1799,6 +1809,7 @@ impl App {
                     return None;
                 }
                 self.select(handle);
+                self.touched.clone_from(&self.selected);
                 self.hovered = handle;
                 self.grabbed_at = self.cursor;
                 Some(Drag::Joint)

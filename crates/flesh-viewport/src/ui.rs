@@ -860,7 +860,11 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     let card = desk.tool.card();
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(card.label).strong());
-                        ui.label(RichText::new(card.hint).color(DIM));
+                        let hint = match desk.tool {
+                            Tool::Pose => pulls::hint(desk.pull),
+                            _ => card.hint,
+                        };
+                        ui.label(RichText::new(hint).color(DIM));
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.set_min_height(30.0);

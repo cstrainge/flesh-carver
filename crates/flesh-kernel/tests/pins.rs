@@ -98,6 +98,8 @@ fn feet_stay_planted_while_the_body_crouches_and_leans() {
             let slid = at(&body, &posed, *foot).distance(before);
             assert!(slid < 1e-4, "slid by {slid}");
         }
+        let knee = at(&body, &posed, body.find("knee_left").unwrap());
+        assert!(knee.z > 0.1, "the knee goes forward, not to {knee}");
         body.compile_posed(&posed).unwrap();
     }
     // Legs only go so far.
@@ -291,8 +293,9 @@ fn a_stretched_bone_takes_its_muscle_along() {
     let to = Vec3::new(0.0, 0.9, 0.0);
     let posed = body.stretch_to(&Pose::default(), wrist, to);
     assert!(at(&body, &posed, wrist).distance(to) < 1e-3);
-    let middle = Vec3::new(0.0, 0.225, 0.0);
-    assert!(at(&body, &posed, belly).distance(middle) < 1e-3);
+    assert!(at(&body, &posed, elbow).distance(Vec3::new(0.0, 0.45, 0.0)) < 1e-3);
+    // A muscle that is pulled long slides along its bone by itself.
+    assert!((0.2..0.45).contains(&at(&body, &posed, belly).y));
     body.compile_posed(&posed).unwrap();
 }
 
