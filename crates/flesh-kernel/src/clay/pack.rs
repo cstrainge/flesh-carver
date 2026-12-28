@@ -93,6 +93,7 @@ impl Clay {
                 fine,
                 finest,
                 margin,
+                is_exact: margin >= 0,
             });
             *clay.index.get_mut(slot)? = clay.cells.len() as u32;
         }
@@ -205,11 +206,12 @@ impl Clay {
 
     /// Whether it was made on just this body.
     pub fn is_on(&self, rest: &Field) -> bool {
-        let mut rest = rest.clone();
+        let mut rest = rest.clone().without_shortcuts();
         rest.set_clay(None);
+        let text = |mold: &Field| format!("{:?}", mold.clone().without_shortcuts());
         self.mold
             .body()
-            .is_some_and(|mold| format!("{mold:?}") == format!("{rest:?}"))
+            .is_some_and(|mold| text(mold) == format!("{rest:?}"))
     }
 }
 
