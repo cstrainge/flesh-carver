@@ -10,7 +10,7 @@ use flesh_kernel::Pupil;
 
 use crate::{
     Axis, Brushes, Dial, Face, Feature, Grip, Kind, MaskBrush, MuscleKind, OrbitCamera, OwnSlider,
-    Pull, Room, Tool, TurnGrip, app::Tunes, hand::CursorIcon,
+    Pull, Room, Tool, TurnGrip, app::Tunes, colors::Color, hand::CursorIcon,
 };
 
 /// The brush, in pixels of the window.
@@ -21,6 +21,8 @@ pub struct Ring {
     pub radius: f32,
     /// From 0 for an empty circle to 1 for a full one.
     pub strength: f32,
+    /// That of what the brush will do.
+    pub color: Color,
     /// What is being changed about it, and to what.
     pub label: Option<String>,
 }

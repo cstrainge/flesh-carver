@@ -2,7 +2,8 @@
 //! what is selected.
 
 use egui::{
-    Area, Button, Context, Id, Layout, Margin, Rect, RichText, ScrollArea, Slider, Ui, pos2, vec2,
+    Area, Atom, Button, Context, Id, Layout, Margin, Rect, RichText, ScrollArea, Slider, Ui, pos2,
+    vec2,
 };
 
 use flesh_viewport::{
@@ -166,6 +167,29 @@ fn draw(ui: &mut Ui, title: &str, setting: &Setting, desk: &Desk<'_>, actions: &
                     }
                 }
             });
+        }
+        Setting::Pairs { label, rows } => {
+            ui.label(RichText::new(*label).color(DIM));
+            let gap = 4.0;
+            ui.spacing_mut().item_spacing = vec2(gap, gap);
+            let wide = 0.5 * (ui.available_width() - gap);
+            for row in rows {
+                ui.horizontal(|ui| {
+                    for option in row {
+                        // Its color goes in the gap before its name.
+                        let atoms = ("     ", &*option.label, Atom::grow());
+                        let shown = Button::selectable(option.is_on, atoms);
+                        let shown = ui.add(shown.min_size(vec2(wide, 26.0)));
+                        if let Some(color) = option.color {
+                            let at = shown.rect.left_center() + vec2(14.0, 0.0);
+                            ui.painter().circle_filled(at, 5.0, solid(color));
+                        }
+                        if with_more(shown, &option.more).clicked() {
+                            actions.push(option.act.clone());
+                        }
+                    }
+                });
+            }
         }
         Setting::Switch {
             label,

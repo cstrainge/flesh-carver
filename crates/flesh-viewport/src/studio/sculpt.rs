@@ -10,7 +10,7 @@ use std::{
 use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Vec3};
 
 use super::{Studio, links::Follower, surveys::fill_in};
-use crate::{OrbitCamera, larder::Shelf};
+use crate::{Deed, OrbitCamera, larder::Shelf};
 
 /// The puckered skin around a scar reaches this much further than the scar.
 pub(super) const WOUND: f32 = 5.0;
@@ -59,13 +59,11 @@ impl Brushes {
         self.strengths[self.picked as usize]
     }
 
-    /// How strong it looks, or how strong Smooth is if that is `smoothing` in its place.
-    /// Moving has no strength.
-    pub fn shown(&self, smoothing: bool) -> f32 {
-        match self.picked {
-            _ if smoothing => self.strengths[Brush::Smooth as usize],
+    /// How strong a brush looks, from 0 to 1. Moving has no strength.
+    pub fn shown(&self, brush: Brush) -> f32 {
+        match brush {
             Brush::Move => 0.0,
-            _ => self.strength(),
+            _ => self.strengths[brush as usize].abs(),
         }
     }
 
@@ -197,7 +195,7 @@ impl Studio {
     }
 
     /// Puts the brush on the skin. `smooths` takes the smooth brush for this one stroke,
-    /// and `digs` takes away instead of adding. Returns false if the ray misses, or if it
+    /// and `digs` does the opposite of the one in hand. Returns false if the ray misses, or if it
     /// hits something that the brush does nothing to.
     pub fn sculpt_press(
         &mut self,
@@ -206,14 +204,14 @@ impl Studio {
         smooths: bool,
         digs: bool,
     ) -> bool {
-        let (brush, strength) = if smooths {
-            let smooth = Brush::Smooth as usize;
-            (Brush::Smooth, self.brushes.strengths[smooth])
+        let own = self.brushes.strength();
+        let deed = if smooths {
+            Deed::new(Brush::Smooth, false)
         } else {
-            (self.brushes.picked, self.brushes.strength())
+            Deed::new(self.brushes.picked, digs != (own < 0.0))
         };
-        let strength = if digs { -strength } else { strength };
-        let blank = Scar::sculpting(brush, self.sculpt_width(), strength);
+        let strength = self.brushes.strengths[deed.brush as usize];
+        let blank = Scar::sculpting(deed.brush, self.sculpt_width(), deed.signed(strength));
         self.sculpt_with(blank, camera, ray)
     }
 
@@ -292,6 +290,12 @@ impl Studio {
             self.sculpt_land(hit);
         }
         true
+    }
+
+    /// What the stroke in hand does.
+    pub fn deed(&self) -> Option<Deed> {
+        let (brush, strength) = self.sculpting.as_ref()?.blank.brush()?;
+        Some(Deed::new(brush, strength < 0.0))
     }
 
     /// Whether something is being sculpted.

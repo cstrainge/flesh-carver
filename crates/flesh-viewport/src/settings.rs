@@ -7,8 +7,9 @@
 use flesh_kernel::{Brush, Pupil};
 
 use crate::{
-    Brushes, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio, Tool,
+    Brushes, Deed, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio, Tool,
     app::Tunes,
+    colors::Color,
     desk::{Action, Desk, command},
     sliders,
 };
@@ -27,6 +28,11 @@ pub enum Setting {
     Choice {
         label: &'static str,
         options: Vec<Press>,
+    },
+    /// One of several that belong together in twos.
+    Pairs {
+        label: &'static str,
+        rows: Vec<Vec<Press>>,
     },
     Switch {
         label: &'static str,
@@ -79,6 +85,8 @@ pub struct Press {
     pub is_on: bool,
     /// Why it cannot be clicked, if it cannot.
     pub why_not: Option<&'static str>,
+    /// The color that it has elsewhere too.
+    pub color: Option<Color>,
     pub act: Action,
 }
 
@@ -89,6 +97,7 @@ impl Press {
             more: more.into(),
             is_on: false,
             why_not: None,
+            color: None,
             act,
         }
     }
@@ -413,40 +422,39 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
 /// The brush in hand, or the one that the stroke in hand was made with.
 fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let brushes = desk.brushes;
+    let in_hand = Deed::new(brushes.picked, brushes.strength() < 0.0);
     // What was pulled has no other brush to be done with.
     let is_pull = |brush| brush == Brush::Move;
-    let all = Brushes::ALL.into_iter();
-    let fitting =
-        all.filter(|&brush| !desk.has_stroke || is_pull(brush) == is_pull(brushes.picked));
-    let options = fitting.filter_map(|brush| {
-        let (label, more) = match brush {
-            Brush::Clay => ("Clay", "Builds up in flat strips. Alt digs."),
-            Brush::Crease => ("Crease", "Cuts a sharp line. Alt raises a ridge."),
-            Brush::Inflate => ("Inflate", "Swells the flesh straight out. Alt sinks it in."),
-            Brush::Smooth => ("Smooth", "Irons out lumps and creases, in the body too."),
-            Brush::Move => ("Move", "Grabs a lump and pulls it along."),
-            Brush::Bone => (
-                "Bone",
-                "Brings out the bones: elbows, knuckles, a spine. Alt buries them.",
-            ),
-            Brush::Folds => ("Folds", "Wrinkles the skin, most of all at the joints."),
-            Brush::Edge => ("Edge", "Sharpens a rim into a blade. Alt cuts it flat."),
-            // They are tools of their own.
-            Brush::Scar | Brush::Paint => return None,
-        };
+    let press = |deed: Deed| {
         let mut next = brushes;
-        next.picked = brush;
+        next.picked = deed.brush;
         // Another brush for the same stroke, as wide and as strong as it is.
         if desk.has_stroke {
             next.set_width(brushes.width());
             next.set_strength(brushes.strength());
         }
-        Some(Press::new(label, more, Action::Sculpt(next)).picked(brushes.picked == brush))
+        next.set_strength(deed.signed(next.strength()));
+        let look = deed.look();
+        let press = Press::new(look.label, look.more, Action::Sculpt(next));
+        Press {
+            color: Some(look.color),
+            ..press.picked(deed == in_hand)
+        }
+    };
+    let rows = Deed::ROWS.iter().map(|row| &row[..]);
+    let rows = rows.chain([&[Deed::LAST][..]]).map(|row| {
+        let fits = |deed: &&Deed| !desk.has_stroke || is_pull(deed.brush) == is_pull(in_hand.brush);
+        row.iter().filter(fits).map(|deed| press(*deed)).collect()
     });
-    list.push(Setting::Choice {
+    list.push(Setting::Pairs {
         label: "Brush",
-        options: options.collect(),
+        rows: rows.filter(|row: &Vec<_>| !row.is_empty()).collect(),
     });
+    if !desk.has_stroke {
+        list.push(hint(
+            "Hold Shift to smooth with any brush. Hold Alt for the opposite of the one in hand.",
+        ));
+    }
     let size = Slide::new("Size", brushes.width(), Brushes::WIDTHS, move |width| {
         let mut brushes = brushes;
         brushes.set_width(width);
@@ -456,34 +464,14 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     list.push(Setting::Slide(size.logarithmic().more(keys)));
     // What moves goes where the hand goes.
     if brushes.picked != Brush::Move {
-        let digs = brushes.strength() < 0.0;
-        let with = move |strength: f32, digs| {
-            // At nothing it would forget which way it goes.
-            let strength = strength.max(if digs { 0.01 } else { 0.0 });
-            let mut brushes = brushes;
-            brushes.set_strength(if digs { -strength } else { strength });
-            Action::Sculpt(brushes)
-        };
         let strength = brushes.strength().abs();
-        let slide = Slide::new("Strength", strength, [0.0, 1.0], move |to| with(to, digs));
+        let slide = Slide::new("Strength", strength, [0.0, 1.0], move |to| {
+            let mut brushes = brushes;
+            brushes.set_strength(in_hand.signed(to));
+            Action::Sculpt(brushes)
+        });
         let keys = format!("{}+Shift+wheel", command());
         list.push(Setting::Slide(slide.more(keys)));
-        // A new stroke has Alt for that.
-        if desk.has_stroke && !matches!(brushes.picked, Brush::Smooth | Brush::Folds) {
-            let [plain, other] = match brushes.picked {
-                Brush::Crease | Brush::Scar => ["Cut", "Raise"],
-                Brush::Inflate => ["Swell", "Sink"],
-                Brush::Bone => ["Bring out", "Bury"],
-                Brush::Edge => ["Sharpen", "Flatten"],
-                _ => ["Build up", "Dig"],
-            };
-            let way =
-                |to, label: &str| Press::new(label, "", with(strength, to)).picked(digs == to);
-            list.push(Setting::Choice {
-                label: "Way",
-                options: vec![way(false, plain), way(true, other)],
-            });
-        }
     }
 }
 

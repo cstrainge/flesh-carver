@@ -440,17 +440,19 @@ impl Sheet {
         let middle = self.place(ring.middle);
         let radius = ring.radius / self.scale;
         // It grows inward from the edge, and what is under it still shows.
-        let color = BONE.faded(0.22);
+        let color = ring.color.faded(0.2);
         let hole = (1.0 - ring.strength) * radius;
         if hole < 0.5 {
             self.disc(middle, radius, color, None);
         } else {
             self.circle(middle, hole, (radius - hole, color));
         }
-        self.circle(middle, radius, (1.2, BONE.faded(0.7)));
+        // The dark one keeps it in sight on bright skin.
+        self.circle(middle, radius, (3.6, PANEL.faded(0.45)));
+        self.circle(middle, radius, (1.8, ring.color));
         if let Some(label) = &ring.label {
             let at = middle + vec2(radius + 10.0, 0.0);
-            for (offset, color) in [(1.0, PANEL), (0.0, BONE)] {
+            for (offset, color) in [(1.0, PANEL), (0.0, ring.color)] {
                 self.marks.push(Mark::Text {
                     at: at + Vec2::splat(offset),
                     text: label.clone(),
@@ -543,6 +545,7 @@ mod tests {
                 middle: [80.0, 60.0],
                 radius: 40.0,
                 strength,
+                color: crate::colors::CLAY,
                 label: None,
             });
             marks(&desk, 2.0, true)
@@ -555,7 +558,7 @@ mod tests {
                 fill: Some(_),
                 ..
             },
-            _,
+            ..,
         ] = full
         else {
             panic!("{full:?}");
@@ -568,7 +571,7 @@ mod tests {
                 edge: Some((width, _)),
                 ..
             },
-            _,
+            ..,
         ] = empty
         else {
             panic!("{empty:?}");

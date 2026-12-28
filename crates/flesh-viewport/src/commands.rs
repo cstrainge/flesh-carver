@@ -489,6 +489,12 @@ fn add(list: &mut Vec<Command>, title: &str, first: &[Action], settings: Vec<Set
                     list.push(with(press(option).words(label).on(is_on)));
                 }
             }
+            Setting::Pairs { label, rows } => {
+                for option in rows.into_iter().flatten() {
+                    let is_on = option.is_on && first.is_empty();
+                    list.push(with(press(option).words(label).on(is_on)));
+                }
+            }
             Setting::Buttons(buttons) => {
                 for button in buttons {
                     // Some have a command that is always there, such as Play.
