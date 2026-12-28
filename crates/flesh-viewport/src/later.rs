@@ -14,6 +14,14 @@ impl<T: Send + 'static> Later<T> {
         }
     }
 
+    /// The same for what is already there.
+    pub fn ready(made: T) -> Self {
+        Self {
+            made: Some(made),
+            maker: None,
+        }
+    }
+
     /// What it is, if someone has waited for it.
     pub fn made(&self) -> Option<&T> {
         self.made.as_ref()

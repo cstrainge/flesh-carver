@@ -3,6 +3,7 @@ use wgpu::util::DeviceExt;
 
 use crate::{
     Change,
+    drift::{self, no_drift},
     later::Later,
     renderer::{Segment, field_shader},
 };
@@ -45,6 +46,8 @@ pub struct SpaceMap {
     solid: wgpu::TextureView,
     rough: wgpu::TextureView,
     format: wgpu::TextureFormat,
+    /// For a creature whose skin is where it belongs.
+    no_drift: wgpu::TextureView,
     grid: Option<Grid>,
 }
 
@@ -84,12 +87,12 @@ impl SpaceMap {
             false => wgpu::TextureFormat::Rgba16Float,
         };
         let buffers =
-            [0, 2, 3, 5, 6, 7, 8, 9, 10, 13, 14, 15].map(|binding| wgpu::BindGroupLayoutEntry {
+            [0, 2, 3, 5, 6, 7, 8, 9, 10, 13, 14, 16].map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage {
-                        read_only: ![10, 13, 15].contains(&binding),
+                        read_only: ![10, 13, 16].contains(&binding),
                     },
                     has_dynamic_offset: false,
                     min_binding_size: None,
@@ -107,6 +110,16 @@ impl SpaceMap {
             },
             count: None,
         }));
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 15,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("map"),
             entries: &entries,
@@ -128,6 +141,7 @@ impl SpaceMap {
             solid: solid(device, format, [1; 3]),
             rough: solid(device, format, [1; 3]),
             format,
+            no_drift: no_drift(device),
             grid: None,
         }
     }
@@ -167,9 +181,12 @@ impl SpaceMap {
         [&self.solid, &self.rough]
     }
 
-    /// Catches up with a creature that has changed, as `change` says since the last time.
-    /// `shape` has the buffers of that, each with its binding in `field.wgsl`, and
-    /// `scar_height` is the most that scars raise it.
+    pub(crate) fn no_drift(&self) -> &wgpu::TextureView {
+        &self.no_drift
+    }
+
+    /// Catches up with a creature that has changed, as `change` says since the last time. `shape` has the buffers of that, each
+    /// with its binding in `field.wgsl`, and its [`drift_texture`](crate::drift_texture), and `scar_height` is the most that scars raise it.
     /// The buffer and the image may be others afterwards.
     pub fn update(
         &mut self,
@@ -177,7 +194,7 @@ impl SpaceMap {
         queue: &wgpu::Queue,
         field: &Field,
         scar_height: f32,
-        shape: &[(u32, &wgpu::Buffer)],
+        (shape, drift): (&[(u32, &wgpu::Buffer)], &wgpu::TextureView),
         change: &Change,
     ) {
         let segments = shape.iter().find(|(binding, _)| *binding == 0);
@@ -267,14 +284,14 @@ impl SpaceMap {
             (10, &self.buffer),
             (13, &self.list),
             (14, &changes),
-            (15, &self.pages),
+            (16, &self.pages),
         ]);
         let entries = entries.map(|(binding, buffer)| wgpu::BindGroupEntry {
             binding,
             resource: buffer.as_entire_binding(),
         });
         let mut entries: Vec<_> = entries.collect();
-        for (binding, view) in [(11, &self.solid), (12, &self.rough)] {
+        for (binding, view) in [(11, &self.solid), (12, &self.rough), (15, drift)] {
             entries.push(wgpu::BindGroupEntry {
                 binding,
                 resource: wgpu::BindingResource::TextureView(view),
@@ -412,7 +429,7 @@ impl Grid {
                 edge,
                 blocks: blocks.to_array().map(|n| (n as usize).max(1)),
                 marks,
-                slope: 1.05 * field.flesh_slope(),
+                slope: 1.05 * steepest(field),
                 scars,
             };
             if grid.all_words() <= MOST_WORDS {
@@ -442,9 +459,14 @@ impl Grid {
     }
 
     fn is_right_for(&self, field: &Field, scars: f32) -> bool {
-        let slope = field.flesh_slope();
+        let slope = steepest(field);
         slope <= self.slope && slope > 0.8 * self.slope && scars == self.scars
     }
+}
+
+/// How steep the flesh is at most, also where its skin has moved.
+fn steepest(field: &Field) -> f32 {
+    field.flesh_slope() * drift::steep(field)
 }
 
 fn buffer(device: &wgpu::Device, words: usize) -> wgpu::Buffer {

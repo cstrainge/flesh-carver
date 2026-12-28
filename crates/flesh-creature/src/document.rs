@@ -1,4 +1,4 @@
-use crate::body::{has_outline, is_limb, parent_place, place, steps};
+use crate::body::{has_outline, is_limb, is_pairing, parent_place, place, steps};
 use crate::carving::section::{self, Section};
 use crate::carving::{Carved, older_file};
 use crate::library::creatures;
@@ -364,6 +364,37 @@ impl Document {
     pub fn saved(&self) -> [String; 2] {
         let older = self.carve.older().unwrap_or_default();
         [self.saved.clone(), older.to_owned()]
+    }
+
+    /// Whether something else has written to its file since it was last read or written. A
+    /// file that cannot be read has not changed: it may be on its way to somewhere else.
+    pub fn is_changed_on_disk(&self) -> bool {
+        let has_changed = |path: &Path, known: &str| {
+            let disk = fs::read(path);
+            disk.is_ok_and(|disk| disk != known.as_bytes())
+        };
+        let older = self.carve.older();
+        has_changed(&self.path, &self.saved)
+            || older.is_some_and(|older| has_changed(&older_file(&self.path), older))
+    }
+
+    /// Counts what is on disk as read, although the creature stays as it is. The next save
+    /// replaces it.
+    pub fn overrule_disk(&mut self) {
+        if let Ok(text) = fs::read(&self.path) {
+            self.saved = String::from_utf8_lossy(&text).into_owned();
+        }
+        if let Ok(text) = fs::read_to_string(older_file(&self.path)) {
+            self.carve.has_seen(text);
+        }
+    }
+
+    /// Belongs to the same file as `other` from now on, and knows as much about what is in
+    /// it. This is for an earlier or later state of the same creature.
+    pub fn stand_in_for(&mut self, other: &Self) {
+        self.path.clone_from(&other.path);
+        self.saved.clone_from(&other.saved);
+        self.carve.stand_in_for(&other.carve);
     }
 
     /// The older `.carve` file whose scars and pose the last save has put in the creature's
@@ -937,10 +968,20 @@ impl Document {
     /// Returns false, and leaves the creature as it was, if something in it keeps that
     /// from changing.
     pub fn set_fat(&mut self, fat: f32) -> bool {
-        let amount = Num::from((f64::from(fat) * 1e3).round() / 1e3).to_string();
-        let written = self.set_lines("layer", "fat", Some(vec![("amount", amount)]));
+        self.set_flesh("amount", fat, Armature::fat)
+    }
+
+    /// Makes all of its flesh looser or firmer, from 0 to 1. Works like
+    /// [`set_fat`](Self::set_fat).
+    pub fn set_jiggle(&mut self, jiggle: f32) -> bool {
+        self.set_flesh("jiggle", jiggle, Armature::jiggle)
+    }
+
+    fn set_flesh(&mut self, property: &str, to: f32, read: impl Fn(&Armature) -> f32) -> bool {
+        let value = Num::from((f64::from(to) * 1e3).round() / 1e3).to_string();
+        let written = self.set_lines("layer", "fat", Some(vec![(property, value)]));
         let armature = self.build().armature;
-        let changed = written && armature.is_some_and(|a| (a.fat() - fat).abs() < 1e-3);
+        let changed = written && armature.is_some_and(|a| (read(&a) - to).abs() < 1e-3);
         if !changed && let Some(before) = self.drag.as_ref().map(|drag| drag.before.clone()) {
             self.set_tree(before);
         }
@@ -1538,31 +1579,47 @@ impl Document {
     ///
     /// Returns false, and leaves the creature as it was, if a base has them fused.
     pub fn set_fused(&mut self, a: &str, b: &str, is_fused: bool) -> bool {
+        self.set_paired("fuse", [a, b], is_fused)
+    }
+
+    /// Ties the ends of two limbs together, or lets them go. See [`Armature::bonds`]. The
+    /// rest is as for [`set_fused`](Self::set_fused).
+    pub fn set_bonded(&mut self, a: &str, b: &str, is_bonded: bool) -> bool {
+        self.set_paired("bond", [a, b], is_bonded)
+    }
+
+    fn set_paired(&mut self, kind: &str, [a, b]: [&str; 2], is_paired: bool) -> bool {
         self.cancel();
         let drag = self.start("");
         let is_done = |document: &Self| {
             let armature = document.build().armature;
-            armature.is_some_and(|armature| armature.is_fused(a, b) == is_fused)
+            armature.is_some_and(|armature| {
+                let is_now = match kind {
+                    "fuse" => armature.is_fused(a, b),
+                    _ => armature.is_bonded(a, b),
+                };
+                is_now == is_paired
+            })
         };
         let edits = || {
             let view = creatures(&drag.before).find(|c| c.name() == Some(&self.name))?;
-            if is_fused {
-                let name = self.fresh_name("fuse", Called::Alone)?;
+            if is_paired {
+                let name = self.fresh_name(kind, Called::Alone)?;
                 let parts = format!("[{a}, {b}]");
                 return Some(vec![Edit::add_primitive(
                     view,
-                    "fuse",
+                    kind,
                     &name,
                     &[("parts", &parts)],
                 )?]);
             }
             let (mut edits, mut taken) = (Vec::new(), Vec::new());
-            for block in view.primitives().filter(|b| b.kind() == Some("fuse")) {
-                let limbs = fused_by(block);
+            for block in view.primitives().filter(|b| b.kind() == Some(kind)) {
+                let limbs = paired_by(block);
                 if ![a, b].iter().all(|limb| limbs.iter().any(|l| l == limb)) {
                     continue;
                 }
-                // The others stay melted with both.
+                // The others stay paired with both.
                 let without = |out: &str| {
                     let kept = limbs.iter().filter(|limb| *limb != out);
                     let kept: Vec<_> = kept.map(String::as_str).collect();
@@ -1573,11 +1630,11 @@ impl Document {
                     continue;
                 }
                 edits.push(Edit::set_property(block.node(), "parts", without(a))?);
-                let name = self.fresh_name_besides("fuse", Called::Alone, &taken)?;
+                let name = self.fresh_name_besides(kind, Called::Alone, &taken)?;
                 let parts = without(b);
                 edits.push(Edit::add_primitive(
                     view,
-                    "fuse",
+                    kind,
                     &name,
                     &[("parts", &parts)],
                 )?);
@@ -1887,8 +1944,8 @@ impl Document {
                 None => edits.push(Edit::remove(block)),
             }
         }
-        for block in blocks.iter().filter(|b| b.kind() == Some("fuse")) {
-            let limbs = fused_by(*block);
+        for block in blocks.iter().filter(|b| b.kind().is_some_and(is_pairing)) {
+            let limbs = paired_by(*block);
             if !limbs.iter().all(|limb| before.has_limb(limb)) {
                 continue;
             }
@@ -1989,8 +2046,8 @@ fn to_nearest(x: f32, per_unit: f64) -> String {
     Num::from((f64::from(x) * per_unit).round() / per_unit).to_string()
 }
 
-/// The limbs that a `fuse` melts together.
-fn fused_by(block: Primitive<'_>) -> Vec<String> {
+/// The limbs that a `fuse` melts together, or a `bond` ties together.
+fn paired_by(block: Primitive<'_>) -> Vec<String> {
     let parts = last_line(block, "parts").and_then(|line| line.value());
     let limbs = parts.map(across::parts_in).unwrap_or_default();
     limbs.iter().map(|limb| limb.text().to_owned()).collect()

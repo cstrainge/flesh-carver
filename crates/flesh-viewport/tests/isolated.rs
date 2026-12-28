@@ -178,3 +178,37 @@ fn one_skin_goes_along() {
     pair.old = hasty;
     pair.check(&studio, "getting ready");
 }
+
+#[test]
+fn loose_flesh_leaves_nothing_behind() {
+    let mut studio = Studio::new(clawed_arm());
+    studio.set_jiggle(1.0);
+    studio.release_fat();
+    let mut pair = Pair::new(&studio);
+    let camera = pair.frame.camera;
+    let eye = camera.eye();
+    let handle = 1;
+    let at = studio.handles()[handle].position;
+    studio.grab(handle, &camera, (at - eye).normalize(), Tool::Pose);
+    for i in 0..5 {
+        let to = at + Vec3::Y * 0.02 * i as f32;
+        studio.pull(eye, (to - eye).normalize(), Follow::Limb);
+        studio.wobble(1.0 / 60.0);
+        pair.check(&studio, &format!("wobble {i}"));
+    }
+    assert!(
+        studio
+            .flesh()
+            .drift()
+            .is_some_and(|drift| drift.most() > 0.003)
+    );
+    studio.drop_joint();
+    for i in 0..12 {
+        for _ in 0..1 + i * i {
+            studio.wobble(1.0 / 60.0);
+        }
+        pair.check(&studio, &format!("swinging on, {i}"));
+    }
+    studio.lay_flat();
+    pair.check(&studio, "lying flat");
+}

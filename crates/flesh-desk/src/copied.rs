@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-use flesh_viewport::{Frame, Gpu, Renderer, Studio};
+use flesh_viewport::{Frame, Gpu, Studio};
 use gpui::{Bounds, Corners, Pixels, RenderImage, Window};
 
 use crate::view::{Engine, Want};
@@ -24,7 +24,7 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 const ABREAST: usize = 2;
 
 pub struct Copied {
-    engine: Engine,
+    pub engine: Engine,
     canvas: Option<(wgpu::Texture, wgpu::TextureView)>,
     on_the_way: VecDeque<Copy>,
     /// The frame that was drawn last.
@@ -54,10 +54,6 @@ impl Copied {
             drawn: None,
             image: None,
         }
-    }
-
-    pub fn creature(&self) -> &Renderer {
-        &self.engine.creature
     }
 
     /// Catches up with a creature that has changed.

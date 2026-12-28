@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use rayon::prelude::*;
 
-use crate::{Brush, Coords, Detail, Field, Part, PosedPlate, TaperedCapsule};
+use crate::{Brush, Coords, Detail, Field, Part, PosedPlate, Seat, TaperedCapsule, mirrored};
 
 /// How far a scar's relief reaches from its center line, in widths.
 const REACH: f32 = 2.0;
@@ -17,7 +17,8 @@ const TAPER: f32 = 6.0;
 /// Links that share one bounding sphere.
 const CHUNK: usize = 8;
 
-/// A stroke on a creature: a scar painted on it, or some [sculpting](Self::sculpting).
+/// A stroke on a creature: a scar painted on it, some [sculpting](Self::sculpting), or a
+/// [lock of hair](Self::lock).
 ///
 /// Every point remembers its place on the bones around it, so the scar follows
 /// the flesh through any pose and stays in one piece across a joint.
@@ -28,6 +29,9 @@ pub struct Scar {
     brush: Option<(Brush, f32)>,
     /// The [`Mask`](crate::Mask) that it is painted on, instead of changing the shape.
     mask: Option<Arc<str>>,
+    /// How a lock of hair runs: how far each place along it is from its root, in the frame of
+    /// what the root is on.
+    hair: Option<Arc<[Vec3]>>,
     /// The slider of the creature that it belongs to, and how much of it shows.
     slider: Option<Arc<str>>,
     dose: f32,
@@ -68,6 +72,71 @@ impl Scar {
         }
     }
 
+    /// A lock of hair as thick as `width` from its middle to its outside. `run` is where it goes
+    /// in the pose of `flesh`, from its root on the skin to its tip. `fill` is how much hair is
+    /// in it, from 0 for a single one to 1. `None` if it has no length.
+    pub fn lock(width: f32, fill: f32, flesh: &Field, run: &[Vec3]) -> Option<Self> {
+        Self::sculpting(Brush::Hair, width, fill).rerun(flesh, run)
+    }
+
+    /// The same lock of hair on another path. See [`lock`](Self::lock).
+    pub fn rerun(&self, flesh: &Field, run: &[Vec3]) -> Option<Self> {
+        let (root, along) = run.split_first()?;
+        let anchors = match flesh.plate_at(*root) {
+            Some(plate) => vec![bind_to_plate(plate, *root)],
+            None => {
+                let mut anchors = bind(flesh, flesh.settle(*root));
+                // The first one tells which way the hair is turned.
+                anchors.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+                anchors
+            }
+        };
+        let back = turn_of(flesh, &anchors)?.inverse();
+        let lock = Self {
+            hair: Some(along.iter().map(|p| back * (*p - *root)).collect()),
+            ..self.with_points(vec![anchors])
+        };
+        lock.is_visible().then_some(lock)
+    }
+
+    /// A lock of hair from what [`hair`](Self::hair) and [`points`](Self::points) gave.
+    pub fn with_hair(&self, hair: Arc<[Vec3]>) -> Self {
+        Self {
+            hair: Some(hair),
+            ..self.clone()
+        }
+    }
+
+    /// How a lock of hair runs, from its root and in the frame of what that is on. `None` if
+    /// this is something else.
+    pub fn hair(&self) -> Option<&[Vec3]> {
+        self.hair.as_deref()
+    }
+
+    /// Where a lock of hair goes in the pose of `flesh`, from its root to its tip, if nothing
+    /// is in its way. Empty if this is something else, or what it was on is gone.
+    pub fn run(&self, flesh: &Field) -> Vec<Vec3> {
+        let root = self.points.first();
+        let root = root.and_then(|anchors| {
+            let free = place_freely(flesh, anchors)?;
+            // Where skin is rough, the way to it can lead far aside.
+            let most = 2.5 * flesh.distance(free).value.abs() + 1e-4;
+            let aside = (place(flesh, anchors)? - free).clamp_length_max(most);
+            Some((free + aside, turn_of(flesh, anchors)?))
+        });
+        let (Some(hair), Some((root, turn))) = (&self.hair, root) else {
+            return Vec::new();
+        };
+        let along = hair.iter().map(|p| root + turn * *p);
+        std::iter::once(root).chain(along).collect()
+    }
+
+    /// Whether it changes the shape of the skin or of a plate, as a brush does. Scars, paint and
+    /// hair do not.
+    pub fn is_clay(&self) -> bool {
+        self.mask.is_none() && self.brush.is_some_and(|(brush, _)| brush != Brush::Hair)
+    }
+
     /// The mask that it is painted on, or `None` if it changes the shape.
     pub fn mask(&self) -> Option<&Arc<str>> {
         self.mask.as_ref()
@@ -100,7 +169,7 @@ impl Scar {
     pub fn dose(&self) -> f32 {
         match self.brush {
             // There is no opposite of these.
-            None | Some((Brush::Scar, _)) => self.dose.max(0.0),
+            None | Some((Brush::Scar | Brush::Hair, _)) => self.dose.max(0.0),
             Some((Brush::Paint, _)) => self.dose.clamp(0.0, 1.0),
             // Roughening skin up would be noise.
             Some((Brush::Smooth, _)) => self.dose.abs().min(1.0),
@@ -118,6 +187,7 @@ impl Scar {
             && self.brush == other.brush
             && self.dose() == other.dose()
             && self.mask == other.mask
+            && self.hair == other.hair
             && self.points == other.points
     }
 
@@ -148,6 +218,7 @@ impl Scar {
             width: self.width,
             brush: self.brush,
             mask: self.mask.clone(),
+            hair: self.hair.clone(),
             slider: self.slider.clone(),
             dose: self.dose,
             points,
@@ -166,6 +237,7 @@ impl Scar {
             width,
             brush: None,
             mask: None,
+            hair: None,
             slider: None,
             dose: 1.0,
             points,
@@ -223,6 +295,10 @@ impl Scar {
     pub fn is_visible(&self) -> bool {
         match self.brush {
             Some((Brush::Move, _)) | None => self.points.len() > 1,
+            Some((Brush::Hair, _)) => {
+                let is_long = |hair: &Arc<[Vec3]>| hair.iter().any(|p| *p != Vec3::ZERO);
+                !self.points.is_empty() && self.hair.as_ref().is_some_and(is_long)
+            }
             Some(_) => !self.points.is_empty(),
         }
     }
@@ -242,6 +318,9 @@ impl Scar {
     /// creature. Both bodies are at rest and carry no clay. It comes in more than one piece
     /// if the plate that it was on does.
     pub fn moved_over(&self, old: &Field, new: &Field) -> Vec<Self> {
+        if self.hair.is_some() {
+            return self.moved_lock(old, new).into_iter().collect();
+        }
         let is_pull = matches!(self.brush, Some((Brush::Move, _)));
         let mut pieces: Vec<Self> = Vec::new();
         let mut last: Option<Arc<str>> = None;
@@ -278,6 +357,31 @@ impl Scar {
         }
         pieces.retain(Self::is_visible);
         pieces
+    }
+
+    fn moved_lock(&self, old: &Field, new: &Field) -> Option<Self> {
+        let anchors = self.points.first()?;
+        let root = place_freely(old, anchors)?;
+        let turn = turn_of(old, anchors)?;
+        let shift = match new.plate_at(root) {
+            Some(_) if old.plate(&anchors.first()?.bone).is_some() => Vec3::ZERO,
+            _ => new.settle(root) - root,
+        };
+        let along = self.hair.iter().flat_map(|hair| hair.iter());
+        let along = along.map(|p| root + shift + turn * *p);
+        let run: Vec<Vec3> = std::iter::once(root + shift).chain(along).collect();
+        self.rerun(new, &run)
+    }
+
+    /// The path of this lock of hair on the other side, for one that is at `root` there. The
+    /// frames of bones are each other's mirror images. Those of plates are not.
+    pub(crate) fn mirrored_hair(&self, plates: Option<[Quat; 2]>) -> Option<Arc<[Vec3]>> {
+        let hair = self.hair.as_ref()?;
+        let across = |p: &Vec3| match plates {
+            Some([from, to]) => to.inverse() * mirrored(from * *p),
+            None => mirrored(*p),
+        };
+        Some(hair.iter().map(across).collect())
     }
 
     /// Where the bones hold each point. `None` for those whose bones are all gone.
@@ -437,6 +541,31 @@ fn place_freely(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
         }
     }
     (total > 0.0).then(|| sum / total)
+}
+
+/// How what holds a point is turned in the world. Where bones share it, it turns as far as they
+/// do together, and is told in the frame of the first one.
+fn turn_of(flesh: &Field, anchors: &[Anchor]) -> Option<Quat> {
+    let first = anchors.first()?;
+    if let Some(plate) = flesh.plate(&first.bone) {
+        return Some(plate.turn);
+    }
+    let turn = |bone: &TaperedCapsule| Seat::on(bone, 0.0).turn;
+    let parts = anchors.iter().filter_map(|anchor| {
+        let part = flesh.part(&anchor.bone)?;
+        Some((part, anchor.weight))
+    });
+    let mut own = None;
+    let mut sum = Quat::from_xyzw(0.0, 0.0, 0.0, 0.0);
+    for (part, weight) in parts {
+        let rest = *own.get_or_insert_with(|| turn(&part.rest));
+        let turned = turn(&part.posed) * turn(&part.rest).inverse() * rest;
+        // Both signs are the same turn.
+        let sign = if sum.dot(turned) < 0.0 { -1.0 } else { 1.0 };
+        sum += turned * (sign * weight);
+    }
+    let long = sum.length();
+    (own.is_some() && long > 1e-6).then(|| sum / long)
 }
 
 fn place(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {

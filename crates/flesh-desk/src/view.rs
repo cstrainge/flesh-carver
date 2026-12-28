@@ -172,23 +172,34 @@ impl View {
         }
     }
 
-    fn creature(&self) -> &Renderer {
+    fn engine(&self) -> &Engine {
         match self {
             #[cfg(target_os = "macos")]
-            Self::Live(live) => live.creature(),
-            Self::Copied(copied) => copied.creature(),
+            Self::Live(live) => &live.engine,
+            Self::Copied(copied) => &copied.engine,
         }
+    }
+
+    /// Gets ready to draw hair, on the side, because the graphics driver can take a while.
+    pub fn expect_hair(&mut self) {
+        let engine = match self {
+            #[cfg(target_os = "macos")]
+            Self::Live(live) => &mut live.engine,
+            Self::Copied(copied) => &mut copied.engine,
+        };
+        engine.creature.expect_hair(&engine.gpu);
     }
 
     /// Whether to load the creature again, because more of it can be drawn now.
     pub fn is_due(&self) -> bool {
-        self.creature().is_due()
+        self.engine().creature.is_due()
     }
 
     /// When to look at that again, if it is not all there yet.
     pub fn next_check(&self, now: Instant) -> Option<Instant> {
         const CHECK: Duration = Duration::from_millis(100);
-        self.creature().is_waiting().then(|| now + CHECK)
+        let is_waiting = self.engine().creature.is_waiting();
+        is_waiting.then(|| now + CHECK)
     }
 
     /// How many of the pixels along each side to draw while something moves.

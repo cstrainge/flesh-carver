@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flesh_viewport::{Frame, Gpu, Pace, Renderer, Studio};
+use flesh_viewport::{Frame, Gpu, Pace, Renderer, Studio, Tool};
 use wgpu::CurrentSurfaceTexture;
 use winit::{
     dpi::LogicalSize,
@@ -247,6 +247,9 @@ impl Screen {
             }
         };
 
+        if frame.tool == Tool::Hair {
+            self.creature.expect_hair(gpu);
+        }
         frame.size = self.size();
         let scene = &mut self.scene;
         let now = Instant::now();

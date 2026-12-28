@@ -2,7 +2,7 @@
 
 use std::{error::Error, ptr::NonNull};
 
-use flesh_viewport::{Frame, Gpu, Renderer, Studio};
+use flesh_viewport::{Frame, Gpu, Studio};
 use gpui::{App, NativeView, Window};
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::NSView;
@@ -22,7 +22,7 @@ pub struct Live {
     pub element: NativeView,
     layer: Retained<CAMetalLayer>,
     canvas: Canvas,
-    engine: Engine,
+    pub engine: Engine,
     /// What is on it now.
     shown: Option<Frame>,
 }
@@ -80,10 +80,6 @@ impl Live {
             engine,
             shown: None,
         }
-    }
-
-    pub fn creature(&self) -> &Renderer {
-        &self.engine.creature
     }
 
     /// Catches up with a creature that has changed.

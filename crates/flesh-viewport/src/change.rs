@@ -5,15 +5,19 @@ use std::collections::HashMap;
 
 use flesh_kernel::{Clay, Coat, Field, TaperedCapsule, Vec3};
 
-use crate::renderer::{
-    EYE_NUMBERS, HEAD_NUMBERS, HEADS_START, HOLD_NUMBERS, PlateShape, Segment, TUG_NUMBERS,
-    WebShape, head_numbers, plate_shapes, web_shapes,
+use crate::{
+    drift::Drawn,
+    renderer::{
+        EYE_NUMBERS, HEAD_NUMBERS, HEADS_START, HOLD_NUMBERS, PlateShape, Segment, TUG_NUMBERS,
+        WebShape, head_numbers, plate_shapes, web_shapes,
+    },
 };
 
 /// More places than this are put into one.
 const MOST_SPHERES: usize = 64;
 
 /// What is different from the last time.
+#[derive(Default)]
 pub struct Change {
     /// Everything may be.
     pub is_all: bool,
@@ -78,6 +82,7 @@ pub(crate) struct Shape {
     pub heads: Vec<f32>,
     slots: Slots,
     clay: Option<Worn>,
+    drawn: Drawn,
     /// The clay on each plate, and when it changed.
     shells: Vec<Option<[u64; 2]>>,
 }
@@ -88,7 +93,10 @@ impl Shape {
         let mut segments = slots.fill(field);
         segments.extend(Segment::resting(field));
         let (plates, corners) = plate_shapes(field);
+        let mut drawn = Drawn::default();
+        drawn.update(field);
         Self {
+            drawn,
             webs: web_shapes(field, |part| slots.find(part)),
             heads: head_numbers(field, slots.count()),
             clay: field.coat().map(Worn::new),
@@ -110,7 +118,10 @@ impl Shape {
         let mut segments = slots.fill(field);
         segments.extend(Segment::resting(field));
         let (plates, corners) = plate_shapes(field);
+        let mut drawn = std::mem::take(&mut self.drawn);
+        let moved = drawn.update(field);
         let next = Self {
+            drawn,
             webs: web_shapes(field, |part| slots.find(part)),
             heads: head_numbers(field, slots.count()),
             clay: field.coat().map(Worn::new),
@@ -122,7 +133,13 @@ impl Shape {
         };
         let change = self.compare(&next);
         *self = next;
-        change.unwrap_or_else(Change::all)
+        let (Some(mut change), Some(moved)) = (change, moved) else {
+            return Change::all();
+        };
+        for (center, radius) in moved {
+            change.sphere(center, radius);
+        }
+        change
     }
 
     /// What is different in `next`, or `None` if that is not clear.

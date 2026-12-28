@@ -218,7 +218,9 @@ pub struct Armature {
     pub(crate) ties: Vec<Tie>,
     pub(crate) beats: Vec<Beat>,
     fuses: Vec<[Arc<str>; 2]>,
+    pub(crate) bonds: Vec<[Arc<str>; 2]>,
     fat: Fat,
+    jiggle: f32,
     /// Parts and joints that are exported in a layer of their own, with its name.
     layers: Vec<[Arc<str>; 2]>,
     /// Kept from the last time it was compiled.
@@ -541,7 +543,9 @@ impl Armature {
             ties: Vec::new(),
             beats: Vec::new(),
             fuses: Vec::new(),
+            bonds: Vec::new(),
             fat: Fat::default(),
+            jiggle: 0.0,
             layers: Vec::new(),
             resting: Resting::default(),
         }
@@ -616,7 +620,19 @@ impl Armature {
     }
 
     /// Where the bone to a joint starts at rest: at its parent, or on the bone that
-    /// it sprouts from.
+    /// it sprouts from. The root has none, so that is where the root is.
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn start_of(&self, joint: JointId) -> Vec3 {
+        match joint.0 {
+            0 => self.joint(0).1.position,
+            index => self.anchor(index),
+        }
+    }
+
+    /// The same for the place in the list of a joint that is not the root.
     pub(crate) fn anchor(&self, index: usize) -> Vec3 {
         let limb = &self.limbs[index - 1];
         let parent = self.joint(limb.parent).1.position;
@@ -702,6 +718,7 @@ impl Armature {
         let mut fuses = std::mem::take(&mut self.fuses);
         fuses.retain(|pair| pair.iter().all(|limb| self.has_limb(limb)));
         self.fuses = fuses;
+        self.prune_bonds();
         self.prune_ties();
         true
     }
@@ -735,6 +752,16 @@ impl Armature {
     /// keep the radius they were given.
     pub fn set_fat(&mut self, fat: f32) {
         self.fat = Fat(fat.clamp(-1.0, 1.0));
+    }
+
+    /// How loose the flesh of the creature is, from 0 for solid meat to 1 for a waterbed. See
+    /// [`Skin`](crate::Skin).
+    pub fn jiggle(&self) -> f32 {
+        self.jiggle
+    }
+
+    pub fn set_jiggle(&mut self, jiggle: f32) {
+        self.jiggle = jiggle.clamp(0.0, 1.0);
     }
 
     /// Makes the flesh around a joint plumper or bonier than the rest of the creature. See
@@ -823,6 +850,11 @@ impl Armature {
         let limbs = limbs.filter(move |(_, limb)| limb.parent == joint && limb.sprout.is_none());
         // A belly lies on its bone, so it is no end.
         limbs.map(|(index, limb)| limb.muscle.map_or(index, |muscle| muscle.next))
+    }
+
+    /// How many joints there are besides the root.
+    pub(crate) fn count_limbs(&self) -> usize {
+        self.limbs.len()
     }
 
     /// Whether anything grows from a joint, limbs on its side included.

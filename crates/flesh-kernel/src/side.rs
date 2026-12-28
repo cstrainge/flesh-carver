@@ -305,8 +305,16 @@ impl Scar {
                 let there = plate.outside(anchor.coords.direction * anchor.coords.height);
                 vec![bind_to_plate(plate, mirrored(there))]
             });
-            return Some(self.with_points(points.collect()));
+            let twin = self.with_points(points.collect());
+            let hair = self.mirrored_hair(Some([plate.turn; 2]));
+            return Some(hair.map_or(twin.clone(), |hair| twin.with_hair(hair)));
         }
+        let on_plates = self.hair().and(holder).and_then(|anchor| {
+            // Both have to be known, and only a creature at rest is even.
+            let flesh = body.compile().ok()?;
+            let from = flesh.plate(&anchor.bone)?.turn;
+            Some([from, flesh.plate(&body.twin(&anchor.bone)?)?.turn])
+        });
         let points = self.points().iter().filter_map(|anchors| {
             let twins = anchors.iter().filter_map(|anchor| {
                 let mut twin = Anchor {
@@ -320,7 +328,10 @@ impl Scar {
             let weight: f32 = twins.iter().map(|anchor| anchor.weight).sum();
             (weight > 0.5).then_some(twins)
         });
-        let twin = self.with_points(points.collect());
+        let mut twin = self.with_points(points.collect());
+        if let Some(hair) = self.mirrored_hair(on_plates) {
+            twin = twin.with_hair(hair);
+        }
         twin.is_visible().then_some(twin)
     }
 }

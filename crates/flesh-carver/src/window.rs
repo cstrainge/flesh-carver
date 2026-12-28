@@ -7,6 +7,7 @@ use flesh_viewport::{
     app::{self, App, Errand, Picked},
     hand::{Key, Modifiers, MouseButton, Point, Sheet},
     shelf::Creature,
+    watch::Watch,
 };
 use winit::{
     application::ApplicationHandler,
@@ -133,6 +134,16 @@ impl Shell {
                 std::thread::spawn(move || {
                     if let Some(file) = pollster::block_on(file) {
                         bring(picked(PathBuf::from(file.path())));
+                    }
+                });
+            }
+            Errand::Watch(mut watch) => {
+                std::thread::spawn(move || {
+                    while !watch.is_over() {
+                        std::thread::sleep(Watch::PAUSE);
+                        if watch.look() {
+                            bring(Picked::Touched);
+                        }
                     }
                 });
             }

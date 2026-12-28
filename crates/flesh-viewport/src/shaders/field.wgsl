@@ -153,6 +153,58 @@ struct Web {
 // says what is where. Without clay there is only the head, and that is 0.
 @group(0) @binding(8) var<storage, read> clay_data: array<u32>;
 
+// How far the skin has moved from where the bones have it, on a grid: `Drift` in the kernel.
+// The first layer only says where the grid starts and how long the sides of its cells are, and
+// then how steep it gets at most. If there are no more layers, all skin is where it belongs.
+@group(0) @binding(15) var drift: texture_3d<f32>;
+
+var<private> drift_asked: vec3f = vec3f(1e9);
+var<private> drift_found: vec3f;
+
+fn has_drift() -> bool {
+    return textureDimensions(drift).z > 1u;
+}
+
+// How much steeper distances to the skin can get by it.
+fn drift_steep() -> f32 {
+    if !has_drift() {
+        return 1.0;
+    }
+    return 1.0 + textureLoad(drift, vec3u(1u, 0u, 0u), 0).x;
+}
+
+// Where the skin at `p` would be if it had not moved. The same as `Drift::at`.
+fn undrifted(p: vec3f) -> vec3f {
+    if !has_drift() {
+        return p;
+    }
+    if all(p == drift_asked) {
+        return drift_found;
+    }
+    let grid = textureLoad(drift, vec3u(0u), 0);
+    let count = vec3f(textureDimensions(drift) - vec3u(0u, 0u, 1u));
+    let at = clamp((p - grid.xyz) / grid.w, vec3f(0.5), count - 1.501);
+    let middle = floor(at + 0.5);
+    let t = at - middle;
+    let before = 0.5 * (0.5 - t) * (0.5 - t);
+    let here = 0.75 - t * t;
+    let after = 0.5 * (0.5 + t) * (0.5 + t);
+    let first = vec3i(middle) + vec3i(-1, -1, 0);
+    let x = vec3f(before.x, here.x, after.x);
+    let y = vec3f(before.y, here.y, after.y);
+    let z = vec3f(before.z, here.z, after.z);
+    var away = vec3f(0.0);
+    for (var i = 0; i < 9; i++) {
+        let row = first + vec3i(0, i % 3, i / 3);
+        away += y[i % 3] * z[i / 3] * (x.x * textureLoad(drift, row, 0).xyz
+            + x.y * textureLoad(drift, row + vec3i(1, 0, 0), 0).xyz
+            + x.z * textureLoad(drift, row + vec3i(2, 0, 0), 0).xyz);
+    }
+    drift_asked = p;
+    drift_found = p - away;
+    return drift_found;
+}
+
 fn section_reach(section: vec3f, n: vec3f) -> f32 {
     let w = sqrt(section.x);
     let x = n.x / w;
@@ -1021,7 +1073,7 @@ fn clay_measure(p: vec3f, reach: f32) {
     clay_spot = p;
     clay_step = reach;
     if (clay_data[CLAY_STATE] & 3u) != 0u {
-        let source = pulled_back(p).at;
+        let source = skin_source(p).at;
         clay_middle = clay_to_mold(source, skin + clay_height(source, skin).x).xyz;
         clay_spread = clay_spread_for(reach);
     }
@@ -1097,7 +1149,7 @@ fn painted(p: vec3f, plate: u32) -> f32 {
     } else if (clay_data[mask + CLAY_STATE] & 3u) == 0u {
         clay_at = 0u;
     } else {
-        let place = clay_to_mold(pulled_back(p).at, 0.0);
+        let place = clay_to_mold(skin_source(p).at, 0.0);
         q = place.xyz;
         clay_at = select(0u, clay_at, place.w > 0.0);
     }
@@ -1447,6 +1499,11 @@ struct Pulled {
     lower: vec3f,
 }
 
+// The same for skin that has moved as well.
+fn skin_source(posed: vec3f) -> Pulled {
+    return pulled_back(undrifted(posed));
+}
+
 fn pulled_back(p: vec3f) -> Pulled {
     let count = u32(head_data[4]);
     var pulled = Pulled(p, 1.0, 1e6, 0u, p, p);
@@ -1641,7 +1698,7 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
 // The color inside of the mouth that a point is in, and how much it is, from 0 to 1. See
 // `PosedHead::in_mouth` in the kernel.
 fn in_mouth(posed: vec3f) -> vec4f {
-    let pulled = pulled_back(posed);
+    let pulled = skin_source(posed);
     let p = pulled.at;
     var deepest = vec4f(0.0);
     let count = u32(head_data[0]);
@@ -1693,6 +1750,7 @@ fn with_heads(
     count: u32,
 ) -> Melted {
     let p = pulled.at;
+    let steep = drift_steep();
     var melted = Melted(flesh, slope, 1e6, 1e6);
     for (var i = first; i < first + count; i++) {
         let at = HEAD_START + i * HEAD_SIZE;
@@ -1732,6 +1790,9 @@ fn with_heads(
             if pulled.stretch != 1.0 {
                 bitten = in_head(at, posed);
                 clear = 0.0;
+            } else if has_drift() {
+                bitten = in_head(at, posed);
+                clear -= head_data[at + 14u] * distance(posed, p) / size;
             }
             // Not right at the edge, or a ray along it would never get anywhere.
             if clear > 0.03 {
@@ -1748,7 +1809,7 @@ fn with_heads(
             let hollow = mouth_hollow(mouth, upper, lower, skin);
             melted.distance = mouth_carve(mouth, melted.distance / size, hollow) * size;
         }
-        melted.slope = max(melted.slope, head_data[at + 14u]);
+        melted.slope = max(melted.slope, head_data[at + 14u] * steep);
     }
     return melted;
 }
@@ -1850,8 +1911,8 @@ fn walk(p: vec3f, start: f32, cell: u32, count: u32, list: u32, only_muscles: bo
                 if segments[i].is_contact != 0u {
                     // Those that share a crease do not pile up.
                     pressed += pushed * pushed * pushed * pushed;
-                    let steep = segments[i].fold_slope;
-                    contact_slope += steep * steep * steep * steep;
+                    let sharp = segments[i].fold_slope;
+                    contact_slope += sharp * sharp * sharp * sharp;
                 } else {
                     relief += pushed;
                     steepest += segments[i].fold_slope;
@@ -2362,10 +2423,10 @@ var<private> near_is_enough: bool = false;
 
 // The same as `skin_back`, starting from what that found close by, which `map_warps` in
 // mapping.wgsl left on a page of the map. Where the skin folds there can be two places.
-fn skin_near(p: vec3f, page: u32) -> vec4f {
+fn skin_near(posed: vec3f, p: vec3f, page: u32) -> vec4f {
     let edge = map_number(MAP_EDGE);
     let size = vec3f(vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u]));
-    let spot = (p - map_low()) / edge;
+    let spot = (posed - map_low()) / edge;
     let cell = clamp(floor(spot), vec3f(0.0), size - 1.0);
     let spacing = edge / f32(CELL_WARPS - 1u);
     let at = clamp(spot - cell, vec3f(0.0), vec3f(1.0)) * f32(CELL_WARPS - 1u);
@@ -2381,7 +2442,7 @@ fn skin_near(p: vec3f, page: u32) -> vec4f {
     let start = warp_at(page, first);
     holds[0] = start.hold;
     let turn = head_four(hold_at(start.hold) + 16u);
-    places[0] = start.place + unspun(turn, p - corner - vec3f(first) * spacing);
+    places[0] = start.place + unspun(turn, posed - corner - vec3f(first) * spacing);
     holds[1] = start.hold;
     places[1] = places[0];
     var most = 0.5 * spacing;
@@ -2389,7 +2450,7 @@ fn skin_near(p: vec3f, page: u32) -> vec4f {
         let step = (vec3u(i) >> vec3u(0u, 1u, 2u)) & vec3u(1u);
         let id = vec3u(base) + step;
         let other = warp_at(page, id);
-        let here = other.place + unspun(turn, p - corner - vec3f(id) * spacing);
+        let here = other.place + unspun(turn, posed - corner - vec3f(id) * spacing);
         let weights = mix(1.0 - share, share, vec3f(step));
         let weight = weights.x * weights.y * weights.z;
         let away = distance(here, places[0]);
@@ -2404,7 +2465,7 @@ fn skin_near(p: vec3f, page: u32) -> vec4f {
             most = away;
             holds[1] = other.hold;
             let own = head_four(hold_at(other.hold) + 16u);
-            places[1] = other.place + unspun(own, p - corner - vec3f(id) * spacing);
+            places[1] = other.place + unspun(own, posed - corner - vec3f(id) * spacing);
         }
     }
     rooms = select(rooms / total, vec2f(start.room), total < vec2f(1e-5));
@@ -2472,8 +2533,9 @@ fn warp_at(page: u32, id: vec3u) -> Warp {
     );
 }
 
-// Distance to the flesh of the bones that bend as one piece. `cell` is as for `flesh_in`.
-fn one_skin(p: vec3f, cell: u32) -> f32 {
+// Distance to the flesh of the bones that bend as one piece, at the skin that comes from `p`.
+// `cell` is that of where it is now, as for `flesh_in`.
+fn one_skin(posed: vec3f, p: vec3f, cell: u32) -> f32 {
     var page = 0u;
     if cell != 0u {
         page = map[cell + CELL_NEAR];
@@ -2481,7 +2543,7 @@ fn one_skin(p: vec3f, cell: u32) -> f32 {
     var least = 1e6;
     skin_place = vec4f(0.0);
     if page > 1u {
-        let back = skin_near(p, page);
+        let back = skin_near(posed, p, page);
         skin_place = vec4f(back.xyz, 1.0);
         least = back.w;
     } else if FINDS_ALL {
@@ -2506,7 +2568,7 @@ fn one_skin(p: vec3f, cell: u32) -> f32 {
     } else if cell != 0u {
         // There is no skin in the cell, so it is enough to know how far it is at least.
         let edge = map_number(MAP_EDGE);
-        let spot = (p - map_low()) / edge;
+        let spot = (posed - map_low()) / edge;
         let away = distance(spot, floor(spot) + 0.5) * edge * map_number(cell + CELL_STEEP);
         let middle = map_number(cell + CELL_DISTANCE);
         least = select(middle + away, max(middle - away, 0.1 * edge), middle > 0.0);
@@ -2527,21 +2589,24 @@ fn flesh_near(p: vec3f, slope: f32) -> Flesh {
 // `cell`. All of them can if that is 0.
 fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
     // Where the skin comes from, and what can matter there.
-    let pulled = pulled_back(posed);
+    let pulled = skin_source(posed);
     let p = pulled.at;
+    let steep = drift_steep();
     var cell = posed_cell;
     if pulled.stretch != 1.0 && cell != 0u {
-        cell = cell_elsewhere(p);
+        // Cells go by where skin is now. Which one has the marks for a place that skin came
+        // from is not known.
+        cell = select(cell_elsewhere(p), 0u, has_drift());
     }
     // Counted up here, because CPU Vulkan crashed when the loop below did that itself.
     let web_count = arrayLength(&webs);
     var start = 1e6;
     if is_one_skin() {
-        start = one_skin(p, cell);
+        start = one_skin(posed, p, posed_cell);
     }
     let walked = walk(p, start, cell, u32(head_data[6]), 0u, is_one_skin());
     var d = walked.distance;
-    var steepest = slope + walked.slope;
+    var steepest = slope + walked.slope * steep;
     for (var i = 0u; i < web_count; i++) {
         // Further away than this it does not reach past the flesh.
         let away = (distance(p, webs[i].center) - webs[i].radius) / webs[i].steep;
@@ -2553,7 +2618,8 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
     d = melted.distance - walked.relief - walked.pressed;
     steepest = melted.slope;
     // A fold cannot matter before the bones are closer than it is high.
-    var horizon_from_here = max(walked.horizon + 1e-4, (d - walked.height) / steepest);
+    var horizon_from_here =
+        max((walked.horizon + 1e-4) / steep, (d - walked.height) / steepest);
     // Plates stay where they are.
     var layers = plated(posed, d, steepest, posed_cell);
     if melted.hard < layers.hard {
@@ -2562,7 +2628,8 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
     }
     horizon_from_here = min(horizon_from_here, min(melted.horizon, layers.clear));
     if head_data[1] > 0.0 {
-        let eyed = with_eyes(p, layers.skin);
+        // Lids stay on their eyes, except for what pulls at them.
+        let eyed = with_eyes(posed + (p - undrifted(posed)), layers.skin);
         layers.skin = eyed.skin;
         var ball = eyed.ball;
         if pulled.stretch != 1.0 {
@@ -2578,8 +2645,8 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         }
         let coated = clay_coat(p, layers.skin, layers.slope, most);
         layers.skin = coated.distance;
-        layers.slope = coated.slope;
-        horizon_from_here = min(horizon_from_here, coated.clear);
+        layers.slope += (coated.slope - layers.slope) * steep;
+        horizon_from_here = min(horizon_from_here, coated.clear / steep);
     }
     let nearest = min(layers.skin, layers.hard);
     return Flesh(
@@ -2589,7 +2656,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         layers.raw,
         layers.torn,
         layers.slope * pulled.stretch,
-        min(horizon_from_here / pulled.stretch, pulled.horizon),
+        min(horizon_from_here / pulled.stretch, pulled.horizon / steep),
         layers.plate,
     );
 }
@@ -2655,8 +2722,8 @@ fn scarring(p: vec3f) -> Scarring {
 // The scars at a point of the skin, which go along when that is pulled, and those on plates.
 fn skin_scarring(p: vec3f) -> Scarring {
     var scar = scarring(p);
-    if head_data[4] > 0.0 {
-        let source = pulled_back(p).at;
+    if head_data[4] > 0.0 || has_drift() {
+        let source = skin_source(p).at;
         if any(source != p) {
             let gouged = scar.gouged;
             scar = scarring(source);

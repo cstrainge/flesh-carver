@@ -1,8 +1,7 @@
 use std::cell::RefCell;
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{Field, Vec3};
-use wgpu::util::DeviceExt;
+use flesh_kernel::{Drift, Field, Vec3};
 
 use crate::Gpu;
 
@@ -12,19 +11,67 @@ const STEPS: u32 = 12;
 /// How far away the body is, with 0 for nothing there.
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const HIDING: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const SAMPLES: u32 = 4;
+/// For soft edges, and while something moves.
+const SAMPLES: [u32; 2] = [4, 1];
+/// The most strands in a lock, and how far apart the numbers of their first strands are.
+const STRIDE: u32 = 1024;
+/// How many strands there are in the fullest lock.
+const FULL: f32 = 400.0;
 
 /// A bundle of hair. The graphics card makes up the strands in it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lock {
     /// From the root to the tip.
     points: [(Vec3, f32); POINTS],
+    strands: u32,
+    /// The same number always gives the same strands.
+    seed: u32,
 }
 
 impl Lock {
-    /// Locks all over the upper half of a creature, to see what hair costs. They hang down
-    /// and lie on the skin.
-    pub fn trial(flesh: &Field, count: usize) -> Vec<Self> {
+    /// The same on skin that has moved. It goes along with its root.
+    pub(crate) fn carried(&self, drift: &Drift) -> Self {
+        let root = self.points[0].0;
+        let by = drift.carried(root) - root;
+        let mut lock = self.clone();
+        lock.points.iter_mut().for_each(|(at, _)| *at += by);
+        lock
+    }
+
+    /// A lock along `run`, from its root to its tip, that lies on the body where it would go
+    /// through it. `fill` is how much hair is in it, from 0 for a single one to 1.
+    pub(crate) fn draped(flesh: &Field, run: &[Vec3], width: f32, fill: f32, seed: u32) -> Self {
+        let run = evenly(run, POINTS);
+        let mut points = [(run[0], 0.0); POINTS];
+        let mut shift = Vec3::ZERO;
+        for (i, point) in points.iter_mut().enumerate() {
+            let thick = width * thickness(i as f32 / (POINTS - 1) as f32);
+            let mut at = run[i] + shift;
+            if i > 0 {
+                at = pushed_out(flesh, at, 0.8 * thick);
+                // What comes after it goes along, and finds its way back.
+                shift = 0.5 * (at - run[i]);
+            }
+            *point = (at, thick);
+        }
+        // It comes out of the skin, and does not show where it ends.
+        points[0].0 -= out_of(flesh, run[0], width) * (0.6 * width);
+        Self {
+            points,
+            strands: 1 + (fill.clamp(0.0, 1.0).powi(2) * (FULL - 1.0)).round() as u32,
+            seed,
+        }
+    }
+
+    /// Places along it that are as far apart, from the root to the tip, and how thick it is
+    /// there from its middle.
+    pub fn points(&self) -> &[(Vec3, f32)] {
+        &self.points
+    }
+
+    /// Locks all over the upper half of a creature, to see what hair costs, with so many
+    /// strands together. They hang down and lie on the skin.
+    pub fn trial(flesh: &Field, count: usize, strands: u32) -> Vec<Self> {
         let (center, reach) = flesh.bounding_sphere();
         let golden = std::f32::consts::PI * (3.0 - 5.0_f32.sqrt());
         let mut locks = Vec::new();
@@ -43,33 +90,32 @@ impl Lock {
                 locks.push(Self::hanging(flesh, root, 0.3 * reach, 0.022 * reach));
             }
         }
+        let share = (strands / locks.len().max(1) as u32).clamp(1, STRIDE);
+        for (i, lock) in locks.iter_mut().enumerate() {
+            (lock.strands, lock.seed) = (share, i as u32);
+        }
         locks
     }
 
     fn hanging(flesh: &Field, root: Vec3, length: f32, radius: f32) -> Self {
-        let away = |p: Vec3| flesh.distance(p).value;
-        let out = |p: Vec3| {
-            let h = 0.02 * radius + 1e-4;
-            let along = |e: Vec3| away(p + e * h) - away(p - e * h);
-            Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z)).normalize_or(Vec3::Y)
-        };
         let step = length / (POINTS - 1) as f32;
-        let (mut at, mut way) = (root, out(root));
+        let (mut at, mut way) = (root, out_of(flesh, root, radius));
         let mut points = [(root, 0.0); POINTS];
         for (i, point) in points.iter_mut().enumerate() {
             let t = i as f32 / (POINTS - 1) as f32;
-            let thick = radius * (0.55 + 1.6 * t).min(1.0) * (1.0 - 0.9 * t.powi(3));
+            let thick = radius * thickness(t);
             if i > 0 {
                 way = (way * 0.72 - Vec3::Y * 0.28).normalize_or(way);
                 at += way * step;
-                let sunk = 0.8 * thick - away(at);
-                if sunk > 0.0 {
-                    at += out(at) * sunk;
-                }
+                at = pushed_out(flesh, at, 0.8 * thick);
             }
             *point = (at, thick);
         }
-        Self { points }
+        Self {
+            points,
+            strands: 1,
+            seed: 0,
+        }
     }
 
     fn packed(&self) -> [LockPoint; POINTS] {
@@ -87,10 +133,78 @@ impl Lock {
                 center: center.into(),
                 radius,
                 side: side.into(),
-                spare: 0.0,
+                extra: match i {
+                    0 => self.strands as f32,
+                    _ => (self.seed % (1 << 20)) as f32,
+                },
             }
         })
     }
+}
+
+/// How thick a lock is at a place from 0 at its root to 1 at its tip, relative to the most.
+fn thickness(t: f32) -> f32 {
+    (0.55 + 1.6 * t).min(1.0) * (1.0 - 0.9 * t.powi(3))
+}
+
+/// The way out of the body.
+pub(crate) fn out_of(flesh: &Field, p: Vec3, size: f32) -> Vec3 {
+    let away = |p: Vec3| flesh.distance(p).value;
+    let h = 0.02 * size + 1e-4;
+    let along = |e: Vec3| away(p + e * h) - away(p - e * h);
+    Vec3::new(along(Vec3::X), along(Vec3::Y), along(Vec3::Z)).normalize_or(Vec3::Y)
+}
+
+/// The same place, or if that is closer to the body than `least`, one that is not.
+pub(crate) fn pushed_out(flesh: &Field, mut p: Vec3, least: f32) -> Vec3 {
+    for _ in 0..3 {
+        let sunk = least - flesh.distance(p).value;
+        if sunk <= 0.05 * least {
+            break;
+        }
+        p += out_of(flesh, p, least) * sunk;
+    }
+    p
+}
+
+/// Places on a smooth line through `run` that are as far apart.
+pub(crate) fn evenly(run: &[Vec3], count: usize) -> Vec<Vec3> {
+    let Some(&last) = run.last() else {
+        return vec![Vec3::ZERO; count];
+    };
+    const PIECES: usize = 8;
+    let at = |i: isize| run[i.clamp(0, run.len() as isize - 1) as usize];
+    let mut line = vec![run[0]];
+    for i in 0..run.len() as isize - 1 {
+        let [a, b, c, d] = [i - 1, i, i + 1, i + 2].map(at);
+        for step in 1..=PIECES {
+            let t = step as f32 / PIECES as f32;
+            let curve = 2.0 * b
+                + (c - a) * t
+                + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t
+                + (3.0 * b - a - 3.0 * c + d) * t * t * t;
+            line.push(0.5 * curve);
+        }
+    }
+    let long: f32 = line.windows(2).map(|ends| ends[0].distance(ends[1])).sum();
+    let mut places = Vec::with_capacity(count);
+    let (mut i, mut gone) = (0, 0.0);
+    for place in 0..count {
+        let goal = long * place as f32 / (count.max(2) - 1) as f32;
+        while i + 2 < line.len() && gone + line[i].distance(line[i + 1]) < goal {
+            gone += line[i].distance(line[i + 1]);
+            i += 1;
+        }
+        let next = line.get(i + 1).copied().unwrap_or(last);
+        let step = line[i].distance(next);
+        let t = if step > 0.0 {
+            (goal - gone) / step
+        } else {
+            0.0
+        };
+        places.push(line[i].lerp(next, t.clamp(0.0, 1.0)));
+    }
+    places
 }
 
 /// `LockPoint` in hair.wgsl.
@@ -100,16 +214,17 @@ struct LockPoint {
     center: [f32; 3],
     radius: f32,
     side: [f32; 3],
-    spare: f32,
+    extra: f32,
 }
 
 /// Draws hair over a body.
 pub(crate) struct HairLayer {
-    body: wgpu::RenderPipeline,
-    strands: wgpu::RenderPipeline,
+    /// Those for the body and for the strands, for each of [`SAMPLES`].
+    pipelines: [[wgpu::RenderPipeline; 2]; 2],
     layout: wgpu::BindGroupLayout,
     locks: wgpu::Buffer,
-    hairs: u32,
+    /// How many strands are in each lock.
+    strands: Vec<u32>,
     format: wgpu::TextureFormat,
     canvas: RefCell<Option<Canvas>>,
 }
@@ -120,21 +235,17 @@ struct Canvas {
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
     smooth: wgpu::TextureView,
-    hiding: wgpu::TextureView,
+    /// For each of [`SAMPLES`].
+    hiding: [wgpu::TextureView; 2],
     group: wgpu::BindGroup,
 }
 
 impl HairLayer {
-    /// `locks` must not be empty.
-    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, locks: &[Lock], hairs: u32) -> Self {
+    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> Self {
         let device = &gpu.device;
-        let source = format!(
-            "const HAIRS = {hairs}u;\n{}",
-            include_str!("shaders/hair.wgsl")
-        );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("hair"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/hair.wgsl").into()),
         });
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -171,7 +282,7 @@ impl HairLayer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |vertex, fragment, topology| {
+        let pipeline = |count, vertex, fragment, topology| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(fragment),
                 layout: Some(&pipelines),
@@ -194,7 +305,7 @@ impl HairLayer {
                     bias: Default::default(),
                 }),
                 multisample: wgpu::MultisampleState {
-                    count: SAMPLES,
+                    count,
                     ..Default::default()
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -207,20 +318,46 @@ impl HairLayer {
                 cache: None,
             })
         };
-        let points: Vec<LockPoint> = locks.iter().flat_map(Lock::packed).collect();
         Self {
-            body: pipeline("cover", "body", wgpu::PrimitiveTopology::TriangleList),
-            strands: pipeline("strand", "hair", wgpu::PrimitiveTopology::TriangleStrip),
-            layout,
-            locks: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("locks"),
-                contents: bytemuck::cast_slice(&points),
-                usage: wgpu::BufferUsages::STORAGE,
+            pipelines: SAMPLES.map(|count| {
+                [
+                    pipeline(
+                        count,
+                        "cover",
+                        "body",
+                        wgpu::PrimitiveTopology::TriangleList,
+                    ),
+                    pipeline(
+                        count,
+                        "strand",
+                        "hair",
+                        wgpu::PrimitiveTopology::TriangleStrip,
+                    ),
+                ]
             }),
-            hairs,
+            layout,
+            locks: lock_buffer(device, 64),
+            strands: Vec::new(),
             format,
             canvas: RefCell::default(),
         }
+    }
+
+    /// Shows these locks and no others.
+    pub fn set(&mut self, gpu: &Gpu, locks: &[Lock]) {
+        let points: Vec<LockPoint> = locks.iter().flat_map(Lock::packed).collect();
+        let bytes: &[u8] = bytemuck::cast_slice(&points);
+        if bytes.len() as u64 > self.locks.size() {
+            self.locks = lock_buffer(&gpu.device, locks.len().next_power_of_two());
+            // It holds on to the old one.
+            self.canvas.take();
+        }
+        gpu.queue.write_buffer(&self.locks, 0, bytes);
+        self.strands = locks.iter().map(|lock| lock.strands.min(STRIDE)).collect();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.strands.is_empty()
     }
 
     /// Draws a body and then the hair on it. `body` draws into a pass with its color and how
@@ -272,31 +409,37 @@ impl HairLayer {
         body(&mut pass);
     }
 
-    /// Draws the hair over the body, which has to be there.
+    /// Draws the hair over the body, which has to be there. Soft edges take longer.
     pub fn draw(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         [width, height]: [f32; 2],
+        is_soft: bool,
         clock: Option<&wgpu::QuerySet>,
     ) {
         let canvas = self.canvas.borrow();
         let Some(canvas) = canvas.as_ref() else {
             return;
         };
+        let kind = usize::from(!is_soft);
+        let onto = if is_soft { &canvas.smooth } else { target };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("hair"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &canvas.smooth,
+                view: onto,
                 depth_slice: None,
-                resolve_target: Some(target),
+                resolve_target: is_soft.then_some(target),
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Discard,
+                    store: match is_soft {
+                        true => wgpu::StoreOp::Discard,
+                        false => wgpu::StoreOp::Store,
+                    },
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &canvas.hiding,
+                view: &canvas.hiding[kind],
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(0.0),
                     store: wgpu::StoreOp::Discard,
@@ -312,10 +455,14 @@ impl HairLayer {
         });
         pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
         pass.set_bind_group(0, &canvas.group, &[]);
-        pass.set_pipeline(&self.body);
+        let [body, strands] = &self.pipelines[kind];
+        pass.set_pipeline(body);
         pass.draw(0..3, 0..1);
-        pass.set_pipeline(&self.strands);
-        pass.draw(0..2 * (STEPS + 1), 0..self.hairs);
+        pass.set_pipeline(strands);
+        for (lock, count) in (0..).zip(&self.strands) {
+            let first = lock * STRIDE;
+            pass.draw(0..2 * (STEPS + 1), first..first + count);
+        }
     }
 
     fn canvas(&self, gpu: &Gpu, size: wgpu::Extent3d, view: &wgpu::Buffer) -> Canvas {
@@ -360,17 +507,26 @@ impl HairLayer {
             size,
             color,
             depth,
-            smooth: image(self.format, SAMPLES, wgpu::TextureUsages::empty()),
-            hiding: image(HIDING, SAMPLES, wgpu::TextureUsages::empty()),
+            smooth: image(self.format, SAMPLES[0], wgpu::TextureUsages::empty()),
+            hiding: SAMPLES.map(|count| image(HIDING, count, wgpu::TextureUsages::empty())),
             group,
         }
     }
 }
 
+fn lock_buffer(device: &wgpu::Device, locks: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("locks"),
+        size: (locks * POINTS * size_of::<LockPoint>()) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Frame, Light, OrbitCamera, Studio, Tool, clawed_arm, snapshot};
+    use crate::{Frame, Light, OrbitCamera, Renderer, SNAPSHOT, Studio, Tool, clawed_arm, pixels};
 
     /// A lock straight up and down.
     fn upright(middle: Vec3, length: f32, radius: f32) -> Lock {
@@ -380,19 +536,9 @@ mod tests {
         };
         Lock {
             points: std::array::from_fn(point),
+            strands: 1000,
+            seed: 0,
         }
-    }
-
-    fn image(gpu: &Gpu, studio: &Studio, frame: &Frame, locks: &[Lock], name: &str) -> Vec<u8> {
-        let name = format!("flesh-hair-{}-{name}.png", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        snapshot(gpu, studio, frame, locks, 2000, &path).unwrap();
-        let file = std::io::BufReader::new(std::fs::File::open(&path).unwrap());
-        let mut reader = png::Decoder::new(file).read_info().unwrap();
-        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-        reader.next_frame(&mut pixels).unwrap();
-        std::fs::remove_file(path).unwrap();
-        pixels
     }
 
     #[test]
@@ -429,8 +575,10 @@ mod tests {
         // One inside the body, where none of it may show, and one off in the top left corner.
         let corner = eye + camera.ray(-0.55, 0.4) * eye.distance(hit);
         let locks = [hit + ray * 0.02, corner].map(|middle| upright(middle, 0.02, 0.003));
-        let bare = image(&gpu, &studio, &frame, &[], "bare");
-        let hairy = image(&gpu, &studio, &frame, &locks, "hairy");
+        let mut renderer = Renderer::new(&gpu, SNAPSHOT, &studio);
+        let bare = pixels(&gpu, &renderer, &frame).unwrap();
+        renderer.set_hair(&gpu, &studio, &locks);
+        let hairy = pixels(&gpu, &renderer, &frame).unwrap();
         let changed: Vec<usize> = (0..120 * 90)
             .filter(|i| (4 * i..4 * i + 4).any(|n| bare[n].abs_diff(hairy[n]) > 2))
             .collect();
@@ -441,9 +589,21 @@ mod tests {
     }
 
     #[test]
+    fn places_on_a_line_are_as_far_apart() {
+        let run = [Vec3::ZERO, Vec3::X, Vec3::X * 1.5, Vec3::new(1.5, 2.0, 0.0)];
+        let places = evenly(&run, 9);
+        assert_eq!([places[0], places[8]], [run[0], run[3]]);
+        let gaps: Vec<f32> = places.windows(2).map(|p| p[0].distance(p[1])).collect();
+        for gap in &gaps {
+            // Straight through a bend is shorter.
+            assert!((gap / gaps[0] - 1.0).abs() < 0.2, "{gaps:?}");
+        }
+    }
+
+    #[test]
     fn trial_locks_stay_out_of_the_body() {
         let studio = Studio::new(clawed_arm());
-        let locks = Lock::trial(studio.flesh(), 40);
+        let locks = Lock::trial(studio.flesh(), 40, 4000);
         assert_eq!(locks.len(), 40);
         for (at, thick) in locks.iter().flat_map(|lock| &lock.points[1..]) {
             assert!(at.is_finite() && thick.is_finite());

@@ -570,14 +570,14 @@ impl Field {
 
     /// Whether the surface at a point is a plate, an eye or a tooth, and not skin.
     pub fn is_hard_at(&self, p: Vec3) -> bool {
-        self.hard(p) < self.skin(self.undrifted(p))
+        self.hard(p) < self.skin(p, self.undrifted(p))
     }
 
     /// The eyeball that shows at a point of the surface. `None` on skin or a plate.
     pub fn eye_at(&self, p: Vec3) -> Option<&PosedEye> {
         let nearest = self.eyes.iter().map(|eye| (eye, eye.ball(p)));
         let (eye, ball) = nearest.min_by(|a, b| a.1.total_cmp(&b.1))?;
-        (ball < self.skin(self.undrifted(p))).then_some(eye)
+        (ball < self.skin(p, self.undrifted(p))).then_some(eye)
     }
 
     pub(crate) fn set_webs(&mut self, webs: Vec<WebPanel>) {
@@ -890,7 +890,7 @@ impl Field {
     pub fn distance(&self, p: Vec3) -> Distance {
         // What marks the skin goes along with it.
         let q = self.undrifted(p);
-        let (mut skin, mut hard) = (self.skin(q), self.hard(p));
+        let (mut skin, mut hard) = (self.skin(p, q), self.hard(p));
         if let Some(detail) = &self.joint_detail {
             skin -= detail.relief(self.untugged(q));
             hard -= detail.plate_relief(p);
@@ -987,10 +987,11 @@ impl Field {
         total.value
     }
 
-    /// Distance to the skin with the clay on it.
-    fn skin(&self, p: Vec3) -> f32 {
-        let pulled = self.pulled(p);
-        self.coated(pulled.at, self.skin_under_clay(p, pulled))
+    /// Distance to the skin with the clay on it. At `p` is the skin that was at `q` before it
+    /// moved. It slides over what does not move.
+    fn skin(&self, p: Vec3, q: Vec3) -> f32 {
+        let pulled = self.pulled(q);
+        self.coated(pulled.at, self.skin_under_clay(p, q, pulled))
     }
 
     fn coated(&self, p: Vec3, skin: f32) -> f32 {
@@ -1002,11 +1003,13 @@ impl Field {
 
     /// Distance to the skin without clay, draped over the plates or torn open around them.
     pub fn bare_skin(&self, p: Vec3) -> f32 {
-        self.skin_under_clay(p, self.pulled(p))
+        self.skin_under_clay(p, p, self.pulled(p))
     }
 
-    fn skin_under_clay(&self, p: Vec3, pulled: Pulled) -> f32 {
-        self.lidded(pulled.at, self.draped(p, pulled, self.plates.iter()))
+    fn skin_under_clay(&self, p: Vec3, q: Vec3, pulled: Pulled) -> f32 {
+        // Lids stay on their eyes, except for what pulls at them.
+        let lids = p + (pulled.at - q);
+        self.lidded(lids, self.draped(p, pulled, self.plates.iter()))
     }
 
     /// Wraps the lids around the eyes in skin that is `skin` away from `p`.
@@ -1052,7 +1055,7 @@ impl Field {
         let nearest = self.plates.iter().enumerate();
         let nearest = nearest.map(|(i, plate)| (plate, self.plate_distance(i, p)));
         let (plate, hard) = nearest.min_by(|a, b| a.1.total_cmp(&b.1))?;
-        (hard < self.skin(self.undrifted(p))).then_some(plate)
+        (hard < self.skin(p, self.undrifted(p))).then_some(plate)
     }
 
     /// Distance to the resting body, without plates and detail.
@@ -1214,7 +1217,8 @@ impl Field {
         let mut above = high;
         let low = high.max(self.coat.as_ref().map_or(0.0, |coat| coat.clay().depth()));
         for _ in 0..48 {
-            let gap = self.skin(p + out * above);
+            let there = p + out * above;
+            let gap = self.skin(there, there);
             if gap < 2e-5 || above < -low {
                 break;
             }

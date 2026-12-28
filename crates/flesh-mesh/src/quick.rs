@@ -1,9 +1,7 @@
-use std::{
-    collections::HashMap,
-    sync::{
-        Arc, RwLock,
-        atomic::{AtomicU32, Ordering},
-    },
+use crate::maps::HashMap;
+use std::sync::{
+    Arc, RwLock,
+    atomic::{AtomicU32, Ordering},
 };
 
 use flesh_kernel::Vec3;
