@@ -83,7 +83,11 @@ creature, and any part of it will do: you do not have to hit a joint.
   way. Skin that faces you comes out with a pull up, and both sides go along.
 - **Grow** pulls out new limbs. Dragging the end of a limb makes it longer. Press `Space`
   on the way to leave a joint there and keep pulling.
-- **Hand, head** pulls out a whole hand, paw, hoof, fin or wing in one drag. They are all
+- **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
+  `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
+  piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, apart from
+  sculpted clay and scars, and every creature can use it.
+  Hands, paws, hoofs, fins and wings are a kind that can be tuned. They are all
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
   the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.
   Then pull a finger aside to make it a thumb, or pull the skin out toward the tips. The

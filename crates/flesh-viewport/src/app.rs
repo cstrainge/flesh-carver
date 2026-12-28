@@ -3,12 +3,13 @@
 use std::{
     error::Error,
     f32::consts::TAU,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use egui::CursorIcon;
+use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError};
 use flesh_kernel::{Follow, Form, Meeting, Vec3};
 use flesh_viewport::{
@@ -59,6 +60,8 @@ pub enum Picked {
     Open(PathBuf),
     SaveAs(PathBuf),
     Export(PathBuf),
+    /// Where a limb is kept as a piece.
+    Piece(PathBuf),
     /// An export is done, or went wrong.
     Exported(String),
     /// From the Dock, or by logging out.
@@ -97,6 +100,7 @@ pub fn run(
     let camera = between_panels(camera);
     let mut app = App {
         dialogs: events.create_proxy(),
+        keeping: None,
         crashed: folder.as_deref().map_or(Vec::new(), recovery::leftovers),
         keeper: Keeper::start(folder),
         context,
@@ -253,6 +257,8 @@ pub enum Tunes {
 
 struct App {
     dialogs: EventLoopProxy<Picked>,
+    /// The joint whose limb is about to become a piece.
+    keeping: Option<String>,
     /// What crashes left behind, until the artist has decided about it.
     crashed: Vec<Leftover>,
     /// Has a copy of unsaved work, in case of the next one.
@@ -702,7 +708,12 @@ impl App {
             tunes_row: self.tool == Tool::Select && self.studio.tunes_row(),
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
-            fan: self.studio.fan_kind(),
+            pieces: match self.tool {
+                Tool::Fan => self.studio.piece_names().map(str::to_owned).collect(),
+                _ => Vec::new(),
+            },
+            piece: self.studio.piece().map(str::to_owned),
+            can_keep: selected.is_some_and(|handle| self.studio.can_keep(handle)),
             muscles: self.studio.muscle_kind(),
             feature: self.studio.feature(),
             pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
@@ -845,10 +856,11 @@ impl App {
                 self.studio.finish_dial();
             }
             Action::Muscles(kind) => self.studio.set_muscle_kind(kind),
-            Action::Fan(kind) => {
+            Action::Piece(name) => {
                 self.studio.set_feature(None);
-                self.studio.set_fan_kind(kind);
+                self.studio.set_piece(&name);
             }
+            Action::KeepPiece => self.ask_where_to_keep(),
             Action::Feature(feature) => self.studio.set_feature(Some(feature)),
             Action::Pupil(pupil) => self.studio.set_pupil(pupil),
             Action::SolidColor(color) => {
@@ -896,6 +908,11 @@ impl App {
         self.studio.pull_row(false);
         self.tool = tool;
         self.message = None;
+        if tool == Tool::Fan
+            && let Some(problem) = self.studio.find_pieces().first()
+        {
+            self.say(format!("A piece cannot be used. {problem}"));
+        }
         self.stop_playing();
         self.studio.rest_beats();
         self.changed = true;
@@ -1099,6 +1116,52 @@ impl App {
             self.path = Some(path);
         }
         self.finish_saving(saved);
+    }
+
+    fn ask_where_to_keep(&mut self) {
+        let joint = self
+            .selected()
+            .map(|handle| self.studio.handles()[handle].joint);
+        self.keeping = joint.map(|joint| self.studio.armature().name(joint).to_owned());
+        let dialog = self.bare_dialog().add_filter("Pieces", &["flesh"]);
+        // Where the app looks for them.
+        let dialog = match pieces::own_folder() {
+            Some(folder) if std::fs::create_dir_all(&folder).is_ok() => {
+                dialog.set_directory(folder)
+            }
+            _ => dialog,
+        };
+        let name = dialog.set_file_name("my_piece.flesh");
+        self.wait_for(name.save_file(), Picked::Piece);
+    }
+
+    /// Writes the limb that was selected as a piece, and has it ready to drag out.
+    fn keep_piece(&mut self, picked: &Path) {
+        let path = shelf::with_ending(picked);
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        if path != picked && path.exists() {
+            return self.say(format!("There already is a {name}. Pick another name."));
+        }
+        let joint = self.keeping.take();
+        let joint = joint.and_then(|joint| self.studio.handle_named(&joint));
+        let text = joint.and_then(|joint| self.studio.as_piece(joint, &name));
+        // One that cannot be used is better not written.
+        let is_good = |text: &String| pieces::read(&name, text).is_ok();
+        let Some(text) = text.filter(is_good) else {
+            return self.say("This limb cannot be a piece. Nothing was saved.");
+        };
+        if let Err(error) = std::fs::write(&path, text) {
+            return self.say(format!("Nothing was saved: {error}"));
+        }
+        self.studio.find_pieces();
+        let is_found = self.studio.piece_names().any(|piece| piece == name);
+        if is_found {
+            self.studio.set_piece(&name);
+        }
+        self.say(match is_found {
+            true => format!("{name} is in the Pieces tool now, for every creature."),
+            false => format!("{name} is saved, but the app only finds pieces in their folder."),
+        });
     }
 
     fn ask_where_to_export(&mut self) {
@@ -1869,6 +1932,11 @@ impl App {
                 self.studio.grab(nose, &self.camera, ray, Tool::Stretch);
                 self.grabbed_at = self.cursor;
                 Some(Drag::Joint)
+            }
+            Tool::Fan if self.studio.lacks_file() => {
+                self.studio.flesh().raycast(eye, ray)?;
+                self.say("This arm is only a sample. Start a new creature for that piece.");
+                Some(Drag::Done)
             }
             Tool::Fan => {
                 let (at, _) = self.touch()?;
@@ -2802,6 +2870,7 @@ impl ApplicationHandler<Picked> for App {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
             Picked::Export(path) => self.export(path),
+            Picked::Piece(path) => self.keep_piece(&path),
             Picked::Exported(told) => self.say(told),
             #[cfg(target_os = "macos")]
             Picked::Quit => {

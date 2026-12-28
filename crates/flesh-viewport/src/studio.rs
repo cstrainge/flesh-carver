@@ -1,5 +1,6 @@
 use std::{cell::Cell, path::Path, sync::Arc};
 
+use flesh_creature::pieces::{FanShape, Ready};
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, SaveError, Shoot};
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Pose, Quat,
@@ -27,6 +28,7 @@ mod limits;
 mod mirror;
 mod mouths;
 mod muscle_groups;
+mod pieces;
 mod plates;
 mod rows;
 mod sculpt;
@@ -37,8 +39,7 @@ mod strings;
 
 use eyes::EyeGrab;
 use faces::FaceGrab;
-pub use fan::FanKind;
-use fan::{FanGrab, Made, Shape};
+use fan::{FanGrab, Made};
 use group::GroupGrab;
 pub use group::Part;
 use joint_gizmo::JointGrab;
@@ -230,8 +231,11 @@ pub struct Studio {
     eye_grab: Option<EyeGrab>,
     /// The eye that was in hand last.
     eye_in_hand: Option<Arc<str>>,
-    fan_kind: FanKind,
-    fan_shape: Shape,
+    /// What can be dragged out of the body, and which one is next.
+    pieces: Vec<Ready>,
+    piece: Option<String>,
+    /// The shape of the next fan.
+    fan_shape: FanShape,
     /// Whether the dials are for that, and not for the last one.
     fan_is_next: bool,
     select_grab: Option<SelectGrab>,
@@ -321,8 +325,9 @@ impl Studio {
             mouth_in_hand: None,
             eye_grab: None,
             eye_in_hand: None,
-            fan_kind: FanKind::default(),
-            fan_shape: FanKind::default().shape(),
+            pieces: Vec::new(),
+            piece: None,
+            fan_shape: FanShape::default(),
             fan_is_next: false,
             select_grab: None,
             joint_grab: None,

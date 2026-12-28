@@ -248,6 +248,40 @@ blade is a mix of these, and each goes for the whole limb except `solid`.
 5. `cover` is how far the skin climbs over its root. At 1 all of it is under the skin.
 6. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
 
+## Pieces
+
+A piece is a file like any other, in a folder where the app looks for them: `pieces` next to
+the program or above it, or `Documents/FleshCarver/Pieces`. A new file there is one more
+piece, and the app knows nothing about any of them.
+
+1. Its first limb stands for the body, and is never copied. The limbs that grow from it go
+   on the creature, with all that is on them and holds on to nothing else.
+2. The pull goes from where its next limb starts to where that one ends. The piece is turned
+   and scaled to fit.
+3. A pair such as `horn_left` and `horn_right` stays a pair in the middle of a body.
+4. With a `fan` in it, a file is a recipe instead: limbs side by side, made to measure.
+
+```
+creature hand {
+  anatomy {
+    fan hand {
+      bones  = 5
+      joints = 3
+      spread = 0.75
+      skin   = 0.42
+      thumb  = true
+    }
+  }
+}
+```
+
+`bones` is how many there are, up to 12, and `joints` how many bones are in each, up to 4.
+`spread` is the angle from the first to the last. `thick` is how thick they are for their
+length, `taper` how thick they end, and `root` how far apart the outer ones start, for their
+length too. `round` makes the outer ones shorter, and `slant` the last ones. `skin` is how far
+out the skin between them goes, and `hollow` how hollow its edge is. `thumb = true` pulls one
+aside, and `heads = true` puts a head on each. All of them can be left out.
+
 ## Muscles between bones
 
 A `muscle` runs from one place on the body to another. The viewport writes these when one

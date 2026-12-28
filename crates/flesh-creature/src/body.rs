@@ -155,7 +155,7 @@ pub struct Handle {
     pub(crate) parent: Option<String>,
 }
 
-type Properties<'a> = HashMap<&'a str, Value>;
+pub(crate) type Properties<'a> = HashMap<&'a str, Value>;
 /// Joints that are in the armature, and where they are.
 type Placed = HashMap<String, (JointId, Vec3)>;
 /// How many points each limb has, and how many bones there are to a point.
@@ -930,7 +930,7 @@ fn tie(
 }
 
 /// Works out a part's properties. One that fails is left out.
-fn properties<'a>(
+pub(crate) fn properties<'a>(
     part: &Part<'a>,
     sliders: &Sliders<'_>,
     notices: &mut Vec<Notice>,
@@ -1240,7 +1240,7 @@ fn numbers(value: &Value) -> Option<Vec<f32>> {
     numbers.collect()
 }
 
-fn position(value: &Value) -> Option<Vec3> {
+pub(crate) fn position(value: &Value) -> Option<Vec3> {
     let Value::List(items) = value else {
         return None;
     };
