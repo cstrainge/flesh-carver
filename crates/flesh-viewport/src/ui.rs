@@ -123,6 +123,8 @@ pub struct Desk<'a> {
     pub can_undo: bool,
     pub can_redo: bool,
     pub show_bones: bool,
+    /// How strongly they cover what is behind them.
+    pub bone_strength: f32,
     pub is_mirrored: bool,
     /// Whether the creature has two sides to work on.
     pub can_mirror: bool,
@@ -270,6 +272,8 @@ pub enum Action {
     Undo,
     Redo,
     ShowBones(bool),
+    /// How strongly the bones cover what is behind them, and whether to remember it.
+    BoneStrength(f32, bool),
     Mirror(bool),
     /// Makes a twin of what is selected.
     CopyAcross,
@@ -820,6 +824,18 @@ fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                         .on_hover_text("Show or hide the bones (B)");
                     if bones.clicked() {
                         actions.push(Action::ShowBones(!desk.show_bones));
+                    }
+                    if desk.show_bones {
+                        ui.spacing_mut().slider_width = 60.0;
+                        let mut strength = desk.bone_strength;
+                        let slider = Slider::new(&mut strength, 0.05..=1.0).show_value(false);
+                        let slider = ui
+                            .add(slider)
+                            .on_hover_text("How see-through the bones are");
+                        if slider.changed() || slider.drag_stopped() {
+                            let is_done = !slider.dragged();
+                            actions.push(Action::BoneStrength(strength, is_done));
+                        }
                     }
                 });
             });

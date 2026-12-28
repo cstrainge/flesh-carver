@@ -565,13 +565,18 @@ struct View {
     hot_handle: u32,
     handle_shape: u32,
     show_plates: u32,
-    // The shader starts the next one at a multiple of 8.
-    gap: u32,
+    lights_bone: u32,
     ground_middle: [f32; 2],
     ground_height: f32,
     ground_square: f32,
     ground_reach: f32,
-    pad: [u32; 3],
+    bone_strength: f32,
+    // The shader starts what follows at multiples of 16.
+    gap: [u32; 2],
+    lit_start: [f32; 3],
+    pad: u32,
+    lit_end: [f32; 3],
+    end: u32,
 }
 
 /// Everything that can change between two images of the same creature.
@@ -582,7 +587,11 @@ pub struct Frame {
     /// Samples along each side of a pixel, so cost grows with its square.
     pub samples: u32,
     pub show_bones: bool,
-    /// Index of the [`Handle`](crate::Handle) to light up.
+    /// How strongly the bones cover what is behind them, from 0 to 1.
+    pub bone_strength: f32,
+    /// The ends of a bone to light up. It shows even if the others do not.
+    pub lit_bone: Option<[Vec3; 2]>,
+    /// Index of the [`Handle`](crate::Handle) to light up. It shows even if the bones do not.
     pub hot_handle: Option<usize>,
     /// Picks the shape of the handles.
     pub tool: Tool,
@@ -685,6 +694,7 @@ impl Renderer {
         let [right, up, forward] = frame.camera.axes();
         let half_height = OrbitCamera::HALF_HEIGHT;
         let (center, radius) = self.bounds;
+        let lit = frame.lit_bone.unwrap_or_default();
         let view = View {
             eye: frame.camera.eye().into(),
             scar_slope: self.scar_slope,
@@ -711,12 +721,17 @@ impl Renderer {
                 Tool::Select | Tool::Plate | Tool::String | Tool::Cut
             )
             .into(),
-            gap: 0,
+            lights_bone: frame.lit_bone.is_some().into(),
             ground_middle: frame.ground.map_or([0.0; 2], |ground| ground.middle),
             ground_height: frame.ground.map_or(0.0, |ground| ground.height),
             ground_square: frame.ground.map_or(1.0, |ground| ground.square),
             ground_reach: frame.ground.map_or(0.0, |ground| ground.reach),
-            pad: [0; 3],
+            bone_strength: frame.bone_strength,
+            gap: [0; 2],
+            lit_start: lit[0].into(),
+            pad: 0,
+            lit_end: lit[1].into(),
+            end: 0,
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));

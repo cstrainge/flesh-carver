@@ -66,6 +66,8 @@ struct Recipe {
 
 /// How far down the ends of those in a row go, relative to how long they are.
 const SLANT: f32 = 0.35;
+/// How wide the end of one can be, relative to how far it is from the middle of its bone.
+const WIDEST: f32 = 0.9;
 /// Where new ones are thickest.
 const BELLY: f32 = 0.45;
 
@@ -1024,11 +1026,15 @@ fn respread(skin: &Field, row: &[Strap], what: usize, value: f32) -> Vec<Strap> 
     }
     let old = row.len() as f32;
     let mut count = row.len();
+    let mut wider = [1.0; 2];
     if what == 0 {
         count = (value.round().max(2.0) as usize).min(MOST);
     } else {
         let places = &mut ends[what - 1];
         let width: f32 = places.windows(2).map(|p| p[0].distance(p[1])).sum();
+        if width > 1e-3 {
+            wider[what - 1] = (value / width).max(0.0);
+        }
         // Ends that all meet in one point spread out again along the others.
         let is_point = width < 1e-3;
         if is_point {
@@ -1061,8 +1067,14 @@ fn respread(skin: &Field, row: &[Strap], what: usize, value: f32) -> Vec<Strap> 
             let place = places[first].lerp(places[next], t);
             Root::at_rest(skin, skin.settle_at_rest(place))
         };
+        let [least, most] = Strap::WIDTHS;
+        let wide = |end: usize| match like.wide {
+            [1.0, 1.0] => 1.0,
+            wide => (wide[end] * wider[end]).clamp(least, most),
+        };
         Some(Strap {
             ends: [end(&ends[0])?, end(&ends[1])?],
+            wide: [wide(0), wide(1)],
             ..thickened(like, factor)
         })
     });
@@ -1176,12 +1188,37 @@ impl Recipe {
                 flat: self.flat,
                 tone: 0.5,
                 soft: SOFT,
+                wide: [1.0; 2],
                 blocks: 1,
                 layer: 1,
                 group: None,
             })
         });
-        straps.collect()
+        let mut straps = straps.collect::<Vec<_>>();
+        if !self.is_across {
+            widen(skin, &mut straps, self.fill);
+        }
+        straps
+    }
+}
+
+/// Makes the ends of muscles that lie side by side so wide that they fill the room there,
+/// however thin they are.
+fn widen(skin: &Field, row: &mut [Strap], fill: f32) {
+    let gaps = row.len().saturating_sub(1).max(1) as f32;
+    let room = [0, 1].map(|end| old_width(skin, row, end) / gaps);
+    if row.len() < 2 {
+        return;
+    }
+    for strap in row {
+        let alone = 2.0 * strap.thickness * (1.0 + 2.0 * strap.flat).sqrt();
+        let [least, most] = Strap::WIDTHS;
+        strap.wide = [0, 1].map(|end| {
+            // On a thin bone a broad end would stick out on both sides.
+            let bone = strap.ends[end].offset.with_y(0.0).length();
+            let room = (fill * room[end]).min(WIDEST * bone);
+            (room / alone).clamp(least, most)
+        });
     }
 }
 
