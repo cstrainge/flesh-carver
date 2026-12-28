@@ -5,8 +5,10 @@ use egui::{
     Area, Button, Context, Id, Layout, Margin, Rect, RichText, ScrollArea, Slider, Ui, pos2, vec2,
 };
 
+use flesh_viewport::settings::{self, Own, Setting, Slide};
+
 use crate::{
-    settings::{self, Setting, Slide},
+    expressions, limits, masks, naming,
     ui::{AROUND, Action, DIM, Desk, GAP, UNDER_FILE_BAR, panel},
 };
 
@@ -200,7 +202,16 @@ fn draw(ui: &mut Ui, title: &str, setting: &Setting, desk: &Desk<'_>, actions: &
                 actions.push(act(&values));
             }
         }
-        Setting::Own(show) => {
+        Setting::Own(own) => {
+            let show = match own {
+                Own::Limits => limits::settings,
+                Own::Lock => limits::lock,
+                Own::GroupLock => limits::group_lock,
+                Own::Masks => masks::list,
+                Own::SliderForm => naming::form,
+                Own::NewExpression => expressions::new,
+                Own::ExpressionName => expressions::name,
+            };
             ui.horizontal_wrapped(|ui| show(ui, desk, actions));
         }
     }

@@ -20,27 +20,27 @@ const FAR: f32 = 0.3;
 
 /// A place where the body bends.
 #[derive(Clone, Debug)]
-struct Joint {
-    at: Vec3,
-    radius: f32,
+pub(crate) struct Joint {
+    pub at: Vec3,
+    pub radius: f32,
     /// The bones that meet there.
-    bones: Vec<Bone>,
+    pub bones: Vec<Bone>,
 }
 
 #[derive(Clone, Debug)]
-struct Bone {
-    start: Vec3,
-    way: Vec3,
-    length: f32,
-    radius: f32,
+pub(crate) struct Bone {
+    pub start: Vec3,
+    pub way: Vec3,
+    pub length: f32,
+    pub radius: f32,
 }
 
 /// A plate under the skin.
 #[derive(Clone, Debug)]
-struct Cap {
-    at: Vec3,
-    out: Vec3,
-    radius: f32,
+pub(crate) struct Cap {
+    pub at: Vec3,
+    pub out: Vec3,
+    pub radius: f32,
 }
 
 /// Where the skin folds.
@@ -53,49 +53,59 @@ pub(crate) struct Wrinkles {
     round: f32,
 }
 
+/// Where the bones of a body meet.
+pub(crate) fn joints(rest: &Field) -> Vec<Joint> {
+    let bones: Vec<_> = rest.parts().iter().filter(|part| !part.is_muscle).collect();
+    let mut joints: Vec<Joint> = Vec::new();
+    for part in &bones {
+        let at = part.rest.start();
+        let radius = part.rest.radii()[0].max(1e-6);
+        if joints
+            .iter()
+            .any(|joint| joint.at.distance(at) < 0.05 * radius)
+        {
+            continue;
+        }
+        let meet = bones.iter().filter(|other| {
+            let ends = [other.rest.start(), other.rest.end()];
+            ends.iter().any(|end| end.distance(at) < 0.05 * radius)
+        });
+        let bones = meet.map(|other| {
+            let (start, end) = (other.rest.start(), other.rest.end());
+            let radii = other.rest.radii();
+            Bone {
+                start,
+                way: (end - start).try_normalize().unwrap_or(Vec3::Y),
+                length: start.distance(end),
+                radius: radii[0].max(radii[1]).max(1e-6),
+            }
+        });
+        joints.push(Joint {
+            at,
+            radius,
+            bones: bones.collect(),
+        });
+    }
+    joints
+}
+
+/// The plates under its skin.
+pub(crate) fn caps(rest: &Field) -> Vec<Cap> {
+    let plates = rest.plates().iter().filter(|plate| !plate.is_rod);
+    let caps = plates.map(|plate| Cap {
+        at: plate.center,
+        out: plate.out(),
+        radius: plate.radius,
+    });
+    caps.collect()
+}
+
 impl Wrinkles {
     /// All the folds of a body, for a brush of this width.
     pub fn new(rest: &Field, width: f32, voxel: f32) -> Self {
-        let bones: Vec<_> = rest.parts().iter().filter(|part| !part.is_muscle).collect();
-        let mut joints: Vec<Joint> = Vec::new();
-        for part in &bones {
-            let at = part.rest.start();
-            let radius = part.rest.radii()[0].max(1e-6);
-            if joints
-                .iter()
-                .any(|joint| joint.at.distance(at) < 0.05 * radius)
-            {
-                continue;
-            }
-            let meet = bones.iter().filter(|other| {
-                let ends = [other.rest.start(), other.rest.end()];
-                ends.iter().any(|end| end.distance(at) < 0.05 * radius)
-            });
-            let bones = meet.map(|other| {
-                let (start, end) = (other.rest.start(), other.rest.end());
-                let radii = other.rest.radii();
-                Bone {
-                    start,
-                    way: (end - start).try_normalize().unwrap_or(Vec3::Y),
-                    length: start.distance(end),
-                    radius: radii[0].max(radii[1]).max(1e-6),
-                }
-            });
-            joints.push(Joint {
-                at,
-                radius,
-                bones: bones.collect(),
-            });
-        }
-        let plates = rest.plates().iter().filter(|plate| !plate.is_rod);
-        let caps = plates.map(|plate| Cap {
-            at: plate.center,
-            out: plate.out(),
-            radius: plate.radius,
-        });
         Self {
-            joints,
-            caps: caps.collect(),
+            joints: joints(rest),
+            caps: caps(rest),
             gap: GAP * width,
             round: voxel / (GAP * width),
         }

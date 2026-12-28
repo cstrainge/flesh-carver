@@ -286,7 +286,14 @@ blade is a mix of these, and each goes for the whole limb except `solid`.
    back, from 0 to 1.
 4. `hook` is the way it bends to, and how far, up to a length of 1. The tip stays in place.
 5. `cover` is how far the skin climbs over its root. At 1 all of it is under the skin.
-6. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+6. `bulge` is how far the flesh swells up in a ring around its root, from 0 to 1, with a seam
+   right at it. That is what makes a nail, a claw or a horn look set in the flesh.
+7. `ridges` is how deep the grooves around it are, from 0 to 1, and `rings` how many there are
+   along it, up to 60. Without `ridges` there are none.
+8. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+9. `fade` is how much of `tip_color` there is at its end, from 0 to 1. `mottle` is how uneven
+   the color is, from 0 for flat to 1 for dark and light blotches. Without them it is one flat
+   color.
 
 ## Pieces
 
@@ -333,7 +340,8 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 2. `thickness` is the radius of its ends, in meters.
 3. `shape` is a list of how thick it is in between: `[(0.3, 0.05), (0.7, 0.02)]` is a
    bulge of 5 cm three tenths of the way along, and 2 cm at seven tenths. It is the
-   radius on the resting body.
+   radius on the resting body. A third number, as in `(0.3, 0.05, 0.2)`, takes the muscle
+   aside there, by a fifth of the way between its ends. That steers it around things.
 4. `flat` goes from 0, a round cord, to 1, a broad band.
 5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
 6. `wide = [3, 0.8]` makes the two ends three times as wide and four fifths as wide as
@@ -354,8 +362,9 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 Flesh melts where it is connected: around the joint that two bones share, and near the
 place where a limb leaves the body. Everywhere else it only touches. `fuse fuse1 { parts =
 [arm_left, body] }` melts two limbs together wherever they meet. The viewport writes this
-too. A limb can be fused with itself, and cutting off either of the two takes the `fuse`
-away.
+too. A limb can be fused with itself. `parts` can hold more than two limbs, and then each of
+them melts with all the others. Cutting off a limb takes it out of the list, and a `fuse` with
+less than two goes away.
 
 ## Skin between limbs
 

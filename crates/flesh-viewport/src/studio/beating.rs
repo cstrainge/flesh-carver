@@ -421,6 +421,10 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let Some(on) = dice.pick(&line) else {
                 return name;
             };
+            // Its dots only work while it is selected.
+            if dice.below(2) == 0 {
+                studio.pick_muscle(&strap);
+            }
             let from = camera.locate(on);
             if studio.strap_press(&camera, from, REACH, false) {
                 for at in on_way(from, to, 4) {
@@ -918,6 +922,18 @@ fn all_of(studio: &Studio) -> ([String; 2], Vec<Vec3>, Vec<Vec3>) {
     )
 }
 
+/// Whether two of these are the same creature. The files have to be, but carrying a pose from
+/// body to body and back rounds the places a little.
+fn is_same(
+    a: &([String; 2], Vec<Vec3>, Vec<Vec3>),
+    b: &([String; 2], Vec<Vec3>, Vec<Vec3>),
+) -> bool {
+    let close = |a: &[Vec3], b: &[Vec3]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 2e-5)
+    };
+    a.0 == b.0 && close(&a.1, &b.1) && close(&a.2, &b.2)
+}
+
 /// Beats up one creature. Returns what went wrong, and after which edits.
 fn beating(seed: u64) -> Result<(), String> {
     let (mut studio, path) = open(&seed.to_string());
@@ -994,7 +1010,7 @@ fn beating(seed: u64) -> Result<(), String> {
                 troubles.push(format!("{edit:?} {on}: {}", wrong.join("\n    ")));
             }
             if steps(&studio) == then {
-                if now != was {
+                if !is_same(&now, &was) {
                     return Err("it changed, but there is nothing to undo".to_owned());
                 }
                 continue;
@@ -1003,13 +1019,13 @@ fn beating(seed: u64) -> Result<(), String> {
             for _ in 0..done {
                 studio.undo();
             }
-            if all_of(&studio) != was {
+            if !is_same(&all_of(&studio), &was) {
                 return Err("undo does not bring back what was there".to_owned());
             }
             for _ in 0..done {
                 studio.redo();
             }
-            if all_of(&studio) != now {
+            if !is_same(&all_of(&studio), &now) {
                 return Err("redo does not do it again".to_owned());
             }
         }
@@ -1018,7 +1034,7 @@ fn beating(seed: u64) -> Result<(), String> {
             studio.undo();
         }
         studio.set_mirror(true);
-        if all_of(&studio) != first {
+        if !is_same(&all_of(&studio), &first) {
             return Err("undoing everything does not bring back the first".to_owned());
         }
         if !troubles.is_empty() {

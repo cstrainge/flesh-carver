@@ -1,0 +1,28 @@
+[package]
+name = "flesh-carver"
+description = "Parametric flesh CAD: an expressive creature design suite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+egui-wgpu = { version = "0.38", default-features = false }
+egui-winit = { version = "0.38", default-features = false, features = ["links", "wayland", "x11"] }
+flesh-creature = { path = "../flesh-creature" }
+flesh-kernel = { path = "../flesh-kernel" }
+flesh-viewport = { path = "../flesh-viewport" }
+png = "0.18"
+pollster = "1"
+wgpu = "30"
+winit = "0.30"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSData"] }
+
+[build-dependencies]
+winresource = "0.1"
