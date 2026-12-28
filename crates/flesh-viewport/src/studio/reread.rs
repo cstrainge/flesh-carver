@@ -74,6 +74,8 @@ impl Studio {
         }
         // It knows a joint by its number, and that may be another one now.
         self.last_turn = None;
+        // These count the strokes of the other one.
+        self.in_one.clear();
         Reread {
             whole: self.swap_whole(to.whole),
             document: std::mem::replace(&mut self.document, to.document),
