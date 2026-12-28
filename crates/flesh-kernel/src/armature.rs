@@ -219,6 +219,7 @@ pub struct Armature {
     fuses: Vec<[Arc<str>; 2]>,
     pub(crate) bonds: Vec<[Arc<str>; 2]>,
     fat: Fat,
+    jiggle: f32,
     /// Parts and joints that are exported in a layer of their own, with its name.
     layers: Vec<[Arc<str>; 2]>,
 }
@@ -541,6 +542,7 @@ impl Armature {
             fuses: Vec::new(),
             bonds: Vec::new(),
             fat: Fat::default(),
+            jiggle: 0.0,
             layers: Vec::new(),
         }
     }
@@ -734,6 +736,16 @@ impl Armature {
     /// keep the radius they were given.
     pub fn set_fat(&mut self, fat: f32) {
         self.fat = Fat(fat.clamp(-1.0, 1.0));
+    }
+
+    /// How loose the flesh of the creature is, from 0 for solid meat to 1 for a waterbed. See
+    /// [`Skin`](crate::Skin).
+    pub fn jiggle(&self) -> f32 {
+        self.jiggle
+    }
+
+    pub fn set_jiggle(&mut self, jiggle: f32) {
+        self.jiggle = jiggle.clamp(0.0, 1.0);
     }
 
     /// Makes the flesh around a joint plumper or bonier than the rest of the creature. See

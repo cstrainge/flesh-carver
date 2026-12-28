@@ -379,6 +379,8 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 let fat = Slide::new("Build", desk.fat, [-1.0, 1.0], Action::Fat);
                 list.push(Setting::Slide(fat.between("bony", "plump")));
             }
+            let jiggle = Slide::new("Jiggle", desk.jiggle, [0.0, 1.0], Action::Jiggle);
+            list.push(Setting::Slide(jiggle.between("firm", "waterbed")));
         }
         Tool::Plate => {
             let kind = |ribs, label: &str, more: &str| {

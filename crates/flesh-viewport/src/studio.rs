@@ -34,6 +34,7 @@ mod fades;
 mod fan;
 mod fuse;
 mod group;
+mod jiggle;
 mod join;
 mod joint_gizmo;
 mod joints;
@@ -298,6 +299,7 @@ pub struct Studio {
     draws_ribs: bool,
     /// Loose plates in the middle of a swing.
     sway: Sway,
+    loose: jiggle::LooseSkin,
     string_grab: Option<StringGrab>,
     strap_grab: Option<StrapGrab>,
     fan_grab: Option<FanGrab>,
@@ -442,6 +444,7 @@ impl Studio {
             plate_grab: None,
             draws_ribs: false,
             sway: Sway::default(),
+            loose: jiggle::LooseSkin::default(),
             string_grab: None,
             strap_grab: None,
             fan_grab: None,
