@@ -16,6 +16,7 @@ cargo run --release
 ```
 
 On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
+[For other people's Macs](#a-mac-app-to-hand-out), it needs signing.
 
 Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
@@ -414,6 +415,44 @@ it a little softer while something moves, and sharp again as soon as it stops.
 
 On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
+
+## A Mac app to hand out
+
+`./mac-app.sh` makes an app that is fine on your own Mac. Others only trust it with a signature
+from someone Apple knows, and after Apple has looked it over. You set that up once:
+
+1. Join the [Apple Developer Program](https://developer.apple.com/programs/).
+2. Make a **Developer ID Application** certificate, in Xcode under *Settings*, *Accounts*,
+   *Manage Certificates*. This shows its full name:
+
+   ```sh
+   security find-identity -v -p codesigning
+   ```
+
+3. Make an [app-specific password](https://support.apple.com/102654), and save it in your
+   keychain as `notary`. It asks for the password, so that it does not end up in your shell's
+   history:
+
+   ```sh
+   xcrun notarytool store-credentials notary --apple-id YOU@EXAMPLE.COM --team-id TEAMID
+   ```
+
+From then on this signs the app, has Apple check it, and also makes `target/FleshCarver-VERSION.zip`
+to hand out:
+
+```sh
+SIGN_AS="Developer ID Application: YOUR NAME (TEAMID)" NOTARY_PROFILE=notary ./mac-app.sh
+```
+
+Neither the certificate nor the password belongs in this repository. For another program, change
+the names at the top of the script.
+
+The [commands for a build](#use-it-in-a-build) work from inside the app as well. Use an alias, not
+a link, or it does not find its ready-made pieces:
+
+```sh
+alias flesh-carver=/Applications/FleshCarver.app/Contents/MacOS/flesh-carver
+```
 
 ## Take it to Blender or a game engine
 

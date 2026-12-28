@@ -109,7 +109,10 @@ fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), B
     let camera = app::first_view(&creature.studio, creature.is_new && !creature.is_sample);
     let app = app::start(creature, camera, true);
     let platform = platform()?;
-    gpui::Application::with_platform(platform).run(move |cx: &mut gpui::App| {
+    let application = gpui::Application::with_platform(platform);
+    #[cfg(target_os = "macos")]
+    let files = crate::mac::files_from_finder(&application);
+    application.run(move |cx: &mut gpui::App| {
         set_look(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         look::load_fonts(cx);
@@ -139,7 +142,19 @@ fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), B
                 cx.update(|cx| cx.quit());
             }
             #[cfg(not(all(feature = "check", target_os = "macos")))]
-            let _ = (window, check);
+            let _ = check;
+            #[cfg(target_os = "macos")]
+            while let Ok(path) = files.recv().await {
+                let open = |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                    window.activate_window();
+                    shell.pick_up(Picked::Open(path), window, cx);
+                };
+                if window.update(cx, open).is_err() {
+                    return;
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = window;
         })
         .detach();
         cx.activate(true);
