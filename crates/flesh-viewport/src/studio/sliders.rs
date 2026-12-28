@@ -4,7 +4,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use flesh_creature::{Document, MaskLabel};
-use flesh_kernel::{Pose, Scar};
+use flesh_kernel::{Armature, Pose, Scar};
 
 use super::{Body, Change, Studio, own_points};
 
@@ -42,6 +42,12 @@ pub(super) struct Whole {
 }
 
 impl Studio {
+    /// The creature that all [variants](flesh_mesh::Model::variant) of this one come from, if
+    /// it has sliders.
+    pub fn original(&self) -> Option<Armature> {
+        self.document.as_ref()?.original()
+    }
+
     pub fn sliders(&self) -> Vec<OwnSlider> {
         let Some(document) = &self.document else {
             return Vec::new();

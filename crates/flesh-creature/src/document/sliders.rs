@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use flesh_kernel::Scar;
+use flesh_kernel::{Armature, Scar};
 use flesh_syntax::ast::Expr;
 use flesh_syntax::{Edit, Tree, parse};
 
@@ -219,6 +219,21 @@ impl Document {
     /// The file as it will be saved.
     pub(super) fn file(&self) -> Tree {
         unsettle(&self.library, &self.name, &self.settled).unwrap_or_else(|| self.tree().clone())
+    }
+
+    /// The creature with all sliders that reshape it at 0, which all of its variants come
+    /// from. `None` if it has no sliders at all.
+    pub fn original(&self) -> Option<Armature> {
+        if self.slider_settings().is_empty() {
+            return None;
+        }
+        let mut library = self.library.clone();
+        library.files[0].1 = self.file();
+        let mut creature = library.creature(&self.name).ok()?;
+        for slider in &mut creature.reshapers {
+            slider.set = Some(0.0);
+        }
+        creature.build().armature
     }
 
     /// The same for an earlier version of what is on the table.

@@ -291,7 +291,7 @@ mod tests {
         assert!(studio.start_slider(Some("lumpy")));
         for i in 0..4 {
             let mut brushes = studio.brushes();
-            brushes.picked = [Brush::Clay, Brush::Crease][i % 2];
+            brushes.picked = [Brush::Clay, Brush::Inflate][i % 2];
             studio.set_brushes(brushes);
             let from = Vec3::new(0.02 * i as f32, 0.04, 0.0);
             stroke(&mut studio, &camera, from, from - Vec3::Y * 0.05, i == 2);
