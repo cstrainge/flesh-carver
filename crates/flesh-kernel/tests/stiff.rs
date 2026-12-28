@@ -39,6 +39,9 @@ fn scutes(rest: &Field) -> (Clay, Stiff) {
         paint.push(vec![dab]);
     }
     mask.follow(rest, &paint);
+    // Nobody wants to paint all of it again for every pose.
+    let over = Mask::over(&clay, None, mask.name(), &paint).unwrap();
+    assert!(over.is_over(&clay, &paint) && !over.is_blank());
     let stiff = Stiff::new(&mask, clay.high()).expect("some is solid");
     (clay, stiff)
 }
@@ -102,7 +105,7 @@ fn solid_clay_keeps_its_shape_where_soft_clay_is_stretched() {
 fn clay_goes_over_from_solid_to_soft_without_a_jump() {
     let (armature, elbow) = arm();
     let (clay, stiff) = scutes(&armature.compile().unwrap());
-    let mut field = bent(&armature, elbow, -1.0);
+    let mut field = bent(&armature, elbow, -0.5);
     field.set_stiff(Some(Arc::new(stiff)));
     field.set_clay(Some(Arc::new(clay)));
     let coat = field.coat().unwrap();
@@ -119,6 +122,8 @@ fn clay_goes_over_from_solid_to_soft_without_a_jump() {
                 q.distance(last)
             );
         }
+        // Clay that goes back shows twice, as a ledge.
+        assert!(last.is_none_or(|last| q.x > last.x), "folded over at {x}");
         last = Some(q);
     }
     // No ray may step through it.

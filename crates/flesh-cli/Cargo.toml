@@ -1,0 +1,14 @@
+[package]
+name = "flesh-cli"
+description = "FleshCarver's commands for scripts and build processes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+flesh-creature = { path = "../flesh-creature" }
+flesh-kernel = { path = "../flesh-kernel" }
+flesh-viewport = { path = "../flesh-viewport" }
+serde_json = "1"

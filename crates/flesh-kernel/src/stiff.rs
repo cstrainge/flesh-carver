@@ -15,12 +15,12 @@ const ENOUGH: f32 = 0.5;
 /// Fewer places than this are no patch.
 const CRUMB: usize = 6;
 /// The most nodes along a side of the grid of a patch.
-const MOST_NODES: f32 = 20.0;
+const MOST_NODES: f32 = 28.0;
 /// How far around a patch the clay goes over into soft clay, for the size of the patch, and
 /// at least and at most in voxels.
-const AROUND: f32 = 0.5;
+const AROUND: f32 = 2.0;
 const LEAST_AROUND: f32 = 2.0;
-const MOST_AROUND: f32 = 12.0;
+const MOST_AROUND: f32 = 20.0;
 
 /// All solid patches of a creature's clay, on the mold.
 #[derive(Clone, Debug, PartialEq)]
@@ -203,9 +203,10 @@ fn patch(spots: &[Spot], others: &[Spot], most: f32, high: f32, voxel: f32) -> S
         if own >= most {
             return 0.0;
         }
-        // It ends halfway to the next patch.
+        // It ends where the next patch starts, so that the two share all there is in between.
+        // Any shorter, and clay that is stretched would fold over at the rim.
         let other = (away(q, others, high) - part).max(0.0);
-        let left = 1.0 - (own / most.min(0.5 * (own + other))).min(1.0);
+        let left = 1.0 - (own / most.min(own + other)).min(1.0);
         left * left * (3.0 - 2.0 * left)
     };
     let mut grid = Vec::with_capacity(size.iter().product());
@@ -229,7 +230,7 @@ fn patch(spots: &[Spot], others: &[Spot], most: f32, high: f32, voxel: f32) -> S
         furthest.map(|(p, _)| *p)
     });
     let rim: Vec<Vec3> = rim.collect();
-    let gap = rim.iter().map(|p| 0.5 * (away(*p, others, high) - part));
+    let gap = rim.iter().map(|p| away(*p, others, high) - part);
     StiffPatch {
         center,
         out,
