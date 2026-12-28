@@ -2,11 +2,13 @@
 
 use std::collections::HashSet;
 
-use flesh_kernel::{Side, Vec3, twin_name};
+use flesh_kernel::{Armature, Pose, Side, Vec3, twin_name};
 
 use super::{Called, Document, webs};
-use crate::body::{is_limb, place};
-use crate::graft::{self, Fit, Names, Piece};
+use crate::body::{is_limb, parent_place, place, properties};
+use crate::graft::{self, Fit, Names, Piece, arc};
+use crate::pieces::{self, What};
+use crate::value::Value;
 
 /// Where a piece goes.
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +28,73 @@ pub struct Graft<'a> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Grafted {
     pub limbs: Vec<String>,
+}
+
+/// What a part is called without its number and its side.
+fn stem(name: &str) -> &str {
+    let side = Side::of(name).map_or("", Side::ending);
+    let name = name.strip_suffix(side).unwrap_or(name);
+    match name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_') {
+        "" => "part",
+        stem => stem,
+    }
+}
+
+fn limbs(body: &Armature) -> Vec<String> {
+    let joints = body.joints(&Pose::default());
+    let names = joints.iter().map(|(joint, _)| body.name(*joint));
+    let first = names.filter_map(|name| name.strip_suffix(".0"));
+    first.map(str::to_owned).collect()
+}
+
+fn has(body: &Armature, limb: &str) -> bool {
+    body.find(&format!("{limb}.0")).is_some()
+}
+
+/// The limb that a limb grows from.
+fn host_of(body: &Armature, limb: &str) -> Option<String> {
+    let host = body.parent_of(body.find(&format!("{limb}.0"))?)?;
+    Some(place(body.name(host))?.0.to_owned())
+}
+
+/// The limbs that go with this one, such as the other fingers of a hand: they grow from the
+/// same limb, are called the same but for a number, and have as many joints.
+pub fn alike(body: &Armature, limb: &str) -> Vec<String> {
+    let Some(host) = host_of(body, limb) else {
+        return Vec::new();
+    };
+    let count = |limb: &str| {
+        let joints = (0..).map(|i| body.find(&format!("{limb}.{i}")));
+        joints.take_while(Option::is_some).count()
+    };
+    let others = limbs(body).into_iter().filter(|other| {
+        other != limb
+            && stem(other) == stem(limb)
+            && host_of(body, other).as_ref() == Some(&host)
+            && count(other) == count(limb)
+    });
+    others.collect()
+}
+
+/// A place on a limb: where it is at rest, which way the limb goes there, and how thick it
+/// is.
+fn spot(body: &Armature, limb: &str, at: f64) -> Option<(Vec3, Vec3, f32)> {
+    let point = |i: f64| Some(body.joint_at_rest(body.find(&format!("{limb}.{i}"))?));
+    let (here, t) = (at.floor(), at.fract() as f32);
+    let a = point(here)?;
+    let next = point(here + 1.0);
+    let (at, radius) = match &next {
+        Some(b) => (
+            a.position.lerp(b.position, t),
+            a.radius + (b.radius - a.radius) * t,
+        ),
+        None => (a.position, a.radius),
+    };
+    let way = match next {
+        Some(b) => b.position - a.position,
+        None => a.position - point(here - 1.0)?.position,
+    };
+    Some((at, way.try_normalize()?, radius))
 }
 
 impl Document {
@@ -102,10 +171,7 @@ impl Document {
             }
             let twin = twin_name(&block.name).filter(|twin| all.contains(&**twin));
             let own = Side::of(&block.name);
-            let stem = block.name.as_str();
-            let stem = own.map_or(stem, |own| stem.trim_end_matches(own.ending()));
-            let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
-            let stem = if stem.is_empty() { "part" } else { stem };
+            let stem = stem(&block.name);
             let called = match (side, own, &twin) {
                 (Some(side), ..) => Called::On(side),
                 (None, Some(own), Some(_)) => Called::On(own),
@@ -121,6 +187,96 @@ impl Document {
             names.insert(block.name.clone(), name);
         }
         Some(names)
+    }
+
+    /// Copies what is on one limb, such as a claw on a finger, to all the limbs [`alike`].
+    /// Those that have one from before get the new one instead. `mirrors` is whether pairs
+    /// stay pairs. Returns how many limbs have a new one, or `None` if this file cannot do
+    /// that, and leaves the creature as it was. Finish with [`release`](Self::release) or
+    /// [`cancel`](Self::cancel).
+    pub fn give_to_alike(&mut self, joint: &str, mirrors: bool) -> Option<usize> {
+        self.cancel();
+        let drag = self.start("");
+        let given = self.try_giving(joint, mirrors);
+        if given.is_none() {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        given
+    }
+
+    fn try_giving(&mut self, joint: &str, mirrors: bool) -> Option<usize> {
+        let (limb, _) = place(joint)?;
+        let limb = limb.to_owned();
+        let What::Parts(piece) = pieces::read("copy", &self.piece(joint, "copy")?).ok()? else {
+            return None;
+        };
+        let body = self.build().armature?;
+        let host = host_of(&body, &limb)?;
+        let at = self.seat_of(&limb)?;
+        let (_, way, thick) = spot(&body, &host, at)?;
+        let twin = |limb: &str| twin_name(limb).filter(|_| mirrors);
+        let is_pair = twin(&limb).is_some_and(|twin| host_of(&body, &twin).is_some());
+        let mut done: HashSet<String> = HashSet::from([host.clone()]);
+        done.extend(twin(&host).filter(|_| is_pair));
+        for other in alike(&body, &host) {
+            if done.contains(&other) {
+                continue;
+            }
+            let there = twin(&other).filter(|there| has(&body, there));
+            for limb_there in std::iter::once(&other).chain(&there) {
+                self.take_off(&body, limb_there, &limb, at)?;
+            }
+            let (start, way_there, thick_there) = spot(&body, &other, at)?;
+            let (from, t) = (format!("{other}.{}", at.floor()), at.fract() as f32);
+            let next = format!("{other}.{}", at.floor() + 1.0);
+            let to = Graft {
+                from: &from,
+                toward: (t > 0.0).then_some((&*next, t)),
+                at: start,
+                fit: Fit {
+                    turn: arc(way, way_there),
+                    size: thick_there / thick,
+                },
+                side: there.is_some().then(|| Side::of(&other)).flatten(),
+            };
+            self.also(|document| document.graft(&piece, &to))?;
+            done.insert(other);
+            done.extend(there);
+        }
+        Some(done.len() - 1)
+    }
+
+    /// Takes off what is on `host` at the same place as `limb` is on a limb like it, and is
+    /// called the same but for its number.
+    fn take_off(&mut self, body: &Armature, host: &str, limb: &str, at: f64) -> Option<()> {
+        for old in limbs(body) {
+            let is_it = host_of(body, &old).is_some_and(|its| its == host)
+                && stem(&old) == stem(limb)
+                && self
+                    .seat_of(&old)
+                    .is_some_and(|its| (its - at).abs() < 0.05);
+            if is_it {
+                self.also(|document| document.delete(&format!("{old}.0")))
+                    .then_some(())?;
+            }
+        }
+        Some(())
+    }
+
+    /// How far along the points of its parent a limb is.
+    fn seat_of(&self, limb: &str) -> Option<f64> {
+        let creature = self.creature();
+        let part = creature.parts.iter().find(|part| part.name == limb)?;
+        let sliders = creature.slider_values(&mut Vec::new());
+        let values = properties(part, &sliders, &mut Vec::new());
+        let Value::Path(parent) = values.get("parent")? else {
+            return None;
+        };
+        let host = parent.split('.').next()?;
+        let built = creature.build().points;
+        let count = built.iter().filter(|point| point.spline == host).count();
+        parent_place(parent, count)
     }
 
     /// A limb with everything on it, as the text of a piece called `name`. `None` for the

@@ -213,6 +213,7 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
         Tunes::Fan => "This piece",
         Tunes::Eye => "This eye",
         Tunes::Mouth => "This mouth",
+        Tunes::Web => "This skin",
         Tunes::Shape => "The pull",
         Tunes::Limb if desk.starts_limb => "This limb",
         Tunes::Nothing if desk.marks.len() > 1 => "These parts",
@@ -552,7 +553,14 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
             list.push(hint("Click a joint of the head to move that instead."));
         }
         (Tool::Select, Tunes::Fan) => {
-            list.push(hint("Click a finger to change that one alone."));
+            list.push(hint(
+                "Click a finger to change that one alone, or the skin again for just that skin.",
+            ));
+        }
+        (Tool::Select, Tunes::Web) => {
+            list.push(hint(
+                "Drag the skin to pull its edge further out, or back in.",
+            ));
         }
         (Tool::Select | Tool::Plate, Tunes::Plate) if !desk.dials.is_empty() => {
             skin(desk, &mut list);
@@ -675,6 +683,11 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         let more = "Save this limb and all that is on it, to drag it out of any creature. \
                     Sculpted clay and scars do not come along yet.";
         buttons.push(Press::new("Keep as piece", more, Action::KeepPiece));
+    }
+    if desk.alike > 0 {
+        let more = "Every finger, toe or spine like the one that this grows from gets the \
+                    same. Click it again after a change, and they all follow.";
+        buttons.push(Press::new("Copy to the rest", more, Action::GiveToAlike));
     }
     if !buttons.is_empty() {
         list.push(Setting::Buttons(buttons));

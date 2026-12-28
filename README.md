@@ -29,6 +29,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   slide the limb over the body, the round dot to swing it, the ring to turn which way it
   faces, and the square to size it. *Length* and *Thickness* do only that. So any finger
   makes a thumb, and a hand has as many of them as you like. A click on a joint has only that joint.
+  Drag the skin of a fin or a palm to pull its edge further out or back in. Its sliders set how
+  far it goes, how scalloped and how thick it is. In a fan that you just made, click it twice.
   `Delete` removes what is picked. No tool makes a muscle, plate or limb from a click: that takes
   a drag. Drag a plate and it slides over
   the body, around the back or onto another limb. For exact moves it has a gizmo: the
@@ -102,6 +104,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, apart from
   sculpted clay and scars, and every creature can use it.
+  Pull a claw out of one toe, select it and click *Copy to the rest*, and every toe gets one.
+  Change it and click again, and they all follow.
   Hands, paws, hoofs, fins and wings are a kind that can be tuned. They are all
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
   the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.

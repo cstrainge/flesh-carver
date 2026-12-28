@@ -31,7 +31,7 @@ mod webs;
 pub use across::lone;
 pub(crate) use across::{NO_PARTS, parts_in};
 pub use cleave::{Cleave, Cleft};
-pub use grafts::{Graft, Grafted};
+pub use grafts::{Graft, Grafted, alike};
 pub use points::Renumbered;
 pub use row::{LimbCopy, New, Twin};
 pub use slide::Slide;
