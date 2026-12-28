@@ -6,10 +6,12 @@
 //! [`all`]. Two commands must not have the same keys, which a test checks.
 
 use flesh_creature::Clay;
+use flesh_kernel::CAPTURED;
 
 use crate::{
     Face, Kind, Tool,
     desk::{Action, Desk, Saved, command},
+    expressions,
     hand::{Key, Modifiers},
     settings::{self, Press, Setting},
     shelf,
@@ -173,6 +175,7 @@ pub fn all(desk: &Desk<'_>) -> Vec<Command> {
     list.extend(views(desk));
     // Before the settings of all tools, because it is what the artist has in hand.
     list.extend(joints_and_masks(desk));
+    list.extend(expressions(desk));
     for group in settings::groups(desk) {
         add(&mut list, &group.title, &[], group.settings);
     }
@@ -296,6 +299,7 @@ fn pick(tool: Tool) -> Command {
         Tool::String => "drive rig heart beat move plates",
         Tool::Scar => "wound gash cut skin",
         Tool::Mask => "paint texture glow",
+        Tool::Hair => "fur mane beard whisker lash tendril strand lock",
         Tool::Cut => "remove delete chop erase",
         Tool::Fuse => "melt merge blend weld join",
     };
@@ -477,6 +481,22 @@ fn joints_and_masks(desk: &Desk<'_>) -> Vec<Command> {
 }
 
 /// Adds what the panel on the right shows. `first` is what has to happen before.
+/// The expressions that face capture knows and the creature does not have yet.
+fn expressions(desk: &Desk<'_>) -> Vec<Command> {
+    if !desk.can_express || desk.shaped.is_some() {
+        return Vec::new();
+    }
+    let known = CAPTURED.iter().map(|(name, _, what)| (*name, *what));
+    let is_free = |name: &str| !desk.expressions.iter().any(|(own, _)| **own == *name);
+    let new = known.filter(|(name, _)| is_free(name)).map(|(name, what)| {
+        let label = format!("New expression: {}", expressions::label(name));
+        let more = format!("{what}. Then drag the face to show how");
+        let act = Action::NewExpression(name.to_owned());
+        Command::new(label, more, act).words("face blend shape morph capture")
+    });
+    new.collect()
+}
+
 fn add(list: &mut Vec<Command>, title: &str, first: &[Action], settings: Vec<Setting>) {
     let with = |mut command: Command| {
         command.label = format!("{title}: {}", command.label);
@@ -510,6 +530,17 @@ fn add(list: &mut Vec<Command>, title: &str, first: &[Action], settings: Vec<Set
                     list.push(with(press(option).words(label).on(is_on)));
                 }
             }
+            Setting::Pairs { label, rows } => {
+                for option in rows.into_iter().flatten() {
+                    let is_on = option.is_on && first.is_empty();
+                    list.push(with(press(option).words(label).on(is_on)));
+                }
+            }
+            Setting::Text { label, more, .. } => list.push(with(Command {
+                run: Vec::new(),
+                shows: Some(Sight::Setting(format!("{title}: {label}"))),
+                ..Command::new(label, more, Action::Undo)
+            })),
             Setting::Buttons(buttons) => {
                 for button in buttons {
                     // Some have a command that is always there, such as Play.
@@ -543,7 +574,7 @@ fn press(press: Press) -> Command {
 
 /// What only shows once something is selected. Someone who looks for it finds out what to
 /// click first. The name is the one that the setting has.
-const NEEDS: [(&str, &str, &str); 17] = [
+const NEEDS: [(&str, &str, &str); 18] = [
     ("Thickness", "wide thin size joint", "Click a joint first"),
     ("Tone", "firm soft muscle", "Click a joint with Pose first"),
     ("Locked", "lock joint solid stiff", "Click a joint first"),
@@ -568,6 +599,11 @@ const NEEDS: [(&str, &str, &str); 17] = [
         "Click a joint first",
     ),
     ("Whole limb", "select arm leg", "Click a joint first"),
+    (
+        "Link",
+        "same several clone instance fingers toes sculpt together",
+        "Click a limb with Select first",
+    ),
     (
         "Split in two",
         "divide limb fingers",

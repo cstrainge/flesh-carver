@@ -8,6 +8,7 @@ use flesh_viewport::{
 
 mod about;
 mod ball;
+mod expressions;
 mod icon;
 mod limits;
 #[cfg(target_os = "macos")]
@@ -244,6 +245,10 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
                 path,
                 &export::Settings {
                     in_layers: options.in_layers,
+                    size: flesh_viewport::Size {
+                        scale: creature.studio.scale(),
+                        unit: None,
+                    },
                     ..Default::default()
                 },
             )?
@@ -294,8 +299,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
     };
     let locks = match options.trial_hair {
         0 => Vec::new(),
-        _ => Lock::trial(creature.studio.flesh(), 120),
+        strands => Lock::trial(creature.studio.flesh(), 120, strands),
     };
-    let strands = options.trial_hair;
-    snapshot(&gpu, &creature.studio, &frame, &locks, strands, path)
+    snapshot(&gpu, &creature.studio, &frame, &locks, path)
 }

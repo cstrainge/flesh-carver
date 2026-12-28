@@ -2,10 +2,15 @@ use std::io::{self, Write};
 
 use crate::Model;
 
-/// Writes one version of a creature as a Wavefront OBJ file, in meters, with y up. It has
+/// Writes one version of a creature as a Wavefront OBJ file, with y up. It has
 /// the quads with their places in the textures and nothing else, which every tool can read.
 pub fn write_obj(model: &Model, version: usize, mut to: impl Write) -> io::Result<()> {
-    writeln!(to, "# {} from FleshCarver, in meters", model.name)?;
+    let unit = model.size.unit.unwrap_or(1.0);
+    let scale = model.size.scale / unit;
+    writeln!(to, "# {} from FleshCarver, 1 is {unit} m", model.name)?;
+    // As fine for an ant as for a giant.
+    let size = model.open.bounding_sphere().1 * scale;
+    let digits = (5 - size.max(1e-9).log10().floor() as i32).clamp(0, 15) as usize;
     let mut first = 1;
     let mut flat = 1;
     let mut facing = 1;
@@ -13,7 +18,8 @@ pub fn write_obj(model: &Model, version: usize, mut to: impl Write) -> io::Resul
         let shape = &piece.versions[version];
         writeln!(to, "o {}", piece.name.replace(char::is_whitespace, "_"))?;
         for p in &shape.mesh.points {
-            writeln!(to, "v {:.6} {:.6} {:.6}", p.x, p.y, p.z)?;
+            let [x, y, z] = (*p * scale).to_array();
+            writeln!(to, "v {x:.digits$} {y:.digits$} {z:.digits$}")?;
         }
         let mut normals = shape.normals.clone();
         let quads = shape.mesh.quads.iter().enumerate();

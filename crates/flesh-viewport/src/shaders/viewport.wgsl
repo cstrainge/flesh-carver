@@ -169,7 +169,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             t += min(clear, flesh.horizon);
             continue;
         }
-        let scar = scarring(p);
+        let scar = skin_scarring(p);
         let away = min(flesh.skin - scar.raised + scar.carved, flesh.hard + scar.gouged);
         let step = away / (slope + view.scar_slope);
         if step < 0.25 * view.pixel * t {
@@ -260,7 +260,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let wrapped = pow(max((facing + 0.35) / 1.35, 0.0), 1.5);
     let direct = wrapped * mix(0.12, 1.0, shadow) * vec3f(1.0, 0.94, 0.86) * 3.4;
     let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(n, view.sky)) * vec3f(0.80, 0.90, 1.1) * occlusion;
-    let scar = scarring(p);
+    let scar = skin_scarring(p);
     let healed = smoothstep(0.05, 1.0, scar.swelling);
     
     let cut = smoothstep(0.25, 0.75, scar.wound);
@@ -493,14 +493,25 @@ fn shade(uv: vec2f) -> vec4f {
     } else {
         color = mix(color, BONE, ground_cover(ray));
     }
-    return vec4f(min(with_bones(color, ray, uv), vec3f(1.0)), max(t, 0.0) * dot(ray, view.forward));
+    var ahead = max(t, 0.0) * dot(ray, view.forward);
+    if shows_bones() {
+        let cover = bone_cover(ray, pixel_at(uv));
+        color = covered(color, cover);
+        // Bones show through hair as they do through flesh.
+        ahead = select(ahead, 0.001, max(cover.x, cover.y) > 0.3);
+    }
+    return vec4f(min(color, vec3f(1.0)), ahead);
 }
 
-fn with_bones(color: vec3f, ray: vec3f, uv: vec2f) -> vec3f {
-    if view.show_bones == 0u && view.lights_bone == 0u && view.hot_handle >= arrayLength(&handles) {
-        return color;
-    }
-    let cover = bone_cover(ray, (0.5 + vec2f(0.5, -0.5) * uv) * view.size);
+fn shows_bones() -> bool {
+    return view.show_bones != 0u || view.lights_bone != 0u || view.hot_handle < arrayLength(&handles);
+}
+
+fn pixel_at(uv: vec2f) -> vec2f {
+    return (0.5 + vec2f(0.5, -0.5) * uv) * view.size;
+}
+
+fn covered(color: vec3f, cover: vec2f) -> vec3f {
     return mix(mix(color, HELPER, cover.y), BONE, cover.x);
 }
 
@@ -549,7 +560,10 @@ fn quick_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     } else {
         color = mix(color, BONE, ground_cover(ray));
     }
-    return vec4f(min(with_bones(color, ray, uv), vec3f(1.0)), 1.0);
+    if shows_bones() {
+        color = covered(color, bone_cover(ray, pixel_at(uv)));
+    }
+    return vec4f(min(color, vec3f(1.0)), 1.0);
 }
 
 @fragment

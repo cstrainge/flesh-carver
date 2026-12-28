@@ -29,6 +29,9 @@
 //! - `broken` is a joint that is forced past its limits.
 //! - `pin` is a joint that stays where it is while others are pulled.
 //! - `shift` is how far the whole body has moved from where it is at rest.
+//! - `open` is a jaw, an eye or one of its lids, and how far it is open.
+//! - `express` is an expression and how much of it there is, from 0 to 1. Two numbers are for
+//!   the left and the right.
 //! - `scar` starts a stroke and gives its width. Each line under it is a point: a
 //!   bone, how far along it from 0 to 1, the angle around it from its front in
 //!   degrees, and the height above it. `tilt` is the angle toward the bone's far end,
@@ -43,6 +46,11 @@
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
 //!   the name keeps it out of exports. `paint` is a stroke on one: the name of the mask,
 //!   the width, and how much paint, which is negative if it wiped paint off.
+//!   At the end of the line of any stroke, `slider` and the name of a slider of the creature
+//!   say that the stroke comes and goes with it: `crease 0.004 0.5 slider wrinkled`.
+//! - `hair` is a lock of hair: how thick it is from its middle, how much hair is in it from 0
+//!   to 1, the point where it is rooted, and then `along` with where it goes from there. That
+//!   is measured the way the bone lies: to its side, along it, and to its front.
 //! - `lift` goes on with the same stroke elsewhere, where the brush left the flesh.
 //! - `bone` and `spline` tell where the points of a limb were, as its `points` in the
 //!   creature's file. Bones go by the number of a point, so when the file has gained
@@ -66,9 +74,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io};
 
+/// Comes before the path of a lock of hair.
+const ALONG: &str = "along ";
+
 pub(crate) mod section;
 
 use section::{Entry, Kind, Layout, Section, Written};
+
+/// What comes before the name of the slider that a stroke belongs to.
+const ON_SLIDER: &str = "slider";
 
 /// What was done to a creature on top of shaping it.
 #[derive(Clone, Debug, Default)]
@@ -90,6 +104,8 @@ pub struct Carving {
     pub shift: Vec3,
     /// How far jaws and eyes are open that are not at rest, by the name of the head or eye.
     pub openings: Vec<(String, f32)>,
+    /// How much of each expression there is on the left and on the right, by name.
+    pub expressions: Vec<(String, [f32; 2])>,
     /// The masks, in the artist's order. Their paint is in the strokes.
     pub masks: Vec<MaskLabel>,
     /// One entry per stroke, with a scar for each stretch between lifts.
@@ -269,6 +285,12 @@ impl Carved {
         };
         let openings = carving.openings.into_iter();
         let (openings, lost_openings) = openings.partition(|(name, _)| opens(name));
+        let expresses = |name: &str| {
+            let armature = body.armature.as_ref();
+            armature.is_some_and(|armature| armature.expression(name).is_some())
+        };
+        let expressions = carving.expressions.into_iter();
+        let (expressions, lost_expressions) = expressions.partition(|(name, _)| expresses(name));
         // A stroke with one foot on the creature stays there.
         let (lost_strokes, strokes) = carving.strokes.into_iter().partition(|stroke| {
             let mut anchors = stroke.iter().flat_map(Scar::points).flatten();
@@ -288,6 +310,7 @@ impl Carved {
                 pins,
                 shift: carving.shift,
                 openings,
+                expressions,
                 masks: carving.masks,
                 strokes,
             },
@@ -300,6 +323,7 @@ impl Carved {
                 pins: lost_pins,
                 shift: Vec3::ZERO,
                 openings: lost_openings,
+                expressions: lost_expressions,
                 masks: Vec::new(),
                 strokes: lost_strokes,
             },
@@ -420,6 +444,14 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
     for (name, to) in &carving.openings {
         set(format!("open {name} {}", number(*to, 1e3)));
     }
+    for (name, sides) in &carving.expressions {
+        let [left, right] = sides.map(|share| number(share, 1e3));
+        let mut text = format!("express {name} {left}");
+        if left != right {
+            text += &format!(" {right}");
+        }
+        set(text);
+    }
     for mask in &carving.masks {
         let kept = if mask.exports { "" } else { " kept" };
         entries.push(Entry {
@@ -465,9 +497,16 @@ fn stroke_text(stroke: &[Scar]) -> String {
         if let Some((_, strength)) = brush {
             let _ = write!(text, " {}", number(strength, 1e3));
         }
+        if let (0, Some(slider)) = (i, scar.slider()) {
+            let _ = write!(text, " {ON_SLIDER} {slider}");
+        }
         text += "\n";
         for anchors in scar.points() {
             let _ = writeln!(text, " {}", point(anchors));
+        }
+        if let Some(hair) = scar.hair() {
+            let along: Vec<_> = hair.iter().map(|p| tuple(*p, 1e5)).collect();
+            let _ = writeln!(text, " {ALONG}{}", along.join(" "));
         }
     }
     text
@@ -557,7 +596,7 @@ struct Contents {
 /// A scar that is still being read, and its points.
 type Stretch = (Scar, Vec<Vec<Anchor>>);
 
-const BRUSHES: [Brush; 9] = [
+const BRUSHES: [Brush; 10] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -567,6 +606,7 @@ const BRUSHES: [Brush; 9] = [
     Brush::Inflate,
     Brush::Bone,
     Brush::Scar,
+    Brush::Hair,
 ];
 
 fn word_for(brush: Brush) -> &'static str {
@@ -581,6 +621,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Bone => "bony",
         Brush::Scar => "wound",
         Brush::Paint => "paint",
+        Brush::Hair => "hair",
     }
 }
 
@@ -602,6 +643,7 @@ fn example(word: &str) -> Option<String> {
         "broken" | "pin" => format!("{word} limb.1"),
         "shift" => "shift (0, -0.1, 0)".to_owned(),
         "open" => "open jaw 0.5".to_owned(),
+        "express" => "express snarl 0.5".to_owned(),
         "mask" => "mask glow".to_owned(),
         "paint" => "paint glow 0.02 1".to_owned(),
         "scar" => "scar 0.0065".to_owned(),
@@ -654,6 +696,16 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
             continue;
         }
         let code = &words_of(code);
+        if stroke.is_some()
+            && let (Some(old), Some((scar, _))) =
+                (contents.written.last_mut(), last_of(&mut strokes))
+            && matches!(scar.brush(), Some((Brush::Hair, _)))
+            && let Some(along) = code.strip_prefix(ALONG).and_then(read_tuples)
+        {
+            *scar = scar.with_hair(along.into());
+            old.go_on(&mut waiting, line, comment);
+            continue;
+        }
         let is_lift = word == "lift";
         let count = strokes.len();
         let is_read = (!is_lift || stroke.is_some())
@@ -779,6 +831,22 @@ impl Written {
 
 /// Reads anything but a point.
 fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>>) -> Option<()> {
+    // A mask or a limb can have that name too.
+    let first = line.split(' ').next().unwrap_or_default();
+    let is_brush = BRUSHES.iter().any(|brush| word_for(*brush) == first);
+    let is_stroke = is_brush || matches!(first, "scar" | "paint");
+    let on_slider = line.rsplit_once(&format!(" {ON_SLIDER} "));
+    let on_slider = on_slider.filter(|(_, name)| is_stroke && !name.contains(' '));
+    if let Some((line, slider)) = on_slider {
+        let count = strokes.len();
+        read_line(line, contents, strokes)?;
+        // Only a stroke can go with a slider.
+        let [(scar, _)] = strokes.get_mut(count)?.as_mut_slice() else {
+            return None;
+        };
+        *scar = scar.on_slider(Some(slider.into()));
+        return Some(());
+    }
     let (word, rest) = line.split_once(' ')?;
     match word {
         "scar" | "lift" => {
@@ -800,6 +868,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                     (None, None) => Scar::new(width),
                     _ => return None,
                 }
+                .on_slider(first.slider().cloned())
             };
             strokes.last_mut()?.push((scar, Vec::new()));
         }
@@ -855,6 +924,16 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             let (name, to) = rest.split_once(' ')?;
             let to = read_number(to)?;
             contents.carving.openings.push((name.to_owned(), to));
+        }
+        "express" => {
+            let (name, shares) = rest.split_once(' ')?;
+            let sides = match shares.split_once(' ') {
+                Some((left, right)) => [left, right],
+                None => [shares; 2],
+            };
+            let [left, right] = sides.map(|share| read_number(share).map(|x| x.clamp(0.0, 1.0)));
+            let expressions = &mut contents.carving.expressions;
+            expressions.push((name.to_owned(), [left?, right?]));
         }
         kind if is_limb(kind) => {
             let (name, points) = rest.split_once(' ')?;

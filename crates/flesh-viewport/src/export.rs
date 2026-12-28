@@ -10,7 +10,7 @@ use std::{
 
 use flesh_creature::MaskLabel;
 use flesh_kernel::{Armature, Field, Mask, Scar};
-use flesh_mesh::{Model, Print, Solid, Texture, bake, write_fbx, write_obj};
+use flesh_mesh::{Model, Print, Size, Solid, Texture, bake, write_fbx, write_obj};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,8 @@ pub struct Settings {
     pub in_layers: bool,
     /// Which level of detail an `.obj` has, from 0, the finest, to 2. An `.fbx` has them all.
     pub version: usize,
+    /// How many times larger the real creature is, and the unit of the file.
+    pub size: Size,
     /// How many pixels the textures have along each side.
     pub side: usize,
 }
@@ -30,6 +32,7 @@ impl Default for Settings {
         Self {
             in_layers: false,
             version: 0,
+            size: Size::default(),
             side: 2048,
         }
     }
@@ -101,17 +104,16 @@ pub fn export(
         })
         .collect();
     if !settings.in_layers {
-        return write(
-            &Model::variant(name, armature, original, flesh)?,
-            scars,
-            &masks,
-            path,
-            settings,
-        );
+        let mut model = Model::variant(name, armature, original, flesh)?;
+        model.size = settings.size;
+        return write(&model, scars, &masks, path, settings);
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ending = path.extension().unwrap_or_default().to_string_lossy();
-    let layers = Model::layers(name, armature, original, flesh)?;
+    let mut layers = Model::layers(name, armature, original, flesh)?;
+    for (_, model) in &mut layers {
+        model.size = settings.size;
+    }
     if layers.len() < 2 {
         return Err("it has nothing hard in it that could be a layer of its own".into());
     }

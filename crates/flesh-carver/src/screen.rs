@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flesh_viewport::{Coming, Frame, Gpu, Pace, Renderer, Studio};
+use flesh_viewport::{Coming, Frame, Gpu, Pace, Renderer, Studio, Tool};
 use wgpu::CurrentSurfaceTexture;
 use winit::{
     dpi::LogicalSize,
@@ -26,6 +26,9 @@ const SCENE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const REST: Duration = Duration::from_millis(60);
 /// How long to go on with the sharp image before looking whether the hand has moved again.
 const SPELL: Duration = Duration::from_millis(10);
+
+/// How often to look whether hair can be drawn.
+const HAIR_CHECK: Duration = Duration::from_millis(100);
 
 pub struct Screen {
     pub window: Arc<Window>,
@@ -196,6 +199,12 @@ impl Screen {
         self.scene.shown = None;
     }
 
+    /// Whether hair can be drawn now that could not before, once the creature is loaded again.
+    pub fn has_hair_come(&self) -> bool {
+        let creature = self.creature.as_ref();
+        creature.is_some_and(Renderer::has_hair_come)
+    }
+
     /// Lets the panels know what happened.
     pub fn tell_panels(&mut self, event: &WindowEvent) {
         let _ = self.input.on_window_event(&self.window, event);
@@ -268,6 +277,15 @@ impl Screen {
             }
         };
 
+        if let Some(creature) = &mut self.creature {
+            if frame.tool == Tool::Hair {
+                creature.expect_hair(gpu);
+            }
+            if creature.waits_for_hair() {
+                let soon = Instant::now() + HAIR_CHECK;
+                again = Some(again.map_or(soon, |again| again.min(soon)));
+            }
+        }
         frame.size = self.size();
         let scene = &mut self.scene;
         let now = Instant::now();

@@ -49,7 +49,9 @@ impl Coming {
     /// The renderer, as soon as there is one. Go on with [`improve`](Self::improve).
     pub fn start(&self, gpu: &Gpu, studio: &Studio) -> Result<Option<Renderer>, Box<dyn Error>> {
         let made = landed(&self.rough)?;
-        Ok(made.map(|(map, quick)| Renderer::with(gpu, self.format, studio, map, quick)))
+        Ok(made.map(|(map, quick)| {
+            Renderer::with(gpu, self.format, studio, map, (Body::Quick, quick))
+        }))
     }
 
     /// Whether that draws as well as it can from now on.
@@ -57,7 +59,7 @@ impl Coming {
         let best = landed(&self.best)?;
         let is_done = best.is_some();
         if let Some(best) = best {
-            renderer.set_pipeline(best);
+            renderer.set_bald(best);
         }
         Ok(is_done)
     }
