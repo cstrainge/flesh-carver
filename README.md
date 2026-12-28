@@ -373,6 +373,12 @@ its muscles and roll its flesh. Fade one in as far as the joint is bent. Plates 
 turn halfway, and the same shapes keep them stiff. A clip in the file bends one joint after
 the other and does just that, then blinks, so press play in Blender to see it.
 
+Every expression becomes a blend shape that holds all it does: skin, jaw, lids, eyes and ears.
+Those with a name that face capture knows are called just what it calls them, so a `noseSneer`
+comes out as `noseSneerLeft` and `noseSneerRight`. Names of your own stay as they are, and what
+a creature has no expression for is left out. Use either the shapes or the bones of a jaw or a
+lid, because the two add up. In Unreal, turn on **Import Morph Targets**. Nanite ignores them.
+
 All skin is laid out flat for textures, with seams where they show least, and all versions
 share that layout. Next to the `.fbx` you get a folder of textures, and Blender shows the
 color and the normals by itself. For the skin these are:

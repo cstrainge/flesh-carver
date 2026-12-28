@@ -575,6 +575,17 @@ mod tests {
         assert_eq!(again.expressions(), [("noseSneer".into(), 0.5)]);
         assert_eq!(open(&again), open(&studio));
 
+        // Second thoughts leave nothing behind.
+        let before = text(&studio);
+        studio.edit_expression("noseSneer");
+        assert!(studio.tug_press(&camera, at(0.12, 0.75)));
+        studio.tug_drag(camera.eye(), at(0.09, 0.75));
+        studio.tug_release();
+        assert!(studio.shaped().is_some() && text(&studio) != before);
+        studio.cancel_expression();
+        assert!(studio.shaped().is_none() && text(&studio) == before);
+        assert_eq!(studio.expressions(), [("noseSneer".into(), 0.5)]);
+
         // Another name takes all of it along.
         assert!(!studio.rename_expression("noseSneer", "snout"));
         assert!(studio.rename_expression("noseSneer", "snarl"));
