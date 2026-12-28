@@ -17,6 +17,8 @@ use crate::{Body, Handle};
 const THIN: f32 = 0.72;
 /// How far each half is from where the middle was, compared with how thick that was.
 const APART: f32 = 0.5;
+/// The same at the very start of the limb, where the halves still look like one.
+const APART_AT_START: f32 = 0.15;
 /// What is nearer to the cut than this, compared with how thick it is, gets cut too.
 const MIDDLE: f32 = 0.5;
 
@@ -271,12 +273,25 @@ impl Document {
         let name = self.copy_name(limb, cleave, taken)?;
         let half = Half { name, from, line };
         cleft.limbs.insert(limb.to_owned(), half);
-        for (at, child) in children(body, limb) {
-            if from > 0 && at <= from as f64 {
+        let all: Vec<_> = children(body, limb).collect();
+        for (at, child) in &all {
+            if from > 0 && *at <= from as f64 {
                 continue;
             }
             // From where it is attached, on the way out.
-            let beside = (middle(&child) - child[0].offset).dot(cleft.across);
+            let way = |child: &[&Handle]| middle(child) - child[0].offset;
+            // A hand that bends away from its arm is still shared out between its fingers.
+            let group = all.iter().filter(|(other, _)| other == at);
+            let group: Vec<Vec3> = group.map(|(_, child)| way(child)).collect();
+            let across = match group.len() {
+                0 | 1 => cleft.across,
+                _ => {
+                    let on = group.iter().sum::<Vec3>().normalize_or_zero();
+                    let square = cleft.across - on * cleft.across.dot(on);
+                    square.try_normalize().unwrap_or(cleft.across)
+                }
+            };
+            let beside = way(child).dot(across);
             if beside.abs() < MIDDLE * child[0].radius && child.len() > 1 {
                 self.sort_limbs(body, &child[0].spline, 0, cleave, cleft, taken)?;
             } else if beside > 0.0 {
@@ -409,7 +424,7 @@ impl Document {
                 continue;
             }
             if let Some(half) = cleft.limbs.get(name) {
-                let spread = if name == start { cleave.spread } else { 0.0 };
+                let spread = (name == start).then_some(cleave.spread);
                 let points = limb_of(before, name);
                 let [old, new] = halves(&points, half.from, cleft.across, spread);
                 edits.extend(thinned(block, &points, 0, &old)?);
@@ -564,8 +579,14 @@ fn hangs_from(body: &Body, point: &Handle, cleft: &Cleft) -> bool {
     }
 }
 
-/// The points and thicknesses of both halves of a limb. The new one starts at `from`.
-fn halves(points: &[&Handle], from: usize, across: Vec3, spread: f32) -> [Vec<(Vec3, f32)>; 2] {
+/// The points and thicknesses of both halves of a limb. The new one starts at `from`. How
+/// far they spread is `None` for a limb on one that was split.
+fn halves(
+    points: &[&Handle],
+    from: usize,
+    across: Vec3,
+    spread: Option<f32>,
+) -> [Vec<(Vec3, f32)>; 2] {
     let mut along = 0.0;
     let mut old = Vec::new();
     let mut new = Vec::new();
@@ -574,12 +595,15 @@ fn halves(points: &[&Handle], from: usize, across: Vec3, spread: f32) -> [Vec<(V
             along += point.position.distance(points[i - 1].position);
         }
         let is_split = i > from || from == 0;
+        // The root keeps its shape, so that there is no gap in the body around it.
+        let is_root = i == 0 && spread.is_some();
+        let apart = if is_root { APART_AT_START } else { APART };
         let by = match is_split {
-            true => across * (APART * point.radius + spread * along),
+            true => across * (apart * point.radius + spread.unwrap_or(0.0) * along),
             false => Vec3::ZERO,
         };
         let place = point.position - point.offset;
-        let thin = THIN * point.radius;
+        let thin = if is_root { 1.0 } else { THIN } * point.radius;
         old.push((place - by, if is_split { thin } else { point.radius }));
         if i >= from {
             // It grows from the last whole point.
@@ -613,6 +637,13 @@ fn thinned(
     if from == 0 {
         return Some(edits);
     }
+    let bones = points.len() - 1 - from;
+    edits.extend(super::contours::respread(
+        block,
+        points.len(),
+        bones,
+        |at| at + from as f64,
+    )?);
     let lists = PER_POINT.iter().map(|property| (*property, points.len()));
     // This has one number for each bone.
     for (property, count) in lists.chain([("muscle", points.len() - 1)]) {

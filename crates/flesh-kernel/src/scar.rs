@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use glam::Vec3;
+use rayon::prelude::*;
 
 use crate::{Brush, Coords, Detail, Field, Part, PosedPlate, TaperedCapsule};
 
@@ -217,8 +218,9 @@ impl Scar {
         let last = self.points.len().saturating_sub(1);
         let holder = self.points.first().and_then(|anchors| anchors.first());
         let on_plate = holder.is_some_and(|anchor| flesh.plate(&anchor.bone).is_some());
-        for (i, anchors) in self.points.iter().enumerate() {
-            let Some(position) = place(flesh, anchors) else {
+        let places = self.points.par_iter().map(|anchors| place(flesh, anchors));
+        for (i, position) in places.collect::<Vec<_>>().into_iter().enumerate() {
+            let Some(position) = position else {
                 continue;
             };
             // Skin bunches up inside a bent joint. Points pressed together there

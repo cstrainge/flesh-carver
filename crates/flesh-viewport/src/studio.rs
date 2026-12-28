@@ -619,6 +619,42 @@ impl Studio {
             .map(|(i, _)| i)
     }
 
+    /// The ends of the bone that leads to a joint.
+    pub fn bone_to(&self, handle: usize) -> Option<[Vec3; 2]> {
+        let bone = &self.flesh.part(self.handle_name(handle))?.posed;
+        Some([bone.start(), bone.end()])
+    }
+
+    /// The ends of the bone that shows up closest to a point of the image, if any is within
+    /// `reach`. All in window heights.
+    pub fn bone_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<[Vec3; 2]> {
+        let [_, _, forward] = camera.axes();
+        let is_ahead = |p: Vec3| (p - camera.eye()).dot(forward) > 0.0;
+        let at = Vec2::from(at);
+        let bones = self.flesh.parts().iter().filter(|part| !part.is_muscle);
+        bones
+            .map(|part| [part.posed.start(), part.posed.end()])
+            .filter(|ends| ends.iter().copied().all(is_ahead))
+            .map(|ends| {
+                let [start, end] = ends.map(|p| Vec2::from(camera.locate(p)));
+                let way = end - start;
+                let t = (at - start).dot(way) / way.length_squared().max(1e-12);
+                (ends, (start + way * t.clamp(0.0, 1.0)).distance(at))
+            })
+            .filter(|(_, away)| *away <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(ends, _)| ends)
+    }
+
+    /// The ends of the bone in the flesh under a ray.
+    pub fn bone_ends_under(&self, origin: Vec3, ray: Vec3) -> Option<[Vec3; 2]> {
+        let hit = self.flesh.raycast(origin, ray)?;
+        let weights = self.flesh.weights(hit, 0.0);
+        let bones = weights.iter().filter(|(part, _)| !part.is_muscle);
+        let (part, _) = bones.max_by(|a, b| a.1.total_cmp(&b.1))?;
+        Some([part.posed.start(), part.posed.end()])
+    }
+
     /// The handle that a hand on the flesh under a ray would take hold of: the nearest
     /// on that limb, or with `outward`, the next one toward its end.
     pub fn handle_under(&self, origin: Vec3, ray: Vec3, outward: bool) -> Option<usize> {

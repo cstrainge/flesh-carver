@@ -4,6 +4,7 @@ use flesh_kernel::{Armature, Field, Plate, Vec3};
 use flesh_syntax::ast::{Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree};
 
+use super::contours::respread;
 use super::{Document, last_line, own_block, rounded, tuple};
 use crate::Handle;
 use crate::library::creatures;
@@ -368,6 +369,48 @@ fn renumber_limb(
             format!("[{}]", sizes.join(", ")),
         )?);
     }
+
+    let long = |a: usize, b: usize| f64::from(own[a].position.distance(own[b].position));
+    let skin = match renumbered.change {
+        Change::Out(gone) => {
+            let [first, second] = [long(gone - 1, gone), long(gone, gone + 1)];
+            let bend = first / (first + second).max(1e-9);
+            let before = gone as f64 - 1.0;
+            let place = move |at: f64| {
+                let t = at - before;
+                if t <= 0.0 {
+                    at
+                } else if t >= 1.0 {
+                    at + 1.0
+                } else if t < bend {
+                    before + t / bend
+                } else {
+                    before + 1.0 + (t - bend) / (1.0 - bend).max(1e-9)
+                }
+            };
+            respread(block, own.len(), own.len() - 2, place)
+        }
+        Change::In(new) => {
+            let new_at = own[new - 1].offset + position;
+            let from = f64::from(own[new - 1].position.distance(new_at));
+            let bend = from / long(new - 1, new).max(1e-9);
+            let before = new as f64 - 1.0;
+            let place = move |at: f64| {
+                let t = at - before;
+                if t <= 0.0 {
+                    at
+                } else if t >= 2.0 {
+                    at - 1.0
+                } else if t < 1.0 {
+                    before + t * bend
+                } else {
+                    before + bend + (t - 1.0) * (1.0 - bend)
+                }
+            };
+            respread(block, own.len(), own.len(), place)
+        }
+    };
+    edits.extend(skin?);
 
     let mut places: Vec<_> = own.iter().map(|h| h.position - h.offset).collect();
     if let Change::In(new) = renumbered.change {

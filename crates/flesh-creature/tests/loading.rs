@@ -369,7 +369,8 @@ fn a_head_can_have_any_skin() {
         [0.1, 0.1, 0.2, 0.1], [0.1, 0.1, 0.2, 0.1], [0.1, 0.1, 0.2, 0.1]]";
     let body = creature(&format!(
         "{skin}\n ends = [0.2, 0.1]\n overhang = [0, 0.1]\n teeth_upper = [1, 3]
-        mouth_hinge = [0.1, 0.02]\n mouth_lips = [0, 0.01, 0.02, 0.01]"
+        mouth_hinge = [0.1, 0.02]\n mouth_lips = [0, 0.01, 0.02, 0.01]
+        mouth_color = #ff0000"
     ));
     assert_eq!(messages(&body), [""; 0]);
     let armature = body.armature.unwrap();
@@ -379,6 +380,7 @@ fn a_head_can_have_any_skin() {
     assert_eq!(head.overhang, [0.0, 0.1]);
     let mouth = head.mouth.unwrap();
     assert_eq!(mouth.hinge.to_array(), [0.1, 0.02]);
+    assert_eq!(mouth.color.to_array(), [1.0, 0.0, 0.0]);
     assert_eq!([mouth.bends as f32, mouth.lips[2]], [4.0, 0.02]);
     // The last number goes for the rest of the teeth.
     assert_eq!(mouth.longer[0][..3], [1.0, 3.0, 3.0]);

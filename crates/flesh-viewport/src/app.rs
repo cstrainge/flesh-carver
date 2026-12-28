@@ -13,8 +13,8 @@ use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError};
 use flesh_kernel::{Follow, Form, JointId, Meeting, Vec3};
 use flesh_viewport::{
-    Axis, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers, MuscleKind,
-    OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
+    Axis, Brushes, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers,
+    MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
 };
 use winit::{
     application::ApplicationHandler,
@@ -68,7 +68,10 @@ const CLAY_CHECK: Duration = Duration::from_millis(100);
 pub enum Picked {
     Open(PathBuf),
     SaveAs(PathBuf),
-    Export(PathBuf),
+    Export {
+        path: PathBuf,
+        in_layers: bool,
+    },
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
     /// An export is done, or went wrong.
@@ -127,7 +130,9 @@ pub fn run(
         gliding: None,
         ground: None,
         shows_ground: prefs::shows_ground(),
+        bone_strength: prefs::bone_strength(),
         show_bones,
+        lit_bone: None,
         limb_follows: true,
         touched: None,
         modifiers: ModifiersState::empty(),
@@ -180,10 +185,10 @@ pub fn first_view(studio: &Studio, is_new: bool) -> OrbitCamera {
     camera
 }
 
-/// The same view, drawn back and up so that the panels do not cover the creature.
+/// The same view, drawn back and to the left so that the panels do not cover the creature.
 fn between_panels(mut camera: OrbitCamera) -> OrbitCamera {
     camera.zoom(-0.25);
-    camera.pan(0.0, -0.05);
+    camera.pan(-0.12, -0.02);
     camera
 }
 
@@ -256,6 +261,8 @@ enum Tuning {
     Joint,
     Stroke,
     Dial,
+    /// How strongly the bones show.
+    Bones,
 }
 
 /// What the dials are for.
@@ -318,6 +325,10 @@ struct App {
     shows_ground: bool,
     tool: Tool,
     show_bones: bool,
+    /// How strongly the bones cover what is behind them.
+    bone_strength: f32,
+    /// The ends of the bone under the pointer.
+    lit_bone: Option<[Vec3; 2]>,
     limb_follows: bool,
     /// The joint that was taken hold of last, by name.
     touched: Option<String>,
@@ -459,6 +470,13 @@ impl App {
             Some(_) => {}
             None => self.point(),
         }
+        let is_pointing = !self.is_steering() && !self.is_over_panel();
+        self.lit_bone = match self.drag {
+            None if is_pointing => self.bone_under_cursor(),
+            Some((_, Drag::Joint)) => self.bone_under_cursor(),
+            _ => None,
+        }
+        .filter(|_| self.playing.is_none());
 
         let Some(mut screen) = self.screen.take() else {
             return;
@@ -503,6 +521,7 @@ impl App {
         if self.shows_ground && self.ground.is_none() {
             self.ground = Some(Ground::under(self.studio.flesh()));
         }
+        let shows_joints = self.show_bones || self.finds_hidden_bones();
         let Some(screen) = &mut self.screen else {
             return;
         };
@@ -518,7 +537,9 @@ impl App {
             size: screen.size(),
             samples: if is_still && is_coarse { 2 } else { 1 },
             show_bones: self.show_bones,
-            hot_handle: self.hovered.or(selected),
+            bone_strength: self.bone_strength,
+            lit_bone: self.lit_bone,
+            hot_handle: self.hovered.or(selected).filter(|_| shows_joints),
             // Marks and x-rays would get in the way of the show.
             tool: match self.playing {
                 Some(_) => Tool::Scar,
@@ -526,7 +547,7 @@ impl App {
             },
             ground: self.ground.filter(|_| self.shows_ground),
         };
-        let again = match screen.draw(frame, output) {
+        let again = match screen.draw(frame, output, is_still) {
             Ok(again) => again,
             Err(error) => return self.fail(events, error),
         };
@@ -789,6 +810,7 @@ impl App {
             can_undo: self.studio.can_undo(),
             can_redo: self.studio.can_redo(),
             show_bones: self.show_bones,
+            bone_strength: self.bone_strength,
             is_mirrored: self.studio.is_mirrored(),
             can_mirror: self.studio.can_mirror(),
             can_play: self.studio.can_play(),
@@ -821,7 +843,6 @@ impl App {
             can_split: self.tool == Tool::Select
                 && selected.is_some_and(|handle| self.studio.can_cleave(handle)),
             pulls_row: self.studio.pulls_row(),
-            tunes_row: self.tool == Tool::Select && self.studio.tunes_row(),
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
             pieces: match self.tool {
@@ -833,6 +854,7 @@ impl App {
             muscles: self.studio.muscle_kind(),
             feature: self.studio.feature(),
             pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
+            mouth_color: self.studio.mouth_color().map(|color| color.to_array()),
             ball: self.studio.tuned_eye().map(|eye| {
                 (
                     eye.has_ball,
@@ -900,12 +922,16 @@ impl App {
             Action::Browse => self.browse(),
             Action::Save => self.save(),
             Action::SaveAs => self.ask_where_to_save(),
-            Action::Export => self.ask_where_to_export(),
+            Action::Export { in_layers } => self.ask_where_to_export(in_layers),
             Action::Discard => self.go_on(),
             Action::KeepWorking => self.next = None,
             Action::Undo => self.undo(false),
             Action::Redo => self.undo(true),
             Action::ShowBones(show) => self.show_bones = show,
+            Action::BoneStrength(strength) => {
+                self.bone_strength = strength;
+                self.tuning = Some(Tuning::Bones);
+            }
             Action::Mirror(on) => self.set_mirror(on),
             Action::CopyAcross => self.copy_across(),
             Action::Row(pulls) => self.studio.pull_row(pulls),
@@ -1045,6 +1071,10 @@ impl App {
             Action::Feature(feature) => self.studio.set_feature(Some(feature)),
             Action::Pupil(pupil) => self.studio.set_pupil(pupil),
             Action::Ball(has_ball) => self.studio.set_ball(has_ball),
+            Action::MouthColor(color) => {
+                self.tuning = Some(Tuning::Dial);
+                self.studio.set_mouth_color(color.into());
+            }
             Action::EyeColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
                 self.studio.set_eye_colors(colors);
@@ -1138,6 +1168,7 @@ impl App {
         match self.tuning.take() {
             Some(Tuning::Joint) => self.studio.drop_joint(),
             Some(Tuning::Stroke) => self.studio.stroke_release(),
+            Some(Tuning::Bones) => prefs::set_bone_strength(self.bone_strength),
             Some(Tuning::Dial) => match self.tunes() {
                 Tunes::Row => self.studio.finish_row_dial(),
                 Tunes::Split => self.studio.finish_split_dial(),
@@ -1270,7 +1301,7 @@ impl App {
     fn wait_for(
         &self,
         file: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
-        picked: fn(PathBuf) -> Picked,
+        picked: impl FnOnce(PathBuf) -> Picked + Send + 'static,
     ) {
         let dialogs = self.dialogs.clone();
         std::thread::spawn(move || {
@@ -1374,18 +1405,21 @@ impl App {
         });
     }
 
-    fn ask_where_to_export(&mut self) {
+    fn ask_where_to_export(&mut self, in_layers: bool) {
         let dialog = self
             .bare_dialog()
             .add_filter("FBX, with bones", &["fbx"])
             .add_filter("OBJ, only the quads", &["obj"])
             .set_file_name(format!("{}.fbx", self.name()));
-        self.wait_for(dialog.save_file(), Picked::Export);
+        self.wait_for(dialog.save_file(), move |path| Picked::Export {
+            path,
+            in_layers,
+        });
     }
 
     /// Writes the creature for other tools. That takes a few seconds, so it happens on
     /// the side.
-    fn export(&mut self, mut path: PathBuf) {
+    fn export(&mut self, mut path: PathBuf, in_layers: bool) {
         if path.extension().is_none() {
             path.set_extension("fbx");
         }
@@ -1396,7 +1430,7 @@ impl App {
         let scars = self.studio.strokes().to_vec();
         let events = self.dialogs.clone();
         std::thread::spawn(move || {
-            let told = crate::export::export(&name, &armature, &flesh, &scars, &path);
+            let told = crate::export::export(&name, &armature, &flesh, &scars, &path, in_layers);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
             // It fails if the window is gone, and then nobody needs the answer.
             let _ = events.send_event(Picked::Exported(told));
@@ -1489,7 +1523,7 @@ impl App {
 
     /// The dial for the limits of the joint in hand.
     fn limits_on(&self, on_window: impl Fn([f32; 2]) -> [f32; 2]) -> Option<Limits> {
-        if self.tool != Tool::Pose || self.playing.is_some() || !self.show_bones {
+        if self.tool != Tool::Pose || self.playing.is_some() {
             return None;
         }
         let dial = self.studio.turn_dial(self.turned()?, &self.camera)?;
@@ -1521,12 +1555,12 @@ impl App {
     fn glide_rim(&self) -> Vec<Vec3> {
         let turned = self
             .turned()
-            .filter(|_| self.tool == Tool::Pose && self.playing.is_none() && self.show_bones);
+            .filter(|_| self.tool == Tool::Pose && self.playing.is_none());
         turned.map_or_else(Vec::new, |joint| self.studio.glide_rim(joint))
     }
 
     fn limit_under_cursor(&self) -> Option<TurnGrip> {
-        if self.tool != Tool::Pose || !self.show_bones {
+        if self.tool != Tool::Pose {
             return None;
         }
         let (at, reach) = self.touch()?;
@@ -1640,8 +1674,35 @@ impl App {
 
     /// The joint whose marker is under the cursor.
     fn marker_under_cursor(&self) -> Option<usize> {
-        let (at, reach) = self.touch().filter(|_| self.show_bones)?;
+        let is_there = self.show_bones || self.finds_hidden_bones();
+        let (at, reach) = self.touch().filter(|_| is_there)?;
         self.studio.handle_near(&self.camera, at, reach)
+    }
+
+    /// Whether bones that are hidden still light up under the pointer, and can be grabbed.
+    /// Other tools work on the flesh, where a joint that nobody sees would be in the way.
+    fn finds_hidden_bones(&self) -> bool {
+        matches!(self.tool, Tool::Select | Tool::Pose | Tool::Stretch)
+    }
+
+    /// The bone to light up: the one that ends at the joint under the pointer, or else the
+    /// one that the pointer is on.
+    fn bone_under_cursor(&self) -> Option<[Vec3; 2]> {
+        if !self.finds_hidden_bones() || self.grip.is_some() || self.limit.is_some() {
+            return None;
+        }
+        if let Some(bone) = self.hovered.and_then(|handle| self.studio.bone_to(handle)) {
+            return Some(bone);
+        }
+        let (at, reach) = self.touch()?;
+        self.studio.bone_near(&self.camera, at, reach).or_else(|| {
+            let ray = self.ray(self.cursor);
+            let eye = self.camera.eye();
+            // A click there would pick up something else.
+            let is_covered =
+                self.plate_under_cursor().is_some() || self.studio.strap_under(eye, ray).is_some();
+            (!is_covered).then(|| self.studio.bone_ends_under(eye, ray))?
+        })
     }
 
     /// The joint that the tool would take hold of here. Any flesh will do.
@@ -1933,8 +1994,8 @@ impl App {
     /// A joint of the limb that shows places for more joints.
     fn limb_to_split(&self) -> Option<usize> {
         let shows = match self.tool {
-            Tool::Select => self.show_bones && !self.is_whole,
-            tool => self.show_bones && tool == Tool::Stretch,
+            Tool::Select => !self.is_whole,
+            tool => tool == Tool::Stretch,
         };
         self.selected().filter(|_| shows)
     }
@@ -2037,7 +2098,7 @@ impl App {
                     }
                 }
                 if !self.studio.group().is_empty() {
-                    let marked = self.show_bones.then_some(reach);
+                    let marked = Some(reach);
                     if self.studio.group_press(&self.camera, at, marked) {
                         return Some(Drag::Group);
                     }
@@ -2549,7 +2610,7 @@ impl App {
         let Some((at, reach)) = self.touch() else {
             return false;
         };
-        let marked = self.show_bones.then_some(reach);
+        let marked = Some(reach);
         let Some(part) = self.studio.part_at(&self.camera, at, marked) else {
             return false;
         };
@@ -2896,11 +2957,12 @@ impl App {
     /// Finishes the drag that is going on, if any.
     fn let_go(&mut self) {
         // Turning the view keeps what is selected. A click on nothing does not.
-        if self.tool == Tool::Select
-            && matches!(self.drag, Some((MouseButton::Left, Drag::Orbit)))
-            && !self.is_dragged
-        {
-            self.pick_flesh();
+        if matches!(self.drag, Some((MouseButton::Left, Drag::Orbit))) && !self.is_dragged {
+            if self.tool == Tool::Select {
+                self.pick_flesh();
+            } else if !self.is_on_skin() {
+                self.pick_part(None);
+            }
         }
         self.turn = None;
         match self.drag.take() {
@@ -3369,7 +3431,7 @@ impl ApplicationHandler<Picked> for App {
         match picked {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
-            Picked::Export(path) => self.export(path),
+            Picked::Export { path, in_layers } => self.export(path, in_layers),
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Exported(told) => self.say(told),
             #[cfg(target_os = "macos")]

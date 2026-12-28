@@ -16,10 +16,12 @@ Pick **New creature** to get a torso to pull limbs out of, or start from a bare 
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
 `.flesh` file on the window.
 
-![A creature with bone plates and unsaved changes, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
+![A creature with bone plates and unsaved changes, in the app as it was before the settings moved to the right](docs/tools.png)
 
 Pick a tool from the bar, then drag on the creature. The same tools work on every
-creature, and any part of it will do: you do not have to hit a joint.
+creature, and any part of it will do: you do not have to hit a joint. What
+you can set about the tool and about the part that is selected is in the panel on the right,
+and only that. *Hide* folds it away, and *Settings* brings it back.
 
 - **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
   A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone. The
@@ -108,7 +110,7 @@ creature, and any part of it will do: you do not have to hit a joint.
   *Head* pulls a plain head out of a neck, with its nose at the pointer. It is one skin that
   the Shape tool can pull into anything. Pull the snout to aim it.
   *Eye* opens an eye anywhere on the skin with a click. Drag its middle to move it, or its
-  edge to shape the opening. Scroll while you drag for a bigger one. The sliders below set
+  edge to shape the opening. Scroll while you drag for a bigger one. The sliders on the right set
   how wide it is, how angry, and where it looks. With the mirror on you get two, or one in
   the middle of a face. It takes from no lids to eight, coming from any side: two make an
   eye, one a gill, and five shut like a purse. Turn *Ball* off for an empty hole.
@@ -253,7 +255,8 @@ Everything has a button. These are quicker:
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
-| `B`, `R` | Hide the bones, show the whole creature |
+| `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
+| Click beside the creature | Let go of everything that is selected |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
 | Ctrl or Cmd with `N`, `O`, `Q` | New creature, open one, quit |
@@ -274,7 +277,7 @@ back to how the creature was when you opened it. To get rid of an older scar, us
 The demo arm is hardcoded in `crates/flesh-viewport/src/demo.rs`. Nothing you do to it
 is saved.
 
-A creature's file can define sliders. They show up on the right. Moving them changes
+A creature's file can define sliders. They show up on the right, under *Try it out*. Moving them changes
 what you see and not the file. To try the example, take a copy, so that saving
 does not change the original:
 
@@ -301,6 +304,9 @@ for the demo arm:
 ```sh
 cargo run --release -p flesh-viewport -- creature.flesh --bench
 ```
+
+If a creature is too much for the graphics card to draw 60 times a second, the window shows
+it a little softer while something moves, and sharp again as soon as it stops.
 
 On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
@@ -341,6 +347,33 @@ In Unreal, turn on Flip Green Channel for the normals. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
+
+### Bones and flesh apart
+
+**Export**, then **Bones and flesh apart** (`--layers` without the window), writes two files on
+the same skeleton, for flesh that an engine draws in its own way, like mist or slime:
+
+- `creature_bones.fbx` has everything hard: solid limbs, plates, rods, eyeballs and teeth. They
+  come out whole, also where they are deep in the flesh.
+- `creature_flesh.fbx` is a closed shell. It also covers solid limbs that something else grows
+  from, while claws and other solid tips stay bare. Its shape `tight` draws it onto the bones, so
+  fading that in and out makes it cling and swell. A second UV channel, `Depth`, has the depth
+  of the nearest bone in U and how far `tight` moves the skin in V, both in centimeters.
+
+`export = NAME` on a limb, plate or head in the `.flesh` file puts that in a file of its own
+instead, on the same skeleton.
+
+A **secondary** bone is not in the exported skeleton, in layers or not. Its flesh follows the
+nearest bone further in that is. If it glides, like a shoulder blade, there are shapes such as
+`blade_glide_on` that slide the skin along with it. What it did by itself, such as bending or
+swinging loosely, is lost.
+
+To fill the shell in Unreal, import both onto one skeleton with **Import Morph Targets** on,
+and give the flesh a translucent material that marches from the surface into the shell. The
+bones are opaque, so stop at the scene depth. Take the noise from **Pre-Skinned Local
+Position**, moved along the view ray, and it sticks to the body when that moves. Unreal's own
+Heterogeneous Volumes play back frames and do not follow a skeleton. We have not run this in
+Unreal yet.
 
 ## Crates
 
