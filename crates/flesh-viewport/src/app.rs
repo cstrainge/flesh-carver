@@ -651,7 +651,8 @@ impl App {
             && self.aim.is_none()
             && self.tuning.is_none();
         // While a hand is on the creature, the ground stays where it is.
-        if self.changed && is_still {
+        // On the timeline too, or the floor would go up and down with the feet.
+        if self.changed && is_still && !self.studio.is_on_stage() {
             self.ground = None;
             self.tall = None;
         }
