@@ -132,6 +132,8 @@ pub struct Handle {
     pub tone: f32,
     /// How deep the skin creases here. See [`Joint::crease`].
     pub crease: f32,
+    /// See [`Joint::wring`].
+    pub wring: f32,
     /// How much what is beyond it swings. See [`Joint::loose`].
     pub loose: f32,
     /// How far its limb glides over the body, in meters. See [`Joint::glide`].
@@ -196,6 +198,7 @@ struct Point {
     flatten: f64,
     tone: f64,
     crease: f64,
+    wring: f64,
     loose: f64,
     fat: f64,
     /// Goes for the whole bone that ends here.
@@ -1101,6 +1104,9 @@ impl<'a> Spline<'a> {
         let Some(crease) = spread("crease", 0.0) else {
             return fail("needs numbers for `crease`");
         };
+        let Some(wring) = spread("wring", 1.0) else {
+            return fail("needs numbers for `wring`");
+        };
         let Some(loose) = spread("loose", 0.0) else {
             return fail("needs numbers for `loose`");
         };
@@ -1180,6 +1186,7 @@ impl<'a> Spline<'a> {
                 flatten: along(&flatten, t).clamp(0.0, 1.0),
                 tone: along(&tone, t).clamp(0.0, 1.0),
                 crease: along(&crease, t).clamp(0.0, 1.0),
+                wring: along(&wring, t).clamp(0.0, 1.0),
                 loose: along(&loose, t).clamp(0.0, 1.0),
                 fat: along(&fat, t).clamp(-2.0, 2.0),
                 solid: along(&solid, t).clamp(0.0, 1.0),
@@ -1217,6 +1224,7 @@ impl<'a> Spline<'a> {
                     .then(|| self.muscle_on(index - 1).unwrap_or(0.0) as f32),
                 tone: point.tone as f32,
                 crease: point.crease as f32,
+                wring: point.wring as f32,
                 loose: point.loose as f32,
                 glide: self.glide as f32,
                 fat: point.fat as f32,
@@ -1257,6 +1265,7 @@ impl<'a> Spline<'a> {
                     flatten: middle(|p| p.flatten),
                     tone: middle(|p| p.tone),
                     crease: 0.0,
+                    wring: 1.0,
                     loose: middle(|p| p.loose),
                     fat: middle(|p| p.fat),
                     solid: 0.0,
@@ -1489,6 +1498,7 @@ fn curve(points: &[Point], span: usize, t: f32) -> Point {
         tone: value(|p| p.tone),
         // Only at the points themselves, or a curve would be all lines.
         crease: 0.0,
+        wring: value(|p| p.wring),
         loose: value(|p| p.loose),
         fat: value(|p| p.fat),
         solid: c.solid,
@@ -1671,6 +1681,7 @@ fn joint(point: &Point, position: Vec3, spline: &Spline<'_>) -> Joint {
     Joint {
         tone: point.tone as f32,
         crease: point.crease as f32,
+        wring: point.wring as f32,
         loose: point.loose as f32,
         fat: point.fat as f32,
         turning: point.turning,

@@ -371,7 +371,7 @@ impl Armature {
     }
 
     /// Which way a hinge bends, and whether that turns along with its twist.
-    fn hinge_plane(&self, joint: JointId) -> Option<([Vec3; 2], bool)> {
+    pub(crate) fn hinge_plane(&self, joint: JointId) -> Option<([Vec3; 2], bool)> {
         let Turning::Hinge {
             way,
             twist,

@@ -6,7 +6,9 @@
 use flesh_syntax::ast::{Expr, Primitive};
 use flesh_syntax::{Edit, Node};
 
-use super::last_line;
+use flesh_kernel::Contour;
+
+use super::{Document, last_line};
 
 /// The most rows that a `skin` can have.
 const MOST: usize = 64;
@@ -52,6 +54,30 @@ pub(super) fn respread(
         text += &format!("\n        [{}],", numbers.join(", "));
     }
     Some(Some(Edit::replace(value, text + "\n      ]")?))
+}
+
+impl Document {
+    /// Whether there is a limb with this name that is made of bones, and so can have a skin.
+    pub fn is_bone(&self, limb: &str) -> bool {
+        let creature = self.creature();
+        let mut parts = creature.parts.iter();
+        parts.any(|part| part.name == limb && part.kind == "bone")
+    }
+
+    /// Gives a limb this skin, as a move in a drag. Returns false if it is not made of
+    /// bones, or if the file keeps it from changing.
+    pub fn set_limb_skin(&mut self, limb: &str, to: &Contour) -> bool {
+        if !self.is_bone(limb) {
+            return false;
+        }
+        let rows = to.numbers().chunks(to.spokes());
+        let rows = rows.map(|row| {
+            let numbers: Vec<_> = row.iter().map(|out| format!("{out:.3}")).collect();
+            format!("\n        [{}],", numbers.join(", "))
+        });
+        let skin = format!("[{}\n      ]", rows.collect::<String>());
+        self.set_lines("bone", limb, Some(vec![("skin", skin)]))
+    }
 }
 
 fn rows(value: Node<'_>) -> Option<Vec<Vec<f64>>> {
