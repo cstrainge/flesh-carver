@@ -7,6 +7,7 @@ use shelf::Creature;
 mod app;
 mod ball;
 mod export;
+mod hand;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -19,6 +20,7 @@ mod settings;
 mod shelf;
 mod side;
 mod ui;
+mod window;
 const USAGE: &str = "\
 Usage: flesh-viewport [CREATURE.flesh] [options]
 
@@ -216,7 +218,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let Some(path) = &options.shot else {
-        return app::run(creature, camera, options.show_bones);
+        return window::run(creature, camera, options.show_bones);
     };
     if let Some(fat) = options.fat {
         creature.studio.set_fat(fat);

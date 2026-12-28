@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use egui::{
-    Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Id,
-    Layout, Margin, Order, Pos2, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2,
+    Align, Align2, Area, Button, Color32, Context, CornerRadius, FontId, Frame, Id, Layout, Margin,
+    Order, Pos2, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
 use flesh_creature::{Clay, MaskLabel};
 use flesh_kernel::Pupil;
@@ -19,6 +19,7 @@ use flesh_viewport::{
 use crate::{
     app::Tunes,
     ball::{self, Spin, Spindle},
+    hand::CursorIcon,
     limits::{self, Limits},
     pulls, shelf, side,
 };
@@ -420,7 +421,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     sketch(ui, desk);
     ball::spindle(ui, desk);
     if !over_panel {
-        context.set_cursor_icon(desk.cursor);
+        context.set_cursor_icon(shape(desk.cursor));
         cross_out(ui, desk);
     }
     file_bar(&context, desk, actions);
@@ -435,6 +436,24 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     }
     if desk.asks_to_save {
         question(&context, desk, actions);
+    }
+}
+
+/// The pointer in egui's words.
+fn shape(cursor: CursorIcon) -> egui::CursorIcon {
+    match cursor {
+        CursorIcon::Default => egui::CursorIcon::Default,
+        CursorIcon::Copy => egui::CursorIcon::Copy,
+        CursorIcon::Alias => egui::CursorIcon::Alias,
+        CursorIcon::Crosshair => egui::CursorIcon::Crosshair,
+        CursorIcon::Grab => egui::CursorIcon::Grab,
+        CursorIcon::Grabbing => egui::CursorIcon::Grabbing,
+        CursorIcon::Move => egui::CursorIcon::Move,
+        CursorIcon::NotAllowed => egui::CursorIcon::NotAllowed,
+        CursorIcon::PointingHand => egui::CursorIcon::PointingHand,
+        CursorIcon::ResizeHorizontal => egui::CursorIcon::ResizeHorizontal,
+        CursorIcon::ResizeVertical => egui::CursorIcon::ResizeVertical,
+        CursorIcon::ResizeNwSe => egui::CursorIcon::ResizeNwSe,
     }
 }
 
