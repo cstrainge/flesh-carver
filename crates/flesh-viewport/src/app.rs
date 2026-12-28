@@ -118,7 +118,7 @@ pub fn start(creature: Creature, camera: OrbitCamera, show_bones: bool) -> App {
 }
 
 /// The same, with another folder for the copies that outlive a crash, or none at all.
-fn start_in(
+pub fn start_in(
     folder: Option<PathBuf>,
     creature: Creature,
     camera: OrbitCamera,
