@@ -269,6 +269,7 @@ impl Shell {
 
     pub fn act_all(&mut self, actions: Vec<Action>, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_field(window, cx);
+        self.expect(&actions);
         self.app.answer(actions, None, false);
         self.follow(window, cx);
         cx.notify();
@@ -576,6 +577,10 @@ impl Shell {
         }
     }
 
+    pub fn show_side(&mut self) {
+        self.folds.side = Some(false);
+    }
+
     /// The menus will be here.
     fn top(&self, rooms: &Rooms, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let desk = self.app.desk();
@@ -736,12 +741,13 @@ impl Shell {
             .px_3()
             .bg(tint(DEEP))
             .text_size(px(13.0))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(told.unwrap_or_else(|| desk.tool.card().hint.to_owned())),
-            )
+            .child(div().min_w_0().truncate().child(told.unwrap_or_else(|| {
+                let hint = match desk.sets_limits {
+                    true => "Click a joint, then drag its dots for how far it goes.",
+                    false => desk.tool.card().hint,
+                };
+                hint.to_owned()
+            })))
     }
 }
 

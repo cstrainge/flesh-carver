@@ -148,6 +148,10 @@ fn fold_button(ui: &mut Ui) {
 
 fn draw(ui: &mut Ui, title: &str, setting: &Setting, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     match setting {
+        // Only for windows that draw nothing of their own.
+        Setting::Heading(label, color) => {
+            ui.label(RichText::new(*label).color(solid(*color)));
+        }
         Setting::Hint(text) => {
             ui.label(RichText::new(text).color(DIM));
         }

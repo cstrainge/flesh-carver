@@ -432,3 +432,62 @@ fn a_size_can_be_typed(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!((height(cx) - 2.0).abs() < 0.01, "{}", height(cx));
 }
+
+#[gpui::test]
+fn a_new_mask_asks_for_its_name(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    act(&shell, Action::Pick(Tool::Mask), cx);
+    act(&shell, Action::AddMask, cx);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    cx.simulate_input("rust");
+    cx.simulate_keystrokes("enter");
+    let names = shell.read_with(cx, |shell, _| {
+        let masks = shell.app.desk().masks.iter();
+        masks.map(|mask| mask.name.to_string()).collect::<Vec<_>>()
+    });
+    assert!(names.contains(&"rust".to_owned()), "{names:?}");
+    // The keys are for the tools again.
+    cx.simulate_keystrokes("2");
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+}
+
+#[gpui::test]
+fn a_new_slider_is_named_and_kept(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    act(&shell, Action::New(Clay::Torso), cx);
+    act(&shell, Action::NewSlider, cx);
+    let input = shell.read_with(cx, |shell, _| {
+        let form = shell.side.form.as_ref().expect("it asks for a name");
+        form.inputs[0].clone()
+    });
+    // The keys are for the tools until somebody goes there.
+    cx.simulate_keystrokes("4");
+    assert_eq!(tool(&shell, cx), Tool::Shape);
+    cx.update(|window, cx| input.update(cx, |input, cx| input.focus(window, cx)));
+    cx.run_until_parked();
+    cx.simulate_input("belly 2");
+    assert_eq!(tool(&shell, cx), Tool::Shape);
+    let text = cx.read_entity(&input, |input, _| input.value());
+    assert_eq!(text, "belly 2");
+    act(&shell, Action::CancelSlider, cx);
+    assert!(shell.read_with(cx, |shell, _| shell.side.form.is_none()));
+}
+
+#[gpui::test]
+fn a_setting_that_was_searched_for_is_shown(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    act(&shell, Action::New(Clay::Torso), cx);
+    shell.update(cx, |shell, cx| {
+        shell.app.frame();
+        cx.notify();
+    });
+    cx.simulate_keystrokes(search_keys());
+    cx.simulate_input("height");
+    cx.simulate_keystrokes("enter");
+    let tab = shell.read_with(cx, |shell, _| shell.side.tab());
+    assert_eq!(tab, About::Creature);
+}
