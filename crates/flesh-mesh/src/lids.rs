@@ -4,10 +4,8 @@
 //! out, and rings lead from the edge of that hole over the lids and around the socket behind
 //! them, so that an eye still looks right when somebody takes out its ball.
 
-use std::{
-    collections::{HashMap, HashSet},
-    f32::consts::{PI, TAU},
-};
+use crate::maps::{HashMap, HashSet};
+use std::f32::consts::{PI, TAU};
 
 use flesh_kernel::{PosedEye, Vec3};
 use glam::Vec2;
@@ -229,7 +227,7 @@ impl Hole<'_> {
         // Not those of the lids that other eyes got.
         let points = 0..self.faces.len();
         let nearest = points.min_by(|a, b| away(a).total_cmp(&away(b)))?;
-        let mut best = self.grown(&HashSet::new(), nearest);
+        let mut best = self.grown(&HashSet::default(), nearest);
         if best.is_none() {
             // The one quad that it is in.
             let away = |i: &usize| {
@@ -238,7 +236,7 @@ impl Hole<'_> {
             };
             let around = self.faces[nearest].iter().copied();
             let quad = around.min_by(|a, b| away(a).total_cmp(&away(b)))?;
-            best = self.checked([quad].into());
+            best = self.checked(HashSet::from_iter([quad]));
         }
         let mut best = best?;
         loop {
@@ -287,7 +285,7 @@ pub(crate) fn edge(mesh: &Mesh, quads: &HashSet<usize>) -> Option<Vec<u32>> {
         })
         .collect();
     let edge = sides.iter().filter(|(a, b)| !sides.contains(&(*b, *a)));
-    let mut next = HashMap::new();
+    let mut next = HashMap::default();
     let mut count = 0;
     for (a, b) in edge {
         count += 1;
