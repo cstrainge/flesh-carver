@@ -280,6 +280,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
     if let Some(fat) = options.fat {
         creature.studio.set_fat(fat);
     }
+    creature.studio.finish_hide();
     if let Some(name) = &options.mask {
         let mut masks = creature.studio.masks().iter();
         let mask = masks.position(|mask| *mask.name == **name);
@@ -299,7 +300,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         tool: Tool::Stretch,
         ground: options
             .shows_ground
-            .then(|| Ground::under(creature.studio.flesh())),
+            .then(|| Ground::on(creature.studio.standing_on(), creature.studio.flesh())),
         light: match options.light_follows {
             true => Light::following(&camera),
             false => Light::default(),

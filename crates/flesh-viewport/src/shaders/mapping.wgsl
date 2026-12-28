@@ -46,8 +46,8 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     // How far it is at least to the skin of a part with clay on it.
     var clay = 1e6;
     var rise = 0.0;
-    let count = arrayLength(&segments);
-    let words = map[MAP_SEGMENT_WORDS];
+    let count = sizes.segments;
+    let words = sizes.map;
     for (var word = 0u; word < words; word++) {
         var marked = 0u;
         for (var bit = 0u; bit < 32u; bit++) {
@@ -110,7 +110,7 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     d = min(d, nearest_group);
 
     // Webs and heads only bring the skin closer, and are always looked at.
-    let web_count = arrayLength(&webs);
+    let web_count = sizes.webs;
     for (var i = 0u; i < web_count; i++) {
         let away = (distance(c, webs[i].center) - webs[i].radius) / webs[i].steep;
         if away < d + webs[i].softness {
@@ -120,7 +120,7 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     let melted = with_heads(here, Pulled(c, 1.0, 1e6, 0u, c, c), d, steepest);
     var skin = melted.distance;
     let soft_doubt = melted.slope * r;
-    let plate_count = arrayLength(&plates);
+    let plate_count = sizes.plates;
     let plate_words = map[MAP_CELL_WORDS] - CELL_MASKS - words;
     for (var word = 0u; word < plate_words; word++) {
         var marked = 0u;
@@ -205,6 +205,7 @@ fn has_changed(old: u32, fresh: u32, c: vec3f, r: f32) -> bool {
 
 @compute @workgroup_size(4, 4, 4)
 fn map_blocks(@builtin(global_invocation_id) block: vec3u) {
+    count_all();
     if any(block >= blocks_size()) {
         return;
     }
@@ -227,6 +228,7 @@ fn map_blocks(@builtin(global_invocation_id) block: vec3u) {
 
 @compute @workgroup_size(4, 4, 4)
 fn map_touched(@builtin(global_invocation_id) block: vec3u) {
+    count_all();
     let size = blocks_size();
     if any(block >= size) {
         return;
@@ -247,6 +249,7 @@ const MAP_CLOSE = 1.5;
 
 @compute @workgroup_size(4, 4, 4)
 fn map_cells(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) block: vec3u) {
+    count_all();
     let parent = block_words(block);
     if map[parent + BLOCK_CHANGED] == 0u {
         return;
@@ -315,6 +318,7 @@ fn cell_words(cell: vec3u) -> u32 {
 // Notes which cells the skin can be in.
 @compute @workgroup_size(4, 4, 4)
 fn map_near(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) block: vec3u) {
+    count_all();
     if map[block_words(block) + BLOCK_CHANGED] == 0u {
         return;
     }
@@ -333,6 +337,7 @@ fn is_near(cell: vec3u) -> bool {
 // Lists those cells, and the ones next to them, whose samples are in between as well.
 @compute @workgroup_size(4, 4, 4)
 fn map_list(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) block: vec3u) {
+    count_all();
     let parent = block_words(block);
     if map[parent + BLOCK_TOUCHED] == 0u {
         return;
@@ -370,6 +375,7 @@ fn map_samples(
     @builtin(local_invocation_id) local: vec3u,
     @builtin(workgroup_id) group: vec3u,
 ) {
+    count_all();
     let at = group.x + LIST_ROW * group.y;
     // The last row may be longer than the list.
     let is_used = at < atomicLoad(&list.count);
