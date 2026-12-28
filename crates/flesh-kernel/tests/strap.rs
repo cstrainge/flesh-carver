@@ -402,10 +402,7 @@ fn a_bulge_steers_a_strap_aside() {
     assert!(strap.steer(0, &flesh, to) && !strap.steer(9, &flesh, to));
     let field = bent(&arm, elbow, 0.0);
     let now = field.strap("muscle1").next().unwrap().rest.end();
-    assert!(
-        (now.z - straight.z - 0.03).abs() < 0.006,
-        "{straight} {now}"
-    );
+    assert!((now.z - to.z).abs() < 0.004, "{to} {now}");
     // It stays aside when the arm closes, and its ends hold on where they did.
     let closed = bent(&arm, elbow, 1.2);
     assert!(closed.strap("muscle1").next().unwrap().posed.end().z > 0.02);
