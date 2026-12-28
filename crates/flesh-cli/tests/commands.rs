@@ -266,3 +266,28 @@ fn a_print_is_as_large_as_asked() {
     );
     ends_with(2, &["print", &imp, "--size", "wide"]);
 }
+
+#[test]
+fn an_export_is_as_large_as_the_real_creature() {
+    let folder = Folder::new("real");
+    let imp = folder.write("imp.flesh", IMP);
+    let big = folder.at("big.flesh");
+    ends_with(0, &["set", &imp, "--height", "120m", "--out", &big]);
+    let export = |unit: &str| {
+        let out = folder.at(&format!("{unit}.obj"));
+        let args = ["export", &big, "--lod", "2", "--out", &out, "--unit", unit];
+        ends_with(0, &args);
+        let text = folder.read(&format!("{unit}.obj"));
+        let points = text.lines().filter_map(|line| line.strip_prefix("v "));
+        let y = points.map(|p| p.split(' ').nth(1).unwrap().parse::<f32>().unwrap());
+        let [low, high] = y.fold([f32::MAX, f32::MIN], |[low, high], y| {
+            [low.min(y), high.max(y)]
+        });
+        high - low
+    };
+    assert!((export("m") - 120.0).abs() < 1.0);
+    assert!((export("ft") - 393.7).abs() < 3.0);
+    // Nobody could tell what that is.
+    ends_with(2, &["set", &imp, "--height", "120", "--out", &big]);
+    ends_with(2, &["export", &imp, "--unit", "yards"]);
+}

@@ -56,6 +56,7 @@ pub enum Kind {
     Primitive,
     ReactSection,
     SlidersSection,
+    SizeSection,
     Slider,
     Assignment,
     Scatter,

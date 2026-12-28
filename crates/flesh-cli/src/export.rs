@@ -11,7 +11,7 @@ use flesh_viewport::export::{Settings, export};
 
 use crate::{
     Failure, Problem,
-    args::{creatures, fat, number, slider, value},
+    args::{creatures, fat, number, slider, unit, value},
     creature::{Changes, studio},
     each,
 };
@@ -31,6 +31,8 @@ that were exported before are replaced, creatures never are.
   --fat AMOUNT       From -1, skin and bones, to 1, plump
   --layers           Bones and flesh in a file each
   --lod N            For obj: which level of detail, from 0, the finest (default), to 2
+  --unit UNIT        mm, cm, m, in or ft, for a tool that expects something else than
+                     centimeters in an .fbx, which says so itself, and meters in an .obj
   --texture-size N   Pixels along each side of a texture (default 2048)
   --strict           Fail if anything in a creature cannot be read, instead of leaving it out";
 
@@ -52,6 +54,7 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
             "--layers" => settings.in_layers = true,
             "--lod" => lod = Some(number::<usize>(&flag, &value()?)?),
             "--texture-size" => settings.side = number(&flag, &value()?)?,
+            "--unit" => settings.size.unit = Some(unit(&value()?)?),
             "--strict" => strict = true,
             _ if flag.starts_with('-') => return Err(format!("unknown option {flag:?}").into()),
             _ => named.push(flag.into()),
@@ -128,6 +131,8 @@ fn one(
     // Before anything is changed, so that all variants of a file have the same bones.
     let original = Document::open(from)?.original();
     let studio = studio(from, changes, strict)?;
+    let mut settings = *settings;
+    settings.size.scale = studio.scale();
     if let Some(folder) = to.parent() {
         fs::create_dir_all(folder)
             .map_err(|error| format!("cannot make {}: {error}", folder.display()))?;
@@ -142,7 +147,7 @@ fn one(
         studio.strokes(),
         studio.masks(),
         to,
-        settings,
+        &settings,
     )
     .map_err(|error| format!("cannot export to {}: {error}", to.display()))?;
     println!("{}: {told}", from.display());

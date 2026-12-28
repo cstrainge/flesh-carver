@@ -47,8 +47,28 @@ pub struct Model {
     pub blink: Vec<(usize, Quat)>,
     /// Plates that could not be turned into a mesh, and why.
     pub notices: Vec<String>,
+    pub size: Size,
     /// The creature with its mouths open, for looking at its lips.
     pub(crate) open: Field,
+}
+
+/// How large a model gets in a file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    /// How many times larger the real creature is than the model.
+    pub scale: f32,
+    /// How long the unit is that the file is in, in meters. `None` is what other tools expect:
+    /// centimeters in an `.fbx`, which says so itself, and meters in an `.obj`, which cannot.
+    pub unit: Option<f32>,
+}
+
+impl Default for Size {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            unit: None,
+        }
+    }
 }
 
 /// A joint of the skeleton. It turns everything after it.
@@ -320,6 +340,7 @@ impl Model {
             joints: skeleton.joints,
             pieces,
             notices,
+            size: Size::default(),
             open: ajar,
         })
     }

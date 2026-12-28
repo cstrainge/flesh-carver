@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flesh_mesh::Print;
+use flesh_mesh::{Print, Size};
 
 use crate::{
     Axis, Brushes, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers,
@@ -22,7 +22,7 @@ use crate::{
     shelf::{self, Creature},
 };
 use flesh_creature::pieces;
-use flesh_creature::{Clay, SaveError};
+use flesh_creature::{Clay, SaveError, Unit};
 use flesh_kernel::{Follow, Form, JointId, Meeting, Vec3};
 
 /// How close to a joint counts as on it, in pixels of a window 900 high. The
@@ -151,6 +151,7 @@ fn start_in(
         turn: None,
         gliding: None,
         ground: None,
+        tall: None,
         shows_ground: prefs::shows_ground(),
         bone_strength: prefs::bone_strength(),
         show_bones,
@@ -368,6 +369,8 @@ pub struct App {
     gliding: Option<(Glide, Instant)>,
     /// Where the ground was when the creature was last still.
     ground: Option<Ground>,
+    /// How tall it was then, at rest and as it is sculpted.
+    tall: Option<f32>,
     shows_ground: bool,
     tool: Tool,
     show_bones: bool,
@@ -575,6 +578,10 @@ impl App {
         // While a hand is on the creature, the ground stays where it is.
         if self.changed && is_still {
             self.ground = None;
+            self.tall = None;
+        }
+        if self.tall.is_none() {
+            self.tall = Some(self.studio.sculpted_height());
         }
         if self.shows_ground && self.ground.is_none() {
             self.ground = Some(Ground::under(self.studio.flesh()));
@@ -1040,6 +1047,11 @@ impl App {
                 Tunes::Nothing => Vec::new(),
             },
             sliders: self.studio.sliders(),
+            height: self
+                .tall
+                .filter(|_| self.studio.can_save())
+                .map(|tall| f64::from(tall) * f64::from(self.studio.scale())),
+            unit: self.studio.unit(),
             can_make_sliders: self.studio.can_save(),
             shaping: self
                 .studio
@@ -1403,6 +1415,20 @@ impl App {
                 self.stop_playing();
                 self.studio.shuffle_sliders();
             }
+            Action::Height(text) => {
+                let height = self.tall.unwrap_or(1.0) * self.studio.scale();
+                let unit = self.studio.unit();
+                let unit = unit.unwrap_or(Unit::fitting(height.into()));
+                self.stop_playing();
+                match unit.parse(&text) {
+                    Some(height) if self.studio.set_height(height) => {}
+                    _ => self.say("That is no size. Try 80 m, 12 mm or 6 ft 2 in."),
+                }
+            }
+            Action::Unit(unit) => {
+                self.stop_playing();
+                self.studio.set_unit(unit);
+            }
             Action::NewSlider => self.start_slider(None),
             Action::EditSlider(name) => self.start_slider(Some(&name)),
             Action::FinishSlider(label, group) => self.finish_slider(&label, &group),
@@ -1624,6 +1650,7 @@ impl App {
         self.turn = None;
         self.gliding = None;
         self.ground = None;
+        self.tall = None;
         self.tool = first_tool(starts_empty);
         self.choices = None;
         self.has_begun = true;
@@ -1806,6 +1833,10 @@ impl App {
         self.say("Turning flesh into quads...");
         let (name, armature) = (self.name().to_owned(), self.studio.armature().clone());
         let original = self.studio.original();
+        let size = Size {
+            scale: self.studio.scale(),
+            unit: None,
+        };
         self.studio.finish_clay();
         let flesh = self.studio.resting_flesh();
         let scars = self.studio.strokes().to_vec();
@@ -1813,6 +1844,7 @@ impl App {
         self.errands.push(Errand::Work(Box::new(move || {
             let settings = Settings {
                 in_layers,
+                size,
                 ..Settings::default()
             };
             let told = export(
