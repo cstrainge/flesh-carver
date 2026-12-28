@@ -57,8 +57,9 @@ creature, and any part of it will do: you do not have to hit a joint.
   and whips, like a tail or a tentacle.
   *Turns* sets what a joint can do. *Like a hinge* bends one way: drag the green dots for how
   far, and the blue one around the limb for which way. *In a cone* swings within the green
-  rim, and the yellow dot leans it. *Locked* does not turn at all. The purple dot twists the
-  limb about itself. *Twist* sets how far that goes, and *Sideways* how much a hinge gives to
+  rim, and the yellow dot leans it. *Locked* does not turn at all. The orange dot
+  bends the limb forward and back, the teal one bends it to the side, and the purple one twists
+  it about itself. A way that it cannot go is gray, with a lock. *Twist* sets how far that goes, and *Sideways* how much a hinge gives to
   the side. *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
   shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
   move as one piece, and the limbs that start there still swing. *Glide* lets a whole limb
@@ -77,6 +78,9 @@ creature, and any part of it will do: you do not have to hit a joint.
   and full it is, how far it hooks and which way, how wide and hollow, how far the skin
   climbs over it, its color and shine. A claw, horn, spike or blade is a mix of those, and so is
   anything you come up with. At 0 it is flesh again.
+- **Secondary bone** keeps a limb out of the exported skeleton. Click one of its joints with
+  Select, Stretch or Grow and tick it. The limb still holds muscles, shapes the flesh and
+  moves, and its bones show as blue dashes. What grows from it stays primary.
 - **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
   broader; turn the view and pull its front and it gets deeper. Push to go the other way.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep

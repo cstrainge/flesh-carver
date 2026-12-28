@@ -225,6 +225,14 @@ The specification's example leaves these open:
     numbers, from 4 to 48, and there are 2 to 64 rows. The flesh is smooth between them, and
     runs across the joints without a seam. `aspect`, `pinch` and `flatten` come on top.
 
+### What is exported
+
+1. `secondary = true` keeps the bones of a limb out of the exported skeleton. In the
+   viewport it works like any other: muscles hold on to it, and flesh follows it. Only that
+   one limb is secondary, not what grows from it. The limb without a parent never is.
+2. `export` is the name of the layer that a limb, plate, rod or head is exported in, such as
+   `bones`. Without it, the exporter decides.
+
 ### Solid limbs
 
 Any `bone` can be hard instead of flesh. There are no kinds of limb: a claw, a horn or a

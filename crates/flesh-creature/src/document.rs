@@ -693,6 +693,28 @@ impl Document {
         changed
     }
 
+    /// Keeps the whole limb that a point is in out of the exported skeleton, or puts it back.
+    /// See [`Bone::is_secondary`](flesh_kernel::Bone::is_secondary). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_secondary(&mut self, joint: &str, is_secondary: bool) -> bool {
+        let drag = self.start(&format!("secondary {joint}"));
+        self.set_tree(drag.before.clone());
+        let target = drag.points.iter().find(|h| h.joint == joint);
+        let text = is_secondary.to_string();
+        let tree = target.and_then(|target| self.with_line(&drag, target, "secondary", text));
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| now.is_secondary == is_secondary)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
     /// Locks a joint, limits it or lets it go. See
     /// [`Joint::turning`](flesh_kernel::Joint::turning). It works like
     /// [`set_tone`](Self::set_tone).

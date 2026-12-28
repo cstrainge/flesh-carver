@@ -16,6 +16,8 @@ pub struct Limits {
     pub needle: [f32; 2],
     pub ring: Vec<[f32; 2]>,
     pub twist: Vec<[f32; 2]>,
+    pub bends: Vec<(TurnGrip, Vec<[f32; 2]>)>,
+    pub stuck: Vec<(Vec<[f32; 2]>, [f32; 2])>,
     pub grips: Vec<(TurnGrip, [f32; 2])>,
     /// The one in hand, or that a click would take hold of.
     pub hot: Option<TurnGrip>,
@@ -23,13 +25,18 @@ pub struct Limits {
 
 /// The ring that turns a limb about itself.
 const TWIST: Color32 = Color32::from_rgb(0xD9, 0x8C, 0xE8);
+/// The handles that bend it forward and back, and to the side.
+const NOD: Color32 = Color32::from_rgb(0xF0, 0x95, 0x5A);
+const SWAY: Color32 = Color32::from_rgb(0x5A, 0xD1, 0xC4);
+/// Ways that it cannot go.
+const STUCK: Color32 = Color32::from_rgb(0x7C, 0x82, 0x8E);
 
 pub fn draw(ui: &Ui, desk: &Desk<'_>) {
     let scale = ui.ctx().pixels_per_point();
     let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
     let painter = ui.painter();
     for lock in &desk.locks {
-        padlock(painter, place(*lock));
+        padlock(painter, place(*lock), OXBLOOD);
     }
     let rim: Vec<Pos2> = desk.glides.iter().map(|at| place(*at)).collect();
     painter.line(rim.clone(), Stroke::new(4.0, PANEL));
@@ -65,11 +72,24 @@ pub fn draw(ui: &Ui, desk: &Desk<'_>) {
         let ends = [middle, place(limits.needle)];
         painter.line_segment(ends, Stroke::new(2.0 + more, needle));
     }
+    for (way, lock) in &limits.stuck {
+        let way: Vec<Pos2> = way.iter().map(|at| place(*at)).collect();
+        painter.extend(Shape::dashed_line(&way, Stroke::new(1.5, STUCK), 4.0, 4.0));
+        padlock(painter, place(*lock), STUCK);
+    }
+    for (grip, way) in &limits.bends {
+        let way: Vec<Pos2> = way.iter().map(|at| place(*at)).collect();
+        let color = if *grip == TurnGrip::Nod { NOD } else { SWAY };
+        painter.line(way.clone(), Stroke::new(4.0, PANEL));
+        painter.line(way, Stroke::new(2.0, color));
+    }
     for (grip, at) in &limits.grips {
         let (size, color) = match grip {
             TurnGrip::Way => (6.5, AROUND),
             TurnGrip::Middle => (6.5, OUT),
             TurnGrip::Twist => (6.5, TWIST),
+            TurnGrip::Nod => (6.5, NOD),
+            TurnGrip::Sway => (6.5, SWAY),
             TurnGrip::Open | TurnGrip::Closed | TurnGrip::Edge => (7.0, ALONG),
         };
         let (size, color) = match limits.hot {
@@ -80,7 +100,7 @@ pub fn draw(ui: &Ui, desk: &Desk<'_>) {
     }
 }
 
-fn padlock(painter: &Painter, at: Pos2) {
+fn padlock(painter: &Painter, at: Pos2, color: Color32) {
     let body = Rect::from_center_size(at + vec2(0.0, 3.0), vec2(15.0, 11.0));
     let shackle: Vec<Pos2> = (0..=12)
         .map(|i| std::f32::consts::PI * i as f32 / 12.0)
@@ -89,13 +109,7 @@ fn padlock(painter: &Painter, at: Pos2) {
     for (width, color) in [(6.0, PANEL), (2.5, BONE)] {
         painter.add(Shape::line(shackle.clone(), Stroke::new(width, color)));
     }
-    painter.rect(
-        body,
-        2.5,
-        OXBLOOD,
-        Stroke::new(2.0, BONE),
-        StrokeKind::Middle,
-    );
+    painter.rect(body, 2.5, color, Stroke::new(2.0, BONE), StrokeKind::Middle);
     painter.circle_filled(body.center(), 1.8, BONE);
 }
 
@@ -149,7 +163,7 @@ pub fn choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
         Kind::Locked => "",
         // There is no space for both.
         Kind::Free if desk.can_share_turning => "",
-        Kind::Free => "Purple dot: twist it.",
+        Kind::Free => "Orange and teal dots: bend it. Purple: twist it.",
         Kind::Cone => "Drag the rim or yellow dot.",
         Kind::Hinge => "Drag the green or blue dots.",
     };
