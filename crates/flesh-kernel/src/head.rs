@@ -2,11 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use glam::{Quat, Vec3};
 
-use crate::{
-    Distance, Mouth, TaperedCapsule, Tooth,
-    capsule::square_front,
-    mouth::{LIP, SWELL},
-};
+use crate::{Distance, Mouth, TaperedCapsule, Tooth, capsule::square_front, mouth::SWELL};
 
 /// Headroom on the slope, which is measured on the surface and not proven.
 const SLOPE_MARGIN: f32 = 1.05;
@@ -523,7 +519,7 @@ impl PosedHead {
 
     /// How round the lips are, in meters.
     pub fn lip(&self) -> f32 {
-        LIP * self.posed.length
+        self.mouth.map_or(0.0, |mouth| mouth.round()) * self.posed.length
     }
 
     /// How far a point is from the hollow of the mouth, relative to the length of the head.
@@ -533,6 +529,21 @@ impl PosedHead {
         };
         let q = self.inside(p);
         mouth.hollow(q, self.map.height(mouth.shut(q)))
+    }
+
+    /// Whether a point of the surface is inside the mouth, from 0 for no to 1. Lips are not:
+    /// that starts under what is skin when the mouth is shut.
+    pub fn in_mouth(&self, p: Vec3) -> f32 {
+        let Some(mouth) = self.mouth else {
+            return 0.0;
+        };
+        let q = self.inside(p);
+        let skin = self.map.height(mouth.shut(q));
+        let away = |from: f32, to: f32, x: f32| {
+            let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        (1.0 - away(0.001, 0.011, mouth.hollow(q, skin))) * away(0.004, 0.014, -skin)
     }
 
     pub(crate) fn is_jaw_at_rest(&self) -> bool {

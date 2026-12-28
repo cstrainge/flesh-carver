@@ -1,9 +1,11 @@
 use flesh_creature::{
-    Called, Document, Fan, FanNames, FanSide, FanSkin, Ray, SaveError, Shape, Shoot, Slide, lone,
+    Called, Cleave, Document, Fan, FanNames, FanSide, FanSkin, Ray, SaveError, Shape, Shoot, Slide,
+    lone,
 };
 use flesh_kernel::{
-    Beat, Bulge, Form, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, Web, mirrored,
+    Beat, Bulge, Field, Form, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, Web, mirrored,
 };
+use std::f32::consts::TAU;
 use std::fs;
 use std::path::PathBuf;
 
@@ -701,13 +703,14 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
             radius: 0.05,
         },
     );
-    (calf.tone, calf.soft) = (0.8, 0.6);
+    (calf.tone, calf.soft, calf.wide) = (0.8, 0.6, [3.0, 0.5]);
     assert!(arm.set_strap(&calf));
     arm.release();
     arm.save().unwrap();
     let again = Document::open(&path).unwrap();
     assert_eq!(straps(&again), straps(&arm));
     assert_eq!((straps(&again)[0].tone, straps(&again)[0].soft), (0.8, 0.6));
+    assert_eq!(straps(&again)[0].wide, [3.0, 0.5]);
     // Hard again.
     calf.soft = 0.0;
     assert!(arm.set_strap(&calf));
@@ -1514,4 +1517,145 @@ fn a_limb_stays_out_of_the_exported_skeleton() {
     let armature = beast.build().armature.unwrap();
     assert_eq!(armature.export_layer("trunk.0"), Some("meat"));
     assert_eq!(armature.export_layer("arm_left.0"), None);
+}
+
+#[test]
+fn a_free_shape_stays_where_it_is_when_joints_come_and_go() {
+    // A leg with a calf, whose bones are not equally long.
+    let rows = (0..13).map(|row| {
+        let at = f64::from(row) / 12.0;
+        let numbers = (0..12).map(|spoke| {
+            let around = f64::from(spoke) / 12.0 * std::f64::consts::TAU;
+            let calf = 0.7 * (-((at - 0.6) / 0.12).powi(2)).exp() * (1.0 - around.cos());
+            format!("{:.3}", 1.0 + calf + 0.15 * (9.0 * at).sin())
+        });
+        format!("[{}]", numbers.collect::<Vec<_>>().join(", "))
+    });
+    let skin = rows.collect::<Vec<_>>().join(", ");
+    let text = format!(
+        "creature c {{ anatomy {{
+            bone hip {{
+                points = [(0, 1, 0), (0, 1.2, 0)]
+                radius = 0.02
+            }}
+            bone leg {{
+                parent = hip.points[0]
+                points = [(0.05, 0, 0), (0.05, -0.3, 0), (0.05, -0.5, 0), (0.05, -0.9, 0)]
+                radius = 0.05
+                skin = [{skin}]
+            }}
+        }} }}"
+    );
+    let (mut document, _) = open("free-shape", &[("c.flesh", &text)]);
+    let body = |document: &Document| {
+        let armature = document.build().armature.unwrap();
+        armature.compile().unwrap()
+    };
+    let first = body(&document);
+    // How far the skin moved at most, between two heights.
+    let off = |now: &Field, low: f32, high: f32| {
+        let mut most = 0.0f32;
+        for i in 0..40 {
+            let y = low + (high - low) * i as f32 / 39.0;
+            for j in 0..12 {
+                let way = Quat::from_rotation_y(j as f32 * TAU / 12.0) * Vec3::Z;
+                let middle = Vec3::new(0.05, y, 0.0);
+                let skin = |field: &Field| {
+                    let mut far = 0.2;
+                    for _ in 0..200 {
+                        far -= field.distance(middle + way * far).value;
+                    }
+                    far
+                };
+                most = most.max((skin(now) - skin(&first)).abs());
+            }
+        }
+        most
+    };
+    assert_eq!(off(&first, 0.15, 0.9), 0.0);
+
+    let split = document.split("leg.2", 0.5);
+    assert!(split.is_some());
+    document.release();
+    let gap = off(&body(&document), 0.15, 0.9);
+    assert!(gap < 2e-3, "a new joint moved the skin by {gap}");
+    assert!(document.dissolve("leg.2").is_some());
+    document.release();
+    let gap = off(&body(&document), 0.15, 0.9);
+    assert!(gap < 2e-3, "taking it out moved the skin by {gap}");
+    assert!(document.dissolve("leg.1").is_some());
+    document.release();
+    let gap = off(&body(&document), 0.15, 0.9);
+    assert!(gap < 5e-3, "taking a joint out moved the skin by {gap}");
+    for _ in 0..3 {
+        document.undo();
+    }
+
+    let grown = document.grow(&Shoot {
+        from: "leg.3",
+        toward: None,
+        extend: true,
+        base: Vec3::new(0.05, 0.1, 0.0),
+        tip: Vec3::new(0.05, -0.2, 0.0),
+        radii: [0.05, 0.05],
+        softness: 0.0,
+        called: Called::Alone,
+    });
+    assert_eq!(grown.as_deref(), Some("leg.4"));
+    let gap = off(&body(&document), 0.25, 0.9);
+    assert!(gap < 2e-3, "a longer leg moved the skin by {gap}");
+    document.release();
+    document.undo();
+    assert!(document.delete("leg.3"));
+    let gap = off(&body(&document), 0.65, 0.9);
+    assert!(gap < 2e-3, "a shorter leg moved the skin by {gap}");
+}
+
+#[test]
+fn a_hand_that_bends_away_is_shared_out_between_the_halves_of_its_arm() {
+    let mut text = "creature c { anatomy {
+        bone spine {
+        points = [(0, 0, 0), (0, 1, 0)]
+        radius = [0.1, 0.1]
+        softness = 0.1
+        }
+        bone arm {
+            parent = spine.points[1]
+            points = [(0.1, 0, 0), (0.6, 0, 0)]
+            radius = [0.05, 0.05]
+            softness = 0.002
+        }\n"
+    .to_owned();
+    // Down and to the front, so that every one of them is on the same side of the arm.
+    for (i, z) in [0.05, 0.1, 0.15, 0.2].into_iter().enumerate() {
+        text += &format!(
+            "bone finger{i} {{\nparent = arm.points[1]\n\
+             points = [(0, -0.02, {z}), (0, -0.2, {})]\nradius = [0.01, 0.01]\n}}\n",
+            1.5 * z
+        );
+    }
+    let (mut document, _) = open("bent-hand", &[("c.flesh", &(text + "} }"))]);
+    let across = document.grain("arm.0").unwrap();
+    let cleave = Cleave {
+        joint: "arm.0",
+        across,
+        spread: 0.25,
+        twin: None,
+    };
+    document.cleave(&cleave).unwrap();
+    document.release();
+    let body = document.build();
+    let armature = body.armature.unwrap();
+    let hangs_on = |arm: &str| {
+        let joints = body.points.iter().map(|h| h.joint.as_str());
+        let roots = joints.filter(|name| name.starts_with("finger") && name.ends_with(".0"));
+        let hosts = roots.filter_map(|root| armature.parent_of(armature.find(root)?));
+        hosts.filter(|host| armature.name(*host) == arm).count()
+    };
+    assert!(hangs_on("arm.1") >= 2 && hangs_on("arm1.1") >= 2);
+    // The halves melt into the body, however hard the limb was set against it.
+    for arm in ["arm.0", "arm1.0"] {
+        let joint = armature.find(arm).unwrap();
+        assert!(armature.joint_at_rest(joint).softness >= 0.05, "{arm}");
+    }
 }

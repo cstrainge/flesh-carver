@@ -10,11 +10,14 @@ mod export;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
+mod masks;
 mod prefs;
 mod pulls;
 mod recovery;
 mod screen;
+mod settings;
 mod shelf;
+mod side;
 mod ui;
 const USAGE: &str = "\
 Usage: flesh-viewport [CREATURE.flesh] [options]
@@ -29,12 +32,14 @@ exist yet starts out as a bare torso.
                    a dense screen unless --size says otherwise. Saves nothing
   --export FILE    Write a mesh instead: .fbx with bones for Blender and game engines,
                    or .obj with the quads alone
+  --layers         With --export: bones and flesh in a file each
   --size WxH       Image size (default 1600x1000)
   --yaw DEGREES    Camera angle around the creature
   --pitch DEGREES  Camera angle above it
   --zoom FACTOR    2 is twice as close
   --bend DEGREES   Close the demo arm's elbow, or open it if negative
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
+  --mask NAME      Show one of its masks. Only for an image
   --no-bones       Hide the armature lines
   --ground         Show the grid under the creature in an image
 
@@ -46,11 +51,13 @@ struct Options {
     sliders: Vec<(String, f64)>,
     shot: Option<PathBuf>,
     export: Option<PathBuf>,
+    in_layers: bool,
     bench: bool,
     size: Option<[u32; 2]>,
     view: View,
     bend: f32,
     fat: Option<f32>,
+    mask: Option<String>,
     show_bones: bool,
     shows_ground: bool,
 }
@@ -71,11 +78,13 @@ impl Options {
             sliders: Vec::new(),
             shot: None,
             export: None,
+            in_layers: false,
             bench: false,
             size: None,
             view: View::default(),
             bend: 0.0,
             fat: None,
+            mask: None,
             show_bones: true,
             shows_ground: false,
         };
@@ -89,6 +98,7 @@ impl Options {
                 "-h" | "--help" => return Ok(None),
                 "--shot" => options.shot = Some(value()?.into()),
                 "--export" => options.export = Some(value()?.into()),
+                "--layers" => options.in_layers = true,
                 "--bench" => options.bench = true,
                 "--size" => {
                     let text = value()?;
@@ -112,6 +122,7 @@ impl Options {
                 }
                 "--bend" => options.bend = number(value()?)?.to_radians(),
                 "--fat" => options.fat = Some(number(value()?)?),
+                "--mask" => options.mask = Some(value()?),
                 "--no-bones" => options.show_bones = false,
                 "--ground" => options.shows_ground = true,
                 "--set" => {
@@ -187,7 +198,9 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
                 creature.studio.armature(),
                 &creature.studio.resting_flesh(),
                 creature.studio.strokes(),
-                path
+                creature.studio.masks(),
+                path,
+                options.in_layers,
             )?
         );
         return Ok(());
@@ -208,12 +221,21 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
     if let Some(fat) = options.fat {
         creature.studio.set_fat(fat);
     }
+    if let Some(name) = &options.mask {
+        let mut masks = creature.studio.masks().iter();
+        let mask = masks.position(|mask| *mask.name == **name);
+        let mask = mask.ok_or_else(|| format!("there is no mask {name:?}"))?;
+        creature.studio.pick_mask(mask);
+        creature.studio.show_masks(true);
+    }
     let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
     let frame = Frame {
         camera,
         size: options.size.unwrap_or([1600, 1000]),
         samples: 3,
         show_bones: options.show_bones,
+        bone_strength: 1.0,
+        lit_bone: None,
         hot_handle: None,
         tool: Tool::Stretch,
         ground: options

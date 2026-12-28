@@ -2,11 +2,11 @@ use std::{error::Error, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{
-    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Part, Rises, ScarRelief, Vec3,
+    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Mask, Part, Rises, ScarRelief, Vec3,
 };
 use wgpu::util::DeviceExt;
 
-use crate::{ClayBuffer, Ground, Markers, OrbitCamera, SpaceMap, Studio, Tool};
+use crate::{ClayBuffer, Ground, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
@@ -45,8 +45,21 @@ impl Gpu {
             ..wgpu::Limits::default()
         };
         let limits = limits.using_resolution(most);
+        // To write the distances of a [`SpaceMap`] as small numbers.
+        let small = adapter.get_texture_format_features(wgpu::TextureFormat::R16Float);
+        let mut features = wgpu::Features::empty();
+        if small
+            .allowed_usages
+            .contains(wgpu::TextureUsages::STORAGE_BINDING)
+        {
+            features =
+                adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        }
+        // For a [`Pace`].
+        features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
                 required_limits: limits,
                 ..Default::default()
             }))?;
@@ -432,11 +445,11 @@ fn map_size(map: &HeadMap) -> usize {
 /// The heads and eyes of a [`Field`], laid out for the shader.
 pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     /// The same as `HEAD_SIZE` in `field.wgsl`.
-    const SIZE: usize = 53;
+    const SIZE: usize = 57;
     let heads = field.heads();
     const TOOTH: usize = 8;
     /// The same as `EYE_SIZE`.
-    const EYE: usize = 16;
+    const EYE: usize = 115;
     const START: usize = 4;
     let maps = START + heads.len() * SIZE;
     let mut map = maps;
@@ -468,6 +481,8 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
             numbers.extend([mouth.steepness(), mouth.bends as f32]);
             numbers.extend(mouth.lips);
             numbers.push(mouth.tongue);
+            numbers.extend(mouth.color.to_array());
+            numbers.push(head.lip() / place.length);
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
@@ -484,13 +499,27 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
         numbers.extend(tooth.tip.to_array());
         numbers.push(f32::from(tooth.is_lower));
     }
-    for eye in field.eyes() {
+    for (i, eye) in field.eyes().iter().enumerate() {
         numbers.extend(eye.center.to_array());
         numbers.push(eye.size);
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
             numbers.extend((eye.turn * axis).to_array());
         }
-        numbers.extend([eye.open, eye.pupil as u32 as f32, 0.0]);
+        numbers.push(if eye.has_ball { 1.0 } else { 0.0 });
+        numbers.push(eye.floor);
+        numbers.push(eye.lids.len() as f32);
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            numbers.extend((eye.gaze * axis).to_array());
+        }
+        numbers.extend([eye.cornea(), eye.pupil as u32 as f32]);
+        numbers.extend(eye.iris.to_array());
+        numbers.extend(eye.white.to_array());
+        numbers.extend(eye.rim);
+        for lid in &eye.lids {
+            numbers.extend([lid.way.x, lid.way.y, lid.open, lid.shut]);
+        }
+        numbers.resize(eyes + (i + 1) * EYE - 2, 0.0);
+        numbers.extend([eye.least, eye.skin]);
     }
     // For each shaped bone, where its contour starts and which piece of it the bone has,
     // and how much closer the rows are before and after it. The
@@ -550,14 +579,30 @@ struct View {
     hot_handle: u32,
     handle_shape: u32,
     show_plates: u32,
-    // The shader starts the next one at a multiple of 8.
-    gap: u32,
+    lights_bone: u32,
     ground_middle: [f32; 2],
     ground_height: f32,
     ground_square: f32,
     ground_reach: f32,
-    pad: [u32; 3],
+    bone_strength: f32,
+    // The shader starts what follows at multiples of 16.
+    gap: [u32; 2],
+    lit_start: [f32; 3],
+    pad: u32,
+    lit_end: [f32; 3],
+    end: u32,
 }
+
+/// The colors of the masks, one after the other, as the screen takes them. None of them looks
+/// like flesh or bone.
+pub const MASK_COLORS: [[u8; 3]; 6] = [
+    [0x2F, 0xD0, 0xC0],
+    [0xF5, 0xB8, 0x2E],
+    [0x8E, 0x7C, 0xFF],
+    [0x7E, 0xD9, 0x4B],
+    [0xFF, 0x6F, 0xC8],
+    [0x4B, 0x9C, 0xFF],
+];
 
 /// Everything that can change between two images of the same creature.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -567,7 +612,11 @@ pub struct Frame {
     /// Samples along each side of a pixel, so cost grows with its square.
     pub samples: u32,
     pub show_bones: bool,
-    /// Index of the [`Handle`](crate::Handle) to light up.
+    /// How strongly the bones cover what is behind them, from 0 to 1.
+    pub bone_strength: f32,
+    /// The ends of a bone to light up. It shows even if the others do not.
+    pub lit_bone: Option<[Vec3; 2]>,
+    /// Index of the [`Handle`](crate::Handle) to light up. It shows even if the bones do not.
     pub hot_handle: Option<usize>,
     /// Picks the shape of the handles.
     pub tool: Tool,
@@ -625,7 +674,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut clay = ClayBuffer::new(device);
-        clay.update(device, &gpu.queue, studio.flesh());
+        clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
         let mut map = SpaceMap::new(device);
         let mut renderer = Self {
             bind_group: bind(gpu, &pipeline, &view_buffer, &clay, &mut map, studio),
@@ -644,7 +693,8 @@ impl Renderer {
 
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
-        self.clay.update(&gpu.device, &gpu.queue, studio.flesh());
+        self.clay
+            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
         self.bind_group = bind(
             gpu,
             &self.pipeline,
@@ -665,11 +715,38 @@ impl Renderer {
         self.bounds = (center, radius + self.scar_height);
     }
 
+    /// Fills as much of the target as the size of the frame, from its top left corner.
     pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, frame: &Frame) {
+        self.draw_timed(gpu, target, frame, None);
+    }
+
+    /// The same, and lets `pace` know how long it takes. It has this share of the pixels that
+    /// a sharp one has along each side.
+    pub fn draw_at(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        pace: &mut Pace,
+        share: f32,
+    ) {
+        pace.learn();
+        self.draw_timed(gpu, target, frame, Some(pace));
+        pace.submitted(share);
+    }
+
+    fn draw_timed(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        pace: Option<&Pace>,
+    ) {
         let [width, height] = frame.size.map(|side| side as f32);
         let [right, up, forward] = frame.camera.axes();
         let half_height = OrbitCamera::HALF_HEIGHT;
         let (center, radius) = self.bounds;
+        let lit = frame.lit_bone.unwrap_or_default();
         let view = View {
             eye: frame.camera.eye().into(),
             scar_slope: self.scar_slope,
@@ -696,12 +773,17 @@ impl Renderer {
                 Tool::Select | Tool::Plate | Tool::String | Tool::Cut
             )
             .into(),
-            gap: 0,
+            lights_bone: frame.lit_bone.is_some().into(),
             ground_middle: frame.ground.map_or([0.0; 2], |ground| ground.middle),
             ground_height: frame.ground.map_or(0.0, |ground| ground.height),
             ground_square: frame.ground.map_or(1.0, |ground| ground.square),
             ground_reach: frame.ground.map_or(0.0, |ground| ground.reach),
-            pad: [0; 3],
+            bone_strength: frame.bone_strength,
+            gap: [0; 2],
+            lit_start: lit[0].into(),
+            pad: 0,
+            lit_end: lit[1].into(),
+            end: 0,
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
@@ -719,14 +801,28 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: pace.and_then(Pace::start),
                 ..Default::default()
             });
+            pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
+        if let Some(pace) = pace {
+            pace.stop(&mut encoder);
+        }
         gpu.queue.submit([encoder.finish()]);
     }
+}
+
+/// The mask that shows, and what it is drawn with.
+fn paint(studio: &Studio) -> Option<(&Mask, Vec3)> {
+    let mask = studio.shown_mask()?;
+    let color = MASK_COLORS[studio.picked_mask()? % MASK_COLORS.len()];
+    // From what screens take to amounts of light.
+    let light = color.map(|v| (f32::from(v) / 255.0).powf(2.2));
+    Some((mask, light.into()))
 }
 
 fn bind(
@@ -771,7 +867,21 @@ fn bind(
         binding,
         resource: buffer.as_entire_binding(),
     });
-    let entries: Vec<_> = entries.collect();
+    let mut entries: Vec<_> = entries.collect();
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("solid"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 11,
+        resource: wgpu::BindingResource::TextureView(map.solid()),
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 12,
+        resource: wgpu::BindingResource::Sampler(&sampler),
+    });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("viewport"),
         layout: &pipeline.get_bind_group_layout(0),

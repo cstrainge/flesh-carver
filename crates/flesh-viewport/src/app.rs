@@ -13,8 +13,8 @@ use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError};
 use flesh_kernel::{Follow, Form, JointId, Meeting, Vec3};
 use flesh_viewport::{
-    Axis, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers, MuscleKind,
-    OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
+    Axis, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers, MaskBrush,
+    MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
 };
 use winit::{
     application::ApplicationHandler,
@@ -68,7 +68,10 @@ const CLAY_CHECK: Duration = Duration::from_millis(100);
 pub enum Picked {
     Open(PathBuf),
     SaveAs(PathBuf),
-    Export(PathBuf),
+    Export {
+        path: PathBuf,
+        in_layers: bool,
+    },
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
     /// An export is done, or went wrong.
@@ -76,6 +79,14 @@ pub enum Picked {
     /// From the Dock, or by logging out.
     #[cfg(target_os = "macos")]
     Quit,
+}
+
+/// What waits until a name that was being typed has been taken over.
+#[derive(Clone, Debug)]
+enum AfterTyping {
+    Save,
+    SaveAs,
+    PutAway(Next),
 }
 
 /// What to do once nothing can be lost by putting the creature away.
@@ -127,7 +138,9 @@ pub fn run(
         gliding: None,
         ground: None,
         shows_ground: prefs::shows_ground(),
+        bone_strength: prefs::bone_strength(),
         show_bones,
+        lit_bone: None,
         limb_follows: true,
         touched: None,
         modifiers: ModifiersState::empty(),
@@ -156,6 +169,8 @@ pub fn run(
         next: None,
         is_done: false,
         message: None,
+        renamed: None,
+        after_typing: None,
         changed: false,
         screen: None,
         failure: None,
@@ -177,10 +192,10 @@ pub fn first_view(studio: &Studio, is_new: bool) -> OrbitCamera {
     camera
 }
 
-/// The same view, drawn back and up so that the panels do not cover the creature.
+/// The same view, drawn back and to the left so that the panels do not cover the creature.
 fn between_panels(mut camera: OrbitCamera) -> OrbitCamera {
     camera.zoom(-0.25);
-    camera.pan(0.0, -0.05);
+    camera.pan(-0.12, -0.02);
     camera
 }
 
@@ -250,6 +265,8 @@ enum Target {
 enum Tuning {
     Joint,
     Dial,
+    /// How strongly the bones show.
+    Bones,
 }
 
 /// What the dials are for.
@@ -306,6 +323,10 @@ struct App {
     shows_ground: bool,
     tool: Tool,
     show_bones: bool,
+    /// How strongly the bones cover what is behind them.
+    bone_strength: f32,
+    /// The ends of the bone under the pointer.
+    lit_bone: Option<[Vec3; 2]>,
     limb_follows: bool,
     /// The joint that was taken hold of last, by name.
     touched: Option<String>,
@@ -358,6 +379,9 @@ struct App {
     is_done: bool,
     /// Something to tell the artist, and until when.
     message: Option<(String, Instant)>,
+    /// A mask that gets another name once the stroke in hand is done.
+    renamed: Option<(usize, String)>,
+    after_typing: Option<AfterTyping>,
     /// Whether the creature differs from what the screen has.
     changed: bool,
     screen: Option<Screen>,
@@ -446,6 +470,13 @@ impl App {
             Some(_) => {}
             None => self.point(),
         }
+        let is_pointing = !self.is_steering() && !self.is_over_panel();
+        self.lit_bone = match self.drag {
+            None if is_pointing => self.bone_under_cursor(),
+            Some((_, Drag::Joint)) => self.bone_under_cursor(),
+            _ => None,
+        }
+        .filter(|_| self.playing.is_none());
 
         let Some(mut screen) = self.screen.take() else {
             return;
@@ -469,6 +500,12 @@ impl App {
         for action in actions {
             self.act(action);
         }
+        match self.after_typing.take() {
+            Some(AfterTyping::Save) => self.act(Action::Save),
+            Some(AfterTyping::SaveAs) => self.act(Action::SaveAs),
+            Some(AfterTyping::PutAway(next)) => self.put_away(next),
+            None => {}
+        }
         if self.is_done {
             return events.exit();
         }
@@ -490,6 +527,7 @@ impl App {
         if self.shows_ground && self.ground.is_none() {
             self.ground = Some(Ground::under(self.studio.flesh()));
         }
+        let shows_joints = self.show_bones || self.finds_hidden_bones();
         let Some(screen) = &mut self.screen else {
             return;
         };
@@ -505,7 +543,9 @@ impl App {
             size: screen.size(),
             samples: if is_still && is_coarse { 2 } else { 1 },
             show_bones: self.show_bones,
-            hot_handle: self.hovered.or(selected),
+            bone_strength: self.bone_strength,
+            lit_bone: self.lit_bone,
+            hot_handle: self.hovered.or(selected).filter(|_| shows_joints),
             // Marks and x-rays would get in the way of the show.
             tool: match self.playing {
                 Some(_) => Tool::Scar,
@@ -513,7 +553,7 @@ impl App {
             },
             ground: self.ground.filter(|_| self.shows_ground),
         };
-        let again = match screen.draw(frame, output) {
+        let again = match screen.draw(frame, output, is_still) {
             Ok(again) => again,
             Err(error) => return self.fail(events, error),
         };
@@ -670,25 +710,33 @@ impl App {
         let marks = marks.iter().map(|mark| mark.iter().map(pixels).collect());
         let corner = |at: PhysicalPosition<f64>| [at.x as f32, at.y as f32];
         // How wide the brush is on the skin under the pointer.
-        let ring = (is_working && self.tool == Tool::Sculpt && !self.is_over_panel())
+        let shift = self.modifiers.shift_key();
+        let (brushes, paint) = (self.studio.brushes(), self.studio.mask_brush());
+        let (width, strength, shown) = match self.tool {
+            Tool::Mask => (self.studio.mask_width(), paint.strength, paint.strength),
+            _ => (
+                self.studio.sculpt_width(),
+                brushes.strength(),
+                brushes.shown(shift && !self.has_command()),
+            ),
+        };
+        let has_ring = matches!(self.tool, Tool::Sculpt | Tool::Mask);
+        let ring = (is_working && has_ring && !self.is_over_panel())
             .then(|| {
                 let [x, y] = Self::place(screen, self.cursor);
                 let ray = self.camera.ray(x, y);
                 let hit = self.studio.flesh().raycast(self.camera.eye(), ray)?;
                 let [right, _, _] = self.camera.axes();
-                let edge = pixels(&(hit + right * self.studio.sculpt_width()));
+                let edge = pixels(&(hit + right * width));
                 let middle = pixels(&hit);
-                let (brushes, shift) = (self.studio.brushes(), self.modifiers.shift_key());
                 Some(ui::Ring {
                     middle,
                     radius: (edge[0] - middle[0]).hypot(edge[1] - middle[1]),
-                    strength: brushes.shown(shift && !self.has_command()),
+                    strength: shown,
                     label: match (self.has_command(), shift) {
                         (false, _) => None,
-                        (true, true) => Some(format!("{:.0}%", 100.0 * brushes.strength())),
-                        (true, false) => {
-                            Some(format!("{:.1} cm", 200.0 * self.studio.sculpt_width()))
-                        }
+                        (true, true) => Some(format!("{:.0}%", 100.0 * strength)),
+                        (true, false) => Some(format!("{:.1} cm", 200.0 * width)),
                     },
                 })
             })
@@ -764,6 +812,7 @@ impl App {
             can_undo: self.studio.can_undo(),
             can_redo: self.studio.can_redo(),
             show_bones: self.show_bones,
+            bone_strength: self.bone_strength,
             is_mirrored: self.studio.is_mirrored(),
             can_mirror: self.studio.can_mirror(),
             can_play: self.studio.can_play(),
@@ -796,7 +845,6 @@ impl App {
             can_split: self.tool == Tool::Select
                 && selected.is_some_and(|handle| self.studio.can_cleave(handle)),
             pulls_row: self.studio.pulls_row(),
-            tunes_row: self.tool == Tool::Select && self.studio.tunes_row(),
             limb_follows: self.limb_follows,
             brush: self.studio.brush(),
             pieces: match self.tool {
@@ -809,7 +857,17 @@ impl App {
             muscles: self.studio.muscle_kind(),
             feature: self.studio.feature(),
             pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
+            mouth_color: self.studio.mouth_color().map(|color| color.to_array()),
+            ball: self.studio.tuned_eye().map(|eye| {
+                (
+                    eye.has_ball,
+                    [eye.iris, eye.white].map(|color| color.to_array()),
+                )
+            }),
             brushes: self.studio.brushes(),
+            masks: self.studio.masks(),
+            picked_mask: self.studio.picked_mask(),
+            mask_brush: self.studio.mask_brush(),
             tunes: self.tunes(),
             dials: match self.tunes() {
                 Tunes::Row => self.studio.row_dials(),
@@ -867,12 +925,16 @@ impl App {
             Action::Browse => self.browse(),
             Action::Save => self.save(),
             Action::SaveAs => self.ask_where_to_save(),
-            Action::Export => self.ask_where_to_export(),
+            Action::Export { in_layers } => self.ask_where_to_export(in_layers),
             Action::Discard => self.go_on(),
             Action::KeepWorking => self.next = None,
             Action::Undo => self.undo(false),
             Action::Redo => self.undo(true),
             Action::ShowBones(show) => self.show_bones = show,
+            Action::BoneStrength(strength) => {
+                self.bone_strength = strength;
+                self.tuning = Some(Tuning::Bones);
+            }
             Action::Mirror(on) => self.set_mirror(on),
             Action::CopyAcross => self.copy_across(),
             Action::Row(pulls) => self.studio.pull_row(pulls),
@@ -982,6 +1044,24 @@ impl App {
             Action::LimbFollows(follows) => self.limb_follows = follows,
             Action::Brush(width) => self.studio.set_brush(width),
             Action::Sculpt(brushes) => self.studio.set_brushes(brushes),
+            Action::MaskBrush(brush) => self.studio.set_mask_brush(brush),
+            Action::AddMask => self.studio.add_mask(),
+            Action::PickMask(mask) => self.studio.pick_mask(mask),
+            Action::RenameMask(mask, name) if self.drag.is_some() => {
+                self.renamed = Some((mask, name));
+            }
+            Action::RenameMask(mask, name) => {
+                if !self.studio.rename_mask(mask, &name) {
+                    self.say("A mask needs a name with at least one letter or number.");
+                }
+            }
+            Action::ExportMask(exports) => {
+                if let Some(mask) = self.studio.picked_mask() {
+                    self.studio.export_mask(mask, exports);
+                }
+            }
+            Action::ClearMask(mask) => self.studio.clear_mask(mask),
+            Action::RemoveMask(mask) => self.studio.remove_mask(mask),
             Action::ShapeSpot(only) => self.studio.shape_spot(only),
             Action::FattenSpot(only) => self.studio.fatten_spot(only),
             Action::DrawRibs(ribs) => self.studio.draw_ribs(ribs),
@@ -1005,6 +1085,15 @@ impl App {
             Action::KeepPiece => self.ask_where_to_keep(),
             Action::Feature(feature) => self.studio.set_feature(Some(feature)),
             Action::Pupil(pupil) => self.studio.set_pupil(pupil),
+            Action::Ball(has_ball) => self.studio.set_ball(has_ball),
+            Action::MouthColor(color) => {
+                self.tuning = Some(Tuning::Dial);
+                self.studio.set_mouth_color(color.into());
+            }
+            Action::EyeColors(colors) => {
+                self.tuning = Some(Tuning::Dial);
+                self.studio.set_eye_colors(colors);
+            }
             Action::SolidColor(color) => {
                 self.tuning = Some(Tuning::Dial);
                 if let Some(handle) = self.selected()
@@ -1064,6 +1153,7 @@ impl App {
     fn pick(&mut self, tool: Tool) {
         self.studio.pull_row(false);
         self.tool = tool;
+        self.studio.show_masks(tool == Tool::Mask);
         self.message = None;
         if tool == Tool::Fan
             && let Some(problem) = self.studio.find_pieces().first()
@@ -1091,6 +1181,7 @@ impl App {
     fn finish_tuning(&mut self) {
         match self.tuning.take() {
             Some(Tuning::Joint) => self.studio.drop_joint(),
+            Some(Tuning::Bones) => prefs::set_bone_strength(self.bone_strength),
             Some(Tuning::Dial) => match self.tunes() {
                 Tunes::Row => self.studio.finish_row_dial(),
                 Tunes::Split => self.studio.finish_split_dial(),
@@ -1117,8 +1208,27 @@ impl App {
         self.redraw();
     }
 
+    /// Takes the keyboard from the field that has it. The panels hand over what was typed when
+    /// they are drawn next, and then the rest follows.
+    fn finish_typing(&mut self, then: AfterTyping) {
+        self.leave_field();
+        self.after_typing = Some(then);
+        self.redraw();
+    }
+
+    fn leave_field(&self) {
+        self.context.memory_mut(|memory| {
+            if let Some(field) = memory.focused() {
+                memory.surrender_focus(field);
+            }
+        });
+    }
+
     /// Goes on to something else, but first asks about work that would be lost.
     fn put_away(&mut self, next: Next) {
+        if self.context.egui_wants_keyboard_input() {
+            return self.finish_typing(AfterTyping::PutAway(next));
+        }
         self.let_go();
         self.finish_tuning();
         self.next = Some(next);
@@ -1223,7 +1333,7 @@ impl App {
     fn wait_for(
         &self,
         file: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
-        picked: fn(PathBuf) -> Picked,
+        picked: impl FnOnce(PathBuf) -> Picked + Send + 'static,
     ) {
         let dialogs = self.dialogs.clone();
         std::thread::spawn(move || {
@@ -1327,18 +1437,21 @@ impl App {
         });
     }
 
-    fn ask_where_to_export(&mut self) {
+    fn ask_where_to_export(&mut self, in_layers: bool) {
         let dialog = self
             .bare_dialog()
             .add_filter("FBX, with bones", &["fbx"])
             .add_filter("OBJ, only the quads", &["obj"])
             .set_file_name(format!("{}.fbx", self.name()));
-        self.wait_for(dialog.save_file(), Picked::Export);
+        self.wait_for(dialog.save_file(), move |path| Picked::Export {
+            path,
+            in_layers,
+        });
     }
 
     /// Writes the creature for other tools. That takes a few seconds, so it happens on
     /// the side.
-    fn export(&mut self, mut path: PathBuf) {
+    fn export(&mut self, mut path: PathBuf, in_layers: bool) {
         if path.extension().is_none() {
             path.set_extension("fbx");
         }
@@ -1347,9 +1460,11 @@ impl App {
         self.studio.finish_clay();
         let flesh = self.studio.resting_flesh();
         let scars = self.studio.strokes().to_vec();
+        let masks = self.studio.masks().to_vec();
         let events = self.dialogs.clone();
         std::thread::spawn(move || {
-            let told = crate::export::export(&name, &armature, &flesh, &scars, &path);
+            let told =
+                crate::export::export(&name, &armature, &flesh, &scars, &masks, &path, in_layers);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
             // It fails if the window is gone, and then nobody needs the answer.
             let _ = events.send_event(Picked::Exported(told));
@@ -1393,6 +1508,7 @@ impl App {
             | Tool::Scar
             | Tool::Cut
             | Tool::Sculpt
+            | Tool::Mask
             | Tool::Fuse => None,
         }
     }
@@ -1442,7 +1558,7 @@ impl App {
 
     /// The dial for the limits of the joint in hand.
     fn limits_on(&self, on_window: impl Fn([f32; 2]) -> [f32; 2]) -> Option<Limits> {
-        if self.tool != Tool::Pose || self.playing.is_some() || !self.show_bones {
+        if self.tool != Tool::Pose || self.playing.is_some() {
             return None;
         }
         let dial = self.studio.turn_dial(self.turned()?, &self.camera)?;
@@ -1474,12 +1590,12 @@ impl App {
     fn glide_rim(&self) -> Vec<Vec3> {
         let turned = self
             .turned()
-            .filter(|_| self.tool == Tool::Pose && self.playing.is_none() && self.show_bones);
+            .filter(|_| self.tool == Tool::Pose && self.playing.is_none());
         turned.map_or_else(Vec::new, |joint| self.studio.glide_rim(joint))
     }
 
     fn limit_under_cursor(&self) -> Option<TurnGrip> {
-        if self.tool != Tool::Pose || !self.show_bones {
+        if self.tool != Tool::Pose {
             return None;
         }
         let (at, reach) = self.touch()?;
@@ -1593,8 +1709,35 @@ impl App {
 
     /// The joint whose marker is under the cursor.
     fn marker_under_cursor(&self) -> Option<usize> {
-        let (at, reach) = self.touch().filter(|_| self.show_bones)?;
+        let is_there = self.show_bones || self.finds_hidden_bones();
+        let (at, reach) = self.touch().filter(|_| is_there)?;
         self.studio.handle_near(&self.camera, at, reach)
+    }
+
+    /// Whether bones that are hidden still light up under the pointer, and can be grabbed.
+    /// Other tools work on the flesh, where a joint that nobody sees would be in the way.
+    fn finds_hidden_bones(&self) -> bool {
+        matches!(self.tool, Tool::Select | Tool::Pose | Tool::Stretch)
+    }
+
+    /// The bone to light up: the one that ends at the joint under the pointer, or else the
+    /// one that the pointer is on.
+    fn bone_under_cursor(&self) -> Option<[Vec3; 2]> {
+        if !self.finds_hidden_bones() || self.grip.is_some() || self.limit.is_some() {
+            return None;
+        }
+        if let Some(bone) = self.hovered.and_then(|handle| self.studio.bone_to(handle)) {
+            return Some(bone);
+        }
+        let (at, reach) = self.touch()?;
+        self.studio.bone_near(&self.camera, at, reach).or_else(|| {
+            let ray = self.ray(self.cursor);
+            let eye = self.camera.eye();
+            // A click there would pick up something else.
+            let is_covered =
+                self.plate_under_cursor().is_some() || self.studio.strap_under(eye, ray).is_some();
+            (!is_covered).then(|| self.studio.bone_ends_under(eye, ray))?
+        })
     }
 
     /// The joint that the tool would take hold of here. Any flesh will do.
@@ -1605,6 +1748,7 @@ impl App {
             | Tool::Fat
             | Tool::Scar
             | Tool::Sculpt
+            | Tool::Mask
             | Tool::Plate
             | Tool::Fuse => None,
             // New limbs come out of the flesh itself, and muscles go on it.
@@ -1853,6 +1997,9 @@ impl App {
                 }
                 Tool::Fan if self.studio.feature() == Some(Feature::Eye) => {
                     match self.studio.eye_under(self.camera.eye(), ray) {
+                        Some(_) if self.studio.is_on_edge(self.camera.eye(), ray) => {
+                            CursorIcon::Grab
+                        }
                         Some(_) => CursorIcon::Move,
                         None => CursorIcon::Copy,
                     }
@@ -1863,9 +2010,13 @@ impl App {
                 Tool::Fan if self.studio.is_on_fan(self.camera.eye(), ray) => CursorIcon::Move,
                 Tool::Grow | Tool::Fan => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
-                Tool::Select | Tool::Plate | Tool::Scar | Tool::Sculpt | Tool::Cut | Tool::Fuse => {
-                    CursorIcon::Crosshair
-                }
+                Tool::Select
+                | Tool::Plate
+                | Tool::Scar
+                | Tool::Sculpt
+                | Tool::Mask
+                | Tool::Cut
+                | Tool::Fuse => CursorIcon::Crosshair,
             };
         }
     }
@@ -1873,8 +2024,8 @@ impl App {
     /// A joint of the limb that shows places for more joints.
     fn limb_to_split(&self) -> Option<usize> {
         let shows = match self.tool {
-            Tool::Select => self.show_bones && !self.is_whole,
-            tool => self.show_bones && tool == Tool::Stretch,
+            Tool::Select => !self.is_whole,
+            tool => tool == Tool::Stretch,
         };
         self.selected().filter(|_| shows)
     }
@@ -1977,7 +2128,7 @@ impl App {
                     }
                 }
                 if !self.studio.group().is_empty() {
-                    let marked = self.show_bones.then_some(reach);
+                    let marked = Some(reach);
                     if self.studio.group_press(&self.camera, at, marked) {
                         return Some(Drag::Group);
                     }
@@ -2181,6 +2332,15 @@ impl App {
                 // The flesh is there, so what is in the way is bone.
                 self.studio.flesh().raycast(eye, ray)?;
                 self.say("Plates are too hard to fold, and eyes and teeth take no clay.");
+                Some(Drag::Done)
+            }
+            Tool::Mask => {
+                let wipes = self.modifiers.alt_key();
+                if self.studio.mask_press(&self.camera, ray, wipes) {
+                    return Some(Drag::Sculpt);
+                }
+                self.studio.flesh().raycast(eye, ray)?;
+                self.say("Eyes and teeth take no paint.");
                 Some(Drag::Done)
             }
             Tool::Fuse => {
@@ -2468,7 +2628,7 @@ impl App {
         let Some((at, reach)) = self.touch() else {
             return false;
         };
-        let marked = self.show_bones.then_some(reach);
+        let marked = Some(reach);
         let Some(part) = self.studio.part_at(&self.camera, at, marked) else {
             return false;
         };
@@ -2761,6 +2921,8 @@ impl App {
             (ElementState::Pressed, None) if !self.is_over_panel() => {
                 self.pressed_at = self.cursor;
                 self.is_dragged = false;
+                // Whoever works on the creature is done typing.
+                self.leave_field();
                 let drag = match button {
                     MouseButton::Left if self.modifiers.shift_key() && self.add_part() => {
                         Drag::Done
@@ -2768,7 +2930,8 @@ impl App {
                     // Beside the creature these turn and slide the view as ever.
                     MouseButton::Left
                         if (self.tool == Tool::Sculpt
-                            || self.tool == Tool::Scar && self.modifiers.alt_key())
+                            || matches!(self.tool, Tool::Scar | Tool::Mask)
+                                && self.modifiers.alt_key())
                             && self.is_on_skin() =>
                     {
                         self.press().unwrap_or(Drag::Orbit)
@@ -2804,12 +2967,20 @@ impl App {
 
     /// Finishes the drag that is going on, if any.
     fn let_go(&mut self) {
+        self.finish_drag();
+        if let Some((mask, name)) = self.renamed.take() {
+            self.act(Action::RenameMask(mask, name));
+        }
+    }
+
+    fn finish_drag(&mut self) {
         // Turning the view keeps what is selected. A click on nothing does not.
-        if self.tool == Tool::Select
-            && matches!(self.drag, Some((MouseButton::Left, Drag::Orbit)))
-            && !self.is_dragged
-        {
-            self.pick_flesh();
+        if matches!(self.drag, Some((MouseButton::Left, Drag::Orbit))) && !self.is_dragged {
+            if self.tool == Tool::Select {
+                self.pick_flesh();
+            } else if !self.is_on_skin() {
+                self.pick_part(None);
+            }
         }
         self.turn = None;
         match self.drag.take() {
@@ -2999,6 +3170,12 @@ impl App {
             let mut brushes = self.studio.brushes();
             brushes.set_strength(brushes.strength() + 0.5 * amount);
             self.studio.set_brushes(brushes);
+        } else if self.tool == Tool::Mask {
+            let brush = self.studio.mask_brush();
+            self.studio.set_mask_brush(MaskBrush {
+                strength: brush.strength + 0.5 * amount,
+                ..brush
+            });
         }
     }
 
@@ -3016,6 +3193,12 @@ impl App {
             let mut brushes = self.studio.brushes();
             brushes.set_width(brushes.width() * factor);
             self.studio.set_brushes(brushes);
+        } else if self.tool == Tool::Mask {
+            let brush = self.studio.mask_brush();
+            self.studio.set_mask_brush(MaskBrush {
+                width: brush.width * factor,
+                ..brush
+            });
         } else if let Some(handle) = self.selected().filter(|_| self.sets_thickness()) {
             let thickness = self.studio.thickness(handle) * factor;
             self.studio.set_thickness(handle, thickness);
@@ -3146,6 +3329,22 @@ impl App {
         })
     }
 
+    /// The few shortcuts that also work while a name is being typed. All others are for the
+    /// text.
+    fn key_while_typing(&mut self, key: &Key) {
+        if !self.modifiers.control_key() && !self.modifiers.super_key() {
+            return;
+        }
+        match key.as_ref() {
+            Key::Character("s" | "S") if self.modifiers.shift_key() => {
+                self.finish_typing(AfterTyping::SaveAs);
+            }
+            Key::Character("s") => self.finish_typing(AfterTyping::Save),
+            Key::Character("q") => self.put_away(Next::Quit),
+            _ => {}
+        }
+    }
+
     fn key(&mut self, key: Key) {
         let is_command = self.modifiers.control_key() || self.modifiers.super_key();
         let is_growing = self.tool == Tool::Grow && matches!(self.drag, Some((_, Drag::Joint)));
@@ -3244,7 +3443,7 @@ impl ApplicationHandler<Picked> for App {
         match picked {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
-            Picked::Export(path) => self.export(path),
+            Picked::Export { path, in_layers } => self.export(path, in_layers),
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Exported(told) => self.say(told),
             #[cfg(target_os = "macos")]
@@ -3264,8 +3463,11 @@ impl ApplicationHandler<Picked> for App {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        // The panels have no text to type in, so every key is for the table.
-        if !matches!(event, WindowEvent::KeyboardInput { .. })
+        // While a name is being typed, keys are for that, except a few. All others are for the
+        // table.
+        let is_key = matches!(event, WindowEvent::KeyboardInput { .. });
+        let is_typing = self.context.egui_wants_keyboard_input();
+        if (!is_key || is_typing)
             && let Some(screen) = &mut self.screen
         {
             screen.tell_panels(&event);
@@ -3273,6 +3475,11 @@ impl ApplicationHandler<Picked> for App {
         match event {
             WindowEvent::CloseRequested => self.put_away(Next::Quit),
             WindowEvent::RedrawRequested => return self.draw(events),
+            WindowEvent::KeyboardInput { event, .. } if is_typing => {
+                if event.state.is_pressed() {
+                    self.key_while_typing(&event.logical_key);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state.is_pressed() {
                     #[cfg(target_os = "macos")]
@@ -3301,7 +3508,8 @@ impl ApplicationHandler<Picked> for App {
                     MouseScrollDelta::LineDelta(x, y) => [x * 0.12, y * 0.12],
                     MouseScrollDelta::PixelDelta(by) => [by.x, by.y].map(|by| by as f32 * 0.003),
                 };
-                if self.has_command() && matches!(self.tool, Tool::Sculpt | Tool::Scar) {
+                if self.has_command() && matches!(self.tool, Tool::Sculpt | Tool::Scar | Tool::Mask)
+                {
                     // Some systems turn the wheel sideways while Shift is down.
                     self.tune_brush(if y == 0.0 { x } else { y });
                 } else {

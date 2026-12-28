@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use glam::Vec3;
+use rayon::prelude::*;
 
 use crate::{Brush, Coords, Detail, Field, Part, PosedPlate, TaperedCapsule};
 
@@ -25,6 +26,8 @@ pub struct Scar {
     width: f32,
     /// What it was sculpted with and how strongly. None for a scar.
     brush: Option<(Brush, f32)>,
+    /// The [`Mask`](crate::Mask) that it is painted on, instead of changing the shape.
+    mask: Option<Arc<str>>,
     points: Vec<Vec<Anchor>>,
 }
 
@@ -53,6 +56,28 @@ impl Scar {
         }
     }
 
+    /// A stroke of paint on the mask of this name. `strength` is how much of it one stroke
+    /// lays down at most, up to 1. Below zero it takes paint off.
+    pub fn painting(mask: Arc<str>, width: f32, strength: f32) -> Self {
+        Self {
+            mask: Some(mask),
+            ..Self::sculpting(Brush::Paint, width, strength)
+        }
+    }
+
+    /// The mask that it is painted on, or `None` if it changes the shape.
+    pub fn mask(&self) -> Option<&Arc<str>> {
+        self.mask.as_ref()
+    }
+
+    /// The same stroke on another mask.
+    pub fn on_mask(&self, mask: Arc<str>) -> Self {
+        Self {
+            mask: Some(mask),
+            ..self.clone()
+        }
+    }
+
     /// What it was sculpted with and how strongly, or `None` for a scar.
     pub fn brush(&self) -> Option<(Brush, f32)> {
         self.brush
@@ -60,7 +85,12 @@ impl Scar {
 
     /// The same stroke somewhere else.
     pub fn with_points(&self, points: Vec<Vec<Anchor>>) -> Self {
-        Self { points, ..*self }
+        Self {
+            width: self.width,
+            brush: self.brush,
+            mask: self.mask.clone(),
+            points,
+        }
     }
 
     /// Continues some sculpting to a point that [`Clay::bind`](crate::Clay::bind) gave.
@@ -74,6 +104,7 @@ impl Scar {
         Self {
             width,
             brush: None,
+            mask: None,
             points,
         }
     }
@@ -201,8 +232,9 @@ impl Scar {
         let last = self.points.len().saturating_sub(1);
         let holder = self.points.first().and_then(|anchors| anchors.first());
         let on_plate = holder.is_some_and(|anchor| flesh.plate(&anchor.bone).is_some());
-        for (i, anchors) in self.points.iter().enumerate() {
-            let Some(position) = place(flesh, anchors) else {
+        let places = self.points.par_iter().map(|anchors| place(flesh, anchors));
+        for (i, position) in places.collect::<Vec<_>>().into_iter().enumerate() {
+            let Some(position) = position else {
                 continue;
             };
             // Skin bunches up inside a bent joint. Points pressed together there

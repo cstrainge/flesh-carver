@@ -5,7 +5,7 @@ use std::{
 };
 
 use flesh_creature::pieces::{FanShape, Ready};
-use flesh_creature::{Called, Carving, Document, Draft, LoadError, SaveError, Shoot};
+use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Pose, Quat,
     Scar, ScarRelief, Side, Strand, Sway, Vec2, Vec3, mirrored,
@@ -34,6 +34,7 @@ mod joint_gizmo;
 mod joints;
 mod limbs;
 mod limits;
+mod masks;
 mod mirror;
 mod mouths;
 mod muscle_groups;
@@ -57,6 +58,8 @@ use joint_gizmo::JointGrab;
 use limbs::LimbGrab;
 use limits::TurnGrab;
 pub use limits::{Kind, Room, TurnDial, TurnGrip};
+pub use masks::MaskBrush;
+use masks::Masks;
 use mirror::{held_in_middle, stretch_twin};
 pub use mouths::Feature;
 use mouths::JawGrab;
@@ -94,6 +97,8 @@ enum Change {
     Pose(Pose),
     /// A scar was wiped off.
     Scars(Vec<Vec<Scar>>),
+    /// A mask was added, renamed, cleared or taken off.
+    Masks(Vec<MaskLabel>, Vec<Vec<Scar>>),
 }
 
 impl Change {
@@ -216,6 +221,7 @@ pub struct Studio {
     /// The clay on each plate that was sculpted.
     shells: Vec<Arc<Clay>>,
     brushes: Brushes,
+    masks: Masks,
     sculpting: Option<Sculpting>,
     /// How big the creature was when it came, for the width of brushes.
     size: f32,
@@ -339,6 +345,7 @@ impl Studio {
             is_clay_due: false,
             shells: Vec::new(),
             brushes: Brushes::default(),
+            masks: Masks::default(),
             sculpting: None,
             size: flesh.bounding_sphere().1,
             flexing: None,
@@ -446,6 +453,7 @@ impl Studio {
         }
         studio.strokes = carving.strokes.clone();
         studio.opened = studio.strokes.len();
+        studio.masks.labels = carving.masks.clone();
         studio.mirror = carving.mirror;
         studio.document = Some(document);
         studio.repose();
@@ -571,6 +579,7 @@ impl Studio {
             pins: marked(&|joint| pose.is_pinned(joint)),
             shift: pose.shifted(),
             openings: openings.collect(),
+            masks: self.masks.labels.clone(),
             strokes: self.strokes.clone(),
         }
     }
@@ -604,6 +613,42 @@ impl Studio {
             .filter(|(_, away)| *away <= reach)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
+    }
+
+    /// The ends of the bone that leads to a joint.
+    pub fn bone_to(&self, handle: usize) -> Option<[Vec3; 2]> {
+        let bone = &self.flesh.part(self.handle_name(handle))?.posed;
+        Some([bone.start(), bone.end()])
+    }
+
+    /// The ends of the bone that shows up closest to a point of the image, if any is within
+    /// `reach`. All in window heights.
+    pub fn bone_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<[Vec3; 2]> {
+        let [_, _, forward] = camera.axes();
+        let is_ahead = |p: Vec3| (p - camera.eye()).dot(forward) > 0.0;
+        let at = Vec2::from(at);
+        let bones = self.flesh.parts().iter().filter(|part| !part.is_muscle);
+        bones
+            .map(|part| [part.posed.start(), part.posed.end()])
+            .filter(|ends| ends.iter().copied().all(is_ahead))
+            .map(|ends| {
+                let [start, end] = ends.map(|p| Vec2::from(camera.locate(p)));
+                let way = end - start;
+                let t = (at - start).dot(way) / way.length_squared().max(1e-12);
+                (ends, (start + way * t.clamp(0.0, 1.0)).distance(at))
+            })
+            .filter(|(_, away)| *away <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(ends, _)| ends)
+    }
+
+    /// The ends of the bone in the flesh under a ray.
+    pub fn bone_ends_under(&self, origin: Vec3, ray: Vec3) -> Option<[Vec3; 2]> {
+        let hit = self.flesh.raycast(origin, ray)?;
+        let weights = self.flesh.weights(hit, 0.0);
+        let bones = weights.iter().filter(|(part, _)| !part.is_muscle);
+        let (part, _) = bones.max_by(|a, b| a.1.total_cmp(&b.1))?;
+        Some([part.posed.start(), part.posed.end()])
     }
 
     /// The handle that a hand on the flesh under a ray would take hold of: the nearest
@@ -1596,6 +1641,7 @@ impl Studio {
         } else if strokes > self.opened
             && let Some(stroke) = self.strokes.pop()
         {
+            self.pick_mask_of(&stroke);
             self.undone.push(Edit::Stroke(stroke));
             self.repose();
         }
@@ -1605,6 +1651,7 @@ impl Studio {
     pub fn redo(&mut self) {
         match self.undone.pop() {
             Some(Edit::Stroke(stroke)) => {
+                self.pick_mask_of(&stroke);
                 self.strokes.push(stroke);
                 self.repose();
             }
@@ -1643,6 +1690,10 @@ impl Studio {
             }
             Change::Pose(pose) => Change::Pose(std::mem::replace(&mut self.pose, pose)),
             Change::Scars(strokes) => Change::Scars(std::mem::replace(&mut self.strokes, strokes)),
+            Change::Masks(labels, strokes) => Change::Masks(
+                self.swap_labels(labels),
+                std::mem::replace(&mut self.strokes, strokes),
+            ),
         };
         self.repose();
         replaced

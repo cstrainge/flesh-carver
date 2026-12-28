@@ -22,17 +22,27 @@ struct View {
     handle_shape: u32,
     // 1 to show plates through the skin.
     show_plates: u32,
+    // 1 to light up one bone, whether the others show or not.
+    lights_bone: u32,
     // The grid on the ground. It is gone this far from its middle, and a reach of 0 means
     // that there is none.
     ground_middle: vec2f,
     ground_height: f32,
     ground_square: f32,
     ground_reach: f32,
+    // How strongly the bones cover what is behind them, from 0 to 1.
+    bone_strength: f32,
+    lit_start: vec3f,
+    lit_end: vec3f,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
 // Joints that can be grabbed.
 @group(0) @binding(4) var<storage, read> handles: array<vec4f>;
+
+// The distance to the flesh in the box of the map, blurred. mapping.wgsl fills it.
+@group(0) @binding(11) var solid: texture_3d<f32>;
+@group(0) @binding(12) var solid_sampler: sampler;
 
 // Palette from the design specification, converted from sRGB to linear.
 const OXBLOOD = vec3f(0.0685, 0.0075, 0.0110); // #4A151B
@@ -45,15 +55,13 @@ const SCAR = vec3f(0.19, 0.045, 0.040);
 const WOUND = vec3f(0.10, 0.002, 0.004);
 
 // Skin torn open just now.
-const GUM = vec3f(0.115, 0.010, 0.017);
 const RAW = vec3f(0.27, 0.012, 0.012);
 // Old bone, and bone with blood rubbed into it.
 const TOOTH = vec3f(0.27, 0.21, 0.135);
 const STAIN = vec3f(0.09, 0.018, 0.012);
 
-const IRIS = vec3f(0.72, 0.30, 0.035);
-const IRIS_EDGE = vec3f(0.24, 0.055, 0.008);
-const SCLERA = vec3f(0.10, 0.045, 0.030);
+// How much darker an iris is at its edge.
+const IRIS_EDGE = vec3f(0.333, 0.183, 0.229);
 const PUPIL = vec3f(0.003);
 
 const KEY_LIGHT = vec3f(-0.42, 0.74, 0.52);
@@ -95,15 +103,25 @@ fn bounds_span(origin: vec3f, ray: vec3f) -> vec2f {
     return vec2f(max(enters, 0.0), leaves);
 }
 
+// The distance to the flesh from samples of it, a few to each cell of the map. It costs next to
+// nothing, but small things come out blurred.
+fn solid_distance(p: vec3f) -> f32 {
+    return textureSampleLevel(solid, solid_sampler, (p - map_low()) / map_box(), 0.0).x;
+}
+
 // Distance to the surface along the ray, or -1 for a miss.
 fn march(origin: vec3f, ray: vec3f) -> f32 {
     let span = bounds_span(origin, ray);
     if span.y < span.x {
         return -1.0;
     }
+    let edge = map_number(MAP_EDGE);
     // Smaller leaps than this are not worth a look.
-    let leap = 0.25 * map_number(MAP_EDGE);
+    let leap = 0.25 * edge;
+    let blur = 1.5 * edge / f32(CELL_SAMPLES);
     var t = span.x;
+    // Where it was last, and how far from the skin.
+    var last = vec2f(t, -1.0);
     for (var i = 0; i < MAX_STEPS && t < span.y; i++) {
         let p = origin + ray * t;
         let cell = cell_at(p);
@@ -111,20 +129,32 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             t += cell.room;
             continue;
         }
+        let steep = max(map_number(cell.at + CELL_STEEP), 1.0);
+        let around = solid_distance(p) / steep - blur - view.scar_height;
+        if around > 0.0 {
+            t += clamp(around, 0.1 * blur, edge);
+            continue;
+        }
         let flesh = flesh_in(p, view.flesh_slope, cell.at);
+        let slope = min(flesh.slope, 1.15 * steep);
         // Until the flesh is close, scars cannot matter. This keeps their steeper
         // slope from slowing down the whole ray.
-        let clear = (flesh.distance - view.scar_height) / flesh.slope;
+        let clear = (flesh.distance - view.scar_height) / slope;
         if clear > 0.002 {
             t += min(clear, flesh.horizon);
             continue;
         }
         let scar = scarring(p);
-        let skin = flesh.skin - scar.raised + scar.carved;
-        let step = min(skin, flesh.hard + scar.gouged) / (flesh.slope + view.scar_slope);
+        let away = min(flesh.skin - scar.raised + scar.carved, flesh.hard + scar.gouged);
+        let step = away / (slope + view.scar_slope);
         if step < 0.25 * view.pixel * t {
+            if away < 0.0 && last.y > 0.0 {
+                // It went too far, so the skin is somewhere in between.
+                return mix(last.x, t, last.y / (last.y - away));
+            }
             return t;
         }
+        last = vec2f(t, away);
         t += min(step, flesh.horizon);
     }
     return -1.0;
@@ -143,12 +173,12 @@ fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
             t += cell.room;
             continue;
         }
-        let flesh = flesh_in(p, view.flesh_slope, cell.at);
-        light = min(light, 0.5 + 6.0 * flesh.distance / t);
+        let away = solid_distance(p);
+        light = min(light, 0.5 + 6.0 * away / t);
         if light <= 0.0 {
             return 0.0;
         }
-        t += max(min(flesh.distance / flesh.slope, flesh.horizon), 0.004);
+        t += max(away / max(map_number(cell.at + CELL_STEEP), 1.0), 0.004);
     }
     return smoothstep(0.0, 1.0, light);
 }
@@ -158,10 +188,7 @@ fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
     var weight = 1.0;
     for (var i = 1; i <= 5; i++) {
         let reach = 0.018 * f32(i);
-        let cell = cell_at(p + n * reach);
-        if cell.room < reach {
-            hidden += weight * max(reach - flesh_in(p + n * reach, 1.0, cell.at).distance, 0.0);
-        }
+        hidden += weight * max(reach - solid_distance(p + n * reach), 0.0);
         weight *= 0.7;
     }
     return clamp(1.0 - 7.0 * hidden, 0.0, 1.0);
@@ -169,7 +196,7 @@ fn ambient_occlusion(p: vec3f, n: vec3f) -> f32 {
 
 // A wet ball with an iris and a pupil in it.
 fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32) -> vec3f {
-    let q = (p - eye.center) * eye.turn / eye.size;
+    let q = (p - eye.center) * eye.gaze / eye.size;
     let from_middle = length(q.xy);
     let around = atan2(q.y, q.x);
     // A pupil's edge, as if it were round.
@@ -180,11 +207,11 @@ fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32
         dark = pow(pow(abs(q.x) / 0.42, 4.0) + pow(abs(q.y) / 0.16, 4.0), 0.25);
     }
     let fibers = 0.75 + 0.25 * sin(around * 37.0 + 3.0 * sin(around * 11.0));
-    let iris = mix(IRIS, IRIS_EDGE, smoothstep(0.25, 0.68, from_middle)) * fibers;
-    var color = mix(iris, SCLERA, smoothstep(0.66, 0.74, from_middle));
+    let iris = mix(eye.iris, eye.iris * IRIS_EDGE, smoothstep(0.25, 0.68, from_middle)) * fibers;
+    var color = mix(iris, eye.white, smoothstep(0.66, 0.74, from_middle));
     color = mix(PUPIL, color, smoothstep(0.92, 1.08, dark));
     if q.z < 0.0 {
-        color = SCLERA;
+        color = eye.white;
     }
     let key = normalize(KEY_LIGHT);
     let direct = max((dot(n, key) + 0.35) / 1.35, 0.0) * mix(0.25, 1.0, shadow) * 2.4;
@@ -214,8 +241,9 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     
     let cut = smoothstep(0.25, 0.75, scar.wound);
     // Wet and dark, down into the throat.
-    let inside = 1.0 - smoothstep(0.001, 0.011, mouth_near(p));
-    let bare_tissue = mix(mix(OXBLOOD, RAW, layers.raw), GUM, inside);
+    let mouth = in_mouth(p);
+    let inside = mouth.w;
+    let bare_tissue = mix(mix(OXBLOOD, RAW, layers.raw), mouth.xyz, inside);
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, 1e6);
@@ -236,6 +264,13 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     }
     let plate = mix(solid, STAIN, clamp(stain, 0.0, 1.0) * 0.85);
     var color = mix(tissue * mix(1.0, 0.6, cut), plate, bare) * (direct + sky);
+    // Teeth are hard but no plate, and take no paint.
+    let is_tooth = bare > 0.5 && layers.plate == NO_PLATE;
+    if clay_data[CLAY_MASK] != 0u && !is_tooth {
+        let paint = painted(p, select(NO_PLATE, layers.plate, bare > 0.5));
+        let coat = clay_vector(CLAY_PAINT).xyz * (0.4 * direct + 0.6 * sky + 0.1);
+        color = mix(color, coat, 0.9 * paint);
+    }
 
     let halfway = normalize(key - ray);
     let gloss = pow(max(dot(n, halfway), 0.0), 42.0) * mix(0.16, 0.5, max(max(healed * 0.6, max(cut, max(inside, 1.6 * layers.raw))) * (1.0 - bare), shine * bare));
@@ -289,12 +324,21 @@ fn ground_cover(ray: vec3f) -> f32 {
     return max(0.035 * thin, 0.10 * bold) * (1.0 - smoothstep(0.25, 1.0, away)) * height;
 }
 
-// How strongly the armature's lines cover this ray.
+// How strongly the bone that is lit up covers this ray.
+fn lit_cover(ray: vec3f) -> f32 {
+    let start = view.lit_start - view.eye;
+    let bone = view.lit_end - view.lit_start;
+    let along = dot(bone, ray);
+    let spread = dot(bone, bone) - along * along;
+    let u = clamp((dot(start, ray) * along - dot(start, bone)) / max(spread, 1e-9), 0.0, 1.0);
+    return 1.0 - smoothstep(1.5, 2.5, pixels_away(start + bone * u, ray));
+}
+
 // How much of the primary bones and of the secondary ones covers what is behind them. Those
 // that stay out of the exported skeleton are dashed.
 fn bone_cover(ray: vec3f) -> vec2f {
     var cover = vec2f(0.0);
-    for (var i = 0u; i < arrayLength(&segments); i++) {
+    for (var i = 0u; i < arrayLength(&segments) && view.show_bones != 0u; i++) {
         if segments[i].is_muscle != 0u {
             continue;
         }
@@ -313,17 +357,25 @@ fn bone_cover(ray: vec3f) -> vec2f {
         }
         cover[kind] = max(cover[kind], line);
     }
+    cover *= view.bone_strength;
     for (var i = 0u; i < arrayLength(&handles) && view.handle_shape != 3u; i++) {
+        if view.show_bones == 0u && i != view.hot_handle {
+            continue;
+        }
         let away = handle_away(handles[i].xyz - view.eye, ray);
         let kind = u32(handles[i].w);
+        let strength = select(view.bone_strength, 1.0, i == view.hot_handle);
         if view.handle_shape == 2u {
             let edge = select(0.0, 1.5, i == view.hot_handle);
-            cover[kind] = max(cover[kind], 1.0 - smoothstep(edge - 0.5, edge + 0.5, away));
+            cover[kind] = max(cover[kind], strength * (1.0 - smoothstep(edge - 0.5, edge + 0.5, away)));
         } else if i == view.hot_handle {
             cover[kind] = max(cover[kind], 1.0 - smoothstep(7.5, 8.5, away));
         } else {
-            cover[kind] = max(cover[kind], 1.0 - smoothstep(0.6, 1.6, abs(away - 5.0)));
+            cover[kind] = max(cover[kind], strength * (1.0 - smoothstep(0.6, 1.6, abs(away - 5.0))));
         }
+    }
+    if view.lights_bone != 0u {
+        cover.x = max(cover.x, lit_cover(ray));
     }
     return cover;
 }
@@ -405,7 +457,7 @@ fn shade(uv: vec2f) -> vec3f {
     } else {
         color = mix(color, BONE, ground_cover(ray));
     }
-    if view.show_bones != 0u {
+    if view.show_bones != 0u || view.lights_bone != 0u || view.hot_handle < arrayLength(&handles) {
         let cover = bone_cover(ray);
         color = mix(mix(color, HELPER, cover.y), BONE, cover.x);
     }

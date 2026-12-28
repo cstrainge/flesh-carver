@@ -507,6 +507,17 @@ fn strap(
         })
     };
     let [thinnest, thickest] = Strap::THICKNESS;
+    let [least, most] = Strap::WIDTHS;
+    let wide = match properties.get("wide") {
+        None => Some([1.0; 2]),
+        Some(Value::List(ends)) => match &ends[..] {
+            [start, end] => start.number().zip(end.number()).map(|(a, b)| [a, b]),
+            _ => None,
+        },
+        _ => None,
+    };
+    let wide = wide.ok_or_else(|| fail("needs two widths written like `wide = [3, 1]`"))?;
+    let wide = wide.map(|wide| wide as f32);
     let shape = match properties.get("shape") {
         None => Some(Vec::new()),
         Some(Value::List(bulges)) => bulges.iter().map(bulge).collect::<Option<Vec<_>>>(),
@@ -529,6 +540,7 @@ fn strap(
         flat: number("flat", 0.0)?.clamp(0.0, 1.0),
         tone: number("tone", 0.5)?.clamp(0.0, 1.0),
         soft: number("soft", 0.0)?.clamp(0.0, 1.0),
+        wide: wide.map(|wide| wide.clamp(least, most)),
         blocks: (number("blocks", 1.0)?.round() as usize).clamp(1, Strap::BLOCKS),
         layer: (number("layer", 1.0)?.round() as usize).clamp(1, Strap::LAYERS),
         group: match properties.get("group") {
@@ -624,6 +636,7 @@ fn head(
         ("teeth_length", |m, x| m.long = x),
         ("teeth_fangs", |m, x| m.fangs = x),
         ("mouth_tongue", |m, x| m.tongue = x),
+        ("mouth_full", |m, x| m.full = x),
     ] {
         let Some(value) = properties.get(property) else {
             continue;
@@ -631,6 +644,11 @@ fn head(
         let number = value.number();
         let number = number.ok_or_else(|| fail(&format!("needs a number for `{property}`")))?;
         set(mouth.get_or_insert(shut), number as f32);
+    }
+    match properties.get("mouth_color") {
+        None => {}
+        Some(Value::Color(color)) => mouth.get_or_insert(shut).color = light(shown(*color)),
+        Some(_) => return Err(fail("needs a color like `#5c1a22` for `mouth_color`")),
     }
     for (property, set) in [
         (
@@ -710,11 +728,50 @@ fn eye(
         },
         Some(_) => None,
     };
+    let color = |property: &str, default: Vec3| match properties.get(property) {
+        None => Ok(default),
+        Some(Value::Color(color)) => Ok(light(shown(*color))),
+        Some(_) => Err(fail(&format!(
+            "needs a color like `#c08030` for `{property}`"
+        ))),
+    };
+    let has_ball = match properties.get("ball") {
+        None => true,
+        Some(Value::Bool(has_ball)) => *has_ball,
+        Some(_) => return Err(fail("needs `true` or `false` for `ball`")),
+    };
+    let rim = match properties.get("rim") {
+        None => Some(Eye::almond()),
+        Some(Value::List(points)) => points.iter().map(position).collect(),
+        Some(_) => None,
+    };
+    let rim = rim.ok_or_else(|| {
+        fail("needs a `rim` written like `[(0.9, 0, 1), (0, 0.8, 0), (-0.9, 0, 1), (0, -0.6, 0)]`")
+    })?;
+    let quarter = std::f32::consts::FRAC_PI_2;
     Ok(Eye {
         name: name.into(),
         home: home.into(),
         along,
         toward,
+        rim,
+        has_ball,
+        sunk: number(
+            "sunk",
+            if has_ball { Eye::SUNK } else { Eye::HOLE },
+            [-0.5, 1.2],
+        )?,
+        depth: number("depth", 1.0, [0.1, 2.0])?,
+        lids: number("lids", 2.0, [0.0, Eye::MOST_LIDS as f32])?.round() as usize,
+        lids_from: number("lids_from", quarter, [-10.0, 10.0])?,
+        meet: number("meet", 0.0, [-0.8, 0.8])?,
+        look: Vec2::new(
+            number("look_front", 0.0, [-quarter, quarter])?,
+            number("look_up", 0.0, [-quarter, quarter])?,
+        ),
+        bulge: number("bulge", 0.0, [0.0, 1.0])?,
+        iris: color("iris", Eye::IRIS)?,
+        white: color("white", Eye::WHITE)?,
         size: number("size", 0.02, [0.001, 1.0])?,
         open: number("open", 0.75, [0.0, 1.0])?,
         tilt: number("tilt", 0.0, [-1.0, 1.0])?,
@@ -1198,6 +1255,14 @@ fn rows(value: &Value) -> Option<(Vec<f32>, usize)> {
 fn shown(color: u32) -> Vec3 {
     let part = |bits: u32| (color >> bits & 0xff) as f32 / 255.0;
     Vec3::new(part(16), part(8), part(0))
+}
+
+/// The light that a color on a screen gives off.
+fn light(shown: Vec3) -> Vec3 {
+    shown.map(|x| match x <= 0.040_45 {
+        true => x / 12.92,
+        false => ((x + 0.055) / 1.055).powf(2.4),
+    })
 }
 
 /// What a limb is like where it is solid, or the property that makes no sense.

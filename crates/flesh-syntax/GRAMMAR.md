@@ -296,13 +296,16 @@ is strung. It bunches up when its ends come closer, and thins when they part.
    radius on the resting body.
 4. `flat` goes from 0, a round cord, to 1, a broad band.
 5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
-6. `soft` is how softly it goes over into what it lies on, from 0, which leaves a groove
+6. `wide = [3, 0.8]` makes the two ends three times as wide and four fifths as wide as
+   `flat` does, and no thicker. That is how strands side by side close up into one sheet.
+   Without it both are 1.
+7. `soft` is how softly it goes over into what it lies on, from 0, which leaves a groove
    around it and is the default, to 1, which only shows as form.
-7. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
-8. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
+8. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
+9. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
    be 8 layers.
-9. Muscles with the same `group`, which can be any name, are selected and moved together.
-10. Cutting off a limb takes the muscles on it away too.
+10. Muscles with the same `group`, which can be any name, are selected and moved together.
+11. Cutting off a limb takes the muscles on it away too.
 
 ## Fusing
 
@@ -387,7 +390,8 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
    the corner to the front, on a smooth curve. There are up to 20, and at least 4.
 10. `mouth_overbite` is how far the upper teeth hang outside the lower lip, from 0 to 1.
 11. `mouth_tongue` is how thick the tongue on the floor of the mouth is, from 0 for none to
-    1.
+    1. `mouth_full` is how full and round the lips are, from 0 for skin on
+    skin to 2, and 1 is as usual. `mouth_color` is the color of all that is behind the lips, such as `#5f1a22`.
 12. `teeth_thickness` is how thick the teeth are for their length. 1 is as usual.
 13. `teeth_lean` is how far the teeth lean out of the mouth, in radians. Below zero they
     lean in.
@@ -418,6 +422,37 @@ eye eye1_left {
 3. `open` goes from 0 for shut to 1 for wide open. It is 0.75 unless it says so.
 4. `tilt` turns the front corner down, in radians, which looks angry. Below 0 looks sad.
 5. `pupil` is `round`, `slit` or `bar`.
+6. `rim` holds 3 to 16 points on the edge when it is wide open, counterclockwise around the
+   middle. The first number goes to the front of the creature, or to its middle if the eye
+   faces ahead, and the second goes up. Both are relative to `size`, and no point is further
+   than 1 from the middle. The third is how sharp the corner is, from 0 to 1.
+7. `lids` is how many there are, from 0 to 8, evenly around. It is 2 unless it says so.
+   `lids_from` is the angle that the first one comes from: 0 is the front and `90deg`,
+   which it is by default, is up. `meet` moves the line where two lids meet toward the
+   first one, or away from it below 0.
+8. `ball = false` leaves the opening empty, and `depth` is how deep it is then.
+9. `sunk` is how far the middle is under the skin: 0.5 for a ball and 0.9 for a hole by
+   default.
+10. `look_front` and `look_up` turn the ball, in radians. `bulge` pushes its front out, from
+    0 to 1. `iris` and `white` are its colors, such as `#c08030`.
+
+This is a gill:
+
+```
+eye gill {
+  parent = neck.points[0.5]
+  toward = (1, 0, 0)
+  size = 0.03
+  ball = false
+  lids = 1
+  lids_from = 0
+  rim = [(0.3, 0, 0), (0, 0.9, 1), (-0.4, 0, 0), (0, -0.9, 1)]
+}
+```
+
+A pose in a `.carve` file opens all lids of an eye with `open gill 0.2`, one of them with
+`open gill.lid1 0.2`, and turns its ball with `open eye1_left.look_front 0.3` and
+`look_up`.
 
 ## Fat
 

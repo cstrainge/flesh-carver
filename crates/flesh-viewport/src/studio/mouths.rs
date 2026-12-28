@@ -143,7 +143,7 @@ impl Studio {
         self.mouth_in_hand = Some(grab.head.clone());
         if matches!(grab.hold, Hold::Jaw) && self.is_face_posed(&grab.head) {
             // How it is at rest would not show.
-            self.hold_face(grab.head, grab.pull);
+            self.hold_face(vec![(grab.head, grab.pull)]);
             return true;
         }
         self.jaw_grab = Some(grab);
@@ -248,11 +248,24 @@ impl Studio {
             dial("Fangs", mouth.fangs, [0.0, 1.0]),
             dial("Thick", mouth.thick, [0.3, 2.0]),
             dial("Overbite", mouth.overbite, [0.0, 1.0]),
+            dial("Lips", mouth.full, [0.0, 2.0]),
             dial("Tongue", mouth.tongue, [0.0, 1.0]),
             dial("Lean", mouth.lean, [-0.5, 1.0]),
             dial("Crooked", mouth.uneven, [0.0, 1.0]),
             dial("Hinge", mouth.hinge.x, [-0.1, 0.5]),
         ]
+    }
+
+    /// The color inside of the mouth that was in hand last.
+    pub fn mouth_color(&self) -> Option<Vec3> {
+        Some(self.tuned_mouth()?.1.color)
+    }
+
+    /// Finish with [`jaw_release`](Self::jaw_release).
+    pub fn set_mouth_color(&mut self, color: Vec3) {
+        if let Some((head, mouth)) = self.tuned_mouth() {
+            self.set_mouth(&head, Mouth { color, ..mouth });
+        }
     }
 
     pub fn set_mouth_dial(&mut self, index: usize, value: f32) {
@@ -272,9 +285,10 @@ impl Studio {
             6 => mouth.fangs = value,
             7 => mouth.thick = value,
             8 => mouth.overbite = value,
-            9 => mouth.tongue = value,
-            10 => mouth.lean = value,
-            11 => mouth.uneven = value,
+            9 => mouth.full = value,
+            10 => mouth.tongue = value,
+            11 => mouth.lean = value,
+            12 => mouth.uneven = value,
             _ => mouth.hinge.x = value,
         }
         self.set_mouth(&head, mouth.limited());
@@ -375,7 +389,7 @@ mod tests {
         assert_eq!(text(&studio), wide);
 
         // The dials change both, as one step.
-        assert_eq!(studio.mouth_dials().len(), 13);
+        assert_eq!(studio.mouth_dials().len(), 14);
         for value in [3.0, 7.4, 12.2] {
             studio.set_mouth_dial(4, value);
         }
@@ -383,6 +397,14 @@ mod tests {
         let teeth = |mouth: &Option<Mouth>| mouth.unwrap().teeth;
         assert!(mouths(&studio).iter().all(|mouth| teeth(mouth) == 12));
         assert_eq!(studio.flesh.heads()[0].teeth.len(), 24);
+
+        // So does the color, and it comes back from the file.
+        let plain = text(&studio);
+        studio.set_mouth_color(Vec3::new(0.0, 1.0, 0.0));
+        studio.jaw_release();
+        assert_eq!(text(&studio).matches("mouth_color  = #00ff00").count(), 2);
+        studio.undo();
+        assert_eq!(text(&studio), plain);
 
         // A mouth can be taken off again, on both sides, and cut anew.
         let toothy = text(&studio);

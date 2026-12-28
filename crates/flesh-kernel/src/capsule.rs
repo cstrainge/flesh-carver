@@ -1,4 +1,8 @@
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::{
+    collections::HashMap,
+    f32::consts::{FRAC_PI_2, PI, TAU},
+    sync::{Arc, LazyLock, Mutex},
+};
 
 use glam::{Quat, Vec2, Vec3};
 
@@ -6,6 +10,11 @@ use crate::{Contour, CrossSection, Distance, Miter, Shaped};
 
 /// Headroom on the sampled slope bound. See [`TaperedCapsule::slope_bound`].
 const SLOPE_MARGIN: f32 = 1.05;
+/// See [`TaperedCapsule::measured_slope`]. The numbers of a shape and the address of its
+/// contour, which is kept here so that no other can get the same one.
+type KnownSlopes = HashMap<(Vec<i32>, usize), (Option<Arc<Contour>>, f32)>;
+static KNOWN_SLOPES: LazyLock<Mutex<KnownSlopes>> = LazyLock::new(Default::default);
+const MOST_KNOWN: usize = 10_000;
 /// The steepest that the profile of a swelling gets, for one of height and length 1.
 const SWELL_SLOPE: f32 = 3.0793;
 /// The most that a cap goes on with the slope of a curved bone. Beyond that it would
@@ -212,7 +221,7 @@ impl TaperedCapsule {
             }
         };
         if sections != [CrossSection::ROUND; 2] {
-            capsule.slope_bound = capsule.sample_slope() * SLOPE_MARGIN;
+            capsule.slope_bound = capsule.measured_slope() * SLOPE_MARGIN;
         } else if slopes.is_some() {
             // Out from the bone the distance has a slope of 1, and along it that of
             // the radius.
@@ -237,7 +246,7 @@ impl TaperedCapsule {
             let along = SWELL_SLOPE * swell * self.inv_length * self.lean.hypot(1.0);
             along.hypot(1.0)
         } else {
-            self.sample_slope() * SLOPE_MARGIN
+            self.measured_slope() * SLOPE_MARGIN
         };
         self
     }
@@ -250,7 +259,7 @@ impl TaperedCapsule {
     pub fn shaped(mut self, shaped: Option<Shaped>) -> Self {
         if shaped.is_some() {
             self.shaped = shaped;
-            self.slope_bound = self.sample_slope() * SLOPE_MARGIN;
+            self.slope_bound = self.measured_slope() * SLOPE_MARGIN;
         }
         self
     }
@@ -276,20 +285,19 @@ impl TaperedCapsule {
         self.shaped.as_ref()
     }
 
-    /// A capsule along a curve between its ends, level at both, and with the same section
-    /// all along. Where two of them go the same way at the end that they share, they make
+    /// A capsule along a curve between its ends, level at both. Where two of them go the same way at the end that they share, they make
     /// one smooth shape. If one end swallows the other, the bow does not matter.
     pub fn bowed(
         start: Vec3,
         end: Vec3,
         radii: [f32; 2],
         front: Vec3,
-        section: CrossSection,
+        sections: [CrossSection; 2],
         bow: Bow,
     ) -> Self {
         let round = [CrossSection::ROUND; 2];
         let mut capsule = Self::build(start, end, radii, front, round, Some([0.0; 2]));
-        capsule.sections = [section; 2];
+        capsule.sections = sections;
         if capsule.inv_length > 0.0 {
             capsule.bow = bow;
         }
@@ -300,8 +308,12 @@ impl TaperedCapsule {
     /// The steepest slope of a bowed capsule, or a bit more. There can be hundreds, all
     /// new in every pose, so nothing is measured.
     fn bowed_slope(&self) -> f32 {
-        let aspect = self.sections[0].aspect;
-        let widest = self.sections[0].max_reach();
+        let most = |of: fn(&CrossSection) -> f32| {
+            let [a, b] = [0, 1].map(|end| of(&self.sections[end]));
+            (a.max(b), (a - b).abs())
+        };
+        let (aspect, _) = most(|section| section.aspect.max(1.0 / section.aspect));
+        let (widest, widens) = most(CrossSection::max_reach);
         // Straight out of an ellipse is at most this far off from its middle.
         let around = (0.5 * (aspect - 1.0 / aspect)).hypot(1.0);
         let [a, b] = self.bow.slopes.map(Vec2::length);
@@ -309,7 +321,8 @@ impl TaperedCapsule {
         let radius = self.r0.max(self.r1) * widest;
         let turning = (to - from).abs() * radius;
         // An S-curve is half as steep again in its middle as a straight line.
-        let rising = 1.5 * (self.r1 - self.r0).abs() * widest;
+        let widening = self.r0.max(self.r1) * widens;
+        let rising = 1.5 * ((self.r1 - self.r0).abs() * widest + widening);
         let along = (rising + (a.max(b) + turning) * around) * self.inv_length;
         // On the caps, the way out can lean along it.
         let shear = a.max(b) * self.inv_length;
@@ -682,6 +695,77 @@ impl TaperedCapsule {
         -self.lean.atan()
     }
 
+    /// The steepest slope that [`sample_slope`](Self::sample_slope) finds. That takes long,
+    /// and a pose turns and moves bones without changing their shape, so it is remembered.
+    ///
+    /// It is measured on a bone of nearly the same shape, always the same one, so that it
+    /// makes no difference what was measured before.
+    fn measured_slope(&self) -> f32 {
+        // Turning a bone changes the last digits of all its numbers.
+        const STEPS: f32 = 16384.0;
+        let mut key = Vec::with_capacity(24);
+        let mut round = |n: f32| {
+            let steps = (n * STEPS).round();
+            key.push(steps as i32);
+            steps / STEPS
+        };
+        // Only its proportions matter.
+        let size = self.length().max(self.r0).max(self.r1);
+        let share = 1.0 / size;
+        if !share.is_finite() {
+            return self.sample_slope();
+        }
+        let miter = self.miter();
+        let length = round(self.length() * share);
+        let shape = Self {
+            start: Vec3::ZERO,
+            side: Vec3::X,
+            axis: Vec3::Y,
+            front: Vec3::Z,
+            inv_length: if length > 0.0 { 1.0 / length } else { 0.0 },
+            lean: round(self.lean),
+            bend: self.bend.map(|n| round(n * share)),
+            swell: round(self.swell * share),
+            bow: Bow {
+                slopes: self.bow.slopes.map(|v| (v * share).map(&mut round)),
+                twist: self.bow.twist.map(&mut round),
+            },
+            r0: round(self.r0 * share),
+            r1: round(self.r1 * share),
+            sections: self.sections.map(|section| CrossSection {
+                aspect: round(section.aspect),
+                pinch: round(section.pinch),
+                flatten: round(section.flatten),
+            }),
+            miter: Miter {
+                slopes: miter.slopes.map(|v| v.map(&mut round)),
+                tip: round(miter.tip),
+                paces: miter.paces.map(&mut round),
+            },
+            shaped: self.shaped.as_ref().map(|shaped| Shaped {
+                contour: shaped.contour.clone(),
+                span: shaped.span.map(&mut round),
+            }),
+            slope_bound: 1.0,
+        };
+        let contour = self.shaped.as_ref().map(|shaped| &shaped.contour);
+        let key = (
+            key,
+            contour.map_or(0, |contour| Arc::as_ptr(contour) as usize),
+        );
+        let known = || KNOWN_SLOPES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, slope)) = known().get(&key) {
+            return *slope;
+        }
+        let slope = shape.sample_slope();
+        let mut known = known();
+        if known.len() >= MOST_KNOWN {
+            known.clear();
+        }
+        known.insert(key, (contour.cloned(), slope));
+        slope
+    }
+
     fn sample_slope(&self) -> f32 {
         const RINGS: usize = 24;
         const SPOKES: usize = 96;
@@ -760,11 +844,13 @@ mod tests {
             (3.0, [0.04, 0.05], [Vec2::ZERO; 2], [0.0, 0.0]),
         ] {
             let section = CrossSection::new(aspect, 0.0, 0.0);
+            let wider = CrossSection::new(1.8 * aspect, 0.0, 0.0);
             let bow = Bow { slopes, twist };
             let end = Vec3::new(0.05, 0.25, 0.0);
-            let bone = TaperedCapsule::bowed(Vec3::ZERO, end, radii, Vec3::Z, section, bow);
+            let bone =
+                TaperedCapsule::bowed(Vec3::ZERO, end, radii, Vec3::Z, [section, wider], bow);
             let (told, found) = (bone.slope_bound(), bone.sample_slope());
-            assert!(told >= found && told < 1.35 * found, "{told} {found}");
+            assert!(told >= found && told < 1.4 * found, "{told} {found}");
             // Every point has its own coordinates.
             for p in [Vec3::new(0.08, 0.1, 0.02), Vec3::new(-0.05, 0.27, 0.06)] {
                 assert!(bone.point(bone.coords(p)).distance(p) < 1e-5);
