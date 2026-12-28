@@ -845,7 +845,7 @@ impl Renderer {
 
     fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
         let locks = studio.locks_of_hair();
-        match studio.flesh().drift() {
+        match studio.seen().drift() {
             Some(drift) => {
                 let carried = locks.iter().map(|lock| lock.carried(drift));
                 self.hair.set(gpu, &carried.collect::<Vec<_>>());
@@ -1226,8 +1226,8 @@ fn bind(
         (8, clay.buffer()),
         (9, &heads),
     ];
-    let drift = match studio.flesh().drift() {
-        Some(_) => drift_texture(device, &gpu.queue, studio.flesh()),
+    let drift = match studio.seen().drift() {
+        Some(_) => drift_texture(device, &gpu.queue, studio.seen()),
         None => map.no_drift().clone(),
     };
     let scar_height = studio.scars().max_relief();

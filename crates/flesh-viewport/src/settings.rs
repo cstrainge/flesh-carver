@@ -226,7 +226,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     // A slider or an expression that is being made comes first, because everything else goes into it.
     let shaping = sliders::shaping(desk).into_iter();
     shaping
-        .chain([titled(("Hidden parts", hidden(desk)))])
+        .chain([titled((About::Creature, "Hidden parts", hidden(desk)))])
         .chain(expressions::shaping(desk))
         .chain(of_tools.into_iter().map(titled))
         .chain(sliders::groups(desk))
