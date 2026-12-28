@@ -10,6 +10,7 @@ use crate::{
     Shaped, TaperedCapsule, WebPanel,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL, melt, seam},
+    memo::{Digest, Key},
     tug::{self, Pulled},
 };
 
@@ -1036,6 +1037,43 @@ impl Field {
         }
         let heads = self.heads.iter();
         heads.fold(total.value, |flesh, head| head.melt_at_rest(flesh, p))
+    }
+
+    /// Stands for each part of the resting body.
+    pub(crate) fn rest_keys(&self) -> Vec<Key> {
+        let keys = self.parts.iter().map(|part| {
+            let mut digest = Digest::new();
+            part.rest.digest(&mut digest);
+            digest.put((&part.name, part.is_muscle, part.continues));
+            // Joints that are bent melt less, and that counts here too.
+            digest.number(part.softness).key()
+        });
+        keys.collect()
+    }
+
+    /// Those that can matter to the resting skin within `reach` of a point, if that is no
+    /// deeper in the flesh than the thickest bone is thick.
+    pub(crate) fn resting_near(&self, p: Vec3, reach: f32) -> impl Iterator<Item = usize> {
+        let radii = self.parts.iter().flat_map(|part| part.rest.radii());
+        let thick = radii.fold(0.0, f32::max);
+        let far = reach + 2.0 * thick + PULL * self.softest + 1e-3;
+        let spheres = self.rest_spheres.iter().enumerate();
+        let near = spheres.filter(move |(_, (center, radius))| center.distance(p) - radius < far);
+        near.map(|(i, _)| i)
+    }
+
+    /// The softest of all parts. How far away anything can matter goes by it.
+    pub(crate) fn softest(&self) -> f32 {
+        self.softest
+    }
+
+    /// Something longer than the resting body.
+    pub(crate) fn rest_size(&self) -> f32 {
+        let spheres = || self.rest_spheres.iter();
+        let low = spheres().fold(Vec3::INFINITY, |low, (c, r)| low.min(c - r));
+        let high = spheres().fold(Vec3::NEG_INFINITY, |high, (c, r)| high.max(c + r));
+        let heads = self.heads.iter().map(|head| head.rest.length);
+        low.distance(high) + 2.0 * heads.fold(0.0, f32::max)
     }
 
     /// Moves `p` onto the body, below any plates.

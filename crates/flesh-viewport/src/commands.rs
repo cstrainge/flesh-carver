@@ -274,6 +274,12 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             Action::Export { in_layers: true },
         )
         .words("fbx mesh unreal unity game rig layers"),
+        Command::new(
+            "Export for resin printing",
+            "One closed solid, posed as it is now, with everything that shows",
+            Action::AskToPrint,
+        )
+        .words("stl 3d print resin hollow drain slicer lychee chitubox miniature"),
     ]);
     list
 }

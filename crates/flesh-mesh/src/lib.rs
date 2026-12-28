@@ -35,6 +35,9 @@
 //! `layers` splits a creature into its bones, whole, and the flesh around them as a closed
 //! shell that can be drawn tight, both on the same skeleton.
 //!
+//! `solid` is something else entirely: one closed solid of triangles with everything that shows,
+//! for a resin printer.
+//!
 //! `bends` finds what bones alone get wrong when a joint bends, and keeps it as shapes
 //! that other tools add. `expressions` makes shapes of what faces can do.
 mod bake;
@@ -57,6 +60,7 @@ mod obj;
 mod pack;
 mod quick;
 mod sheet;
+mod solid;
 mod surface;
 mod twins;
 mod unwrap;
@@ -69,4 +73,5 @@ pub use expressions::Face;
 pub use fbx::write_fbx;
 pub use model::{Joint, Kind, Model, Piece, Role, Shape};
 pub use obj::write_obj;
+pub use solid::{Print, Solid};
 pub use surface::Surface;

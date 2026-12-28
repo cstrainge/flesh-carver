@@ -314,8 +314,17 @@ There is one exception. While you have unsaved changes, a hidden copy of them st
 folder of the app's own, away from your files. If FleshCarver crashes, it offers to bring
 them back the next time it starts. Saving or quitting throws the copy away.
 
-The shape goes in a `.flesh` file. The scars, the sculpting, the masks and the pose go in a `.carve` file of the
-same name next to it, so keep the two together. Undo still works after saving, and goes
+A creature is one `.flesh` file. The shape comes first, and the scars, the sculpting, the
+masks and the pose are in a `carving` block at the end. Creatures from before that have a
+`.carve` file next to them. They open as always, and the next time you save they become one
+file. The `.carve` file stays where it is until you delete it.
+
+You can edit the file by hand. Saving keeps your comments, your order and your spacing, and
+new lines are indented like the rest of the file. A line in the `carving` block that makes no
+sense does nothing, stays where it is, and the app tells you which one it is. If the file
+changes while the creature is open, saving does not write over it.
+
+Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.
 
 The sample arm that the app starts with is a creature like any other. It comes from
@@ -466,13 +475,27 @@ Position**, moved along the view ray, and it sticks to the body when that moves.
 Heterogeneous Volumes play back frames and do not follow a skeleton. We have not run this in
 Unreal yet.
 
+## Print it in resin
+
+Export > For resin printing... saves one closed solid as an `.stl`, in the pose the creature is
+in. Eyes, teeth, plates, sculpted detail and scars are all part of its real surface.
+
+- Pick how long its longest side should be, solid or hollow, and how thick the walls are.
+- A hollow one gets drain holes, placed low, behind or below, where they show least. Parts too
+  small to drain are left solid.
+- Thin bones and plates are thickened enough to print. It tells you if a part would come off
+  loose.
+- Supports are up to your slicer.
+
+From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out imp.stl`.
+
 ## Crates
 
 - `flesh-syntax`: reads `.flesh` files and saves edits back. `GRAMMAR.md` describes
   the format.
 - `flesh-creature`: layers bases and traits, works out sliders, grows the result
   into an armature, and saves changes made by hand back to the file. It also reads and
-  writes scars and poses; `src/carving.rs` describes the `.carve` format.
+  writes scars and poses; `src/carving.rs` describes the `carving` block.
 - `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
 - `flesh-viewport`: what the app does, without its window: the tools, the commands and their
   shortcuts, and the sphere-tracing shader. New tools start in `src/tools.rs`, and
@@ -480,6 +503,9 @@ Unreal yet.
   that keeps rays from looking at every part.
 - `flesh-cli`: the commands for scripts and build processes.
 - `flesh-carver`: the program itself, with its window and its panels.
+- `flesh-desk`: the next window, made with GPUI. It has no panels yet. On Linux it needs
+  `libxkbcommon-x11-dev` to build.
+  Do not run it on a Mac for now: it made the graphics card of one restart.
 
 ## License
 
