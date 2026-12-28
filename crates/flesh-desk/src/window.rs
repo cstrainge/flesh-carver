@@ -10,13 +10,15 @@ use std::{
 
 use flesh_creature::Clay;
 use flesh_viewport::{
+    Tool,
     app::{self, App, Errand, Picked},
     colors::{ALARM, BONE, Color, DIM, EDGE, OUT, OXBLOOD, PANEL, RAISED},
-    desk::Action,
+    desk::{Action, WHICH},
     hand::{self, CursorIcon, Key, Point, Sheet},
     marks::marks,
     recovery::Answer,
     shelf::{self, Creature},
+    watch::Watch,
 };
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle,
@@ -37,6 +39,9 @@ use crate::{
     pen::Pen,
     view::{Sharpness, View},
 };
+
+/// How often to look whether hair can be drawn.
+const HAIR_CHECK: Duration = Duration::from_millis(100);
 
 const USAGE: &str = "\
 Usage: flesh-desk [CREATURE.flesh] [--copy]
@@ -301,6 +306,25 @@ impl Shell {
                 })
                 .detach();
             }
+            Errand::Watch(mut watch) => {
+                cx.spawn_in(window, async move |this, cx| {
+                    while !watch.is_over() {
+                        cx.background_executor().timer(Watch::PAUSE).await;
+                        // The file can be far away and slow.
+                        let look = cx.background_spawn(async move { (watch.look(), watch) });
+                        let is_news;
+                        (is_news, watch) = look.await;
+                        let bring =
+                            |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                                this.pick_up(Picked::Touched, window, cx);
+                            };
+                        if is_news && this.update_in(cx, bring).is_err() {
+                            return;
+                        }
+                    }
+                })
+                .detach();
+            }
             Errand::Work(work) => {
                 let work = cx.background_spawn(async move { work() });
                 cx.spawn_in(window, async move |this, cx| {
@@ -339,7 +363,14 @@ impl Shell {
         if let Some(studio) = self.app.changed() {
             view.load(studio);
             self.sharpness.reset();
+        } else if view.has_hair_come() {
+            view.load(self.app.studio());
+            self.sharpness.reset();
         }
+        if frame.tool == Tool::Hair {
+            view.expect_hair();
+        }
+        let hair_check = view.waits_for_hair().then_some(now + HAIR_CHECK);
         let want = self.sharpness.settle(frame, is_still, view.share(), now);
         let is_behind = match view.draw(want, area, window) {
             Ok(is_behind) => is_behind,
@@ -353,6 +384,7 @@ impl Shell {
         let next = again
             .into_iter()
             .chain(self.sharpness.sharpens_at())
+            .chain(hair_check)
             .chain(self.app.next_change(now))
             .min();
         self.wake_at(next, window, cx);
@@ -495,6 +527,21 @@ impl Shell {
             return Some(card(
                 format!("Save {} first?", desk.name),
                 "What you did since you last saved is gone otherwise.".into(),
+                div().flex().flex_wrap().gap_2().children(
+                    answers
+                        .map(|(text, color, action)| self.choice(text.into(), color, action, cx)),
+                ),
+            ));
+        }
+        if desk.asks_which {
+            let answers = [
+                ("Take the file's", OXBLOOD, Action::TakeTheirs),
+                ("Keep mine", RAISED, Action::KeepMine),
+                ("Decide later", RAISED, Action::DecideLater),
+            ];
+            return Some(card(
+                format!("Which {} do you want?", desk.name),
+                WHICH.into(),
                 div().flex().flex_wrap().gap_2().children(
                     answers
                         .map(|(text, color, action)| self.choice(text.into(), color, action, cx)),
