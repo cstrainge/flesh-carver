@@ -2509,7 +2509,8 @@ impl Armature {
                     next: Some(next),
                     t,
                 }) => (next, t),
-                _ => (limb.parent, 1.0),
+                // A limb that only goes on is one with the other, as if it had no start.
+                _ => (self.grown_from(index), 1.0),
             };
             // Nothing comes before the bones that leave the root.
             (host > 0 || self.is_ball()).then(|| Mount {
@@ -2524,7 +2525,10 @@ impl Armature {
             };
             let (start, is_stub) = match index {
                 0 => (at(0), false),
-                _ => (self.anchor(index), self.sprout_at(index).is_some()),
+                _ => {
+                    let is_stub = self.sprout_at(index).is_some() && !self.goes_on(index);
+                    (self.anchor(index), is_stub)
+                }
             };
             let from = if is_stub {
                 index
@@ -2532,7 +2536,7 @@ impl Armature {
                 self.parent(index).unwrap_or(0)
             };
             let root = self.parent(index).and_then(|hip| {
-                let sprout = self.sprout_at(hip)?;
+                let sprout = self.sprout_at(hip).filter(|_| !self.goes_on(hip))?;
                 let host = sprout.next.or(self.parent(hip))?;
                 let bones = owners.iter().zip(parts);
                 let mut bones = bones.filter(|(owner, part)| **owner == host && !part.is_muscle);

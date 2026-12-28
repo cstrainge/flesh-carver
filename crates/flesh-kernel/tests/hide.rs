@@ -1,4 +1,6 @@
-use flesh_kernel::{Armature, Bone, Field, Grain, Hide, Joint, JointId, Pelt, Pose, Quat, Vec3};
+use flesh_kernel::{
+    Armature, Bone, Field, Grain, Head, Hide, Joint, JointId, Mouth, Pelt, Pose, Quat, Vec3,
+};
 
 fn joint(x: f32, y: f32, z: f32, radius: f32) -> Joint {
     Joint::new(Vec3::new(x, y, z), radius, 0.03)
@@ -168,4 +170,29 @@ fn both_sides_wear_the_same() {
         left > 20 && left.abs_diff(right) * 10 < left,
         "{left} {right}"
     );
+}
+
+#[test]
+fn a_head_is_covered_even_if_its_bone_lies_in_an_open_mouth() {
+    let joint = |z: f32, radius| Joint::new(Vec3::new(0.0, 0.0, z), radius, 0.02);
+    let mut beast = Armature::new("neck", joint(0.0, 0.05));
+    beast.grow(Armature::ROOT, "nose", joint(0.4, 0.004), Bone::default());
+    let mouth = Mouth {
+        open: 0.3,
+        ..Mouth::default()
+    };
+    beast.add_head(Head {
+        mouth: Some(mouth),
+        ..Head::plain("face", "nose")
+    });
+    let body = beast.compile().unwrap();
+    let pelt = Pelt::lay(&body, &[Hide::default()]).unwrap();
+    let mut dressed = body.clone();
+    dressed.set_hide(Some(&pelt));
+    let tiles = dressed.hide().unwrap().tiles();
+    assert!((200..5000).contains(&tiles.len()), "{}", tiles.len());
+    let whole = body.without_openings();
+    let far = tiles.iter().map(|tile| whole.bare_skin(tile.at).abs());
+    let far = far.fold(0.0, f32::max);
+    assert!(far < 0.01, "a piece hangs {far} from the skin");
 }

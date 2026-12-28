@@ -24,6 +24,9 @@ const FAR: f32 = 3.0;
 const FILLING: f32 = 0.7;
 /// Skin this far from the next piece, in halves of its size, needs one of its own.
 const GAP: f32 = 1.2;
+/// How far up or down from the edge of a zone the skin faces where the next one no longer
+/// shows.
+const BLENDED: f32 = 0.35;
 /// How often a piece at most is moved to get it back onto bent skin.
 const RETURNS: usize = 4;
 /// Rays around a limb that find its skin.
@@ -158,6 +161,41 @@ impl Hide {
             2
         } else {
             1
+        }
+    }
+
+    /// What a piece in a zone is made of where the skin faces this far up. Close to the edge
+    /// of the zone it takes after the next one, so that there is no seam. Its size does not,
+    /// because it has to fit in its row.
+    fn grain(&self, zone: usize, up: f32) -> Grain {
+        let own = &self.zones[zone];
+        let share = |edge: f32| 0.5 * (1.0 - ease((up - edge).abs() / BLENDED));
+        let [upper, under] = self.edges.map(share);
+        let (next, share) = match zone {
+            0 => (1, upper),
+            2 => (1, under),
+            _ if upper > under => (0, upper),
+            _ => (2, under),
+        };
+        let next = &self.zones[next];
+        // Bare skin has nothing to pass on.
+        if next.size <= 0.0 || share <= 0.0 {
+            return *own;
+        }
+        let mix = |a: f32, b: f32| a + (b - a) * share;
+        Grain {
+            square: mix(own.square, next.square),
+            gap: mix(own.gap, next.gap),
+            relief: mix(own.relief, next.relief),
+            rough: mix(own.rough, next.rough),
+            dome: mix(own.dome, next.dome),
+            ridge: mix(own.ridge, next.ridge),
+            lean: mix(own.lean, next.lean),
+            color: own.color.lerp(next.color, share),
+            mark: own.mark.lerp(next.mark, share),
+            marks: mix(own.marks, next.marks),
+            dirt: mix(own.dirt, next.dirt),
+            ..*own
         }
     }
 }
@@ -576,8 +614,10 @@ impl Pelt {
     /// Covers a body, which has to be at rest and without a pelt. `None` if there is
     /// nothing to lay.
     pub fn lay(body: &Field, hides: &[Hide]) -> Option<Self> {
-        // Thin skin is slow to measure, and too thin to carry anything.
-        let body = body.without_webs(|_| true).with_shortcuts();
+        // Thin skin is slow to measure, and too thin to carry anything. Where a mouth or an eye
+        // opens, the pieces lie as if it did not.
+        let body = body.without_webs(|_| true).without_openings();
+        let body = body.with_shortcuts();
         let wears = |part: &str| {
             let own = hides.iter().find(|hide| hide.is_on(part));
             own.or_else(|| hides.iter().find(|hide| hide.on.is_empty()))
@@ -662,6 +702,8 @@ impl Pelt {
 
     /// The pieces where the bones of `body` put them.
     pub(crate) fn posed(&self, body: &Field) -> PosedPelt {
+        // Jaws take what is on them along afterwards.
+        let body = &body.with_jaws_at_rest().without_openings();
         let parts: HashMap<&str, &Part> = body
             .parts()
             .iter()
@@ -861,9 +903,9 @@ impl<'a> Covering<'a> {
         seed: [u32; 3],
         stray: f32,
     ) -> Option<Piece> {
-        let grain = &self.hide.zones[zone];
         let [a, b, c, d] = [0, 1, 2, 3].map(|n| dice(seed, n));
         let out = body_normal(self.body, at);
+        let grain = &self.hide.grain(zone, out.y);
         let way = if self.chain.is_turned { -way } else { way };
         let along = (way - out * way.dot(out)).try_normalize()?;
         let across = along.cross(out);
@@ -874,7 +916,7 @@ impl<'a> Covering<'a> {
         let grow = 1.0 + 0.5 * grain.uneven * (c - 0.5);
         let blotch = marks(self.hide, at, s_of(self.chain, at));
         let marked = match grain.marks > 0.0 {
-            true => ease((blotch - (1.0 - grain.marks)) / 0.45 + 0.5),
+            true => ease((blotch - (1.0 - grain.marks)) / 0.8 + 0.5),
             false => 0.0,
         };
         let shade = 1.0 + 0.35 * grain.uneven.max(0.25) * (d - 0.5);

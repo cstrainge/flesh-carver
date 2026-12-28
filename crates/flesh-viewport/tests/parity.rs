@@ -578,7 +578,7 @@ fn shader_and_kernel_agree() {
     let [scaly, scaly_shut] = [&arm, &folded].map(|field| dressed(&arm, field));
     let [shut_head, chewing] = chewing();
     let scaly_head = dressed(&shut_head, &chewing);
-    for (mut field, scars) in [
+    let cases = [
         (scaly, smooth()),
         (scaly_shut, smooth()),
         (scaly_head, smooth()),
@@ -602,7 +602,8 @@ fn shader_and_kernel_agree() {
         (plump, smooth()),
         (touching, smooth()),
         (arm, scarred),
-    ] {
+    ];
+    for (case, (mut field, scars)) in cases.into_iter().enumerate() {
         let (center, radius) = field.bounding_sphere();
         let steps = 20;
         let at = |i: usize| (i as f32 / (steps - 1) as f32 * 2.0 - 1.0) * radius;
@@ -685,7 +686,7 @@ fn shader_and_kernel_agree() {
             let is_left_out = has_teeth && kernel > 0.002 && shader > kernel;
             assert!(
                 is_left_out || (kernel - shader).abs() < slack,
-                "at {point:?} the kernel says {kernel} and the shader says {shader}"
+                "case {case} at {point:?}: the kernel says {kernel} and the shader says {shader}"
             );
         }
     }

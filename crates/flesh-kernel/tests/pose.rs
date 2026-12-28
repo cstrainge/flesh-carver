@@ -1060,6 +1060,7 @@ fn a_long_body_of_level_bones_has_no_rings() {
             last = tail.grow(last, i.to_string(), joint(i), bone.clone());
         }
         let tail = tail.compile().unwrap();
+        assert_eq!(tail.groups().len(), 1, "one piece of flesh");
         let half_width = |y: f32| {
             let hit = tail.raycast(Vec3::new(1.0, y, 0.0), Vec3::NEG_X);
             hit.unwrap().x

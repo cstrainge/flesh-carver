@@ -335,6 +335,18 @@ impl Field {
         open
     }
 
+    /// The same with every jaw as far open as it is at rest, wherever the bones are.
+    pub(crate) fn with_jaws_at_rest(&self) -> Self {
+        let mut still = self.clone();
+        for head in &mut still.heads {
+            if let Some(mouth) = &mut head.mouth {
+                mouth.open = head.rest_open;
+            }
+        }
+        still.measure();
+        still
+    }
+
     /// Where a point of the skin goes when the mouths [opened](Self::with_mouths_open) for
     /// it are at rest again.
     pub fn closed(&self, p: Vec3) -> Vec3 {

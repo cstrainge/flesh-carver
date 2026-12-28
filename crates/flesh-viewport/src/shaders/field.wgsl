@@ -1426,7 +1426,7 @@ fn worn_at(p: vec3f) -> Worn {
     var worn = hide_at(p);
     let count = u32(head_data[0]);
     for (var i = 0u; i < count; i++) {
-        let at = 3u + i * HEAD_SIZE;
+        let at = HEAD_START + i * HEAD_SIZE;
         if head_data[at + 19u] <= 0.0 {
             continue;
         }
