@@ -246,6 +246,17 @@ fn first_tool(is_new: bool) -> Tool {
     if is_new { Tool::Grow } else { Tool::default() }
 }
 
+/// What the handles around the selection belong to.
+#[derive(Clone, Copy)]
+enum GizmoOf {
+    Plate,
+    /// With its first joint.
+    Limb(JointId),
+    /// With its handle.
+    Joint(usize),
+    Muscles,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
     Joint,
@@ -2370,8 +2381,36 @@ impl App {
         let is_there = self.show_bones || self.finds_hidden_bones();
         let (at, reach) = self.touch().filter(|_| is_there)?;
         let selected = self.selected().filter(|_| self.tool == Tool::Select);
-        self.studio
-            .handle_near_on(selected, &self.camera, at, reach)
+        if self.show_bones {
+            self.studio
+                .handle_near_on(selected, &self.camera, at, reach)
+        } else {
+            self.studio
+                .handle_in_sight_near(selected, &self.camera, at, reach)
+        }
+    }
+
+    /// The handle of what is selected that is here, and whose it is. Both what lights up and
+    /// what a press takes hold of come from this.
+    fn gizmo_under(&self, at: [f32; 2], reach: f32) -> Option<(GizmoOf, Grip)> {
+        let camera = &self.camera;
+        let plate = self.studio.grip_near(camera, at, reach);
+        if let Some(grip) = plate {
+            return Some((GizmoOf::Plate, grip));
+        }
+        let own = if let Some(limb) = self.limb_in_hand() {
+            let grip = self.studio.limb_grip_near(limb, camera, at, reach);
+            grip.map(|grip| (GizmoOf::Limb(limb), grip))
+        } else {
+            self.selected().and_then(|joint| {
+                let grip = self.studio.joint_grip_near(joint, camera, at, reach);
+                grip.map(|grip| (GizmoOf::Joint(joint), grip))
+            })
+        };
+        own.or_else(|| {
+            let grip = self.studio.muscle_grip_near(camera, at, reach);
+            grip.map(|grip| (GizmoOf::Muscles, grip))
+        })
     }
 
     /// Whether bones that are hidden still light up under the pointer, and can be grabbed.
@@ -2655,17 +2694,7 @@ impl App {
         }
         if let Some((at, reach)) = self.touch() {
             self.grip = match self.tool {
-                Tool::Select => self
-                    .studio
-                    .grip_near(&self.camera, at, reach)
-                    .or_else(|| self.studio.muscle_grip_near(&self.camera, at, reach))
-                    .or_else(|| {
-                        if let Some(limb) = self.limb_in_hand() {
-                            return self.studio.limb_grip_near(limb, &self.camera, at, reach);
-                        }
-                        let joint = self.selected()?;
-                        self.studio.joint_grip_near(joint, &self.camera, at, reach)
-                    }),
+                Tool::Select => self.gizmo_under(at, reach).map(|(_, grip)| grip),
                 Tool::Muscle => self.studio.muscle_grip_near(&self.camera, at, reach),
                 Tool::Plate => self.studio.corner_near(&self.camera, at, reach),
                 _ => None,
@@ -2866,19 +2895,37 @@ impl App {
                     self.studio.part_at(&self.camera, at, marked)?;
                     self.studio.ungroup();
                 }
-                if let Some(limb) = self.limb_in_hand() {
-                    if self.studio.limb_grip_press(limb, &self.camera, at, reach) {
-                        self.grip = self.studio.limb_grip_in_hand();
-                        return Some(Drag::Part);
+                // What is lit is what gets grabbed, whatever part is behind it.
+                match self.gizmo_under(at, reach).map(|(of, _)| of) {
+                    Some(GizmoOf::Plate) => {
+                        if self.studio.select_press(&self.camera, at, reach) {
+                            self.grip = self.studio.grip_in_hand();
+                            self.select(None);
+                            return Some(Drag::Part);
+                        }
                     }
-                } else if let Some(joint) = self.selected()
-                    && self.studio.joint_grip_press(joint, &self.camera, at, reach)
-                {
-                    self.grip = self.studio.joint_grip_in_hand();
-                    return Some(Drag::Part);
+                    Some(GizmoOf::Limb(limb)) => {
+                        if self.studio.limb_grip_press(limb, &self.camera, at, reach) {
+                            self.grip = self.studio.limb_grip_in_hand();
+                            return Some(Drag::Part);
+                        }
+                    }
+                    Some(GizmoOf::Joint(joint)) => {
+                        if self.studio.joint_grip_press(joint, &self.camera, at, reach) {
+                            self.grip = self.studio.joint_grip_in_hand();
+                            return Some(Drag::Part);
+                        }
+                    }
+                    Some(GizmoOf::Muscles) => {
+                        if self.studio.muscle_grip_press(&self.camera, at, reach) {
+                            self.grip = self.studio.muscle_grip_in_hand();
+                            self.select(None);
+                            return Some(Drag::Muscles);
+                        }
+                    }
+                    None => {}
                 }
-                if self.studio.grip_near(&self.camera, at, reach).is_none()
-                    && self.studio.eye_under(eye, ray).is_some()
+                if self.studio.eye_under(eye, ray).is_some()
                     && self.studio.eye_press(&self.camera, ray)
                 {
                     self.studio.deselect();
@@ -2890,11 +2937,6 @@ impl App {
                     self.grip = self.studio.grip_in_hand();
                     self.select(None);
                     return Some(Drag::Part);
-                }
-                if self.studio.muscle_grip_press(&self.camera, at, reach) {
-                    self.grip = self.studio.muscle_grip_in_hand();
-                    self.select(None);
-                    return Some(Drag::Muscles);
                 }
                 // The ends of one that is selected alone.
                 let on_end = self.studio.muscles().len() == 1

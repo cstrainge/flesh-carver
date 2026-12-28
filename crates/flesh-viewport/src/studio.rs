@@ -164,6 +164,10 @@ struct Bud {
     radius: f32,
 }
 
+/// How deep under the skin a joint is at most for its own flesh, in how thick it is. Muscles
+/// count too.
+const OWN_FLESH: f32 = 3.0;
+
 /// How far a limb can be made to glide, relative to how thick the body beneath it is.
 const GLIDE: f32 = 1.5;
 
@@ -749,6 +753,36 @@ impl Studio {
         on_it.or_else(|| self.handle_near(camera, at, reach))
     }
 
+    /// The same without markers. What another part of the body is in front of cannot be seen
+    /// then, and nobody means to grab it.
+    pub fn handle_in_sight_near(
+        &self,
+        selected: Option<usize>,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> Option<usize> {
+        let first = self.handle_near_on(selected, camera, at, reach);
+        let mut near = first
+            .into_iter()
+            .chain(self.handles_near(camera, at, reach));
+        near.find(|handle| Some(*handle) == selected || !self.is_covered(*handle, camera))
+    }
+
+    /// Whether there is more flesh in front of a joint than its own.
+    fn is_covered(&self, handle: usize, camera: &OrbitCamera) -> bool {
+        let handle = &self.handles[handle];
+        let eye = camera.eye();
+        let away = handle.position - eye;
+        let Some(ray) = away.try_normalize() else {
+            return false;
+        };
+        let thick = self.armature.joint_at_rest(handle.joint).radius;
+        let thick = thick * self.armature.aspect(handle.joint).max(1.0);
+        let hit = self.seen().raycast(eye, ray);
+        hit.is_some_and(|hit| hit.distance(eye) < away.length() - OWN_FLESH * thick)
+    }
+
     /// All within `reach`, the closest first.
     fn handles_near(
         &self,
@@ -1331,14 +1365,15 @@ impl Studio {
                     self.grab = Some(grab);
                     return;
                 };
-                let by = to - place_of(&before.armature, &grab.pose, lead);
+                let landed = place_of(&armature, &grab.pose, lead);
+                let by = landed - place_of(&before.armature, &grab.pose, lead);
                 let places = others.iter().map(|(joint, share)| {
                     let from = place_of(&before.armature, &grab.pose, *joint);
                     (*joint, from + by * *share)
                 });
                 // Some start on another one that moves, and go along with it. So they are put
                 // where they belong after that, and the one in the hand last.
-                for (joint, to) in places.chain([(lead, to)]) {
+                for (joint, to) in places.chain([(lead, landed)]) {
                     if place_of(&armature, &grab.pose, joint).distance(to) < 1e-4 {
                         continue;
                     }
@@ -1365,12 +1400,15 @@ impl Studio {
             } else {
                 self.armature = before.armature.clone();
                 self.armature.move_joint(&grab.pose, lead, to, follow);
-                let by = to - place_of(&before.armature, &grab.pose, lead);
+                let landed = place_of(&self.armature, &grab.pose, lead);
+                let by = landed - place_of(&before.armature, &grab.pose, lead);
                 for (joint, share) in others {
                     let to = place_of(&before.armature, &grab.pose, joint) + by * share;
                     self.armature.move_joint(&grab.pose, joint, to, follow);
                 }
-                self.armature.move_joint(&grab.pose, lead, to, follow);
+                if place_of(&self.armature, &grab.pose, lead).distance(landed) > 1e-4 {
+                    self.armature.move_joint(&grab.pose, lead, landed, follow);
+                }
                 self.armature.set_radius(grab.joint, radius);
             }
         }

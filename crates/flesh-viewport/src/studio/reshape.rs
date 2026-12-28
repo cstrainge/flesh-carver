@@ -323,4 +323,30 @@ mod tests {
             studio.undo();
         }
     }
+
+    #[test]
+    fn a_hidden_joint_behind_another_part_is_not_grabbed() {
+        let studio = arm("behind");
+        let find = |name: &str| studio.handle_named(name).unwrap();
+        let [index, pinky] = ["index.1", "pinky.1"].map(find);
+        let [near, far] = [index, pinky].map(|handle| studio.handles()[handle].position);
+        // Look along the line through both, from beyond the index finger.
+        let way = (near - far).normalize();
+        let mut camera = OrbitCamera::framing((far, 0.5));
+        camera.yaw = way.x.atan2(way.z);
+        camera.pitch = way.y.asin();
+        let at = camera.locate(far);
+        assert!(
+            at[0].hypot(at[1]) < 1e-3 && camera.eye().distance(near) < camera.eye().distance(far)
+        );
+        assert!(studio.is_covered(pinky, &camera));
+        assert!(!studio.is_covered(index, &camera));
+        assert_eq!(
+            studio.handle_in_sight_near(None, &camera, at, 0.02),
+            Some(index)
+        );
+        // The one that is selected stays within reach.
+        let kept = studio.handle_in_sight_near(Some(pinky), &camera, at, 0.02);
+        assert_eq!(kept, Some(pinky));
+    }
 }
