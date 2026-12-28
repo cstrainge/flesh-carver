@@ -1,0 +1,35 @@
+//! FleshCarver in a window made with GPUI. It is going to replace the one in `flesh-carver`,
+//! which has all of the panels until then.
+//!
+//! Do not run it on a Mac for now. On 28 December 2026 the graphics card of a MacBook with an
+//! A18 Pro restarted 7 times in two runs of it, which took other programs down too. The likely
+//! cause, not proven, is one sharp image that takes the card too long. `flesh-carver` draws
+//! with the same renderer, but nobody has seen it there.
+
+#[cfg(all(feature = "check", target_os = "macos"))]
+mod check;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod copied;
+#[cfg(target_os = "macos")]
+mod live;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod paint;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod path;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod view;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod window;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn main() -> std::process::ExitCode {
+    window::main()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn main() -> std::process::ExitCode {
+    eprintln!("flesh-desk only runs on Windows and macOS so far. Use flesh-carver.");
+    std::process::ExitCode::FAILURE
+}

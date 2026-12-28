@@ -466,6 +466,8 @@ Unreal yet.
   that keeps rays from looking at every part.
 - `flesh-cli`: the commands for scripts and build processes.
 - `flesh-carver`: the program itself, with its window and its panels.
+- `flesh-desk`: the next window, made with GPUI, for Windows and macOS. It has no panels yet.
+  Do not run it on a Mac for now: it made the graphics card of one restart.
 
 ## License
 
