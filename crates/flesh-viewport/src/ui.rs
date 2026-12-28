@@ -260,7 +260,10 @@ pub enum Action {
     Browse,
     Save,
     SaveAs,
-    Export,
+    /// To another tool, as one or with its bones and its flesh in a file each.
+    Export {
+        in_layers: bool,
+    },
     /// Goes on without saving.
     Discard,
     /// Stays with the creature after all.
@@ -745,13 +748,25 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     press(save, format!("{command}+S"), Action::Save);
                     let more = format!("Carry on under another name (Shift+{command}+S)");
                     press(Button::new("Save as"), more, Action::SaveAs);
-                    if ui
-                        .button("Export")
-                        .on_hover_text("Quads and bones for Blender and game engines")
-                        .clicked()
-                    {
-                        actions.push(Action::Export);
-                    }
+                    let export = ui.menu_button("Export", |ui| {
+                        for (in_layers, name, more) in [
+                            (false, "Whole creature", "One file with everything in it"),
+                            (
+                                true,
+                                "Bones and flesh apart",
+                                "Two files on the same skeleton, for flesh that an engine \
+                                 draws in its own way, like mist or slime",
+                            ),
+                        ] {
+                            if ui.button(name).on_hover_text(more).clicked() {
+                                actions.push(Action::Export { in_layers });
+                                ui.close();
+                            }
+                        }
+                    });
+                    export
+                        .response
+                        .on_hover_text("Quads and bones for Blender and game engines");
                     ui.label(RichText::new(desk.name).strong());
                     let (text, color, more) = match desk.saved {
                         Saved::Yes => ("saved", DIM, "Everything is on disk"),
@@ -1412,6 +1427,7 @@ fn mask_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     }
     let more = "Make another mask. Each one becomes a texture of its own.";
     if ui.button("+ New mask").on_hover_text(more).clicked() {
+        ui.data_mut(|data| data.insert_temp(Id::unique("mask to name"), true));
         actions.push(Action::AddMask);
     }
     ui.separator();
@@ -1474,6 +1490,21 @@ fn mask_name(ui: &mut Ui, mask: usize, name: &str, actions: &mut Vec<Action>) {
     let field = ui
         .add(field)
         .on_hover_text("Click to rename. It is also the name of the texture.");
+    // Type over the name of a new one at once.
+    let to_name = Id::unique("mask to name");
+    if ui
+        .data_mut(|data| data.remove_temp::<bool>(to_name))
+        .is_some()
+    {
+        field.request_focus();
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        let all = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(text.chars().count()),
+        );
+        state.cursor.set_char_range(Some(all));
+        state.store(ui.ctx(), id);
+    }
     let is_dropped = ui.input(|input| input.key_pressed(egui::Key::Escape));
     if field.lost_focus() {
         ui.data_mut(|data| data.remove::<String>(id));

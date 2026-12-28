@@ -164,6 +164,12 @@ creature, and any part of it will do: you do not have to hit a joint.
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
+- **Mask** marks places for other programs: where mist leaks out, what glows, what is wet.
+  What a mask means is up to you. Make as many as you like, name them, and paint each one on
+  the creature with a soft brush. Hold Alt to wipe. A mask changes nothing about the shape,
+  and its paint stays where it is when you pose or reshape the body. Export makes a gray
+  texture of every mask, except those where you turn *Export* off. Eyes and teeth take no
+  paint.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
   crossed out before you click.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
@@ -244,7 +250,7 @@ Everything has a button. These are quicker:
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S` | Pick Hand and head, Cut, Fuse or Sculpt |
+| `H`, `X`, `F`, `S`, `K` | Pick Hand and head, Cut, Fuse, Sculpt or Mask |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar or the brush |
@@ -267,7 +273,7 @@ There is one exception. While you have unsaved changes, a hidden copy of them st
 folder of the app's own, away from your files. If FleshCarver crashes, it offers to bring
 them back the next time it starts. Saving or quitting throws the copy away.
 
-The shape goes in a `.flesh` file. The scars, the sculpting and the pose go in a `.carve` file of the
+The shape goes in a `.flesh` file. The scars, the sculpting, the masks and the pose go in a `.carve` file of the
 same name next to it, so keep the two together. Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.
 
@@ -336,11 +342,39 @@ color and the normals by itself. For the skin these are:
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it |
 | `skin_id` | a color for each limb |
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
+| `skin_mask_NAME`, `plate_mask_NAME` | your own masks: white where you painted, black elsewhere. They are plain amounts, so turn sRGB off for them in Unreal |
 
 In Unreal, turn on Flip Green Channel for the normals. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
+
+### Bones and flesh apart
+
+**Export**, then **Bones and flesh apart** (`--layers` without the window), writes two files on
+the same skeleton, for flesh that an engine draws in its own way, like mist or slime:
+
+- `creature_bones.fbx` has everything hard: solid limbs, plates, rods, eyeballs and teeth. They
+  come out whole, also where they are deep in the flesh.
+- `creature_flesh.fbx` is a closed shell. It also covers solid limbs that something else grows
+  from, while claws and other solid tips stay bare. Its shape `tight` draws it onto the bones, so
+  fading that in and out makes it cling and swell. A second UV channel, `Depth`, has the depth
+  of the nearest bone in U and how far `tight` moves the skin in V, both in centimeters.
+
+`export = NAME` on a limb, plate or head in the `.flesh` file puts that in a file of its own
+instead, on the same skeleton.
+
+A **secondary** bone is not in the exported skeleton, in layers or not. Its flesh follows the
+nearest bone further in that is. If it glides, like a shoulder blade, there are shapes such as
+`blade_glide_on` that slide the skin along with it. What it did by itself, such as bending or
+swinging loosely, is lost.
+
+To fill the shell in Unreal, import both onto one skeleton with **Import Morph Targets** on,
+and give the flesh a translucent material that marches from the surface into the shell. The
+bones are opaque, so stop at the scene depth. Take the noise from **Pre-Skinned Local
+Position**, moved along the view ray, and it sticks to the body when that moves. Unreal's own
+Heterogeneous Volumes play back frames and do not follow a skeleton. We have not run this in
+Unreal yet.
 
 ## Crates
 

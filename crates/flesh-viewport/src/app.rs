@@ -68,7 +68,10 @@ const CLAY_CHECK: Duration = Duration::from_millis(100);
 pub enum Picked {
     Open(PathBuf),
     SaveAs(PathBuf),
-    Export(PathBuf),
+    Export {
+        path: PathBuf,
+        in_layers: bool,
+    },
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
     /// An export is done, or went wrong.
@@ -156,6 +159,7 @@ pub fn run(
         next: None,
         is_done: false,
         message: None,
+        renamed: None,
         changed: false,
         screen: None,
         failure: None,
@@ -358,6 +362,8 @@ struct App {
     is_done: bool,
     /// Something to tell the artist, and until when.
     message: Option<(String, Instant)>,
+    /// A mask that gets another name once the stroke in hand is done.
+    renamed: Option<(usize, String)>,
     /// Whether the creature differs from what the screen has.
     changed: bool,
     screen: Option<Screen>,
@@ -883,7 +889,7 @@ impl App {
             Action::Browse => self.browse(),
             Action::Save => self.save(),
             Action::SaveAs => self.ask_where_to_save(),
-            Action::Export => self.ask_where_to_export(),
+            Action::Export { in_layers } => self.ask_where_to_export(in_layers),
             Action::Discard => self.go_on(),
             Action::KeepWorking => self.next = None,
             Action::Undo => self.undo(false),
@@ -1001,6 +1007,9 @@ impl App {
             Action::MaskBrush(brush) => self.studio.set_mask_brush(brush),
             Action::AddMask => self.studio.add_mask(),
             Action::PickMask(mask) => self.studio.pick_mask(mask),
+            Action::RenameMask(mask, name) if self.drag.is_some() => {
+                self.renamed = Some((mask, name));
+            }
             Action::RenameMask(mask, name) => {
                 if !self.studio.rename_mask(mask, &name) {
                     self.say("A mask needs a name with at least one letter or number.");
@@ -1248,7 +1257,7 @@ impl App {
     fn wait_for(
         &self,
         file: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
-        picked: fn(PathBuf) -> Picked,
+        picked: impl FnOnce(PathBuf) -> Picked + Send + 'static,
     ) {
         let dialogs = self.dialogs.clone();
         std::thread::spawn(move || {
@@ -1352,18 +1361,21 @@ impl App {
         });
     }
 
-    fn ask_where_to_export(&mut self) {
+    fn ask_where_to_export(&mut self, in_layers: bool) {
         let dialog = self
             .bare_dialog()
             .add_filter("FBX, with bones", &["fbx"])
             .add_filter("OBJ, only the quads", &["obj"])
             .set_file_name(format!("{}.fbx", self.name()));
-        self.wait_for(dialog.save_file(), Picked::Export);
+        self.wait_for(dialog.save_file(), move |path| Picked::Export {
+            path,
+            in_layers,
+        });
     }
 
     /// Writes the creature for other tools. That takes a few seconds, so it happens on
     /// the side.
-    fn export(&mut self, mut path: PathBuf) {
+    fn export(&mut self, mut path: PathBuf, in_layers: bool) {
         if path.extension().is_none() {
             path.set_extension("fbx");
         }
@@ -1375,7 +1387,8 @@ impl App {
         let masks = self.studio.masks().to_vec();
         let events = self.dialogs.clone();
         std::thread::spawn(move || {
-            let told = crate::export::export(&name, &armature, &flesh, &scars, &masks, &path);
+            let told =
+                crate::export::export(&name, &armature, &flesh, &scars, &masks, &path, in_layers);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
             // It fails if the window is gone, and then nobody needs the answer.
             let _ = events.send_event(Picked::Exported(told));
@@ -2805,6 +2818,12 @@ impl App {
             (ElementState::Pressed, None) if !self.is_over_panel() => {
                 self.pressed_at = self.cursor;
                 self.is_dragged = false;
+                // Whoever works on the creature is done typing.
+                self.context.memory_mut(|memory| {
+                    if let Some(field) = memory.focused() {
+                        memory.surrender_focus(field);
+                    }
+                });
                 let drag = match button {
                     MouseButton::Left if self.modifiers.shift_key() && self.add_part() => {
                         Drag::Done
@@ -2849,6 +2868,13 @@ impl App {
 
     /// Finishes the drag that is going on, if any.
     fn let_go(&mut self) {
+        self.finish_drag();
+        if let Some((mask, name)) = self.renamed.take() {
+            self.act(Action::RenameMask(mask, name));
+        }
+    }
+
+    fn finish_drag(&mut self) {
         // Turning the view keeps what is selected. A click on nothing does not.
         if self.tool == Tool::Select
             && matches!(self.drag, Some((MouseButton::Left, Drag::Orbit)))
@@ -3301,7 +3327,7 @@ impl ApplicationHandler<Picked> for App {
         match picked {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
-            Picked::Export(path) => self.export(path),
+            Picked::Export { path, in_layers } => self.export(path, in_layers),
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Exported(told) => self.say(told),
             #[cfg(target_os = "macos")]
