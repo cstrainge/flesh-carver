@@ -741,6 +741,35 @@ impl Document {
         changed
     }
 
+    /// Creases the skin at a point, or at all points of its limb. See
+    /// [`Joint::crease`](flesh_kernel::Joint::crease). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_crease(&mut self, joint: &str, crease: f32, is_whole: bool) -> bool {
+        let drag = self.start(&format!("crease {joint}"));
+        self.set_tree(drag.before.clone());
+        let tree = drag.points.iter().find(|h| h.joint == joint);
+        let tree = tree.and_then(|target| {
+            let limb = drag.points.iter().filter(|h| h.spline == target.spline);
+            let mut creases: Vec<f32> = limb.map(|h| h.crease).collect();
+            *creases.get_mut(target.index)? = crease;
+            if is_whole {
+                creases.fill(crease);
+            }
+            self.with_list(&drag, target, "crease", &creases)
+        });
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| (now.crease - crease).abs() < 1e-3)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
     /// Makes the flesh that folds at a point softer or firmer. See
     /// [`Joint::tone`](flesh_kernel::Joint::tone). Call this for every move of the
     /// slider, as with [`drag`](Self::drag).
@@ -1024,7 +1053,7 @@ impl Document {
             edits.push(append(line, count, "free")?);
         }
         for shape in [
-            "aspect", "pinch", "flatten", "tone", "fat", "loose", "solid",
+            "aspect", "pinch", "flatten", "tone", "crease", "fat", "loose", "solid",
         ] {
             if let Some(line) = last_line(block, shape)
                 && let Some(Expr::List(items)) = line.value()?.expr()
@@ -1199,8 +1228,8 @@ impl Document {
             for line in block.properties() {
                 let target = line.target().map(|t| t.text());
                 let per_point = [
-                    "points", "radius", "aspect", "pinch", "flatten", "tone", "fat", "loose",
-                    "solid", "turns",
+                    "points", "radius", "aspect", "pinch", "flatten", "tone", "crease", "fat",
+                    "loose", "solid", "turns",
                 ];
                 if target.as_deref().is_some_and(|t| per_point.contains(&t))
                     && let Some(Expr::List(items)) = line.value()?.expr()
@@ -2169,9 +2198,14 @@ fn turning_text(turning: Turning) -> String {
             range: [open, closed],
             give,
             twist,
+            follows,
         } => match (give, twist) {
             (0.0, 0.0) => call("hinge", &[way, open, closed]),
-            _ => call("hinge", &[way, open, closed, give, twist]),
+            _ if follows || twist == 0.0 => call("hinge", &[way, open, closed, give, twist]),
+            _ => {
+                let angles = [way, open, closed, give, twist].map(degrees).join(", ");
+                format!("hinge({angles}, 0)")
+            }
         },
         Turning::Cone {
             width,
