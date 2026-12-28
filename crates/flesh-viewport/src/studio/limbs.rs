@@ -27,6 +27,8 @@ pub(super) struct LimbGrab {
     /// Where the limb comes out of the resting skin, and how it lies now.
     pub(super) start: Vec3,
     lay: Lay,
+    /// Where it sits in the flesh, if all of it is solid.
+    pub(super) seat: Option<Seat>,
     /// What a drag does to it.
     pub(super) work: LimbWork,
     pub(super) from: [f32; 2],
@@ -46,13 +48,116 @@ pub(super) struct Lay {
     /// How much bigger all of it is, and how much longer the limb itself on top of that.
     pub(super) size: f32,
     pub(super) length: f32,
+    /// Where it goes on top of that, at rest.
+    pub(super) shift: Vec3,
 }
 
 impl Lay {
     fn to(&self, skin: &Field) -> Vec3 {
-        self.at + skin.normal_at_rest(self.at) * self.lift
+        self.at + skin.normal_at_rest(self.at) * self.lift + self.shift
     }
 }
+
+/// How a solid limb sits in the flesh, at rest.
+#[derive(Clone, Copy)]
+pub(super) struct Seat {
+    /// Its first joint and its tip.
+    pub(super) root: Vec3,
+    pub(super) tip: Vec3,
+    /// How thick it is at the root.
+    pub(super) radius: f32,
+    /// How far the root is outside of the flesh. It is less than 0 inside.
+    depth: f32,
+}
+
+impl Seat {
+    /// How far the root can come out of the flesh before it lies bare.
+    fn highest(&self) -> f32 {
+        self.depth.max(-SEATED * self.radius)
+    }
+
+    /// How far to go from a place that way until the root is as deep as before, or as deep as
+    /// the flesh is there. Less than 0 is back.
+    fn sink(&self, skin: &Field, root: Vec3, way: Vec3) -> f32 {
+        let missing = |far: f32| skin.body_at_rest(root + way * far) - self.depth;
+        let first = missing(0.0);
+        let step = 0.1 * self.radius.max(1e-6) * if first < 0.0 { -1.0 } else { 1.0 };
+        let mut best = (first.abs(), 0.0);
+        for i in 1..=40 {
+            let far = step * i as f32;
+            let now = missing(far);
+            if (now < 0.0) != (first < 0.0) {
+                // Right between the last two.
+                let before = missing(far - step);
+                return far - step * now / (now - before);
+            }
+            if now.abs() < best.0 {
+                best = (now.abs(), far);
+            }
+        }
+        best.1
+    }
+
+    /// How much thicker it can get and still sit in the flesh where it is.
+    pub(super) fn most(&self) -> f32 {
+        (-self.depth / (SEATED * self.radius).max(1e-6)).max(1.0)
+    }
+
+    /// The size nearest to this one that the flesh can hold, and how much deeper it has to sit.
+    pub(super) fn sized(&self, skin: &Field, size: f32) -> (f32, Vec3) {
+        if size <= self.most() {
+            return (size, Vec3::ZERO);
+        }
+        const STEPS: usize = 24;
+        let way = -skin.normal_at_rest(self.root);
+        let mut best = (self.most(), Vec3::ZERO);
+        for i in 1..=STEPS {
+            let shift = way * (size * self.radius * i as f32 / STEPS as f32);
+            let depth = skin.body_at_rest(self.root + shift);
+            let most = -depth / (SEATED * self.radius).max(1e-6);
+            if most > best.0 {
+                best = (most, shift);
+            }
+            if most >= size {
+                return (size, shift);
+            }
+        }
+        best
+    }
+
+    /// Pushes or pulls it along its own length, as far as its root stays in the flesh and its
+    /// tip out of it.
+    pub(super) fn along(&self, skin: &Field, far: f32) -> Vec3 {
+        let axis = self.tip - self.root;
+        let way = axis.normalize_or_zero();
+        // Pushed too far, it would come out on the other side.
+        let is_seated = |far: f32| {
+            let [root, tip] = [self.root, self.tip].map(|p| skin.body_at_rest(p + way * far));
+            root <= self.highest() && tip > 0.2 * self.radius
+        };
+        let far = far.max(-DEEPEST * axis.length());
+        const STEPS: usize = 32;
+        let mut steps = (1..=STEPS).map(|i| far * i as f32 / STEPS as f32);
+        let Some(mut high) = steps.find(|far| !is_seated(*far)) else {
+            return way * far;
+        };
+        let mut low = high - far / STEPS as f32;
+        for _ in 0..8 {
+            let middle = 0.5 * (low + high);
+            if is_seated(middle) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        way * low
+    }
+}
+
+/// How deep the root of a solid limb stays in the flesh, for its radius, and how much of its
+/// length can be pushed in.
+const SEATED: f32 = 0.2;
+const DEEPEST: f32 = 0.7;
 
 /// A piece of a scar that is all on one side of where a limb starts.
 enum Piece {
@@ -116,9 +221,19 @@ impl Studio {
         }
         let text = self.document.as_ref()?.text();
         let skin = self.skin_without(first)?;
-        let start = self.way_out(first, &skin);
+        // A solid one goes by its root, however far it lies along the skin before it is out.
+        let start = match self.solid_ends(first) {
+            Some([root, _]) => skin.settle_at_rest(root),
+            None => self.way_out(first, &skin),
+        };
         let limb = self.armature.name(first);
         let pieces = self.scars_in_pieces(limb)?;
+        let seat = self.solid_ends(first).map(|[root, tip]| Seat {
+            root,
+            tip,
+            radius: self.armature.joint_at_rest(first).radius,
+            depth: skin.body_at_rest(root),
+        });
         Some(LimbGrab {
             limb: limb.into(),
             before: self.body(),
@@ -133,7 +248,9 @@ impl Studio {
                 turn: Quat::IDENTITY,
                 size: 1.0,
                 length: 1.0,
+                shift: Vec3::ZERO,
             },
+            seat,
             work: LimbWork::Follow,
             from: at,
             hold: [0.0; 2],
@@ -214,6 +331,9 @@ impl Studio {
 
     /// Slides the limb to the pointer, or does what its gizmo is held for. Returns false if none is in hand.
     pub fn limb_drag(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
+        if self.solid_drag(camera, at) {
+            return true;
+        }
         let Some(mut grab) = self.limb_grab.take() else {
             return false;
         };
@@ -251,11 +371,19 @@ impl Studio {
         }
         let outs = [from, to].map(|p| skin.normal_at_rest(p));
         let turn = (Quat::from_rotation_arc(outs[0], outs[1]) * turn).normalize();
-        let lay = Lay {
+        let mut lay = Lay {
             at: to,
             turn,
+            shift: Vec3::ZERO,
             ..grab.lay
         };
+        if let Some(seat) = grab.seat {
+            // The flesh is thicker in one place than in another, and the root goes just as
+            // deep everywhere.
+            let out = skin.normal_at_rest(to);
+            let root = lay.to(skin) + turn * (seat.root - grab.start);
+            lay.shift -= out * seat.sink(skin, root, -out);
+        }
         self.lay_limb(grab, lay);
     }
 
@@ -267,6 +395,26 @@ impl Studio {
         if self.mirror && limb.is_some_and(|limb| before.is_in_middle(limb)) {
             // It only nods, and does not lean to a side.
             lay.turn = Quat::from_xyzw(lay.turn.x, 0.0, 0.0, lay.turn.w).normalize();
+            lay.shift.x = 0.0;
+        }
+        if let Some(seat) = grab.seat.filter(|_| lay.at == grab.start) {
+            // It turns in its socket, and not around the skin over that.
+            let arm = seat.root - grab.start;
+            lay.shift += arm - lay.turn * arm;
+        }
+        if let Some(seat) = grab.seat {
+            // It waits where it was last until there is a place for it.
+            let has_room = |lay: &Lay| {
+                let to = lay.to(skin);
+                let root = to + lay.turn * (seat.root - grab.start);
+                let tip = root + lay.turn * (seat.tip - seat.root) * lay.size * lay.length;
+                let highest = seat.depth.max(-0.5 * SEATED * seat.radius * lay.size);
+                skin.body_at_rest(root) <= highest + 1e-5
+                    && skin.body_at_rest(tip) > 0.1 * seat.radius
+            };
+            if !has_room(&lay) && has_room(&grab.lay) {
+                lay = grab.lay;
+            }
         }
         let twin = self.other(&grab.limb);
         // What only turns or grows stays on the bone that it is on.
@@ -341,6 +489,10 @@ impl Studio {
 
     /// Lets go. Returns false if no limb was in hand.
     pub fn limb_release(&mut self) -> bool {
+        if self.solid_grab.take().is_some() {
+            self.drop_joint();
+            return true;
+        }
         let Some(grab) = self.limb_grab.take() else {
             return false;
         };

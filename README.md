@@ -216,6 +216,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   and its paint stays where it is when you pose or reshape the body. Export makes a gray
   texture of every mask, except those where you turn *Export* off. Eyes and teeth take no
   paint.
+  *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
+  moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
+  back, and the skin between the patches does the stretching. Leave gaps where it should bend.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. It cuts a lock of
   hair right where you click, like scissors. What would go is
   crossed out before you click.

@@ -47,7 +47,7 @@ impl Studio {
         let at = self.handles[handle].position;
         let middle = camera.locate(at);
         let long = ARROW * height_at(camera, at);
-        let arrows = self.joint_ways(handle).map(|(grip, way)| {
+        let arrows = self.joint_ways(handle).into_iter().map(|(grip, way)| {
             let to = minus(camera.locate(at + way * long), middle);
             // Seen from the end it would only be a dot.
             let to = if length(to) < FLATTEST * ARROW {
@@ -60,10 +60,11 @@ impl Studio {
         let side = KNOB * FRAC_1_SQRT_2;
         Gizmo {
             middle,
-            arrows,
+            arrows: arrows.collect(),
             ring: None,
             knob: plus(middle, [side, -side]),
             aim: None,
+            dots: Vec::new(),
         }
     }
 

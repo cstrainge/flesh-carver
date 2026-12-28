@@ -7,7 +7,7 @@ use glam::Vec3;
 
 use crate::{
     Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate,
-    PosedTug, Shaped, TaperedCapsule, WebPanel,
+    PosedTug, Shaped, Stiff, TaperedCapsule, WebPanel,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL, melt, seam},
     memo::{Digest, Key},
@@ -275,6 +275,8 @@ pub struct Field {
     tugs: Vec<PosedTug>,
     plates: Vec<PosedPlate>,
     coat: Option<Coat>,
+    /// Which of the clay on the skin keeps its shape.
+    stiff: Option<Arc<Stiff>>,
     /// How far the skin has moved from where the bones have it.
     drift: Option<Arc<Drift>>,
     /// The clay on each of the plates.
@@ -322,6 +324,7 @@ impl Field {
             tugs: Vec::new(),
             plates: Vec::new(),
             coat: None,
+            stiff: None,
             drift: None,
             shells: Vec::new(),
             is_looking_back: false,
@@ -685,6 +688,16 @@ impl Field {
         }
     }
 
+    /// Says which clay keeps its shape when the creature moves. It goes for clay that is put
+    /// on after this.
+    pub fn set_stiff(&mut self, stiff: Option<Arc<Stiff>>) {
+        self.stiff = stiff;
+    }
+
+    pub fn stiff(&self) -> Option<&Arc<Stiff>> {
+        self.stiff.as_ref()
+    }
+
     pub fn coat(&self) -> Option<&Coat> {
         self.coat.as_ref()
     }
@@ -802,7 +815,7 @@ impl Field {
         let clay = self.coat.as_ref();
         let clay = clay.map_or(0.0, |coat| match coat.is_still() {
             true => coat.clay().slope(),
-            false => 1.3 * coat.clay().slope(),
+            false => coat.stretch() * coat.clay().slope(),
         });
         self.steepness = Steepness {
             parts: slopes,
