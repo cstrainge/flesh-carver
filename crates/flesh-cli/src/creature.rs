@@ -1,6 +1,10 @@
 //! Opening creatures without a window.
 
-use std::path::Path;
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    sync::{Mutex, PoisonError},
+};
 
 use flesh_creature::Document;
 use flesh_viewport::Studio;
@@ -8,7 +12,7 @@ use flesh_viewport::Studio;
 use crate::Failure;
 
 /// What to change about a creature.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Changes {
     pub sliders: Vec<(String, f64)>,
     pub fat: Option<f32>,
@@ -39,16 +43,27 @@ pub fn open(path: &Path, changes: &Changes, strict: bool) -> Result<Document, Fa
     if strict && !notices.is_empty() {
         return Err(notices.join("\n").into());
     }
+    // Many variants of one creature have the same to tell.
+    static TOLD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
     for notice in notices {
-        eprintln!("{notice}");
+        if !told.contains(&notice) {
+            eprintln!("{notice}");
+            told.insert(notice);
+        }
     }
+    drop(told);
     body.armature.ok_or("it has no body yet")?.compile()?;
     Ok(document)
 }
 
 /// The same, ready to work on, with all of its sculpting.
 pub fn studio(path: &Path, changes: &Changes, strict: bool) -> Result<Studio, Failure> {
-    let document = open(path, changes, strict)?;
+    ready(open(path, changes, strict)?, changes)
+}
+
+/// Puts an open creature on the table, with all of its sculpting.
+pub fn ready(document: Document, changes: &Changes) -> Result<Studio, Failure> {
     let mut studio = Studio::open(document).ok_or("it has no body yet")?;
     if let Some(fat) = changes.fat
         && !studio.set_fat(fat)

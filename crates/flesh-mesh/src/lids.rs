@@ -116,6 +116,11 @@ pub(crate) fn sew(surface: Surface, mesh: &mut Mesh) {
         let Some((quads, edge)) = hole.find() else {
             continue;
         };
+        // On a tiny head an eye can reach into the mouth, whose lips have to stay whole.
+        let mut points = quads.iter().flat_map(|quad| mesh.quads[*quad]);
+        if points.any(|p| !edge.contains(&p) && mesh.lips.iter().any(|lip| lip.point == p)) {
+            continue;
+        }
         let count = edge.len();
         let twins: Vec<u32> = match twin {
             Some(_) => edge.iter().map(|p| mesh.twin[*p as usize]).collect(),

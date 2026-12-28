@@ -53,6 +53,7 @@ enum Edit {
     Pose,
     Thicken,
     Crease,
+    Wring,
     SlideLimb,
     WholeLimb,
     AddJoint,
@@ -95,11 +96,12 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 40] = [
+const ALL: [Edit; 41] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
     Edit::Crease,
+    Edit::Wring,
     Edit::SlideLimb,
     Edit::WholeLimb,
     Edit::AddJoint,
@@ -292,6 +294,13 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         }
         Edit::Crease => {
             studio.set_crease(handle, dice.between(0.0, 1.0), dice.below(2) == 0);
+            studio.drop_joint();
+        }
+        Edit::Wring => {
+            if studio.wring(handle).is_none() {
+                return name;
+            }
+            studio.set_wring(handle, dice.between(0.0, 1.0));
             studio.drop_joint();
         }
         Edit::SlideLimb => {

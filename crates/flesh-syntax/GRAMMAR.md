@@ -278,6 +278,10 @@ The specification's example leaves these open:
     points that bend something have creases, and which side they are on goes by the point's
     `turns`, or else by how the limb bends at rest. A straight joint that turns any way has
     rings.
+14. `wring` is how much of the twist at each point wrings the limb before it, from 0 to 1,
+    which it is without this. At 1 the flesh turns in proportion from the point before to
+    this one, like a forearm when the hand turns over. At 0 all of the twist is right at the
+    point. One number goes for all, and a list is spread along the limb like `radius`.
 
 ### What is exported
 

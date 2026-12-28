@@ -14,7 +14,7 @@ use super::{
     select::{
         ARROW, FLATTEST, Gizmo, Grip, SHAKE, dot, height_at, length, minus, plus, pull_along,
     },
-    straps::{COUNT, size},
+    straps::{COUNT, bulging_at, size, thickest_at},
 };
 use crate::{Dial, OrbitCamera};
 
@@ -248,7 +248,8 @@ pub(super) fn tuned(strap: &Strap, index: usize, factor: f32, value: f32) -> Str
         2 => strap.tone = value.clamp(0.0, 1.0),
         3 => strap.soft = value.clamp(0.0, 1.0),
         4 => strap.taut = value.clamp(0.0, 1.0),
-        5 => strap.blocks = step(Strap::BLOCKS),
+        5 => return bulging_at(&strap, value),
+        6 => strap.blocks = step(Strap::BLOCKS),
         _ => strap.layer = step(Strap::LAYERS),
     }
     strap
@@ -284,7 +285,7 @@ impl Studio {
     }
 
     /// The muscles that a strung one belongs together with, and itself.
-    fn mates(&self, name: &str) -> Vec<Arc<str>> {
+    pub(super) fn mates(&self, name: &str) -> Vec<Arc<str>> {
         let group = self.strap_named(name).and_then(|strap| strap.group.clone());
         let straps = self.armature.straps().iter();
         let mates = straps.filter(|strap| {
@@ -485,18 +486,25 @@ impl Studio {
         if self.muscles().len() < 2 {
             return Vec::new();
         }
-        let leaders = self.leading_muscles();
-        let lines: Vec<_> = leaders.iter().map(|s| self.strap_line(&s.name)).collect();
-        let ends = [0, 1].map(|end| {
+        let [start, end] = self.ends_of(&self.leading_muscles());
+        [start, end]
+            .into_iter()
+            .enumerate()
+            .map(|(end, at)| (Grip::End(end), camera.locate(at)))
+            .collect()
+    }
+
+    /// The middle of where muscles start, and of where they end.
+    pub(super) fn ends_of(&self, straps: &[Strap]) -> [Vec3; 2] {
+        let lines: Vec<_> = straps.iter().map(|s| self.strap_line(&s.name)).collect();
+        [0, 1].map(|end| {
             let places = lines.iter().filter_map(|line| match end {
                 0 => line.first(),
                 _ => line.last(),
             });
             let places: Vec<_> = places.collect();
-            let middle = places.iter().copied().sum::<Vec3>() / places.len().max(1) as f32;
-            (Grip::End(end), camera.locate(middle))
-        });
-        ends.into()
+            places.iter().copied().sum::<Vec3>() / places.len().max(1) as f32
+        })
     }
 
     /// Takes hold of the gizmo of the selected muscles. Returns false if it is not here.
@@ -940,6 +948,7 @@ impl Studio {
             dial("Tone", mean(|strap| strap.tone), [0.0, 1.0]),
             dial("Soft", mean(|strap| strap.soft), [0.0, 1.0]),
             dial("Tendon", mean(|strap| strap.taut), [0.0, 1.0]),
+            dial("Bulge at", mean(thickest_at), [0.0, 1.0]),
         ];
         dials.extend(step_dials(first));
         if let Some((_, row)) = self.whole_group() {
@@ -1732,7 +1741,17 @@ mod tests {
             assert_eq!(studio.armature.straps().len(), 2 * count);
             assert_even(&studio);
         }
+        let index = dial(&studio, "Bulge at");
+        let middle = studio.knots()[1].at;
+        studio.set_strap_dial(index, 0.8);
+        studio.finish_strap_dial();
+        assert!((studio.strap_dials()[index].value - 0.8).abs() < 0.01);
+        let knots = studio.knots();
+        assert!(knots[1].at.distance(knots[2].at) < 0.7 * middle.distance(knots[2].at));
+        assert_even(&studio);
+        // The bulge turns around with it.
         assert!(studio.flip_muscles() && studio.turn_muscles());
+        assert!((studio.strap_dials()[index].value - 0.8).abs() < 0.01);
         assert_eq!(studio.muscles().len(), 1);
         assert_even(&studio);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
