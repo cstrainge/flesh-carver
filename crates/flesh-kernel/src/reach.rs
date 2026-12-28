@@ -82,6 +82,14 @@ impl Armature {
         !self.pivots(&Pose::default(), joint).is_empty()
     }
 
+    /// The joint that a pull on `joint` turns, if that is the only thing it does.
+    pub fn swings_from(&self, pose: &Pose, joint: JointId) -> Option<JointId> {
+        match &self.pivots(pose, joint)[..] {
+            [only] if only.ground.is_none() => Some(JointId(only.index)),
+            _ => None,
+        }
+    }
+
     /// The joints that turn when `joint` is pulled, nearest first, and the limb that glides.
     pub(crate) fn pivots(&self, pose: &Pose, joint: JointId) -> Vec<Pivot> {
         let glide = |index: usize| self.glide_pivot(index);

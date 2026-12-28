@@ -70,7 +70,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
   and whips, like a tail or a tentacle.
   The orange dot bends the limb forward and back, the teal one bends it to the side, and the
-  purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
+  purple one twists it about itself. Point at one and it says so, with a faint hint of where
+  the limb would go. A lock takes the place of a dot that cannot go anywhere.
   To give a joint a limit, turn it as far as it should go and press *Stop bending here*, or
   the same for leaning and twisting. Then turn it the other way and do that again. At a limit
   a lock shows up beside the dot, and the button lets the joint go further instead.

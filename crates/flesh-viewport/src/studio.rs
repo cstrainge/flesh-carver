@@ -190,6 +190,8 @@ pub(crate) struct Grab {
     facing: Vec3,
     /// From where the pointer took hold to the joint.
     offset: Vec3,
+    /// How much further the joint goes than the pointer.
+    lever: f32,
     /// Where it last went.
     to: Vec3,
     follow: Follow,
@@ -373,6 +375,11 @@ pub struct Studio {
     muscles_grab: Option<muscle_groups::MusclesGrab>,
     muscle_kind: MuscleKind,
 }
+
+/// How near a joint a hand on the flesh holds the joint itself, next to how thick it is.
+const ON_JOINT: f32 = 1.5;
+/// How much further than the pointer a joint goes at most.
+const MOST_LEVER: f32 = 4.0;
 
 impl Studio {
     const BRUSH: f32 = 0.0065;
@@ -803,17 +810,7 @@ impl Studio {
     /// The handle that a hand on the flesh under a ray would take hold of: the nearest
     /// on that limb, or with `outward`, the next one toward its end.
     pub fn handle_under(&self, origin: Vec3, ray: Vec3, outward: bool) -> Option<usize> {
-        let hit = self.flesh.raycast(origin, ray)?;
-        let solid = self.flesh.plate_at(hit).filter(|plate| plate.is_limb);
-        let name = match solid {
-            Some(solid) => solid.name.clone(),
-            None => {
-                let weights = self.flesh.weights(hit, 0.0);
-                let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
-                part.name.clone()
-            }
-        };
-        let end = self.armature.find(&name)?;
+        let (_, end) = self.held_bone(origin, ray)?;
         // The nearest in the image, because that is where the artist sees the joints.
         let away = |handle: &Handle| (handle.position - origin).normalize().distance(ray);
         let nearest = |outward: bool| {
@@ -828,6 +825,37 @@ impl Studio {
                 .map(|(i, _)| i)
         };
         nearest(outward).or_else(|| nearest(false))
+    }
+
+    /// Where a ray meets the flesh, and the joint at the end of the bone there.
+    fn held_bone(&self, origin: Vec3, ray: Vec3) -> Option<(Vec3, JointId)> {
+        let hit = self.flesh.raycast(origin, ray)?;
+        let solid = self.flesh.plate_at(hit).filter(|plate| plate.is_limb);
+        let name = match solid {
+            Some(solid) => solid.name.clone(),
+            None => {
+                let weights = self.flesh.weights(hit, 0.0);
+                let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+                part.name.clone()
+            }
+        };
+        Some((hit, self.armature.find(&name)?))
+    }
+
+    /// The handle to pull at so that what is under a ray swings from where it starts: a hand
+    /// from its wrist, a forearm from its elbow. Right on a joint, it is that joint.
+    pub fn handle_to_swing(&self, origin: Vec3, ray: Vec3) -> Option<usize> {
+        let (hit, end) = self.held_bone(origin, ray)?;
+        let away = |handle: &Handle| handle.position.distance(hit);
+        let is_on = |handle: &Handle| {
+            let thick = self.armature.joint_at_rest(handle.joint).radius;
+            self.leads_to(handle.joint, end) && away(handle) < ON_JOINT * thick
+        };
+        let handles = || self.handles.iter().enumerate();
+        let on = handles().filter(|(_, handle)| is_on(handle));
+        let on = on.min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+        let (found, handle) = on.or_else(|| handles().find(|(_, handle)| handle.joint == end))?;
+        self.armature.can_reach(handle.joint).then_some(found)
     }
 
     /// Whether `joint` is `from` or somewhere beyond it.
@@ -883,11 +911,33 @@ impl Studio {
             return;
         }
         let mut grab = self.hold(joint, tool, position, facing);
-        grab.offset = position - grab.under(camera.eye(), ray).unwrap_or(position);
+        let under = grab.under(camera.eye(), ray).unwrap_or(position);
+        grab.offset = position - under;
+        if tool == Tool::Pose && grab.pull == Pull::Reach {
+            grab.lever = self.lever(joint, position, under, facing);
+        }
         if tool == Tool::Grow {
             grab.bud = Some(self.bud_at(joint));
         }
         self.grab = Some(grab);
+    }
+
+    /// How much further a joint goes than the place where the hand is, if both swing around
+    /// the same joint. So the flesh stays under the pointer.
+    fn lever(&self, joint: JointId, at: Vec3, hand: Vec3, facing: Vec3) -> f32 {
+        let Some(pivot) = self.armature.swings_from(&self.pose, joint) else {
+            return 1.0;
+        };
+        let Some(pivot) = self.handles.iter().find(|handle| handle.joint == pivot) else {
+            return 1.0;
+        };
+        let [whole, part] = [at, hand].map(|at| (at - pivot.position).reject_from(facing));
+        let share = part.dot(whole) / whole.length_squared();
+        if share.is_finite() && share > 0.0 {
+            (1.0 / share).clamp(1.0, MOST_LEVER)
+        } else {
+            1.0
+        }
     }
 
     pub(crate) fn hold(&self, joint: JointId, tool: Tool, from: Vec3, facing: Vec3) -> Grab {
@@ -900,6 +950,7 @@ impl Studio {
             from,
             facing,
             offset: Vec3::ZERO,
+            lever: 1.0,
             to: from,
             follow: Follow::Limb,
             pull: self.pulling,
@@ -1045,7 +1096,7 @@ impl Studio {
             return;
         };
         if let Some(under) = grab.under(origin, ray) {
-            grab.to = under + grab.offset;
+            grab.to = grab.from + (under + grab.offset - grab.from) * grab.lever;
             grab.follow = follow;
             let to = grab.to;
             self.draw_on(&mut grab, origin, to);
