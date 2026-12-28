@@ -294,7 +294,7 @@ Everything has a button. These are quicker:
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `K`, `L` | Pick Hand and head, Cut, Fuse, Sculpt, Mask or Hair |
+| `H`, `X`, `F`, `S`, `K`, `A` | Pick Hand and head, Cut, Fuse, Sculpt, Mask or Hair |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |

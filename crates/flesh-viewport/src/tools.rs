@@ -151,7 +151,7 @@ impl Tool {
             Self::Fan => 'H',
             Self::Sculpt => 'S',
             Self::Mask => 'K',
-            Self::Hair => 'L',
+            Self::Hair => 'A',
         }
     }
 
