@@ -209,17 +209,49 @@ impl View {
 /// Which image of the creature should show now.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Want {
-    /// Drawn at once, with this share of the pixels along each side. The frame has as many.
+    /// Drawn at once, with this share of the frame's pixels along each side.
     Soon(Frame, f32),
     /// Drawn bit by bit, while the last one still shows.
     Sharp(Frame),
 }
 
 impl Want {
+    /// The frame to draw, with as many pixels as it should have.
     pub fn frame(&self) -> Frame {
-        let (Self::Soon(frame, _) | Self::Sharp(frame)) = self;
-        *frame
+        match *self {
+            Self::Soon(frame, share) => part(frame, share),
+            Self::Sharp(frame) => frame,
+        }
     }
+
+    /// What there is to draw if this shows now. None if that will do.
+    ///
+    /// Something sharp does not get coarse only because the hand lets go or presses without
+    /// moving, which changes how smooth the edges have to be, or because a mark goes away.
+    pub fn after(self, shown: Option<Self>) -> Option<Self> {
+        let Some(shown) = shown else {
+            return Some(self);
+        };
+        let (Self::Soon(frame, _) | Self::Sharp(frame)) = self;
+        let last = shown.frame();
+        let is_as_good = last.samples >= frame.samples;
+        if last == self.frame() || (is_as_good && last == with_samples(frame, last.samples)) {
+            return None;
+        }
+        let without_marks = Frame {
+            lit_bone: frame.lit_bone.and(last.lit_bone),
+            hot_handle: frame.hot_handle.and(last.hot_handle),
+            ..last
+        };
+        if without_marks == with_samples(frame, last.samples) {
+            return Some(Self::Sharp(frame));
+        }
+        Some(self)
+    }
+}
+
+fn with_samples(frame: Frame, samples: u32) -> Frame {
+    Frame { samples, ..frame }
 }
 
 /// Decides when the creature is drawn with fewer pixels, to keep up with the hand.
@@ -256,7 +288,7 @@ impl Sharpness {
                 self.last = Some((frame, pace));
                 self.changed_at = Some(now);
                 self.sharpens_at = (pace < 1.0).then_some(now + wait);
-                return Want::Soon(part(frame, pace), pace);
+                return Want::Soon(frame, pace);
             }
         };
         if self.sharpens_at.is_some_and(|at| now >= at) {
@@ -265,7 +297,7 @@ impl Sharpness {
         if share < 1.0 && self.sharpens_at.is_none() {
             Want::Sharp(frame)
         } else {
-            Want::Soon(part(frame, share), share)
+            Want::Soon(frame, share)
         }
     }
 
@@ -305,7 +337,7 @@ mod tests {
     }
 
     fn soon(distance: f32, share: f32) -> Want {
-        Want::Soon(part(frame(distance), share), share)
+        Want::Soon(frame(distance), share)
     }
 
     #[test]
@@ -372,5 +404,55 @@ mod tests {
             assert_eq!(want, Want::Soon(frame(1.0), 1.0));
             assert_eq!(sharpness.sharpens_at(), None);
         }
+    }
+    #[test]
+    fn letting_go_keeps_it_sharp() {
+        let held = frame(1.0);
+        let free = with_samples(held, 2);
+        let sharp = Some(Want::Sharp(held));
+        assert_eq!(Want::Soon(free, 0.5).after(sharp), Some(Want::Sharp(free)));
+        assert_eq!(Want::Sharp(free).after(sharp), Some(Want::Sharp(free)));
+        // A press that does not move anything has nothing to draw at all.
+        let smooth = Some(Want::Sharp(free));
+        assert_eq!(Want::Soon(held, 0.5).after(smooth), None);
+        assert_eq!(Want::Sharp(held).after(smooth), None);
+        // If it was still coarse, there is nothing to keep.
+        let coarse = Some(Want::Soon(held, 0.5));
+        let want = Want::Soon(free, 0.5);
+        assert_eq!(want.after(coarse), Some(want));
+        assert_eq!(want.after(None), Some(want));
+    }
+
+    #[test]
+    fn a_mark_goes_away_without_a_coarse_image() {
+        let plain = frame(1.0);
+        let marked = Frame {
+            lit_bone: Some([Default::default(); 2]),
+            hot_handle: Some(3),
+            ..plain
+        };
+        let want = Want::Soon(plain, 0.5);
+        let sharp = Some(Want::Sharp(marked));
+        assert_eq!(want.after(sharp), Some(Want::Sharp(plain)));
+        // One that is new has to show at once.
+        let want = Want::Soon(marked, 0.5);
+        assert_eq!(want.after(Some(Want::Sharp(plain))), Some(want));
+        let other = Frame {
+            hot_handle: Some(4),
+            ..marked
+        };
+        let want = Want::Soon(other, 0.5);
+        assert_eq!(want.after(sharp), Some(want));
+    }
+
+    #[test]
+    fn moving_gets_coarse_and_the_same_again_draws_nothing() {
+        let sharp = Some(Want::Sharp(frame(1.0)));
+        assert_eq!(soon(1.1, 0.5).after(sharp), Some(soon(1.1, 0.5)));
+        assert_eq!(Want::Sharp(frame(1.0)).after(sharp), None);
+        assert_eq!(soon(1.1, 0.5).after(Some(soon(1.1, 0.5))), None);
+        // On a fast card everything is drawn at once, and that is sharp too.
+        let whole = Some(soon(1.0, 1.0));
+        assert_eq!(Want::Sharp(frame(1.0)).after(whole), None);
     }
 }

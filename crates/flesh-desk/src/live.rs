@@ -2,7 +2,7 @@
 
 use std::{error::Error, ptr::NonNull};
 
-use flesh_viewport::{Frame, Gpu, Studio};
+use flesh_viewport::{Gpu, Studio};
 use gpui::{App, NativeView, Window};
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::NSView;
@@ -24,7 +24,7 @@ pub struct Live {
     canvas: Canvas,
     engine: Engine,
     /// What is on it now.
-    shown: Option<Frame>,
+    shown: Option<Want>,
 }
 
 /// What the graphics device draws on.
@@ -96,9 +96,12 @@ impl Live {
     /// Draws the creature, if it would look different from last time. Returns whether to try
     /// again soon. `scale` is that of the display.
     pub fn draw(&mut self, want: Want, scale: f32) -> Result<bool, Box<dyn Error>> {
+        let Some(want) = want.after(self.shown) else {
+            return Ok(false);
+        };
         let frame = want.frame();
         let [width, height] = frame.size;
-        if width == 0 || height == 0 || self.shown == Some(frame) {
+        if width == 0 || height == 0 {
             return Ok(false);
         }
         // Before anything is asked of the surface, which goes on showing the last image.
@@ -150,7 +153,7 @@ impl Live {
             }
         }
         engine.gpu.queue.present(image);
-        self.shown = Some(frame);
+        self.shown = Some(want);
         Ok(false)
     }
 }
