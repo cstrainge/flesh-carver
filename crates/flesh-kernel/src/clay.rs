@@ -54,6 +54,8 @@ const SPACING: f32 = 0.15;
 const KEEN: f32 = 0.2;
 /// How far [`Brush::Inflate`] swells the skin at most in one stroke, in widths.
 const SWELL: f32 = 0.35;
+/// How steep piled up clay is at least, see [`Dab::steep`].
+const PILED: f32 = 1.3;
 /// Limbs up to this thick, in widths of the brush, are spared when it only crosses them.
 const THIN: f32 = 0.6;
 /// How far around those the brush fades out, in widths.
@@ -209,7 +211,11 @@ pub struct Clay {
     mold: Mold,
     bones: Vec<Bone>,
     voxel: f32,
+    /// Where brick 0 starts.
     low: Vec3,
+    /// The first coarse brick that there is a place for, and how many along each side. This
+    /// grows when the clay does.
+    first: [i32; 3],
     size: [usize; 3],
     /// For each coarse brick, its cell, counted from 1.
     index: Vec<u32>,
@@ -257,6 +263,9 @@ struct Outcome {
     fine: bool,
     pages: Vec<([i32; 3], Box<Page>)>,
 }
+
+/// How many coarse bricks the grid has places for at most.
+const MOST_BRICKS: usize = 6_000_000;
 
 /// How many strokes can be taken back without making all of the clay anew.
 const REMEMBERED: usize = 24;
@@ -310,6 +319,9 @@ struct Dab {
     gape: f32,
     /// The two sides of a [`Brush::Edge`]: a place on each and the way out of it.
     flanks: [(Vec3, Vec3); 2],
+    /// How much the distance to the clay changes there per unit travelled, before the stroke.
+    /// It should be 1, and grows where clay is piled up.
+    steep: f32,
 }
 
 impl Spot {
@@ -394,6 +406,7 @@ impl Clay {
             mold,
             voxel,
             low,
+            first: [0; 3],
             size,
             index: vec![0; size.iter().product()],
             cells: Vec::new(),
@@ -602,7 +615,6 @@ impl Clay {
     /// in each.
     pub fn heaps(&self) -> Vec<Heap> {
         let brick = self.voxel * SIDE as f32;
-        let [x, y, _] = self.size;
         let high = |page: u32| match page {
             0 => 0.0,
             page => self.highs[page as usize - 1],
@@ -611,7 +623,7 @@ impl Clay {
             let cell = &self.cells[cell.checked_sub(1)? as usize];
             let fine = cell.fine.iter().map(|page| high(*page));
             let height = high(cell.height) + fine.fold(0.0, f32::max);
-            let at = [slot % x, slot / x % y, slot / x / y].map(|i| i as f32 + 0.5);
+            let at = self.brick_of(slot).map(|i| i as f32 + 0.5);
             (height > 0.0).then(|| Heap {
                 center: self.low + Vec3::from_array(at) * brick,
                 // Half the diagonal.
@@ -625,7 +637,6 @@ impl Clay {
     /// The middle of each coarse brick that has any clay.
     fn sculpted_bricks(&self) -> Vec<Vec3> {
         let brick = self.voxel * SIDE as f32;
-        let [x, y, _] = self.size;
         let has_clay = |page: u32| page > 0 && self.slopes[page as usize - 1] > 0.0;
         let cells = self.index.iter().enumerate();
         let sculpted = cells.filter(|(_, cell)| {
@@ -634,7 +645,7 @@ impl Clay {
                 has_clay(cell.height) || cell.fine.iter().any(|page| has_clay(*page))
             })
         });
-        let middle = |slot: usize| [slot % x, slot / x % y, slot / x / y].map(|i| i as f32 + 0.5);
+        let middle = |slot: usize| self.brick_of(slot).map(|i| i as f32 + 0.5);
         sculpted
             .map(|(slot, _)| self.low + Vec3::from_array(middle(slot)) * brick)
             .collect()
@@ -647,7 +658,6 @@ impl Clay {
         const FAR: i32 = 4;
         const SPAN: i32 = 2 * FAR + 1;
         let mut outlook = vec![-FAR as f32; self.index.len()];
-        let [x, y, _] = self.size;
         let slope = |page: u32| match page {
             0 => 0.0,
             page => self.slopes[page as usize - 1],
@@ -661,7 +671,7 @@ impl Clay {
             if here == 0.0 {
                 continue;
             }
-            let at = [slot % x, slot / x % y, slot / x / y].map(|i| i as i32);
+            let at = self.brick_of(slot);
             for i in 0..SPAN.pow(3) {
                 let way = [i % SPAN - FAR, i / SPAN % SPAN - FAR, i / SPAN / SPAN - FAR];
                 let away = way.map(i32::abs).into_iter().fold(0, i32::max);
@@ -739,6 +749,11 @@ impl Clay {
         let dabs: Vec<_> = spots.collect();
         for (i, spot, gape) in dabs {
             self.spare(&spared[i].0);
+            let steep = if brush == Brush::Inflate {
+                self.steep(spot)
+            } else {
+                1.0
+            };
             let run = i as f32 * SPACING;
             let flanks = [(spot.at, spot.out); 2];
             self.dab(Dab {
@@ -751,6 +766,7 @@ impl Clay {
                 run,
                 gape,
                 flanks,
+                steep,
             });
         }
         self.spared.clear();
@@ -873,6 +889,7 @@ impl Clay {
             }
             self.spare(&spared[i].0);
             self.dab(Dab {
+                steep: 1.0,
                 brush: Brush::Edge,
                 spot,
                 width,
@@ -967,6 +984,7 @@ impl Clay {
             along: Vec3::X,
         };
         self.dab(Dab {
+            steep: 1.0,
             brush: Brush::Move,
             spot,
             width,
@@ -999,8 +1017,15 @@ impl Clay {
         (at, gradient(at, span).normalize_or(Vec3::Y))
     }
 
+    fn steep(&self, Spot { at, out, .. }: Spot) -> f32 {
+        let distance = |p: Vec3| self.mold.distance(p) - self.lookup(p, true);
+        let step = out * self.voxel;
+        (distance(at + step) - distance(at - step)) / (2.0 * self.voxel)
+    }
+
     fn dab(&mut self, dab: Dab) {
         self.clock += 1;
+        self.make_room(&dab);
         let Dab { brush, width, .. } = dab;
         let is_broad = width >= BROAD * self.voxel;
         match brush {
@@ -1094,7 +1119,11 @@ impl Clay {
         let results = spread(&bricks, |at| {
             let evened;
             let base = if fine {
-                let needs = matches!(dab.brush, Brush::Clay | Brush::Folds | Brush::Edge);
+                let needs = match dab.brush {
+                    Brush::Clay | Brush::Folds | Brush::Edge => true,
+                    Brush::Inflate => dab.steep > PILED,
+                    _ => false,
+                };
                 evened = needs.then(|| this.even_base(*at));
                 evened.as_deref()
             } else {
@@ -1294,7 +1323,16 @@ impl Clay {
                     // The other side of a thin limb is not swollen too.
                     let depth = fade(((-up - 0.2) / 0.4).max(0.0));
                     let weight = fade(away.sqrt()) * depth / OVERLAP;
-                    before + SWELL * width * strength * weight
+                    let mut change = SWELL * width * strength;
+                    if dab.steep > PILED {
+                        // What is measured from the skin far below grows steeper with each
+                        // layer, and would let the next one rise less. So it is brought back
+                        // to a distance from the clay, which leaves the surface where it is.
+                        let base = base.map_or_else(|| self.mold.distance(q), |base| base[i]);
+                        let distance = base - before - self.sample(q, !fine, false);
+                        change += distance * (1.0 - 1.0 / dab.steep);
+                    }
+                    before + change * weight
                 }
                 Brush::Smooth => {
                     let depth = fade(((up.abs() - 0.2) / 0.4).max(0.0));
@@ -1400,15 +1438,58 @@ impl Clay {
         [self.high, self.deepest, self.slope] = [0, 1, 2].map(|i| coarse[i] + fine[i]);
     }
 
+    /// Makes the grid bigger where a dab gets close to where it ends.
+    fn make_room(&mut self, dab: &Dab) {
+        let brick = self.voxel * SIDE as f32;
+        let from = (dab.spot.at - self.low) / brick;
+        let to = from + dab.pull * dab.steps as f32 / brick;
+        // Some of what is next to it gets a cell too.
+        let reach = dab.width / brick + 3.0;
+        let low = (from.min(to) - reach).floor().as_ivec3().to_array();
+        let high = (from.max(to) + reach).floor().as_ivec3().to_array();
+        let last = [0, 1, 2].map(|i| self.first[i] + self.size[i] as i32 - 1);
+        if (0..3).all(|i| low[i] >= self.first[i] && high[i] <= last[i]) {
+            return;
+        }
+        // Enough that it does not happen at every dab.
+        let more = |i: usize| self.size[i] as i32 / 5;
+        let first = [0, 1, 2].map(|i| match low[i] < self.first[i] {
+            true => low[i] - more(i),
+            false => self.first[i],
+        });
+        let size = [0, 1, 2].map(|i| {
+            let last = if high[i] > last[i] {
+                high[i] + more(i)
+            } else {
+                last[i]
+            };
+            (last - first[i] + 1) as usize
+        });
+        if size.iter().product::<usize>() > MOST_BRICKS {
+            return;
+        }
+        let bricks: Vec<_> = (0..self.index.len())
+            .map(|slot| self.brick_of(slot))
+            .collect();
+        let old = std::mem::replace(&mut self.index, vec![0; size.iter().product()]);
+        (self.first, self.size) = (first, size);
+        for (at, cell) in bricks.into_iter().zip(old).filter(|(_, cell)| *cell > 0) {
+            if let Some(slot) = self.slot(at) {
+                self.index[slot] = cell;
+            }
+        }
+        self.laid = self.clock;
+    }
+
     /// The bricks of a grid that a dab reaches.
     fn reached(&self, dab: &Dab, fine: bool) -> Vec<[i32; 3]> {
         let brick = self.step(fine) * SIDE as f32;
         let Spot { at, out, .. } = dab.spot;
         let from = (at - self.low) / brick;
         let reach = dab.width / brick;
-        let last = self
-            .size
-            .map(|n| (n * if fine { FINER } else { 1 }) as i32 - 1);
+        let finer = if fine { FINER as i32 } else { 1 };
+        let first = self.first.map(|n| n * finer);
+        let last = [0, 1, 2].map(|i| first[i] + self.size[i] as i32 * finer - 1);
         // Where the last step is.
         let last_step = from + dab.pull * (dab.steps - 1) as f32 / brick;
         let low = from.min(last_step) - reach;
@@ -1422,9 +1503,9 @@ impl Clay {
         let ahead = dab.spot.ahead();
         let across = out.cross(ahead);
         let mut bricks = Vec::new();
-        for z in low[2].max(0)..=high[2].min(last[2]) {
-            for y in low[1].max(0)..=high[1].min(last[1]) {
-                for x in low[0].max(0)..=high[0].min(last[0]) {
+        for z in low[2].max(first[2])..=high[2].min(last[2]) {
+            for y in low[1].max(first[1])..=high[1].min(last[1]) {
+                for x in low[0].max(first[0])..=high[0].min(last[0]) {
                     let corner = Vec3::new(x as f32, y as f32, z as f32);
                     let is_near = (0..dab.steps).any(|step| {
                         let from = from + dab.pull * step as f32 / brick;
@@ -1604,9 +1685,17 @@ impl Clay {
     }
 
     fn slot(&self, at: [i32; 3]) -> Option<usize> {
-        let [x, y, z] = [0, 1, 2].map(|i| usize::try_from(at[i]).unwrap_or(usize::MAX));
+        let [x, y, z] =
+            [0, 1, 2].map(|i| usize::try_from(at[i] - self.first[i]).unwrap_or(usize::MAX));
         let [w, h, d] = self.size;
         (x < w && y < h && z < d).then(|| x + w * (y + h * z))
+    }
+
+    /// The coarse brick that a slot is for.
+    fn brick_of(&self, slot: usize) -> [i32; 3] {
+        let [x, y, _] = self.size;
+        let at = [slot % x, slot / x % y, slot / x / y];
+        [0, 1, 2].map(|i| self.first[i] + at[i] as i32)
     }
 
     fn cell_at(&self, at: [i32; 3]) -> Option<&Cell> {
@@ -1752,7 +1841,9 @@ impl Clay {
     /// Where the grid starts, how many coarse bricks it has along each side, and for each
     /// of them its cell, counted from 1.
     pub fn index(&self) -> (Vec3, [usize; 3], &[u32]) {
-        (self.low, self.size, &self.index)
+        let first = Vec3::from_array(self.first.map(|n| n as f32));
+        let brick = self.voxel * SIDE as f32;
+        (self.low + first * brick, self.size, &self.index)
     }
 
     pub fn cells(&self) -> &[Cell] {
