@@ -255,7 +255,8 @@ Everything has a button. These are quicker:
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
-| `B`, `R` | Hide the bones, show the whole creature |
+| `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
+| Click beside the creature | Let go of everything that is selected |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
 | Ctrl or Cmd with `N`, `O`, `Q` | New creature, open one, quit |
