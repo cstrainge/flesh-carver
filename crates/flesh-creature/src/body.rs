@@ -130,6 +130,8 @@ pub struct Handle {
     pub tone: f32,
     /// How much what is beyond it swings. See [`Joint::loose`].
     pub loose: f32,
+    /// How far its limb glides over the body, in meters. See [`Joint::glide`].
+    pub glide: f32,
     /// How much plumper it is here than the whole creature. See [`Joint::fat`].
     pub fat: f32,
     /// How solid the bone is that ends here. See [`Bone::solid`]. For the first one, that
@@ -166,6 +168,8 @@ struct Spline<'a> {
     muscle: Vec<f64>,
     softness: f64,
     elasticity: f64,
+    /// How far it glides over what it grows from.
+    glide: f64,
     /// Which way the front of its sections faces.
     front: Vec3,
     form: Form,
@@ -1000,6 +1004,9 @@ impl<'a> Spline<'a> {
         let Some(softness) = number("softness", 0.0) else {
             return fail("needs a number for `softness`");
         };
+        let Some(glide) = number("glide", 0.0) else {
+            return fail("needs a number for `glide`");
+        };
         let Some(elasticity) = number("elasticity", 0.0) else {
             return fail("needs a number for `elasticity`");
         };
@@ -1054,6 +1061,7 @@ impl<'a> Spline<'a> {
             muscle,
             softness: softness.max(0.0),
             elasticity: elasticity.max(0.0),
+            glide: glide.max(0.0),
             front: front.normalize(),
             form,
         })
@@ -1073,6 +1081,7 @@ impl<'a> Spline<'a> {
                     .then(|| self.muscle_on(index - 1).unwrap_or(0.0) as f32),
                 tone: point.tone as f32,
                 loose: point.loose as f32,
+                glide: self.glide as f32,
                 fat: point.fat as f32,
                 solid: point.solid as f32,
                 form: self.form,
@@ -1381,7 +1390,10 @@ fn grow<'a>(
             elasticity: spline.elasticity as f32,
             ..Bone::default()
         };
-        let start = joint(&first, at, &spline);
+        let start = Joint {
+            glide: spline.glide as f32,
+            ..joint(&first, at, &spline)
+        };
         let next_bone = next.map(|((next, _), t)| (next, t));
         // Only a curve in one piece with its parent takes on its parent's thickness.
         let id = if spline.kind == "bone" || next_bone.is_some() {

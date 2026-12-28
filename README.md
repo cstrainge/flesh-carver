@@ -56,7 +56,10 @@ creature, and any part of it will do: you do not have to hit a joint.
   limb about itself. *Twist* sets how far that goes, and *Sideways* how much a hinge gives to
   the side. *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
   shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
-  move as one piece, and the limbs that start there still swing. Limits hold in Pose and
+  move as one piece, and the limbs that start there still swing. *Glide* lets a whole limb
+  slide over the body it grows from, like a shoulder blade over the ribs. It stays as deep in
+  the skin and leans with it, and the yellow line shows how far it goes. Pull its first joint
+  to slide it, or pull further along and it comes with you. Limits hold in Pose and
   Play, are saved with the creature, and shape the bends in an export.
   Pull a lower jaw to open it, or an eyelid to shut it. In Play eyes blink, and a creature
   that has no pose bites.
@@ -64,6 +67,11 @@ creature, and any part of it will do: you do not have to hit a joint.
   comes along, unless you turn that off. Click a joint to set its thickness.
   The limb of a selected joint has a small dot halfway along each bone. Click or drag one
   for another joint there.
+- **Solid** turns flesh hard, with Select, Stretch or Grow. Click a joint and pull up
+  *Solid*, and the limb is solid from there to its tip. That brings more dials: how sharp
+  and full it is, how far it hooks and which way, how wide and hollow, how far the skin
+  climbs over it, its color and shine. A claw, horn, spike or blade is a mix of those, and so is
+  anything you come up with. At 0 it is flesh again.
 - **Shape** makes a body wide, flat, deep or narrow. Pull the side of a chest and it gets
   broader; turn the view and pull its front and it gets deeper. Push to go the other way.
   Only the place you pull changes, so the waist can stay narrow, and arms and legs keep

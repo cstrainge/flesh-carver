@@ -152,12 +152,14 @@ pub struct Desk<'a> {
     pub gizmo: Option<Handles>,
     /// How far the selected joint turns, to drag.
     pub limits: Option<Limits>,
+    /// Around the places that its limb can glide to, in pixels of the window.
+    pub glides: Vec<[f32; 2]>,
     /// The joints that are locked, in pixels of the window.
     pub locks: Vec<[f32; 2]>,
     /// How the selected joint turns, if it can.
     pub turning: Option<Kind>,
     /// How much it twists and gives to the side, if that has a limit.
-    pub rooms: Vec<(Room, f32)>,
+    pub rooms: Vec<(Room, [f32; 2])>,
     /// Whether the rest of its limb turns in another way.
     pub can_share_turning: bool,
     /// Whether the selected joints are one solid piece. `None` if there are not several.
@@ -844,12 +846,20 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                         ui.set_min_height(30.0);
                         tool_settings(ui, desk, actions);
                     });
-                    // Two in a row, so that they do not cover the creature.
-                    for (row, dials) in desk.dials.chunks(2).enumerate() {
+                    // Side by side, so that they do not cover the creature.
+                    let columns = if desk.dials.len() > 6 { 3 } else { 2 };
+                    for (row, dials) in desk.dials.chunks(columns).enumerate() {
                         ui.horizontal(|ui| {
+                            if columns == 3 {
+                                ui.spacing_mut().slider_width = 90.0;
+                            }
                             for (i, dial) in dials.iter().enumerate() {
+                                if columns == 3 {
+                                    let left = ui.min_rect().left() + 188.0 * i as f32;
+                                    ui.add_space((left - ui.cursor().left()).max(0.0));
+                                }
                                 if let Some(value) = turn(ui, dial) {
-                                    actions.push(Action::Dial(2 * row + i, value));
+                                    actions.push(Action::Dial(columns * row + i, value));
                                 }
                             }
                         });

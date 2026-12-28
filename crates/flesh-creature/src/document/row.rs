@@ -180,6 +180,7 @@ impl Document {
             "cover",
             "color",
             "shine",
+            "glide",
             "material",
         ] {
             if let Some(line) = last_line(block, same) {
