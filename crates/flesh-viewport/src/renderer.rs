@@ -10,6 +10,7 @@ use wgpu::util::DeviceExt;
 use crate::{
     Change, ClayBuffer, Ground, Light, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
     change::Shape,
+    drift::{self, drift_texture},
     hair::{self, HairLayer},
     overlay::{self, Overlay},
     strips::Strips,
@@ -878,7 +879,14 @@ impl Renderer {
     }
 
     fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
-        self.hair.set(gpu, studio.locks_of_hair());
+        let locks = studio.locks_of_hair();
+        match studio.flesh().drift() {
+            Some(drift) => {
+                let carried = locks.iter().map(|lock| lock.carried(drift));
+                self.hair.set(gpu, &carried.collect::<Vec<_>>());
+            }
+            None => self.hair.set(gpu, locks),
+        }
         if let Some(coming) = self.coming.take_if(|coming| coming.is_finished()) {
             self.hairy = coming.join().ok();
         }
@@ -948,8 +956,9 @@ impl Renderer {
     fn measure(&mut self, studio: &Studio) {
         let (flesh, scars) = (studio.flesh(), studio.scars());
         self.overlay = Overlay::new(studio);
-        self.flesh_slope = flesh.flesh_slope();
-        self.scar_slope = scars.slope();
+        let steep = drift::steep(flesh);
+        self.flesh_slope = flesh.flesh_slope() * steep;
+        self.scar_slope = scars.slope() * steep;
         self.scar_height = scars.max_relief();
         let (center, radius) = flesh.bounding_sphere();
         self.bounds = (center, radius + self.scar_height);
@@ -1188,11 +1197,13 @@ fn body_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         has_dynamic_offset: false,
         min_binding_size: None,
     };
-    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map(|binding| {
+    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map(|binding| {
         let ty = match binding {
             1 => buffer(wgpu::BufferBindingType::Uniform),
-            11 | 12 => wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            11 | 12 | 15 => wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float {
+                    filterable: binding != 15,
+                },
                 view_dimension: wgpu::TextureViewDimension::D3,
                 multisampled: false,
             },
@@ -1296,13 +1307,17 @@ fn bind(
         (8, clay.buffer()),
         (9, &heads),
     ];
+    let drift = match studio.flesh().drift() {
+        Some(_) => drift_texture(device, &gpu.queue, studio.flesh()),
+        None => map.no_drift().clone(),
+    };
     let scar_height = studio.scars().max_relief();
     map.update(
         device,
         &gpu.queue,
         studio.flesh(),
         scar_height,
-        &shape,
+        (&shape, &drift),
         change,
     );
     let rest = [(1, view), (4, &handles), (10, map.buffer()), (14, tiles)];
@@ -1324,6 +1339,10 @@ fn bind(
             resource: wgpu::BindingResource::TextureView(view),
         });
     }
+    entries.push(wgpu::BindGroupEntry {
+        binding: 15,
+        resource: wgpu::BindingResource::TextureView(&drift),
+    });
     entries.push(wgpu::BindGroupEntry {
         binding: 13,
         resource: wgpu::BindingResource::Sampler(&sampler),

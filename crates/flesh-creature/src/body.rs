@@ -63,14 +63,21 @@ pub(crate) fn is_motion(kind: &str) -> bool {
     matches!(kind, "string" | "beat")
 }
 
+/// What `layer fat` sets, with the numbers that each can be.
+type SetFlesh = fn(&mut Armature, f32);
+const FLESH: [(&str, &str, SetFlesh); 2] = [
+    ("amount", "from -1 to 1", Armature::set_fat),
+    ("jiggle", "from 0 to 1", Armature::set_jiggle),
+];
+
 /// Whether a part says how much fat the whole creature has.
 pub(crate) fn is_fat(kind: &str, name: &str) -> bool {
     (kind, name) == ("layer", "fat")
 }
 
-/// Whether a part melts two limbs together.
-pub(crate) fn is_fuse(kind: &str) -> bool {
-    kind == "fuse"
+/// Whether a part melts limbs together, or ties their ends together.
+pub(crate) fn is_pairing(kind: &str) -> bool {
+    matches!(kind, "fuse" | "bond")
 }
 
 /// How many bones run from one point to the next.
@@ -226,7 +233,7 @@ impl Creature<'_> {
                 || is_eye(part.kind)
                 || is_motion(part.kind)
                 || is_face(part.kind)
-                || is_fuse(part.kind)
+                || is_pairing(part.kind)
                 || is_fat(part.kind, part.name);
             if is_known {
                 splines.push((part, properties(part, &sliders, &mut notices)));
@@ -250,8 +257,9 @@ impl Creature<'_> {
         let (ties, plates): (Vec<_>, Vec<_>) = plates
             .into_iter()
             .partition(|(part, _)| is_motion(part.kind));
-        let (fuses, plates): (Vec<_>, Vec<_>) =
-            plates.into_iter().partition(|(part, _)| is_fuse(part.kind));
+        let (fuses, plates): (Vec<_>, Vec<_>) = plates
+            .into_iter()
+            .partition(|(part, _)| is_pairing(part.kind));
         let (layers, plates): (Vec<_>, Vec<_>) = plates
             .into_iter()
             .partition(|(part, _)| is_fat(part.kind, part.name));
@@ -265,21 +273,33 @@ impl Creature<'_> {
         let grown = grow(limbs, &mut points, &mut notices);
         let armature = grown.map(|(mut armature, lengths)| {
             for (part, properties) in layers {
-                match properties.get("amount").map(Value::number) {
-                    Some(Some(fat)) => armature.set_fat(fat as f32),
-                    Some(None) => {
-                        let message = "`fat` needs a number for `amount`, from -1 to 1";
-                        notices.push(part.source.notice(message));
+                for (property, range, set) in FLESH {
+                    match properties.get(property).map(Value::number) {
+                        Some(Some(value)) => set(&mut armature, value as f32),
+                        Some(None) => {
+                            let message = format!("`fat` needs a number for `{property}`, {range}");
+                            notices.push(part.source.notice(message));
+                        }
+                        None => {}
                     }
-                    None => {}
                 }
             }
             for (part, properties) in fuses {
-                match fused(part, properties, &armature) {
+                match paired(part, properties, &armature) {
                     Ok(limbs) => {
                         for (i, a) in limbs.iter().enumerate() {
                             for b in &limbs[i + 1..] {
-                                armature.set_fused(a, b, true);
+                                if part.kind == "fuse" {
+                                    armature.set_fused(a, b, true);
+                                } else if armature.can_bond(a, b) {
+                                    armature.set_bonded(a, b, true);
+                                } else {
+                                    let message = format!(
+                                        "the ends of `{a}` and `{b}` cannot be tied together, \
+                                         because one limb hangs on the other"
+                                    );
+                                    notices.push(part.source.notice(message));
+                                }
                             }
                         }
                     }
@@ -368,11 +388,13 @@ impl Creature<'_> {
             }
             // The first slider that fattens a creature has no `layer` to change yet.
             let is_fat_part = |part: &Part<'_>| is_fat(part.kind, part.name);
-            let fat = changes.get(&("fat".to_owned(), "amount".to_owned()));
-            if let Some(fat) = fat.filter(|_| !self.parts.iter().any(is_fat_part))
-                && let Some(amount) = fat.apply("layer", "amount", None, 0)
-            {
-                armature.set_fat(amount.number().unwrap_or(0.0) as f32);
+            for (property, _, set) in FLESH {
+                let change = changes.get(&("fat".to_owned(), property.to_owned()));
+                if let Some(change) = change.filter(|_| !self.parts.iter().any(is_fat_part))
+                    && let Some(value) = change.apply("layer", property, None, 0)
+                {
+                    set(&mut armature, value.number().unwrap_or(0.0) as f32);
+                }
             }
             armature
         });
@@ -998,14 +1020,15 @@ fn beat(part: &Part<'_>, properties: &Properties<'_>) -> Result<Beat, Notice> {
     })
 }
 
-/// Works out which two limbs a `fuse` melts together.
-fn fused<'a>(
+/// Works out which limbs a `fuse` melts together, or a `bond` ties together.
+fn paired<'a>(
     part: &Part<'_>,
     properties: &'a Properties<'_>,
     armature: &Armature,
 ) -> Result<Vec<&'a str>, Notice> {
     let fail = |problem: String| {
-        let message = format!("`{}` {problem}, so it melts nothing", part.name);
+        let does = if part.kind == "fuse" { "melts" } else { "ties" };
+        let message = format!("`{}` {problem}, so it {does} nothing", part.name);
         part.source.notice(message)
     };
     let limbs = match properties.get("parts") {
