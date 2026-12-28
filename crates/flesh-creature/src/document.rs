@@ -138,6 +138,14 @@ pub struct Shape {
     pub aspect: f32,
 }
 
+/// Unsaved work on a creature: what would be in its `.flesh` and `.carve` files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    pub texts: [String; 2],
+    /// What was in them before.
+    pub saved: [String; 2],
+}
+
 struct Drag {
     /// The joint being pulled. Empty while a limb grows.
     joint: String,
@@ -183,6 +191,27 @@ impl Document {
         Ok(Document {
             carve: CarveFile::open(path, &body)?,
             saved: library.files[0].1.text(),
+            library,
+            name,
+            sliders: Vec::new(),
+            path: path.to_owned(),
+            drag: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        })
+    }
+
+    /// Puts unsaved work back on the table. Nothing is written until it is saved, and that
+    /// still fails if the files are not as they were when the work was done.
+    pub fn restore(path: &Path, draft: Draft) -> Result<Self, LoadError> {
+        let mut library = Library::default();
+        let [text, carving] = draft.texts;
+        let [saved, saved_carving] = draft.saved;
+        let name = library.open_text(path, &text)?;
+        let body = library.creature(&name)?.build();
+        Ok(Document {
+            carve: CarveFile::with_text(path, &body, &carving, saved_carving),
+            saved,
             library,
             name,
             sliders: Vec::new(),
@@ -289,6 +318,11 @@ impl Document {
     pub fn contents(&self, carving: &Carving) -> [String; 2] {
         let body = self.creature().build();
         [self.text(), self.carve.text(carving, &body)]
+    }
+
+    /// What the two files held when they were last read or written.
+    pub fn saved(&self) -> [String; 2] {
+        [self.saved.clone(), self.carve.saved().to_owned()]
     }
 
     /// The names of the creature's sliders.
