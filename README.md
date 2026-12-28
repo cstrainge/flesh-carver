@@ -71,6 +71,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   and whips, like a tail or a tentacle.
   The orange dot bends the limb forward and back, the teal one bends it to the side, and the
   purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
+  To give a joint a limit, turn it as far as it should go and press *Stop bending here*, or
+  the same for leaning and twisting. Then turn it the other way and do that again. At a limit
+  a lock shows up beside the dot, and the button lets the joint go further instead.
   *Set limits* shows how far the joint goes, and is the same for every joint. *Forward and
   back*, *Side to side* and *Twist* each have a *Lock* and a slider, and a dot of the same
   color to drag on the creature. A bend turns along with the twist, so a hand that is turned
@@ -188,8 +191,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   around a plate under the skin, like a kneecap. *Bone* brings out the skeleton where you
   rub: joints knob out of a hollow, shafts show as a ridge, and so does a plate under the
   skin. Alt buries them again. *Edge* finds the rim next to the
-  pointer and sharpens it into a blade; Alt cuts it flat. Hold Shift to smooth with any
-  brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
+  pointer and sharpens it into a blade; Alt cuts it flat. Most brushes have an opposite next
+  to them, such as Inflate and Deflate. Hold Alt for the opposite of the one in hand, and
+  Shift to smooth. The ring shows the size, and has the color of what the brush will do. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds and bones. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.

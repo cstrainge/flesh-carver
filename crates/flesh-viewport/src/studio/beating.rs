@@ -54,6 +54,7 @@ enum Edit {
     Thicken,
     Crease,
     Wring,
+    Stop,
     SlideLimb,
     WholeLimb,
     AddJoint,
@@ -102,6 +103,7 @@ const ALL: [Edit; 41] = [
     Edit::Thicken,
     Edit::Crease,
     Edit::Wring,
+    Edit::Stop,
     Edit::SlideLimb,
     Edit::WholeLimb,
     Edit::AddJoint,
@@ -302,6 +304,13 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
             studio.set_wring(handle, dice.between(0.0, 1.0));
             studio.drop_joint();
+        }
+        Edit::Stop => {
+            if studio.stop(handle).is_some_and(|stop| stop.is_limit) {
+                studio.go_further(handle);
+            } else {
+                studio.stop_here(handle);
+            }
         }
         Edit::SlideLimb => {
             let starts: Vec<_> = (0..studio.handles().len())
