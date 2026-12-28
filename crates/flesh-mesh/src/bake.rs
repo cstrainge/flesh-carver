@@ -52,6 +52,8 @@ struct Look {
     bone: u8,
     scar: u8,
     thickness: u8,
+    /// How high what is on the skin stands, relative to the highest.
+    height: u8,
 }
 
 /// The same colors as in the window.
@@ -63,6 +65,8 @@ const WOUND: Vec3 = Vec3::new(0.10, 0.002, 0.004);
 const RAW: Vec3 = Vec3::new(0.27, 0.012, 0.012);
 const PLATE: Vec3 = Vec3::new(0.27, 0.21, 0.135);
 const STAIN: Vec3 = Vec3::new(0.09, 0.018, 0.012);
+/// Far down in an empty opening.
+const HOLLOW: Vec3 = Vec3::new(0.006, 0.003, 0.003);
 const TOOTH: Vec3 = Vec3::new(0.55, 0.47, 0.32);
 const IRIS_EDGE: Vec3 = Vec3::new(0.333, 0.183, 0.229);
 const PUPIL: Vec3 = Vec3::splat(0.003);
@@ -106,6 +110,7 @@ pub fn bake<'a, E>(
             });
             muscles.collect()
         },
+        high: field.hide().map_or(1.0, |hide| hide.high().max(1e-6)),
         limbs: limbs(&model.joints)
             .into_iter()
             .map(|limb| hue(&model.joints[limb].name))
@@ -157,6 +162,9 @@ pub fn bake<'a, E>(
             add("bone", 1, &|look| [look.bone; 3])?;
             add("scar", 1, &|look| [look.scar; 3])?;
             add("thickness", 1, &|look| [look.thickness; 3])?;
+            if field.hide().is_some() {
+                add("height", 1, &|look| [look.height; 3])?;
+            }
         }
         if !matches!(kind, Kind::Skin | Kind::Plate) {
             continue;
@@ -184,6 +192,8 @@ struct Ground<'a> {
     size: f32,
     /// Every muscle, and how far around which point it still shows.
     muscles: Vec<(Vec3, f32, &'a TaperedCapsule)>,
+    /// How far the skin's scales and the like stand out at most.
+    high: f32,
     /// A color for the limb of every joint.
     limbs: Vec<[u8; 3]>,
 }
@@ -566,7 +576,10 @@ impl Ground<'_> {
     fn surface(&self, piece: &Patch, p: Vec3) -> f32 {
         match piece.plate {
             Some(plate) => self.field.plate_distance(plate, p) - self.relief.plate_relief(p),
-            None => self.field.whole_skin(p) - self.relief.relief(p),
+            None => {
+                let worn = self.field.worn(p).map_or(0.0, |worn| worn.height);
+                self.field.whole_skin(p) - self.relief.relief(p) - worn
+            }
         }
     }
 
@@ -623,8 +636,9 @@ impl Ground<'_> {
             _ => {
                 // Yellow at the gums.
                 let along = (uv.y * 37.0).sin() * 0.04;
+                let own = self.field.ivory_at(spot.p) / Mouth::IVORY;
                 Look {
-                    color: shades(TOOTH * (0.6 + 0.4 * spot.light[0] + along)),
+                    color: shades(own * TOOTH * (0.6 + 0.4 * spot.light[0] + along)),
                     surface: [bits(spot.light[0]), bits(0.3), 0],
                     ..Look::default()
                 }
@@ -635,6 +649,7 @@ impl Ground<'_> {
     fn skin(&self, piece: &Patch, spot: &Spot) -> Look {
         let field = self.field;
         let (p, normal) = settled(spot, |p| self.surface(piece, p));
+        let worn = field.worn(p);
         let [healed, open] = self.relief.marks(p);
         let healed = smoothstep(0.05, 1.0, healed);
         let cut = smoothstep(0.25, 0.75, open);
@@ -668,6 +683,8 @@ impl Ground<'_> {
 
         let [open, thick] = spot.light;
         let color = FLESH.lerp(MEAT, 0.8 * muscle).lerp(TAUT, 0.75 * bone);
+        let color = worn.map_or(color, |worn| color.lerp(worn.color, worn.cover));
+        let color = color.lerp(HOLLOW, field.in_hollow(p));
         let color = color.lerp(RAW, raw).lerp(gum, inside);
         let color = color.lerp(SCAR, healed).lerp(WOUND, cut) * (1.0 - 0.4 * cut);
         let wet = inside.max(raw).max(cut);
@@ -686,6 +703,7 @@ impl Ground<'_> {
             bone: bits(bone),
             scar: bits(healed.max(cut)),
             thickness: bits(thick),
+            height: worn.map_or(0, |worn| bits(worn.height / self.high)),
         }
     }
 
