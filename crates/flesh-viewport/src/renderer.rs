@@ -429,7 +429,7 @@ fn map_size(map: &HeadMap) -> usize {
 /// The heads and eyes of a [`Field`], laid out for the shader.
 pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     /// The same as `HEAD_SIZE` in `field.wgsl`.
-    const SIZE: usize = 52;
+    const SIZE: usize = 53;
     let heads = field.heads();
     const TOOTH: usize = 8;
     /// The same as `EYE_SIZE`.
@@ -464,6 +464,7 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
             numbers.extend([mouth.hinge.x, mouth.hinge.y]);
             numbers.extend([mouth.steepness(), mouth.bends as f32]);
             numbers.extend(mouth.lips);
+            numbers.push(mouth.tongue);
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);

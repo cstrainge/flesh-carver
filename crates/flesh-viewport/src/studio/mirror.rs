@@ -411,7 +411,7 @@ pub(super) fn stretch_twin(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::{FanKind, fan::Halves};
+    use crate::studio::fan::Halves;
     use crate::{OrbitCamera, Tool};
     use flesh_kernel::{Follow, HeadMap};
     use std::path::PathBuf;
@@ -426,6 +426,8 @@ mod tests {
         let mut studio = Studio::open(Document::create(&path).unwrap()).unwrap();
         studio.set_mirror(true);
         assert!(!path.exists());
+        assert!(studio.find_pieces().is_empty());
+        assert!(studio.set_piece("hand"));
         let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         camera.zoom(-1.5);
         (camera.yaw, camera.pitch) = (0.0, 0.0);
@@ -1173,7 +1175,7 @@ mod tests {
         assert_eq!(studio.fan_dials()[0].value, 5.0);
 
         // Picking a fin leaves the hand alone.
-        studio.set_fan_kind(FanKind::Fin);
+        assert!(studio.set_piece("fin"));
         assert_eq!(studio.document.as_ref().unwrap().text(), hand);
         assert_eq!(studio.fan_dials()[0].value, 9.0);
         studio.undo();
@@ -1193,10 +1195,71 @@ mod tests {
     }
 
     #[test]
+    fn a_piece_is_pulled_out_on_both_sides_and_kept_as_another() {
+        let (mut studio, camera, path) = ball("claws");
+        grow_arm(&mut studio, &camera);
+        let bare = studio.document.as_ref().unwrap().text();
+        assert!(studio.set_piece("claw"));
+        assert!(studio.fan_dials().is_empty());
+        let wrist = camera.locate(at(&studio, "limb_left.2"));
+        pull_fan(&mut studio, &camera, wrist, [0.1, -0.03]);
+        assert_even(&studio);
+        let claw = studio.handle_named("claw1_left.1").unwrap();
+        let (solid, form) = studio.solid(claw).unwrap();
+        assert!(solid == 1.0 && form.sharp > 0.8);
+        // It ends where the pointer is.
+        let tip = camera.locate(at(&studio, "claw1_left.1"));
+        assert!((tip[0] - wrist[0] - 0.1).abs() < 0.01, "{tip:?} {wrist:?}");
+
+        // The arm with its claw is a piece too, but the body is none.
+        assert!(!studio.can_keep(studio.handle_named("body.0").unwrap_or(0)));
+        let arm = studio.handle_named("limb_left.1").unwrap();
+        assert!(studio.can_keep(arm));
+        let text = studio.as_piece(arm, "arm").unwrap();
+        assert!(text.contains("claw1_left"), "{text}");
+        assert!(flesh_creature::pieces::read("arm", &text).is_ok());
+
+        studio.undo();
+        assert_eq!(studio.document.as_ref().unwrap().text(), bare);
+        assert_even(&studio);
+        studio.redo();
+        assert!(studio.handle_named("claw1_right.1").is_some());
+
+        // One that never gets out of the body is not there.
+        let before = studio.document.as_ref().unwrap().text();
+        let ray = camera.ray(wrist[0] - 0.05, wrist[1]);
+        if studio.flesh().raycast(camera.eye(), ray).is_some() {
+            assert!(studio.fan_press(&camera, [wrist[0] - 0.05, wrist[1]]));
+            assert!(!studio.fan_release());
+            assert_eq!(studio.document.as_ref().unwrap().text(), before);
+        }
+        clean_up(path);
+    }
+
+    #[test]
+    fn a_piece_in_the_middle_is_its_own_mirror_image() {
+        let (mut studio, mut camera, path) = ball("deer");
+        assert!(studio.set_piece("deer"));
+        camera.yaw = std::f32::consts::FRAC_PI_2;
+        let edge = 0.9 * studio.flesh().bounding_sphere().1;
+        let front = camera.locate(Vec3::Z * edge);
+        let nose = camera.locate(Vec3::Z * 0.4);
+        pull_fan(
+            &mut studio,
+            &camera,
+            front,
+            [nose[0] - front[0], nose[1] - front[1]],
+        );
+        assert_eq!(studio.armature.heads().len(), 1);
+        assert_even(&studio);
+        clean_up(path);
+    }
+
+    #[test]
     fn a_head_is_pulled_out_and_aimed() {
         let (mut studio, mut camera, path) = ball("heads");
         let bare = studio.document.as_ref().unwrap().text();
-        studio.set_fan_kind(FanKind::Head);
+        assert!(studio.set_piece("head"));
         // From the side, out of the front.
         camera.yaw = std::f32::consts::FRAC_PI_2;
         let front = camera.locate(Vec3::Z * 0.09);
@@ -1263,9 +1326,9 @@ mod tests {
         assert_eq!(studio.armature.heads().len(), 1);
         assert_eq!(studio.armature.eyes().len(), 2);
         // A fin on the head is something new.
-        studio.set_fan_kind(FanKind::Fin);
+        assert!(studio.set_piece("fin"));
         assert!(studio.nose_under(eye, snout).is_none());
-        studio.set_fan_kind(FanKind::Head);
+        assert!(studio.set_piece("head"));
         studio.undo();
         studio.undo();
 
@@ -1288,7 +1351,7 @@ mod tests {
     #[test]
     fn fins_on_the_middle_stay_there_and_skin_can_go() {
         let (mut studio, mut camera, path) = ball("fins");
-        studio.set_fan_kind(FanKind::Fin);
+        assert!(studio.set_piece("fin"));
         // From the side, on top.
         camera.yaw = std::f32::consts::FRAC_PI_2;
         let top = camera.locate(Vec3::Y * 0.09);
@@ -1357,7 +1420,8 @@ mod tests {
         let from = camera.locate(place - Vec3::Z * radius);
         let ray = camera.ray(from[0], from[1]);
         let skin = studio.flesh().raycast(camera.eye(), ray).unwrap();
-        studio.set_fan_kind(FanKind::Wing);
+        studio.find_pieces();
+        assert!(studio.set_piece("wing"));
         let side = (camera.locate(Vec3::X)[0] - camera.locate(Vec3::ZERO)[0]).signum();
         pull_fan(&mut studio, &camera, from, [0.25 * side, 0.1]);
         let made = studio.fans.last().unwrap().clone();

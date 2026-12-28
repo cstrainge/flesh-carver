@@ -1,0 +1,18 @@
+// A plain head on one bone.
+creature head {
+  anatomy {
+    fan head {
+      bones  = 1
+      joints = 1
+      spread = 0.9
+      thick  = 0.08
+      taper  = 0.5
+      round  = 0
+      slant  = 0
+      root   = 0.3
+      skin   = 0
+      hollow = 0
+      heads  = true
+    }
+  }
+}

@@ -5,7 +5,7 @@ use glam::{Quat, Vec3};
 use crate::{
     Distance, Mouth, TaperedCapsule, Tooth,
     capsule::square_front,
-    mouth::{LIP, RISE},
+    mouth::{LIP, SWELL},
 };
 
 /// Headroom on the slope, which is measured on the surface and not proven.
@@ -649,7 +649,7 @@ impl PosedHead {
         self.mouth.map_or(self.map.slope, |mouth| {
             // Where the mouth gets higher, that goes by the distance to the skin.
             let slope = self.map.slope * mouth.stretch();
-            slope.max(1.0 + 1.1 * RISE * slope)
+            slope.max(1.0 + 1.1 * SWELL * slope)
         })
     }
 
