@@ -48,9 +48,9 @@ pub use body::{Body, Handle};
 pub use carving::{Carving, MaskLabel};
 pub use document::{
     Called, Clay, Cleave, Cleft, Document, Draft, Fan, FanNames, FanSide, FanSkin, Graft, Grafted,
-    LimbCopy, New, Ray, Renumbered, SaveError, Shape, Shoot, Slide, Twin, lone,
+    LimbCopy, New, Ray, Renumbered, SaveError, Shape, Shoot, Slide, Twin, alike, lone,
 };
-pub use graft::{Fit, Piece};
+pub use graft::{Fit, Piece, arc};
 pub use layers::{Creature, Slider, SliderSetting};
 pub use library::{Library, LoadError};
 

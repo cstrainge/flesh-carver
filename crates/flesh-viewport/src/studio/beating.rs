@@ -74,6 +74,7 @@ enum Edit {
     TuneEye,
     TuneMouth,
     CloseMouth,
+    TuneSkin,
     Fan,
     Row,
     Hide,
@@ -89,7 +90,7 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 36] = [
+const ALL: [Edit; 37] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
@@ -115,6 +116,7 @@ const ALL: [Edit; 36] = [
     Edit::TuneEye,
     Edit::TuneMouth,
     Edit::CloseMouth,
+    Edit::TuneSkin,
     Edit::Fan,
     Edit::Row,
     Edit::Hide,
@@ -480,6 +482,19 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::CloseMouth => {
             studio.mouth_delete();
         }
+        Edit::TuneSkin => {
+            let webs = studio.armature().webs().iter();
+            let webs: Vec<_> = webs.map(|web| web.name.clone()).collect();
+            studio.web_in_hand = dice.pick(&webs);
+            let dials = studio.web_dials();
+            if !dials.is_empty() {
+                let index = dice.below(dials.len());
+                let [low, high] = dials[index].range;
+                studio.set_web_dial(index, dice.between(low, high));
+                studio.web_release();
+                return format!("{} {:?}", dials[index].label, studio.web_in_hand);
+            }
+        }
         Edit::Fan => {
             if studio.fan_press(&camera, place) {
                 for at in on_way(place, to, 4) {
@@ -659,6 +674,7 @@ impl Places {
                 | Edit::TuneEye
                 | Edit::TuneMouth
                 | Edit::CloseMouth
+                | Edit::TuneSkin
                 | Edit::Sculpt
                 | Edit::Scar
                 | Edit::Paint
@@ -679,7 +695,10 @@ impl Places {
                 let Some(way) = now.plates.get(name).map(|now| *now - *was) else {
                     continue;
                 };
-                let aside = way.reject_from_normalized(self.outs[name]).length();
+                // One that comes down off a thick muscle can end up facing another way.
+                let aside = [self.outs[name], now.outs[name]]
+                    .map(|out| way.reject_from_normalized(out).length());
+                let aside = aside[0].min(aside[1]);
                 if aside > 2e-3 + 0.5 * way.length() {
                     wrong.push(format!("{name} went aside by {way}"));
                 }

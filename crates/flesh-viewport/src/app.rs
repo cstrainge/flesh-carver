@@ -219,6 +219,8 @@ enum Drag {
     Fan,
     Eye,
     Jaw,
+    /// Skin between limbs that is pulled further out.
+    Web,
     /// A jaw or an eyelid that is being posed.
     Face,
     Paint,
@@ -296,6 +298,8 @@ pub enum Tunes {
     Mouth,
     /// Scales and the like.
     Skin,
+    /// The skin between two limbs.
+    Web,
     /// How solid a limb is, and the muscle that all of a bone wears.
     Limb,
     /// How far a pull on the skin reaches.
@@ -479,6 +483,7 @@ impl App {
             Some((_, Drag::Fan)) => self.pull_fan(),
             Some((_, Drag::Eye)) => self.pull_eye(),
             Some((_, Drag::Jaw)) => self.pull_jaw(),
+            Some((_, Drag::Web)) => self.pull_web(),
             Some((_, Drag::Face)) => self.pull_face(),
             Some((_, Drag::Part)) => self.pull_part(),
             Some((_, Drag::Group)) => self.pull_group(),
@@ -722,6 +727,9 @@ impl App {
         if shows_muscles {
             marks.extend(self.studio.muscle_marks());
         }
+        if is_working && self.tunes() == Tunes::Web {
+            marks.extend(self.studio.web_marks());
+        }
         // Its lines would cover what is changing.
         let changes_stroke = self.is_over_panel()
             || self.tuning == Some(Tuning::Stroke)
@@ -814,7 +822,11 @@ impl App {
                 .is_some_and(|joint| self.studio.is_broken(joint)),
             glides: self.glide_rim().iter().map(pixels).collect(),
             turning: self.turned().map(|joint| self.studio.turning_kind(joint)),
-            rooms: [Room::Twist, Room::Aside, Room::Glide]
+            sets_limits: self.tool == Tool::Pose && self.studio.sets_limits(),
+            locked_ways: self
+                .turned()
+                .map_or([false; 3], |joint| self.studio.locked_ways(joint)),
+            rooms: Room::ALL
                 .into_iter()
                 .filter_map(|room| Some((room, self.studio.room(self.turned()?, room)?)))
                 .collect(),
@@ -885,6 +897,7 @@ impl App {
                 _ => Vec::new(),
             },
             piece: self.studio.piece().map(str::to_owned),
+            alike: selected.map_or(0, |handle| self.studio.alike(handle)),
             can_keep: selected.is_some_and(|handle| self.studio.can_keep(handle)),
             muscles: self.studio.muscle_kind(),
             feature: self.studio.feature(),
@@ -919,6 +932,7 @@ impl App {
                 Tunes::Eye => self.studio.eye_dials(),
                 Tunes::Skin => self.studio.hide_dials(),
                 Tunes::Mouth => self.studio.mouth_dials(),
+                Tunes::Web => self.studio.web_dials(),
                 Tunes::Limb => {
                     let whole = self.limb_in_hand();
                     let whole = whole.map(|first| self.studio.whole_limb_dials(first));
@@ -1034,6 +1048,21 @@ impl App {
                     self.say(TURNING_STAYS);
                 }
             }
+            Action::SetLimits(sets_limits) => {
+                if sets_limits && self.tool != Tool::Pose {
+                    self.pick(Tool::Pose);
+                }
+                self.stop_playing();
+                self.studio.set_sets_limits(sets_limits);
+            }
+            Action::LockWay(way, locks) => {
+                self.stop_playing();
+                if let Some(joint) = self.turned()
+                    && !self.studio.lock_way(joint, way, locks)
+                {
+                    self.say(TURNING_STAYS);
+                }
+            }
             Action::Room(room, angle) => {
                 self.stop_playing();
                 if let Some(joint) = self.turned() {
@@ -1127,6 +1156,14 @@ impl App {
                 self.studio.set_feature(None);
                 self.studio.set_piece(&name);
             }
+            Action::GiveToAlike => {
+                self.stop_playing();
+                if let Some(handle) = self.selected()
+                    && self.studio.give_to_alike(handle).is_none()
+                {
+                    self.say("Something else in the creature's file keeps this from being copied.");
+                }
+            }
             Action::KeepPiece => self.ask_where_to_keep(),
             Action::Feature(feature) => self.studio.set_feature(Some(feature)),
             Action::Pupil(pupil) => self.studio.set_pupil(pupil),
@@ -1174,6 +1211,11 @@ impl App {
                     Tunes::Eye => self.studio.set_eye_dial(index, value),
                     Tunes::Skin => self.studio.set_hide_dial(index, value),
                     Tunes::Mouth => self.studio.set_mouth_dial(index, value),
+                    Tunes::Web => {
+                        if !self.studio.set_web_dial(index, value) {
+                            self.say("This skin comes from another creature.");
+                        }
+                    }
                     Tunes::Limb => {
                         self.stop_playing();
                         let whole = self.limb_in_hand();
@@ -1209,6 +1251,7 @@ impl App {
 
     fn pick(&mut self, tool: Tool) {
         self.studio.pull_row(false);
+        self.studio.set_sets_limits(false);
         self.studio.drop_stroke();
         self.picks_strokes = false;
         self.tool = tool;
@@ -1256,6 +1299,7 @@ impl App {
                 Tunes::Eye => self.studio.eye_release(),
                 Tunes::Skin => self.studio.hide_release(),
                 Tunes::Mouth => self.studio.jaw_release(),
+                Tunes::Web => self.studio.web_release(),
                 Tunes::Limb => {
                     self.studio.limb_release();
                     self.studio.release_muscle();
@@ -1638,11 +1682,7 @@ impl App {
                 .into_iter()
                 .map(|(grip, way)| (grip, line(way)))
                 .collect(),
-            stuck: dial
-                .stuck
-                .into_iter()
-                .map(|(way, lock)| (line(way), on_window(lock)))
-                .collect(),
+            stuck: dial.stuck.into_iter().map(&on_window).collect(),
             grips: grips.map(|(grip, at)| (grip, on_window(at))).collect(),
             hot: self.limit,
         })
@@ -1695,6 +1735,11 @@ impl App {
             }
             Tool::Select if self.studio.picked().is_some() => Tunes::Plate,
             Tool::Select if self.studio.has_picked_strap() => Tunes::Strap,
+            Tool::Select
+                if self.tuned == Some(Tunes::Web) && self.studio.picked_web_name().is_none() =>
+            {
+                Tunes::Nothing
+            }
             Tool::Select if let Some(tuned) = self.tuned => tuned,
             _ if self.sets_thickness() && self.selected.is_some() => Tunes::Limb,
             Tool::Plate => Tunes::Plate,
@@ -2034,6 +2079,7 @@ impl App {
             let is_on_part = || {
                 self.studio.strap_under(eye, ray).is_some()
                     || self.studio.eye_under(eye, ray).is_some()
+                    || self.studio.web_under(eye, ray).is_some()
             };
             if self.hovered.is_some() || is_on_part() {
                 self.pointer = CursorIcon::Move;
@@ -2265,7 +2311,9 @@ impl App {
                     self.select(None);
                     return Some(Drag::Muscles);
                 }
-                None
+                self.studio
+                    .web_press(&self.camera, ray)
+                    .then_some(Drag::Web)
             }
             Tool::Pose | Tool::Stretch | Tool::Grow => {
                 if let Some(limit) = self.limit_under_cursor()
@@ -2585,6 +2633,9 @@ impl App {
                 Some(Target::Strap(strap))
             }
             Tool::Select if self.tuned == Some(Tunes::Mouth) => Some(Target::Mouth),
+            Tool::Select if self.tuned == Some(Tunes::Web) => {
+                self.studio.picked_web_name().map(Target::Web)
+            }
             Tool::Select if self.tuned == Some(Tunes::Eye) => {
                 let eye = self.studio.tuned_eye()?;
                 Some(Target::Eye(eye.name.clone()))
@@ -2641,12 +2692,17 @@ impl App {
     /// Selects what a click on bare flesh means, or nothing beside the creature.
     fn pick_flesh(&mut self) {
         self.changed = true;
+        let before = self.tuned;
         self.studio.deselect();
         self.select(None);
         let (eye, ray) = (self.camera.eye(), self.ray(self.cursor));
         if self.studio.web_under(eye, ray).is_some() {
-            if self.studio.pick_fan(eye, ray) {
+            // The whole hand or fin first, and with another click this skin alone.
+            let is_again = matches!(before, Some(Tunes::Fan | Tunes::Web));
+            if !is_again && self.studio.pick_fan(eye, ray) {
                 self.tuned = Some(Tunes::Fan);
+            } else if self.studio.pick_web(eye, ray) {
+                self.tuned = Some(Tunes::Web);
             }
         } else if self.studio.pick_mouth(eye, ray) {
             self.tuned = Some(Tunes::Mouth);
@@ -2929,6 +2985,14 @@ impl App {
         }
     }
 
+    fn pull_web(&mut self) {
+        if !self.is_still() {
+            let ray = self.ray(self.cursor);
+            self.studio.web_drag(self.camera.eye(), ray);
+            self.changed = true;
+        }
+    }
+
     fn pull_jaw(&mut self) {
         if !self.is_still() {
             let ray = self.ray(self.cursor);
@@ -2991,6 +3055,7 @@ impl App {
             | Drag::Fan
             | Drag::Eye
             | Drag::Jaw
+            | Drag::Web
             | Drag::Face
             | Drag::Part
             | Drag::Limit
@@ -3123,6 +3188,17 @@ impl App {
             Some((_, Drag::Face)) => {
                 self.pull_face();
                 self.studio.face_release();
+            }
+            Some((_, Drag::Web)) => {
+                self.pull_web();
+                self.studio.web_release();
+                if self.is_dragged {
+                    self.studio.deselect();
+                    self.select(None);
+                    self.tuned = Some(Tunes::Web);
+                } else {
+                    self.pick_flesh();
+                }
             }
             Some((_, Drag::Jaw)) => {
                 self.pull_jaw();
@@ -3547,6 +3623,9 @@ impl App {
                     return;
                 };
                 self.pick(tool);
+            }
+            Key::Named(NamedKey::Escape) if self.studio.sets_limits() => {
+                self.studio.set_sets_limits(false);
             }
             Key::Named(NamedKey::Escape) => {
                 self.stop_playing();

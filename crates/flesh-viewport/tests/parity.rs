@@ -838,6 +838,9 @@ fn shader_and_kernel_agree() {
             // Off the skin, looking for the place under clay rounds a little differently too.
             let has_coat = field.coat().is_some();
             let slack = slack + if has_coat { 0.01 * kernel.abs() } else { 0.0 };
+            // Deep in a cheek, looking for where the skin was with the jaw shut does so as well.
+            let is_deep = kernel < -0.01 && field.heads().iter().any(|head| head.mouth.is_some());
+            let slack = slack + if is_deep { 0.05 * kernel.abs() } else { 0.0 };
             // Far from a solid limb, rounding can pick another piece of it that is as close.
             let has_limbs = field.plates().iter().any(|plate| plate.is_limb);
             let slack = slack + if has_limbs { 0.012 * kernel.abs() } else { 0.0 };

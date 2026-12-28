@@ -29,6 +29,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   slide the limb over the body, the round dot to swing it, the ring to turn which way it
   faces, and the square to size it. *Length* and *Thickness* do only that. So any finger
   makes a thumb, and a hand has as many of them as you like. A click on a joint has only that joint.
+  Drag the skin of a fin or a palm to pull its edge further out or back in. Its sliders set how
+  far it goes, how scalloped and how thick it is. In a fan that you just made, click it twice.
   `Delete` removes what is picked. No tool makes a muscle, plate or limb from a click: that takes
   a drag. Drag a plate and it slides over
   the body, around the back or onto another limb. For exact moves it has a gizmo: the
@@ -62,12 +64,14 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
   to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
   and whips, like a tail or a tentacle.
-  *Turns* sets what a joint can do. *Like a hinge* bends one way: drag the green dots for how
-  far, and the blue one around the limb for which way. *In a cone* swings within the green
-  rim, and the yellow dot leans it. *Locked* does not turn at all. The orange dot
-  bends the limb forward and back, the teal one bends it to the side, and the purple one twists
-  it about itself. A way that it cannot go is gray, with a lock. *Twist* sets how far that goes, and *Sideways* how much a hinge gives to
-  the side. *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
+  The orange dot bends the limb forward and back, the teal one bends it to the side, and the
+  purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
+  *Set limits* shows how far the joint goes, and is the same for every joint. *Forward and
+  back*, *Side to side* and *Twist* each have a *Lock* and a slider, and a dot of the same
+  color to drag on the creature. The blue dot turns which way a joint bends. *Hinge* and
+  *Ball* are good places to start from. Click another joint to go on with that one, and press
+  *Done* or Esc to go back to posing. The limits stay on, and their dots are out of the way.
+  *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
   shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
   move as one piece, and the limbs that start there still swing. *Glide* lets a whole limb
   slide over the body it grows from, like a shoulder blade over the ribs. It stays as deep in
@@ -100,6 +104,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, apart from
   sculpted clay and scars, and every creature can use it.
+  Pull a claw out of one toe, select it and click *Copy to the rest*, and every toe gets one.
+  Change it and click again, and they all follow.
   Hands, paws, hoofs, fins and wings are a kind that can be tuned. They are all
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
   the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.
