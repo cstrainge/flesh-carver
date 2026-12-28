@@ -1,38 +1,28 @@
 //! The hand on the table: what every press, drag and key does.
 
 use std::{
-    error::Error,
+    cell::Cell,
     f32::consts::TAU,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use egui::CursorIcon;
+use crate::{
+    ball::{Spin, Spindle},
+    hand::{CursorIcon, Key, Modifiers, MouseButton, Point, Sheet},
+    limits::Limits,
+    prefs,
+    recovery::{self, Answer, Keeper, Leftover, Work},
+    shelf::{self, Creature},
+    ui::{self, Action, Desk, Look, Saved},
+};
 use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError};
 use flesh_kernel::{Follow, Form, JointId, Meeting, Vec3};
 use flesh_viewport::{
     Axis, Brushes, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers,
     MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
-};
-use winit::{
-    application::ApplicationHandler,
-    dpi::PhysicalPosition,
-    event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    keyboard::{Key, ModifiersState, NamedKey},
-    window::WindowId,
-};
-
-use crate::{
-    ball::{Spin, Spindle},
-    limits::Limits,
-    prefs,
-    recovery::{self, Answer, Keeper, Leftover, Work},
-    screen::Screen,
-    shelf::{self, Creature},
-    ui::{self, Action, Desk, Look, Saved},
 };
 
 /// How close to a joint counts as on it, in pixels of a window 900 high. The
@@ -100,32 +90,39 @@ enum Next {
     Quit,
 }
 
-/// Opens the window. Without a file for the creature, it first asks which one to
-/// work on.
-pub fn run(
-    creature: Creature,
-    camera: OrbitCamera,
-    show_bones: bool,
-) -> Result<(), Box<dyn Error>> {
-    let mut events = EventLoop::with_user_event();
-    #[cfg(target_os = "macos")]
-    {
-        use winit::platform::macos::EventLoopBuilderExtMacOS;
-        // Its Quit would close the window without asking about unsaved work.
-        events.with_default_menu(false);
-    }
-    let events = events.build()?;
-    let context = egui::Context::default();
-    ui::set_look(&context);
+/// Something that the app cannot do by itself. What comes of it goes to [`App::pick_up`].
+pub enum Errand {
+    /// Asks for a file.
+    File {
+        dialog: Box<rfd::AsyncFileDialog>,
+        /// Whether it is for writing.
+        saves: bool,
+        picked: Box<dyn FnOnce(PathBuf) -> Picked + Send>,
+    },
+    /// Takes a while, so it is done on the side.
+    Work(Box<dyn FnOnce() -> Picked + Send>),
+}
+
+/// The table with the creature on it. Whatever opens the window tells it what the hand does,
+/// shows its [`Desk`], and draws its [`Frame`].
+///
+/// Without a file for the creature, it first asks which one to work on.
+pub fn start(creature: Creature, camera: OrbitCamera, show_bones: bool) -> App {
     let is_asking = creature.path.is_none();
     let folder = recovery::folder();
     let camera = between_panels(camera);
-    let mut app = App {
-        dialogs: events.create_proxy(),
+    App {
+        errands: Vec::new(),
+        wants_drawing: Cell::new(true),
+        is_covered: false,
+        is_typing: false,
+        leaves_field: false,
+        unfolds: false,
+        forms: 0,
+        sheet: Sheet::default(),
         keeping: None,
         crashed: folder.as_deref().map_or(Vec::new(), recovery::leftovers),
         keeper: Keeper::start(folder),
-        context,
         choices: is_asking.then(shelf::creatures),
         has_begun: !is_asking,
         tool: first_tool(creature.is_new),
@@ -145,10 +142,10 @@ pub fn run(
         lit_bone: None,
         limb_follows: true,
         touched: None,
-        modifiers: ModifiersState::empty(),
-        cursor: PhysicalPosition::default(),
-        grabbed_at: PhysicalPosition::default(),
-        pressed_at: PhysicalPosition::default(),
+        modifiers: Modifiers::default(),
+        cursor: Point::default(),
+        grabbed_at: Point::default(),
+        pressed_at: Point::default(),
         is_dragged: false,
         tuned: None,
         drag: None,
@@ -175,13 +172,10 @@ pub fn run(
         is_done: false,
         message: None,
         renamed: None,
+        naming: None,
         after_typing: None,
         changed: false,
-        screen: None,
-        failure: None,
-    };
-    events.run_app(&mut app)?;
-    app.failure.map_or(Ok(()), Err)
+    }
 }
 
 /// Where to look at a creature from at first.
@@ -304,21 +298,34 @@ pub enum Tunes {
     Nothing,
 }
 
-struct App {
+pub struct App {
     /// Whether the Sculpt tool changes strokes that are there instead of making new ones.
     picks_strokes: bool,
     /// The stroke that a click would pick.
     stroke_under: Option<usize>,
     /// Whether the press was on the stroke that was picked already.
     is_repeat: bool,
-    dialogs: EventLoopProxy<Picked>,
+    /// What the window has to do for it.
+    errands: Vec<Errand>,
+    /// Whether something looks different now.
+    wants_drawing: Cell<bool>,
+    /// Whether the cursor is over a panel.
+    is_covered: bool,
+    /// Whether a field in the panels has the keyboard.
+    is_typing: bool,
+    /// Whether that field has to give it back.
+    leaves_field: bool,
+    /// Whether the settings have to be in sight.
+    unfolds: bool,
+    /// How many times the form for a slider was opened.
+    forms: usize,
+    sheet: Sheet,
     /// The joint whose limb is about to become a piece.
     keeping: Option<String>,
     /// What crashes left behind, until the artist has decided about it.
     crashed: Vec<Leftover>,
     /// Has a copy of unsaved work, in case of the next one.
     keeper: Keeper,
-    context: egui::Context,
     studio: Studio,
     path: Option<PathBuf>,
     /// Whether that file does not exist yet.
@@ -348,12 +355,12 @@ struct App {
     limb_follows: bool,
     /// The joint that was taken hold of last, by name.
     touched: Option<String>,
-    modifiers: ModifiersState,
-    cursor: PhysicalPosition<f64>,
+    modifiers: Modifiers,
+    cursor: Point,
     /// Where the cursor was when it last took hold of a joint.
-    grabbed_at: PhysicalPosition<f64>,
+    grabbed_at: Point,
     /// Where the button went down.
-    pressed_at: PhysicalPosition<f64>,
+    pressed_at: Point,
     /// Whether the pointer went far enough since then to be more than a click.
     is_dragged: bool,
     /// What the Select tool picked, if it is no joint, plate or strung muscle.
@@ -399,23 +406,16 @@ struct App {
     message: Option<(String, Instant)>,
     /// A mask that gets another name once the stroke in hand is done.
     renamed: Option<(usize, String)>,
+    /// The slider that gets another name.
+    naming: Option<String>,
     after_typing: Option<AfterTyping>,
     /// Whether the creature differs from what the screen has.
     changed: bool,
-    screen: Option<Screen>,
-    failure: Option<Box<dyn Error>>,
 }
 
 impl App {
     fn redraw(&self) {
-        if let Some(screen) = &self.screen {
-            screen.window.request_redraw();
-        }
-    }
-
-    fn fail(&mut self, events: &ActiveEventLoop, error: Box<dyn Error>) {
-        self.failure = Some(error);
-        events.exit();
+        self.wants_drawing.set(true);
     }
 
     fn say(&mut self, message: impl Into<String>) {
@@ -443,15 +443,10 @@ impl App {
             is_new: self.is_new,
             draft,
         }));
-        #[cfg(target_os = "macos")]
-        if let Some(screen) = &self.screen {
-            use winit::platform::macos::WindowExtMacOS;
-            screen.window.set_document_edited(self.is_unsaved);
-        }
     }
 
-    fn draw(&mut self, events: &ActiveEventLoop) {
-        let now = Instant::now();
+    /// Goes on to this moment. Call it before drawing.
+    pub fn go_on_to(&mut self, now: Instant) {
         if self
             .message
             .as_ref()
@@ -497,26 +492,17 @@ impl App {
             _ => None,
         }
         .filter(|_| self.playing.is_none());
+    }
 
-        let Some(mut screen) = self.screen.take() else {
-            return;
-        };
-        let mut actions = Vec::new();
-        let desk = self.desk(&screen);
-        let mut answer = None;
-        let output = screen.lay_out(|ui| {
-            ui::show(ui, &desk, &mut actions);
-            answer = self
-                .crashed
-                .first()
-                .and_then(|leftover| recovery::ask(ui.ctx(), leftover));
-        });
-        let brush = desk.ring.as_ref().map(|ring| ring.at);
-        drop(desk);
-        self.screen = Some(screen);
+    /// Where the brush is on the skin, if its ring shows.
+    pub fn set_brush(&mut self, at: Option<Vec3>) {
         self.studio
-            .sculpt_hover(brush.filter(|_| self.tool == Tool::Sculpt));
-        let acted = !actions.is_empty() || answer.is_some();
+            .sculpt_hover(at.filter(|_| self.tool == Tool::Sculpt));
+    }
+
+    /// Does what the artist asked for with the panels. `is_pressing` is whether a button of the
+    /// mouse is still down.
+    pub fn answer(&mut self, actions: Vec<Action>, answer: Option<Answer>, is_pressing: bool) {
         if let Some(answer) = answer {
             self.recover(answer);
         }
@@ -530,12 +516,15 @@ impl App {
             None => {}
         }
         if self.is_done {
-            return events.exit();
+            return;
         }
-        if self.tuning.is_some() && !self.context.input(|input| input.pointer.any_down()) {
+        if self.tuning.is_some() && !is_pressing {
             self.finish_tuning();
         }
+    }
 
+    /// What to draw, and whether nothing moves.
+    pub fn frame(&mut self) -> (Frame, bool) {
         let selected = self.selected();
         let is_still = self.drag.is_none()
             && self.playing.is_none()
@@ -551,19 +540,12 @@ impl App {
             self.ground = Some(Ground::under(self.studio.flesh()));
         }
         let shows_joints = self.show_bones || self.finds_hidden_bones();
-        let Some(screen) = &mut self.screen else {
-            return;
-        };
-        if std::mem::take(&mut self.changed) {
-            screen.load(&self.studio);
-            self.is_unchecked = true;
-        }
         // Smooth edges cost four times as much. Skip them while things move, and
         // on dense displays where the pixels are too small to need it.
-        let is_coarse = screen.window.scale_factor() < 1.5;
+        let is_coarse = self.sheet.scale < 1.5;
         let frame = Frame {
             camera: self.camera,
-            size: screen.size(),
+            size: self.sheet.size,
             samples: if is_still && is_coarse { 2 } else { 1 },
             show_bones: self.show_bones,
             bone_strength: self.bone_strength,
@@ -576,30 +558,81 @@ impl App {
             },
             ground: self.ground.filter(|_| self.shows_ground),
         };
-        let again = match screen.draw(frame, output, is_still) {
-            Ok(again) => again,
-            Err(error) => return self.fail(events, error),
-        };
-        // The panels show what was there before the actions.
+        (frame, is_still)
+    }
+
+    /// The creature, if it is not what was drawn last.
+    pub fn changed(&mut self) -> Option<&Studio> {
+        let has_changed = std::mem::take(&mut self.changed);
+        self.is_unchecked |= has_changed;
+        has_changed.then_some(&self.studio)
+    }
+
+    /// When to draw again if nothing happens until then.
+    pub fn next_change(&mut self, now: Instant) -> Option<Instant> {
         let is_moving = self.playing.is_some() || self.swung.is_some() || self.gliding.is_some();
-        if is_moving || acted || again.is_some_and(|at| at <= Instant::now()) {
-            self.redraw();
-        }
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
         let clay_comes = self.studio.is_remaking().then(|| now + CLAY_CHECK);
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
-        events.set_control_flow(
-            match again
-                .into_iter()
-                .chain(message_ends)
-                .chain(clay_comes)
-                .chain(survey_comes)
-                .min()
-            {
-                Some(at) => ControlFlow::WaitUntil(at),
-                None => ControlFlow::Wait,
-            },
-        );
+        let moves = is_moving.then_some(now);
+        moves
+            .into_iter()
+            .chain(message_ends)
+            .chain(clay_comes)
+            .chain(survey_comes)
+            .min()
+    }
+
+    pub fn studio(&self) -> &Studio {
+        &self.studio
+    }
+
+    pub fn set_sheet(&mut self, sheet: Sheet) {
+        self.sheet = sheet;
+    }
+
+    /// Whether a panel covers the creature where the cursor is, and whether a field in the
+    /// panels has the keyboard. Say so before anything else that may have changed it.
+    pub fn set_panels(&mut self, is_covered: bool, is_typing: bool) {
+        (self.is_covered, self.is_typing) = (is_covered, is_typing);
+    }
+
+    /// Whether something looks different since this was last asked.
+    pub fn wants_drawing(&self) -> bool {
+        self.wants_drawing.take()
+    }
+
+    /// Whether the field that has the keyboard has to give it back, since this was last asked.
+    pub fn leaves_field(&mut self) -> bool {
+        std::mem::take(&mut self.leaves_field)
+    }
+
+    /// Whether the settings have to be unfolded now.
+    pub fn unfolds(&mut self) -> bool {
+        std::mem::take(&mut self.unfolds)
+    }
+
+    pub fn errands(&mut self) -> Vec<Errand> {
+        std::mem::take(&mut self.errands)
+    }
+
+    /// Whether the window can close.
+    pub fn is_done(&self) -> bool {
+        self.is_done
+    }
+
+    /// Whether it is asking what to do with unsaved work.
+    pub fn asks_to_save(&self) -> bool {
+        self.next.is_some()
+    }
+
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
+    pub fn is_unsaved(&self) -> bool {
+        self.is_unsaved
+    }
+
+    pub fn leftover(&self) -> Option<&Leftover> {
+        self.crashed.first()
     }
 
     /// Lets what is loose swing while the body moves, and after that until they are still.
@@ -619,8 +652,8 @@ impl App {
         self.swung = (is_moving || swings).then_some(now);
     }
 
-    fn desk(&self, screen: &Screen) -> Desk<'_> {
-        let [width, height] = screen.size().map(|side| side as f32);
+    pub fn desk(&self) -> Desk<'_> {
+        let [width, height] = self.sheet.size.map(|side| side as f32);
         let selected = self.selected();
         let pixels = |at: &Vec3| {
             let [x, y] = self.camera.locate(*at);
@@ -665,7 +698,7 @@ impl App {
         let on_window = |[x, y]: [f32; 2]| [0.5 * width + x * height, (0.5 - y) * height];
         let is_working = self.playing.is_none();
         if is_working && matches!(self.tool, Tool::Select | Tool::Plate) {
-            let reach = Self::reach(screen);
+            let reach = self.reach();
             let corners = self.studio.corner_dots(&self.camera, reach);
             dots.extend(corners.iter().map(|dot| ui::Dot {
                 at: on_window(dot.at),
@@ -682,9 +715,7 @@ impl App {
             && self.drag.is_none()
             && let Some(limb) = self.limb_to_split()
         {
-            let places = self
-                .studio
-                .joint_places(limb, &self.camera, Self::reach(screen));
+            let places = self.studio.joint_places(limb, &self.camera, self.reach());
             dots.extend(places.iter().map(|(end, at)| ui::Dot {
                 at: pixels(at),
                 look: Look::Between,
@@ -715,6 +746,14 @@ impl App {
                     .muscle_gizmo(&self.camera)
                     .filter(|_| shows_muscles)
             });
+        if shows_muscles {
+            let ends = self.studio.muscle_ends(&self.camera);
+            dots.extend(ends.into_iter().map(|(grip, at)| ui::Dot {
+                at: on_window(at),
+                look: Look::End,
+                is_hot: self.grip == Some(grip),
+            }));
+        }
         let gizmo = gizmo.map(|gizmo| ui::Handles {
             middle: on_window(gizmo.middle),
             arrows: gizmo
@@ -748,7 +787,7 @@ impl App {
             .map(|stroke| self.studio.stroke_lines(Some(stroke)));
         let faint = faint.into_iter().flatten();
         let faint = faint.map(|line| line.iter().map(pixels).collect());
-        let corner = |at: PhysicalPosition<f64>| [at.x as f32, at.y as f32];
+        let corner = |at: Point| [at.x as f32, at.y as f32];
         // How wide the brush is on the skin under the pointer.
         let shift = self.modifiers.shift_key();
         let (brushes, paint) = (self.studio.brushes(), self.studio.mask_brush());
@@ -766,7 +805,7 @@ impl App {
         };
         let ring = (is_working && has_ring && !self.is_over_panel())
             .then(|| {
-                let [x, y] = Self::place(screen, self.cursor);
+                let [x, y] = self.place(self.cursor);
                 let ray = self.camera.ray(x, y);
                 let hit = self.studio.flesh().raycast(self.camera.eye(), ray)?;
                 let [right, _, _] = self.camera.axes();
@@ -948,6 +987,13 @@ impl App {
                 Tunes::Nothing => Vec::new(),
             },
             sliders: self.studio.sliders(),
+            can_make_sliders: self.studio.can_save(),
+            shaping: self
+                .studio
+                .is_shaping()
+                .then(|| self.studio.shaped_slider()),
+            naming: self.naming.as_deref(),
+            form: self.forms,
             notices: &self.notices,
             message: match &self.message {
                 Some((text, _)) => Some(text),
@@ -992,6 +1038,14 @@ impl App {
             }
             Action::Mirror(on) => self.set_mirror(on),
             Action::CopyAcross => self.copy_across(),
+            Action::TurnMuscles => {
+                self.stop_playing();
+                self.changed |= self.studio.turn_muscles();
+            }
+            Action::FlipMuscles => {
+                self.stop_playing();
+                self.changed |= self.studio.flip_muscles();
+            }
             Action::Row(pulls) => self.studio.pull_row(pulls),
             Action::Split => {
                 self.stop_playing();
@@ -1234,7 +1288,39 @@ impl App {
             Action::Slider(name, value) => {
                 self.stop_playing();
                 self.studio.set_slider(&name, value);
+                self.tuning = Some(Tuning::Joint);
             }
+            Action::ResetSliders => {
+                self.stop_playing();
+                self.studio.reset_sliders();
+            }
+            Action::ShuffleSliders => {
+                self.stop_playing();
+                self.studio.shuffle_sliders();
+            }
+            Action::NewSlider => self.start_slider(None),
+            Action::EditSlider(name) => self.start_slider(Some(&name)),
+            Action::FinishSlider(label, group) => self.finish_slider(&label, &group),
+            Action::CancelSlider => {
+                self.stop_playing();
+                self.studio.cancel_slider();
+                self.message = None;
+            }
+            Action::DeleteSlider(name) => {
+                self.stop_playing();
+                self.studio.delete_slider(&name);
+            }
+            Action::NameSlider(name) => {
+                self.forms += 1;
+                self.naming = Some(name);
+            }
+            Action::LabelSlider(label, group) => {
+                if let Some(name) = self.naming.take() {
+                    self.stop_playing();
+                    self.studio.label_slider(&name, &label, &group);
+                }
+            }
+            Action::KeepName => self.naming = None,
         }
         self.changed = true;
     }
@@ -1255,6 +1341,45 @@ impl App {
         self.stop_playing();
         self.studio.rest_beats();
         self.changed = true;
+    }
+
+    fn start_slider(&mut self, slider: Option<&str>) {
+        self.stop_playing();
+        self.naming = None;
+        if self.studio.start_slider(slider) {
+            self.forms += 1;
+            self.unfolds = true;
+            self.say("Everything you reshape now goes into the slider, until you press Done.");
+        }
+    }
+
+    fn finish_slider(&mut self, label: &str, group: &str) {
+        self.stop_playing();
+        match self.studio.finish_slider(label, group) {
+            Ok(left_out) => {
+                // What is left in the panel is the new slider.
+                self.pick_part(None);
+                self.message = None;
+                if !left_out.is_empty() {
+                    let left_out = left_out.join(", ");
+                    self.say(format!(
+                        "A slider can't change this, so it stays: {left_out}"
+                    ));
+                }
+            }
+            Err(why) => self.say(why),
+        }
+    }
+
+    /// Whether a slider has to be finished before anything can happen to the whole creature.
+    /// Tells the artist if so.
+    fn is_kept_by_slider(&mut self) -> bool {
+        let is_shaping = self.studio.is_shaping();
+        if is_shaping {
+            self.unfolds = true;
+            self.say("Finish the slider first. Press Done or Cancel on the right.");
+        }
+        is_shaping
     }
 
     fn set_mirror(&mut self, on: bool) {
@@ -1310,18 +1435,17 @@ impl App {
         self.redraw();
     }
 
-    fn leave_field(&self) {
-        self.context.memory_mut(|memory| {
-            if let Some(field) = memory.focused() {
-                memory.surrender_focus(field);
-            }
-        });
+    fn leave_field(&mut self) {
+        self.leaves_field = true;
     }
 
     /// Goes on to something else, but first asks about work that would be lost.
     fn put_away(&mut self, next: Next) {
-        if self.context.egui_wants_keyboard_input() {
+        if self.is_typing {
             return self.finish_typing(AfterTyping::PutAway(next));
+        }
+        if self.is_kept_by_slider() {
+            return;
         }
         self.let_go();
         self.finish_tuning();
@@ -1378,7 +1502,7 @@ impl App {
     }
 
     /// Puts another creature on the table, whatever is on it.
-    fn show(&mut self, creature: Result<Creature, Box<dyn Error>>) {
+    fn show(&mut self, creature: Result<Creature, Box<dyn std::error::Error>>) {
         let creature = match creature {
             Ok(creature) => creature,
             Err(error) => return self.say(error.to_string()),
@@ -1399,6 +1523,7 @@ impl App {
         self.has_begun = true;
         self.hovered = None;
         self.selected = None;
+        self.naming = None;
         self.save_error = None;
         self.message = None;
         self.changed = true;
@@ -1417,33 +1542,32 @@ impl App {
         if folder.is_dir() {
             dialog = dialog.set_directory(folder);
         }
-        match &self.screen {
-            Some(screen) => dialog.set_parent(&*screen.window),
-            None => dialog,
-        }
+        dialog
     }
 
-    /// Waits for a dialog without holding up the window.
-    fn wait_for(
-        &self,
-        file: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
+    /// Asks for a file without holding up the window.
+    fn ask_for_file(
+        &mut self,
+        dialog: rfd::AsyncFileDialog,
+        saves: bool,
         picked: impl FnOnce(PathBuf) -> Picked + Send + 'static,
     ) {
-        let dialogs = self.dialogs.clone();
-        std::thread::spawn(move || {
-            if let Some(file) = pollster::block_on(file) {
-                // It fails if the window is gone, and then nobody needs the answer.
-                let _ = dialogs.send_event(picked(file.path().to_owned()));
-            }
+        self.errands.push(Errand::File {
+            dialog: Box::new(dialog),
+            saves,
+            picked: Box::new(picked),
         });
     }
 
-    fn browse(&self) {
-        self.wait_for(self.dialog().pick_file(), Picked::Open);
+    fn browse(&mut self) {
+        self.ask_for_file(self.dialog(), false, Picked::Open);
     }
 
     /// Saves the creature where it is. A new one first needs a name.
     fn save(&mut self) {
+        if self.is_kept_by_slider() {
+            return;
+        }
         if !self.studio.can_save() || self.is_new {
             return self.ask_where_to_save();
         }
@@ -1456,6 +1580,9 @@ impl App {
             return self
                 .say("The demo arm cannot be saved. Start a new creature to keep your work.");
         }
+        if self.is_kept_by_slider() {
+            return;
+        }
         let name = if self.is_new {
             // The dialog cannot start in a folder that is not there.
             if let Some(folder) = self.path.as_ref().and_then(|path| path.parent()) {
@@ -1465,10 +1592,7 @@ impl App {
         } else {
             format!("{} copy.flesh", self.name())
         };
-        self.wait_for(
-            self.dialog().set_file_name(name).save_file(),
-            Picked::SaveAs,
-        );
+        self.ask_for_file(self.dialog().set_file_name(name), true, Picked::SaveAs);
     }
 
     fn save_as(&mut self, picked: PathBuf) {
@@ -1499,7 +1623,7 @@ impl App {
             _ => dialog,
         };
         let name = dialog.set_file_name("my_piece.flesh");
-        self.wait_for(name.save_file(), Picked::Piece);
+        self.ask_for_file(name, true, Picked::Piece);
     }
 
     /// Writes the limb that was selected as a piece, and has it ready to drag out.
@@ -1532,15 +1656,15 @@ impl App {
     }
 
     fn ask_where_to_export(&mut self, in_layers: bool) {
+        if self.is_kept_by_slider() {
+            return;
+        }
         let dialog = self
             .bare_dialog()
             .add_filter("FBX, with bones", &["fbx"])
             .add_filter("OBJ, only the quads", &["obj"])
             .set_file_name(format!("{}.fbx", self.name()));
-        self.wait_for(dialog.save_file(), move |path| Picked::Export {
-            path,
-            in_layers,
-        });
+        self.ask_for_file(dialog, true, move |path| Picked::Export { path, in_layers });
     }
 
     /// Writes the creature for other tools. That takes a few seconds, so it happens on
@@ -1555,14 +1679,12 @@ impl App {
         let flesh = self.studio.resting_flesh();
         let scars = self.studio.strokes().to_vec();
         let masks = self.studio.masks().to_vec();
-        let events = self.dialogs.clone();
-        std::thread::spawn(move || {
+        self.errands.push(Errand::Work(Box::new(move || {
             let told =
                 crate::export::export(&name, &armature, &flesh, &scars, &masks, &path, in_layers);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
-            // It fails if the window is gone, and then nobody needs the answer.
-            let _ = events.send_event(Picked::Exported(told));
-        });
+            Picked::Exported(told)
+        })));
     }
 
     fn finish_saving(&mut self, saved: Result<(), SaveError>) {
@@ -1756,33 +1878,22 @@ impl App {
     }
 
     /// A point of the window, in window heights right and up from its middle.
-    fn place(screen: &Screen, at: PhysicalPosition<f64>) -> [f32; 2] {
-        let [width, height] = screen.size().map(f64::from);
+    fn place(&self, at: Point) -> [f32; 2] {
+        let [width, height] = self.sheet.size.map(f64::from);
         let x = (at.x - 0.5 * width) / height;
         let y = (0.5 * height - at.y) / height;
         [x as f32, y as f32]
     }
 
     /// The ray under a point of the window.
-    fn ray(&self, at: PhysicalPosition<f64>) -> Vec3 {
-        let [x, y] = self
-            .screen
-            .as_ref()
-            .map_or([0.0; 2], |s| Self::place(s, at));
+    fn ray(&self, at: Point) -> Vec3 {
+        let [x, y] = self.place(at);
         self.camera.ray(x, y)
     }
 
     /// Whether the cursor is over a panel.
     fn is_over_panel(&self) -> bool {
-        let scale = f64::from(self.context.pixels_per_point());
-        let at = egui::pos2(
-            (self.cursor.x / scale) as f32,
-            (self.cursor.y / scale) as f32,
-        );
-        self.choices.is_some()
-            || self.next.is_some()
-            || !self.crashed.is_empty()
-            || ui::covers(&self.context, at)
+        self.choices.is_some() || self.next.is_some() || !self.crashed.is_empty() || self.is_covered
     }
 
     /// Whether a drag from here turns or slides the view, whatever is under it.
@@ -1792,13 +1903,12 @@ impl App {
 
     /// Where the cursor is and how far around it counts, in window heights.
     fn touch(&self) -> Option<([f32; 2], f32)> {
-        let screen = self.screen.as_ref()?;
-        Some((Self::place(screen, self.cursor), Self::reach(screen)))
+        Some((self.place(self.cursor), self.reach()))
     }
 
     /// How far around a mark still counts as on it, in window heights.
-    fn reach(screen: &Screen) -> f32 {
-        let height = screen.size()[1] as f32;
+    fn reach(&self) -> f32 {
+        let height = self.sheet.size[1] as f32;
         HANDLE_REACH * (height / 900.0).max(1.0) / height
     }
 
@@ -1889,8 +1999,7 @@ impl App {
 
     /// The plate that a cut here would take out. A scar in it comes first.
     fn plate_under_cursor(&self) -> Option<Arc<str>> {
-        let screen = self.screen.as_ref()?;
-        let at = Self::place(screen, self.cursor);
+        let at = self.place(self.cursor);
         self.studio.plate_near(&self.camera, at)
     }
 
@@ -2086,7 +2195,7 @@ impl App {
                 });
             self.pointer = match self.tool {
                 Tool::Muscle if is_on_muscle && self.lays_nothing_here() => CursorIcon::Move,
-                Tool::Muscle if self.studio.muscle_kind() != MuscleKind::One => CursorIcon::Copy,
+                Tool::Muscle if self.studio.muscle_kind() != MuscleKind::Swell => CursorIcon::Copy,
                 Tool::Muscle if self.hovered.is_some() => CursorIcon::Alias,
                 Tool::Muscle if !self.studio.has_muscle_under(self.camera.eye(), ray) => {
                     CursorIcon::Copy
@@ -2408,9 +2517,8 @@ impl App {
                 .press_fat(&self.camera, ray)
                 .then_some(Drag::Fat),
             Tool::Plate => {
-                let screen = self.screen.as_ref()?;
-                let at = Self::place(screen, self.cursor);
-                let reach = Self::reach(screen);
+                let at = self.place(self.cursor);
+                let reach = self.reach();
                 if self.studio.corner_press(&self.camera, at, reach) {
                     self.grip = self.studio.grip_in_hand();
                     return Some(Drag::Part);
@@ -2719,7 +2827,7 @@ impl App {
             self.studio
                 .strap_under(self.camera.eye(), self.ray(self.cursor))
         };
-        self.studio.muscle_kind() == MuscleKind::One
+        self.studio.muscle_kind() == MuscleKind::Swell
             || under().is_some_and(|name| self.studio.muscles().contains(&name))
     }
 
@@ -2781,10 +2889,7 @@ impl App {
     }
 
     fn select_box(&mut self) {
-        let Some(screen) = &self.screen else {
-            return;
-        };
-        let corners = [self.grabbed_at, self.cursor].map(|at| Self::place(screen, at));
+        let corners = [self.grabbed_at, self.cursor].map(|at| self.place(at));
         if self.tool == Tool::Muscle {
             self.studio.box_muscles(&self.camera, corners);
             self.select(None);
@@ -2996,13 +3101,13 @@ impl App {
         }
     }
 
-    fn moved(&mut self, to: PhysicalPosition<f64>) {
+    pub fn moved(&mut self, to: Point) {
         let mut from = std::mem::replace(&mut self.cursor, to);
-        let (Some(screen), Some((_, drag))) = (&self.screen, self.drag) else {
+        let Some((_, drag)) = self.drag else {
             return;
         };
         if !self.is_dragged {
-            let shake = SHAKE * screen.window.scale_factor();
+            let shake = SHAKE * self.sheet.scale;
             let away = (to.x - self.pressed_at.x).hypot(to.y - self.pressed_at.y);
             self.is_dragged = away > shake;
             // Brushes work at once. The rest may still be a click.
@@ -3013,14 +3118,14 @@ impl App {
                 from = self.pressed_at;
             }
         }
-        let height = f64::from(screen.size()[1]);
+        let height = f64::from(self.sheet.size[1]);
         let (dx, dy) = (to.x - from.x, to.y - from.y);
         let turn = [(dx / height) as f32, (dy / height) as f32];
         match drag {
             Drag::Orbit => {
                 // All the way from the press, so that going back undoes it exactly.
                 let by = [to.x - self.pressed_at.x, to.y - self.pressed_at.y];
-                let scale = screen.window.scale_factor();
+                let scale = self.sheet.scale;
                 self.steer(by.map(|way| (way / scale) as f32));
             }
             Drag::Pan => self.camera.pan(turn[0], turn[1]),
@@ -3049,7 +3154,7 @@ impl App {
                 let steps = (dx.hypot(dy) / height * 250.0).ceil().max(1.0);
                 for i in 1..=steps as usize {
                     let t = i as f64 / steps;
-                    let at = PhysicalPosition::new(from.x + dx * t, from.y + dy * t);
+                    let at = Point::new(from.x + dx * t, from.y + dy * t);
                     let is_last = i == steps as usize;
                     if drag == Drag::Paint {
                         self.studio.drag(self.camera.eye(), self.ray(at));
@@ -3058,12 +3163,12 @@ impl App {
                     } else if drag == Drag::String {
                         // Only a new string needs all of the path.
                         if self.studio.is_pulling_string() || is_last {
-                            let place = Self::place(screen, at);
+                            let place = self.place(at);
                             self.studio.string_drag(&self.camera, place);
                         }
                     } else if self.studio.is_drawing_plate() || is_last {
                         // Only drawing needs all of the path. Pushing goes straight there.
-                        let place = Self::place(screen, at);
+                        let place = self.place(at);
                         self.studio.plate_drag(&self.camera, place);
                     }
                 }
@@ -3072,9 +3177,9 @@ impl App {
         }
     }
 
-    fn button(&mut self, button: MouseButton, state: ElementState) {
-        match (state, self.drag) {
-            (ElementState::Pressed, None) if !self.is_over_panel() => {
+    pub fn button(&mut self, button: MouseButton, is_down: bool) {
+        match (is_down, self.drag) {
+            (true, None) if !self.is_over_panel() => {
                 self.pressed_at = self.cursor;
                 self.is_dragged = false;
                 // Whoever works on the creature is done typing.
@@ -3097,7 +3202,6 @@ impl App {
                     MouseButton::Left => self.press().unwrap_or(Drag::Orbit),
                     MouseButton::Right => Drag::Orbit,
                     MouseButton::Middle => Drag::Pan,
-                    _ => return,
                 };
                 if drag == Drag::Orbit {
                     self.start_turn();
@@ -3110,7 +3214,7 @@ impl App {
                 }
                 self.drag = Some((button, drag));
             }
-            (ElementState::Released, Some((held, _))) if held == button => self.let_go(),
+            (false, Some((held, _))) if held == button => self.let_go(),
             _ => {}
         }
     }
@@ -3423,10 +3527,7 @@ impl App {
         let ray = self.ray(self.cursor);
         let under = self.studio.flesh().raycast(self.camera.eye(), ray);
         let around = under.unwrap_or_else(|| self.pivot());
-        let screen = self.screen.as_ref();
-        let height = screen.map_or(1.0, |screen| {
-            f64::from(screen.size()[1]) / screen.window.scale_factor()
-        });
+        let height = f64::from(self.sheet.size[1]) / self.sheet.scale;
         self.turn = Some(Turn::new(self.camera, around, TURN / height as f32, None));
     }
 
@@ -3435,10 +3536,7 @@ impl App {
     fn pivot(&self) -> Vec3 {
         let joint = || Some(self.studio.handles()[self.selected()?].position);
         let held = self.studio.held_middle().or_else(joint);
-        let [width, height] = self
-            .screen
-            .as_ref()
-            .map_or([1.0; 2], |screen| screen.size().map(|side| side as f32));
+        let [width, height] = self.sheet.size.map(|side| side as f32);
         let shows = |at: &Vec3| {
             let [x, y] = self.camera.locate(*at);
             let is_ahead = (*at - self.camera.eye()).dot(self.camera.axes()[2]) > 0.0;
@@ -3541,13 +3639,16 @@ impl App {
         }
     }
 
-    fn key(&mut self, key: Key) {
+    pub fn key(&mut self, key: Key) {
+        if self.is_typing {
+            return self.key_while_typing(&key);
+        }
         let is_command = self.modifiers.control_key() || self.modifiers.super_key();
         let is_growing = self.tool == Tool::Grow && matches!(self.drag, Some((_, Drag::Joint)));
         if self.next.is_some() {
             match key {
-                Key::Named(NamedKey::Enter) => self.act(Action::Save),
-                Key::Named(NamedKey::Escape) => self.act(Action::KeepWorking),
+                Key::Enter => self.act(Action::Save),
+                Key::Escape => self.act(Action::KeepWorking),
                 _ => {}
             }
             return self.redraw();
@@ -3558,14 +3659,14 @@ impl App {
         }
         if !self.crashed.is_empty() {
             match key {
-                Key::Named(NamedKey::Enter) => self.recover(Answer::BringBack),
-                Key::Named(NamedKey::Escape) => self.recover(Answer::Later),
+                Key::Enter => self.recover(Answer::BringBack),
+                Key::Escape => self.recover(Answer::Later),
                 _ => {}
             }
             return self.redraw();
         }
         if self.choices.is_some() {
-            if key == Key::Named(NamedKey::Escape) && self.has_begun {
+            if key == Key::Escape && self.has_begun {
                 self.act(Action::GoBack);
             }
             return self.redraw();
@@ -3573,7 +3674,7 @@ impl App {
         match key.as_ref() {
             Key::Character("[") => self.resize(0.9),
             Key::Character("]") => self.resize(1.0 / 0.9),
-            Key::Named(NamedKey::Space) if is_growing => {
+            Key::Space if is_growing => {
                 self.pull();
                 self.studio.plant();
                 self.grabbed_at = self.cursor;
@@ -3589,7 +3690,7 @@ impl App {
             }
             Key::Character("s") if is_command => self.act(Action::Save),
             _ if is_command => return,
-            Key::Named(NamedKey::Delete | NamedKey::Backspace) => self.delete(),
+            Key::Delete | Key::Backspace => self.delete(),
             Key::Character("b" | "B") => self.show_bones = !self.show_bones,
             Key::Character("m" | "M") => self.set_mirror(!self.studio.is_mirrored()),
             Key::Character("r" | "R") => self.reset_view(),
@@ -3603,10 +3704,10 @@ impl App {
                 };
                 self.pick(tool);
             }
-            Key::Named(NamedKey::Escape) if self.studio.sets_limits() => {
+            Key::Escape if self.studio.sets_limits() => {
                 self.studio.set_sets_limits(false);
             }
-            Key::Named(NamedKey::Escape) => {
+            Key::Escape => {
                 self.stop_playing();
                 if self.studio.has_stroke() {
                     self.studio.drop_stroke();
@@ -3621,29 +3722,45 @@ impl App {
         self.changed = true;
         self.redraw();
     }
-}
 
-impl ApplicationHandler<Picked> for App {
-    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
-        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
-            self.redraw();
-        }
+    pub fn set_modifiers(&mut self, modifiers: Modifiers) {
+        self.modifiers = modifiers;
     }
 
-    fn resumed(&mut self, events: &ActiveEventLoop) {
-        if self.screen.is_some() {
+    /// The wheel, sideways and up.
+    pub fn wheel(&mut self, [x, y]: [f32; 2]) {
+        if self.is_over_panel() {
             return;
         }
-        match Screen::open(events, &self.studio, &self.context) {
-            Ok(screen) => self.screen = Some(screen),
-            Err(error) => self.fail(events, error),
+        if self.has_command() && matches!(self.tool, Tool::Sculpt | Tool::Scar | Tool::Mask) {
+            // Some systems turn the wheel sideways while Shift is down.
+            self.tune_brush(if y == 0.0 { x } else { y });
+        } else {
+            self.scroll(y);
         }
-        #[cfg(target_os = "macos")]
-        crate::mac::catch_quit(self.dialogs.clone());
-        self.redraw();
     }
 
-    fn user_event(&mut self, events: &ActiveEventLoop, picked: Picked) {
+    /// Two fingers that move apart.
+    pub fn pinch(&mut self, amount: f32) {
+        if !self.is_over_panel() {
+            self.zoom(amount);
+        }
+    }
+
+    /// A file that was dropped on the window.
+    pub fn drop_file(&mut self, path: PathBuf) {
+        if self.drag.is_none() {
+            self.put_away(Next::Open(path));
+        }
+    }
+
+    /// Closes the window, or asks about unsaved work first.
+    pub fn quit(&mut self) {
+        self.put_away(Next::Quit);
+    }
+
+    /// Goes on with what came back from outside the window.
+    pub fn pick_up(&mut self, picked: Picked) {
         match picked {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
@@ -3651,86 +3768,7 @@ impl ApplicationHandler<Picked> for App {
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Exported(told) => self.say(told),
             #[cfg(target_os = "macos")]
-            Picked::Quit => {
-                self.put_away(Next::Quit);
-                // The window may be behind others or in the Dock, and it has a question.
-                if let (Some(_), Some(screen)) = (&self.next, &self.screen) {
-                    screen.window.set_minimized(false);
-                    screen.window.focus_window();
-                }
-            }
+            Picked::Quit => self.quit(),
         }
-        if self.is_done {
-            events.exit();
-        }
-        self.redraw();
-    }
-
-    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        // While a name is being typed, keys are for that, except a few. All others are for the
-        // table.
-        let is_key = matches!(event, WindowEvent::KeyboardInput { .. });
-        let is_typing = self.context.egui_wants_keyboard_input();
-        if (!is_key || is_typing)
-            && let Some(screen) = &mut self.screen
-        {
-            screen.tell_panels(&event);
-        }
-        match event {
-            WindowEvent::CloseRequested => self.put_away(Next::Quit),
-            WindowEvent::RedrawRequested => return self.draw(events),
-            WindowEvent::KeyboardInput { event, .. } if is_typing => {
-                if event.state.is_pressed() {
-                    self.key_while_typing(&event.logical_key);
-                }
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed() {
-                    #[cfg(target_os = "macos")]
-                    if self.modifiers.super_key() && event.logical_key == Key::Character("h".into())
-                    {
-                        use winit::platform::macos::ActiveEventLoopExtMacOS;
-                        return events.hide_application();
-                    }
-                    self.key(event.logical_key);
-                }
-                if self.is_done {
-                    events.exit();
-                }
-                return;
-            }
-            WindowEvent::Resized(size) => {
-                if let Some(screen) = &mut self.screen {
-                    screen.resize(size.width, size.height);
-                }
-            }
-            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
-            WindowEvent::CursorMoved { position, .. } => self.moved(position),
-            WindowEvent::MouseInput { state, button, .. } => self.button(button, state),
-            WindowEvent::MouseWheel { delta, .. } if !self.is_over_panel() => {
-                let [x, y] = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => [x * 0.12, y * 0.12],
-                    MouseScrollDelta::PixelDelta(by) => [by.x, by.y].map(|by| by as f32 * 0.003),
-                };
-                if self.has_command() && matches!(self.tool, Tool::Sculpt | Tool::Scar | Tool::Mask)
-                {
-                    // Some systems turn the wheel sideways while Shift is down.
-                    self.tune_brush(if y == 0.0 { x } else { y });
-                } else {
-                    self.scroll(y);
-                }
-            }
-            WindowEvent::PinchGesture { delta, .. } if !self.is_over_panel() => {
-                self.zoom(delta as f32);
-            }
-            WindowEvent::DroppedFile(path) if self.drag.is_none() => {
-                self.put_away(Next::Open(path));
-            }
-            _ => {}
-        }
-        if self.is_done {
-            events.exit();
-        }
-        self.redraw();
     }
 }

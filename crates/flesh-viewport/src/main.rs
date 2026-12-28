@@ -4,9 +4,12 @@ use flesh_viewport::{Frame, Gpu, Ground, Lock, Tool, bench, snapshot};
 
 use shelf::Creature;
 
+mod about;
 mod app;
 mod ball;
 mod export;
+mod hand;
+mod icon;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -18,7 +21,9 @@ mod screen;
 mod settings;
 mod shelf;
 mod side;
+mod sliders;
 mod ui;
+mod window;
 const USAGE: &str = "\
 Usage: flesh-viewport [CREATURE.flesh] [options]
 
@@ -225,7 +230,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let Some(path) = &options.shot else {
-        return app::run(creature, camera, options.show_bones);
+        return window::run(creature, camera, options.show_bones);
     };
     if let Some(fat) = options.fat {
         creature.studio.set_fat(fat);

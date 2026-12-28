@@ -55,6 +55,8 @@ pub enum Kind {
     AnatomySection,
     Primitive,
     ReactSection,
+    SlidersSection,
+    Slider,
     Assignment,
     Scatter,
     ScatterParams,
@@ -190,6 +192,12 @@ impl std::fmt::Debug for Node<'_> {
 impl<'t> Node<'t> {
     pub fn kind(self) -> Kind {
         self.tree.nodes[self.id].kind
+    }
+
+    /// Whether this is `outer` or a part of it.
+    pub fn is_within(self, outer: Node<'_>) -> bool {
+        let (own, span) = (self.span(), outer.span());
+        std::ptr::eq(self.tree, outer.tree) && span.start <= own.start && own.end <= span.end
     }
 
     pub(crate) fn tree(self) -> &'t Tree {

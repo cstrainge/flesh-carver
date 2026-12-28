@@ -585,6 +585,71 @@ fn solid_limbs_are_pieces_with_a_tip() {
 }
 
 #[test]
+fn short_fat_solid_limbs_do_not_fold() {
+    let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.03, 0.03));
+    // Like the ring at a knee, and like the broad head of an insect. They start inside of what
+    // they grow from, so the way there doubles back.
+    let knee: &[[f32; 2]] = &[[0.0, 0.023], [0.032, 0.0195]];
+    let head: &[[f32; 2]] = &[
+        [0.0, 0.014],
+        [0.028, 0.038],
+        [0.095, 0.0535],
+        [0.167, 0.04],
+        [0.23, 0.018],
+    ];
+    for (i, (name, width, stops)) in [("knee", 1.0, knee), ("head", 1.95, head)]
+        .into_iter()
+        .enumerate()
+    {
+        let joint = |[up, radius]: [f32; 2]| {
+            Joint::new(
+                Vec3::new(0.1 * i as f32, 0.02, 0.01) + up * Vec3::new(0.17, -0.92, -0.35),
+                radius,
+                0.0,
+            )
+        };
+        let mut last = body.sprout(Armature::ROOT, None, name, joint(stops[0]));
+        let form = Form {
+            width,
+            cover: 0.0,
+            ..Form::default()
+        };
+        body.set_solid(last, 1.0, form);
+        for (n, stop) in stops.iter().enumerate().skip(1) {
+            let solid = Bone {
+                solid: 1.0,
+                ..Bone::default()
+            };
+            last = body.grow(last, format!("{name}{n}"), joint(*stop), solid);
+        }
+    }
+    let field = body.compile().unwrap();
+    let model = Model::new("insect", &body, &field).unwrap();
+    for (index, piece) in model.pieces[1..].iter().enumerate() {
+        for mesh in piece.versions.iter().map(|shape| &shape.mesh) {
+            let (mut folded, mut whole) = (0.0, 0.0);
+            for quad in &mesh.quads {
+                let [a, b, c, d] = quad.map(|i| mesh.points[i as usize]);
+                let normal = (c - a).cross(d - b);
+                let middle = 0.25 * (a + b + c + d);
+                let ahead = 1e-3 * normal.normalize_or_zero();
+                let away = |p| field.plate_distance(index, p);
+                whole += normal.length();
+                if away(middle + ahead) < away(middle - ahead) {
+                    folded += normal.length();
+                }
+            }
+            assert!(
+                folded < 0.06 * whole,
+                "{} of {}",
+                folded / whole,
+                piece.name
+            );
+        }
+    }
+}
+
+#[test]
 fn joints_move_the_flesh_beyond_them() {
     let model = model();
     let joint = |name: &str| {
