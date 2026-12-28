@@ -222,7 +222,11 @@ is strung. It bunches up when its ends come closer, and thins when they part.
    radius on the resting body.
 4. `flat` goes from 0, a round cord, to 1, a broad band.
 5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
-6. Cutting off a limb takes the muscles on it away too.
+6. `blocks = 4` cuts it across into four blocks, like the muscles of a belly.
+7. `layer = 2` lays it on top of the muscles on layer 1, which lie on the bones. There can
+   be 8 layers.
+8. Muscles with the same `group`, which can be any name, are selected and moved together.
+9. Cutting off a limb takes the muscles on it away too.
 
 ## Fusing
 

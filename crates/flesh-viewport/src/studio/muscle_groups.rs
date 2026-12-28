@@ -7,7 +7,7 @@ use std::{
 };
 
 use flesh_creature::{Called, Document};
-use flesh_kernel::{Bulge, Field, Pattern, Root, Side, Strap, Vec3, twin_name};
+use flesh_kernel::{Armature, Bulge, Field, Pattern, Root, Side, Strap, Vec3, twin_name};
 
 use super::{
     Body, Change, Strung, Studio,
@@ -145,7 +145,7 @@ pub(super) struct MusclesGrab {
 enum Work {
     /// New ones, from this place on the resting skin.
     Lay(Vec3),
-    Move(Moved),
+    Move(Box<Moved>),
     /// A dial changes them.
     Tune(Tune),
 }
@@ -276,6 +276,43 @@ impl Studio {
     pub fn pick_muscle(&mut self, name: &str) {
         self.pick_muscles(name);
         self.picked_muscles.clear();
+    }
+
+    /// Selects what a click on the muscle in hand means: all that belong together with
+    /// it, or that one alone if they are selected already.
+    pub fn click_muscle(&mut self, before: &[Arc<str>]) {
+        let Some(name) = self.picked_strap.clone() else {
+            return;
+        };
+        if before.len() > 1 && before.contains(&name) {
+            self.pick_muscle(&name);
+        } else {
+            self.pick_muscles(&name);
+        }
+    }
+
+    /// Selects all strung muscles with their middles in a box on the image, given by two
+    /// corners.
+    pub fn box_muscles(&mut self, camera: &OrbitCamera, [a, b]: [[f32; 2]; 2]) {
+        let is_in = |p: Vec3| {
+            let at = camera.locate(p);
+            // Those on the far side are not what the box is drawn around.
+            let ray = (p - camera.eye()).normalize_or_zero();
+            let hit = self.flesh.raycast(camera.eye(), ray);
+            let far = camera.eye().distance(p);
+            (0..2).all(|i| at[i] >= a[i].min(b[i]) && at[i] <= a[i].max(b[i]))
+                && hit.is_none_or(|hit| camera.eye().distance(hit) > far - 0.1 * far)
+        };
+        let straps = self.armature.straps().iter();
+        let boxed = straps.filter(|strap| {
+            let line = self.strap_line(&strap.name);
+            line.get(line.len() / 2).is_some_and(|p| is_in(*p))
+        });
+        let boxed: Vec<_> = boxed.map(|strap| strap.name.clone()).collect();
+        self.picked = None;
+        self.group.clear();
+        self.picked_strap = boxed.last().cloned();
+        self.picked_muscles = boxed;
     }
 
     /// Adds a muscle and those that belong together with it to the selected ones, or
@@ -413,10 +450,16 @@ impl Studio {
         let Some(name) = self.strap_under(camera.eye(), camera.ray(at[0], at[1])) else {
             return false;
         };
-        let was_picked = self.muscles().contains(&name);
+        let was_picked = self.muscles().len() > 1 && self.muscles().contains(&name);
         if was_picked {
             self.picked_strap = Some(name.clone());
         } else {
+            // One that is selected alone moves alone, and a click takes them all again.
+            let is_alone = self.muscles() == [name.clone()];
+            let all = self.mates(&name).len();
+            if is_alone && all > 1 {
+                return self.take_muscles(camera, at, None, Some(name));
+            }
             self.pick_muscles(&name);
         }
         self.take_muscles(camera, at, None, was_picked.then_some(name))
@@ -473,13 +516,13 @@ impl Studio {
             skin,
             from: at,
             has_moved: false,
-            work: Work::Move(Moved {
+            work: Work::Move(Box::new(Moved {
                 straps,
                 pattern,
                 grip,
                 how,
                 alone,
-            }),
+            })),
         });
         true
     }
@@ -522,7 +565,7 @@ impl Studio {
                 Work::Lay(from) => {
                     // Off the body, they stay as they were.
                     if let Some(to) = under(at) {
-                        let straps = self.laid_muscles(skin, *from, to);
+                        let straps = self.laid_muscles(&grab.before.armature, skin, *from, to);
                         self.armature = grab.before.armature.clone();
                         self.add_new(straps);
                     }
@@ -562,9 +605,11 @@ impl Studio {
             match grab.work {
                 // A click never makes anything. It picks up what is there.
                 Work::Lay(_) => return Strung::TooShort,
-                Work::Move(Moved {
-                    alone: Some(name), ..
-                }) => self.pick_muscle(&name),
+                Work::Move(moved) if moved.alone.is_some() => {
+                    let before = self.muscles().to_vec();
+                    self.click_muscle(&before);
+                    debug_assert_eq!(self.picked_strap, moved.alone);
+                }
                 _ => {}
             }
             return Strung::Fine;
@@ -657,7 +702,13 @@ impl Studio {
 
     /// The new muscles of the picked kind from one place on the resting skin to another,
     /// each with its twin if it has one. Empty if there is no room.
-    fn laid_muscles(&self, skin: &Field, from: Vec3, to: Vec3) -> Vec<(Strap, Option<Strap>)> {
+    fn laid_muscles(
+        &self,
+        old: &Armature,
+        skin: &Field,
+        from: Vec3,
+        to: Vec3,
+    ) -> Vec<(Strap, Option<Strap>)> {
         let Some(recipe) = self.muscle_kind.recipe() else {
             return Vec::new();
         };
@@ -686,14 +737,14 @@ impl Studio {
             false => [from, to],
         };
         let mut straps = recipe.lay(skin, from, to);
-        let layer = 1 + self.top_layer(&straps);
+        let layer = 1 + top_layer(old, skin, &straps);
         for strap in &mut straps {
             strap.layer = layer.min(Strap::LAYERS);
         }
 
         let stem = self.muscle_kind.stem();
         let is_free = |group: &str| {
-            self.armature.straps().iter().all(|strap| {
+            old.straps().iter().all(|strap| {
                 let used = strap.group.as_deref();
                 used != Some(group)
                     && Side::of(used.unwrap_or_default())
@@ -706,31 +757,6 @@ impl Studio {
             return Vec::new();
         };
         self.paired(skin, straps, &group)
-    }
-
-    /// The highest layer that muscles have where new ones would cross them. The body in
-    /// hand is as it was without the new ones.
-    fn top_layer(&self, straps: &[Strap]) -> usize {
-        let Some(grab) = &self.muscles_grab else {
-            return 0;
-        };
-        let Ok(flesh) = grab.before.armature.compile() else {
-            return 0;
-        };
-        let crossed = straps.iter().filter_map(|strap| {
-            let [a, b] = [&strap.ends[0], &strap.ends[1]].map(|end| end.place(&grab.skin));
-            let (a, b) = (a?, b?);
-            // At their ends all sorts of muscles meet.
-            let along = [0.3, 0.5, 0.7].into_iter();
-            let under = along.filter_map(|t| {
-                let p = flesh.settle_at_rest(grab.skin.settle_at_rest(a.lerp(b, t)));
-                let (name, _) = flesh.strap_at(p)?;
-                let mut old = grab.before.armature.straps().iter();
-                old.find(|old| *old.name == *name).map(|old| old.layer)
-            });
-            under.max()
-        });
-        crossed.max().unwrap_or(0)
     }
 
     /// Finds or makes the twins of new muscles, and names them all.
@@ -1149,5 +1175,236 @@ impl Recipe {
             })
         });
         straps.collect()
+    }
+}
+
+/// The highest layer that muscles of the `old` body have where new ones would cross them.
+/// `skin` is that body without any.
+fn top_layer(old: &Armature, skin: &Field, new: &[Strap]) -> usize {
+    let Ok(flesh) = old.compile() else {
+        return 0;
+    };
+    let crossed = new.iter().filter_map(|strap| {
+        let [a, b] = [&strap.ends[0], &strap.ends[1]].map(|end| end.place(skin));
+        let (a, b) = (a?, b?);
+        // At their ends all sorts of muscles meet.
+        let along = [0.3, 0.5, 0.7].into_iter();
+        let under = along.filter_map(|t| {
+            let p = flesh.settle_at_rest(skin.settle_at_rest(a.lerp(b, t)));
+            let (name, _) = flesh.strap_at(p)?;
+            let strap = old.straps().iter().find(|strap| *strap.name == *name);
+            strap.map(|strap| strap.layer)
+        });
+        under.max()
+    });
+    crossed.max().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use flesh_creature::Clay;
+
+    use super::*;
+
+    const REACH: f32 = 0.013;
+
+    fn open(name: &str) -> (Studio, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("flesh-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("torso.flesh");
+        let document = Document::create_from(&path, Clay::Torso).unwrap();
+        let mut studio = Studio::open(document).unwrap();
+        studio.set_mirror(true);
+        (studio, path)
+    }
+
+    fn reopen(path: &Path) -> Studio {
+        Studio::open(Document::open(path).unwrap()).unwrap()
+    }
+
+    fn front(studio: &Studio) -> OrbitCamera {
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+        camera
+    }
+
+    fn drag(studio: &mut Studio, camera: &OrbitCamera, a: [f32; 2], b: [f32; 2]) -> Strung {
+        for i in 1..=4 {
+            let t = i as f32 / 4.0;
+            studio.muscles_drag(camera, [0, 1].map(|k| a[k] + (b[k] - a[k]) * t));
+        }
+        studio.muscles_release()
+    }
+
+    fn lay(studio: &mut Studio, kind: MuscleKind, from: Vec3, to: Vec3) -> Strung {
+        let camera = front(studio);
+        let [a, b] = [from, to].map(|p| camera.locate(p));
+        studio.set_muscle_kind(kind);
+        assert!(studio.lay_press(&camera, a));
+        drag(studio, &camera, a, b)
+    }
+
+    fn assert_even(studio: &Studio) {
+        for strap in studio.armature.straps() {
+            let twin = studio.other(&strap.name).unwrap();
+            let lines = [&strap.name, &twin].map(|name| studio.strap_line(name));
+            for (a, b) in lines[0].iter().zip(&lines[1]) {
+                let there = flesh_kernel::mirrored(*a);
+                assert!(there.distance(*b) < 1e-3, "{} {a} {b}", strap.name);
+            }
+        }
+    }
+
+    const FROM: Vec3 = Vec3::new(0.03, 0.42, 0.13);
+    const TO: Vec3 = Vec3::new(0.17, 0.48, 0.05);
+
+    #[test]
+    fn a_fan_is_laid_turned_spread_undone_and_saved() {
+        let (mut studio, path) = open("fan-of-muscle");
+        assert_eq!(lay(&mut studio, MuscleKind::Fan, FROM, TO), Strung::Fine);
+        assert_eq!(studio.armature.straps().len(), 8);
+        assert_eq!(studio.muscles().len(), 4);
+        assert_even(&studio);
+        let laid = studio.armature.straps().to_vec();
+        assert_eq!(laid[0].group.as_deref(), Some("fan1_left"));
+        assert_eq!(laid[1].group.as_deref(), Some("fan1_right"));
+
+        // A quarter turn, by the ring.
+        let camera = front(&studio);
+        let way = |studio: &Studio| {
+            let line = studio.strap_line(&studio.muscles()[1]);
+            minus(camera.locate(line[line.len() - 1]), camera.locate(line[0]))
+        };
+        let before = way(&studio);
+        let gizmo = studio.muscle_gizmo(&camera).unwrap();
+        let (m, r) = (gizmo.middle, gizmo.ring.unwrap());
+        assert!(studio.muscle_grip_press(&camera, [m[0] - r, m[1]], REACH));
+        for i in 0..=8 {
+            let turn = PI + 0.5 * PI * i as f32 / 8.0;
+            let at = [m[0] + r * turn.cos(), m[1] + r * turn.sin()];
+            studio.muscles_drag(&camera, at);
+        }
+        studio.muscles_release();
+        let after = way(&studio);
+        let turned = angle(after) - angle(before);
+        assert!((turned - 0.5 * PI).abs() < 0.35, "{turned}");
+        assert_even(&studio);
+        let turned = studio.armature.straps().to_vec();
+
+        // More of them share the same room.
+        let dials = studio.strap_dials();
+        assert_eq!((&*dials[5].label, dials[5].value), ("Muscles", 4.0));
+        for count in [5.0, 8.0, 6.0] {
+            studio.set_strap_dial(5, count);
+        }
+        studio.finish_strap_dial();
+        assert_eq!(studio.armature.straps().len(), 12);
+        assert_eq!(studio.muscles().len(), 6);
+        assert!(size(&studio.armature.straps()[0]) < size(&turned[0]));
+        assert_even(&studio);
+        // Wider where they start.
+        let wide = studio.strap_dials()[6].value;
+        studio.set_strap_dial(6, 1.5 * wide);
+        studio.finish_strap_dial();
+        let now = studio.strap_dials()[6].value;
+        assert!((now / wide - 1.5).abs() < 0.1, "{now} {wide}");
+
+        studio.save().unwrap();
+        assert_eq!(reopen(&path).armature.straps(), studio.armature.straps());
+        studio.undo();
+        studio.undo();
+        assert_eq!(studio.armature.straps(), turned);
+        studio.undo();
+        assert_eq!(studio.armature.straps(), laid);
+        studio.undo();
+        assert!(studio.armature.straps().is_empty() && !studio.can_undo());
+        studio.redo();
+        assert_eq!(studio.armature.straps(), laid);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_sheet_down_the_middle_is_one_group_in_blocks() {
+        let (mut studio, path) = open("belly");
+        let ends = [Vec3::new(0.004, 0.34, 0.13), Vec3::new(-0.003, 0.02, 0.13)];
+        lay(&mut studio, MuscleKind::Sheet, ends[0], ends[1]);
+        // Both sides are in it, so none are doubled.
+        assert_eq!(studio.armature.straps().len(), 4);
+        assert_eq!(studio.muscles().len(), 4);
+        studio.set_strap_dial(5, 2.0);
+        studio.finish_strap_dial();
+        assert_eq!(studio.armature.straps().len(), 2);
+        assert_even(&studio);
+        studio.set_strap_dial(3, 4.0);
+        studio.finish_strap_dial();
+        for strap in studio.armature.straps() {
+            assert_eq!(studio.flesh.strap(&strap.name).count(), 4);
+            assert_eq!(strap.group.as_deref(), Some("sheet1"));
+        }
+        studio.save().unwrap();
+        assert_eq!(reopen(&path).armature.straps(), studio.armature.straps());
+        // Whole again.
+        studio.set_strap_dial(3, 1.0);
+        studio.finish_strap_dial();
+        studio.save().unwrap();
+        assert_eq!(reopen(&path).armature.straps()[0].blocks, 1);
+        assert!(studio.delete_muscles());
+        assert!(studio.armature.straps().is_empty());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn what_is_laid_across_others_lies_on_top() {
+        let (mut studio, path) = open("layers");
+        lay(&mut studio, MuscleKind::Fan, FROM, TO);
+        let under = studio.muscles()[1].clone();
+        let from = Vec3::new(0.1, 0.52, 0.1);
+        lay(&mut studio, MuscleKind::Sheet, from, from - Vec3::Y * 0.2);
+        let over = studio.muscles().to_vec();
+        for name in &over {
+            assert_eq!(studio.strap_named(name).unwrap().layer, 2, "{name}");
+        }
+        assert_eq!(studio.strap_named(&under).unwrap().layer, 1);
+        studio.save().unwrap();
+        assert_eq!(reopen(&path).armature.straps(), studio.armature.straps());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn clicks_only_select() {
+        let (mut studio, path) = open("clicks");
+        lay(&mut studio, MuscleKind::Fan, FROM, TO);
+        let camera = front(&studio);
+        let name = studio.muscles()[1].clone();
+        let line = studio.strap_line(&name);
+        let at = camera.locate(line[1]);
+        let count = studio.changes.len();
+        studio.deselect();
+        assert!(studio.muscles().is_empty() && studio.muscle_gizmo(&camera).is_none());
+        // The first click takes all, the second one, and a third all again.
+        for selected in [4, 1, 4] {
+            assert!(studio.muscles_press(&camera, at));
+            studio.muscles_release();
+            assert_eq!(studio.muscles().len(), selected);
+        }
+        assert!(studio.lay_press(&camera, at));
+        assert_eq!(studio.muscles_release(), Strung::TooShort);
+        assert_eq!(studio.changes.len(), count);
+        studio.toggle_muscles(&name);
+        assert!(studio.muscles().is_empty());
+        studio.toggle_muscles(&name);
+        assert_eq!(studio.muscles().len(), 4);
+
+        // A drag slides them over the skin, both sides alike.
+        let first = studio.strap_line(&name)[1];
+        assert!(studio.muscles_press(&camera, at));
+        drag(&mut studio, &camera, at, [at[0], at[1] - 0.08]);
+        let moved = studio.strap_line(&name)[1];
+        assert!(moved.y < first.y - 0.03, "{first} {moved}");
+        assert_even(&studio);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

@@ -247,13 +247,6 @@ impl Studio {
         self.picked = None;
     }
 
-    /// Whether a strung muscle can be taken hold of here. The ends of the one selected
-    /// last count from a bit farther.
-    pub fn strap_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
-        let ray = camera.ray(at[0], at[1]);
-        self.is_on_strap_end(camera, at, reach) || self.strap_under(camera.eye(), ray).is_some()
-    }
-
     /// The part of the gizmo that is being dragged, as it is called now.
     pub fn grip_in_hand(&self) -> Option<Grip> {
         self.select_grab.as_ref()?.grip

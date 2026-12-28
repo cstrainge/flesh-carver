@@ -197,6 +197,12 @@ impl Studio {
         self.picked_strap().map(|strap| strap.name.clone())
     }
 
+    /// Whether an end of the selected muscle is here.
+    pub fn is_on_picked_end(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        self.strap_end_near(self.picked_strap(), camera, at, reach)
+            .is_some()
+    }
+
     pub fn has_picked_strap(&self) -> bool {
         self.picked_strap().is_some()
     }
@@ -400,6 +406,9 @@ impl Studio {
 
     /// The ends and the bulges of the muscle that was in hand last.
     pub fn knots(&self) -> Vec<Knot> {
+        if self.muscles().len() > 1 {
+            return Vec::new();
+        }
         let drawing = self.strap_grab.as_ref();
         let drawing = drawing.is_some_and(|grab| matches!(grab.work, Work::Draw { .. }));
         let strap = match drawing {
