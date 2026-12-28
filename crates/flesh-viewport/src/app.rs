@@ -12,7 +12,7 @@ use flesh_mesh::{Print, Size};
 
 use crate::studio::WHOLE;
 use crate::{
-    Axis, Brushes, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Light, Looks,
+    Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Light, Looks,
     Markers, MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn,
     TurnGrip, commands,
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle, Sun},
@@ -24,7 +24,7 @@ use crate::{
 };
 use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError, Unit};
-use flesh_kernel::{Follow, Form, JointId, Meeting, Vec3};
+use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Vec3};
 
 /// How close to a joint counts as on it, in pixels of a window 900 high. The
 /// markers are drawn at the same scale.
@@ -865,20 +865,32 @@ impl App {
         let faint = self
             .stroke_under
             .map(|stroke| self.studio.stroke_lines(Some(stroke)));
-        let faint = faint.into_iter().flatten();
+        let linked = matches!(self.tool, Tool::Select).then(|| self.studio.linked_lines());
+        let faint = faint.into_iter().chain(linked).flatten();
         let faint = faint.map(|line| line.iter().map(pixels).collect());
         let corner = |at: Point| [at.x as f32, at.y as f32];
         // How wide the brush is on the skin under the pointer.
         let shift = self.modifiers.shift_key();
         let (brushes, paint) = (self.studio.brushes(), self.studio.mask_brush());
-        let (width, strength, shown) = match self.tool {
-            Tool::Mask => (self.studio.mask_width(), paint.strength, paint.strength),
-            _ => (
-                self.studio.sculpt_width(),
-                brushes.strength(),
-                brushes.shown(shift && !self.has_command()),
-            ),
+        let (width, strength) = match self.tool {
+            Tool::Mask => (self.studio.mask_width(), paint.strength),
+            _ => (self.studio.sculpt_width(), brushes.strength().abs()),
         };
+        let own = Deed::new(brushes.picked, brushes.strength() < 0.0);
+        let own = match self.tool {
+            Tool::Mask => Deed::new(Brush::Paint, false),
+            _ => own,
+        };
+        // What is being done stays, whatever is held by now.
+        let deed = self.studio.deed().unwrap_or(match self.tool {
+            Tool::Sculpt if shift && !self.has_command() => Deed::new(Brush::Smooth, false),
+            _ => Deed::new(own.brush, own.is_other != self.digs()),
+        });
+        let shown = match deed.brush {
+            Brush::Paint => paint.strength,
+            brush => brushes.shown(brush),
+        };
+        let look = deed.look();
         let has_ring = match self.tool {
             Tool::Sculpt => !self.picks_strokes,
             tool => tool == Tool::Mask,
@@ -891,13 +903,24 @@ impl App {
                 let [right, _, _] = self.camera.axes();
                 let edge = pixels(&(hit + right * width));
                 let middle = pixels(&hit);
+                let echoes = match self.tool {
+                    Tool::Sculpt => self.studio.linked_places(hit),
+                    _ => Vec::new(),
+                };
+                let echoes = echoes.iter().map(|(at, bigger)| {
+                    let [middle, edge] = [*at, *at + right * width * *bigger].map(|p| pixels(&p));
+                    let radius = (edge[0] - middle[0]).hypot(edge[1] - middle[1]);
+                    (middle, radius)
+                });
                 Some(desk::Ring {
+                    echoes: echoes.collect(),
                     at: hit,
                     middle,
                     radius: (edge[0] - middle[0]).hypot(edge[1] - middle[1]),
                     strength: shown,
+                    color: look.color,
                     label: match (self.has_command(), shift) {
-                        (false, _) => None,
+                        (false, _) => (deed != own).then(|| look.label.to_owned()),
                         (true, true) => Some(format!("{:.0}%", 100.0 * strength)),
                         (true, false) => Some(format!("{:.1} cm", 200.0 * width)),
                     },
@@ -1029,6 +1052,13 @@ impl App {
                 _ => Vec::new(),
             },
             piece: self.studio.piece().map(str::to_owned),
+            linked: self.studio.linked().len(),
+            is_linked: self
+                .limb_in_hand()
+                .is_some_and(|limb| self.studio.linked().contains(&limb)),
+            like: self
+                .limb_in_hand()
+                .map_or(0, |limb| self.studio.limbs_like(limb).len()),
             alike: selected.map_or(0, |handle| self.studio.alike(handle)),
             can_keep: selected.is_some_and(|handle| self.studio.can_keep(handle)),
             muscles: self.studio.muscle_kind(),
@@ -1398,6 +1428,17 @@ impl App {
                 }
             }
             Action::WholeLimb => self.is_whole = true,
+            Action::Link { all } => {
+                if let Some(limb) = self.limb_in_hand() {
+                    let limbs = if all {
+                        self.studio.limbs_like(limb)
+                    } else {
+                        vec![limb]
+                    };
+                    self.studio.link(&limbs);
+                }
+            }
+            Action::ReleaseLink => self.studio.release_link(),
             Action::Dial(index, value) => {
                 self.tuning = Some(Tuning::Dial);
                 match self.tunes() {
@@ -2291,8 +2332,11 @@ impl App {
         self.doomed.clear();
         self.hinted.clear();
         self.pointer = CursorIcon::Grab;
+        // To a brush, Shift and Alt mean something else.
+        let has_brush = matches!(self.tool, Tool::Sculpt | Tool::Mask) && !self.picks_strokes;
+        let is_steering = self.is_steering() && !has_brush;
         let is_elsewhere = self.is_over_panel() || self.aim.is_some();
-        if self.is_steering() || self.playing.is_some() || is_elsewhere {
+        if is_steering || self.playing.is_some() || is_elsewhere {
             return;
         }
         if self.picks_strokes {
@@ -3787,7 +3831,9 @@ impl App {
         }
         if self.tool == Tool::Sculpt {
             let mut brushes = self.brushes();
-            brushes.set_strength(brushes.strength() + 0.5 * amount);
+            let deed = Deed::new(brushes.picked, brushes.strength() < 0.0);
+            let strength = (brushes.strength().abs() + 0.5 * amount).max(0.0);
+            brushes.set_strength(deed.signed(strength));
             self.set_brushes(brushes);
         } else if self.tool == Tool::Mask {
             let brush = self.studio.mask_brush();

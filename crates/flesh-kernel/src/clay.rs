@@ -58,7 +58,7 @@ const MOST_ON_PLATE: usize = 30_000;
 /// Brushes at least this many coarse voxels wide work on the coarse grid.
 const BROAD: f32 = 12.0;
 /// A dab narrower than this many voxels goes on the finest grid.
-const NARROW: f32 = 2.5;
+const NARROW: f32 = 1.5;
 /// With this many pages the finest grid gets no more. The other two never need so many.
 const MOST_FINEST: usize = 450_000;
 /// The least that a brick has to be changed to get a page, in its voxels.
@@ -604,6 +604,11 @@ impl Clay {
             Mold::Body(_) => None,
             Mold::Plate(plate) => Some(&plate.name),
         }
+    }
+
+    /// The body that it is on, or `None` for a plate.
+    pub(crate) fn body(&self) -> Option<&Field> {
+        self.mold.body()
     }
 
     /// Whether a stroke is sculpting, not a scar, and some of it is on this clay. If this is
@@ -1474,14 +1479,9 @@ impl Clay {
         let Dab { brush, width, .. } = dab;
         let is_full = self.pages.len() - self.free.len() > MOST_FINEST;
         // The coarsest grid that shows something this wide.
-        // A line is much narrower than the brush, and would come out as a string of beads.
-        let narrow = match brush {
-            Brush::Crease | Brush::Scar => 2.0 * NARROW,
-            _ => NARROW,
-        };
         let grid = |broad: f32| match width / self.voxel {
             wide if wide >= broad => 0,
-            wide if wide >= narrow || is_full => 1,
+            wide if wide >= NARROW || is_full => 1,
             _ => 2,
         };
         match brush {
@@ -1956,8 +1956,8 @@ impl Clay {
                     if weight <= 0.0 {
                         continue;
                     }
-                    // Rounded at the bottom, by about what the grid can hold.
-                    let round = 1.5 * voxel / width;
+                    // Rounded at the bottom, by what the grid can hold without making beads of it.
+                    let round = 3.0 * voxel / width;
                     let edge = (side * side + round * round).sqrt() - round;
                     let cut = 0.35 * width * strength * (-4.5 * edge).exp();
                     let draw = 0.4 * width * strength.abs() * side * weight;
