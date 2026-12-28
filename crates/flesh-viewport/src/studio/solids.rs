@@ -15,7 +15,7 @@ const LEAST_HOOK: f32 = 0.01;
 const FIRST_BULGE: f32 = 0.4;
 
 /// What a dial of a solid limb changes, in the order that they are shown.
-const DIALS: [(&str, [f32; 2]); 12] = [
+const DIALS: [(&str, [f32; 2]); 14] = [
     ("Solid", [0.0, 1.0]),
     ("Skin over it", [0.0, 1.0]),
     ("Bulge around it", [0.0, 1.0]),
@@ -27,6 +27,8 @@ const DIALS: [(&str, [f32; 2]); 12] = [
     ("Hollow", [0.0, 1.0]),
     ("Ridges", [0.0, 1.0]),
     ("Rings", [2.0, 40.0]),
+    ("Second color", [0.0, 1.0]),
+    ("Mottling", [0.0, 1.0]),
     ("Shine", [0.0, 1.0]),
 ];
 
@@ -104,6 +106,8 @@ impl Studio {
             form.hollow,
             form.ridges,
             form.rings,
+            form.fade,
+            form.mottle,
             form.shine,
         ];
         let shown = if solid > 0.0 { DIALS.len() } else { 1 };
@@ -149,6 +153,8 @@ impl Studio {
             8 => form.hollow = value,
             9 => form.ridges = value,
             10 => form.rings = value.round(),
+            11 => form.fade = value,
+            12 => form.mottle = value,
             _ => form.shine = value,
         }
         self.set_solid(handle, solid, form)

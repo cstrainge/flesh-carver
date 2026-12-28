@@ -9,7 +9,8 @@
 //!   no sense. One bad creature does not keep the others from being done.
 //! - Results go to the standard output, and problems to the standard error, with the name of
 //!   the file in front.
-//! - The same creature and options give the same files, byte for byte.
+//! - The same creature and options give the same files, byte for byte, on the same
+//!   computer.
 //! - A creature's file is only written by `set`, and replaced only if that was asked for.
 
 mod args;

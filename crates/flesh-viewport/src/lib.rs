@@ -1,7 +1,7 @@
-//! Sphere-traced viewport for FleshCarver.
+//! FleshCarver without its window.
 //!
-//! The binary opens a window. The pieces live here so tests can run the same
-//! shader without one.
+//! [`App`](app::App) does what the artist asks for, [`desk`] says what there is to show, and
+//! [`Renderer`] draws the creature. The crate `flesh-carver` puts a window around them.
 
 pub mod app;
 mod bench;
