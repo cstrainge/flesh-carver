@@ -22,6 +22,7 @@
 
 mod armature;
 mod beat;
+mod bony;
 mod capsule;
 mod clay;
 mod contact;

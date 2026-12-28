@@ -6,7 +6,7 @@ use egui::{
     Align2, Area, Color32, Context, CursorIcon, FontId, Id, Painter, Pos2, Rect, Sense, Shape,
     Stroke, Ui, Vec2, pos2, vec2,
 };
-use flesh_viewport::{Axis, Face, OrbitCamera, bearing};
+use flesh_viewport::{Axis, Face, OrbitCamera, bearing, desk::Spin};
 
 use crate::ui::{Action, BONE, DIM, Desk, OXBLOOD, PANEL};
 
@@ -24,21 +24,6 @@ const RIM_REACH: [f32; 2] = [43.0, 58.0];
 const HIDDEN: f32 = -0.35;
 /// The ball turns once for this many points.
 const PACE: f32 = 1.0 / 55.0;
-
-/// What the ball asks for. A drag tells how far it went in all.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Spin {
-    Start(Axis, f32),
-    By([f32; 2]),
-    End,
-}
-
-/// A turn that is going on, drawn over the creature in pixels of the window.
-pub struct Spindle {
-    pub around: [f32; 2],
-    /// The ends of the axes it turns around.
-    pub axes: Vec<[[f32; 2]; 2]>,
-}
 
 /// A part of the ball.
 #[derive(Clone, Copy, Debug, PartialEq)]
