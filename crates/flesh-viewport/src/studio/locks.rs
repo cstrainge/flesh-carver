@@ -557,7 +557,10 @@ fn seed(stroke: usize, side: usize) -> u32 {
 fn hung(flesh: &Field, lock: &Scar, seed: u32) -> Option<Lock> {
     let run = lock.run(flesh);
     let (_, fill) = lock.brush()?;
-    (run.len() > 1).then(|| Lock::draped(flesh, &run, lock.width(), fill, seed))
+    // One that belongs to a slider gets thicker with it.
+    let dose = lock.dose();
+    (run.len() > 1 && dose > 0.0)
+        .then(|| Lock::draped(flesh, &run, dose * lock.width(), fill, seed))
 }
 
 fn length(run: &[Vec3]) -> f32 {
@@ -708,5 +711,23 @@ mod tests {
         let opened = Studio::open(opened).unwrap();
         assert!(tips(&opened)[0].distance(after) < 2e-3);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_lock_comes_and_goes_with_its_slider() {
+        let (mut studio, camera, _) = beast("hair-slider");
+        pull(&mut studio, &camera, Vec3::ZERO, Vec3::new(0.1, -0.15, 0.0));
+        let thick = studio.locks_of_hair()[0].points()[4].1;
+        for lock in studio.strokes.iter_mut().flatten() {
+            *lock = lock.on_slider(Some("mane".into()));
+            lock.set_dose(0.5);
+        }
+        studio.comb();
+        assert!((studio.locks_of_hair()[0].points()[4].1 - 0.5 * thick).abs() < 1e-4);
+        for lock in studio.strokes.iter_mut().flatten() {
+            lock.set_dose(0.0);
+        }
+        studio.comb();
+        assert!(studio.locks_of_hair().is_empty());
     }
 }

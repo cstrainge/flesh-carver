@@ -119,7 +119,7 @@ impl Studio {
             scars.map(move |(i, scar)| (stroke, i, scar))
         });
         let courses = scars.filter_map(|(stroke, i, scar)| {
-            if !scar.is_clay() {
+            if !scar.is_clay() || scar.dose() == 0.0 {
                 return None;
             }
             let plate = self.plate_of(scar);
