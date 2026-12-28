@@ -1,14 +1,20 @@
-//! Small hard things whose shape is known: eyeballs and teeth.
+//! Hard things whose shape is known: eyeballs, teeth and solid limbs.
 
 use std::{collections::HashMap, f32::consts::FRAC_PI_4};
 
-use flesh_kernel::{PosedEye, PosedHead, Vec3};
+use flesh_kernel::{PosedEye, PosedHead, PosedPlate, Vec3};
 use glam::{IVec3, Vec2};
 
 use crate::{Mesh, Shape, unwrap::Flat};
 
 /// A cube with so many quads along each edge. Its corners are at 1 and -1.
 fn cube(count: i32) -> (Vec<Vec3>, Vec<[u32; 4]>) {
+    post(count, count)
+}
+
+/// The same with another number of quads along those edges that go up.
+fn post(count: i32, rows: i32) -> (Vec<Vec3>, Vec<[u32; 4]>) {
+    let size = IVec3::new(count, rows, count);
     let mut places = HashMap::new();
     let mut points = Vec::new();
     let mut quads = Vec::new();
@@ -22,13 +28,14 @@ fn cube(count: i32) -> (Vec<Vec3>, Vec<[u32; 4]>) {
     ] {
         let up = out.cross(right);
         let mut point = |x: i32, y: i32| {
-            let spot = out * count + right * (2 * x - count) + up * (2 * y - count);
+            let [wide, high] = [right, up].map(|way| (way.abs() * size).element_sum());
+            let spot = out * size + right * (2 * x - wide) + up * (2 * y - high);
             *places.entry(spot).or_insert_with(|| {
-                points.push(spot.as_vec3() / count as f32);
+                points.push(spot.as_vec3() / size.as_vec3());
                 points.len() as u32 - 1
             })
         };
-        for y in 0..count {
+        for y in 0..(up.abs() * size).element_sum() {
             for x in 0..count {
                 let corners = [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)];
                 quads.push(corners.map(|(x, y)| point(x, y)));
@@ -158,4 +165,67 @@ pub(crate) fn teeth(head: &PosedHead, count: usize, joints: [usize; 2]) -> Shape
     }
     shape.normals = shape.mesh.normals();
     shape
+}
+
+/// How many times more rows a solid limb has along it than there are on each of its sides.
+const ROWS: i32 = 3;
+
+/// A solid limb, with quads that run around it and along it to the tip. `distance` is how
+/// far its surface is, with what is sculpted on it, and `shares` tells what moves a point.
+pub(crate) fn limb(
+    plate: &PosedPlate,
+    cuts: usize,
+    distance: impl Fn(Vec3) -> f32,
+    shares: impl Fn(Vec3) -> Vec<(usize, f32)>,
+) -> Shape {
+    let count = 2 << cuts;
+    let (post, quads) = post(count, ROWS * count);
+    let place = |p: &Vec3| {
+        // Squares in a square become circles in a circle, and the ends are round.
+        let flat = Vec3::new(p.x, 0.0, p.z);
+        let far = p.x.abs().max(p.z.abs());
+        let out = spread(flat / far.max(1e-6)).normalize_or_zero();
+        let is_end = p.y.abs() == 1.0 && far < 1.0;
+        let (wide, beyond) = match is_end {
+            true => (far * std::f32::consts::FRAC_PI_2).sin_cos(),
+            false => (1.0, 0.0),
+        };
+        let out = Vec2::new(out.x, out.z) * wide;
+        plate.limb_spot(0.5 + 0.5 * p.y, out, beyond * p.y)
+    };
+    let settle = |mut p: Vec3| {
+        for _ in 0..4 {
+            let step = 0.01 * plate.thickness;
+            let off = |way: Vec3| distance(p + way * step) - distance(p - way * step);
+            let slope = Vec3::new(off(Vec3::X), off(Vec3::Y), off(Vec3::Z)) / (2.0 * step);
+            let most = 0.3 * plate.thickness;
+            let away = (distance(p) / slope.length_squared().max(0.25)).clamp(-most, most);
+            p -= slope * away;
+        }
+        p
+    };
+    let points: Vec<Vec3> = post.iter().map(|p| settle(place(p))).collect();
+    let steps = plate.path.windows(2);
+    let long: f32 = steps.map(|step| step[0].distance(step[1])).sum();
+    let wide = 0.25 * std::f32::consts::PI * plate.thickness;
+    let flats = quads.iter().map(|quad| {
+        let corners = unfolded(quad.map(|i| post[i as usize]));
+        Flat {
+            island: 0,
+            corners: corners.map(|p| Vec2::new(p.x * wide, p.y * wide.max(0.5 * long))),
+        }
+    });
+    let mesh = Mesh {
+        flats: flats.collect(),
+        quads,
+        ..Mesh::default()
+    };
+    let mesh = Mesh { points, ..mesh };
+    Shape {
+        uvs: Vec::new(),
+        open: Vec::new(),
+        normals: mesh.normals(),
+        weights: mesh.points.iter().map(|p| shares(*p)).collect(),
+        mesh,
+    }
 }

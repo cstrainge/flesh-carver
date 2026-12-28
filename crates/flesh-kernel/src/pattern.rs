@@ -468,7 +468,7 @@ impl Pattern {
     /// compiled in any pose.
     pub fn laid(&self, body: &Armature, flesh: &Field) -> Option<Plate> {
         let home = flesh.bone_at_rest(self.middle);
-        let bone = flesh.part(&home)?.rest;
+        let bone = &flesh.part(&home)?.rest;
         let along = match bone.coords(self.middle).t {
             // Right at the start it would be hard to tell from the bone before.
             along if bone.length() > 0.0 => along.clamp(0.01, 1.0),
@@ -737,7 +737,7 @@ impl Field {
         let Some((bone, _)) = nearest else {
             return p;
         };
-        let bone = bone.posed;
+        let bone = &bone.posed;
         let radius = p.distance(bone.start().lerp(bone.end(), bone.coords(p).t));
         // Over a joint it goes smoothly from bone to bone.
         let weights = self.weights(p, radius);

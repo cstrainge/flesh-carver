@@ -715,7 +715,7 @@ impl Studio {
         let limb = [from, to].map(|p| {
             let home = skin.part(&skin.bone_at_rest(p));
             home.map_or(0.0, |home| {
-                let bone = home.rest;
+                let bone = &home.rest;
                 p.distance(bone.start().lerp(bone.end(), bone.coords(p).t))
             })
         });
