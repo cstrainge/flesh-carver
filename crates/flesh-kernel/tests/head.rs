@@ -216,6 +216,55 @@ fn a_pull_takes_the_skin_along_and_leaves_the_rest() {
 }
 
 #[test]
+fn an_end_goes_out_and_the_rest_stays() {
+    let mut armature = neck();
+    let mut head = armature.heads()[0].clone();
+    head.mouth = Some(Mouth::default());
+    *armature.head_mut(&head.name.clone()).unwrap() = head.clone();
+    let field = armature.compile().unwrap();
+    let was = field.heads()[0].posed;
+    for (end, by) in [(1, 0.2), (0, 0.2), (1, -0.1)] {
+        let longer = head.stretched(end, by).unwrap();
+        *armature.head_mut(&head.name).unwrap() = longer;
+        let field = armature.compile().unwrap();
+        let now = field.heads()[0].posed;
+        let by = by.max(-head.overhang[end]);
+        assert!(
+            (now.length / was.length - 1.0 - by).abs() < 1e-3,
+            "{end} {by}"
+        );
+        let ends = [was, now].map(|at| {
+            let front = at.turn * Vec3::Z * at.length;
+            [at.origin, at.origin + front]
+        });
+        // Only that end moved, and the skin near the other is where it was.
+        assert!(ends[0][1 - end].distance(ends[1][1 - end]) < 1e-3);
+        for along in [0.1, 0.25] {
+            let along = if end == 0 { 1.0 - along } else { along };
+            for up in [Vec3::Y, Vec3::X, Vec3::NEG_Y] {
+                let from = was.origin + was.turn * (Vec3::Z * along + up) * was.length;
+                let out = |field: &Field| field.heads()[0].distance(from).value;
+                let same = head.mouth.is_none() || up != Vec3::NEG_Y;
+                let off = (out(&field) - out(&neck().compile().unwrap())).abs();
+                assert!(
+                    !same || off < 0.02 * was.length,
+                    "{end} {by} {along} {up} {off}"
+                );
+            }
+        }
+    }
+    // However far it is pulled, it can still be built.
+    let mut head = head;
+    for by in [5.0, -5.0, 5.0, 0.3] {
+        for end in [0, 1] {
+            head = head.stretched(end, by).unwrap();
+            *armature.head_mut(&head.name).unwrap() = head.clone();
+            armature.compile().unwrap();
+        }
+    }
+}
+
+#[test]
 fn no_pull_turns_a_head_inside_out() {
     let mut map = deer_map();
     for i in 0..12 {

@@ -1,10 +1,8 @@
 //! Making bodies wide, flat, deep or narrow by pulling on their skin.
 
-use std::sync::Arc;
-
-use flesh_creature::Shape;
+use flesh_creature::{Document, Shape};
 use flesh_kernel::{
-    Armature, Follow, HeadMap, HeadSpot, JointId, Pose, TaperedCapsule, Vec3, twin_name,
+    Armature, Follow, Head, HeadSpot, JointId, Pose, PosedHead, TaperedCapsule, Vec3, twin_name,
 };
 
 use crate::{Dial, OrbitCamera, Studio};
@@ -51,12 +49,21 @@ pub(crate) struct Pinch {
     /// as a unit of that looks.
     seen: Vec3,
     /// The head on this side, as it was.
-    head: Arc<str>,
-    map: Arc<HeadMap>,
+    head: Head,
     /// How far around the pull reaches, relative to the length of the head.
     size: f32,
     spot: HeadSpot,
+    /// How many times further out than the skin of the head it is, if a neck covers that.
+    covered: f32,
+    /// The back (0) or the nose (1), if it was taken hold of there.
+    end: Option<usize>,
+    length: f32,
 }
+
+/// Skin that faces this much along a head is the end of it.
+const IS_END: f32 = 0.8;
+/// How far a neck that covers the skin of a head can be from that, relative to its length.
+const COVERED: f32 = 0.25;
 
 /// Which way the skin goes.
 #[derive(Clone, Copy)]
@@ -129,19 +136,32 @@ impl Studio {
     /// Where limbs run into each other, a pull that only changes the skin near it goes to
     /// the one with the joint `chosen`, if that is one of them.
     pub fn press_shape(&mut self, camera: &OrbitCamera, ray: Vec3, chosen: Option<usize>) -> bool {
-        self.pinch = self.pinch(camera, ray);
+        let hit = self.flesh.raycast(camera.eye(), ray);
+        let head = hit.and_then(|hit| self.flesh.head_at(hit));
+        self.pinch = head.and_then(|head| self.pinch(camera, hit?, head));
         self.side_pull = None;
         if self.pinch.is_none() && self.shapes_spot {
             self.side_pull = self.take_side(camera, ray, chosen);
             if self.side_pull.is_some() {
                 return true;
             }
-            let hit = self.flesh.raycast(camera.eye(), ray);
+            // Where a head grows out of a thick neck, the back of it is inside of that.
+            let mut heads = self.flesh.heads().iter();
+            let covered = heads.find(|head| {
+                let away = hit.map_or(f32::INFINITY, |hit| head.distance(hit).value);
+                away < COVERED * head.posed.length
+            });
+            if let Some(head) = covered {
+                self.pinch = self.pinch(camera, hit.unwrap_or_default(), head);
+                return self.pinch.is_some();
+            }
             if hit.and_then(|hit| self.cover(hit, None)).is_none() {
                 self.drop_joint();
                 return false;
             }
-            self.pinch = self.pinch(camera, ray);
+            let hit = self.flesh.raycast(camera.eye(), ray);
+            let head = hit.and_then(|hit| self.flesh.head_at(hit));
+            self.pinch = head.and_then(|head| self.pinch(camera, hit?, head));
         }
         if self.pinch.is_none() {
             self.molding = self.mold(camera, ray);
@@ -174,20 +194,40 @@ impl Studio {
         self.pinch_size = reach.clamp(PINCHES[0], PINCHES[1]);
     }
 
-    /// Takes hold of the head under a ray, if the skin there is that of one.
-    fn pinch(&self, camera: &OrbitCamera, ray: Vec3) -> Option<Pinch> {
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
-        let head = self.flesh.head_at(hit)?;
+    /// Takes hold of the skin of a head at `hit`.
+    fn pinch(&self, camera: &OrbitCamera, hit: Vec3, head: &PosedHead) -> Option<Pinch> {
+        const H: f32 = 1e-3;
+        let mut heads = self.armature.heads().iter();
+        let own = heads.find(|own| own.name == head.name)?;
         let spot = head.spot(hit);
+        let length = head.posed.length;
+        let front = head.posed.turn * Vec3::Z;
+        let away = |by: f32| head.distance(hit + front * by * length).value;
+        let faces = (away(H) - away(-H)) / (2.0 * H * length);
+        let end = (faces.abs() > IS_END).then_some(usize::from(faces > 0.0));
+        let out = match end {
+            Some(0) => -front,
+            Some(_) => front,
+            None => spot.out,
+        };
         let [_, up, facing] = camera.axes();
-        let seen = spot.out.reject_from_normalized(facing);
+        let seen = out.reject_from_normalized(facing);
+        // From straight ahead, the tip can only go to the side.
+        let end = end.filter(|_| seen.length() >= LEAST_SEEN);
+        let seen = match end {
+            Some(_) => seen,
+            None => spot.out.reject_from_normalized(facing),
+        };
+        let skin = own.map.radius(spot.along, spot.around) * length;
         Some(Pinch {
             hit,
             facing,
             // Skin that faces the camera comes closer with a pull up.
             seen: if seen.length() < LEAST_SEEN { up } else { seen },
-            head: head.name.clone(),
-            map: head.map.clone(),
+            head: own.clone(),
+            covered: (spot.away / skin).max(1.0),
+            end,
+            length,
             size: self.pinch_size,
             spot,
         })
@@ -204,22 +244,40 @@ impl Studio {
         let by = pull.dot(pinch.seen) / pinch.seen.length_squared();
         let away = pinch.spot.away.max(1e-4);
         let HeadSpot { along, around, .. } = pinch.spot;
-        let skin = pinch.map.pull(along, around, 1.0 + by / away, pinch.size);
-        let name = pinch.head.clone();
+        let head = match pinch.end {
+            Some(end) => pinch.head.stretched(end, by / pinch.length),
+            None => {
+                let by = (1.0 + by / away) * pinch.covered;
+                let map = pinch.head.map.pull(along, around, by, pinch.size);
+                Some(Head {
+                    map,
+                    ..pinch.head.clone()
+                })
+            }
+        };
+        let Some(head) = head else {
+            return true;
+        };
+        let is_longer = pinch.end.is_some();
+        let name = pinch.head.name.clone();
         let twin = twin_name(&name).filter(|_| self.is_mirrored());
         self.hold_all();
         let Some(document) = &mut self.document else {
-            if let Some(head) = self.armature.head_mut(&name) {
-                head.map = skin;
+            if let Some(own) = self.armature.head_mut(&name) {
+                *own = head;
             }
             self.reshaped();
             return true;
         };
-        if !document.set_skin(&name, &skin) {
+        let set = |document: &mut Document, name: &str| match is_longer {
+            true => document.set_head_shape(name, &head),
+            false => document.set_skin(name, &head.map),
+        };
+        if !set(document, &name) {
             return false;
         }
         if let Some(twin) = twin {
-            document.also(|document| document.set_skin(&twin, &skin));
+            document.also(|document| set(document, &twin));
         }
         let Some(armature) = document.build().armature else {
             return false;
@@ -499,6 +557,55 @@ mod tests {
         assert_eq!(text_of(&studio), wide);
         studio.undo();
         assert_eq!(text_of(&studio), before);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_new_head_on_a_thick_neck_is_pulled_out_of_it() {
+        let (_, path) = torso("skulls");
+        let beast = "
+            creature Beast { anatomy {
+              spline neck {
+                points = [(0, 0, 0), (0, 0.3, 0)]
+                radius = [0.09, 0.09]
+              }
+              bone snout {
+                parent = neck.points[1]
+                points = [(0, 0, 0), (0, 0, 0.3)]
+                radius = 0.02
+              }
+              head face { parent = snout.points[1] }
+            } }";
+        std::fs::write(&path, beast).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        studio.set_mirror(true);
+        let before = text(&studio);
+        let side = look(&studio, std::f32::consts::FRAC_PI_2);
+
+        // The top of the skull, where only the neck is seen.
+        let above = Vec3::new(0.0, 0.3, 0.04);
+        let from = above + Vec3::Y * (skin(&studio, above, Vec3::Y) - 0.003);
+        drag(&mut studio, &side, from, from + Vec3::Y * 0.04);
+        let up = skin(&studio, above, Vec3::Y);
+        assert!((up - (from - above).y - 0.04).abs() < 0.012, "{up}");
+        studio.undo();
+        assert_eq!(text(&studio), before);
+
+        // The nose is pulled forward, and gets no thicker.
+        let nose = |studio: &Studio| skin(studio, Vec3::Y * 0.3, Vec3::Z);
+        let was = nose(&studio);
+        let from = Vec3::new(0.0, 0.3, was - 0.003);
+        drag(&mut studio, &side, from, from + Vec3::Z * 0.06);
+        assert!(
+            (nose(&studio) - was - 0.06).abs() < 0.01,
+            "{was} {}",
+            nose(&studio)
+        );
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert!((nose(&again) - nose(&studio)).abs() < 1e-3);
+        studio.undo();
+        assert_eq!(text(&studio), before);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

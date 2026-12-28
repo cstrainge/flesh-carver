@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     Distance, Mouth, TaperedCapsule, Tooth,
@@ -344,6 +344,8 @@ impl Head {
     /// The [`softness`](Self::softness) of a neck that nobody has changed.
     pub const SOFTNESS: f32 = 0.12;
 
+    /// The most that either [`overhang`](Self::overhang) can be.
+    pub const MOST_OVERHANG: f32 = 0.45;
     /// The [`overhang`](Self::overhang) of a head that nobody has changed.
     pub const OVERHANG: [f32; 2] = [0.16, 0.0];
 
@@ -360,12 +362,86 @@ impl Head {
         }
     }
 
+    /// The same head with its back (0) or its nose (1) pulled out until it is `1 + by` times
+    /// as long. What is far from that end stays where it is, and all of it as thick as it
+    /// was. A pull goes only as far as [`overhang`](Self::overhang) can. `None` if it cannot
+    /// go at all.
+    pub fn stretched(&self, end: usize, by: f32) -> Option<Self> {
+        /// How much of the length comes along, more and more toward the end.
+        const COMES: f32 = 0.65;
+        // A shorter head sticks out more at the other end for its length.
+        let fits = self.overhang[1 - end] / Self::MOST_OVERHANG - 1.0;
+        let least = (-self.overhang[end].min(0.25)).max(fits.min(0.0));
+        let most = (Self::MOST_OVERHANG - self.overhang[end]) / (1.0 - Self::MOST_OVERHANG);
+        let by = by.clamp(least, most.max(least));
+        let long = 1.0 + by;
+        // Where something is that was a part of the way along.
+        let to = |at: f32| {
+            let near = match end {
+                0 => 1.0 - at / COMES,
+                _ => 1.0 - (1.0 - at) / COMES,
+            };
+            let went = by * near.max(0.0).powi(2);
+            match end {
+                0 => (at - went + by) / long,
+                _ => (at + went) / long,
+            }
+        };
+        let from = |at: f32| {
+            let [mut low, mut high] = [0.0f32, 1.0f32];
+            for _ in 0..20 {
+                let middle = 0.5 * (low + high);
+                if to(middle) < at {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            0.5 * (low + high)
+        };
+        let (spokes, rows) = (self.map.spokes, self.map.radii.len() / self.map.spokes);
+        let places = (0..rows).map(|row| from(row as f32 / (rows - 1) as f32));
+        let radii = places.flat_map(|along| {
+            let part = |spoke: usize| spoke as f32 / (spokes - 1) as f32;
+            (0..spokes).map(move |spoke| self.map.radius(along, part(spoke)) / long)
+        });
+        let map = HeadMap::new(radii.collect(), spokes, self.map.ends.map(|end| end / long))?;
+        let mut overhang = self.overhang.map(|over| over / long);
+        // Rounding must not take it past what it can be.
+        overhang[end] = (self.overhang[end] + by) / long;
+        let overhang = overhang.map(|over| over.clamp(0.0, Self::MOST_OVERHANG));
+        let mouth = self.mouth.map(|mouth| {
+            let hinge = Vec2::new(to(mouth.hinge.x), mouth.hinge.y / long);
+            // The line still gets as low at the nose.
+            let nearer = (1.0 - mouth.hinge.x) / ((1.0 - hinge.x) * long);
+            Mouth {
+                hinge,
+                line: (mouth.line.tan() * nearer).atan(),
+                corner: to(mouth.corner),
+                lips: mouth.lips.map(|up| up / long),
+                long: mouth.long / long,
+                ..mouth
+            }
+        });
+        Some(Self {
+            map,
+            overhang,
+            softness: self.softness / long,
+            mouth,
+            ..self.clone()
+        })
+    }
+
     pub(crate) fn problem(&self) -> Option<&'static str> {
         if !self.up.is_finite() {
             Some("up must be finite")
         } else if !(self.softness.is_finite() && self.softness > 0.0) {
             Some("softness must be positive")
-        } else if !(self.overhang.iter().all(|over| (0.0..=0.45).contains(over))) {
+        } else if !(self
+            .overhang
+            .iter()
+            .all(|over| (0.0..=Self::MOST_OVERHANG).contains(over)))
+        {
             Some("overhang must be from 0 to 0.45")
         } else if self.mouth.is_some_and(|mouth| !mouth.is_fine()) {
             Some("the numbers of its mouth must be finite")
