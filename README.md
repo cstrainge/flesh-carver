@@ -56,7 +56,10 @@ creature, and any part of it will do: you do not have to hit a joint.
   limb about itself. *Twist* sets how far that goes, and *Sideways* how much a hinge gives to
   the side. *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
   shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
-  move as one piece, and the limbs that start there still swing. Limits hold in Pose and
+  move as one piece, and the limbs that start there still swing. *Glide* lets a whole limb
+  slide over the body it grows from, like a shoulder blade over the ribs. It stays as deep in
+  the skin and leans with it, and the yellow line shows how far it goes. Pull its first joint
+  to slide it, or pull further along and it comes with you. Limits hold in Pose and
   Play, are saved with the creature, and shape the bends in an export.
   Pull a lower jaw to open it, or an eyelid to shut it. In Play eyes blink, and a creature
   that has no pose bites.
@@ -123,8 +126,9 @@ creature, and any part of it will do: you do not have to hit a joint.
 - **Scar** leaves an old scar where you drag. It knows which way the limb runs: a cut
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
-- **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Crease* cuts a sharp fold,
-  *Smooth* irons it out and *Move* pulls a whole lump along. *Folds* wrinkles the skin
+- **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Inflate*
+  swells it straight out, *Crease* cuts a sharp fold, *Smooth* irons out lumps and
+  creases, in the body too, and *Move* pulls a whole lump along. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
   around a plate under the skin, like a kneecap. *Edge* finds the rim next to the
   pointer and sharpens it into a blade; Alt cuts it flat. Hold Shift to smooth with any
