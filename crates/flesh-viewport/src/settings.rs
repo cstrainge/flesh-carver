@@ -18,7 +18,19 @@ use crate::{
 /// Settings that belong together, under a title.
 pub struct Group {
     pub title: String,
+    pub about: About,
     pub settings: Vec<Setting>,
+}
+
+/// What a group is about, so that a window can show one thing at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum About {
+    /// The tool in hand.
+    Tool,
+    /// What is selected.
+    Selected,
+    /// The creature as a whole, and how it is shown.
+    Creature,
 }
 
 pub enum Setting {
@@ -184,6 +196,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         // Nothing else, so that it is clear what they are about.
         return vec![Group {
             title: "Joint limits".to_owned(),
+            about: About::Selected,
             settings: vec![Setting::Own(Own::Limits)],
         }];
     }
@@ -201,12 +214,13 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     let after = selected.iter().take_while(is_first).count();
     selected.splice(after..after, dials);
     let of_tools = [
-        (desk.tool.card().label, tool(desk, desk.tool)),
-        (selected_title(desk), selected),
+        (About::Tool, desk.tool.card().label, tool(desk, desk.tool)),
+        (About::Selected, selected_title(desk), selected),
     ];
-    let bones = [("Bones", bones(desk))];
-    let titled = |(title, settings): (&str, _)| Group {
+    let bones = [(About::Creature, "Bones", bones(desk))];
+    let titled = |(about, title, settings): (_, &str, _)| Group {
         title: title.to_owned(),
+        about,
         settings,
     };
     // A slider or an expression that is being made comes first, because everything else goes into it.
