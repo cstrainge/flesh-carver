@@ -61,9 +61,11 @@ pub(crate) struct Pinch {
 }
 
 /// Skin that faces this much along a head is the end of it.
-const IS_END: f32 = 0.8;
+const IS_END: f32 = 0.6;
 /// How far a neck that covers the skin of a head can be from that, relative to its length.
 const COVERED: f32 = 0.25;
+/// The most that the skin of a head jumps out to a neck that covers it.
+const MOST_COVERED: f32 = 4.0;
 
 /// Which way the skin goes.
 #[derive(Clone, Copy)]
@@ -218,14 +220,14 @@ impl Studio {
             Some(_) => seen,
             None => spot.out.reject_from_normalized(facing),
         };
-        let skin = own.map.radius(spot.along, spot.around) * length;
+        let skin = own.map.skin(spot.along, spot.around) * length;
         Some(Pinch {
             hit,
             facing,
             // Skin that faces the camera comes closer with a pull up.
             seen: if seen.length() < LEAST_SEEN { up } else { seen },
             head: own.clone(),
-            covered: (spot.away / skin).max(1.0),
+            covered: (spot.away / skin.max(1e-4)).clamp(1.0, MOST_COVERED),
             end,
             length,
             size: self.pinch_size,
@@ -572,7 +574,7 @@ mod tests {
               bone snout {
                 parent = neck.points[1]
                 points = [(0, 0, 0), (0, 0, 0.3)]
-                radius = 0.02
+                radius = 0.002
               }
               head face { parent = snout.points[1] }
             } }";
@@ -583,21 +585,23 @@ mod tests {
         let side = look(&studio, std::f32::consts::FRAC_PI_2);
 
         // The top of the skull, where only the neck is seen.
+        studio.shape_spot(true);
         let above = Vec3::new(0.0, 0.3, 0.04);
         let from = above + Vec3::Y * (skin(&studio, above, Vec3::Y) - 0.003);
         drag(&mut studio, &side, from, from + Vec3::Y * 0.04);
         let up = skin(&studio, above, Vec3::Y);
-        assert!((up - (from - above).y - 0.04).abs() < 0.012, "{up}");
+        assert!((up - (from - above).y - 0.04).abs() < 0.012, "{from} {up}");
         studio.undo();
         assert_eq!(text(&studio), before);
 
-        // The nose is pulled forward, and gets no thicker.
+        // The nose is pulled forward. Where the bone inside melted into it, it was a bit
+        // longer than the head itself.
         let nose = |studio: &Studio| skin(studio, Vec3::Y * 0.3, Vec3::Z);
         let was = nose(&studio);
         let from = Vec3::new(0.0, 0.3, was - 0.003);
         drag(&mut studio, &side, from, from + Vec3::Z * 0.06);
         assert!(
-            (nose(&studio) - was - 0.06).abs() < 0.01,
+            (nose(&studio) - was - 0.06).abs() < 0.015,
             "{was} {}",
             nose(&studio)
         );

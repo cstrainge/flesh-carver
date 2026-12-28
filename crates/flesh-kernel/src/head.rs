@@ -177,6 +177,15 @@ impl HeadMap {
                 2.0 - around - place[1],
             ];
             let turn = turn.into_iter().map(f32::abs).fold(f32::INFINITY, f32::min);
+            // Skin between the place and the middle comes along, or a pull on the crown from
+            // the side leaves a groove between its two halves.
+            let end = if place[1] < 0.5 { 0.0 } else { 1.0 };
+            let from_middle = (place[1] - end).abs();
+            let turn = if (around - end).abs() < from_middle {
+                turn * (2.0 * from_middle / wide[1] - 1.0).clamp(0.0, 1.0)
+            } else {
+                turn
+            };
             let [a, b] = [(along - place[0]) / wide[0], turn / wide[1]];
             (-0.5 * (a * a + b * b)).exp()
         };
@@ -248,13 +257,18 @@ impl HeadMap {
         deep * (sideways * radius + ahead * end) / (sideways + ahead)
     }
 
-    /// The point of the skin in a direction from the line, `along` it.
-    fn point(&self, along: f32, around: f32) -> Vec3 {
+    /// The same as [`radius`](Self::radius), with the ends rounded off.
+    pub fn skin(&self, along: f32, around: f32) -> f32 {
         let [back, front] = self.ends;
         let past = ((back - along) / back)
             .max((along - 1.0 + front) / front)
             .clamp(0.0, 1.0);
-        let radius = self.radius(along, around) * (1.0 - past.powf(BLUNT)).powf(1.0 / BLUNT);
+        self.radius(along, around) * (1.0 - past.powf(BLUNT)).powf(1.0 / BLUNT)
+    }
+
+    /// The point of the skin in a direction from the line, `along` it.
+    fn point(&self, along: f32, around: f32) -> Vec3 {
+        let radius = self.skin(along, around);
         let (sin, cos) = (around * std::f32::consts::PI).sin_cos();
         Vec3::new(radius * sin, radius * cos, along)
     }
