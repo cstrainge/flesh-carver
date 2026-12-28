@@ -1,5 +1,7 @@
 //! Going on with a creature whose file was changed by hand.
 
+use std::ops::Range;
+
 use flesh_creature::Document;
 
 use super::{Change, Studio, sliders::Whole};
@@ -10,6 +12,8 @@ pub(super) struct Reread {
     document: Option<Document>,
     is_mirrored: bool,
     opened: usize,
+    /// They count the strokes of this state.
+    bundles: Vec<Range<usize>>,
 }
 
 impl Studio {
@@ -56,6 +60,7 @@ impl Studio {
             document: self.document,
             is_mirrored: self.mirror,
             opened: self.opened,
+            bundles: self.bundles,
         }
     }
 
@@ -64,11 +69,42 @@ impl Studio {
         if let (Some(new), Some(old)) = (&mut to.document, &self.document) {
             new.stand_in_for(old);
         }
+        // It knows a joint by its number, and that may be another one now.
+        self.last_turn = None;
         Reread {
             whole: self.swap_whole(to.whole),
             document: std::mem::replace(&mut self.document, to.document),
             is_mirrored: std::mem::replace(&mut self.mirror, to.is_mirrored),
             opened: std::mem::replace(&mut self.opened, to.opened),
+            bundles: std::mem::replace(&mut self.bundles, to.bundles),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    const ARM: &str = include_str!("../../../../samples/arm.flesh");
+
+    #[test]
+    fn strokes_that_go_together_stay_with_their_file() {
+        let read = || Document::create_with(Path::new("arm.flesh"), ARM).unwrap();
+        let mut studio = Studio::open_quickly(read()).unwrap();
+        studio.opened = 0;
+        let count = studio.strokes.len();
+        assert!(count >= 2);
+        studio.bundles = std::iter::once(count - 2..count).collect();
+        assert!(studio.reread(read()));
+        assert!(studio.bundles.is_empty());
+        studio.undo();
+        assert_eq!(studio.strokes.len(), count);
+        studio.undo();
+        assert_eq!(studio.strokes.len(), count - 2, "both go at once");
+        studio.redo();
+        studio.redo();
+        assert!(studio.bundles.is_empty() && studio.strokes.len() == count);
     }
 }
