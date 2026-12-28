@@ -564,7 +564,7 @@ impl TaperedCapsule {
         // A point past the end of the bone is on a section further along. So what a bone
         // has there stays below the skin of the next one, also where that gets thin fast.
         let away = away.min(self.radius(t) * Contour::OUT[1]);
-        let along = t + n.y * away * self.inv_length;
+        let along = self.miter.along(t + n.y * away * self.inv_length);
         contour.at(span[0] + (span[1] - span[0]) * along, n)
     }
 

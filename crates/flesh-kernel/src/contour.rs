@@ -62,6 +62,12 @@ impl Contour {
         &self.means
     }
 
+    /// How far out the skin is in the thinnest place of the first row.
+    pub(crate) fn thinnest_start(&self) -> f32 {
+        let first = &self.out[..self.spokes];
+        first.iter().copied().fold(f32::INFINITY, f32::min)
+    }
+
     /// No part of it is further out than this.
     pub fn most(&self) -> f32 {
         self.most
@@ -95,13 +101,26 @@ impl Contour {
 ///
 /// Its sections lean, so that the last one of a bone and the first one of the next lie on
 /// each other. All of it is in the frame of the bone, so it stays when that turns.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Miter {
     /// How far the line goes to the side and to the front per unit along the bone, at its
     /// start and at its end.
     pub slopes: [Vec2; 2],
     /// How far the front of the limb leans along the bone.
     pub tip: f32,
+    /// How long the bone is, relative to the one before it and the one after it. The rows
+    /// of the contour lie that much closer together there, or further apart.
+    pub paces: [f32; 2],
+}
+
+impl Default for Miter {
+    fn default() -> Self {
+        Self {
+            slopes: [Vec2::ZERO; 2],
+            tip: 0.0,
+            paces: [1.0; 2],
+        }
+    }
 }
 
 impl Miter {
@@ -126,6 +145,25 @@ impl Miter {
         Self {
             slopes: slopes.map(|slope| slope.clamp_length_max(Self::STEEPEST)),
             tip,
+            ..Self::default()
+        }
+    }
+
+    /// See [`paces`](Self::paces).
+    pub fn paced(self, paces: [f32; 2]) -> Self {
+        Self { paces, ..self }
+    }
+
+    /// Where a place past an end of the bone is along the limb, in lengths of the bone's
+    /// own piece of it.
+    pub(crate) fn along(&self, t: f32) -> f32 {
+        let [before, after] = self.paces;
+        if t < 0.0 {
+            t * before
+        } else if t > 1.0 {
+            1.0 + (t - 1.0) * after
+        } else {
+            t
         }
     }
 

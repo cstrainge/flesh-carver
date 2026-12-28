@@ -265,13 +265,18 @@ fn contour_out(index: u32, t: f32, radius: f32, n: vec3f, away: f32) -> f32 {
     if contour == 0u {
         return 1.0;
     }
-    let bone = u32(head_data[3]) + (contour - 1u) * 3u;
+    let bone = u32(head_data[3]) + (contour - 1u) * 5u;
     let start = u32(head_data[bone]);
     let rows = u32(head_data[start]);
     let spokes = u32(head_data[start + 1u]);
     let means = start + 2u;
     let numbers = means + rows;
-    let on_bone = t + n.y * min(away, radius * 8.0) * segments[index].inv_length;
+    var on_bone = t + n.y * min(away, radius * 8.0) * segments[index].inv_length;
+    if on_bone < 0.0 {
+        on_bone *= head_data[bone + 3u];
+    } else if on_bone > 1.0 {
+        on_bone = 1.0 + (on_bone - 1.0) * head_data[bone + 4u];
+    }
     let along = clamp(mix(head_data[bone + 1u], head_data[bone + 2u], on_bone), 0.0, 1.0);
     let row = along * f32(rows - 1u);
     let first_row = min(u32(row), rows - 2u);
