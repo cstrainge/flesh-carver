@@ -13,7 +13,7 @@ use flesh_viewport::{
     Tool,
     app::{self, App, Errand, Picked},
     colors::{ALARM, BONE, Color, DIM, EDGE, OUT, OXBLOOD, PANEL, RAISED},
-    desk::{Action, WHICH},
+    desk::{Action, Saved, WHICH},
     hand::{self, CursorIcon, Key, Point, Sheet},
     marks::marks,
     recovery::Answer,
@@ -36,6 +36,7 @@ use crate::{
     bar::Bar,
     copied::Copied,
     look::{self, DEEP, FONT},
+    menus,
     paint::{color as tint, paint},
     path::Path,
     pen::Pen,
@@ -174,6 +175,8 @@ pub struct Shell {
     path: Path,
     pen: Option<Pen>,
     search: Option<Search>,
+    pub menu: Option<menus::Open>,
+    pub shows_about: bool,
     /// The file that is held over the window, to be dropped on it.
     held: Option<PathBuf>,
     pub focus: FocusHandle,
@@ -207,6 +210,8 @@ impl Shell {
             path: Path::default(),
             pen: None,
             search: None,
+            menu: None,
+            shows_about: false,
             held: None,
             focus,
             alarm: None,
@@ -266,6 +271,8 @@ impl Shell {
 
     pub fn act_all(&mut self, actions: Vec<Action>, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_field(window, cx);
+        self.close_menu(cx);
+        self.expect(&actions);
         self.app.answer(actions, None, false);
         self.follow(window, cx);
         cx.notify();
@@ -553,6 +560,16 @@ impl Shell {
         if event.keystroke.modifiers.platform && event.keystroke.key == "h" {
             return cx.hide();
         }
+        if self.shows_about {
+            if matches!(event.keystroke.key.as_str(), "escape" | "enter") {
+                self.shows_about = false;
+                cx.notify();
+            }
+            return;
+        }
+        if self.menu_key(&event.keystroke.key, window, cx) {
+            return;
+        }
         // Letters go into the field and are no keys for tools then.
         if self.side.is_typing(window, cx) {
             self.app.set_panels(true, true);
@@ -572,17 +589,33 @@ impl Shell {
         }
     }
 
-    /// The menus will be here.
+    pub fn show_side(&mut self) {
+        self.folds.side = Some(false);
+    }
+
     fn top(&self, rooms: &Rooms, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let desk = self.app.desk();
-        let press = |label: &'static str, can: bool, action: Action, cx: &mut Context<Self>| {
-            if can {
-                look::button(label, false).child(label).on_click(
-                    cx.listener(move |this, _, window, cx| this.act(action.clone(), window, cx)),
-                )
-            } else {
-                look::dead_button(label, "").child(label)
-            }
+        let press = |label: &'static str, why: Option<&'static str>, action: Action| match why {
+            None => look::button(label, false).child(label).on_click(
+                cx.listener(move |this, _, window, cx| this.act(action.clone(), window, cx)),
+            ),
+            Some(why) => look::dead_button(label, why).child(label),
+        };
+        let undo = (!desk.can_undo).then_some("There is nothing to undo");
+        let redo = (!desk.can_redo).then_some("There is nothing to redo");
+        let save = match desk.saved {
+            Saved::Never => Some("The demo arm cannot be saved"),
+            Saved::Yes => Some("Everything is saved"),
+            Saved::No | Saved::New | Saved::Failed(_) => None,
+        };
+        let buttons = [
+            press("Save", save, Action::Save),
+            press("Undo", undo, Action::Undo),
+            press("Redo", redo, Action::Redo),
+        ];
+        let name = match desk.saved {
+            Saved::No | Saved::Failed(_) => format!("{}, not saved", desk.name),
+            _ => desk.name.to_owned(),
         };
         let is_open = rooms.side > 0.0;
         div()
@@ -597,18 +630,21 @@ impl Shell {
             .gap(px(6.0))
             .px(px(8.0))
             .bg(tint(DEEP))
-            .child(press("Creatures", true, Action::Choose, cx))
-            .child(press("Save", true, Action::Save, cx))
-            .child(press("Undo", desk.can_undo, Action::Undo, cx))
-            .child(press("Redo", desk.can_redo, Action::Redo, cx))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.close_menu(cx)),
+            )
+            .child(div().flex().flex_none().children(self.menu_bar(rooms, cx)))
+            .children(buttons)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_center()
-                    .child(desk.name.to_owned()),
+                    .child(name),
             )
+            .child(self.find_button(cx))
             .child(
                 look::button("side", false)
                     .child(if is_open { "Hide settings" } else { "Settings" })
@@ -617,6 +653,32 @@ impl Shell {
                         cx.notify();
                     })),
             )
+    }
+
+    /// What this program is.
+    fn about(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lines = [
+            "An expressive creature design suite, for your dreams as much as your nightmares.",
+            "Open source, under MIT or Apache 2.0.",
+        ];
+        let source = button_like("Source code on GitHub".into(), RAISED)
+            .on_click(|_, _, cx| cx.open_url(env!("CARGO_PKG_REPOSITORY")));
+        let close = button_like("Close".into(), OXBLOOD).on_click(cx.listener(|this, _, _, cx| {
+            this.shows_about = false;
+            cx.notify();
+        }));
+        self.shows_about.then(|| {
+            card(
+                "FleshCarver".into(),
+                concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .children(lines)
+                    .child(div().flex().flex_wrap().gap_2().child(close).child(source)),
+            )
+        })
     }
 
     /// What has to be answered before anything else, if there is something.
@@ -732,12 +794,13 @@ impl Shell {
             .px_3()
             .bg(tint(DEEP))
             .text_size(px(13.0))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(told.unwrap_or_else(|| desk.tool.card().hint.to_owned())),
-            )
+            .child(div().min_w_0().truncate().child(told.unwrap_or_else(|| {
+                let hint = match desk.sets_limits {
+                    true => "Click a joint, then drag its dots for how far it goes.",
+                    false => desk.tool.card().hint,
+                };
+                hint.to_owned()
+            })))
     }
 }
 
@@ -935,12 +998,14 @@ impl Render for Shell {
                     .children(waiting)
                     .child(hand),
             )
-            .child(self.top(&rooms, cx))
             .children((rooms.tools > 0.0).then(|| self.tool_bar(&rooms, cx)))
             .children((rooms.side > 0.0).then(|| self.side(&rooms, window, cx)))
             .child(self.status())
+            .children(self.behind_menu(cx))
+            .child(self.top(&rooms, cx))
             .children(self.question(cx))
             .children(self.show_search(window, cx))
+            .children(self.about(cx))
             .child(landing)
     }
 }

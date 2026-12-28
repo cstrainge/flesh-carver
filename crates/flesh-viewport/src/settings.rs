@@ -5,10 +5,11 @@
 //! there is.
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Pupil};
+use flesh_kernel::{Brush, Floor, Pupil};
 
 use crate::{
-    Brushes, Deed, Dial, Feature, MaskBrush, MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
+    Brushes, Deed, Dial, Feature, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop, Studio,
+    Tool, TurnGrip,
     app::Tunes,
     colors::Color,
     desk::{Action, Desk, command},
@@ -36,6 +37,8 @@ pub enum About {
 pub enum Setting {
     /// What to do next.
     Hint(String),
+    /// What the next ones are about, in the color that it has on the creature.
+    Heading(&'static str, Color),
     Slide(Slide),
     /// One of several.
     Choice {
@@ -58,7 +61,7 @@ pub enum Setting {
         label: &'static str,
         more: String,
         value: String,
-        act: fn(String) -> Action,
+        act: Box<dyn Fn(String) -> Action>,
     },
     Buttons(Vec<Press>),
     Colors {
@@ -94,6 +97,8 @@ pub struct Slide {
     pub is_logarithmic: bool,
     /// Whether it goes in whole steps and shows which one it is at.
     pub counts: bool,
+    /// Whether it is an angle, in degrees.
+    pub is_angle: bool,
     /// What its two ends mean.
     pub ends: Option<[&'static str; 2]>,
     pub act: Box<dyn Fn(f32) -> Action>,
@@ -152,6 +157,7 @@ impl Slide {
             range,
             is_logarithmic: false,
             counts: false,
+            is_angle: false,
             ends: None,
             act: Box::new(act),
             menu: Vec::new(),
@@ -161,6 +167,13 @@ impl Slide {
     pub fn more(self, more: impl Into<String>) -> Self {
         let more = more.into();
         Self { more, ..self }
+    }
+
+    pub fn degrees(self) -> Self {
+        Self {
+            is_angle: true,
+            ..self
+        }
     }
 
     fn logarithmic(self) -> Self {
@@ -217,7 +230,10 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         (About::Tool, desk.tool.card().label, tool(desk, desk.tool)),
         (About::Selected, selected_title(desk), selected),
     ];
-    let bones = [(About::Creature, "Bones", bones(desk))];
+    let bones = [
+        (About::Creature, "Bones", bones(desk)),
+        (About::Creature, "Ground", ground(desk)),
+    ];
     let titled = |(about, title, settings): (_, &str, _)| Group {
         title: title.to_owned(),
         about,
@@ -252,11 +268,49 @@ fn bones(desk: &Desk<'_>) -> Vec<Setting> {
         .collect()
 }
 
+/// Only while it shows.
+fn ground(desk: &Desk<'_>) -> Vec<Setting> {
+    let Some(floor) = desk.floor.filter(|_| desk.shows_ground) else {
+        return Vec::new();
+    };
+    let [low, high] = desk.floor_range;
+    let range = [low.min(floor.height), high.max(floor.height)];
+    let height = Slide::new("Height", floor.height, range, move |height| {
+        Action::Floor(Floor { height, ..floor })
+    });
+    let more = "The ground stays where you put it while the creature moves. G hides it.";
+    let tilt = |label, which: usize, more| {
+        let act = move |degrees: f32| {
+            let mut floor = floor;
+            floor.tilt[which] = degrees.to_radians();
+            Action::Floor(floor)
+        };
+        let slide = Slide::new(label, floor.tilt[which].to_degrees(), [-45.0, 45.0], act);
+        Setting::Slide(slide.more(more).between("downhill", "uphill"))
+    };
+    let under = "Makes the ground level and puts it right under the creature as it stands now";
+    vec![
+        Setting::Slide(height.more(more)),
+        tilt("To the front", 0, "In degrees, the way the creature faces"),
+        tilt(
+            "To its left",
+            1,
+            "In degrees, toward the left side of the creature",
+        ),
+        Setting::Buttons(vec![Press::new(
+            "Put under the creature",
+            under,
+            Action::FloorToFeet,
+        )]),
+    ]
+}
+
 fn selected_title(desk: &Desk<'_>) -> &'static str {
     if desk.has_stroke {
         return "This stroke";
     }
     match desk.tunes {
+        Tunes::Skin => "Pieces",
         Tunes::Row => "This row",
         Tunes::Split => "The split",
         Tunes::Strap => "This muscle",
@@ -424,6 +478,7 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             list.push(Setting::Slide(width.more("[ and ]")));
         }
         Tool::Sculpt => sculpt(desk, &mut list),
+        Tool::Skin => dress(desk, &mut list),
         Tool::Mask => mask(desk, &mut list),
         Tool::Hair => list.push(hint(if desk.has_lock {
             "The next lock you pull comes out just as thick and as full."
@@ -557,6 +612,43 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     }
 }
 
+/// What the creature or one limb of it wears.
+fn dress(desk: &Desk<'_>, list: &mut Vec<Setting>) {
+    list.push(hint(match desk.dressed {
+        Some(limb) => format!("Only {}", limb.replace('_', " ")),
+        None => "The whole creature. Click a limb to dress only that one.".to_owned(),
+    }));
+    let looks = HideLook::ALL.map(|look| {
+        let more = "Start from this one, then set it with the sliders";
+        Press::new(look.label(), more, Action::HideLook(look))
+    });
+    list.push(Setting::Choice {
+        label: "Look",
+        options: looks.into(),
+    });
+    let Some([color, spots]) = desk.hide_colors else {
+        return;
+    };
+    let zones = HideZone::ALL.map(|zone| {
+        let more = "What the sliders and colors change";
+        Press::new(zone.label(), more, Action::HideZone(zone)).picked(desk.hide_zone == zone)
+    });
+    list.push(Setting::Choice {
+        label: "Where",
+        options: zones.into(),
+    });
+    list.push(Setting::Colors {
+        colors: vec![("Color", color.to_array()), ("Spots", spots.to_array())],
+        act: |colors| Action::HideColors([colors[0].into(), colors[1].into()]),
+    });
+    let more = "Back to bare skin";
+    list.push(Setting::Buttons(vec![Press::new(
+        "Take off",
+        more,
+        Action::Undress,
+    )]));
+}
+
 fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     list.push(Setting::Own(Own::Masks));
     let brush = desk.mask_brush;
@@ -669,10 +761,10 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
         }
         (Tool::Select | Tool::Fan, Tunes::Eye) => eye(desk, &mut list),
         (Tool::Select | Tool::Fan, Tunes::Mouth) if !desk.dials.is_empty() => {
-            if let Some(color) = desk.mouth_color {
+            if let Some([inside, teeth]) = desk.mouth_colors {
                 list.push(Setting::Colors {
-                    colors: vec![("Inside", color)],
-                    act: |colors| Action::MouthColor(colors[0]),
+                    colors: vec![("Inside", inside.into()), ("Teeth", teeth.into())],
+                    act: |colors| Action::MouthColors([colors[0], colors[1]]),
                 });
             }
             list.push(hint("Click a joint of the head to move that instead."));

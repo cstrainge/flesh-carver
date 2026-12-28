@@ -12,12 +12,16 @@ mod bar;
 mod check;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod copied;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod forms;
 #[cfg(target_os = "macos")]
 mod live;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod look;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod menus;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod paint;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

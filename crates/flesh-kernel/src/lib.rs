@@ -12,15 +12,16 @@
 //! 5. Drape that skin over each [`Plate`], or tear it open around one.
 //!    Bones that are [`solid`](Bone::solid) are laid in the same way.
 //! 6. Subtract the sculpted [`Clay`] from the skin.
-//! 7. Subtract detail that spans joints, such as [`Scar`]s, from the skin or from
+//! 7. Subtract the pieces of the [`Pelt`] that lie on it, such as scales.
+//! 8. Subtract detail that spans joints, such as [`Scar`]s, from the skin or from
 //!    the plates.
 //!
 //! A [`Mask`] is painted on the same places as the clay. It changes nothing about the shape.
 //!
 //! The [`Skin`] can hang, ripple and slide over all of that. It only says from where the skin
-//! at a place came, and steps 1 to 7 are done there.
+//! at a place came, and steps 1 to 8 are done there.
 //!
-//! Voids will follow as step 8. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
+//! Voids will follow as step 9. The kernel knows nothing about the GPU. The viewport mirrors [`Field`]
 //! into a shader, and its tests check that both sides agree.
 
 mod alike;
@@ -38,10 +39,12 @@ mod distance;
 mod eye;
 mod fat;
 mod field;
+mod floor;
 mod fold;
 mod force;
 mod glide;
 mod head;
+mod hide;
 mod lay;
 mod mask;
 mod memo;
@@ -83,9 +86,11 @@ pub use crease::Crease;
 pub use distance::{Blend, Distance, smooth_min};
 pub use eye::{Eye, Lid, PosedEye, Pupil, SPOKES as EYE_SPOKES};
 pub use field::{Detail, Field, Part};
+pub use floor::Floor;
 pub use fold::Fold;
 pub use glam::{Quat, Vec2, Vec3};
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
+pub use hide::{Grain, Hide, Look, MOST_NEAR, Pelt, PosedPelt, Tile, Worn};
 pub use mask::{Mask, PosedMask};
 pub use mouth::{Mouth, Tooth};
 pub use one_skin::{Hold, OneSkin};

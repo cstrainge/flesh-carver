@@ -32,6 +32,8 @@ struct View {
     ground_middle: vec2f,
     ground_height: f32,
     ground_square: f32,
+    // Straight away from it.
+    ground_up: vec3f,
     ground_reach: f32,
     // How strongly the bones cover what is behind them, from 0 to 1.
     bone_strength: f32,
@@ -62,7 +64,8 @@ const WOUND = vec3f(0.10, 0.002, 0.004);
 // Skin torn open just now.
 const RAW = vec3f(0.27, 0.012, 0.012);
 // Old bone, and bone with blood rubbed into it.
-const TOOTH = vec3f(0.27, 0.21, 0.135);
+// Far down in an empty opening.
+const HOLLOW = vec3f(0.006, 0.003, 0.003);
 const STAIN = vec3f(0.09, 0.018, 0.012);
 
 // How much darker an iris is at its edge.
@@ -83,11 +86,15 @@ fn surface_normal(p: vec3f, wide: f32) -> vec3f {
     // far that is.
     let h = select(wide, min(wide, 0.2 * map_number(MAP_EDGE)), is_one_skin());
     clay_measure(p, h * sqrt(3.0));
-    // Written out, because CPU Vulkan crashed when this was a loop.
-    let k = vec2f(1.0, -1.0);
-    let slope =
-        k.xyy * field_distance(p + k.xyy * h) + k.yyx * field_distance(p + k.yyx * h)
-            + k.yxy * field_distance(p + k.yxy * h) + k.xxx * field_distance(p + k.xxx * h);
+    var slope = vec3f(0.0);
+    // To the four corners of a tetrahedron. Drivers copy the whole field to each place that
+    // asks for it, and then take minutes to compile, so there is only one here.
+    for (var corner = 0u; corner < 4u; corner++) {
+        let bits = vec2u((corner >> 1u) & 1u, corner & 1u);
+        let sides = vec2f(bits) * 2.0 - 1.0;
+        let way = vec3f(sides, sides.x * sides.y);
+        slope += way * field_distance(p + way * h);
+    }
     clay_measured();
     return normalize(slope);
 }
@@ -256,7 +263,13 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     // Wet and dark, down into the throat.
     let mouth = in_mouth(p);
     let inside = mouth.w;
-    let bare_tissue = mix(mix(OXBLOOD, RAW, layers.raw), mouth.xyz, inside);
+    var outside = OXBLOOD;
+    if sizes.hide != 0u {
+        let worn = worn_at(skin_source(p).at);
+        outside = mix(outside, worn.color, worn.cover);
+    }
+    outside = mix(outside, HOLLOW, in_hollow(p));
+    let bare_tissue = mix(mix(outside, RAW, layers.raw), mouth.xyz, inside);
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, 1e6);
@@ -269,11 +282,13 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     // Blood gets into the edge of a plate and into what is cut into it.
     let bare = smoothstep(-0.0004, 0.0004, skin - hard);
     let stain = max(layers.torn * (1.0 - smoothstep(0.0, 0.004, skin - hard)), 180.0 * scar.gouged);
-    var solid = TOOTH;
+    var solid = vec3f(0.0);
     var shine = 0.0;
     if layers.plate != NO_PLATE {
         solid = plate_light(layers.plate, p);
         shine = plates[layers.plate].shine;
+    } else if bare > 0.0 {
+        solid = ivory_at(p);
     }
     let plate = mix(solid, STAIN, clamp(stain, 0.0, 1.0) * 0.85);
     var color = mix(tissue * mix(1.0, 0.6, cut), plate, bare) * (direct + sky);
@@ -307,15 +322,29 @@ fn grid_line(off: vec2f, wide: vec2f, thick: f32) -> f32 {
     return max(line.x * clear.x, line.y * clear.y);
 }
 
-// How strongly the grid on the ground covers what is behind it. There is none from below.
-fn ground_cover(ray: vec3f) -> f32 {
-    let above = view.eye.y - view.ground_height;
-    if view.ground_reach <= 0.0 || above <= 0.0 || ray.y > -1e-5 {
+// How strongly the grid on the ground covers what is behind it, which is `behind` away. There
+// is none from below.
+fn ground_cover(ray: vec3f, behind: f32) -> f32 {
+    let normal = view.ground_up;
+    let eye = view.eye - vec3f(0.0, view.ground_height, 0.0);
+    let above = dot(eye, normal);
+    let down = dot(ray, normal);
+    if view.ground_reach <= 0.0 || above <= 0.0 || down > -1e-5 {
         return 0.0;
     }
-    let t = above / -ray.y;
-    let p = view.eye + ray * t;
-    let away = length(p.xz - view.ground_middle) / view.ground_reach;
+    let t = above / -down;
+    if t >= behind {
+        return 0.0;
+    }
+    // Along the floor. These are x and z where it is level.
+    let x = normalize(vec3f(normal.y, -normal.x, 0.0));
+    let along = mat3x2f(
+        vec2f(x.x, cross(x, normal).x),
+        vec2f(x.y, cross(x, normal).y),
+        vec2f(x.z, cross(x, normal).z),
+    );
+    let p = along * (eye + ray * t);
+    let away = length(p - view.ground_middle) / view.ground_reach;
     if away >= 1.0 {
         return 0.0;
     }
@@ -323,11 +352,11 @@ fn ground_cover(ray: vec3f) -> f32 {
     let step = view.pixel * t * dot(ray, view.forward);
     let right = normalize(view.right) * step;
     let up = normalize(view.up) * step;
-    let over = abs(right.xz - ray.xz * (right.y / ray.y));
-    let up_over = abs(up.xz - ray.xz * (up.y / ray.y));
+    let over = abs(along * (right - ray * (dot(right, normal) / down)));
+    let up_over = abs(along * (up - ray * (dot(up, normal) / down)));
     let pixel = max(sqrt(over * over + up_over * up_over), vec2f(1e-9));
     let scale = max(view.size.y / 900.0, 1.0);
-    let small = p.xz / view.ground_square;
+    let small = p / view.ground_square;
     let big = small / 10.0;
     let square = view.ground_square / pixel;
     let thin = grid_line(abs(small - round(small)) * square, square, scale);
@@ -351,7 +380,7 @@ fn lit_cover(ray: vec3f) -> f32 {
 // that stay out of the exported skeleton are dashed.
 fn bone_cover(ray: vec3f) -> vec2f {
     var cover = vec2f(0.0);
-    for (var i = 0u; i < arrayLength(&segments) && view.show_bones != 0u; i++) {
+    for (var i = 0u; i < sizes.segments && view.show_bones != 0u; i++) {
         if segments[i].is_muscle != 0u {
             continue;
         }
@@ -371,7 +400,8 @@ fn bone_cover(ray: vec3f) -> vec2f {
         cover[kind] = max(cover[kind], line);
     }
     cover *= view.bone_strength;
-    for (var i = 0u; i < arrayLength(&handles) && view.handle_shape != 3u; i++) {
+    let handle_count = arrayLength(&handles);
+    for (var i = 0u; i < handle_count && view.handle_shape != 3u; i++) {
         if view.show_bones == 0u && i != view.hot_handle {
             continue;
         }
@@ -413,11 +443,11 @@ fn handle_away(point: vec3f, ray: vec3f) -> f32 {
 // How strongly a plate under the skin shows through it, where the ray meets the skin
 // at `skin`: a faint shape with a clear edge.
 fn buried_cover(ray: vec3f, skin: f32) -> f32 {
-    if arrayLength(&corners) < 2u {
+    if sizes.corners < 2u {
         return 0.0;
     }
     var cover = 0.0;
-    for (var i = 0u; i < arrayLength(&plates); i++) {
+    for (var i = 0u; i < sizes.plates; i++) {
         let toward = plates[i].center - view.eye;
         let along = clamp(dot(toward, ray), 0.0, skin + 0.2);
         let near = plates[i].radius + 0.01 + 3.0 * view.pixel * along;
@@ -468,9 +498,9 @@ fn shade(uv: vec2f) -> vec4f {
                 color = mix(color, BONE, buried_cover(ray, t));
             }
         }
-    } else {
-        color = mix(color, BONE, ground_cover(ray));
     }
+    // What is below the floor shows through it.
+    color = mix(color, BONE, ground_cover(ray, select(t, 1e30, t < 0.0)));
     var ahead = max(t, 0.0) * dot(ray, view.forward);
     if view.show_bones != 0u || view.lights_bone != 0u || view.hot_handle < arrayLength(&handles) {
         let cover = bone_cover(ray);
@@ -483,6 +513,7 @@ fn shade(uv: vec2f) -> vec4f {
 
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    count_all();
     let samples = view.samples;
     var color = vec3f(0.0);
     for (var i = 0u; i < samples * samples; i++) {
@@ -501,6 +532,7 @@ struct Deep {
 // The same for a body with hair, which needs to know what hides it.
 @fragment
 fn deep_fragment(@builtin(position) position: vec4f) -> Deep {
+    count_all();
     let samples = view.samples;
     var color = vec3f(0.0);
     var ahead = 0.0;

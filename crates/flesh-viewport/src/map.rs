@@ -86,19 +86,20 @@ impl SpaceMap {
             true => wgpu::TextureFormat::R16Float,
             false => wgpu::TextureFormat::Rgba16Float,
         };
-        let buffers =
-            [0, 2, 3, 5, 6, 7, 8, 9, 10, 13, 14, 16].map(|binding| wgpu::BindGroupLayoutEntry {
+        let buffers = [0, 2, 3, 5, 6, 7, 8, 9, 10, 13, 14, 16, 17].map(|binding| {
+            wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage {
-                        read_only: ![10, 13, 16].contains(&binding),
+                        read_only: ![10, 13, 17].contains(&binding),
                     },
                     has_dynamic_offset: false,
                     min_binding_size: None,
                 },
                 count: None,
-            });
+            }
+        });
         let mut entries = buffers.to_vec();
         entries.extend([11, 12].map(|binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -284,7 +285,7 @@ impl SpaceMap {
             (10, &self.buffer),
             (13, &self.list),
             (14, &changes),
-            (16, &self.pages),
+            (17, &self.pages),
         ]);
         let entries = entries.map(|(binding, buffer)| wgpu::BindGroupEntry {
             binding,
