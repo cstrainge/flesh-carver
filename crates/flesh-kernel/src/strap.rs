@@ -9,6 +9,8 @@ use crate::{Bow, CrossSection, Field, TaperedCapsule, capsule::square_front, pla
 const LIFT: f32 = 0.6;
 /// How deep the ends sit in the skin, in thicknesses.
 const ROOT: f32 = 0.6;
+/// How much deeper a wide end goes that has swung to the side, relative to half its width.
+const ASKEW: f32 = 0.6;
 /// How deep the ends of a soft one sit at most, relative to how thick the limb is.
 const DEEPEST: f32 = 0.7;
 /// How broadly a strap melts into what it lies on if it is hard, relative to how thick its
@@ -102,6 +104,9 @@ pub struct Strap {
     pub bulges: Vec<Bulge>,
     /// 0 is a round cord and 1 a broad band.
     pub flat: f32,
+    /// How much wider each end is than `flat` makes it, without getting any thicker. A
+    /// sheet can hold on along a whole bone, and come together in a tendon.
+    pub wide: [f32; 2],
     /// How hard it bunches up, from 0 to 1.
     pub tone: f32,
     /// How softly it goes over into what it lies on, from 0 to 1. A soft one shows as
@@ -172,6 +177,8 @@ impl Strap {
     /// The most blocks that one can be cut into.
     pub const BLOCKS: usize = 8;
     pub const LAYERS: usize = 8;
+    /// How wide its ends can be, relative to how wide they are by themselves.
+    pub const WIDTHS: [f32; 2] = [0.2, 12.0];
 
     /// A slim strap between two points on the surface of `flesh`, in any pose. Returns
     /// `None` if they are too close together for one.
@@ -192,6 +199,7 @@ impl Strap {
                 radius: 1.6 * thickness,
             }],
             flat: 0.0,
+            wide: [1.0; 2],
             tone: 0.5,
             soft: 0.0,
             blocks: 1,
@@ -293,6 +301,12 @@ impl Strap {
             Some("thickness must be positive")
         } else if !is_ordered {
             Some("bulges must be positive and in order")
+        } else if !self
+            .wide
+            .iter()
+            .all(|wide| (Self::WIDTHS[0]..=Self::WIDTHS[1]).contains(wide))
+        {
+            Some("ends can be 0.2 to 12 times as wide")
         } else if [self.flat, self.tone, self.soft]
             .iter()
             .any(|value| !(0.0..=1.0).contains(value))
@@ -329,6 +343,18 @@ impl Strap {
             .max(high + self.softness())
             .min(DEEPEST * across.length());
         let depth = hard + (deep - hard).max(0.0) * self.soft;
+        // The corners of a wide end stick out where the body curves away under them, and
+        // it reaches on past its end by as much more as it is wider.
+        let half = self.thickness * self.section().aspect.sqrt() * self.wide[end];
+        let curve = across.length().max(1e-4);
+        let sag = curve - (curve * curve - half * half).max(0.0).sqrt();
+        let past = self.thickness * (self.wide[end].sqrt() - 1.0).max(0.0);
+        let deepest = (DEEPEST * curve).max(depth);
+        let depth = (depth + (self.wide[end] - 1.0).clamp(0.0, 1.0) * sag + past).min(deepest);
+        // A wide one lies flat on slopes too.
+        let up = slant(on.flesh, at - out * gap(on.flesh, at));
+        let lies = (self.wide[end] - 1.0).clamp(0.0, 1.0);
+        let up = out.lerp(up, if up.dot(out) > 0.3 { lies } else { 0.0 });
         // The limb may have been made thicker or thinner since.
         let mut above = gap(on.flesh, at);
         for _ in 0..6 {
@@ -340,7 +366,7 @@ impl Strap {
             }
             (at, above) = (next, gap);
         }
-        (at, out)
+        (at, up.normalize_or(out))
     }
 
     /// The places that its pieces run between, and how thick it is there: its ends and
@@ -398,6 +424,29 @@ impl Strap {
     /// How far its middle is above the skin where it is this thick. A band lies flatter.
     fn ride(&self, radius: f32) -> f32 {
         RIDE * radius / self.section().aspect
+    }
+
+    /// How much wider it is at a place along it than `flat` makes it.
+    /// `open` is how much of that is left at each end.
+    fn width(&self, at: f32, open: [f32; 2]) -> f32 {
+        let [start, end] = [0, 1].map(|end| {
+            let wide = self.wide[end];
+            wide.min(1.0) + (wide - 1.0).max(0.0) * open[end]
+        });
+        let ease = |a: f32, b: f32, t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            a + (b - a) * t * t * (3.0 - 2.0 * t)
+        };
+        let (Some(first), Some(last)) = (self.bulges.first(), self.bulges.last()) else {
+            return ease(start, end, at);
+        };
+        if at < first.at {
+            ease(start, 1.0, at / first.at)
+        } else if at > last.at {
+            ease(1.0, end, (at - last.at) / (1.0 - last.at))
+        } else {
+            1.0
+        }
     }
 
     fn section(&self) -> CrossSection {
@@ -541,7 +590,19 @@ impl Strap {
         let [least, most] = STRETCH;
         let stretch = (long / length(&rest).max(1e-6)).clamp(least, most);
         let swell = stretch.powf(-0.5 * bunching(self.tone));
-        let pieces = [(rest, 1.0), (posed, swell)].map(|(mut line, swell)| {
+        // Strands that swing around where they hold on lie closer together there, like the
+        // slats of a blind.
+        let swung = [0, 1].map(|end| {
+            let first = |line: &Line| match end {
+                0 => (line[1].0 - line[0].0).normalize_or_zero(),
+                _ => (line[line.len() - 2].0 - line[line.len() - 1].0).normalize_or_zero(),
+            };
+            let [rest_seat, posed_seat] = bed.ends.map(|ends| ends[end].seat.turn);
+            let was = posed_seat * rest_seat.inverse() * first(&rest);
+            was.dot(first(&posed)).clamp(0.0, 1.0)
+        });
+        let pieces = [(rest, 1.0, [1.0; 2]), (posed, swell, swung)];
+        let pieces = pieces.map(|(mut line, swell, open)| {
             // Tendons keep their thickness.
             let fat = stations.iter().map(|Bulge { radius, .. }| {
                 self.thickness.min(*radius) + (radius - self.thickness).max(0.0) * swell
@@ -551,6 +612,14 @@ impl Strap {
             for ((at, out), (now, station)) in line.iter_mut().zip(fat.iter().zip(&stations)) {
                 *at += *out * (self.ride(*now) - self.ride(station.radius));
             }
+            // One that has swung lies askew, so a corner of its end would come out.
+            let last = line.len() - 1;
+            for (end, i) in [0, last].into_iter().enumerate() {
+                let half = self.thickness * self.section().aspect.sqrt() * self.wide[end];
+                let askew = (1.0 - open[end]) * (self.wide[end] - 1.0).clamp(0.0, 1.0);
+                let (at, out) = &mut line[i];
+                *at -= *out * (ASKEW * askew * half);
+            }
             // A curve is half as steep again as a straight line between its ends.
             let step = |i: usize| STEEPEST / 1.5 * line[i].0.distance(line[i + 1].0);
             for i in 1..fat.len() {
@@ -559,18 +628,36 @@ impl Strap {
             for i in (1..fat.len()).rev() {
                 fat[i - 1] = fat[i - 1].min(fat[i] + step(i - 1));
             }
+            // As a radius means an area, a wider section needs a bigger one to be as thick.
+            let widths = stations.iter().map(|station| self.width(station.at, open));
+            let widths: Vec<f32> = widths.collect();
+            let sections = widths.iter().map(|wide| {
+                let aspect = self.section().aspect * wide;
+                CrossSection::new(aspect, 0.0, 0.0)
+            });
+            let sections: Vec<_> = sections.collect();
+            for (fat, wide) in fat.iter_mut().zip(&widths) {
+                *fat *= wide.sqrt();
+            }
             let ways = ways(&line);
             let line: Vec<_> = line.into_iter().zip(ways).collect();
             let pairs = line.windows(2).zip(fat.windows(2));
             // Between two blocks there is only a groove.
             let is_flesh = |i: usize| self.blocks == 1 || i % 2 == 1;
             let pairs = pairs.enumerate().filter(|(i, _)| is_flesh(*i));
-            let pieces = pairs.map(|(_, (line, fat))| {
+            let pieces = pairs.map(|(i, (line, fat))| {
                 let [a, b] = [line[0], line[1]];
                 let front = a.0.1 + b.0.1;
                 let bow = bow([a, b], front);
                 let radii = [fat[0], fat[1]];
-                TaperedCapsule::bowed(a.0.0, b.0.0, radii, front, self.section(), bow)
+                TaperedCapsule::bowed(
+                    a.0.0,
+                    b.0.0,
+                    radii,
+                    front,
+                    [sections[i], sections[i + 1]],
+                    bow,
+                )
             });
             pieces.collect::<Vec<_>>()
         });

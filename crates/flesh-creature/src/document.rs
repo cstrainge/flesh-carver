@@ -1503,7 +1503,12 @@ impl Document {
         let lines = self.strap(&strap.name).and_then(|old| {
             let old = self.strap_lines(&drag, &old)?;
             let mut new = self.strap_lines(&drag, strap)?;
-            for (property, usual) in [("soft", "0"), ("blocks", "1"), ("layer", "1")] {
+            for (property, usual) in [
+                ("soft", "0"),
+                ("wide", "[1, 1]"),
+                ("blocks", "1"),
+                ("layer", "1"),
+            ] {
                 let is_in = |lines: &[(&str, _)]| lines.iter().any(|(name, _)| *name == property);
                 if is_in(&old) && !is_in(&new) {
                     new.push((property, usual.to_owned()));
@@ -1541,6 +1546,10 @@ impl Document {
         // Most have none of these.
         if strap.soft > 0.0 {
             lines.push(("soft", to_nearest(strap.soft, 1e2)));
+        }
+        if strap.wide != [1.0; 2] {
+            let [start, end] = strap.wide.map(|wide| to_nearest(wide, 1e2));
+            lines.push(("wide", format!("[{start}, {end}]")));
         }
         for (property, count) in [("blocks", strap.blocks), ("layer", strap.layer)] {
             if count > 1 {
