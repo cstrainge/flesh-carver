@@ -1,0 +1,18 @@
+// Five fingers with a thumb.
+creature hand {
+  anatomy {
+    fan hand {
+      bones  = 5
+      joints = 3
+      spread = 0.75
+      thick  = 0.115
+      taper  = 0.7
+      round  = 0.2
+      slant  = 0
+      root   = 0.46
+      skin   = 0.42
+      hollow = 0.15
+      thumb  = true
+    }
+  }
+}

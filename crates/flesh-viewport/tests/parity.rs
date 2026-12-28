@@ -314,6 +314,7 @@ fn headed() -> Field {
         overbite: 1.0,
         lean: 0.3,
         uneven: 0.6,
+        tongue: 0.8,
         thick: 0.7,
         ..Mouth::default()
     };
