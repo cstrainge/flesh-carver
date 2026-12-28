@@ -166,6 +166,11 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
   big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
   waterbed. It hangs, ripples and slides over the bones while you pose or play.
+- **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
+  *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
+  a limb first to dress only that one. The back, the sides and the belly can each look
+  different, and the dials take it from fish scales to armor or tree bark. Spots and their
+  colors come with it, and *Speckle* breaks them up into fine specks.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up
@@ -309,7 +314,7 @@ Everything has a button. These are quicker:
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `K`, `A` | Pick Hand and head, Cut, Fuse, Sculpt, Mask or Hair |
+| `H`, `X`, `F`, `S`, `D`, `K`, `A` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask or Hair |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
@@ -450,9 +455,10 @@ color and the normals by itself. For the skin these are:
 
 | File | What it shows |
 | --- | --- |
-| `skin_color` | flesh, redder over muscle and paler over buried bone, with its scars |
+| `skin_color` | flesh, redder over muscle and paler over buried bone, or what the Skin tool put on it, with its scars |
 | `skin_normal` | everything finer than the quads, scars included; green points up (OpenGL) |
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it |
+| `skin_height` | how far scales and the like stand out, to push the surface out with |
 | `skin_id` | a color for each limb |
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
 | `skin_mask_NAME`, `plate_mask_NAME` | your own masks: white where you painted, black elsewhere. They are plain amounts, so turn sRGB off for them in Unreal |
