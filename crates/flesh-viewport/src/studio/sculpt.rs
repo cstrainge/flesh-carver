@@ -704,7 +704,7 @@ mod tests {
         let mut studio = Studio::new(armature);
         let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
         (camera.yaw, camera.pitch) = (0.0, 0.0);
-        let part = |studio: &Studio, name: &str| studio.flesh().part(name).unwrap().posed;
+        let part = |studio: &Studio, name: &str| studio.flesh().part(name).unwrap().posed.clone();
         let elbow = part(&studio, "elbow").end();
         // Over the elbow, while it is shut.
         studio.set_flex(0.7);

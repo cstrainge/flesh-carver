@@ -12,7 +12,7 @@ fn finger(solid: f32, form: Form) -> (Armature, [JointId; 4]) {
         form,
         ..Bone::default()
     };
-    let first = armature.grow(soft, "first", joint(0.6), hard);
+    let first = armature.grow(soft, "first", joint(0.6), hard.clone());
     let tip = armature.grow(first, "tip", joint(0.8), hard);
     (armature, [Armature::ROOT, soft, first, tip])
 }

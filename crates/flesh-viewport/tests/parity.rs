@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Form, Grain, Head, HeadMap, Hide, Hook,
-    Joint, Mouth, Part, Pelt, Plate, Pose, Quat, Scar, ScarRelief, Strap, TaperedCapsule, Vec2,
-    Vec3, Web,
+    Armature, Bone, Brush, Clay, Contour, CrossSection, Eye, Field, Form, Grain, Head, HeadMap,
+    Hide, Hook, Joint, Mouth, Part, Pelt, Plate, Pose, Quat, Scar, ScarRelief, Shaped, Strap,
+    TaperedCapsule, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
     ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, head_buffer,
@@ -128,16 +128,46 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
     bytemuck::cast_slice(&mapped).to_vec()
 }
 
+/// A bent limb of two bones that share one lumpy contour.
+fn contoured() -> Field {
+    let spokes = 9;
+    let numbers = (0..7 * spokes).map(|i| 1.0 + 0.4 * (i as f32 * 1.7).sin());
+    let contour = Contour::new(numbers.collect(), spokes).unwrap();
+    let knee = Vec3::new(0.1, 0.0, 0.0);
+    let ends = [Vec3::new(-0.5, 0.1, 0.0), Vec3::new(0.3, -0.5, 0.2)];
+    let bone = |a, b, radii, span| {
+        let sections = [CrossSection::new(1.3, 0.2, 0.1), CrossSection::ROUND];
+        let contour = contour.clone();
+        TaperedCapsule::curved(a, b, radii, [0.02, -0.02], Vec3::Z, sections)
+            .shaped(Some(Shaped { contour, span }))
+    };
+    let part = |name: &str, capsule: TaperedCapsule, continues| Part {
+        name: name.into(),
+        rest: capsule.clone(),
+        posed: capsule,
+        softness: 0.06,
+        detail: None,
+        is_muscle: false,
+        continues,
+        is_secondary: false,
+    };
+    Field::new(vec![
+        part("upper", bone(ends[0], knee, [0.2, 0.15], [0.0, 0.5]), false),
+        part("lower", bone(knee, ends[1], [0.15, 0.1], [0.5, 1.0]), true),
+    ])
+}
+
 /// Two crossing bones with every section control turned up, plus a lone sphere.
 fn tortured() -> Field {
-    let part = |name: &str, capsule, softness| Part {
+    let part = |name: &str, capsule: TaperedCapsule, softness| Part {
         name: name.into(),
-        rest: capsule,
+        rest: capsule.clone(),
         posed: capsule,
         softness,
         detail: None,
         is_muscle: false,
         continues: false,
+        is_secondary: false,
     };
     let bone =
         |along: Vec3, sections| TaperedCapsule::new(-along, along, 0.2, 0.08, Vec3::Z, sections);
@@ -467,6 +497,7 @@ fn strapped() -> Field {
         let mut strap = Strap::between(format!("m{i}"), &flesh, ends).unwrap();
         strap.bulges[0].radius = 0.035;
         (strap.flat, strap.blocks, strap.layer) = (0.8, blocks, layer);
+        strap.soft = 0.4 * i as f32;
         arm.add_strap(strap);
     }
     let mut pose = Pose::default();
@@ -551,6 +582,7 @@ fn shader_and_kernel_agree() {
         (scaly, smooth()),
         (scaly_shut, smooth()),
         (scaly_head, smooth()),
+        (contoured(), smooth()),
         (solid(), smooth()),
         (headed, smooth()),
         (chewing, smooth()),

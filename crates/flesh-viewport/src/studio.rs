@@ -652,7 +652,7 @@ impl Studio {
         let Some(end) = self.armature.find(&part.name) else {
             return false;
         };
-        let bone = part.posed;
+        let bone = &part.posed;
         let t = bone.coords(hit).t.clamp(0.0, 1.0);
         let from = bone.start().lerp(bone.end(), t);
         let near_end =
@@ -1232,6 +1232,46 @@ impl Studio {
         }
         self.repose();
         true
+    }
+
+    /// Whether the limb of a handle stays out of the exported skeleton. `None` for the one
+    /// that everything hangs from, which never does.
+    pub fn is_secondary(&self, handle: usize) -> Option<bool> {
+        let joint = self.handles.get(handle)?.joint;
+        self.start_of_limb(handle)?;
+        Some(self.armature.is_secondary(joint))
+    }
+
+    /// Keeps the whole limb of a handle out of the exported skeleton, or puts it back, in
+    /// one step to undo. The other side goes along if the mirror is on. Returns false if the
+    /// creature's file keeps it from changing.
+    pub fn set_secondary(&mut self, handle: usize, is_secondary: bool) -> bool {
+        let Some(first) = self.start_of_limb(handle) else {
+            return true;
+        };
+        self.grab = Some(self.hold(first, Tool::Stretch, Vec3::ZERO, Vec3::Z));
+        let joint = self.handles[handle].joint;
+        let twin = self.other(self.armature.name(joint));
+        let mut changed = true;
+        if let Some(document) = &mut self.document {
+            changed = document.set_secondary(self.armature.name(joint), is_secondary);
+            if let Some(twin) = twin.filter(|_| changed) {
+                document.also(|document| document.set_secondary(&twin, is_secondary));
+            }
+            if let Some(armature) = document.build().armature {
+                self.armature = armature;
+            }
+        } else {
+            for joint in self.limb_from(first) {
+                self.armature.set_secondary(joint, is_secondary);
+            }
+        }
+        if let Some(grab) = &mut self.grab {
+            grab.moved = changed;
+        }
+        self.repose();
+        self.drop_joint();
+        changed
     }
 
     /// Lets loose limbs and plates swing after the body for so many seconds. Returns whether any of

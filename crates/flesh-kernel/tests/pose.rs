@@ -28,7 +28,7 @@ fn grid(field: &Field, steps: usize) -> impl Iterator<Item = Vec3> {
 fn arm(softness: f32, bone: Bone) -> (Armature, JointId, JointId) {
     let joint = |x, radius| Joint::new(Vec3::new(x, 0.0, 0.0), radius, softness);
     let mut arm = Armature::new("shoulder", joint(-0.3, 0.055));
-    let elbow = arm.grow(Armature::ROOT, "elbow", joint(0.0, 0.045), bone);
+    let elbow = arm.grow(Armature::ROOT, "elbow", joint(0.0, 0.045), bone.clone());
     let wrist = arm.grow(elbow, "wrist", joint(0.3, 0.035), bone);
     (arm, elbow, wrist)
 }
@@ -597,7 +597,7 @@ fn closing_the_elbow_bunches_the_muscle_up() {
     let look = |angle: f32| {
         let pose = elbow_at(elbow, angle);
         let field = arm.compile_posed(&pose).unwrap();
-        let bone = field.part("biceps/front/origin").unwrap().posed;
+        let bone = &field.part("biceps/front/origin").unwrap().posed;
         let at = arm.joints(&pose)[1];
         assert_eq!(at.0, biceps);
         let next = field.part("biceps/front/end").unwrap().posed.start();
@@ -731,7 +731,7 @@ fn steps_stay_safe_around_muscles() {
 fn a_muscled_limb_has_no_ring_at_its_belly() {
     let (arm, _) = muscled();
     let field = arm.compile().unwrap();
-    let [upper, lower] = ["biceps", "elbow"].map(|name| field.part(name).unwrap().posed);
+    let [upper, lower] = ["biceps", "elbow"].map(|name| &field.part(name).unwrap().posed);
     let radius = |bone: &TaperedCapsule, t: f32| {
         let p = bone.start().lerp(bone.end(), t);
         -bone.distance(p + bone.frame()[2] * 1e-4).value
@@ -1051,13 +1051,13 @@ fn a_long_body_of_level_bones_has_no_rings() {
         let mut tail = Armature::new("0", joint(0));
         let mut last = tail.find("0").unwrap();
         if splits_at == Some(0) {
-            tail.grow(last, "back", joint(-1), bone);
+            tail.grow(last, "back", joint(-1), bone.clone());
         }
         for i in 1..5 {
             if splits_at == Some(i - 1) {
                 last = tail.sprout(last, None, "stub", joint(i - 1));
             }
-            last = tail.grow(last, i.to_string(), joint(i), bone);
+            last = tail.grow(last, i.to_string(), joint(i), bone.clone());
         }
         let tail = tail.compile().unwrap();
         let half_width = |y: f32| {

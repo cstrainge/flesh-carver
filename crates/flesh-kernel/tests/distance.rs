@@ -222,12 +222,13 @@ fn field_steps_never_cross_the_surface() {
                 let capsule = capsule.swollen(random.within(-0.3, 0.3) * radii[0].min(radii[1]));
                 Part {
                     name: format!("bone {i}").into(),
-                    rest: capsule,
+                    rest: capsule.clone(),
                     posed: capsule,
                     softness: random.within(0.0, 0.3),
                     detail: None,
                     is_muscle: false,
                     continues: false,
+                    is_secondary: false,
                 }
             })
             .collect();
@@ -265,7 +266,7 @@ fn bounding_sphere_contains_the_surface() {
             Armature::ROOT,
             "mid",
             Joint::new(random.point(1.0), 0.2, 0.4),
-            bone,
+            bone.clone(),
         );
         arm.grow(mid, "tip", Joint::new(random.point(1.0), 0.1, 0.0), bone);
         let field = arm.compile().unwrap();

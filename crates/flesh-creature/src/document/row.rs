@@ -3,6 +3,7 @@
 use flesh_kernel::{Armature, Field, Plate, Side, Turning, Vec3, mirrored, mirrored_turn};
 use flesh_syntax::{Edit, Num};
 
+use super::across::mirrored_skin;
 use super::{
     Called, Document, Drag, Slide, corners, last_line, own_block, rounded, tuple, turns_text,
 };
@@ -160,6 +161,13 @@ impl Document {
             let scaled = scaled.map(|old| Num::from(rounded(old * copy.size)).to_string());
             lines.push(("softness", scaled.unwrap_or_else(|| text.to_string())));
         }
+        if let Some(line) = last_line(block, "skin") {
+            let skin = line.value()?;
+            lines.push(match across {
+                Some(_) => ("skin", mirrored_skin(skin)?),
+                None => ("skin", skin.text().to_string()),
+            });
+        }
         if last_line(block, "hook").is_some() {
             lines.push(("hook", tuple(turned(first.form.hook))));
         }
@@ -181,6 +189,8 @@ impl Document {
             "color",
             "shine",
             "glide",
+            "secondary",
+            "export",
             "material",
         ] {
             if let Some(line) = last_line(block, same) {
