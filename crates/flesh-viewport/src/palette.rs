@@ -5,10 +5,10 @@ use egui::{
     Sense, Ui, text::LayoutJob, vec2,
 };
 
+use flesh_viewport::commands::{self, Command, Sight};
+
 use crate::{
-    about,
-    commands::{self, Command, Sight},
-    side,
+    about, side,
     ui::{Action, BONE, DIM, Desk, GAP, OXBLOOD, panel},
 };
 

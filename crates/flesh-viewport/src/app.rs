@@ -9,22 +9,18 @@ use std::{
 };
 
 use crate::{
-    ball::{Spin, Spindle},
+    Axis, Brushes, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers,
+    MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
     commands,
-    hand::{CursorIcon, Key, Modifiers, MouseButton, Point, Sheet},
-    limits::Limits,
+    desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle},
+    hand::{CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
     prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
     shelf::{self, Creature},
-    ui::{self, Action, Desk, Look, Saved},
 };
 use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError};
 use flesh_kernel::{Follow, Form, JointId, Meeting, Vec3};
-use flesh_viewport::{
-    Axis, Brushes, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers,
-    MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
-};
 
 /// How close to a joint counts as on it, in pixels of a window 900 high. The
 /// markers are drawn at the same scale.
@@ -111,8 +107,17 @@ pub enum Errand {
 ///
 /// Without a file for the creature, it first asks which one to work on.
 pub fn start(creature: Creature, camera: OrbitCamera, show_bones: bool) -> App {
+    start_in(recovery::folder(), creature, camera, show_bones)
+}
+
+/// The same, with another folder for the copies that outlive a crash, or none at all.
+fn start_in(
+    folder: Option<PathBuf>,
+    creature: Creature,
+    camera: OrbitCamera,
+    show_bones: bool,
+) -> App {
     let is_asking = creature.is_sample;
-    let folder = recovery::folder();
     let camera = between_panels(camera);
     App {
         errands: Vec::new(),
@@ -147,6 +152,7 @@ pub fn start(creature: Creature, camera: OrbitCamera, show_bones: bool) -> App {
         touched: None,
         modifiers: Modifiers::default(),
         cursor: Point::default(),
+        pen: None,
         grabbed_at: Point::default(),
         pressed_at: Point::default(),
         is_dragged: false,
@@ -362,6 +368,8 @@ pub struct App {
     touched: Option<String>,
     modifiers: Modifiers,
     cursor: Point,
+    /// What the pen does, if there is one on the tablet.
+    pen: Option<Pen>,
     /// Where the cursor was when it last took hold of a joint.
     grabbed_at: Point,
     /// Where the button went down.
@@ -640,7 +648,6 @@ impl App {
         self.next.is_some()
     }
 
-    #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
     pub fn is_unsaved(&self) -> bool {
         self.is_unsaved
     }
@@ -677,7 +684,7 @@ impl App {
             Tool::String | Tool::Cut if self.playing.is_none() => self.studio.strings(&self.camera),
             _ => Vec::new(),
         };
-        let strings = strings.iter().map(|string| ui::Line {
+        let strings = strings.iter().map(|string| desk::Line {
             points: string.points.iter().map(pixels).collect(),
             bunch: string.bunch.iter().map(pixels).collect(),
             bead: string.bead.as_ref().map(pixels),
@@ -687,7 +694,7 @@ impl App {
             Tool::String => self.studio.beats(),
             _ => Vec::new(),
         };
-        let beats = beats.into_iter().map(|beat| ui::Heart {
+        let beats = beats.into_iter().map(|beat| desk::Heart {
             at: [
                 0.5 * width + beat.at[0] * height,
                 (0.5 - beat.at[1]) * height,
@@ -703,7 +710,7 @@ impl App {
         };
         let mut dots: Vec<_> = knots
             .iter()
-            .map(|knot| ui::Dot {
+            .map(|knot| desk::Dot {
                 at: pixels(&knot.at),
                 look: if knot.is_end { Look::End } else { Look::Bulge },
                 is_hot: false,
@@ -714,7 +721,7 @@ impl App {
         if is_working && matches!(self.tool, Tool::Select | Tool::Plate) {
             let reach = self.reach();
             let corners = self.studio.corner_dots(&self.camera, reach);
-            dots.extend(corners.iter().map(|dot| ui::Dot {
+            dots.extend(corners.iter().map(|dot| desk::Dot {
                 at: on_window(dot.at),
                 look: match dot.grip {
                     _ if dot.is_doomed => Look::Doomed,
@@ -730,7 +737,7 @@ impl App {
             && let Some(limb) = self.limb_to_split()
         {
             let places = self.studio.joint_places(limb, &self.camera, self.reach());
-            dots.extend(places.iter().map(|(end, at)| ui::Dot {
+            dots.extend(places.iter().map(|(end, at)| desk::Dot {
                 at: pixels(at),
                 look: Look::Between,
                 is_hot: self.splits == Some(*end),
@@ -738,7 +745,7 @@ impl App {
         }
         if is_working && self.tool == Tool::Fuse {
             let hot = self.meeting_under_cursor().map(|meeting| meeting.limbs);
-            dots.extend(self.studio.meetings().iter().map(|meeting| ui::Dot {
+            dots.extend(self.studio.meetings().iter().map(|meeting| desk::Dot {
                 at: pixels(&meeting.at),
                 look: match meeting.is_fused {
                     true => Look::Fused,
@@ -762,13 +769,13 @@ impl App {
             });
         if shows_muscles {
             let ends = self.studio.muscle_ends(&self.camera);
-            dots.extend(ends.into_iter().map(|(grip, at)| ui::Dot {
+            dots.extend(ends.into_iter().map(|(grip, at)| desk::Dot {
                 at: on_window(at),
                 look: Look::End,
                 is_hot: self.grip == Some(grip),
             }));
         }
-        let gizmo = gizmo.map(|gizmo| ui::Handles {
+        let gizmo = gizmo.map(|gizmo| desk::Handles {
             middle: on_window(gizmo.middle),
             arrows: gizmo
                 .arrows
@@ -825,7 +832,7 @@ impl App {
                 let [right, _, _] = self.camera.axes();
                 let edge = pixels(&(hit + right * width));
                 let middle = pixels(&hit);
-                Some(ui::Ring {
+                Some(desk::Ring {
                     at: hit,
                     middle,
                     radius: (edge[0] - middle[0]).hypot(edge[1] - middle[1]),
@@ -2574,7 +2581,7 @@ impl App {
                 has_hold.then_some(Drag::String)
             }
             Tool::Scar => {
-                let is_fresh = self.modifiers.alt_key();
+                let is_fresh = self.digs();
                 if self.studio.wound_press(&self.camera, ray, is_fresh) {
                     return Some(Drag::Sculpt);
                 }
@@ -2595,7 +2602,7 @@ impl App {
                 Some(Drag::Stroke)
             }
             Tool::Sculpt => {
-                let [smooths, digs] = [self.modifiers.shift_key(), self.modifiers.alt_key()];
+                let [smooths, digs] = [self.modifiers.shift_key(), self.digs()];
                 if self.studio.sculpt_press(&self.camera, ray, smooths, digs) {
                     return Some(Drag::Sculpt);
                 }
@@ -2605,7 +2612,7 @@ impl App {
                 Some(Drag::Done)
             }
             Tool::Mask => {
-                let wipes = self.modifiers.alt_key();
+                let wipes = self.digs();
                 if self.studio.mask_press(&self.camera, ray, wipes) {
                     return Some(Drag::Sculpt);
                 }
@@ -3758,6 +3765,17 @@ impl App {
         self.studio.deselect();
     }
 
+    /// Whether a brush takes away instead of adding.
+    fn digs(&self) -> bool {
+        self.modifiers.alt_key() || self.pen.is_some_and(|pen| pen.is_eraser)
+    }
+
+    /// What the pen does as of now, or `None` for a mouse and for a pen in the air. Say so
+    /// before the press or the move that came with it.
+    pub fn set_pen(&mut self, pen: Option<Pen>) {
+        self.pen = pen;
+    }
+
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
         self.modifiers = modifiers;
     }
@@ -3805,5 +3823,123 @@ impl App {
             #[cfg(target_os = "macos")]
             Picked::Quit => self.quit(),
         }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// A new creature in a window, with no trace of what else runs on this computer.
+    pub fn table() -> App {
+        let creature = Creature::start(Clay::Torso).unwrap();
+        let camera = first_view(&creature.studio, true);
+        let mut app = start_in(None, creature, camera, true);
+        app.act(Action::GoBack);
+        app.set_sheet(Sheet {
+            size: [1200, 900],
+            scale: 1.0,
+        });
+        app
+    }
+
+    /// Where a joint is in the window.
+    fn joint(app: &App, handle: usize) -> Point {
+        let [x, y] = app.camera.locate(app.studio.handles()[handle].position);
+        let [width, height] = app.sheet.size.map(f64::from);
+        let (x, y) = (f64::from(x), f64::from(y));
+        Point::new(0.5 * width + x * height, (0.5 - y) * height)
+    }
+
+    fn drag(app: &mut App, from: Point, to: Point) {
+        app.moved(from);
+        app.go_on_to(Instant::now());
+        app.button(MouseButton::Left, true);
+        for step in 1..=4 {
+            let part = f64::from(step) / 4.0;
+            let (x, y) = (to.x - from.x, to.y - from.y);
+            app.moved(Point::new(from.x + part * x, from.y + part * y));
+            // What a drag pulls on follows once a frame.
+            app.go_on_to(Instant::now());
+        }
+        app.button(MouseButton::Left, false);
+    }
+
+    fn command(app: &mut App, key: &str) {
+        app.set_modifiers(Modifiers {
+            control: true,
+            ..Modifiers::default()
+        });
+        app.key(Key::Character(key.into()));
+        app.set_modifiers(Modifiers::default());
+    }
+
+    #[test]
+    fn a_click_selects_a_joint_and_one_beside_it_lets_go() {
+        let mut app = table();
+        app.act(Action::Pick(Tool::Select));
+        let at = joint(&app, 1);
+        drag(&mut app, at, at);
+        assert_eq!(app.selected(), Some(1));
+        assert!(!app.studio.is_unsaved());
+        let beside = Point::new(150.0, 150.0);
+        drag(&mut app, beside, beside);
+        assert_eq!(app.selected(), None);
+    }
+
+    #[test]
+    fn a_drag_moves_a_joint_and_undo_brings_it_back() {
+        let mut app = table();
+        app.act(Action::Pick(Tool::Stretch));
+        let last = app.studio.handles().len() - 1;
+        let was = app.studio.handles()[last].position;
+        let from = joint(&app, last);
+        // Mirror keeps the spine in the middle, so sideways it would not follow.
+        let to = Point::new(from.x, from.y - 40.0);
+        drag(&mut app, from, to);
+        let now = joint(&app, last);
+        assert!(
+            (now.x - to.x).hypot(now.y - to.y) < 15.0,
+            "it is at {now:?}"
+        );
+        command(&mut app, "z");
+        assert!((app.studio.handles()[last].position - was).length() < 1e-4);
+    }
+
+    #[test]
+    fn a_drag_beside_the_creature_turns_the_view() {
+        let mut app = table();
+        let yaw = app.camera.yaw;
+        drag(&mut app, Point::new(150.0, 150.0), Point::new(350.0, 150.0));
+        assert_ne!(app.camera.yaw, yaw);
+        assert!(!app.studio.is_unsaved());
+    }
+
+    #[test]
+    fn quitting_asks_only_about_work_that_would_be_lost() {
+        let mut app = table();
+        app.act(Action::Pick(Tool::Stretch));
+        let from = joint(&app, 0);
+        drag(&mut app, from, Point::new(from.x, from.y + 40.0));
+        command(&mut app, "q");
+        assert!(app.asks_to_save() && !app.is_done());
+        app.key(Key::Escape);
+        assert!(!app.asks_to_save() && !app.is_done());
+        command(&mut app, "z");
+        command(&mut app, "q");
+        assert!(app.is_done());
+    }
+
+    #[test]
+    fn the_other_end_of_the_pen_digs() {
+        let mut app = table();
+        let pen = |is_eraser| Pen {
+            pressure: Some(0.5),
+            is_eraser,
+        };
+        app.set_pen(Some(pen(false)));
+        assert!(!app.digs());
+        app.set_pen(Some(pen(true)));
+        assert!(app.digs());
     }
 }
