@@ -273,7 +273,7 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     var solid = TOOTH;
     var shine = 0.0;
     if layers.plate != NO_PLATE {
-        solid = plates[layers.plate].color;
+        solid = plate_light(layers.plate, p);
         shine = plates[layers.plate].shine;
     }
     let plate = mix(solid, STAIN, clamp(stain, 0.0, 1.0) * 0.85);
