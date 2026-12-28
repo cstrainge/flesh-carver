@@ -36,6 +36,7 @@ impl Creature {
         let studio = Studio::restore(&path, draft).ok().flatten();
         let mut studio = studio.expect("the sample arm can be drawn");
         studio.set_clean();
+        studio.hurry();
         studio.flex_when_played();
         Self {
             studio,
@@ -95,8 +96,10 @@ impl Creature {
     /// Puts back what was not saved before a crash.
     pub fn restore(work: Work) -> Result<Self, Box<dyn Error>> {
         let studio = Studio::restore(&work.path, work.draft)?;
+        let mut studio = studio.ok_or("it has nothing to draw")?;
+        studio.hurry();
         Ok(Self {
-            studio: studio.ok_or("it has nothing to draw")?,
+            studio,
             path: Some(work.path),
             is_new: work.is_new,
             notices: Vec::new(),

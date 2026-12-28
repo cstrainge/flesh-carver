@@ -14,7 +14,7 @@ use crate::{
     commands,
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle},
     export::{Settings, export},
-    hand::{CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
+    hand::{Bend, CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
     prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
     shelf::{self, Creature},
@@ -156,6 +156,8 @@ fn start_in(
         pen: None,
         grabbed_at: Point::default(),
         pressed_at: Point::default(),
+        trail: Vec::new(),
+        heading: None,
         is_dragged: false,
         tuned: None,
         drag: None,
@@ -375,6 +377,11 @@ pub struct App {
     grabbed_at: Point,
     /// Where the button went down.
     pressed_at: Point,
+    /// Where the pointer went with a brush in hand and the brush did not go yet, from where
+    /// the brush is.
+    trail: Vec<Point>,
+    /// The way it went last, in pixels.
+    heading: Option<[f64; 2]>,
     /// Whether the pointer went far enough since then to be more than a click.
     is_dragged: bool,
     /// What the Select tool picked, if it is no joint, plate or strung muscle.
@@ -465,6 +472,7 @@ impl App {
 
     /// Goes on to this moment. Call it before drawing.
     pub fn go_on_to(&mut self, now: Instant) {
+        self.follow_trail();
         if self
             .message
             .as_ref()
@@ -3230,38 +3238,79 @@ impl App {
             | Drag::Done => {}
             Drag::Sculpt if self.studio.is_moving_lump() => {}
             Drag::Paint | Drag::Sculpt | Drag::Plate | Drag::String => {
-                // A fast hand skips pixels. Fill in the path it took.
-                let steps = (dx.hypot(dy) / height * 250.0).ceil().max(1.0);
-                for i in 1..=steps as usize {
-                    let t = i as f64 / steps;
-                    let at = Point::new(from.x + dx * t, from.y + dy * t);
-                    let is_last = i == steps as usize;
-                    if drag == Drag::Paint {
-                        self.studio.drag(self.camera.eye(), self.ray(at));
-                    } else if drag == Drag::Sculpt {
-                        self.studio.sculpt_drag(self.camera.eye(), self.ray(at));
-                    } else if drag == Drag::String {
-                        // Only a new string needs all of the path.
-                        if self.studio.is_pulling_string() || is_last {
-                            let place = self.place(at);
-                            self.studio.string_drag(&self.camera, place);
-                        }
-                    } else if self.studio.is_drawing_plate() || is_last {
-                        // Only drawing needs all of the path. Pushing goes straight there.
-                        let place = self.place(at);
-                        self.studio.plate_drag(&self.camera, place);
-                    }
+                if self.trail.is_empty() {
+                    self.trail.push(from);
                 }
-                self.changed = true;
+                self.trail.push(to);
             }
         }
     }
 
+    /// Takes the brush along all that the pointer did since the last time. It waits for the
+    /// next image, because a mouse can move far more often than there are images, and none of
+    /// its moves may hold those up.
+    fn follow_trail(&mut self) {
+        let trail = std::mem::take(&mut self.trail);
+        let Some((_, drag)) = self.drag else {
+            return;
+        };
+        let height = f64::from(self.sheet.size[1]);
+        let mut spots = Vec::new();
+        for ends in trail.windows(2) {
+            let (from, to) = (ends[0], ends[1]);
+            let long = (to.x - from.x).hypot(to.y - from.y);
+            if long == 0.0 {
+                continue;
+            }
+            // A fast hand skips pixels. Fill in the path it took.
+            let steps = (long / height * 250.0).ceil().max(1.0);
+            let bend = Bend::new(self.heading, from, to);
+            spots.extend((1..=steps as usize).map(|i| bend.at(i as f64 / steps)));
+            self.heading = Some(bend.heading());
+        }
+        let Some(last) = spots.last().copied() else {
+            return;
+        };
+        match drag {
+            Drag::Paint => {
+                for at in spots {
+                    self.studio.drag(self.camera.eye(), self.ray(at));
+                }
+            }
+            Drag::Sculpt => {
+                let rays: Vec<Vec3> = spots.into_iter().map(|at| self.ray(at)).collect();
+                self.studio.sculpt_along(self.camera.eye(), &rays);
+            }
+            Drag::String => {
+                for at in spots {
+                    // Only a new string needs all of the path.
+                    if self.studio.is_pulling_string() || at == last {
+                        let place = self.place(at);
+                        self.studio.string_drag(&self.camera, place);
+                    }
+                }
+            }
+            Drag::Plate => {
+                for at in spots {
+                    // Only drawing needs all of the path. Pushing goes straight there.
+                    if self.studio.is_drawing_plate() || at == last {
+                        let place = self.place(at);
+                        self.studio.plate_drag(&self.camera, place);
+                    }
+                }
+            }
+            _ => return,
+        }
+        self.changed = true;
+    }
+
     pub fn button(&mut self, button: MouseButton, is_down: bool) {
+        self.follow_trail();
         match (is_down, self.drag) {
             (true, None) if !self.is_over_panel() => {
                 self.pressed_at = self.cursor;
                 self.is_dragged = false;
+                self.heading = None;
                 // Whoever works on the creature is done typing.
                 self.leave_field();
                 let drag = match button {
@@ -3725,6 +3774,7 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key) {
+        self.follow_trail();
         if self.is_typing {
             return self.key_while_typing(&key);
         }
@@ -3814,6 +3864,7 @@ impl App {
 
     /// The wheel, sideways and up.
     pub fn wheel(&mut self, [x, y]: [f32; 2]) {
+        self.follow_trail();
         if self.is_over_panel() {
             return;
         }
@@ -3827,6 +3878,7 @@ impl App {
 
     /// Two fingers that move apart.
     pub fn pinch(&mut self, amount: f32) {
+        self.follow_trail();
         if !self.is_over_panel() {
             self.zoom(amount);
         }

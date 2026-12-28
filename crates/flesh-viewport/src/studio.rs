@@ -461,6 +461,12 @@ impl Studio {
         Self::open_with(document, true)
     }
 
+    /// From now on it does not wait for clay that can be made on the side, like a creature
+    /// that was [opened quickly](Self::open_quickly).
+    pub fn hurry(&mut self) {
+        self.in_background = true;
+    }
+
     fn open_with(document: Document, in_background: bool) -> Option<Self> {
         let body = document.build();
         let points = own_points(&body);
