@@ -2,11 +2,11 @@ use std::{error::Error, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{
-    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Part, Rises, ScarRelief, Vec3,
+    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Mask, Part, Rises, ScarRelief, Vec3,
 };
 use wgpu::util::DeviceExt;
 
-use crate::{ClayBuffer, Ground, Markers, OrbitCamera, SpaceMap, Studio, Tool};
+use crate::{ClayBuffer, Ground, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
@@ -45,8 +45,21 @@ impl Gpu {
             ..wgpu::Limits::default()
         };
         let limits = limits.using_resolution(most);
+        // To write the distances of a [`SpaceMap`] as small numbers.
+        let small = adapter.get_texture_format_features(wgpu::TextureFormat::R16Float);
+        let mut features = wgpu::Features::empty();
+        if small
+            .allowed_usages
+            .contains(wgpu::TextureUsages::STORAGE_BINDING)
+        {
+            features =
+                adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        }
+        // For a [`Pace`].
+        features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
                 required_limits: limits,
                 ..Default::default()
             }))?;
@@ -580,6 +593,17 @@ struct View {
     end: u32,
 }
 
+/// The colors of the masks, one after the other, as the screen takes them. None of them looks
+/// like flesh or bone.
+pub const MASK_COLORS: [[u8; 3]; 6] = [
+    [0x2F, 0xD0, 0xC0],
+    [0xF5, 0xB8, 0x2E],
+    [0x8E, 0x7C, 0xFF],
+    [0x7E, 0xD9, 0x4B],
+    [0xFF, 0x6F, 0xC8],
+    [0x4B, 0x9C, 0xFF],
+];
+
 /// Everything that can change between two images of the same creature.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
@@ -650,7 +674,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut clay = ClayBuffer::new(device);
-        clay.update(device, &gpu.queue, studio.flesh());
+        clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
         let mut map = SpaceMap::new(device);
         let mut renderer = Self {
             bind_group: bind(gpu, &pipeline, &view_buffer, &clay, &mut map, studio),
@@ -669,7 +693,8 @@ impl Renderer {
 
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
-        self.clay.update(&gpu.device, &gpu.queue, studio.flesh());
+        self.clay
+            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
         self.bind_group = bind(
             gpu,
             &self.pipeline,
@@ -690,7 +715,33 @@ impl Renderer {
         self.bounds = (center, radius + self.scar_height);
     }
 
+    /// Fills as much of the target as the size of the frame, from its top left corner.
     pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, frame: &Frame) {
+        self.draw_timed(gpu, target, frame, None);
+    }
+
+    /// The same, and lets `pace` know how long it takes. It has this share of the pixels that
+    /// a sharp one has along each side.
+    pub fn draw_at(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        pace: &mut Pace,
+        share: f32,
+    ) {
+        pace.learn();
+        self.draw_timed(gpu, target, frame, Some(pace));
+        pace.submitted(share);
+    }
+
+    fn draw_timed(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        pace: Option<&Pace>,
+    ) {
         let [width, height] = frame.size.map(|side| side as f32);
         let [right, up, forward] = frame.camera.axes();
         let half_height = OrbitCamera::HALF_HEIGHT;
@@ -750,14 +801,28 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: pace.and_then(Pace::start),
                 ..Default::default()
             });
+            pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
+        if let Some(pace) = pace {
+            pace.stop(&mut encoder);
+        }
         gpu.queue.submit([encoder.finish()]);
     }
+}
+
+/// The mask that shows, and what it is drawn with.
+fn paint(studio: &Studio) -> Option<(&Mask, Vec3)> {
+    let mask = studio.shown_mask()?;
+    let color = MASK_COLORS[studio.picked_mask()? % MASK_COLORS.len()];
+    // From what screens take to amounts of light.
+    let light = color.map(|v| (f32::from(v) / 255.0).powf(2.2));
+    Some((mask, light.into()))
 }
 
 fn bind(
@@ -802,7 +867,21 @@ fn bind(
         binding,
         resource: buffer.as_entire_binding(),
     });
-    let entries: Vec<_> = entries.collect();
+    let mut entries: Vec<_> = entries.collect();
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("solid"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 11,
+        resource: wgpu::BindingResource::TextureView(map.solid()),
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 12,
+        resource: wgpu::BindingResource::Sampler(&sampler),
+    });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("viewport"),
         layout: &pipeline.get_bind_group_layout(0),

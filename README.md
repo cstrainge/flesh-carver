@@ -16,10 +16,12 @@ Pick **New creature** to get a torso to pull limbs out of, or start from a bare 
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
 `.flesh` file on the window.
 
-![A creature with bone plates and unsaved changes, between the tool bar on the left and the settings of the tool in hand at the bottom](docs/tools.png)
+![A creature with bone plates and unsaved changes, in the app as it was before the settings moved to the right](docs/tools.png)
 
 Pick a tool from the bar, then drag on the creature. The same tools work on every
-creature, and any part of it will do: you do not have to hit a joint.
+creature, and any part of it will do: you do not have to hit a joint. What
+you can set about the tool and about the part that is selected is in the panel on the right,
+and only that. *Hide* folds it away, and *Settings* brings it back.
 
 - **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
   A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone. The
@@ -108,7 +110,7 @@ creature, and any part of it will do: you do not have to hit a joint.
   *Head* pulls a plain head out of a neck, with its nose at the pointer. It is one skin that
   the Shape tool can pull into anything. Pull the snout to aim it.
   *Eye* opens an eye anywhere on the skin with a click. Drag its middle to move it, or its
-  edge to shape the opening. Scroll while you drag for a bigger one. The sliders below set
+  edge to shape the opening. Scroll while you drag for a bigger one. The sliders on the right set
   how wide it is, how angry, and where it looks. With the mirror on you get two, or one in
   the middle of a face. It takes from no lids to eight, coming from any side: two make an
   eye, one a gill, and five shut like a purse. Turn *Ball* off for an empty hole.
@@ -164,6 +166,12 @@ creature, and any part of it will do: you do not have to hit a joint.
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
+- **Mask** marks places for other programs: where mist leaks out, what glows, what is wet.
+  What a mask means is up to you. Make as many as you like, name them, and paint each one on
+  the creature with a soft brush. Hold Alt to wipe. A mask changes nothing about the shape,
+  and its paint stays where it is when you pose or reshape the body. Export makes a gray
+  texture of every mask, except those where you turn *Export* off. Eyes and teeth take no
+  paint.
 - **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
   crossed out before you click.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
@@ -244,7 +252,7 @@ Everything has a button. These are quicker:
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S` | Pick Hand and head, Cut, Fuse or Sculpt |
+| `H`, `X`, `F`, `S`, `K` | Pick Hand and head, Cut, Fuse, Sculpt or Mask |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar or the brush |
@@ -268,14 +276,14 @@ There is one exception. While you have unsaved changes, a hidden copy of them st
 folder of the app's own, away from your files. If FleshCarver crashes, it offers to bring
 them back the next time it starts. Saving or quitting throws the copy away.
 
-The shape goes in a `.flesh` file. The scars, the sculpting and the pose go in a `.carve` file of the
+The shape goes in a `.flesh` file. The scars, the sculpting, the masks and the pose go in a `.carve` file of the
 same name next to it, so keep the two together. Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.
 
 The demo arm is hardcoded in `crates/flesh-viewport/src/demo.rs`. Nothing you do to it
 is saved.
 
-A creature's file can define sliders. They show up on the right. Moving them changes
+A creature's file can define sliders. They show up on the right, under *Try it out*. Moving them changes
 what you see and not the file. To try the example, take a copy, so that saving
 does not change the original:
 
@@ -302,6 +310,9 @@ for the demo arm:
 ```sh
 cargo run --release -p flesh-viewport -- creature.flesh --bench
 ```
+
+If a creature is too much for the graphics card to draw 60 times a second, the window shows
+it a little softer while something moves, and sharp again as soon as it stops.
 
 On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
@@ -337,6 +348,7 @@ color and the normals by itself. For the skin these are:
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it |
 | `skin_id` | a color for each limb |
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
+| `skin_mask_NAME`, `plate_mask_NAME` | your own masks: white where you painted, black elsewhere. They are plain amounts, so turn sRGB off for them in Unreal |
 
 In Unreal, turn on Flip Green Channel for the normals. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
