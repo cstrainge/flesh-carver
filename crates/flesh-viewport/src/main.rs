@@ -205,7 +205,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         );
         return Ok(());
     }
-    let mut camera = app::first_view(&creature.studio, creature.is_new);
+    let mut camera = app::first_view(&creature.studio, creature.is_new && !creature.is_sample);
     camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
     camera.pitch = options.view.pitch.unwrap_or(camera.pitch);
     camera.zoom(options.view.zoom);

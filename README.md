@@ -285,8 +285,8 @@ The shape goes in a `.flesh` file. The scars, the sculpting, the masks and the p
 same name next to it, so keep the two together. Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.
 
-The demo arm is hardcoded in `crates/flesh-viewport/src/demo.rs`. Nothing you do to it
-is saved.
+The sample arm that the app starts with is a creature like any other. It comes from
+`samples/arm.flesh`, and saving makes a copy of your own.
 
 A creature's file can define sliders. They show up on the right, under *Try it out*. Moving them changes
 what you see and not the file. To try the example, take a copy, so that saving
@@ -310,7 +310,7 @@ cargo run --release -p flesh-viewport -- --shot arm.png --yaw 200
 ```
 
 To time how fast it draws, poses and sculpts on your computer, for a creature of your own or
-for the demo arm:
+for the sample arm:
 
 ```sh
 cargo run --release -p flesh-viewport -- creature.flesh --bench

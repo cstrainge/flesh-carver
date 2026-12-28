@@ -115,7 +115,7 @@ pub fn run(
     let events = events.build()?;
     let context = egui::Context::default();
     ui::set_look(&context);
-    let is_asking = creature.path.is_none();
+    let is_asking = creature.is_sample;
     let folder = recovery::folder();
     let camera = between_panels(camera);
     let mut app = App {
@@ -126,7 +126,7 @@ pub fn run(
         context,
         choices: is_asking.then(shelf::creatures),
         has_begun: !is_asking,
-        tool: first_tool(creature.is_new),
+        tool: first_tool(creature.is_new && !creature.is_sample),
         studio: creature.studio,
         path: creature.path,
         is_new: creature.is_new,
@@ -1355,14 +1355,15 @@ impl App {
         self.studio = creature.studio;
         self.path = creature.path;
         self.is_new = creature.is_new;
+        let starts_empty = creature.is_new && !creature.is_sample;
         self.notices = creature.notices;
-        self.home = between_panels(first_view(&self.studio, self.is_new));
+        self.home = between_panels(first_view(&self.studio, starts_empty));
         self.camera = self.home;
         self.looks.clear();
         self.turn = None;
         self.gliding = None;
         self.ground = None;
-        self.tool = first_tool(self.is_new);
+        self.tool = first_tool(starts_empty);
         self.choices = None;
         self.has_begun = true;
         self.hovered = None;
