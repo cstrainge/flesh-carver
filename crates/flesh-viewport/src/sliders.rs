@@ -122,7 +122,7 @@ fn form(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             all.find(|slider| desk.naming == Some(&slider.name))
         }
     };
-    let id = Id::unique("slider form").with((is_shaping, slider.map(|slider| &slider.name)));
+    let id = Id::unique("slider form").with(desk.form);
     let kept = ui.data(|data| data.get_temp::<[String; 2]>(id));
     let is_new = kept.is_none();
     let mut texts = kept.unwrap_or_else(|| {
@@ -167,17 +167,7 @@ fn form(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 });
             }
             // Finishing may fail, and then the name is still wanted.
-            if is_dropped || is_done && !is_shaping {
-                ui.data_mut(|data| data.remove::<[String; 2]>(id));
-            } else {
-                ui.data_mut(|data| data.insert_temp(id, texts));
-            }
+            ui.data_mut(|data| data.insert_temp(id, texts));
         });
     });
-}
-
-/// Forgets the name that was typed for a slider that is done now.
-pub fn forget_form(context: &egui::Context, slider: Option<&str>) {
-    let id = Id::unique("slider form").with((true, slider));
-    context.data_mut(|data| data.remove::<[String; 2]>(id));
 }

@@ -117,6 +117,8 @@ pub fn start(creature: Creature, camera: OrbitCamera, show_bones: bool) -> App {
         is_covered: false,
         is_typing: false,
         leaves_field: false,
+        unfolds: false,
+        forms: 0,
         sheet: Sheet::default(),
         keeping: None,
         crashed: folder.as_deref().map_or(Vec::new(), recovery::leftovers),
@@ -313,6 +315,10 @@ pub struct App {
     is_typing: bool,
     /// Whether that field has to give it back.
     leaves_field: bool,
+    /// Whether the settings have to be in sight.
+    unfolds: bool,
+    /// How many times the form for a slider was opened.
+    forms: usize,
     sheet: Sheet,
     /// The joint whose limb is about to become a piece.
     keeping: Option<String>,
@@ -599,6 +605,11 @@ impl App {
     /// Whether the field that has the keyboard has to give it back, since this was last asked.
     pub fn leaves_field(&mut self) -> bool {
         std::mem::take(&mut self.leaves_field)
+    }
+
+    /// Whether the settings have to be unfolded now.
+    pub fn unfolds(&mut self) -> bool {
+        std::mem::take(&mut self.unfolds)
     }
 
     pub fn errands(&mut self) -> Vec<Errand> {
@@ -983,6 +994,7 @@ impl App {
                 .is_shaping()
                 .then(|| self.studio.shaped_slider()),
             naming: self.naming.as_deref(),
+            form: self.forms,
             notices: &self.notices,
             message: match &self.message {
                 Some((text, _)) => Some(text),
@@ -1299,7 +1311,10 @@ impl App {
                 self.stop_playing();
                 self.studio.delete_slider(&name);
             }
-            Action::NameSlider(name) => self.naming = Some(name),
+            Action::NameSlider(name) => {
+                self.forms += 1;
+                self.naming = Some(name);
+            }
             Action::LabelSlider(label, group) => {
                 if let Some(name) = self.naming.take() {
                     self.stop_playing();
@@ -1333,17 +1348,16 @@ impl App {
         self.stop_playing();
         self.naming = None;
         if self.studio.start_slider(slider) {
-            crate::side::fold(&self.context, false);
+            self.forms += 1;
+            self.unfolds = true;
             self.say("Everything you reshape now goes into the slider, until you press Done.");
         }
     }
 
     fn finish_slider(&mut self, label: &str, group: &str) {
         self.stop_playing();
-        let changed = self.studio.shaped_slider().map(|slider| slider.name);
         match self.studio.finish_slider(label, group) {
             Ok(left_out) => {
-                crate::sliders::forget_form(&self.context, changed.as_deref());
                 // What is left in the panel is the new slider.
                 self.pick_part(None);
                 self.message = None;
@@ -1363,7 +1377,7 @@ impl App {
     fn is_kept_by_slider(&mut self) -> bool {
         let is_shaping = self.studio.is_shaping();
         if is_shaping {
-            crate::side::fold(&self.context, false);
+            self.unfolds = true;
             self.say("Finish the slider first. Press Done or Cancel on the right.");
         }
         is_shaping

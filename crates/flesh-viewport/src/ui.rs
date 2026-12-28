@@ -197,6 +197,8 @@ pub struct Desk<'a> {
     pub shaping: Option<Option<OwnSlider>>,
     /// The slider that gets another name.
     pub naming: Option<&'a str>,
+    /// Tells the form for that apart from earlier ones, which are done.
+    pub form: usize,
     pub notices: &'a [String],
     pub message: Option<&'a str>,
     pub strings: Vec<Line>,

@@ -404,6 +404,7 @@ fn usual(kind: &str, property: &str) -> Option<(Option<&'static str>, Value)> {
         ("muscle", "flat") => number("flat", 0.0),
         ("muscle", "tone") => number("tone", 0.5),
         ("muscle", "soft") => number("soft", 0.0),
+        ("muscle", "taut") => number("taut", 0.0),
         ("muscle", "wide") => (Some("wide"), Value::List(vec![Value::Number(1.0); 2])),
         ("plate" | "rod", "swell") => number("swell", 0.0),
         ("plate" | "rod", "loose") => number("loose", 0.0),
