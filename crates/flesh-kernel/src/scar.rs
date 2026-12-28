@@ -29,6 +29,8 @@ pub struct Scar {
     brush: Option<(Brush, f32)>,
     /// The [`Mask`](crate::Mask) that it is painted on, instead of changing the shape.
     mask: Option<Arc<str>>,
+    /// How thick the limb was where it was made, if it grows and shrinks with that.
+    girth: Option<f32>,
     /// How a lock of hair runs: how far each place along it is from its root, in the frame of
     /// what the root is on.
     hair: Option<Arc<[Vec3]>>,
@@ -218,6 +220,7 @@ impl Scar {
             width: self.width,
             brush: self.brush,
             mask: self.mask.clone(),
+            girth: self.girth,
             hair: self.hair.clone(),
             slider: self.slider.clone(),
             dose: self.dose,
@@ -237,6 +240,7 @@ impl Scar {
             width,
             brush: None,
             mask: None,
+            girth: None,
             hair: None,
             slider: None,
             dose: 1.0,
@@ -246,6 +250,20 @@ impl Scar {
 
     pub fn width(&self) -> f32 {
         self.width
+    }
+
+    /// How thick the limb was that it was made on, where it was made. On one that has become
+    /// thicker since, all of it is bigger. `None` if it always stays as it is. See
+    /// [`Clay::fitted`](crate::Clay::fitted).
+    pub fn girth(&self) -> Option<f32> {
+        self.girth
+    }
+
+    pub fn with_girth(&self, girth: Option<f32>) -> Self {
+        Self {
+            girth,
+            ..self.clone()
+        }
     }
 
     /// The bones that hold each point of the scar.
