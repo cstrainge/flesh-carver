@@ -6,12 +6,13 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, MaskLabel, Unit};
-use flesh_kernel::Pupil;
+use flesh_kernel::{Pupil, Vec3};
 use flesh_mesh::Print;
 
 use crate::{
-    Axis, Brushes, Dial, Face, Feature, Grip, Kind, Light, MaskBrush, MuscleKind, OrbitCamera,
-    OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes, colors::Color, hand::CursorIcon,
+    Axis, Brushes, Dial, Face, Feature, Grip, HideLook, HideZone, Kind, Light, MaskBrush,
+    MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes,
+    colors::Color, hand::CursorIcon,
 };
 
 /// The brush, in pixels of the window.
@@ -177,8 +178,13 @@ pub struct Desk<'a> {
     pub feature: Option<Feature>,
     /// The pupil of the eye that was in hand last.
     pub pupil: Option<Pupil>,
-    /// The color inside of the mouth that was in hand last.
-    pub mouth_color: Option<[f32; 3]>,
+    /// The limb that is dressed alone.
+    pub dressed: Option<&'a str>,
+    pub hide_zone: HideZone,
+    /// The colors of the skin and of its spots, if it wears anything.
+    pub hide_colors: Option<[Vec3; 2]>,
+    /// The colors inside of the mouth that was in hand last, and of its teeth.
+    pub mouth_colors: Option<[Vec3; 2]>,
     /// Whether that eye has a ball, and the colors of its iris and the rest.
     pub ball: Option<(bool, [[f32; 3]; 2])>,
     pub brushes: Brushes,
@@ -439,8 +445,12 @@ pub enum Action {
     Muscles(MuscleKind),
     Feature(Feature),
     Pupil(Pupil),
+    HideLook(HideLook),
+    HideZone(HideZone),
+    HideColors([Vec3; 2]),
+    Undress,
     Ball(bool),
-    MouthColor([f32; 3]),
+    MouthColors([[f32; 3]; 2]),
     EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),
     /// What a solid limb is colored with, and what that runs into toward its tip.
@@ -520,6 +530,8 @@ pub struct Limits {
     pub grips: Vec<(TurnGrip, [f32; 2])>,
     /// The one in hand, or that a click would take hold of.
     pub hot: Option<TurnGrip>,
+    /// The bones where that one would bring them, while it is not in hand yet.
+    pub ghosts: Vec<[[f32; 2]; 2]>,
 }
 
 /// The key that goes with the letters of shortcuts.

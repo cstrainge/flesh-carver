@@ -30,6 +30,8 @@ pub enum Tool {
     Scar,
     /// Pushes the flesh around like clay.
     Sculpt,
+    /// Dresses the creature in scales, bark and the like.
+    Skin,
     /// Paints masks for other programs, which change nothing about the shape.
     Mask,
     /// Pulls locks of hair out of the skin.
@@ -120,7 +122,7 @@ const WEB_HINT: &str = if cfg!(target_os = "macos") {
 
 impl Tool {
     /// In the order of the bar.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Select,
         Self::Sculpt,
         Self::Pose,
@@ -131,6 +133,7 @@ impl Tool {
         Self::Web,
         Self::Muscle,
         Self::Fat,
+        Self::Skin,
         Self::Plate,
         Self::String,
         Self::Scar,
@@ -148,7 +151,7 @@ impl Tool {
                 Tab::Grow
             }
             Self::Stretch | Self::Shape | Self::Fat => Tab::Shape,
-            Self::Sculpt | Self::Scar | Self::Mask => Tab::Sculpt,
+            Self::Sculpt | Self::Scar | Self::Mask | Self::Skin => Tab::Sculpt,
             Self::Pose | Self::String => Tab::Move,
         }
     }
@@ -172,6 +175,7 @@ impl Tool {
             Self::Fan => 'H',
             Self::Web => 'W',
             Self::Sculpt => 'S',
+            Self::Skin => 'D',
             Self::Mask => 'K',
             Self::Hair => 'A',
         }
@@ -200,7 +204,7 @@ impl Tool {
             },
             Self::Pose => Card {
                 label: "Pose",
-                hint: "Drag any part of a limb to pose it. Its shape at rest stays as it is.",
+                hint: "Drag a part to swing it, or a ring to bring the whole limb.",
                 icon: Icon {
                     lines: &[
                         &[[4.0, 21.0], [8.0, 10.0], [19.0, 14.0]],
@@ -419,6 +423,37 @@ impl Tool {
                     dots: &[],
                 },
             },
+            Self::Skin => Card {
+                label: "Skin",
+                hint: "Pick a look, and the whole creature wears it. Click a limb first to \
+                       dress only that one. Click it again to go back to all.",
+                icon: Icon {
+                    lines: &[
+                        &[
+                            [3.0, 6.0],
+                            [3.0, 10.0],
+                            [7.5, 13.0],
+                            [12.0, 10.0],
+                            [12.0, 6.0],
+                        ],
+                        &[
+                            [12.0, 6.0],
+                            [12.0, 10.0],
+                            [16.5, 13.0],
+                            [21.0, 10.0],
+                            [21.0, 6.0],
+                        ],
+                        &[
+                            [7.5, 13.0],
+                            [7.5, 17.0],
+                            [12.0, 20.0],
+                            [16.5, 17.0],
+                            [16.5, 13.0],
+                        ],
+                    ],
+                    dots: &[],
+                },
+            },
             Self::Mask => Card {
                 label: "Mask",
                 hint: "Paint where something special goes, like glow or escaping mist. Hold Alt \
@@ -496,6 +531,7 @@ impl Tool {
             | Self::Fan
             | Self::Web
             | Self::Fat
+            | Self::Skin
             | Self::Plate
             | Self::Scar
             | Self::Sculpt

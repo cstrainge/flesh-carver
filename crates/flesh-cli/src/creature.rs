@@ -71,5 +71,6 @@ pub fn ready(document: Document, changes: &Changes) -> Result<Studio, Failure> {
         return Err("something in it keeps its fat from changing".into());
     }
     studio.finish_clay();
+    studio.finish_hide();
     Ok(studio)
 }

@@ -142,7 +142,9 @@ pub fn panel() -> Frame {
 /// What a drag with the Pose tool does.
 fn pose_hint(pull: Pull) -> &'static str {
     match pull {
-        Pull::Reach => "Drag any part of a limb to move it. Bones keep their length.",
+        Pull::Reach => {
+            "Drag a part to swing it from its joint. Drag a ring to bring the whole limb."
+        }
         Pull::Draw => "Press where the bend starts and draw. The limb lies along your line.",
         Pull::Stretch => "Drag the end of a neck, spine or limb to make it longer or shorter.",
         Pull::Crack => "Drag what is beyond a joint to bend it past where it should stop.",
@@ -641,7 +643,7 @@ mod tests {
     #[test]
     fn the_tools_stand_in_more_columns_in_a_low_window() {
         assert_eq!(tools_abreast(900.0), 1);
-        // One column of 17 tools needs 830.
+        // One column of 18 tools needs 870.
         assert_eq!(tools_abreast(800.0), 2);
         // Full HD at 150%, less the title and task bars.
         assert_eq!(tools_abreast(640.0), 2);

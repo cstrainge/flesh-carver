@@ -85,6 +85,7 @@ enum Edit {
     TuneSkin,
     Fan,
     Row,
+    Hide,
     Sculpt,
     MoveStroke,
     TuneStroke,
@@ -108,7 +109,7 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 44] = [
+const ALL: [Edit; 45] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
@@ -145,6 +146,7 @@ const ALL: [Edit; 44] = [
     Edit::TuneSkin,
     Edit::Fan,
     Edit::Row,
+    Edit::Hide,
     Edit::Sculpt,
     Edit::MoveStroke,
     Edit::TuneStroke,
@@ -531,6 +533,19 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.set_strap_dial(index, dice.between(low, high));
                 studio.finish_strap_dial();
             }
+        }
+        Edit::Hide => {
+            studio.dress_press(camera.eye(), ray(place));
+            studio.set_hide_zone(dice.pick(&HideZone::ALL).unwrap());
+            studio.wear_look(dice.pick(&HideLook::ALL).unwrap());
+            let dials = studio.hide_dials();
+            let index = dice.below(dials.len());
+            let [low, high] = dials[index].range;
+            // Tiny pieces take long.
+            let low = if index == 0 { 0.05 } else { low };
+            studio.set_hide_dial(index, dice.between(low, high));
+            studio.hide_release();
+            return format!("{:?} {}", studio.dressed_limb(), dials[index].label);
         }
         Edit::StringMuscle => {
             if studio.strap_press(&camera, at, REACH, true) {
@@ -1122,7 +1137,8 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
     let locks = studio.strokes.iter().flatten();
     let locks = locks.filter(|scar| scar.hair().is_some());
     let is_swallowed = locks.map(|lock| {
-        let root = lock.places(&studio.flesh)[0];
+        // One of a limb that was cut off has no places left.
+        let root = lock.places(&studio.flesh).first().copied().flatten();
         root.is_none_or(|root| studio.flesh.distance(root).value < -0.02)
     });
     for ((a, b), is_swallowed) in there.iter().zip(here).zip(is_swallowed) {
@@ -1276,7 +1292,12 @@ fn beating(seed: u64) -> Result<(), String> {
                 troubles.push(format!("{edit:?} {on}: {}", wrong.join("\n    ")));
             }
             if steps(&studio) == then {
-                if !is_same(&now, &was) {
+                // The angles of a pose are rounded in the file, so the end of a long limb moves
+                // a little when that is read again.
+                let is_read = edit == Edit::Reread
+                    && now.0 == was.0
+                    && now.1.iter().zip(&was.1).all(|(a, b)| a.distance(*b) < 2e-3);
+                if !is_read && !is_same(&now, &was) {
                     return Err("it changed, but there is nothing to undo".to_owned());
                 }
                 continue;

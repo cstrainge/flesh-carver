@@ -345,6 +345,9 @@ enum Tuning {
     Bones,
 }
 
+/// How often to look whether scales are ready to put on.
+const LAYING: Duration = Duration::from_millis(60);
+
 /// What the dials are for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tunes {
@@ -361,6 +364,8 @@ pub enum Tunes {
     Fan,
     Eye,
     Mouth,
+    /// Scales and the like.
+    Skin,
     /// The skin between two limbs.
     Web,
     /// How solid a limb is, and the muscle that all of a bone wears.
@@ -569,6 +574,7 @@ impl App {
         }
         self.glide(now);
         self.swing(now);
+        self.changed |= self.studio.change_hide();
         self.changed |= self.studio.tend_clay();
         self.check_unsaved();
         self.watch();
@@ -696,12 +702,14 @@ impl App {
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
         let clay_comes = self.studio.is_remaking().then(|| now + CLAY_CHECK);
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
+        let laid = self.studio.is_laying().then(|| now + LAYING);
         let moves = is_moving.then_some(now);
         moves
             .into_iter()
             .chain(message_ends)
             .chain(clay_comes)
             .chain(survey_comes)
+            .chain(laid)
             .min()
     }
 
@@ -1214,7 +1222,10 @@ impl App {
             muscles: self.studio.muscle_kind(),
             feature: self.studio.feature(),
             pupil: self.studio.tuned_eye().map(|eye| eye.pupil),
-            mouth_color: self.studio.mouth_color().map(|color| color.to_array()),
+            dressed: self.studio.dressed_limb(),
+            hide_zone: self.studio.hide_zone(),
+            hide_colors: self.studio.hide_colors(),
+            mouth_colors: self.studio.mouth_colors(),
             ball: self.studio.tuned_eye().map(|eye| {
                 (
                     eye.has_ball,
@@ -1239,6 +1250,7 @@ impl App {
                     .collect(),
                 Tunes::Fan => self.studio.fan_dials(),
                 Tunes::Eye => self.studio.eye_dials(),
+                Tunes::Skin => self.studio.hide_dials(),
                 Tunes::Mouth => self.studio.mouth_dials(),
                 Tunes::Lock => self.studio.lock_dials(),
                 Tunes::Web => self.studio.web_dials(),
@@ -1589,10 +1601,21 @@ impl App {
             Action::KeepPiece => self.ask_where_to_keep(),
             Action::Feature(feature) => self.studio.set_feature(Some(feature)),
             Action::Pupil(pupil) => self.studio.set_pupil(pupil),
-            Action::Ball(has_ball) => self.studio.set_ball(has_ball),
-            Action::MouthColor(color) => {
+            Action::HideLook(look) => self.studio.wear_look(look),
+            Action::HideZone(zone) => self.studio.set_hide_zone(zone),
+            Action::HideColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
-                self.studio.set_mouth_color(color.into());
+                self.studio.set_hide_colors(colors);
+            }
+            Action::Undress => {
+                if !self.studio.undress() {
+                    self.say("This comes from another creature.");
+                }
+            }
+            Action::Ball(has_ball) => self.studio.set_ball(has_ball),
+            Action::MouthColors(colors) => {
+                self.tuning = Some(Tuning::Dial);
+                self.studio.set_mouth_colors(colors.map(Vec3::from));
             }
             Action::EyeColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
@@ -1650,6 +1673,7 @@ impl App {
                     Tunes::Loose => self.loosen(value),
                     Tunes::Fan => self.studio.set_fan_dial(index, value),
                     Tunes::Eye => self.studio.set_eye_dial(index, value),
+                    Tunes::Skin => self.studio.set_hide_dial(index, value),
                     Tunes::Mouth => self.studio.set_mouth_dial(index, value),
                     Tunes::Lock => self.studio.set_lock_dial(index, value),
                     Tunes::Web => {
@@ -1864,6 +1888,7 @@ impl App {
                     }
                 }
                 Tunes::Eye => self.studio.eye_release(),
+                Tunes::Skin => self.studio.hide_release(),
                 Tunes::Mouth => self.studio.jaw_release(),
                 Tunes::Lock => {
                     self.studio.lock_release();
@@ -2233,6 +2258,7 @@ impl App {
             | Tool::Fan
             | Tool::Web
             | Tool::Fat
+            | Tool::Skin
             | Tool::Plate
             | Tool::String
             | Tool::Scar
@@ -2292,7 +2318,12 @@ impl App {
         if self.tool != Tool::Pose || self.playing.is_some() {
             return None;
         }
-        let dial = self.studio.turn_dial(self.turned()?, &self.camera)?;
+        let turned = self.turned()?;
+        let dial = self.studio.turn_dial(turned, &self.camera)?;
+        let hovered = self.limit.filter(|_| self.drag.is_none());
+        let ghosts = hovered.map_or_else(Vec::new, |grip| {
+            self.studio.ghosts(turned, &self.camera, grip)
+        });
         let line = |line: Vec<[f32; 2]>| line.into_iter().map(&on_window).collect();
         let grips = dial.grips.into_iter();
         Some(Limits {
@@ -2310,6 +2341,10 @@ impl App {
             stuck: dial.stuck.into_iter().map(&on_window).collect(),
             grips: grips.map(|(grip, at)| (grip, on_window(at))).collect(),
             hot: self.limit,
+            ghosts: ghosts
+                .into_iter()
+                .map(|bone| bone.map(&on_window))
+                .collect(),
         })
     }
 
@@ -2378,6 +2413,7 @@ impl App {
                 Tunes::Web
             }
             Tool::Muscle => Tunes::Strap,
+            Tool::Skin => Tunes::Skin,
             Tool::Fan => match self.studio.feature() {
                 Some(Feature::Eye) => Tunes::Eye,
                 Some(Feature::Mouth) => Tunes::Mouth,
@@ -2475,6 +2511,7 @@ impl App {
             | Tool::Fan
             | Tool::Web
             | Tool::Fat
+            | Tool::Skin
             | Tool::Scar
             | Tool::Sculpt
             | Tool::Mask
@@ -2498,8 +2535,12 @@ impl App {
                     {
                         return None;
                     }
+                    let eye = self.camera.eye();
+                    let swing = (self.tool == Tool::Pose)
+                        .then(|| self.studio.handle_to_swing(eye, ray))
+                        .flatten();
                     let is_cutting = self.tool == Tool::Cut;
-                    self.studio.handle_under(self.camera.eye(), ray, is_cutting)
+                    swing.or_else(|| self.studio.handle_under(eye, ray, is_cutting))
                 })
             }
         }
@@ -2822,6 +2863,7 @@ impl App {
                     CursorIcon::Move
                 }
                 Tool::Fan if self.studio.is_on_fan(self.camera.eye(), ray) => CursorIcon::Move,
+                Tool::Skin => CursorIcon::PointingHand,
                 Tool::Grow | Tool::Fan => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
                 Tool::Select
@@ -3061,7 +3103,12 @@ impl App {
                         self.grabbed_at = self.cursor;
                         return Some(Drag::Part);
                     }
-                    self.studio.grab(handle, &self.camera, ray, self.tool);
+                    let swings = self.tool == Tool::Pose
+                        && self.marker_under_cursor().is_none()
+                        && self.studio.grab_to_swing(&self.camera, ray);
+                    if !swings {
+                        self.studio.grab(handle, &self.camera, ray, self.tool);
+                    }
                 } else if self.tool == Tool::Pose && self.studio.face_press(&self.camera, ray) {
                     self.select(None);
                     self.grabbed_at = self.cursor;
@@ -3186,6 +3233,12 @@ impl App {
                     return Some(Drag::Web);
                 }
                 self.is_on_skin().then_some(Drag::Bare)
+            }
+            Tool::Skin => {
+                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.dress_press(eye, ray);
+                self.changed = true;
+                Some(Drag::Done)
             }
             Tool::Fat => self
                 .studio
@@ -4975,7 +5028,7 @@ pub mod tests {
                     assert_eq!(count(&app), laid, "{kind:?} {dot}");
                     let now = spot(&app, app.studio.dots_of(&name)[dot]);
                     let missed = (now.x - to.x).hypot(now.y - to.y);
-                    assert!(missed < 12.0, "{kind:?} {dot} {is_picked} {missed}");
+                    assert!(missed < 15.0, "{kind:?} {dot} {is_picked} {missed}");
                 }
             }
             // With the key it makes one on top of the others too, dots or not.

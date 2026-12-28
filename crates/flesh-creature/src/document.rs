@@ -24,6 +24,7 @@ mod expressions;
 mod eyes;
 mod grafts;
 mod heads;
+mod hides;
 mod points;
 mod row;
 mod slide;

@@ -3,13 +3,13 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Expression, Eye, Field, Form, Head,
-    HeadMap, Joint, Mask, Miter, Mouth, Part, Plate, Pose, Quat, Root, Scar, ScarRelief, Shaped,
-    Skin, Stiff, Strap, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web,
+    Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Expression, Eye, Field, Form,
+    Grain, Head, HeadMap, Hide, Joint, Mask, Miter, Mouth, Part, Pelt, Plate, Pose, Quat, Root,
+    Scar, ScarRelief, Shaped, Skin, Stiff, Strap, TaperedCapsule, Tug, Turning, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
     Change, ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap,
-    clawed_arm, drift_texture, head_buffer, web_buffer,
+    clawed_arm, drift_texture, head_buffer, hide_buffer, web_buffer,
 };
 use wgpu::util::DeviceExt;
 
@@ -36,6 +36,7 @@ const PROBE_SHADER: &str = "
 
 @compute @workgroup_size(64)
 fn probe(@builtin(global_invocation_id) id: vec3u) {
+    count_all();
     if id.x < arrayLength(&points) {
         distances[id.x] = field_distance(points[id.x].xyz);
     }
@@ -49,6 +50,7 @@ const PAINT_SHADER: &str = "
 
 @compute @workgroup_size(64)
 fn probe(@builtin(global_invocation_id) id: vec3u) {
+    count_all();
     if id.x < arrayLength(&points) {
         let p = points[id.x];
         // So that the layout has all buffers.
@@ -131,6 +133,7 @@ fn run(
     let plates = PlateBuffers::new(device, field);
     let webs = web_buffer(device, field);
     let heads = head_buffer(device, field);
+    let hide = hide_buffer(device, field);
     let mut clay = ClayBuffer::new(device);
     let mask = mask.map(|mask| (mask, Vec3::X));
     clay.update(device, &gpu.queue, field, mask);
@@ -166,6 +169,7 @@ fn run(
         (7, &webs),
         (8, clay.buffer()),
         (9, &heads),
+        (16, &hide),
     ];
     let mut map = SpaceMap::new(device);
     if is_mapped {
@@ -527,7 +531,7 @@ fn headed(snarl: f32) -> Field {
 }
 
 /// A jaw that is posed open, with clay on it.
-fn chewing() -> Field {
+fn chewing() -> [Field; 2] {
     let joint = |y: f32, z: f32, radius| Joint::new(Vec3::new(0.0, y, z), radius, 0.03);
     let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.07));
     let neck = armature.grow(
@@ -550,6 +554,12 @@ fn chewing() -> Field {
             ..Mouth::default()
         }),
     });
+    // A nostril under the clay.
+    let bare = armature.compile().unwrap();
+    let hit = bare.raycast(Vec3::new(1.0, 0.22, 0.22), -Vec3::X).unwrap();
+    let mut hole = Eye::on("nostril", &bare, hit, 0.012).unwrap();
+    (hole.has_ball, hole.open, hole.depth) = (false, 1.0, 1.5);
+    armature.add_eye(hole);
     let mold = armature.compile().unwrap();
     let mut clay = Clay::new(mold.clone());
     let mut lump = Scar::sculpting(Brush::Clay, 0.03, 1.0);
@@ -566,6 +576,26 @@ fn chewing() -> Field {
     pose.open("head", Some(0.8));
     let mut field = armature.compile_posed(&pose).unwrap();
     field.set_clay(Some(Arc::new(clay)));
+    [mold, field]
+}
+
+/// The field with ridged and cracked scales all over it.
+fn dressed(rest: &Field, field: &Field) -> Field {
+    let grain = |size: f32| Grain {
+        size,
+        ridge: 1.0,
+        lean: 0.4,
+        rough: 0.8,
+        marks: 0.6,
+        speckle: 0.7,
+        ..Grain::default()
+    };
+    let hide = Hide {
+        zones: [0.05, 0.03, 0.04].map(grain),
+        ..Hide::default()
+    };
+    let mut field = field.clone();
+    field.set_hide(Some(&Pelt::lay(rest, &[hide]).unwrap()));
     field
 }
 
@@ -852,14 +882,20 @@ fn shader_and_kernel_agree() {
     assert!(spread.webs().iter().any(|web| web.is_frill));
     let [headed, snarling] = [0.0, 1.0].map(headed);
     assert_eq!(headed.heads().len(), 2);
+    let [scaly, scaly_shut] = [&arm, &folded].map(|field| dressed(&arm, field));
+    let [shut_head, chewing] = chewing();
+    let scaly_head = dressed(&shut_head, &chewing);
     let fields = [
+        (scaly, smooth()),
+        (scaly_shut, smooth()),
+        (scaly_head, smooth()),
         (contoured([0.0; 2]), smooth()),
         (contoured([0.2, 1.3]), smooth()),
         (wrung, smooth()),
         (solid(), smooth()),
         (headed, smooth()),
         (snarling, smooth()),
-        (chewing(), smooth()),
+        (chewing, smooth()),
         (strapped(), smooth()),
         (open, smooth()),
         (closing, smooth()),
@@ -908,6 +944,8 @@ fn they_agree_on_skin_that_moved() {
     let drift = Arc::new(skin.drift().unwrap());
     assert!(drift.most() > 0.01, "{}", drift.most());
     let (plated, gouged) = plated();
+    let [shut, chewed] = chewing();
+    let scaly = dressed(&shut, &chewed);
     let mut carved = arm.clone();
     carved.set_clay(Some(sculpted(&arm)));
     for (mut field, scars) in [
@@ -916,7 +954,8 @@ fn they_agree_on_skin_that_moved() {
         (carved, ScarRelief::default()),
         (headed(0.0), ScarRelief::default()),
         (headed(1.0), ScarRelief::default()),
-        (chewing(), ScarRelief::default()),
+        (chewed, ScarRelief::default()),
+        (scaly, ScarRelief::default()),
         (tortured(), ScarRelief::default()),
     ] {
         field.set_drift(Some(drift.clone()));
@@ -946,6 +985,15 @@ fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
             let p = field.raycast(Vec3::new(x, y, 1.0), -Vec3::Z)?;
             Some((p + Vec3::Z * 0.01 * turn.sin()).extend(0.0).into())
         });
+    // Around the pieces that lie on it.
+    let on_hide = field.hide().into_iter().flat_map(|hide| hide.tiles());
+    let on_hide = on_hide.take(3000).enumerate().map(|(i, tile)| {
+        let [a, b, c] = [0.618, 0.755, 0.57].map(|step| (i as f32 * step).fract() - 0.5);
+        let [wide, long] = tile.look.half;
+        let aside = tile.across * a * 2.4 * wide + tile.along * b * 2.4 * long;
+        (tile.at + aside + tile.out * c * 0.02).extend(0.0).into()
+    });
+    let on_hide: Vec<[f32; 4]> = on_hide.collect();
     let on_plates = field.plates().iter().zip(field.shells());
     let on_plates = on_plates.filter(|(plate, clay)| plate.is_limb || clay.is_some());
     let on_plates = on_plates.flat_map(|(plate, _)| {
@@ -977,6 +1025,7 @@ fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
         })
         .chain(on_scars)
         .chain(on_clay)
+        .chain(on_hide)
         .chain(on_plates)
         .chain(in_mouths)
         .collect();
@@ -997,6 +1046,9 @@ fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
             None => 1.0,
         });
         let slack = slack + 0.01 * coat * kernel.abs();
+        // Deep in a cheek, looking for where the skin was with the jaw shut does so as well.
+        let is_deep = kernel < -0.01 && field.heads().iter().any(|head| head.mouth.is_some());
+        let slack = slack + if is_deep { 0.05 * kernel.abs() } else { 0.0 };
         // Far from a solid limb, rounding can pick another piece of it that is as close.
         let has_limbs = field.plates().iter().any(|plate| plate.is_limb);
         let slack = slack + if has_limbs { 0.012 * kernel.abs() } else { 0.0 };
@@ -1020,5 +1072,25 @@ fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
             is_left_out || (kernel - shader).abs() < slack || is_torn(),
             "at {point:?} the kernel says {kernel} and the shader says {shader}"
         );
+    }
+}
+
+#[test]
+fn everything_that_draws_counts_first() {
+    let shaders = [
+        include_str!("../src/shaders/viewport.wgsl"),
+        include_str!("../src/shaders/mapping.wgsl"),
+        PROBE_SHADER,
+        PAINT_SHADER,
+    ];
+    for shader in shaders {
+        let starts = shader.split("@fragment").skip(1);
+        for start in starts.chain(shader.split("@compute").skip(1)) {
+            let (_, body) = start.split_once("{\n").unwrap();
+            assert!(
+                body.trim_start().starts_with("count_all();"),
+                "`count_all` has to come first, or there is nothing to see:{start:.200}"
+            );
+        }
     }
 }
