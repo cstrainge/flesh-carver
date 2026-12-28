@@ -549,6 +549,21 @@ impl PosedHead {
         }
     }
 
+    /// Whether a point of the surface is inside the mouth, from 0 for no to 1. Lips are not:
+    /// that starts under what is skin when the mouth is shut.
+    pub fn in_mouth(&self, p: Vec3) -> f32 {
+        let Some(mouth) = self.mouth else {
+            return 0.0;
+        };
+        let q = self.inside(p);
+        let skin = self.map.height(mouth.shut(q));
+        let away = |from: f32, to: f32, x: f32| {
+            let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        (1.0 - away(0.001, 0.011, mouth.hollow(q, skin))) * away(0.004, 0.014, -skin)
+    }
+
     pub(crate) fn is_jaw_at_rest(&self) -> bool {
         self.mouth.is_none_or(|mouth| mouth.open == self.rest_open)
     }

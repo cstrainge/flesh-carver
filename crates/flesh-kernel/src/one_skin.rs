@@ -15,8 +15,14 @@ use glam::{Mat3, Quat, Vec3, Vec4};
 use crate::{Field, Part};
 
 /// Bones that a point can go back with, and the most steps to get there.
-const STARTS: usize = 4;
-const STEPS: usize = 10;
+const STARTS: usize = 5;
+const STEPS: usize = 24;
+/// How often it changes to the bone that holds the place it found.
+const HOLDERS: usize = 4;
+/// A step that leaves more than this much of the way calls for a new look around.
+const GOOD: f32 = 0.5;
+/// Keeps steps sensible where the body is folded flat.
+const EASE: f32 = 1e-3;
 /// The longest step, and when it is good enough, in the thickness of the bone.
 const STRIDE: f32 = 0.6;
 const EXACT: f32 = 4e-4;
@@ -27,8 +33,8 @@ const PROBE: f32 = 0.02;
 /// Where a bone's hold is strongest starts this far from its ends, in its thickness and
 /// relative to its length. The hold then passes evenly from one bone to the next.
 const CORE: [f32; 2] = [0.9, 0.42];
-/// How far around a bone others have a say, in the thickness of both.
-const AROUND: f32 = 3.0;
+/// How far around a bone others have a say, in its own thickness and in theirs.
+const AROUND: [f32; 2] = [2.0, 3.6];
 /// Holds weaker than this, relative to the strongest, are left out.
 const WEAK: f32 = 11.0;
 
@@ -161,7 +167,7 @@ impl OneSkin {
         let around = |a: &Hold| {
             let middle = a.start + a.axis * (0.5 * a.length);
             let near = holds.iter().enumerate().filter(|(_, b)| {
-                b.away(middle) < 0.5 * a.length + AROUND * (a.thick + b.thick)
+                b.away(middle) < 0.5 * a.length + AROUND[0] * a.thick + AROUND[1] * b.thick
             });
             near.map(|(i, _)| i).collect::<Vec<_>>()
         };
@@ -209,7 +215,12 @@ impl OneSkin {
             let weight = (-loose).exp() - (-WEAK).exp();
             // Both signs are the same turn.
             let own = Vec4::from(bone.turn);
-            let share = weight * if own.dot(Vec4::from(hold.turn)) < 0.0 { -1.0 } else { 1.0 };
+            let share = weight
+                * if own.dot(Vec4::from(hold.turn)) < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
             turn += own * share;
             shift += bone.shift * share;
             longer += bone.stretch(q) * weight;
@@ -221,10 +232,83 @@ impl OneSkin {
         turn * q + Vec3::new(away.x, away.y, away.z) + longer / total
     }
 
-    /// Calls `found` with each place of the resting body that is at `p` now, how much the
-    /// body is squeezed there, from 1 to 0 where it starts to fold, and the bone that it
-    /// goes with. Returns the nearest miss: that place and how far from `p` it is.
-    fn back(&self, p: Vec3, mut found: impl FnMut(Vec3, f32, usize)) -> Option<(Vec3, f32)> {
+    /// How the body around a resting point, which is `here` now, is turned and pulled.
+    fn pull(&self, hold: &Hold, q: Vec3, here: Vec3) -> Mat3 {
+        let probe = PROBE * hold.thick;
+        let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z]
+            .map(|way| (self.carry(hold, q + way * probe) - here) / probe);
+        Mat3::from_cols(x, y, z)
+    }
+
+    /// Looks from `q` for the resting point that is at `p` now, with the bones around one.
+    /// Returns where that ends, and how far off it is.
+    fn follow(&self, hold: &Hold, p: Vec3, mut q: Vec3) -> (Vec3, f32) {
+        let mut off = self.carry(hold, q) - p;
+        let mut back = Mat3::from_quat(hold.turn.inverse());
+        let (mut is_fresh, mut stride) = (false, 1.0);
+        for _ in 0..STEPS {
+            if off.length() < EXACT * hold.thick {
+                break;
+            }
+            let step = (back * off * -stride).clamp_length_max(STRIDE * hold.thick);
+            let next = self.carry(hold, q + step) - p;
+            let gain = next.length() / off.length();
+            if gain < 1.0 {
+                let turned = back * (next - off);
+                let along = step.dot(turned);
+                q += step;
+                off = next;
+                stride = 1.0;
+                if gain < GOOD {
+                    if along.abs() > 1e-12 {
+                        let row = back.transpose() * step;
+                        let column = (step - turned) / along;
+                        back += Mat3::from_cols(column * row.x, column * row.y, column * row.z);
+                    }
+                    is_fresh = false;
+                    continue;
+                }
+            } else if is_fresh {
+                stride *= 0.4;
+                continue;
+            }
+            // The guess is no good any more, so it takes a look around.
+            let pull = self.pull(hold, q, off + p);
+            let across = pull.transpose();
+            back = (across * pull + Mat3::IDENTITY * EASE).inverse() * across;
+            (is_fresh, stride) = (true, 1.0);
+        }
+        (q, off.length())
+    }
+
+    /// Where the skin folds, two resting points are at the same place, and one of them is
+    /// inside out. From that one, this is about where the other is.
+    fn unfolded(&self, hold: &Hold, q: Vec3, pull: Mat3) -> Vec3 {
+        let [x, y, z] = [pull.x_axis, pull.y_axis, pull.z_axis];
+        // The way in which the body is pressed flat.
+        let rows = Mat3::from_cols(y.cross(z), z.cross(x), x.cross(y)).transpose();
+        let longer = |a: Vec3, b: Vec3| if a.length() > b.length() { a } else { b };
+        let flat = longer(rows.x_axis, longer(rows.y_axis, rows.z_axis)).normalize_or_zero();
+        let probe = PROBE * hold.thick;
+        let aside = q + flat * probe;
+        let room = pull.determinant();
+        let more = self
+            .pull(hold, aside, self.carry(hold, aside))
+            .determinant()
+            - room;
+        let away = -2.0 * room * probe / more;
+        let most = 2.0 * hold.thick;
+        q + flat
+            * if away.is_finite() {
+                away.clamp(-most, most)
+            } else {
+                0.0
+            }
+    }
+
+    /// The place of the resting body that is at `p` now, and how far that is from the flesh.
+    /// Of several the one deepest in the flesh, as that is what shows.
+    fn back(&self, p: Vec3) -> Option<(Vec3, f32)> {
         let mut starts = [usize::MAX; STARTS];
         let mut near = [f32::INFINITY; STARTS];
         for (i, hold) in self.holds.iter().enumerate() {
@@ -247,60 +331,65 @@ impl OneSkin {
             }
             (starts[k], near[k]) = (i, away);
         }
-        let mut miss: Option<(Vec3, f32)> = None;
+        let mut nearest: Option<(Vec3, f32)> = None;
         let mut before = [Vec3::INFINITY; STARTS];
         for (k, start) in starts.into_iter().enumerate() {
-            let Some(hold) = self.holds.get(start) else {
+            let Some(mut hold) = self.holds.get(start) else {
                 break;
             };
-            let mut q = hold.carried_back(p);
-            let mut off = self.carry(hold, q) - p;
-            let mut back = Mat3::from_quat(hold.turn.inverse());
-            for _ in 0..STEPS {
-                if off.length() < EXACT * hold.thick {
-                    break;
-                }
-                let step = (back * off * -1.0).clamp_length_max(STRIDE * hold.thick);
-                let next = self.carry(hold, q + step) - p;
-                let turned = back * (next - off);
-                let along = step.dot(turned);
-                if along.abs() > 1e-12 {
-                    let row = back.transpose() * step;
-                    let column = (step - turned) / along;
-                    back += Mat3::from_cols(column * row.x, column * row.y, column * row.z);
-                }
-                q += step;
-                off = next;
+            let (mut q, mut off);
+            (hold, q, off) = self.settle(hold, p, hold.carried_back(p));
+            let is_known = |other: &Vec3| other.distance(q) < 2.0 * EXACT * hold.thick;
+            if before[..k].iter().any(is_known) {
+                continue;
             }
             before[k] = q;
-            if before[..k].iter().any(|other| other.distance(q) < 2.0 * EXACT * hold.thick) {
-                continue;
-            }
-            // Far from the bone it started with, others hold on that it knows nothing of.
-            let loose = |i: &usize| self.holds[*i].loose(q);
-            let all = 0..self.holds.len();
-            let tightest = all.min_by(|a, b| loose(a).total_cmp(&loose(b)));
-            if tightest.is_none_or(|i| !hold.around.contains(&i)) {
-                continue;
-            }
-            let off = off.length();
-            if off > LOST * hold.thick {
-                if miss.is_none_or(|(_, least)| off < least) {
-                    miss = Some((q, off));
+            let mut room = self.pull(hold, q, self.carry(hold, q));
+            if off <= LOST * hold.thick && room.determinant() <= 0.0 {
+                let (holder, other, least) = self.settle(hold, p, self.unfolded(hold, q, room));
+                let there = self.pull(holder, other, self.carry(holder, other));
+                if least <= LOST * holder.thick && there.determinant() > 0.0 {
+                    (hold, q, off, room) = (holder, other, least, there);
                 }
-                continue;
             }
-            let here = self.carry(hold, q);
-            let probe = PROBE * hold.thick;
-            let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z]
-                .map(|way| (self.carry(hold, q + way * probe) - here) / probe);
-            let room = x.dot(y.cross(z));
-            // What is inside out is hidden in a fold.
-            if room > 0.0 {
-                found(q, room, start);
+            let room = room.determinant();
+            let flesh = self.rest.body(q);
+            let away = if off > LOST * hold.thick || room <= 0.0 {
+                // Nothing is there, or only what is hidden in a fold.
+                flesh.max(0.0) + off
+            } else {
+                // The edge of a fold is the deepest place of a crease.
+                flesh.max(-0.5 * hold.thick * room * room)
+            };
+            if nearest.is_none_or(|(_, least)| away < least) {
+                nearest = Some((q, away));
             }
         }
-        miss
+        nearest
+    }
+
+    /// Looks from `q` for the resting point that is at `p` now. Every place goes with the
+    /// bones around the one that holds it most, so that one is part of the answer.
+    fn settle<'a>(&'a self, mut hold: &'a Hold, p: Vec3, q: Vec3) -> (&'a Hold, Vec3, f32) {
+        let (mut q, mut off) = self.follow(hold, p, q);
+        for _ in 0..HOLDERS {
+            let holder = self.holder(q).unwrap_or(hold);
+            if std::ptr::eq(holder, hold) {
+                return (hold, q, off);
+            }
+            hold = holder;
+            (q, off) = self.follow(hold, p, q);
+        }
+        // Torn between bones that know nothing of each other.
+        (hold, q, off.max(2.0 * LOST * hold.thick))
+    }
+
+    /// The bone that holds a resting point most.
+    fn holder(&self, q: Vec3) -> Option<&Hold> {
+        let loose = |hold: &&Hold| hold.loose(q);
+        self.holds
+            .iter()
+            .min_by(|a, b| loose(a).total_cmp(&loose(b)))
     }
 
     /// Distance to the flesh, or to something in front of it from far away.
@@ -310,29 +399,39 @@ impl OneSkin {
         if least > self.far {
             return least;
         }
-        let mut nearest = f32::INFINITY;
-        let miss = self.back(p, |q, room, start| {
-            // The edge of a fold is the deepest place of a crease.
-            let edge = -0.5 * self.holds[start].thick * room * room;
-            nearest = nearest.min(self.rest.body(q).max(edge));
-        });
-        if nearest < f32::INFINITY {
-            return nearest;
-        }
-        // Nothing is there, so the crease is as close as the nearest place that is.
-        miss.map_or(self.far, |(q, off)| self.rest.body(q).max(0.0) + off)
+        self.back(p).map_or(self.far, |(_, away)| away)
     }
 
     /// The place of the resting body that is at a point of the skin.
     pub(crate) fn to_rest(&self, p: Vec3) -> Option<Vec3> {
-        let mut nearest: Option<(Vec3, f32)> = None;
-        let miss = self.back(p, |q, _, _| {
-            let away = self.rest.body(q);
-            if nearest.is_none_or(|(_, least)| away < least) {
-                nearest = Some((q, away));
-            }
+        self.back(p).map(|(q, _)| q)
+    }
+
+    // DIAG
+    pub fn diag(&self, p: Vec3) -> String {
+        use std::fmt::Write;
+        let mut o = format!("p {p:.4} value {:.5}\n", self.distance(p));
+        let mut order: Vec<usize> = (0..self.holds.len()).collect();
+        order.sort_by(|a, b| {
+            let f = |i: &usize| self.holds[*i].away_now(p) / self.holds[*i].thick;
+            f(a).total_cmp(&f(b))
         });
-        nearest.or(miss).map(|(q, _)| q)
+        for i in order.into_iter().take(14) {
+            let h = &self.holds[i];
+            let (q, off) = self.follow(h, p, h.carried_back(p));
+            let room = self.pull(h, q, self.carry(h, q)).determinant();
+            let mut t: Vec<usize> = (0..self.holds.len()).collect();
+            t.sort_by(|a, b| self.holds[*a].loose(q).total_cmp(&self.holds[*b].loose(q)));
+            let _ = writeln!(
+                o,
+                "  hold {i:3} thick {:.3} near {:.2} -> q {q:.4} off {off:.5} det {room:.3} rest {:.4} tight {} in {}",
+                h.thick,
+                h.away_now(p) / h.thick,
+                self.rest.body(q),
+                t[0],
+                h.around.contains(&t[0])
+            );
+        }
+        o
     }
 }
-

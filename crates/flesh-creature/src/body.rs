@@ -507,6 +507,17 @@ fn strap(
         })
     };
     let [thinnest, thickest] = Strap::THICKNESS;
+    let [least, most] = Strap::WIDTHS;
+    let wide = match properties.get("wide") {
+        None => Some([1.0; 2]),
+        Some(Value::List(ends)) => match &ends[..] {
+            [start, end] => start.number().zip(end.number()).map(|(a, b)| [a, b]),
+            _ => None,
+        },
+        _ => None,
+    };
+    let wide = wide.ok_or_else(|| fail("needs two widths written like `wide = [3, 1]`"))?;
+    let wide = wide.map(|wide| wide as f32);
     let shape = match properties.get("shape") {
         None => Some(Vec::new()),
         Some(Value::List(bulges)) => bulges.iter().map(bulge).collect::<Option<Vec<_>>>(),
@@ -529,6 +540,7 @@ fn strap(
         flat: number("flat", 0.0)?.clamp(0.0, 1.0),
         tone: number("tone", 0.5)?.clamp(0.0, 1.0),
         soft: number("soft", 0.0)?.clamp(0.0, 1.0),
+        wide: wide.map(|wide| wide.clamp(least, most)),
         blocks: (number("blocks", 1.0)?.round() as usize).clamp(1, Strap::BLOCKS),
         layer: (number("layer", 1.0)?.round() as usize).clamp(1, Strap::LAYERS),
         group: match properties.get("group") {
@@ -631,6 +643,11 @@ fn head(
         let number = value.number();
         let number = number.ok_or_else(|| fail(&format!("needs a number for `{property}`")))?;
         set(mouth.get_or_insert(shut), number as f32);
+    }
+    match properties.get("mouth_color") {
+        None => {}
+        Some(Value::Color(color)) => mouth.get_or_insert(shut).color = light(shown(*color)),
+        Some(_) => return Err(fail("needs a color like `#5c1a22` for `mouth_color`")),
     }
     for (property, set) in [
         (

@@ -123,6 +123,8 @@ pub struct Desk<'a> {
     pub can_undo: bool,
     pub can_redo: bool,
     pub show_bones: bool,
+    /// How strongly they cover what is behind them.
+    pub bone_strength: f32,
     pub is_mirrored: bool,
     /// Whether the creature has two sides to work on.
     pub can_mirror: bool,
@@ -166,6 +168,8 @@ pub struct Desk<'a> {
     pub feature: Option<Feature>,
     /// The pupil of the eye that was in hand last.
     pub pupil: Option<Pupil>,
+    /// The color inside of the mouth that was in hand last.
+    pub mouth_color: Option<[f32; 3]>,
     /// Whether that eye has a ball, and the colors of its iris and the rest.
     pub ball: Option<(bool, [[f32; 3]; 2])>,
     pub brushes: Brushes,
@@ -257,7 +261,10 @@ pub enum Action {
     Browse,
     Save,
     SaveAs,
-    Export,
+    /// To another tool, as one or with its bones and its flesh in a file each.
+    Export {
+        in_layers: bool,
+    },
     /// Goes on without saving.
     Discard,
     /// Stays with the creature after all.
@@ -265,6 +272,8 @@ pub enum Action {
     Undo,
     Redo,
     ShowBones(bool),
+    /// How strongly the bones cover what is behind them, and whether to remember it.
+    BoneStrength(f32, bool),
     Mirror(bool),
     /// Makes a twin of what is selected.
     CopyAcross,
@@ -315,6 +324,7 @@ pub enum Action {
     Feature(Feature),
     Pupil(Pupil),
     Ball(bool),
+    MouthColor([f32; 3]),
     EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),
     /// What a solid limb is colored with.
@@ -735,13 +745,25 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     press(save, format!("{command}+S"), Action::Save);
                     let more = format!("Carry on under another name (Shift+{command}+S)");
                     press(Button::new("Save as"), more, Action::SaveAs);
-                    if ui
-                        .button("Export")
-                        .on_hover_text("Quads and bones for Blender and game engines")
-                        .clicked()
-                    {
-                        actions.push(Action::Export);
-                    }
+                    let export = ui.menu_button("Export", |ui| {
+                        for (in_layers, name, more) in [
+                            (false, "Whole creature", "One file with everything in it"),
+                            (
+                                true,
+                                "Bones and flesh apart",
+                                "Two files on the same skeleton, for flesh that an engine \
+                                 draws in its own way, like mist or slime",
+                            ),
+                        ] {
+                            if ui.button(name).on_hover_text(more).clicked() {
+                                actions.push(Action::Export { in_layers });
+                                ui.close();
+                            }
+                        }
+                    });
+                    export
+                        .response
+                        .on_hover_text("Quads and bones for Blender and game engines");
                     ui.label(RichText::new(desk.name).strong());
                     let (text, color, more) = match desk.saved {
                         Saved::Yes => ("saved", DIM, "Everything is on disk"),
@@ -802,6 +824,18 @@ fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                         .on_hover_text("Show or hide the bones (B)");
                     if bones.clicked() {
                         actions.push(Action::ShowBones(!desk.show_bones));
+                    }
+                    if desk.show_bones {
+                        ui.spacing_mut().slider_width = 60.0;
+                        let mut strength = desk.bone_strength;
+                        let slider = Slider::new(&mut strength, 0.05..=1.0).show_value(false);
+                        let slider = ui
+                            .add(slider)
+                            .on_hover_text("How see-through the bones are");
+                        if slider.changed() || slider.drag_stopped() {
+                            let is_done = !slider.dragged();
+                            actions.push(Action::BoneStrength(strength, is_done));
+                        }
                     }
                 });
             });
@@ -1207,6 +1241,11 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             if desk.feature == Some(Feature::Mouth) {
                 if desk.dials.is_empty() {
                     ui.label(RichText::new(mouth).color(DIM));
+                } else if let Some(mut color) = desk.mouth_color {
+                    ui.label("Inside");
+                    if ui.color_edit_button_rgb(&mut color).changed() {
+                        actions.push(Action::MouthColor(color));
+                    }
                 }
             } else if desk.feature.is_some() && desk.pupil.is_none() {
                 ui.label(RichText::new(eye).color(DIM));

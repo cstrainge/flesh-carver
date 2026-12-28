@@ -87,6 +87,8 @@ pub fn bench(
         size,
         samples: 1,
         show_bones: true,
+        bone_strength: 1.0,
+        lit_bone: None,
         hot_handle: None,
         tool: Tool::Pose,
         // It shows unless someone turns it off.

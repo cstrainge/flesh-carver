@@ -4,8 +4,8 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Miter, Part, Plate, PosedHead, PosedPlate, Shaped,
-    Side, Strap, Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
+    Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Miter, Part, Plate, PosedHead,
+    PosedPlate, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -1656,7 +1656,7 @@ impl Armature {
                     ((line[i], out(line[i]).normalize_or(side)), way)
                 });
                 let bow = bow(ends, side);
-                TaperedCapsule::bowed(from, to, radii, side, CrossSection::ROUND, bow)
+                TaperedCapsule::bowed(from, to, radii, side, [CrossSection::ROUND; 2], bow)
             };
             [half(0, [from_radius, radius]), half(1, [radius, to_radius])]
         };
@@ -2245,7 +2245,13 @@ impl Armature {
             let (bones, owners): (Vec<_>, Vec<_>) = bones
                 .map(|(part, owner)| {
                     let posed = part.rest.clone();
-                    (Part { posed, ..part.clone() }, *owner)
+                    (
+                        Part {
+                            posed,
+                            ..part.clone()
+                        },
+                        *owner,
+                    )
                 })
                 .unzip();
             let mut rest = Field::new(bones);

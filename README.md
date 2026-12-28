@@ -253,7 +253,8 @@ Everything has a button. These are quicker:
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
-| `B`, `R` | Hide the bones, show the whole creature |
+| `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
+| Click beside the creature | Let go of everything that is selected |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
 | Ctrl or Cmd with `N`, `O`, `Q` | New creature, open one, quit |
@@ -341,6 +342,33 @@ In Unreal, turn on Flip Green Channel for the normals. How it works is in
 [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ![The clawed arm in Blender with its quads showing, at rest and with the elbow bent](docs/quads.png)
+
+### Bones and flesh apart
+
+**Export**, then **Bones and flesh apart** (`--layers` without the window), writes two files on
+the same skeleton, for flesh that an engine draws in its own way, like mist or slime:
+
+- `creature_bones.fbx` has everything hard: solid limbs, plates, rods, eyeballs and teeth. They
+  come out whole, also where they are deep in the flesh.
+- `creature_flesh.fbx` is a closed shell. It also covers solid limbs that something else grows
+  from, while claws and other solid tips stay bare. Its shape `tight` draws it onto the bones, so
+  fading that in and out makes it cling and swell. A second UV channel, `Depth`, has the depth
+  of the nearest bone in U and how far `tight` moves the skin in V, both in centimeters.
+
+`export = NAME` on a limb, plate or head in the `.flesh` file puts that in a file of its own
+instead, on the same skeleton.
+
+A **secondary** bone is not in the exported skeleton, in layers or not. Its flesh follows the
+nearest bone further in that is. If it glides, like a shoulder blade, there are shapes such as
+`blade_glide_on` that slide the skin along with it. What it did by itself, such as bending or
+swinging loosely, is lost.
+
+To fill the shell in Unreal, import both onto one skeleton with **Import Morph Targets** on,
+and give the flesh a translucent material that marches from the surface into the shell. The
+bones are opaque, so stop at the scene depth. Take the noise from **Pre-Skinned Local
+Position**, moved along the view ray, and it sticks to the body when that moves. Unreal's own
+Heterogeneous Volumes play back frames and do not follow a skeleton. We have not run this in
+Unreal yet.
 
 ## Crates
 
