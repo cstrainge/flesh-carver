@@ -16,6 +16,17 @@ struct List {
 }
 @group(0) @binding(13) var<storage, read_write> list: List;
 
+// What is different from the last time: whether that may be all, how many spheres there are, a
+// bit for everything that has a mark, and then the spheres. `Change` in change.rs.
+const CHANGE_ALL = 0u;
+const CHANGE_SPHERES = 1u;
+const CHANGE_MARKS = 4u;
+@group(0) @binding(14) var<storage, read> changes: array<u32>;
+
+fn change_number(i: u32) -> f32 {
+    return bitcast<f32>(changes[i]);
+}
+
 // Marks what can matter within `r` of `c` out of what `parent` has marked. The same walk as
 // `flesh_near`, but each part gets the benefit of the doubt. A block also marks what its
 // clay can come from.
@@ -28,14 +39,9 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
     var d = 1e6;
     var under = 1e6;
     var strand = 0u;
-    var folds = 0.0;
-    var creases = 0.0;
     // How far it is at least to the skin of a part with clay on it.
     var clay = 1e6;
     var rise = 0.0;
-    if parent != 0u {
-        folds = map_number(parent + CELL_FOLDS);
-    }
     let count = arrayLength(&segments);
     let words = map[MAP_SEGMENT_WORDS];
     for (var word = 0u; word < words; word++) {
@@ -54,11 +60,6 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
                 let on_line = clamp(dot(from_center, line) / max(dot(line, line), 1e-20), -1.0, 1.0);
                 if length(from_center - line * on_line) - segments[i].fold_radius < beyond {
                     marked |= 1u << bit;
-                } else if segments[i].is_contact != 0u {
-                    let high = segments[i].fold_height;
-                    creases += high * high * high * high;
-                } else {
-                    folds += segments[i].fold_height;
                 }
             }
             if segments[i].is_contact != 0u {
@@ -103,7 +104,6 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
         map[to + CELL_MASKS + word] = marked;
     }
     d = min(d, nearest_group);
-    map[to + CELL_FOLDS] = bitcast<u32>(folds + sqrt(sqrt(creases)));
 
     // Webs and heads only bring the skin closer, and are always looked at.
     let web_count = arrayLength(&webs);
@@ -153,17 +153,6 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
     let least = min(rise, max(d + 2.0 * doubt - clay, 0.0));
     let clay_reach = max(least, clay_number(CLAY_OTHERS)) + clay_number(CLAY_VOXEL);
     map[to + CELL_CLAY] = bitcast<u32>(clay_reach);
-
-    var is_scarred = 0u;
-    if arrayLength(&scar_points) >= 2u && (parent == 0u || map[parent + CELL_SCARRED] != 0u) {
-        for (var i = 0u; i < arrayLength(&scar_chunks); i++) {
-            if distance(c, scar_chunks[i].center) - scar_chunks[i].radius < beyond {
-                is_scarred = 1u;
-                break;
-            }
-        }
-    }
-    map[to + CELL_SCARRED] = is_scarred;
 }
 
 // How big a ball has nothing in it around where `flesh` is from.
@@ -172,22 +161,74 @@ fn room_of(flesh: Flesh) -> f32 {
 }
 
 fn block_words(block: vec3u) -> u32 {
-    let blocks = vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u]) / 4u;
+    let blocks = blocks_size();
     return MAP_HEAD + (block.x + blocks.x * (block.y + blocks.y * block.z)) * map[MAP_CELL_WORDS];
+}
+
+fn blocks_size() -> vec3u {
+    return vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u]) / 4u;
+}
+
+// Whether anything is different from the last time in a block that starts at `old`, and is now
+// at `fresh`. All that can matter in it is marked, so if those marks are the same, and what they
+// stand for is as well, all of its cells are.
+fn has_changed(old: u32, fresh: u32, c: vec3f, r: f32) -> bool {
+    if changes[CHANGE_ALL] != 0u {
+        return true;
+    }
+    for (var i = CELL_MASKS; i < map[MAP_CELL_WORDS]; i++) {
+        let before = map[old + i];
+        let after = map[fresh + i];
+        if before != after || (after & changes[CHANGE_MARKS + i - CELL_MASKS]) != 0u {
+            return true;
+        }
+    }
+    // Webs, heads, eyes and clay have no marks.
+    let d = max(max(map_number(old + CELL_DISTANCE), map_number(fresh + CELL_DISTANCE)), 0.0);
+    let first = CHANGE_MARKS + map[MAP_CELL_WORDS] - CELL_MASKS;
+    for (var i = 0u; i < changes[CHANGE_SPHERES]; i++) {
+        let at = first + 4u * i;
+        let middle = vec3f(change_number(at), change_number(at + 1u), change_number(at + 2u));
+        if distance(middle, c) - change_number(at + 3u) < 2.0 * r + d {
+            return true;
+        }
+    }
+    return false;
 }
 
 @compute @workgroup_size(4, 4, 4)
 fn map_blocks(@builtin(global_invocation_id) block: vec3u) {
-    if any(block * 4u >= vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u])) {
+    if any(block >= blocks_size()) {
         return;
     }
     let edge = 4.0 * map_number(MAP_EDGE);
     let c = map_low() + (vec3f(block) + 0.5) * edge;
     let to = block_words(block);
-    mark(to, 0u, c, 0.8661 * edge, true);
+    let fresh = to - MAP_HEAD + map[MAP_FRESH];
+    mark(fresh, 0u, c, 0.8661 * edge, true);
     let flesh = flesh_in(c, map_number(MAP_SLOPE), 0u);
-    map[to + CELL_ROOM] = bitcast<u32>(room_of(flesh));
-    map[to + CELL_DISTANCE] = bitcast<u32>(flesh.distance);
+    map[fresh + CELL_ROOM] = bitcast<u32>(room_of(flesh));
+    map[fresh + CELL_DISTANCE] = bitcast<u32>(flesh.distance);
+    map[fresh + BLOCK_CHANGED] = u32(has_changed(to, fresh, c, 0.8661 * edge));
+    for (var i = 0u; i < map[MAP_CELL_WORDS]; i++) {
+        if i != BLOCK_TOUCHED {
+            map[to + i] = map[fresh + i];
+        }
+    }
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn map_touched(@builtin(global_invocation_id) block: vec3u) {
+    let size = blocks_size();
+    if any(block >= size) {
+        return;
+    }
+    var is_touched = false;
+    for (var i = 0u; i < 27u && !is_touched; i++) {
+        let there = max(block + vec3u(i % 3u, i / 3u % 3u, i / 9u), vec3u(1u)) - 1u;
+        is_touched = map[block_words(min(there, size - 1u)) + BLOCK_CHANGED] != 0u;
+    }
+    map[block_words(block) + BLOCK_TOUCHED] = u32(is_touched);
 }
 
 // The distance at the middle of a cell that is far from the skin, where nobody measured it.
@@ -198,9 +239,12 @@ const MAP_CLOSE = 1.5;
 
 @compute @workgroup_size(4, 4, 4)
 fn map_cells(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) block: vec3u) {
+    let parent = block_words(block);
+    if map[parent + BLOCK_CHANGED] == 0u {
+        return;
+    }
     let edge = map_number(MAP_EDGE);
     let c = map_low() + (vec3f(cell) + 0.5) * edge;
-    let parent = block_words(block);
     let words = map[MAP_CELL_WORDS];
     let to = cell_words(cell);
     let middle = map_low() + (vec3f(block) + 0.5) * 4.0 * edge;
@@ -261,7 +305,10 @@ fn cell_words(cell: vec3u) -> u32 {
 
 // Notes which cells the skin can be in.
 @compute @workgroup_size(4, 4, 4)
-fn map_near(@builtin(global_invocation_id) cell: vec3u) {
+fn map_near(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) block: vec3u) {
+    if map[block_words(block) + BLOCK_CHANGED] == 0u {
+        return;
+    }
     let to = cell_words(cell);
     let around = steep_around(cell);
     // As far as from the middle to a corner, and somewhat more.
@@ -276,17 +323,23 @@ fn is_near(cell: vec3u) -> bool {
 
 // Lists those cells, and the ones next to them, whose samples are in between as well.
 @compute @workgroup_size(4, 4, 4)
-fn map_list(@builtin(global_invocation_id) cell: vec3u) {
+fn map_list(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) block: vec3u) {
+    let parent = block_words(block);
+    if map[parent + BLOCK_TOUCHED] == 0u {
+        return;
+    }
     let d = middle_distance(vec3i(cell));
     textureStore(rough_samples, cell, vec4f(d, 0.0, 0.0, 0.0));
     let last = vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u]) - 1u;
-    var is_listed = false;
+    // One that has not changed still has its samples.
+    var is_listed = is_near(cell);
+    let is_done = is_listed && map[parent + BLOCK_CHANGED] == 0u;
     for (var i = 0u; i < 27u && !is_listed; i++) {
         let there = vec3u(i % 3u, i / 3u % 3u, i / 9u) + cell;
         // One lower, but not below 0 or past the border.
         is_listed = is_near(min(max(there, vec3u(1u)) - 1u, last));
     }
-    if is_listed {
+    if is_listed && !is_done {
         let at = atomicAdd(&list.count, 1u);
         list.cells[at] = cell.x | (cell.y << 10u) | (cell.z << 20u);
         atomicMax(&list.rows, at / LIST_ROW + 1u);

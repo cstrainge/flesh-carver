@@ -8,8 +8,8 @@ use flesh_kernel::{
     TaperedCapsule, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
-    ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap, clawed_arm,
-    head_buffer, web_buffer,
+    Change, ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap,
+    clawed_arm, head_buffer, web_buffer,
 };
 use wgpu::util::DeviceExt;
 
@@ -132,7 +132,14 @@ fn probe(
     ];
     let mut map = SpaceMap::new(device);
     if is_mapped {
-        map.update(device, &gpu.queue, field, scar_height, &shape);
+        map.update(
+            device,
+            &gpu.queue,
+            field,
+            scar_height,
+            &shape,
+            &Change::all(),
+        );
     }
     shape.push((10, map.buffer()));
     let shape = group(0, &shape);

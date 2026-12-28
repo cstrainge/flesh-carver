@@ -3,6 +3,8 @@ use std::sync::Arc;
 use flesh_kernel::{CHILDREN, Clay, Coat, Field, PAGE, TaperedCapsule};
 use half::f16;
 
+use crate::renderer::quantized;
+
 /// Words of the head, of a bone, of a cell and of a page. The same as in `field.wgsl`.
 const HEAD: usize = 17;
 const BONE: usize = 32;
@@ -104,7 +106,7 @@ impl ClayBuffer {
             head[1] = coat.bones().len() as u32;
             let stretch = if coat.is_still() { 1.0 } else { 1.3 };
             head[11] = f32::to_bits(stretch);
-            head[15] = coat.rises(flesh).others.to_bits();
+            head[15] = quantized(coat.rises(flesh).others).to_bits();
             Load {
                 clay: coat.clay(),
                 // They start after the head, and there is nothing before that.
@@ -214,7 +216,7 @@ impl Layer {
         head[4] = at_pages as u32;
         head[16] = at_tables as u32;
         head[5] = (at_index + index.len()) as u32;
-        head[6] = clay.reach().to_bits();
+        head[6] = quantized(clay.reach()).to_bits();
         head[7] = clay.voxel().to_bits();
         head[8..11].copy_from_slice(&low.to_array().map(f32::to_bits));
         head[12..15].copy_from_slice(&size.map(|n| n as u32));

@@ -2,6 +2,9 @@ use std::{error::Error, fs::File, io::BufWriter, path::Path};
 
 use crate::{Frame, Gpu, Renderer, Studio};
 
+/// How [`pixels`] are stored.
+pub const SNAPSHOT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
 /// Renders one image to a PNG without opening a window.
 pub fn snapshot(
     gpu: &Gpu,
@@ -9,7 +12,21 @@ pub fn snapshot(
     frame: &Frame,
     path: &Path,
 ) -> Result<(), Box<dyn Error>> {
-    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let pixels = pixels(gpu, &Renderer::new(gpu, SNAPSHOT, studio), frame)?;
+    let [width, height] = frame.size;
+    let mut encoder = png::Encoder::new(BufWriter::new(File::create(path)?), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&pixels)?;
+    writer.finish()?;
+    Ok(())
+}
+
+/// Red, green, blue and alpha of each pixel of an image, row by row. The renderer has to be
+/// one for [`SNAPSHOT`].
+pub fn pixels(gpu: &Gpu, renderer: &Renderer, frame: &Frame) -> Result<Vec<u8>, Box<dyn Error>> {
     let [width, height] = frame.size;
     let limit = gpu.device.limits().max_texture_dimension_2d;
     if width == 0 || height == 0 || width > limit || height > limit {
@@ -26,11 +43,11 @@ pub fn snapshot(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
+        format: SNAPSHOT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    Renderer::new(gpu, FORMAT, studio).draw(gpu, &texture.create_view(&Default::default()), frame);
+    renderer.draw(gpu, &texture.create_view(&Default::default()), frame);
 
     let row = width * 4;
     let padded_row = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -57,18 +74,9 @@ pub fn snapshot(
     buffer.map_async(wgpu::MapMode::Read, .., |_| {});
     gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
     let mapped = buffer.get_mapped_range(..)?;
-    let pixels: Vec<u8> = mapped
+    Ok(mapped
         .chunks(padded_row as usize)
         .flat_map(|line| &line[..row as usize])
         .copied()
-        .collect();
-
-    let mut encoder = png::Encoder::new(BufWriter::new(File::create(path)?), width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(&pixels)?;
-    writer.finish()?;
-    Ok(())
+        .collect())
 }
