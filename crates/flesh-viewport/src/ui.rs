@@ -17,6 +17,7 @@ use flesh_viewport::{
 };
 
 use crate::{
+    about,
     app::Tunes,
     ball::{self, Spin, Spindle},
     hand::CursorIcon,
@@ -465,6 +466,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     if desk.asks_to_save {
         question(&context, desk, actions);
     }
+    about::show(&context);
 }
 
 /// The pointer in egui's words.
@@ -1096,8 +1098,14 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
         .backdrop_color(Color32::from_black_alpha(110));
     let shown = modal.show(context, |ui| {
         ui.set_width(380.0);
-        ui.label(RichText::new("FleshCarver").size(28.0).strong());
-        ui.label(RichText::new("What are we making?").color(DIM));
+        ui.horizontal(|ui| {
+            about::picture(ui, 64.0);
+            ui.vertical(|ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new("FleshCarver").size(28.0).strong());
+                ui.label(RichText::new("What are we making?").color(DIM));
+            });
+        });
         ui.add_space(6.0);
         let wide = |ui: &mut Ui, text: RichText, fill: Color32| {
             let button = Button::new(text).fill(fill);
@@ -1134,16 +1142,21 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
         if let Some(message) = desk.message {
             ui.label(RichText::new(message).color(ALARM));
         }
-        if desk.can_go_back {
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                if ui.button("Never mind").clicked() {
-                    actions.push(Action::GoBack);
-                }
-            });
-        }
+        ui.horizontal(|ui| {
+            if ui.button("About").clicked() {
+                about::open(context);
+            }
+            if desk.can_go_back {
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    if ui.button("Never mind").clicked() {
+                        actions.push(Action::GoBack);
+                    }
+                });
+            }
+        });
     });
     let outside = shown.backdrop_response.clicked();
-    if desk.can_go_back && outside {
+    if desk.can_go_back && outside && !about::is_open(context) {
         actions.push(Action::GoBack);
     }
 }

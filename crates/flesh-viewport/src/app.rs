@@ -622,7 +622,6 @@ impl App {
     }
 
     /// Whether it is asking what to do with unsaved work.
-    #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
     pub fn asks_to_save(&self) -> bool {
         self.next.is_some()
     }

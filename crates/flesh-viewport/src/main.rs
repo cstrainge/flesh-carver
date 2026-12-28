@@ -4,10 +4,12 @@ use flesh_viewport::{Frame, Gpu, Ground, Lock, Tool, bench, snapshot};
 
 use shelf::Creature;
 
+mod about;
 mod app;
 mod ball;
 mod export;
 mod hand;
+mod icon;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
