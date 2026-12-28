@@ -276,8 +276,9 @@ impl Studio {
             let is_pull = |brush: Brush| brush == Brush::Move;
             let own = scar.brush().map_or(brush, |(own, _)| own);
             let can_be = is_pull(own) == is_pull(brush);
-            // Bone does not wrinkle.
-            let can_be = can_be && (brush != Brush::Folds || plate.is_none());
+            // Plates do not wrinkle, and have no bones.
+            let is_for_skin = matches!(brush, Brush::Folds | Brush::Bone);
+            let can_be = can_be && (!is_for_skin || plate.is_none());
             let scar = if (scar.width() - width).abs() < 1e-6 * width {
                 scar.clone()
             } else {
