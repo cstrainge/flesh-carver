@@ -281,6 +281,13 @@ impl Edit {
         add_to_section(creature, Kind::SlidersSection, lines, true)
     }
 
+    /// Adds a line such as `scale = 50` at the end of a creature's `size`, creating the section
+    /// if there is none.
+    pub fn add_size(creature: Creature<'_>, line: &str) -> Option<Edit> {
+        let lines = vec![(0, line.to_owned())];
+        add_to_section(creature, Kind::SizeSection, lines, false)
+    }
+
     /// Writes the block of a slider anew, with these lines and none of the old ones.
     pub fn rewrite_slider(slider: Slider<'_>, lines: &[String]) -> Option<Edit> {
         let block = slider.node();
@@ -454,6 +461,7 @@ fn add_to_section(
     let title = match kind {
         Kind::ParamsSection => "params {",
         Kind::SlidersSection => "sliders {",
+        Kind::SizeSection => "size {",
         _ => "anatomy {",
     };
     let node = creature.node();

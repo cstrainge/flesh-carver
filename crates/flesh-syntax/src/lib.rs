@@ -30,10 +30,12 @@ mod error;
 mod lexer;
 mod parser;
 mod tree;
+mod unit;
 
 pub use edit::{Edit, EditError, Num};
 pub use error::{LineCol, ParseError};
 pub use tree::{Element, Kind, Node, Token, Tree};
+pub use unit::Unit;
 
 /// The result of [`parse`]: a tree, and the errors found while building it.
 #[derive(Debug)]
