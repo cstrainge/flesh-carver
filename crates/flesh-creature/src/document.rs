@@ -1913,16 +1913,25 @@ impl Document {
     }
 
     /// Ends a drag as one step to undo.
-    pub fn release(&mut self) {
+    ///
+    /// Returns whether the body changed by a hair: with a slider moved, the file rounds what
+    /// is under it, and the body goes by the file from here on.
+    pub fn release(&mut self) -> bool {
         let Some(drag) = self.drag.take() else {
-            return;
+            return false;
         };
         self.tidy_sliders();
         let before = self.file_of(&drag.before, &drag.settled).text();
         if before != self.text() {
             self.undo.push(before);
             self.redo.clear();
+            if !self.settled.is_empty() {
+                let file = self.file();
+                self.put_on_table(file);
+                return true;
+            }
         }
+        false
     }
 
     /// Drops a drag and puts the joint back.
