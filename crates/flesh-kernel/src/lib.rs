@@ -61,7 +61,8 @@ pub use beat::Beat;
 pub use capsule::{Bow, Coords, TaperedCapsule};
 pub use capture::CAPTURED;
 pub use clay::{
-    Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, TRIES,
+    Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, Survey,
+    Surveyed, TRIES,
 };
 pub use contact::{Meeting, Member};
 pub use contour::{Contour, Miter, Shaped};

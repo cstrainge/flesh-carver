@@ -6,7 +6,10 @@ use flesh_kernel::{
 };
 use wgpu::util::DeviceExt;
 
-use crate::{ClayBuffer, Ground, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool};
+use crate::{
+    ClayBuffer, Ground, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
+    hair::{self, HairLayer},
+};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
@@ -646,6 +649,8 @@ pub struct Frame {
 
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
 pub struct Renderer {
+    format: wgpu::TextureFormat,
+    hair: Option<HairLayer>,
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     view_buffer: wgpu::Buffer,
@@ -661,31 +666,7 @@ impl Renderer {
     /// `format` must be an sRGB format, because the shader outputs linear color.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
         let device = &gpu.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("viewport"),
-            source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("viewport"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(format.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = body_pipeline(device, format, false);
 
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
@@ -697,6 +678,8 @@ impl Renderer {
         clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
         let mut map = SpaceMap::new(device);
         let mut renderer = Self {
+            format,
+            hair: None,
             bind_group: bind(gpu, &pipeline, &view_buffer, &clay, &mut map, studio),
             clay,
             map,
@@ -709,6 +692,18 @@ impl Renderer {
         };
         renderer.measure(studio);
         renderer
+    }
+
+    /// Puts this many strands on the creature, shared out between the locks, or takes the hair
+    /// off if there are none. A creature without hair costs no more to draw than before.
+    pub fn set_hair(&mut self, gpu: &Gpu, studio: &Studio, locks: &[Lock], strands: u32) {
+        let had_hair = self.hair.is_some();
+        self.hair = (!locks.is_empty() && strands > 0)
+            .then(|| HairLayer::new(gpu, self.format, locks, strands));
+        if self.hair.is_some() != had_hair {
+            self.pipeline = body_pipeline(&gpu.device, self.format, !had_hair);
+            self.load(gpu, studio);
+        }
     }
 
     /// Catches up with a creature that has changed.
@@ -809,7 +804,23 @@ impl Renderer {
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
 
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
+        let draw_body = |pass: &mut wgpu::RenderPass<'_>| {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        };
+        let times = pace.and_then(Pace::start);
+        if let Some(hair) = &self.hair {
+            hair.draw(
+                gpu,
+                &mut encoder,
+                target,
+                &self.view_buffer,
+                [width, height],
+                times.as_ref().map(|times| times.query_set),
+                draw_body,
+            );
+        } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("viewport"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -821,19 +832,56 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                timestamp_writes: pace.and_then(Pace::start),
+                timestamp_writes: times,
                 ..Default::default()
             });
             pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.draw(0..3, 0..1);
+            draw_body(&mut pass);
         }
         if let Some(pace) = pace {
             pace.stop(&mut encoder);
         }
         gpu.queue.submit([encoder.finish()]);
     }
+}
+
+/// Draws the creature without hair. If it `has_hair`, it also tells how far away it is.
+fn body_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    has_hair: bool,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("viewport"),
+        source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
+    });
+    let targets = [Some(format.into()), Some(hair::DEPTH.into())];
+    let (entry, targets) = if has_hair {
+        ("deep_fragment", &targets[..])
+    } else {
+        ("fragment", &targets[..1])
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("viewport"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// The mask that shows, and what it is drawn with.

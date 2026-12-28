@@ -1,10 +1,13 @@
-use std::{fmt::Debug, sync::Arc};
+use std::{
+    fmt::Debug,
+    sync::{Arc, OnceLock},
+};
 
 use glam::Vec3;
 
 use crate::{
-    Blend, Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate, PosedTug,
-    Shaped, TaperedCapsule, WebPanel,
+    Clay, Coat, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate, PosedTug, Shaped,
+    TaperedCapsule, WebPanel,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL, melt, seam},
     eye,
@@ -31,71 +34,94 @@ pub trait Detail: Debug + Send + Sync {
     fn max_relief(&self) -> f32;
 }
 
+/// What melts together in one cell of the [`Shortcuts`], without what cannot matter there.
+#[derive(Clone, Debug, Default)]
+struct Near {
+    members: Vec<Member>,
+    /// Which of those are in each group.
+    groups: Vec<Vec<usize>>,
+}
+
+/// How far a point is from each of some members and from the balls they start from, once
+/// that is known. The same bone is in many groups, and measuring it is most of the work.
+type Memo = [[Option<f32>; 2]];
+
+/// How many members a point is measured from at most to remember them.
+const MEMO: usize = 48;
+
 /// Which parts can matter where, in a grid around the whole creature.
 #[derive(Debug)]
 struct Shortcuts {
     low: Vec3,
-    /// Side of a cell.
-    cell: f32,
-    /// How many numbers there are for each cell. Every part has a bit in them.
-    words: usize,
-    near: Vec<u64>,
+    /// Side of a block.
+    block: f32,
+    /// The cells of each block, once something was measured in it.
+    blocks: Vec<OnceLock<Vec<Near>>>,
 }
 
 impl Shortcuts {
     /// Blocks along each side, and cells along each side of a block.
     const BLOCKS: usize = 8;
     const CELLS: usize = 5;
-    const SIDE: usize = Self::BLOCKS * Self::CELLS;
 
     fn new(field: &Field) -> Self {
         let radius = 1.05 * field.radius;
-        let cell = 2.0 * radius / Self::SIDE as f32;
-        let block = cell * Self::CELLS as f32;
-        let low = field.center - Vec3::splat(radius);
-        let words = field.parts.len().div_ceil(64);
-        let mut near = vec![0; Self::SIDE.pow(3) * words];
+        Self {
+            low: field.center - Vec3::splat(radius),
+            block: 2.0 * radius / Self::BLOCKS as f32,
+            blocks: vec![OnceLock::new(); Self::BLOCKS.pow(3)],
+        }
+    }
+
+    /// Finds out what matters in each cell of a block that starts at `corner`.
+    fn look(&self, field: &Field, corner: Vec3) -> Vec<Near> {
         let all: Vec<usize> = (0..field.parts.len()).collect();
-        for i in 0..Self::BLOCKS.pow(3) {
-            let first = spot(i, Self::BLOCKS);
-            let corner = low + Vec3::from(first.map(|v| v as f32)) * block;
-            // What does not matter in all of a block does not matter in its cells.
-            let some = field.reaching(&all, corner, block);
-            for j in 0..Self::CELLS.pow(3) {
-                let own = spot(j, Self::CELLS);
-                let corner = corner + Vec3::from(own.map(|v| v as f32)) * cell;
-                let at = std::array::from_fn(|k| first[k] * Self::CELLS + own[k]);
-                let bits = Self::place(at) * words;
-                for part in field.reaching(&some, corner, cell) {
-                    near[bits + part / 64] |= 1 << (part % 64);
+        // What does not matter in all of a block does not matter in its cells.
+        let some = field.reaching(&all, corner, self.block);
+        let cell = self.block / Self::CELLS as f32;
+        let cells = (0..Self::CELLS.pow(3)).map(|i| {
+            let own = [i, i / Self::CELLS, i / Self::CELLS / Self::CELLS];
+            let own = Vec3::from(own.map(|v| (v % Self::CELLS) as f32));
+            let mut is_near = vec![false; field.parts.len()];
+            for part in field.reaching(&some, corner + own * cell, cell) {
+                is_near[part] = true;
+            }
+            // Many groups only differ in what is far from here.
+            let mut near = Near::default();
+            for group in field.groups() {
+                let group = group.iter().filter(|member| is_near[member.part]);
+                let group = group.map(|member| {
+                    let known = near.members.iter().position(|other| other == member);
+                    known.unwrap_or_else(|| {
+                        near.members.push(*member);
+                        near.members.len() - 1
+                    })
+                });
+                let group: Vec<_> = group.collect();
+                if !group.is_empty() && !near.groups.contains(&group) {
+                    near.groups.push(group);
                 }
             }
-        }
-        Self {
-            low,
-            cell,
-            words,
-            near,
-        }
+            near
+        });
+        cells.collect()
     }
 
-    fn place([x, y, z]: [usize; 3]) -> usize {
-        (z * Self::SIDE + y) * Self::SIDE + x
-    }
-
-    fn near(&self, p: Vec3) -> Option<&[u64]> {
-        let at = ((p - self.low) / self.cell).floor();
-        if at.min_element() < 0.0 || at.max_element() >= Self::SIDE as f32 {
+    fn near(&self, field: &Field, p: Vec3) -> Option<&Near> {
+        let place = |at: Vec3, side: usize| {
+            let [x, y, z] = at.to_array().map(|v| v as usize);
+            (z * side + y) * side + x
+        };
+        let from = (p - self.low) / self.block;
+        let at = from.floor();
+        if !(at.min_element() >= 0.0 && at.max_element() < Self::BLOCKS as f32) {
             return None;
         }
-        let first = Self::place(at.to_array().map(|v| v as usize)) * self.words;
-        Some(&self.near[first..first + self.words])
+        let block = &self.blocks[place(at, Self::BLOCKS)];
+        let cells = block.get_or_init(|| self.look(field, self.low + at * self.block));
+        let own = ((from - at) * Self::CELLS as f32).min(Vec3::splat(Self::CELLS as f32 - 1.0));
+        Some(&cells[place(own, Self::CELLS)])
     }
-}
-
-/// The place of the `i`th cell of a cube with so many along each side.
-fn spot(i: usize, side: usize) -> [usize; 3] {
-    [i % side, i / side % side, i / side / side]
 }
 
 /// One bone's flesh.
@@ -139,35 +165,28 @@ impl Part {
 
     /// Distance to this bone alone, with its detail.
     pub fn distance(&self, p: Vec3) -> Distance {
-        self.distance_within(p, [0.0, 1.0])
-    }
-
-    /// Distance to the piece of it between two places along the bone.
-    fn distance_within(&self, p: Vec3, span: [f32; 2]) -> Distance {
-        let mut value = self.posed.distance_within(p, span);
-        if let Some(detail) = &self.detail {
-            value -= detail.relief(self.to_rest(p));
-        }
         Distance {
-            value,
+            value: self.height_within(p, [0.0, 1.0]),
             slope: self.slope(),
         }
     }
 
-    /// Adds this bone to the flesh it grows from, or this muscle to what it lies on.
-    fn melt_into(&self, flesh: Distance, p: Vec3, softness: f32, span: [f32; 2]) -> Blend {
-        let ball = if self.is_muscle {
+    /// Distance to the piece of it between two places along the bone.
+    fn height_within(&self, p: Vec3, span: [f32; 2]) -> f32 {
+        let height = self.posed.distance_within(p, span);
+        match &self.detail {
+            Some(detail) => height - detail.relief(self.to_rest(p)),
+            None => height,
+        }
+    }
+
+    /// Distance to the ball of flesh that it starts from, if it has one.
+    fn start_ball(&self, p: Vec3) -> f32 {
+        if self.is_muscle {
             NO_BALL
         } else {
             self.posed.start_ball(p)
-        };
-        melt(
-            flesh,
-            self.distance_within(p, span),
-            softness,
-            ball,
-            self.seam(),
-        )
+        }
     }
 
     /// How much softness is left where it meets the bone before it without a crook,
@@ -735,11 +754,19 @@ impl Field {
         self.squeezes().map(around).fold(0.0, f32::max)
     }
 
-    /// The same flesh, which is quicker to measure from now on. It takes a moment to find
-    /// out what is near where, so it is worth it only for something that measures a lot.
+    /// The same flesh, which is quicker to measure from now on. It finds out what is near
+    /// where when that is first needed, so it is worth it only for something that measures a
+    /// lot. Do not change it afterwards.
     pub fn with_shortcuts(mut self) -> Self {
         self.shortcuts = Some(Arc::new(Shortcuts::new(&self)));
         self
+    }
+
+    pub(crate) fn without_shortcuts(self) -> Self {
+        Self {
+            shortcuts: None,
+            ..self
+        }
     }
 
     /// Those of some parts that can matter to the skin anywhere in a cube.
@@ -798,9 +825,20 @@ impl Field {
 
     fn flesh(&self, pulled: Pulled) -> f32 {
         let p = pulled.at;
-        let nearest = self.groups().iter().fold(f32::INFINITY, |nearest, group| {
-            nearest.min(self.group_height(group, p, nearest))
-        });
+        let shortcuts = self.shortcuts.as_ref();
+        let near = shortcuts.and_then(|shortcuts| shortcuts.near(self, p));
+        let nearest = if let Some(Near { members, groups }) = near {
+            let mut memo = [[None; 2]; MEMO];
+            groups.iter().fold(f32::INFINITY, |nearest, group| {
+                let group = group.iter().map(|i| (*i, members[*i]));
+                let blend = self.blend(group, &mut memo, p, 0.0, nearest, |_, _| {});
+                nearest.min(blend.value)
+            })
+        } else {
+            self.groups().iter().fold(f32::INFINITY, |nearest, group| {
+                nearest.min(self.group_height(group, p, nearest))
+            })
+        };
         let nearest = self.webs.iter().fold(nearest, |nearest, web| {
             // Further away than this it does not reach past the flesh.
             if web.panel.at_least(p) >= nearest + web.softness {
@@ -1037,27 +1075,43 @@ impl Field {
         // pose, or the shares could jump on the way along a limb.
         let bones = bones.filter(|i| self.layout.is_skin_shared(nearest, *i));
         let bones = bones.map(Member::whole);
-        self.blend(bones, p, width, f32::INFINITY, |part, share| {
-            for (_, weight) in &mut weights {
-                *weight *= 1.0 - share;
-            }
-            weights.push((part, share));
-        });
+        self.blend(
+            bones.enumerate(),
+            &mut [],
+            p,
+            width,
+            f32::INFINITY,
+            |part, share| {
+                for (_, weight) in &mut weights {
+                    *weight *= 1.0 - share;
+                }
+                weights.push((part, share));
+            },
+        );
         weights.retain(|(_, weight)| *weight > 0.0);
         weights
     }
 
     /// Distance to one group, or something above `nearest` if it is further than that.
     fn group_height(&self, group: &[Member], p: Vec3, nearest: f32) -> f32 {
-        self.blend(group.iter().copied(), p, 0.0, nearest, |_, _| {})
-            .value
+        self.blend(
+            group.iter().copied().enumerate(),
+            &mut [],
+            p,
+            0.0,
+            nearest,
+            |_, _| {},
+        )
+        .value
     }
 
     /// Blends the bones around `p`, reporting each one's share as it joins. Those that
-    /// only matter further away than `nearest` may be left out.
+    /// only matter further away than `nearest` may be left out. Members come with their place
+    /// in the `memo`, which may be too short for them.
     fn blend<'a>(
         &'a self,
-        members: impl Iterator<Item = Member>,
+        members: impl Iterator<Item = (usize, Member)>,
+        memo: &mut Memo,
         p: Vec3,
         width: f32,
         nearest: f32,
@@ -1072,13 +1126,7 @@ impl Field {
         // nearest of the results is the whole muscle melted in once.
         let mut under = total;
         let mut strand = 0;
-        // Wider blends than those of the flesh reach further than it says.
-        let shortcuts = self.shortcuts.as_ref().filter(|_| width == 0.0);
-        let near = shortcuts.and_then(|shortcuts| shortcuts.near(p));
-        for Member { part, span } in members {
-            if near.is_some_and(|near| near[part / 64] & (1 << (part % 64)) == 0) {
-                continue;
-            }
+        for (place, Member { part, span }) in members {
             let next = self.strands[part];
             if next == 0 || next != strand {
                 (under, strand) = (total, next);
@@ -1094,12 +1142,22 @@ impl Field {
             if at_least >= (total.value + softness).min(nearest + 2.0 * softness) {
                 continue;
             }
+            let mut memo = memo.get_mut(place);
+            let mut measure = |what: usize, work: &dyn Fn() -> f32| match &mut memo {
+                Some(known) => *known[what].get_or_insert_with(work),
+                None => work(),
+            };
+            let away = Distance {
+                value: measure(0, &|| part.height_within(p, span)),
+                slope: part.slope(),
+            };
             if std::mem::take(&mut is_first) {
-                total = part.distance_within(p, span);
+                total = away;
                 joined(part, 1.0);
                 continue;
             }
-            let blend = part.melt_into(under, p, softness, span);
+            let ball = measure(1, &|| part.start_ball(p));
+            let blend = melt(under, away, softness, ball, part.seam());
             total = Distance {
                 value: blend.distance.value.min(total.value),
                 slope: blend.distance.slope.max(total.slope),

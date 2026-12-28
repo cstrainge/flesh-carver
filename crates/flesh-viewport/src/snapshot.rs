@@ -1,12 +1,15 @@
 use std::{error::Error, fs::File, io::BufWriter, path::Path};
 
-use crate::{Frame, Gpu, Renderer, Studio};
+use crate::{Frame, Gpu, Lock, Renderer, Studio};
 
-/// Renders one image to a PNG without opening a window.
+/// Renders one image to a PNG without opening a window, with so many strands of hair
+/// shared out between `locks`.
 pub fn snapshot(
     gpu: &Gpu,
     studio: &Studio,
     frame: &Frame,
+    locks: &[Lock],
+    strands: u32,
     path: &Path,
 ) -> Result<(), Box<dyn Error>> {
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -30,7 +33,11 @@ pub fn snapshot(
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    Renderer::new(gpu, FORMAT, studio).draw(gpu, &texture.create_view(&Default::default()), frame);
+    let mut renderer = Renderer::new(gpu, FORMAT, studio);
+    if strands > 0 && !locks.is_empty() {
+        renderer.set_hair(gpu, studio, locks, strands);
+    }
+    renderer.draw(gpu, &texture.create_view(&Default::default()), frame);
 
     let row = width * 4;
     let padded_row = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);

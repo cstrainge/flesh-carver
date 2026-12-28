@@ -1,6 +1,6 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
-use flesh_viewport::{Frame, Gpu, Ground, Tool, bench, snapshot};
+use flesh_viewport::{Frame, Gpu, Ground, Lock, Tool, bench, snapshot};
 
 use shelf::Creature;
 
@@ -8,6 +8,7 @@ mod app;
 mod ball;
 mod export;
 mod expressions;
+mod hand;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -20,6 +21,7 @@ mod settings;
 mod shelf;
 mod side;
 mod ui;
+mod window;
 const USAGE: &str = "\
 Usage: flesh-viewport [CREATURE.flesh] [options]
 
@@ -41,6 +43,7 @@ exist yet starts out as a bare torso.
   --bend DEGREES   Close the demo arm's elbow, or open it if negative
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
   --mask NAME      Show one of its masks. Only for an image
+  --trial-hair N   Hang this many strands of hair on it. Only for an image
   --no-bones       Hide the armature lines
   --ground         Show the grid under the creature in an image
 
@@ -59,6 +62,7 @@ struct Options {
     bend: f32,
     fat: Option<f32>,
     mask: Option<String>,
+    trial_hair: u32,
     show_bones: bool,
     shows_ground: bool,
 }
@@ -86,6 +90,7 @@ impl Options {
             bend: 0.0,
             fat: None,
             mask: None,
+            trial_hair: 0,
             show_bones: true,
             shows_ground: false,
         };
@@ -124,6 +129,12 @@ impl Options {
                 "--bend" => options.bend = number(value()?)?.to_radians(),
                 "--fat" => options.fat = Some(number(value()?)?),
                 "--mask" => options.mask = Some(value()?),
+                "--trial-hair" => {
+                    let text = value()?;
+                    let strands = text.parse();
+                    options.trial_hair = strands
+                        .map_err(|_| format!("--trial-hair needs a whole number, not {text:?}"))?;
+                }
                 "--no-bones" => options.show_bones = false,
                 "--ground" => options.shows_ground = true,
                 "--set" => {
@@ -217,7 +228,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let Some(path) = &options.shot else {
-        return app::run(creature, camera, options.show_bones);
+        return window::run(creature, camera, options.show_bones);
     };
     if let Some(fat) = options.fat {
         creature.studio.set_fat(fat);
@@ -243,5 +254,10 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
             .shows_ground
             .then(|| Ground::under(creature.studio.flesh())),
     };
-    snapshot(&gpu, &creature.studio, &frame, path)
+    let locks = match options.trial_hair {
+        0 => Vec::new(),
+        _ => Lock::trial(creature.studio.flesh(), 120),
+    };
+    let strands = options.trial_hair;
+    snapshot(&gpu, &creature.studio, &frame, &locks, strands, path)
 }

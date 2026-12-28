@@ -147,15 +147,25 @@ fn hint(text: impl Into<String>) -> Setting {
 
 /// All that can be set right now: the tool first, then what is selected, then the creature.
 pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
+    if desk.sets_limits {
+        // Nothing else, so that it is clear what they are about.
+        return vec![Group {
+            title: "Joint limits".to_owned(),
+            settings: vec![Setting::Own(limits::settings)],
+        }];
+    }
     let mut selected = selected(desk);
     let dials = desk.dials.iter().enumerate();
     let dials = dials
         .map(|(i, dial)| Setting::Slide(Slide::dial(dial, move |value| Action::Dial(i, value))));
-    // After the first one, which says how big or how firm it is.
-    let after = selected
-        .iter()
-        .take_while(|setting| matches!(setting, Setting::Slide(_)))
-        .count();
+    // After the first one, which says how big or how firm it is. What puts a muscle right
+    // comes before them too, because there are many.
+    let is_first = |setting: &&Setting| match setting {
+        Setting::Slide(_) => true,
+        Setting::Buttons(_) => desk.tunes == Tunes::Strap,
+        _ => false,
+    };
+    let after = selected.iter().take_while(is_first).count();
     selected.splice(after..after, dials);
     // What the file of the creature defines.
     let sliders = desk.sliders.iter().map(|dial| {
@@ -279,6 +289,7 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
         Tunes::Fan => "This piece",
         Tunes::Eye => "This eye",
         Tunes::Mouth => "This mouth",
+        Tunes::Web => "This skin",
         Tunes::Shape => "The pull",
         Tunes::Limb if desk.starts_limb => "This limb",
         Tunes::Nothing if desk.marks.len() > 1 => "These parts",
@@ -592,6 +603,22 @@ fn fan(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     }
 }
 
+/// For muscles that run the wrong way.
+fn rerun() -> Setting {
+    Setting::Buttons(vec![
+        Press::new(
+            "Quarter turn",
+            "They run across the way they do now",
+            Action::TurnMuscles,
+        ),
+        Press::new(
+            "Swap ends",
+            "What holds on at one end goes to the other, such as the wide side of a fan",
+            Action::FlipMuscles,
+        ),
+    ])
+}
+
 /// What belongs to the part that is selected, besides its dials.
 fn selected(desk: &Desk<'_>) -> Vec<Setting> {
     let mut list = Vec::new();
@@ -606,8 +633,11 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
             list.push(hint(format!("{count} in a row. Drag one and they all go.")));
         }
         (Tool::Select, Tunes::Strap) if !desk.dials.is_empty() => {
-            let text = "The ring turns them. Click one again to have it alone.";
-            list.push(hint(text));
+            list.push(rerun());
+            list.push(hint(
+                "Drag a dot to move where they hold on. The ring turns them. Click one again to \
+                 have it alone.",
+            ));
         }
         (Tool::Select | Tool::Fan, Tunes::Eye) => eye(desk, &mut list),
         (Tool::Select | Tool::Fan, Tunes::Mouth) if !desk.dials.is_empty() => {
@@ -620,7 +650,14 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
             list.push(hint("Click a joint of the head to move that instead."));
         }
         (Tool::Select, Tunes::Fan) => {
-            list.push(hint("Click a finger to change that one alone."));
+            list.push(hint(
+                "Click a finger to change that one alone, or the skin again for just that skin.",
+            ));
+        }
+        (Tool::Select, Tunes::Web) => {
+            list.push(hint(
+                "Drag the skin to pull its edge further out, or back in.",
+            ));
         }
         (Tool::Select | Tool::Plate, Tunes::Plate) if !desk.dials.is_empty() => {
             skin(desk, &mut list);
@@ -673,22 +710,31 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                     Action::Heal,
                 )]));
             }
-            if desk.turning.is_some() {
-                list.push(Setting::Own(limits::choice));
-            }
+            list.extend(set_limits(desk));
         }
         (Tool::Muscle, _) => {
             // A strung muscle has a tone of its own.
             if desk.dials.is_empty() {
                 list.extend(tone(desk));
             } else {
-                let text = "Grab it anywhere between the dots for another bulge or a pinch.";
-                list.push(hint(text));
+                list.push(rerun());
+                list.push(hint(
+                    "Drag a dot to move where it holds on, or anywhere between them for another \
+                     bulge or a pinch.",
+                ));
             }
         }
         _ => {}
     }
     list
+}
+
+/// The way to the limits, which only show once they are asked for.
+fn set_limits(desk: &Desk<'_>) -> Option<Setting> {
+    desk.turning?;
+    let more = "How far this joint bends and twists, so that you cannot overextend it.";
+    let press = Press::new("Set limits", more, Action::SetLimits(true));
+    Some(Setting::Buttons(vec![press]))
 }
 
 fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
@@ -706,6 +752,7 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     }
     if desk.turning.is_some() {
         list.push(Setting::Own(limits::lock));
+        list.extend(set_limits(desk));
     }
     if let Some(is_on) = desk.is_secondary {
         list.push(Setting::Switch {
@@ -736,6 +783,11 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         let more = "Save this limb and all that is on it, to drag it out of any creature. \
                     Sculpted clay and scars do not come along yet.";
         buttons.push(Press::new("Keep as piece", more, Action::KeepPiece));
+    }
+    if desk.alike > 0 {
+        let more = "Every finger, toe or spine like the one that this grows from gets the \
+                    same. Click it again after a change, and they all follow.";
+        buttons.push(Press::new("Copy to the rest", more, Action::GiveToAlike));
     }
     if !buttons.is_empty() {
         list.push(Setting::Buttons(buttons));

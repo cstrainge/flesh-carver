@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use flesh_creature::pieces::{self, FanShape, Ready, What};
-use flesh_creature::{Fit, Graft, Piece};
-use flesh_kernel::{Armature, Pose, Quat, Vec3};
+use flesh_creature::{Fit, Graft, Piece, alike, arc};
+use flesh_kernel::{Armature, Pose, Quat};
 
 use super::fan::{FanGrab, Halves};
 use super::{Body, Change, Studio, own_points};
@@ -164,22 +164,51 @@ impl Studio {
             .piece(self.armature.name(joint), name)
     }
 
-    /// Whether that would give one.
+    /// How many limbs there are like the one that a joint's limb is on, such as the other
+    /// fingers of a hand for a claw.
+    pub fn alike(&self, joint: usize) -> usize {
+        let on = |joint| self.armature.name(joint).split('.').next();
+        let host = || {
+            self.document.as_ref()?;
+            let limb = on(self.handles.get(joint)?.joint)?;
+            let first = self.armature.find(&format!("{limb}.0"))?;
+            on(self.armature.parent_of(first)?)
+        };
+        host().map_or(0, |host| alike(&self.armature, host).len())
+    }
+
+    /// Copies the limb of a joint to all of those, with everything on it. Returns how many
+    /// got one, or `None` if the creature's file keeps it from being there.
+    pub fn give_to_alike(&mut self, joint: usize) -> Option<usize> {
+        let name = self
+            .armature
+            .name(self.handles.get(joint)?.joint)
+            .to_owned();
+        let before = self.body();
+        let document = self.document.as_mut()?;
+        let given = document.give_to_alike(&name, self.mirror);
+        let built = document.build();
+        let points = own_points(&built);
+        let (Some(given), Some(armature)) = (given, built.armature) else {
+            document.cancel();
+            return None;
+        };
+        document.release();
+        let pose = self.pose.carried(&before.armature, &armature);
+        let pose = std::mem::replace(&mut self.pose, pose);
+        let change = Change::Bones(before, pose, self.strokes.clone());
+        self.changes.push((self.strokes.len(), change));
+        self.undone.clear();
+        self.set_body(Body { armature, points });
+        self.repose();
+        Some(given)
+    }
+
+    /// Whether a joint's limb can be a piece.
     pub fn can_keep(&self, joint: usize) -> bool {
         let limb = |joint| self.armature.name(joint).split('.').next();
         let handle = self.handles.get(joint);
         self.document.is_some()
             && handle.is_some_and(|handle| limb(handle.joint) != limb(Armature::ROOT))
     }
-}
-
-/// The shortest turn from one way to the other. Halfway around it goes over the top, so
-/// that what is symmetric stays so.
-fn arc(from: Vec3, to: Vec3) -> Quat {
-    if from.dot(to) > -0.9999 {
-        return Quat::from_rotation_arc(from, to);
-    }
-    let axis = if from.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
-    let axis = axis.reject_from_normalized(from).normalize();
-    Quat::from_axis_angle(axis, std::f32::consts::PI)
 }
