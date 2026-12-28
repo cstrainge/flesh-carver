@@ -24,8 +24,7 @@ pub fn shaping(desk: &Desk<'_>) -> Option<Group> {
             ),
             Setting::Own(Own::SliderForm),
             Setting::Hint(
-                "What you sculpt, scar and paint stays on the creature wherever the slider is."
-                    .to_owned(),
+                "What you sculpt, scar and paint now comes and goes with the slider.".to_owned(),
             ),
         ],
     })

@@ -2,7 +2,7 @@
 //! creature's file in the meantime.
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
-use flesh_kernel::{Field, Pose, Quat, Scar, Vec2, Vec3};
+use flesh_kernel::{Brush, Field, Pose, Quat, Scar, Vec2, Vec3};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -350,6 +350,80 @@ fn a_forced_pose_is_kept_line_by_line() {
     reshape(&path, &beast("bone", SPINE, ARM));
     let document = Document::open(&path).unwrap();
     assert_eq!(document.carving().pins, carving.pins);
+}
+
+#[test]
+fn hair_comes_back_as_it_was() {
+    let path = write("hair", &beast("bone", SPINE, ARM));
+    let mut document = Document::open(&path).unwrap();
+    let flesh = posed(&document, &[]);
+    let root = flesh.raycast(Vec3::new(0.3, 0.6, 1.0), -Vec3::Z).unwrap();
+    let run = [
+        root,
+        root + Vec3::Z * 0.1,
+        root + Vec3::new(0.02, -0.1, 0.15),
+    ];
+    let lock = Scar::lock(0.012, 0.75, &flesh, &run).unwrap();
+    let carving = Carving {
+        strokes: vec![vec![lock.clone(), lock], paint(&flesh, root, root)],
+        ..Carving::default()
+    };
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    assert!(text.contains("\nhair 0.012 0.75\n"), "{text}");
+    save_again(&path);
+    assert_eq!(carve(&path), text);
+    let document = Document::open(&path).unwrap();
+    assert_eq!(document.carving_notices(), []);
+    let locks = &document.carving().strokes[0];
+    assert_eq!(locks.len(), 2);
+    for lock in locks {
+        assert_close(&lock.run(&flesh), &run, 1e-3);
+    }
+}
+
+#[test]
+fn strokes_stay_with_their_slider() {
+    let path = scarred("on-slider", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut strokes: Vec<Vec<Scar>> = document.carving().strokes.clone();
+    let count = strokes.len();
+    let points = strokes[0][0].points().to_vec();
+    let of = |scar: Scar| scar.with_points(points.clone());
+    // Two stretches of one stroke, and paint on a mask that is called like the word itself.
+    strokes.push(vec![of(Scar::sculpting(Brush::Clay, 0.02, 0.5)); 2]);
+    strokes.push(vec![of(Scar::painting("slider".into(), 0.02, 1.0))]);
+    for scar in strokes.iter_mut().skip(count).flatten() {
+        *scar = scar.on_slider(Some("scabs".into()));
+    }
+    let mut carving = document.carving().clone();
+    carving.masks.push(MaskLabel {
+        name: "slider".into(),
+        exports: true,
+    });
+    carving.strokes = strokes;
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    assert!(text.contains("\nclay 0.02 0.5 slider scabs\n"), "{text}");
+    assert!(
+        text.contains("\npaint slider 0.02 1 slider scabs\n"),
+        "{text}"
+    );
+
+    let again = Document::open(&path).unwrap();
+    assert!(again.carving_notices().is_empty());
+    let read = &again.carving().strokes;
+    assert!(
+        read[..count]
+            .iter()
+            .flatten()
+            .all(|scar| scar.slider().is_none())
+    );
+    let mut on = read[count..].iter().flatten();
+    assert!(
+        on.clone().count() == 3 && on.all(|scar| scar.slider().is_some_and(|s| &**s == "scabs"))
+    );
+    assert_eq!(read[count].len(), 2);
 }
 
 /// Saves the creature with its scars and its pose as they are.

@@ -1,6 +1,7 @@
 //! The sliders that come with a creature, and making new ones by reshaping it.
 
 use std::hash::{BuildHasher, RandomState};
+use std::sync::Arc;
 
 use flesh_creature::{Document, MaskLabel};
 use flesh_kernel::{Armature, Pose, Scar};
@@ -68,6 +69,13 @@ impl Studio {
     /// Moves one of the creature's sliders, for as long as it is held. Finish with
     /// [`drop_joint`](Self::drop_joint), which makes it one step to undo.
     pub fn set_slider(&mut self, name: &str, value: f32) {
+        let slider = self
+            .sliders()
+            .into_iter()
+            .find(|slider| slider.name == name);
+        if let Some(slider) = slider.filter(|_| !self.is_shaping()) {
+            self.hold_fade(name, slider.range);
+        }
         self.tune_sliders(&[(name.to_owned(), f64::from(value))]);
     }
 
@@ -138,8 +146,19 @@ impl Studio {
     /// Takes a slider out, and what it does to the creature with it.
     pub fn delete_slider(&mut self, name: &str) -> bool {
         self.drop_joint();
+        let before = self.is_sculpted_on(name).then(|| self.whole());
         let is_done = self.edit_sliders(|document| document.delete_slider(name));
         self.drop_joint();
+        if let Some(before) = before.filter(|_| is_done) {
+            self.changes.pop();
+            // Their places stay, because undo goes by the number of strokes.
+            for stroke in &mut self.strokes {
+                stroke.retain(|scar| scar.slider().is_none_or(|slider| **slider != *name));
+            }
+            let change = Change::Slider(Box::new(before));
+            self.changes.push((self.strokes.len(), change));
+            self.repose();
+        }
         is_done
     }
 
@@ -196,12 +215,20 @@ impl Studio {
     pub fn finish_slider(&mut self, label: &str, group: &str) -> Result<Vec<String>, String> {
         self.stop_playing();
         self.drop_joint();
-        let Some(document) = self.document.as_mut().filter(|_| self.mark.is_some()) else {
+        let old = self.shaped_slider();
+        let had_strokes = old.is_some_and(|slider| self.is_sculpted_on(&slider.name));
+        let (Some(mark), Some(document)) = (&self.mark, &mut self.document) else {
             return Ok(Vec::new());
         };
-        let shaped = document.finish_shaping(label, group);
+        let new = self.strokes.get(mark.strokes..).unwrap_or_default();
+        let is_sculpted = had_strokes || new.iter().any(|stroke| !stroke.is_empty());
+        let shaped = document.finish_shaping(label, group, is_sculpted);
         let shaped = shaped.map_err(|why| why.to_string())?;
         if let Some(mark) = self.mark.take() {
+            let name: Arc<str> = shaped.name.into();
+            for scar in self.strokes.iter_mut().skip(mark.strokes).flatten() {
+                *scar = scar.on_slider(Some(name.clone()));
+            }
             self.changes.truncate(mark.changes);
             let change = Change::Slider(Box::new(mark.before));
             self.changes.push((self.strokes.len(), change));
@@ -230,7 +257,7 @@ impl Studio {
     }
 
     /// What was made last can only be tuned while nothing else has happened.
-    fn forget_steps(&mut self) {
+    pub(super) fn forget_steps(&mut self) {
         self.row = None;
         self.split = None;
         self.fan_found.take();
@@ -244,7 +271,7 @@ impl Studio {
         }
     }
 
-    fn whole(&self) -> Whole {
+    pub(super) fn whole(&self) -> Whole {
         Whole {
             body: self.body(),
             pose: self.pose.clone(),
@@ -362,7 +389,7 @@ mod tests {
         assert!(studio.finish_slider("Long", "").is_err());
         haul(&mut studio, &camera, "arm_left.2", [0.1, 0.05]);
         haul(&mut studio, &camera, "arm_left.1", [0.0, 0.05]);
-        // Sculpting stays, whatever the slider says.
+        // Sculpting goes with it.
         let [x, y] = camera.locate(joint(&studio, "body.1").0);
         assert!(studio.sculpt_press(&camera, camera.ray(x, y), false, false));
         studio.sculpt_drag(camera.eye(), camera.ray(x + 0.05, y));
@@ -384,6 +411,7 @@ mod tests {
             ("long", Some("Arms"), 1.0)
         );
         assert!(joint(&studio, "arm_left.2").0.distance(long) < 2e-3);
+        assert!(studio.is_sculpted_on("long"));
         for value in [1.0, 0.4, -1.0] {
             studio.set_slider("long", value);
             studio.drop_joint();

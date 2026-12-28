@@ -71,12 +71,7 @@ impl Creature {
                 return Err(format!("no slider {slider:?}. {name} has: {names}").into());
             }
         }
-        let body = document.build();
-        let notices = body.notices.iter().chain(document.carving_notices());
-        let notices = notices.map(ToString::to_string).collect();
-        if let Some(armature) = body.armature {
-            armature.compile()?;
-        }
+        let notices = check(&document)?;
         let mut studio = Studio::open_quickly(document)
             .ok_or_else(|| format!("{name} has nothing to draw yet"))?;
         if is_new {
@@ -111,6 +106,24 @@ impl Creature {
     pub fn start(clay: Clay) -> Result<Self, Box<dyn Error>> {
         Self::open_or_start(&free_place("creature"), &[], clay)
     }
+}
+
+/// Reads a creature's file again, for one that is on the table already. Also returns what
+/// could not be drawn or read.
+pub(crate) fn read_again(path: &Path) -> Result<(Document, Vec<String>), Box<dyn Error>> {
+    let document = Document::open(path)?;
+    let notices = check(&document)?;
+    Ok((document, notices))
+}
+
+/// Makes sure that a creature can be drawn, and tells what about it cannot.
+fn check(document: &Document) -> Result<Vec<String>, Box<dyn Error>> {
+    let body = document.build();
+    if let Some(armature) = body.armature {
+        armature.compile()?;
+    }
+    let notices = body.notices.iter().chain(document.carving_notices());
+    Ok(notices.map(ToString::to_string).collect())
 }
 
 /// A file on the shelf that is not there yet, called `name` or `name2` and so on.

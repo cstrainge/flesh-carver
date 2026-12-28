@@ -13,7 +13,7 @@ use flesh_mesh::{Print, Size};
 use crate::studio::WHOLE;
 use crate::{
     Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Light, Looks,
-    Markers, MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn,
+    Markers, MaskBrush, OrbitCamera, Part, Pulled, Room, Strung, Studio, Tied, Tool, Turn,
     TurnGrip, commands,
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle, Sun},
     export::{self, Settings, export},
@@ -22,10 +22,15 @@ use crate::{
     prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
     shelf::{self, Creature},
+    watch::Watch,
 };
 use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError, Unit};
 use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Vec3};
+
+mod reload;
+
+use reload::Reload;
 
 /// How close to a joint counts as on it, in pixels of a window 900 high. The
 /// markers are drawn at the same scale.
@@ -80,6 +85,8 @@ pub enum Picked {
     Piece(PathBuf),
     /// An export is done, or went wrong.
     Exported(String),
+    /// Something may have written to the creature's file.
+    Touched,
     /// From the Dock, or by logging out.
     #[cfg(target_os = "macos")]
     Quit,
@@ -113,6 +120,9 @@ pub enum Errand {
     },
     /// Takes a while, so it is done on the side.
     Work(Box<dyn FnOnce() -> Picked + Send>),
+    /// Looks every [`Watch::PAUSE`] until it is over, and brings [`Picked::Touched`] whenever
+    /// the look says so.
+    Watch(Watch),
 }
 
 /// The table with the creature on it. Whatever opens the window tells it what the hand does,
@@ -197,6 +207,7 @@ pub fn start_in(
         is_unsaved: false,
         is_unchecked: true,
         save_error: None,
+        reload: Reload::default(),
         next: None,
         is_done: false,
         message: None,
@@ -256,6 +267,8 @@ enum Drag {
     Tug,
     Paint,
     Sculpt,
+    /// A lock of hair.
+    Lock,
     /// A stroke that was made before.
     Stroke,
     Plate,
@@ -269,6 +282,8 @@ enum Drag {
     Row,
     /// A box around what to select.
     Box,
+    /// The bare skin, where only a click means something.
+    Bare,
     String,
     Orbit,
     Pan,
@@ -294,6 +309,8 @@ enum Target {
     String(Arc<str>),
     /// The one under the cursor.
     Scar,
+    /// A lock of hair, cut off this far along it.
+    Lock([usize; 2], f32),
     Plate(Arc<str>),
     Eye(Arc<str>),
     /// The one that is being tuned.
@@ -345,6 +362,8 @@ pub enum Tunes {
     Web,
     /// How solid a limb is, and the muscle that all of a bone wears.
     Limb,
+    /// The lock of hair in hand, or the next one.
+    Lock,
     /// How far a pull on the skin reaches.
     Shape,
     Nothing,
@@ -467,6 +486,7 @@ pub struct App {
     is_unchecked: bool,
     /// Why it could not be saved, until it can.
     save_error: Option<String>,
+    reload: Reload,
     /// What waits for an answer about unsaved work.
     next: Option<Next>,
     /// Whether the window can close.
@@ -500,14 +520,18 @@ impl App {
         self.redraw();
     }
 
+    /// Whether the creature is in the middle of a movement.
+    fn is_busy(&self) -> bool {
+        self.drag.is_some()
+            || self.tuning.is_some()
+            || self.playing.is_some()
+            || self.swung.is_some()
+    }
+
     /// Works out whether there is anything to save, once the hand is still.
     fn check_unsaved(&mut self) {
         self.is_unchecked |= self.changed;
-        let is_busy = self.drag.is_some()
-            || self.tuning.is_some()
-            || self.playing.is_some()
-            || self.swung.is_some();
-        if !self.is_unchecked || is_busy {
+        if !self.is_unchecked || self.is_busy() {
             return;
         }
         self.is_unchecked = false;
@@ -541,6 +565,8 @@ impl App {
         self.swing(now);
         self.changed |= self.studio.tend_clay();
         self.check_unsaved();
+        self.watch();
+        self.reload();
         match self.drag {
             Some((_, Drag::Joint)) => self.pull(),
             Some((_, Drag::Muscle)) => self.pull_muscle(),
@@ -731,6 +757,11 @@ impl App {
         self.next.is_some()
     }
 
+    /// Whether it is asking which creature to keep, the one here or the one in the file.
+    pub fn asks_which(&self) -> bool {
+        self.reload.asks && self.next.is_none()
+    }
+
     pub fn is_unsaved(&self) -> bool {
         self.is_unsaved
     }
@@ -788,14 +819,22 @@ impl App {
             is_spare: beat.is_spare,
         });
         let knots = match self.tool {
-            Tool::Select | Tool::Muscle if self.playing.is_none() => self.studio.knots(),
+            Tool::Select | Tool::Muscle if self.playing.is_none() => {
+                let mut knots = self.studio.knots();
+                knots.extend(self.studio.spare_knots(&self.camera, self.reach()));
+                knots
+            }
             _ => Vec::new(),
         };
         let mut dots: Vec<_> = knots
             .iter()
             .map(|knot| desk::Dot {
                 at: pixels(&knot.at),
-                look: if knot.is_end { Look::End } else { Look::Bulge },
+                look: match (knot.is_end, knot.is_spare) {
+                    (true, _) => Look::End,
+                    (_, true) => Look::Between,
+                    _ => Look::Bulge,
+                },
                 is_hot: self.is_pointing_at(knot.at),
             })
             .collect();
@@ -840,6 +879,17 @@ impl App {
                     false => Look::Touching,
                 },
                 is_hot: hot.as_ref() == Some(&meeting.limbs),
+            }));
+        }
+        if is_working && self.tool == Tool::Hair && !self.studio.is_pulling_lock() {
+            let hot = self
+                .touch()
+                .and_then(|(at, reach)| self.studio.lock_dot_near(&self.camera, at, reach));
+            let places = self.studio.lock_dots();
+            dots.extend(places.iter().enumerate().map(|(i, at)| desk::Dot {
+                at: pixels(at),
+                look: if i == 0 { Look::End } else { Look::Bulge },
+                is_hot: hot == Some(i),
             }));
         }
         if is_working && self.tool == Tool::Pose {
@@ -901,6 +951,9 @@ impl App {
             || matches!(self.drag, Some((_, Drag::Stroke)));
         if is_working && self.picks_strokes && !changes_stroke {
             marks.extend(self.studio.stroke_lines(None));
+        }
+        if is_working && self.tool == Tool::Hair && self.drag.is_none() {
+            marks.extend(self.studio.lock_lines(None));
         }
         let marks = marks.iter().map(|mark| mark.iter().map(pixels).collect());
         let faint = self
@@ -980,6 +1033,7 @@ impl App {
             marks: marks.collect(),
             faint: faint.collect(),
             picks_strokes: self.picks_strokes,
+            has_lock: self.studio.has_lock(),
             has_stroke: self.studio.has_stroke(),
             can_join: self.studio.can_join(),
             cut: self
@@ -1032,6 +1086,17 @@ impl App {
                 Tool::Select => self.studio.is_group_locked(),
                 _ => None,
             },
+            is_tied: match self.tool {
+                Tool::Select => self.studio.is_tied(),
+                _ => None,
+            },
+            bonds: match self.tool {
+                Tool::Select | Tool::Pose | Tool::Stretch if self.show_bones => {
+                    let bonds = self.studio.bonds().into_iter();
+                    bonds.map(|ends| ends.each_ref().map(pixels)).collect()
+                }
+                _ => Vec::new(),
+            },
             hearts: beats.collect(),
             dots,
             gizmo,
@@ -1049,6 +1114,7 @@ impl App {
                 None => Saved::Yes,
             },
             asks_to_save: self.next.is_some(),
+            asks_which: self.asks_which(),
             can_undo: self.studio.can_undo(),
             can_redo: self.studio.can_redo(),
             show_bones: self.show_bones,
@@ -1132,6 +1198,7 @@ impl App {
                 Tunes::Fan => self.studio.fan_dials(),
                 Tunes::Eye => self.studio.eye_dials(),
                 Tunes::Mouth => self.studio.mouth_dials(),
+                Tunes::Lock => self.studio.lock_dials(),
                 Tunes::Web => self.studio.web_dials(),
                 Tunes::Limb => {
                     let whole = self.limb_in_hand();
@@ -1209,6 +1276,9 @@ impl App {
             }
             Action::Discard => self.go_on(),
             Action::KeepWorking => self.next = None,
+            Action::TakeTheirs => self.take_theirs(),
+            Action::KeepMine => self.keep_mine(),
+            Action::DecideLater => self.decide_later(),
             Action::Quit => self.put_away(Next::Quit),
             Action::Delete => self.delete(),
             Action::Deselect => self.deselect(),
@@ -1395,6 +1465,13 @@ impl App {
                     self.say(TURNING_STAYS);
                 }
             }
+            Action::TieEnds(ties) => {
+                self.stop_playing();
+                if !self.studio.tie(ties) {
+                    self.say("Something else in the creature's file ties these together.");
+                }
+                self.changed = true;
+            }
             Action::Fat(fat) => {
                 self.stop_playing();
                 let has_changed = self.studio.set_fat(fat);
@@ -1512,6 +1589,7 @@ impl App {
                     Tunes::Fan => self.studio.set_fan_dial(index, value),
                     Tunes::Eye => self.studio.set_eye_dial(index, value),
                     Tunes::Mouth => self.studio.set_mouth_dial(index, value),
+                    Tunes::Lock => self.studio.set_lock_dial(index, value),
                     Tunes::Web => {
                         if !self.studio.set_web_dial(index, value) {
                             self.say("This skin comes from another creature.");
@@ -1635,6 +1713,7 @@ impl App {
         self.studio.pull_row(false);
         self.studio.set_sets_limits(false);
         self.studio.drop_stroke();
+        self.studio.drop_lock();
         self.picks_strokes = false;
         if tool != Tool::Pose {
             self.studio.finish_expression();
@@ -1723,6 +1802,9 @@ impl App {
                 }
                 Tunes::Eye => self.studio.eye_release(),
                 Tunes::Mouth => self.studio.jaw_release(),
+                Tunes::Lock => {
+                    self.studio.lock_release();
+                }
                 Tunes::Web => self.studio.web_release(),
                 Tunes::Limb => {
                     self.studio.limb_release();
@@ -1839,6 +1921,8 @@ impl App {
         self.selected = None;
         self.naming = None;
         self.save_error = None;
+        // Even the same file may have changed.
+        self.reload = Reload::default();
         self.message = None;
         self.changed = true;
         self.redraw();
@@ -2065,6 +2149,7 @@ impl App {
                 eprintln!("{error}");
                 let why = match error {
                     SaveError::ChangedOnDisk(_) => {
+                        self.check_file();
                         format!("{error}. Save as keeps yours under another name.")
                     }
                     SaveError::Write(..) => error.to_string(),
@@ -2090,6 +2175,7 @@ impl App {
             | Tool::Cut
             | Tool::Sculpt
             | Tool::Mask
+            | Tool::Hair
             | Tool::Fuse => None,
         }
     }
@@ -2221,6 +2307,7 @@ impl App {
             Tool::String => Tunes::String,
             Tool::Pose => Tunes::Loose,
             Tool::Shape => Tunes::Shape,
+            Tool::Hair => Tunes::Lock,
             Tool::Muscle => Tunes::Strap,
             Tool::Fan => match self.studio.feature() {
                 Some(Feature::Eye) => Tunes::Eye,
@@ -2321,6 +2408,7 @@ impl App {
             | Tool::Scar
             | Tool::Sculpt
             | Tool::Mask
+            | Tool::Hair
             | Tool::Plate
             | Tool::Fuse => None,
             // New limbs come out of the flesh itself, and muscles go on it.
@@ -2357,6 +2445,14 @@ impl App {
     }
 
     /// The scar that a cut here would wipe off. A joint's marker comes first.
+    fn lock_under_cursor(&self) -> Option<([usize; 2], f32)> {
+        if self.tool != Tool::Cut || self.marker_under_cursor().is_some() {
+            return None;
+        }
+        let (at, reach) = self.touch()?;
+        self.studio.lock_near(&self.camera, at, reach)
+    }
+
     fn scar_under_cursor(&self) -> Option<Vec<Vec3>> {
         if self.tool != Tool::Cut || self.marker_under_cursor().is_some() {
             return None;
@@ -2396,23 +2492,6 @@ impl App {
             && self
                 .touch()
                 .is_some_and(|(at, reach)| self.studio.is_near_dot(&[dot], &self.camera, at, reach))
-    }
-
-    /// The muscle that is not selected whose dots show here. A joint that is nearer comes
-    /// first, because a new muscle can start there.
-    fn muscle_with_dots(&self, at: [f32; 2], reach: f32) -> Option<Arc<str>> {
-        let name = self.studio.hinted_muscle(&self.camera, at, reach)?;
-        let away = |place: Vec3| {
-            let [x, y] = self.camera.locate(place);
-            (x - at[0]).hypot(y - at[1])
-        };
-        let dots = self.studio.dots_of(&name).into_iter();
-        let nearest = dots.map(away).fold(f32::INFINITY, f32::min);
-        let draws_from_joint = self.studio.muscle_kind() == MuscleKind::Swell;
-        let joint = self.joint_under_cursor().filter(|_| draws_from_joint);
-        let is_nearer =
-            joint.is_some_and(|joint| away(self.studio.handles()[joint].position) < nearest);
-        (!is_nearer).then_some(name)
     }
 
     /// The place where two limbs meet that a click here would melt or part.
@@ -2489,6 +2568,26 @@ impl App {
             }
             return;
         }
+        if let Some((lock, along)) = self.lock_under_cursor() {
+            let ends = self.studio.lock_lines(Some(lock)).into_iter();
+            // Only what is past the cut.
+            self.doomed = ends
+                .flat_map(|line| line.into_iter().skip((along * 15.0) as usize))
+                .collect();
+            self.pointer = CursorIcon::Crosshair;
+            return;
+        }
+        if self.tool == Tool::Hair
+            && let Some((at, reach)) = self.touch()
+        {
+            self.pointer = CursorIcon::Crosshair;
+            if self.studio.lock_dot_near(&self.camera, at, reach).is_some() {
+                self.pointer = CursorIcon::Move;
+            } else if self.studio.lock_near(&self.camera, at, reach).is_some() {
+                self.pointer = CursorIcon::PointingHand;
+            }
+            return;
+        }
         if let Some(scar) = self.scar_under_cursor() {
             self.doomed = scar;
             self.pointer = CursorIcon::Crosshair;
@@ -2523,6 +2622,13 @@ impl App {
             self.pointer = CursorIcon::Move;
             return;
         }
+        if self.tool == Tool::Muscle && self.makes() {
+            self.pointer = match self.is_on_skin() {
+                true => CursorIcon::Copy,
+                false => CursorIcon::Crosshair,
+            };
+            return;
+        }
         if self.tool == Tool::Muscle
             && let Some((at, reach)) = self.touch()
         {
@@ -2530,7 +2636,7 @@ impl App {
                 self.pointer = CursorIcon::Move;
                 return;
             }
-            if let Some(name) = self.muscle_with_dots(at, reach) {
+            if let Some(name) = self.studio.hinted_muscle(&self.camera, at, reach) {
                 self.hinted = self.studio.dots_of(&name);
                 if self
                     .studio
@@ -2605,18 +2711,13 @@ impl App {
                 .is_some()
         };
         if self.hovered.is_some() || is_on_flesh() {
-            let on_joint = self.hovered.is_some();
             let is_on_muscle = self.tool == Tool::Muscle
-                && self.touch().is_some_and(|(at, reach)| {
-                    self.studio.is_on_strap(&self.camera, at, reach, on_joint)
-                });
+                && (self.studio.has_muscle_under(self.camera.eye(), ray)
+                    || self.touch().is_some_and(|(at, reach)| {
+                        self.studio.is_on_strap(&self.camera, at, reach, false)
+                    }));
             self.pointer = match self.tool {
-                Tool::Muscle if is_on_muscle && self.lays_nothing_here() => CursorIcon::Move,
-                Tool::Muscle if self.studio.muscle_kind() != MuscleKind::Swell => CursorIcon::Copy,
-                Tool::Muscle if self.hovered.is_some() => CursorIcon::Alias,
-                Tool::Muscle if !self.studio.has_muscle_under(self.camera.eye(), ray) => {
-                    CursorIcon::Copy
-                }
+                Tool::Muscle if !is_on_muscle => CursorIcon::Default,
                 Tool::Pose | Tool::Stretch | Tool::Shape | Tool::Muscle | Tool::Fat => {
                     CursorIcon::Move
                 }
@@ -2647,6 +2748,7 @@ impl App {
                 | Tool::Scar
                 | Tool::Sculpt
                 | Tool::Mask
+                | Tool::Hair
                 | Tool::Cut
                 | Tool::Fuse => CursorIcon::Crosshair,
             };
@@ -2863,57 +2965,58 @@ impl App {
                 self.grabbed_at = self.cursor;
                 Some(Drag::Joint)
             }
-            Tool::Muscle => {
-                let joint = self.joint_under_cursor();
+            Tool::Muscle if self.makes() => {
                 self.grabbed_at = self.cursor;
-                if self.modifiers.control_key() || self.modifiers.super_key() {
+                if !self.is_on_skin() {
                     return Some(Drag::Box);
                 }
-                if let Some((at, reach)) = self.touch() {
-                    self.muscles_before = self.studio.muscles().to_vec();
-                    // A dot always moves what it is on, whatever is picked to lay down.
-                    let is_free = !self.studio.is_on_dot(&self.camera, at, reach);
-                    if is_free
-                        && self
-                            .studio
-                            .muscle_grip_near(&self.camera, at, reach)
-                            .is_none()
-                        && let Some(name) = self.muscle_with_dots(at, reach)
-                    {
-                        self.studio.pick_by_dot(&name, &self.camera, at, reach);
-                    }
-                    if self.studio.is_on_dot(&self.camera, at, reach)
-                        && self.studio.strap_press(&self.camera, at, reach, false)
-                    {
-                        self.select(None);
-                        return Some(Drag::Strap);
-                    }
-                    if self.studio.muscle_grip_press(&self.camera, at, reach) {
-                        self.grip = self.studio.muscle_grip_in_hand();
-                        return Some(Drag::Muscles);
-                    }
-                    if !self.lays_nothing_here() && self.studio.lay_press(&self.camera, at) {
-                        return Some(Drag::Muscles);
-                    }
-                }
-                if let Some((at, reach)) = self.touch()
-                    && self
-                        .studio
-                        .strap_press(&self.camera, at, reach, joint.is_some())
-                {
-                    self.select(None);
-                    return Some(Drag::Strap);
+                if self.studio.lay_press(&self.camera, self.place(self.cursor)) {
+                    return Some(Drag::Muscles);
                 }
                 if self.studio.press_muscle(&self.camera, ray) {
                     self.select(self.studio.muscle_end());
                     return Some(Drag::Muscle);
                 }
-                self.studio.flesh().raycast(eye, ray)?;
                 self.say(
-                    "Muscles go on limbs with straight bones, like the ones you pull out with \
-                     Grow.",
+                    "Swell only works on limbs with straight bones, like the ones you pull out \
+                     with Grow. Try Single.",
                 );
                 Some(Drag::Done)
+            }
+            Tool::Muscle => {
+                self.grabbed_at = self.cursor;
+                let (at, reach) = self.touch()?;
+                self.muscles_before = self.studio.muscles().to_vec();
+                if !self.studio.is_on_dot(&self.camera, at, reach)
+                    && self
+                        .studio
+                        .muscle_grip_near(&self.camera, at, reach)
+                        .is_none()
+                    && let Some(name) = self.studio.hinted_muscle(&self.camera, at, reach)
+                {
+                    self.studio.pick_by_dot(&name, &self.camera, at, reach);
+                }
+                if self.studio.is_on_dot(&self.camera, at, reach)
+                    && self.studio.strap_press(&self.camera, at, reach, false)
+                {
+                    self.select(None);
+                    return Some(Drag::Strap);
+                }
+                if self.studio.muscle_grip_press(&self.camera, at, reach) {
+                    self.grip = self.studio.muscle_grip_in_hand();
+                    return Some(Drag::Muscles);
+                }
+                if self.studio.strap_press(&self.camera, at, reach, false) {
+                    self.select(None);
+                    return Some(Drag::Strap);
+                }
+                if self.studio.has_muscle_under(eye, ray)
+                    && self.studio.press_muscle(&self.camera, ray)
+                {
+                    self.select(self.studio.muscle_end());
+                    return Some(Drag::Muscle);
+                }
+                self.is_on_skin().then_some(Drag::Bare)
             }
             Tool::Shape => {
                 self.studio.flesh().raycast(eye, ray)?;
@@ -3017,6 +3120,20 @@ impl App {
                 self.say("Eyes and teeth take no paint.");
                 Some(Drag::Done)
             }
+            Tool::Hair => {
+                let (at, reach) = self.touch()?;
+                self.grabbed_at = self.cursor;
+                if self.studio.lock_press(&self.camera, at, reach) {
+                    return Some(Drag::Lock);
+                }
+                // One that sticks out past the body can be picked too.
+                if self.studio.lock_near(&self.camera, at, reach).is_some() {
+                    return Some(Drag::Lock);
+                }
+                self.studio.flesh().raycast(eye, ray)?;
+                self.say("Hair does not grow on eyes and teeth.");
+                Some(Drag::Done)
+            }
             Tool::Fuse => {
                 let meeting = self.meeting_under_cursor()?;
                 if !self.studio.toggle_fuse(&meeting) {
@@ -3028,6 +3145,8 @@ impl App {
             Tool::Cut => {
                 let target = if let Some(name) = self.string_under_cursor().and_then(|s| s.name) {
                     Target::String(name)
+                } else if let Some((lock, along)) = self.lock_under_cursor() {
+                    Target::Lock(lock, along)
                 } else if self.scar_under_cursor().is_some() {
                     Target::Scar
                 } else if let Some(eye) = self.studio.eye_under(eye, ray) {
@@ -3059,6 +3178,10 @@ impl App {
             Target::Scar => {
                 let ray = self.ray(self.cursor);
                 (self.studio.erase(self.camera.eye(), ray), "")
+            }
+            Target::Lock(lock, along) => {
+                self.studio.lock_cut(lock, along);
+                (true, "")
             }
             Target::Tug => (
                 self.studio.delete_tug(),
@@ -3137,6 +3260,12 @@ impl App {
             {
                 return Some(Target::String(name));
             }
+            // All of it, where Cut only takes the end.
+            if let Some((at, reach)) = self.touch()
+                && let Some((lock, _)) = self.studio.lock_near(&self.camera, at, reach)
+            {
+                return Some(Target::Lock(lock, 0.0));
+            }
             let ray = self.ray(self.cursor);
             if !self.studio.scar_at(self.camera.eye(), ray).is_empty() {
                 return Some(Target::Scar);
@@ -3193,6 +3322,10 @@ impl App {
             self.changed = true;
             return;
         }
+        if self.tool == Tool::Hair && self.studio.lock_delete() {
+            self.changed = true;
+            return;
+        }
         if self.tool == Tool::Select && !self.studio.group().is_empty() {
             if !self.studio.delete_group() {
                 self.say(
@@ -3211,7 +3344,9 @@ impl App {
             return;
         }
         match self.target_of_delete() {
-            None => self.say("Point at a joint, plate, eye, muscle, string or scar to delete it."),
+            None => self.say(
+                "Point at a joint, plate, eye, muscle, string, scar or lock of hair to delete it.",
+            ),
             // The limb closes up. Cut takes off all that is beyond too.
             Some(Target::Joint(handle)) => {
                 if self.studio.dissolve(handle) {
@@ -3272,13 +3407,9 @@ impl App {
         }
     }
 
-    /// Whether a drag with the Muscle tool from here works on what is there. That is so
-    /// for a selected muscle, and everywhere if there is nothing to lay.
-    fn lays_nothing_here(&self) -> bool {
-        self.studio.muscle_kind() == MuscleKind::Swell
-            || self
-                .touch()
-                .is_some_and(|(at, _)| self.studio.is_on_picked_flesh(&self.camera, at))
+    /// Whether a drag makes something new, and not only picks up and changes what is there.
+    fn makes(&self) -> bool {
+        self.modifiers.control_key() || self.modifiers.super_key()
     }
 
     /// Whether what is in hand should stay where it is.
@@ -3608,10 +3739,11 @@ impl App {
             | Drag::Group
             | Drag::Row
             | Drag::Box
+            | Drag::Bare
             | Drag::Stroke
             | Drag::Done => {}
             Drag::Sculpt if self.studio.is_moving_lump() => {}
-            Drag::Paint | Drag::Sculpt | Drag::Plate | Drag::String => {
+            Drag::Paint | Drag::Sculpt | Drag::Plate | Drag::String | Drag::Lock => {
                 if self.trail.is_empty() {
                     self.trail.push(from);
                 }
@@ -3661,6 +3793,15 @@ impl App {
                     if self.studio.is_pulling_string() || at == last {
                         let place = self.place(at);
                         self.studio.string_drag(&self.camera, place);
+                    }
+                }
+            }
+            Drag::Lock => {
+                for at in spots {
+                    // Only a new one needs all of the path.
+                    if self.studio.is_pulling_lock() || at == last {
+                        let place = self.place(at);
+                        self.studio.lock_drag(&self.camera, place);
                     }
                 }
             }
@@ -3831,6 +3972,17 @@ impl App {
                     self.say("Drag farther over the body to lay these muscles.");
                 }
             }
+            Some((_, Drag::Lock)) => {
+                let pulled = self.studio.lock_release();
+                if !self.is_dragged {
+                    if let Some((at, reach)) = self.touch() {
+                        self.studio.pick_lock(&self.camera, at, reach);
+                    }
+                } else if pulled == Pulled::TooShort {
+                    self.say("Drag farther to pull a lock of hair out of the skin.");
+                }
+                self.changed = true;
+            }
             Some((_, Drag::Paint)) => self.studio.release(),
             Some((_, Drag::Stroke)) => {
                 self.pull_stroke();
@@ -3866,6 +4018,11 @@ impl App {
                 self.studio.row_release();
             }
             Some((_, Drag::Box)) => self.select_box(),
+            Some((_, Drag::Bare)) if self.is_dragged => {
+                let key = desk::command();
+                self.say(format!("Hold {key} and drag to make a muscle here."));
+            }
+            Some((_, Drag::Bare)) => self.pick_muscle(),
             Some((_, Drag::Plate)) => self.studio.plate_release(),
             Some((_, Drag::String)) => self.tie_string(),
             _ => return,
@@ -4020,6 +4177,9 @@ impl App {
                 width: brush.width * factor,
                 ..brush
             });
+        } else if self.tool == Tool::Hair {
+            self.studio.thicken_lock(factor);
+            self.changed = true;
         } else if let Some(handle) = self.selected().filter(|_| self.sets_thickness()) {
             let thickness = self.studio.thickness(handle) * factor;
             self.studio.set_thickness(handle, thickness);
@@ -4266,6 +4426,15 @@ impl App {
             self.put_away(Next::Quit);
             return self.redraw();
         }
+        if self.asks_which() {
+            match key {
+                // Undo can still bring back what was here.
+                Key::Enter => self.act(Action::TakeTheirs),
+                Key::Escape => self.act(Action::DecideLater),
+                _ => {}
+            }
+            return self.redraw();
+        }
         if !self.crashed.is_empty() {
             match key {
                 Key::Enter => self.recover(Answer::BringBack),
@@ -4359,7 +4528,11 @@ impl App {
     }
 
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
-        self.modifiers = modifiers;
+        if modifiers != self.modifiers {
+            self.modifiers = modifiers;
+            // The pointer tells what a drag would do now.
+            self.redraw();
+        }
         if !modifiers.control_key() && !modifiers.super_key() {
             self.let_light_go();
         }
@@ -4371,7 +4544,12 @@ impl App {
         if self.is_over_panel() {
             return;
         }
-        if self.has_command() && matches!(self.tool, Tool::Sculpt | Tool::Scar | Tool::Mask) {
+        if self.has_command()
+            && matches!(
+                self.tool,
+                Tool::Sculpt | Tool::Scar | Tool::Mask | Tool::Hair
+            )
+        {
             // Some systems turn the wheel sideways while Shift is down.
             self.tune_brush(if y == 0.0 { x } else { y });
         } else {
@@ -4408,6 +4586,7 @@ impl App {
             Picked::Print { path, print } => self.print(path, print),
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Exported(told) => self.say(told),
+            Picked::Touched => self.check_file(),
             #[cfg(target_os = "macos")]
             Picked::Quit => self.quit(),
         }
@@ -4421,6 +4600,7 @@ fn is_for_light(key: &Key) -> bool {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::MuscleKind;
 
     /// A new creature in a window, with no trace of what else runs on this computer.
     pub fn table() -> App {
@@ -4506,8 +4686,18 @@ pub mod tests {
         Point::new(0.5 * width + x * height, (0.5 - y) * height)
     }
 
+    /// A drag with the key held that makes things.
+    fn drag_new(app: &mut App, from: Point, to: Point) {
+        app.set_modifiers(Modifiers {
+            control: true,
+            ..Modifiers::default()
+        });
+        drag(app, from, to);
+        app.set_modifiers(Modifiers::default());
+    }
+
     #[test]
-    fn dots_move_a_muscle_and_a_drag_elsewhere_makes_one() {
+    fn only_with_the_key_does_a_drag_make_a_muscle() {
         let beside = Point::new(150.0, 150.0);
         for kind in [MuscleKind::One, MuscleKind::Fan, MuscleKind::Row] {
             let mut app = table();
@@ -4517,6 +4707,9 @@ pub mod tests {
             let chest = joint(&app, 1);
             let at = |x: f64, y: f64| Point::new(chest.x + x, chest.y + y);
             drag(&mut app, at(-60.0, -40.0), at(40.0, 20.0));
+            assert_eq!(count(&app), 0);
+            assert!(!app.studio.is_unsaved() && app.message.is_some());
+            drag_new(&mut app, at(-60.0, -40.0), at(40.0, 20.0));
             let laid = count(&app);
             assert!(laid > 0, "{kind:?}");
             let name = app.studio.muscles()[0].clone();
@@ -4540,9 +4733,29 @@ pub mod tests {
                     assert!(missed < 12.0, "{kind:?} {dot} {is_picked} {missed}");
                 }
             }
-            drag(&mut app, at(-55.0, 60.0), at(15.0, 90.0));
+            // With the key it makes one on top of the others too, dots or not.
+            let from = spot(&app, app.studio.dots_of(&name)[0]);
+            drag_new(&mut app, from, Point::new(from.x + 50.0, from.y + 60.0));
             assert_eq!(count(&app), 2 * laid, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_drag_from_a_spare_dot_makes_another_bulge() {
+        let mut app = table();
+        app.act(Action::Pick(Tool::Muscle));
+        let chest = joint(&app, 1);
+        let at = |x: f64, y: f64| Point::new(chest.x + x, chest.y + y);
+        drag_new(&mut app, at(-60.0, -40.0), at(60.0, 40.0));
+        let bulges = |app: &App| app.studio.armature().straps()[0].bulges.clone();
+        assert_eq!(bulges(&app).len(), 1);
+        let spare = app.studio.spare_knots(&app.camera, app.reach());
+        assert_eq!(spare.len(), 2);
+        let from = spot(&app, spare[0].at);
+        drag(&mut app, from, from);
+        assert_eq!(bulges(&app).len(), 1);
+        drag(&mut app, from, Point::new(from.x + 8.0, from.y - 12.0));
+        assert_eq!(bulges(&app).len(), 2);
     }
 
     #[test]
@@ -4658,5 +4871,44 @@ pub mod tests {
         assert!(!app.digs());
         app.set_pen(Some(pen(true)));
         assert!(app.digs());
+    }
+
+    #[test]
+    fn a_lock_of_hair_is_pulled_picked_bent_and_cut_with_the_mouse() {
+        let mut app = table();
+        let on_window = |app: &App, p: Vec3| {
+            let [x, y] = app.camera.locate(p).map(f64::from);
+            Point::new(600.0 + 900.0 * x, 450.0 - 900.0 * y)
+        };
+        let places = |app: &App, i: usize| app.studio.locks_of_hair()[0].points()[i].0;
+        app.act(Action::Pick(Tool::Hair));
+        let middle = on_window(&app, app.studio.handles()[1].position);
+        let to = Point::new(middle.x + 80.0, middle.y + 90.0);
+        drag(&mut app, middle, to);
+        let count = app.studio.locks_of_hair().len();
+        assert!(count > 0 && app.studio.has_lock());
+
+        // Its last dot goes along, and the root stays.
+        let (tip, root) = (places(&app, 15), places(&app, 0));
+        let from = on_window(&app, tip);
+        drag(&mut app, from, Point::new(from.x + 60.0, from.y));
+        assert_eq!(app.studio.locks_of_hair().len(), count);
+        assert!(places(&app, 15).distance(tip) > 0.01);
+        assert!(places(&app, 0).distance(root) < 1e-3);
+
+        // A click beside it drops it, and one on it picks it again.
+        app.act(Action::Pick(Tool::Hair));
+        assert!(!app.studio.has_lock());
+        let on_it = on_window(&app, places(&app, 8));
+        drag(&mut app, on_it, on_it);
+        assert!(app.studio.has_lock());
+        assert_eq!(app.studio.locks_of_hair().len(), count);
+
+        app.act(Action::Pick(Tool::Cut));
+        let long = places(&app, 15).distance(root);
+        drag(&mut app, on_it, on_it);
+        assert!(places(&app, 15).distance(root) < 0.8 * long);
+        app.act(Action::Undo);
+        assert!((places(&app, 15).distance(root) - long).abs() < 1e-3);
     }
 }

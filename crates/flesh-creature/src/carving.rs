@@ -46,6 +46,11 @@
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
 //!   the name keeps it out of exports. `paint` is a stroke on one: the name of the mask,
 //!   the width, and how much paint, which is negative if it wiped paint off.
+//!   At the end of the line of any stroke, `slider` and the name of a slider of the creature
+//!   say that the stroke comes and goes with it: `crease 0.004 0.5 slider wrinkled`.
+//! - `hair` is a lock of hair: how thick it is from its middle, how much hair is in it from 0
+//!   to 1, the point where it is rooted, and then `along` with where it goes from there. That
+//!   is measured the way the bone lies: to its side, along it, and to its front.
 //! - `lift` goes on with the same stroke elsewhere, where the brush left the flesh.
 //! - `bone` and `spline` tell where the points of a limb were, as its `points` in the
 //!   creature's file. Bones go by the number of a point, so when the file has gained
@@ -69,9 +74,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io};
 
+/// Comes before the path of a lock of hair.
+const ALONG: &str = "along ";
+
 pub(crate) mod section;
 
 use section::{Entry, Kind, Layout, Section, Written};
+
+/// What comes before the name of the slider that a stroke belongs to.
+const ON_SLIDER: &str = "slider";
 
 /// What was done to a creature on top of shaping it.
 #[derive(Clone, Debug, Default)]
@@ -351,6 +362,19 @@ impl Carved {
         &self.notices
     }
 
+    /// The older file has this text now, if it is still needed.
+    pub fn has_seen(&mut self, text: String) {
+        if let Some(older) = &mut self.older {
+            *older = text;
+        }
+    }
+
+    /// Knows as much about the older file as `other` does.
+    pub fn stand_in_for(&mut self, other: &Self) {
+        self.older.clone_from(&other.older);
+        self.is_outdated = other.is_outdated;
+    }
+
     /// Belongs to another creature file from now on. An older file next to that one is not
     /// about this creature.
     pub fn move_to(&mut self, creature: &Path) {
@@ -486,9 +510,16 @@ fn stroke_text(stroke: &[Scar]) -> String {
         if let Some((_, strength)) = brush {
             let _ = write!(text, " {}", number(strength, 1e3));
         }
+        if let (0, Some(slider)) = (i, scar.slider()) {
+            let _ = write!(text, " {ON_SLIDER} {slider}");
+        }
         text += "\n";
         for anchors in scar.points() {
             let _ = writeln!(text, " {}", point(anchors));
+        }
+        if let Some(hair) = scar.hair() {
+            let along: Vec<_> = hair.iter().map(|p| tuple(*p, 1e5)).collect();
+            let _ = writeln!(text, " {ALONG}{}", along.join(" "));
         }
     }
     text
@@ -578,7 +609,7 @@ struct Contents {
 /// A scar that is still being read, and its points.
 type Stretch = (Scar, Vec<Vec<Anchor>>);
 
-const BRUSHES: [Brush; 9] = [
+const BRUSHES: [Brush; 10] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -588,6 +619,7 @@ const BRUSHES: [Brush; 9] = [
     Brush::Inflate,
     Brush::Bone,
     Brush::Scar,
+    Brush::Hair,
 ];
 
 fn word_for(brush: Brush) -> &'static str {
@@ -602,6 +634,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Bone => "bony",
         Brush::Scar => "wound",
         Brush::Paint => "paint",
+        Brush::Hair => "hair",
     }
 }
 
@@ -676,6 +709,16 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
             continue;
         }
         let code = &words_of(code);
+        if stroke.is_some()
+            && let (Some(old), Some((scar, _))) =
+                (contents.written.last_mut(), last_of(&mut strokes))
+            && matches!(scar.brush(), Some((Brush::Hair, _)))
+            && let Some(along) = code.strip_prefix(ALONG).and_then(read_tuples)
+        {
+            *scar = scar.with_hair(along.into());
+            old.go_on(&mut waiting, line, comment);
+            continue;
+        }
         let is_lift = word == "lift";
         let count = strokes.len();
         let is_read = (!is_lift || stroke.is_some())
@@ -801,6 +844,22 @@ impl Written {
 
 /// Reads anything but a point.
 fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>>) -> Option<()> {
+    // A mask or a limb can have that name too.
+    let first = line.split(' ').next().unwrap_or_default();
+    let is_brush = BRUSHES.iter().any(|brush| word_for(*brush) == first);
+    let is_stroke = is_brush || matches!(first, "scar" | "paint");
+    let on_slider = line.rsplit_once(&format!(" {ON_SLIDER} "));
+    let on_slider = on_slider.filter(|(_, name)| is_stroke && !name.contains(' '));
+    if let Some((line, slider)) = on_slider {
+        let count = strokes.len();
+        read_line(line, contents, strokes)?;
+        // Only a stroke can go with a slider.
+        let [(scar, _)] = strokes.get_mut(count)?.as_mut_slice() else {
+            return None;
+        };
+        *scar = scar.on_slider(Some(slider.into()));
+        return Some(());
+    }
     let (word, rest) = line.split_once(' ')?;
     match word {
         "scar" | "lift" => {
@@ -822,6 +881,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
                     (None, None) => Scar::new(width),
                     _ => return None,
                 }
+                .on_slider(first.slider().cloned())
             };
             strokes.last_mut()?.push((scar, Vec::new()));
         }
