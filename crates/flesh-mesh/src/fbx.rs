@@ -1,7 +1,7 @@
 use std::io::{self, Seek, Write};
 
 use fbxcel::{
-    low::FbxVersion,
+    low::{FbxVersion, v7400::ArrayAttributeEncoding},
     writer::v7400::binary::{Error, FbxFooter, Writer},
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
@@ -15,6 +15,9 @@ const SECOND: i64 = 46_186_158_000;
 /// How long each joint bends and comes back in the clip, and how many keys that takes.
 const BENDING: f64 = 1.0;
 const KEYS: usize = 12;
+/// What shapes are rounded to: a micrometer on a person, and far less than a degree.
+const WAY_STEP: f32 = 1.0 / (1 << 20) as f32;
+const NORMAL_STEP: f32 = 1.0 / (1 << 12) as f32;
 
 enum Value<'a> {
     Bool(bool),
@@ -84,10 +87,10 @@ impl<W: Write + Seek> Scene<W> {
                 Long(v) => to.append_i64(*v)?,
                 Double(v) => to.append_f64(*v)?,
                 Text(v) => to.append_string_direct(v)?,
-                Ints(v) => to.append_arr_i32_from_iter(None, v.iter().copied())?,
-                Longs(v) => to.append_arr_i64_from_iter(None, v.iter().copied())?,
-                Floats(v) => to.append_arr_f32_from_iter(None, v.iter().copied())?,
-                Doubles(v) => to.append_arr_f64_from_iter(None, v.iter().copied())?,
+                Ints(v) => to.append_arr_i32_from_iter(packed(v.len()), v.iter().copied())?,
+                Longs(v) => to.append_arr_i64_from_iter(packed(v.len()), v.iter().copied())?,
+                Floats(v) => to.append_arr_f32_from_iter(packed(v.len()), v.iter().copied())?,
+                Doubles(v) => to.append_arr_f64_from_iter(packed(v.len()), v.iter().copied())?,
             }
         }
         Ok(())
@@ -507,8 +510,8 @@ impl<W: Write + Seek> Scene<W> {
 
     /// A shape that is added to one version of a piece, with its strength.
     fn bend(&mut self, name: &str, moves: &Moves) -> Result<i64, Error> {
-        let ways: Vec<Vec3> = moves.iter().map(|(_, way, _)| *way).collect();
-        let normals: Vec<Vec3> = moves.iter().map(|(_, _, normal)| *normal).collect();
+        let ways = rounded(moves.iter().map(|(_, way, _)| *way), WAY_STEP);
+        let normals = rounded(moves.iter().map(|(.., normal)| *normal), NORMAL_STEP);
         let shape = self.object("Geometry", name, ["Geometry", "Shape"])?;
         self.node("Version", &[Int(100)])?;
         let points = moves.iter().map(|(i, ..)| *i as i32).collect();
@@ -756,6 +759,16 @@ fn placed(model: &Model, joint: usize, scale: f32) -> Mat4 {
 
 fn matrix(matrix: Mat4) -> Value<'static> {
     Doubles(matrix.to_cols_array().map(f64::from).into())
+}
+
+/// Short lists would only get longer.
+fn packed(count: usize) -> Option<ArrayAttributeEncoding> {
+    (count > 32).then_some(ArrayAttributeEncoding::Zlib)
+}
+
+/// Rounds to what can be seen, which makes for many zeros that take no room in the file.
+fn rounded(values: impl Iterator<Item = Vec3>, step: f32) -> Vec<Vec3> {
+    values.map(|v| (v / step).round() * step).collect()
 }
 
 fn numbers(points: &[Vec3], scale: f32) -> Vec<f64> {

@@ -22,6 +22,10 @@ const SEEN: f32 = 0.04;
 /// Where the lightest version changes less than this, the others are left alone, relative to
 /// the same.
 const SLIGHT: f32 = 5e-3;
+/// Skin that the bend leaves alone is this far from where it was at most, relative to the
+/// same, or in the units of the creature where a limb is so thin that this is no longer sure.
+const SAME: f32 = 1e-3;
+const UNSURE: f32 = 3e-5;
 /// How far a point may go to find the bent skin, relative to the thickness of the limb.
 const FAR: f32 = 0.9;
 /// Rounds of filling in what is hidden in the crease from the skin around it.
@@ -102,13 +106,19 @@ pub(crate) fn bends(of: &Bending, pieces: &[Piece]) -> Vec<Bend> {
         Some(original) => (original.armature, &*original.joints),
         None => (armature, joints),
     };
-    let posed = |pose: &Pose| cover.compile_posed(&armature.settled(pose)).ok();
+    // Without what was sculpted, every shape would take it off.
+    let clay = rest.coat().map(|coat| coat.clay().clone());
+    let posed = |pose: &Pose| {
+        let mut field = cover.compile_posed(&armature.settled(pose)).ok()?;
+        field.set_clay(clay.clone());
+        Some(field)
+    };
     let skin = pieces.iter().filter(|piece| piece.kind == Kind::Skin);
     let skin = skin.flat_map(|piece| &piece.versions);
     let still = Surface::skin(rest);
     let near = skin.map(|shape| {
         let points = shape.mesh.points.par_iter();
-        let off = points.map(|p| still.distance(*p).abs());
+        let off = points.map(|p| still.distance(*p));
         (shape.mesh.neighbors(), off.collect())
     });
     let near: Vec<(Vec<Vec<u32>>, Vec<f32>)> = near.collect();
@@ -504,7 +514,7 @@ impl Bent<'_> {
     }
 
     /// What the points that are open do, and which ones differ from what the skeleton does
-    /// alone. `off` is how far each of them is from the resting skin.
+    /// alone. `off` is how far each of them is outside of the resting skin.
     fn moves(
         &self,
         shape: &Shape,
@@ -525,10 +535,18 @@ impl Bent<'_> {
                 if !is_open[i] {
                     return Some(0.0);
                 }
+                let there = bent(i);
+                // Next to a toe, no quad of the body is exactly where the skin is. What
+                // counts is whether the bend changes that.
+                let is_stiff = shares[i] < 1e-3 || shares[i] > 1.0 - 1e-3;
+                let same = UNSURE.max(SAME * self.thick);
+                if is_stiff && (self.posed.distance(there) - off[i]).abs() < same {
+                    return Some(0.0);
+                }
                 // Lips that touch have no skin of their own there.
-                let is_plain = off[i] < 0.02 * self.thick;
-                let height = self.height(bent(i), turn(i) * shape.normals[i]);
-                height.filter(|_| is_plain)
+                let is_plain = off[i].abs() < 0.02 * self.thick;
+                let height = self.height(there, turn(i) * shape.normals[i]);
+                height.filter(|_| is_plain).map(|height| height + off[i])
             })
             .collect();
         let mut heights: Vec<f32> = found.iter().map(|h| h.unwrap_or(0.0)).collect();

@@ -1,7 +1,5 @@
-use std::{
-    collections::HashMap,
-    hash::{Hash, Hasher},
-};
+use crate::maps::HashMap;
+use std::hash::{Hash, Hasher};
 
 use flesh_kernel::{Armature, Field, JointId, Quat, Vec3};
 use glam::Vec2;
@@ -167,7 +165,7 @@ impl Shape {
     /// has.
     pub(crate) fn places(&self) -> (Vec<Vec2>, Vec<u32>) {
         let mut places = Vec::new();
-        let mut names = HashMap::new();
+        let mut names = HashMap::default();
         let corners = self.uvs.iter().flatten().map(|p| {
             // Corners that meet differ by rounding at most.
             let name = (*p * 65536.0).round().as_ivec2();

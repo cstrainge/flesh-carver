@@ -54,6 +54,7 @@ mod layers;
 mod lids;
 mod limbs;
 mod lips;
+mod maps;
 mod model;
 mod obj;
 mod pack;
