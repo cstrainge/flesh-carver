@@ -149,6 +149,20 @@ impl Eye {
 fn leave(flesh: &Field, from: Vec3, way: Vec3) -> Vec3 {
     let far = 2.0 * flesh.bounding_sphere().1;
     let mut t = 0.0;
+    // It may start in the hollow of a mouth.
+    for _ in 0..400 {
+        let off = flesh.body_at_rest(from + way * t);
+        if off < 0.0 {
+            // Off the edge of it, or it would seem to be the skin.
+            t += if t > 0.0 { 2e-4 * far } else { 0.0 };
+            break;
+        }
+        t += (0.4 * off).max(1e-4);
+        if t > far {
+            t = 0.0;
+            break;
+        }
+    }
     for _ in 0..400 {
         let deep = -flesh.body_at_rest(from + way * t);
         if deep < 2e-5 || t > far {

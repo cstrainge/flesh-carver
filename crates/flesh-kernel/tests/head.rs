@@ -485,3 +485,31 @@ fn lips_and_teeth_change_where_they_are_pulled() {
     assert_eq!(more.longer[1][6], 2.0);
     assert_eq!(more.longer[1][0], 1.0);
 }
+
+#[test]
+fn an_eye_over_a_mouth_is_on_the_skin() {
+    // The bone runs through the hollow there.
+    let mut armature = neck();
+    armature.head_mut("head").unwrap().mouth = Some(Mouth {
+        corner: 0.42,
+        ..Mouth::default()
+    });
+    armature.add_eye(Eye {
+        name: "eye".into(),
+        home: "nose".into(),
+        along: 0.55,
+        toward: Vec3::new(0.7, 0.0, 0.7),
+        size: 0.01,
+        open: 0.8,
+        tilt: 0.0,
+        pupil: Default::default(),
+    });
+    let flesh = armature.compile().unwrap();
+    let eye = &flesh.eyes()[0];
+    let out = eye.center + eye.turn * Vec3::Z * eye.size;
+    let head = &flesh.heads()[0];
+    // Past the skin there is nothing more of the head.
+    let far = (0..20).map(|i| out + eye.turn * Vec3::Z * (0.002 + 0.002 * i as f32));
+    assert!(far.clone().all(|p| head.distance(p).value > 0.0));
+    assert!(head.from_mouth(eye.center) > 0.0);
+}
