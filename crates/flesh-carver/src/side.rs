@@ -12,7 +12,7 @@ use flesh_viewport::{
 };
 
 use crate::{
-    limits, masks, naming,
+    expressions, limits, masks, naming,
     paint::solid,
     ui::{Action, DIM, Desk, GAP, UNDER_FILE_BAR, panel},
 };
@@ -263,6 +263,8 @@ fn draw(ui: &mut Ui, title: &str, setting: &Setting, desk: &Desk<'_>, actions: &
                 Own::GroupLock => limits::group_lock,
                 Own::Masks => masks::list,
                 Own::SliderForm => naming::form,
+                Own::NewExpression => expressions::new,
+                Own::ExpressionName => expressions::name,
             };
             ui.horizontal_wrapped(|ui| show(ui, desk, actions));
         }

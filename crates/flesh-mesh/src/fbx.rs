@@ -207,11 +207,14 @@ impl<W: Write + Seek> Scene<W> {
         let clusters = shapes * model.joints.len();
         let pieces = model.pieces.iter().enumerate();
         let of_piece = |(i, piece): (usize, &Piece)| {
-            let shapes = shapes_of(model, i).count();
-            [shapes, usize::from(shapes > 0)].map(|count| count * piece.versions.len())
+            let bends = shapes_of(model, i).count();
+            let shapes = bends + faces_of(model, i).count();
+            let counts = [shapes, usize::from(shapes > 0), bends];
+            counts.map(|count| count * piece.versions.len())
         };
         let shaped = pieces.map(of_piece);
-        let [targets, blends] = shaped.fold([0; 2], |[a, b], [c, d]| [a + c, b + d]);
+        let [targets, blends, played] =
+            shaped.fold([0; 3], |all, more| [0, 1, 2].map(|i| all[i] + more[i]));
         let is_shifted = |bend: &&crate::Bend| bend.shifts.iter().any(|by| *by != Vec3::ZERO);
         let shifted = model.bends.iter().filter(is_shifted);
         let shifted = shifted.flat_map(|bend| bend.joints.iter().copied());
@@ -235,8 +238,8 @@ impl<W: Write + Seek> Scene<W> {
             ("Pose", 1),
             ("AnimationStack", clips),
             ("AnimationLayer", clips),
-            ("AnimationCurveNode", bending + targets),
-            ("AnimationCurve", 3 * bending + targets),
+            ("AnimationCurveNode", bending + played),
+            ("AnimationCurve", 3 * bending + played),
         ];
         self.open("Definitions", &[])?;
         self.node("Version", &[Int(100)])?;
@@ -389,7 +392,7 @@ impl<W: Write + Seek> Scene<W> {
                 (material, mesh),
                 (skin, geometry),
             ]);
-            if shapes_of(model, index).next().is_some() {
+            if shapes_of(model, index).next().is_some() || faces_of(model, index).next().is_some() {
                 let shapes = self.object("Deformer", &name, ["Deformer", "BlendShape"])?;
                 self.node("Version", &[Int(100)])?;
                 self.close()?;
@@ -398,6 +401,10 @@ impl<W: Write + Seek> Scene<W> {
                     let channel = self.bend(name, &versions[i])?;
                     self.links.push((channel, shapes));
                     self.channels[which].push(channel);
+                }
+                for (name, versions) in faces_of(model, index) {
+                    let channel = self.bend(name, &versions[i])?;
+                    self.links.push((channel, shapes));
                 }
             }
             // The first piece knows every joint, and the others only those that move them. With
@@ -731,6 +738,15 @@ fn shapes_of(model: &Model, piece: usize) -> impl Iterator<Item = (usize, &str, 
             _ => &bend.plates.iter().find(|(plate, _)| *plate == piece)?.1,
         };
         Some((which, bend.name.as_str(), versions.as_slice()))
+    })
+}
+
+/// The expressions that move a piece, with what they do to every version. The clip leaves them
+/// alone.
+fn faces_of(model: &Model, piece: usize) -> impl Iterator<Item = (&str, &[Moves])> {
+    model.faces.iter().filter_map(move |face| {
+        let (_, versions) = face.moves.iter().find(|(own, _)| *own == piece)?;
+        Some((face.name.as_str(), versions.as_slice()))
     })
 }
 

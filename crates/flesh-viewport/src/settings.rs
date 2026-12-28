@@ -7,11 +7,11 @@
 use flesh_kernel::{Brush, Pupil};
 
 use crate::{
-    Brushes, Deed, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio, Tool,
+    Brushes, Deed, Dial, Feature, MaskBrush, MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
     app::Tunes,
     colors::Color,
     desk::{Action, Desk, command},
-    size, sliders,
+    expressions, size, sliders,
 };
 
 /// Settings that belong together, under a title.
@@ -67,6 +67,10 @@ pub enum Own {
     Masks,
     /// The name of a slider and the title that it goes under.
     SliderForm,
+    /// A list to pick the next expression from.
+    NewExpression,
+    /// The name of the one that is being made.
+    ExpressionName,
 }
 
 pub struct Slide {
@@ -204,11 +208,13 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         title: title.to_owned(),
         settings,
     };
-    // A slider that is being made comes first, because everything else goes into it.
+    // A slider or an expression that is being made comes first, because everything else goes into it.
     let shaping = sliders::shaping(desk).into_iter();
     shaping
+        .chain(expressions::shaping(desk))
         .chain(of_tools.into_iter().map(titled))
         .chain(sliders::groups(desk))
+        .chain(expressions::group(desk))
         .chain(size::group(desk))
         .chain(bones.into_iter().map(titled))
         .filter(|group| !group.settings.is_empty())
@@ -275,6 +281,8 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 )));
             }
         }
+        // It has settings of its own while an expression is being made.
+        Tool::Pose if desk.shaped.is_some() => {}
         Tool::Pose => {
             let relax = Press::new("Relax", "Let everything go back to rest", Action::Relax);
             list.push(Setting::Buttons(vec![
@@ -712,12 +720,37 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
     list
 }
 
+/// Sets a limit without any numbers: pose the joint as far as it should go, and press this.
+/// At a limit it lets the joint go on instead.
+fn stop_here(stop: Stop) -> Press {
+    let [does, doing] = match stop.way {
+        TurnGrip::Sway => ["lean", "leaning"],
+        TurnGrip::Twist => ["twist", "twisting"],
+        _ => ["bend", "bending"],
+    };
+    let degrees = stop.angle.to_degrees().round();
+    if stop.is_limit {
+        let more = format!(
+            "It stops at {degrees}° now. This takes that limit away, so that you can set another."
+        );
+        return Press::new(format!("Let it {does} further"), more, Action::GoFurther);
+    }
+    let more = format!(
+        "Makes this the farthest it goes this way: {degrees}°. Then turn it the other way and do \
+         the same."
+    );
+    Press::new(format!("Stop {doing} here"), more, Action::StopHere)
+}
+
 /// The way to the limits, which only show once they are asked for.
 fn set_limits(desk: &Desk<'_>) -> Option<Setting> {
     desk.turning?;
     let more = "How far this joint bends and twists, so that you cannot overextend it.";
-    let press = Press::new("Set limits", more, Action::SetLimits(true));
-    Some(Setting::Buttons(vec![press]))
+    let mut presses = vec![Press::new("Set limits", more, Action::SetLimits(true))];
+    if let Some(stop) = desk.stop {
+        presses.insert(0, stop_here(stop));
+    }
+    Some(Setting::Buttons(presses))
 }
 
 fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {

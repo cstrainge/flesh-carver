@@ -185,6 +185,7 @@ impl Studio {
     /// another shape, and the creature shows what it does all the way up. Returns false if
     /// the creature has no file, or that slider is not in it.
     pub fn start_slider(&mut self, slider: Option<&str>) -> bool {
+        self.finish_expression();
         self.stop_playing();
         self.drop_joint();
         let mark = Mark {

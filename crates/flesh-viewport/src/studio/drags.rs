@@ -3,7 +3,7 @@
 
 use flesh_kernel::{Armature, Field, JointId, Pose, TaperedCapsule, Vec3, mirrored};
 
-use super::{Change, Grab, Studio};
+use super::{Grab, Studio};
 use crate::Tool;
 
 /// What a drag with the Pose tool does to a limb.
@@ -435,9 +435,7 @@ impl Studio {
                 change(&mut self.pose, twin);
             }
         }
-        self.changes
-            .push((self.strokes.len(), Change::Pose(before)));
-        self.undone.clear();
+        self.note_pose(before);
         self.repose();
     }
 

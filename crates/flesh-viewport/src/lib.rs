@@ -14,6 +14,7 @@ mod deed;
 mod demo;
 pub mod desk;
 pub mod export;
+pub mod expressions;
 pub use flesh_mesh::{Print, Size};
 mod fat;
 mod ground;
@@ -59,6 +60,6 @@ pub use renderer::{
 pub use snapshot::{SNAPSHOT, pixels, snapshot};
 pub use studio::{
     Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HungBeat, HungString, Kind, Knot, MaskBrush,
-    MuscleKind, OwnSlider, Part, Pull, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
+    MuscleKind, OwnSlider, Part, Pull, Room, Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};
