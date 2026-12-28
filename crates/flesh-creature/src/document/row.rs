@@ -178,6 +178,7 @@ impl Document {
             "elasticity",
             "muscle",
             "tone",
+            "crease",
             "fat",
             "loose",
             "solid",

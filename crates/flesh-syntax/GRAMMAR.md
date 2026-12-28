@@ -224,6 +224,11 @@ The specification's example leaves these open:
     again: over the creature's left on a limb that runs upward. All rows have equally many
     numbers, from 4 to 48, and there are 2 to 64 rows. The flesh is smooth between them, and
     runs across the joints without a seam. `aspect`, `pinch` and `flatten` come on top.
+13. `crease` is how deep the skin creases at each point, from 0, which it is without this, to
+    1. One number goes for all, and a list is spread along the limb like `radius`. Only
+    points that bend something have creases, and which side they are on goes by the point's
+    `turns`, or else by how the limb bends at rest. A straight joint that turns any way has
+    rings.
 
 ### What is exported
 
