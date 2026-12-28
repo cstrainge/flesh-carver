@@ -174,6 +174,8 @@ pub struct Desk<'a> {
     /// which the brushes then are for.
     pub picks_strokes: bool,
     pub has_stroke: bool,
+    /// Whether a lock of hair is picked.
+    pub has_lock: bool,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,
     pub masks: &'a [MaskLabel],

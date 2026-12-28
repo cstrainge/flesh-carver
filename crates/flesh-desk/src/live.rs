@@ -22,7 +22,7 @@ pub struct Live {
     pub element: NativeView,
     layer: Retained<CAMetalLayer>,
     canvas: Canvas,
-    engine: Engine,
+    pub engine: Engine,
     /// What is on it now.
     shown: Option<Frame>,
 }

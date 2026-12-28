@@ -115,6 +115,8 @@ pub enum Brush {
     Scar,
     /// Paints a [`Mask`](crate::Mask) and leaves the shape alone. Below zero it wipes.
     Paint,
+    /// Pulls a lock of hair out of the skin and leaves the shape alone. Clay never sees it.
+    Hair,
 }
 
 type Page = [f32; PAGE];
@@ -616,7 +618,10 @@ impl Clay {
     pub fn is_under(&self, stroke: &[Scar]) -> bool {
         let is_here = |scar: &Scar| {
             let anchors = scar.points().iter().flatten();
-            let is_kind = scar.brush().is_some() && scar.mask() == self.mask.as_ref();
+            let is_kind = match &self.mask {
+                Some(_) => scar.mask() == self.mask.as_ref(),
+                None => scar.is_clay(),
+            };
             is_kind && anchors.into_iter().any(|a| self.mold.has(&a.bone))
         };
         stroke.iter().any(is_here)
@@ -1128,7 +1133,7 @@ impl Clay {
         }
         // Paint does not pull thin limbs out of shape, and knuckles are in a row of them.
         let spared = match brush {
-            Brush::Paint | Brush::Bone => vec![(Vec::new(), false); points.len()],
+            Brush::Paint | Brush::Bone | Brush::Hair => vec![(Vec::new(), false); points.len()],
             _ => self.spared_by(scar, &points),
         };
         for (i, (_, is_on_one)) in spared.iter().enumerate() {
@@ -1502,6 +1507,7 @@ impl Clay {
                     self.work(dab, 0);
                 }
             }
+            Brush::Hair => {}
             Brush::Move => {
                 // All have to see the clay as it was before another one moved.
                 for outcome in [2, 1, 0].map(|grid| self.outcome(dab, grid)) {
@@ -2047,7 +2053,7 @@ impl Clay {
                     before + (around / 6.0 - (before - under)) * weight
                 }
                 // See `paint`.
-                Brush::Paint => before,
+                Brush::Paint | Brush::Hair => before,
                 Brush::Move => {
                     // Back through all steps at once. Taking the clay from where each step
                     // left it would blur it every time.

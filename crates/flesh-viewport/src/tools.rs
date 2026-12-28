@@ -30,6 +30,8 @@ pub enum Tool {
     Sculpt,
     /// Paints masks for other programs, which change nothing about the shape.
     Mask,
+    /// Pulls locks of hair out of the skin.
+    Hair,
     /// Puts hard pieces in the body: plates of bone, and ribs.
     Plate,
     /// Takes limbs, plates and scars off.
@@ -100,7 +102,7 @@ pub enum Markers {
 
 impl Tool {
     /// In the order of the bar.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Select,
         Self::Sculpt,
         Self::Pose,
@@ -113,6 +115,7 @@ impl Tool {
         Self::Plate,
         Self::String,
         Self::Scar,
+        Self::Hair,
         Self::Mask,
         Self::Cut,
         Self::Fuse,
@@ -122,7 +125,7 @@ impl Tool {
     pub fn tab(self) -> Tab {
         match self {
             Self::Select | Self::Cut | Self::Fuse => Tab::Select,
-            Self::Grow | Self::Fan | Self::Muscle | Self::Plate => Tab::Grow,
+            Self::Grow | Self::Fan | Self::Muscle | Self::Plate | Self::Hair => Tab::Grow,
             Self::Stretch | Self::Shape | Self::Fat => Tab::Shape,
             Self::Sculpt | Self::Scar | Self::Mask => Tab::Sculpt,
             Self::Pose | Self::String => Tab::Move,
@@ -148,6 +151,7 @@ impl Tool {
             Self::Fan => 'H',
             Self::Sculpt => 'S',
             Self::Mask => 'K',
+            Self::Hair => 'A',
         }
     }
 
@@ -355,7 +359,7 @@ impl Tool {
             Self::Cut => Card {
                 label: "Cut",
                 hint: "Click a limb to chop it off, a muscle, plate or string to pull it out, \
-                       or a scar to wipe it away. Whatever is crossed out will go.",
+                       or a scar to wipe it away. Hair comes off right where you click. Whatever is crossed out will go.",
                 icon: Icon {
                     lines: &[&[[6.0, 6.0], [21.0, 17.0]], &[[6.0, 18.0], [21.0, 7.0]]],
                     dots: &[[5.0, 5.0], [5.0, 19.0]],
@@ -404,6 +408,20 @@ impl Tool {
                     dots: &[],
                 },
             },
+            Self::Hair => Card {
+                label: "Hair",
+                hint: "Drag out of the skin to pull a lock of hair from it: a mane, a beard, a \
+                       whisker. Click a lock to pick it, then drag its dots to move or bend it.",
+                icon: Icon {
+                    lines: &[
+                        &[[2.0, 6.0], [8.0, 4.0], [16.0, 4.0], [22.0, 6.0]],
+                        &[[7.0, 4.5], [5.0, 10.0], [7.0, 15.0], [5.0, 21.0]],
+                        &[[12.0, 4.0], [10.5, 10.0], [13.0, 15.0], [11.5, 21.0]],
+                        &[[17.0, 4.5], [16.0, 10.0], [19.0, 15.0], [18.0, 21.0]],
+                    ],
+                    dots: &[],
+                },
+            },
             Self::Fuse => Card {
                 label: "Fuse",
                 hint: "Click a mark where two parts touch, and their flesh melts together. \
@@ -447,6 +465,7 @@ impl Tool {
             | Self::Scar
             | Self::Sculpt
             | Self::Mask
+            | Self::Hair
             | Self::Fuse => Markers::None,
         }
     }

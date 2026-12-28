@@ -5,19 +5,18 @@ use crate::{Frame, Gpu, Lock, Renderer, Studio};
 /// How [`pixels`] are stored.
 pub const SNAPSHOT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-/// Renders one image to a PNG without opening a window, with so many strands of hair
-/// shared out between `locks`.
+/// Renders one image to a PNG without opening a window, with these `locks` on the creature if
+/// there are any, and its own if not.
 pub fn snapshot(
     gpu: &Gpu,
     studio: &Studio,
     frame: &Frame,
     locks: &[Lock],
-    strands: u32,
     path: &Path,
 ) -> Result<(), Box<dyn Error>> {
     let mut renderer = Renderer::new(gpu, SNAPSHOT, studio);
-    if strands > 0 && !locks.is_empty() {
-        renderer.set_hair(gpu, studio, locks, strands);
+    if !locks.is_empty() {
+        renderer.set_hair(gpu, studio, locks);
     }
     let pixels = pixels(gpu, &renderer, frame)?;
     let [width, height] = frame.size;
