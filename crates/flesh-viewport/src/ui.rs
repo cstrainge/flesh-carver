@@ -20,9 +20,10 @@ use crate::{
     about,
     app::Tunes,
     ball::{self, Spin, Spindle},
+    commands,
     hand::CursorIcon,
     limits::{self, Limits},
-    pulls, shelf, side,
+    palette, pulls, shelf, side,
 };
 
 pub const PANEL: Color32 = Color32::from_rgb(0x16, 0x19, 0x1F);
@@ -255,6 +256,9 @@ pub struct Desk<'a> {
     pub doomed: Vec<[f32; 2]>,
     /// The pointer to show over the creature.
     pub cursor: CursorIcon,
+    /// Whether the search for commands is open, and what was picked there last.
+    pub searches: bool,
+    pub recent: &'a [String],
     /// The creatures to choose from, while choosing one.
     pub choices: Option<&'a [PathBuf]>,
     /// Whether there is a creature to go back to without choosing.
@@ -298,6 +302,16 @@ pub enum Action {
     KeepWorking,
     Undo,
     Redo,
+    Quit,
+    /// Takes out what is selected.
+    Delete,
+    Deselect,
+    /// Makes the brush or the selected joint this much wider.
+    Resize(f32),
+    /// Opens the search for commands, or closes it.
+    Search(bool),
+    /// A command with this name was picked there.
+    Ran(String),
     ShowBones(bool),
     /// How strongly the bones cover what is behind them.
     BoneStrength(f32),
@@ -466,6 +480,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     if desk.asks_to_save {
         question(&context, desk, actions);
     }
+    palette::show(&context, desk, actions);
     about::show(&context);
 }
 
@@ -844,7 +859,12 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     export
                         .response
                         .on_hover_text("Quads and bones for Blender and game engines");
-                    ui.label(RichText::new(desk.name).strong());
+                    // A long one would push the rest under the next bar.
+                    let name = egui::Label::new(RichText::new(desk.name).strong()).truncate();
+                    ui.scope(|ui| {
+                        ui.set_max_width(120.0);
+                        ui.add(name);
+                    });
                     let (text, color, more) = match desk.saved {
                         Saved::Yes => ("saved", DIM, "Everything is on disk"),
                         Saved::No => ("not saved", ALARM, "There are changes that only exist here"),
@@ -893,6 +913,9 @@ fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                             actions.push(action);
                         }
                     };
+                    let [keys, _] = commands::search_keys();
+                    let find = format!("Find any tool or command ({})", keys.label());
+                    press(true, "Find", find, Action::Search(true));
                     let undo = format!("{command}+Z");
                     let redo = format!("Shift+{command}+Z");
                     press(desk.can_undo, "Undo", undo, Action::Undo);
