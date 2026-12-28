@@ -378,7 +378,7 @@ impl Strap {
             (corner - at).dot(out)
         });
         let under = under.fold(0.0, f32::max);
-        let thickest = bed.flesh.iter().flat_map(|bone| bone.radii());
+        let thickest = bed.flesh.iter().map(|bone| bone.thickest());
         // The straps under it can lie on each other.
         let heap: f32 = bed.under.iter().flat_map(|strap| strap.radii()).sum();
         let thickest = thickest.fold(0.0, f32::max) + heap.min(chord.length());
@@ -613,8 +613,8 @@ fn root(flesh: &Field, p: Vec3) -> Option<(Root, f32)> {
         let thick = root.offset.length();
         return Some((root, thick));
     }
-    let bone = home.posed;
-    let along = clear_of_start(&bone, p);
+    let bone = &home.posed;
+    let along = clear_of_start(bone, p);
     let (seat, rest) = (Seat::on(&bone, along), Seat::on(&home.rest, along));
     let skin = flesh.settle_at_rest(rest.outside(seat.inside(p)));
     let root = Root {

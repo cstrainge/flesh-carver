@@ -643,7 +643,7 @@ impl Studio {
         let Some(end) = self.armature.find(&part.name) else {
             return false;
         };
-        let bone = part.posed;
+        let bone = &part.posed;
         let t = bone.coords(hit).t.clamp(0.0, 1.0);
         let from = bone.start().lerp(bone.end(), t);
         let near_end =

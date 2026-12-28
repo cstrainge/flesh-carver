@@ -50,8 +50,9 @@ struct Segment {
     bow1: vec2f,
     // How far the section is turned at each end.
     twist: vec2f,
+    // Which of the shaped bones it is, counting from 1, or 0.
+    contour: u32,
     is_secondary: u32,
-    pad: u32,
 }
 
 struct ScarChunk {
@@ -186,7 +187,44 @@ fn start_ball(index: u32, p: vec3f) -> f32 {
     let q = in_frame(index, p);
     let away = length(q);
     let n = select(vec3f(0.0, 0.0, 1.0), q / max(away, 1e-20), away > 0.0);
-    return away - (*s).radii.x * section_reach((*s).section0, n) / (1.0 - cap_slope(index, 0.0) * n.y);
+    return away - (*s).radii.x * section_reach((*s).section0, n)
+        * contour_out(index, 0.0, (*s).radii.x, n) / (1.0 - cap_slope(index, 0.0) * n.y);
+}
+
+// How much further out the skin of a bone is for the shape of its flesh, at `t` along it in
+// the direction `n`. The same as `Contour::at` in contour.rs.
+fn contour_out(index: u32, t: f32, radius: f32, n: vec3f) -> f32 {
+    let contour = segments[index].contour;
+    if contour == 0u {
+        return 1.0;
+    }
+    let bone = u32(head_data[3]) + (contour - 1u) * 3u;
+    let start = u32(head_data[bone]);
+    let rows = u32(head_data[start]);
+    let spokes = u32(head_data[start + 1u]);
+    let means = start + 2u;
+    let numbers = means + rows;
+    let on_bone = t + n.y * radius * segments[index].inv_length;
+    let along = clamp(mix(head_data[bone + 1u], head_data[bone + 2u], on_bone), 0.0, 1.0);
+    let row = along * f32(rows - 1u);
+    let first_row = min(u32(row), rows - 2u);
+    let level = dot(n.xz, n.xz);
+    // Along the bone there is no angle.
+    let turn = atan2(n.x, select(n.z, 1.0, level == 0.0)) / 6.28318531;
+    let spoke = (turn - floor(turn)) * f32(spokes);
+    let first_spoke = min(u32(spoke), spokes - 1u);
+    let across = curve_weights(row - f32(first_row));
+    let down = curve_weights(spoke - f32(first_spoke));
+    let around = (vec4u(0u, 1u, 2u, 3u) + first_spoke + spokes - 1u) % spokes;
+    var out = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let at = clamp(first_row + i, 1u, rows) - 1u;
+        let four = numbers + at * spokes + around;
+        let mean = head_data[means + at];
+        let here = dot(down, vec4f(head_data[four.x], head_data[four.y], head_data[four.z], head_data[four.w]));
+        out += across[i] * mix(mean, here, level);
+    }
+    return out;
 }
 
 // How fast the radius of a cap changes along the bone. Only a curved bone's do.
@@ -218,7 +256,8 @@ fn segment_within(index: u32, p: vec3f, span: vec2f) -> f32 {
     let section = mix((*s).section0, (*s).section1, t * t * (3.0 - 2.0 * t));
     let curve = t * (1.0 - t) * ((*s).bend.x * (1.0 - t) - (*s).bend.y * t);
     let hump = 4.0 * t * (1.0 - t);
-    return away - (mix((*s).radii.x, (*s).radii.y, t) + curve + (*s).swell * hump * hump) * section_reach(section, n)
+    let radius = mix((*s).radii.x, (*s).radii.y, t) + curve + (*s).swell * hump * hump;
+    return away - radius * section_reach(section, n) * contour_out(index, t, radius, n)
         / (1.0 - cap_slope(index, t) * n.y);
 }
 
@@ -835,7 +874,8 @@ fn clay_measured() {
     clay_spread = vec2f(1.0);
 }
 
-// How many heads there are, then HEAD_SIZE numbers for each, and then their maps, as
+// How many heads and eyes there are, where the eyes and the shaped bones start, then
+// HEAD_SIZE numbers for each head, and then their maps and the rest, as
 // `head_buffer` in renderer.rs lays them out.
 @group(0) @binding(9) var<storage, read> head_data: array<f32>;
 // The numbers for each eye, and what the lids look like. See `eye.rs` in the kernel.
@@ -848,6 +888,7 @@ const EYE_LOWER = 0.55;
 const EYE_RIM = 0.09;
 const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
+const HEAD_START = 4u;
 const HEAD_SIZE = 52u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
@@ -1119,7 +1160,7 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
     var p = posed;
     let count = u32(head_data[0]);
     for (var i = 0u; i < count; i++) {
-        let at = 3u + i * HEAD_SIZE;
+        let at = HEAD_START + i * HEAD_SIZE;
         let mouth = mouth_of(at);
         let rest = head_data[at + 27u];
         if mouth.open == rest {
@@ -1194,7 +1235,7 @@ fn mouth_near(p: vec3f) -> f32 {
     var nearest = 1e6;
     let count = u32(head_data[0]);
     for (var i = 0u; i < count; i++) {
-        let at = 3u + i * HEAD_SIZE;
+        let at = HEAD_START + i * HEAD_SIZE;
         if head_data[at + 19u] <= 0.0 {
             continue;
         }
@@ -1225,7 +1266,7 @@ fn with_heads(p: vec3f, flesh: f32, slope: f32) -> Melted {
     var melted = Melted(flesh, slope, 1e6, 1e6);
     let count = u32(head_data[0]);
     for (var i = 0u; i < count; i++) {
-        let at = 3u + i * HEAD_SIZE;
+        let at = HEAD_START + i * HEAD_SIZE;
         let size = head_data[at + 3u];
         let softness = head_data[at + 13u];
         let offset = p - head_vector(at);

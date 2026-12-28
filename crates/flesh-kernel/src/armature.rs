@@ -3,8 +3,8 @@ use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Part, Plate, PosedPlate, Side, Strap,
-    Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
+    Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Part, Plate, PosedPlate, Shaped, Side,
+    Strap, Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -62,7 +62,7 @@ impl Joint {
 }
 
 /// The flesh between a joint and its parent.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Bone {
     /// Which way the section's front faces.
     pub front: Vec3,
@@ -74,6 +74,8 @@ pub struct Bone {
     /// How much the flesh thins when the bone is stretched and thickens when it
     /// is squashed. 0 is rigid, 1 keeps its volume, more exaggerates.
     pub elasticity: f32,
+    /// The shape of the flesh, if it has one beyond its sections.
+    pub shaped: Option<Shaped>,
     /// How solid it is. At 0 it is flesh. Above that it is a hard piece of its own that lies
     /// in the skin like a [`Plate`], together with the solid bones that follow it. The
     /// more solid, the less the joints within it bend, down to not at all at 1.
@@ -92,6 +94,7 @@ impl Default for Bone {
             sections: [CrossSection::ROUND; 2],
             is_level: false,
             elasticity: 0.0,
+            shaped: None,
             solid: 0.0,
             form: Form::default(),
             is_secondary: false,
@@ -1046,7 +1049,7 @@ impl Armature {
 
     /// The bone that leads to a joint. The root has none.
     pub fn bone(&self, joint: JointId) -> Option<Bone> {
-        Some(self.limbs.get(joint.0.checked_sub(1)?)?.bone)
+        Some(self.limbs.get(joint.0.checked_sub(1)?)?.bone.clone())
     }
 
     /// The joint that a joint grows from. The root has none.
@@ -1859,8 +1862,8 @@ impl Armature {
             let ball = TaperedCapsule::sphere(self.root.position, fleshed.root.radius);
             let part = Part {
                 name: self.root_name.clone(),
-                rest: ball,
                 posed: ball.carried(self.root.position, frames[0].1, self.root.position),
+                rest: ball,
                 softness: 0.0,
                 detail: None,
                 is_muscle: false,
@@ -1900,15 +1903,17 @@ impl Armature {
                     slopes.map(|m| m * thickness),
                     front,
                     sections,
-                ),
+                )
+                .shaped(limb.bone.shaped.clone()),
                 None => {
                     let radii = [start_joint.radius, end.radius].map(|r| r * thickness);
-                    let bone = if limb.bone.is_level {
+                    let bone = if limb.bone.is_level || limb.bone.shaped.is_some() {
                         TaperedCapsule::curved(from, to, radii, [0.0; 2], front, sections)
                     } else {
                         TaperedCapsule::new(from, to, radii[0], radii[1], front, sections)
                     };
                     bone.swollen(swell * thickness)
+                        .shaped(limb.bone.shaped.clone())
                 }
             };
             // Settled at rest: a front that runs along the bone picks an arbitrary
@@ -2003,11 +2008,12 @@ impl Armature {
             let mut parts = field.parts().iter();
             let bone = parts.find(|part| part.name == head.home && !part.is_muscle);
             let [rest, posed] = match bone {
-                Some(bone) => [bone.rest, bone.posed],
+                Some(bone) => [bone.rest.clone(), bone.posed.clone()],
                 None => {
                     let (rest, pivot) = self.solid_bone(&head.home)?;
                     let (to, turn) = frames[pivot];
-                    [rest, rest.carried(self.joint(pivot).1.position, turn, to)]
+                    let posed = rest.carried(self.joint(pivot).1.position, turn, to);
+                    [rest, posed]
                 }
             };
             head.placed(&rest, &posed, pose.opening(&head.name))

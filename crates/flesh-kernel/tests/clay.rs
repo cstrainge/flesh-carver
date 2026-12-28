@@ -11,7 +11,7 @@ fn blade() -> Field {
     let limb = TaperedCapsule::new(from, to, 0.1, 0.08, Vec3::Z, [section; 2]);
     Field::new(vec![Part {
         name: "blade".into(),
-        rest: limb,
+        rest: limb.clone(),
         posed: limb,
         softness: 0.0,
         detail: None,
@@ -88,7 +88,7 @@ fn a_brush_works_around_thin_spines_that_it_only_crosses() {
         );
         Part {
             name: name.into(),
-            rest: limb,
+            rest: limb.clone(),
             posed: limb,
             softness: 0.002,
             detail: None,
@@ -149,7 +149,7 @@ fn elbow() -> Field {
         let shape = TaperedCapsule::new(from, to, 0.1, 0.1, Vec3::Z, [CrossSection::default(); 2]);
         Part {
             name: name.into(),
-            rest: shape,
+            rest: shape.clone(),
             posed: shape,
             softness: 0.001,
             detail: None,

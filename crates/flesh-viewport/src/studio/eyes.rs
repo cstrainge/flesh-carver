@@ -72,7 +72,7 @@ impl Studio {
         let last = last.and_then(|name| self.eye_named(name));
         let last = last.or(self.armature.eyes().last());
         let size = || {
-            let bone = self.flesh.part(&eye.home)?.posed;
+            let bone = &self.flesh.part(&eye.home)?.posed;
             let seat = bone.start().lerp(bone.end(), eye.along);
             Some((SIZE * hit.distance(seat)).clamp(SIZES[0], SIZES[1]))
         };

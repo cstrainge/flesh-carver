@@ -1094,7 +1094,7 @@ fn a_joint_partway_along_a_ray_leaves_the_skin_where_it_is() {
         let body = fish.build().armature.unwrap();
         let spot = body.webs()[0].sides[0][1].clone();
         let flesh = body.compile().unwrap();
-        let bone = flesh.part(&spot.home).unwrap().rest;
+        let bone = &flesh.part(&spot.home).unwrap().rest;
         bone.start().lerp(bone.end(), spot.along)
     };
     let before = end(&fish);
@@ -1348,6 +1348,46 @@ fn a_flat_limb_keeps_its_flat_side_when_it_slides() {
         let body = beast.build().armature.unwrap();
         let front = |name: &str| body.bone(body.find(name).unwrap()).unwrap().front;
         assert!(front("arm_right.1").distance(mirrored(front("arm_left.1"))) < 1e-4);
+    }
+}
+
+#[test]
+fn a_shaped_limb_is_mirrored_with_its_skin() {
+    let source = "creature one { anatomy {
+        bone body {
+          points = [(0, 0, 0), (0, 0.4, 0)]
+          radius = 0.1
+        }
+        bone arm {
+          parent = body.points[1]
+          points = [(0.2, 0, 0), (0.4, 0.3, 0)]
+          radius = 0.05
+          skin = [[1, 2, 1, 1, 1, 1], [1, 1, 1.5, 1, 1, 0.6]]
+        }
+      } }";
+    let (mut document, _) = open("across-skin", &[("one.flesh", source)]);
+    let flat = document.build().armature.unwrap().compile().unwrap();
+    // The second number of a row is towards the creature's left.
+    let across = Vec3::new(0.3, -0.2, 0.0).normalize();
+    let out = |by: f32| {
+        flat.distance(Vec3::new(0.25, 0.475, 0.02) + across * by)
+            .value
+    };
+    assert!(out(0.09) < out(-0.09) - 0.01);
+    document.copy_across("arm", Side::Left).unwrap();
+    document.release();
+    let after = document.build();
+    assert!(after.notices.is_empty(), "{:?}", after.notices);
+    let flesh = after.armature.unwrap().compile().unwrap();
+    for i in 0..200 {
+        let i = i as f32;
+        let p = Vec3::new(
+            0.3 + 0.2 * i.sin(),
+            0.55 + 0.2 * (i * 1.3).cos(),
+            0.1 * (i * 0.7).sin(),
+        );
+        let [a, b] = [p, mirrored(p)].map(|p| flesh.distance(p).value);
+        assert!((a - b).abs() < 1e-4, "{p} {a} {b}");
     }
 }
 

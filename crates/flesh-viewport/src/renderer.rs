@@ -1,8 +1,8 @@
-use std::error::Error;
+use std::{error::Error, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{
-    Bow, CrossSection, Detail, Field, Fold, HeadMap, Part, Rises, ScarRelief, Vec3,
+    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Part, Rises, ScarRelief, Vec3,
 };
 use wgpu::util::DeviceExt;
 
@@ -92,8 +92,9 @@ pub struct Segment {
     /// Sideways and to the front at the start, and then at the end.
     bow: [f32; 4],
     twist: [f32; 2],
+    /// Which of the shaped bones this is, counting from 1. 0 for a bone without a shape.
+    contour: u32,
     is_secondary: u32,
-    pad: u32,
 }
 
 impl Segment {
@@ -103,6 +104,13 @@ impl Segment {
         let rises = rises(field).parts;
         let mut folds = field.folds().to_vec();
         let mut has_bone = vec![false; field.parts().len()];
+        let mut contours = 0;
+        let contours = field.parts().iter().map(|part| {
+            let is_shaped = part.posed.shape().is_some();
+            contours += u32::from(is_shaped);
+            if is_shaped { contours } else { 0 }
+        });
+        let contours: Vec<_> = contours.collect();
         let mut segments = Vec::new();
         for (group, members) in (0..).zip(field.groups()) {
             for member in members {
@@ -113,6 +121,7 @@ impl Segment {
                 segment.rise = rises[member.part];
                 segment.span = member.span;
                 segment.strand = field.strands()[member.part];
+                segment.contour = contours[member.part];
                 let is_repeat = std::mem::replace(&mut has_bone[member.part], true);
                 segment.is_muscle |= u32::from(is_repeat);
                 segments.push(segment);
@@ -182,8 +191,8 @@ impl Segment {
                 bow.slopes[1].y,
             ],
             twist: bow.twist,
+            contour: 0,
             is_secondary: part.is_secondary.into(),
-            pad: 0,
         }
     }
 }
@@ -416,12 +425,15 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     const SIZE: usize = 52;
     let heads = field.heads();
     const TOOTH: usize = 8;
-    const START: usize = 3;
+    /// The same as `EYE_SIZE`.
+    const EYE: usize = 16;
+    const START: usize = 4;
     let maps = START + heads.len() * SIZE;
     let mut map = maps;
     let mut teeth = maps + heads.iter().map(|head| map_size(&head.map)).sum::<usize>();
     let eyes = teeth + heads.iter().map(|head| head.teeth.len()).sum::<usize>() * TOOTH;
-    let counts = [heads.len(), field.eyes().len(), eyes];
+    let contours = eyes + field.eyes().len() * EYE;
+    let counts = [heads.len(), field.eyes().len(), eyes, contours];
     let mut numbers = counts.map(|count| count as f32).to_vec();
     for (i, head) in heads.iter().enumerate() {
         let place = head.posed;
@@ -468,6 +480,28 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
             numbers.extend((eye.turn * axis).to_array());
         }
         numbers.extend([eye.open, eye.pupil as u32 as f32, 0.0]);
+    }
+    // For each shaped bone, where its contour starts and which piece of it the bone has. The
+    // bones of a limb share one contour.
+    let shapes = field.parts().iter().filter_map(|part| part.posed.shape());
+    let shapes: Vec<_> = shapes.collect();
+    let mut place = contours + shapes.len() * 3;
+    let mut written: Vec<(&Arc<Contour>, usize)> = Vec::new();
+    for shaped in &shapes {
+        let known = written
+            .iter()
+            .find(|(contour, _)| Arc::ptr_eq(contour, &shaped.contour));
+        let start = known.map_or(place, |(_, start)| *start);
+        if known.is_none() {
+            written.push((&shaped.contour, start));
+            place += 2 + shaped.contour.means().len() + shaped.contour.numbers().len();
+        }
+        numbers.extend([start as f32, shaped.span[0], shaped.span[1]]);
+    }
+    for (contour, _) in written {
+        numbers.extend([contour.means().len(), contour.spokes()].map(|n| n as f32));
+        numbers.extend(contour.means());
+        numbers.extend(contour.numbers());
     }
     storage(device, "heads", bytemuck::cast_slice(&numbers))
 }

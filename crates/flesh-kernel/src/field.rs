@@ -176,7 +176,7 @@ impl Part {
             .max(ratio(r0, p0))
             .max(ratio(r1, p1))
             .max(1.0);
-        let [rest_caps, posed_caps] = [self.rest, self.posed].map(|c| c.cap_spans());
+        let [rest_caps, posed_caps] = [&self.rest, &self.posed].map(|c| c.cap_spans());
         let fan = ratio(rest_caps[0], posed_caps[0]).max(ratio(rest_caps[1], posed_caps[1]));
         spread * fan.max(1.0) * self.rest.slope_bound() * self.posed.slope_bound()
     }

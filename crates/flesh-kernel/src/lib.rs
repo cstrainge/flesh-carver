@@ -23,6 +23,7 @@ mod beat;
 mod capsule;
 mod clay;
 mod contact;
+mod contour;
 mod distance;
 mod eye;
 mod fat;
@@ -54,6 +55,7 @@ pub use clay::{
     Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises, TRIES,
 };
 pub use contact::{Meeting, Member};
+pub use contour::{Contour, Shaped};
 pub use distance::{Blend, Distance, smooth_min};
 pub use eye::{Eye, PosedEye, Pupil};
 pub use field::{Detail, Field, Part};

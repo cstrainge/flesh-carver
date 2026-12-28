@@ -218,6 +218,12 @@ The specification's example leaves these open:
       limited or locked is stiff.
 11. `glide` is how far the whole limb slides over the skin of what it grows from, in meters.
     It needs a parent, and its first point has to be off the middle of the parent.
+12. `skin` shapes the flesh of a `bone` freely: a list of rows of numbers that the radius is
+    multiplied by. The rows are spread evenly over the points, from the first to the last.
+    Each goes around the limb, from the front over the side and the back and to the front
+    again: over the creature's left on a limb that runs upward. All rows have equally many
+    numbers, from 4 to 48, and there are 2 to 64 rows. The flesh is smooth between them, and
+    runs across the joints without a seam. `aspect`, `pinch` and `flatten` come on top.
 
 ### What is exported
 
