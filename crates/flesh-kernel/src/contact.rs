@@ -17,6 +17,7 @@ use std::{
 };
 
 use glam::Vec3;
+use rayon::prelude::*;
 
 use crate::{Fold, Part, TaperedCapsule};
 
@@ -599,8 +600,9 @@ impl<'a> Sorter<'a> {
         while !missing.is_empty() && groups.len() < MOST_GROUPS {
             // As much as fits goes in each, because groups cost more than parts.
             let mut group = Vec::new();
-            for (a, b) in missing.clone() {
-                self.add(&mut group, [a, b], &missing);
+            let wanted: HashSet<_> = missing.iter().copied().collect();
+            for pair in &missing {
+                self.add(&mut group, [pair.0, pair.1], &wanted);
             }
             missing.retain(|(a, b)| !self.covers(&group, *a, *b));
             group.sort_by_key(|member| member.part);
@@ -610,7 +612,7 @@ impl<'a> Sorter<'a> {
     }
 
     /// Adds a pair to a group if it fits, with whatever changes how that looks.
-    fn add(&self, group: &mut Vec<Member>, [a, b]: [usize; 2], missing: &[(usize, usize)]) {
+    fn add(&self, group: &mut Vec<Member>, [a, b]: [usize; 2], missing: &HashSet<(usize, usize)>) {
         if self.covers(group, a, b) {
             return;
         }
@@ -625,10 +627,14 @@ impl<'a> Sorter<'a> {
             group.truncate(before);
             return;
         }
+        let mut is_in = vec![false; self.count];
+        for member in group.iter() {
+            is_in[member.part] = true;
+        }
         let mut queue = VecDeque::from([(a, 0), (b, 0)]);
         while let Some((part, ring)) = queue.pop_front() {
             for &other in &self.near[part] {
-                if group.iter().any(|member| member.part == other) {
+                if is_in[other] {
                     continue;
                 }
                 let is_new = missing.contains(&(part.min(other), part.max(other)));
@@ -639,6 +645,7 @@ impl<'a> Sorter<'a> {
                 let span = self.fit(group, other);
                 if !is_empty(span) {
                     group.push(Member { part: other, span });
+                    is_in[other] = true;
                     queue.push_back((other, ring));
                 }
             }
@@ -648,7 +655,8 @@ impl<'a> Sorter<'a> {
 
 /// The flesh of one bone.
 struct Side<'a> {
-    flesh: Vec<&'a TaperedCapsule>,
+    /// Each with a sphere around it.
+    flesh: Vec<(&'a TaperedCapsule, (Vec3, f32))>,
     /// The bones themselves without what lies on them, and where they are along the
     /// whole.
     core: Vec<(&'a TaperedCapsule, [f32; 2])>,
@@ -656,8 +664,14 @@ struct Side<'a> {
 
 impl Side<'_> {
     fn height(&self, p: Vec3) -> f32 {
-        let heights = self.flesh.iter().map(|capsule| capsule.distance(p).value);
-        heights.fold(f32::INFINITY, f32::min)
+        let mut nearest = f32::INFINITY;
+        for (capsule, (center, radius)) in &self.flesh {
+            // Outside of its sphere it cannot be closer than that.
+            if p.distance(*center) - radius < nearest.max(0.0) {
+                nearest = nearest.min(capsule.distance(p).value);
+            }
+        }
+        nearest
     }
 
     /// The nearest place on the bone, and how far along that is.
@@ -726,11 +740,15 @@ fn presses(
             .collect();
         core.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
         Side {
-            flesh: near.iter().map(|part| &parts[*part].posed).collect(),
+            flesh: near
+                .iter()
+                .map(|part| &parts[*part].posed)
+                .map(|capsule| (capsule, capsule.bounding_sphere()))
+                .collect(),
             core,
         }
     };
-    let mut found = Vec::new();
+    let mut pressed = Vec::new();
     for a in bones.clone() {
         for b in pairs_after(a, &bones) {
             if [a, b].iter().any(|bone| anatomy.limbs[*bone].is_stub) {
@@ -749,10 +767,14 @@ fn presses(
                 continue;
             }
             let give = 0.5 * (anatomy.limbs[a].give + anatomy.limbs[b].give);
-            found.extend(contact(&sides, bond, give).map(|fold| ([a, b], fold)));
+            pressed.push(([a, b], sides, bond, give));
         }
     }
-    found
+    let found = pressed
+        .par_iter()
+        .map(|(bones, sides, bond, give)| contact(sides, *bond, *give).map(|fold| (*bones, fold)));
+    // In the same order as the pairs.
+    found.collect::<Vec<_>>().into_iter().flatten().collect()
 }
 
 fn pairs_after(a: usize, bones: &Range<usize>) -> Range<usize> {
@@ -788,6 +810,42 @@ fn contact([a, b]: &[Side<'_>; 2], bond: Bond, give: f32) -> Option<Fold> {
     })
 }
 
+/// Where between 0 and 1 something that rises gets to 0. If it does not, the end where it is
+/// closest to that.
+fn halfway(height: impl Fn(f32) -> f32) -> f32 {
+    let (mut low, mut high) = ((0.0, height(0.0)), (1.0, height(1.0)));
+    if low.1 >= 0.0 {
+        return low.0;
+    }
+    if high.1 <= 0.0 {
+        return high.0;
+    }
+    // On a straight line between the two, which gives an end that stays put less weight each
+    // time.
+    let mut was_low = None;
+    for _ in 0..12 {
+        let t = low.0 + (high.0 - low.0) * low.1 / (low.1 - high.1);
+        let here = height(t);
+        if here.abs() < 1e-7 || high.0 - low.0 < 1e-5 {
+            return t;
+        }
+        let is_low = here < 0.0;
+        if is_low {
+            low = (t, here);
+            if was_low == Some(true) {
+                high.1 *= 0.5;
+            }
+        } else {
+            high = (t, here);
+            if was_low == Some(false) {
+                low.1 *= 0.5;
+            }
+        }
+        was_low = Some(is_low);
+    }
+    0.5 * (low.0 + high.0)
+}
+
 /// How far flesh may melt along each side is in `rooms`.
 fn contact_along([a, b]: [&Side<'_>; 2], rooms: [Option<f32>; 2], give: f32) -> Option<Fold> {
     #[derive(Clone, Copy)]
@@ -803,17 +861,13 @@ fn contact_along([a, b]: [&Side<'_>; 2], rooms: [Option<f32>; 2], give: f32) -> 
         let (on_a, along_a) = a.nearest(on_b);
         let (on_b, along_b) = b.nearest(on_a);
         let across = (on_b - on_a).try_normalize()?;
-        let (mut low, mut high) = (0.0, 1.0);
-        for _ in 0..14 {
-            let middle = 0.5 * (low + high);
-            let p = on_a.lerp(on_b, middle);
-            if a.height(p) < b.height(p) {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        let middle = on_a.lerp(on_b, 0.5 * (low + high));
+        let middle = on_a.lerp(
+            on_b,
+            halfway(|t| {
+                let p = on_a.lerp(on_b, t);
+                a.height(p) - b.height(p)
+            }),
+        );
         let deep = -a.height(middle).max(b.height(middle));
         // Nothing is squeezed where they melt.
         let past = |here: f32, room: Option<f32>| {

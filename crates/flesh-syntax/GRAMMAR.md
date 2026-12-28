@@ -421,6 +421,37 @@ eye eye1_left {
 3. `open` goes from 0 for shut to 1 for wide open. It is 0.75 unless it says so.
 4. `tilt` turns the front corner down, in radians, which looks angry. Below 0 looks sad.
 5. `pupil` is `round`, `slit` or `bar`.
+6. `rim` holds 3 to 16 points on the edge when it is wide open, counterclockwise around the
+   middle. The first number goes to the front of the creature, or to its middle if the eye
+   faces ahead, and the second goes up. Both are relative to `size`, and no point is further
+   than 1 from the middle. The third is how sharp the corner is, from 0 to 1.
+7. `lids` is how many there are, from 0 to 8, evenly around. It is 2 unless it says so.
+   `lids_from` is the angle that the first one comes from: 0 is the front and `90deg`,
+   which it is by default, is up. `meet` moves the line where two lids meet toward the
+   first one, or away from it below 0.
+8. `ball = false` leaves the opening empty, and `depth` is how deep it is then.
+9. `sunk` is how far the middle is under the skin: 0.5 for a ball and 0.9 for a hole by
+   default.
+10. `look_front` and `look_up` turn the ball, in radians. `bulge` pushes its front out, from
+    0 to 1. `iris` and `white` are its colors, such as `#c08030`.
+
+This is a gill:
+
+```
+eye gill {
+  parent = neck.points[0.5]
+  toward = (1, 0, 0)
+  size = 0.03
+  ball = false
+  lids = 1
+  lids_from = 0
+  rim = [(0.3, 0, 0), (0, 0.9, 1), (-0.4, 0, 0), (0, -0.9, 1)]
+}
+```
+
+A pose in a `.carve` file opens all lids of an eye with `open gill 0.2`, one of them with
+`open gill.lid1 0.2`, and turns its ball with `open eye1_left.look_front 0.3` and
+`look_up`.
 
 ## Fat
 

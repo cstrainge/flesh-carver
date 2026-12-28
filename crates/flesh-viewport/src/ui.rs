@@ -12,11 +12,13 @@ use egui::{
 use flesh_creature::Clay;
 use flesh_kernel::{Brush, Pupil};
 use flesh_viewport::{
-    Brushes, Dial, Feature, Grip, Icon, Kind, MuscleKind, Pull, Room, Studio, Tool,
+    Axis, Brushes, Dial, Face, Feature, Grip, Icon, Kind, MuscleKind, OrbitCamera, Pull, Room,
+    Studio, Tool,
 };
 
 use crate::{
     app::Tunes,
+    ball::{self, Spin, Spindle},
     limits::{self, Limits},
     pulls, shelf,
 };
@@ -107,6 +109,12 @@ pub struct Handles {
 
 /// What the panels show.
 pub struct Desk<'a> {
+    pub camera: OrbitCamera,
+    /// What the view turns around right now.
+    pub turns: Option<Axis>,
+    pub spindle: Option<Spindle>,
+    pub can_look_back: bool,
+    pub shows_ground: bool,
     pub tool: Tool,
     pub name: &'a str,
     pub saved: Saved<'a>,
@@ -158,6 +166,8 @@ pub struct Desk<'a> {
     pub feature: Option<Feature>,
     /// The pupil of the eye that was in hand last.
     pub pupil: Option<Pupil>,
+    /// Whether that eye has a ball, and the colors of its iris and the rest.
+    pub ball: Option<(bool, [[f32; 3]; 2])>,
     pub brushes: Brushes,
     /// The brush on the skin.
     pub ring: Option<Ring>,
@@ -247,7 +257,10 @@ pub enum Action {
     Browse,
     Save,
     SaveAs,
-    Export,
+    /// To another tool, as one or with its bones and its flesh in a file each.
+    Export {
+        in_layers: bool,
+    },
     /// Goes on without saving.
     Discard,
     /// Stays with the creature after all.
@@ -265,6 +278,12 @@ pub enum Action {
     /// Lets the next drag repeat what is selected, or not.
     Row(bool),
     ResetView,
+    /// Goes to a side of the creature.
+    Face(Face),
+    /// Turns the view with the ball in the corner.
+    Spin(Spin),
+    LookBack,
+    ShowGround(bool),
     Play,
     Relax,
     Thickness(f32),
@@ -298,6 +317,8 @@ pub enum Action {
     Muscles(MuscleKind),
     Feature(Feature),
     Pupil(Pupil),
+    Ball(bool),
+    EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),
     /// What a solid limb is colored with.
     SolidColor([f32; 3]),
@@ -362,12 +383,14 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     dots(ui, desk);
     ring(ui, desk);
     sketch(ui, desk);
+    ball::spindle(ui, desk);
     if !over_panel {
         context.set_cursor_icon(desk.cursor);
         cross_out(ui, desk);
     }
     file_bar(&context, desk, actions);
     view_bar(&context, desk, actions);
+    ball::show(&context, desk, vec2(-GAP, UNDER_FILE_BAR), actions);
     tool_bar(&context, desk, actions);
     tray(&context, desk, actions);
     creature_sliders(&context, desk, actions);
@@ -715,13 +738,25 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     press(save, format!("{command}+S"), Action::Save);
                     let more = format!("Carry on under another name (Shift+{command}+S)");
                     press(Button::new("Save as"), more, Action::SaveAs);
-                    if ui
-                        .button("Export")
-                        .on_hover_text("Quads and bones for Blender and game engines")
-                        .clicked()
-                    {
-                        actions.push(Action::Export);
-                    }
+                    let export = ui.menu_button("Export", |ui| {
+                        for (in_layers, name, more) in [
+                            (false, "Whole creature", "One file with everything in it"),
+                            (
+                                true,
+                                "Bones and flesh apart",
+                                "Two files on the same skeleton, for flesh that an engine \
+                                 draws in its own way, like mist or slime",
+                            ),
+                        ] {
+                            if ui.button(name).on_hover_text(more).clicked() {
+                                actions.push(Action::Export { in_layers });
+                                ui.close();
+                            }
+                        }
+                    });
+                    export
+                        .response
+                        .on_hover_text("Quads and bones for Blender and game engines");
                     ui.label(RichText::new(desk.name).strong());
                     let (text, color, more) = match desk.saved {
                         Saved::Yes => ("saved", DIM, "Everything is on disk"),
@@ -948,8 +983,8 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                             }
                         });
                     }
-                    let hint = "Drag beside the creature, or with the right button, to turn it. \
-                            Scroll to zoom. Shift-drag to slide it.";
+                    let hint = "Drag beside the creature to turn it, or right-drag to turn around a spot. \
+                            Scroll: zoom. Shift-drag: slide.";
                     ui.label(RichText::new(hint).color(DIM).size(12.0));
                 });
         });
@@ -1172,7 +1207,8 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 let hint = "There are no pieces. Select a limb and click Keep as piece.";
                 ui.label(RichText::new(hint).color(DIM));
             }
-            let eye = "Click anywhere on the skin to open an eye. Drag one to move it.";
+            let eye = "Click anywhere on the skin to open an eye. Drag its middle to move it, or its edge \
+                       to shape it.";
             let mouth = "Click the end of a limb to cut a mouth. Drag a jaw to open it, its lips to \
                          bend them, or a tooth to make it longer.";
             for (feature, label, more) in
@@ -1191,7 +1227,31 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 ui.label(RichText::new(eye).color(DIM));
             } else if desk.feature.is_some() {
                 ui.end_row();
-                pupil_choice(ui, desk, actions);
+                let has_ball = desk.ball.is_some_and(|(has_ball, _)| has_ball);
+                let mut fills = has_ball;
+                let more = "An eyeball that turns in the opening. Without one it is a hole.";
+                if ui
+                    .checkbox(&mut fills, "Ball")
+                    .on_hover_text(more)
+                    .changed()
+                {
+                    actions.push(Action::Ball(fills));
+                }
+                if has_ball {
+                    pupil_choice(ui, desk, actions);
+                }
+                if let Some((true, mut colors)) = desk.ball {
+                    let mut has_changed = false;
+                    for (color, label) in colors.iter_mut().zip(["Iris", "White"]) {
+                        has_changed |= ui.color_edit_button_rgb(color).changed();
+                        ui.label(label);
+                    }
+                    if has_changed {
+                        actions.push(Action::EyeColors(colors));
+                    }
+                }
+                let hint = "Drag its edge to shape it.";
+                ui.label(RichText::new(hint).color(DIM));
             }
         }
         Tool::Muscle => {

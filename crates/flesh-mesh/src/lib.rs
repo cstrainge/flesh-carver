@@ -28,6 +28,9 @@
 //! `bake` then paints them: every point of a texture is looked up on the real surface, with
 //! everything that lies under it.
 //!
+//! `layers` splits a creature into its bones, whole, and the flesh around them as a closed
+//! shell that can be drawn tight, both on the same skeleton.
+//!
 //! `bends` finds what bones alone get wrong when a joint bends, and keeps it as shapes
 //! that other tools add.
 mod bake;
@@ -39,6 +42,7 @@ mod fbx;
 mod flatten;
 mod flow;
 mod iron;
+mod layers;
 mod lids;
 mod limbs;
 mod lips;
