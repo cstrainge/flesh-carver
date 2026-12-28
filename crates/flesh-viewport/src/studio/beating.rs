@@ -430,8 +430,13 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
             studio.eye_release();
             if edit == Edit::TuneEye {
-                let index = dice.below(3);
-                let [low, high] = studio.eye_dials()[index].range;
+                if dice.below(4) == 0 {
+                    let has_ball = studio.tuned_eye().is_some_and(|eye| eye.has_ball);
+                    studio.set_ball(!has_ball);
+                }
+                let dials = studio.eye_dials();
+                let index = dice.below(dials.len());
+                let [low, high] = dials[index].range;
                 studio.set_eye_dial(index, dice.between(low, high));
                 studio.eye_release();
             }
@@ -524,8 +529,9 @@ impl Places {
         }
         let skin = body.compile_posed(&studio.pose).unwrap().bare();
         let gap = |p: Vec3| skin.distance(p).value;
-        // Plates lie on top of muscles.
-        let whole = studio.flesh().bare();
+        // Plates lie on top of muscles, and under clay.
+        let whole = studio.armature.compile_posed(&studio.pose);
+        let whole = whole.unwrap().bare();
         let gaps = plates
             .iter()
             .map(|(n, p)| (n.clone(), whole.distance(*p).value));
