@@ -6,7 +6,7 @@ use std::path::Path;
 use flesh_creature::Document;
 use flesh_kernel::{Follow, Vec3};
 use flesh_viewport::{
-    Frame, Gpu, OrbitCamera, Renderer, SNAPSHOT, Studio, Tool, clawed_arm, pixels,
+    Frame, Gpu, Light, OrbitCamera, Renderer, SNAPSHOT, Studio, Tool, clawed_arm, pixels,
 };
 
 struct Pair {
@@ -36,6 +36,7 @@ impl Pair {
                 hot_handle: None,
                 tool: Tool::Pose,
                 ground: None,
+                light: Light::default(),
             },
         }
     }
