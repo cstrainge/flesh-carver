@@ -1635,7 +1635,8 @@ impl Armature {
                 let near: Vec<&Part> = near.iter().map(|i| &field.parts()[*i]).collect();
                 let swing = sway.of(&plate.name);
                 let shifts = [shift, swing];
-                Some(plate.placed(&field, &near, *ends, seat.bed, seat.cover, shifts))
+                let flesh = seat.alone.as_ref().unwrap_or(&field);
+                Some(plate.placed(flesh, &near, *ends, seat.bed, seat.cover, shifts))
             });
             let plates = plates.collect();
             field.set_plates(plates);
@@ -1799,7 +1800,9 @@ impl Armature {
         field.set_heads(heads);
         let eyes = self.eyes.iter().filter_map(|eye| {
             let ends = self.ends_of(&eye.home, eye.along, &field, &frames)?;
-            Some(eye.placed(&field, ends[0], ends[1], pose.opening(&eye.name)))
+            let alone = self.alone(&field, &owners, &eye.home, ends[0].at, 2.0 * eye.size);
+            let flesh = alone.as_ref().unwrap_or(&field);
+            Some(eye.placed(flesh, ends[0], ends[1], pose.opening(&eye.name)))
         });
         let eyes = eyes.collect();
         field.set_eyes(eyes);
@@ -1854,7 +1857,9 @@ impl Armature {
             .collect();
         let mut ends = self.ends_of(&plate.home, plate.along, field, frames)?;
         let [rest, _] = ends;
-        let bed = plate.bed(field, rest);
+        let size = plate.outline.iter().map(|p| p.length()).fold(0.0, f32::max);
+        let alone = self.alone(field, owners, &plate.home, rest.at, size);
+        let bed = plate.bed(alone.as_ref().unwrap_or(field), rest);
         let reach = plate.rim().iter().map(|p| rest.outside(*p));
         let reach: Vec<Vec3> = reach.collect();
         ends[1] = self.over_joints(bone, ends[1], rest.outside(bed.middle), &reach, frames);
@@ -1878,12 +1883,70 @@ impl Armature {
             limb: 0.5 * (limb[0] + limb[1]),
         };
         let seat = PlateSeat {
+            alone,
             near,
             ends,
             bed,
             cover,
         };
         Some((seat, place))
+    }
+
+    /// The resting flesh around a place on a bone, without limbs that have nothing to do
+    /// with it and only lie across it at rest. What sits on the skin there would climb on
+    /// top of them. `None` if there are none within `reach` of the skin.
+    fn alone(
+        &self,
+        field: &Field,
+        owners: &[usize],
+        home: &str,
+        at: Vec3,
+        reach: f32,
+    ) -> Option<Field> {
+        // The points of a limb are called after it. Others are not known to be limbs.
+        let limb = |bone: usize| {
+            let (limb, _) = self.name(JointId(bone)).split_once('.')?;
+            Some(limb)
+        };
+        let start = |bone: usize| {
+            let line = std::iter::successors(Some(bone), |at| self.parent(*at));
+            line.take_while(|at| limb(*at) == limb(bone)).last()
+        };
+        let before = |bone: usize| start(self.parent(start(bone)?)?);
+        let JointId(bone) = self.find(home)?;
+        limb(bone)?;
+        let (own, parent) = (start(bone), before(bone));
+        let belongs = |owner: usize| {
+            let from = before(owner);
+            start(owner) == own
+                || start(owner) == parent
+                || from == own
+                || parent.is_some() && from == parent
+        };
+        let parts = || owners.iter().zip(field.parts());
+        // How far out the skin can be there.
+        let skin = parts().filter(|(owner, _)| belongs(**owner));
+        let thick = skin
+            .flat_map(|(_, part)| part.rest.radii())
+            .fold(0.0, f32::max);
+        let is_near = |part: &Part| part.rest.distance(at).value < reach + 2.0 * thick;
+        if parts().all(|(owner, part)| belongs(*owner) || !is_near(part)) {
+            return None;
+        }
+        let kept: Vec<_> = parts()
+            .filter(|(owner, _)| belongs(**owner))
+            .map(|(_, part)| part.clone())
+            .collect();
+        let heads = field.heads().iter();
+        let heads = heads.filter(|head| {
+            let head = self.heads.iter().find(|own| own.name == head.name);
+            let bone = head.and_then(|head| self.find(&head.home));
+            bone.is_some_and(|JointId(bone)| belongs(bone))
+        });
+        let heads = heads.cloned().collect();
+        let mut alone = (!kept.is_empty()).then(|| Field::new(kept))?;
+        alone.set_heads(heads);
+        Some(alone)
     }
 
     /// Turns the posed seat of a plate that reaches over a joint, so that it does not stick
@@ -2324,6 +2387,8 @@ pub(crate) struct BodyInPose {
 
 /// What carries a plate.
 struct PlateSeat {
+    /// The flesh without limbs that lie across it at rest. See [`Armature::alone`].
+    alone: Option<Field>,
     /// The parts of the field whose flesh it lies on.
     near: Vec<usize>,
     /// Its seat at rest and in the pose.

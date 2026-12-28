@@ -647,14 +647,11 @@ fn beating(seed: u64) -> Result<(), String> {
                 .map(|name| (name.to_owned(), beyond(&studio, name)))
                 .collect();
             let then = steps(&studio);
+            let made_with = brushes(&studio);
             log.push(format!("{edit:?}"));
-            let start = std::time::Instant::now();
             let on = beat(&mut studio, &mut dice, edit);
-            eprintln!("TIME {seed} {edit:?} {:?}", start.elapsed());
             *log.last_mut().unwrap() = format!("{edit:?} {on}");
-            let start = std::time::Instant::now();
             check(&studio, &path, false)?;
-            eprintln!("TIME check {:?}", start.elapsed());
             if !edit.removes() {
                 let now = parts(&studio);
                 let gone: Vec<_> = before.difference(&now).collect();
@@ -664,6 +661,12 @@ fn beating(seed: u64) -> Result<(), String> {
             }
             if matches!(edit, Edit::Undo | Edit::Redo | Edit::Mirror) {
                 continue;
+            }
+            // Clay does not turn into scars.
+            for (was, is) in made_with.iter().zip(brushes(&studio)) {
+                if !is.iter().all(|brush| was.contains(brush)) {
+                    return Err(format!("a stroke of {was:?} became one of {is:?}"));
+                }
             }
             let now = all_of(&studio);
             let near = near.get(&on).cloned().unwrap_or_default();
@@ -742,4 +745,182 @@ fn a_finished_creature_survives_a_beating() {
         wrong.len(),
         wrong.join("\n\n")
     );
+}
+
+/// Saves a creature to look at it, if `FLESH_KEEP` names a folder.
+fn keep(studio: &mut Studio, name: &str) {
+    if let Ok(folder) = std::env::var("FLESH_KEEP") {
+        let path = Path::new(&folder).join(name).with_extension("flesh");
+        studio.save_as(&path).unwrap();
+    }
+}
+
+/// What each stroke was made with.
+fn brushes(studio: &Studio) -> Vec<Vec<Option<Brush>>> {
+    let strokes = studio.strokes.iter();
+    let brushes = strokes.map(|stroke| {
+        let mut brushes: Vec<_> = stroke.iter().map(|s| s.brush().map(|b| b.0)).collect();
+        brushes.dedup();
+        brushes
+    });
+    brushes.collect()
+}
+
+/// How far everything is off the skin that it sits on, and where the scars are.
+fn off_skin(studio: &Studio) -> BTreeMap<String, f32> {
+    let mut gaps = Places::of(studio).gaps;
+    let flesh = studio.flesh();
+    let scars = studio.scars().points().iter().enumerate();
+    gaps.extend(scars.map(|(i, scar)| {
+        let gap = flesh.distance(scar.position).value.abs();
+        (format!("scar {i}"), gap)
+    }));
+    gaps
+}
+
+fn assert_on_skin(studio: &Studio, before: &BTreeMap<String, f32>) {
+    for (name, gap) in off_skin(studio) {
+        let was = before.get(&name).copied().unwrap_or(0.0);
+        assert!(
+            gap - was < 0.02,
+            "{name} was {was} off the skin, and is {gap}"
+        );
+    }
+}
+
+fn assert_same_parts(studio: &Studio, names: &BTreeSet<String>) {
+    let now = parts(studio);
+    let differs: Vec<_> = now.symmetric_difference(names).collect();
+    assert!(differs.is_empty(), "{differs:?}");
+}
+
+/// Tells what is not as it was, without printing all of it.
+fn assert_as_it_was(studio: &Studio, first: &([String; 2], Vec<Vec3>, Vec<Vec3>)) {
+    let now = all_of(studio);
+    for (now, first) in now.0.iter().zip(&first.0) {
+        let mut lines = now.lines().zip(first.lines());
+        let differs = lines.find(|(now, first)| now != first);
+        assert!(now == first, "{differs:?}");
+    }
+    assert_eq!((&now.1, &now.2), (&first.1, &first.2));
+}
+
+#[test]
+fn a_ribcage_can_be_three_times_as_big() {
+    let (mut studio, path) = open("ribcage");
+    let (first, gaps) = (all_of(&studio), off_skin(&studio));
+    keep(&mut studio, "before");
+    let first = (studio.contents().unwrap(), first.1, first.2);
+    let chest = studio.handle_named("body.2").unwrap();
+    let place =
+        |studio: &Studio, name: &str| studio.handles()[studio.handle_named(name).unwrap()].position;
+    let shoulder = place(&studio, "limb_left.0") - place(&studio, "body.2");
+    let reach = place(&studio, "limb_left.2") - place(&studio, "limb_left.0");
+    let head = place(&studio, "body.5");
+    let thick = studio.thickness(chest);
+    studio.set_thickness(chest, 3.0 * thick);
+    studio.drop_joint();
+    keep(&mut studio, "ribcage");
+    // The arms are still on its sides, and as long as they were.
+    let now = place(&studio, "limb_left.0") - place(&studio, "body.2");
+    assert!(
+        (now.x / shoulder.x - 3.0).abs() < 0.05,
+        "{now} was {shoulder}"
+    );
+    let arm = place(&studio, "limb_left.2") - place(&studio, "limb_left.0");
+    assert!(arm.distance(reach) < 1e-3);
+    assert!(place(&studio, "body.5").distance(head) < 1e-4);
+    assert_on_skin(&studio, &gaps);
+    studio.undo();
+    assert_as_it_was(&studio, &first);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_leg_can_go_to_the_other_end() {
+    let (mut studio, path) = open("leg");
+    let camera = facing(&studio, 0.3, 0.0);
+    let (first, gaps, names) = (all_of(&studio), off_skin(&studio), parts(&studio));
+    let at = |studio: &Studio, name: &str| {
+        let handle = studio.handle_named(name).unwrap();
+        camera.locate(studio.handles()[handle].position)
+    };
+    let (from, to) = (at(&studio, "limb2_left.0"), at(&studio, "body.4"));
+    let hip = studio.handle_named("limb2_left.0").unwrap();
+    assert!(studio.limb_press(hip, &camera, from));
+    for at in on_way(from, to, 10) {
+        studio.limb_drag(&camera, at);
+    }
+    studio.limb_release();
+    keep(&mut studio, "leg");
+    assert_same_parts(&studio, &names);
+    let knee = studio.handle_named("limb2_left.2").unwrap();
+    assert!((studio.limb_muscle_dial(knee - 1).unwrap().value - 2.57).abs() < 0.01);
+    assert_on_skin(&studio, &gaps);
+    studio.undo();
+    let now = all_of(&studio);
+    assert!((now.0, now.1) == (first.0, first.1));
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_muscled_limb_can_lose_its_middle_joint() {
+    let (mut studio, path) = open("elbow");
+    let (first, gaps) = (all_of(&studio), off_skin(&studio));
+    let (webs, brushes) = (studio.flesh().webs().len(), brushes(&studio));
+    for name in ["limb_left.1", "limb2_left.1"] {
+        let joint = studio.handle_named(name).unwrap();
+        assert!(studio.dissolve(joint));
+        keep(&mut studio, name);
+        assert_on_skin(&studio, &gaps);
+        assert_eq!(self::brushes(&studio), brushes);
+    }
+    assert_eq!(studio.armature().straps().len(), 2);
+    assert_eq!(studio.flesh().webs().len(), webs);
+    studio.undo();
+    studio.undo();
+    assert_as_it_was(&studio, &first);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_head_can_be_squashed_flat() {
+    let (mut studio, path) = open("head");
+    let camera = facing(&studio, 1.2, 0.0);
+    let (first, gaps, names) = (all_of(&studio), off_skin(&studio), parts(&studio));
+    let middle = studio.flesh().heads()[0].posed.origin;
+    let mut squashed = 0;
+    for _ in 0..4 {
+        // Its crown, seen from the side.
+        let crown = camera.locate(middle);
+        let top = (0..200).map(|i| [crown[0], crown[1] + 0.2 - 0.001 * i as f32]);
+        let hits = |at: &[f32; 2]| {
+            let hit = studio
+                .flesh()
+                .raycast(camera.eye(), camera.ray(at[0], at[1]));
+            hit.is_some()
+        };
+        let Some(top) = top.into_iter().find(hits) else {
+            break;
+        };
+        let top = [top[0], top[1] - 0.004];
+        if studio.press_shape(&camera, camera.ray(top[0], top[1])) {
+            for at in on_way(top, [top[0], top[1] - 0.15], 5) {
+                studio.pull_shape(camera.eye(), camera.ray(at[0], at[1]));
+            }
+            studio.release_shape();
+            squashed += 1;
+        }
+    }
+    keep(&mut studio, "head");
+    assert_eq!(squashed, 4);
+    assert_same_parts(&studio, &names);
+    assert_on_skin(&studio, &gaps);
+    // Flat is flat, so the last pulls may have done nothing.
+    assert!(steps(&studio) > PREPARED);
+    while steps(&studio) > PREPARED {
+        studio.undo();
+    }
+    assert_as_it_was(&studio, &first);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

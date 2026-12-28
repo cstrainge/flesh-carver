@@ -293,7 +293,7 @@ impl Studio {
 
     /// Gives points of one limb another shape than they had in `before`, and their twins
     /// if the mirror is on. The limbs on the sides of the body there come along.
-    fn set_shapes(&mut self, before: &Armature, shapes: &[(JointId, Shape)]) -> bool {
+    pub(crate) fn set_shapes(&mut self, before: &Armature, shapes: &[(JointId, Shape)]) -> bool {
         let name = |joint: JointId| before.name(joint).to_owned();
         if self.document.is_none() {
             let mut armature = before.clone();

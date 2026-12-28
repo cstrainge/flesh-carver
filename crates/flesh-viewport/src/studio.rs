@@ -848,6 +848,23 @@ impl Studio {
             self.mirror_pose(&grab.pose);
         } else {
             let radius = before.armature.joint_at_rest(grab.joint).radius * grab.thicker;
+            if grab.to == grab.from && grab.thicker != 1.0 {
+                // What grows from its sides stays on them.
+                let (joint, before) = (grab.joint, before.armature.clone());
+                let aspect = before.aspect(joint);
+                self.grab = Some(grab);
+                if self.set_shapes(
+                    &before,
+                    &[(joint, flesh_creature::Shape { radius, aspect })],
+                ) {
+                    return;
+                }
+                let Some(held) = self.grab.take() else {
+                    return;
+                };
+                grab = held;
+            }
+            let before = &grab.before;
             let (lead, to) = match follow {
                 Follow::Limb if grab.to != grab.from => piece_in_hand(&grab),
                 _ => (grab.joint, grab.to),
