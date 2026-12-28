@@ -491,6 +491,8 @@ fn an_eye_over_a_mouth_is_on_the_skin() {
     // The bone runs through the hollow there.
     let mut armature = neck();
     armature.head_mut("head").unwrap().mouth = Some(Mouth {
+        hinge: Vec2::new(0.2, 0.0),
+        line: 0.0,
         corner: 0.42,
         ..Mouth::default()
     });
