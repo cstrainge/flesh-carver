@@ -43,6 +43,9 @@ creature, and any part of it will do: you do not have to hit a joint.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
   overlapping armor, ribs, spines, teeth. Go back to make the row shorter. Its dials then
   set how close they are and how big the last one is.
+  *Split in two* cuts the limb of the picked joint in two along its length, from that joint
+  on. A hand shares out its fingers, and muscles, plates and clay go with the half that they
+  are on. Its dials then set how far apart the halves are and turn the cut.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Pull the wrist and the elbow and shoulder

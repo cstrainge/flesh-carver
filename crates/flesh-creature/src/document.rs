@@ -17,6 +17,7 @@ use std::{error::Error, fmt, fs, io};
 const TOLERANCE: f32 = 2e-4;
 
 mod across;
+mod cleave;
 mod eyes;
 mod heads;
 mod points;
@@ -25,6 +26,7 @@ mod slide;
 mod webs;
 
 pub use across::lone;
+pub use cleave::{Cleave, Cleft};
 pub use points::Renumbered;
 pub use row::{LimbCopy, New, Twin};
 pub use slide::Slide;

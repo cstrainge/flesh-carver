@@ -305,7 +305,7 @@ fn with_copies(tree: &Tree, creature: &str, body: &Body, named: &Names) -> Optio
 }
 
 /// Where a block says what it is called.
-fn name_of(block: Primitive<'_>) -> Option<Token<'_>> {
+pub(super) fn name_of(block: Primitive<'_>) -> Option<Token<'_>> {
     let mut names = block.node().tokens().filter(|t| t.kind() == Kind::Ident);
     names.find(|token| Some(token.text()) == block.name())
 }

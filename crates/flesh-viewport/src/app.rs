@@ -234,6 +234,8 @@ enum Tuning {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tunes {
     Row,
+    /// A limb that was split in two.
+    Split,
     /// A strung muscle.
     Strap,
     Plate,
@@ -698,6 +700,8 @@ impl App {
             starts_limb: self.tool == Tool::Select
                 && selected.is_some_and(|handle| self.studio.starts_limb(handle)),
             can_row: self.tool == Tool::Select && self.studio.can_row(selected),
+            can_split: self.tool == Tool::Select
+                && selected.is_some_and(|handle| self.studio.can_cleave(handle)),
             pulls_row: self.studio.pulls_row(),
             tunes_row: self.tool == Tool::Select && self.studio.tunes_row(),
             limb_follows: self.limb_follows,
@@ -710,6 +714,7 @@ impl App {
             tunes: self.tunes(),
             dials: match self.tunes() {
                 Tunes::Row => self.studio.row_dials(),
+                Tunes::Split => self.studio.split_dials(),
                 Tunes::Strap => self.studio.strap_dials(),
                 Tunes::Plate => self.studio.dials(),
                 Tunes::String => self.studio.string_dials(),
@@ -760,6 +765,14 @@ impl App {
             Action::Mirror(on) => self.set_mirror(on),
             Action::CopyAcross => self.copy_across(),
             Action::Row(pulls) => self.studio.pull_row(pulls),
+            Action::Split => {
+                self.stop_playing();
+                if let Some(joint) = self.selected()
+                    && let Err(why) = self.studio.cleave(joint)
+                {
+                    self.say(why);
+                }
+            }
             Action::Join => {
                 if self.studio.join() {
                     self.changed = true;
@@ -865,6 +878,7 @@ impl App {
                 self.tuning = Some(Tuning::Dial);
                 match self.tunes() {
                     Tunes::Row => self.studio.set_row_dial(index, value),
+                    Tunes::Split => self.studio.set_split_dial(index, value),
                     Tunes::Strap => self.studio.set_strap_dial(index, value),
                     Tunes::Plate => self.studio.set_dial(index, value),
                     Tunes::String => self.studio.set_string_dial(index, value),
@@ -919,6 +933,7 @@ impl App {
             Some(Tuning::Joint) => self.studio.drop_joint(),
             Some(Tuning::Dial) => match self.tunes() {
                 Tunes::Row => self.studio.finish_row_dial(),
+                Tunes::Split => self.studio.finish_split_dial(),
                 Tunes::Strap => self.studio.finish_strap_dial(),
                 Tunes::Plate => self.studio.finish_dial(),
                 Tunes::String => self.studio.finish_string_dial(),
@@ -1265,6 +1280,12 @@ impl App {
     fn tunes(&self) -> Tunes {
         match self.tool {
             Tool::Select if self.studio.tunes_row() => Tunes::Row,
+            Tool::Select
+                if let Some(joint) = &self.selected
+                    && self.studio.tunes_split(joint) =>
+            {
+                Tunes::Split
+            }
             Tool::Select if self.studio.picked().is_some() => Tunes::Plate,
             Tool::Select if self.studio.has_picked_strap() => Tunes::Strap,
             Tool::Select if let Some(tuned) = self.tuned => tuned,

@@ -125,6 +125,8 @@ pub struct Desk<'a> {
     pub can_copy: bool,
     /// Whether what is selected can be repeated in a row.
     pub can_row: bool,
+    /// Whether the limb of the selected joint can be split in two from there on.
+    pub can_split: bool,
     /// Whether the next drag pulls out a row.
     pub pulls_row: bool,
     /// Whether the dials are for the last row.
@@ -231,6 +233,8 @@ pub enum Action {
     CopyAcross,
     /// Makes one plate of the two that are selected.
     Join,
+    /// Splits the limb of the selected joint in two from there on.
+    Split,
     /// Lets the next drag repeat what is selected, or not.
     Row(bool),
     ResetView,
@@ -1014,6 +1018,13 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 }
             }
             row_button(ui, desk, actions);
+            if desk.can_split {
+                let more = "Splits the limb in two along its length, from this joint on. A hand \
+                            shares out its fingers.";
+                if ui.button("Split in two").on_hover_text(more).clicked() {
+                    actions.push(Action::Split);
+                }
+            }
             copy_button(ui, desk, actions);
             if desk.starts_limb {
                 let hint = "Drag it and the whole limb slides over the body.";
