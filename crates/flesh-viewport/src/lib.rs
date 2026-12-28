@@ -8,6 +8,7 @@ mod camera;
 mod change;
 mod clay;
 mod demo;
+pub mod export;
 mod fat;
 mod ground;
 mod hair;

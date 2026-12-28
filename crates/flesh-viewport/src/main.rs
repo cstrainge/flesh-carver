@@ -1,6 +1,6 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
-use flesh_viewport::{Frame, Gpu, Ground, Lock, Tool, bench, snapshot};
+use flesh_viewport::{Frame, Gpu, Ground, Lock, Tool, bench, export, snapshot};
 
 use shelf::Creature;
 
@@ -8,7 +8,6 @@ mod about;
 mod app;
 mod ball;
 mod commands;
-mod export;
 mod hand;
 mod icon;
 mod limits;
@@ -216,7 +215,10 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
                 creature.studio.strokes(),
                 creature.studio.masks(),
                 path,
-                options.in_layers,
+                &export::Settings {
+                    in_layers: options.in_layers,
+                    ..Default::default()
+                },
             )?
         );
         return Ok(());

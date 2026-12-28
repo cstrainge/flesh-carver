@@ -21,6 +21,7 @@ use crate::{
 use flesh_creature::pieces;
 use flesh_creature::{Clay, SaveError};
 use flesh_kernel::{Follow, Form, JointId, Meeting, Vec3};
+use flesh_viewport::export::{Settings, export};
 use flesh_viewport::{
     Axis, Brushes, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks, Markers,
     MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
@@ -1710,8 +1711,11 @@ impl App {
         let scars = self.studio.strokes().to_vec();
         let masks = self.studio.masks().to_vec();
         self.errands.push(Errand::Work(Box::new(move || {
-            let told =
-                crate::export::export(&name, &armature, &flesh, &scars, &masks, &path, in_layers);
+            let settings = Settings {
+                in_layers,
+                ..Settings::default()
+            };
+            let told = export(&name, &armature, &flesh, &scars, &masks, &path, &settings);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
             Picked::Exported(told)
         })));
