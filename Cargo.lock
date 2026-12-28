@@ -677,6 +677,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "flesh-carver"
+version = "0.0.0"
+dependencies = [
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "flesh-creature",
+ "flesh-kernel",
+ "flesh-viewport",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "png",
+ "pollster",
+ "wgpu",
+ "winit",
+ "winresource",
+]
+
+[[package]]
 name = "flesh-creature"
 version = "0.0.0"
 dependencies = [
@@ -712,25 +732,17 @@ name = "flesh-viewport"
 version = "0.0.0"
 dependencies = [
  "bytemuck",
- "egui",
- "egui-wgpu",
- "egui-winit",
  "flate2",
  "flesh-creature",
  "flesh-kernel",
  "flesh-mesh",
  "glam",
  "half",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
  "png",
  "pollster",
  "rayon",
  "rfd",
  "wgpu",
- "winit",
- "winresource",
 ]
 
 [[package]]

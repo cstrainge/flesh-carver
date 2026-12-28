@@ -210,7 +210,7 @@ impl Gizmo {
     }
 
     /// The knob or the tip of an arrow at a point of the image.
-    fn end_near(&self, at: [f32; 2], reach: f32) -> Option<Grip> {
+    pub(super) fn end_near(&self, at: [f32; 2], reach: f32) -> Option<Grip> {
         if length(minus(self.knob, at)) < reach {
             return Some(Grip::Size);
         }

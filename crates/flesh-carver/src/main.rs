@@ -1,33 +1,27 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
-use flesh_viewport::{Frame, Gpu, Ground, Lock, Tool, bench, snapshot};
-
-use shelf::Creature;
+use flesh_viewport::{
+    Frame, Gpu, Ground, Lock, Tool, app, bench, export,
+    shelf::{self, Creature},
+    snapshot,
+};
 
 mod about;
-mod app;
 mod ball;
-mod commands;
-mod export;
-mod hand;
 mod icon;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
 mod masks;
+mod naming;
 mod palette;
-mod prefs;
 mod pulls;
-mod recovery;
 mod screen;
-mod settings;
-mod shelf;
 mod side;
-mod sliders;
 mod ui;
 mod window;
 const USAGE: &str = "\
-Usage: flesh-viewport [CREATURE.flesh] [options]
+Usage: flesh-carver [CREATURE.flesh] [options]
 
 Opens a window with everything in it: start a creature, open one, and pick a tool
 from the bar on the left. Naming a file skips the first question. One that does not
@@ -175,7 +169,7 @@ fn main() -> ExitCode {
     match load(&options).and_then(|creature| run(creature, options)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("flesh-viewport: {error}");
+            eprintln!("flesh-carver: {error}");
             ExitCode::FAILURE
         }
     }

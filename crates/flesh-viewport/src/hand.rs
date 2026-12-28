@@ -41,6 +41,15 @@ pub enum MouseButton {
     Middle,
 }
 
+/// A pen that touches the tablet or the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pen {
+    /// How hard it presses, from 0 to 1. `None` if it cannot tell.
+    pub pressure: Option<f32>,
+    /// Whether that is its other end.
+    pub is_eraser: bool,
+}
+
 /// The keys that are held down along with others.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {

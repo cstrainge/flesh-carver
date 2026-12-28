@@ -292,6 +292,9 @@ blade is a mix of these, and each goes for the whole limb except `solid`.
 7. `ridges` is how deep the grooves around it are, from 0 to 1, and `rings` how many there are
    along it, up to 60. Without `ridges` there are none.
 8. `color` is a color such as `#33261C`, and `shine` goes from 0 to 1.
+9. `fade` is how much of `tip_color` there is at its end, from 0 to 1. `mottle` is how uneven
+   the color is, from 0 for flat to 1 for dark and light blotches. Without them it is one flat
+   color.
 
 ## Pieces
 
@@ -338,7 +341,8 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 2. `thickness` is the radius of its ends, in meters.
 3. `shape` is a list of how thick it is in between: `[(0.3, 0.05), (0.7, 0.02)]` is a
    bulge of 5 cm three tenths of the way along, and 2 cm at seven tenths. It is the
-   radius on the resting body.
+   radius on the resting body. A third number, as in `(0.3, 0.05, 0.2)`, takes the muscle
+   aside there, by a fifth of the way between its ends. That steers it around things.
 4. `flat` goes from 0, a round cord, to 1, a broad band.
 5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
 6. `wide = [3, 0.8]` makes the two ends three times as wide and four fifths as wide as
