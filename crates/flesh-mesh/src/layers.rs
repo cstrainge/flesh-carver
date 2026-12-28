@@ -45,7 +45,8 @@ impl Model {
         let secondary = &secondary(armature);
         let original = original.and_then(|original| Original::new(original, armature));
         let original = original.as_ref();
-        let skeleton = || Skeleton::new(armature, flesh, secondary).like(original);
+        let first = original.map_or(armature, |first| first.armature);
+        let skeleton = || Skeleton::new([armature, first], flesh, secondary).like(original);
         let build = |cover: &Armature, field: &Field, skeleton: Skeleton, layer: Layer| {
             let covers = [armature, cover];
             Self::build(name, covers, original, field, skeleton, secondary, layer)

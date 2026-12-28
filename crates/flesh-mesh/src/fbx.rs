@@ -1,7 +1,7 @@
 use std::io::{self, Seek, Write};
 
 use fbxcel::{
-    low::FbxVersion,
+    low::{FbxVersion, v7400::ArrayAttributeEncoding},
     writer::v7400::binary::{Error, FbxFooter, Writer},
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
@@ -15,6 +15,9 @@ const SECOND: i64 = 46_186_158_000;
 /// How long each joint bends and comes back in the clip, and how many keys that takes.
 const BENDING: f64 = 1.0;
 const KEYS: usize = 12;
+/// What shapes are rounded to: a micrometer on a person, and far less than a degree.
+const WAY_STEP: f32 = 1.0 / (1 << 20) as f32;
+const NORMAL_STEP: f32 = 1.0 / (1 << 12) as f32;
 
 enum Value<'a> {
     Bool(bool),
@@ -84,10 +87,10 @@ impl<W: Write + Seek> Scene<W> {
                 Long(v) => to.append_i64(*v)?,
                 Double(v) => to.append_f64(*v)?,
                 Text(v) => to.append_string_direct(v)?,
-                Ints(v) => to.append_arr_i32_from_iter(None, v.iter().copied())?,
-                Longs(v) => to.append_arr_i64_from_iter(None, v.iter().copied())?,
-                Floats(v) => to.append_arr_f32_from_iter(None, v.iter().copied())?,
-                Doubles(v) => to.append_arr_f64_from_iter(None, v.iter().copied())?,
+                Ints(v) => to.append_arr_i32_from_iter(packed(v.len()), v.iter().copied())?,
+                Longs(v) => to.append_arr_i64_from_iter(packed(v.len()), v.iter().copied())?,
+                Floats(v) => to.append_arr_f32_from_iter(packed(v.len()), v.iter().copied())?,
+                Doubles(v) => to.append_arr_f64_from_iter(packed(v.len()), v.iter().copied())?,
             }
         }
         Ok(())
@@ -514,8 +517,8 @@ impl<W: Write + Seek> Scene<W> {
 
     /// A shape that is added to one version of a piece, with its strength.
     fn bend(&mut self, name: &str, moves: &Moves) -> Result<i64, Error> {
-        let ways: Vec<Vec3> = moves.iter().map(|(_, way, _)| *way).collect();
-        let normals: Vec<Vec3> = moves.iter().map(|(_, _, normal)| *normal).collect();
+        let ways = rounded(moves.iter().map(|(_, way, _)| *way), WAY_STEP);
+        let normals = rounded(moves.iter().map(|(.., normal)| *normal), NORMAL_STEP);
         let shape = self.object("Geometry", name, ["Geometry", "Shape"])?;
         self.node("Version", &[Int(100)])?;
         let points = moves.iter().map(|(i, ..)| *i as i32).collect();
@@ -536,7 +539,7 @@ impl<W: Write + Seek> Scene<W> {
     }
 
     /// Bends one joint after the other and adds its shapes, to show how they go together.
-    /// In the end all eyes blink.
+    /// Then all eyes blink, and in the end the limbs that can wring do.
     fn clip(&mut self, model: &Model, joints: &[i64]) -> Result<(), Error> {
         let end = SECOND * clip_length(model) as i64;
         let name = "Bend every joint";
@@ -594,7 +597,19 @@ impl<W: Write + Seek> Scene<W> {
             });
             let blink = model.blink.iter();
             let blink = blink.map(|(lid, turn)| (model.bends.len(), *lid, *turn, Vec3::ZERO));
-            let moves = bends.chain(blink).filter(|(_, other, ..)| *other == joint);
+            let first = model.bends.len() + usize::from(!model.blink.is_empty());
+            let twists = model.twists.iter().zip(first..).flat_map(|(twist, which)| {
+                let along = twist.along.iter().copied();
+                let all = std::iter::once((twist.joint, 1.0)).chain(along);
+                all.map(move |(other, share)| {
+                    let turn = Quat::IDENTITY.slerp(twist.turn, share);
+                    (which, other, turn, Vec3::ZERO)
+                })
+            });
+            let moves = bends
+                .chain(blink)
+                .chain(twists)
+                .filter(|(_, other, ..)| *other == joint);
             for (which, _, turn, shift) in moves {
                 for key in 0..=KEYS {
                     let bent = Quat::IDENTITY.slerp(turn, strength(key)) * here.turn;
@@ -752,7 +767,7 @@ fn faces_of(model: &Model, piece: usize) -> impl Iterator<Item = (&str, &[Moves]
 
 /// How many moves the clip shows, one each second.
 fn clip_length(model: &Model) -> usize {
-    model.bends.len() + usize::from(!model.blink.is_empty())
+    model.bends.len() + usize::from(!model.blink.is_empty()) + model.twists.len()
 }
 
 /// The joints that turn in the clip.
@@ -761,7 +776,13 @@ fn bending_joints(model: &Model) -> std::collections::BTreeSet<usize> {
         .bends
         .iter()
         .flat_map(|bend| bend.joints.iter().copied());
-    bends.chain(model.blink.iter().map(|lid| lid.0)).collect()
+    let twists = model.twists.iter();
+    let twists = twists.flat_map(|twist| {
+        let along = twist.along.iter().map(|(joint, _)| *joint);
+        std::iter::once(twist.joint).chain(along)
+    });
+    let blink = model.blink.iter().map(|lid| lid.0);
+    bends.chain(blink).chain(twists).collect()
 }
 
 /// Where a joint is, in units of the file.
@@ -772,6 +793,16 @@ fn placed(model: &Model, joint: usize, scale: f32) -> Mat4 {
 
 fn matrix(matrix: Mat4) -> Value<'static> {
     Doubles(matrix.to_cols_array().map(f64::from).into())
+}
+
+/// Short lists would only get longer.
+fn packed(count: usize) -> Option<ArrayAttributeEncoding> {
+    (count > 32).then_some(ArrayAttributeEncoding::Zlib)
+}
+
+/// Rounds to what can be seen, which makes for many zeros that take no room in the file.
+fn rounded(values: impl Iterator<Item = Vec3>, step: f32) -> Vec<Vec3> {
+    values.map(|v| (v / step).round() * step).collect()
 }
 
 fn numbers(points: &[Vec3], scale: f32) -> Vec<f64> {

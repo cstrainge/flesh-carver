@@ -4,7 +4,7 @@ use flesh_kernel::{
     Armature, Bone, Brush, Clay, CrossSection, Expression, Eye, Follow, Form, Head, HeadMap, Joint,
     JointId, Mask, Mouth, Plate, Pose, Root, Scar, Tug, Turning, Vec2, Vec3, Web,
 };
-use flesh_mesh::{Density, Model, Surface, Texture, bake, write_fbx, write_obj};
+use flesh_mesh::{Density, Model, Role, Surface, Texture, bake, write_fbx, write_obj};
 
 /// The skin of the deer in `pieces`.
 fn deer_map() -> Arc<HeadMap> {
@@ -48,6 +48,17 @@ fn creature() -> Armature {
         }
     }
     body
+}
+
+/// Whether a joint goes along with another.
+fn is_beyond(model: &Model, mut joint: usize, from: usize) -> bool {
+    while joint != from {
+        let Some(parent) = model.joints[joint].parent else {
+            return false;
+        };
+        joint = parent;
+    }
+    true
 }
 
 fn model() -> Model {
@@ -291,7 +302,9 @@ fn muscles_bulge_when_a_joint_bends() {
         // As a game engine does it: the shape first, then the bones.
         let bent = |points: &[Vec3]| -> Vec<f32> {
             let away = points.iter().zip(&shape.weights).map(|(p, shares)| {
-                let along = shares.iter().filter(|(joint, _)| *joint >= bend.joints[0]);
+                let along = shares
+                    .iter()
+                    .filter(|(joint, _)| is_beyond(&model, *joint, bend.joints[0]));
                 let share: f32 = along.map(|(_, share)| share).sum();
                 let turned = pivot + bend.turn * (*p - pivot);
                 posed.whole_skin(p.lerp(turned, share)).abs()
@@ -371,6 +384,83 @@ fn a_shut_mouth_opens_on_its_jaw() {
     });
     let longest = sides.fold(0.0, f32::max);
     assert!(longest < 0.04, "{longest}");
+}
+
+#[test]
+fn what_is_sculpted_stays_when_a_joint_bends() {
+    let armature = creature();
+    let mut field = armature.compile().unwrap();
+    let mut clay = Clay::new(field.clone());
+    for _ in 0..4 {
+        let mut lump = Scar::sculpting(Brush::Clay, 0.08, 1.0);
+        lump.extend(clay.bind(Surface::skin(&field).settle(Vec3::new(0.0, 0.2, 0.2))));
+        clay.add(&[lump]);
+    }
+    let high = clay.high();
+    assert!(high > 0.01, "{high}");
+    field.set_clay(Some(Arc::new(clay)));
+
+    let model = Model::new("creature", &armature, &field).unwrap();
+    let points = &model.pieces[0].versions[0].mesh.points;
+    let bends = model.bends.iter();
+    let mut bends = bends.filter(|bend| bend.name.starts_with("hand_"));
+    let bend = bends.next().unwrap();
+    assert!(!bend.moves[0].is_empty());
+    for (i, way, _) in &bend.moves[0] {
+        let p = points[*i as usize];
+        assert!(
+            p.x.abs() > 0.2,
+            "{p} on the belly goes {way} when a hand bends"
+        );
+    }
+}
+
+#[test]
+fn a_twisted_hand_wrings_the_forearm() {
+    let joint = |x, radius| Joint::new(Vec3::new(x, 0.0, 0.0), radius, 0.02);
+    let mut arm = Armature::new("shoulder", joint(0.0, 0.06));
+    // Flat, or there would be nothing to see.
+    let flat = Bone {
+        sections: [CrossSection::new(1.8, 0.0, 0.0); 2],
+        ..Bone::default()
+    };
+    let mut grow = |from, name: &str, joint| arm.grow(from, name.to_owned(), joint, flat.clone());
+    let elbow = grow(Armature::ROOT, "elbow", joint(0.3, 0.05));
+    let hand = grow(elbow, "hand_left", joint(0.65, 0.04));
+    grow(hand, "fingers", joint(0.8, 0.03));
+    let model = Model::new("arm", &arm, &arm.compile().unwrap()).unwrap();
+    let place = |name: &str| model.joints.iter().position(|joint| joint.name == name);
+    let ends = ["hand_twist1_left", "hand_twist2_left"].map(|name| place(name).unwrap());
+    let mut twists = model.twists.iter();
+    let twist = twists.find(|twist| Some(twist.joint) == place("hand_left"));
+    let twist = twist.unwrap();
+    assert_eq!(twist.along, [(ends[0], 0.5), (ends[1], 1.0)]);
+    assert!(twist.turn.angle_between(flesh_kernel::Quat::IDENTITY) > 1.5);
+
+    let mut pose = Pose::default();
+    pose.bend(hand, twist.turn);
+    let posed = arm.compile_posed(&pose).unwrap();
+    // How far the skin is from where the app has it, if a game engine turns these joints.
+    let away = |turned: &[(usize, f32)]| {
+        let shape = &model.pieces[0].versions[0];
+        let points = shape.mesh.points.iter().zip(&shape.weights);
+        let away = points.map(|(p, shares)| {
+            let there = shares.iter().map(|(joint, share)| {
+                // Beyond the hand there is nothing that turns by itself.
+                let is_hand = *joint == twist.joint || Some(*joint) == place("fingers");
+                let mut turned = turned.iter().filter(|(other, _)| other == joint);
+                let part = turned.next().map_or(0.0, |(_, part)| *part);
+                let part = if is_hand { 1.0 } else { part };
+                let turn = flesh_kernel::Quat::IDENTITY.slerp(twist.turn, part);
+                *share * (turn * *p)
+            });
+            posed.whole_skin(there.sum()).abs()
+        });
+        away.fold(0.0, f32::max)
+    };
+    let (alone, along) = (away(&[]), away(&twist.along));
+    assert!(alone > 0.015, "{alone}");
+    assert!(along < 0.3 * alone, "{along} instead of {alone}");
 }
 
 #[test]
@@ -778,7 +868,12 @@ fn joints_move_the_flesh_beyond_them() {
         let nearest = points.min_by(|a, b| a.0.distance(p).total_cmp(&b.0.distance(p)));
         let shares = nearest.unwrap().1;
         assert!((shares.iter().map(|share| share.1).sum::<f32>() - 1.0).abs() < 1e-4);
-        shares.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0
+        let most = shares.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
+        // Those along a limb only turn about it.
+        match model.joints[most].role {
+            Role::Twist => model.joints[most].parent.unwrap(),
+            _ => most,
+        }
     };
     assert_eq!(mover(Vec3::new(0.5, 0.32, 0.05)), joint("elbow_left"));
     assert_eq!(mover(Vec3::new(-0.5, 0.32, 0.05)), joint("elbow_right"));
@@ -999,7 +1094,7 @@ fn a_kneecap_turns_halfway_and_stays_stiff() {
     let share = |i: usize| -> f32 {
         let along = shape.weights[i]
             .iter()
-            .filter(|(j, _)| *j >= bend.joints[0]);
+            .filter(|(j, _)| is_beyond(&model, *j, bend.joints[0]));
         along.map(|(_, share)| share).sum()
     };
     assert!((0.35..0.65).contains(&share(0)), "{}", share(0));
@@ -1258,7 +1353,8 @@ fn a_secondary_bone_is_only_seen_in_the_skin() {
         moved[*i as usize] = *way;
     }
     for (i, p) in shape.mesh.points.iter().enumerate() {
-        let along = shape.weights[i].iter().filter(|(joint, _)| *joint >= arm);
+        let along = shape.weights[i].iter();
+        let along = along.filter(|(joint, _)| is_beyond(&model, *joint, arm));
         let share: f32 = along.map(|(_, share)| share).sum();
         for (which, p) in [*p, *p + moved[i]].into_iter().enumerate() {
             let there = from + bend.shifts[0] + bend.turn * (p - from);

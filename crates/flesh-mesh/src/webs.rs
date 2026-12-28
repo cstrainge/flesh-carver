@@ -4,8 +4,7 @@
 //! Every web is a closed pillow of its own. Three of its edges are hidden in the flesh that it
 //! hangs on, and the skin flows up to there the way it does in the creature.
 
-use std::collections::HashMap;
-
+use crate::maps::HashMap;
 use flesh_kernel::{Vec3, WebPanel};
 use rayon::prelude::*;
 
@@ -296,7 +295,7 @@ impl Sheet<'_> {
             lines.extend((1..=*rows).map(|k| panel as f32 + k as f32 / *rows as f32));
         }
         let (wide, long) = (self.columns, lines.len() - 1);
-        let mut names = HashMap::new();
+        let mut names = HashMap::default();
         let mut spots = Vec::new();
         let mut mesh = Mesh::default();
         for side in [1.0, -1.0] {

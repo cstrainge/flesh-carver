@@ -429,6 +429,12 @@ its muscles and roll its flesh. Fade one in as far as the joint is bent. Plates 
 turn halfway, and the same shapes keep them stiff. A clip in the file bends one joint after
 the other and does just that, then blinks, so press play in Blender to see it.
 
+A hand that turns over wrings the whole forearm. For that, a long limb whose end can twist has
+two more bones along it, such as `hand_twist1_left` halfway and `hand_twist2_left` at its end.
+They do not turn by themselves: give the first half of the hand's twist and the second all of
+it, or the skin pinches at the wrist. The clip shows it last. Engines have ready-made nodes for
+this, and in Blender a Copy Rotation constraint does it.
+
 Every expression becomes a blend shape that holds all it does: skin, jaw, lids, eyes and ears.
 Those with a name that face capture knows are called just what it calls them, so a `noseSneer`
 comes out as `noseSneerLeft` and `noseSneerRight`. Names of your own stay as they are, and what
