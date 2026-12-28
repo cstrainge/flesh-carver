@@ -627,7 +627,7 @@ fn add(list: &mut Vec<Command>, title: &str, first: &[Action], settings: Vec<Set
                     list.push(with(command.words("color colour tint")));
                 }
             }
-            Setting::Hint(_) | Setting::Own(_) => {}
+            Setting::Hint(_) | Setting::Heading(..) | Setting::Own(_) => {}
         }
     }
 }

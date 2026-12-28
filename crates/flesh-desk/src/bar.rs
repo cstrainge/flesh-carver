@@ -286,7 +286,9 @@ impl Shell {
             let cell = {
                 let is_pinned = self.bar.pins.contains(&entry.name);
                 let is_last = self.bar.last.get(tab.label()) == Some(&entry.name);
-                let picture = self.bar.picture(entry, high - 12.0, entry.is_on);
+                let picture =
+                    self.bar
+                        .picture(entry, if is_half { 22.0 } else { high - 12.0 }, entry.is_on);
                 let name = SharedString::from(entry.name.clone());
                 let pinned = entry.name.clone();
                 let actions = entry.actions.clone();
@@ -326,10 +328,10 @@ impl Shell {
                     .group(name.clone())
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(if is_half { 6.0 } else { 8.0 }))
                     .h(px(high))
-                    .pl(px(6.0))
-                    .pr(px(8.0))
+                    .pl(px(if is_half { 5.0 } else { 6.0 }))
+                    .pr(px(if is_half { 3.0 } else { 8.0 }))
                     .rounded(px(7.0))
                     .cursor_pointer()
                     .when(entry.is_on, |row| {

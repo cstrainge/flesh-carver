@@ -215,6 +215,8 @@ sliders {
   to each point gets, how far it turns with all beyond it, and how far the first point moves.
   The first way is the one from the parent. `stretch *= 1.3` goes for all of them. Because they
   are relative, the limb can be reshaped later and the slider still fits.
+- A list for `radius`, `crease`, `wring` and the like is spread evenly along the limb. A limb can
+  have more numbers than the slider, or fewer, and keeps the finer of the two.
 - Sculpting, scars and paint can go with a slider too. Those are in the `carving` block, where the
   line of such a stroke ends in `slider` and the slider's name.
 - `label`, `group` and `range` can be left out. The range is `[-1, 1]` then.
