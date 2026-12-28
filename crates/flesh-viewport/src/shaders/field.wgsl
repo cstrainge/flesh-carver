@@ -841,9 +841,20 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     if owner == 0u || (clay_data[owner + 31u] >> 31u) != 0u {
         return vec4f(0.0);
     }
-    var q = clay_carry(clay_bone(owner), clay_bone(owner + 16u), p);
     let first = clay_at + clay_data[owner + 31u];
     let count = clay_data[owner + 15u];
+    // Not only where the owner says, or it would jump where another bone is as close.
+    var start = vec4f(0.0);
+    for (var i = 0u; i < count; i++) {
+        let word = clay_at + CLAY_HEAD + clay_data[first + i] * BONE_WORDS;
+        let now = clay_bone(word);
+        let from_axis = clay_away(now, p);
+        let away = from_axis.y / max(clay_radius(now, from_axis.x), 1e-6);
+        let hold = clay_number(word + 32u);
+        let weight = hold * (exp(-CLAY_PULL * away * away) + 1e-12);
+        start += vec4f(clay_carry(now, clay_bone(word + 16u), p), 1.0) * weight;
+    }
+    var q = start.xyz / start.w;
     for (var step = 0; step < CLAY_TRIES; step++) {
         var back = vec4f(0.0);
         for (var i = 0u; i < count; i++) {

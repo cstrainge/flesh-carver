@@ -2538,7 +2538,14 @@ impl Coat {
         };
         let there = self.bones.iter().filter(|bone| !bone.around.is_empty());
         let owner = there.min_by(|a, b| near(a).total_cmp(&near(b)))?;
-        let mut q = carry(&owner.now, &owner.mold, p);
+        // Not only where the owner says, or it would jump where another bone is as close.
+        let (mut q, mut total) = (Vec3::ZERO, 0.0);
+        for bone in owner.around.iter().map(|i| &self.bones[*i]) {
+            let weight = bone.hold * pull(&bone.now, p);
+            q += carry(&bone.now, &bone.mold, p) * weight;
+            total += weight;
+        }
+        q /= total;
         for _ in 0..TRIES {
             let (mut at, mut back, mut total) = (Vec3::ZERO, Vec3::ZERO, 0.0);
             for i in &owner.around {
