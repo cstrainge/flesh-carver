@@ -21,6 +21,7 @@ mod fat;
 mod ground;
 mod hair;
 pub mod hand;
+mod hide;
 mod larder;
 mod light;
 mod look;
@@ -59,12 +60,12 @@ pub use map::SpaceMap;
 pub use pace::Pace;
 pub use renderer::{
     FIELD_SHADER, Frame, Gpu, MASK_COLORS, PlateBuffers, Renderer, ScarBuffers, Segment,
-    head_buffer, web_buffer,
+    head_buffer, hide_buffer, web_buffer,
 };
 pub use snapshot::{SNAPSHOT, pixels, save_image, snapshot};
 pub use studio::{
-    Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HungBeat, HungString, Kind, Knot, MaskBrush,
-    MuscleKind, OwnSlider, Part, Pull, Pulled, Room, Stop, Strung, Studio, Tied, TurnDial,
-    TurnGrip,
+    Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HideLook, HideZone, HungBeat, HungString,
+    Kind, Knot, MaskBrush, MuscleKind, OwnSlider, Part, Pull, Pulled, Room, Stop, Strung, Studio,
+    Tied, TurnDial, TurnGrip,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};

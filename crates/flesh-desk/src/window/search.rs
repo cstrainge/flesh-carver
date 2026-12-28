@@ -2,7 +2,7 @@
 
 use flesh_viewport::{
     colors::{BONE, DIM, EDGE, OXBLOOD, PANEL},
-    commands::{self, Command, Sight},
+    commands::{self, Command},
     desk::Action,
 };
 use gpui::{
@@ -90,23 +90,11 @@ impl Shell {
         let Some(command) = command.filter(|command| command.why_not.is_none()) else {
             return;
         };
-        let shows = command.shows;
-        let mut actions = vec![Action::Ran(command.label)];
-        actions.extend(command.run);
         // Closed first, or what the command does would wait for the field.
-        self.app.answer(actions.drain(..1).collect(), None, false);
+        let close = vec![Action::Ran(command.label.clone())];
+        self.app.answer(close, None, false);
         self.follow_search(window, cx);
-        self.act_all(actions, window, cx);
-        match shows {
-            Some(Sight::Setting(name)) => {
-                self.show_side();
-                self.point_at(&name);
-            }
-            Some(Sight::Settings) => self.show_side(),
-            // There is no place for it yet.
-            Some(Sight::About) | None => {}
-        }
-        cx.notify();
+        self.run(command, window, cx);
     }
 
     fn mark(&mut self, is_down: bool, cx: &mut Context<Self>) {

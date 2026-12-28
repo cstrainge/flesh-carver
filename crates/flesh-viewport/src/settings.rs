@@ -8,7 +8,8 @@ use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, Pupil};
 
 use crate::{
-    Brushes, Deed, Dial, Feature, MaskBrush, MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
+    Brushes, Deed, Dial, Feature, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop, Studio,
+    Tool, TurnGrip,
     app::Tunes,
     colors::Color,
     desk::{Action, Desk, command},
@@ -269,6 +270,7 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
         return "This stroke";
     }
     match desk.tunes {
+        Tunes::Skin => "Pieces",
         Tunes::Row => "This row",
         Tunes::Split => "The split",
         Tunes::Strap => "This muscle",
@@ -439,6 +441,7 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             list.push(Setting::Slide(width.more("[ and ]")));
         }
         Tool::Sculpt => sculpt(desk, &mut list),
+        Tool::Skin => dress(desk, &mut list),
         Tool::Mask => mask(desk, &mut list),
         Tool::Hair => list.push(hint(if desk.has_lock {
             "The next lock you pull comes out just as thick and as full."
@@ -572,6 +575,43 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     }
 }
 
+/// What the creature or one limb of it wears.
+fn dress(desk: &Desk<'_>, list: &mut Vec<Setting>) {
+    list.push(hint(match desk.dressed {
+        Some(limb) => format!("Only {}", limb.replace('_', " ")),
+        None => "The whole creature. Click a limb to dress only that one.".to_owned(),
+    }));
+    let looks = HideLook::ALL.map(|look| {
+        let more = "Start from this one, then set it with the sliders";
+        Press::new(look.label(), more, Action::HideLook(look))
+    });
+    list.push(Setting::Choice {
+        label: "Look",
+        options: looks.into(),
+    });
+    let Some([color, spots]) = desk.hide_colors else {
+        return;
+    };
+    let zones = HideZone::ALL.map(|zone| {
+        let more = "What the sliders and colors change";
+        Press::new(zone.label(), more, Action::HideZone(zone)).picked(desk.hide_zone == zone)
+    });
+    list.push(Setting::Choice {
+        label: "Where",
+        options: zones.into(),
+    });
+    list.push(Setting::Colors {
+        colors: vec![("Color", color.to_array()), ("Spots", spots.to_array())],
+        act: |colors| Action::HideColors([colors[0].into(), colors[1].into()]),
+    });
+    let more = "Back to bare skin";
+    list.push(Setting::Buttons(vec![Press::new(
+        "Take off",
+        more,
+        Action::Undress,
+    )]));
+}
+
 fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     list.push(Setting::Own(Own::Masks));
     let brush = desk.mask_brush;
@@ -684,10 +724,10 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
         }
         (Tool::Select | Tool::Fan, Tunes::Eye) => eye(desk, &mut list),
         (Tool::Select | Tool::Fan, Tunes::Mouth) if !desk.dials.is_empty() => {
-            if let Some(color) = desk.mouth_color {
+            if let Some([inside, teeth]) = desk.mouth_colors {
                 list.push(Setting::Colors {
-                    colors: vec![("Inside", color)],
-                    act: |colors| Action::MouthColor(colors[0]),
+                    colors: vec![("Inside", inside.into()), ("Teeth", teeth.into())],
+                    act: |colors| Action::MouthColors([colors[0], colors[1]]),
                 });
             }
             list.push(hint("Click a joint of the head to move that instead."));
