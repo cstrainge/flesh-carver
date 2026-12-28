@@ -10,6 +10,7 @@ mod change;
 mod clay;
 pub mod colors;
 pub mod commands;
+mod deed;
 mod demo;
 pub mod desk;
 pub mod export;
@@ -44,6 +45,7 @@ pub use bench::{Report, bench};
 pub use camera::OrbitCamera;
 pub use change::Change;
 pub use clay::ClayBuffer;
+pub use deed::Deed;
 pub use demo::{clawed_arm, many_knees};
 pub use ground::Ground;
 pub use hair::Lock;
@@ -58,6 +60,6 @@ pub use renderer::{
 pub use snapshot::{SNAPSHOT, pixels, snapshot};
 pub use studio::{
     Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HungBeat, HungString, Kind, Knot, MaskBrush,
-    MuscleKind, OwnSlider, Part, Pull, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
+    MuscleKind, OwnSlider, Part, Pull, Room, Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};
