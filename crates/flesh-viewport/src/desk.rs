@@ -10,8 +10,8 @@ use flesh_kernel::Pupil;
 use flesh_mesh::Print;
 
 use crate::{
-    Axis, Brushes, Dial, Face, Feature, Grip, Kind, MaskBrush, MuscleKind, OrbitCamera, OwnSlider,
-    Pull, Room, Tool, TurnGrip, app::Tunes, hand::CursorIcon,
+    Axis, Brushes, Dial, Face, Feature, Grip, Kind, Light, MaskBrush, MuscleKind, OrbitCamera,
+    OwnSlider, Pull, Room, Tool, TurnGrip, app::Tunes, hand::CursorIcon,
 };
 
 /// The brush, in pixels of the window.
@@ -93,6 +93,10 @@ pub struct Desk<'a> {
     pub spindle: Option<Spindle>,
     pub can_look_back: bool,
     pub shows_ground: bool,
+    /// Where the light is, if it stays there instead of going along with the view.
+    pub parked: Option<Light>,
+    /// The light that is being moved.
+    pub sun: Option<Sun>,
     pub tool: Tool,
     pub name: &'a str,
     pub saved: Saved<'a>,
@@ -119,6 +123,8 @@ pub struct Desk<'a> {
     pub tone: Option<f32>,
     /// How deep the skin creases at the selected joint, or on the whole limb in hand.
     pub crease: Option<f32>,
+    /// How much of the selected joint's twist wrings the limb before it, if it can.
+    pub wring: Option<f32>,
     /// How bony or plump the creature is, from -1 to 1.
     pub fat: f32,
     /// Whether a drag only fattens one place.
@@ -320,11 +326,16 @@ pub enum Action {
     Spin(Spin),
     LookBack,
     ShowGround(bool),
+    /// Whether the light stays where it is, or goes along with the view.
+    ParkLight(bool),
+    /// Lets the light go where the pointer goes.
+    MoveLight,
     Play,
     Relax,
     Thickness(f32),
     Tone(f32),
     Crease(f32),
+    Wring(f32),
     /// Keeps the limb out of the exported skeleton, or puts it back.
     Secondary(bool),
     Turning(Kind),
@@ -406,6 +417,15 @@ pub struct Spindle {
     pub around: [f32; 2],
     /// The ends of the axes it turns around.
     pub axes: Vec<[[f32; 2]; 2]>,
+}
+
+/// The light while it is being moved around the creature, in pixels of the window.
+pub struct Sun {
+    pub middle: [f32; 2],
+    pub radius: f32,
+    pub at: [f32; 2],
+    /// Whether it is on the far side.
+    pub is_behind: bool,
 }
 
 /// The limits of a joint, in pixels of the window. See

@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flesh_viewport::{Frame, Gpu, Pace, Renderer, Studio, clawed_arm};
+use flesh_viewport::{Frame, Gpu, Light, Pace, Renderer, Studio, clawed_arm};
 use gpui::{Bounds, NativeView, Pixels, Window};
 
 use crate::copied::Copied;
@@ -53,6 +53,7 @@ impl Engine {
             hot_handle: None,
             tool: Default::default(),
             ground: None,
+            light: Light::default(),
         };
         creature.draw(&gpu, &texture.create_view(&Default::default()), &frame);
         // If it fails, so will the first real image, which is where that is dealt with.
@@ -183,6 +184,7 @@ mod tests {
             hot_handle: None,
             tool: Default::default(),
             ground: None,
+            light: Light::default(),
         }
     }
 

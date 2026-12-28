@@ -201,7 +201,7 @@ impl Plate {
             (0.08 * limb).min(0.05 * length)
         };
         let corners = if is_rod { ROD_CORNERS } else { PLATE_CORNERS };
-        let seat = Seat::on(&bone, along);
+        let seat = Seat::on(bone, along);
         let rest = Seat::on(&home.rest, along);
         let outline = simplified(stroke, corners, !is_rod)
             .into_iter()
@@ -709,7 +709,7 @@ pub struct Seat {
 
 impl Seat {
     pub(crate) fn on(bone: &TaperedCapsule, along: f32) -> Self {
-        let [side, axis, front] = bone.frame();
+        let [side, axis, front] = bone.frame_at(along);
         Self {
             at: bone.start().lerp(bone.end(), along),
             turn: Quat::from_mat3(&Mat3::from_cols(side, axis, front)).normalize(),
