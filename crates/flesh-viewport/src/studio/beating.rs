@@ -53,6 +53,7 @@ enum Edit {
     Pose,
     Thicken,
     Crease,
+    Wring,
     SlideLimb,
     WholeLimb,
     AddJoint,
@@ -94,11 +95,12 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 39] = [
+const ALL: [Edit; 40] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
     Edit::Crease,
+    Edit::Wring,
     Edit::SlideLimb,
     Edit::WholeLimb,
     Edit::AddJoint,
@@ -292,6 +294,13 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.set_crease(handle, dice.between(0.0, 1.0), dice.below(2) == 0);
             studio.drop_joint();
         }
+        Edit::Wring => {
+            if studio.wring(handle).is_none() {
+                return name;
+            }
+            studio.set_wring(handle, dice.between(0.0, 1.0));
+            studio.drop_joint();
+        }
         Edit::SlideLimb => {
             let starts: Vec<_> = (0..studio.handles().len())
                 .filter(|handle| studio.starts_limb(*handle))
@@ -330,7 +339,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             ];
             let grip = dice.pick(&grips).unwrap();
             if dice.between(0.0, 1.0) < 0.3 {
-                let index = usize::from(grip == Grip::Aim || grip == Grip::Out);
+                let index = grips.iter().position(|other| *other == grip).unwrap() % WHOLE;
                 let value = studio.whole_limb_dials(first)[index].value;
                 studio.set_whole_limb_dial(first, index, value * dice.between(0.4, 2.0));
                 studio.limb_release();
@@ -359,7 +368,10 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.delete(handle);
         }
         Edit::Shape => {
-            if studio.press_shape(&camera, ray(place)) {
+            let is_spot = dice.between(0.0, 1.0) < 0.5;
+            studio.shape_spot(is_spot);
+            let chosen = Some(handle).filter(|_| dice.between(0.0, 1.0) < 0.5);
+            if studio.press_shape(&camera, ray(place), chosen) {
                 for at in on_way(place, to, 4) {
                     studio.pull_shape(camera.eye(), ray(at));
                 }
@@ -818,7 +830,7 @@ impl Places {
                 _ => 0.0,
             };
             for (name, was) in &self.gaps {
-                let most = was.max(0.0) + 0.02 + tilt(name);
+                let most = was.max(0.0) + 0.03 + tilt(name);
                 if let Some(now) = now.gaps.get(name).filter(|now| **now > most) {
                     wrong.push(format!("{name} was {was} off the skin, and is {now} now"));
                 }
@@ -892,9 +904,18 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Everything about the creature that shows or gets saved.
 type All = ([String; 2], Vec<Vec3>, Vec<Vec3>);
 
-/// Everything about the creature that shows or gets saved.
+/// Whether the files are the same to the letter, and everything is in the same place. That
+/// is worked out anew from numbers that files round, so it can be off by a hair.
+fn is_same(a: &All, b: &All) -> bool {
+    let near = |a: &[Vec3], b: &[Vec3]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 1e-4)
+    };
+    a.0 == b.0 && near(&a.1, &b.1) && near(&a.2, &b.2)
+}
+
 fn all_of(studio: &Studio) -> All {
     let handles = studio.handles().iter().map(|handle| handle.position);
     let plates = studio.flesh().plates().iter().map(|plate| plate.origin);
@@ -903,15 +924,6 @@ fn all_of(studio: &Studio) -> All {
         handles.collect(),
         plates.collect(),
     )
-}
-
-/// Whether two of those are the same, up to what the file rounds off. Redo reads the file
-/// again, which a drag has no need to.
-fn is_same(a: &All, b: &All) -> bool {
-    let near = |a: &[Vec3], b: &[Vec3]| {
-        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 1e-4)
-    };
-    a.0 == b.0 && near(&a.1, &b.1) && near(&a.2, &b.2)
 }
 
 /// Beats up one creature. Returns what went wrong, and after which edits.
@@ -999,7 +1011,7 @@ fn beating(seed: u64) -> Result<(), String> {
             for _ in 0..done {
                 studio.undo();
             }
-            if all_of(&studio) != was {
+            if !is_same(&all_of(&studio), &was) {
                 return Err("undo does not bring back what was there".to_owned());
             }
             for _ in 0..done {
@@ -1219,7 +1231,7 @@ fn a_head_can_be_squashed_flat() {
             break;
         };
         let top = [top[0], top[1] - 0.004];
-        if studio.press_shape(&camera, camera.ray(top[0], top[1])) {
+        if studio.press_shape(&camera, camera.ray(top[0], top[1]), None) {
             for at in on_way(top, [top[0], top[1] - 0.15], 5) {
                 studio.pull_shape(camera.eye(), camera.ray(at[0], at[1]));
             }

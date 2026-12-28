@@ -179,6 +179,7 @@ impl Document {
             "muscle",
             "tone",
             "crease",
+            "wring",
             "fat",
             "loose",
             "solid",

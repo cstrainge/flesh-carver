@@ -320,6 +320,7 @@ impl Armature {
         // Only limbs that sprout from something glide.
         let parent = self.parent(limb).unwrap_or(0);
         let (from, turn) = frames[parent];
+        let turn = turn * self.wrung_under(limb, &self.wrings_under(pose));
         let middle = ground.middle(pose.glided(JointId(limb)));
         let middle = from + turn * (middle - self.joint_at_rest(JointId(parent)).position);
         let along = turn * ground.axis;
@@ -382,6 +383,10 @@ impl Armature {
     pub(crate) fn outer_turn(&self, pose: &Pose, frames: &[(Vec3, Quat)], index: usize) -> Quat {
         let parent = self.parent(index);
         let turn = parent.map_or(Quat::IDENTITY, |parent| frames[parent].1);
+        let turn = match self.sprout_at(index) {
+            Some(_) => turn * self.wrung_under(index, &self.wrings_under(pose)),
+            None => turn,
+        };
         // A limb leans with the skin that it glides over.
         let glided = self.glided(index, pose);
         glided.map_or(turn, |glided| turn * glided.tilt)
