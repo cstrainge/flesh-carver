@@ -1,4 +1,6 @@
-use flesh_kernel::{Armature, Bone, Bulge, Field, Joint, JointId, Pose, Quat, Strap, Vec2, Vec3};
+use flesh_kernel::{
+    Armature, Bone, Bulge, Field, Joint, JointId, Plate, Pose, Quat, Strap, Vec2, Vec3,
+};
 
 const RADII: [f32; 3] = [0.07, 0.06, 0.04];
 
@@ -254,5 +256,49 @@ fn a_strap_from_the_body_follows_a_limb_that_glides_and_swings() {
             assert!(thickest(&field) < 0.95 * thickest(&rest));
         }
         last = Some(line);
+    }
+}
+
+/// A muscle that swells beside a plate until it covers it, and where that puts the plate.
+#[test]
+fn a_swelling_strap_lifts_a_plate_straight_up_and_goes_over_a_buried_one() {
+    for (depth, is_lifted) in [(1.5, true), (0.0, false)] {
+        let (mut arm, _) = strapped(true, 0.02);
+        let flesh = arm.compile().unwrap();
+        let way = Quat::from_rotation_x(0.7) * Vec3::Y;
+        let stroke: Vec<_> = (0..60)
+            .map(|i| {
+                let (sin, cos) = (i as f32 * 0.105).sin_cos();
+                let at = Vec3::new(-0.1 + 0.025 * cos, 0.0, 0.0) + way.cross(Vec3::X) * 0.02 * sin;
+                flesh.raycast(at + way, -way).unwrap()
+            })
+            .collect();
+        let mut plate = Plate::drawn("plate1", &flesh, &stroke).unwrap();
+        plate.depth = depth;
+        assert_eq!(plate.is_buried(), !is_lifted);
+        arm.add_plate(plate);
+        let at = |arm: &Armature| arm.compile().unwrap().plates()[0].origin;
+        let first = at(&arm);
+        let mut last = first;
+        for size in 0..40 {
+            let radius = 0.02 + 0.005 * size as f32;
+            let strap = arm.strap_mut("muscle1").unwrap();
+            strap.set_bulge(0, Bulge { at: 0.5, radius });
+            let now = at(&arm);
+            let gone = now - first;
+            let aside = gone.reject_from_normalized(way).length();
+            assert!(aside < 0.004 + 0.1 * gone.length(), "{radius}: {gone}");
+            assert!(now.distance(last) < 0.02, "{radius}: {}", now - last);
+            last = now;
+        }
+        let up = (last - first).dot(way);
+        assert!(
+            if is_lifted {
+                up > 0.05
+            } else {
+                up.abs() < 0.004
+            },
+            "{up}"
+        );
     }
 }

@@ -10,6 +10,9 @@ use crate::{
     eye, smooth_min,
 };
 
+/// Something laid this far above the bare flesh, in meters, was laid on the muscle there.
+const ON_TOP: f32 = 0.01;
+
 /// Sculpted relief that sits on top of the smooth flesh.
 pub trait Detail: Debug + Send + Sync {
     /// How far the surface is raised at `p`. Negative values carve.
@@ -750,12 +753,17 @@ impl Field {
 
     /// Distance to the resting body, without plates and detail.
     pub fn body_at_rest(&self, p: Vec3) -> f32 {
+        self.resting(p, self.parts.iter())
+    }
+
+    /// The same with only some of the parts.
+    fn resting<'a>(&self, p: Vec3, parts: impl Iterator<Item = &'a Part>) -> f32 {
         let mut total = Distance {
             value: 1e6,
             slope: 1.0,
         };
         let mut under = total;
-        for part in &self.parts {
+        for part in parts {
             if !part.continues {
                 under = total;
             }
@@ -779,6 +787,37 @@ impl Field {
     /// The closest point of the resting skin.
     pub fn settle_at_rest(&self, p: Vec3) -> Vec3 {
         descend(p, |p| self.body_at_rest(p))
+    }
+
+    /// Where something lies on the resting skin that was laid at `p`, before a strung muscle
+    /// may have grown over it: straight above that. The closest skin can be around the side
+    /// of the muscle, or on its far end. What `is_buried` stays under muscles that it was
+    /// not laid on, like a rib.
+    pub(crate) fn surface_at_rest(&self, p: Vec3, is_buried: bool) -> Vec3 {
+        let is_strap = |part: &&Part| part.is_muscle && part.name.contains("/strap/");
+        let others: Vec<_> = self.parts.iter().filter(|part| !is_strap(part)).collect();
+        let bare = |p: Vec3| self.resting(p, others.iter().copied());
+        let height = bare(p);
+        if others.len() == self.parts.len() || self.body_at_rest(p) > height - 1e-6 {
+            return self.settle_at_rest(p);
+        }
+        let foot = descend(p, bare);
+        let out = gradient(foot, bare).normalize_or(Vec3::Y);
+        let mut top = 0.0;
+        for _ in 0..64 {
+            let gap = self.body_at_rest(foot + out * top);
+            if gap > -1e-6 {
+                break;
+            }
+            top -= gap;
+        }
+        if is_buried {
+            // One laid on the muscle still goes up and down with it.
+            let laid = height.clamp(0.0, top);
+            let on = (laid / ON_TOP).min(1.0);
+            top = laid + (top - laid) * on * on * (3.0 - 2.0 * on);
+        }
+        foot + out * top
     }
 
     pub(crate) fn normal(&self, p: Vec3) -> Vec3 {
