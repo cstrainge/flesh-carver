@@ -10,11 +10,14 @@ mod export;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
+mod masks;
 mod prefs;
 mod pulls;
 mod recovery;
 mod screen;
+mod settings;
 mod shelf;
+mod side;
 mod ui;
 const USAGE: &str = "\
 Usage: flesh-viewport [CREATURE.flesh] [options]
