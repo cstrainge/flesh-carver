@@ -186,3 +186,24 @@ fn skin_is_drawn_in_where_a_joint_stretches_it() {
     println!("slides {}", drift.most());
     assert!(drift.most() > 0.002);
 }
+
+#[test]
+fn what_grows_on_skin_goes_along() {
+    let (body, _) = body();
+    let mut skin = Skin::new(&body, 1.0).unwrap();
+    skin.advance(&body.compile().unwrap(), FRAME);
+    let mut pose = Pose::default();
+    pose.shift(Vec3::Y * 0.04);
+    let flesh = body.compile_posed(&pose).unwrap();
+    for _ in 0..3 {
+        skin.advance(&flesh, FRAME);
+    }
+    let worn = worn(&body, &pose, &skin);
+    let drift = worn.drift().unwrap();
+    assert!(drift.most() > 0.005, "{}", drift.most());
+    for x in [-0.3, -0.1, 0.1, 0.3] {
+        let root = flesh.raycast(Vec3::new(x, 1.0, 0.0), -Vec3::Y).unwrap();
+        let away = worn.distance(drift.carried(root)).value.abs();
+        assert!(away < 1e-3, "at {x} it is {away} off the skin");
+    }
+}

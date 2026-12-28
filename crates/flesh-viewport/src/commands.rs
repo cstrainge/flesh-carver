@@ -294,11 +294,12 @@ fn pick(tool: Tool) -> Command {
         Tool::Grow => "limb arm leg neck tail extrude bone joint add",
         Tool::Fan => "hand claw horn finger fin wing paw hoof eye mouth teeth add library",
         Tool::Muscle => "abs chest tendon strap flesh add",
-        Tool::Fat => "belly plump skinny weight",
+        Tool::Fat => "belly plump skinny weight jiggle wobble loose skin",
         Tool::Plate => "armor bone rib shell scale add",
         Tool::String => "drive rig heart beat move plates",
         Tool::Scar => "wound gash cut skin",
         Tool::Mask => "paint texture glow",
+        Tool::Hair => "fur mane beard whisker lash tendril strand lock",
         Tool::Cut => "remove delete chop erase",
         Tool::Fuse => "melt merge blend weld join",
     };

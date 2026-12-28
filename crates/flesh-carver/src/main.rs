@@ -44,6 +44,7 @@ exist yet starts out as a bare torso.
   --zoom FACTOR    2 is twice as close
   --bend DEGREES   Close the sample arm's elbow, or open it if negative
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
+  --jiggle AMOUNT  How loose its flesh is, from 0 to 1. Only for --bench
   --mask NAME      Show one of its masks. Only for an image
   --trial-hair N   Hang this many strands of hair on it. Only for an image
   --no-bones       Hide the armature lines
@@ -66,6 +67,7 @@ struct Options {
     view: View,
     bend: f32,
     fat: Option<f32>,
+    jiggle: Option<f32>,
     mask: Option<String>,
     trial_hair: u32,
     show_bones: bool,
@@ -96,6 +98,7 @@ impl Options {
             view: View::default(),
             bend: 0.0,
             fat: None,
+            jiggle: None,
             mask: None,
             trial_hair: 0,
             show_bones: true,
@@ -142,6 +145,7 @@ impl Options {
                 }
                 "--bend" => options.bend = number(value()?)?.to_radians(),
                 "--fat" => options.fat = Some(number(value()?)?),
+                "--jiggle" => options.jiggle = Some(number(value()?)?),
                 "--mask" => options.mask = Some(value()?),
                 "--trial-hair" => {
                     let text = value()?;
@@ -260,6 +264,10 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
     camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
     camera.pitch = options.view.pitch.unwrap_or(camera.pitch);
     camera.zoom(options.view.zoom);
+    if let Some(jiggle) = options.jiggle {
+        creature.studio.set_jiggle(jiggle);
+        creature.studio.release_fat();
+    }
     if options.bench {
         let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
         let size = options.size.unwrap_or([2560, 1600]);
@@ -299,8 +307,7 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
     };
     let locks = match options.trial_hair {
         0 => Vec::new(),
-        _ => Lock::trial(creature.studio.flesh(), 120),
+        strands => Lock::trial(creature.studio.flesh(), 120, strands),
     };
-    let strands = options.trial_hair;
-    snapshot(&gpu, &creature.studio, &frame, &locks, strands, path)
+    snapshot(&gpu, &creature.studio, &frame, &locks, path)
 }

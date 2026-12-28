@@ -33,7 +33,7 @@ impl Armature {
     ///
     /// If `joint` belongs to another armature and does not exist here.
     pub fn reach(&self, pose: &Pose, joint: JointId, to: Vec3, facing: Vec3) -> Pose {
-        if pose.pins().iter().any(|pin| *pin != joint) {
+        if pose.pins().iter().any(|pin| *pin != joint) || !self.bonds().is_empty() {
             return self.reach_pinned(pose, &[(joint, to)], facing);
         }
         self.reach_alone(pose, joint, to, facing)

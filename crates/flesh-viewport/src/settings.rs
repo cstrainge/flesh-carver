@@ -251,6 +251,8 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
         Tunes::Fan => "This piece",
         Tunes::Eye => "This eye",
         Tunes::Mouth => "This mouth",
+        Tunes::Lock if desk.has_lock => "This lock",
+        Tunes::Lock => "The next lock",
         Tunes::Web => "This skin",
         Tunes::Shape => "The pull",
         Tunes::Limb if desk.starts_limb => "This limb",
@@ -349,11 +351,15 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                     .picked(desk.muscles == kind)
             });
             list.push(Setting::Choice {
-                label: "Lay down",
+                label: "New ones",
                 options: kinds.into(),
             });
             if desk.dials.is_empty() && desk.tone.is_none() {
-                list.push(hint(desk.muscles.hint()));
+                list.push(hint(format!(
+                    "Hold {} and drag {}",
+                    command(),
+                    desk.muscles.hint()
+                )));
             }
         }
         Tool::Fat => {
@@ -373,6 +379,8 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 let fat = Slide::new("Build", desk.fat, [-1.0, 1.0], Action::Fat);
                 list.push(Setting::Slide(fat.between("bony", "plump")));
             }
+            let jiggle = Slide::new("Jiggle", desk.jiggle, [0.0, 1.0], Action::Jiggle);
+            list.push(Setting::Slide(jiggle.between("firm", "waterbed")));
         }
         Tool::Plate => {
             let kind = |ribs, label: &str, more: &str| {
@@ -402,6 +410,11 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
         }
         Tool::Sculpt => sculpt(desk, &mut list),
         Tool::Mask => mask(desk, &mut list),
+        Tool::Hair => list.push(hint(if desk.has_lock {
+            "The next lock you pull comes out just as thick and as full."
+        } else {
+            "No fill at all makes a single hair, for a whisker or a lash."
+        })),
         Tool::Cut => list.push(hint("Undo brings it back.")),
         Tool::Fuse => {
             if desk.dots.is_empty() && !desk.is_playing {
@@ -674,6 +687,17 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
             }
             if desk.is_group_locked.is_some() {
                 list.push(Setting::Own(Own::GroupLock));
+            }
+            if let Some(is_tied) = desk.is_tied {
+                let (label, more) = if is_tied {
+                    ("Untie ends", "The two limbs move on their own again")
+                } else {
+                    let more = "The ends of these two limbs move as one from now on, like hands \
+                                that have grown together. Pull either and the other comes along.";
+                    ("Tie ends together", more)
+                };
+                let tie = Press::new(label, more, Action::TieEnds(!is_tied));
+                list.push(Setting::Buttons(vec![tie]));
             }
             if desk.can_join {
                 let join = Press::new("Join", "Make one plate of these two", Action::Join);
