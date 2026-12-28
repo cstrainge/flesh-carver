@@ -6,7 +6,7 @@ use flesh_kernel::{
 };
 use wgpu::util::DeviceExt;
 
-use crate::{ClayBuffer, Ground, Markers, OrbitCamera, SpaceMap, Studio, Tool};
+use crate::{ClayBuffer, Ground, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
@@ -45,8 +45,21 @@ impl Gpu {
             ..wgpu::Limits::default()
         };
         let limits = limits.using_resolution(most);
+        // To write the distances of a [`SpaceMap`] as small numbers.
+        let small = adapter.get_texture_format_features(wgpu::TextureFormat::R16Float);
+        let mut features = wgpu::Features::empty();
+        if small
+            .allowed_usages
+            .contains(wgpu::TextureUsages::STORAGE_BINDING)
+        {
+            features =
+                adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        }
+        // For a [`Pace`].
+        features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
                 required_limits: limits,
                 ..Default::default()
             }))?;
@@ -432,7 +445,7 @@ fn map_size(map: &HeadMap) -> usize {
 /// The heads and eyes of a [`Field`], laid out for the shader.
 pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
     /// The same as `HEAD_SIZE` in `field.wgsl`.
-    const SIZE: usize = 53;
+    const SIZE: usize = 56;
     let heads = field.heads();
     const TOOTH: usize = 8;
     /// The same as `EYE_SIZE`.
@@ -468,6 +481,7 @@ pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
             numbers.extend([mouth.steepness(), mouth.bends as f32]);
             numbers.extend(mouth.lips);
             numbers.push(mouth.tongue);
+            numbers.extend(mouth.color.to_array());
             teeth += head.teeth.len() * TOOTH;
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
@@ -688,7 +702,33 @@ impl Renderer {
         self.bounds = (center, radius + self.scar_height);
     }
 
+    /// Fills as much of the target as the size of the frame, from its top left corner.
     pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, frame: &Frame) {
+        self.draw_timed(gpu, target, frame, None);
+    }
+
+    /// The same, and lets `pace` know how long it takes. It has this share of the pixels that
+    /// a sharp one has along each side.
+    pub fn draw_at(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        pace: &mut Pace,
+        share: f32,
+    ) {
+        pace.learn();
+        self.draw_timed(gpu, target, frame, Some(pace));
+        pace.submitted(share);
+    }
+
+    fn draw_timed(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        pace: Option<&Pace>,
+    ) {
         let [width, height] = frame.size.map(|side| side as f32);
         let [right, up, forward] = frame.camera.axes();
         let half_height = OrbitCamera::HALF_HEIGHT;
@@ -748,11 +788,16 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: pace.and_then(Pace::start),
                 ..Default::default()
             });
+            pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
+        }
+        if let Some(pace) = pace {
+            pace.stop(&mut encoder);
         }
         gpu.queue.submit([encoder.finish()]);
     }
@@ -800,7 +845,21 @@ fn bind(
         binding,
         resource: buffer.as_entire_binding(),
     });
-    let entries: Vec<_> = entries.collect();
+    let mut entries: Vec<_> = entries.collect();
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("solid"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 11,
+        resource: wgpu::BindingResource::TextureView(map.solid()),
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 12,
+        resource: wgpu::BindingResource::Sampler(&sampler),
+    });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("viewport"),
         layout: &pipeline.get_bind_group_layout(0),

@@ -17,13 +17,19 @@ const MAP_BOX = 12u;
 const MAP_HEAD = 16u;
 
 // The words of one cell or block: how far from its middle there is nothing, how far from the
-// skin clay can matter, how high the folds are that it leaves out, and whether there are
-// scars. Then a bit for each segment, and a bit for each plate.
+// skin clay can matter, how high the folds are that it leaves out, whether there are scars,
+// the distance at its middle, and how steep that gets inside of it as far as `solid` shows.
+// Then a bit for each segment, and a bit for each plate.
 const CELL_ROOM = 0u;
 const CELL_CLAY = 1u;
 const CELL_FOLDS = 2u;
 const CELL_SCARRED = 3u;
-const CELL_MASKS = 4u;
+const CELL_DISTANCE = 4u;
+const CELL_STEEP = 5u;
+const CELL_MASKS = 6u;
+
+// How many samples of the distance there are along each side of a cell. The same as in map.rs.
+const CELL_SAMPLES = 4u;
 
 // What a cell says holds for this many cells further out.
 const MAP_BEYOND = 2.0;

@@ -1,5 +1,8 @@
 // Draws the map. Needs map.wgsl with a map that can be written to, and field.wgsl.
 
+// See `solid` in viewport.wgsl.
+@group(0) @binding(11) var solid_samples: texture_storage_3d<r16float, write>;
+
 // Marks what can matter within `r` of `c` out of what `parent` has marked. The same walk as
 // `flesh_near`, but each part gets the benefit of the doubt. A block also marks what its
 // clay can come from.
@@ -150,9 +153,8 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
     map[to + CELL_SCARRED] = is_scarred;
 }
 
-// How big a ball around `c` has nothing in it.
-fn room_at(c: vec3f, cell: u32) -> f32 {
-    let flesh = flesh_in(c, map_number(MAP_SLOPE), cell);
+// How big a ball has nothing in it around where `flesh` is from.
+fn room_of(flesh: Flesh) -> f32 {
     return min((flesh.distance - map_number(MAP_SCARS)) / flesh.slope, flesh.horizon);
 }
 
@@ -170,7 +172,7 @@ fn map_blocks(@builtin(global_invocation_id) block: vec3u) {
     let c = map_low() + (vec3f(block) + 0.5) * edge;
     let to = block_words(block);
     mark(to, 0u, c, 0.8661 * edge, true);
-    map[to + CELL_ROOM] = bitcast<u32>(room_at(c, 0u));
+    map[to + CELL_ROOM] = bitcast<u32>(room_of(flesh_in(c, map_number(MAP_SLOPE), 0u)));
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -183,14 +185,97 @@ fn map_cells(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) 
     let to = map[MAP_CELLS] + (cell.x + size.x * (cell.y + size.y * cell.z)) * words;
     let middle = map_low() + (vec3f(block) + 0.5) * 4.0 * edge;
     let room = map_number(parent + CELL_ROOM) - distance(c, middle);
-    // Out in the open the block says enough.
+    let flesh = flesh_in(c, map_number(MAP_SLOPE), parent);
+    map[to + CELL_DISTANCE] = bitcast<u32>(flesh.distance);
+    map[to + CELL_STEEP] = bitcast<u32>(1.0);
+    // Out in the open the block says enough about the rest.
     if room > 4.0 * edge {
         for (var i = 1u; i < words; i++) {
-            map[to + i] = map[parent + i];
+            if i != CELL_DISTANCE && i != CELL_STEEP {
+                map[to + i] = map[parent + i];
+            }
         }
         map[to + CELL_ROOM] = bitcast<u32>(room);
         return;
     }
     mark(to, parent, c, 0.8661 * edge, false);
-    map[to + CELL_ROOM] = bitcast<u32>(max(room, room_at(c, parent)));
+    map[to + CELL_ROOM] = bitcast<u32>(max(room, room_of(flesh)));
+}
+
+// The distance at the middle of a cell, or of the last one before the border.
+fn middle_distance(cell: vec3i) -> f32 {
+    let size = vec3i(vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u]));
+    let there = clamp(cell, vec3i(0), size - 1);
+    let i = u32(there.x + size.x * (there.y + size.y * there.z));
+    return map_number(map[MAP_CELLS] + i * map[MAP_CELL_WORDS] + CELL_DISTANCE);
+}
+
+// How steep the distance gets around a cell, going by the middles of those next to it.
+fn steep_around(cell: vec3i) -> f32 {
+    let here = middle_distance(cell);
+    var steep = 0.0;
+    for (var i = 0; i < 27; i++) {
+        let step = vec3i(i % 3, i / 3 % 3, i / 9) - 1;
+        if i != 13 {
+            steep = max(steep, abs(middle_distance(cell + step) - here) / length(vec3f(step)));
+        }
+    }
+    return max(steep / map_number(MAP_EDGE), 1.0);
+}
+
+const SAMPLES = CELL_SAMPLES * CELL_SAMPLES * CELL_SAMPLES;
+var<workgroup> samples: array<f32, SAMPLES>;
+var<workgroup> steepest_sample: atomic<u32>;
+
+fn sample_index(at: vec3u) -> u32 {
+    return at.x + CELL_SAMPLES * (at.y + CELL_SAMPLES * at.z);
+}
+
+// Fills `solid`: near the skin with what the distance is, and further out, where it changes
+// little, with something in between the middles of the cells.
+@compute @workgroup_size(CELL_SAMPLES, CELL_SAMPLES, CELL_SAMPLES)
+fn map_samples(
+    @builtin(global_invocation_id) id: vec3u,
+    @builtin(local_invocation_id) local: vec3u,
+    @builtin(workgroup_id) cell: vec3u,
+) {
+    let size = vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u]);
+    let edge = map_number(MAP_EDGE);
+    let to = map[MAP_CELLS] + (cell.x + size.x * (cell.y + size.y * cell.z)) * map[MAP_CELL_WORDS];
+    let around = steep_around(vec3i(cell));
+    // From the middle to a corner, and somewhat more.
+    let is_near = abs(map_number(to + CELL_DISTANCE)) < 1.2 * edge * around;
+    var d = 0.0;
+    if is_near {
+        let p = map_low() + (vec3f(id) + 0.5) * edge / f32(CELL_SAMPLES);
+        d = flesh_in(p, map_number(MAP_SLOPE), to).distance;
+    } else {
+        let spot = (vec3f(id) + 0.5) / f32(CELL_SAMPLES) - 0.5;
+        let first = floor(spot);
+        let share = spot - first;
+        for (var i = 0; i < 8; i++) {
+            let corner = vec3i(i & 1, (i >> 1u) & 1, i >> 2u);
+            let weights = mix(1.0 - share, share, vec3f(corner));
+            d += weights.x * weights.y * weights.z * middle_distance(vec3i(first) + corner);
+        }
+    }
+    textureStore(solid_samples, id, vec4f(d, 0.0, 0.0, 0.0));
+    samples[sample_index(local)] = d;
+    workgroupBarrier();
+
+    var change = vec3f(0.0);
+    for (var i = 0; i < 3; i++) {
+        var next = local;
+        next[i] += 1u;
+        if next[i] < CELL_SAMPLES {
+            change[i] = samples[sample_index(next)] - d;
+        }
+    }
+    let steep = max(length(change) * f32(CELL_SAMPLES) / edge, around);
+    // Positive numbers are in the same order as their bits.
+    atomicMax(&steepest_sample, bitcast<u32>(steep));
+    workgroupBarrier();
+    if all(local == vec3u(0u)) {
+        map[to + CELL_STEEP] = atomicLoad(&steepest_sample);
+    }
 }

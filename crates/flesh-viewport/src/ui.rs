@@ -168,6 +168,8 @@ pub struct Desk<'a> {
     pub feature: Option<Feature>,
     /// The pupil of the eye that was in hand last.
     pub pupil: Option<Pupil>,
+    /// The color inside of the mouth that was in hand last.
+    pub mouth_color: Option<[f32; 3]>,
     /// Whether that eye has a ball, and the colors of its iris and the rest.
     pub ball: Option<(bool, [[f32; 3]; 2])>,
     pub brushes: Brushes,
@@ -330,6 +332,7 @@ pub enum Action {
     Feature(Feature),
     Pupil(Pupil),
     Ball(bool),
+    MouthColor([f32; 3]),
     EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),
     /// What a solid limb is colored with.
@@ -1252,6 +1255,11 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             if desk.feature == Some(Feature::Mouth) {
                 if desk.dials.is_empty() {
                     ui.label(RichText::new(mouth).color(DIM));
+                } else if let Some(mut color) = desk.mouth_color {
+                    ui.label("Inside");
+                    if ui.color_edit_button_rgb(&mut color).changed() {
+                        actions.push(Action::MouthColor(color));
+                    }
                 }
             } else if desk.feature.is_some() && desk.pupil.is_none() {
                 ui.label(RichText::new(eye).color(DIM));

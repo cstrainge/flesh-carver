@@ -644,6 +644,11 @@ fn head(
         let number = number.ok_or_else(|| fail(&format!("needs a number for `{property}`")))?;
         set(mouth.get_or_insert(shut), number as f32);
     }
+    match properties.get("mouth_color") {
+        None => {}
+        Some(Value::Color(color)) => mouth.get_or_insert(shut).color = light(shown(*color)),
+        Some(_) => return Err(fail("needs a color like `#5c1a22` for `mouth_color`")),
+    }
     for (property, set) in [
         (
             "mouth_hinge",
