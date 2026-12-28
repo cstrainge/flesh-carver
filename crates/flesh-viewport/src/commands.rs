@@ -475,7 +475,12 @@ fn joints_and_masks(desk: &Desk<'_>) -> Vec<Command> {
     };
     let more = "Each one becomes a texture of its own";
     mask("Mask: New mask".to_owned(), more, Action::AddMask);
+    let more = "Paint what keeps its shape when the creature moves, like a scale";
+    mask("Mask: Solid clay".to_owned(), more, Action::PickSolid);
     for (i, label) in desk.masks.iter().enumerate() {
+        if label.is_solid() {
+            continue;
+        }
         let more = "Paint on this one";
         mask(
             format!("Mask: Paint {}", label.name),

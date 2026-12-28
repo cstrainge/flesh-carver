@@ -27,8 +27,8 @@ pub struct Copied {
     pub engine: Engine,
     canvas: Option<(wgpu::Texture, wgpu::TextureView)>,
     on_the_way: VecDeque<Copy>,
-    /// The frame that was drawn last.
-    drawn: Option<Frame>,
+    /// What was drawn last.
+    drawn: Option<Want>,
     image: Option<Arc<RenderImage>>,
 }
 
@@ -86,14 +86,19 @@ impl Copied {
                 window.drop_image(old)?;
             }
         }
-        let frame = want.frame();
-        let [width, height] = frame.size;
-        if width > 0 && height > 0 && self.drawn != Some(frame) && self.on_the_way.len() < ABREAST {
+        let has_room = want.frame().size.iter().all(|side| *side > 0);
+        if let Some(want) = want.after(self.drawn).filter(|_| has_room)
+            && self.on_the_way.len() < ABREAST
+        {
             match want {
-                Want::Soon(_, share) => self.send_soon(frame, share),
-                Want::Sharp(_) => {
+                Want::Soon(_, share) => {
+                    self.send_soon(want.frame(), share);
+                    self.drawn = Some(want);
+                }
+                Want::Sharp(frame) => {
                     if let Some(sharp) = self.engine.sharpen(&frame).cloned() {
                         self.send(&sharp, frame);
+                        self.drawn = Some(want);
                     }
                 }
             }
@@ -101,7 +106,7 @@ impl Copied {
         if let Some(image) = &self.image {
             window.paint_image(area, area, Corners::default(), image.clone(), 0, false)?;
         }
-        Ok(!self.on_the_way.is_empty() || self.drawn != Some(frame))
+        Ok(!self.on_the_way.is_empty() || want.after(self.drawn).is_some())
     }
 
     fn send_soon(&mut self, frame: Frame, share: f32) {
@@ -169,7 +174,6 @@ impl Copied {
             size: frame.size,
             has_landed,
         });
-        self.drawn = Some(frame);
     }
 }
 
