@@ -164,7 +164,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Fat** makes the whole creature bonier or plumper. Drag its skin outward or inward, or
   use the slider. Bony limbs get knobby and show their muscles and ribs. Plump ones bury
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
-  big belly on skinny legs.
+  big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
+  waterbed. It hangs, ripples and slides over the bones while you pose or play.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up

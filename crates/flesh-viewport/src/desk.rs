@@ -138,6 +138,8 @@ pub struct Desk<'a> {
     pub wring: Option<f32>,
     /// How bony or plump the creature is, from -1 to 1.
     pub fat: f32,
+    /// How loose all of its flesh is, from 0 to 1.
+    pub jiggle: f32,
     /// Whether a drag only fattens one place.
     pub fattens_spot: bool,
     pub shapes_spot: bool,
@@ -407,6 +409,7 @@ pub enum Action {
     /// Ties the ends of the two selected limbs together, or lets them go.
     TieEnds(bool),
     Fat(f32),
+    Jiggle(f32),
     FattenSpot(bool),
     ShapeSpot(bool),
     LimbFollows(bool),

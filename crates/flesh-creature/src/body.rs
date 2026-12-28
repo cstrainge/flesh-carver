@@ -63,6 +63,13 @@ pub(crate) fn is_motion(kind: &str) -> bool {
     matches!(kind, "string" | "beat")
 }
 
+/// What `layer fat` sets, with the numbers that each can be.
+type SetFlesh = fn(&mut Armature, f32);
+const FLESH: [(&str, &str, SetFlesh); 2] = [
+    ("amount", "from -1 to 1", Armature::set_fat),
+    ("jiggle", "from 0 to 1", Armature::set_jiggle),
+];
+
 /// Whether a part says how much fat the whole creature has.
 pub(crate) fn is_fat(kind: &str, name: &str) -> bool {
     (kind, name) == ("layer", "fat")
@@ -266,13 +273,15 @@ impl Creature<'_> {
         let grown = grow(limbs, &mut points, &mut notices);
         let armature = grown.map(|(mut armature, lengths)| {
             for (part, properties) in layers {
-                match properties.get("amount").map(Value::number) {
-                    Some(Some(fat)) => armature.set_fat(fat as f32),
-                    Some(None) => {
-                        let message = "`fat` needs a number for `amount`, from -1 to 1";
-                        notices.push(part.source.notice(message));
+                for (property, range, set) in FLESH {
+                    match properties.get(property).map(Value::number) {
+                        Some(Some(value)) => set(&mut armature, value as f32),
+                        Some(None) => {
+                            let message = format!("`fat` needs a number for `{property}`, {range}");
+                            notices.push(part.source.notice(message));
+                        }
+                        None => {}
                     }
-                    None => {}
                 }
             }
             for (part, properties) in fuses {
@@ -379,11 +388,13 @@ impl Creature<'_> {
             }
             // The first slider that fattens a creature has no `layer` to change yet.
             let is_fat_part = |part: &Part<'_>| is_fat(part.kind, part.name);
-            let fat = changes.get(&("fat".to_owned(), "amount".to_owned()));
-            if let Some(fat) = fat.filter(|_| !self.parts.iter().any(is_fat_part))
-                && let Some(amount) = fat.apply("layer", "amount", None, 0)
-            {
-                armature.set_fat(amount.number().unwrap_or(0.0) as f32);
+            for (property, _, set) in FLESH {
+                let change = changes.get(&("fat".to_owned(), property.to_owned()));
+                if let Some(change) = change.filter(|_| !self.parts.iter().any(is_fat_part))
+                    && let Some(value) = change.apply("layer", property, None, 0)
+                {
+                    set(&mut armature, value.number().unwrap_or(0.0) as f32);
+                }
             }
             armature
         });
