@@ -213,6 +213,7 @@ fn a_hinged_limb_folds_along_a_line() {
                 range: [0.0, 0.95 * PI],
                 give: 0.0,
                 twist: 0.0,
+                follows: false,
             },
         );
     }
@@ -239,6 +240,7 @@ fn a_cracked_joint_keeps_its_limits_for_when_it_heals() {
         range: [0.0, 2.0],
         give: 0.0,
         twist: 0.0,
+        follows: false,
     };
     body.set_turning(knee, hinge);
     let wrong_way = Vec3::new(0.0, 0.4, -0.28);

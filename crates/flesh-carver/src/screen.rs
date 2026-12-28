@@ -91,6 +91,8 @@ impl Screen {
         if format != config.format {
             config.view_formats.push(format);
         }
+        // Every image that waits for the screen is one more that the hand is ahead of it.
+        config.desired_maximum_frame_latency = 1;
         surface.configure(&gpu.device, &config);
         let waker = window.clone();
         let coming = Coming::new(&gpu, SCENE, move || waker.request_redraw());

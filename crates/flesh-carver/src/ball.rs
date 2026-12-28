@@ -3,8 +3,8 @@
 //! from there.
 
 use egui::{
-    Align2, Area, Color32, Context, CursorIcon, FontId, Id, Painter, Pos2, Rect, Sense, Shape,
-    Stroke, Ui, Vec2, pos2, vec2,
+    Align2, Area, Color32, Context, CursorIcon, FontId, Id, Painter, Pos2, Rect, Sense, Stroke, Ui,
+    Vec2, pos2, vec2,
 };
 use flesh_viewport::{Axis, Face, OrbitCamera, bearing, desk::Spin};
 
@@ -192,25 +192,6 @@ fn paint(painter: &Painter, rect: Rect, desk: &Desk<'_>, hot: Option<Part>) {
     let fill = if desk.turns.is_some() { OXBLOOD } else { shade };
     painter.rect_filled(label, 6.0, fill);
     painter.galley(at - 0.5 * words.size(), words, BONE);
-}
-
-/// While the view turns: what it turns around, standing in the scene.
-pub fn spindle(ui: &Ui, desk: &Desk<'_>) {
-    let Some(spindle) = &desk.spindle else {
-        return;
-    };
-    let scale = ui.ctx().pixels_per_point();
-    let place = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
-    let painter = ui.painter();
-    for axis in &spindle.axes {
-        let line = axis.map(place);
-        for (width, color) in [(5.0, PANEL.gamma_multiply(0.5)), (2.2, Color32::WHITE)] {
-            let stroke = Stroke::new(width, color);
-            painter.extend(Shape::dashed_line(&line, stroke, 7.0, 7.0));
-        }
-    }
-    let edge = Stroke::new(1.5, PANEL);
-    painter.circle(place(spindle.around), 5.0, Color32::WHITE, edge);
 }
 
 #[cfg(test)]

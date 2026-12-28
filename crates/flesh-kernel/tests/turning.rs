@@ -12,6 +12,7 @@ fn hinge(way: f32, range: [f32; 2]) -> Turning {
         range,
         give: 0.0,
         twist: 0.0,
+        follows: false,
     }
 }
 
@@ -316,6 +317,7 @@ fn a_knee_is_nearly_a_hinge() {
         range: [0.0, 2.3],
         give: 0.1,
         twist: 0.15,
+        follows: false,
     };
     body.set_turning(elbow, turning);
     body.set_turning(blade, Turning::Locked);
@@ -415,8 +417,101 @@ fn a_hinge_that_bends_straight_back_is_tidy() {
             range: [-0.5, 1.0],
             give: 0.0,
             twist: 0.0,
+            follows: false,
         };
         assert_eq!(hinge.tidy(), hinge.tidy().tidy(), "{way}");
         assert_eq!(hinge.mirrored(), hinge.mirrored().tidy(), "{way}");
+    }
+}
+
+/// A wrist bends toward the palm, wherever the arm has turned that to.
+#[test]
+fn a_bend_turns_along_with_the_twist() {
+    let (mut body, [.., shoulder, elbow, wrist]) = body();
+    let at = Joint::new(Vec3::new(0.85, 0.45, 0.03), 0.03, 0.02);
+    let hand = body.grow(wrist, "hand", at, Bone::default());
+    let way = body.way_toward(wrist, Vec3::Y);
+    let hinge = |follows: bool| Turning::Hinge {
+        way,
+        range: [-1.0, 1.2],
+        give: 0.3,
+        twist: 1.4,
+        follows,
+    };
+    let [along, _] = body.limb_beyond(wrist);
+    let toward = body.toward(wrist, way);
+    let about = |joint: JointId, angle: f32| {
+        let [along, _] = body.limb_beyond(joint);
+        Quat::from_axis_angle(along, angle)
+    };
+    let mut twisted = Pose::default();
+    twisted.bend(shoulder, about(shoulder, 0.9));
+    twisted.bend(elbow, about(elbow, -0.7));
+    for before in [Pose::default(), twisted] {
+        for twist in [-1.3, -0.4, 0.0, 0.8, 1.4] {
+            for bent in [-1.0, -0.5, 0.6, 1.2] {
+                let mut body = body.clone();
+                body.set_turning(wrist, hinge(true));
+                let own = about(wrist, twist);
+                let turn = body.turned_further(wrist, own, [bent, 0.0, 0.0]);
+                let mut pose = before.clone();
+                pose.bend(wrist, turn);
+                assert!(body.allows(&pose, wrist, turn), "{twist} {bent}");
+                // All that turns before it goes for the palm as well.
+                let outer = body.turn_before(&pose, wrist) * own;
+                let wanted = outer * (along * bent.cos() + toward * bent.sin());
+                let places = body.joints(&pose);
+                let place = |joint| places.iter().find(|(other, _)| *other == joint).unwrap().1;
+                let is = (place(hand) - place(wrist)).normalize();
+                assert!(
+                    is.angle_between(wanted) < 2e-3,
+                    "{twist} {bent}: {is} {wanted}"
+                );
+                assert!((body.twist(wrist, turn) - twist).abs() < 1e-3);
+                // And it stops as far that way as it does untwisted.
+                let more = body.turned_further(wrist, turn, [bent.signum(), 0.0, 0.0]);
+                pose.bend(wrist, more);
+                let held = body.settled(&pose).rotation(wrist);
+                let stop = if bent > 0.0 { 1.2 } else { -1.0 };
+                let stop = own * Quat::from_axis_angle(along.cross(toward), stop);
+                assert!(held.angle_between(stop) < 2e-3, "{twist} {bent}");
+                // An elbow keeps bending the way that it did.
+                body.set_turning(wrist, hinge(false));
+                let elbow = body.turned_further(wrist, own, [bent, 0.0, 0.0]) * along;
+                let wanted = along * bent.cos() + toward * bent.sin();
+                assert!(elbow.angle_between(wanted) < 2e-3);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_twisted_joint_holds_whatever_is_asked_of_it() {
+    let (mut body, [.., elbow, _]) = body();
+    for follows in [true, false] {
+        body.set_turning(
+            elbow,
+            Turning::Hinge {
+                way: 0.7,
+                range: [-1.0, 1.2],
+                give: 0.3,
+                twist: 1.4,
+                follows,
+            },
+        );
+        for i in 0..2000 {
+            let part = |step: f32| (i as f32 * step).fract() - 0.5;
+            let turn = Quat::from_xyzw(part(0.618), part(0.414), part(0.732), part(0.236));
+            let mut pose = Pose::default();
+            pose.bend(elbow, turn.normalize());
+            let once = body.settled(&pose);
+            let held = once.rotation(elbow);
+            let again = body.settled(&once).rotation(elbow);
+            assert!(
+                held.is_finite() && held.angle_between(again) < 2e-3,
+                "{follows} {i}"
+            );
+            assert!(body.twist(elbow, held).abs() < 1.401, "{follows} {i}");
+        }
     }
 }
