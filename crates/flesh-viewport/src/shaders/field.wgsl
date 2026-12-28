@@ -690,7 +690,7 @@ fn clay_bricks(q: vec3f) -> vec3f {
 fn clay_coarse(q: vec3f) -> f32 {
     let at = clay_bricks(q);
     let cell = clay_cell(at);
-    if cell == 0u {
+    if cell == 0u || clay_data[cell + 1u] == 0u {
         return 0.0;
     }
     return clay_page(clay_data[cell + 1u], fract(at) * 8.0).x;
@@ -889,7 +889,7 @@ const EYE_RIM = 0.09;
 const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
 const HEAD_START = 4u;
-const HEAD_SIZE = 52u;
+const HEAD_SIZE = 53u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
 const HEAD_CORE = vec2f(0.2, 0.8);
@@ -1024,6 +1024,9 @@ const MOUTH_LIP = 0.014;
 const MOUTH_THICK = 0.026;
 const MOUTH_RISE = 0.5;
 const MOUTH_HOLLOW = 0.04;
+const MOUTH_FURROW = 0.006;
+const MOUTH_SWELL = 0.7;
+const MOUTH_TONGUE = 0.03;
 const MOUTH_CHEEK = 0.9;
 const MOUTH_ROUND = 0.09;
 const TOOTH_SIZE = 8u;
@@ -1046,6 +1049,7 @@ struct Mouth {
     steep: f32,
     bends: u32,
     lips: u32,
+    tongue: f32,
 }
 
 fn turned(v: vec2f, angle: f32) -> vec2f {
@@ -1124,18 +1128,26 @@ fn mouth_gap(mouth: Mouth, q: vec3f) -> f32 {
     return max(upper.y - mouth_bend(mouth, upper.x), mouth_bend(mouth, lower.x) - lower.y);
 }
 
+fn level(x: f32, most: f32) -> f32 {
+    return most * (1.0 - exp(-x / most));
+}
+
 // Distance to the hollow of the mouth, where the skin of the head is `skin` away.
 fn mouth_hollow(mouth: Mouth, q: vec3f, skin: f32) -> f32 {
     let upper = turned(q.zy - mouth.hinge, mouth.line);
     let lower = turned(upper, mouth.open);
     let above = upper.y - mouth_bend(mouth, upper.x);
     let below = mouth_bend(mouth, lower.x) - lower.y;
-    let gap = max(above, below) / mouth.steep - MOUTH_LINE;
-    let rise = clamp(MOUTH_RISE * (-skin - MOUTH_THICK), 0.0, MOUTH_HOLLOW);
+    let deep = max(-skin - MOUTH_THICK, 0.0);
+    let rise = level(MOUTH_RISE * deep, MOUTH_HOLLOW);
+    let tongue = mouth.tongue * level(MOUTH_SWELL * max(deep - MOUTH_FURROW, 0.0), MOUTH_TONGUE);
+    let furrow = min(level(MOUTH_RISE * MOUTH_FURROW, MOUTH_HOLLOW), rise);
+    let floor = rise + mouth.tongue * (furrow - rise) - tongue;
+    let gap = max(above / mouth.steep - rise, below / mouth.steep - floor) - MOUTH_LINE;
     let between = min(round_max(above, below, MOUTH_ROUND), 0.0);
     let corner = mouth.corner - mouth.hinge.x - max(upper.x, lower.x) + MOUTH_CHEEK * between;
     let back = (corner - 2.0 * rise) / (1.0 + MOUTH_CHEEK);
-    return max(round_max(gap - rise, back, 0.3 * MOUTH_ROUND), skin - MOUTH_AHEAD);
+    return max(round_max(gap, back, 0.3 * MOUTH_ROUND), skin - MOUTH_AHEAD);
 }
 
 fn mouth_carve(flesh: f32, hollow: f32) -> f32 {
@@ -1152,6 +1164,7 @@ fn mouth_of(at: u32) -> Mouth {
         head_data[at + 30u],
         u32(head_data[at + 31u]),
         at + 32u,
+        head_data[at + 52u],
     );
 }
 

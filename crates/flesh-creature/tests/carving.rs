@@ -82,7 +82,6 @@ fn scarred(folder: &str, kind: &str) -> PathBuf {
         mirror: false,
         turns: vec![("spine.2".into(), Quat::from_rotation_z(0.6))],
         glides: vec![("arm.0".to_owned(), Vec2::new(0.03, -0.05))],
-        openings: Vec::new(),
         strokes: vec![
             paint(
                 &flesh,
@@ -91,6 +90,7 @@ fn scarred(folder: &str, kind: &str) -> PathBuf {
             ),
             paint(&flesh, Vec3::new(0.2, 0.6, 0.05), Vec3::new(0.4, 0.6, 0.05)),
         ],
+        ..Carving::default()
     };
     document.save_carving(&carving).unwrap();
     path
@@ -279,4 +279,41 @@ fn what_makes_no_sense_is_kept() {
     let saved = document.save_carving(&Carving::default());
     assert!(matches!(saved, Err(SaveError::ChangedOnDisk(p)) if p == file));
     assert_eq!(carve(&path), "// all gone\n");
+}
+
+#[test]
+fn a_forced_pose_is_kept_line_by_line() {
+    let path = write("forced", &beast("bone", SPINE, ARM));
+    let mut document = Document::open(&path).unwrap();
+    let carving = Carving {
+        stretches: vec![("spine.1".to_owned(), 1.35)],
+        broken: vec!["spine.1".to_owned()],
+        pins: vec!["arm.1".to_owned()],
+        shift: Vec3::new(0.0, -0.12, 0.05),
+        ..Carving::default()
+    };
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    for line in [
+        "stretch spine.1 1.35",
+        "broken spine.1",
+        "pin arm.1",
+        "shift (0, -0.12, 0.05)",
+    ] {
+        assert!(text.lines().any(|other| other == line), "{line}: {text}");
+    }
+    let document = Document::open(&path).unwrap();
+    let read = document.carving();
+    assert_eq!(read.stretches, carving.stretches);
+    assert_eq!(read.broken, carving.broken);
+    assert_eq!(read.pins, carving.pins);
+    assert_eq!(read.shift, carving.shift);
+    // The arm comes back with its pin.
+    fs::write(&path, beast("bone", SPINE, "")).unwrap();
+    let mut document = Document::open(&path).unwrap();
+    assert!(document.carving().pins.is_empty());
+    document.save_carving(&Carving::default()).unwrap();
+    fs::write(&path, beast("bone", SPINE, ARM)).unwrap();
+    let document = Document::open(&path).unwrap();
+    assert_eq!(document.carving().pins, carving.pins);
 }

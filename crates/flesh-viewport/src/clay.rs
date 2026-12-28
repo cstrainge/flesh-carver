@@ -220,7 +220,7 @@ impl Layer {
             let slopes: Vec<_> = slopes.map(|slope| slope.min(2.0).to_bits()).collect();
             write(at_index + index.len(), &slopes);
         }
-        if is_new || self.pages != clay.pages().len() {
+        if is_new || self.clock < clay.laid() {
             write(at_index, index);
             let cells = clay.cells().iter();
             let cells =

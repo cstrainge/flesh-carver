@@ -213,6 +213,12 @@ pub struct Pose {
     /// How far the jaws of heads and the lids of eyes are open, by name. The rest are as
     /// they are at rest.
     openings: Vec<(Arc<str>, f32)>,
+    /// How far the root has moved, and all of the body with it.
+    shift: Vec3,
+    /// Joints that have been forced past their limits. They turn any way until they heal.
+    broken: Vec<JointId>,
+    /// Joints that stay where they are in the world while others are pulled.
+    pins: Vec<JointId>,
     pub(crate) rhythm: Rhythm,
 }
 
@@ -228,6 +234,73 @@ impl Pose {
     pub fn stretch(&mut self, joint: JointId, factor: f32) -> &mut Self {
         self.slot(joint).1 = factor;
         self
+    }
+
+    /// How long the bone leading to `joint` is, relative to rest.
+    pub fn stretched(&self, joint: JointId) -> f32 {
+        self.at(joint.0).1
+    }
+
+    /// Moves the whole body this far from where it is at rest.
+    pub fn shift(&mut self, by: Vec3) -> &mut Self {
+        self.shift = by;
+        self
+    }
+
+    /// How far the whole body has moved.
+    pub fn shifted(&self) -> Vec3 {
+        self.shift
+    }
+
+    /// Lets a joint turn past its limits, or holds it to them again.
+    pub fn set_broken(&mut self, joint: JointId, is_broken: bool) -> &mut Self {
+        self.broken.retain(|other| *other != joint);
+        if is_broken {
+            self.broken.push(joint);
+        }
+        self
+    }
+
+    /// Whether a joint has been forced past its limits.
+    pub fn is_broken(&self, joint: JointId) -> bool {
+        self.broken.contains(&joint)
+    }
+
+    /// Keeps a joint where it is while others are [pulled](Armature::reach), or lets it go.
+    pub fn set_pin(&mut self, joint: JointId, is_pinned: bool) -> &mut Self {
+        self.pins.retain(|other| *other != joint);
+        if is_pinned {
+            self.pins.push(joint);
+        }
+        self
+    }
+
+    pub fn is_pinned(&self, joint: JointId) -> bool {
+        self.pins.contains(&joint)
+    }
+
+    /// The joints that stay put.
+    pub fn pins(&self) -> &[JointId] {
+        &self.pins
+    }
+
+    /// Whether the body is as it was shaped. Pins do not change that.
+    pub fn is_at_rest(&self) -> bool {
+        self.shift == Vec3::ZERO
+            && self.glides.is_empty()
+            && self.openings.is_empty()
+            && self
+                .joints
+                .iter()
+                .all(|joint| *joint == (Quat::IDENTITY, 1.0))
+    }
+
+    /// Everything back at rest, with the same joints pinned.
+    pub fn relaxed(&self) -> Self {
+        Self {
+            pins: self.pins.clone(),
+            ..Self::default()
+        }
     }
 
     /// Glides a limb over the body it grows from, in meters over the skin: along the bone
@@ -322,8 +395,16 @@ impl Pose {
         let mut pose = Self {
             rhythm: self.rhythm.clone(),
             openings: self.openings.clone(),
+            shift: self.shift,
             ..Self::default()
         };
+        let carry = |joints: &[JointId]| -> Vec<JointId> {
+            let joints = joints.iter().filter(|joint| joint.0 <= from.limbs.len());
+            let names = joints.filter_map(|joint| rename(from.name(*joint)));
+            names.filter_map(|name| to.find(&name)).collect()
+        };
+        pose.broken = carry(&self.broken);
+        pose.pins = carry(&self.pins);
         pose.openings.retain(|(name, _)| to.opens(name));
         for (index, turn) in self.joints.iter().enumerate().take(from.limbs.len() + 1) {
             let name = rename(from.name(JointId(index)));
@@ -659,7 +740,7 @@ impl Armature {
     pub fn settled(&self, pose: &Pose) -> Pose {
         let mut settled = pose.clone();
         for (index, (bend, _)) in settled.joints.iter_mut().enumerate() {
-            if index <= self.limbs.len() {
+            if index <= self.limbs.len() && !pose.is_broken(JointId(index)) {
                 *bend = self.held(index, *bend);
             }
         }
@@ -740,7 +821,9 @@ impl Armature {
         if self.is_solid(JointId(index)) {
             return 1.0;
         }
-        pose.at(index).1
+        // Both halves of a muscle's bone are as long as the outer one says.
+        let half = self.after_belly(JointId(index));
+        pose.at(half.map_or(index, |next| next.0)).1
     }
 
     /// The first joint of the solid piece that a joint is in, if it is in one. The piece
@@ -861,6 +944,15 @@ impl Armature {
             held = next;
         }
         held
+    }
+
+    /// The same in a pose, where a broken joint has no limits.
+    pub(crate) fn held_in(&self, pose: &Pose, index: usize, bend: Quat) -> Quat {
+        if pose.is_broken(JointId(index)) {
+            bend
+        } else {
+            self.held(index, bend)
+        }
     }
 
     /// Opens a joint again as far as its flesh is too firm to bend.
@@ -1072,7 +1164,8 @@ impl Armature {
     /// `bulge` sets how much it thickens: 0 is not at all, 1 keeps its volume,
     /// more exaggerates.
     ///
-    /// A pose cannot turn the belly itself, or stretch the bones on either side.
+    /// A pose cannot turn the belly itself, and stretches both halves of its bone by as much
+    /// as the one beyond it.
     ///
     /// # Panics
     ///
@@ -1097,6 +1190,12 @@ impl Armature {
     /// it and never bends.
     pub fn is_belly(&self, joint: JointId) -> bool {
         joint.0 > 0 && self.limbs[joint.0 - 1].muscle.is_some()
+    }
+
+    /// The far end of the bone that a belly lies on. `None` if it is not one.
+    pub(crate) fn after_belly(&self, joint: JointId) -> Option<JointId> {
+        let muscle = self.limbs.get(joint.0.checked_sub(1)?)?.muscle?;
+        Some(JointId(muscle.next))
     }
 
     pub fn find(&self, name: &str) -> Option<JointId> {
@@ -1158,7 +1257,8 @@ impl Armature {
     fn shift_joint(&mut self, pose: &Pose, joint: JointId, to: Vec3, follow: Follow) {
         let frames = self.frames(pose);
         let (from, turn) = frames[joint.0];
-        let to_rest = |turn: Quat, index: usize| turn.inverse() * (to - from) / pose.at(index).1;
+        let to_rest =
+            |turn: Quat, index: usize| turn.inverse() * (to - from) / self.stretch_at(index, pose);
         // How far each joint moves at rest, for those that hang off this one.
         let mut shifts: Vec<Option<Vec3>> = vec![None; frames.len()];
         let shift = self.rest_position(pose, joint, to) - self.joint(joint.0).1.position;
@@ -1236,7 +1336,7 @@ impl Armature {
         let stretch = if joint.0 == 0 {
             1.0
         } else {
-            pose.at(joint.0).1
+            self.stretch_at(joint.0, pose)
         };
         let shift = turn.inverse() * (to - frames[joint.0].0) / stretch;
         self.joint(joint.0).1.position + shift
@@ -1273,15 +1373,15 @@ impl Armature {
     /// Where each joint ends up, and how everything beyond it is turned.
     pub(crate) fn frames(&self, pose: &Pose) -> Vec<(Vec3, Quat)> {
         // A parent always comes before the joints grown from it.
-        let mut frames = vec![(self.root.position, pose.at(0).0)];
+        let mut frames = vec![(self.root.position + pose.shift, pose.at(0).0)];
         for (index, limb) in (1..).zip(&self.limbs) {
-            let (bend, _) = pose.at(index);
+            let bend = pose.at(index).0;
             let stretch = self.stretch_at(index, pose);
             let (_, parent) = self.joint(limb.parent);
             let (from, turn) = frames[limb.parent];
             let along = self.posed_anchor(index, pose) - parent.position;
             let bone = limb.joint.position - self.anchor(index);
-            let bend = self.held(index, bend);
+            let bend = self.held_in(pose, index, bend);
             let (along, bone, tilt) = match self.glided(index, pose) {
                 Some(glided) => (along + glided.along, glided.bone, glided.tilt),
                 None => (along, bone, Quat::IDENTITY),
@@ -1538,8 +1638,8 @@ impl Armature {
                 if !(muscle.bulge.is_finite() && muscle.bulge >= 0.0) {
                     return fail("bulge must be zero or more");
                 }
-                if pose.at(index) != (Quat::IDENTITY, 1.0) || pose.at(muscle.next).1 != 1.0 {
-                    return fail("a pose cannot turn a muscle's belly or stretch its bones");
+                if pose.at(index).0 != Quat::IDENTITY {
+                    return fail("a pose cannot turn a muscle's belly");
                 }
             }
         }
@@ -1849,6 +1949,12 @@ impl Armature {
     /// The flesh in a pose, before plates go in, and where they go.
     pub(crate) fn body(&self, pose: &Pose) -> Result<BodyInPose, ArmatureError> {
         self.check(pose)?;
+        if !pose.shift.is_finite() {
+            return Err(ArmatureError {
+                joint: self.root_name.to_string(),
+                problem: "pose shift must be finite",
+            });
+        }
         let frames = self.frames(pose);
         let rooms = self.rooms();
         // Joints and muscles go by the body as it was shaped. Only the flesh on them
@@ -1861,7 +1967,7 @@ impl Armature {
             let ball = TaperedCapsule::sphere(self.root.position, fleshed.root.radius);
             let part = Part {
                 name: self.root_name.clone(),
-                posed: ball.carried(self.root.position, frames[0].1, self.root.position),
+                posed: ball.carried(self.root.position, frames[0].1, frames[0].0),
                 rest: ball,
                 softness: 0.0,
                 detail: None,
@@ -1875,7 +1981,7 @@ impl Armature {
             if self.is_solid(JointId(index)) {
                 continue;
             }
-            let (_, stretch) = pose.at(index);
+            let stretch = self.stretch_at(index, pose);
             let (_, parent) = fleshed.joint(limb.parent);
             let end = fleshed.joint(index).1;
             let (joint, turn) = frames[limb.parent];
