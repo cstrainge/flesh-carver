@@ -417,6 +417,9 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
         (Brush::Scar, 0.03, -1.0),
         (Brush::Edge, 0.04, 0.8),
         (Brush::Inflate, 0.05, 0.6),
+        // These are for the finest grid.
+        (Brush::Crease, 0.0025, 1.0),
+        (Brush::Inflate, 0.003, 1.0),
     ];
     let mut clay = Clay::new(arm.clone());
     for (i, (brush, width, strength)) in (0..).zip(strokes) {
@@ -434,6 +437,7 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
         clay.add(&[sculpt]);
     }
     assert!(clay.high() > 0.01 && clay.depth() > 0.005);
+    assert!(!clay.tables().is_empty());
     Arc::new(clay)
 }
 

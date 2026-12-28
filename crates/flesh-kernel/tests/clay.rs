@@ -290,3 +290,60 @@ fn clay_piles_up_as_high_as_one_likes() {
     clay.follow(&blade(), &strokes);
     assert!((top(&clay) - high).abs() < 1e-4);
 }
+
+#[test]
+fn pores_stay_sharp_when_they_are_moved_and_go_when_smoothed() {
+    let mut clay = Clay::new(blade());
+    let on = |clay: &Clay, x: f32| {
+        let mut body = blade();
+        body.set_clay(Some(Arc::new(clay.clone())));
+        let from = Vec3::new(x, 5.0, 0.0);
+        body.raycast(from, -Vec3::Y).expect("it is below")
+    };
+    let mut strokes = Vec::new();
+    let mut add = |clay: &mut Clay, brush: Brush, width: f32, strength: f32, at: &[Vec3]| {
+        let mut stroke = Scar::sculpting(brush, width, strength);
+        for p in at {
+            stroke.extend(clay.bind(*p));
+        }
+        clay.add(std::slice::from_ref(&stroke));
+        strokes.push(vec![stroke]);
+    };
+    // How far it goes up and down between two places, next to a straight line.
+    let rough = |clay: &Clay, from: f32| {
+        let ys: Vec<f32> = (0..60)
+            .map(|i| on(clay, from + i as f32 * 0.0002).y)
+            .collect();
+        let bend = |w: &[f32]| (w[0] + w[10] - 2.0 * w[5]).abs();
+        ys.windows(11).map(bend).fold(0.0, f32::max)
+    };
+    let smooth = rough(&clay, -0.006);
+    let width = 1.2 * clay.voxel();
+    for x in [-0.003, 0.0, 0.003] {
+        let p = on(&clay, x);
+        add(&mut clay, Brush::Inflate, width, -1.0, &[p; 7]);
+    }
+    assert!(!clay.tables().is_empty());
+    let pores = rough(&clay, -0.006);
+    assert!(pores > 5.0 * smooth, "{pores} {smooth}");
+
+    let p = on(&clay, 0.0);
+    add(&mut clay, Brush::Move, 0.1, 1.0, &[p, p + Vec3::X * 0.02]);
+    let moved = rough(&clay, 0.012);
+    assert!(moved > 0.6 * pores, "{moved} {pores}");
+    assert!(rough(&clay, -0.012) < 0.3 * pores);
+
+    let pieces: Vec<_> = (0..clay.pieces()).map(|i| clay.pack(i)).collect();
+    let packed = clay.clone();
+    let p = on(&clay, 0.018);
+    add(&mut clay, Brush::Smooth, 0.04, 1.0, &[p; 12]);
+    let ironed = rough(&clay, 0.012);
+    assert!(ironed < 0.3 * moved, "{ironed} {moved}");
+
+    let get = |i: usize| pieces.get(i).cloned();
+    let again = Clay::unpack(&blade(), &strokes[..4], pieces.len(), get).expect("it fits");
+    assert_eq!(again.tables(), packed.tables());
+    assert!((rough(&again, 0.012) - moved).abs() < 0.05 * moved);
+    clay.follow(&blade(), &strokes[..4]);
+    assert_eq!(rough(&clay, 0.012), moved);
+}
