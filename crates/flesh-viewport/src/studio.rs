@@ -13,6 +13,8 @@ use crate::{
     shape::{Molding, Pinch, reach},
 };
 
+#[cfg(test)]
+mod beating;
 mod eyes;
 mod faces;
 mod fan;

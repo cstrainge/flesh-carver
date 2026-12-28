@@ -1,0 +1,745 @@
+//! Beats up a finished creature with random edits, as an artist in a hurry would. Nothing
+//! may crash or vanish, the file has to say what is on the screen, and undo has to bring
+//! back exactly what was there.
+//!
+//! A new tool belongs in [`Edit`], so that it gets the same beating. To beat harder, set
+//! `FLESH_BEATINGS` to how many creatures to go through. `FLESH_BEATING` runs only one.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
+
+use flesh_creature::Document;
+use flesh_kernel::{Follow, Vec3, twin_name};
+
+use super::*;
+
+const BEAST: &str = include_str!("../../tests/fixtures/beast.flesh");
+const REACH: f32 = 0.013;
+/// How many strokes it comes with.
+const PREPARED: usize = 3;
+/// How many edits each creature takes.
+const EDITS: usize = 14;
+
+/// Numbers that look random, and are the same every time.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, count: usize) -> usize {
+        (self.roll() % count.max(1) as u64) as usize
+    }
+
+    fn between(&mut self, from: f32, to: f32) -> f32 {
+        from + (to - from) * (self.roll() % 10_001) as f32 / 10_000.0
+    }
+
+    fn pick<T: Clone>(&mut self, of: &[T]) -> Option<T> {
+        (!of.is_empty()).then(|| of[self.below(of.len())].clone())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Edit {
+    Stretch,
+    Pose,
+    Thicken,
+    SlideLimb,
+    AddJoint,
+    Dissolve,
+    CutOff,
+    Grow,
+    Shape,
+    Fat,
+    Muscle,
+    MovePlate,
+    ReshapePlate,
+    TunePlate,
+    Punch,
+    DeletePlate,
+    PullMuscle,
+    TuneMuscle,
+    StringMuscle,
+    MoveEye,
+    TuneEye,
+    TuneMouth,
+    CloseMouth,
+    Fan,
+    Row,
+    Sculpt,
+    Scar,
+    Mirror,
+    Undo,
+    Redo,
+}
+
+const ALL: [Edit; 30] = [
+    Edit::Stretch,
+    Edit::Pose,
+    Edit::Thicken,
+    Edit::SlideLimb,
+    Edit::AddJoint,
+    Edit::Dissolve,
+    Edit::CutOff,
+    Edit::Grow,
+    Edit::Shape,
+    Edit::Fat,
+    Edit::Muscle,
+    Edit::MovePlate,
+    Edit::ReshapePlate,
+    Edit::TunePlate,
+    Edit::Punch,
+    Edit::DeletePlate,
+    Edit::PullMuscle,
+    Edit::TuneMuscle,
+    Edit::StringMuscle,
+    Edit::MoveEye,
+    Edit::TuneEye,
+    Edit::TuneMouth,
+    Edit::CloseMouth,
+    Edit::Fan,
+    Edit::Row,
+    Edit::Sculpt,
+    Edit::Scar,
+    Edit::Mirror,
+    Edit::Undo,
+    Edit::Redo,
+];
+
+impl Edit {
+    /// Whether something is meant to go.
+    fn removes(self) -> bool {
+        matches!(
+            self,
+            Self::Dissolve
+                | Self::CutOff
+                | Self::DeletePlate
+                | Self::CloseMouth
+                | Self::Undo
+                | Self::Redo
+        )
+    }
+}
+
+fn open(name: &str) -> (Studio, PathBuf) {
+    let folder = std::env::temp_dir().join(format!("beating-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("beast.flesh");
+    std::fs::write(&path, BEAST).unwrap();
+    let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+    studio.set_mirror(true);
+    // Fine work to lose.
+    let camera = facing(&studio, 0.3, 0.1);
+    let places = [
+        ["limb_left.1", "limb_left.2"],
+        ["body.0", "body.1"],
+        ["limb2_left.0", "limb2_left.1"],
+    ];
+    let places = places.map(|ends| {
+        ends.map(|name| {
+            let joint = studio.handle_named(name).unwrap();
+            camera.locate(studio.handles()[joint].position)
+        })
+    });
+    let [arm, belly, thigh] = places;
+    sculpt(&mut studio, &camera, arm[0], arm[1]);
+    sculpt(&mut studio, &camera, belly[0], belly[1]);
+    scar(&mut studio, &camera, thigh[0], thigh[1]);
+    assert_eq!(steps(&studio), PREPARED);
+    (studio, path)
+}
+
+fn facing(studio: &Studio, yaw: f32, pitch: f32) -> OrbitCamera {
+    let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+    (camera.yaw, camera.pitch) = (yaw, pitch);
+    camera
+}
+
+fn on_way(from: [f32; 2], to: [f32; 2], steps: usize) -> impl Iterator<Item = [f32; 2]> {
+    (1..=steps).map(move |i| {
+        let t = i as f32 / steps as f32;
+        [0, 1].map(|k| from[k] + (to[k] - from[k]) * t)
+    })
+}
+
+fn sculpt(studio: &mut Studio, camera: &OrbitCamera, from: [f32; 2], to: [f32; 2]) {
+    if studio.sculpt_press(camera, camera.ray(from[0], from[1]), false, false) {
+        for at in on_way(from, to, 8) {
+            studio.sculpt_drag(camera.eye(), camera.ray(at[0], at[1]));
+        }
+        studio.sculpt_release();
+    }
+}
+
+fn scar(studio: &mut Studio, camera: &OrbitCamera, from: [f32; 2], to: [f32; 2]) {
+    if studio.wound_press(camera, camera.ray(from[0], from[1]), false) {
+        for at in on_way(from, to, 8) {
+            studio.sculpt_drag(camera.eye(), camera.ray(at[0], at[1]));
+        }
+        studio.sculpt_release();
+    }
+}
+
+/// The name of everything that the artist put there.
+fn parts(studio: &Studio) -> BTreeSet<String> {
+    let body = studio.armature();
+    let handles = studio.handles().iter();
+    let joints = handles.map(|handle| format!("joint {}", body.name(handle.joint)));
+    let plates = body.plates().iter().map(|p| format!("plate {}", p.name));
+    let straps = body.straps().iter().map(|s| format!("muscle {}", s.name));
+    let eyes = body.eyes().iter().map(|e| format!("eye {}", e.name));
+    let webs = body.webs().iter().map(|w| format!("web {}", w.name));
+    let heads = body.heads().iter().map(|h| format!("head {}", h.name));
+    let named = joints.chain(plates).chain(straps);
+    named.chain(eyes).chain(webs).chain(heads).collect()
+}
+
+/// Does one edit somewhere. Returns what it was done to.
+fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
+    let camera = facing(studio, dice.between(-3.1, 3.1), dice.between(-0.9, 0.9));
+    let handle = dice.below(studio.handles().len());
+    let name = studio.handle_name(handle).to_owned();
+    let position = studio.handles()[handle].position;
+    let at = camera.locate(position);
+    let by = [0, 1].map(|_| dice.between(-0.6, 0.6));
+    let to = [at[0] + by[0], at[1] + by[1]];
+    let ray = |at: [f32; 2]| camera.ray(at[0], at[1]);
+    // On the body, but anywhere.
+    let place = [at[0] + 0.05 * by[0], at[1] + 0.05 * by[1]];
+    let plates: Vec<_> = studio
+        .armature
+        .plates()
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
+    let plate = dice.pick(&plates);
+    let straps: Vec<_> = studio
+        .armature
+        .straps()
+        .iter()
+        .map(|s| s.name.clone())
+        .collect();
+    let strap = dice.pick(&straps);
+    match edit {
+        Edit::Stretch | Edit::Pose | Edit::Grow => {
+            let tool = match edit {
+                Edit::Stretch => Tool::Stretch,
+                Edit::Pose => Tool::Pose,
+                _ => Tool::Grow,
+            };
+            let follow = dice.pick(&[Follow::Limb, Follow::Nothing]).unwrap();
+            studio.grab(handle, &camera, ray(at), tool);
+            for at in on_way(at, to, 4) {
+                studio.pull(camera.eye(), ray(at), follow);
+            }
+            studio.drop_joint();
+        }
+        Edit::Thicken => {
+            let thick = studio.thickness(handle);
+            studio.set_thickness(handle, thick * dice.between(0.2, 3.0));
+            studio.drop_joint();
+        }
+        Edit::SlideLimb => {
+            let starts: Vec<_> = (0..studio.handles().len())
+                .filter(|handle| studio.starts_limb(*handle))
+                .collect();
+            let Some(start) = dice.pick(&starts) else {
+                return name;
+            };
+            let name = studio.handle_name(start).to_owned();
+            let at = camera.locate(studio.handles()[start].position);
+            if studio.limb_press(start, &camera, at) {
+                for at in on_way(at, camera.locate(position), 4) {
+                    studio.limb_drag(&camera, at);
+                }
+                studio.limb_release();
+            }
+            return format!("{name} to {position}");
+        }
+        Edit::AddJoint => {
+            studio.split(handle);
+        }
+        Edit::Dissolve => {
+            studio.dissolve(handle);
+        }
+        Edit::CutOff => {
+            studio.delete(handle);
+        }
+        Edit::Shape => {
+            if studio.press_shape(&camera, ray(place)) {
+                for at in on_way(place, to, 4) {
+                    studio.pull_shape(camera.eye(), ray(at));
+                }
+                studio.release_shape();
+            }
+        }
+        Edit::Fat => {
+            studio.set_fat(dice.between(-1.0, 1.0));
+            studio.drop_joint();
+        }
+        Edit::Muscle => {
+            if studio.limb_muscle_dial(handle).is_some() {
+                studio.set_limb_muscle(handle, dice.between(0.0, 3.0));
+                studio.release_muscle();
+            }
+        }
+        Edit::MovePlate | Edit::ReshapePlate => {
+            let Some(plate) = plate else { return name };
+            studio.pick_plate(plate.clone());
+            let origin = studio.flesh().plate(&plate).unwrap().origin;
+            let mut from = camera.locate(origin);
+            if edit == Edit::ReshapePlate {
+                let dots = studio.corner_dots(&camera, REACH);
+                let Some(dot) = dice.pick(&dots) else {
+                    return plate.to_string();
+                };
+                from = dot.at;
+            }
+            if studio.select_press(&camera, from, REACH) {
+                let to = [from[0] + 0.4 * by[0], from[1] + 0.4 * by[1]];
+                for at in on_way(from, to, 4) {
+                    studio.select_drag(&camera, at);
+                }
+                studio.select_release();
+            }
+            return plate.to_string();
+        }
+        Edit::TunePlate => {
+            let Some(plate) = plate else { return name };
+            studio.pick_plate(plate.clone());
+            let dials = studio.dials();
+            let index = dice.below(dials.len());
+            let [low, high] = dials[index].range;
+            studio.set_dial(index, dice.between(low, high));
+            studio.finish_dial();
+            return format!("{plate} {}", dials[index].label);
+        }
+        Edit::Punch => {
+            let Some(plate) = plate else { return name };
+            studio.pick_plate(plate.clone());
+            let origin = studio.flesh().plate(&plate).unwrap().origin;
+            studio.punch_hole(&camera, camera.locate(origin));
+            return plate.to_string();
+        }
+        Edit::DeletePlate => {
+            let Some(plate) = plate else { return name };
+            studio.plate_delete(&plate);
+            return plate.to_string();
+        }
+        Edit::PullMuscle => {
+            let Some(strap) = strap else { return name };
+            let line = studio.strap_line(&strap);
+            let Some(on) = dice.pick(&line) else {
+                return name;
+            };
+            let from = camera.locate(on);
+            if studio.strap_press(&camera, from, REACH, false) {
+                for at in on_way(from, to, 4) {
+                    studio.strap_drag(&camera, at);
+                }
+                studio.strap_release();
+            }
+            return strap.to_string();
+        }
+        Edit::TuneMuscle => {
+            let dials = studio.strap_dials();
+            if let Some(dial) = dice.pick(&dials) {
+                let index = dials.iter().position(|other| *other == dial).unwrap();
+                let [low, high] = dial.range;
+                studio.set_strap_dial(index, dice.between(low, high));
+                studio.finish_strap_dial();
+            }
+        }
+        Edit::StringMuscle => {
+            if studio.strap_press(&camera, at, REACH, true) {
+                for at in on_way(at, to, 4) {
+                    studio.strap_drag(&camera, at);
+                }
+                studio.strap_release();
+            }
+        }
+        Edit::MoveEye | Edit::TuneEye => {
+            let eyes: Vec<_> = studio.flesh().eyes().iter().map(|eye| eye.center).collect();
+            let Some(eye) = dice.pick(&eyes) else {
+                return name;
+            };
+            let from = camera.locate(eye);
+            if studio.eye_under(camera.eye(), ray(from)).is_none() {
+                return "an eye that is out of sight".to_owned();
+            }
+            studio.eye_press(&camera, ray(from));
+            if edit == Edit::MoveEye {
+                for at in on_way(from, to, 4) {
+                    studio.eye_drag(camera.eye(), ray(at));
+                }
+            }
+            studio.eye_release();
+            if edit == Edit::TuneEye {
+                let index = dice.below(3);
+                let [low, high] = studio.eye_dials()[index].range;
+                studio.set_eye_dial(index, dice.between(low, high));
+                studio.eye_release();
+            }
+        }
+        Edit::TuneMouth => {
+            let dials = studio.mouth_dials();
+            if !dials.is_empty() {
+                let index = dice.below(dials.len());
+                let [low, high] = dials[index].range;
+                studio.set_mouth_dial(index, dice.between(low, high));
+                studio.jaw_release();
+                return dials[index].label.clone();
+            }
+        }
+        Edit::CloseMouth => {
+            studio.mouth_delete();
+        }
+        Edit::Fan => {
+            if studio.fan_press(&camera, place) {
+                for at in on_way(place, to, 4) {
+                    studio.fan_drag(&camera, at);
+                }
+                studio.fan_release();
+            }
+        }
+        Edit::Row => {
+            let Some(plate) = plate else { return name };
+            studio.pick_plate(plate.clone());
+            let origin = studio.flesh().plate(&plate).unwrap().origin;
+            let from = camera.locate(origin);
+            studio.pull_row(true);
+            if studio.row_press(None, false, &camera, from) {
+                let to = [from[0] + 0.4 * by[0], from[1] + 0.4 * by[1]];
+                for at in on_way(from, to, 3) {
+                    studio.row_drag(&camera, at);
+                }
+                studio.row_release();
+            }
+            studio.pull_row(false);
+            return plate.to_string();
+        }
+        Edit::Sculpt => {
+            let brush = dice.below(Brushes::ALL.len());
+            let mut brushes = studio.brushes();
+            brushes.picked = Brushes::ALL[brush];
+            studio.set_brushes(brushes);
+            let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
+            sculpt(studio, &camera, at, to);
+        }
+        Edit::Scar => {
+            let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
+            scar(studio, &camera, at, to);
+        }
+        Edit::Mirror => studio.set_mirror(!studio.is_mirrored()),
+        Edit::Undo => {
+            for _ in 0..(1 + dice.below(4)).min(steps(studio) - PREPARED) {
+                studio.undo();
+            }
+        }
+        Edit::Redo => studio.redo(),
+    }
+    name
+}
+
+fn steps(studio: &Studio) -> usize {
+    studio.changes.len() + studio.strokes.len()
+}
+
+/// Where everything is, and how far the plates and the ends of muscles are off the skin.
+struct Places {
+    joints: BTreeMap<String, Vec3>,
+    plates: BTreeMap<String, Vec3>,
+    gaps: BTreeMap<String, f32>,
+}
+
+impl Places {
+    fn of(studio: &Studio) -> Self {
+        let names = |i: usize| studio.handle_name(i).to_owned();
+        let handles = studio.handles().iter().enumerate();
+        let plates = studio.flesh().plates().iter();
+        let plates: BTreeMap<_, _> = plates.map(|p| (p.name.to_string(), p.origin)).collect();
+        let mut body = studio.armature.clone();
+        let straps: Vec<_> = body.straps().iter().map(|s| s.name.clone()).collect();
+        for strap in &straps {
+            body.remove_strap(strap);
+        }
+        let skin = body.compile_posed(&studio.pose).unwrap().bare();
+        let gap = |p: Vec3| skin.distance(p).value;
+        let mut gaps: BTreeMap<_, _> = plates.iter().map(|(n, p)| (n.clone(), gap(*p))).collect();
+        for strap in &straps {
+            let line = studio.strap_line(strap);
+            for (end, at) in [("start", line.first()), ("end", line.last())] {
+                gaps.extend(at.map(|at| (format!("{strap} {end}"), gap(*at))));
+            }
+        }
+        Self {
+            joints: handles
+                .map(|(i, handle)| (names(i), handle.position))
+                .collect(),
+            plates,
+            gaps,
+        }
+    }
+
+    /// What moved that has nothing to do with the edit, or came off the skin.
+    fn compare(&self, now: &Self, edit: Edit, on: &str, near: &BTreeSet<String>) -> Vec<String> {
+        let mut wrong = Vec::new();
+        let moved = |was: &BTreeMap<String, Vec3>, now: &BTreeMap<String, Vec3>| -> Vec<String> {
+            let both = was
+                .iter()
+                .filter_map(|(name, was)| Some((name, was, now.get(name)?)));
+            let far = both.filter(|(_, was, now)| was.distance(**now) > 1e-3);
+            far.map(|(name, was, now)| format!("{name} moved by {}", *now - *was))
+                .collect()
+        };
+        if !matches!(edit, Edit::Pose | Edit::SlideLimb | Edit::Fan | Edit::Shape) {
+            let joints = moved(&self.joints, &now.joints).into_iter();
+            wrong.extend(joints.filter(|joint| {
+                let name = joint.split(' ').next().unwrap();
+                !near.contains(name)
+            }));
+        }
+        let rides = matches!(
+            edit,
+            Edit::MoveEye
+                | Edit::TuneEye
+                | Edit::TuneMouth
+                | Edit::CloseMouth
+                | Edit::Sculpt
+                | Edit::Scar
+                | Edit::MovePlate
+                | Edit::ReshapePlate
+                | Edit::TunePlate
+                | Edit::Punch
+                | Edit::DeletePlate
+                | Edit::Row
+                | Edit::PullMuscle
+                | Edit::TuneMuscle
+                | Edit::StringMuscle
+        );
+        if rides {
+            let own = on.split(' ').next().unwrap();
+            let twin = twin_name(own);
+            wrong.extend(
+                moved(&self.plates, &now.plates)
+                    .into_iter()
+                    .filter(|plate| {
+                        let name = plate.split(' ').next().unwrap();
+                        name != own && Some(name) != twin.as_deref()
+                    }),
+            );
+        }
+        if !matches!(edit, Edit::TunePlate | Edit::Pose) {
+            for (name, was) in &self.gaps {
+                if let Some(now) = now.gaps.get(name).filter(|now| **now - was > 0.02) {
+                    wrong.push(format!("{name} was {was} off the skin, and is {now} now"));
+                }
+            }
+        }
+        wrong
+    }
+}
+
+/// The joints that a change to one may take along: those beyond it, on both sides.
+fn beyond(studio: &Studio, joint: &str) -> BTreeSet<String> {
+    let twin = twin_name(joint);
+    let from = [Some(joint), twin.as_deref()].into_iter().flatten();
+    let from: Vec<_> = from.filter_map(|name| studio.armature.find(name)).collect();
+    let handles = studio.handles().iter();
+    let near = handles.filter(|h| from.iter().any(|from| studio.leads_to(*from, h.joint)));
+    near.map(|h| studio.armature.name(h.joint).to_owned())
+        .collect()
+}
+
+/// What has to be true of any creature.
+fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
+    let is_finite = |p: Vec3| p.is_finite() && p.length() < 100.0;
+    for (i, handle) in studio.handles().iter().enumerate() {
+        if !is_finite(handle.position) {
+            return Err(format!(
+                "{} is at {}",
+                studio.handle_name(i),
+                handle.position
+            ));
+        }
+    }
+    for plate in studio.flesh().plates() {
+        if !is_finite(plate.origin) {
+            return Err(format!("{} is at {}", plate.name, plate.origin));
+        }
+    }
+    let (middle, size) = studio.flesh().bounding_sphere();
+    if !is_finite(middle) || !(0.01..100.0).contains(&size) {
+        return Err(format!("it is {size} big"));
+    }
+    // The file says the same.
+    // Reading all of the clay again takes a while, so that is only done in the end.
+    let mut carving = studio.carving();
+    if !with_clay {
+        carving.strokes.clear();
+    }
+    let [flesh, carving] = studio.document.as_ref().unwrap().contents(&carving);
+    std::fs::write(path, flesh).unwrap();
+    std::fs::write(path.with_extension("carve"), carving).unwrap();
+    let document = Document::open(path).map_err(|error| format!("cannot be opened: {error}"))?;
+    let again = Studio::open(document).ok_or("the file has no body")?;
+    if parts(&again) != parts(studio) {
+        let differs: Vec<_> = parts(&again)
+            .symmetric_difference(&parts(studio))
+            .cloned()
+            .collect();
+        return Err(format!("the file differs in {differs:?}"));
+    }
+    for (a, b) in again.handles().iter().zip(studio.handles()) {
+        let apart = a.position.distance(b.position);
+        if apart > 2e-3 {
+            return Err(format!("a joint is {apart} away in the file"));
+        }
+    }
+    for (a, b) in again.flesh().plates().iter().zip(studio.flesh().plates()) {
+        let apart = a.origin.distance(b.origin);
+        if apart > 5e-3 {
+            return Err(format!("{} is {apart} away in the file", a.name));
+        }
+    }
+    Ok(())
+}
+
+/// Everything about the creature that shows or gets saved.
+fn all_of(studio: &Studio) -> ([String; 2], Vec<Vec3>, Vec<Vec3>) {
+    let handles = studio.handles().iter().map(|handle| handle.position);
+    let plates = studio.flesh().plates().iter().map(|plate| plate.origin);
+    (
+        studio.contents().unwrap(),
+        handles.collect(),
+        plates.collect(),
+    )
+}
+
+/// Beats up one creature. Returns what went wrong, and after which edits.
+fn beating(seed: u64) -> Result<(), String> {
+    let (mut studio, path) = open(&seed.to_string());
+    let mut dice = Dice(seed);
+    let first = all_of(&studio);
+    let mut log = Vec::new();
+    // These do not keep it from being beaten further.
+    let mut troubles = Vec::new();
+    let result = (|| {
+        for _ in 0..EDITS {
+            let edit = dice.pick(&ALL).unwrap();
+            let before = parts(&studio);
+            let was = all_of(&studio);
+            let places = Places::of(&studio);
+            let earlier = studio
+                .handles()
+                .iter()
+                .map(|h| studio.armature.name(h.joint));
+            let near: BTreeMap<_, _> = earlier
+                .map(|name| (name.to_owned(), beyond(&studio, name)))
+                .collect();
+            let then = steps(&studio);
+            log.push(format!("{edit:?}"));
+            let start = std::time::Instant::now();
+            let on = beat(&mut studio, &mut dice, edit);
+            eprintln!("TIME {seed} {edit:?} {:?}", start.elapsed());
+            *log.last_mut().unwrap() = format!("{edit:?} {on}");
+            let start = std::time::Instant::now();
+            check(&studio, &path, false)?;
+            eprintln!("TIME check {:?}", start.elapsed());
+            if !edit.removes() {
+                let now = parts(&studio);
+                let gone: Vec<_> = before.difference(&now).collect();
+                if !gone.is_empty() {
+                    return Err(format!("{gone:?} vanished"));
+                }
+            }
+            if matches!(edit, Edit::Undo | Edit::Redo | Edit::Mirror) {
+                continue;
+            }
+            let now = all_of(&studio);
+            let near = near.get(&on).cloned().unwrap_or_default();
+            let wrong = places.compare(&Places::of(&studio), edit, &on, &near);
+            if !wrong.is_empty() {
+                troubles.push(format!("{edit:?} {on}: {}", wrong.join("\n    ")));
+            }
+            if steps(&studio) == then {
+                if now != was {
+                    return Err("it changed, but there is nothing to undo".to_owned());
+                }
+                continue;
+            }
+            let done = steps(&studio) - then;
+            for _ in 0..done {
+                studio.undo();
+            }
+            if all_of(&studio) != was {
+                return Err("undo does not bring back what was there".to_owned());
+            }
+            for _ in 0..done {
+                studio.redo();
+            }
+            if all_of(&studio) != now {
+                return Err("redo does not do it again".to_owned());
+            }
+        }
+        check(&studio, &path, true)?;
+        while steps(&studio) > PREPARED {
+            studio.undo();
+        }
+        studio.set_mirror(true);
+        if all_of(&studio) != first {
+            return Err("undoing everything does not bring back the first".to_owned());
+        }
+        if !troubles.is_empty() {
+            return Err(troubles.join("\n  "));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    result.map_err(|why| format!("{seed}: {why}\n  after {}", log.join("\n  then ")))
+}
+
+#[test]
+fn a_finished_creature_survives_a_beating() {
+    let number = |name: &str| std::env::var(name).ok()?.parse::<u64>().ok();
+    let seeds = match number("FLESH_BEATING") {
+        Some(seed) => seed..seed + 1,
+        None => 0..number("FLESH_BEATINGS").unwrap_or(6),
+    };
+    let next = std::sync::atomic::AtomicU64::new(seeds.start);
+    let wrong = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                loop {
+                    let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if seed >= seeds.end {
+                        return;
+                    }
+                    let result = std::panic::catch_unwind(|| beating(seed));
+                    let result = result.unwrap_or_else(|_| Err(format!("{seed}: it crashed")));
+                    if let Err(why) = &result {
+                        eprintln!("{why}\n");
+                    }
+                    wrong.lock().unwrap().extend(result.err());
+                }
+            });
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    assert!(
+        wrong.is_empty(),
+        "{} went wrong\n{}",
+        wrong.len(),
+        wrong.join("\n\n")
+    );
+}
