@@ -1,4 +1,5 @@
-// Five fingers with a thumb.
+// Five fingers. Any of them can be made a thumb: select it, slide it around the palm, and
+// swing it.
 creature hand {
   anatomy {
     fan hand {
@@ -12,7 +13,6 @@ creature hand {
       root   = 0.46
       skin   = 0.42
       hollow = 0.15
-      thumb  = true
     }
   }
 }

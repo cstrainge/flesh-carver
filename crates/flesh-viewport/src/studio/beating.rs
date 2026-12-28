@@ -53,6 +53,7 @@ enum Edit {
     Pose,
     Thicken,
     SlideLimb,
+    WholeLimb,
     AddJoint,
     Dissolve,
     Split,
@@ -82,11 +83,12 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 31] = [
+const ALL: [Edit; 32] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
     Edit::SlideLimb,
+    Edit::WholeLimb,
     Edit::AddJoint,
     Edit::Dissolve,
     Edit::Split,
@@ -274,6 +276,39 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         }
         Edit::Dissolve => {
             studio.dissolve(handle);
+        }
+        Edit::WholeLimb => {
+            let Some(first) = studio.whole_limb(handle) else {
+                return name;
+            };
+            let name = studio.armature.name(first).to_owned();
+            let grips = [
+                Grip::Along,
+                Grip::Around,
+                Grip::Out,
+                Grip::Turn,
+                Grip::Aim,
+                Grip::Size,
+            ];
+            let grip = dice.pick(&grips).unwrap();
+            if dice.between(0.0, 1.0) < 0.3 {
+                let index = usize::from(grip == Grip::Aim || grip == Grip::Out);
+                let value = studio.whole_limb_dials(first)[index].value;
+                studio.set_whole_limb_dial(first, index, value * dice.between(0.4, 2.0));
+                studio.limb_release();
+                studio.drop_joint();
+            } else if let Some(at) = studio
+                .limb_gizmo(first, &camera)
+                .and_then(|gizmo| gizmo.place(grip))
+                && studio.limb_grip_press(first, &camera, at, 0.013)
+            {
+                let to = [0, 1].map(|i| at[i] + dice.between(-0.08, 0.08));
+                for at in on_way(at, to, 4) {
+                    studio.limb_drag(&camera, at);
+                }
+                studio.limb_release();
+            }
+            return name;
         }
         Edit::Split => {
             if studio.cleave(handle).is_ok() {
@@ -517,7 +552,10 @@ impl Places {
             far.map(|(name, was, now)| format!("{name} moved by {}", *now - *was))
                 .collect()
         };
-        if !matches!(edit, Edit::Pose | Edit::SlideLimb | Edit::Fan | Edit::Shape) {
+        if !matches!(
+            edit,
+            Edit::Pose | Edit::SlideLimb | Edit::WholeLimb | Edit::Fan | Edit::Shape
+        ) {
             let joints = moved(&self.joints, &now.joints).into_iter();
             wrong.extend(joints.filter(|joint| {
                 let name = joint.split(' ').next().unwrap();
@@ -662,6 +700,15 @@ fn beating(seed: u64) -> Result<(), String> {
             let near: BTreeMap<_, _> = earlier
                 .map(|name| (name.to_owned(), beyond(&studio, name)))
                 .collect();
+            // What sits on the bone before a joint moves when that gets thicker.
+            let before_it = |name: &str| {
+                let parent = studio.armature.parent_of(studio.armature.find(name)?)?;
+                Some(beyond(&studio, studio.armature.name(parent)))
+            };
+            let beside: BTreeMap<_, _> = near
+                .keys()
+                .filter_map(|name| Some((name.clone(), before_it(name)?)))
+                .collect();
             let then = steps(&studio);
             let made_with = brushes(&studio);
             log.push(format!("{edit:?}"));
@@ -686,7 +733,11 @@ fn beating(seed: u64) -> Result<(), String> {
                 }
             }
             let now = all_of(&studio);
-            let near = near.get(&on).cloned().unwrap_or_default();
+            let near = match edit {
+                Edit::Thicken => beside.get(&on),
+                _ => near.get(&on),
+            };
+            let near = near.cloned().unwrap_or_default();
             let wrong = places.compare(&Places::of(&studio), edit, &on, &near);
             if !wrong.is_empty() {
                 troubles.push(format!("{edit:?} {on}: {}", wrong.join("\n    ")));
@@ -765,7 +816,7 @@ fn a_finished_creature_survives_a_beating() {
 }
 
 /// Saves a creature to look at it, if `FLESH_KEEP` names a folder.
-fn keep(studio: &mut Studio, name: &str) {
+pub(super) fn keep(studio: &mut Studio, name: &str) {
     if let Ok(folder) = std::env::var("FLESH_KEEP") {
         let path = Path::new(&folder).join(name).with_extension("flesh");
         studio.save_as(&path).unwrap();
