@@ -10,11 +10,8 @@ use std::{
 use crate::{Studio, recovery::Work};
 use flesh_creature::{Clay, Document, Draft};
 
-/// The sample arm, as its two files.
-const ARM: [&str; 2] = [
-    include_str!("../../../samples/arm.flesh"),
-    include_str!("../../../samples/arm.carve"),
-];
+/// The sample arm.
+const ARM: &str = include_str!("../../../samples/arm.flesh");
 
 /// A creature that is ready to work on.
 pub struct Creature {
@@ -33,7 +30,7 @@ impl Creature {
     pub fn demo() -> Self {
         let path = free_place("arm");
         let draft = Draft {
-            texts: ARM.map(str::to_owned),
+            texts: [ARM.to_owned(), String::new()],
             saved: [const { String::new() }; 2],
         };
         let studio = Studio::restore(&path, draft).ok().flatten();
@@ -179,7 +176,7 @@ mod tests {
         assert!(arm.studio.can_save() && !arm.studio.is_unsaved());
         assert!(arm.studio.can_play());
         let draft = Draft {
-            texts: ARM.map(str::to_owned),
+            texts: [ARM.to_owned(), String::new()],
             saved: [const { String::new() }; 2],
         };
         let document = Document::restore(Path::new("arm.flesh"), draft).unwrap();
