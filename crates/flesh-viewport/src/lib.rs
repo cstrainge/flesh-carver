@@ -31,6 +31,7 @@ mod muscles;
 mod one_side;
 mod overlay;
 mod pace;
+pub mod plain;
 mod prefs;
 pub mod recovery;
 mod renderer;

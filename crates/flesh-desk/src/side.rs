@@ -5,18 +5,21 @@
 use std::{cell::Cell, collections::HashSet, rc::Rc};
 
 use flesh_viewport::{
-    colors::{BONE, DIM, EDGE, OXBLOOD, PANEL, RAISED},
+    colors::{BONE, DIM, EDGE, OXBLOOD, PANEL},
     desk::{Action, Desk},
-    settings::{self, About, Group, Own, Press, Setting, Slide},
+    plain,
+    settings::{About, Group, Own, Press, Setting, Slide},
 };
 use gpui::{
     AnyElement, App, Bounds, Context, Div, Entity, Focusable, FontWeight, MouseButton,
-    MouseDownEvent, Pixels, Point, SharedString, Subscription, Window, canvas, div, prelude::*, px,
+    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, Window, canvas, div,
+    prelude::*, px,
 };
 
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 
 use crate::{
+    forms::Form,
     look::{DEEP, button, dead_button, with_tip},
     paint::color as tint,
     rooms::Rooms,
@@ -42,6 +45,14 @@ pub struct Side {
     /// The tool that the settings were shown for last.
     tool: Option<flesh_viewport::Tool>,
     fields: Vec<Field>,
+    /// The field that is to be typed in once it is there.
+    asks_for: Option<&'static str>,
+    pub form: Option<Form>,
+    /// Whether the list of new expressions is open.
+    pub picks_expression: bool,
+    /// The setting that was looked for, by its title and its name.
+    lit: Option<String>,
+    list: ScrollHandle,
 }
 
 /// A setting that is typed in.
@@ -69,6 +80,11 @@ impl Default for Side {
             was_shaping: false,
             tool: None,
             fields: Vec::new(),
+            asks_for: None,
+            form: None,
+            picks_expression: false,
+            lit: None,
+            list: ScrollHandle::new(),
         }
     }
 }
@@ -78,23 +94,22 @@ impl Side {
     fn follow(&mut self, desk: &Desk<'_>, groups: &[Group]) {
         let has = |tab| groups.iter().any(|group| group.about == tab);
         let has_selection = has(About::Selected);
-        if self.tool.replace(desk.tool) != Some(desk.tool) {
-            self.tab = About::Tool;
-        }
-        if has_selection != self.had_selection {
-            self.tab = if has_selection {
+        let has_other_tool = self.tool.replace(desk.tool) != Some(desk.tool);
+        let has_turned = has_selection != self.had_selection;
+        self.had_selection = has_selection;
+        // What finishes a slider or an expression stays in sight while tools change.
+        let is_shaping = desk.shaping.is_some() || desk.shaped.is_some();
+        let starts = is_shaping && !self.was_shaping;
+        self.was_shaping = is_shaping;
+        if starts {
+            self.tab = About::Creature;
+        } else if !is_shaping && (has_turned || has_other_tool) {
+            self.tab = if has_turned && has_selection {
                 About::Selected
             } else {
                 About::Tool
             };
         }
-        self.had_selection = has_selection;
-        // Everything else waits until that is done.
-        let is_shaping = desk.shaping.is_some() || desk.shaped.is_some();
-        if is_shaping && !self.was_shaping {
-            self.tab = About::Creature;
-        }
-        self.was_shaping = is_shaping;
         // Nothing is ever hidden behind an empty tab.
         if !has(self.tab)
             && let Some((tab, _)) = TABS.iter().find(|(tab, _)| has(*tab))
@@ -105,6 +120,11 @@ impl Side {
 
     pub fn is_pulling(&self) -> bool {
         self.pull.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn tab(&self) -> About {
+        self.tab
     }
 
     #[cfg(test)]
@@ -119,7 +139,11 @@ impl Side {
     }
 
     pub fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        let forms = self.form.iter().flat_map(|form| &form.inputs);
         self.typed_in(window, cx).is_some()
+            || forms
+                .into_iter()
+                .any(|input| input.focus_handle(cx).is_focused(window))
     }
 }
 
@@ -154,6 +178,7 @@ fn value(slide: &Slide, share: f32) -> f32 {
 fn reading(slide: &Slide) -> String {
     match slide.ends {
         Some([low, high]) => format!("{low} to {high}"),
+        None if slide.is_angle => format!("{:.0}°", slide.value),
         None if slide.counts => format!("{:.0}", slide.value),
         None if slide.range[0] < 0.0 => {
             let [low, high] = slide.range;
@@ -170,7 +195,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let groups = settings::groups(&self.app.desk());
+        let groups = plain::groups(&self.app.desk());
+        self.fill_form(&groups, window, cx);
         self.fill_fields(&groups, window, cx);
         let desk = self.app.desk();
         self.side.follow(&desk, &groups);
@@ -234,6 +260,7 @@ impl Shell {
                     .p_3()
                     .gap_3()
                     .overflow_y_scroll()
+                    .track_scroll(&self.side.list)
                     .children(shown),
             )
     }
@@ -266,6 +293,11 @@ impl Shell {
                     field
                         .input
                         .update(cx, |input, cx| input.set_value(value, window, cx));
+                }
+                if self.side.asks_for == Some(*label) {
+                    self.side.asks_for = None;
+                    self.side.tab = group.about;
+                    field.input.update(cx, |input, cx| input.focus(window, cx));
                 }
                 self.side.fields.push(field);
             }
@@ -303,7 +335,7 @@ impl Shell {
         };
         let [title, name] = &field.names;
         let text = input.read(cx).value();
-        let groups = settings::groups(&self.app.desk());
+        let groups = plain::groups(&self.app.desk());
         let mut settings = groups
             .iter()
             .filter(|group| group.title == *title)
@@ -342,13 +374,42 @@ impl Shell {
 
     /// Ends the typing in the panel, if there is any, and takes over what was typed.
     pub fn leave_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(field) = self.side.typed_in(window, cx) else {
+        let typed_in = self.side.typed_in(window, cx);
+        let input = typed_in.map(|field| field.input.clone());
+        if self.side.is_typing(window, cx) {
+            window.focus(&self.focus, cx);
+            self.app.set_panels(false, false);
+        }
+        if let Some(input) = input {
+            self.take_typed(&input, window, cx);
+        }
+    }
+
+    /// Shows a setting that somebody looks for.
+    pub fn point_at(&mut self, name: &str) {
+        let groups = plain::groups(&self.app.desk());
+        let is_in = |group: &&Group| {
+            let rest = name.strip_prefix(group.title.as_str());
+            rest.is_some_and(|rest| rest.starts_with(": "))
+        };
+        let Some(group) = groups.iter().find(is_in) else {
             return;
         };
-        let input = field.input.clone();
-        window.focus(&self.focus, cx);
-        self.app.set_panels(false, false);
-        self.take_typed(&input, window, cx);
+        self.side.tab = group.about;
+        self.side.folded.remove(&group.title);
+        let mut shown = groups.iter().filter(|other| other.about == group.about);
+        if let Some(at) = shown.position(|other| other.title == group.title) {
+            self.side.list.scroll_to_item(at);
+        }
+        self.side.lit = Some(name.to_owned());
+    }
+
+    /// Does what has to be done in the panel when that happens.
+    pub fn expect(&mut self, actions: &[Action]) {
+        self.side.lit = None;
+        if actions.contains(&Action::AddMask) {
+            self.side.asks_for = Some("Name");
+        }
     }
 
     fn group(&self, group: &Group, desk: &Desk<'_>, cx: &mut Context<Self>) -> Div {
@@ -392,7 +453,24 @@ impl Shell {
             )
             .when(!is_folded, |rows| {
                 rows.children(settings.map(|(i, setting)| {
-                    self.setting(&format!("{} {i}", group.title), group, setting, desk, cx)
+                    let shown =
+                        self.setting(&format!("{} {i}", group.title), group, setting, desk, cx);
+                    let name = match setting {
+                        Setting::Slide(slide) => slide.label.as_str(),
+                        Setting::Text { label, .. } => label,
+                        Setting::Colors { colors, .. } => {
+                            colors.first().map_or("", |(label, _)| label)
+                        }
+                        _ => "",
+                    };
+                    let lit = self.side.lit.as_deref();
+                    let is_lit = lit.is_some_and(|lit| lit == format!("{}: {name}", group.title));
+                    div().child(shown).when(is_lit, |all| {
+                        all.m(px(-6.0))
+                            .p(px(6.0))
+                            .rounded(px(7.0))
+                            .bg(tint(OXBLOOD.faded(0.45)))
+                    })
                 }))
             })
     }
@@ -408,6 +486,14 @@ impl Shell {
         let name = |text: &str| div().text_color(tint(DIM)).child(text.to_owned());
         match setting {
             Setting::Hint(text) => name(text).into_any_element(),
+            Setting::Heading(label, color) => div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(div().size(px(10.0)).rounded_full().bg(tint(*color)))
+                .child(*label)
+                .into_any_element(),
             Setting::Slide(slide) => self.slide(id, group, slide, cx).into_any_element(),
             Setting::Choice { label, options } => div()
                 .flex()
@@ -477,11 +563,13 @@ impl Shell {
                         .child(*label)
                 }))
                 .into_any_element(),
-            Setting::Own(own) => self.own(id, *own, desk, cx),
+            Setting::Own(Own::NewExpression) => self.expression_form(desk, cx),
+            // The others are plain settings by now.
+            Setting::Own(_) => self.slider_form(desk, cx),
         }
     }
 
-    fn presses(&self, id: &str, presses: &[Press], cx: &mut Context<Self>) -> Div {
+    pub fn presses(&self, id: &str, presses: &[Press], cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_wrap()
@@ -649,7 +737,7 @@ impl Shell {
         let length = (f32::from(pull.track.size.width) - 2.0 * HALF_KNOB).max(1.0);
         let share = (f32::from(to.x) - start) / length;
         // The settings are made anew each time, so it is looked up by its name.
-        let groups = settings::groups(&self.app.desk());
+        let groups = plain::groups(&self.app.desk());
         let group = groups.iter().find(|group| group.title == pull.group);
         let slide = group.and_then(|group| {
             group.settings.iter().find_map(|setting| match setting {
@@ -678,37 +766,6 @@ impl Shell {
         self.follow(window, cx);
         cx.notify();
         true
-    }
-
-    /// What needs a drawing of its own.
-    fn own(&self, id: &str, own: Own, desk: &Desk<'_>, cx: &mut Context<Self>) -> AnyElement {
-        use flesh_viewport::Kind;
-        match own {
-            Own::Lock => {
-                let is_locked = desk.turning == Some(Kind::Locked);
-                let next = if is_locked { Kind::Free } else { Kind::Locked };
-                let more = "Both sides of it move as one piece. To move one joint alone, hold \
-                            Ctrl or Cmd as you drag it.";
-                self.switch(id, "Locked", more, is_locked, Action::Turning(next), cx)
-            }
-            Own::GroupLock => {
-                let is_locked = desk.is_group_locked == Some(true);
-                let more = "Makes one solid piece of these joints, like a hip or a shoulder. The \
-                            limbs that start there still swing.";
-                let action = Action::LockGroup(!is_locked);
-                self.switch(id, "Locked together", more, is_locked, action, cx)
-            }
-            Own::Limits
-            | Own::Masks
-            | Own::SliderForm
-            | Own::NewExpression
-            | Own::ExpressionName => div()
-                .p_2()
-                .rounded(px(7.0))
-                .bg(tint(RAISED))
-                .child("This one is still only in flesh-carver.")
-                .into_any_element(),
-        }
     }
 }
 
