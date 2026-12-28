@@ -5,7 +5,7 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     Beat, CrossSection, Eye, Field, Fold, Form, Head, Hook, Miter, Part, Plate, PosedPlate, Shaped,
-    Side, Strap, Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
+    Shift, Side, Strap, Sway, TaperedCapsule, Tie, Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
@@ -109,6 +109,8 @@ pub struct JointId(pub(crate) usize);
 
 /// The bulk of a muscled limb is a muscle on each side of a thinner core. All of
 /// these are relative to the limb's radius.
+/// How far a knee bends, in radians. A plate that sinks into it has sunk all the way then.
+const DEEP_BEND: f32 = 2.4;
 const CORE: f32 = 0.55;
 /// How thick the muscle and the one behind it are, and how far from the bone.
 const FRONT: [f32; 2] = [0.75, 0.42];
@@ -2048,6 +2050,10 @@ impl Armature {
             let PlateSeat { near, ends, .. } = seat;
             let near: Vec<&Part> = near.iter().map(|i| &field.parts()[*i]).collect();
             let swing = sway.of(&plate.name);
+            let shift = Shift {
+                rise: shift.rise - seat.sunk,
+                ..shift
+            };
             let shifts = [shift, swing];
             let flesh = seat.alone.as_ref().unwrap_or(&field);
             Some(plate.placed(flesh, &near, *ends, seat.bed, seat.cover, shifts))
@@ -2316,7 +2322,27 @@ impl Armature {
         let bed = plate.bed(alone.as_ref().unwrap_or(field), rest);
         let reach = plate.rim().iter().map(|p| rest.outside(*p));
         let reach: Vec<Vec3> = reach.collect();
-        ends[1] = self.over_joints(bone, ends[1], rest.outside(bed.middle), &reach, frames);
+        let middle = rest.outside(bed.middle);
+        let mut sunk = 0.0;
+        match plate.ride.zip(self.nearest_fold(bone, middle)) {
+            Some((share, [joint, before, after])) => {
+                let own = frames[self.parent(bone).unwrap_or(0)].1;
+                let [from, to] = [before, after].map(|i| frames[i].1);
+                let turn = from.slerp(to, share) * own.inverse();
+                let bent = from.angle_between(to) / DEEP_BEND;
+                // It slides to the middle of the bend, or its end would stick out there.
+                let [here, there] = [before, bone].map(|i| self.joint(i).1.position);
+                let own_way = (there - self.joint(joint).1.position).try_normalize();
+                let axis =
+                    own_way.unwrap_or((self.joint(joint).1.position - here).normalize_or_zero());
+                let off = (middle - self.joint(joint).1.position).dot(axis);
+                let slid = (2.0 * bent).min(1.0) * off * axis;
+                ends[1] = ends[1].turned(turn.normalize(), frames[joint].0);
+                ends[1].at -= turn * own * slid;
+                sunk = plate.sink * bent;
+            }
+            None => ends[1] = self.over_joints(bone, ends[1], middle, &reach, frames),
+        }
         let away = plate.outline.iter().map(|p| p.distance(bed.middle));
         let place = Place {
             reach: away.fold(0.0, f32::max),
@@ -2342,6 +2368,7 @@ impl Armature {
             ends,
             bed,
             cover,
+            sunk,
         };
         Some((seat, place))
     }
@@ -2405,6 +2432,43 @@ impl Armature {
         Some(alone)
     }
 
+    /// The joint at the end of a bone that is nearest to a place on it and has a bone on both
+    /// sides, with the joints whose turns those bones follow.
+    fn nearest_fold(&self, bone: usize, place: Vec3) -> Option<[usize; 3]> {
+        let start = self.parent(bone)?;
+        // A muscle's belly lies on a bone and divides it only in the list.
+        let first = match self.is_belly(JointId(start)) {
+            true => self.parent(start).unwrap_or(start),
+            false => start,
+        };
+        let last = self.limbs[bone - 1].muscle.map_or(bone, |belly| belly.next);
+        let is_sprout = self.sprout_at(bone).is_some() || self.sprout_at(start).is_some();
+        let before = self.parent(first).filter(|_| !is_sprout);
+        let sides = [
+            before.map(|before| [first, before, first]),
+            self.folds(JointId(last)).then_some([last, first, last]),
+        ];
+        let away = |[joint, ..]: &[usize; 3]| self.joint(*joint).1.position.distance(place);
+        let sides = sides.into_iter().flatten();
+        sides.min_by(|a, b| away(a).total_cmp(&away(b)))
+    }
+
+    /// Whether there is a joint under a plate that it can [ride](Plate::ride) on. `flesh` is
+    /// this body.
+    pub fn can_ride(&self, flesh: &Field, plate: &Plate) -> bool {
+        let ride = || {
+            let JointId(bone) = self.find(&plate.home)?;
+            let seat = self.seat_at_rest(flesh, &plate.home, plate.along)?;
+            let rim: Vec<_> = plate.rim().iter().map(|p| seat.outside(*p)).collect();
+            let middle = rim.iter().sum::<Vec3>() / rim.len() as f32;
+            let [joint, ..] = self.nearest_fold(bone, middle)?;
+            let (_, joint) = self.joint(joint);
+            let size = rim.iter().map(|p| p.distance(middle)).fold(0.0, f32::max);
+            Some(middle.distance(joint.position) < joint.radius.hypot(size) + 0.5 * size)
+        };
+        ride().unwrap_or(false)
+    }
+
     /// Turns the posed seat of a plate that reaches over a joint, so that it does not stick
     /// to one bone when the joint bends. One that sits right on the joint turns halfway,
     /// like a kneecap. The less it reaches over, the less it turns.
@@ -2450,10 +2514,7 @@ impl Armature {
             let share = 0.5 * (1.0 - far / reach);
             let turn = Quat::IDENTITY.slerp((turn * own.inverse()).normalize(), share);
             let at = frames[joint].0;
-            seat = Seat {
-                at: at + turn * (seat.at - at),
-                turn: (turn * seat.turn).normalize(),
-            };
+            seat = seat.turned(turn, at);
         }
         seat
     }
@@ -2883,6 +2944,8 @@ struct PlateSeat {
     ends: [Seat; 2],
     bed: Bed,
     cover: Cover,
+    /// How much deeper it is than at rest, in thicknesses. See [`Plate::sink`].
+    sunk: f32,
 }
 
 /// An armature that cannot be turned into flesh.

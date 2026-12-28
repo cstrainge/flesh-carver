@@ -5,7 +5,7 @@ use half::f16;
 
 /// Words of the head, of a bone, of a cell and of a page. The same as in `field.wgsl`.
 const HEAD: usize = 21;
-const BONE: usize = 32;
+const BONE: usize = 33;
 const CELL: usize = 67;
 const PAGE_WORDS: usize = PAGE.div_ceil(2);
 
@@ -355,6 +355,7 @@ fn bone_words(coat: &Coat) -> Vec<u32> {
         let list = if is_touched { list } else { list | 1 << 31 };
         words.extend(shape(&bone.now, bone.around.len() as u32).as_flattened());
         words.extend(shape(&bone.mold, list).as_flattened());
+        words.push(bone.hold.to_bits());
         lists.extend(bone.around.iter().map(|i| *i as u32));
     }
     words.extend(lists);

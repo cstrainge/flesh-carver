@@ -235,6 +235,8 @@ pub struct Desk<'a> {
     pub draws_ribs: bool,
     /// Whether the skin over the plate in hand stretches or tears.
     pub skin_stretches: Option<bool>,
+    /// Whether the plate in hand rides over a joint, if there is one under it.
+    pub rides: Option<bool>,
     /// The edge of the plate that is being drawn, in pixels of the window.
     pub sketch: Vec<[f32; 2]>,
     /// What a click would cut off, in pixels of the window.
@@ -341,6 +343,8 @@ pub enum Action {
     MaskBrush(MaskBrush),
     DrawRibs(bool),
     StretchSkin(bool),
+    /// Lets the plate in hand ride over the joint under it, or fixes it to its bone.
+    Ride(bool),
     Piece(String),
     /// Makes a piece of the selected limb.
     KeepPiece,
