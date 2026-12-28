@@ -4,8 +4,7 @@
 //! over that filling are taken out, the hole is pulled into the shape of the lips, and the
 //! inside of the mouth is sewn to it.
 
-use std::collections::{HashMap, HashSet};
-
+use crate::maps::{HashMap, HashSet};
 use flesh_kernel::{PosedHead, Vec3};
 
 use crate::{

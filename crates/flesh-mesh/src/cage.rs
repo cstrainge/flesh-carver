@@ -1,3 +1,4 @@
+use crate::maps::HashMap;
 use std::f32::consts::TAU;
 
 use flesh_kernel::{PosedPlate, Vec3};
@@ -1407,7 +1408,7 @@ impl Mesh {
     /// Cuts every quad in four.
     pub(crate) fn cut(&self) -> Self {
         let mut points = self.points.clone();
-        let mut middles = std::collections::HashMap::new();
+        let mut middles = HashMap::default();
         let mut quads = Vec::with_capacity(self.quads.len() * 4);
         for quad in &self.quads {
             let corners = quad.map(|i| self.points[i as usize]);
@@ -1429,7 +1430,7 @@ impl Mesh {
         let mut twin = self.twin.clone();
         if !twin.is_empty() {
             let twin_of = |quad: &[u32; 4]| quad.map(|i| self.twin[i as usize]);
-            let mut centers = std::collections::HashMap::new();
+            let mut centers = HashMap::default();
             for (i, quad) in self.quads.iter().enumerate() {
                 let mut corners = *quad;
                 corners.sort_unstable();
