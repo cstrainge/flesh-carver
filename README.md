@@ -12,7 +12,7 @@ field, and no vertices exist until export.
 ## Run it
 
 ```sh
-cargo run --release -p flesh-carver
+cargo run --release
 ```
 
 On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
@@ -168,6 +168,11 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   them and crease at the joints. Pick *Just here* to fatten only the place you drag, for a
   big belly on skinny legs. *Jiggle* sets how loose the flesh is, from firm meat to a
   waterbed. It hangs, ripples and slides over the bones while you pose or play.
+- **Skin** dresses the creature. Pick *Pebbles*, *Tiles*, *Shingles*, *Studs*, *Cobbles* or
+  *Bark*, and it lies on all of the skin, bends with it and closes up in every crease. Click
+  a limb first to dress only that one. The back, the sides and the belly can each look
+  different, and the dials take it from fish scales to armor or tree bark. Spots and their
+  colors come with it, and *Speckle* breaks them up into fine specks.
 - **Plate** puts something hard in the body. Draw a shape and it fills in with bone;
   the end joins the start by itself. Pick *Rib* to draw along a line instead. Then drag
   it down and it goes under the skin, which closes over it. Drag it up
@@ -311,7 +316,7 @@ Everything has a button. These are quicker:
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `K`, `A` | Pick Hand and head, Cut, Fuse, Sculpt, Mask or Hair |
+| `H`, `X`, `F`, `S`, `D`, `K`, `A` | Pick Hand and head, Cut, Fuse, Sculpt, Skin, Mask or Hair |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
@@ -381,7 +386,7 @@ take a copy, so that saving does not change the original:
 
 ```sh
 cp crates/flesh-syntax/tests/fixtures/gaunt_stalker.flesh stalker.flesh
-cargo run --release -p flesh-carver -- stalker.flesh
+cargo run --release -- stalker.flesh
 ```
 
 Only splines and bones are drawn so far, so the stalker is a spine. The top
@@ -393,7 +398,7 @@ off yet.
 To render an image without a window:
 
 ```sh
-cargo run --release -p flesh-carver -- --shot arm.png --yaw 200
+cargo run --release -- --shot arm.png --yaw 200
 ```
 
 The light in an image stays in front of the creature. With `--follow-light` it goes along with
@@ -403,7 +408,7 @@ To time how fast it draws, poses and sculpts on your computer, for a creature of
 for the sample arm:
 
 ```sh
-cargo run --release -p flesh-carver -- creature.flesh --bench
+cargo run --release -- creature.flesh --bench
 ```
 
 Its last column is how far the image is behind your hand. `--knees 45` instead of a creature
@@ -453,9 +458,10 @@ color and the normals by itself. For the skin these are:
 
 | File | What it shows |
 | --- | --- |
-| `skin_color` | flesh, redder over muscle and paler over buried bone, with its scars |
+| `skin_color` | flesh, redder over muscle and paler over buried bone, or what the Skin tool put on it, with its scars |
 | `skin_normal` | everything finer than the quads, scars included; green points up (OpenGL) |
 | `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it |
+| `skin_height` | how far scales and the like stand out, to push the surface out with |
 | `skin_id` | a color for each limb |
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
 | `skin_mask_NAME`, `plate_mask_NAME` | your own masks: white where you painted, black elsewhere. They are plain amounts, so turn sRGB off for them in Unreal |
@@ -582,7 +588,8 @@ From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out
   that keeps rays from looking at every part.
 - `flesh-cli`: the commands for scripts and build processes.
 - `flesh-carver`: the program itself, with its window and its panels.
-- `flesh-desk`: the next window, made with GPUI. It has no panels yet. On Linux it needs
+- `flesh-desk`: the next window, made with GPUI, which gets the new layout. Start it with
+  `cargo run --release -p flesh-desk`. On Linux it needs
   `libxkbcommon-x11-dev` to build.
   Do not run it on a Mac for now: it made the graphics card of one restart.
 
