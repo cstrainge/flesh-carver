@@ -12,11 +12,13 @@ use egui::{
 use flesh_creature::Clay;
 use flesh_kernel::{Brush, Pupil};
 use flesh_viewport::{
-    Brushes, Dial, Feature, Grip, Icon, Kind, MuscleKind, Pull, Room, Studio, Tool,
+    Axis, Brushes, Dial, Face, Feature, Grip, Icon, Kind, MuscleKind, OrbitCamera, Pull, Room,
+    Studio, Tool,
 };
 
 use crate::{
     app::Tunes,
+    ball::{self, Spin, Spindle},
     limits::{self, Limits},
     pulls, shelf,
 };
@@ -106,6 +108,12 @@ pub struct Handles {
 
 /// What the panels show.
 pub struct Desk<'a> {
+    pub camera: OrbitCamera,
+    /// What the view turns around right now.
+    pub turns: Option<Axis>,
+    pub spindle: Option<Spindle>,
+    pub can_look_back: bool,
+    pub shows_ground: bool,
     pub tool: Tool,
     pub name: &'a str,
     pub saved: Saved<'a>,
@@ -262,6 +270,12 @@ pub enum Action {
     /// Lets the next drag repeat what is selected, or not.
     Row(bool),
     ResetView,
+    /// Goes to a side of the creature.
+    Face(Face),
+    /// Turns the view with the ball in the corner.
+    Spin(Spin),
+    LookBack,
+    ShowGround(bool),
     Play,
     Relax,
     Thickness(f32),
@@ -358,12 +372,14 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     dots(ui, desk);
     ring(ui, desk);
     sketch(ui, desk);
+    ball::spindle(ui, desk);
     if !over_panel {
         context.set_cursor_icon(desk.cursor);
         cross_out(ui, desk);
     }
     file_bar(&context, desk, actions);
     view_bar(&context, desk, actions);
+    ball::show(&context, desk, vec2(-GAP, UNDER_FILE_BAR), actions);
     tool_bar(&context, desk, actions);
     tray(&context, desk, actions);
     creature_sliders(&context, desk, actions);
@@ -936,8 +952,8 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                             }
                         });
                     }
-                    let hint = "Drag beside the creature, or with the right button, to turn it. \
-                            Scroll to zoom. Shift-drag to slide it.";
+                    let hint = "Drag beside the creature to turn it, or right-drag to turn around a spot. \
+                            Scroll: zoom. Shift-drag: slide.";
                     ui.label(RichText::new(hint).color(DIM).size(12.0));
                 });
         });

@@ -7,7 +7,9 @@ mod camera;
 mod clay;
 mod demo;
 mod fat;
+mod ground;
 mod larder;
+mod look;
 mod muscles;
 mod renderer;
 mod shape;
@@ -18,6 +20,8 @@ mod tools;
 pub use camera::OrbitCamera;
 pub use clay::ClayBuffer;
 pub use demo::clawed_arm;
+pub use ground::Ground;
+pub use look::{Axis, Face, Glide, Looks, Turn, bearing};
 pub use renderer::{
     FIELD_SHADER, Frame, Gpu, PlateBuffers, Renderer, ScarBuffers, Segment, head_buffer, web_buffer,
 };
