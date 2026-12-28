@@ -191,11 +191,35 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     // A slider that is being made comes first, because everything else goes into it.
     let shaping = sliders::shaping(desk).into_iter();
     shaping
+        .chain([titled(("Hidden parts", hidden(desk)))])
         .chain(of_tools.into_iter().map(titled))
         .chain(sliders::groups(desk))
         .chain(bones.into_iter().map(titled))
         .filter(|group| !group.settings.is_empty())
         .collect()
+}
+
+/// The way back, with any tool in hand.
+fn hidden(desk: &Desk<'_>) -> Vec<Setting> {
+    let Some(count) = desk.isolated else {
+        return Vec::new();
+    };
+    let what = match count {
+        1 => "Only one part shows.".to_owned(),
+        _ => format!("Only {count} parts show."),
+    };
+    let more = "Brings back the rest of the creature";
+    vec![
+        hint(what),
+        Setting::Buttons(vec![Press::new("Show everything", more, Action::ShowAll)]),
+    ]
+}
+
+/// To work on some parts with nothing in the way.
+fn isolate(desk: &Desk<'_>) -> Option<Setting> {
+    let more = "What is not selected is still there, but out of sight and out of the way";
+    desk.can_isolate
+        .then(|| Setting::Buttons(vec![Press::new("Hide the rest", more, Action::Isolate)]))
 }
 
 /// Only while they show.
@@ -631,6 +655,7 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                     "{count} parts. Drag one and they all go. Delete takes them out."
                 )));
             }
+            list.extend(isolate(desk));
             if desk.is_group_locked.is_some() {
                 list.push(Setting::Own(Own::GroupLock));
             }
@@ -639,7 +664,12 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                 list.push(Setting::Buttons(vec![join]));
             }
         }
-        (Tool::Select | Tool::Stretch | Tool::Grow, _) => joint(desk, &mut list),
+        (Tool::Select | Tool::Stretch | Tool::Grow, _) => {
+            joint(desk, &mut list);
+            if desk.tool == Tool::Select {
+                list.extend(isolate(desk));
+            }
+        }
         (Tool::Pose, _) => {
             list.extend(tone(desk));
             if let Some(is_on) = desk.is_pinned {

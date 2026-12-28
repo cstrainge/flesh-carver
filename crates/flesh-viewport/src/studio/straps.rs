@@ -262,7 +262,7 @@ impl Studio {
         at: [f32; 2],
         reach: f32,
     ) -> Option<Arc<str>> {
-        let hit = self.flesh.raycast(camera.eye(), camera.ray(at[0], at[1]));
+        let hit = self.seen().raycast(camera.eye(), camera.ray(at[0], at[1]));
         let away = |p: Vec3| {
             let [x, y] = camera.locate(p);
             (x - at[0]).hypot(y - at[1])
@@ -343,7 +343,7 @@ impl Studio {
 
     /// Whether the skin here belongs to a selected muscle.
     pub fn is_on_picked_flesh(&self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
-        let hit = self.flesh.raycast(camera.eye(), camera.ray(at[0], at[1]));
+        let hit = self.seen().raycast(camera.eye(), camera.ray(at[0], at[1]));
         hit.is_some_and(|hit| {
             let on = self.flesh.strap_at(hit);
             on.is_some_and(|(name, _)| self.muscles().iter().any(|muscle| **muscle == *name))
@@ -366,7 +366,7 @@ impl Studio {
 
     fn grab_belly(&mut self, camera: &OrbitCamera, at: [f32; 2], on_joint: bool) -> Option<Work> {
         let ray = camera.ray(at[0], at[1]);
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let hit = self.seen().raycast(camera.eye(), ray)?;
         let picked = || {
             let along = self.along_picked(hit)?;
             Some((self.picked_strap.as_deref()?, along))
@@ -559,7 +559,7 @@ impl Studio {
 
     /// The strung muscle whose flesh a ray hits first.
     pub fn strap_under(&self, origin: Vec3, ray: Vec3) -> Option<Arc<str>> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         self.flesh.strap_at(hit).map(|(name, _)| name.into())
     }
 

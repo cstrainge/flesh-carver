@@ -30,6 +30,7 @@ mod faces;
 mod fan;
 mod fuse;
 mod group;
+mod isolate;
 mod join;
 mod joint_gizmo;
 mod joints;
@@ -324,6 +325,9 @@ pub struct Studio {
     pulls_row: bool,
     /// The parts that are selected together, if there are several.
     group: Vec<Part>,
+    /// The limbs that show while the rest is hidden, and what that looks like.
+    isolated: Option<isolate::Isolated>,
+    seen: OnceCell<Option<Field>>,
     group_grab: Option<GroupGrab>,
     /// Where a plate is being drawn.
     sketch: Option<Strand>,
@@ -437,6 +441,8 @@ impl Studio {
             split: None,
             pulls_row: false,
             group: Vec::new(),
+            isolated: None,
+            seen: OnceCell::new(),
             group_grab: None,
             sketch: None,
             reflection: Vec::new(),
@@ -700,6 +706,7 @@ impl Studio {
             .iter()
             .enumerate()
             .filter(|(_, handle)| (handle.position - eye).dot(forward) > 0.0)
+            .filter(|(_, handle)| self.shows_joint(handle.joint))
             .map(|(i, handle)| {
                 let [x, y] = camera.locate(handle.position);
                 (i, (x - at[0]).hypot(y - at[1]))
@@ -739,7 +746,7 @@ impl Studio {
 
     /// The ends of the bone in the flesh under a ray.
     pub fn bone_ends_under(&self, origin: Vec3, ray: Vec3) -> Option<[Vec3; 2]> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         let weights = self.flesh.weights(hit, 0.0);
         let bones = weights.iter().filter(|(part, _)| !part.is_muscle);
         let (part, _) = bones.max_by(|a, b| a.1.total_cmp(&b.1))?;
@@ -749,7 +756,7 @@ impl Studio {
     /// The handle that a hand on the flesh under a ray would take hold of: the nearest
     /// on that limb, or with `outward`, the next one toward its end.
     pub fn handle_under(&self, origin: Vec3, ray: Vec3, outward: bool) -> Option<usize> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         let solid = self.flesh.plate_at(hit).filter(|plate| plate.is_limb);
         let name = match solid {
             Some(solid) => solid.name.clone(),
@@ -768,7 +775,7 @@ impl Studio {
             };
             let handles = self.handles.iter().enumerate();
             handles
-                .filter(|(_, handle)| along(handle))
+                .filter(|(_, handle)| along(handle) && self.shows_joint(handle.joint))
                 .map(|(i, handle)| (i, away(handle)))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(i, _)| i)
@@ -868,7 +875,7 @@ impl Studio {
     /// Takes hold of the flesh under a ray, to [`pull`](Self::pull) a new limb out of
     /// it. The end of a limb gets longer instead. Returns false if the ray misses.
     pub fn grab_flesh(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
-        let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
+        let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
         let weights = self.flesh.weights(hit, 0.0);
@@ -1385,7 +1392,7 @@ impl Studio {
 
     /// The stroke under a ray, and which of its scars.
     fn scar_under(&self, origin: Vec3, ray: Vec3) -> Option<(usize, usize)> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         let away = |strand: &Strand| {
             let points = strand.points().iter();
             points
@@ -1715,6 +1722,7 @@ impl Studio {
             .armature
             .compile_swaying(&self.pose, &self.sway)
             .expect("moving joints keeps an armature valid");
+        self.isolate_again();
         self.wear_clay();
         self.handles = self.find_handles(&self.sway.pose(&self.armature, &self.pose));
         self.strands = self.strokes.iter().map(|s| self.trace(s)).collect();
@@ -1773,7 +1781,7 @@ impl Studio {
 
     /// Puts the brush down. Returns false if the ray misses the flesh.
     pub fn press(&mut self, origin: Vec3, ray: Vec3) -> bool {
-        let Some(hit) = self.flesh.raycast(origin, ray) else {
+        let Some(hit) = self.seen().raycast(origin, ray) else {
             return false;
         };
         self.strokes.push(Vec::new());
@@ -1788,7 +1796,7 @@ impl Studio {
         if self.strokes.is_empty() {
             return;
         }
-        let Some(hit) = self.flesh.raycast(origin, ray) else {
+        let Some(hit) = self.seen().raycast(origin, ray) else {
             self.lift();
             return;
         };

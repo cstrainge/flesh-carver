@@ -857,7 +857,7 @@ impl App {
             .then(|| {
                 let [x, y] = self.place(self.cursor);
                 let ray = self.camera.ray(x, y);
-                let hit = self.studio.flesh().raycast(self.camera.eye(), ray)?;
+                let hit = self.studio.seen().raycast(self.camera.eye(), ray)?;
                 let [right, _, _] = self.camera.axes();
                 let edge = pixels(&(hit + right * width));
                 let middle = pixels(&hit);
@@ -931,6 +931,9 @@ impl App {
             can_share_turning: self
                 .turned()
                 .is_some_and(|joint| self.studio.can_share_turning(joint)),
+            isolated: self.studio.isolated().map(<[_]>::len),
+            can_isolate: self.studio.isolated().is_none()
+                && (self.selected().is_some() || !self.studio.group_starts().is_empty()),
             is_group_locked: match self.tool {
                 Tool::Select => self.studio.is_group_locked(),
                 _ => None,
@@ -1133,6 +1136,23 @@ impl App {
                 {
                     self.say(why);
                 }
+            }
+            Action::Isolate => {
+                let mut starts = self.studio.group_starts();
+                if starts.is_empty() {
+                    let joint = self.selected().map(|i| self.studio.handles()[i].joint);
+                    starts.extend(self.limb_in_hand().or(joint));
+                }
+                if self.studio.isolate(&starts) {
+                    self.reset_view();
+                    self.changed = true;
+                } else {
+                    self.say("Pick limbs or joints with Select first, and then hide the rest.");
+                }
+            }
+            Action::ShowAll => {
+                self.studio.show_all();
+                self.changed = true;
             }
             Action::Join => {
                 if self.studio.join() {
@@ -2692,7 +2712,7 @@ impl App {
                     self.select(self.studio.muscle_end());
                     return Some(Drag::Muscle);
                 }
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.say(
                     "Muscles go on limbs with straight bones, like the ones you pull out with \
                      Grow.",
@@ -2700,7 +2720,7 @@ impl App {
                 Some(Drag::Done)
             }
             Tool::Shape => {
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 let chosen = self.selected.as_ref();
                 let chosen = chosen.and_then(|joint| self.studio.handle_named(joint));
                 if self.studio.press_shape(&self.camera, ray, chosen) {
@@ -2713,7 +2733,7 @@ impl App {
             }
             Tool::Fan if self.studio.feature() == Some(Feature::Mouth) => {
                 // Beside the creature it turns the view.
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.grabbed_at = self.cursor;
                 if !self.studio.jaw_press(&self.camera, ray) {
                     self.say("A mouth goes on the end of a limb that is thick enough for one.");
@@ -2732,7 +2752,7 @@ impl App {
                 Some(Drag::Joint)
             }
             Tool::Fan if self.studio.lacks_file() => {
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.say("This arm is only a sample. Start a new creature for that piece.");
                 Some(Drag::Done)
             }
@@ -2788,7 +2808,7 @@ impl App {
                     return Some(Drag::Sculpt);
                 }
                 // The flesh is there, so what is in the way is bone.
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.say("Plates are too hard to fold, and eyes and teeth take no clay.");
                 Some(Drag::Done)
             }
@@ -2797,7 +2817,7 @@ impl App {
                 if self.studio.mask_press(&self.camera, ray, wipes) {
                     return Some(Drag::Sculpt);
                 }
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.say("Eyes and teeth take no paint.");
                 Some(Drag::Done)
             }
@@ -3073,6 +3093,10 @@ impl App {
                 self.selected = Some(name.to_string());
                 self.is_whole = false;
             }
+            Some(Part::Limb(name)) => {
+                self.select(self.studio.limb_handle(&name));
+                self.is_whole = true;
+            }
             None => {}
         }
         self.changed = true;
@@ -3101,14 +3125,17 @@ impl App {
             return false;
         };
         let marked = Some(reach);
-        let Some(part) = self.studio.part_at(&self.camera, at, marked) else {
+        let part = self.studio.part_at(&self.camera, at, marked);
+        let Some(part) = part.or_else(|| self.studio.whole_limb_at(&self.camera, at)) else {
             return false;
         };
         self.stop_playing();
-        let last = match (self.studio.picked(), &self.selected) {
-            (Some(plate), _) => Some(Part::Plate(plate.clone())),
-            (None, Some(joint)) => Some(Part::Joint(joint.as_str().into())),
-            (None, None) => None,
+        let whole = self.limb_in_hand().filter(|_| self.is_whole);
+        let last = match (self.studio.picked(), whole, &self.selected) {
+            (Some(plate), ..) => Some(Part::Plate(plate.clone())),
+            (None, Some(limb), _) => Some(Part::Limb(self.studio.armature().name(limb).into())),
+            (None, None, Some(joint)) => Some(Part::Joint(joint.as_str().into())),
+            (None, None, None) => None,
         };
         let alone = self.studio.toggle_part(part, last);
         self.settle_group(alone);
@@ -3489,7 +3516,7 @@ impl App {
 
     fn is_on_skin(&self) -> bool {
         let ray = self.ray(self.cursor);
-        let flesh = self.studio.flesh();
+        let flesh = self.studio.seen();
         flesh.raycast(self.camera.eye(), ray).is_some()
     }
 
@@ -3776,7 +3803,7 @@ impl App {
 
     fn reset_view(&mut self) {
         // The creature may have outgrown its first view.
-        let fit = OrbitCamera::framing(self.studio.flesh().bounding_sphere());
+        let fit = OrbitCamera::framing(self.studio.seen().bounding_sphere());
         let fit = between_panels(OrbitCamera {
             yaw: self.home.yaw,
             pitch: self.home.pitch,
@@ -3793,7 +3820,7 @@ impl App {
     /// Gets ready to turn the view with a drag of the pointer.
     fn start_turn(&mut self) {
         let ray = self.ray(self.cursor);
-        let under = self.studio.flesh().raycast(self.camera.eye(), ray);
+        let under = self.studio.seen().raycast(self.camera.eye(), ray);
         let around = under.unwrap_or_else(|| self.pivot());
         let height = f64::from(self.sheet.size[1]) / self.sheet.scale;
         self.turn = Some(Turn::new(self.camera, around, TURN / height as f32, None));

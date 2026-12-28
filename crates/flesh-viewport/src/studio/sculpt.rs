@@ -229,7 +229,7 @@ impl Studio {
     }
 
     pub(super) fn sculpt_with(&mut self, blank: Scar, camera: &OrbitCamera, ray: Vec3) -> bool {
-        let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
+        let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
         let plate = self.sculpted_plate(hit);
@@ -331,13 +331,15 @@ impl Studio {
         // The clay of this stroke would lift the brush, and that would lift the clay.
         let is_clay = sculpting.blank.mask().is_none();
         self.flesh.look_back(is_clay);
-        let hit = self.flesh.raycast(origin, ray);
+        self.seen.take();
+        let hit = self.seen().raycast(origin, ray);
         let is_there = |hit: &Vec3| match &plate {
             None => !self.flesh.is_hard_at(*hit),
             plate => self.sculpted_plate(*hit) == *plate,
         };
         let hit = hit.filter(is_there);
         self.flesh.look_back(false);
+        self.seen.take();
         match (hit, touch) {
             (None, _) => self.sculpt_lift(),
             // A leap means the brush slid past an edge onto something behind it.
@@ -567,6 +569,7 @@ impl Studio {
             self.flesh.set_clay(None);
             work(Arc::make_mut(&mut self.clay), &self.strokes);
             self.flesh.set_clay(Some(self.clay.clone()));
+            self.seen.take();
             return;
         }
         self.flesh.set_shells(&[]);
@@ -576,6 +579,7 @@ impl Studio {
             }
         }
         self.flesh.set_shells(&self.shells);
+        self.seen.take();
     }
 
     /// Puts the clay on flesh that has just been made, after bringing it up to date with
@@ -601,6 +605,7 @@ impl Studio {
         }
         self.flesh.set_clay(Some(self.clay.clone()));
         self.flesh.set_shells(&self.shells);
+        self.seen.take();
     }
 
     /// Whether sculpting is still being brought up to date.

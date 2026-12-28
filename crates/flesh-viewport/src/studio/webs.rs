@@ -102,7 +102,7 @@ impl Studio {
     /// Takes hold of the skin under a ray, to pull it further out or back in. Returns false
     /// if there is none.
     pub fn web_press(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
-        let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
+        let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
         let Some(posed) = self.flesh.web_at(hit) else {

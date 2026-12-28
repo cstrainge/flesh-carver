@@ -43,6 +43,13 @@ pub struct Crease {
     inside: Option<Vec3>,
 }
 
+impl Crease {
+    /// Whether all bones that meet there are among those.
+    pub(crate) fn is_on(&self, bones: impl Fn(&str) -> bool) -> bool {
+        self.bones.iter().all(|bone| bones(bone))
+    }
+}
+
 /// Where a line goes. Lengths are in the thickness of the joint.
 struct Course {
     /// Its middle: which way that is from the joint, and how far along the limb.

@@ -741,9 +741,9 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut clay = ClayBuffer::new(device);
-        clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
+        clay.update(device, &gpu.queue, studio.seen(), paint(studio));
         let mut map = SpaceMap::new(device);
-        let shape = Shape::new(studio.flesh());
+        let shape = Shape::new(studio.seen());
         let mut renderer = Self {
             bind_group: bind(
                 gpu,
@@ -756,7 +756,7 @@ impl Renderer {
             shape,
             format,
             strips: Strips::new(),
-            parts: studio.flesh().parts().len(),
+            parts: studio.seen().parts().len(),
             hair: None,
             clay,
             map,
@@ -786,8 +786,8 @@ impl Renderer {
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
         self.clay
-            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
-        let change = self.shape.update(studio.flesh());
+            .update(&gpu.device, &gpu.queue, studio.seen(), paint(studio));
+        let change = self.shape.update(studio.seen());
         self.show(gpu, studio, &change);
     }
 
@@ -795,13 +795,13 @@ impl Renderer {
     pub fn load_anew(&mut self, gpu: &Gpu, studio: &Studio) {
         self.clay = ClayBuffer::new(&gpu.device);
         self.clay
-            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
-        self.shape = Shape::new(studio.flesh());
+            .update(&gpu.device, &gpu.queue, studio.seen(), paint(studio));
+        self.shape = Shape::new(studio.seen());
         self.show(gpu, studio, &Change::all());
     }
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
-        let parts = studio.flesh().parts().len();
+        let parts = studio.seen().parts().len();
         if change.is_all || parts > self.parts + self.parts / 4 {
             self.strips.doubt();
         }
@@ -818,7 +818,7 @@ impl Renderer {
     }
 
     fn measure(&mut self, studio: &Studio) {
-        let (flesh, scars) = (studio.flesh(), studio.scars());
+        let (flesh, scars) = (studio.seen(), studio.scars());
         self.flesh_slope = flesh.flesh_slope();
         self.scar_slope = scars.slope();
         self.scar_height = scars.max_relief();
@@ -1092,8 +1092,12 @@ fn bind(
         .handles()
         .iter()
         .map(|handle| {
-            let is_secondary = studio.armature().is_secondary(handle.joint);
-            handle.position.extend(f32::from(is_secondary)).into()
+            // Those that are hidden keep their number.
+            let kind = match studio.shows_joint(handle.joint) {
+                true => f32::from(studio.armature().is_secondary(handle.joint)),
+                false => 2.0,
+            };
+            handle.position.extend(kind).into()
         })
         .collect();
     let handles = storage(device, "handles", bytemuck::cast_slice(&handles));
@@ -1114,7 +1118,7 @@ fn bind(
     map.update(
         device,
         &gpu.queue,
-        studio.flesh(),
+        studio.seen(),
         scar_height,
         &shape,
         change,

@@ -381,6 +381,21 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .words("hide skeleton joints armature")
         .keys([plain("b")])
         .on(desk.show_bones),
+        match desk.isolated {
+            Some(_) => Command::new(
+                "Show everything",
+                "Brings back the parts that are hidden",
+                Action::ShowAll,
+            ),
+            None => Command::new(
+                "Hide the rest",
+                "Leaves only the limbs that are selected, to work on those",
+                Action::Isolate,
+            )
+            .unless(!desk.can_isolate, "Pick a limb with Select first"),
+        }
+        .words("isolate solo hide unhide show only parts")
+        .keys([plain("i")]),
         Command::new(
             "Show ground",
             "Or hide it",

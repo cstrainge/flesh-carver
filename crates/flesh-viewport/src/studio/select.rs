@@ -269,7 +269,7 @@ impl Studio {
     /// Inside of what is in the middle of the image, or as deep as what is closest to it.
     pub fn framed_middle(&self, camera: &OrbitCamera) -> Vec3 {
         let ray = camera.ray(0.0, 0.0);
-        let front = self.flesh.closest_on_ray(camera.eye(), ray);
+        let front = self.seen().closest_on_ray(camera.eye(), ray);
         // On to the far side, or not at all if this is beside the creature.
         let (_, radius) = self.flesh.bounding_sphere();
         let mut deep = 0.0;
@@ -376,7 +376,7 @@ impl Studio {
         let eye = camera.eye();
         let [corners, between] = posed.corners();
         let is_seen = |p: Vec3| {
-            let hit = self.flesh.raycast(eye, (p - eye).normalize());
+            let hit = self.seen().raycast(eye, (p - eye).normalize());
             hit.is_none_or(|hit| eye.distance(hit) + FEEL * posed.thickness > eye.distance(p))
         };
         let in_hand = self.select_grab.as_ref().map(|grab| (&grab.work, grab));

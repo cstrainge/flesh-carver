@@ -574,7 +574,7 @@ impl Studio {
     fn joints_to_lock(&self) -> Vec<JointId> {
         let joints = self.group.iter().filter_map(|part| match part {
             Part::Joint(name) => self.armature.find(name),
-            Part::Plate(_) => None,
+            Part::Plate(_) | Part::Limb(_) => None,
         });
         let joints: Vec<_> = joints.collect();
         let mut between = self.armature.joints_between(&joints);

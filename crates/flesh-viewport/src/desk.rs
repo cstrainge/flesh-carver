@@ -219,6 +219,10 @@ pub struct Desk<'a> {
     pub bend_follows: Option<bool>,
     /// Whether the selected joints are one solid piece. `None` if there are not several.
     pub is_group_locked: Option<bool>,
+    /// How many limbs show while the rest is hidden, or `None` if all of it shows.
+    pub isolated: Option<usize>,
+    /// Whether something is selected that can show alone.
+    pub can_isolate: bool,
     /// The edges of all parts that are selected together, or one point for a joint.
     pub marks: Vec<Vec<[f32; 2]>>,
     /// Whether two plates are selected that could be one.
@@ -309,6 +313,10 @@ pub enum Action {
     TurnMuscles,
     /// Swaps where the selected muscles start and where they end.
     FlipMuscles,
+    /// Hides everything that is not selected.
+    Isolate,
+    /// Shows all of the creature again.
+    ShowAll,
     /// Makes one plate of the two that are selected.
     Join,
     /// Splits the limb of the selected joint in two from there on.

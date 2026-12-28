@@ -100,7 +100,7 @@ impl Studio {
         chosen: Option<usize>,
     ) -> Option<SidePull> {
         self.document.as_ref()?;
-        let hit = self.flesh.raycast(camera.eye(), ray)?;
+        let hit = self.seen().raycast(camera.eye(), ray)?;
         let closest = |limb: &Limb<'_>| {
             let bones = limb.bones.iter().enumerate();
             let heights = bones.map(|(i, part)| (i, part.posed.coords(hit)));
