@@ -685,6 +685,8 @@ struct Places {
     /// Which way each plate faces.
     outs: BTreeMap<String, Vec3>,
     gaps: BTreeMap<String, f32>,
+    /// Half of how thick each plate is.
+    thick: BTreeMap<String, f32>,
 }
 
 impl Places {
@@ -695,6 +697,8 @@ impl Places {
         let plates: BTreeMap<_, _> = plates.map(|p| (p.name.to_string(), p.origin)).collect();
         let outs = studio.flesh().plates().iter();
         let outs = outs.map(|p| (p.name.to_string(), p.turn * Vec3::Z));
+        let thick = studio.flesh().plates().iter();
+        let thick = thick.map(|p| (p.name.to_string(), p.thickness)).collect();
         let mut body = studio.armature.clone();
         let straps: Vec<_> = body.straps().iter().map(|s| s.name.clone()).collect();
         for strap in &straps {
@@ -722,6 +726,7 @@ impl Places {
             plates,
             outs: outs.collect(),
             gaps,
+            thick,
         }
     }
 
@@ -806,8 +811,15 @@ impl Places {
         }
         // What a slider pushes into the skin at one end comes out of it at the other.
         if !matches!(edit, Edit::TunePlate | Edit::Pose | Edit::MoveSlider) {
+            // The first of a row tilts up to lie over the next one.
+            let tilted = [Some(on.to_owned()), twin_name(on)];
+            let tilt = |name: &String| match edit {
+                Edit::Row if tilted.contains(&Some(name.clone())) => 2.0 * self.thick[name],
+                _ => 0.0,
+            };
             for (name, was) in &self.gaps {
-                if let Some(now) = now.gaps.get(name).filter(|now| **now - was.max(0.0) > 0.02) {
+                let most = was.max(0.0) + 0.02 + tilt(name);
+                if let Some(now) = now.gaps.get(name).filter(|now| **now > most) {
                     wrong.push(format!("{name} was {was} off the skin, and is {now} now"));
                 }
             }
@@ -880,8 +892,10 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
     Ok(())
 }
 
+type All = ([String; 2], Vec<Vec3>, Vec<Vec3>);
+
 /// Everything about the creature that shows or gets saved.
-fn all_of(studio: &Studio) -> ([String; 2], Vec<Vec3>, Vec<Vec3>) {
+fn all_of(studio: &Studio) -> All {
     let handles = studio.handles().iter().map(|handle| handle.position);
     let plates = studio.flesh().plates().iter().map(|plate| plate.origin);
     (
@@ -889,6 +903,15 @@ fn all_of(studio: &Studio) -> ([String; 2], Vec<Vec3>, Vec<Vec3>) {
         handles.collect(),
         plates.collect(),
     )
+}
+
+/// Whether two of those are the same, up to what the file rounds off. Redo reads the file
+/// again, which a drag has no need to.
+fn is_same(a: &All, b: &All) -> bool {
+    let near = |a: &[Vec3], b: &[Vec3]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 1e-4)
+    };
+    a.0 == b.0 && near(&a.1, &b.1) && near(&a.2, &b.2)
 }
 
 /// Beats up one creature. Returns what went wrong, and after which edits.
@@ -982,7 +1005,7 @@ fn beating(seed: u64) -> Result<(), String> {
             for _ in 0..done {
                 studio.redo();
             }
-            if all_of(&studio) != now {
+            if !is_same(&all_of(&studio), &now) {
                 return Err("redo does not do it again".to_owned());
             }
         }
