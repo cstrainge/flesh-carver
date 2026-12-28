@@ -6,13 +6,16 @@ use flesh_kernel::{
 };
 use wgpu::util::DeviceExt;
 
-use crate::{ClayBuffer, Markers, OrbitCamera, Studio, Tool, hide::hide_words};
+use crate::{ClayBuffer, Ground, Markers, OrbitCamera, SpaceMap, Studio, Tool, hide::hide_words};
 
 /// WGSL that evaluates a [`Field`] and its scars. Expects [`Segment`]s at group 0,
 /// binding 0, the two halves of [`ScarBuffers`] at bindings 2 and 3, and those of
 /// [`PlateBuffers`] at bindings 5 and 6, [`web_buffer`] at binding 7, [`head_buffer`] at binding 9, [`ClayBuffer`]
-/// at binding 8, and [`hide_buffer`] at binding 10.
-pub const FIELD_SHADER: &str = include_str!("shaders/field.wgsl");
+/// at binding 8, a [`SpaceMap`] of all that at binding 10, and [`hide_buffer`] at binding 11.
+pub const FIELD_SHADER: &str = concat!(
+    include_str!("shaders/map.wgsl"),
+    include_str!("shaders/field.wgsl")
+);
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
 /// A graphics device and its queue.
@@ -95,6 +98,8 @@ pub struct Segment {
     /// Which of the shaped bones this is, counting from 1. 0 for a bone without a shape.
     contour: u32,
     is_secondary: u32,
+    seam: f32,
+    pad: [f32; 3],
 }
 
 impl Segment {
@@ -149,6 +154,14 @@ impl Segment {
         });
         let capsule = &part.posed;
         let bow = capsule.bow();
+        let is_bowed = bow != Bow::default();
+        // A bone that is shaped is not bowed, so its miter goes in the same place.
+        let miter = capsule.miter();
+        let (slopes, twist) = if is_bowed {
+            (bow.slopes, bow.twist)
+        } else {
+            (miter.slopes, [miter.tip, 0.0])
+        };
         let (center, reach) = capsule.bounding_sphere();
         let [side, axis, front] = capsule.frame();
         let [section0, section1] = capsule
@@ -183,16 +196,13 @@ impl Segment {
             rise: 0.0,
             span: [0.0, 1.0],
             strand: 0,
-            is_bowed: (bow != Bow::default()).into(),
-            bow: [
-                bow.slopes[0].x,
-                bow.slopes[0].y,
-                bow.slopes[1].x,
-                bow.slopes[1].y,
-            ],
-            twist: bow.twist,
+            is_bowed: is_bowed.into(),
+            bow: [slopes[0].x, slopes[0].y, slopes[1].x, slopes[1].y],
+            twist,
             contour: 0,
             is_secondary: part.is_secondary.into(),
+            seam: part.seam(),
+            pad: [0.0; 3],
         }
     }
 }
@@ -540,8 +550,14 @@ struct View {
     scar_height: f32,
     hot_handle: u32,
     handle_shape: u32,
-    fold_height: f32,
     show_plates: u32,
+    // The shader starts the next one at a multiple of 8.
+    gap: u32,
+    ground_middle: [f32; 2],
+    ground_height: f32,
+    ground_square: f32,
+    ground_reach: f32,
+    pad: [u32; 3],
 }
 
 /// Everything that can change between two images of the same creature.
@@ -556,6 +572,8 @@ pub struct Frame {
     pub hot_handle: Option<usize>,
     /// Picks the shape of the handles.
     pub tool: Tool,
+    /// The grid under the creature, if it shows.
+    pub ground: Option<Ground>,
 }
 
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
@@ -564,10 +582,10 @@ pub struct Renderer {
     bind_group: wgpu::BindGroup,
     view_buffer: wgpu::Buffer,
     clay: ClayBuffer,
+    map: SpaceMap,
     flesh_slope: f32,
     scar_slope: f32,
     scar_height: f32,
-    fold_height: f32,
     bounds: (Vec3, f32),
 }
 
@@ -609,15 +627,16 @@ impl Renderer {
         });
         let mut clay = ClayBuffer::new(device);
         clay.update(device, &gpu.queue, studio.flesh());
+        let mut map = SpaceMap::new(device);
         let mut renderer = Self {
-            bind_group: bind(device, &pipeline, &view_buffer, &clay, studio),
+            bind_group: bind(gpu, &pipeline, &view_buffer, &clay, &mut map, studio),
             clay,
+            map,
             pipeline,
             view_buffer,
             flesh_slope: 1.0,
             scar_slope: 0.0,
             scar_height: 0.0,
-            fold_height: 0.0,
             bounds: (Vec3::ZERO, 0.0),
         };
         renderer.measure(studio);
@@ -626,13 +645,13 @@ impl Renderer {
 
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
-        let device = &gpu.device;
-        self.clay.update(device, &gpu.queue, studio.flesh());
+        self.clay.update(&gpu.device, &gpu.queue, studio.flesh());
         self.bind_group = bind(
-            device,
+            gpu,
             &self.pipeline,
             &self.view_buffer,
             &self.clay,
+            &mut self.map,
             studio,
         );
         self.measure(studio);
@@ -641,9 +660,6 @@ impl Renderer {
     fn measure(&mut self, studio: &Studio) {
         let (flesh, scars) = (studio.flesh(), studio.scars());
         self.flesh_slope = flesh.flesh_slope();
-        // What the skin wears goes over the bones as folds do.
-        let worn = flesh.hide().map_or(0.0, |hide| hide.high());
-        self.fold_height = flesh.fold_height() + worn;
         self.scar_slope = scars.slope();
         self.scar_height = scars.max_relief();
         let (center, radius) = flesh.bounding_sphere();
@@ -676,12 +692,17 @@ impl Renderer {
                 Markers::Pluses => 2,
                 Markers::None => 3,
             },
-            fold_height: self.fold_height,
             show_plates: matches!(
                 frame.tool,
                 Tool::Select | Tool::Plate | Tool::String | Tool::Cut
             )
             .into(),
+            gap: 0,
+            ground_middle: frame.ground.map_or([0.0; 2], |ground| ground.middle),
+            ground_height: frame.ground.map_or(0.0, |ground| ground.height),
+            ground_square: frame.ground.map_or(1.0, |ground| ground.square),
+            ground_reach: frame.ground.map_or(0.0, |ground| ground.reach),
+            pad: [0; 3],
         };
         gpu.queue
             .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&view));
@@ -710,12 +731,14 @@ impl Renderer {
 }
 
 fn bind(
-    device: &wgpu::Device,
+    gpu: &Gpu,
     pipeline: &wgpu::RenderPipeline,
     view: &wgpu::Buffer,
     clay: &ClayBuffer,
+    map: &mut SpaceMap,
     studio: &Studio,
 ) -> wgpu::BindGroup {
+    let device = &gpu.device;
     let segments = Segment::all(studio.flesh());
     let segments = storage(device, "segments", bytemuck::cast_slice(&segments));
     let scars = ScarBuffers::new(device, studio.scars());
@@ -732,23 +755,26 @@ fn bind(
     let webs = web_buffer(device, studio.flesh());
     let heads = head_buffer(device, studio.flesh());
     let hide = hide_buffer(device, studio.flesh());
-    let entries = [
+    let shape = [
         (0, &segments),
-        (1, view),
         (2, &scars.chunks),
         (3, &scars.points),
-        (4, &handles),
         (5, &plates.plates),
         (6, &plates.corners),
         (7, &webs),
         (8, clay.buffer()),
         (9, &heads),
-        (10, &hide),
-    ]
-    .map(|(binding, buffer)| wgpu::BindGroupEntry {
+        (11, &hide),
+    ];
+    let scar_height = studio.scars().max_relief();
+    map.update(device, &gpu.queue, studio.flesh(), scar_height, &shape);
+    let rest = [(1, view), (4, &handles), (10, map.buffer())];
+    let entries = shape.into_iter().chain(rest);
+    let entries = entries.map(|(binding, buffer)| wgpu::BindGroupEntry {
         binding,
         resource: buffer.as_entire_binding(),
     });
+    let entries: Vec<_> = entries.collect();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("viewport"),
         layout: &pipeline.get_bind_group_layout(0),

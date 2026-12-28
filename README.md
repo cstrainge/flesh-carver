@@ -22,7 +22,11 @@ Pick a tool from the bar, then drag on the creature. The same tools work on ever
 creature, and any part of it will do: you do not have to hit a joint.
 
 - **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
-  A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone.
+  A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone. The
+  gizmo then has the whole limb, be it a leg or a finger: drag its middle or its arrows to
+  slide the limb over the body, the round dot to swing it, the ring to turn which way it
+  faces, and the square to size it. *Length* and *Thickness* do only that. So any finger
+  makes a thumb, and a hand has as many of them as you like. A click on a joint has only that joint.
   `Delete` removes what is picked. No tool makes a muscle, plate or limb from a click: that takes
   a drag. Drag a plate and it slides over
   the body, around the back or onto another limb. For exact moves it has a gizmo: the
@@ -35,8 +39,6 @@ creature, and any part of it will do: you do not have to hit a joint.
   Drop a dot on one across the plate to cut the plate in two between them. *Dome* puffs a plate up or hollows it out, and *Arch* bows a rib.
   A joint has arrows too, along its bone, sideways and out of its front, and the square
   makes it thicker.
-  Drag the first joint of a limb and all of it slides over the body, turning with the
-  skin.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
   With two plates picked, *Join* makes them one.
@@ -99,7 +101,7 @@ creature, and any part of it will do: you do not have to hit a joint.
   Hands, paws, hoofs, fins and wings are a kind that can be tuned. They are all
   bones side by side with skin between them, so a fin is as quick as a hand. Pull it from
   the end of an arm, or anywhere on the body. Scroll while you pull for more or fewer bones.
-  Then pull a finger aside to make it a thumb, or pull the skin out toward the tips. The
+  Then pull a finger aside, or pull the skin out toward the tips. The
   sliders change the last one, or the one you click. Wings and fins lie on the skin where you
   grab it. After that its bones are limbs like any
   others.
@@ -180,6 +182,13 @@ creature, and any part of it will do: you do not have to hit a joint.
 
 ![A round tube of a body, the torso that a new creature starts from, and the same one with a broader chest and a narrow waist, each from the front, the side and at an angle](docs/torso.png)
 
+The ball in the corner shows which way you look. Up always stays up. While the view turns, a
+dashed line shows the axis, and the dot on it is the point that stays put: the spot you
+pressed on, or else what is selected, or else the middle of what you see. The grid under the
+creature shows level, and is gone when you look from below.
+
+![The view turning around a hand, with the axis standing in it and the ball in the corner](docs/turning.png)
+
 *Mirror*, under the tools, does everything on both sides at once: grow one arm and get
 two, draw one rib and get a pair. New creatures start with it on. What comes out of the
 middle, like a neck, stays there and stays single. Turn it off to change one side alone.
@@ -228,7 +237,13 @@ Everything has a button. These are quicker:
 
 | Input | Does |
 | --- | --- |
-| Drag beside the creature, right-drag or Alt-drag | Turn it |
+| Drag beside the creature, or Alt-drag | Turn the view. Sideways goes around, up and down tilts, aslant does both |
+| Right-drag on the creature | Turn the view around that spot |
+| Shift, while turning | Stop at every 15 degrees |
+| Drag the ball in the corner | Turn freely. The bars at its rim turn one way only |
+| Click `F`, `B`, `L`, `R`, `T` or `U` on the ball | Look from the front, back, left, right, top or under. Again for the opposite side |
+| `,` | Back to the view before |
+| `G` | Show or hide the ground |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
@@ -283,6 +298,13 @@ To render an image without a window:
 cargo run --release -p flesh-viewport -- --shot arm.png --yaw 200
 ```
 
+To time how fast it draws, poses and sculpts on your computer, for a creature of your own or
+for the demo arm:
+
+```sh
+cargo run --release -p flesh-viewport -- creature.flesh --bench
+```
+
 On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
 
@@ -333,7 +355,8 @@ In Unreal, turn on Flip Green Channel for the normals. How it works is in
   writes scars and poses; `src/carving.rs` describes the `.carve` format.
 - `flesh-kernel`: armatures, signed distance functions and scars, with no GPU dependency.
 - `flesh-viewport`: the wgpu window, its tools and its sphere-tracing shader. New tools
-  start in `src/tools.rs`.
+  start in `src/tools.rs`. `src/shaders/map.wgsl` explains the map that keeps rays from
+  looking at every part.
 
 ## License
 

@@ -3,13 +3,13 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Contour, CrossSection, Eye, Field, Form, Grain, Head, HeadMap,
-    Hide, Hook, Joint, Mouth, Part, Pelt, Plate, Pose, Quat, Scar, ScarRelief, Shaped, Strap,
-    TaperedCapsule, Vec2, Vec3, Web,
+    Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Eye, Field, Form, Grain, Head,
+    HeadMap, Hide, Hook, Joint, Miter, Mouth, Part, Pelt, Plate, Pose, Quat, Scar, ScarRelief,
+    Shaped, Strap, TaperedCapsule, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
-    ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, clawed_arm, head_buffer,
-    hide_buffer, web_buffer,
+    ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap, clawed_arm,
+    head_buffer, hide_buffer, web_buffer,
 };
 use wgpu::util::DeviceExt;
 
@@ -43,7 +43,30 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
 }
 ";
 
+/// The distances without a map of the space around the creature. With one they have to be
+/// the same.
 fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32; 4]]) -> Vec<f32> {
+    let [mapped, plain] =
+        [true, false].map(|is_mapped| probe(gpu, field, scars, points, is_mapped));
+    let has_clay = field.coat().is_some() || field.shells().iter().any(Option::is_some);
+    for ((point, a), b) in points.iter().zip(&mapped).zip(&plain) {
+        // Out where clay does not get to, the map leaves it out.
+        let is_clear = has_clay && *b > 0.002 && a > b;
+        assert!(
+            is_clear || (a - b).abs() < 1e-5,
+            "at {point:?}: {a} with a map, {b} without"
+        );
+    }
+    plain
+}
+
+fn probe(
+    gpu: &Gpu,
+    field: &Field,
+    scars: &ScarRelief,
+    points: &[[f32; 4]],
+    is_mapped: bool,
+) -> Vec<f32> {
     let device = &gpu.device;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
@@ -75,6 +98,7 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
     };
     let result = output(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
     let readback = output(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let scar_height = scars.max_relief();
     let scars = ScarBuffers::new(device, scars);
     let plates = PlateBuffers::new(device, field);
     let webs = web_buffer(device, field);
@@ -98,20 +122,23 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
             entries: &entries,
         })
     };
-    let shape = group(
-        0,
-        &[
-            (0, &segments),
-            (2, &scars.chunks),
-            (3, &scars.points),
-            (5, &plates.plates),
-            (6, &plates.corners),
-            (7, &webs),
-            (8, clay.buffer()),
-            (9, &heads),
-            (10, &hide),
-        ],
-    );
+    let mut shape = vec![
+        (0, &segments),
+        (2, &scars.chunks),
+        (3, &scars.points),
+        (5, &plates.plates),
+        (6, &plates.corners),
+        (7, &webs),
+        (8, clay.buffer()),
+        (9, &heads),
+        (11, &hide),
+    ];
+    let mut map = SpaceMap::new(device);
+    if is_mapped {
+        map.update(device, &gpu.queue, field, scar_height, &shape);
+    }
+    shape.push((10, map.buffer()));
+    let shape = group(0, &shape);
     let probe = group(1, &[(0, &points_in), (1, &result)]);
     let mut encoder = device.create_command_encoder(&Default::default());
     {
@@ -139,7 +166,13 @@ fn contoured() -> Field {
     let bone = |a, b, radii, span| {
         let sections = [CrossSection::new(1.3, 0.2, 0.1), CrossSection::ROUND];
         let contour = contour.clone();
+        let axis = |a: Vec3, b: Vec3| (b - a).normalize();
+        let way = (axis(ends[0], knee) + axis(knee, ends[1])).normalize();
+        let own = axis(a, b);
+        let ways = if a == knee { [way, own] } else { [own, way] };
+        let miter = Miter::new(own, ways, Vec3::Z);
         TaperedCapsule::curved(a, b, radii, [0.02, -0.02], Vec3::Z, sections)
+            .mitred(miter)
             .shaped(Some(Shaped { contour, span }))
     };
     let part = |name: &str, capsule: TaperedCapsule, continues| Part {

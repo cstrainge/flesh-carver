@@ -37,6 +37,10 @@ pub enum Grip {
     Out,
     Turn,
     Size,
+    /// Swings a whole limb to where it points.
+    Aim,
+    /// Moves it wherever the pointer goes.
+    Middle,
     /// Moves one corner of the outline.
     Corner(usize),
     /// Puts a new corner between this one and the next.
@@ -55,6 +59,8 @@ pub struct Gizmo {
     pub ring: Option<f32>,
     /// The square that sizes it.
     pub knob: [f32; 2],
+    /// The dot that swings it, if it is a whole limb.
+    pub aim: Option<[f32; 2]>,
 }
 
 /// A corner of the selected plate, or a place for a new one.
@@ -136,7 +142,7 @@ pub(super) fn length(a: [f32; 2]) -> f32 {
     a[0].hypot(a[1])
 }
 
-fn angle(a: [f32; 2]) -> f32 {
+pub(super) fn angle(a: [f32; 2]) -> f32 {
     a[1].atan2(a[0])
 }
 
@@ -186,10 +192,28 @@ fn on_plane(plate: &PosedPlate, camera: &OrbitCamera, at: [f32; 2]) -> Vec3 {
 }
 
 impl Gizmo {
+    /// Where to take hold of a part of it.
+    #[cfg(test)]
+    pub(super) fn place(&self, grip: Grip) -> Option<[f32; 2]> {
+        match grip {
+            Grip::Middle => Some(self.middle),
+            Grip::Aim => self.aim,
+            Grip::Size => Some(self.knob),
+            Grip::Turn => Some(minus(self.middle, [self.ring?, 0.0])),
+            _ => {
+                let (_, line) = self.arrows.iter().find(|(other, _)| *other == grip)?;
+                line.last().copied()
+            }
+        }
+    }
+
     /// The knob or the tip of an arrow at a point of the image.
     fn end_near(&self, at: [f32; 2], reach: f32) -> Option<Grip> {
         if length(minus(self.knob, at)) < reach {
             return Some(Grip::Size);
+        }
+        if self.aim.is_some_and(|aim| length(minus(aim, at)) < reach) {
+            return Some(Grip::Aim);
         }
         let tip = self.arrows.iter().find(|(_, line)| {
             line.last()
@@ -221,6 +245,40 @@ impl Studio {
     pub fn pick_plate(&mut self, name: Arc<str>) {
         self.picked = Some(name);
         self.picked_strap = None;
+    }
+
+    /// The middle of the plates, muscles and joints that are selected, if any. A joint that
+    /// is selected alone is not known here.
+    pub fn held_middle(&self) -> Option<Vec3> {
+        let mut marks = self.group_marks();
+        marks.extend(self.muscles().iter().map(|muscle| self.strap_line(muscle)));
+        if marks.is_empty() {
+            let plate = || Some(self.flesh.plate(self.picked()?)?.origin);
+            let strap = || Some(self.strap_line(&self.picked_strap()?.name));
+            marks.extend(plate().map(|at| vec![at]).or_else(strap));
+        }
+        let middles = marks.iter().filter(|mark| !mark.is_empty());
+        let middles = middles.map(|mark| mark.iter().sum::<Vec3>() / mark.len() as f32);
+        let middles: Vec<Vec3> = middles.collect();
+        let count = middles.len() as f32;
+        (count > 0.0).then(|| middles.into_iter().sum::<Vec3>() / count)
+    }
+
+    /// Inside of what is in the middle of the image, or as deep as what is closest to it.
+    pub fn framed_middle(&self, camera: &OrbitCamera) -> Vec3 {
+        let ray = camera.ray(0.0, 0.0);
+        let front = self.flesh.closest_on_ray(camera.eye(), ray);
+        // On to the far side, or not at all if this is beside the creature.
+        let (_, radius) = self.flesh.bounding_sphere();
+        let mut deep = 0.0;
+        for _ in 0..256 {
+            let distance = self.flesh.distance(front + ray * (deep + 1e-3 * radius));
+            if distance.value > 0.0 || deep > 2.0 * radius {
+                break;
+            }
+            deep += distance.step().abs().max(1e-3 * radius);
+        }
+        front + ray * (0.5 * deep)
     }
 
     /// Lets go of what was selected last, except for a joint.
@@ -299,6 +357,7 @@ impl Studio {
             ],
             ring: Some(ring),
             knob: plus(middle, [side, -side]),
+            aim: None,
         })
     }
 
@@ -466,7 +525,7 @@ impl Studio {
         let [along, around] = pattern.ways(&self.flesh);
         let mut held = self.flesh.in_pose(pattern.middle());
         let work = match grip {
-            None => Work::Slide,
+            None | Some(Grip::Aim | Grip::Middle) => Work::Slide,
             Some(Grip::Along) => Work::Walk {
                 way: along,
                 pull: pull(Grip::Along),

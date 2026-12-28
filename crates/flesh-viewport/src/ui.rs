@@ -12,12 +12,13 @@ use egui::{
 use flesh_creature::Clay;
 use flesh_kernel::{Brush, Pupil, Vec3};
 use flesh_viewport::{
-    Brushes, Dial, Feature, Grip, HideLook, HideZone, Icon, Kind, MuscleKind, Pull, Room, Studio,
-    Tool,
+    Axis, Brushes, Dial, Face, Feature, Grip, HideLook, HideZone, Icon, Kind, MuscleKind,
+    OrbitCamera, Pull, Room, Studio, Tool,
 };
 
 use crate::{
     app::Tunes,
+    ball::{self, Spin, Spindle},
     limits::{self, Limits},
     pulls, shelf,
 };
@@ -101,12 +102,19 @@ pub struct Handles {
     pub arrows: [(Grip, Vec<[f32; 2]>); 3],
     pub ring: Option<f32>,
     pub knob: [f32; 2],
+    pub aim: Option<[f32; 2]>,
     /// The one in hand, or that a click would take hold of.
     pub hot: Option<Grip>,
 }
 
 /// What the panels show.
 pub struct Desk<'a> {
+    pub camera: OrbitCamera,
+    /// What the view turns around right now.
+    pub turns: Option<Axis>,
+    pub spindle: Option<Spindle>,
+    pub can_look_back: bool,
+    pub shows_ground: bool,
     pub tool: Tool,
     pub name: &'a str,
     pub saved: Saved<'a>,
@@ -145,6 +153,8 @@ pub struct Desk<'a> {
     pub limb_follows: bool,
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
+    /// Whether the joint is on a limb that could be selected as a whole.
+    pub has_whole_limb: bool,
     pub brush: f32,
     /// What can be dragged out of the body, and what the next drag pulls out.
     pub pieces: Vec<String>,
@@ -268,6 +278,12 @@ pub enum Action {
     /// Lets the next drag repeat what is selected, or not.
     Row(bool),
     ResetView,
+    /// Goes to a side of the creature.
+    Face(Face),
+    /// Turns the view with the ball in the corner.
+    Spin(Spin),
+    LookBack,
+    ShowGround(bool),
     Play,
     Relax,
     Thickness(f32),
@@ -308,6 +324,7 @@ pub enum Action {
     Dial(usize, f32),
     /// What a solid limb is colored with.
     SolidColor([f32; 3]),
+    WholeLimb,
     Slider(String, f32),
 }
 
@@ -368,12 +385,14 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     dots(ui, desk);
     ring(ui, desk);
     sketch(ui, desk);
+    ball::spindle(ui, desk);
     if !over_panel {
         context.set_cursor_icon(desk.cursor);
         cross_out(ui, desk);
     }
     file_bar(&context, desk, actions);
     view_bar(&context, desk, actions);
+    ball::show(&context, desk, vec2(-GAP, UNDER_FILE_BAR), actions);
     tool_bar(&context, desk, actions);
     tray(&context, desk, actions);
     creature_sliders(&context, desk, actions);
@@ -585,6 +604,14 @@ fn gizmo(ui: &Ui, desk: &Desk<'_>) {
                 Stroke::NONE,
             ));
         }
+    }
+    if let Some(aim) = gizmo.aim {
+        let (width, color) = paint(Grip::Aim, BONE);
+        let aim = place(aim);
+        painter.line_segment([middle, aim], Stroke::new(width + 1.0, PANEL));
+        painter.line_segment([middle, aim], Stroke::new(width - 1.0, color));
+        painter.circle_filled(aim, width + 5.5, PANEL);
+        painter.circle_filled(aim, width + 4.0, color);
     }
     let (width, color) = paint(Grip::Size, BONE);
     let knob = egui::Rect::from_center_size(place(gizmo.knob), vec2(1.0, 1.0) * (width + 9.5));
@@ -946,8 +973,8 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                             }
                         });
                     }
-                    let hint = "Drag beside the creature, or with the right button, to turn it. \
-                            Scroll to zoom. Shift-drag to slide it.";
+                    let hint = "Drag beside the creature to turn it, or right-drag to turn around a spot. \
+                            Scroll: zoom. Shift-drag: slide.";
                     ui.label(RichText::new(hint).color(DIM).size(12.0));
                 });
         });
@@ -1078,7 +1105,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             copy_button(ui, desk, actions);
         }
         // Without a part there is no thickness either.
-        Tool::Select if desk.thickness.is_none() => {
+        Tool::Select if desk.thickness.is_none() && !desk.starts_limb => {
             let key = if cfg!(target_os = "macos") {
                 "Cmd"
             } else {
@@ -1111,6 +1138,8 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                         actions.push(Action::Thickness(now));
                     }
                 }
+                // A whole limb has a dial for that.
+                None if desk.starts_limb => {}
                 None => {
                     let hint = "Click a joint to set how thick it is.";
                     ui.label(RichText::new(hint).color(DIM));
@@ -1150,8 +1179,15 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 }
             }
             if desk.starts_limb {
-                let hint = "Drag it and the whole limb slides over the body.";
+                let hint = "The whole limb: drag its middle to slide it, the dot to swing it, \
+                            and the ring to turn which way it faces.";
                 ui.label(RichText::new(hint).color(DIM));
+            } else if desk.has_whole_limb {
+                let more = "Move, turn and size all of it. A click on its flesh does the same.";
+                let button = ui.button("Whole limb");
+                if button.on_hover_text(more).clicked() {
+                    actions.push(Action::WholeLimb);
+                }
             }
             if desk.tool == Tool::Stretch {
                 let mut follows = desk.limb_follows;

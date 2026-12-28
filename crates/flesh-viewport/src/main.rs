@@ -1,14 +1,16 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
-use flesh_viewport::{Frame, Gpu, Tool, snapshot};
+use flesh_viewport::{Frame, Gpu, Ground, Tool, bench, snapshot};
 
 use shelf::Creature;
 
 mod app;
+mod ball;
 mod export;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
+mod prefs;
 mod pulls;
 mod recovery;
 mod screen;
@@ -23,6 +25,8 @@ exist yet starts out as a bare torso.
 
   --set NAME=VALUE Move one of the creature's sliders. Can be repeated
   --shot FILE.png  Write an image instead of opening a window
+  --bench          Time how fast it draws, poses and sculpts instead, for a full window on
+                   a dense screen unless --size says otherwise. Saves nothing
   --export FILE    Write a mesh instead: .fbx with bones for Blender and game engines,
                    or .obj with the quads alone
   --size WxH       Image size (default 1600x1000)
@@ -32,6 +36,7 @@ exist yet starts out as a bare torso.
   --bend DEGREES   Close the demo arm's elbow, or open it if negative
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
   --no-bones       Hide the armature lines
+  --ground         Show the grid under the creature in an image
 
 Nothing is saved until you press Save. The shape goes in the .flesh file, the scars
 and the pose in a .carve file next to it.";
@@ -41,11 +46,13 @@ struct Options {
     sliders: Vec<(String, f64)>,
     shot: Option<PathBuf>,
     export: Option<PathBuf>,
-    size: [u32; 2],
+    bench: bool,
+    size: Option<[u32; 2]>,
     view: View,
     bend: f32,
     fat: Option<f32>,
     show_bones: bool,
+    shows_ground: bool,
 }
 
 /// Changes to the camera's starting view.
@@ -64,11 +71,13 @@ impl Options {
             sliders: Vec::new(),
             shot: None,
             export: None,
-            size: [1600, 1000],
+            bench: false,
+            size: None,
             view: View::default(),
             bend: 0.0,
             fat: None,
             show_bones: true,
+            shows_ground: false,
         };
         while let Some(flag) = args.next() {
             let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -80,12 +89,14 @@ impl Options {
                 "-h" | "--help" => return Ok(None),
                 "--shot" => options.shot = Some(value()?.into()),
                 "--export" => options.export = Some(value()?.into()),
+                "--bench" => options.bench = true,
                 "--size" => {
                     let text = value()?;
-                    options.size = text
+                    let size = text
                         .split_once('x')
                         .and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?]))
                         .ok_or(format!("--size needs WIDTHxHEIGHT, not {text:?}"))?;
+                    options.size = Some(size);
                 }
                 "--yaw" => options.view.yaw = Some(number(value()?)?.to_radians()),
                 "--pitch" => {
@@ -102,6 +113,7 @@ impl Options {
                 "--bend" => options.bend = number(value()?)?.to_radians(),
                 "--fat" => options.fat = Some(number(value()?)?),
                 "--no-bones" => options.show_bones = false,
+                "--ground" => options.shows_ground = true,
                 "--set" => {
                     let text = value()?;
                     let slider = text
@@ -184,6 +196,12 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
     camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
     camera.pitch = options.view.pitch.unwrap_or(camera.pitch);
     camera.zoom(options.view.zoom);
+    if options.bench {
+        let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
+        let size = options.size.unwrap_or([2560, 1600]);
+        print!("{}", bench(&gpu, &mut creature.studio, camera, size)?);
+        return Ok(());
+    }
     let Some(path) = &options.shot else {
         return app::run(creature, camera, options.show_bones);
     };
@@ -194,11 +212,14 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
     let gpu = Gpu::open(&wgpu::Instance::default(), None)?;
     let frame = Frame {
         camera,
-        size: options.size,
+        size: options.size.unwrap_or([1600, 1000]),
         samples: 3,
         show_bones: options.show_bones,
         hot_handle: None,
         tool: Tool::Stretch,
+        ground: options
+            .shows_ground
+            .then(|| Ground::under(creature.studio.flesh())),
     };
     snapshot(&gpu, &creature.studio, &frame, path)
 }
