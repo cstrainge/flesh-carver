@@ -880,6 +880,90 @@ impl Document {
         changed
     }
 
+    /// Makes the bone inside of the flesh at a point thicker or thinner, as a share of that. See
+    /// [`Joint::core`](flesh_kernel::Joint::core). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_core(&mut self, joint: &str, core: f32) -> bool {
+        let list = |limb: &[&Handle]| {
+            let usual = flesh_kernel::Armature::CORE;
+            limb.iter().map(|h| h.core.unwrap_or(usual)).collect()
+        };
+        let is_done = |now: &Handle| now.core.is_some_and(|now| (now - core).abs() < 1e-3);
+        self.set_along(joint, "core", core, list, is_done)
+    }
+
+    /// Makes that bone wide and flat above 1, or deep and narrow below.
+    pub fn set_core_aspect(&mut self, joint: &str, aspect: f32) -> bool {
+        let list = |limb: &[&Handle]| limb.iter().map(|h| h.core_aspect).collect();
+        let is_done = |now: &Handle| (now.core_aspect - aspect).abs() < 1e-3;
+        self.set_along(joint, "core_aspect", aspect, list, is_done)
+    }
+
+    fn set_along(
+        &mut self,
+        joint: &str,
+        property: &str,
+        to: f32,
+        list: impl Fn(&[&Handle]) -> Vec<f32>,
+        is_done: impl Fn(&Handle) -> bool,
+    ) -> bool {
+        let drag = self.start(&format!("{property} {joint}"));
+        self.set_tree(drag.before.clone());
+        let tree = drag.points.iter().find(|h| h.joint == joint);
+        let tree = tree.and_then(|target| {
+            let limb = drag.points.iter().filter(|h| h.spline == target.spline);
+            let mut numbers = list(&limb.collect::<Vec<_>>());
+            *numbers.get_mut(target.index)? = to;
+            self.with_list(&drag, target, property, &numbers)
+        });
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            points
+                .iter()
+                .find(|h| h.joint == joint)
+                .is_some_and(is_done)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
+    /// Divides the bones of the limb that a point is in into segments, with how long each is
+    /// next to the others. Fewer than two make it whole. See
+    /// [`Armature::set_segments`](flesh_kernel::Armature::set_segments). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_segments(&mut self, joint: &str, lengths: &[f32]) -> bool {
+        let drag = self.start(&format!("segments {joint}"));
+        self.set_tree(drag.before.clone());
+        let target = drag.points.iter().find(|h| h.joint == joint);
+        let is_even = lengths.iter().all(|long| (long - 1.0).abs() < 5e-4);
+        let tree = target.and_then(|target| match is_even {
+            true => self.with_line(&drag, target, "segments", lengths.len().to_string()),
+            false => self.with_list(&drag, target, "segments", lengths),
+        });
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| {
+                now.segments.len() == lengths.len()
+                    && now
+                        .segments
+                        .iter()
+                        .zip(lengths)
+                        .all(|(a, b)| (a - b).abs() < 1e-3)
+            })
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
     /// Makes the flesh that folds at a point softer or firmer. See
     /// [`Joint::tone`](flesh_kernel::Joint::tone). Call this for every move of the
     /// slider, as with [`drag`](Self::drag).
@@ -1173,7 +1257,17 @@ impl Document {
             edits.push(append(line, count, "free")?);
         }
         for shape in [
-            "aspect", "pinch", "flatten", "tone", "crease", "wring", "fat", "loose", "solid",
+            "aspect",
+            "pinch",
+            "flatten",
+            "tone",
+            "crease",
+            "wring",
+            "fat",
+            "loose",
+            "solid",
+            "core",
+            "core_aspect",
         ] {
             if let Some(line) = last_line(block, shape)
                 && let Some(Expr::List(items)) = line.value()?.expr()
@@ -1348,8 +1442,20 @@ impl Document {
             for line in block.properties() {
                 let target = line.target().map(|t| t.text());
                 let per_point = [
-                    "points", "radius", "aspect", "pinch", "flatten", "tone", "crease", "wring",
-                    "fat", "loose", "solid", "turns",
+                    "points",
+                    "radius",
+                    "aspect",
+                    "pinch",
+                    "flatten",
+                    "tone",
+                    "crease",
+                    "wring",
+                    "fat",
+                    "loose",
+                    "solid",
+                    "turns",
+                    "core",
+                    "core_aspect",
                 ];
                 if target.as_deref().is_some_and(|t| per_point.contains(&t))
                     && let Some(Expr::List(items)) = line.value()?.expr()

@@ -16,8 +16,19 @@ use std::collections::BTreeMap;
 type Triple = [f64; 3];
 
 /// Properties of a limb that are spread evenly along it if they are a list.
-const SPREAD: [&str; 10] = [
-    "radius", "aspect", "pinch", "flatten", "tone", "crease", "wring", "loose", "fat", "solid",
+const SPREAD: [&str; 12] = [
+    "radius",
+    "aspect",
+    "pinch",
+    "flatten",
+    "tone",
+    "crease",
+    "wring",
+    "loose",
+    "fat",
+    "solid",
+    "core",
+    "core_aspect",
 ];
 /// Sizes. A slider multiplies them, so that it does as much to a part that has been made
 /// bigger since.
@@ -419,6 +430,8 @@ fn usual(kind: &str, property: &str) -> Option<(Option<&'static str>, Value)> {
         ("spline" | "bone", "tone") => number("tone", 0.5),
         ("spline" | "bone", "crease") => number("crease", 0.0),
         ("spline" | "bone", "wring") => number("wring", 1.0),
+        ("spline" | "bone", "core") => number("core", f64::from(flesh_kernel::Armature::CORE)),
+        ("spline" | "bone", "core_aspect") => number("core_aspect", 1.0),
         ("spline" | "bone", "loose") => number("loose", 0.0),
         ("spline" | "bone", "fat") => number("fat", 0.0),
         ("spline" | "bone", "solid") => number("solid", 0.0),

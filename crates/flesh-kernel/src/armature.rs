@@ -62,6 +62,11 @@ pub struct Joint {
     /// because the whole forearm does, up to the elbow. At 0 all of that is right at the
     /// joint.
     pub wring: f32,
+    /// How thick the hard bone inside of the flesh is here, as a share of that. `None` is as
+    /// thick as usual. See [`Armature::core`].
+    pub core: Option<f32>,
+    /// How wide that bone is for its depth.
+    pub core_aspect: f32,
 }
 
 impl Joint {
@@ -81,6 +86,8 @@ impl Joint {
             turning: Turning::Free,
             glide: 0.0,
             wring: 1.0,
+            core: None,
+            core_aspect: 1.0,
         }
     }
 }
@@ -222,6 +229,8 @@ pub struct Armature {
     jiggle: f32,
     /// Parts and joints that are exported in a layer of their own, with its name.
     layers: Vec<[Arc<str>; 2]>,
+    /// Limbs whose bones come in segments, and how long each is next to the others.
+    pub(crate) segments: Vec<(Arc<str>, Vec<f32>)>,
 }
 
 /// What happens to the joints beyond one that moves.
@@ -544,6 +553,7 @@ impl Armature {
             fat: Fat::default(),
             jiggle: 0.0,
             layers: Vec::new(),
+            segments: Vec::new(),
         }
     }
 
@@ -1050,7 +1060,7 @@ impl Armature {
     }
 
     /// Whether the root is a ball of its own, because no flesh grows from it.
-    fn is_ball(&self) -> bool {
+    pub(crate) fn is_ball(&self) -> bool {
         let mut limbs = (1..).zip(&self.limbs);
         !limbs.any(|(index, limb)| {
             limb.parent == 0 && limb.sprout.is_none() && !self.is_solid(JointId(index))
@@ -1587,6 +1597,22 @@ impl Armature {
             .map_or(1.0, |next| self.stretch_at(next, pose));
         let parent = self.joint(limb.parent).1.position;
         parent + (self.anchor(index) - parent) * stretch
+    }
+
+    /// Where the bone of a limb that sprouts from the body starts in a pose.
+    pub(crate) fn posed_start(
+        &self,
+        index: usize,
+        pose: &Pose,
+        frames: &[(Vec3, Quat)],
+        wrings: &[[f32; 2]],
+    ) -> Vec3 {
+        let parent = self.limbs[index - 1].parent;
+        let (joint, turn) = frames[parent];
+        let turn = turn * self.wrung_under(index, wrings);
+        let glided = self.glided(index, pose);
+        let along = glided.map_or(Vec3::ZERO, |glided| glided.along);
+        joint + turn * (self.posed_anchor(index, pose) + along - self.joint(parent).1.position)
     }
 
     /// Where each joint ends up once the muscles have pulled, and how much thicker

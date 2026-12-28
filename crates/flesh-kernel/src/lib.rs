@@ -27,6 +27,7 @@ mod alike;
 mod armature;
 mod beat;
 mod bond;
+mod bones;
 mod bony;
 mod capsule;
 mod capture;
@@ -70,6 +71,7 @@ mod wrinkle;
 pub use alike::{Alike, Echo};
 pub use armature::{Armature, ArmatureError, Bone, Follow, Joint, JointId, Pose};
 pub use beat::Beat;
+pub use bones::{resized, segment_name};
 pub use capsule::{Bow, Coords, TaperedCapsule};
 pub use capture::CAPTURED;
 pub use clay::{
