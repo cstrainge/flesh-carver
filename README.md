@@ -14,6 +14,8 @@ vertices exist until export.
 cargo run --release -p flesh-viewport
 ```
 
+On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
+
 Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
 `.flesh` file on the window.
