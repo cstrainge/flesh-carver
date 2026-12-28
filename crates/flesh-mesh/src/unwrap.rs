@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use crate::maps::HashMap;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use flesh_kernel::Vec3;
 use glam::{DVec2, Vec2};
@@ -158,7 +159,7 @@ fn twin_quads(mesh: &Mesh) -> Vec<u32> {
 
 /// The quads on either side of every edge.
 fn beside(mesh: &Mesh) -> HashMap<Edge, Vec<u32>> {
-    let mut beside: HashMap<Edge, Vec<u32>> = HashMap::new();
+    let mut beside: HashMap<Edge, Vec<u32>> = HashMap::default();
     for (i, quad) in mesh.quads.iter().enumerate() {
         for (a, b) in sides(quad) {
             beside.entry(edge(a, b)).or_default().push(i as u32);
@@ -232,7 +233,7 @@ fn tidied(mesh: &Mesh, limbs: &[u32]) -> Vec<u32> {
 
 /// The parts of some quads that hang together by their edges.
 fn pieces(mesh: &Mesh, quads: &[u32]) -> Vec<Vec<u32>> {
-    let mut at: HashMap<Edge, Vec<u32>> = HashMap::new();
+    let mut at: HashMap<Edge, Vec<u32>> = HashMap::default();
     for quad in quads {
         for (a, b) in sides(&mesh.quads[*quad as usize]) {
             at.entry(edge(a, b)).or_default().push(*quad);
@@ -268,7 +269,7 @@ struct Cut {
 
 impl Cut {
     fn new(mesh: &Mesh, part: &[u32], seams: &BTreeSet<Edge>) -> Self {
-        let mut at: HashMap<(u32, u32), (usize, usize)> = HashMap::new();
+        let mut at: HashMap<(u32, u32), (usize, usize)> = HashMap::default();
         for (i, quad) in part.iter().enumerate() {
             for (k, side) in sides(&mesh.quads[*quad as usize]).into_iter().enumerate() {
                 at.insert(side, (i, k));
@@ -298,7 +299,7 @@ impl Cut {
                 }
             }
         }
-        let mut names = HashMap::new();
+        let mut names = HashMap::default();
         let mut from = Vec::new();
         let corner: Vec<usize> = (0..4 * part.len())
             .map(|i| {

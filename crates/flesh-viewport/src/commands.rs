@@ -294,7 +294,7 @@ fn pick(tool: Tool) -> Command {
         Tool::Grow => "limb arm leg neck tail extrude bone joint add",
         Tool::Fan => "hand claw horn finger fin wing paw hoof eye mouth teeth add library",
         Tool::Muscle => "abs chest tendon strap flesh add",
-        Tool::Fat => "belly plump skinny weight",
+        Tool::Fat => "belly plump skinny weight jiggle wobble loose skin",
         Tool::Plate => "armor bone rib shell scale add",
         Tool::String => "drive rig heart beat move plates",
         Tool::Scar => "wound gash cut skin",
@@ -484,7 +484,12 @@ fn joints_and_masks(desk: &Desk<'_>) -> Vec<Command> {
     };
     let more = "Each one becomes a texture of its own";
     mask("Mask: New mask".to_owned(), more, Action::AddMask);
+    let more = "Paint what keeps its shape when the creature moves, like a scale";
+    mask("Mask: Solid clay".to_owned(), more, Action::PickSolid);
     for (i, label) in desk.masks.iter().enumerate() {
+        if label.is_solid() {
+            continue;
+        }
         let more = "Paint on this one";
         mask(
             format!("Mask: Paint {}", label.name),

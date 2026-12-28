@@ -107,7 +107,10 @@ impl Studio {
             return false;
         };
         let name = self.masks.labels[picked].name.clone();
+        // Clay is solid or it is not.
+        let is_solid = self.is_solid_mask(picked);
         let strength = self.masks.brush.strength;
+        let strength = if is_solid { 1.0 } else { strength };
         let strength = if wipes { -strength } else { strength };
         let blank = Scar::painting(name, self.mask_width(), strength);
         self.sculpt_with(blank, camera, ray)
@@ -124,6 +127,22 @@ impl Studio {
         self.change_masks(labels, |scar| Some(scar.clone()));
     }
 
+    /// Takes the mask in hand that says which clay is solid, and makes it if there is none. It
+    /// is of no use to other programs unless the artist says so.
+    pub fn pick_solid(&mut self) {
+        if let Some(mask) = self.masks().iter().position(MaskLabel::is_solid) {
+            self.pick_mask(mask);
+            return;
+        }
+        let mut labels = self.masks.labels.clone();
+        labels.push(MaskLabel {
+            name: MaskLabel::SOLID.into(),
+            exports: false,
+        });
+        self.masks.picked = labels.len() - 1;
+        self.change_masks(labels, |scar| Some(scar.clone()));
+    }
+
     /// Calls a mask something else, as close to `text` as the name of a file can be. Returns
     /// false if that leaves no name.
     pub fn rename_mask(&mut self, mask: usize, text: &str) -> bool {
@@ -135,6 +154,9 @@ impl Studio {
         };
         if *old == *name {
             return true;
+        }
+        if self.is_solid_mask(mask) {
+            return false;
         }
         let name = self.free_name(&name, Some(mask));
         let mut labels = self.masks.labels.clone();
@@ -216,6 +238,9 @@ impl Studio {
     /// A name that no other mask has, also for those who do not tell capitals apart.
     fn free_name(&self, wanted: &str, own: Option<usize>) -> Arc<str> {
         let is_free = |name: &str| {
+            if name.eq_ignore_ascii_case(MaskLabel::SOLID) {
+                return false;
+            }
             let mut others = self.masks.labels.iter().enumerate();
             others.all(|(i, label)| {
                 Some(i) == own || label.name.to_lowercase() != name.to_lowercase()

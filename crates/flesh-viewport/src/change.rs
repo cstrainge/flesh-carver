@@ -1,13 +1,16 @@
 //! Finds out what a pull at the creature changed, so that the rest of its
 //! [`SpaceMap`](crate::SpaceMap) can stay as it is.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use flesh_kernel::{Clay, Coat, Field, TaperedCapsule, Vec3};
 
-use crate::renderer::{
-    EYE_NUMBERS, HEAD_NUMBERS, HEADS_START, PlateShape, Segment, TUG_NUMBERS, WebShape,
-    head_numbers, plate_shapes, web_shapes,
+use crate::{
+    drift::Drawn,
+    renderer::{
+        EYE_NUMBERS, HEAD_NUMBERS, HEADS_START, PlateShape, Segment, TUG_NUMBERS, WebShape,
+        head_numbers, plate_shapes, web_shapes,
+    },
 };
 
 /// More places than this are put into one.
@@ -78,6 +81,7 @@ pub(crate) struct Shape {
     pub heads: Vec<f32>,
     slots: Slots,
     clay: Option<Worn>,
+    drawn: Drawn,
     /// The clay on each plate, and when it changed.
     shells: Vec<Option<[u64; 2]>>,
 }
@@ -87,7 +91,10 @@ impl Shape {
         let slots = Slots::new(field);
         let segments = slots.fill(field);
         let (plates, corners) = plate_shapes(field);
+        let mut drawn = Drawn::default();
+        drawn.update(field);
         Self {
+            drawn,
             webs: web_shapes(field, |part| slots.find(part)),
             heads: head_numbers(field),
             clay: field.coat().map(Worn::new),
@@ -108,7 +115,10 @@ impl Shape {
         }
         let segments = slots.fill(field);
         let (plates, corners) = plate_shapes(field);
+        let mut drawn = std::mem::take(&mut self.drawn);
+        let moved = drawn.update(field);
         let next = Self {
+            drawn,
             webs: web_shapes(field, |part| slots.find(part)),
             heads: head_numbers(field),
             clay: field.coat().map(Worn::new),
@@ -120,7 +130,13 @@ impl Shape {
         };
         let change = self.compare(&next);
         *self = next;
-        change.unwrap_or_else(Change::all)
+        let (Some(mut change), Some(moved)) = (change, moved) else {
+            return Change::all();
+        };
+        for (center, radius) in moved {
+            change.sphere(center, radius);
+        }
+        change
     }
 
     /// What is different in `next`, or `None` if that is not clear.
@@ -269,7 +285,11 @@ impl Worn {
         let is_same = a.is_still() == b.is_still()
             && a.bones().len() == b.bones().len()
             && old.made() == new.made()
-            && old.reach() == new.reach();
+            && old.reach() == new.reach()
+            && match (a.stiff(), b.stiff()) {
+                (Some((a, _)), Some((b, _))) => Arc::ptr_eq(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            };
         if !is_same {
             return None;
         }
@@ -295,6 +315,16 @@ impl Worn {
                     for bone in [&a.now, &b.now] {
                         let (center, radius) = around(bone);
                         change.sphere(center, radius);
+                    }
+                }
+            }
+        }
+        // Solid clay goes along with bones that are further away too.
+        if let (Some((stiff, before)), Some((_, after))) = (a.stiff(), b.stiff()) {
+            for (i, patch) in stiff.patches().iter().enumerate() {
+                if before[i] != after[i] {
+                    for now in [before[i], after[i]] {
+                        change.sphere(now.center, patch.radius + reach);
                     }
                 }
             }

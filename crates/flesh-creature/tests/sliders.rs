@@ -428,3 +428,27 @@ fn a_real_size_is_one_line_in_the_file() {
     let mine = open("sized", &[("mine.flesh", mine), ("arm.flesh", &arm.text())]);
     assert_eq!(mine.scale(), 0.0075401);
 }
+
+#[test]
+fn a_limb_can_have_more_numbers_than_joints() {
+    let fine = "radius = [0.08, 0.09, 0.05, 0.06, 0.07, 0.03, 0.04]\n      crease = [0, 0.4, 0]";
+    let text = ARM.replace("radius = [0.08, 0.06, 0.04]", fine);
+    let text = text.replace(
+        "arm.muscle *= 1.2\n",
+        "arm.radius *= [1, 1, 1, 2, 1, 1, 1]\n      arm.crease *= 1.5\n",
+    );
+    let mut arm = open("fine", &[("arm.flesh", &text)]);
+    let before = arm.text();
+    assert!(arm.set_slider("bulky", 1.0));
+    // The three factors are spread over all seven, and the middle one gets twice as big too.
+    for (joint, thick) in [("arm.0", 0.096), ("arm.1", 0.18), ("arm.2", 0.04)] {
+        let (_, radius) = point(&arm, joint);
+        assert!((radius - thick).abs() < 1e-4, "{radius} at {joint}");
+    }
+    assert_eq!(arm.build().notices, []);
+    arm.release();
+    assert_eq!(arm.text(), before.replacen("value = 0", "value = 1", 1));
+    assert!(arm.set_slider("bulky", 0.0));
+    arm.release();
+    assert_eq!(arm.text(), before);
+}

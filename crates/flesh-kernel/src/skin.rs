@@ -15,7 +15,11 @@ use std::{collections::HashMap, sync::Arc};
 
 use glam::{Mat3, Vec3};
 
-use crate::{Armature, ArmatureError, Coords, Field, Joint, scar};
+use crate::{
+    Armature, ArmatureError, Coords, Field, Joint,
+    memo::{Digest, Key},
+    scar,
+};
 
 const GRAVITY: Vec3 = Vec3::new(0.0, -9.81, 0.0);
 /// Points in the net at most.
@@ -55,6 +59,8 @@ const CELLS: usize = 48;
 const STEEPEST: f32 = 0.7;
 /// How often it is evened out at most where it bunches up more.
 const EVENED: usize = 8;
+/// How deep a slap goes, relative to the thickness of the loosest flesh.
+const SLAP: f32 = 0.5;
 
 /// The skin of one creature, from frame to frame.
 #[derive(Clone, Debug)]
@@ -65,6 +71,8 @@ pub struct Skin {
     gap: f32,
     /// Parts of the body that the points refer to.
     bones: Vec<Arc<str>>,
+    /// Stands for the body that it was made for.
+    key: Key,
     is_moving: bool,
     /// How long it has hardly moved, in seconds.
     slow_for: f32,
@@ -80,7 +88,9 @@ struct Point {
     /// The same relative to the thickest there is. Twice as thick flesh of the same kind
     /// hangs four times as far, so bellies wobble and wrists hardly do.
     bulk: f32,
-    /// How loose the flesh is, from 0 to 1.
+    /// How much looser than the rest of the creature the flesh is here, and how loose that
+    /// makes it, from 0 to 1.
+    give: f32,
     loose: f32,
     threads: std::ops::Range<usize>,
     /// Where the bones have it, and how they turned it. `None` before the first frame.
@@ -158,7 +168,8 @@ impl Skin {
                 normal: body.normal_at_rest(*spot),
                 radius: radius.max(1e-4),
                 bulk: 1.0,
-                loose: (jiggle.clamp(0.0, 1.0) * give).min(1.0),
+                give,
+                loose: 0.0,
                 threads: 0..0,
                 home: None,
                 away: Vec3::ZERO,
@@ -189,20 +200,35 @@ impl Skin {
             });
             points[i].threads = from..threads.len();
         }
-        let pulls: Vec<f32> = points.iter().map(|point| point.thread(gap)).collect();
-        for (i, point) in points.iter().enumerate() {
-            for thread in &mut threads[point.threads.clone()] {
-                thread.pull = 0.5 * (pulls[i] + pulls[thread.to]);
-            }
-        }
-        Ok(Self {
+        let mut skin = Self {
             points,
             threads,
             gap,
             bones,
+            key: key(armature, &body),
             is_moving: false,
             slow_for: CALM,
-        })
+        };
+        skin.set_jiggle(jiggle);
+        Ok(skin)
+    }
+
+    /// Makes all of it looser or firmer.
+    pub fn set_jiggle(&mut self, jiggle: f32) {
+        for point in &mut self.points {
+            point.loose = (jiggle.clamp(0.0, 1.0) * point.give).min(1.0);
+        }
+        let pulls: Vec<f32> = self.points.iter().map(|p| p.thread(self.gap)).collect();
+        for (i, point) in self.points.iter().enumerate() {
+            for thread in &mut self.threads[point.threads.clone()] {
+                thread.pull = 0.5 * (pulls[i] + pulls[thread.to]);
+            }
+        }
+    }
+
+    /// Whether it was made for this creature, however that is posed now in `body`.
+    pub fn fits(&self, armature: &Armature, body: &Field) -> bool {
+        self.key == key(armature, body)
     }
 
     /// How many points there are in the net.
@@ -260,6 +286,27 @@ impl Skin {
             }
         }
         self.is_moving
+    }
+
+    /// Gives all of it a slap, to see how loose it is.
+    pub fn slap(&mut self) {
+        for point in &mut self.points {
+            let deep = SLAP * point.loose * point.bulk * point.radius;
+            point.speed -= Vec3::Y * deep * point.slide().sqrt();
+        }
+        self.slow_for = 0.0;
+        self.is_moving = true;
+    }
+
+    /// Forgets where the body was, so that the skin does not notice when it is somewhere else
+    /// next time. It hangs as before.
+    pub fn pause(&mut self) {
+        for point in &mut self.points {
+            point.home = None;
+            (point.speed, point.pull) = (Vec3::ZERO, Vec3::ZERO);
+        }
+        self.is_moving = false;
+        self.slow_for = CALM;
     }
 
     /// Puts all of it back where the bones have it.
@@ -423,6 +470,24 @@ struct Forces {
     /// What pulls wherever the point is.
     constant: Vec3,
     give: bool,
+}
+
+/// Stands for all that the net of a creature goes by.
+fn key(armature: &Armature, body: &Field) -> Key {
+    let mut digest = Digest::new();
+    digest.number(armature.fat());
+    for part in body.parts() {
+        digest.put(&part.name);
+        part.rest.digest(&mut digest);
+        if let Some(joint) = armature.find(&part.name) {
+            let joint = armature.joint_at_rest(joint);
+            digest.numbers([joint.tone, joint.fat]);
+        }
+    }
+    for head in body.heads() {
+        head.digest_at_rest(&mut digest);
+    }
+    digest.key()
 }
 
 fn shares_bone(a: &Point, b: &Point) -> bool {
@@ -706,6 +771,12 @@ impl Drift {
             }
         }
         sum
+    }
+
+    /// Where skin has gone that the bones have at `p`.
+    pub fn carried(&self, p: Vec3) -> Vec3 {
+        // The way back is known, and it is never steep enough to fold.
+        (0..12).fold(p, |there, _| p + self.at(there))
     }
 
     /// The most that it changes per unit travelled.

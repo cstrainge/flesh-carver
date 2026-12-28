@@ -4,7 +4,7 @@ use crate::carving::{Carved, older_file};
 use crate::library::creatures;
 use crate::{Body, Carving, Handle, Library, LoadError, Notice, SliderSetting};
 use flesh_kernel::{
-    Armature, Beat, Bulge, Field, Form, Hook, Plate, Root, Side, Strap, Tie, Turning, Vec3,
+    Armature, Beat, Bulge, Field, Form, Hook, Plate, Quat, Root, Side, Strap, Tie, Turning, Vec3,
     twin_name,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
@@ -486,11 +486,37 @@ impl Document {
             }
             by += missed / gain;
         }
-        if !moved {
+        if moved {
+            self.turn_hook(&drag.points, &handle.spline);
+        } else {
             self.set_tree(drag.before.clone());
         }
         self.drag = Some(drag);
         moved
+    }
+
+    /// Turns the way that a solid limb hooks along with it, after its points have moved.
+    fn turn_hook(&mut self, before: &[Handle], spline: &str) {
+        // From where it is solid to its tip.
+        let aim = |points: &[Handle]| {
+            let limb: Vec<_> = points.iter().filter(|h| *h.spline == *spline).collect();
+            let first = limb.iter().position(|h| h.solid > 0.0)?;
+            let ends = [limb[first.saturating_sub(1)], *limb.last()?].map(|h| h.position);
+            (ends[1] - ends[0]).try_normalize()
+        };
+        let Some(limb) = before
+            .iter()
+            .find(|h| *h.spline == *spline && h.solid > 0.0)
+        else {
+            return;
+        };
+        let (Some(old), Some(new)) = (aim(before), aim(&self.build().points)) else {
+            return;
+        };
+        let hook = Quat::from_rotation_arc(old, new) * limb.form.hook;
+        if hook.distance(limb.form.hook) > 1e-3 {
+            self.write_lines(&limb.kind, &limb.spline, Some(vec![("hook", tuple(hook))]));
+        }
     }
 
     /// Makes one more edit in the same drag, such as the same thing on the other side of
@@ -978,10 +1004,20 @@ impl Document {
     /// Returns false, and leaves the creature as it was, if something in it keeps that
     /// from changing.
     pub fn set_fat(&mut self, fat: f32) -> bool {
-        let amount = Num::from((f64::from(fat) * 1e3).round() / 1e3).to_string();
-        let written = self.set_lines("layer", "fat", Some(vec![("amount", amount)]));
+        self.set_flesh("amount", fat, Armature::fat)
+    }
+
+    /// Makes all of its flesh looser or firmer, from 0 to 1. Works like
+    /// [`set_fat`](Self::set_fat).
+    pub fn set_jiggle(&mut self, jiggle: f32) -> bool {
+        self.set_flesh("jiggle", jiggle, Armature::jiggle)
+    }
+
+    fn set_flesh(&mut self, property: &str, to: f32, read: impl Fn(&Armature) -> f32) -> bool {
+        let value = Num::from((f64::from(to) * 1e3).round() / 1e3).to_string();
+        let written = self.set_lines("layer", "fat", Some(vec![(property, value)]));
         let armature = self.build().armature;
-        let changed = written && armature.is_some_and(|a| (a.fat() - fat).abs() < 1e-3);
+        let changed = written && armature.is_some_and(|a| (read(&a) - to).abs() < 1e-3);
         if !changed && let Some(before) = self.drag.as_ref().map(|drag| drag.before.clone()) {
             self.set_tree(before);
         }

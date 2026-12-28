@@ -81,10 +81,11 @@ pub enum Look {
 /// The gizmo, in pixels of the window.
 pub struct Handles {
     pub middle: [f32; 2],
-    pub arrows: [(Grip, Vec<[f32; 2]>); 3],
+    pub arrows: Vec<(Grip, Vec<[f32; 2]>)>,
     pub ring: Option<f32>,
     pub knob: [f32; 2],
     pub aim: Option<[f32; 2]>,
+    pub dots: Vec<(Grip, [f32; 2])>,
     /// The one in hand, or that a click would take hold of.
     pub hot: Option<Grip>,
 }
@@ -138,6 +139,8 @@ pub struct Desk<'a> {
     pub wring: Option<f32>,
     /// How bony or plump the creature is, from -1 to 1.
     pub fat: f32,
+    /// How loose all of its flesh is, from 0 to 1.
+    pub jiggle: f32,
     /// Whether a drag only fattens one place.
     pub fattens_spot: bool,
     pub shapes_spot: bool,
@@ -154,6 +157,8 @@ pub struct Desk<'a> {
     pub starts_limb: bool,
     /// Whether the joint is on a limb that could be selected as a whole.
     pub has_whole_limb: bool,
+    /// Whether that is solid all along, and goes as one piece until someone wants its points.
+    pub is_one_piece: bool,
     pub brush: f32,
     /// What can be dragged out of the body, and what the next drag pulls out.
     pub pieces: Vec<String>,
@@ -415,12 +420,15 @@ pub enum Action {
     /// Ties the ends of the two selected limbs together, or lets them go.
     TieEnds(bool),
     Fat(f32),
+    Jiggle(f32),
     FattenSpot(bool),
     ShapeSpot(bool),
     LimbFollows(bool),
     Brush(f32),
     Sculpt(Brushes),
     AddMask,
+    /// Takes the mask in hand that says which clay is solid.
+    PickSolid,
     PickMask(usize),
     RenameMask(usize, String),
     ExportMask(bool),
@@ -444,6 +452,8 @@ pub enum Action {
     /// What a solid limb is colored with, and what that runs into toward its tip.
     SolidColors([[f32; 3]; 2]),
     WholeLimb,
+    /// Shows the joints of a solid limb, to work on them one by one.
+    ItsPoints,
     /// Links the limb in hand with those that are linked, or also all that are like it.
     Link {
         all: bool,
