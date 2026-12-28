@@ -9,7 +9,7 @@ use crate::{
     Studio,
     desk::{Action, Desk},
     ground::reach,
-    settings::{Group, Press, Setting},
+    settings::{About, Group, Press, Setting},
 };
 
 impl Studio {
@@ -58,6 +58,7 @@ pub fn group(desk: &Desk<'_>) -> Option<Group> {
     let units = Unit::ALL.map(|other| unit(other.name(), "", Some(other)));
     Some(Group {
         title: "Size".to_owned(),
+        about: About::Creature,
         settings: vec![
             Setting::Text {
                 label: "Height",

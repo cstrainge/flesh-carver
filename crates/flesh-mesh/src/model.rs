@@ -848,9 +848,8 @@ impl Skeleton {
                 let thick = end.radius.max(near.min(2.0 * end.radius));
                 Some((bones, [start, end.position], thick))
             };
-            let is_long = |([a, b], thick): ([Vec3; 2], f32)| {
-                a.distance(b) > (LONG * thick).max(BIG * size)
-            };
+            let is_long =
+                |([a, b], thick): ([Vec3; 2], f32)| a.distance(b) > (LONG * thick).max(BIG * size);
             let is_long = long(original).is_some_and(|(_, ends, thick)| is_long((ends, thick)));
             let Some((bones, ends, thick)) = long(armature).filter(|_| is_long) else {
                 continue;
@@ -1003,7 +1002,38 @@ impl Skeleton {
         }
     }
 
+    /// The joints that move a point of the skin, with their shares. All of a patch of solid
+    /// clay gets those of its middle.
     pub(crate) fn shares(&self, field: &Field, p: Vec3) -> Vec<(usize, f32)> {
+        let patches = field.stiff().map_or(&[][..], |stiff| stiff.patches());
+        let held = patches.iter().filter_map(|patch| {
+            let is_near = p.distance_squared(patch.center) < patch.radius * patch.radius;
+            let share = if is_near { patch.at(p) } else { 0.0 };
+            (share > 0.0).then_some((patch.center, share))
+        });
+        let held: Vec<(Vec3, f32)> = held.collect();
+        if held.is_empty() {
+            return self.soft_shares(field, p);
+        }
+        let total: f32 = held.iter().map(|(_, share)| share).sum();
+        let soft = (p, (1.0 - total).max(0.0));
+        let mut all: Vec<(usize, f32)> = Vec::new();
+        for (place, part) in held
+            .into_iter()
+            .chain([soft])
+            .filter(|(_, part)| *part > 0.0)
+        {
+            for (joint, share) in self.soft_shares(field, place) {
+                match all.iter_mut().find(|(other, _)| *other == joint) {
+                    Some((_, sum)) => *sum += share * part,
+                    None => all.push((joint, share * part)),
+                }
+            }
+        }
+        strongest(all)
+    }
+
+    fn soft_shares(&self, field: &Field, p: Vec3) -> Vec<(usize, f32)> {
         let nearest = field.weights(p, 0.0);
         let nearest = nearest.iter().max_by(|a, b| a.1.total_cmp(&b.1));
         let thick = nearest.map_or(0.0, |(part, _)| {
