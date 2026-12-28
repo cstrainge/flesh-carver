@@ -23,6 +23,6 @@ pub use renderer::{
 pub use snapshot::snapshot;
 pub use studio::{
     Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HungBeat, HungString, Kind, Knot, MuscleKind,
-    Part, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
+    Part, Pull, Room, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tool};
