@@ -7,10 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::{Studio, recovery::Work};
 use flesh_creature::{Clay, Document, Draft};
-use flesh_viewport::Studio;
-
-use crate::recovery::Work;
 
 /// The sample arm, as its two files.
 const ARM: [&str; 2] = [

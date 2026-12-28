@@ -1,28 +1,23 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
-use flesh_viewport::{Frame, Gpu, Ground, Lock, Tool, bench, export, snapshot};
-
-use shelf::Creature;
+use flesh_viewport::{
+    Frame, Gpu, Ground, Lock, Tool, app, bench, export,
+    shelf::{self, Creature},
+    snapshot,
+};
 
 mod about;
-mod app;
 mod ball;
-mod commands;
-mod hand;
 mod icon;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
 mod masks;
+mod naming;
 mod palette;
-mod prefs;
 mod pulls;
-mod recovery;
 mod screen;
-mod settings;
-mod shelf;
 mod side;
-mod sliders;
 mod ui;
 mod window;
 const USAGE: &str = "\
