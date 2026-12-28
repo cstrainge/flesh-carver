@@ -1,18 +1,24 @@
-//! The `.carve` file next to a creature: its scars and its pose.
+//! The `carving` block at the end of a creature's file: its scars and its pose.
 //!
 //! It is written one thing to a line, so that a new scar shows up in a diff as new
 //! lines and nothing else:
 //!
 //! ```text
-//! mirror on
-//! bone limb (0, 0, 0) (0, 0.4, 0) (0.1, 0.7, 0)
-//! turn limb.1 (0, 0, -35.5)
-//! pin limb.2
-//! scar 0.0065
-//!   limb.1 0.8312 92.41 0
-//!   71.5% limb.1 0.9406 92.38 0, 28.5% limb.2 0 92.38 0.0012 tilt -14.2
-//! lift 0.0065
-//!   limb.2 0.2 88.1 0
+//! creature imp {
+//!   ...
+//! }
+//!
+//! carving {
+//!   mirror on
+//!   bone limb (0, 0, 0) (0, 0.4, 0) (0.1, 0.7, 0)
+//!   turn limb.1 (0, 0, -35.5)
+//!   pin limb.2
+//!   scar 0.0065
+//!     limb.1 0.8312 92.41 0
+//!     71.5% limb.1 0.9406 92.38 0, 28.5% limb.2 0 92.38 0.0012 tilt -14.2
+//!   lift 0.0065
+//!     limb.2 0.2 88.1 0
+//! }
 //! ```
 //!
 //! - `mirror on` is there while what is done on one side of the creature happens on the
@@ -43,11 +49,15 @@
 //!   or lost points since, this tells which bone is which.
 //!
 //! What a creature has no limb for stays in the file, and so does any line that
-//! makes no sense.
+//! makes no sense. Comments, order and spacing stay as someone wrote them, and only lines
+//! that say something new are written anew. See [`section`].
+//!
+//! All of this used to be in a `.carve` file next to the creature. If a creature has no
+//! `carving` block, that file is read instead, and the next save makes them one. The old
+//! file is left alone.
 
 use crate::body::{is_limb, joint_name, place, steps};
-use crate::document::save_text;
-use crate::{Body, LoadError, Notice, SaveError};
+use crate::{Body, LoadError, Notice};
 use flesh_kernel::{Anchor, Armature, Brush, Coords, Quat, Scar, Vec2, Vec3};
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,7 +66,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io};
 
-const HEADER: &str = "// Scars and pose. FleshCarver keeps this file up to date.\n";
+pub(crate) mod section;
+
+use section::{Entry, Kind, Layout, Section, Written};
 
 /// What was done to a creature on top of shaping it.
 #[derive(Clone, Debug, Default)]
@@ -103,11 +115,15 @@ impl MaskLabel {
     }
 }
 
-/// A creature's `.carve` file.
-pub(crate) struct CarveFile {
-    path: PathBuf,
-    /// What the file held when it was last read or written.
-    saved: String,
+/// The `carving` block of a creature's file.
+pub(crate) struct Carved {
+    /// The block as it is in the file, or as it would be if it came from an older one.
+    kept: String,
+    /// What the older file held that this came from, until it is in the creature's file.
+    older: Option<String>,
+    /// Whether there is such a file next to the creature, which must not be read again.
+    is_outdated: bool,
+    layout: Layout,
     opened: Carving,
     /// What belongs to limbs that the creature does not have.
     lost: Carving,
@@ -115,8 +131,6 @@ pub(crate) struct CarveFile {
     limbs: Limbs,
     /// Every limb that the file mentions and the creature does not have.
     missing: BTreeSet<String>,
-    /// Lines that make no sense, and comments.
-    unread: Vec<String>,
     notices: Vec<Notice>,
 }
 
@@ -129,30 +143,100 @@ struct Limb {
     points: Vec<Vec3>,
 }
 
-impl CarveFile {
-    /// Reads the file that goes with a creature's file, if there is one.
-    pub fn open(creature: &Path, body: &Body) -> Result<Self, LoadError> {
-        let path = creature.with_extension("carve");
-        let file = path.display().to_string();
-        let saved = match fs::read_to_string(&path) {
+/// The older kind of file that goes with a creature.
+pub(crate) fn older_file(creature: &Path) -> PathBuf {
+    creature.with_extension("carve")
+}
+
+impl Carved {
+    /// Reads what goes with a creature. `rest` is its file without the `section`.
+    pub fn open(
+        creature: &Path,
+        rest: &str,
+        section: Option<Section>,
+        body: &Body,
+    ) -> Result<Self, LoadError> {
+        let older = older_file(creature);
+        let file = older.display().to_string();
+        let text = match fs::read_to_string(&older) {
             Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) if section.is_some() || error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self::new(creature, rest, section, None, body));
+            }
             Err(error) => return Err(LoadError::Read { file, error }),
         };
-        let text = saved.clone();
-        Ok(Self::with_text(creature, body, &text, saved))
+        if section.is_none() {
+            return Ok(Self::new(creature, rest, None, Some(text), body));
+        }
+        let at = section.as_ref().map_or(1, |section| section.at);
+        let mut carved = Self::new(creature, rest, section, None, body);
+        let changed = |path: &Path| fs::metadata(path).and_then(|file| file.modified()).ok();
+        if changed(&older) > changed(creature) {
+            carved.notices.push(Notice {
+                file: creature.display().to_string(),
+                position: LineCol {
+                    line: at,
+                    column: 1,
+                },
+                message: format!(
+                    "{file} is newer, but it is not read because this file has a `carving` \
+                     block. To use that file, delete the block"
+                ),
+            });
+        }
+        Ok(carved)
     }
 
-    /// Goes on from a text that is not in the file, which last held `saved`.
-    pub fn with_text(creature: &Path, body: &Body, text: &str, saved: String) -> Self {
-        let path = creature.with_extension("carve");
-        let file = path.display().to_string();
+    /// Goes on from texts that are not in the file. `older` is what the older kind of file
+    /// holds that they come from, if there is one.
+    pub fn restore(
+        creature: &Path,
+        rest: &str,
+        text: &str,
+        older: Option<String>,
+        body: &Body,
+    ) -> Self {
+        let is_there = !text.trim().is_empty();
+        let section = is_there.then(|| Section::from_carve_file(text, rest));
+        Self {
+            older,
+            ..Self::new(creature, rest, section, None, body)
+        }
+    }
+
+    pub fn new(
+        creature: &Path,
+        rest: &str,
+        section: Option<Section>,
+        older: Option<String>,
+        body: &Body,
+    ) -> Self {
+        let older_file = older_file(creature);
+        let file = match older {
+            Some(_) => &older_file,
+            None => creature,
+        };
+        let file = file.display().to_string();
+        let is_outdated = older.is_some() || older_file.exists();
+        let from_older = |text: &String| Section::from_carve_file(text, rest);
+        let section = section.or_else(|| older.as_ref().map(from_older));
+        let at = section.as_ref().map_or(1, |section| section.at);
+        let kept = section.as_ref().map(|section| section.text(rest));
         let Contents {
             mut carving,
             mut limbs,
-            unread,
+            written,
+            tail,
             mut notices,
-        } = read(text, &file);
+        } = read(section.as_ref().map_or(&[], |s| &s.lines), &file);
+        let layout = section.map(|section| {
+            if !section.is_closed {
+                let message = "expected `}` to close the `carving` block that opens here, so it \
+                               was read up to the next creature or the end of the file";
+                notices.push(notice(&file, at, message));
+            }
+            section.layout(written, tail)
+        });
 
         let now = limbs_of(body);
         let plates = body.armature.iter().flat_map(Armature::plates);
@@ -166,11 +250,8 @@ impl CarveFile {
                 && (old.kind != limb.kind || old.points.len() != limb.points.len())
                 && !Renumbering::new(name, old, limb).apply(&mut carving)
             {
-                notices.push(Notice {
-                    file: file.clone(),
-                    position: LineCol { line: 1, column: 1 },
-                    message: format!("`{name}` got shorter, so the scars on its end are gone"),
-                });
+                let message = format!("`{name}` got shorter, so the scars on its end are gone");
+                notices.push(notice(&file, at, message));
             }
         }
         limbs.retain(|name, _| missing.contains(name));
@@ -194,8 +275,10 @@ impl CarveFile {
             anchors.all(|anchor| is_lost(&anchor.bone))
         });
         Self {
-            path,
-            saved,
+            kept: kept.unwrap_or_default(),
+            older,
+            is_outdated,
+            layout: layout.unwrap_or_default(),
             opened: Carving {
                 mirror: carving.mirror,
                 turns,
@@ -222,14 +305,29 @@ impl CarveFile {
             },
             limbs,
             missing,
-            unread,
             notices,
         }
     }
 
-    /// What the file held when it was last read or written.
-    pub fn saved(&self) -> &str {
-        &self.saved
+    /// The older file's text, as long as the creature's file does not have it.
+    pub fn older(&self) -> Option<&str> {
+        self.older.as_deref()
+    }
+
+    /// The whole file, with this `rest` and the block as it was last read or written.
+    pub fn after(&self, rest: &str) -> String {
+        section::join(rest, &self.kept, self.layout.gap.as_deref())
+    }
+
+    /// Has this text for its block from now on.
+    pub fn keep(&mut self, text: String) {
+        self.kept = text;
+    }
+
+    /// The creature's file has it all now. Returns whether some of it came from an older
+    /// file.
+    pub fn is_saved(&mut self) -> bool {
+        self.older.take().is_some()
     }
 
     pub fn opened(&self) -> &Carving {
@@ -240,11 +338,11 @@ impl CarveFile {
         &self.notices
     }
 
-    /// Belongs to another creature file from now on. What is next to that one gives
-    /// way to the next save.
+    /// Belongs to another creature file from now on. An older file next to that one is not
+    /// about this creature.
     pub fn move_to(&mut self, creature: &Path) {
-        self.path = creature.with_extension("carve");
-        self.saved = fs::read_to_string(&self.path).unwrap_or_default();
+        self.older = None;
+        self.is_outdated = older_file(creature).exists();
     }
 
     /// Whether the file has something for a limb of this name, which the creature
@@ -253,97 +351,126 @@ impl CarveFile {
         self.missing.contains(limb)
     }
 
-    /// Writes the file, unless another program has changed it or there is no file and
-    /// nothing to put in one.
-    pub fn save(&mut self, carving: &Carving, body: &Body) -> Result<(), SaveError> {
-        let text = self.text(carving, body);
-        if text == HEADER && self.saved.is_empty() {
-            return Ok(());
-        }
-        save_text(&self.path, &mut self.saved, text)
-    }
-
-    /// What there is to write.
-    pub fn text(&self, carving: &Carving, body: &Body) -> String {
+    /// The block to write, or nothing if there is nothing to put in it. `rest` is the rest
+    /// of the file.
+    pub fn text(&self, carving: &Carving, body: &Body, rest: &str) -> String {
         let mut limbs = limbs_of(body);
         limbs.extend(self.limbs.clone());
         let used: BTreeSet<&str> = names(carving).chain(names(&self.lost)).collect();
         limbs.retain(|name, _| used.contains(&**name));
 
-        let mut text = HEADER.to_owned();
-        if carving.mirror {
-            text += "mirror on\n";
-        }
-        for (name, limb) in &limbs {
-            text += &format!("{} {name}", limb.kind);
-            for point in &limb.points {
-                text += &format!(" {}", tuple(*point, 1e4));
-            }
-            text += "\n";
-        }
-        for (joint, turn) in carving.turns.iter().chain(&self.lost.turns) {
-            // Both signs are the same rotation, and one of them is the short way.
-            let turn = if turn.w < 0.0 { -*turn } else { *turn };
-            let turn = tuple(turn.to_scaled_axis() * 1f32.to_degrees(), 1e2);
-            if turn != "(0, 0, 0)" {
-                text += &format!("turn {joint} {turn}\n");
-            }
-        }
-        for (joint, by) in carving.glides.iter().chain(&self.lost.glides) {
-            let [along, around] = by.to_array().map(|x| number(x, 1e4));
-            text += &format!("glide {joint} {along} {around}\n");
-        }
-        for (joint, long) in carving.stretches.iter().chain(&self.lost.stretches) {
-            let long = number(*long, 1e4);
-            if long.value != 1.0 {
-                text += &format!("stretch {joint} {long}\n");
-            }
-        }
-        for joint in carving.broken.iter().chain(&self.lost.broken) {
-            text += &format!("broken {joint}\n");
-        }
-        for joint in carving.pins.iter().chain(&self.lost.pins) {
-            text += &format!("pin {joint}\n");
-        }
-        let shift = tuple(carving.shift, 1e4);
-        if shift != "(0, 0, 0)" {
-            text += &format!("shift {shift}\n");
-        }
-        for (name, to) in carving.openings.iter().chain(&self.lost.openings) {
-            text += &format!("open {name} {}\n", number(*to, 1e3));
-        }
-        for mask in &carving.masks {
-            let kept = if mask.exports { "" } else { " kept" };
-            text += &format!("mask {}{kept}\n", mask.name);
-        }
-        for stroke in carving.strokes.iter().chain(&self.lost.strokes) {
-            for (i, scar) in stroke.iter().filter(|scar| scar.is_visible()).enumerate() {
-                let brush = scar.brush();
-                let word = match brush {
-                    _ if i > 0 => "lift",
-                    None => "scar",
-                    Some((brush, _)) => word_for(brush),
-                };
-                text += word;
-                if let (0, Some(mask)) = (i, scar.mask()) {
-                    let _ = write!(text, " {mask}");
-                }
-                let _ = write!(text, " {}", number(scar.width(), 1e5));
-                if let Some((_, strength)) = brush {
-                    let _ = write!(text, " {}", number(strength, 1e3));
-                }
-                text += "\n";
-                for anchors in scar.points() {
-                    let _ = writeln!(text, "  {}", point(anchors));
-                }
-            }
-        }
-        for line in &self.unread {
-            text += line;
-            text += "\n";
-        }
-        text
+        let mut entries = entries_of(carving, &limbs);
+        // What waits for its limb goes last, but strokes stay behind the rest.
+        let lost = entries_of(&self.lost, &Limbs::new());
+        let is_stroke = |entry: &Entry| entry.kind == Kind::Stroke;
+        let start = |entries: &[Entry]| entries.iter().position(is_stroke);
+        let at = start(&entries).unwrap_or(entries.len());
+        let lost_strokes = start(&lost).unwrap_or(lost.len());
+        entries.extend_from_slice(&lost[lost_strokes..]);
+        entries.splice(at..at, lost[..lost_strokes].iter().cloned());
+        self.layout.text(&entries, rest, self.is_outdated)
     }
+}
+
+/// Everything there is to write, in order.
+fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    let mut set = |text: String| {
+        let kind = Kind::Setting(key(&text));
+        entries.push(Entry { kind, text });
+    };
+    if carving.mirror {
+        set("mirror on".to_owned());
+    }
+    for (name, limb) in limbs {
+        let mut text = format!("{} {name}", limb.kind);
+        for point in &limb.points {
+            text += &format!(" {}", tuple(*point, 1e4));
+        }
+        set(text);
+    }
+    for (joint, turn) in &carving.turns {
+        // Both signs are the same rotation, and one of them is the short way.
+        let turn = if turn.w < 0.0 { -*turn } else { *turn };
+        let turn = tuple(turn.to_scaled_axis() * 1f32.to_degrees(), 1e2);
+        if turn != "(0, 0, 0)" {
+            set(format!("turn {joint} {turn}"));
+        }
+    }
+    for (joint, by) in &carving.glides {
+        let [along, around] = by.to_array().map(|x| number(x, 1e4));
+        set(format!("glide {joint} {along} {around}"));
+    }
+    for (joint, long) in &carving.stretches {
+        let long = number(*long, 1e4);
+        if long.value != 1.0 {
+            set(format!("stretch {joint} {long}"));
+        }
+    }
+    for joint in &carving.broken {
+        set(format!("broken {joint}"));
+    }
+    for joint in &carving.pins {
+        set(format!("pin {joint}"));
+    }
+    let shift = tuple(carving.shift, 1e4);
+    if shift != "(0, 0, 0)" {
+        set(format!("shift {shift}"));
+    }
+    for (name, to) in &carving.openings {
+        set(format!("open {name} {}", number(*to, 1e3)));
+    }
+    for mask in &carving.masks {
+        let kept = if mask.exports { "" } else { " kept" };
+        entries.push(Entry {
+            kind: Kind::Mask,
+            text: format!("mask {}{kept}", mask.name),
+        });
+    }
+    let strokes = carving.strokes.iter().map(|stroke| Entry {
+        kind: Kind::Stroke,
+        text: stroke_text(stroke),
+    });
+    entries.extend(strokes.filter(|entry| !entry.text.is_empty()));
+    entries
+}
+
+/// What a line is about. There is one line about each such thing.
+fn key(line: &str) -> String {
+    let mut words = line.split_whitespace();
+    let word = words.next().unwrap_or_default();
+    let name = words.next().unwrap_or_default();
+    match word {
+        "mirror" | "shift" => word.to_owned(),
+        // One can become the other.
+        word if is_limb(word) => format!("limb {name}"),
+        _ => format!("{word} {name}"),
+    }
+}
+
+/// A stroke with its points, which start with a space.
+fn stroke_text(stroke: &[Scar]) -> String {
+    let mut text = String::new();
+    for (i, scar) in stroke.iter().filter(|scar| scar.is_visible()).enumerate() {
+        let brush = scar.brush();
+        text += match brush {
+            _ if i > 0 => "lift",
+            None => "scar",
+            Some((brush, _)) => word_for(brush),
+        };
+        if let (0, Some(mask)) = (i, scar.mask()) {
+            let _ = write!(text, " {mask}");
+        }
+        let _ = write!(text, " {}", number(scar.width(), 1e5));
+        if let Some((_, strength)) = brush {
+            let _ = write!(text, " {}", number(strength, 1e3));
+        }
+        text += "\n";
+        for anchors in scar.points() {
+            let _ = writeln!(text, " {}", point(anchors));
+        }
+    }
+    text
 }
 
 /// The limbs of a creature, by name.
@@ -418,10 +545,12 @@ fn point(anchors: &[Anchor]) -> String {
     texts.collect::<Vec<_>>().join(", ")
 }
 
+#[derive(Default)]
 struct Contents {
     carving: Carving,
     limbs: Limbs,
-    unread: Vec<String>,
+    written: Vec<Written>,
+    tail: Vec<String>,
     notices: Vec<Notice>,
 }
 
@@ -455,53 +584,210 @@ fn word_for(brush: Brush) -> &'static str {
     }
 }
 
-fn read(text: &str, file: &str) -> Contents {
-    let mut contents = Contents {
-        carving: Carving::default(),
-        limbs: Limbs::new(),
-        unread: Vec::new(),
-        notices: Vec::new(),
-    };
-    let mut strokes: Vec<Vec<Stretch>> = Vec::new();
-    for (i, line) in text.lines().enumerate() {
-        if line.trim().is_empty() || line == HEADER.trim_end() {
-            continue;
+fn notice(file: &str, line: usize, message: impl Into<String>) -> Notice {
+    Notice {
+        file: file.to_owned(),
+        position: LineCol { line, column: 1 },
+        message: message.into(),
+    }
+}
+
+/// How a line that starts with this word looks, if it is a word that means something.
+fn example(word: &str) -> Option<String> {
+    Some(match word {
+        "mirror" => "mirror on".to_owned(),
+        "turn" => "turn limb.1 (0, 0, -35.5)".to_owned(),
+        "glide" => "glide limb.0 0.03 -0.05".to_owned(),
+        "stretch" => "stretch limb.1 1.2".to_owned(),
+        "broken" | "pin" => format!("{word} limb.1"),
+        "shift" => "shift (0, -0.1, 0)".to_owned(),
+        "open" => "open jaw 0.5".to_owned(),
+        "mask" => "mask glow".to_owned(),
+        "paint" => "paint glow 0.02 1".to_owned(),
+        "scar" => "scar 0.0065".to_owned(),
+        "lift" => "lift 0.02 0.5".to_owned(),
+        word if is_limb(word) => format!("{word} limb (0, 0, 0) (0, 0.4, 0)"),
+        word if BRUSHES.iter().any(|brush| word_for(*brush) == word) => {
+            format!("{word} 0.02 0.5")
         }
-        if read_line(line, &mut contents, &mut strokes).is_none() {
-            if !line.trim_start().starts_with("//") {
-                contents.notices.push(Notice {
-                    file: file.to_owned(),
-                    position: LineCol {
-                        line: i + 1,
-                        column: 1,
-                    },
-                    message: format!("cannot make sense of `{}`", line.trim()),
-                });
-            }
-            contents.unread.push(line.to_owned());
+        _ => return None,
+    })
+}
+
+/// Reads the lines of a block. How far they are indented is only looked at where a point
+/// on a plate could be something else, because the plate is called `clay`.
+fn read(lines: &[(usize, String)], file: &str) -> Contents {
+    let mut contents = Contents::default();
+    let mut strokes: Vec<Vec<Stretch>> = Vec::new();
+    // Their order is the artist's, wherever the paint is.
+    for (_, line) in lines {
+        let code = words_of(line);
+        if code.starts_with("mask ") {
+            let _ = read_line(&code, &mut contents, &mut strokes);
         }
     }
-    let strokes = strokes.into_iter().map(|stroke| {
+    let mut waiting: Vec<String> = Vec::new();
+    // How far the start of the stroke is indented that goes on in this line.
+    let mut stroke: Option<usize> = None;
+    // Whether the last start of something made no sense. Its points belong to nothing.
+    let mut is_cut_off = false;
+    for (number, line) in lines {
+        let (code, comment) = line.split_at(line.find("//").unwrap_or(line.len()));
+        let (indent, code) = (code.len() - code.trim_start().len(), code.trim());
+        let Some(word) = code.split_whitespace().next() else {
+            waiting.push(line.clone());
+            continue;
+        };
+        let is_deeper = stroke.is_some_and(|start| indent > start);
+        let example = example(word);
+        let anchors = || code.split(',').map(read_anchor).collect::<Option<Vec<_>>>();
+        let mut point = match example.is_none() || is_deeper {
+            true => anchors(),
+            false => None,
+        };
+        if stroke.is_some()
+            && let (Some(old), Some(stretch)) = (contents.written.last_mut(), last_of(&mut strokes))
+            && let Some(point) = point.take()
+        {
+            stretch.1.push(point);
+            old.go_on(&mut waiting, line, comment);
+            continue;
+        }
+        let code = &words_of(code);
+        let is_lift = word == "lift";
+        let count = strokes.len();
+        let is_read = (!is_lift || stroke.is_some())
+            && example.is_some()
+            && read_line(code, &mut contents, &mut strokes).is_some();
+        if is_read {
+            if is_lift {
+                if let Some(old) = contents.written.last_mut() {
+                    old.go_on(&mut waiting, line, comment);
+                }
+                continue;
+            }
+            let entry = if strokes.len() > count {
+                stroke = Some(indent);
+                Entry {
+                    kind: Kind::Stroke,
+                    text: String::new(),
+                }
+            } else {
+                stroke = None;
+                // What the app would write for this line alone.
+                let mut alone = Contents::default();
+                read_line(code, &mut alone, &mut Vec::new());
+                let entry = entries_of(&alone.carving, &alone.limbs).into_iter().next();
+                entry.unwrap_or_else(|| Entry {
+                    kind: Kind::Setting(key(code)),
+                    text: String::new(),
+                })
+            };
+            is_cut_off = false;
+            contents.written.push(Written {
+                at: *number,
+                entry,
+                before: std::mem::take(&mut waiting),
+                lines: vec![line.clone()],
+                note: comment.trim_end().to_owned(),
+                extra: Vec::new(),
+            });
+            continue;
+        }
+        // One word on the start of a stroke that makes no sense is enough.
+        if !is_cut_off || point.is_none() && !is_lift {
+            let message = match example {
+                _ if point.is_some() => {
+                    format!("`{code}` is a point, but there is no stroke above it")
+                }
+                Some(example) => format!(
+                    "cannot make sense of `{code}`. It should look like `{example}`. It stays \
+                     in the file and does nothing"
+                ),
+                None => {
+                    format!("cannot make sense of `{code}`. It stays in the file and does nothing")
+                }
+            };
+            contents.notices.push(notice(file, *number, message));
+        }
+        let is_point = is_deeper || word.contains(['.', '%']);
+        if let Some(old) = contents.written.last_mut()
+            && stroke.is_some()
+            && is_point
+            && !is_lift
+        {
+            old.go_on(&mut waiting, line, line);
+        } else {
+            waiting.push(line.clone());
+            stroke = None;
+            is_cut_off = true;
+        }
+    }
+    contents.tail = waiting;
+
+    let mut strokes = strokes.into_iter().map(|stroke| {
         let scars = stroke.into_iter();
         let scars = scars.map(|(scar, points)| scar.with_points(points));
         scars.filter(Scar::is_visible).collect::<Vec<_>>()
     });
-    contents.carving.strokes = strokes.filter(|stroke| !stroke.is_empty()).collect();
+    // Whatever shows nothing stays as it is, in front of the next thing.
+    let mut waiting = Vec::new();
+    for mut old in std::mem::take(&mut contents.written) {
+        old.before.splice(0..0, std::mem::take(&mut waiting));
+        if old.entry.kind == Kind::Stroke {
+            let stroke = strokes.next().unwrap_or_default();
+            old.entry.text = stroke_text(&stroke);
+            if stroke.is_empty() {
+                let message = "this stroke has too few points under it to show. It stays in \
+                               the file";
+                contents.notices.push(notice(file, old.at, message));
+                waiting = old.before;
+                waiting.append(&mut old.lines);
+                continue;
+            }
+            contents.carving.strokes.push(stroke);
+        }
+        contents.written.push(old);
+    }
+    contents.tail.splice(0..0, waiting);
     contents
 }
 
-fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>>) -> Option<()> {
-    if line.starts_with(char::is_whitespace) {
-        let anchors = line.split(',').map(read_anchor).collect::<Option<_>>()?;
-        strokes.last_mut()?.last_mut()?.1.push(anchors);
-        return Some(());
+/// A line without its comment, and with one space between words.
+fn words_of(line: &str) -> String {
+    let code = line.split("//").next().unwrap_or_default();
+    code.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn last_of(strokes: &mut [Vec<Stretch>]) -> Option<&mut Stretch> {
+    strokes.last_mut()?.last_mut()
+}
+
+impl Written {
+    /// Has one more line, after those that are `waiting`. `extra` is what to keep of it if
+    /// the stroke is written anew.
+    fn go_on(&mut self, waiting: &mut Vec<String>, line: &str, extra: &str) {
+        let is_text = |line: &&String| !line.trim().is_empty();
+        self.extra.extend(waiting.iter().filter(is_text).cloned());
+        self.lines.append(waiting);
+        self.lines.push(line.to_owned());
+        if !extra.trim().is_empty() {
+            self.extra.push(extra.to_owned());
+        }
     }
-    let (word, rest) = line.trim_end().split_once(' ')?;
+}
+
+/// Reads anything but a point.
+fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>>) -> Option<()> {
+    let (word, rest) = line.split_once(' ')?;
     match word {
         "scar" | "lift" => {
             let mut numbers = rest.split_whitespace().map(read_number);
             let width = numbers.next()?.filter(|width| *width > 0.0)?;
             let scar = if word == "scar" {
+                if numbers.next().is_some() {
+                    return None;
+                }
                 strokes.push(Vec::new());
                 Scar::new(width)
             } else {
