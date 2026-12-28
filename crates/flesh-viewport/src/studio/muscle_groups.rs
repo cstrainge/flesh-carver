@@ -452,7 +452,7 @@ impl Studio {
         let side = ring * FRAC_1_SQRT_2;
         Some(Gizmo {
             middle,
-            arrows: [
+            arrows: vec![
                 (Grip::Along, path(ways[0])),
                 (Grip::Around, path(ways[1])),
                 (Grip::Out, vec![middle, plus(middle, out)]),
@@ -460,6 +460,7 @@ impl Studio {
             ring: Some(ring),
             knob: plus(middle, [side, -side]),
             aim: None,
+            dots: Vec::new(),
         })
     }
 

@@ -39,7 +39,7 @@ const TATTER: f32 = 0.6;
 /// The most that [`tatter`] changes per unit travelled.
 const TATTER_SLOPE: f32 = 1.12;
 /// Points on the curve from one corner to the next.
-const ROUNDING: usize = 4;
+pub(crate) const ROUNDING: usize = 4;
 /// The steepest that a plate gets where it curves around a limb.
 const STEEPEST: f32 = 1.4;
 /// How steep the fullest dome is at its edge.

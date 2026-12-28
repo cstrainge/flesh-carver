@@ -731,6 +731,10 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         let more = "Move, turn and size all of it. A click on its flesh does the same.";
         buttons.push(Press::new("Whole limb", more, Action::WholeLimb));
     }
+    if desk.is_one_piece {
+        let more = "Show the points inside of it, to bend it by hand or to add more of them.";
+        buttons.push(Press::new("Its points", more, Action::ItsPoints));
+    }
     if desk.can_row {
         buttons.push(row_press(desk));
     }
@@ -753,7 +757,13 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     if !buttons.is_empty() {
         list.push(Setting::Buttons(buttons));
     }
-    if desk.starts_limb {
+    if desk.is_one_piece {
+        list.push(hint(
+            "All of it as one piece: drag it to move it over the skin, the arrow to push it in or \
+             pull it out, and the ring to turn it. The dot at its tip points it and makes it \
+             longer, the one on its side makes it thicker, and the one on its curve hooks it.",
+        ));
+    } else if desk.starts_limb {
         list.push(hint(
             "The whole limb: drag its middle to slide it, the dot to swing it, and the ring to \
              turn which way it faces.",

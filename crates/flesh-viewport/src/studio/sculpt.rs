@@ -618,7 +618,8 @@ impl Studio {
     /// anymore, and puts it on when it is done. Returns whether anything changed. Call it
     /// often, and at least every now and then while [`is_remaking`](Self::is_remaking).
     pub fn tend_clay(&mut self) -> bool {
-        if !self.in_background || self.sculpting.is_some() || self.grab.is_some() {
+        let is_held = self.grab.is_some() || self.limb_grab.is_some();
+        if !self.in_background || self.sculpting.is_some() || is_held {
             return false;
         }
         let done = self.remake.as_ref().map(|remake| remake.result.try_recv());

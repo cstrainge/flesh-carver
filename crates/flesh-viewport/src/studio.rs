@@ -47,6 +47,7 @@ mod sculpt;
 mod select;
 mod sliders;
 mod solid;
+mod solid_gizmo;
 mod solids;
 mod straps;
 mod strings;
@@ -313,6 +314,8 @@ pub struct Studio {
     joint_grab: Option<JointGrab>,
     limb_grab: Option<LimbGrab>,
     limb_grip: Option<Grip>,
+    solid_grab: Option<solid_gizmo::SolidGrab>,
+    open_solid: solid_gizmo::OpenSolid,
     /// Where the selected limb comes out of the body, until something moves.
     limb_root: RefCell<Option<LimbRoot>>,
     limb_measure: RefCell<Option<Measure>>,
@@ -432,6 +435,8 @@ impl Studio {
             joint_grab: None,
             limb_grab: None,
             limb_grip: None,
+            solid_grab: None,
+            open_solid: None,
             limb_root: RefCell::default(),
             limb_measure: RefCell::default(),
             limb_length: 0.0,
@@ -705,6 +710,7 @@ impl Studio {
             .iter()
             .enumerate()
             .filter(|(_, handle)| (handle.position - eye).dot(forward) > 0.0)
+            .filter(|(i, _)| !self.is_tucked(*i))
             .map(|(i, handle)| {
                 let [x, y] = camera.locate(handle.position);
                 (i, (x - at[0]).hypot(y - at[1]))

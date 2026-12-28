@@ -23,7 +23,7 @@ const PREPARED: usize = 3;
 const EDITS: usize = 14;
 
 /// Numbers that look random, and are the same every time.
-struct Dice(u64);
+pub(super) struct Dice(pub(super) u64);
 
 impl Dice {
     fn roll(&mut self) -> u64 {
@@ -38,11 +38,11 @@ impl Dice {
         (self.roll() % count.max(1) as u64) as usize
     }
 
-    fn between(&mut self, from: f32, to: f32) -> f32 {
+    pub(super) fn between(&mut self, from: f32, to: f32) -> f32 {
         from + (to - from) * (self.roll() % 10_001) as f32 / 10_000.0
     }
 
-    fn pick<T: Clone>(&mut self, of: &[T]) -> Option<T> {
+    pub(super) fn pick<T: Clone>(&mut self, of: &[T]) -> Option<T> {
         (!of.is_empty()).then(|| of[self.below(of.len())].clone())
     }
 }
@@ -56,6 +56,7 @@ enum Edit {
     Wring,
     SlideLimb,
     WholeLimb,
+    Harden,
     AddJoint,
     Dissolve,
     Split,
@@ -95,7 +96,7 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 40] = [
+const ALL: [Edit; 41] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
@@ -103,6 +104,7 @@ const ALL: [Edit; 40] = [
     Edit::Wring,
     Edit::SlideLimb,
     Edit::WholeLimb,
+    Edit::Harden,
     Edit::AddJoint,
     Edit::Dissolve,
     Edit::Split,
@@ -318,6 +320,16 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
             return format!("{name} to {position}");
         }
+        Edit::Harden => {
+            studio.set_solid_dial(handle, 0, dice.between(0.0, 1.0));
+            studio.drop_joint();
+            let index = dice.below(studio.solid_dials(handle).len());
+            if let Some(dial) = studio.solid_dials(handle).get(index) {
+                let [low, high] = dial.range;
+                studio.set_solid_dial(handle, index, dice.between(low, high));
+                studio.drop_joint();
+            }
+        }
         Edit::AddJoint => {
             studio.split(handle);
         }
@@ -336,6 +348,9 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 Grip::Turn,
                 Grip::Aim,
                 Grip::Size,
+                // Only what is solid has these.
+                Grip::Thick,
+                Grip::Hook,
             ];
             let grip = dice.pick(&grips).unwrap();
             if dice.between(0.0, 1.0) < 0.3 {
