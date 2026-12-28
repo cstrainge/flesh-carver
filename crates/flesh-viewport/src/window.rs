@@ -181,6 +181,9 @@ impl Shell {
         if let Some(studio) = self.app.changed() {
             screen.load(studio);
         }
+        if let Err(error) = screen.get_ready(self.app.studio()) {
+            return self.fail(events, error);
+        }
         let again = match screen.draw(frame, output, is_still) {
             Ok(again) => again,
             Err(error) => return self.fail(events, error),
@@ -207,7 +210,7 @@ impl ApplicationHandler<Picked> for Shell {
         if self.screen.is_some() {
             return;
         }
-        match Screen::open(events, self.app.studio(), &self.context) {
+        match Screen::open(events, &self.context) {
             Ok(screen) => {
                 screen.window.request_redraw();
                 self.screen = Some(screen);

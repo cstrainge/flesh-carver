@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flesh_viewport::{Frame, Gpu, Pace, Renderer, Studio};
+use flesh_viewport::{Coming, Frame, Gpu, Pace, Renderer, Studio};
 use wgpu::CurrentSurfaceTexture;
 use winit::{
     dpi::LogicalSize,
@@ -29,7 +29,10 @@ pub struct Screen {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     gpu: Gpu,
-    creature: Renderer,
+    /// None until the card is ready for it.
+    creature: Option<Renderer>,
+    /// None once that draws as well as it can.
+    coming: Option<Coming>,
     scene: Scene,
     input: egui_winit::State,
     panels: egui_wgpu::Renderer,
@@ -51,7 +54,6 @@ struct Scene {
 impl Screen {
     pub fn open(
         events: &ActiveEventLoop,
-        studio: &Studio,
         context: &egui::Context,
     ) -> Result<Self, Box<dyn Error>> {
         // Scaled up, as laptops and Windows do, even a big screen has few points. A window
@@ -87,7 +89,8 @@ impl Screen {
             config.view_formats.push(format);
         }
         surface.configure(&gpu.device, &config);
-        let creature = Renderer::new(&gpu, SCENE, studio);
+        let waker = window.clone();
+        let coming = Coming::new(&gpu, SCENE, move || waker.request_redraw());
         let mut panels = egui_wgpu::Renderer::new(&gpu.device, format, Default::default());
         let view = scene_view(&gpu, &config);
         let image =
@@ -109,7 +112,8 @@ impl Screen {
             surface,
             config,
             gpu,
-            creature,
+            creature: None,
+            coming: Some(coming),
             scene: Scene {
                 view,
                 image,
@@ -152,9 +156,29 @@ impl Screen {
         }
     }
 
+    /// Takes over what the card has got ready since. Call it before each [`draw`](Self::draw).
+    pub fn get_ready(&mut self, studio: &Studio) -> Result<(), Box<dyn Error>> {
+        let Some(coming) = &self.coming else {
+            return Ok(());
+        };
+        if self.creature.is_none() {
+            self.creature = coming.start(&self.gpu, studio)?;
+            self.scene.shown = None;
+        }
+        if let Some(creature) = &mut self.creature
+            && coming.improve(creature)?
+        {
+            self.coming = None;
+            self.scene.shown = None;
+        }
+        Ok(())
+    }
+
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, studio: &Studio) {
-        self.creature.load(&self.gpu, studio);
+        if let Some(creature) = &mut self.creature {
+            creature.load(&self.gpu, studio);
+        }
         self.scene.shown = None;
     }
 
@@ -164,9 +188,19 @@ impl Screen {
     }
 
     /// Lays out the panels. Draw what comes out with [`draw`](Self::draw).
-    pub fn lay_out(&mut self, show: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+    pub fn lay_out(&mut self, mut show: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
         let input = self.input.take_egui_input(&self.window);
-        self.input.egui_ctx().clone().run_ui(input, show)
+        let news = match (&self.coming, &self.creature) {
+            (None, _) => None,
+            (_, None) => Some("Getting ready to draw. The first time takes a few seconds."),
+            (_, Some(_)) => Some("Still rough. The details are on their way."),
+        };
+        self.input.egui_ctx().clone().run_ui(input, |ui| {
+            show(ui);
+            if let Some(news) = news {
+                tell(ui.ctx(), news);
+            }
+        })
     }
 
     /// Draws the creature with the panels over it. Returns when to draw again, if the
@@ -225,15 +259,16 @@ impl Screen {
         let now = Instant::now();
         let is_new = scene.shown != Some(frame);
         let has_rested = scene.changed_at.is_none_or(|at| now >= at + REST);
-        if is_new || (scene.share < 1.0 && has_rested) {
+        if let Some(creature) = &self.creature
+            && (is_new || (scene.share < 1.0 && has_rested))
+        {
             let is_moving = is_new && (!is_still || !has_rested);
             let share = if is_moving { scene.pace.share() } else { 1.0 };
             let part = Frame {
                 size: frame.size.map(|side| soft_side(side, share)),
                 ..frame
             };
-            self.creature
-                .draw_at(gpu, &scene.view, &part, &mut scene.pace, share);
+            creature.draw_at(gpu, &scene.view, &part, &mut scene.pace, share);
             scene.shown = Some(frame);
             scene.share = share;
             if is_new {
@@ -311,6 +346,21 @@ impl Screen {
         gpu.queue.present(image);
         Ok(again)
     }
+}
+
+/// Says over the creature what is going on.
+fn tell(context: &egui::Context, news: &str) {
+    egui::Area::new("news".into())
+        .anchor(egui::Align2::CENTER_TOP, [0.0, 72.0])
+        .interactable(false)
+        .show(context, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(news);
+                });
+            });
+        });
 }
 
 /// How many pixels to draw for a side of the image that is this long.

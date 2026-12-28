@@ -711,10 +711,27 @@ pub struct Renderer {
 
 impl Renderer {
     /// `format` must be an sRGB format, because the shader outputs linear color.
+    ///
+    /// The first time ever, a card can take long to get ready for this. [`Coming`](crate::Coming) does not
+    /// wait for that.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
         let device = &gpu.device;
-        let pipeline = body_pipeline(device, format, false);
+        let (map, pipeline) = std::thread::scope(|scope| {
+            let map = scope.spawn(|| SpaceMap::new(device));
+            let pipeline = body_pipeline(device, format, Body::Bare);
+            (map.join().expect("the map"), pipeline)
+        });
+        Self::with(gpu, format, studio, map, pipeline)
+    }
 
+    pub(crate) fn with(
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+        studio: &Studio,
+        mut map: SpaceMap,
+        pipeline: wgpu::RenderPipeline,
+    ) -> Self {
+        let device = &gpu.device;
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
             size: size_of::<View>() as u64,
@@ -723,12 +740,10 @@ impl Renderer {
         });
         let mut clay = ClayBuffer::new(device);
         clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
-        let mut map = SpaceMap::new(device);
         let shape = Shape::new(studio.flesh());
         let mut renderer = Self {
             bind_group: bind(
                 gpu,
-                &pipeline,
                 &view_buffer,
                 &clay,
                 (&mut map, &shape, &Change::all()),
@@ -757,9 +772,14 @@ impl Renderer {
         self.hair = (!locks.is_empty() && strands > 0)
             .then(|| HairLayer::new(gpu, self.format, locks, strands));
         if self.hair.is_some() != had_hair {
-            self.pipeline = body_pipeline(&gpu.device, self.format, !had_hair);
+            let body = if had_hair { Body::Bare } else { Body::Hairy };
+            self.pipeline = body_pipeline(&gpu.device, self.format, body);
             self.load(gpu, studio);
         }
+    }
+
+    pub(crate) fn set_pipeline(&mut self, pipeline: wgpu::RenderPipeline) {
+        self.pipeline = pipeline;
     }
 
     /// Catches up with a creature that has changed.
@@ -782,7 +802,6 @@ impl Renderer {
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
         self.bind_group = bind(
             gpu,
-            &self.pipeline,
             &self.view_buffer,
             &self.clay,
             (&mut self.map, &self.shape, change),
@@ -915,25 +934,70 @@ impl Renderer {
     }
 }
 
-/// Draws the creature without hair. If it `has_hair`, it also tells how far away it is.
-fn body_pipeline(
+/// A way to draw the creature without its hair.
+#[derive(Clone, Copy)]
+pub(crate) enum Body {
+    Bare,
+    /// Also tells how far away it is.
+    Hairy,
+    /// Only roughly, but a card is ready for it at once.
+    Quick,
+}
+
+/// What every [`Body`] can look at.
+fn body_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let buffer = |ty| wgpu::BindingType::Buffer {
+        ty,
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    };
+    let entries = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map(|binding| {
+        let ty = match binding {
+            1 => buffer(wgpu::BufferBindingType::Uniform),
+            11 | 12 => wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            13 => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            _ => buffer(wgpu::BufferBindingType::Storage { read_only: true }),
+        };
+        wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        }
+    });
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("viewport"),
+        entries: &entries,
+    })
+}
+
+pub(crate) fn body_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
-    has_hair: bool,
+    body: Body,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("viewport"),
         source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
     });
     let targets = [Some(format.into()), Some(hair::DEPTH.into())];
-    let (entry, targets) = if has_hair {
-        ("deep_fragment", &targets[..])
-    } else {
-        ("fragment", &targets[..1])
+    let (entry, targets) = match body {
+        Body::Bare => ("fragment", &targets[..1]),
+        Body::Hairy => ("deep_fragment", &targets[..]),
+        Body::Quick => ("quick_fragment", &targets[..1]),
     };
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("viewport"),
+        bind_group_layouts: &[Some(&body_layout(device))],
+        ..Default::default()
+    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("viewport"),
-        layout: None,
+        layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vertex"),
@@ -965,7 +1029,6 @@ fn paint(studio: &Studio) -> Option<(&Mask, Vec3)> {
 
 fn bind(
     gpu: &Gpu,
-    pipeline: &wgpu::RenderPipeline,
     view: &wgpu::Buffer,
     clay: &ClayBuffer,
     (map, shape, change): (&mut SpaceMap, &Shape, &Change),
@@ -1030,7 +1093,7 @@ fn bind(
     });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("viewport"),
-        layout: &pipeline.get_bind_group_layout(0),
+        layout: &body_layout(device),
         entries: &entries,
     })
 }

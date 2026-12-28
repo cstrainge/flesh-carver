@@ -76,12 +76,21 @@ fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
     return vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 
-fn surface_normal(p: vec3f, h: f32) -> vec3f {
-    let k = vec2f(1.0, -1.0);
-    clay_measure(p, h * sqrt(3.0));
-    let slope =
-        k.xyy * field_distance(p + k.xyy * h) + k.yyx * field_distance(p + k.yyx * h)
-            + k.yxy * field_distance(p + k.yxy * h) + k.xxx * field_distance(p + k.xxx * h);
+// Every other corner of a cube, counting from 0 to 3.
+fn cube_corner(i: u32) -> vec3f {
+    let bits = vec3u(i, i >> 1u, i ^ (i >> 1u)) & vec3u(1u);
+    return 1.0 - 2.0 * vec3f(bits);
+}
+
+// `skin` is how far from the skin `p` is. This goes round and round because drivers copy the
+// whole of `field_distance` to each place that calls it, and take a minute over a few of them.
+fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
+    clay_measure(p, h * sqrt(3.0), skin);
+    var slope = vec3f(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let way = cube_corner(i);
+        slope += way * field_distance(p + way * h);
+    }
     clay_measured();
     return normalize(slope);
 }
@@ -231,9 +240,7 @@ fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32
     return color + vec3f(0.85) * glint + vec3f(0.16, 0.19, 0.25) * sheen * occlusion;
 }
 
-fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
-    // Before the light looks along other rays.
-    let layers = flesh_near(p, 1.0);
+fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let key = normalize(KEY_LIGHT);
     let facing = dot(n, key);
     let shadow = soft_shadow(p + n * 0.003, key);
@@ -455,21 +462,72 @@ fn shade(uv: vec2f) -> vec4f {
     let t = march(view.eye, ray);
     if t >= 0.0 {
         let p = view.eye + ray * t;
-        color = clay(p, surface_normal(p, max(view.pixel * t, 2e-4)), ray);
-        if view.show_plates != 0u {
-            let layers = flesh_near(p, 1.0);
-            if layers.skin < layers.hard {
-                color = mix(color, BONE, buried_cover(ray, t));
-            }
+        let layers = flesh_near(p, 1.0);
+        let normal = surface_normal(p, max(view.pixel * t, 2e-4), layers.skin);
+        color = clay(p, normal, ray, layers);
+        if view.show_plates != 0u && layers.skin < layers.hard {
+            color = mix(color, BONE, buried_cover(ray, t));
         }
     } else {
         color = mix(color, BONE, ground_cover(ray));
     }
-    if view.show_bones != 0u || view.lights_bone != 0u || view.hot_handle < arrayLength(&handles) {
-        let cover = bone_cover(ray);
-        color = mix(mix(color, HELPER, cover.y), BONE, cover.x);
+    return vec4f(min(with_bones(color, ray), vec3f(1.0)), max(t, 0.0) * dot(ray, view.forward));
+}
+
+fn with_bones(color: vec3f, ray: vec3f) -> vec3f {
+    if view.show_bones == 0u && view.lights_bone == 0u && view.hot_handle >= arrayLength(&handles) {
+        return color;
     }
-    return vec4f(min(color, vec3f(1.0)), max(t, 0.0) * dot(ray, view.forward));
+    let cover = bone_cover(ray);
+    return mix(mix(color, HELPER, cover.y), BONE, cover.x);
+}
+
+// Like `march`, but only goes by the samples in the map.
+fn quick_march(origin: vec3f, ray: vec3f) -> f32 {
+    let span = bounds_span(origin, ray);
+    var t = span.x;
+    for (var i = 0; i < MAX_STEPS && t < span.y; i++) {
+        let p = origin + ray * t;
+        let cell = cell_at(p);
+        if cell.room > 0.25 * map_number(MAP_EDGE) {
+            t += cell.room;
+            continue;
+        }
+        let away = solid_distance(p, cell) / max(map_number(cell.at + CELL_STEEP), 1.0);
+        if away < view.pixel * t {
+            return t;
+        }
+        t += away;
+    }
+    return -1.0;
+}
+
+// Stands in for `fragment` until a card is done getting that ready. This has to stay without
+// anything from field.wgsl, or it would take as long itself.
+@fragment
+fn quick_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let uv = (position.xy / view.size * 2.0 - 1.0) * vec2f(1.0, -1.0);
+    let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
+    var color = background(uv);
+    let t = quick_march(view.eye, ray);
+    if t >= 0.0 {
+        let p = view.eye + ray * t;
+        let h = map_number(MAP_EDGE) / f32(CELL_SAMPLES);
+        var slope = vec3f(0.0);
+        for (var i = 0u; i < 4u; i++) {
+            let way = cube_corner(i);
+            slope += way * solid_distance(p + way * h, cell_at(p + way * h));
+        }
+        let n = normalize(slope);
+        let key = normalize(KEY_LIGHT);
+        let wrapped = pow(max((dot(n, key) + 0.35) / 1.35, 0.0), 1.5);
+        let light = wrapped * soft_shadow(p + n * h, key) * 3.0 + 0.4 + 0.4 * n.y;
+        let gloss = pow(max(dot(n, normalize(key - ray)), 0.0), 42.0) * 0.16;
+        color = OXBLOOD * light * ambient_occlusion(p, n) + BONE * gloss;
+    } else {
+        color = mix(color, BONE, ground_cover(ray));
+    }
+    return vec4f(min(with_bones(color, ray), vec3f(1.0)), 1.0);
 }
 
 @fragment
