@@ -11,6 +11,11 @@ pub(crate) const LIP: f32 = 0.014;
 const THICK: f32 = 0.026;
 pub(crate) const RISE: f32 = 0.5;
 const HOLLOW: f32 = 0.04;
+/// How wide the furrow is between the gums and a tongue, how steeply that rises beyond, and by
+/// how much at most.
+const FURROW: f32 = 0.006;
+pub(crate) const SWELL: f32 = 0.7;
+const TONGUE: f32 = 0.03;
 /// How far the cheeks draw back between the jaws, relative to how far those are apart.
 const CHEEK: f32 = 0.9;
 /// How round the corners are.
@@ -84,6 +89,8 @@ pub struct Mouth {
     pub lean: f32,
     /// How much each differs from the next in place, length and lean, from 0 to 1.
     pub uneven: f32,
+    /// How thick the tongue on the floor of the mouth is, from 0 for none to 1.
+    pub tongue: f32,
 }
 
 impl Default for Mouth {
@@ -104,6 +111,7 @@ impl Default for Mouth {
             fangs: 0.5,
             lean: 0.0,
             uneven: 0.0,
+            tongue: 0.0,
         }
     }
 }
@@ -140,6 +148,7 @@ impl Mouth {
             fangs: self.fangs.clamp(0.0, 1.0),
             lean: self.lean.clamp(-1.0, 1.2),
             uneven: self.uneven.clamp(0.0, 1.0),
+            tongue: self.tongue.clamp(0.0, 1.0),
         }
     }
 
@@ -180,6 +189,7 @@ impl Mouth {
             self.fangs,
             self.lean,
             self.uneven,
+            self.tongue,
         ];
         let lists = self.lips.iter().chain(self.longer.iter().flatten());
         numbers.iter().chain(lists).all(|number| number.is_finite())
@@ -356,13 +366,18 @@ impl Mouth {
         let lower = Vec2::from_angle(self.open).rotate(upper);
         let above = upper.y - self.bend(upper.x);
         let below = self.bend(lower.x) - lower.y;
-        let gap = above.max(below) / self.steepness() - LINE;
-        let rise = (RISE * (-skin - THICK)).clamp(0.0, HOLLOW);
+        let deep = (-skin - THICK).max(0.0);
+        let rise = level(RISE * deep, HOLLOW);
+        // A tongue lies along the middle of the floor, with a furrow around it.
+        let tongue = self.tongue * level(SWELL * (deep - FURROW).max(0.0), TONGUE);
+        let floor = rise + self.tongue * (level(RISE * FURROW, HOLLOW).min(rise) - rise) - tongue;
+        let steep = self.steepness();
+        let gap = (above / steep - rise).max(below / steep - floor) - LINE;
         // The cheeks draw back between the jaws, and inside it goes on to the throat.
         let between = round_max(above, below, ROUND).min(0.0);
         let corner = self.corner - self.hinge.x - upper.x.max(lower.x) + CHEEK * between;
         let corner = (corner - 2.0 * rise) / (1.0 + CHEEK);
-        round_max(gap - rise, corner, 0.3 * ROUND).max(skin - AHEAD)
+        round_max(gap, corner, 0.3 * ROUND).max(skin - AHEAD)
     }
 
     /// Takes the hollow out of flesh that is `flesh` away.
@@ -556,6 +571,11 @@ fn chance(from: [usize; 3]) -> f32 {
     mixed = (mixed ^ (mixed >> 15)).wrapping_mul(0x2c1b_3c6d);
     mixed = (mixed ^ (mixed >> 12)).wrapping_mul(0x297a_2d39);
     (mixed ^ (mixed >> 15)) as f32 / u32::MAX as f32 * 2.0 - 1.0
+}
+
+/// A number above zero that comes closer and closer to `most`.
+fn level(x: f32, most: f32) -> f32 {
+    most * (1.0 - (-x / most).exp())
 }
 
 /// The larger of two numbers, with a round edge where they are about the same.

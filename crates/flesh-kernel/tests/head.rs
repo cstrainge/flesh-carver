@@ -78,6 +78,7 @@ fn mouths() -> Vec<(Mouth, Field)> {
         lips: std::array::from_fn(|i| wavy.get(i).copied().unwrap_or(0.0)),
         bends: wavy.len(),
         overbite: 1.0,
+        tongue: 1.0,
         open: 0.3,
         ..usual
     };

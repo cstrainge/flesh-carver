@@ -18,6 +18,13 @@ const RING: f32 = 0.5;
 /// Where the ring for twisting is on the limb, and how big.
 const TWIST_AT: f32 = 1.3;
 const TWIST: f32 = 0.4;
+/// How far out the handles are that bend a limb, and how far from the limb.
+const BEND_AT: f32 = 1.25;
+const BESIDE: f32 = 35.0 / 180.0 * PI;
+/// How far to either side of the limb their arcs go.
+const ARC: f32 = 75.0 / 180.0 * PI;
+/// A joint with less room than this cannot be turned by hand.
+const STUCK: f32 = 2.0 / 180.0 * PI;
 /// How far a new cone lets a limb twist.
 const NEW_TWIST: f32 = FRAC_PI_4;
 /// The least that a new cone lets a joint swing, and that a new hinge closes.
@@ -54,8 +61,17 @@ pub enum TurnGrip {
     Edge,
     /// Which way a cone leans.
     Middle,
-    /// Turns the limb about itself. This changes the pose and not the limits.
+    /// These change the pose and not the limits: they bend the limb forward and back or to
+    /// the side, and turn it about itself.
+    Nod,
+    Sway,
     Twist,
+}
+
+impl TurnGrip {
+    fn poses(self) -> bool {
+        matches!(self, Self::Nod | Self::Sway | Self::Twist)
+    }
 }
 
 /// What a joint does besides turning the way it is made to.
@@ -82,6 +98,10 @@ pub struct TurnDial {
     pub ring: Vec<[f32; 2]>,
     /// Around the limb further out, as far as it can twist.
     pub twist: Vec<[f32; 2]>,
+    /// The ways of the handles that bend the limb forward and back, and to the side.
+    pub bends: Vec<(TurnGrip, Vec<[f32; 2]>)>,
+    /// The ways that it cannot turn, and where to show a lock on each.
+    pub stuck: Vec<(Vec<[f32; 2]>, [f32; 2])>,
     pub grips: Vec<(TurnGrip, [f32; 2])>,
 }
 
@@ -438,13 +458,59 @@ impl Studio {
         }
     }
 
-    /// The limits of a joint to look at and drag. `None` if it is locked.
+    /// The turn of a joint once a handle has turned it `by` further than it is `now`.
+    fn turned_by(&self, pivot: &Pivot<'_>, grip: TurnGrip, now: Quat, by: f32) -> Quat {
+        let turning = self.armature.turning(pivot.joint);
+        let way = match turning {
+            Turning::Hinge { way, .. } => way,
+            _ => 0.0,
+        };
+        let toward = self.armature.toward(pivot.joint, way);
+        let axis = pivot.along.cross(toward).normalize();
+        let turned = match grip {
+            // A hinge keeps its axis, whatever it gives to the side.
+            TurnGrip::Nod if matches!(turning, Turning::Hinge { .. }) => {
+                Quat::from_axis_angle(axis, by) * now
+            }
+            TurnGrip::Nod => now * Quat::from_axis_angle(axis, by),
+            TurnGrip::Sway => now * Quat::from_axis_angle(-toward, by),
+            _ => now * Quat::from_axis_angle(pivot.along, by),
+        };
+        turned.normalize()
+    }
+
+    /// Where a handle is once it has turned the limb `by` further.
+    fn handle_at(&self, pivot: &Pivot<'_>, grip: TurnGrip, now: Quat, by: f32) -> [f32; 2] {
+        if grip == TurnGrip::Twist {
+            return pivot.twisted(now, by);
+        }
+        let limb = self.turned_by(pivot, grip, now, by + BESIDE) * pivot.along;
+        pivot.place(limb, BEND_AT)
+    }
+
+    /// How much further a handle can turn a joint, each way.
+    fn room_to_turn(&self, pivot: &Pivot<'_>, grip: TurnGrip, now: Quat) -> [f32; 2] {
+        if grip == TurnGrip::Twist {
+            return self.twist_left(pivot).unwrap_or_default();
+        }
+        let is_free = |by: f32| {
+            let turned = self.turned_by(pivot, grip, now, by);
+            self.armature.allows(&self.pose, pivot.joint, turned)
+        };
+        [-1.0, 1.0].map(|side| {
+            let steps = degrees(1, 170).take_while(|by| is_free(side * by));
+            side * steps.last().unwrap_or(0.0)
+        })
+    }
+
+    /// The limits of a joint to look at and drag, and the handles that turn it. `None` if
+    /// there is nothing beyond it.
     pub fn turn_dial(&self, handle: usize, camera: &OrbitCamera) -> Option<TurnDial> {
         let pivot = self.pivot(handle, camera);
         let all_around = || (0..=48).map(|i| TAU * i as f32 / 48.0);
         let (edge, ring, mut grips): (Vec<_>, Vec<_>, Vec<_>) = match self.turning(handle) {
-            Turning::Locked => return None,
-            Turning::Free => Default::default(),
+            _ if !self.armature.turns(pivot.joint) => return None,
+            Turning::Free | Turning::Locked => Default::default(),
             Turning::Hinge {
                 way,
                 range: [open, closed],
@@ -480,16 +546,34 @@ impl Studio {
         };
         let now = self.armature.settled(&self.pose).rotation(pivot.joint);
         let mut twist = Vec::new();
-        if let Some([least, most]) = self.twist_left(&pivot) {
-            let steps = (0..=48).map(|i| least + (most - least) * i as f32 / 48.0);
-            twist = steps.map(|by| pivot.twisted(now, by)).collect();
-            grips.push((TurnGrip::Twist, pivot.twisted(now, 0.0)));
-        }
-        if grips.is_empty() {
-            return None;
+        let mut bends = Vec::new();
+        let mut stuck = Vec::new();
+        for grip in [TurnGrip::Nod, TurnGrip::Sway, TurnGrip::Twist] {
+            let line = |[least, most]: [f32; 2]| -> Vec<[f32; 2]> {
+                let steps = (0..=48).map(|i| least + (most - least) * i as f32 / 48.0);
+                let marks = steps.map(|by| self.handle_at(&pivot, grip, now, by));
+                marks.collect()
+            };
+            let [least, most] = self.room_to_turn(&pivot, grip, now);
+            // As far to one side of the limb as to the other.
+            let arc = [-ARC - BESIDE, ARC - BESIDE];
+            let is_twist = grip == TurnGrip::Twist;
+            if most - least < STUCK {
+                let whole = if is_twist { [-PI, PI] } else { arc };
+                stuck.push((line(whole), self.handle_at(&pivot, grip, now, 0.0)));
+                continue;
+            }
+            grips.push((grip, self.handle_at(&pivot, grip, now, 0.0)));
+            if is_twist {
+                twist = line([least, most]);
+            } else {
+                bends.push((grip, line([least.max(arc[0]), most.min(arc[1])])));
+            }
         }
         Some(TurnDial {
             twist,
+            bends,
+            stuck,
             middle: camera.locate(pivot.at),
             is_cone: ring.is_empty() && !edge.is_empty(),
             edge,
@@ -501,11 +585,8 @@ impl Studio {
 
     /// How much further a limb can twist about itself, each way. `None` if it cannot.
     fn twist_left(&self, pivot: &Pivot<'_>) -> Option<[f32; 2]> {
-        // The body turns with the view, not by twisting its first joint.
-        if pivot.joint == Armature::ROOT {
-            return None;
-        }
         let room = match self.armature.turning(pivot.joint) {
+            _ if self.pose.is_broken(pivot.joint) => return Some([-PI, PI]),
             Turning::Free => return Some([-PI, PI]),
             Turning::Locked => return None,
             Turning::Hinge { twist, .. } | Turning::Cone { twist, .. } => twist,
@@ -609,8 +690,8 @@ impl Studio {
         };
         let pivot = self.pivot(handle, camera);
         let mark = |way: f32, angle: f32, out: f32| pivot.place(pivot.tilted(way, angle), out);
-        if grip == TurnGrip::Twist {
-            self.twist_to(camera, handle, to);
+        if grip.poses() {
+            self.turn_to(camera, handle, grip, to);
             return true;
         }
         // Each move goes on from the last one, so that a mark can go around the back.
@@ -691,17 +772,16 @@ impl Studio {
         true
     }
 
-    /// Twists a limb about itself until its mark is nearest to a point of the image.
-    fn twist_to(&mut self, camera: &OrbitCamera, handle: usize, to: [f32; 2]) {
+    /// Turns a limb with one of its handles until that is nearest to a point of the image.
+    fn turn_to(&mut self, camera: &OrbitCamera, handle: usize, grip: TurnGrip, to: [f32; 2]) {
         let pivot = self.pivot(handle, camera);
-        let (joint, along) = (pivot.joint, pivot.along);
-        let Some([least, most]) = self.twist_left(&pivot) else {
-            return;
-        };
+        let joint = pivot.joint;
         let now = self.armature.settled(&self.pose).rotation(joint);
+        let [least, most] = self.room_to_turn(&pivot, grip, now);
         let steps = ((most - least).to_degrees().ceil() as usize).max(1);
         let turns = (0..=steps).map(|i| least + (most - least) * i as f32 / steps as f32);
-        let by = pivot.nearest(to, 0.0, turns, |by| pivot.twisted(now, by));
+        let by = pivot.nearest(to, 0.0, turns, |by| self.handle_at(&pivot, grip, now, by));
+        let turn = self.turned_by(&pivot, grip, now, by);
         if self.grab.is_none() {
             self.grab = Some(self.hold(joint, Tool::Pose, Vec3::ZERO, Vec3::Z));
         }
@@ -709,8 +789,7 @@ impl Studio {
             grab.moved = true;
         }
         let before = self.pose.clone();
-        let turn = now * Quat::from_axis_angle(along, by);
-        self.pose.bend(joint, turn.normalize());
+        self.pose.bend(joint, turn);
         self.mirror_pose(&before);
         self.repose();
     }
@@ -721,7 +800,7 @@ impl Studio {
             return false;
         };
         if held.has_moved {
-            if held.grip != TurnGrip::Twist {
+            if !held.grip.poses() {
                 self.pose = held.pose;
             }
             self.drop_joint();
@@ -906,7 +985,7 @@ mod tests {
         let elbow = handle(&studio, "arm_left.2");
         // What is free has nothing to drag but the ring to twist it.
         let free = studio.turn_dial(elbow, &camera).unwrap();
-        assert!(free.edge.is_empty() && free.grips.len() == 1);
+        assert!(free.edge.is_empty() && free.grips.len() == 3);
         assert!(studio.set_turning_kind(elbow, Kind::Hinge));
         let grip = |studio: &Studio, camera: &OrbitCamera, grip: TurnGrip| {
             let dial = studio.turn_dial(elbow, camera).unwrap();
@@ -1132,5 +1211,66 @@ mod tests {
         studio.undo();
         assert_eq!(studio.room(start, Room::Glide).unwrap()[0], 0.0);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn every_joint_of_the_sample_arm_bends_by_its_handles() {
+        let mut studio = Studio::new(crate::clawed_arm());
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        (camera.yaw, camera.pitch) = (0.4, 0.2);
+        let ways = [TurnGrip::Nod, TurnGrip::Sway, TurnGrip::Twist];
+        let mut free = 0;
+        for i in 0..studio.handles().len() {
+            if studio.turning_handle(i) != Some(i) {
+                continue;
+            }
+            let name = studio.handle_name(i).to_owned();
+            let dial = studio.turn_dial(i, &camera).unwrap();
+            let has = |way: TurnGrip| dial.grips.iter().any(|(grip, _)| *grip == way);
+            let shown = ways.iter().filter(|way| has(**way)).count();
+            assert_eq!(shown + dial.stuck.len(), 3, "{name} misses a way to turn");
+            assert!(has(TurnGrip::Nod), "{name} does not bend");
+            if studio.turning_kind(i) != Kind::Free {
+                assert_eq!(dial.stuck.len(), 2, "{name} is a plain hinge");
+                continue;
+            }
+            free += 1;
+            for grip in ways {
+                let dial = studio.turn_dial(i, &camera).unwrap();
+                let (_, at) = dial.grips.iter().find(|(other, _)| *other == grip).unwrap();
+                let joint = studio.handles()[i].joint;
+                let now = studio.armature.settled(&studio.pose).rotation(joint);
+                let pivot = studio.pivot(i, &camera);
+                let to = studio.handle_at(&pivot, grip, now, 0.4);
+                let wanted = studio.turned_by(&pivot, grip, now, 0.4);
+                studio.turn_grab = Some(TurnGrab {
+                    joint,
+                    grip,
+                    pose: studio.pose.clone(),
+                    from: *at,
+                    hold: [0.0; 2],
+                    way: 0.0,
+                    has_moved: false,
+                });
+                assert!(studio.turn_drag(&camera, to));
+                let turned = studio.pose.rotation(joint);
+                studio.turn_release();
+                let off = turned.angle_between(wanted);
+                assert!(off < 0.1, "{name} {grip:?} is off by {off}");
+                assert!(turned.angle_between(now) > 0.2, "{name} {grip:?}");
+                studio.undo();
+            }
+        }
+        assert!(free > 5 && studio.handle_named("wrist").is_some());
+    }
+
+    #[test]
+    fn a_locked_joint_shows_that_it_goes_nowhere() {
+        let (mut studio, camera, folder) = beast("stuck");
+        let elbow = handle(&studio, "arm_left.2");
+        studio.set_turning_kind(elbow, Kind::Locked);
+        let dial = studio.turn_dial(elbow, &camera).unwrap();
+        assert!(dial.grips.is_empty() && dial.stuck.len() == 3);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

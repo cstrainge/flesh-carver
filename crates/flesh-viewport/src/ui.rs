@@ -12,13 +12,13 @@ use egui::{
 use flesh_creature::Clay;
 use flesh_kernel::{Brush, Pupil};
 use flesh_viewport::{
-    Brushes, Dial, FanKind, Feature, Grip, Icon, Kind, MuscleKind, Room, Studio, Tool,
+    Brushes, Dial, Feature, Grip, Icon, Kind, MuscleKind, Pull, Room, Studio, Tool,
 };
 
 use crate::{
     app::Tunes,
     limits::{self, Limits},
-    shelf,
+    pulls, shelf,
 };
 
 pub const PANEL: Color32 = Color32::from_rgb(0x16, 0x19, 0x1F);
@@ -143,8 +143,11 @@ pub struct Desk<'a> {
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
     pub brush: f32,
-    /// What the next fan is.
-    pub fan: FanKind,
+    /// What can be dragged out of the body, and what the next drag pulls out.
+    pub pieces: Vec<String>,
+    pub piece: Option<String>,
+    /// Whether the selected joint's limb can become another piece.
+    pub can_keep: bool,
     pub muscles: MuscleKind,
     /// What a click makes, if not a fan.
     pub feature: Option<Feature>,
@@ -169,6 +172,17 @@ pub struct Desk<'a> {
     pub glides: Vec<[f32; 2]>,
     /// The joints that are locked, in pixels of the window.
     pub locks: Vec<[f32; 2]>,
+    /// The joints that are pinned, and those that are forced past their limits, in pixels of
+    /// the window.
+    pub pins: Vec<[f32; 2]>,
+    pub cracks: Vec<[f32; 2]>,
+    /// The line that a limb is being laid along.
+    pub drawn: Vec<[f32; 2]>,
+    /// What a drag with Pose does.
+    pub pull: Pull,
+    /// Whether the selected joint is pinned, if there is one.
+    pub is_pinned: Option<bool>,
+    pub is_broken: bool,
     /// How the selected joint turns, if it can.
     pub turning: Option<Kind>,
     /// Whether the selected limb stays out of the exported skeleton, if it can.
@@ -253,6 +267,14 @@ pub enum Action {
     Turning(Kind),
     Room(Room, f32),
     ShareTurning,
+    /// What the next drag with Pose does.
+    Pull(Pull),
+    /// Pins the selected joint where it is, or lets it go.
+    Pin(bool),
+    /// Lets all pins go.
+    Unpin,
+    /// Holds the selected joint to its limits again.
+    Heal,
     /// Makes one solid piece of the joints that are selected, or not.
     LockGroup(bool),
     Fat(f32),
@@ -263,7 +285,9 @@ pub enum Action {
     Sculpt(Brushes),
     DrawRibs(bool),
     StretchSkin(bool),
-    Fan(FanKind),
+    Piece(String),
+    /// Makes a piece of the selected limb.
+    KeepPiece,
     Muscles(MuscleKind),
     Feature(Feature),
     Pupil(Pupil),
@@ -326,6 +350,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     marks(ui, desk);
     gizmo(ui, desk);
     limits::draw(ui, desk);
+    pulls::draw(ui, desk);
     dots(ui, desk);
     ring(ui, desk);
     sketch(ui, desk);
@@ -879,7 +904,11 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     let card = desk.tool.card();
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(card.label).strong());
-                        ui.label(RichText::new(card.hint).color(DIM));
+                        let hint = match desk.tool {
+                            Tool::Pose => pulls::hint(desk.pull),
+                            _ => card.hint,
+                        };
+                        ui.label(RichText::new(hint).color(DIM));
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.set_min_height(30.0);
@@ -950,12 +979,15 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 actions.push(Action::Relax);
             }
             ui.separator();
+            pulls::choice(ui, desk, actions);
+            ui.end_row();
             tone_setting(
                 ui,
                 desk,
-                "Drag a limb, jaw or eyelid. Click a joint to lock it or set how it turns.",
+                "Drag a limb, jaw or eyelid. Click a joint to pin it, lock it or set how it turns.",
                 actions,
             );
+            pulls::marks(ui, desk, actions);
             limits::choice(ui, desk, actions);
         }
         Tool::Select if desk.pulls_row => {
@@ -1046,6 +1078,14 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             }
             row_button(ui, desk, actions);
             copy_button(ui, desk, actions);
+            if desk.can_keep {
+                let more = "Save this limb and all that is on it, to drag it out of any \
+                            creature. Sculpted clay and scars do not come along yet.";
+                let button = ui.button("Keep as piece");
+                if button.on_hover_text(more).clicked() {
+                    actions.push(Action::KeepPiece);
+                }
+            }
             if desk.starts_limb {
                 let hint = "Drag it and the whole limb slides over the body.";
                 ui.label(RichText::new(hint).color(DIM));
@@ -1088,13 +1128,17 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             ui.label(RichText::new(hint).color(DIM));
         }
         Tool::Fan => {
-            for kind in FanKind::ALL {
-                let choice =
-                    ui.selectable_label(desk.feature.is_none() && desk.fan == kind, kind.label());
-                let more = "What your next drag pulls out. Click one on the creature to tune that.";
+            for piece in &desk.pieces {
+                let is_next = desk.feature.is_none() && desk.piece.as_ref() == Some(piece);
+                let choice = ui.selectable_label(is_next, piece_label(piece));
+                let more = "What your next drag pulls out of the body. Scroll while you pull.";
                 if choice.on_hover_text(more).clicked() {
-                    actions.push(Action::Fan(kind));
+                    actions.push(Action::Piece(piece.clone()));
                 }
+            }
+            if desk.pieces.is_empty() {
+                let hint = "There are no pieces. Select a limb and click Keep as piece.";
+                ui.label(RichText::new(hint).color(DIM));
             }
             let eye = "Click anywhere on the skin to open an eye. Drag one to move it.";
             let mouth = "Click the end of a limb to cut a mouth. Drag a jaw to open it, its lips to \
@@ -1459,6 +1503,14 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
     if desk.can_go_back && outside {
         actions.push(Action::GoBack);
     }
+}
+
+/// How the file of a piece is shown: `long_claw` is "Long claw".
+fn piece_label(name: &str) -> String {
+    let name = name.replace(['_', '-'], " ");
+    let mut letters = name.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
 }
 
 #[cfg(test)]

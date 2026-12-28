@@ -1,13 +1,15 @@
-//! Fans: hands, paws, hoofs, fins, wings and heads, pulled out of the body in one drag.
+//! Fans, such as hands and fins, pulled out of the body in one drag.
 //!
-//! They are all the same thing, some limbs side by side with skin between them. Once a
+//! They are all the same thing, some limbs side by side with skin between them. What the
+//! next one looks like comes from a file, see [`pieces`](flesh_creature::pieces). Once a
 //! fan is there, its limbs and its skin are like any others. The studio only remembers
 //! how it made each one, and as long as nobody has changed it by other means, it can
 //! still be tuned.
 
 use std::sync::Arc;
 
-use flesh_creature::{Document, Fan, FanNames, FanSide, FanSkin, Ray};
+use flesh_creature::pieces::FanShape as Shape;
+use flesh_creature::{Document, Fan, FanNames, FanSide, FanSkin, Piece, Ray};
 use flesh_kernel::{
     Armature, Bone, Field, Head, Hook, Joint, Pose, Quat, Side, Vec3, Web, WebPanel, mirrored,
     mirrored_turn, twin_name,
@@ -16,23 +18,9 @@ use flesh_kernel::{
 use super::{Body, Change, Studio, own_points};
 use crate::{Dial, OrbitCamera};
 
-/// What a new fan starts out as.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FanKind {
-    #[default]
-    Hand,
-    Paw,
-    Hoof,
-    Fin,
-    Wing,
-    Head,
-}
-
-/// The most bones side by side, and the most joints in each.
-const MOST_RAYS: usize = 12;
-const MOST_BONES: usize = 4;
-/// The widest that a fan spreads, in radians.
-const WIDEST: f32 = 3.6;
+const MOST_RAYS: usize = Shape::MOST_RAYS;
+const MOST_BONES: usize = Shape::MOST_BONES;
+const WIDEST: f32 = Shape::WIDEST;
 /// How far the shortest one sticks out, relative to how thick the body is there.
 const SHORTEST: f32 = 0.1;
 /// How broadly the bones melt into the body, relative to their thickness.
@@ -48,153 +36,23 @@ const MEAT: f32 = 0.8;
 /// How far the wheel turns for one bone more or less.
 const NOTCH: f32 = 0.09;
 
-/// The shape of a fan, whatever its size.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Shape {
-    rays: usize,
-    bones: usize,
-    /// The angle from the first ray to the last.
-    spread: f32,
-    /// How thick they are at the start, relative to the length.
-    thick: f32,
-    /// How thick they are at the end, relative to the start.
-    taper: f32,
-    /// How much shorter the outer ones are.
-    round: f32,
-    /// How much longer the first one is than the last, or shorter below zero.
-    slant: f32,
-    /// How far apart the outer ones start, relative to the length.
-    root: f32,
-    /// How far out the skin goes. There is none at 0.
-    pub(super) skin: f32,
-    /// How hollow its edge is.
-    hollow: f32,
-    /// Whether there is a head on each bone.
-    has_heads: bool,
-}
-
-impl FanKind {
-    pub const ALL: [Self; 6] = [
-        Self::Hand,
-        Self::Paw,
-        Self::Hoof,
-        Self::Fin,
-        Self::Wing,
-        Self::Head,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Hand => "Hand",
-            Self::Paw => "Paw",
-            Self::Hoof => "Hoof",
-            Self::Fin => "Fin",
-            Self::Wing => "Wing",
-            Self::Head => "Head",
-        }
-    }
-
-    pub(super) fn shape(self) -> Shape {
-        match self {
-            Self::Hand => Shape {
-                rays: 5,
-                bones: 3,
-                spread: 0.75,
-                thick: 0.115,
-                taper: 0.7,
-                round: 0.2,
-                slant: 0.0,
-                root: 0.46,
-                skin: PALM,
-                hollow: 0.15,
-                has_heads: false,
-            },
-            Self::Paw => Shape {
-                rays: 4,
-                bones: 2,
-                spread: 0.7,
-                thick: 0.22,
-                taper: 0.95,
-                round: 0.2,
-                slant: 0.0,
-                root: 0.7,
-                skin: PALM,
-                hollow: 0.15,
-                has_heads: false,
-            },
-            Self::Hoof => Shape {
-                rays: 2,
-                bones: 1,
-                spread: 0.12,
-                thick: 0.32,
-                taper: 1.2,
-                round: 0.0,
-                slant: 0.0,
-                root: 0.5,
-                skin: 0.0,
-                hollow: 0.5,
-                has_heads: false,
-            },
-            Self::Fin => Shape {
-                rays: 9,
-                bones: 2,
-                spread: 1.5,
-                thick: 0.032,
-                taper: 0.35,
-                round: 0.12,
-                slant: 0.3,
-                root: 0.4,
-                skin: 0.96,
-                hollow: 0.12,
-                has_heads: false,
-            },
-            Self::Wing => Shape {
-                rays: 4,
-                bones: 2,
-                spread: 1.9,
-                thick: 0.035,
-                taper: 0.4,
-                round: 0.0,
-                slant: 0.35,
-                root: 0.1,
-                skin: 0.98,
-                hollow: 0.45,
-                has_heads: false,
-            },
-            Self::Head => Shape {
-                rays: 1,
-                bones: 1,
-                spread: 0.9,
-                thick: 0.08,
-                taper: 0.5,
-                round: 0.0,
-                slant: 0.0,
-                root: 0.3,
-                skin: 0.0,
-                hollow: 0.0,
-                has_heads: true,
-            },
-        }
-    }
-}
-
 /// The joint that something grows from, and the next one with how far toward that, if it is
 /// on the side of a bone.
-type Home = (Arc<str>, Option<(Arc<str>, f32)>);
+pub(super) type Home = (Arc<str>, Option<(Arc<str>, f32)>);
 
 /// Where a fan is, on the resting body.
 #[derive(Clone, Debug)]
-struct Seat {
+pub(super) struct Seat {
     /// The joint it grows from, and the one after that if it is on the side of a bone.
     from: Arc<str>,
     toward: Option<(Arc<str>, f32)>,
-    center: Vec3,
+    pub(super) center: Vec3,
     /// The way that the middle of it points.
-    out: Vec3,
+    pub(super) out: Vec3,
     /// It is spread out around this.
     axis: Vec3,
     /// How thick the body is there.
-    thick: f32,
+    pub(super) thick: f32,
 }
 
 /// How a ray was pulled away from its place.
@@ -213,8 +71,8 @@ const STILL: Nudge = Nudge {
 #[derive(Clone, Debug)]
 pub(super) struct Plan {
     pub(super) shape: Shape,
-    seat: Seat,
-    length: f32,
+    pub(super) seat: Seat,
+    pub(super) length: f32,
     /// By ray. Those past the end are in their places.
     pub(super) nudges: Vec<Nudge>,
 }
@@ -240,17 +98,19 @@ pub(super) struct Made {
 
 /// A fan in the hand.
 pub(super) struct FanGrab {
-    before: Body,
+    pub(super) before: Body,
     /// The body without the fan, and its flesh at rest.
-    bare: Body,
-    flesh: Field,
+    pub(super) bare: Body,
+    pub(super) flesh: Field,
     /// `None` until it is out of the body.
-    plan: Option<Plan>,
+    pub(super) plan: Option<Plan>,
+    /// What comes out instead of a fan, if it is not one.
+    pub(super) piece: Option<Arc<Piece>>,
     /// The parts that it replaces.
     old: [FanNames; 2],
     work: Work,
     /// What the wheel has turned and nothing has come of yet.
-    wheel: f32,
+    pub(super) wheel: f32,
     /// Whether anything was done with it.
     has_moved: bool,
 }
@@ -413,7 +273,8 @@ impl Studio {
         };
         let [_, _, facing] = camera.axes();
         // On a head that is there, anything but another head is something new.
-        let is_new = self.fan_kind != FanKind::Head && self.flesh.head_at(hit).is_some();
+        let is_new = !self.pulls_head() && self.flesh.head_at(hit).is_some();
+        let is_new = is_new || self.piece_to_copy().is_some();
         let grabbed = (!is_new)
             .then(|| self.grab_fan(hit, facing))
             .flatten()
@@ -431,9 +292,14 @@ impl Studio {
             let limb = self.limb_at(hit);
             limb.is_some_and(|limb| self.made_of(&limb, false).is_some())
         };
-        (self.fan_kind == FanKind::Head && !is_as_made())
+        (self.pulls_head() && !is_as_made())
             .then(|| self.handle_named(&head.home))
             .flatten()
+    }
+
+    /// Whether the next drag pulls out a new head.
+    fn pulls_head(&self) -> bool {
+        self.piece_to_copy().is_none() && self.fan_shape.has_heads
     }
 
     /// Selects the hand or fin under a ray, to tune it. Returns false if there is none, or
@@ -485,6 +351,7 @@ impl Studio {
             bare: before.moved_to(bare),
             before,
             plan: Some(made.plan.clone()),
+            piece: None,
             old: [made.names.clone(), made.twins.clone()],
             work,
             wheel: 0.0,
@@ -505,7 +372,10 @@ impl Studio {
         // A back has one fin, often pulled from a little below its edge, and a body has one
         // head in front.
         let is_low = |way: &Vec3| hit.y - on_bone.y < 0.4 * way.length();
-        let way = way.filter(|way| self.fan_kind != FanKind::Head && is_low(way));
+        // From the edge of what can be seen a piece goes straight on, like a head on a neck.
+        let is_edge = (hit - on_bone).normalize_or_zero().dot(facing).abs() < 0.8;
+        let is_ahead = self.pulls_head() || self.piece_to_copy().is_some() && is_edge;
+        let way = way.filter(|way| !is_ahead && is_low(way));
         way.map_or(Vec3::ZERO, |way| 0.6 * way)
     }
 
@@ -557,6 +427,7 @@ impl Studio {
             bare: self.body(),
             flesh: self.armature.compile().ok()?,
             plan: None,
+            piece: self.piece_to_copy().cloned(),
             old: Default::default(),
             work: Work::Pull {
                 seat,
@@ -608,7 +479,7 @@ impl Studio {
                 });
                 if let Some(plan) = &mut grab.plan {
                     let halves = plan.settle(bare, self.mirror);
-                    if self.fan_kind == FanKind::Hand {
+                    if plan.shape.has_thumb {
                         plan.give_thumb(bare, halves);
                     }
                 }
@@ -647,6 +518,9 @@ impl Studio {
 
     /// Shows the body with the fan in hand, before it is in the file.
     fn show_fan(&mut self, grab: &FanGrab) {
+        if let Some(piece) = &grab.piece {
+            return self.show_piece(grab, piece);
+        }
         let body = grab.plan.as_ref().and_then(|plan| {
             let mut plan = plan.clone();
             let halves = plan.settle(&grab.bare.armature, self.mirror);
@@ -664,6 +538,12 @@ impl Studio {
             return;
         };
         grab.wheel += amount;
+        if grab.piece.is_some() {
+            // It turns a piece instead.
+            self.show_fan(&grab);
+            self.fan_grab = Some(grab);
+            return;
+        }
         if let Work::Pull { shape, .. } = &mut grab.work
             && grab.wheel.abs() >= NOTCH
         {
@@ -698,6 +578,9 @@ impl Studio {
                 self.fan_is_next = false;
             }
             return !is_new;
+        }
+        if let Some(piece) = &grab.piece {
+            return self.release_piece(&grab, piece);
         }
         let pose = self.pose.carried(&self.armature, &grab.before.armature);
         let kept = grab.plan.as_ref().and_then(|plan| {
@@ -747,17 +630,6 @@ impl Studio {
         true
     }
 
-    pub fn fan_kind(&self) -> FanKind {
-        self.fan_kind
-    }
-
-    /// Picks what the next fan is. Those that are there stay what they are.
-    pub fn set_fan_kind(&mut self, kind: FanKind) {
-        self.fan_kind = kind;
-        self.fan_shape = kind.shape();
-        self.fan_is_next = true;
-    }
-
     fn tune_fan(&mut self, change: impl FnOnce(&mut Plan)) {
         if self.fan_grab.is_none() {
             let made = self.made().cloned();
@@ -780,6 +652,9 @@ impl Studio {
             Some(grab) => grab.plan.as_ref(),
             None => self.fan_to_tune(),
         };
+        if plan.is_none() && self.piece_to_copy().is_some() {
+            return Vec::new();
+        }
         let shape = plan.map_or(self.fan_shape, |plan| plan.shape);
         let what = if shape.has_heads { "head" } else { "bone" };
         let dial = |label: &str, value: f32, range| Dial {
@@ -889,7 +764,7 @@ impl Studio {
 impl Plan {
     /// Lines the fan up with the middle of the body if it is there, and tells how it goes
     /// with the other side.
-    fn settle(&mut self, body: &Armature, mirror: bool) -> Halves {
+    pub(super) fn settle(&mut self, body: &Armature, mirror: bool) -> Halves {
         let seat = &mut self.seat;
         let square = |axis: Vec3, out: Vec3| {
             let axis = axis - out * axis.dot(out);
@@ -1068,7 +943,13 @@ impl Plan {
     }
 
     /// The bone that a ray comes out of, and where. That is under the skin.
-    fn host(&self, body: &Armature, flesh: &Field, start: Vec3, radius: f32) -> (Home, Vec3) {
+    pub(super) fn host(
+        &self,
+        body: &Armature,
+        flesh: &Field,
+        start: Vec3,
+        radius: f32,
+    ) -> (Home, Vec3) {
         let seat = &self.seat;
         let mut host = (seat.from.clone(), seat.toward.clone());
         let mut inside = seat.center;
