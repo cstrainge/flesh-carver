@@ -36,7 +36,7 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
             if parent != 0u && (map[parent + CELL_MASKS + word] & (1u << bit)) == 0u {
                 continue;
             }
-            // Skin that bends as one piece can come from any bone.
+            // Skin that bends as one piece can come from any bone, and be near any plate.
             if is_whole {
                 marked |= 1u << bit;
                 rise = max(rise, segments[i].rise);
@@ -98,7 +98,6 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
     }
     d = min(d, nearest_group);
     if is_whole {
-        d = one_skin(c);
         clay = -1e6;
     }
     map[to + CELL_FOLDS] = bitcast<u32>(folds + sqrt(sqrt(creases)));

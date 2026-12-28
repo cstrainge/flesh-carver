@@ -1,6 +1,6 @@
 //! Runs the shader's distance function next to the kernel's.
 
-use std::sync::Arc;
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Eye, Field, Form, Head, HeadMap,
@@ -59,11 +59,60 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
 }
 ";
 
+/// The graphics card, with what takes long to get ready.
+struct Card {
+    gpu: Gpu,
+    map: RefCell<SpaceMap>,
+    pipelines: RefCell<HashMap<String, wgpu::ComputePipeline>>,
+}
+
+impl Card {
+    fn open() -> Option<Self> {
+        match Gpu::open(&wgpu::Instance::default(), None) {
+            Ok(gpu) => Some(Self {
+                map: SpaceMap::new(&gpu.device).into(),
+                pipelines: RefCell::default(),
+                gpu,
+            }),
+            Err(error) => {
+                eprintln!("SKIPPED, no graphics device: {error}");
+                None
+            }
+        }
+    }
+
+    fn pipeline(&self, probe: &str) -> wgpu::ComputePipeline {
+        let mut pipelines = self.pipelines.borrow_mut();
+        let new = || {
+            let device = &self.gpu.device;
+            let source = format!("{FIELD_SHADER}{probe}");
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &shader,
+                entry_point: Some("probe"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        pipelines.entry(probe.into()).or_insert_with(new).clone()
+    }
+}
+
 /// The distances without a map of the space around the creature. With one they have to be
 /// the same.
-fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32; 4]]) -> Vec<f32> {
+fn shader_distances(
+    card: &Card,
+    field: &Field,
+    scars: &ScarRelief,
+    points: &[[f32; 4]],
+) -> Vec<f32> {
     let [mapped, plain] =
-        [true, false].map(|is_mapped| probe(gpu, field, scars, points, is_mapped));
+        [true, false].map(|is_mapped| probe(card, field, scars, points, is_mapped));
     let has_clay = field.coat().is_some() || field.shells().iter().any(Option::is_some);
     for ((point, a), b) in points.iter().zip(&mapped).zip(&plain) {
         // Out where clay does not get to, the map leaves it out.
@@ -77,17 +126,17 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
 }
 
 fn probe(
-    gpu: &Gpu,
+    card: &Card,
     field: &Field,
     scars: &ScarRelief,
     points: &[[f32; 4]],
     is_mapped: bool,
 ) -> Vec<f32> {
-    run(gpu, field, scars, None, points, is_mapped, PROBE_SHADER)
+    run(card, field, scars, None, points, is_mapped, PROBE_SHADER)
 }
 
 fn run(
-    gpu: &Gpu,
+    card: &Card,
     field: &Field,
     scars: &ScarRelief,
     mask: Option<&Mask>,
@@ -95,19 +144,9 @@ fn run(
     is_mapped: bool,
     probe: &str,
 ) -> Vec<f32> {
+    let gpu = &card.gpu;
     let device = &gpu.device;
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: None,
-        source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{probe}").into()),
-    });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: None,
-        layout: None,
-        module: &shader,
-        entry_point: Some("probe"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
+    let pipeline = card.pipeline(probe);
     let segments = Segment::all(field);
     let input = |contents: &[u8]| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -160,11 +199,14 @@ fn run(
         (8, clay.buffer()),
         (9, &heads),
     ];
-    let mut map = SpaceMap::new(device);
+    let mut map = card.map.borrow_mut();
+    let no_map = input(&[0; 64]);
     if is_mapped {
         map.update(device, &gpu.queue, field, scar_height, &shape);
+        shape.push((10, map.buffer()));
+    } else {
+        shape.push((10, &no_map));
     }
-    shape.push((10, map.buffer()));
     let shape = group(0, &shape);
     let probe = group(1, &[(0, &points_in), (1, &result)]);
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -515,9 +557,7 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
 /// clay, at rest and bent.
 #[test]
 fn the_shader_finds_the_same_paint() {
-    let instance = wgpu::Instance::default();
-    let Ok(gpu) = Gpu::open(&instance, None) else {
-        eprintln!("no graphics, so nothing to compare");
+    let Some(card) = Card::open() else {
         return;
     };
     let armature = plated_arm();
@@ -564,7 +604,7 @@ fn the_shader_finds_the_same_paint() {
         }
         let scars = ScarRelief::default();
         let shown = run(
-            &gpu,
+            &card,
             field,
             &scars,
             Some(&mask),
@@ -643,12 +683,8 @@ fn strapped() -> Field {
 
 #[test]
 fn shader_and_kernel_agree() {
-    let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
-        Ok(gpu) => gpu,
-        Err(error) => {
-            eprintln!("SKIPPED, no graphics device: {error}");
-            return;
-        }
+    let Some(card) = Card::open() else {
+        return;
     };
     let armature = clawed_arm();
     let arm = armature.compile().unwrap();
@@ -785,7 +821,7 @@ fn shader_and_kernel_agree() {
             .chain(on_plates)
             .chain(in_mouths)
             .collect();
-        let distances = shader_distances(&gpu, &field, &scars, &points);
+        let distances = shader_distances(&card, &field, &scars, &points);
         field.set_joint_detail(Some(Arc::new(scars)));
         assert_eq!(distances.len(), points.len());
         for (point, shader) in points.iter().zip(distances) {
@@ -853,8 +889,7 @@ fn stretching() -> Field {
 /// round a little differently, and where a crease ends they can pick another side of it.
 #[test]
 fn stretched_skin_agrees() {
-    let Ok(gpu) = Gpu::open(&wgpu::Instance::default(), None) else {
-        eprintln!("SKIPPED, no graphics device");
+    let Some(card) = Card::open() else {
         return;
     };
     let field = stretching();
@@ -886,7 +921,7 @@ fn stretched_skin_agrees() {
                     .into()
             })
             .collect();
-        let shader = shader_distances(&gpu, &field, &ScarRelief::default(), &points);
+        let shader = shader_distances(&card, &field, &ScarRelief::default(), &points);
         let mut far_off = Vec::new();
         for (point, shader) in points.iter().zip(shader) {
             let kernel = field

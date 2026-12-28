@@ -1025,8 +1025,8 @@ fn clay_measured() {
 
 // How many heads and eyes there are, where the eyes and the shaped bones start,
 // how many segments there are for the body as it is now, and where the skin starts that
-// bends as one piece, or 0. Then HEAD_SIZE numbers for each head, and then their maps and the rest, as
-// `head_buffer` in renderer.rs lays them out.
+// bends as one piece, or 0. Then HEAD_SIZE numbers for each head, and then their maps and
+// the rest, as `head_buffer` in renderer.rs lays them out.
 @group(0) @binding(9) var<storage, read> head_data: array<f32>;
 // The numbers for each eye, and what the lids look like. See `eye.rs` in the kernel.
 const EYE_SIZE = 115u;

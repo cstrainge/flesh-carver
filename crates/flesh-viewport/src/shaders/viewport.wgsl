@@ -75,11 +75,14 @@ fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
 }
 
 fn surface_normal(p: vec3f, h: f32) -> vec3f {
-    let k = vec2f(1.0, -1.0);
     clay_measure(p, h * sqrt(3.0));
-    let slope =
-        k.xyy * field_distance(p + k.xyy * h) + k.yyx * field_distance(p + k.yyx * h)
-            + k.yxy * field_distance(p + k.yxy * h) + k.xxx * field_distance(p + k.xxx * h);
+    // From the four corners of a tetrahedron. In a loop, the card needs only one copy of all
+    // that the distance takes.
+    var slope = vec3f(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let corner = vec3f(vec3u(i, i ^ (i >> 1u), i >> 1u) & vec3u(1u)) * 2.0 - 1.0;
+        slope += corner * field_distance(p + corner * h);
+    }
     clay_measured();
     return normalize(slope);
 }
