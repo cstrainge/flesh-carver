@@ -12,13 +12,13 @@ use egui::{
 use flesh_creature::Clay;
 use flesh_kernel::{Brush, Pupil};
 use flesh_viewport::{
-    Brushes, Dial, FanKind, Feature, Grip, Icon, Kind, MuscleKind, Room, Studio, Tool,
+    Brushes, Dial, FanKind, Feature, Grip, Icon, Kind, MuscleKind, Pull, Room, Studio, Tool,
 };
 
 use crate::{
     app::Tunes,
     limits::{self, Limits},
-    shelf,
+    pulls, shelf,
 };
 
 pub const PANEL: Color32 = Color32::from_rgb(0x16, 0x19, 0x1F);
@@ -169,6 +169,17 @@ pub struct Desk<'a> {
     pub glides: Vec<[f32; 2]>,
     /// The joints that are locked, in pixels of the window.
     pub locks: Vec<[f32; 2]>,
+    /// The joints that are pinned, and those that are forced past their limits, in pixels of
+    /// the window.
+    pub pins: Vec<[f32; 2]>,
+    pub cracks: Vec<[f32; 2]>,
+    /// The line that a limb is being laid along.
+    pub drawn: Vec<[f32; 2]>,
+    /// What a drag with Pose does.
+    pub pull: Pull,
+    /// Whether the selected joint is pinned, if there is one.
+    pub is_pinned: Option<bool>,
+    pub is_broken: bool,
     /// How the selected joint turns, if it can.
     pub turning: Option<Kind>,
     /// Whether the selected limb stays out of the exported skeleton, if it can.
@@ -253,6 +264,14 @@ pub enum Action {
     Turning(Kind),
     Room(Room, f32),
     ShareTurning,
+    /// What the next drag with Pose does.
+    Pull(Pull),
+    /// Pins the selected joint where it is, or lets it go.
+    Pin(bool),
+    /// Lets all pins go.
+    Unpin,
+    /// Holds the selected joint to its limits again.
+    Heal,
     /// Makes one solid piece of the joints that are selected, or not.
     LockGroup(bool),
     Fat(f32),
@@ -326,6 +345,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     marks(ui, desk);
     gizmo(ui, desk);
     limits::draw(ui, desk);
+    pulls::draw(ui, desk);
     dots(ui, desk);
     ring(ui, desk);
     sketch(ui, desk);
@@ -879,7 +899,11 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     let card = desk.tool.card();
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(card.label).strong());
-                        ui.label(RichText::new(card.hint).color(DIM));
+                        let hint = match desk.tool {
+                            Tool::Pose => pulls::hint(desk.pull),
+                            _ => card.hint,
+                        };
+                        ui.label(RichText::new(hint).color(DIM));
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.set_min_height(30.0);
@@ -950,12 +974,15 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 actions.push(Action::Relax);
             }
             ui.separator();
+            pulls::choice(ui, desk, actions);
+            ui.end_row();
             tone_setting(
                 ui,
                 desk,
-                "Drag a limb, jaw or eyelid. Click a joint to lock it or set how it turns.",
+                "Drag a limb, jaw or eyelid. Click a joint to pin it, lock it or set how it turns.",
                 actions,
             );
+            pulls::marks(ui, desk, actions);
             limits::choice(ui, desk, actions);
         }
         Tool::Select if desk.pulls_row => {

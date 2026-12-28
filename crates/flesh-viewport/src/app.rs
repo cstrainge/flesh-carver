@@ -113,6 +113,7 @@ pub fn run(
         camera,
         show_bones,
         limb_follows: true,
+        touched: None,
         modifiers: ModifiersState::empty(),
         cursor: PhysicalPosition::default(),
         grabbed_at: PhysicalPosition::default(),
@@ -274,6 +275,8 @@ struct App {
     tool: Tool,
     show_bones: bool,
     limb_follows: bool,
+    /// The joint that was taken hold of last, by name.
+    touched: Option<String>,
     modifiers: ModifiersState,
     cursor: PhysicalPosition<f64>,
     /// Where the cursor was when it last took hold of a joint.
@@ -660,6 +663,22 @@ impl App {
                 }
                 _ => Vec::new(),
             },
+            pins: if self.tool == Tool::Pose && self.show_bones {
+                self.studio.pins().iter().map(pixels).collect()
+            } else {
+                Vec::new()
+            },
+            cracks: if self.tool == Tool::Pose && self.show_bones {
+                self.studio.cracks().iter().map(pixels).collect()
+            } else {
+                Vec::new()
+            },
+            drawn: self.studio.drawn_line().iter().map(pixels).collect(),
+            pull: self.studio.pull_kind(),
+            is_pinned: self.pinnable().map(|handle| self.studio.is_pinned(handle)),
+            is_broken: self
+                .turned()
+                .is_some_and(|joint| self.studio.is_broken(joint)),
             glides: self.glide_rim().iter().map(pixels).collect(),
             turning: self.turned().map(|joint| self.studio.turning_kind(joint)),
             rooms: [Room::Twist, Room::Aside, Room::Glide]
@@ -847,6 +866,23 @@ impl App {
                     && !self.studio.share_turning(joint)
                 {
                     self.say(TURNING_STAYS);
+                }
+            }
+            Action::Pull(pull) => self.studio.set_pull_kind(pull),
+            Action::Pin(is_pinned) => {
+                self.stop_playing();
+                if let Some(handle) = self.pinnable() {
+                    self.studio.set_pinned(handle, is_pinned);
+                }
+            }
+            Action::Unpin => {
+                self.stop_playing();
+                self.studio.unpin();
+            }
+            Action::Heal => {
+                self.stop_playing();
+                if let Some(joint) = self.turned() {
+                    self.studio.heal(joint);
                 }
             }
             Action::LockGroup(locks) => {
@@ -1225,6 +1261,13 @@ impl App {
         self.studio.handle_named(self.selected.as_ref()?)
     }
 
+    /// The joint that a pin goes on: the one that was taken hold of, and not the one that
+    /// bent, which is what the other settings are for.
+    fn pinnable(&self) -> Option<usize> {
+        self.selected.as_ref()?;
+        self.studio.handle_named(self.touched.as_ref()?)
+    }
+
     /// The joint whose limits can be set.
     fn turned(&self) -> Option<usize> {
         match self.tool {
@@ -1249,6 +1292,16 @@ impl App {
             needle: on_window(dial.needle),
             ring: line(dial.ring),
             twist: line(dial.twist),
+            bends: dial
+                .bends
+                .into_iter()
+                .map(|(grip, way)| (grip, line(way)))
+                .collect(),
+            stuck: dial
+                .stuck
+                .into_iter()
+                .map(|(way, lock)| (line(way), on_window(lock)))
+                .collect(),
             grips: grips.map(|(grip, at)| (grip, on_window(at))).collect(),
             hot: self.limit,
         })
@@ -1829,6 +1882,7 @@ impl App {
                     return None;
                 }
                 self.select(handle);
+                self.touched.clone_from(&self.selected);
                 self.hovered = handle;
                 self.grabbed_at = self.cursor;
                 Some(Drag::Joint)
