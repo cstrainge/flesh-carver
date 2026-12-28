@@ -7,7 +7,7 @@ use std::path::Path;
 use std::{error::Error, fmt, fs, io};
 
 /// Parsed files, and the creatures and traits in them.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Library {
     pub(crate) files: Vec<(String, Tree)>,
 }

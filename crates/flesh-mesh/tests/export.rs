@@ -1,8 +1,8 @@
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Form, Head, HeadMap, Hook, Joint,
-    JointId, Mask, Mouth, Plate, Pose, Quat, Scar, Stiff, Turning, Vec2, Vec3, Web,
+    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Follow, Form, Head, HeadMap, Hook,
+    Joint, JointId, Mask, Mouth, Plate, Pose, Quat, Scar, Stiff, Turning, Vec2, Vec3, Web,
 };
 use flesh_mesh::{Density, Model, Surface, Texture, bake, write_fbx, write_obj};
 
@@ -90,6 +90,50 @@ fn every_version_is_closed_and_all_quads_face_out() {
             assert!(field.whole_skin(*p).abs() < 1e-3);
         }
     }
+}
+
+/// What an animation needs to find again.
+fn rig(model: &Model) -> (Vec<(&str, Option<usize>, [i32; 4])>, Vec<&str>) {
+    let joints = model.joints.iter().map(|joint| {
+        let turn = joint.turn.to_array().map(|x| (x * 1e4).round() as i32);
+        (&*joint.name, joint.parent, turn)
+    });
+    let shapes = model.bends.iter().map(|bend| &*bend.name);
+    (joints.collect(), shapes.collect())
+}
+
+#[test]
+fn all_variants_of_a_creature_have_the_same_rig() {
+    let original = creature();
+    let variant = |[bend, size]: [f32; 2]| {
+        let mut armature = original.clone();
+        for (id, position) in original.joints(&Pose::default()) {
+            let radius = original.joint_at_rest(id).radius;
+            armature.set_radius(id, radius * size);
+            let side = position.x.signum() * position.x.abs().min(0.4);
+            let up = Vec3::new(0.0, bend * side.abs(), 0.3 * bend * side.abs());
+            armature.move_joint(&Pose::default(), id, position + up, Follow::Nothing);
+        }
+        armature
+    };
+    let ends = [[-1.2, 0.5], [1.2, 1.6]].map(variant);
+    let models = ends.each_ref().map(|armature| {
+        let field = armature.compile().unwrap();
+        Model::variant("creature", armature, Some(&original), &field).unwrap()
+    });
+    assert_eq!(rig(&models[0]), rig(&models[1]));
+    let field = original.compile().unwrap();
+    let base = Model::variant("creature", &original, Some(&original), &field).unwrap();
+    assert_eq!(rig(&base), rig(&models[0]));
+    // The bones really are somewhere else.
+    let elbow = |model: &Model| {
+        let elbow = model.joints.iter().find(|joint| joint.name == "elbow_left");
+        elbow.unwrap().position
+    };
+    assert!(elbow(&models[0]).distance(elbow(&models[1])) > 0.5);
+    // By themselves they are all different.
+    let alone = Model::new("creature", &ends[0], &ends[0].compile().unwrap()).unwrap();
+    assert_ne!(rig(&alone), rig(&base));
 }
 
 /// A body with the same thin feeler on both sides, and two thick fingers on each that
@@ -651,6 +695,40 @@ fn short_fat_solid_limbs_do_not_fold() {
 }
 
 #[test]
+fn small_pieces_only_list_the_joints_that_move_them() {
+    let size = |spines: usize| {
+        let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
+        for i in 0..spines {
+            let root = Vec3::new(0.02 * i as f32, 0.48, 0.0);
+            let name = format!("spine{i}");
+            let last = body.sprout(
+                Armature::ROOT,
+                None,
+                name.clone(),
+                Joint::new(root, 0.004, 0.0),
+            );
+            body.set_solid(last, 1.0, Form::default());
+            let solid = Bone {
+                solid: 1.0,
+                ..Bone::default()
+            };
+            let tip = Joint::new(root + 0.03 * Vec3::Y, 0.002, 0.0);
+            body.grow(last, format!("{name}_tip"), tip, solid);
+        }
+        let field = body.compile().unwrap();
+        let model = Model::new("spiny", &body, &field).unwrap();
+        let mut fbx = Cursor::new(Vec::new());
+        write_fbx(&model, None, &mut fbx).unwrap();
+        let bytes = fbx.into_inner();
+        let clusters = bytes.windows(13).filter(|part| part == b"TransformLink");
+        clusters.count()
+    };
+    // Three versions of the flesh list every joint, and each spine brings only its own.
+    let (few, many) = (size(4), size(16));
+    assert!(many < 5 * few, "{few} and {many}");
+}
+
+#[test]
 fn tiny_solid_limbs_are_light() {
     let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
     let claws = [("claw", 0.5, 0.05), ("spine", 0.03, 0.004)];
@@ -1142,7 +1220,7 @@ fn bones_and_flesh_come_apart_whole() {
     // The spine does not show, so it is not in the creature as a whole.
     let whole = Model::new("body", &body, &rest).unwrap();
     assert!(whole.pieces.iter().all(|piece| piece.name != "spine"));
-    let layers = Model::layers("body", &body, &rest).unwrap();
+    let layers = Model::layers("body", &body, None, &rest).unwrap();
     let [(_, flesh), (_, bones)] = &layers[..] else {
         panic!("there are {} layers", layers.len());
     };
@@ -1181,7 +1259,7 @@ fn bones_and_flesh_come_apart_whole() {
         }
     }
     body.set_export_layer("claw", Some("weapons"));
-    let layers = Model::layers("body", &body, &rest).unwrap();
+    let layers = Model::layers("body", &body, None, &rest).unwrap();
     let layers = layers
         .iter()
         .map(|(name, model)| (&**name, model.pieces.len()));
