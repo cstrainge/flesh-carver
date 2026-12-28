@@ -16,7 +16,7 @@ use flesh_viewport::export::{Settings, Skeleton, export};
 
 use crate::{
     Failure, Problem,
-    args::{creatures, fat, number, slider, value},
+    args::{creatures, fat, number, slider, unit, value},
     complain,
     creature::{Changes, open, ready},
     ledger, variants,
@@ -37,6 +37,8 @@ that were exported before are replaced, creatures never are.
   --fat AMOUNT       From -1, skin and bones, to 1, plump
   --layers           Bones and flesh in a file each
   --lod N            For obj: which level of detail, from 0, the finest (default), to 2
+  --unit UNIT        mm, cm, m, in or ft, for a tool that expects something else than
+                     centimeters in an .fbx, which says so itself, and meters in an .obj
   --texture-size N   Pixels along each side of a texture (default 2048)
   --strict           Fail if anything in a creature cannot be read, instead of leaving it out
 
@@ -92,6 +94,7 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
             "--layers" => settings.in_layers = true,
             "--lod" => lod = Some(number::<usize>(&flag, &value()?)?),
             "--texture-size" => settings.side = number(&flag, &value()?)?,
+            "--unit" => settings.size.unit = Some(unit(&value()?)?),
             "--strict" => strict = true,
             "--variants" => table = Some(PathBuf::from(value()?)),
             "--rebuild" => rebuild = true,
@@ -306,7 +309,9 @@ fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
     let original = Document::open(&job.from)?;
     let document = open(&job.from, &job.changes, run.strict)?;
     let documents = [&original, &document];
-    let key = ledger::key(&job.name, documents, &job.changes, &run.settings);
+    let mut settings = run.settings;
+    settings.size.scale = document.scale() as f32;
+    let key = ledger::key(&job.name, documents, &job.changes, &settings);
     if run.notes
         && !run.rebuilds
         && let Some(entry) = ledger::find(&job.to, &key)
@@ -326,7 +331,7 @@ fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
         studio.strokes(),
         studio.masks(),
         &job.to,
-        &run.settings,
+        &settings,
     )
     .map_err(|error| format!("cannot export to {}: {error}", job.to.display()))?;
     if run.notes {

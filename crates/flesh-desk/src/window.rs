@@ -11,7 +11,7 @@ use std::{
 use flesh_creature::Clay;
 use flesh_viewport::{
     app::{self, App, Errand, Picked},
-    colors::{ALARM, BONE, Color, DIM, EDGE, OXBLOOD, PANEL, RAISED},
+    colors::{ALARM, BONE, Color, DIM, EDGE, OUT, OXBLOOD, PANEL, RAISED},
     desk::{Action, WHICH},
     hand::{self, CursorIcon, Key, Point, Sheet},
     marks::marks,
@@ -20,18 +20,22 @@ use flesh_viewport::{
     watch::Watch,
 };
 use gpui::{
-    AnyElement, Bounds, Context, CursorStyle, ExternalPaths, FocusHandle, KeyDownEvent, KeyUpEvent,
-    Keystroke, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PinchEvent, Pixels, ScrollDelta, ScrollEvent, Task, Window, WindowBounds, WindowOptions,
-    canvas, div, prelude::*, px, rgba, size,
+    AnyElement, Bounds, Context, CursorStyle, DragMoveEvent, ExternalPaths, FocusHandle,
+    KeyDownEvent, KeyUpEvent, Keystroke, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, ScrollDelta, ScrollEvent, Task, Window,
+    WindowBounds, WindowOptions, canvas, div, prelude::*, px, rgba, size,
 };
 
+use gpui_component::{Theme, ThemeMode};
+
+use self::search::Search;
 #[cfg(target_os = "macos")]
 use crate::live::{self, Live, Place};
 use crate::{
     copied::Copied,
     paint::{color as tint, paint},
     path::Path,
+    pen::Pen,
     view::{Sharpness, View},
 };
 
@@ -97,6 +101,7 @@ fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), B
     let app = app::start(creature, camera, true);
     let platform = platform()?;
     gpui::Application::with_platform(platform).run(move |cx: &mut gpui::App| {
+        set_look(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
         let options = WindowOptions {
@@ -106,7 +111,9 @@ fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), B
         };
         let opened = cx.open_window(options, move |window, cx| {
             window.set_window_title("FleshCarver");
-            cx.new(|cx| Shell::new(app, copies, window, cx))
+            let shell = cx.new(|cx| Shell::new(app, window, cx));
+            shell.update(cx, |shell, cx| shell.begin(copies, window, cx));
+            shell
         });
         cx.spawn(async move |cx| {
             let window = match opened.await {
@@ -131,8 +138,22 @@ fn run(creature: Creature, copies: bool, check: Option<PathBuf>) -> Result<(), B
 }
 
 #[cfg(all(feature = "check", target_os = "macos"))]
-#[path = "rehearsal.rs"]
 mod rehearsal;
+mod search;
+#[cfg(test)]
+mod tests;
+
+/// For what comes from `gpui-component`.
+fn set_look(cx: &mut gpui::App) {
+    gpui_component::init(cx);
+    Theme::change(ThemeMode::Dark, None, cx);
+    let theme = Theme::global_mut(cx);
+    theme.background = tint(PANEL).into();
+    theme.foreground = tint(BONE).into();
+    theme.caret = tint(BONE).into();
+    theme.muted_foreground = tint(DIM).into();
+    theme.selection = tint(OXBLOOD).into();
+}
 
 struct Shell {
     app: App,
@@ -141,13 +162,17 @@ struct Shell {
     problem: Option<String>,
     sharpness: Sharpness,
     path: Path,
+    pen: Option<Pen>,
+    search: Option<Search>,
+    /// The file that is held over the window, to be dropped on it.
+    held: Option<PathBuf>,
     focus: FocusHandle,
     /// Draws again at that time.
     alarm: Option<(Instant, Task<()>)>,
 }
 
 impl Shell {
-    fn new(app: App, copies: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(app: App, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let shell = cx.weak_entity();
@@ -159,6 +184,23 @@ impl Shell {
             });
             may_close.unwrap_or(true)
         });
+        Self {
+            app,
+            view: None,
+            problem: None,
+            sharpness: Sharpness::default(),
+            path: Path::default(),
+            pen: None,
+            search: None,
+            held: None,
+            focus,
+            alarm: None,
+        }
+    }
+
+    /// What only works with a real window and a graphics card.
+    fn begin(&mut self, copies: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.pen = Pen::listen(window);
         #[cfg(target_os = "macos")]
         {
             // The event can come while GPUI is in the middle of something.
@@ -184,15 +226,6 @@ impl Shell {
         })
         .detach();
         warm_up(copies, window, cx);
-        Self {
-            app,
-            view: None,
-            problem: None,
-            sharpness: Sharpness::default(),
-            path: Path::default(),
-            focus,
-            alarm: None,
-        }
     }
 
     fn arrive(&mut self, view: Result<View, String>, cx: &mut Context<Self>) {
@@ -226,10 +259,13 @@ impl Shell {
 
     /// Does what the app cannot do by itself.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // There is no field for the search yet, and it would take all keys.
-        if self.app.searches() {
+        // Something waits for the field, which is only ever the one of the search so far.
+        if self.app.leaves_field() && self.search.is_some() {
+            // Or it would go on waiting.
+            self.app.set_panels(false, false);
             self.app.answer(vec![Action::Search(false)], None, false);
         }
+        self.follow_search(window, cx);
         for errand in self.app.errands() {
             self.run_errand(errand, window, cx);
         }
@@ -324,8 +360,8 @@ impl Shell {
             view.load(studio);
             self.sharpness.reset();
         }
-        let (part, share) = self.sharpness.settle(frame, is_still, view.share(), now);
-        let is_behind = match view.draw(part, share, area, window) {
+        let want = self.sharpness.settle(frame, is_still, view.share(), now);
+        let is_behind = match view.draw(want, area, window) {
             Ok(is_behind) => is_behind,
             Err(error) => {
                 self.view = None;
@@ -374,11 +410,21 @@ impl Shell {
             return;
         };
         self.path.start();
+        self.feel_pen();
         self.app.set_modifiers(modifiers(event.modifiers));
         self.app.moved(place(event.position, window));
         self.app.button(button, true);
         self.follow(window, cx);
         cx.notify();
+    }
+
+    /// Tells the app how hard a pen presses, if it is one that moves the mouse.
+    fn feel_pen(&mut self) {
+        let touch = self.pen.as_ref().and_then(Pen::touch);
+        self.app.set_pen(touch.map(|touch| hand::Pen {
+            pressure: Some(touch.pressure),
+            is_eraser: touch.is_eraser,
+        }));
     }
 
     fn released(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -392,8 +438,42 @@ impl Shell {
         cx.notify();
     }
 
+    /// Remembers the file that is held over the window.
+    ///
+    /// GPUI's own `on_drop` misses files if the last thing before was a key.
+    fn hold(
+        &mut self,
+        event: &DragMoveEvent<ExternalPaths>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = event.drag(cx).paths();
+        let is_creature = |path: &&PathBuf| {
+            path.extension()
+                .is_some_and(|end| end.eq_ignore_ascii_case("flesh"))
+        };
+        // If there is none, the app says what is wrong with the first.
+        self.held = paths.iter().find(is_creature).or(paths.first()).cloned();
+        cx.notify();
+    }
+
+    /// Opens the file that was held over the window, if there is one.
+    fn land(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // It can have left the window since.
+        let held = self.held.take().filter(|_| cx.has_active_drag());
+        let Some(path) = held else {
+            return;
+        };
+        cx.stop_active_drag(window);
+        cx.stop_propagation();
+        self.app.drop_file(path);
+        self.follow(window, cx);
+        cx.notify();
+    }
+
     fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.app.set_modifiers(modifiers(event.modifiers));
+        self.feel_pen();
         for missed in self.path.missed(window) {
             self.app.moved(missed);
         }
@@ -636,7 +716,9 @@ impl Render for Shell {
                     }
                 });
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase.bubble() {
+                    if phase.capture() {
+                        shell.update(cx, |this, cx| this.land(window, cx));
+                    } else {
                         shell.update(cx, |this, cx| this.released(event, window, cx));
                     }
                 });
@@ -668,13 +750,6 @@ impl Render for Shell {
                 this.app.pinch(event.delta);
                 this.follow(window, cx);
                 cx.notify();
-            }))
-            .on_drop(cx.listener(|this, dropped: &ExternalPaths, window, cx| {
-                if let Some(path) = dropped.paths().first() {
-                    this.app.drop_file(path.clone());
-                    this.follow(window, cx);
-                    cx.notify();
-                }
             }));
         let waiting = self.view.is_none().then(|| {
             let (text, color) = match &self.problem {
@@ -695,6 +770,26 @@ impl Render for Shell {
                 .text_color(tint(color))
                 .child(text)
         });
+        if !cx.has_active_drag() {
+            self.held = None;
+        }
+        // Files can be dropped anywhere, so this is over everything else. It lets the mouse
+        // through, and shows only while a file is held over the window.
+        let landing = div()
+            .id("landing")
+            .absolute()
+            .inset_2()
+            .opacity(if self.held.is_some() { 1.0 } else { 0.0 })
+            .on_drag_move(cx.listener(Self::hold))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_xl()
+            .border_2()
+            .border_color(tint(OUT))
+            .bg(tint(PANEL.faded(0.6)))
+            .text_2xl()
+            .child("Let go to open it");
         div()
             .relative()
             .size_full()
@@ -712,6 +807,8 @@ impl Render for Shell {
             .child(hand)
             .child(self.status())
             .children(self.question(cx))
+            .children(self.show_search(window, cx))
+            .child(landing)
     }
 }
 
@@ -774,42 +871,5 @@ fn cursor(icon: CursorIcon) -> CursorStyle {
         CursorIcon::ResizeHorizontal => CursorStyle::ResizeLeftRight,
         CursorIcon::ResizeVertical => CursorStyle::ResizeUpDown,
         CursorIcon::ResizeNwSe => CursorStyle::ResizeUpLeftDownRight,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn stroke(key: &str, typed: Option<&str>, held: gpui::Modifiers) -> Keystroke {
-        Keystroke {
-            modifiers: held,
-            key: key.into(),
-            key_char: typed.map(str::to_owned),
-        }
-    }
-
-    #[test]
-    fn keys_say_what_they_type() {
-        let none = gpui::Modifiers::default();
-        let shift = gpui::Modifiers {
-            shift: true,
-            ..none
-        };
-        let command = gpui::Modifiers {
-            platform: true,
-            ..none
-        };
-        let both = gpui::Modifiers {
-            platform: true,
-            ..shift
-        };
-        let character = |text: &str| Some(Key::Character(text.into()));
-        assert_eq!(key(&stroke("b", Some("b"), none)), character("b"));
-        assert_eq!(key(&stroke("/", Some("?"), shift)), character("?"));
-        assert_eq!(key(&stroke("z", None, command)), character("z"));
-        assert_eq!(key(&stroke("z", None, both)), character("Z"));
-        assert_eq!(key(&stroke("space", Some(" "), none)), Some(Key::Space));
-        assert_eq!(key(&stroke("f5", None, none)), None);
     }
 }

@@ -107,7 +107,7 @@ impl Studio {
 
     /// Changes something about the sliders in the file, and the body with it. Returns whether
     /// that was possible.
-    fn edit_sliders(&mut self, edit: impl FnOnce(&mut Document) -> bool) -> bool {
+    pub(crate) fn edit_sliders(&mut self, edit: impl FnOnce(&mut Document) -> bool) -> bool {
         self.stop_playing();
         self.hold_all();
         let Some(document) = &mut self.document else {
