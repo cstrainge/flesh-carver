@@ -18,6 +18,7 @@ const TOLERANCE: f32 = 2e-4;
 
 mod across;
 mod cleave;
+mod contours;
 mod eyes;
 mod grafts;
 mod heads;
@@ -1025,6 +1026,11 @@ impl Document {
                 edits.push(append(line, count, &items.last()?.text())?);
             }
         }
+        // The new bone goes on as thick as the old end was all around.
+        let old_end = (count - 1) as f64;
+        edits.extend(contours::respread(block, count, count, |at| {
+            at.min(old_end)
+        })?);
         let tree = drag.before.apply(edits).ok()?;
         Some((tree, format!("{part}.{count}")))
     }
@@ -1180,6 +1186,9 @@ impl Document {
                 continue;
             }
             let count = count(block.name()?);
+            if keep > 1 {
+                edits.extend(contours::respread(block, count, keep - 1, |at| at)?);
+            }
             for line in block.properties() {
                 let target = line.target().map(|t| t.text());
                 let per_point = [

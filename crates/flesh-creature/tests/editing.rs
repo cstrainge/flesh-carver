@@ -2,8 +2,9 @@ use flesh_creature::{
     Called, Document, Fan, FanNames, FanSide, FanSkin, Ray, SaveError, Shape, Shoot, Slide, lone,
 };
 use flesh_kernel::{
-    Beat, Bulge, Form, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, Web, mirrored,
+    Beat, Bulge, Field, Form, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, Web, mirrored,
 };
+use std::f32::consts::TAU;
 use std::fs;
 use std::path::PathBuf;
 
@@ -1514,4 +1515,96 @@ fn a_limb_stays_out_of_the_exported_skeleton() {
     let armature = beast.build().armature.unwrap();
     assert_eq!(armature.export_layer("trunk.0"), Some("meat"));
     assert_eq!(armature.export_layer("arm_left.0"), None);
+}
+
+#[test]
+fn a_free_shape_stays_where_it_is_when_joints_come_and_go() {
+    // A leg with a calf, whose bones are not equally long.
+    let rows = (0..13).map(|row| {
+        let at = f64::from(row) / 12.0;
+        let numbers = (0..12).map(|spoke| {
+            let around = f64::from(spoke) / 12.0 * std::f64::consts::TAU;
+            let calf = 0.7 * (-((at - 0.6) / 0.12).powi(2)).exp() * (1.0 - around.cos());
+            format!("{:.3}", 1.0 + calf + 0.15 * (9.0 * at).sin())
+        });
+        format!("[{}]", numbers.collect::<Vec<_>>().join(", "))
+    });
+    let skin = rows.collect::<Vec<_>>().join(", ");
+    let text = format!(
+        "creature c {{ anatomy {{
+            bone hip {{
+                points = [(0, 1, 0), (0, 1.2, 0)]
+                radius = 0.02
+            }}
+            bone leg {{
+                parent = hip.points[0]
+                points = [(0.05, 0, 0), (0.05, -0.3, 0), (0.05, -0.5, 0), (0.05, -0.9, 0)]
+                radius = 0.05
+                skin = [{skin}]
+            }}
+        }} }}"
+    );
+    let (mut document, _) = open("free-shape", &[("c.flesh", &text)]);
+    let body = |document: &Document| {
+        let armature = document.build().armature.unwrap();
+        armature.compile().unwrap()
+    };
+    let first = body(&document);
+    // How far the skin moved at most, between two heights.
+    let off = |now: &Field, low: f32, high: f32| {
+        let mut most = 0.0f32;
+        for i in 0..40 {
+            let y = low + (high - low) * i as f32 / 39.0;
+            for j in 0..12 {
+                let way = Quat::from_rotation_y(j as f32 * TAU / 12.0) * Vec3::Z;
+                let middle = Vec3::new(0.05, y, 0.0);
+                let skin = |field: &Field| {
+                    let mut far = 0.2;
+                    for _ in 0..200 {
+                        far -= field.distance(middle + way * far).value;
+                    }
+                    far
+                };
+                most = most.max((skin(now) - skin(&first)).abs());
+            }
+        }
+        most
+    };
+    assert_eq!(off(&first, 0.15, 0.9), 0.0);
+
+    let split = document.split("leg.2", 0.5);
+    assert!(split.is_some());
+    document.release();
+    let gap = off(&body(&document), 0.15, 0.9);
+    assert!(gap < 2e-3, "a new joint moved the skin by {gap}");
+    assert!(document.dissolve("leg.2").is_some());
+    document.release();
+    let gap = off(&body(&document), 0.15, 0.9);
+    assert!(gap < 2e-3, "taking it out moved the skin by {gap}");
+    assert!(document.dissolve("leg.1").is_some());
+    document.release();
+    let gap = off(&body(&document), 0.15, 0.9);
+    assert!(gap < 5e-3, "taking a joint out moved the skin by {gap}");
+    for _ in 0..3 {
+        document.undo();
+    }
+
+    let grown = document.grow(&Shoot {
+        from: "leg.3",
+        toward: None,
+        extend: true,
+        base: Vec3::new(0.05, 0.1, 0.0),
+        tip: Vec3::new(0.05, -0.2, 0.0),
+        radii: [0.05, 0.05],
+        softness: 0.0,
+        called: Called::Alone,
+    });
+    assert_eq!(grown.as_deref(), Some("leg.4"));
+    let gap = off(&body(&document), 0.25, 0.9);
+    assert!(gap < 2e-3, "a longer leg moved the skin by {gap}");
+    document.release();
+    document.undo();
+    assert!(document.delete("leg.3"));
+    let gap = off(&body(&document), 0.65, 0.9);
+    assert!(gap < 2e-3, "a shorter leg moved the skin by {gap}");
 }
