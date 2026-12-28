@@ -60,6 +60,22 @@ impl Contour {
         }))
     }
 
+    /// This with something added to each number, as far as it can be drawn.
+    pub fn with(&self, more: impl Fn(usize) -> f32) -> Option<Arc<Self>> {
+        let numbers = self.out.iter().enumerate();
+        let numbers = numbers.map(|(i, out)| (out + more(i)).max(Self::OUT[0]));
+        Self::new(numbers.collect(), self.spokes)
+    }
+
+    /// The same on the other side of the body: it goes around the other way.
+    pub fn mirrored(&self) -> Option<Arc<Self>> {
+        let spoke = |i: usize| {
+            let (row, spoke) = (i / self.spokes, i % self.spokes);
+            self.out[row * self.spokes + (self.spokes - spoke) % self.spokes]
+        };
+        Self::new((0..self.out.len()).map(spoke).collect(), self.spokes)
+    }
+
     pub fn spokes(&self) -> usize {
         self.spokes
     }

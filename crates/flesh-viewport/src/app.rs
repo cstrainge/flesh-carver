@@ -10,6 +10,7 @@ use std::{
 
 use flesh_mesh::Print;
 
+use crate::studio::WHOLE;
 use crate::{
     Axis, Brushes, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Light, Looks,
     Markers, MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn,
@@ -1407,14 +1408,14 @@ impl App {
                         let whole = self.limb_in_hand();
                         // Those of the whole limb come first.
                         let index = match whole {
-                            Some(first) if index < 2 => {
+                            Some(first) if index < WHOLE => {
                                 if !self.studio.set_whole_limb_dial(first, index, value) {
                                     self.say("The creature's file sets how big this limb is.");
                                 }
                                 self.changed = true;
                                 return;
                             }
-                            Some(_) => index - 2,
+                            Some(_) => index - WHOLE,
                             None => index,
                         };
                         if let Some(joint) = self.selected()
@@ -2107,7 +2108,9 @@ impl App {
     fn marker_under_cursor(&self) -> Option<usize> {
         let is_there = self.show_bones || self.finds_hidden_bones();
         let (at, reach) = self.touch().filter(|_| is_there)?;
-        self.studio.handle_near(&self.camera, at, reach)
+        let selected = self.selected().filter(|_| self.tool == Tool::Select);
+        self.studio
+            .handle_near_on(selected, &self.camera, at, reach)
     }
 
     /// Whether bones that are hidden still light up under the pointer, and can be grabbed.
@@ -2728,11 +2731,13 @@ impl App {
             }
             Tool::Shape => {
                 self.studio.flesh().raycast(eye, ray)?;
-                if self.studio.press_shape(&self.camera, ray) {
+                let chosen = self.selected.as_ref();
+                let chosen = chosen.and_then(|joint| self.studio.handle_named(joint));
+                if self.studio.press_shape(&self.camera, ray, chosen) {
                     return Some(Drag::Shape);
                 }
                 if self.studio.shapes_spot() {
-                    self.say("This only works at the end of a limb. Try All around, or Sculpt.");
+                    self.say("The skin here can't be pulled like this. Try All around, or Sculpt.");
                 }
                 Some(Drag::Done)
             }

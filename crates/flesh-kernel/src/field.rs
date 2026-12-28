@@ -6,8 +6,8 @@ use std::{
 use glam::Vec3;
 
 use crate::{
-    Clay, Coat, Crease, Distance, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate, Shaped,
-    TaperedCapsule, WebPanel,
+    Clay, Coat, Crease, Distance, Drift, Fold, Meeting, Member, PosedEye, PosedHead, PosedPlate,
+    Shaped, TaperedCapsule, WebPanel,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL, melt, seam},
     eye,
@@ -235,12 +235,14 @@ struct Steepness {
     plates: f32,
     /// What lies on all of it.
     cover: f32,
+    /// How much steeper skin gets where it bunches up.
+    drift: f32,
 }
 
 impl Steepness {
     /// The most where these parts are the only ones near.
     fn with(&self, flesh: f32) -> f32 {
-        (flesh.max(self.heads) + self.folds).max(self.plates) + self.cover
+        ((flesh.max(self.heads) + self.folds).max(self.plates) + self.cover) * (1.0 + self.drift)
     }
 }
 
@@ -268,6 +270,8 @@ pub struct Field {
     eyes: Vec<PosedEye>,
     plates: Vec<PosedPlate>,
     coat: Option<Coat>,
+    /// How far the skin has moved from where the bones have it.
+    drift: Option<Arc<Drift>>,
     /// The clay on each of the plates.
     shells: Vec<Option<Arc<Clay>>>,
     /// Whether to show that as it was before the stroke in hand.
@@ -312,6 +316,7 @@ impl Field {
             eyes: Vec::new(),
             plates: Vec::new(),
             coat: None,
+            drift: None,
             shells: Vec::new(),
             is_looking_back: false,
             joint_detail: None,
@@ -461,14 +466,14 @@ impl Field {
 
     /// Whether the surface at a point is a plate, an eye or a tooth, and not skin.
     pub fn is_hard_at(&self, p: Vec3) -> bool {
-        self.hard(p) < self.skin(p)
+        self.hard(p) < self.skin(self.undrifted(p))
     }
 
     /// The eyeball that shows at a point of the surface. `None` on skin or a plate.
     pub fn eye_at(&self, p: Vec3) -> Option<&PosedEye> {
         let nearest = self.eyes.iter().map(|eye| (eye, eye.ball(p)));
         let (eye, ball) = nearest.min_by(|a, b| a.1.total_cmp(&b.1))?;
-        (ball < self.skin(p)).then_some(eye)
+        (ball < self.skin(self.undrifted(p))).then_some(eye)
     }
 
     pub(crate) fn set_webs(&mut self, webs: Vec<WebPanel>) {
@@ -531,6 +536,22 @@ impl Field {
             .filter(|clay| !clay.is_bare())
             .map(|clay| Coat::new(clay, self));
         self.measure();
+    }
+
+    /// Moves the skin off the place where the bones have it, or puts it back. Plates, teeth
+    /// and eyes stay.
+    pub fn set_drift(&mut self, drift: Option<Arc<Drift>>) {
+        self.drift = drift;
+        self.measure();
+    }
+
+    pub fn drift(&self) -> Option<&Arc<Drift>> {
+        self.drift.as_ref()
+    }
+
+    /// Where the skin at `p` would be if it had not moved.
+    fn undrifted(&self, p: Vec3) -> Vec3 {
+        self.drift.as_ref().map_or(p, |drift| p - drift.at(p))
     }
 
     /// Puts sculpted clay on the plates that it was made on, and takes off what they had.
@@ -672,7 +693,8 @@ impl Field {
         });
         self.radius = plates.fold(body, f32::max)
             + max_relief(joint_detail)
-            + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
+            + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high())
+            + self.drift.as_ref().map_or(0.0, |drift| drift.most());
         self.flesh_slope = steepest;
         let heads = self.heads.iter().map(PosedHead::slope).fold(1.0, f32::max);
         let heads = if self.eyes.is_empty() {
@@ -694,6 +716,7 @@ impl Field {
             folds: self.most_from_folds(Fold::slope),
             plates: plates.fold(0.0, f32::max),
             cover: clay + joint_detail.map_or(0.0, |detail| detail.slope()),
+            drift: self.drift.as_ref().map_or(0.0, |drift| drift.slope()),
         };
         self.slope_bound = self.steepness.with(steepest);
     }
@@ -753,9 +776,11 @@ impl Field {
     }
 
     pub fn distance(&self, p: Vec3) -> Distance {
-        let (mut skin, mut hard) = (self.skin(p), self.hard(p));
+        // What marks the skin goes along with it.
+        let q = self.undrifted(p);
+        let (mut skin, mut hard) = (self.skin(q), self.hard(p));
         if let Some(detail) = &self.joint_detail {
-            skin -= detail.relief(p);
+            skin -= detail.relief(q);
             hard -= detail.plate_relief(p);
         }
         Distance {
@@ -864,7 +889,7 @@ impl Field {
         let nearest = self.plates.iter().enumerate();
         let nearest = nearest.map(|(i, plate)| (plate, self.plate_distance(i, p)));
         let (plate, hard) = nearest.min_by(|a, b| a.1.total_cmp(&b.1))?;
-        (hard < self.skin(p)).then_some(plate)
+        (hard < self.skin(self.undrifted(p))).then_some(plate)
     }
 
     /// Distance to the resting body, without plates and detail.
@@ -1304,7 +1329,8 @@ impl Field {
             (plate.center, plate.reach() + clay)
         });
         let eyes = self.eyes.iter().map(|eye| eye.sphere());
-        let more = coat + max_relief(self.joint_detail.as_ref());
+        let drift = self.drift.as_ref().map_or(0.0, |drift| drift.most());
+        let more = coat + drift + max_relief(self.joint_detail.as_ref());
         let spheres = parts.chain(webs).chain(heads).chain(plates).chain(eyes);
         let (low, high) = spheres.fold(
             (Vec3::INFINITY, Vec3::NEG_INFINITY),
