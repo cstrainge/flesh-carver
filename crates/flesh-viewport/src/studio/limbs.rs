@@ -409,7 +409,8 @@ impl Studio {
                 let root = to + lay.turn * (seat.root - grab.start);
                 let tip = root + lay.turn * (seat.tip - seat.root) * lay.size * lay.length;
                 let highest = seat.depth.max(-0.5 * SEATED * seat.radius * lay.size);
-                skin.body_at_rest(root) <= highest + 1e-5 && skin.body_at_rest(tip) > 0.1 * seat.radius
+                skin.body_at_rest(root) <= highest + 1e-5
+                    && skin.body_at_rest(tip) > 0.1 * seat.radius
             };
             if !has_room(&lay) && has_room(&grab.lay) {
                 lay = grab.lay;

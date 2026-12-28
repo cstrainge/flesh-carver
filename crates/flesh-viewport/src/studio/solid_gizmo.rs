@@ -136,7 +136,9 @@ impl Studio {
         let tip_dot = away(on_image(tip), TIP_ROOM);
         let hook_dot = away(on_image(bent), HOOK_ROOM);
         let thick = self.armature.joint_at_rest(first).radius / height_at(camera, start);
-        let side = (1.3 * thick).max(THICK_ROOM);
+        // Across from the one for the hook.
+        let is_there = dot(hook_dot, across) > 0.0;
+        let side = (1.3 * thick).max(THICK_ROOM) * if is_there { -1.0 } else { 1.0 };
         let thick_dot = plus(
             on_way(THICK_AT * dot(tip_dot, way)),
             across.map(|part| part * side),
@@ -185,7 +187,11 @@ impl Studio {
             let held = held.map_or(1.0, |seat| seat.most());
             SolidWork::Thick {
                 middle: gizmo.middle,
-                across: [way[1] / far, -way[0] / far],
+                across: {
+                    let across = [way[1] / far, -way[0] / far];
+                    let is_there = dot(minus(at, gizmo.middle), across) >= 0.0;
+                    across.map(|side| if is_there { side } else { -side })
+                },
                 thick: self.whole_limb_dials(first)[1].value,
                 most: (STOUT * axis.length() / thickest)
                     .clamp(1.0, SIZES[1])
@@ -447,7 +453,10 @@ mod tests {
         assert!(new.0 == old.0 && new.1 == old.1 && new.2.distance(old.2) > 0.05);
         studio.undo();
 
-        let side = [way[1], -way[0]].map(|side| 0.04 * side / length(way));
+        // Away from the line between the middle and the tip.
+        let across = [way[1], -way[0]].map(|side| side / length(way));
+        let dot_at = minus(gizmo.place(Grip::Thick).unwrap(), gizmo.middle);
+        let side = across.map(|side| 0.04 * side * dot(dot_at, across).signum());
         pull(&mut studio, &camera, Grip::Thick, side);
         let new = seen(&studio);
         assert!(new.0 == old.0 && new.1 == old.1 && new.3 > 1.2 * old.3);
