@@ -504,6 +504,8 @@ fn steps(studio: &Studio) -> usize {
 struct Places {
     joints: BTreeMap<String, Vec3>,
     plates: BTreeMap<String, Vec3>,
+    /// Which way each plate faces.
+    outs: BTreeMap<String, Vec3>,
     gaps: BTreeMap<String, f32>,
 }
 
@@ -513,6 +515,8 @@ impl Places {
         let handles = studio.handles().iter().enumerate();
         let plates = studio.flesh().plates().iter();
         let plates: BTreeMap<_, _> = plates.map(|p| (p.name.to_string(), p.origin)).collect();
+        let outs = studio.flesh().plates().iter();
+        let outs = outs.map(|p| (p.name.to_string(), p.turn * Vec3::Z));
         let mut body = studio.armature.clone();
         let straps: Vec<_> = body.straps().iter().map(|s| s.name.clone()).collect();
         for strap in &straps {
@@ -520,7 +524,13 @@ impl Places {
         }
         let skin = body.compile_posed(&studio.pose).unwrap().bare();
         let gap = |p: Vec3| skin.distance(p).value;
-        let mut gaps: BTreeMap<_, _> = plates.iter().map(|(n, p)| (n.clone(), gap(*p))).collect();
+        // Plates lie on top of muscles, and under clay.
+        let whole = studio.armature.compile_posed(&studio.pose);
+        let whole = whole.unwrap().bare();
+        let gaps = plates
+            .iter()
+            .map(|(n, p)| (n.clone(), whole.distance(*p).value));
+        let mut gaps: BTreeMap<_, _> = gaps.collect();
         for strap in &straps {
             let line = studio.strap_line(strap);
             for (end, at) in [("start", line.first()), ("end", line.last())] {
@@ -532,6 +542,7 @@ impl Places {
                 .map(|(i, handle)| (names(i), handle.position))
                 .collect(),
             plates,
+            outs: outs.collect(),
             gaps,
         }
     }
@@ -571,10 +582,22 @@ impl Places {
                 | Edit::Punch
                 | Edit::DeletePlate
                 | Edit::Row
-                | Edit::PullMuscle
-                | Edit::TuneMuscle
-                | Edit::StringMuscle
         );
+        // A muscle lifts the plates that it grows under, but never moves them sideways.
+        if matches!(
+            edit,
+            Edit::PullMuscle | Edit::TuneMuscle | Edit::StringMuscle
+        ) {
+            for (name, was) in &self.plates {
+                let Some(way) = now.plates.get(name).map(|now| *now - *was) else {
+                    continue;
+                };
+                let aside = way.reject_from_normalized(self.outs[name]).length();
+                if aside > 2e-3 + 0.5 * way.length() {
+                    wrong.push(format!("{name} went aside by {way}"));
+                }
+            }
+        }
         if rides {
             let own = on.split(' ').next().unwrap();
             let twin = twin_name(own);
