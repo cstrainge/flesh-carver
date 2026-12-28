@@ -432,3 +432,91 @@ fn a_size_can_be_typed(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!((height(cx) - 2.0).abs() < 0.01, "{}", height(cx));
 }
+
+#[gpui::test]
+fn a_new_mask_asks_for_its_name(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    act(&shell, Action::Pick(Tool::Mask), cx);
+    act(&shell, Action::AddMask, cx);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    cx.simulate_input("rust");
+    cx.simulate_keystrokes("enter");
+    let names = shell.read_with(cx, |shell, _| {
+        let masks = shell.app.desk().masks.iter();
+        masks.map(|mask| mask.name.to_string()).collect::<Vec<_>>()
+    });
+    assert!(names.contains(&"rust".to_owned()), "{names:?}");
+    // The keys are for the tools again.
+    cx.simulate_keystrokes("2");
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+}
+
+#[gpui::test]
+fn a_new_slider_is_named_and_kept(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    act(&shell, Action::New(Clay::Torso), cx);
+    act(&shell, Action::NewSlider, cx);
+    let input = shell.read_with(cx, |shell, _| {
+        let form = shell.side.form.as_ref().expect("it asks for a name");
+        form.inputs[0].clone()
+    });
+    // The keys are for the tools until somebody goes there.
+    cx.simulate_keystrokes("4");
+    assert_eq!(tool(&shell, cx), Tool::Shape);
+    cx.update(|window, cx| input.update(cx, |input, cx| input.focus(window, cx)));
+    cx.run_until_parked();
+    cx.simulate_input("belly 2");
+    assert_eq!(tool(&shell, cx), Tool::Shape);
+    let text = cx.read_entity(&input, |input, _| input.value());
+    assert_eq!(text, "belly 2");
+    act(&shell, Action::CancelSlider, cx);
+    assert!(shell.read_with(cx, |shell, _| shell.side.form.is_none()));
+}
+
+#[gpui::test]
+fn a_setting_that_was_searched_for_is_shown(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    act(&shell, Action::New(Clay::Torso), cx);
+    shell.update(cx, |shell, cx| {
+        shell.app.frame();
+        cx.notify();
+    });
+    cx.simulate_keystrokes(search_keys());
+    cx.simulate_input("height");
+    cx.simulate_keystrokes("enter");
+    let tab = shell.read_with(cx, |shell, _| shell.side.tab());
+    assert_eq!(tab, About::Creature);
+}
+
+#[gpui::test]
+fn a_menu_works_with_the_mouse_and_with_the_keys(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    act(&shell, Action::New(Clay::Torso), cx);
+    let is_open = |cx: &mut VisualTestContext| shell.read_with(cx, |it, _| it.menu.is_some());
+    let press = |x: f32, y: f32, cx: &mut VisualTestContext| {
+        cx.simulate_click(point(px(x), px(y)), gpui::Modifiers::default());
+    };
+    let before = tool(&shell, cx);
+    // File, and then somewhere on the creature, which only closes it.
+    press(25.0, 22.0, cx);
+    assert!(is_open(cx));
+    press(640.0, 400.0, cx);
+    assert!(!is_open(cx));
+    assert_eq!(tool(&shell, cx), before);
+    // Two to the right is Tools, and the second one there is Cut.
+    press(25.0, 22.0, cx);
+    cx.simulate_keystrokes("right right");
+    cx.simulate_keystrokes("down enter");
+    assert!(!is_open(cx));
+    assert_eq!(tool(&shell, cx).tab(), flesh_viewport::Tab::Select);
+    assert_ne!(tool(&shell, cx), Tool::Select);
+    // A shortcut works as ever, and puts the menu away.
+    press(25.0, 22.0, cx);
+    cx.simulate_keystrokes("2");
+    assert!(!is_open(cx));
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+}
