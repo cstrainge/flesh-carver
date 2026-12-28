@@ -13,7 +13,7 @@ use flesh_creature::{Clay, MaskLabel};
 use flesh_kernel::Pupil;
 use flesh_viewport::{
     Axis, Brushes, Dial, Face, Feature, Grip, Icon, Kind, MaskBrush, MuscleKind, OrbitCamera, Pull,
-    Room, Tool,
+    Room, Tool, TurnGrip,
 };
 
 use crate::{
@@ -213,7 +213,11 @@ pub struct Desk<'a> {
     pub turning: Option<Kind>,
     /// Whether the selected limb stays out of the exported skeleton, if it can.
     pub is_secondary: Option<bool>,
-    /// How much it twists and gives to the side, if that has a limit.
+    /// Whether the limits of joints are being set, and not poses.
+    pub sets_limits: bool,
+    /// Whether it cannot bend forward and back, bend to the side, or twist.
+    pub locked_ways: [bool; 3],
+    /// How far it goes each way that it can, and the most that it could.
     pub rooms: Vec<(Room, [f32; 2])>,
     /// Whether the rest of its limb turns in another way.
     pub can_share_turning: bool,
@@ -306,6 +310,10 @@ pub enum Action {
     /// Keeps the limb out of the exported skeleton, or puts it back.
     Secondary(bool),
     Turning(Kind),
+    /// Shows the limits of joints to change them, or puts them away.
+    SetLimits(bool),
+    /// Locks one of the ways a joint turns, or lets it go.
+    LockWay(TurnGrip, bool),
     Room(Room, f32),
     ShareTurning,
     /// What the next drag with Pose does.
@@ -986,6 +994,7 @@ fn tray(context: &Context, desk: &Desk<'_>) {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 let card = desk.tool.card();
                 let hint = match desk.tool {
+                    Tool::Pose if desk.sets_limits => limits::HINT,
                     Tool::Pose => pulls::hint(desk.pull),
                     Tool::Sculpt if desk.picks_strokes => {
                         "Click a stroke and drag it over the skin. Delete takes it out. Esc goes \
