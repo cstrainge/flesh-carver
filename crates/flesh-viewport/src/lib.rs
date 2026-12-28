@@ -31,6 +31,7 @@ mod shape;
 pub mod shelf;
 mod sliders;
 mod snapshot;
+mod strips;
 mod studio;
 mod tools;
 
@@ -38,7 +39,7 @@ pub use bench::{Report, bench};
 pub use camera::OrbitCamera;
 pub use change::Change;
 pub use clay::ClayBuffer;
-pub use demo::clawed_arm;
+pub use demo::{clawed_arm, many_knees};
 pub use ground::Ground;
 pub use hair::Lock;
 pub use look::{Axis, Face, Glide, Looks, Turn, bearing};
