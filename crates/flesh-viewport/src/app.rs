@@ -8,12 +8,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use flesh_mesh::Print;
+
 use crate::{
     Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, Looks,
     Markers, MaskBrush, MuscleKind, OrbitCamera, Part, Room, Strung, Studio, Tied, Tool, Turn,
     TurnGrip, commands,
     desk::{self, Action, Desk, Limits, Look, Saved, Spin, Spindle},
-    export::{Settings, export},
+    export::{self, Settings, export},
     hand::{Bend, CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
     prefs,
     recovery::{self, Answer, Keeper, Leftover, Work},
@@ -63,6 +65,10 @@ pub enum Picked {
     Export {
         path: PathBuf,
         in_layers: bool,
+    },
+    Print {
+        path: PathBuf,
+        print: Print,
     },
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
@@ -187,6 +193,8 @@ fn start_in(
         naming: None,
         after_typing: None,
         searches: false,
+        print: Print::default(),
+        asks_to_print: false,
         recent: Vec::new(),
         changed: false,
     }
@@ -432,6 +440,9 @@ pub struct App {
     after_typing: Option<AfterTyping>,
     /// Whether the search for commands is open.
     searches: bool,
+    /// How the last creature was printed, and whether that is being asked.
+    print: Print,
+    asks_to_print: bool,
     /// The names of the commands that were picked there, the last one first.
     recent: Vec<String>,
     /// Whether the creature differs from what the screen has.
@@ -1052,6 +1063,7 @@ impl App {
             doomed: self.doomed.iter().map(pixels).collect(),
             cursor: self.pointer,
             searches: self.searches,
+            print: self.asks_to_print.then_some(self.print),
             recent: &self.recent,
             choices: self.choices.as_deref().filter(|_| self.crashed.is_empty()),
             can_go_back: self.has_begun,
@@ -1075,6 +1087,14 @@ impl App {
             Action::Save => self.save(),
             Action::SaveAs => self.ask_where_to_save(),
             Action::Export { in_layers } => self.ask_where_to_export(in_layers),
+            Action::AskToPrint => self.asks_to_print = !self.is_kept_by_slider(),
+            Action::SetPrint(print) => self.print = print,
+            Action::Print(does) => {
+                self.asks_to_print = false;
+                if does {
+                    self.ask_where_to_print();
+                }
+            }
             Action::Discard => self.go_on(),
             Action::KeepWorking => self.next = None,
             Action::Quit => self.put_away(Next::Quit),
@@ -1755,6 +1775,30 @@ impl App {
             .add_filter("OBJ, only the quads", &["obj"])
             .set_file_name(format!("{}.fbx", self.name()));
         self.ask_for_file(dialog, true, move |path| Picked::Export { path, in_layers });
+    }
+
+    fn ask_where_to_print(&mut self) {
+        let dialog = self
+            .bare_dialog()
+            .add_filter("STL, for any slicer", &["stl"])
+            .set_file_name(format!("{}.stl", self.name()));
+        let print = self.print;
+        self.ask_for_file(dialog, true, move |path| Picked::Print { path, print });
+    }
+
+    /// Writes the creature as a solid, the way it stands there.
+    fn print(&mut self, mut path: PathBuf, print: Print) {
+        if path.extension().is_none() {
+            path.set_extension("stl");
+        }
+        self.say("Casting it in one piece...");
+        self.studio.finish_clay();
+        let flesh = self.studio.standing_flesh();
+        self.errands.push(Errand::Work(Box::new(move || {
+            let told = export::print(&flesh, &print, &path);
+            let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
+            Picked::Exported(told)
+        })));
     }
 
     /// Writes the creature for other tools. That takes a few seconds, so it happens on
@@ -3805,6 +3849,14 @@ impl App {
             }
             return self.redraw();
         }
+        if self.asks_to_print {
+            match key {
+                Key::Enter => self.act(Action::Print(true)),
+                Key::Escape => self.act(Action::Print(false)),
+                _ => {}
+            }
+            return self.redraw();
+        }
         if is_command && key == Key::Character("q".into()) {
             self.put_away(Next::Quit);
             return self.redraw();
@@ -3919,6 +3971,7 @@ impl App {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
             Picked::Export { path, in_layers } => self.export(path, in_layers),
+            Picked::Print { path, print } => self.print(path, print),
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Exported(told) => self.say(told),
             #[cfg(target_os = "macos")]

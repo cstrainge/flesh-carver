@@ -653,6 +653,13 @@ impl Studio {
         &self.flesh
     }
 
+    /// The creature as it stands there, with everything that shows on it.
+    pub fn standing_flesh(&self) -> Field {
+        let mut flesh = self.flesh.clone();
+        flesh.set_joint_detail(Some(Arc::new(self.scars.clone())));
+        flesh.with_shortcuts()
+    }
+
     pub fn scars(&self) -> &ScarRelief {
         &self.scars
     }
