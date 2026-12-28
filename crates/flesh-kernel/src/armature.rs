@@ -1427,7 +1427,11 @@ impl Armature {
         let length = |index: usize| self.joint(index).1.position.distance(self.anchor(index));
         let pace = |next: usize| length(index) / length(next).max(1e-6);
         let paces = [before, after].map(|next| next.map_or(1.0, pace));
-        Miter::new(axis, ways, own.bone.front).paced(paces)
+        let radii = [own.parent, index].map(|joint| self.joint(joint).1.radius);
+        let wide = shaped.contour.most_in(shaped.span) * radii[0].max(radii[1]);
+        Miter::new(axis, ways, own.bone.front)
+            .eased(wide / length(index).max(1e-6))
+            .paced(paces)
     }
 
     /// How thick the stub is that connects a limb to the body, relative to the start of the

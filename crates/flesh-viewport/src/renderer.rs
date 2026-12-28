@@ -2,7 +2,7 @@ use std::{error::Error, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{
-    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Part, Rises, ScarRelief, Vec3,
+    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Mask, Part, Rises, ScarRelief, Vec3,
 };
 use wgpu::util::DeviceExt;
 
@@ -645,6 +645,17 @@ struct View {
     end: u32,
 }
 
+/// The colors of the masks, one after the other, as the screen takes them. None of them looks
+/// like flesh or bone.
+pub const MASK_COLORS: [[u8; 3]; 6] = [
+    [0x2F, 0xD0, 0xC0],
+    [0xF5, 0xB8, 0x2E],
+    [0x8E, 0x7C, 0xFF],
+    [0x7E, 0xD9, 0x4B],
+    [0xFF, 0x6F, 0xC8],
+    [0x4B, 0x9C, 0xFF],
+];
+
 /// Everything that can change between two images of the same creature.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
@@ -715,7 +726,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut clay = ClayBuffer::new(device);
-        clay.update(device, &gpu.queue, studio.flesh());
+        clay.update(device, &gpu.queue, studio.flesh(), paint(studio));
         let mut map = SpaceMap::new(device);
         let mut renderer = Self {
             bind_group: bind(gpu, &pipeline, &view_buffer, &clay, &mut map, studio),
@@ -734,7 +745,8 @@ impl Renderer {
 
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
-        self.clay.update(&gpu.device, &gpu.queue, studio.flesh());
+        self.clay
+            .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
         self.bind_group = bind(
             gpu,
             &self.pipeline,
@@ -854,6 +866,15 @@ impl Renderer {
         }
         gpu.queue.submit([encoder.finish()]);
     }
+}
+
+/// The mask that shows, and what it is drawn with.
+fn paint(studio: &Studio) -> Option<(&Mask, Vec3)> {
+    let mask = studio.shown_mask()?;
+    let color = MASK_COLORS[studio.picked_mask()? % MASK_COLORS.len()];
+    // From what screens take to amounts of light.
+    let light = color.map(|v| (f32::from(v) / 255.0).powf(2.2));
+    Some((mask, light.into()))
 }
 
 fn bind(

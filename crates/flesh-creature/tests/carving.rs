@@ -1,7 +1,7 @@
 //! Scars and poses have to find their bones again, whatever happened to the
 //! creature's file in the meantime.
 
-use flesh_creature::{Called, Carving, Document, SaveError, Shoot};
+use flesh_creature::{Called, Carving, Document, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{Field, Pose, Quat, Scar, Vec2, Vec3};
 use std::fs;
 use std::path::PathBuf;
@@ -279,6 +279,51 @@ fn what_makes_no_sense_is_kept() {
     let saved = document.save_carving(&Carving::default());
     assert!(matches!(saved, Err(SaveError::ChangedOnDisk(p)) if p == file));
     assert_eq!(carve(&path), "// all gone\n");
+}
+
+/// Masks keep their order, their names and whether they are exported, also without paint.
+/// Their strokes know what they are for.
+#[test]
+fn masks_come_back_with_their_paint() {
+    let path = write("masks", &beast("bone", SPINE, ""));
+    let mut document = Document::open(&path).unwrap();
+    let flesh = posed(&document, &[]);
+    let masks: Vec<_> = [("mist-leak", true), ("Glow_2", false), ("empty", true)]
+        .map(|(name, exports)| MaskLabel {
+            name: name.into(),
+            exports,
+        })
+        .into();
+    let mut strokes = Vec::new();
+    for (mask, strength) in [(1, 0.75), (0, 1.0), (1, -0.5)] {
+        let mut scar = Scar::painting(masks[mask].name.clone(), 0.03, strength);
+        for i in 0..20 {
+            scar.push(&flesh, Vec3::new(0.0, 0.2 + 0.02 * i as f32, 0.1));
+        }
+        strokes.push(vec![scar]);
+    }
+    document
+        .save_carving(&Carving {
+            strokes: strokes.clone(),
+            masks: masks.clone(),
+            ..Carving::default()
+        })
+        .unwrap();
+    let text = carve(&path);
+    assert!(text.contains("\nmask Glow_2 kept\n"), "{text}");
+
+    let mut again = Document::open(&path).unwrap();
+    assert_eq!(again.carving().masks, masks);
+    let kinds = |strokes: &[Vec<Scar>]| -> Vec<_> {
+        let scars = strokes.iter().flatten();
+        scars
+            .map(|scar| (scar.brush(), scar.mask().cloned(), scar.width()))
+            .collect()
+    };
+    assert_eq!(kinds(&again.carving().strokes), kinds(&strokes));
+    let same = again.carving().clone();
+    again.save_carving(&same).unwrap();
+    assert_eq!(carve(&path), text);
 }
 
 #[test]

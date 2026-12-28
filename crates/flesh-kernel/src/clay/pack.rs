@@ -63,7 +63,7 @@ impl Clay {
         let mut number = || numbers.next().map(u32::from_le_bytes);
         let voxel = f32::from_bits(number()?);
         if voxel != clay.voxel {
-            clay = Self::with_voxel(clay.mold, voxel);
+            clay = Self::with_voxel(clay.mask, clay.mold, voxel);
         }
         let size = [number()?, number()?, number()?].map(|n| n as usize);
         let [cells, tables, pages] = [number()?, number()?, number()?].map(|n| n as usize);

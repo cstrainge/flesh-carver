@@ -1,5 +1,6 @@
 use flesh_creature::{
-    Called, Document, Fan, FanNames, FanSide, FanSkin, Ray, SaveError, Shape, Shoot, Slide, lone,
+    Called, Cleave, Document, Fan, FanNames, FanSide, FanSkin, Ray, SaveError, Shape, Shoot, Slide,
+    lone,
 };
 use flesh_kernel::{
     Beat, Bulge, Field, Form, Lesson, Plate, Quat, Shift, Side, Strap, Tie, Vec3, Web, mirrored,
@@ -1608,4 +1609,53 @@ fn a_free_shape_stays_where_it_is_when_joints_come_and_go() {
     assert!(document.delete("leg.3"));
     let gap = off(&body(&document), 0.65, 0.9);
     assert!(gap < 2e-3, "a shorter leg moved the skin by {gap}");
+}
+
+#[test]
+fn a_hand_that_bends_away_is_shared_out_between_the_halves_of_its_arm() {
+    let mut text = "creature c { anatomy {
+        bone spine {
+        points = [(0, 0, 0), (0, 1, 0)]
+        radius = [0.1, 0.1]
+        softness = 0.1
+        }
+        bone arm {
+            parent = spine.points[1]
+            points = [(0.1, 0, 0), (0.6, 0, 0)]
+            radius = [0.05, 0.05]
+            softness = 0.002
+        }\n"
+    .to_owned();
+    // Down and to the front, so that every one of them is on the same side of the arm.
+    for (i, z) in [0.05, 0.1, 0.15, 0.2].into_iter().enumerate() {
+        text += &format!(
+            "bone finger{i} {{\nparent = arm.points[1]\n\
+             points = [(0, -0.02, {z}), (0, -0.2, {})]\nradius = [0.01, 0.01]\n}}\n",
+            1.5 * z
+        );
+    }
+    let (mut document, _) = open("bent-hand", &[("c.flesh", &(text + "} }"))]);
+    let across = document.grain("arm.0").unwrap();
+    let cleave = Cleave {
+        joint: "arm.0",
+        across,
+        spread: 0.25,
+        twin: None,
+    };
+    document.cleave(&cleave).unwrap();
+    document.release();
+    let body = document.build();
+    let armature = body.armature.unwrap();
+    let hangs_on = |arm: &str| {
+        let joints = body.points.iter().map(|h| h.joint.as_str());
+        let roots = joints.filter(|name| name.starts_with("finger") && name.ends_with(".0"));
+        let hosts = roots.filter_map(|root| armature.parent_of(armature.find(root)?));
+        hosts.filter(|host| armature.name(*host) == arm).count()
+    };
+    assert!(hangs_on("arm.1") >= 2 && hangs_on("arm1.1") >= 2);
+    // The halves melt into the body, however hard the limb was set against it.
+    for arm in ["arm.0", "arm1.0"] {
+        let joint = armature.find(arm).unwrap();
+        assert!(armature.joint_at_rest(joint).softness >= 0.05, "{arm}");
+    }
 }
