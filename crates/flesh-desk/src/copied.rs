@@ -76,6 +76,9 @@ impl Copied {
         area: Bounds<Pixels>,
         window: &mut Window,
     ) -> Result<bool, Box<dyn Error>> {
+        if self.engine.gpu.is_lost() {
+            return Err(flesh_viewport::LOST.into());
+        }
         self.engine.gpu.device.poll(wgpu::PollType::Poll)?;
         while let Some(copy) = self
             .on_the_way

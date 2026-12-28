@@ -138,7 +138,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     var t = span.x;
     // Where it was last, and how far from the skin.
     var last = vec2f(t, -1.0);
-    for (var i = 0; i < MAX_STEPS && t < span.y; i++) {
+    for (var i = 0; i < MAX_STEPS && t < span.y && steps_left > 0u; i++) {
         let p = origin + ray * t;
         let cell = cell_at(p);
         if cell.room > leap {
@@ -181,7 +181,7 @@ fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
     let end = bounds_span(origin, ray).y;
     var light = 1.0;
     var t = 0.01;
-    for (var i = 0; i < 64 && t < end; i++) {
+    for (var i = 0; i < 64 && t < end && steps_left > 0u; i++) {
         let p = origin + ray * t;
         let cell = cell_at(p);
         // Flesh further out than this does not dim the light.
@@ -377,7 +377,7 @@ fn lit_cover(ray: vec3f) -> f32 {
 // that stay out of the exported skeleton are dashed.
 fn bone_cover(ray: vec3f) -> vec2f {
     var cover = vec2f(0.0);
-    for (var i = 0u; i < sizes.segments && view.show_bones != 0u; i++) {
+    for (var i = 0u; i < sizes.segments && view.show_bones != 0u && spend(); i++) {
         if segments[i].is_muscle != 0u {
             continue;
         }
@@ -398,7 +398,7 @@ fn bone_cover(ray: vec3f) -> vec2f {
     }
     cover *= view.bone_strength;
     let handle_count = arrayLength(&handles);
-    for (var i = 0u; i < handle_count && view.handle_shape != 3u; i++) {
+    for (var i = 0u; i < handle_count && view.handle_shape != 3u && spend(); i++) {
         if view.show_bones == 0u && i != view.hot_handle {
             continue;
         }
@@ -444,7 +444,7 @@ fn buried_cover(ray: vec3f, skin: f32) -> f32 {
         return 0.0;
     }
     var cover = 0.0;
-    for (var i = 0u; i < sizes.plates; i++) {
+    for (var i = 0u; i < sizes.plates && spend(); i++) {
         let toward = plates[i].center - view.eye;
         let along = clamp(dot(toward, ray), 0.0, skin + 0.2);
         let near = plates[i].radius + 0.01 + 3.0 * view.pixel * along;
@@ -458,7 +458,7 @@ fn buried_cover(ray: vec3f, skin: f32) -> f32 {
         let deepest = skin + 7.0 * plates[i].thickness;
         var t = max(skin - 2.0 * plates[i].thickness, 0.0);
         var closest = 1e6;
-        for (var step = 0; step < 48 && t < deepest; step++) {
+        for (var step = 0; step < 48 && t < deepest && spend(); step++) {
             let gap = plate_distance(i, in_plate(i, view.eye + ray * t));
             closest = min(closest, gap / (t * view.pixel));
             if closest < 0.5 {
@@ -483,6 +483,7 @@ fn pixels_away(point: vec3f, ray: vec3f) -> f32 {
 
 // The color, and how far straight ahead the body is, or 0 where there is none.
 fn shade(uv: vec2f) -> vec4f {
+    steps_left = MOST_STEPS;
     let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
     var color = background(uv);
     let t = march(view.eye, ray);
