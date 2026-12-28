@@ -33,6 +33,9 @@
 //!   written like a scar. A `wound` is what the Scar tool leaves in skin, and `scar` is
 //!   the older kind, and a gouge in a plate.
 //!   The strength of the brush comes after its width, and is negative if it dug.
+//! - `mask` names a mask that is painted on the creature for other programs. `kept` after
+//!   the name keeps it out of exports. `paint` is a stroke on one: the name of the mask,
+//!   the width, and how much paint, which is negative if it wiped paint off.
 //! - `lift` goes on with the same stroke elsewhere, where the brush left the flesh.
 //! - `bone` and `spline` tell where the points of a limb were, as its `points` in the
 //!   creature's file. Bones go by the number of a point, so when the file has gained
@@ -49,6 +52,7 @@ use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::{fs, io};
 
 const HEADER: &str = "// Scars and pose. FleshCarver keeps this file up to date.\n";
@@ -73,8 +77,29 @@ pub struct Carving {
     pub shift: Vec3,
     /// How far jaws and eyes are open that are not at rest, by the name of the head or eye.
     pub openings: Vec<(String, f32)>,
+    /// The masks, in the artist's order. Their paint is in the strokes.
+    pub masks: Vec<MaskLabel>,
     /// One entry per stroke, with a scar for each stretch between lifts.
     pub strokes: Vec<Vec<Scar>>,
+}
+
+/// A mask that the artist has made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaskLabel {
+    pub name: Arc<str>,
+    /// Whether it comes out as a texture.
+    pub exports: bool,
+}
+
+impl MaskLabel {
+    /// What a mask can be called that is as close as possible to `text`. It goes in the
+    /// names of files. `None` if nothing is left of it.
+    pub fn name_from(text: &str) -> Option<String> {
+        let words = text.split_whitespace().collect::<Vec<_>>().join("_");
+        let fits = |c: &char| c.is_alphanumeric() || matches!(c, '_' | '-');
+        let name: String = words.chars().filter(fits).take(40).collect();
+        name.contains(char::is_alphanumeric).then_some(name)
+    }
 }
 
 /// A creature's `.carve` file.
@@ -179,6 +204,7 @@ impl CarveFile {
                 pins,
                 shift: carving.shift,
                 openings,
+                masks: carving.masks,
                 strokes,
             },
             lost: Carving {
@@ -190,6 +216,7 @@ impl CarveFile {
                 pins: lost_pins,
                 shift: Vec3::ZERO,
                 openings: lost_openings,
+                masks: Vec::new(),
                 strokes: lost_strokes,
             },
             limbs,
@@ -284,6 +311,10 @@ impl CarveFile {
         for (name, to) in carving.openings.iter().chain(&self.lost.openings) {
             text += &format!("open {name} {}\n", number(*to, 1e3));
         }
+        for mask in &carving.masks {
+            let kept = if mask.exports { "" } else { " kept" };
+            text += &format!("mask {}{kept}\n", mask.name);
+        }
         for stroke in carving.strokes.iter().chain(&self.lost.strokes) {
             for (i, scar) in stroke.iter().filter(|scar| scar.is_visible()).enumerate() {
                 let brush = scar.brush();
@@ -292,7 +323,11 @@ impl CarveFile {
                     None => "scar",
                     Some((brush, _)) => word_for(brush),
                 };
-                let _ = write!(text, "{word} {}", number(scar.width(), 1e5));
+                text += word;
+                if let (0, Some(mask)) = (i, scar.mask()) {
+                    let _ = write!(text, " {mask}");
+                }
+                let _ = write!(text, " {}", number(scar.width(), 1e5));
                 if let Some((_, strength)) = brush {
                     let _ = write!(text, " {}", number(strength, 1e3));
                 }
@@ -413,6 +448,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Edge => "edge",
         Brush::Inflate => "inflate",
         Brush::Scar => "wound",
+        Brush::Paint => "paint",
     }
 }
 
@@ -468,6 +504,9 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             } else {
                 let (first, _) = strokes.last()?.first()?;
                 match (first.brush(), numbers.next()) {
+                    (Some((Brush::Paint, _)), Some(strength)) => {
+                        Scar::painting(first.mask()?.clone(), width, strength?)
+                    }
                     (Some((brush, _)), Some(strength)) => Scar::sculpting(brush, width, strength?),
                     (None, None) => Scar::new(width),
                     _ => return None,
@@ -481,6 +520,26 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             let width = read_number(width).filter(|width| *width > 0.0)?;
             let strength = read_number(strength)?.clamp(-1.0, 1.0);
             strokes.push(vec![(Scar::sculpting(brush, width, strength), Vec::new())]);
+        }
+        "paint" => {
+            let mut words = rest.split_whitespace();
+            let name = words.next()?;
+            let mut next = || read_number(words.next()?);
+            let (width, strength) = (next()?, next()?.clamp(-1.0, 1.0));
+            if width <= 0.0 || words.next().is_some() {
+                return None;
+            }
+            let masks = &mut contents.carving.masks;
+            let name = label(masks, name)?.name.clone();
+            strokes.push(vec![(Scar::painting(name, width, strength), Vec::new())]);
+        }
+        "mask" => {
+            let (name, exports) = match rest.split_once(' ') {
+                None => (rest, true),
+                Some((name, "kept")) => (name, false),
+                Some(_) => return None,
+            };
+            label(&mut contents.carving.masks, name)?.exports = exports;
         }
         "mirror" if rest == "on" => contents.carving.mirror = true,
         "turn" => {
@@ -526,6 +585,22 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
         _ => return None,
     }
     Some(())
+}
+
+/// The mask of this name, which is a new one if there is none yet.
+fn label<'a>(masks: &'a mut Vec<MaskLabel>, name: &str) -> Option<&'a mut MaskLabel> {
+    if MaskLabel::name_from(name).as_deref() != Some(name) {
+        return None;
+    }
+    let known = masks.iter().position(|mask| *mask.name == *name);
+    let i = known.unwrap_or_else(|| {
+        masks.push(MaskLabel {
+            name: name.into(),
+            exports: true,
+        });
+        masks.len() - 1
+    });
+    masks.get_mut(i)
 }
 
 /// Reads one bone's hold on a point.
