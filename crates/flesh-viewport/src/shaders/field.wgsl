@@ -1491,7 +1491,7 @@ fn with_heads(p: vec3f, flesh: f32, slope: f32, first: u32, count: u32) -> Melte
     for (var i = first; i < first + count; i++) {
         let at = HEAD_START + i * HEAD_SIZE;
         // One without a mouth is part of the skin that bends.
-        if first == 0u && head_data[5] > 0.0 && head_data[at + 19u] <= 0.0 {
+        if first == 0u && is_one_skin() && head_data[at + 19u] <= 0.0 {
             continue;
         }
         let size = head_data[at + 3u];
@@ -1588,7 +1588,7 @@ fn walk(p: vec3f, start: f32, cell: u32, count: u32, list: u32, only_muscles: bo
     var listed = 0u;
     if cell != 0u {
         bits = map[cell + CELL_MASKS];
-        height = map_number(cell + CELL_FOLDS);
+        height = map_number(MAP_FOLDS);
         horizon = MAP_BEYOND * map_number(MAP_EDGE);
     }
     loop {
@@ -1702,6 +1702,8 @@ const NEAR_STEPS = 8;
 // Whether to go looking for the skin where the map has no page about it. That takes long, so
 // it is not for images.
 const FINDS_ALL = true;
+// Whether there can be such skin. Without it, everything else is quicker.
+const CAN_BEND = true;
 
 fn head_four(at: u32) -> vec4f {
     return vec4f(head_vector(at), head_data[at + 3u]);
@@ -2127,7 +2129,7 @@ fn skin_back(p: vec3f, places_only: bool) -> vec4f {
 }
 
 fn is_one_skin() -> bool {
-    return head_data[5] > 0.0;
+    return CAN_BEND && head_data[5] > 0.0;
 }
 
 // Where the place at hand was on the resting body, once `one_skin` has been there, and 0 if
@@ -2250,11 +2252,11 @@ fn warp_at(page: u32, id: vec3u) -> Warp {
 fn one_skin(p: vec3f, cell: u32) -> f32 {
     var page = 0u;
     if cell != 0u {
-        page = map[cell + CELL_WARP];
+        page = map[cell + CELL_NEAR];
     }
     var least = 1e6;
     skin_place = vec4f(0.0);
-    if page != 0u {
+    if page > 1u {
         let back = skin_near(p, page);
         skin_place = vec4f(back.xyz, 1.0);
         least = back.w;
@@ -2284,6 +2286,9 @@ fn one_skin(p: vec3f, cell: u32) -> f32 {
         let away = distance(spot, floor(spot) + 0.5) * edge * map_number(cell + CELL_STEEP);
         let middle = map_number(cell + CELL_DISTANCE);
         least = select(middle + away, max(middle - away, 0.1 * edge), middle > 0.0);
+        if middle == CELL_FAR {
+            least = map_number(cell + CELL_ROOM) - distance(spot, floor(spot) + 0.5) * edge;
+        }
     }
     return least;
 }

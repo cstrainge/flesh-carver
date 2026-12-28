@@ -1,7 +1,8 @@
 //! Shows how far joints turn, and which ones are locked.
 
 use egui::{
-    Color32, Painter, Pos2, Rect, RichText, Shape, Slider, Stroke, StrokeKind, Ui, pos2, vec2,
+    Align, Color32, Layout, Painter, Pos2, Rect, RichText, Sense, Shape, Slider, Stroke,
+    StrokeKind, Ui, pos2, vec2,
 };
 use flesh_viewport::{Kind, Room, TurnGrip};
 
@@ -17,7 +18,7 @@ pub struct Limits {
     pub ring: Vec<[f32; 2]>,
     pub twist: Vec<[f32; 2]>,
     pub bends: Vec<(TurnGrip, Vec<[f32; 2]>)>,
-    pub stuck: Vec<(Vec<[f32; 2]>, [f32; 2])>,
+    pub stuck: Vec<[f32; 2]>,
     pub grips: Vec<(TurnGrip, [f32; 2])>,
     /// The one in hand, or that a click would take hold of.
     pub hot: Option<TurnGrip>,
@@ -48,11 +49,13 @@ pub fn draw(ui: &Ui, desk: &Desk<'_>) {
     let edge: Vec<Pos2> = limits.edge.iter().map(|at| place(*at)).collect();
     let ring: Vec<Pos2> = limits.ring.iter().map(|at| place(*at)).collect();
     let twist: Vec<Pos2> = limits.twist.iter().map(|at| place(*at)).collect();
+    // As the dots that set it.
+    let reach = if limits.is_cone { ALONG } else { NOD };
     // All that the limb can reach.
     let mut fill = egui::Mesh::default();
-    fill.colored_vertex(middle, ALONG.gamma_multiply(0.22));
+    fill.colored_vertex(middle, reach.gamma_multiply(0.22));
     for at in &edge {
-        fill.colored_vertex(*at, ALONG.gamma_multiply(0.22));
+        fill.colored_vertex(*at, reach.gamma_multiply(0.22));
     }
     for i in 1..edge.len() as u32 {
         fill.add_triangle(0, i, i + 1);
@@ -63,18 +66,19 @@ pub fn draw(ui: &Ui, desk: &Desk<'_>) {
         sides.insert(0, middle);
         sides.push(middle);
     }
-    for (more, ring_color, color) in [(2.0, PANEL, PANEL), (0.0, AROUND, ALONG)] {
+    for (more, ring_color, color) in [(2.0, PANEL, PANEL), (0.0, AROUND, reach)] {
         painter.line(ring.clone(), Stroke::new(2.0 + more, ring_color));
         let twist_color = if more > 0.0 { PANEL } else { TWIST };
         painter.line(twist.clone(), Stroke::new(2.0 + more, twist_color));
         painter.line(sides.clone(), Stroke::new(2.0 + more, color));
+        if edge.is_empty() {
+            continue;
+        }
         let needle = if more > 0.0 { PANEL } else { BONE };
         let ends = [middle, place(limits.needle)];
         painter.line_segment(ends, Stroke::new(2.0 + more, needle));
     }
-    for (way, lock) in &limits.stuck {
-        let way: Vec<Pos2> = way.iter().map(|at| place(*at)).collect();
-        painter.extend(Shape::dashed_line(&way, Stroke::new(1.5, STUCK), 4.0, 4.0));
+    for lock in &limits.stuck {
         padlock(painter, place(*lock), STUCK);
     }
     for (grip, way) in &limits.bends {
@@ -87,10 +91,11 @@ pub fn draw(ui: &Ui, desk: &Desk<'_>) {
         let (size, color) = match grip {
             TurnGrip::Way => (6.5, AROUND),
             TurnGrip::Middle => (6.5, OUT),
-            TurnGrip::Twist => (6.5, TWIST),
+            TurnGrip::Twist | TurnGrip::Spin => (6.5, TWIST),
             TurnGrip::Nod => (6.5, NOD),
-            TurnGrip::Sway => (6.5, SWAY),
-            TurnGrip::Open | TurnGrip::Closed | TurnGrip::Edge => (7.0, ALONG),
+            TurnGrip::Sway | TurnGrip::Aside => (6.5, SWAY),
+            TurnGrip::Open | TurnGrip::Closed => (7.0, NOD),
+            TurnGrip::Edge => (7.0, ALONG),
         };
         let (size, color) = match limits.hot {
             Some(hot) if hot == *grip => (size + 1.5, Color32::WHITE),
@@ -113,91 +118,137 @@ fn padlock(painter: &Painter, at: Pos2, color: Color32) {
     painter.circle_filled(body.center(), 1.8, BONE);
 }
 
-/// How the selected joint turns.
-pub fn choice(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+/// What to do with the pointer while limits are set.
+pub const HINT: &str = "Click a joint, then drag its dots for how far it goes.";
+
+/// The limits of the selected joint, from top to bottom.
+pub fn settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
+    ui.vertical(|ui| {
+        rows(ui, desk, actions);
+        ui.add_space(6.0);
+        let more = "Back to posing (Esc). The limits stay on.";
+        if ui.button("Done").on_hover_text(more).clicked() {
+            actions.push(Action::SetLimits(false));
+        }
+    });
+}
+
+fn rows(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     let Some(turning) = desk.turning else {
+        ui.label(RichText::new("Click a joint on the creature.").color(DIM));
         return;
     };
-    ui.end_row();
-    // As tall as the buttons, so that it is level with them.
-    ui.add_sized([36.0, 28.0], egui::Label::new("Turns"));
-    for (kind, label, more) in [
-        (Kind::Free, "Freely", "Any way, as far as it likes."),
+    for (i, (way, label, color, rooms)) in [
         (
-            Kind::Cone,
-            "In a cone",
-            "Like a hip or a shoulder. Drag the rim for how far, and the yellow dot for which way.",
+            TurnGrip::Nod,
+            "Forward and back",
+            NOD,
+            &[(Room::Back, "Back"), (Room::Forward, "Forward")][..],
         ),
         (
-            Kind::Hinge,
-            "Like a hinge",
-            "Like an elbow or a knee. Drag the green dots for how far, and the blue one for \
-             which way it bends. Pose it first, and it bends that way.",
+            TurnGrip::Sway,
+            "Side to side",
+            SWAY,
+            &[(Room::Aside, "How far"), (Room::Around, "All around")],
         ),
-        (
-            Kind::Locked,
-            "Locked",
-            "Not at all. It stays as it is now, and both sides of it move as one piece.",
-        ),
-    ] {
-        let choice = ui.selectable_label(turning == kind, label);
-        if choice.on_hover_text(more).clicked() && turning != kind {
-            actions.push(Action::Turning(kind));
+        (TurnGrip::Twist, "Twist", TWIST, &[(Room::Twist, "How far")]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let is_locked = desk.locked_ways[i];
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+            ui.painter().circle_filled(dot.center(), 5.0, color);
+            ui.label(label);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut locks = is_locked;
+                let more = "It cannot go this way at all";
+                let choice = ui.checkbox(&mut locks, "Lock").on_hover_text(more);
+                if choice.changed() {
+                    actions.push(Action::LockWay(way, locks));
+                }
+            });
+        });
+        if !is_locked {
+            for (room, label) in rooms {
+                room_slider(ui, desk, *room, label, actions);
+            }
+            if way == TurnGrip::Nod && turning != Kind::Cone {
+                ui.label(RichText::new("Blue dot: which way is forward").color(DIM));
+            }
         }
     }
+    ui.add_space(6.0);
+    room_slider(ui, desk, Room::Glide, "Glide", actions);
+    ui.separator();
+    ui.label(RichText::new("Start from").color(DIM));
+    ui.horizontal_wrapped(|ui| {
+        for (kind, label, more) in [
+            (
+                Kind::Hinge,
+                "Hinge",
+                "Bends one way, like an elbow or a knee",
+            ),
+            (
+                Kind::Cone,
+                "Ball",
+                "Swings all around, like a hip or a shoulder",
+            ),
+            (Kind::Free, "No limits", "Turns any way, as far as it likes"),
+        ] {
+            let choice = ui.selectable_label(turning == kind, label);
+            if choice.on_hover_text(more).clicked() && turning != kind {
+                actions.push(Action::Turning(kind));
+            }
+        }
+    });
     if desk.can_share_turning {
-        let more = "Makes every joint of this limb turn like this one. Good for spines, necks \
-                    and tails.";
-        if ui
-            .button("Copy to whole limb")
-            .on_hover_text(more)
-            .clicked()
-        {
+        let more = "Gives every joint of this limb the same limits. Good for spines, necks and \
+                    tails.";
+        let button = ui.button("Copy to whole limb");
+        if button.on_hover_text(more).clicked() {
             actions.push(Action::ShareTurning);
         }
     }
-    if !desk.rooms.is_empty() {
-        ui.end_row();
-    }
-    let hint = match turning {
-        Kind::Locked => "",
-        // There is no space for both.
-        Kind::Free if desk.can_share_turning => "",
-        Kind::Free => "Orange, teal: bend. Purple: twist.",
-        Kind::Cone => "Drag the rim or yellow dot.",
-        Kind::Hinge => "Drag the green or blue dots.",
+}
+
+/// How far the joint goes one way, if it can.
+fn room_slider(ui: &mut Ui, desk: &Desk<'_>, room: Room, label: &str, actions: &mut Vec<Action>) {
+    let Some(&(_, [mut now, most])) = desk.rooms.iter().find(|(other, _)| *other == room) else {
+        return;
     };
-    ui.spacing_mut().slider_width = 90.0;
-    for (room, label, more) in [
-        (
-            Room::Twist,
-            "Twist",
-            "How far the limb turns about itself, like a forearm. Drag the purple dot to do it.",
-        ),
-        (
-            Room::Aside,
-            "Sideways",
-            "How far the hinge gives to the side, like a knee.",
-        ),
-        (
-            Room::Glide,
-            "Glide",
+    let row = ui.horizontal(|ui| {
+        ui.add_sized(
+            [62.0, 18.0],
+            egui::Label::new(RichText::new(label).color(DIM)),
+        );
+        ui.spacing_mut().slider_width = 96.0;
+        let slider = Slider::new(&mut now, 0.0..=most);
+        let slider = if room == Room::Glide {
+            slider.show_value(false)
+        } else {
+            slider
+                .custom_formatter(|angle, _| format!("{:.0}°", angle.to_degrees()))
+                .custom_parser(|text| {
+                    let angle: f64 = text.trim().trim_end_matches('°').parse().ok()?;
+                    Some(angle.to_radians())
+                })
+        };
+        ui.add(slider)
+    });
+    let slider = if room == Room::Glide {
+        row.inner.on_hover_text(
             "How far the whole limb slides over the body it grows from, like a shoulder blade \
              over the ribs. Pull its first joint to slide it.",
-        ),
-    ] {
-        let Some(&(_, [mut angle, most])) = desk.rooms.iter().find(|(other, _)| *other == room)
-        else {
-            continue;
-        };
-        let width = 7.0 * label.len() as f32;
-        ui.add_sized([width, 28.0], egui::Label::new(label));
-        let slider = Slider::new(&mut angle, 0.0..=most).show_value(false);
-        if ui.add(slider).on_hover_text(more).changed() {
-            actions.push(Action::Room(room, angle));
-        }
+        )
+    } else {
+        row.inner
+    };
+    if slider.changed() {
+        actions.push(Action::Room(room, now));
     }
-    ui.label(RichText::new(hint).color(DIM));
 }
 
 /// Whether the selected joint is locked.

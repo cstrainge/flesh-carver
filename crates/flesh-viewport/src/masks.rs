@@ -49,14 +49,7 @@ fn name(ui: &mut Ui, mask: usize, old: &str, actions: &mut Vec<Action>) {
         .data_mut(|data| data.remove_temp::<bool>(to_name))
         .is_some()
     {
-        field.request_focus();
-        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        let all = egui::text::CCursorRange::two(
-            egui::text::CCursor::new(0),
-            egui::text::CCursor::new(text.chars().count()),
-        );
-        state.cursor.set_char_range(Some(all));
-        state.store(ui.ctx(), id);
+        focus_all(ui, &field, &text);
     }
     let is_dropped = ui.input(|input| input.key_pressed(egui::Key::Escape));
     if field.lost_focus() {
@@ -67,4 +60,16 @@ fn name(ui: &mut Ui, mask: usize, old: &str, actions: &mut Vec<Action>) {
     } else if field.changed() {
         ui.data_mut(|data| data.insert_temp(id, text));
     }
+}
+
+/// Goes to a field and selects all that is in it, so that typing replaces it.
+pub fn focus_all(ui: &Ui, field: &egui::Response, text: &str) {
+    field.request_focus();
+    let mut state = egui::TextEdit::load_state(ui.ctx(), field.id).unwrap_or_default();
+    let all = egui::text::CCursorRange::two(
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(text.chars().count()),
+    );
+    state.cursor.set_char_range(Some(all));
+    state.store(ui.ctx(), field.id);
 }

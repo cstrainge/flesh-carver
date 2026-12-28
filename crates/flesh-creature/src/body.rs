@@ -226,6 +226,8 @@ impl Creature<'_> {
                 notices.push(part.source.notice(message));
             }
         }
+        let changes = self.changes(&sliders, &mut notices);
+        self.reshape(&mut splines, &changes, &mut notices);
         for &(source, reaction) in &self.reactions {
             if let Err(notice) = self.react(source, reaction, &sliders, &mut splines) {
                 notices.push(notice);
@@ -332,6 +334,14 @@ impl Creature<'_> {
                         notices.push(part.source.notice(message));
                     }
                 }
+            }
+            // The first slider that fattens a creature has no `layer` to change yet.
+            let is_fat_part = |part: &Part<'_>| is_fat(part.kind, part.name);
+            let fat = changes.get(&("fat".to_owned(), "amount".to_owned()));
+            if let Some(fat) = fat.filter(|_| !self.parts.iter().any(is_fat_part))
+                && let Some(amount) = fat.apply("layer", "amount", None, 0)
+            {
+                armature.set_fat(amount.number().unwrap_or(0.0) as f32);
             }
             armature
         });
@@ -540,6 +550,7 @@ fn strap(
         flat: number("flat", 0.0)?.clamp(0.0, 1.0),
         tone: number("tone", 0.5)?.clamp(0.0, 1.0),
         soft: number("soft", 0.0)?.clamp(0.0, 1.0),
+        taut: number("taut", 0.0)?.clamp(0.0, 1.0),
         wide: wide.map(|wide| wide.clamp(least, most)),
         blocks: (number("blocks", 1.0)?.round() as usize).clamp(1, Strap::BLOCKS),
         layer: (number("layer", 1.0)?.round() as usize).clamp(1, Strap::LAYERS),

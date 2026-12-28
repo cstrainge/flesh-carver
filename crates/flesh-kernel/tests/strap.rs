@@ -324,3 +324,30 @@ fn a_wide_end_is_no_thicker_and_closes_when_it_swings() {
     let [swung, _] = end(&arm.compile_posed(&pose).unwrap());
     assert!(swung < wider && swung >= wide, "{wide} {swung} {wider}");
 }
+
+#[test]
+fn a_taut_strap_stands_out_where_its_joint_bends_toward_it() {
+    let (mut arm, elbow) = strapped(true, 0.006);
+    let mut bare = arm.clone();
+    bare.remove_strap("muscle1");
+    let strap = arm.strap_mut("muscle1").unwrap();
+    (strap.thickness, strap.tone, strap.soft) = (0.006, 0.0, 0.5);
+    let mut heights = |taut: f32| {
+        arm.strap_mut("muscle1").unwrap().taut = taut;
+        [-0.6, 0.0, 0.4].map(|angle| {
+            let [with, without] = [&arm, &bare].map(|arm| {
+                let from = Vec3::new(-0.12, 1.0, 0.0);
+                let field = bent(arm, elbow, angle);
+                field.raycast(from, Vec3::NEG_Y).unwrap().y
+            });
+            with - without
+        })
+    };
+    let [away, rest, toward] = heights(1.0);
+    assert!(toward > rest + 0.002, "{rest} {toward}");
+    assert!(away < rest - 0.001 && away > -1e-4, "{away} {rest}");
+    // Never so far that there would be a gap under it.
+    assert!(toward < 0.0145, "{toward}");
+    let [away, rest, toward] = heights(0.0);
+    assert!((away - rest).abs() < 1e-3 && (toward - rest).abs() < 3e-3);
+}

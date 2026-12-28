@@ -167,6 +167,13 @@ impl Pattern {
         self.frame = (self.frame * Quat::from_rotation_z(angle)).normalize();
     }
 
+    /// The angle of a direction of the world on the pattern, counterclockwise as seen from
+    /// outside. It only changes when the pattern turns under it.
+    pub fn heading(&self, way: Vec3) -> f32 {
+        let way = self.frame.inverse() * way;
+        way.y.atan2(way.x)
+    }
+
     /// How long it is in a direction of the world, edge to edge.
     pub fn extent(&self, way: Vec3) -> f32 {
         let way = (self.frame.inverse() * way)

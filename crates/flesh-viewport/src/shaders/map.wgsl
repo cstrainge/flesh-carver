@@ -14,32 +14,41 @@ const MAP_CELLS = 9u;
 const MAP_SLOPE = 10u;
 const MAP_SCARS = 11u;
 const MAP_BOX = 12u;
-const MAP_WARPS = 15u;
-const MAP_HEAD = 16u;
+// Where the blocks are drawn before it is known whether they changed, and how high all folds
+// are together.
+const MAP_FRESH = 15u;
+const MAP_FOLDS = 16u;
+// Where the pages about bent skin start, and how many fit.
+const MAP_WARPS = 17u;
+const MAP_PAGES = 18u;
+const MAP_HEAD = 20u;
 
 // The words of one cell or block: how far from its middle there is nothing, how far from the
-// skin clay can matter, how high the folds are that it leaves out, whether there are scars,
-// the distance at its middle, and how steep that gets inside of it as far as `solid` shows.
-// Then, for skin that bends as one piece, where the page about that starts, or 0. Then a bit
-// for each segment, and a bit for each plate.
+// skin clay can matter, the distance at its middle, and how steep that gets inside of it as far as `solid` shows.
+// Then whether `solid` is filled in here, a bit for each segment, and a bit for each plate.
 const CELL_ROOM = 0u;
 const CELL_CLAY = 1u;
-const CELL_FOLDS = 2u;
-const CELL_SCARRED = 3u;
-const CELL_DISTANCE = 4u;
-const CELL_STEEP = 5u;
-const CELL_WARP = 6u;
-const CELL_MASKS = 7u;
+const CELL_DISTANCE = 2u;
+const CELL_STEEP = 3u;
+const CELL_NEAR = 4u;
+const CELL_MASKS = 5u;
+// A block has these in place of the last two: whether anything in it has changed, and whether
+// anything has in it or next to it.
+const BLOCK_CHANGED = 3u;
+const BLOCK_TOUCHED = 4u;
 
 // How many samples of the distance there are along each side of a cell. The same as in map.rs.
 const CELL_SAMPLES = 4u;
 
-// A page says where the places in a cell that has skin in it were on the resting body. This
-// many along each side, from one face to the other. Each takes 4 words: the place, and the
+// A page says where the places in a cell that has skin in it were on the resting body, if that
+// bends as one piece. `CELL_NEAR` of the cell is where it starts then. There are this many
+// places along each side, from one face to the other. Each takes 4 words: the place, and the
 // number of the bone that holds it with how much room the skin has there.
 const CELL_WARPS = 3u;
 const WARP_WORDS = 108u;
 const WARP_ROOM = 20000.0;
+// What `CELL_DISTANCE` is far from the skin, where nobody measured it.
+const CELL_FAR = 1e5;
 
 // What a cell says holds for this many cells further out.
 const MAP_BEYOND = 2.0;

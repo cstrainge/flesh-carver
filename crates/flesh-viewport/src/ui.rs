@@ -6,21 +6,24 @@
 use std::path::PathBuf;
 
 use egui::{
-    Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Id,
-    Layout, Margin, Order, Pos2, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2,
+    Align, Align2, Area, Button, Color32, Context, CornerRadius, FontId, Frame, Id, Layout, Margin,
+    Order, Pos2, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
 use flesh_creature::{Clay, MaskLabel};
 use flesh_kernel::Pupil;
 use flesh_viewport::{
-    Axis, Brushes, Dial, Face, Feature, Grip, Icon, Kind, MaskBrush, MuscleKind, OrbitCamera, Pull,
-    Room, Tool,
+    Axis, Brushes, Dial, Face, Feature, Grip, Icon, Kind, MaskBrush, MuscleKind, OrbitCamera,
+    OwnSlider, Pull, Room, Tool, TurnGrip,
 };
 
 use crate::{
+    about,
     app::Tunes,
     ball::{self, Spin, Spindle},
+    commands,
+    hand::CursorIcon,
     limits::{self, Limits},
-    pulls, shelf, side,
+    palette, pulls, shelf, side,
 };
 
 pub const PANEL: Color32 = Color32::from_rgb(0x16, 0x19, 0x1F);
@@ -40,6 +43,8 @@ pub const GAP: f32 = 12.0;
 
 /// The brush, in pixels of the window.
 pub struct Ring {
+    /// Where that is on the skin.
+    pub at: flesh_kernel::Vec3,
     pub middle: [f32; 2],
     pub radius: f32,
     /// From 0 for an empty circle to 1 for a full one.
@@ -161,6 +166,8 @@ pub struct Desk<'a> {
     pub piece: Option<String>,
     /// Whether the selected joint's limb can become another piece.
     pub can_keep: bool,
+    /// How many limbs are like the one that it is on.
+    pub alike: usize,
     pub muscles: MuscleKind,
     /// What a click makes, if not a fan.
     pub feature: Option<Feature>,
@@ -185,7 +192,15 @@ pub struct Desk<'a> {
     /// What the dials are for.
     pub tunes: Tunes,
     pub dials: Vec<Dial>,
-    pub sliders: Vec<Dial>,
+    pub sliders: Vec<OwnSlider>,
+    /// Whether the creature has a file to keep sliders in.
+    pub can_make_sliders: bool,
+    /// The slider that the creature is reshaped for, or `Some(None)` for a new one.
+    pub shaping: Option<Option<OwnSlider>>,
+    /// The slider that gets another name.
+    pub naming: Option<&'a str>,
+    /// Tells the form for that apart from earlier ones, which are done.
+    pub form: usize,
     pub notices: &'a [String],
     pub message: Option<&'a str>,
     pub strings: Vec<Line>,
@@ -213,7 +228,11 @@ pub struct Desk<'a> {
     pub turning: Option<Kind>,
     /// Whether the selected limb stays out of the exported skeleton, if it can.
     pub is_secondary: Option<bool>,
-    /// How much it twists and gives to the side, if that has a limit.
+    /// Whether the limits of joints are being set, and not poses.
+    pub sets_limits: bool,
+    /// Whether it cannot bend forward and back, bend to the side, or twist.
+    pub locked_ways: [bool; 3],
+    /// How far it goes each way that it can, and the most that it could.
     pub rooms: Vec<(Room, [f32; 2])>,
     /// Whether the rest of its limb turns in another way.
     pub can_share_turning: bool,
@@ -237,6 +256,9 @@ pub struct Desk<'a> {
     pub doomed: Vec<[f32; 2]>,
     /// The pointer to show over the creature.
     pub cursor: CursorIcon,
+    /// Whether the search for commands is open, and what was picked there last.
+    pub searches: bool,
+    pub recent: &'a [String],
     /// The creatures to choose from, while choosing one.
     pub choices: Option<&'a [PathBuf]>,
     /// Whether there is a creature to go back to without choosing.
@@ -280,12 +302,26 @@ pub enum Action {
     KeepWorking,
     Undo,
     Redo,
+    Quit,
+    /// Takes out what is selected.
+    Delete,
+    Deselect,
+    /// Makes the brush or the selected joint this much wider.
+    Resize(f32),
+    /// Opens the search for commands, or closes it.
+    Search(bool),
+    /// A command with this name was picked there.
+    Ran(String),
     ShowBones(bool),
     /// How strongly the bones cover what is behind them.
     BoneStrength(f32),
     Mirror(bool),
     /// Makes a twin of what is selected.
     CopyAcross,
+    /// Turns the selected muscles by a quarter.
+    TurnMuscles,
+    /// Swaps where the selected muscles start and where they end.
+    FlipMuscles,
     /// Makes one plate of the two that are selected.
     Join,
     /// Splits the limb of the selected joint in two from there on.
@@ -306,6 +342,10 @@ pub enum Action {
     /// Keeps the limb out of the exported skeleton, or puts it back.
     Secondary(bool),
     Turning(Kind),
+    /// Shows the limits of joints to change them, or puts them away.
+    SetLimits(bool),
+    /// Locks one of the ways a joint turns, or lets it go.
+    LockWay(TurnGrip, bool),
     Room(Room, f32),
     ShareTurning,
     /// What the next drag with Pose does.
@@ -336,6 +376,8 @@ pub enum Action {
     Piece(String),
     /// Makes a piece of the selected limb.
     KeepPiece,
+    /// Copies the selected limb to those like the one that it is on.
+    GiveToAlike,
     Muscles(MuscleKind),
     Feature(Feature),
     Pupil(Pupil),
@@ -347,6 +389,20 @@ pub enum Action {
     SolidColor([f32; 3]),
     WholeLimb,
     Slider(String, f32),
+    ResetSliders,
+    ShuffleSliders,
+    /// From now on, all that is reshaped goes into a new slider.
+    NewSlider,
+    /// The same to change one.
+    EditSlider(String),
+    /// Its name, and the title that it goes under.
+    FinishSlider(String, String),
+    CancelSlider,
+    DeleteSlider(String),
+    /// Asks for another name for a slider, takes that, or leaves it.
+    NameSlider(String),
+    LabelSlider(String, String),
+    KeepName,
 }
 
 pub fn set_look(context: &Context) {
@@ -408,7 +464,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     sketch(ui, desk);
     ball::spindle(ui, desk);
     if !over_panel {
-        context.set_cursor_icon(desk.cursor);
+        context.set_cursor_icon(shape(desk.cursor));
         cross_out(ui, desk);
     }
     file_bar(&context, desk, actions);
@@ -423,6 +479,26 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     }
     if desk.asks_to_save {
         question(&context, desk, actions);
+    }
+    palette::show(&context, desk, actions);
+    about::show(&context);
+}
+
+/// The pointer in egui's words.
+fn shape(cursor: CursorIcon) -> egui::CursorIcon {
+    match cursor {
+        CursorIcon::Default => egui::CursorIcon::Default,
+        CursorIcon::Copy => egui::CursorIcon::Copy,
+        CursorIcon::Alias => egui::CursorIcon::Alias,
+        CursorIcon::Crosshair => egui::CursorIcon::Crosshair,
+        CursorIcon::Grab => egui::CursorIcon::Grab,
+        CursorIcon::Grabbing => egui::CursorIcon::Grabbing,
+        CursorIcon::Move => egui::CursorIcon::Move,
+        CursorIcon::NotAllowed => egui::CursorIcon::NotAllowed,
+        CursorIcon::PointingHand => egui::CursorIcon::PointingHand,
+        CursorIcon::ResizeHorizontal => egui::CursorIcon::ResizeHorizontal,
+        CursorIcon::ResizeVertical => egui::CursorIcon::ResizeVertical,
+        CursorIcon::ResizeNwSe => egui::CursorIcon::ResizeNwSe,
     }
 }
 
@@ -783,7 +859,12 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     export
                         .response
                         .on_hover_text("Quads and bones for Blender and game engines");
-                    ui.label(RichText::new(desk.name).strong());
+                    // A long one would push the rest under the next bar.
+                    let name = egui::Label::new(RichText::new(desk.name).strong()).truncate();
+                    ui.scope(|ui| {
+                        ui.set_max_width(120.0);
+                        ui.add(name);
+                    });
                     let (text, color, more) = match desk.saved {
                         Saved::Yes => ("saved", DIM, "Everything is on disk"),
                         Saved::No => ("not saved", ALARM, "There are changes that only exist here"),
@@ -832,6 +913,9 @@ fn view_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                             actions.push(action);
                         }
                     };
+                    let [keys, _] = commands::search_keys();
+                    let find = format!("Find any tool or command ({})", keys.label());
+                    press(true, "Find", find, Action::Search(true));
                     let undo = format!("{command}+Z");
                     let redo = format!("Shift+{command}+Z");
                     press(desk.can_undo, "Undo", undo, Action::Undo);
@@ -986,6 +1070,7 @@ fn tray(context: &Context, desk: &Desk<'_>) {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 let card = desk.tool.card();
                 let hint = match desk.tool {
+                    Tool::Pose if desk.sets_limits => limits::HINT,
                     Tool::Pose => pulls::hint(desk.pull),
                     Tool::Sculpt if desk.picks_strokes => {
                         "Click a stroke and drag it over the skin. Delete takes it out. Esc goes \
@@ -1036,8 +1121,14 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
         .backdrop_color(Color32::from_black_alpha(110));
     let shown = modal.show(context, |ui| {
         ui.set_width(380.0);
-        ui.label(RichText::new("FleshCarver").size(28.0).strong());
-        ui.label(RichText::new("What are we making?").color(DIM));
+        ui.horizontal(|ui| {
+            about::picture(ui, 64.0);
+            ui.vertical(|ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new("FleshCarver").size(28.0).strong());
+                ui.label(RichText::new("What are we making?").color(DIM));
+            });
+        });
         ui.add_space(6.0);
         let wide = |ui: &mut Ui, text: RichText, fill: Color32| {
             let button = Button::new(text).fill(fill);
@@ -1074,16 +1165,21 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
         if let Some(message) = desk.message {
             ui.label(RichText::new(message).color(ALARM));
         }
-        if desk.can_go_back {
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                if ui.button("Never mind").clicked() {
-                    actions.push(Action::GoBack);
-                }
-            });
-        }
+        ui.horizontal(|ui| {
+            if ui.button("About").clicked() {
+                about::open(context);
+            }
+            if desk.can_go_back {
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    if ui.button("Never mind").clicked() {
+                        actions.push(Action::GoBack);
+                    }
+                });
+            }
+        });
     });
     let outside = shown.backdrop_response.clicked();
-    if desk.can_go_back && outside {
+    if desk.can_go_back && outside && !about::is_open(context) {
         actions.push(Action::GoBack);
     }
 }

@@ -70,10 +70,13 @@ enum Edit {
     PullMuscle,
     TuneMuscle,
     StringMuscle,
+    LayMuscles,
+    RerunMuscles,
     MoveEye,
     TuneEye,
     TuneMouth,
     CloseMouth,
+    TuneSkin,
     Fan,
     Row,
     Sculpt,
@@ -83,12 +86,14 @@ enum Edit {
     Scar,
     Paint,
     Mask,
+    MakeSlider,
+    MoveSlider,
     Mirror,
     Undo,
     Redo,
 }
 
-const ALL: [Edit; 35] = [
+const ALL: [Edit; 38] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
@@ -110,10 +115,13 @@ const ALL: [Edit; 35] = [
     Edit::PullMuscle,
     Edit::TuneMuscle,
     Edit::StringMuscle,
+    Edit::LayMuscles,
+    Edit::RerunMuscles,
     Edit::MoveEye,
     Edit::TuneEye,
     Edit::TuneMouth,
     Edit::CloseMouth,
+    Edit::TuneSkin,
     Edit::Fan,
     Edit::Row,
     Edit::Sculpt,
@@ -128,6 +136,19 @@ const ALL: [Edit; 35] = [
 
 /// These come on top, now and then, so that every creature gets some.
 const ON_MASKS: [Edit; 3] = [Edit::Paint, Edit::Paint, Edit::Mask];
+const ON_SLIDERS: [Edit; 2] = [Edit::MakeSlider, Edit::MoveSlider];
+/// What a slider is made of.
+const RESHAPING: [Edit; 9] = [
+    Edit::Stretch,
+    Edit::Stretch,
+    Edit::Thicken,
+    Edit::WholeLimb,
+    Edit::Shape,
+    Edit::Fat,
+    Edit::Muscle,
+    Edit::MovePlate,
+    Edit::TuneMuscle,
+];
 
 impl Edit {
     /// Whether something is meant to go.
@@ -424,6 +445,35 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.strap_release();
             }
         }
+        Edit::LayMuscles => {
+            studio.set_muscle_kind(dice.pick(&MuscleKind::ALL).unwrap());
+            if studio.lay_press(&camera, at) {
+                for at in on_way(at, to, 4) {
+                    studio.muscles_drag(&camera, at);
+                }
+                studio.muscles_release();
+            }
+        }
+        Edit::RerunMuscles => {
+            let Some(strap) = strap else { return name };
+            studio.pick_muscles(&strap);
+            match dice.below(3) {
+                0 => _ = studio.turn_muscles(),
+                1 => _ = studio.flip_muscles(),
+                _ => {
+                    let ends = studio.muscle_ends(&camera);
+                    if let Some((_, from)) = dice.pick(&ends)
+                        && studio.muscle_grip_press(&camera, from, REACH)
+                    {
+                        for at in on_way(from, to, 4) {
+                            studio.muscles_drag(&camera, at);
+                        }
+                        studio.muscles_release();
+                    }
+                }
+            }
+            return strap.to_string();
+        }
         Edit::MoveEye | Edit::TuneEye => {
             let eyes: Vec<_> = studio.flesh().eyes().iter().map(|eye| eye.center).collect();
             let Some(eye) = dice.pick(&eyes) else {
@@ -464,6 +514,19 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         }
         Edit::CloseMouth => {
             studio.mouth_delete();
+        }
+        Edit::TuneSkin => {
+            let webs = studio.armature().webs().iter();
+            let webs: Vec<_> = webs.map(|web| web.name.clone()).collect();
+            studio.web_in_hand = dice.pick(&webs);
+            let dials = studio.web_dials();
+            if !dials.is_empty() {
+                let index = dice.below(dials.len());
+                let [low, high] = dials[index].range;
+                studio.set_web_dial(index, dice.between(low, high));
+                studio.web_release();
+                return format!("{} {:?}", dials[index].label, studio.web_in_hand);
+            }
         }
         Edit::Fan => {
             if studio.fan_press(&camera, place) {
@@ -555,6 +618,41 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 _ => studio.pick_mask(mask),
             }
         }
+        Edit::MakeSlider => {
+            let sliders = studio.sliders();
+            let old = dice.pick(&sliders).filter(|_| dice.below(3) == 0);
+            let old = old.as_ref().map(|slider| &*slider.name);
+            assert!(studio.start_slider(old));
+            let mut done = Vec::new();
+            for _ in 0..1 + dice.below(3) {
+                let edit = dice.pick(&RESHAPING).unwrap();
+                done.push(format!("{edit:?} {}", beat(studio, dice, edit)));
+            }
+            let result = studio.finish_slider("Beaten", "");
+            if result.is_err() {
+                studio.cancel_slider();
+            }
+            return format!("{old:?} of {} {result:?}", done.join(" and "));
+        }
+        Edit::MoveSlider => {
+            let sliders = studio.sliders();
+            match dice.below(6) {
+                0 => studio.reset_sliders(),
+                1 if !sliders.is_empty() => {
+                    let slider = dice.pick(&sliders).unwrap();
+                    assert!(studio.delete_slider(&slider.name));
+                }
+                _ => {
+                    if let Some(slider) = dice.pick(&sliders) {
+                        for _ in 0..3 {
+                            studio.set_slider(&slider.name, dice.between(-1.0, 1.0));
+                        }
+                        studio.drop_joint();
+                        return slider.name;
+                    }
+                }
+            }
+        }
         Edit::Mirror => studio.set_mirror(!studio.is_mirrored()),
         Edit::Undo => {
             for _ in 0..(1 + dice.below(4)).min(steps(studio) - PREPARED) {
@@ -630,7 +728,13 @@ impl Places {
         };
         if !matches!(
             edit,
-            Edit::Pose | Edit::SlideLimb | Edit::WholeLimb | Edit::Fan | Edit::Shape
+            Edit::Pose
+                | Edit::SlideLimb
+                | Edit::WholeLimb
+                | Edit::Fan
+                | Edit::Shape
+                | Edit::MakeSlider
+                | Edit::MoveSlider
         ) {
             let joints = moved(&self.joints, &now.joints).into_iter();
             wrong.extend(joints.filter(|joint| {
@@ -644,6 +748,7 @@ impl Places {
                 | Edit::TuneEye
                 | Edit::TuneMouth
                 | Edit::CloseMouth
+                | Edit::TuneSkin
                 | Edit::Sculpt
                 | Edit::Scar
                 | Edit::Paint
@@ -658,13 +763,20 @@ impl Places {
         // A muscle lifts the plates that it grows under, but never moves them sideways.
         if matches!(
             edit,
-            Edit::PullMuscle | Edit::TuneMuscle | Edit::StringMuscle
+            Edit::PullMuscle
+                | Edit::TuneMuscle
+                | Edit::StringMuscle
+                | Edit::LayMuscles
+                | Edit::RerunMuscles
         ) {
             for (name, was) in &self.plates {
                 let Some(way) = now.plates.get(name).map(|now| *now - *was) else {
                     continue;
                 };
-                let aside = way.reject_from_normalized(self.outs[name]).length();
+                // One that comes down off a thick muscle can end up facing another way.
+                let aside = [self.outs[name], now.outs[name]]
+                    .map(|out| way.reject_from_normalized(out).length());
+                let aside = aside[0].min(aside[1]);
                 if aside > 2e-3 + 0.5 * way.length() {
                     wrong.push(format!("{name} went aside by {way}"));
                 }
@@ -682,7 +794,8 @@ impl Places {
                     }),
             );
         }
-        if !matches!(edit, Edit::TunePlate | Edit::Pose) {
+        // What a slider pushes into the skin at one end comes out of it at the other.
+        if !matches!(edit, Edit::TunePlate | Edit::Pose | Edit::MoveSlider) {
             for (name, was) in &self.gaps {
                 if let Some(now) = now.gaps.get(name).filter(|now| **now - was.max(0.0) > 0.02) {
                     wrong.push(format!("{name} was {was} off the skin, and is {now} now"));
@@ -774,15 +887,17 @@ fn beating(seed: u64) -> Result<(), String> {
     let (mut studio, path) = open(&seed.to_string());
     let mut dice = Dice(seed);
     let mut mask_dice = Dice(!seed);
+    let mut slider_dice = Dice(!seed << 7);
     let first = all_of(&studio);
     let mut log = Vec::new();
     // These do not keep it from being beaten further.
     let mut troubles = Vec::new();
     let result = (|| {
-        for i in 0..EDITS + EDITS / 2 {
-            // Two of the others, then one of these.
-            let (dice, edits) = match i % 3 {
+        for i in 0..2 * EDITS {
+            // One of the others between each of these.
+            let (dice, edits) = match i % 4 {
                 1 => (&mut mask_dice, &ON_MASKS[..]),
+                3 => (&mut slider_dice, &ON_SLIDERS[..]),
                 _ => (&mut dice, &ALL[..]),
             };
             let edit = dice.pick(edits).unwrap();
@@ -808,7 +923,7 @@ fn beating(seed: u64) -> Result<(), String> {
             let then = steps(&studio);
             let made_with = brushes(&studio);
             log.push(format!("{edit:?}"));
-            if i % 3 != 1 {
+            if i % 4 != 1 {
                 // As when another tool is picked.
                 studio.show_masks(false);
             }
@@ -1140,4 +1255,39 @@ fn an_arm_can_be_split_from_the_shoulder_or_the_elbow() {
         assert_as_it_was(&studio, &first);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
+}
+
+#[test]
+#[ignore = "only tells how long a slider takes"]
+fn time_a_slider() {
+    let (mut studio, path) = open("time");
+    assert!(studio.start_slider(None));
+    let mut dice = Dice(4);
+    for edit in [Edit::Stretch, Edit::Thicken, Edit::Fat] {
+        beat(&mut studio, &mut dice, edit);
+    }
+    studio.finish_slider("Beaten", "").unwrap();
+    let timer = std::time::Instant::now();
+    for i in 0..50 {
+        studio.set_slider("beaten", i as f32 / 50.0);
+    }
+    eprintln!("a slider: {:?}", timer.elapsed() / 50);
+    studio.drop_joint();
+    let timer = std::time::Instant::now();
+    for i in 0..50 {
+        let edited = studio.document.as_mut().unwrap();
+        edited.tune_sliders(&[("beaten".to_owned(), f64::from(i) / 50.0)]);
+    }
+    eprintln!("only the file: {:?}", timer.elapsed() / 50);
+    let timer = std::time::Instant::now();
+    for _ in 0..50 {
+        studio.document.as_ref().unwrap().build();
+    }
+    eprintln!("the body: {:?}", timer.elapsed() / 50);
+    let timer = std::time::Instant::now();
+    for _ in 0..50 {
+        studio.repose();
+    }
+    eprintln!("the flesh: {:?}", timer.elapsed() / 50);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

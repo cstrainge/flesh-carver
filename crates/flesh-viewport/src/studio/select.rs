@@ -47,6 +47,8 @@ pub enum Grip {
     Between(usize),
     /// Moves a hole in the plate.
     Hole(usize),
+    /// Moves the place where several muscles start, or where they end.
+    End(usize),
 }
 
 /// What to grab for exact moves, on the image: in window heights from its middle.
@@ -525,7 +527,7 @@ impl Studio {
         let [along, around] = pattern.ways(&self.flesh);
         let mut held = self.flesh.in_pose(pattern.middle());
         let work = match grip {
-            None | Some(Grip::Aim | Grip::Middle) => Work::Slide,
+            None | Some(Grip::Aim | Grip::Middle | Grip::End(_)) => Work::Slide,
             Some(Grip::Along) => Work::Walk {
                 way: along,
                 pull: pull(Grip::Along),

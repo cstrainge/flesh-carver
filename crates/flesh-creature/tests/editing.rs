@@ -75,6 +75,11 @@ fn a_drag_changes_one_line_and_can_be_undone() {
     // The slider still bends the back.
     stalker.set_slider("spine_hunch", 1.0);
     assert_near(at(&stalker, "spine.1"), Vec3::new(0.1, 1.35, -0.13));
+    // It is a number in the file like any other.
+    let slid = edited.replace("spine_hunch   = 0.60", "spine_hunch   = 1");
+    assert_eq!(stalker.text(), slid);
+    stalker.set_slider("spine_hunch", 0.6);
+    let edited = slid.replace("spine_hunch   = 1", "spine_hunch   = 0.6");
 
     assert!(stalker.undo());
     stalker.save().unwrap();
@@ -383,7 +388,7 @@ fn a_new_creature_is_a_ball_until_it_is_changed() {
 }
 
 const PLATED: &str = "creature base {
-  params { fury = 0.0 [0 .. 1] }
+  params { fury = 0 [0 .. 1] }
   anatomy {
     spline spine {
       points = [(0, 0, 0), (0, 0.4, 0), (0, 0.8, 0)]
@@ -704,6 +709,7 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
         },
     );
     (calf.tone, calf.soft, calf.wide) = (0.8, 0.6, [3.0, 0.5]);
+    calf.taut = 0.7;
     assert!(arm.set_strap(&calf));
     arm.release();
     arm.save().unwrap();
@@ -712,11 +718,13 @@ fn a_muscle_is_strung_reshaped_and_cut_off_in_the_file() {
     assert_eq!((straps(&again)[0].tone, straps(&again)[0].soft), (0.8, 0.6));
     assert_eq!(straps(&again)[0].wide, [3.0, 0.5]);
     // Hard again.
-    calf.soft = 0.0;
+    assert_eq!(straps(&again)[0].taut, 0.7);
+    (calf.soft, calf.taut) = (0.0, 0.0);
     assert!(arm.set_strap(&calf));
     arm.release();
     arm.save().unwrap();
-    assert_eq!(straps(&Document::open(&path).unwrap())[0].soft, 0.0);
+    let last = &straps(&Document::open(&path).unwrap())[0];
+    assert_eq!((last.soft, last.taut), (0.0, 0.0));
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("0.05)"), "{text}");
     assert!(arm.build().notices.is_empty(), "{:?}", arm.build().notices);

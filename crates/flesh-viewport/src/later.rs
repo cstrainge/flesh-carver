@@ -1,0 +1,30 @@
+use std::thread::JoinHandle;
+
+/// Something that takes a while to make, and is made on another thread meanwhile.
+pub(crate) struct Later<T> {
+    made: Option<T>,
+    maker: Option<JoinHandle<T>>,
+}
+
+impl<T: Send + 'static> Later<T> {
+    pub fn new(make: impl FnOnce() -> T + Send + 'static) -> Self {
+        Self {
+            made: None,
+            maker: Some(std::thread::spawn(make)),
+        }
+    }
+
+    /// What it is, if someone has waited for it.
+    pub fn made(&self) -> Option<&T> {
+        self.made.as_ref()
+    }
+
+    /// Waits for it if it is not there yet.
+    pub fn get(&mut self) -> &T {
+        if let Some(maker) = self.maker.take() {
+            let made = maker.join();
+            self.made = Some(made.unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        }
+        self.made.as_ref().expect("it was made")
+    }
+}
