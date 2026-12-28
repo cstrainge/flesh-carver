@@ -261,7 +261,10 @@ impl Studio {
         let twins = stroke.iter().filter_map(|scar| {
             let twin = scar.twin(&self.armature)?;
             // Paint on top of the same paint changes nothing.
-            let is_needed = scar.mask().is_some() || !lies_on(&self.flesh, scar, &twin);
+            let is_needed = match scar.hair() {
+                Some(_) => !is_same_run(&self.flesh, scar, &twin),
+                None => scar.mask().is_some() || !lies_on(&self.flesh, scar, &twin),
+            };
             is_needed.then_some(twin)
         });
         twins.collect()
@@ -350,6 +353,13 @@ impl Studio {
 }
 
 /// Whether two scars are so close that they look like one.
+/// Whether two locks of hair go the same way.
+pub(super) fn is_same_run(flesh: &Field, a: &Scar, b: &Scar) -> bool {
+    let [a_run, b_run] = [a, b].map(|lock| lock.run(flesh));
+    let mut both = a_run.iter().zip(&b_run);
+    a_run.len() == b_run.len() && both.all(|(p, q)| p.distance(*q) < a.width())
+}
+
 fn lies_on(flesh: &Field, a: &Scar, b: &Scar) -> bool {
     let [a_strand, b_strand] = [a, b].map(|scar| scar.strand(flesh));
     let near = |point: Vec3| {

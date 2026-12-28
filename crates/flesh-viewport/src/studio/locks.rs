@@ -1,0 +1,712 @@
+//! Locks of hair that the artist pulls out of the skin.
+
+use flesh_kernel::{Field, Quat, Scar, Vec2, Vec3};
+use rayon::prelude::*;
+
+use super::{Change, Studio, mirror::is_same_run};
+use crate::{
+    Dial, Lock, OrbitCamera,
+    hair::{evenly, out_of, pushed_out},
+};
+
+/// How many places along a lock its shape goes by, and which of them have a dot.
+const PLACES: usize = 10;
+pub(super) const KNOTS: [usize; 4] = [0, 3, 6, 9];
+/// The thickest lock, relative to the size of the creature.
+const THICKEST: f32 = 0.1;
+/// A drag shorter than this many times its thickness makes no lock, and what is cut off
+/// closer to the skin than this share of its length leaves none.
+const SHORTEST: f32 = 1.5;
+const STUBBLE: f32 = 0.12;
+
+/// One lock: the stroke it is, and which side of that.
+type Which = (usize, usize);
+
+/// The hair of a creature, and the lock in hand.
+pub(super) struct Hair {
+    /// How thick the next lock is, relative to the size of the creature.
+    width: f32,
+    /// How much hair is in it.
+    fill: f32,
+    picked: Option<Which>,
+    grab: Option<Grab>,
+    /// The stroke in hand as it was.
+    before: Option<Vec<Scar>>,
+    /// Every lock where it is now. At the end are those that are being pulled out.
+    shown: Vec<Lock>,
+    which: Vec<Which>,
+}
+
+enum Grab {
+    /// A new lock, through all places that the pointer went.
+    New { path: Vec<Vec3>, lock: Vec<Scar> },
+    /// A dot of the picked lock, and how the lock ran then.
+    Knot { knot: usize, run: Vec<Vec3> },
+}
+
+/// What letting go of a lock did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pulled {
+    Fine,
+    /// The pointer hardly moved.
+    TooShort,
+}
+
+impl Default for Hair {
+    fn default() -> Self {
+        Self {
+            width: 0.03,
+            fill: 0.7,
+            picked: None,
+            grab: None,
+            before: None,
+            shown: Vec::new(),
+            which: Vec::new(),
+        }
+    }
+}
+
+impl Studio {
+    /// All locks of hair, where they are in this pose.
+    pub fn locks_of_hair(&self) -> &[Lock] {
+        &self.hair.shown
+    }
+
+    /// Brings all hair up to date with the body and the strokes.
+    pub(super) fn comb(&mut self) {
+        let strokes = self.strokes.iter().enumerate();
+        let all = strokes.flat_map(|(i, stroke)| (0..stroke.len()).map(move |side| (i, side)));
+        let which: Vec<Which> = all
+            .filter(|(i, side)| self.strokes[*i][*side].hair().is_some())
+            .collect();
+        let (flesh, strokes) = (&self.flesh, &self.strokes);
+        let shown = which
+            .par_iter()
+            .map(|(i, side)| hung(flesh, &strokes[*i][*side], seed(*i, *side)));
+        let shown: Vec<_> = shown.collect();
+        let there = which.into_iter().zip(shown);
+        let there = there.filter_map(|(which, lock)| Some((which, lock?)));
+        (self.hair.which, self.hair.shown) = there.unzip();
+        self.hair.picked = self
+            .hair
+            .picked
+            .filter(|picked| self.hair.which.contains(picked));
+    }
+
+    /// The same if only this stroke is different.
+    fn comb_stroke(&mut self, stroke: usize) {
+        let sides = self.strokes[stroke].len();
+        let is_as_before = self.hair.shown.len() == self.hair.which.len()
+            && self.hair.which.iter().filter(|(i, _)| *i == stroke).count() == sides;
+        if !is_as_before {
+            return self.comb();
+        }
+        for i in 0..self.hair.which.len() {
+            if self.hair.which[i].0 == stroke
+                && let (_, side) = self.hair.which[i]
+                && let lock = &self.strokes[stroke][side]
+                && let Some(lock) = hung(&self.flesh, lock, seed(stroke, side))
+            {
+                self.hair.shown[i] = lock;
+            }
+        }
+    }
+
+    /// Whether a lock is picked, to be changed.
+    pub fn has_lock(&self) -> bool {
+        self.hair.picked.is_some()
+    }
+
+    pub fn drop_lock(&mut self) {
+        self.lock_release();
+        self.hair.picked = None;
+    }
+
+    /// The lock that shows at a place of the image, and how far along it that is, from 0 at the
+    /// root to 1 at the tip.
+    pub fn lock_near(
+        &self,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        reach: f32,
+    ) -> Option<([usize; 2], f32)> {
+        let [right, _, forward] = camera.axes();
+        let eye = camera.eye();
+        let away = |p: Vec3| (p - eye).dot(forward);
+        // What the body hides does not count.
+        let skin = self.flesh.raycast(eye, camera.ray(at[0], at[1]));
+        let skin = skin.map_or(f32::INFINITY, away);
+        let locks = self.hair.which.iter().zip(&self.hair.shown);
+        let hits = locks.filter_map(|(which, lock)| {
+            let points = lock.points();
+            let links = points.windows(2).enumerate().filter_map(|(i, link)| {
+                let [a, b] = [link[0].0, link[1].0].map(|p| Vec2::from(camera.locate(p)));
+                let (from, way) = (Vec2::from(at) - a, b - a);
+                let t = (from.dot(way) / way.length_squared().max(1e-12)).clamp(0.0, 1.0);
+                let p = link[0].0.lerp(link[1].0, t);
+                let thick = link[0].1 + (link[1].1 - link[0].1) * t;
+                let edge =
+                    Vec2::from(camera.locate(p + right * thick)) - Vec2::from(camera.locate(p));
+                let gap = (from - way * t).length() - edge.length();
+                let is_hit = gap < 0.5 * reach && away(p) > 0.0 && away(p) < skin + 2.0 * thick;
+                is_hit.then_some((
+                    gap.max(0.0),
+                    away(p),
+                    (i as f32 + t) / (points.len() - 1) as f32,
+                ))
+            });
+            let near = links.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))?;
+            Some((which, near))
+        });
+        // One right under the pointer comes before one beside it, and then the one in front.
+        let (which, (_, _, along)) = hits.min_by(|(_, a), (_, b)| {
+            let is_beside = |gap: f32| gap > 0.0;
+            is_beside(a.0)
+                .cmp(&is_beside(b.0))
+                .then(a.1.total_cmp(&b.1))
+        })?;
+        Some(([which.0, which.1], along))
+    }
+
+    /// Picks the lock at a place of the image, or none. Returns whether there is one.
+    pub fn pick_lock(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        self.lock_release();
+        let near = self.lock_near(camera, at, reach);
+        self.hair.picked = near.map(|([stroke, side], _)| (stroke, side));
+        self.hair.picked.is_some()
+    }
+
+    /// Where the picked lock runs, or the one at `which`, with its other side if that would
+    /// change too.
+    pub fn lock_lines(&self, which: Option<[usize; 2]>) -> Vec<Vec<Vec3>> {
+        let which = which.map(|[stroke, side]| (stroke, side));
+        let Some((stroke, side)) = which.or(self.hair.picked) else {
+            return Vec::new();
+        };
+        let Some(scars) = self.strokes.get(stroke) else {
+            return Vec::new();
+        };
+        let goes_along = self.mirror && self.is_even_hair(scars);
+        let locks = self.hair.which.iter().zip(&self.hair.shown);
+        locks
+            .filter(|((i, k), _)| *i == stroke && (*k == side || goes_along))
+            .map(|(_, lock)| lock.points().iter().map(|(p, _)| *p).collect())
+            .collect()
+    }
+
+    /// The dots of the picked lock, from its root to its tip.
+    pub fn lock_dots(&self) -> Vec<Vec3> {
+        let picked = self
+            .hair
+            .which
+            .iter()
+            .position(|w| Some(*w) == self.hair.picked);
+        let Some(lock) = picked.and_then(|i| self.hair.shown.get(i)) else {
+            return Vec::new();
+        };
+        let points = lock.points();
+        let dot = |knot: usize| {
+            let along = knot as f32 / (PLACES - 1) as f32 * (points.len() - 1) as f32;
+            let i = (along as usize).min(points.len() - 2);
+            points[i].0.lerp(points[i + 1].0, along - i as f32)
+        };
+        KNOTS.map(dot).into()
+    }
+
+    /// Which of those is at a place of the image.
+    pub fn lock_dot_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<usize> {
+        let dots = self.lock_dots();
+        let gaps = dots.iter().enumerate().map(|(i, dot)| {
+            let gap = (Vec2::from(camera.locate(*dot)) - Vec2::from(at)).length();
+            // The next lock often starts right beside this one.
+            (i, if i == 0 { 2.0 * gap } else { gap })
+        });
+        let near = gaps.filter(|(_, gap)| *gap < reach);
+        near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+    }
+
+    /// Takes hold of a dot of the picked lock, or else starts to pull a new one out of the
+    /// skin. Returns false if there is neither.
+    pub fn lock_press(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
+        self.lock_release();
+        if let Some(dot) = self.lock_dot_near(camera, at, reach)
+            && let Some((stroke, side)) = self.hair.picked
+        {
+            let run = self.strokes[stroke][side].run(&self.flesh);
+            self.hair.grab = Some(Grab::Knot {
+                knot: KNOTS[dot],
+                run: evenly(&run, PLACES),
+            });
+            return true;
+        }
+        let ray = camera.ray(at[0], at[1]);
+        let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
+            return false;
+        };
+        if self.flesh.is_hard_at(hit) && self.flesh.plate_at(hit).is_none() {
+            return false;
+        }
+        self.hair.grab = Some(Grab::New {
+            path: vec![hit],
+            lock: Vec::new(),
+        });
+        true
+    }
+
+    /// Whether a new lock is in hand, which goes through all places that the pointer goes.
+    pub fn is_pulling_lock(&self) -> bool {
+        matches!(self.hair.grab, Some(Grab::New { .. }))
+    }
+
+    /// Takes what is in hand to a place of the image.
+    pub fn lock_drag(&mut self, camera: &OrbitCamera, at: [f32; 2]) {
+        match self.hair.grab.take() {
+            Some(Grab::New { mut path, lock }) => {
+                let width = self.hair.width * self.size;
+                let next = self.lay_hair(camera, at, &path, width);
+                if let Some(next) = next
+                    && next.distance(path[path.len() - 1]) > 0.25 * width
+                {
+                    path.push(next);
+                    let lock = self.lock_along(&path, width);
+                    self.show_new(&lock);
+                    self.hair.grab = Some(Grab::New { path, lock });
+                } else {
+                    self.hair.grab = Some(Grab::New { path, lock });
+                }
+            }
+            Some(Grab::Knot { knot, run }) => {
+                self.bend_lock(camera, at, knot, &run);
+                self.hair.grab = Some(Grab::Knot { knot, run });
+            }
+            None => {}
+        }
+    }
+
+    /// Where a lock that has come this far goes on. It follows the skin, and off that it
+    /// stays as far from the camera as it is.
+    fn lay_hair(
+        &self,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        path: &[Vec3],
+        width: f32,
+    ) -> Option<Vec3> {
+        let last = *path.last()?;
+        let (eye, ray) = (camera.eye(), camera.ray(at[0], at[1]));
+        let [_, _, forward] = camera.axes();
+        let away = |p: Vec3| (p - eye).dot(forward);
+        let free = eye + ray * (away(last) / ray.dot(forward));
+        let Some(hit) = self.flesh.raycast(eye, ray) else {
+            return Some(free);
+        };
+        let lifted = pushed_out(&self.flesh, hit, 0.8 * width);
+        let step = free.distance(last);
+        let is_in_front = away(lifted) < away(free);
+        let is_beside = away(lifted) - away(free) < 2.0 * step;
+        Some(if is_in_front || is_beside {
+            lifted
+        } else {
+            free
+        })
+    }
+
+    /// A new lock along what was drawn, without the shake of the hand, and its twin.
+    fn lock_along(&self, path: &[Vec3], width: f32) -> Vec<Scar> {
+        let mut run = evenly(path, 4 * PLACES);
+        for _ in 0..12 {
+            let old = run.clone();
+            for i in 1..run.len() - 1 {
+                run[i] = 0.25 * (old[i - 1] + old[i + 1]) + 0.5 * old[i];
+            }
+        }
+        let run = evenly(&run, PLACES);
+        let mut stroke: Vec<_> = Scar::lock(width, self.hair.fill, &self.flesh, &run)
+            .into_iter()
+            .collect();
+        let twins = self.twin_scars(&stroke);
+        stroke.extend(twins);
+        stroke
+    }
+
+    fn show_new(&mut self, stroke: &[Scar]) {
+        let locks = stroke.iter().enumerate();
+        let stroke = self.strokes.len();
+        let locks: Vec<_> = locks
+            .filter_map(|(side, lock)| hung(&self.flesh, lock, seed(stroke, side)))
+            .collect();
+        self.hair.shown.truncate(self.hair.which.len());
+        self.hair.shown.extend(locks);
+    }
+
+    fn bend_lock(&mut self, camera: &OrbitCamera, at: [f32; 2], knot: usize, run: &[Vec3]) {
+        let Some((stroke, side)) = self.hair.picked else {
+            return;
+        };
+        let (eye, ray) = (camera.eye(), camera.ray(at[0], at[1]));
+        let run: Vec<Vec3> = if knot == 0 {
+            // Along the skin, and turned with it.
+            let Some(hit) = self.flesh.raycast(eye, ray) else {
+                return;
+            };
+            if self.flesh.is_hard_at(hit) && self.flesh.plate_at(hit).is_none() {
+                return;
+            }
+            let size = self.hair.width * self.size;
+            let [from, to] = [run[0], hit].map(|p| out_of(&self.flesh, p, size));
+            let turn = Quat::from_rotation_arc(from, to);
+            run.iter().map(|p| hit + turn * (*p - run[0])).collect()
+        } else {
+            let [_, _, forward] = camera.axes();
+            let to = eye + ray * ((run[knot] - eye).dot(forward) / ray.dot(forward));
+            let by = to - run[knot];
+            let bent = run.iter().enumerate().map(|(i, p)| {
+                let t = (i as f32 / knot as f32).min(1.0);
+                *p + by * (t * t * (3.0 - 2.0 * t))
+            });
+            bent.collect()
+        };
+        let lock = self.strokes[stroke][side].rerun(&self.flesh, &run);
+        if let Some(lock) = lock {
+            self.change_lock((stroke, side), Some(lock));
+        }
+    }
+
+    /// Lets go of a lock, which makes one step to undo of all that was done to it.
+    pub fn lock_release(&mut self) -> Pulled {
+        match self.hair.grab.take() {
+            Some(Grab::New { path, lock }) => {
+                self.hair.shown.truncate(self.hair.which.len());
+                let long: f32 = path.windows(2).map(|p| p[0].distance(p[1])).sum();
+                if lock.is_empty() || long < SHORTEST * self.hair.width * self.size {
+                    return Pulled::TooShort;
+                }
+                self.strands.push(self.trace(&lock));
+                self.strokes.push(lock);
+                self.undone.clear();
+                self.courses.take();
+                self.hair.picked = Some((self.strokes.len() - 1, 0));
+                self.comb();
+            }
+            Some(Grab::Knot { .. }) | None => self.keep_lock(),
+        }
+        Pulled::Fine
+    }
+
+    fn keep_lock(&mut self) {
+        let Some(before) = self.hair.before.take() else {
+            return;
+        };
+        let Some((stroke, _)) = self.hair.picked else {
+            return;
+        };
+        if before != self.strokes[stroke] {
+            self.changes
+                .push((self.strokes.len(), Change::Stroke(stroke, before)));
+            self.undone.clear();
+        }
+    }
+
+    /// Puts something else in the place of the picked lock, or nothing. With the mirror on, the
+    /// other side goes along if it was the same.
+    fn change_lock(&mut self, (stroke, side): Which, lock: Option<Scar>) {
+        let old = &self.strokes[stroke];
+        let before = self.hair.before.get_or_insert_with(|| old.clone()).clone();
+        let mut new: Vec<Scar> = lock.into_iter().collect();
+        if self.mirror && self.is_even_hair(&before) {
+            let twins = self.twin_scars(&new);
+            new.extend(twins);
+            if side > 0 && new.len() > 1 {
+                new.reverse();
+            }
+        } else {
+            let mut others = before;
+            others.splice(side..=side, new);
+            new = others;
+        }
+        // One in the middle has no other side.
+        let side = side.min(new.len().saturating_sub(1));
+        self.strands[stroke] = self.trace(&new);
+        self.strokes[stroke] = new;
+        self.courses.take();
+        self.hair.picked = Some((stroke, side));
+        self.comb_stroke(stroke);
+    }
+
+    /// Whether a lock is in the middle or has its mirror image on the other side.
+    fn is_even_hair(&self, stroke: &[Scar]) -> bool {
+        match stroke {
+            [lock] => lock
+                .twin(&self.armature)
+                .is_some_and(|twin| is_same_run(&self.flesh, lock, &twin)),
+            [lock, other] => lock.twin(&self.armature).is_some_and(|twin| {
+                // Exact, because one that was moved a little on purpose is another one.
+                let rest = self.armature.compile();
+                rest.is_ok_and(|rest| {
+                    let [a, b] = [&twin, other].map(|lock| lock.run(&rest));
+                    let gaps = a.iter().zip(&b).map(|(a, b)| a.distance(*b));
+                    a.len() == b.len() && gaps.fold(0.0, f32::max) < 0.1 * lock.width()
+                })
+            }),
+            _ => false,
+        }
+    }
+
+    /// Takes the picked lock out. Returns false if there is none.
+    pub fn lock_delete(&mut self) -> bool {
+        self.lock_release();
+        let Some(picked) = self.hair.picked else {
+            return false;
+        };
+        // Its place stays, because undo goes by the number of strokes.
+        self.change_lock(picked, None);
+        self.hair.picked = Some(picked);
+        self.keep_lock();
+        self.hair.picked = None;
+        true
+    }
+
+    /// Cuts a lock off at a place along it, or takes it out if that is close to the skin.
+    pub fn lock_cut(&mut self, [stroke, side]: [usize; 2], along: f32) {
+        self.lock_release();
+        let picked = std::mem::replace(&mut self.hair.picked, Some((stroke, side)));
+        if along < STUBBLE {
+            self.lock_delete();
+        } else {
+            let lock = &self.strokes[stroke][side];
+            const FINE: usize = 65;
+            let run = evenly(&lock.run(&self.flesh), FINE);
+            let last = (along * (FINE - 1) as f32).ceil() as usize;
+            let run = evenly(&run[..=last.clamp(1, FINE - 1)], PLACES);
+            let lock = lock.rerun(&self.flesh, &run);
+            self.change_lock((stroke, side), lock);
+            self.keep_lock();
+        }
+        self.hair.picked = picked.filter(|picked| self.hair.which.contains(picked));
+    }
+
+    /// What can be set about the picked lock, or the next one.
+    pub fn lock_dials(&self) -> Vec<Dial> {
+        let picked = self.picked_lock();
+        let (width, fill) = picked
+            .and_then(|lock| Some((lock.width() / self.size, lock.brush()?.1)))
+            .unwrap_or((self.hair.width, self.hair.fill));
+        // Broad locks and whiskers on the same slider.
+        let thick = (width / THICKEST).sqrt();
+        let dial = |label: &str, value, range| Dial {
+            label: label.to_owned(),
+            value,
+            range,
+        };
+        let mut dials = vec![
+            dial("Thickness", thick, [0.03, 1.0]),
+            dial("Fill", fill, [0.0, 1.0]),
+        ];
+        if let Some(lock) = picked {
+            let long = length(&lock.run(&self.flesh)) / self.size;
+            dials.push(dial("Length", long, [0.02, long.max(1.5)]));
+        }
+        dials
+    }
+
+    fn picked_lock(&self) -> Option<&Scar> {
+        let (stroke, side) = self.hair.picked?;
+        self.strokes.get(stroke)?.get(side)
+    }
+
+    /// Changes the picked lock. The next one will be as thick and as full.
+    pub fn set_lock_dial(&mut self, index: usize, value: f32) {
+        let lock = self.picked_lock().cloned();
+        let tuned = match index {
+            0 => {
+                self.hair.width = THICKEST * value.clamp(0.03, 1.0).powi(2);
+                lock.map(|lock| lock.with_width(self.hair.width * self.size))
+            }
+            1 => {
+                self.hair.fill = value.clamp(0.0, 1.0);
+                let brush = flesh_kernel::Brush::Hair;
+                lock.map(|lock| lock.with_brush(brush, self.hair.fill))
+            }
+            _ => lock.and_then(|lock| {
+                let run = lock.run(&self.flesh);
+                let by = value.max(0.02) * self.size / length(&run).max(1e-6);
+                let root = *run.first()?;
+                let run: Vec<_> = run.iter().map(|p| root + (*p - root) * by).collect();
+                lock.rerun(&self.flesh, &run)
+            }),
+        };
+        if let (Some(picked), Some(tuned)) = (self.hair.picked, tuned) {
+            self.change_lock(picked, Some(tuned));
+        }
+    }
+
+    /// Makes the picked lock or the next one thicker or thinner.
+    pub fn thicken_lock(&mut self, factor: f32) {
+        let thick = self.lock_dials()[0].value;
+        self.set_lock_dial(0, thick * factor);
+        self.lock_release();
+    }
+}
+
+/// Every lock has strands of its own, and keeps them.
+fn seed(stroke: usize, side: usize) -> u32 {
+    (2 * stroke + side) as u32
+}
+
+/// A lock in the pose of `flesh`. `None` if what it was on is gone.
+fn hung(flesh: &Field, lock: &Scar, seed: u32) -> Option<Lock> {
+    let run = lock.run(flesh);
+    let (_, fill) = lock.brush()?;
+    (run.len() > 1).then(|| Lock::draped(flesh, &run, lock.width(), fill, seed))
+}
+
+fn length(run: &[Vec3]) -> f32 {
+    run.windows(2).map(|p| p[0].distance(p[1])).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use flesh_kernel::{Follow, mirrored};
+
+    use super::*;
+    use crate::studio::sculpt::tests::beast;
+
+    const REACH: f32 = 0.013;
+
+    fn pull(studio: &mut Studio, camera: &OrbitCamera, from: Vec3, to: Vec3) {
+        let [a, b] = [from, to].map(|p| Vec2::from(camera.locate(p)));
+        assert!(studio.lock_press(camera, a.to_array(), REACH));
+        for i in 1..=30 {
+            studio.lock_drag(camera, a.lerp(b, i as f32 / 30.0).to_array());
+        }
+        assert_eq!(studio.lock_release(), Pulled::Fine);
+    }
+
+    fn tips(studio: &Studio) -> Vec<Vec3> {
+        let locks = studio.locks_of_hair().iter();
+        locks.map(|lock| lock.points()[15].0).collect()
+    }
+
+    fn assert_even(studio: &Studio) {
+        let locks = studio.locks_of_hair();
+        assert_eq!(locks.len(), 2);
+        for ((a, _), (b, _)) in locks[0].points().iter().zip(locks[1].points()) {
+            assert!(mirrored(*a).distance(*b) < 2e-3, "{a} and {b}");
+        }
+    }
+
+    #[test]
+    fn a_lock_is_pulled_out_bent_and_deleted_on_both_sides() {
+        let (mut studio, camera, _) = beast("locks");
+        let root = Vec3::new(0.05, 0.03, 0.1);
+        pull(&mut studio, &camera, root, Vec3::new(0.12, 0.3, 0.1));
+        assert_even(&studio);
+        assert!(studio.has_lock());
+        let made = tips(&studio);
+        assert!(made[0].y > 0.2, "{}", made[0]);
+        // Hair leaves the body alone.
+        assert!(studio.flesh().coat().is_none());
+        assert!(studio.scars().chunks().is_empty());
+
+        let dots = studio.lock_dots();
+        let from = camera.locate(dots[3]);
+        assert!(studio.lock_press(&camera, from, REACH));
+        assert!(!studio.is_pulling_lock());
+        for i in 1..=5 {
+            studio.lock_drag(&camera, [from[0] + 0.02 * i as f32, from[1]]);
+        }
+        studio.lock_release();
+        assert_even(&studio);
+        let bent = tips(&studio);
+        assert!(bent[0].x > made[0].x + 0.02, "{} {}", bent[0], made[0]);
+        assert!(studio.locks_of_hair()[0].points()[0].0.distance(dots[0]) < 1e-3);
+
+        studio.undo();
+        assert!(tips(&studio)[0].distance(made[0]) < 1e-4);
+        studio.redo();
+        assert!(tips(&studio)[0].distance(bent[0]) < 1e-4);
+
+        // One side alone, and from then on they are not the same.
+        studio.set_mirror(false);
+        let at = camera.locate(tips(&studio)[0].lerp(studio.lock_dots()[2], 0.5));
+        assert!(studio.pick_lock(&camera, at, REACH));
+        studio.set_lock_dial(2, 0.3);
+        studio.lock_release();
+        assert!(tips(&studio)[1].distance(bent[1]) < 1e-4);
+        assert!(tips(&studio)[0].distance(bent[0]) > 0.01);
+        assert!(studio.lock_delete());
+        assert_eq!(studio.locks_of_hair().len(), 1);
+        for _ in 0..4 {
+            studio.undo();
+        }
+        assert!(studio.locks_of_hair().is_empty() && !studio.has_lock());
+    }
+
+    #[test]
+    fn a_click_picks_and_cutting_leaves_the_rest() {
+        let (mut studio, camera, _) = beast("lock-cut");
+        let root = Vec3::new(0.05, 0.03, 0.1);
+        pull(&mut studio, &camera, root, Vec3::new(0.12, 0.3, 0.1));
+        let middle = camera.locate(studio.locks_of_hair()[0].points()[8].0);
+        studio.drop_lock();
+        assert!(studio.lock_press(&camera, camera.locate(root), REACH));
+        assert_eq!(studio.lock_release(), Pulled::TooShort);
+        assert!(studio.pick_lock(&camera, middle, REACH));
+        let long = studio.lock_dials()[2].value;
+        let (which, along) = studio.lock_near(&camera, middle, REACH).unwrap();
+        assert!((along - 0.53).abs() < 0.05, "{along}");
+        studio.lock_cut(which, along);
+        assert_even(&studio);
+        let left = studio.lock_dials()[2].value / long;
+        assert!((left - along).abs() < 0.08, "{left} of it is left");
+        studio.lock_cut(which, 0.02);
+        assert!(studio.locks_of_hair().is_empty());
+        studio.undo();
+        studio.undo();
+        assert!(
+            (studio.locks_of_hair()[0].points()[8].0.distance(
+                studio
+                    .flesh()
+                    .raycast(camera.eye(), camera.ray(0.0, 0.0))
+                    .unwrap()
+            ))
+            .is_finite()
+        );
+        assert_eq!(studio.locks_of_hair().len(), 2);
+    }
+
+    #[test]
+    fn hair_goes_along_when_the_body_is_posed_and_saved() {
+        let (mut studio, camera, path) = beast("lock-save");
+        studio.set_mirror(false);
+        let arm = studio
+            .handles()
+            .iter()
+            .map(|handle| handle.position)
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap();
+        let root = arm * 0.8;
+        pull(&mut studio, &camera, root, root + Vec3::Y * 0.2);
+        let before = tips(&studio)[0];
+        let handle = studio.handles().iter().position(|h| h.position == arm);
+        let at = camera.locate(arm);
+        studio.grab(
+            handle.unwrap(),
+            &camera,
+            camera.ray(at[0], at[1]),
+            crate::Tool::Stretch,
+        );
+        for i in 1..=5 {
+            let ray = camera.ray(at[0], at[1] - 0.02 * i as f32);
+            studio.pull(camera.eye(), ray, Follow::Limb);
+        }
+        studio.drop_joint();
+        let after = tips(&studio)[0];
+        assert!(before.distance(after) > 0.02, "{before} {after}");
+        studio.save().unwrap();
+        let opened = flesh_creature::Document::open(&path).unwrap();
+        let opened = Studio::open(opened).unwrap();
+        assert!(tips(&opened)[0].distance(after) < 2e-3);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}

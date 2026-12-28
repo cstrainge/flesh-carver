@@ -111,12 +111,12 @@ pub fn bench(
     rows.push(stage.time("smooth edges", studio, |_, i| smooth(i))?);
 
     // What hair costs is how much longer this takes than turning without it.
-    let locks = Lock::trial(studio.flesh(), LOCKS);
     for (what, strands) in [("20,000 hairs", 20_000), ("100,000 hairs", 100_000)] {
-        stage.renderer.set_hair(gpu, studio, &locks, strands);
+        let locks = Lock::trial(studio.flesh(), LOCKS, strands);
+        stage.renderer.set_hair(gpu, studio, &locks);
         rows.push(stage.time(what, studio, |_, i| turned(i))?);
     }
-    stage.renderer.set_hair(gpu, studio, &[], 0);
+    stage.renderer.set_hair(gpu, studio, &[]);
 
     // The joint that is furthest out swings the most.
     let middle = camera.target;
@@ -231,7 +231,7 @@ impl<'a> Stage<'a> {
                 self.renderer.load(self.gpu, studio);
             }
             let thought = Instant::now();
-            self.renderer.draw(self.gpu, &self.target, &frame);
+            self.renderer.draw_moving(self.gpu, &self.target, &frame);
             self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
             // The first one also gets everything ready.
             if i > 0 {

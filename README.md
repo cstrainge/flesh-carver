@@ -180,13 +180,20 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   Nothing you sculpt is final: pick *Old strokes* on the right and click any stroke, however
   old, to drag it elsewhere, give it another brush, size or strength, or delete it. What you
   sculpted over it later stays and adapts.
+- **Hair** pulls locks of hair out of the skin: manes, beards, tendrils, whiskers. Drag out
+  of the skin, and the lock goes where you go. It lies on the body where it meets it and
+  hangs free where it does not. Click a lock to pick it. Then drag its first dot to move it
+  over the skin and the others to bend it, and set how thick, full and long it is on the
+  right. With no fill at all it is a single hair. Hair goes along when you pose or reshape
+  the body and stays out of its way. It does not swing yet, and exports leave it out.
 - **Mask** marks places for other programs: where mist leaks out, what glows, what is wet.
   What a mask means is up to you. Make as many as you like, name them, and paint each one on
   the creature with a soft brush. Hold Alt to wipe. A mask changes nothing about the shape,
   and its paint stays where it is when you pose or reshape the body. Export makes a gray
   texture of every mask, except those where you turn *Export* off. Eyes and teeth take no
   paint.
-- **Cut** chops off a limb, takes out a plate or string or wipes off a scar. What would go is
+- **Cut** chops off a limb, takes out a plate or string or wipes off a scar. It cuts a lock of
+  hair right where you click, like scissors. What would go is
   crossed out before you click.
 - **Fuse** melts two parts together on purpose. Flesh that is not connected only touches:
   thighs press flat against each other, with a crease between them. With this tool in hand
@@ -266,12 +273,12 @@ Everything has a button. These are quicker:
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
-| `H`, `X`, `F`, `S`, `K` | Pick Hand and head, Cut, Fuse, Sculpt or Mask |
+| `H`, `X`, `F`, `S`, `K`, `L` | Pick Hand and head, Cut, Fuse, Sculpt, Mask or Hair |
 | Scroll, or `[` and `]`, while pulling out a hand or fin | Fewer or more bones |
 | Ctrl or Cmd and scroll | Wider or narrower brush. With Shift too, stronger or weaker. The ring fills up from its edge with the strength |
-| `[` and `]` | Thinner or thicker, for the selected joint, the next scar or the brush |
+| `[` and `]` | Thinner or thicker, for the selected joint, the next scar, the lock of hair or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
-| `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |
+| `Delete` or `Backspace` | Take off the joint, plate, muscle, string, scar or lock of hair under the pointer, with any tool. A limb closes up around a joint that goes |
 | Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
@@ -290,7 +297,7 @@ There is one exception. While you have unsaved changes, a hidden copy of them st
 folder of the app's own, away from your files. If FleshCarver crashes, it offers to bring
 them back the next time it starts. Saving or quitting throws the copy away.
 
-The shape goes in a `.flesh` file. The scars, the sculpting, the masks and the pose go in a `.carve` file of the
+The shape goes in a `.flesh` file. The scars, the sculpting, the masks, the hair and the pose go in a `.carve` file of the
 same name next to it, so keep the two together. Undo still works after saving, and goes
 back to how the creature was when you opened it. To get rid of an older scar, use Cut.
 

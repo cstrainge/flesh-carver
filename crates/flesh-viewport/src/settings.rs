@@ -216,6 +216,8 @@ fn selected_title(desk: &Desk<'_>) -> &'static str {
         Tunes::Fan => "This piece",
         Tunes::Eye => "This eye",
         Tunes::Mouth => "This mouth",
+        Tunes::Lock if desk.has_lock => "This lock",
+        Tunes::Lock => "The next lock",
         Tunes::Web => "This skin",
         Tunes::Shape => "The pull",
         Tunes::Limb if desk.starts_limb => "This limb",
@@ -357,6 +359,11 @@ fn tool(desk: &Desk<'_>) -> Vec<Setting> {
         }
         Tool::Sculpt => sculpt(desk, &mut list),
         Tool::Mask => mask(desk, &mut list),
+        Tool::Hair => list.push(hint(if desk.has_lock {
+            "The next lock you pull comes out just as thick and as full."
+        } else {
+            "No fill at all makes a single hair, for a whisker or a lash."
+        })),
         Tool::Cut => list.push(hint("Undo brings it back.")),
         Tool::Fuse => {
             if desk.dots.is_empty() && !desk.is_playing {
@@ -409,7 +416,7 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
             Brush::Folds => ("Folds", "Wrinkles the skin, most of all at the joints."),
             Brush::Edge => ("Edge", "Sharpens a rim into a blade. Alt cuts it flat."),
             // They are tools of their own.
-            Brush::Scar | Brush::Paint => return None,
+            Brush::Scar | Brush::Paint | Brush::Hair => return None,
         };
         let mut next = brushes;
         next.picked = brush;

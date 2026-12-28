@@ -180,6 +180,8 @@ pub struct Desk<'a> {
     /// Whether a click picks a stroke that was sculpted before, and whether one is in hand,
     /// which the brushes then are for.
     pub picks_strokes: bool,
+    /// Whether a lock of hair is picked.
+    pub has_lock: bool,
     pub has_stroke: bool,
     /// The lines of the stroke that a click would pick, in pixels of the window.
     pub faint: Vec<Vec<[f32; 2]>>,

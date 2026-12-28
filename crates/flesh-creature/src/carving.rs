@@ -36,6 +36,9 @@
 //! - `mask` names a mask that is painted on the creature for other programs. `kept` after
 //!   the name keeps it out of exports. `paint` is a stroke on one: the name of the mask,
 //!   the width, and how much paint, which is negative if it wiped paint off.
+//! - `hair` is a lock of hair: how thick it is from its middle, how much hair is in it from 0
+//!   to 1, the point where it is rooted, and then `along` with where it goes from there. That
+//!   is measured the way the bone lies: to its side, along it, and to its front.
 //! - `lift` goes on with the same stroke elsewhere, where the brush left the flesh.
 //! - `bone` and `spline` tell where the points of a limb were, as its `points` in the
 //!   creature's file. Bones go by the number of a point, so when the file has gained
@@ -54,6 +57,9 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io};
+
+/// Comes before the path of a lock of hair.
+const ALONG: &str = "along ";
 
 const HEADER: &str = "// Scars and pose. FleshCarver keeps this file up to date.\n";
 
@@ -335,6 +341,10 @@ impl CarveFile {
                 for anchors in scar.points() {
                     let _ = writeln!(text, "  {}", point(anchors));
                 }
+                if let Some(hair) = scar.hair() {
+                    let along: Vec<_> = hair.iter().map(|p| tuple(*p, 1e5)).collect();
+                    let _ = writeln!(text, "  {ALONG}{}", along.join(" "));
+                }
             }
         }
         for line in &self.unread {
@@ -427,7 +437,7 @@ struct Contents {
 /// A scar that is still being read, and its points.
 type Stretch = (Scar, Vec<Vec<Anchor>>);
 
-const BRUSHES: [Brush; 8] = [
+const BRUSHES: [Brush; 9] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -436,6 +446,7 @@ const BRUSHES: [Brush; 8] = [
     Brush::Edge,
     Brush::Inflate,
     Brush::Scar,
+    Brush::Hair,
 ];
 
 fn word_for(brush: Brush) -> &'static str {
@@ -449,6 +460,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Inflate => "inflate",
         Brush::Scar => "wound",
         Brush::Paint => "paint",
+        Brush::Hair => "hair",
     }
 }
 
@@ -489,6 +501,16 @@ fn read(text: &str, file: &str) -> Contents {
 
 fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>>) -> Option<()> {
     if line.starts_with(char::is_whitespace) {
+        let along = line.trim_start().strip_prefix(ALONG);
+        // It could also be a limb of that name.
+        if let Some(along) = along.filter(|along| along.starts_with('(')) {
+            let (scar, _) = strokes.last_mut()?.last_mut()?;
+            if !matches!(scar.brush(), Some((Brush::Hair, _))) {
+                return None;
+            }
+            *scar = scar.with_hair(read_tuples(along)?.into());
+            return Some(());
+        }
         let anchors = line.split(',').map(read_anchor).collect::<Option<_>>()?;
         strokes.last_mut()?.last_mut()?.1.push(anchors);
         return Some(());
@@ -514,7 +536,7 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             };
             strokes.last_mut()?.push((scar, Vec::new()));
         }
-        "clay" | "crease" | "smooth" | "move" | "folds" | "edge" | "inflate" | "wound" => {
+        "clay" | "crease" | "smooth" | "move" | "folds" | "edge" | "inflate" | "wound" | "hair" => {
             let brush = BRUSHES.into_iter().find(|brush| word_for(*brush) == word)?;
             let (width, strength) = rest.split_once(' ')?;
             let width = read_number(width).filter(|width| *width > 0.0)?;

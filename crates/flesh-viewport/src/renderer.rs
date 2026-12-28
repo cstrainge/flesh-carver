@@ -1,4 +1,4 @@
-use std::{error::Error, ops::Range, sync::Arc};
+use std::{error::Error, ops::Range, sync::Arc, thread::JoinHandle};
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{
@@ -696,8 +696,14 @@ pub struct Frame {
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
 pub struct Renderer {
     format: wgpu::TextureFormat,
-    hair: Option<HairLayer>,
-    pipeline: wgpu::RenderPipeline,
+    hair: HairLayer,
+    /// Draws the body. The one for a body with hair is only made once there is some.
+    bald: Option<wgpu::RenderPipeline>,
+    hairy: Option<wgpu::RenderPipeline>,
+    /// That one, on its way. It can take long, and nothing waits for it in the window.
+    coming: Option<JoinHandle<wgpu::RenderPipeline>>,
+    /// Which one the creature is bound to.
+    is_hairy: bool,
     bind_group: wgpu::BindGroup,
     view_buffer: wgpu::Buffer,
     clay: ClayBuffer,
@@ -713,7 +719,10 @@ impl Renderer {
     /// `format` must be an sRGB format, because the shader outputs linear color.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
         let device = &gpu.device;
-        let pipeline = body_pipeline(device, format, false);
+        let is_hairy = !studio.locks_of_hair().is_empty();
+        let pipeline = body_pipeline(device, format, is_hairy);
+        let mut hair = HairLayer::new(gpu, format);
+        hair.set(gpu, studio.locks_of_hair());
 
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
@@ -736,10 +745,13 @@ impl Renderer {
             ),
             shape,
             format,
-            hair: None,
+            hair,
             clay,
             map,
-            pipeline,
+            bald: (!is_hairy).then(|| pipeline.clone()),
+            hairy: is_hairy.then_some(pipeline),
+            coming: None,
+            is_hairy,
             view_buffer,
             flesh_slope: 1.0,
             scar_slope: 0.0,
@@ -750,20 +762,69 @@ impl Renderer {
         renderer
     }
 
-    /// Puts this many strands on the creature, shared out between the locks, or takes the hair
-    /// off if there are none. A creature without hair costs no more to draw than before.
-    pub fn set_hair(&mut self, gpu: &Gpu, studio: &Studio, locks: &[Lock], strands: u32) {
-        let had_hair = self.hair.is_some();
-        self.hair = (!locks.is_empty() && strands > 0)
-            .then(|| HairLayer::new(gpu, self.format, locks, strands));
-        if self.hair.is_some() != had_hair {
-            self.pipeline = body_pipeline(&gpu.device, self.format, !had_hair);
-            self.load(gpu, studio);
+    /// Puts other locks on the creature than its own, until it is loaded again. A creature
+    /// without hair costs no more to draw than before.
+    pub fn set_hair(&mut self, gpu: &Gpu, studio: &Studio, locks: &[Lock]) {
+        if !locks.is_empty() && self.hairy.is_none() {
+            self.hairy = Some(body_pipeline(&gpu.device, self.format, true));
         }
+        self.load(gpu, studio);
+        self.hair.set(gpu, locks);
+        if self.pick_pipeline() {
+            self.show(gpu, studio, &Change::all());
+        }
+    }
+
+    /// Gets ready for hair on the side, because that takes a while the first time.
+    pub fn expect_hair(&mut self, gpu: &Gpu) {
+        if self.hairy.is_none() && self.coming.is_none() {
+            let (device, format) = (gpu.device.clone(), self.format);
+            self.coming = Some(std::thread::spawn(move || {
+                body_pipeline(&device, format, true)
+            }));
+        }
+    }
+
+    /// Whether there is hair that cannot be drawn yet.
+    pub fn waits_for_hair(&self) -> bool {
+        !self.is_hairy && !self.hair.is_empty()
+    }
+
+    /// Whether loading the creature again would bring its hair.
+    pub fn has_hair_come(&self) -> bool {
+        let is_done = self.coming.as_ref().is_some_and(JoinHandle::is_finished);
+        self.waits_for_hair() && (is_done || self.hairy.is_some())
+    }
+
+    fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
+        self.hair.set(gpu, studio.locks_of_hair());
+        if let Some(coming) = self.coming.take_if(|coming| coming.is_finished()) {
+            self.hairy = coming.join().ok();
+        }
+        if !self.hair.is_empty() {
+            self.expect_hair(gpu);
+        }
+        self.pick_pipeline();
+    }
+
+    /// Returns whether it is another one.
+    fn pick_pipeline(&mut self) -> bool {
+        let is_hairy = self.bald.is_none() || self.hairy.is_some() && !self.hair.is_empty();
+        std::mem::replace(&mut self.is_hairy, is_hairy) != is_hairy
+    }
+
+    fn pipeline(&self) -> &wgpu::RenderPipeline {
+        let pipeline = if self.is_hairy {
+            &self.hairy
+        } else {
+            &self.bald
+        };
+        pipeline.as_ref().expect("only what is there is picked")
     }
 
     /// Catches up with a creature that has changed.
     pub fn load(&mut self, gpu: &Gpu, studio: &Studio) {
+        self.follow_hair(gpu, studio);
         self.clay
             .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
         let change = self.shape.update(studio.flesh());
@@ -772,6 +833,7 @@ impl Renderer {
 
     /// The same, but forgets all it knew about the creature. It takes longer.
     pub fn load_anew(&mut self, gpu: &Gpu, studio: &Studio) {
+        self.follow_hair(gpu, studio);
         self.clay = ClayBuffer::new(&gpu.device);
         self.clay
             .update(&gpu.device, &gpu.queue, studio.flesh(), paint(studio));
@@ -780,9 +842,10 @@ impl Renderer {
     }
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
+        let pipeline = self.pipeline().clone();
         self.bind_group = bind(
             gpu,
-            &self.pipeline,
+            &pipeline,
             &self.view_buffer,
             &self.clay,
             (&mut self.map, &self.shape, change),
@@ -802,21 +865,27 @@ impl Renderer {
 
     /// Fills as much of the target as the size of the frame, from its top left corner.
     pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, frame: &Frame) {
-        self.draw_timed(gpu, target, frame, None);
+        self.draw_timed(gpu, target, frame, true, None);
     }
 
-    /// The same, and lets `pace` know how long it takes. It has this share of the pixels that
-    /// a sharp one has along each side.
+    /// The same as while something moves, when hair does without soft edges.
+    pub fn draw_moving(&self, gpu: &Gpu, target: &wgpu::TextureView, frame: &Frame) {
+        self.draw_timed(gpu, target, frame, false, None);
+    }
+
+    /// The same as [`draw`](Self::draw), and lets `pace` know how long it takes. It has this share of the pixels that
+    /// a sharp one has along each side. While something moves, hair does without soft edges.
     pub fn draw_at(
         &self,
         gpu: &Gpu,
         target: &wgpu::TextureView,
         frame: &Frame,
+        is_moving: bool,
         pace: &mut Pace,
         share: f32,
     ) {
         pace.learn();
-        self.draw_timed(gpu, target, frame, Some(pace));
+        self.draw_timed(gpu, target, frame, !is_moving, Some(pace));
         pace.submitted(share);
     }
 
@@ -825,6 +894,7 @@ impl Renderer {
         gpu: &Gpu,
         target: &wgpu::TextureView,
         frame: &Frame,
+        is_soft: bool,
         pace: Option<&Pace>,
     ) {
         let [width, height] = frame.size.map(|side| side as f32);
@@ -875,18 +945,19 @@ impl Renderer {
 
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let draw_body = |pass: &mut wgpu::RenderPass<'_>| {
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(self.pipeline());
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
         };
         let times = pace.and_then(Pace::start);
-        if let Some(hair) = &self.hair {
-            hair.draw(
+        if self.is_hairy {
+            self.hair.draw(
                 gpu,
                 &mut encoder,
                 target,
                 &self.view_buffer,
                 [width, height],
+                is_soft,
                 times.as_ref().map(|times| times.query_set),
                 draw_body,
             );
