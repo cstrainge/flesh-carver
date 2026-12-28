@@ -255,6 +255,8 @@ enum Target {
 enum Tuning {
     Joint,
     Dial,
+    /// How strongly the bones show.
+    Bones,
 }
 
 /// What the dials are for.
@@ -897,11 +899,9 @@ impl App {
             Action::Undo => self.undo(false),
             Action::Redo => self.undo(true),
             Action::ShowBones(show) => self.show_bones = show,
-            Action::BoneStrength(strength, is_done) => {
+            Action::BoneStrength(strength) => {
                 self.bone_strength = strength;
-                if is_done {
-                    prefs::set_bone_strength(strength);
-                }
+                self.tuning = Some(Tuning::Bones);
             }
             Action::Mirror(on) => self.set_mirror(on),
             Action::CopyAcross => self.copy_across(),
@@ -1118,6 +1118,7 @@ impl App {
     fn finish_tuning(&mut self) {
         match self.tuning.take() {
             Some(Tuning::Joint) => self.studio.drop_joint(),
+            Some(Tuning::Bones) => prefs::set_bone_strength(self.bone_strength),
             Some(Tuning::Dial) => match self.tunes() {
                 Tunes::Row => self.studio.finish_row_dial(),
                 Tunes::Split => self.studio.finish_split_dial(),

@@ -166,6 +166,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         (desk.tool.card().label, tool(desk)),
         (selected_title(desk), selected),
         ("Try it out", sliders.collect()),
+        ("Bones", bones(desk)),
     ]
     .into_iter()
     .filter(|(_, settings)| !settings.is_empty())
@@ -174,6 +175,22 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         settings,
     })
     .collect()
+}
+
+/// Only while they show.
+fn bones(desk: &Desk<'_>) -> Vec<Setting> {
+    let slide = Slide::new(
+        "Strength",
+        desk.bone_strength,
+        [0.05, 1.0],
+        Action::BoneStrength,
+    );
+    let slide = slide.between("faint", "solid");
+    let slide = slide.more("How strongly the bones cover the flesh. B hides them.");
+    desk.show_bones
+        .then_some(Setting::Slide(slide))
+        .into_iter()
+        .collect()
 }
 
 fn selected_title(desk: &Desk<'_>) -> &'static str {
