@@ -198,7 +198,7 @@ fn relief(name: &str) -> Option<fn(f32, f32) -> f32> {
             let knob = |at: f32| bell((x - at).hypot(y) / 0.3);
             0.1 * (knob(-0.42) + knob(0.42))
         },
-        "Flatten edge" => |x, y| -0.5 * ((0.3 * x + y + 0.35) * -4.0).clamp(0.0, 1.0) * 0.4,
+        "Blunt" => |x, y| -0.5 * ((0.3 * x + y + 0.35) * -4.0).clamp(0.0, 1.0) * 0.4,
         _ => return None,
     })
 }
