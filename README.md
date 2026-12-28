@@ -177,6 +177,13 @@ creature, and any part of it will do: you do not have to hit a joint.
 
 ![A round tube of a body, the torso that a new creature starts from, and the same one with a broader chest and a narrow waist, each from the front, the side and at an angle](docs/torso.png)
 
+The ball in the corner shows which way you look. Up always stays up. While the view turns, a
+dashed line shows the axis, and the dot on it is the point that stays put: the spot you
+pressed on, or else what is selected, or else the middle of what you see. The grid under the
+creature shows level, and is gone when you look from below.
+
+![The view turning around a hand, with the axis standing in it and the ball in the corner](docs/turning.png)
+
 *Mirror*, under the tools, does everything on both sides at once: grow one arm and get
 two, draw one rib and get a pair. New creatures start with it on. What comes out of the
 middle, like a neck, stays there and stays single. Turn it off to change one side alone.
@@ -225,7 +232,13 @@ Everything has a button. These are quicker:
 
 | Input | Does |
 | --- | --- |
-| Drag beside the creature, right-drag or Alt-drag | Turn it |
+| Drag beside the creature, or Alt-drag | Turn the view. Sideways goes around, up and down tilts, aslant does both |
+| Right-drag on the creature | Turn the view around that spot |
+| Shift, while turning | Stop at every 15 degrees |
+| Drag the ball in the corner | Turn freely. The bars at its rim turn one way only |
+| Click `F`, `B`, `L`, `R`, `T` or `U` on the ball | Look from the front, back, left, right, top or under. Again for the opposite side |
+| `,` | Back to the view before |
+| `G` | Show or hide the ground |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
