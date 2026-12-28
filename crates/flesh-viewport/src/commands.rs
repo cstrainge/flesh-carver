@@ -6,13 +6,13 @@
 //! [`all`]. Two commands must not have the same keys, which a test checks.
 
 use flesh_creature::Clay;
-use flesh_viewport::{Face, Kind, Tool};
 
 use crate::{
+    Face, Kind, Tool,
+    desk::{Action, Desk, Saved, command},
     hand::{Key, Modifiers},
     settings::{self, Press, Setting},
     shelf,
-    ui::{Action, Desk, Saved, command},
 };
 
 pub struct Command {
@@ -660,18 +660,7 @@ fn fit(command: &Command, word: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        app::{self, App},
-        shelf::Creature,
-    };
-
-    fn table() -> App {
-        let creature = Creature::start(Clay::Torso).unwrap();
-        let camera = app::first_view(&creature.studio, true);
-        let mut app = app::start(creature, camera, true);
-        app.act(Action::GoBack);
-        app
-    }
+    use crate::app::{App, tests::table};
 
     fn best(app: &App, text: &str) -> String {
         let list = all(&app.desk());

@@ -7,10 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::{Studio, clawed_arm, recovery::Work};
 use flesh_creature::{Clay, Document};
-use flesh_viewport::{Studio, clawed_arm};
-
-use crate::recovery::Work;
 
 /// A creature that is ready to work on.
 pub struct Creature {

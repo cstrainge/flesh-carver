@@ -4,14 +4,13 @@
 //! no layout. Leave out what does not apply right now: the panel shows what helps, not all
 //! there is.
 
-use egui::Ui;
 use flesh_kernel::{Brush, Pupil};
-use flesh_viewport::{Brushes, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio, Tool};
 
 use crate::{
+    Brushes, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio, Tool,
     app::Tunes,
-    limits, masks, sliders,
-    ui::{Action, Desk, command},
+    desk::{Action, Desk, command},
+    sliders,
 };
 
 /// Settings that belong together, under a title.
@@ -40,8 +39,21 @@ pub enum Setting {
         colors: Vec<(&'static str, [f32; 3])>,
         act: fn(&[[f32; 3]]) -> Action,
     },
-    /// Something that draws itself.
-    Own(fn(&mut Ui, &Desk<'_>, &mut Vec<Action>)),
+    Own(Own),
+}
+
+/// What is not like any other setting, so that it needs a drawing of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Own {
+    /// How far the selected joint turns.
+    Limits,
+    /// Whether it turns at all.
+    Lock,
+    /// Whether several are one solid piece.
+    GroupLock,
+    Masks,
+    /// The name of a slider and the title that it goes under.
+    SliderForm,
 }
 
 pub struct Slide {
@@ -151,7 +163,7 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         // Nothing else, so that it is clear what they are about.
         return vec![Group {
             title: "Joint limits".to_owned(),
-            settings: vec![Setting::Own(limits::settings)],
+            settings: vec![Setting::Own(Own::Limits)],
         }];
     }
     let mut selected = selected(desk);
@@ -471,7 +483,7 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
 }
 
 fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
-    list.push(Setting::Own(masks::list));
+    list.push(Setting::Own(Own::Masks));
     let brush = desk.mask_brush;
     let size = Slide::new("Size", brush.width, Brushes::WIDTHS, move |width| {
         Action::MaskBrush(MaskBrush { width, ..brush })
@@ -614,7 +626,7 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                 )));
             }
             if desk.is_group_locked.is_some() {
-                list.push(Setting::Own(limits::group_lock));
+                list.push(Setting::Own(Own::GroupLock));
             }
             if desk.can_join {
                 let join = Press::new("Join", "Make one plate of these two", Action::Join);
@@ -683,7 +695,7 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         });
     }
     if desk.turning.is_some() {
-        list.push(Setting::Own(limits::lock));
+        list.push(Setting::Own(Own::Lock));
         list.extend(set_limits(desk));
     }
     if let Some(is_on) = desk.is_secondary {
