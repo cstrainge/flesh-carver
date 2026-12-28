@@ -4873,6 +4873,38 @@ pub mod tests {
     }
 
     #[test]
+    fn a_line_with_ctrl_makes_a_web_and_a_plain_drag_does_not() {
+        let mut app = table();
+        app.key(Key::Character("w".into()));
+        assert_eq!(app.desk().tool, Tool::Web);
+        let [from, to] = [1, 2].map(|i| joint(&app, i));
+        let half = Point::new(0.5 * (from.x + to.x), 0.5 * (from.y + to.y));
+        drag(&mut app, from, to);
+        assert!(!app.studio.has_line());
+        assert!(!app.studio.is_unsaved());
+
+        let held = Modifiers {
+            control: !cfg!(target_os = "macos"),
+            logo: cfg!(target_os = "macos"),
+            ..Modifiers::default()
+        };
+        app.set_modifiers(held);
+        drag(&mut app, from, to);
+        app.set_modifiers(Modifiers::default());
+        assert!(app.studio.has_line());
+        assert!(!app.studio.is_unsaved());
+
+        let webs = |app: &App| app.studio.armature().webs().len();
+        drag(&mut app, half, Point::new(half.x + 400.0, half.y));
+        assert!(!app.studio.has_line());
+        assert!(webs(&app) > 0);
+        assert!(app.studio.picked_web_name().is_some());
+        assert!(!app.desk().dials.is_empty());
+        command(&mut app, "z");
+        assert_eq!(webs(&app), 0);
+    }
+
+    #[test]
     fn a_drag_moves_a_joint_and_undo_brings_it_back() {
         let mut app = table();
         app.act(Action::Pick(Tool::Stretch));
