@@ -103,7 +103,7 @@ impl App {
         self.say(if had_unsaved {
             "This is the one from the file. Undo brings yours back."
         } else {
-            "The file was changed, so the creature did too. Undo goes back."
+            "The file was changed, so the creature changed too. Undo goes back."
         });
     }
 

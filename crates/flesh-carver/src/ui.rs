@@ -7,12 +7,12 @@ use std::path::PathBuf;
 
 use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, FontId, Frame, Id, Layout, Margin,
-    Order, Pos2, RichText, Sense, Stroke, Ui, Vec2, vec2,
+    Order, Pos2, RichText, Sense, Slider, Stroke, Ui, Vec2, vec2,
 };
 use flesh_creature::Clay;
 pub use flesh_viewport::desk::{Action, Desk};
 use flesh_viewport::{
-    Icon, Pull, Tool, colors, commands,
+    Icon, Print, Pull, Tool, colors, commands,
     desk::{Saved, WHICH, command},
     hand::CursorIcon,
     marks,
@@ -99,6 +99,9 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     side::show(&context, desk, actions);
     if let Some(choices) = desk.choices {
         chooser(&context, desk, choices, actions);
+    }
+    if let Some(print) = desk.print {
+        printing(&context, print, actions);
     }
     if desk.asks_to_save {
         question(&context, desk, actions);
@@ -190,10 +193,17 @@ fn file_bar(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                                 ui.close();
                             }
                         }
+                        let more =
+                            "One closed solid, posed as it is now, with everything that shows";
+                        let print = ui.button("For resin printing...");
+                        if print.on_hover_text(more).clicked() {
+                            actions.push(Action::AskToPrint);
+                            ui.close();
+                        }
                     });
                     export
                         .response
-                        .on_hover_text("Quads and bones for Blender and game engines");
+                        .on_hover_text("For Blender, game engines and 3D printers");
                     // A long one would push the rest under the next bar.
                     let name = egui::Label::new(RichText::new(desk.name).strong()).truncate();
                     ui.scope(|ui| {
@@ -465,6 +475,52 @@ fn which(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             press(Button::new("Decide later"), Action::DecideLater);
         });
     });
+}
+
+/// Asks how large and how hollow a print should be.
+fn printing(context: &Context, mut print: Print, actions: &mut Vec<Action>) {
+    let before = print;
+    let modal = egui::Modal::new(Id::unique("printing"))
+        .frame(panel().inner_margin(Margin::same(24)))
+        .backdrop_color(Color32::from_black_alpha(140));
+    modal.show(context, |ui| {
+        ui.set_width(380.0);
+        ui.label(RichText::new("Print it in resin").size(22.0).strong());
+        let more = "One closed solid in the pose it is in now. Supports are up to your slicer.";
+        ui.label(RichText::new(more).color(DIM));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label("Longest side");
+            let size = Slider::new(&mut print.size, 20.0..=400.0).logarithmic(true);
+            ui.add(size.suffix(" mm").fixed_decimals(0));
+        });
+        let mut is_hollow = print.wall.is_some();
+        ui.checkbox(&mut is_hollow, "Hollow, with holes to drain it");
+        let wall = print.wall.unwrap_or(Print::WALL);
+        print.wall = is_hollow.then_some(wall);
+        if let Some(wall) = &mut print.wall {
+            ui.horizontal(|ui| {
+                ui.label("Walls");
+                let slider = Slider::new(wall, 1.0..=5.0);
+                ui.add(slider.suffix(" mm").fixed_decimals(1));
+            });
+        }
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let save = Button::new("Save .stl").fill(OXBLOOD);
+            if ui.add(save.min_size(vec2(0.0, 36.0))).clicked() {
+                actions.push(Action::Print(true));
+            }
+            let stop = Button::new("Keep working");
+            if ui.add(stop.min_size(vec2(0.0, 36.0))).clicked() {
+                actions.push(Action::Print(false));
+            }
+        });
+    });
+    if print != before {
+        // Before anything that was pressed.
+        actions.insert(0, Action::SetPrint(print));
+    }
 }
 
 /// Offers what a crash left behind.

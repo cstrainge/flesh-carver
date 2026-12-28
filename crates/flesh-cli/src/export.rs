@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use flesh_creature::Document;
 use flesh_viewport::export::{Settings, export};
 
 use crate::{
@@ -124,6 +125,8 @@ fn one(
     settings: &Settings,
     strict: bool,
 ) -> Result<(), Failure> {
+    // Before anything is changed, so that all variants of a file have the same bones.
+    let original = Document::open(from)?.original();
     let studio = studio(from, changes, strict)?;
     if let Some(folder) = to.parent() {
         fs::create_dir_all(folder)
@@ -134,6 +137,7 @@ fn one(
     let told = export(
         &name,
         studio.armature(),
+        original.as_ref(),
         &studio.resting_flesh(),
         studio.strokes(),
         studio.masks(),

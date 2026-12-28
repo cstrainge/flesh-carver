@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use flesh_creature::{Clay, MaskLabel};
 use flesh_kernel::Pupil;
+use flesh_mesh::Print;
 
 use crate::{
     Axis, Brushes, Dial, Face, Feature, Grip, Kind, MaskBrush, MuscleKind, OrbitCamera, OwnSlider,
@@ -104,6 +105,8 @@ pub struct Desk<'a> {
     /// Whether to ask which creature to keep: the one here, which is not saved, or the one in
     /// its file, which something else has changed.
     pub asks_which: bool,
+    /// How to print the creature, while that is being asked.
+    pub print: Option<Print>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub show_bones: bool,
@@ -279,6 +282,12 @@ pub enum Action {
     Export {
         in_layers: bool,
     },
+    /// Asks how to print the creature.
+    AskToPrint,
+    /// Changes the answer to that.
+    SetPrint(Print),
+    /// Prints it like that, or lets it be.
+    Print(bool),
     /// Goes on without saving.
     Discard,
     /// Stays with the creature after all.
