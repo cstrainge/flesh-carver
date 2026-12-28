@@ -81,7 +81,8 @@ fn aside(body: &Armature, lead: JointId) -> Vec<JointId> {
     others.collect()
 }
 
-/// The joints that give way when `lead` moves, and which share of the way they go.
+/// The joints that give way when `lead` moves, from the body outward, and which share of the
+/// way they go.
 pub(super) fn neighbors(body: &Armature, lead: JointId) -> Vec<(JointId, f32)> {
     let length = at(body, lead).distance(body.start_of_bone(lead));
     let share = |other: JointId| {
@@ -92,6 +93,30 @@ pub(super) fn neighbors(body: &Armature, lead: JointId) -> Vec<(JointId, f32)> {
         .into_iter()
         .map(|other| (other, share(other)));
     shares.filter(|(_, share)| *share > 0.02).collect()
+}
+
+/// The same with a mirror, where each takes its twin along. So only one of the two is there,
+/// and not the twin of `lead`.
+pub(super) fn mirrored_neighbors(body: &Armature, lead: JointId) -> Vec<(JointId, f32)> {
+    let twin = |joint: JointId| body.find(&body.twin(body.name(joint))?);
+    let mut others = neighbors(body, lead);
+    others.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut kept: Vec<(JointId, f32)> = Vec::new();
+    for (joint, share) in others {
+        let other = twin(joint).filter(|other| *other != joint);
+        let is_there = |other: JointId| other == lead || kept.iter().any(|(at, _)| *at == other);
+        if !other.is_some_and(is_there) {
+            kept.push((joint, share));
+        }
+    }
+    // From the body outward again.
+    let place = |joint: JointId| {
+        body.joints(&Pose::default())
+            .iter()
+            .position(|(at, _)| *at == joint)
+    };
+    kept.sort_by_cached_key(|(joint, _)| place(*joint));
+    kept
 }
 
 /// How thick the flesh has to be at some joints to still fill the room between their bones
@@ -166,4 +191,136 @@ pub(super) fn held_in(skin: &Field, radius: f32, from: Vec3, p: Vec3) -> Vec3 {
         p -= way * out;
     }
     p
+}
+
+impl super::Studio {
+    /// How many other joints give way when the one with this handle is stretched.
+    pub(crate) fn neighbor_count(&self, handle: usize) -> usize {
+        let joint = self.handles()[handle].joint;
+        neighbors(&self.armature, attached(&self.armature, joint)).len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flesh_creature::Document;
+    use flesh_kernel::Follow;
+
+    use super::*;
+    use crate::{OrbitCamera, Studio, Tool};
+
+    const KNUCKLES: [&str; 4] = [
+        "palm_index.1",
+        "palm_middle.1",
+        "palm_ring.1",
+        "palm_pinky.1",
+    ];
+    const ACROSS: Vec3 = Vec3::new(0.022, -0.033, 0.0);
+
+    fn arm(name: &str) -> Studio {
+        let name = format!("flesh-carver-reshape-{name}-{}.flesh", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, include_str!("../../../../samples/arm.flesh")).unwrap();
+        Studio::open(Document::open(&path).unwrap()).unwrap()
+    }
+
+    fn place(studio: &Studio, name: &str) -> Vec3 {
+        studio.handles()[studio.handle_named(name).unwrap()].position
+    }
+
+    fn places(studio: &Studio) -> Vec<Vec3> {
+        studio
+            .handles()
+            .iter()
+            .map(|handle| handle.position)
+            .collect()
+    }
+
+    fn pull(studio: &mut Studio, name: &str, by: Vec3, follow: Follow) {
+        let handle = studio.handle_named(name).unwrap();
+        let at = studio.handles()[handle].position;
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        (camera.yaw, camera.pitch) = (0.0, 0.0);
+        let ray = |p: Vec3| (p - camera.eye()).normalize();
+        studio.grab(handle, &camera, ray(at), Tool::Stretch);
+        for i in 1..=4 {
+            studio.pull(camera.eye(), ray(at + by * i as f32 / 4.0), follow);
+        }
+        studio.drop_joint();
+    }
+
+    #[test]
+    fn a_fingers_root_takes_its_knuckle_along() {
+        let mut studio = arm("root");
+        let before = places(&studio);
+        let [hand, wrist] = ["hand.1", "arm.2"].map(|name| place(&studio, name));
+        let knuckles = KNUCKLES.map(|name| place(&studio, name));
+        let gap =
+            |studio: &Studio| place(studio, "palm_pinky.1").distance(place(studio, "pinky.0"));
+        let near = gap(&studio);
+        pull(&mut studio, "pinky.0", ACROSS, Follow::Limb);
+        assert!((gap(&studio) - near).abs() < 1e-3);
+
+        // The nearer ones give more, and the wrist none.
+        let moved: Vec<f32> = KNUCKLES
+            .iter()
+            .zip(knuckles)
+            .map(|(name, old)| place(&studio, name).distance(old))
+            .collect();
+        assert!((moved[3] - ACROSS.length()).abs() < 2e-3, "{moved:?}");
+        assert!(moved.is_sorted() && moved[2] < 0.9 * moved[3], "{moved:?}");
+        let palm = place(&studio, "hand.1").distance(hand);
+        assert!(palm < moved[2], "{palm} {moved:?}");
+        assert!(place(&studio, "arm.2").distance(wrist) < 1e-3);
+
+        // One step takes all of it back.
+        studio.undo();
+        for (now, old) in places(&studio).iter().zip(&before) {
+            assert!(now.distance(*old) < 1e-5);
+        }
+    }
+
+    #[test]
+    fn a_knuckle_can_move_alone() {
+        let mut studio = arm("alone");
+        let knuckles = KNUCKLES.map(|name| place(&studio, name));
+        pull(&mut studio, "palm_ring.1", ACROSS, Follow::Nothing);
+        assert!(place(&studio, KNUCKLES[2]).distance(knuckles[2]) > 0.9 * ACROSS.length());
+        for i in [0, 1, 3] {
+            assert!(
+                place(&studio, KNUCKLES[i]).distance(knuckles[i]) < 1e-4,
+                "{i}"
+            );
+        }
+    }
+
+    #[test]
+    fn flesh_fills_the_room_between_knuckles() {
+        let mut studio = arm("room");
+        let middle = |studio: &Studio| {
+            let ends = [KNUCKLES[1], KNUCKLES[2]].map(|name| place(studio, name));
+            // Between the bones, not at their ends.
+            let start = place(studio, "hand.1");
+            studio
+                .flesh()
+                .distance(start.lerp(0.5 * (ends[0] + ends[1]), 0.75))
+                .value
+        };
+        assert!(middle(&studio) < 0.0);
+        pull(&mut studio, "palm_ring.1", ACROSS, Follow::Limb);
+        assert!(middle(&studio) < 0.0, "{}", middle(&studio));
+    }
+
+    #[test]
+    fn a_thumbs_root_stays_under_the_skin() {
+        let mut studio = arm("thumb");
+        for by in [2.0 * ACROSS, -2.0 * ACROSS] {
+            pull(&mut studio, "thumb.0", by, Follow::Limb);
+            let thumb = studio.handles()[studio.handle_named("thumb.0").unwrap()].joint;
+            let skin = studio.skin_without(thumb).unwrap();
+            let out = skin.distance(place(&studio, "thumb.0")).value;
+            assert!(out < 1e-3, "{out}");
+            studio.undo();
+        }
+    }
 }

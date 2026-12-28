@@ -20,6 +20,7 @@ use std::{
 };
 
 use glam::{Quat, Vec3};
+use rayon::prelude::*;
 
 use crate::{
     Anchor, Crease, Field, Part, PosedHead, PosedPlate, Scar, TaperedCapsule,
@@ -30,8 +31,11 @@ use crate::{
     wrinkle::Wrinkles,
 };
 
+mod between;
 mod pack;
 mod slide;
+
+pub use between::Between;
 
 /// Voxels along each side of a brick.
 const SIDE: usize = 8;
@@ -54,7 +58,7 @@ const MOST_ON_PLATE: usize = 30_000;
 /// Brushes at least this many coarse voxels wide work on the coarse grid.
 const BROAD: f32 = 12.0;
 /// A dab narrower than this many voxels goes on the finest grid.
-const NARROW: f32 = 2.5;
+const NARROW: f32 = 1.5;
 /// With this many pages the finest grid gets no more. The other two never need so many.
 const MOST_FINEST: usize = 450_000;
 /// The least that a brick has to be changed to get a page, in its voxels.
@@ -162,6 +166,11 @@ pub struct Rises {
     pub plates: Vec<f32>,
     /// From all webs and heads.
     pub others: f32,
+}
+
+/// Whether two strokes leave the same clay.
+pub fn do_same(a: &[Scar], b: &[Scar]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.does_same(b))
 }
 
 /// Which bone is where on the mold.
@@ -370,7 +379,7 @@ impl Deed {
     fn is(&self, task: Task<'_>) -> bool {
         match (self, task) {
             (Self::Crease(own), Task::Crease(other)) => own.is_like(other),
-            (Self::Stroke(own), Task::Stroke(other)) => own == other,
+            (Self::Stroke(own), Task::Stroke(other)) => do_same(own, other),
             _ => false,
         }
     }
@@ -597,6 +606,11 @@ impl Clay {
         }
     }
 
+    /// The body that it is on, or `None` for a plate.
+    pub(crate) fn body(&self) -> Option<&Field> {
+        self.mold.body()
+    }
+
     /// Whether a stroke is sculpting, not a scar, and some of it is on this clay. If this is
     /// paint, the same for strokes of the same mask.
     pub fn is_under(&self, stroke: &[Scar]) -> bool {
@@ -694,7 +708,7 @@ impl Clay {
     /// different, only those on top of it are done again. `rest` is the body at rest, to make
     /// the clay on if it has to be made anew.
     pub fn follow(&mut self, rest: &Field, strokes: &[Vec<Scar>]) {
-        self.catch_up(rest, strokes, &|| false);
+        self.catch_up(Some(rest), strokes, &|| false);
     }
 
     /// Like [`follow`](Self::follow), but gives up when `stop` says so.
@@ -704,14 +718,32 @@ impl Clay {
         strokes: &[Vec<Scar>],
         stop: &dyn Fn() -> bool,
     ) -> Option<Self> {
-        self.catch_up(rest, strokes, stop).then_some(self)
+        self.catch_up(Some(rest), strokes, stop).then_some(self)
     }
 
-    /// Returns false if it was stopped, which leaves the clay in pieces.
-    fn catch_up(&mut self, rest: &Field, strokes: &[Vec<Scar>], stop: &dyn Fn() -> bool) -> bool {
-        let all = self.tasks(rest.creases(), strokes);
+    /// Without `rest` it stays on the mold that it is on, with the creases that it has. Returns
+    /// false if it was stopped, which leaves the clay in pieces.
+    fn catch_up(
+        &mut self,
+        rest: Option<&Field>,
+        strokes: &[Vec<Scar>],
+        stop: &dyn Fn() -> bool,
+    ) -> bool {
+        let creases = match rest {
+            Some(rest) => rest.creases().to_vec(),
+            None => {
+                let deeds = self.strokes.iter().map(|(deed, _)| deed);
+                let creases = deeds.filter_map(|deed| match deed {
+                    Deed::Crease(crease) => Some(crease.clone()),
+                    Deed::Stroke(_) => None,
+                });
+                creases.collect()
+            }
+        };
+        let all = self.tasks(&creases, strokes);
         let [old, new] = self.compare(&all);
-        if !self.is_bare() && self.fits(rest) && self.remembers(old.start) {
+        let fits = rest.is_none_or(|rest| self.fits(rest));
+        if !self.is_bare() && fits && self.remembers(old.start) {
             if old.end == self.strokes.len() {
                 for (_, patch) in self.strokes.split_off(old.start).into_iter().rev() {
                     self.revert(patch.unwrap_or_default());
@@ -842,13 +874,17 @@ impl Clay {
         (self.clock, self.made) = (made, made);
     }
 
-    /// Bare skin on another body, or the same plate in another shape.
-    fn renew(&mut self, rest: &Field) {
+    /// Bare skin on another body, or the same plate in another shape. Without `rest` it is
+    /// the same body.
+    fn renew(&mut self, rest: Option<&Field>) {
         let made = self.clock + 1;
         let mask = self.mask.take();
-        *self = match &*self.mold {
-            Mold::Body(_) => Self::new(rest.clone()),
-            Mold::Plate(plate) => Self::on_plate(rest.plate(&plate.name).unwrap_or(plate)),
+        *self = match (&*self.mold, rest) {
+            (_, None) => Self::with_voxel(None, self.mold.clone(), self.voxel),
+            (Mold::Body(_), Some(rest)) => Self::new(rest.clone()),
+            (Mold::Plate(plate), Some(rest)) => {
+                Self::on_plate(rest.plate(&plate.name).unwrap_or(plate))
+            }
         };
         self.mask = mask;
         (self.clock, self.made) = (made, made);
@@ -882,8 +918,36 @@ impl Clay {
     }
 
     fn repeat(&mut self, stroke: &[Scar]) {
+        let dose = stroke.first().map_or(1.0, Scar::dose);
+        if dose == 0.0 {
+            return;
+        }
         for scar in stroke {
             self.sculpt(scar, 0..scar.points().len());
+        }
+        if dose != 1.0 {
+            self.dilute(dose);
+        }
+    }
+
+    /// Leaves only so much of what the stroke in hand did, or does the opposite below 0.
+    /// Brushes do not go by how strong they are in proportion, and this does.
+    fn dilute(&mut self, dose: f32) {
+        let new = self.patch.new.iter().map(|(page, _)| (*page, None));
+        let old = self.patch.before.iter();
+        let old = old.map(|(page, before)| (*page, Some(before.clone())));
+        let pages: Vec<_> = new.chain(old).collect();
+        let mixed = pages.into_par_iter().map(|(page, before)| {
+            let mut values = Page::clone(&self.pages[page as usize - 1]);
+            let before = before.as_deref().unwrap_or(&EMPTY);
+            for (value, before) in values.iter_mut().zip(before) {
+                *value = before + dose * (*value - before);
+            }
+            (page, Arc::new(values))
+        });
+        for (page, values) in mixed.collect::<Vec<_>>() {
+            self.write(page, values);
+            self.count(page as usize - 1);
         }
     }
 
@@ -1415,14 +1479,9 @@ impl Clay {
         let Dab { brush, width, .. } = dab;
         let is_full = self.pages.len() - self.free.len() > MOST_FINEST;
         // The coarsest grid that shows something this wide.
-        // A line is much narrower than the brush, and would come out as a string of beads.
-        let narrow = match brush {
-            Brush::Crease | Brush::Scar => 2.0 * NARROW,
-            _ => NARROW,
-        };
         let grid = |broad: f32| match width / self.voxel {
             wide if wide >= broad => 0,
-            wide if wide >= narrow || is_full => 1,
+            wide if wide >= NARROW || is_full => 1,
             _ => 2,
         };
         match brush {
@@ -1897,8 +1956,8 @@ impl Clay {
                     if weight <= 0.0 {
                         continue;
                     }
-                    // Rounded at the bottom, by about what the grid can hold.
-                    let round = 1.5 * voxel / width;
+                    // Rounded at the bottom, by what the grid can hold without making beads of it.
+                    let round = 3.0 * voxel / width;
                     let edge = (side * side + round * round).sqrt() - round;
                     let cut = 0.35 * width * strength * (-4.5 * edge).exp();
                     let draw = 0.4 * width * strength.abs() * side * weight;
@@ -2106,6 +2165,11 @@ impl Clay {
         if size.iter().product::<usize>() > MOST_BRICKS {
             return;
         }
+        self.lay_out(first, size);
+    }
+
+    /// Makes the grid this big, which has to be enough for all that is there.
+    fn lay_out(&mut self, first: [i32; 3], size: [usize; 3]) {
         let bricks: Vec<_> = (0..self.index.len())
             .map(|slot| self.brick_of(slot))
             .collect();

@@ -32,6 +32,7 @@ const EDGE: Color32 = paint::solid(colors::EDGE);
 pub const OXBLOOD: Color32 = paint::solid(colors::OXBLOOD);
 pub const BONE: Color32 = paint::solid(colors::BONE);
 pub const DIM: Color32 = paint::solid(colors::DIM);
+pub const SUNNY: Color32 = paint::solid(colors::OUT);
 const ALARM: Color32 = paint::solid(colors::ALARM);
 
 /// How far the panels stay from the edges of the window.
@@ -404,7 +405,13 @@ fn tray(context: &Context, desk: &Desk<'_>) {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 let card = desk.tool.card();
                 let hint = match desk.tool {
+                    Tool::Pose if desk.shaped.is_some() => {
+                        "Drag the face to where this takes it. Press Done when it is there."
+                    }
                     Tool::Pose if desk.sets_limits => limits::HINT,
+                    Tool::Pose if desk.stop.is_some_and(|stop| stop.is_limit) => {
+                        "The joint is at its limit. On the right you can let it go further."
+                    }
                     Tool::Pose => pose_hint(desk.pull),
                     Tool::Sculpt if desk.picks_strokes => {
                         "Click a stroke and drag it over the skin. Delete takes it out. Esc goes \

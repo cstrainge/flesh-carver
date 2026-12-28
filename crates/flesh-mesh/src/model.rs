@@ -1,13 +1,17 @@
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+};
 
 use flesh_kernel::{Armature, Field, JointId, Quat, Vec3};
 use glam::Vec2;
 use rayon::prelude::*;
 
 use crate::{
-    Bend, Density, Mesh, MeshError, Surface,
+    Bend, Density, Face, Mesh, MeshError, Surface,
     bends::{Bending, bends, plate_shares},
     bits::{ball, limb, teeth},
+    expressions::faces,
     mesh,
     pack::pack,
     unwrap::{Flat, unwrap},
@@ -43,12 +47,41 @@ pub struct Model {
     pub pieces: Vec<Piece>,
     /// What the skin does besides following the skeleton when a joint bends.
     pub bends: Vec<Bend>,
+    /// What it can do with its face, or with anything else.
+    pub faces: Vec<Face>,
     /// The joints of all eyelids, and how they turn to shut the eyes.
     pub blink: Vec<(usize, Quat)>,
     /// Plates that could not be turned into a mesh, and why.
     pub notices: Vec<String>,
+    pub size: Size,
     /// The creature with its mouths open, for looking at its lips.
     pub(crate) open: Field,
+}
+
+/// How large a model gets in a file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    /// How many times larger the real creature is than the model.
+    pub scale: f32,
+    /// How long the unit is that the file is in, in meters. `None` is what other tools expect:
+    /// centimeters in an `.fbx`, which says so itself, and meters in an `.obj`, which cannot.
+    pub unit: Option<f32>,
+}
+
+impl Hash for Size {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.scale.to_bits().hash(state);
+        self.unit.map(f32::to_bits).hash(state);
+    }
+}
+
+impl Default for Size {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            unit: None,
+        }
+    }
 }
 
 /// A joint of the skeleton. It turns everything after it.
@@ -317,9 +350,11 @@ impl Model {
             name: name.to_owned(),
             blink: blink.collect(),
             bends,
+            faces: faces(armature, secondary, &skeleton, [field, &ajar], &pieces),
             joints: skeleton.joints,
             pieces,
             notices,
+            size: Size::default(),
             open: ajar,
         })
     }
@@ -541,10 +576,10 @@ fn shown(shape: &Shape, field: &Field) -> Vec<f32> {
 }
 
 /// The joints of an eye.
-struct EyeJoints {
+pub(crate) struct EyeJoints {
     /// `None` for an opening without a ball.
-    ball: Option<usize>,
-    lids: Vec<usize>,
+    pub(crate) ball: Option<usize>,
+    pub(crate) lids: Vec<usize>,
 }
 
 pub(crate) struct Skeleton {
@@ -556,9 +591,9 @@ pub(crate) struct Skeleton {
     /// The joint that moves each part of the field.
     movers: Vec<usize>,
     /// The joint of the jaw in each head of the field that has a mouth.
-    jaws: Vec<Option<usize>>,
+    pub(crate) jaws: Vec<Option<usize>>,
     /// The joints of each eye of the field: the ball, the upper and the lower lid.
-    eyes: Vec<EyeJoints>,
+    pub(crate) eyes: Vec<EyeJoints>,
 }
 
 /// What the variants of a creature come from.

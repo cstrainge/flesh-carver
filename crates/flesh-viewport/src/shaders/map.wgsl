@@ -59,6 +59,17 @@ struct Cell {
     room: f32,
 }
 
+// Whether the map is being drawn, so that not all cells are there yet.
+var<private> is_mapping: bool = false;
+
+// Where the words of another cell start than the one at hand.
+fn cell_elsewhere(p: vec3f) -> u32 {
+    if is_mapping {
+        return 0u;
+    }
+    return cell_at(p).at;
+}
+
 fn cell_at(p: vec3f) -> Cell {
     let size = vec3f(vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u]));
     let edge = map_number(MAP_EDGE);

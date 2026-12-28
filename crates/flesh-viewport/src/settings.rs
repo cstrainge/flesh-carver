@@ -7,10 +7,11 @@
 use flesh_kernel::{Brush, Pupil};
 
 use crate::{
-    Brushes, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio, Tool,
+    Brushes, Deed, Dial, Feature, MaskBrush, MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
     app::Tunes,
+    colors::Color,
     desk::{Action, Desk, command},
-    sliders,
+    expressions, size, sliders,
 };
 
 /// Settings that belong together, under a title.
@@ -28,11 +29,23 @@ pub enum Setting {
         label: &'static str,
         options: Vec<Press>,
     },
+    /// One of several that belong together in twos.
+    Pairs {
+        label: &'static str,
+        rows: Vec<Vec<Press>>,
+    },
     Switch {
         label: &'static str,
         more: String,
         is_on: bool,
         act: fn(bool) -> Action,
+    },
+    /// Something to type.
+    Text {
+        label: &'static str,
+        more: String,
+        value: String,
+        act: fn(String) -> Action,
     },
     Buttons(Vec<Press>),
     Colors {
@@ -54,6 +67,10 @@ pub enum Own {
     Masks,
     /// The name of a slider and the title that it goes under.
     SliderForm,
+    /// A list to pick the next expression from.
+    NewExpression,
+    /// The name of the one that is being made.
+    ExpressionName,
 }
 
 pub struct Slide {
@@ -79,6 +96,8 @@ pub struct Press {
     pub is_on: bool,
     /// Why it cannot be clicked, if it cannot.
     pub why_not: Option<&'static str>,
+    /// The color that it has elsewhere too.
+    pub color: Option<Color>,
     pub act: Action,
 }
 
@@ -89,11 +108,12 @@ impl Press {
             more: more.into(),
             is_on: false,
             why_not: None,
+            color: None,
             act,
         }
     }
 
-    fn picked(self, is_on: bool) -> Self {
+    pub fn picked(self, is_on: bool) -> Self {
         Self { is_on, ..self }
     }
 
@@ -188,12 +208,15 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         title: title.to_owned(),
         settings,
     };
-    // A slider that is being made comes first, because everything else goes into it.
+    // A slider or an expression that is being made comes first, because everything else goes into it.
     let shaping = sliders::shaping(desk).into_iter();
     shaping
         .chain([titled(("Hidden parts", hidden(desk)))])
+        .chain(expressions::shaping(desk))
         .chain(of_tools.into_iter().map(titled))
         .chain(sliders::groups(desk))
+        .chain(expressions::group(desk))
+        .chain(size::group(desk))
         .chain(bones.into_iter().map(titled))
         .filter(|group| !group.settings.is_empty())
         .collect()
@@ -282,6 +305,8 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 )));
             }
         }
+        // It has settings of its own while an expression is being made.
+        Tool::Pose if desk.shaped.is_some() => {}
         Tool::Pose => {
             let relax = Press::new("Relax", "Let everything go back to rest", Action::Relax);
             list.push(Setting::Buttons(vec![
@@ -412,6 +437,36 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
     list
 }
 
+/// What links limbs, so that all of them are sculpted at once, for the one in hand.
+fn link(desk: &Desk<'_>) -> Vec<Press> {
+    let mut buttons = Vec::new();
+    if !desk.is_linked {
+        if desk.like > 1 {
+            let more = "Sculpt one of them and all get it, each at its own size, until you \
+                        release them.";
+            let all = Action::Link { all: true };
+            buttons.push(Press::new(format!("Link all {}", desk.like), more, all));
+        }
+        let more = "Links this one with the others that you link. Sculpt one and all get it.";
+        let label = if desk.linked > 0 {
+            "Link it too"
+        } else {
+            "Link"
+        };
+        buttons.push(Press::new(label, more, Action::Link { all: false }));
+    }
+    buttons.extend(release(desk));
+    buttons
+}
+
+fn release(desk: &Desk<'_>) -> Option<Press> {
+    let more = "Each limb keeps what was sculpted on it, and is on its own from now on.";
+    (desk.linked > 0).then(|| {
+        let label = format!("Release {} linked", desk.linked);
+        Press::new(label, more, Action::ReleaseLink)
+    })
+}
+
 fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let picks = |picks, label: &str, more: &str| {
         Press::new(label, more, Action::PickStrokes(picks)).picked(desk.picks_strokes == picks)
@@ -425,6 +480,13 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         ],
     });
     if !desk.picks_strokes {
+        if desk.linked > 1 {
+            let text = "What you sculpt on one linked limb goes on all of them.";
+            list.push(hint(text));
+        }
+        if let Some(release) = release(desk) {
+            list.push(Setting::Buttons(vec![release]));
+        }
         brush(desk, list);
     } else if desk.has_stroke {
         list.push(hint(
@@ -438,40 +500,39 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
 /// The brush in hand, or the one that the stroke in hand was made with.
 fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let brushes = desk.brushes;
+    let in_hand = Deed::new(brushes.picked, brushes.strength() < 0.0);
     // What was pulled has no other brush to be done with.
     let is_pull = |brush| brush == Brush::Move;
-    let all = Brushes::ALL.into_iter();
-    let fitting =
-        all.filter(|&brush| !desk.has_stroke || is_pull(brush) == is_pull(brushes.picked));
-    let options = fitting.filter_map(|brush| {
-        let (label, more) = match brush {
-            Brush::Clay => ("Clay", "Builds up in flat strips. Alt digs."),
-            Brush::Crease => ("Crease", "Cuts a sharp line. Alt raises a ridge."),
-            Brush::Inflate => ("Inflate", "Swells the flesh straight out. Alt sinks it in."),
-            Brush::Smooth => ("Smooth", "Irons out lumps and creases, in the body too."),
-            Brush::Move => ("Move", "Grabs a lump and pulls it along."),
-            Brush::Bone => (
-                "Bone",
-                "Brings out the bones: elbows, knuckles, a spine. Alt buries them.",
-            ),
-            Brush::Folds => ("Folds", "Wrinkles the skin, most of all at the joints."),
-            Brush::Edge => ("Edge", "Sharpens a rim into a blade. Alt cuts it flat."),
-            // They are tools of their own.
-            Brush::Scar | Brush::Paint => return None,
-        };
+    let press = |deed: Deed| {
         let mut next = brushes;
-        next.picked = brush;
+        next.picked = deed.brush;
         // Another brush for the same stroke, as wide and as strong as it is.
         if desk.has_stroke {
             next.set_width(brushes.width());
             next.set_strength(brushes.strength());
         }
-        Some(Press::new(label, more, Action::Sculpt(next)).picked(brushes.picked == brush))
+        next.set_strength(deed.signed(next.strength()));
+        let look = deed.look();
+        let press = Press::new(look.label, look.more, Action::Sculpt(next));
+        Press {
+            color: Some(look.color),
+            ..press.picked(deed == in_hand)
+        }
+    };
+    let rows = Deed::ROWS.iter().map(|row| &row[..]);
+    let rows = rows.chain([&[Deed::LAST][..]]).map(|row| {
+        let fits = |deed: &&Deed| !desk.has_stroke || is_pull(deed.brush) == is_pull(in_hand.brush);
+        row.iter().filter(fits).map(|deed| press(*deed)).collect()
     });
-    list.push(Setting::Choice {
+    list.push(Setting::Pairs {
         label: "Brush",
-        options: options.collect(),
+        rows: rows.filter(|row: &Vec<_>| !row.is_empty()).collect(),
     });
+    if !desk.has_stroke {
+        list.push(hint(
+            "Hold Shift to smooth with any brush. Hold Alt for the opposite of the one in hand.",
+        ));
+    }
     let size = Slide::new("Size", brushes.width(), Brushes::WIDTHS, move |width| {
         let mut brushes = brushes;
         brushes.set_width(width);
@@ -481,34 +542,14 @@ fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     list.push(Setting::Slide(size.logarithmic().more(keys)));
     // What moves goes where the hand goes.
     if brushes.picked != Brush::Move {
-        let digs = brushes.strength() < 0.0;
-        let with = move |strength: f32, digs| {
-            // At nothing it would forget which way it goes.
-            let strength = strength.max(if digs { 0.01 } else { 0.0 });
-            let mut brushes = brushes;
-            brushes.set_strength(if digs { -strength } else { strength });
-            Action::Sculpt(brushes)
-        };
         let strength = brushes.strength().abs();
-        let slide = Slide::new("Strength", strength, [0.0, 1.0], move |to| with(to, digs));
+        let slide = Slide::new("Strength", strength, [0.0, 1.0], move |to| {
+            let mut brushes = brushes;
+            brushes.set_strength(in_hand.signed(to));
+            Action::Sculpt(brushes)
+        });
         let keys = format!("{}+Shift+wheel", command());
         list.push(Setting::Slide(slide.more(keys)));
-        // A new stroke has Alt for that.
-        if desk.has_stroke && !matches!(brushes.picked, Brush::Smooth | Brush::Folds) {
-            let [plain, other] = match brushes.picked {
-                Brush::Crease | Brush::Scar => ["Cut", "Raise"],
-                Brush::Inflate => ["Swell", "Sink"],
-                Brush::Bone => ["Bring out", "Bury"],
-                Brush::Edge => ["Sharpen", "Flatten"],
-                _ => ["Build up", "Dig"],
-            };
-            let way =
-                |to, label: &str| Press::new(label, "", with(strength, to)).picked(digs == to);
-            list.push(Setting::Choice {
-                label: "Way",
-                options: vec![way(false, plain), way(true, other)],
-            });
-        }
     }
 }
 
@@ -709,12 +750,37 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
     list
 }
 
+/// Sets a limit without any numbers: pose the joint as far as it should go, and press this.
+/// At a limit it lets the joint go on instead.
+fn stop_here(stop: Stop) -> Press {
+    let [does, doing] = match stop.way {
+        TurnGrip::Sway => ["lean", "leaning"],
+        TurnGrip::Twist => ["twist", "twisting"],
+        _ => ["bend", "bending"],
+    };
+    let degrees = stop.angle.to_degrees().round();
+    if stop.is_limit {
+        let more = format!(
+            "It stops at {degrees}° now. This takes that limit away, so that you can set another."
+        );
+        return Press::new(format!("Let it {does} further"), more, Action::GoFurther);
+    }
+    let more = format!(
+        "Makes this the farthest it goes this way: {degrees}°. Then turn it the other way and do \
+         the same."
+    );
+    Press::new(format!("Stop {doing} here"), more, Action::StopHere)
+}
+
 /// The way to the limits, which only show once they are asked for.
 fn set_limits(desk: &Desk<'_>) -> Option<Setting> {
     desk.turning?;
     let more = "How far this joint bends and twists, so that you cannot overextend it.";
-    let press = Press::new("Set limits", more, Action::SetLimits(true));
-    Some(Setting::Buttons(vec![press]))
+    let mut presses = vec![Press::new("Set limits", more, Action::SetLimits(true))];
+    if let Some(stop) = desk.stop {
+        presses.insert(0, stop_here(stop));
+    }
+    Some(Setting::Buttons(presses))
 }
 
 fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
@@ -764,6 +830,9 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         let more = "Save this limb and all that is on it, to drag it out of any creature. \
                     Sculpted clay and scars do not come along yet.";
         buttons.push(Press::new("Keep as piece", more, Action::KeepPiece));
+    }
+    if desk.starts_limb {
+        buttons.extend(link(desk));
     }
     if desk.alike > 0 {
         let more = "Every finger, toe or spine like the one that this grows from gets the \

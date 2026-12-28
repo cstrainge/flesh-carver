@@ -71,6 +71,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   and whips, like a tail or a tentacle.
   The orange dot bends the limb forward and back, the teal one bends it to the side, and the
   purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
+  To give a joint a limit, turn it as far as it should go and press *Stop bending here*, or
+  the same for leaning and twisting. Then turn it the other way and do that again. At a limit
+  a lock shows up beside the dot, and the button lets the joint go further instead.
   *Set limits* shows how far the joint goes, and is the same for every joint. *Forward and
   back*, *Side to side* and *Twist* each have a *Lock* and a slider, and a dot of the same
   color to drag on the creature. A bend turns along with the twist, so a hand that is turned
@@ -78,16 +81,25 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   *Ball* are good places to start from. Click another joint to go on with that one, and press
   *Done* or Esc to go back to posing. The limits stay on, and their dots are out of the way.
   *Copy to whole limb* is for spines, necks and tails. To make a solid hip or
-  shoulder, pick its joints with Select (Shift-click) and press *Lock together*. They then
-  move as one piece, and the limbs that start there still swing. *Glide* lets a whole limb
+  shoulder, pick its joints with Select (Shift-click) and press *Lock together*. In Pose they
+  then move as one piece, and the limbs that start there still swing. Stretch can still
+  change the shape of that piece. *Glide* lets a whole limb
   slide over the body it grows from, like a shoulder blade over the ribs. It stays as deep in
   the skin and leans with it, and the yellow line shows how far it goes. Pull its first joint
   to slide it, or pull further along and it comes with you. Limits hold in Pose and
   Play, are saved with the creature, and shape the bends in an export.
   Pull a lower jaw to open it, an eyelid to shut it, or an eyeball to make it look around. In Play eyes blink, and a creature
   that has no pose bites.
+  *New expression* teaches the creature something to do, such as a snarl. Pick a name, drag the
+  face to where the snarl takes it, and press *Done*. From then on a slider plays it. Jaws,
+  lids, eyes and limbs move as always. Drag a lip, a brow or a cheek and the skin comes along,
+  with a dot where you hold it. Scroll while you drag to take more skin along, and press Delete
+  to let it go. *Pulls skin* does that anywhere on the body. The names in the list are the ones that
+  face capture knows.
 - **Stretch** reshapes the body. Bones grow and shrink, and the limb beyond the joint
   comes along, unless you turn that off. Click a joint to set its thickness.
+  Pull a knuckle and the palm changes shape with it: the bones beside it give a little, and
+  the flesh between them fills the gap. Hold Ctrl or Cmd to move only that one point.
   The limb of a selected joint has a small dot halfway along each bone. Click or drag one
   for another joint there.
 - **Solid** turns flesh hard, with Select, Stretch or Grow. Click a joint and pull up
@@ -182,8 +194,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   around a plate under the skin, like a kneecap. *Bone* brings out the skeleton where you
   rub: joints knob out of a hollow, shafts show as a ridge, and so does a plate under the
   skin. Alt buries them again. *Edge* finds the rim next to the
-  pointer and sharpens it into a blade; Alt cuts it flat. Hold Shift to smooth with any
-  brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
+  pointer and sharpens it into a blade; Alt cuts it flat. Most brushes have an opposite next
+  to them, such as Inflate and Deflate. Hold Alt for the opposite of the one in hand, and
+  Shift to smooth. The ring shows the size, and has the color of what the brush will do. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds and bones. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
@@ -282,6 +295,8 @@ Everything has a button. These are quicker:
 | Click `F`, `B`, `L`, `R`, `T` or `U` on the ball | Look from the front, back, left, right, top or under. Again for the opposite side |
 | `,` | Back to the view before |
 | `G` | Show or hide the ground |
+| `L` | Park the light where it is, to turn the creature under it. Again and it follows your view |
+| Ctrl+L or Cmd+L held, and move the mouse | Swing the light around the creature. It stays parked there |
 | Shift-drag or middle-drag | Slide it |
 | Scroll or pinch | Zoom, or while pulling a joint, change its thickness |
 | `1` to `9`, `0` | Pick a tool |
@@ -291,7 +306,7 @@ Everything has a button. These are quicker:
 | `[` and `]` | Thinner or thicker, for the selected joint, the next scar or the brush |
 | `Space` while growing | Leave a joint and keep pulling |
 | `Delete` or `Backspace` | Take off the joint, plate, muscle, string or scar under the pointer, with any tool. A limb closes up around a joint that goes |
-| Ctrl or Cmd while stretching | Switch whether the rest of the limb comes along |
+| Ctrl or Cmd while stretching | Move only this one point, or the rest of the limb too if you turned that off |
 | `M` | Turn mirroring on or off |
 | `P` | Play or stop |
 | `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
@@ -340,7 +355,9 @@ puts them somewhere at random.
 Sliders can be mixed, and you can go on reshaping the creature wherever they stand. They are saved in its
 file, and moving one changes a single line there. With Mirror on, a slider works on both
 sides. A slider cannot add or remove parts or joints. What you sculpt, scar or paint while
-you make one stays on the creature, wherever the slider is.
+you make one comes and goes with it: wrinkles for *Old*, scabs for *Sick*. At the other end a
+lump becomes a dent, but scars and paint just stay away. What you sculpt at any other time
+stays, wherever the sliders are.
 
 Numbers that a file defines for its formulas show up in the same place. To try the example,
 take a copy, so that saving does not change the original:
@@ -361,6 +378,9 @@ To render an image without a window:
 ```sh
 cargo run --release -p flesh-carver -- --shot arm.png --yaw 200
 ```
+
+The light in an image stays in front of the creature. With `--follow-light` it goes along with
+the camera, as it does in the window.
 
 To time how fast it draws, poses and sculpts on your computer, for a creature of your own or
 for the sample arm:
@@ -397,6 +417,12 @@ joint that folds there are two shapes, such as `elbow_bend` and `elbow_back`, wh
 its muscles and roll its flesh. Fade one in as far as the joint is bent. Plates over a joint
 turn halfway, and the same shapes keep them stiff. A clip in the file bends one joint after
 the other and does just that, then blinks, so press play in Blender to see it.
+
+Every expression becomes a blend shape that holds all it does: skin, jaw, lids, eyes and ears.
+Those with a name that face capture knows are called just what it calls them, so a `noseSneer`
+comes out as `noseSneerLeft` and `noseSneerRight`. Names of your own stay as they are, and what
+a creature has no expression for is left out. Use either the shapes or the bones of a jaw or a
+lid, because the two add up. In Unreal, turn on **Import Morph Targets**. Nanite ignores them.
 
 All skin is laid out flat for textures, with seams where they show least, and all versions
 share that layout. Next to the `.fbx` you get a folder of textures, and Blender shows the
@@ -465,6 +491,18 @@ my_script | flesh-carver export imp.flesh --variants - --out-dir build
 A script can write JSON instead: `[{"name": "grunt_01", "bulky": 0.3}, ...]`. Several are made
 at once, and `--jobs` sets how many. At the end it compares
 the skeletons, and says so if the variants cannot share animations.
+
+### Real size and units
+
+Type a creature's **Height** under **Size**, such as `80 m`, `12 mm` or `6 ft 2 in`, and all of
+it gets that large. You sculpt a kaiju exactly like a bug, because only its file knows the real
+size. Sizes show in millimeters, or in meters for giants, unless you pick another unit.
+
+Every export has the real size. An `.fbx` is in centimeters and says so, which Blender, Unreal,
+Unity and Godot all read. An `.obj` cannot say what it is in, so it is in meters. For a tool that
+wants another unit there is `flesh-carver export --unit mm`, and `flesh-carver set imp.flesh
+--height 80m --out kaiju.flesh` sets the size without the window. We have measured this in
+Blender only. A resin print is as long as you ask for, whatever the real size is.
 
 ### Bones and flesh apart
 

@@ -1,13 +1,14 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
 use flesh_viewport::{
-    Frame, Gpu, Ground, Lock, Studio, Tool, app, bench, export, many_knees,
+    Frame, Gpu, Ground, Light, Lock, Studio, Tool, app, bench, export, many_knees,
     shelf::{self, Creature},
     snapshot,
 };
 
 mod about;
 mod ball;
+mod expressions;
 mod icon;
 mod limits;
 #[cfg(target_os = "macos")]
@@ -47,6 +48,8 @@ exist yet starts out as a bare torso.
   --trial-hair N   Hang this many strands of hair on it. Only for an image
   --no-bones       Hide the armature lines
   --ground         Show the grid under the creature in an image
+  --follow-light   Light an image from beside the camera, as in the window. Otherwise the
+                   light always comes from above the creature's front
 
 Nothing is saved until you press Save. It all goes in the .flesh file: the shape, and
 the scars and the pose below it.";
@@ -67,6 +70,7 @@ struct Options {
     trial_hair: u32,
     show_bones: bool,
     shows_ground: bool,
+    light_follows: bool,
 }
 
 /// Changes to the camera's starting view.
@@ -96,6 +100,7 @@ impl Options {
             trial_hair: 0,
             show_bones: true,
             shows_ground: false,
+            light_follows: false,
         };
         while let Some(flag) = args.next() {
             let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -145,6 +150,7 @@ impl Options {
                         .map_err(|_| format!("--trial-hair needs a whole number, not {text:?}"))?;
                 }
                 "--no-bones" => options.show_bones = false,
+                "--follow-light" => options.light_follows = true,
                 "--ground" => options.shows_ground = true,
                 "--set" => {
                     let text = value()?;
@@ -239,6 +245,10 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
                 path,
                 &export::Settings {
                     in_layers: options.in_layers,
+                    size: flesh_viewport::Size {
+                        scale: creature.studio.scale(),
+                        unit: None,
+                    },
                     ..Default::default()
                 },
             )?
@@ -282,6 +292,10 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
         ground: options
             .shows_ground
             .then(|| Ground::under(creature.studio.flesh())),
+        light: match options.light_follows {
+            true => Light::following(&camera),
+            false => Light::default(),
+        },
     };
     let locks = match options.trial_hair {
         0 => Vec::new(),

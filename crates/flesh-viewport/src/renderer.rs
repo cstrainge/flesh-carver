@@ -8,7 +8,7 @@ use flesh_kernel::{
 use wgpu::util::DeviceExt;
 
 use crate::{
-    Change, ClayBuffer, Ground, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
+    Change, ClayBuffer, Ground, Light, Lock, Markers, OrbitCamera, Pace, SpaceMap, Studio, Tool,
     change::Shape,
     hair::{self, HairLayer},
     strips::Strips,
@@ -520,10 +520,11 @@ fn map_size(map: &HeadMap) -> usize {
     map.radii().len() + 2
 }
 
-/// The same as `HEAD_START`, `HEAD_SIZE` and `EYE_SIZE` in `field.wgsl`.
-pub(crate) const HEADS_START: usize = 4;
+/// The same as `HEAD_START`, `HEAD_SIZE`, `EYE_SIZE` and `TUG_SIZE` in `field.wgsl`.
+pub(crate) const HEADS_START: usize = 6;
 pub(crate) const HEAD_NUMBERS: usize = 57;
 pub(crate) const EYE_NUMBERS: usize = 115;
+pub(crate) const TUG_NUMBERS: usize = 9;
 
 /// The heads and eyes of a [`Field`], laid out for the shader.
 pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
@@ -536,12 +537,21 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
     const TOOTH: usize = 8;
     const EYE: usize = EYE_NUMBERS;
     const START: usize = HEADS_START;
+    const TUG: usize = TUG_NUMBERS;
     let maps = START + heads.len() * SIZE;
     let mut map = maps;
     let mut teeth = maps + heads.iter().map(|head| map_size(&head.map)).sum::<usize>();
     let eyes = teeth + heads.iter().map(|head| head.teeth.len()).sum::<usize>() * TOOTH;
-    let contours = eyes + field.eyes().len() * EYE;
-    let counts = [heads.len(), field.eyes().len(), eyes, contours];
+    let tugs = eyes + field.eyes().len() * EYE;
+    let contours = tugs + field.tugs().len() * TUG;
+    let counts = [
+        heads.len(),
+        field.eyes().len(),
+        eyes,
+        contours,
+        field.tugs().len(),
+        tugs,
+    ];
     let mut numbers = counts.map(|count| count as f32).to_vec();
     for (i, head) in heads.iter().enumerate() {
         let place = head.posed;
@@ -606,6 +616,16 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
         numbers.resize(eyes + (i + 1) * EYE - 2, 0.0);
         numbers.extend([eye.least, eye.skin]);
     }
+    for tug in field.tugs() {
+        numbers.extend(tug.center.to_array());
+        numbers.push(tug.reach);
+        numbers.extend(tug.pull.to_array());
+        let lip = tug
+            .lip
+            .map_or(0, |lip| 1 + 2 * lip.head + usize::from(lip.is_lower));
+        numbers.push(lip as f32);
+        numbers.push(field.strain_of(tug));
+    }
     // For each shaped bone, where its contour starts and which piece of it the bone has,
     // and how much closer the rows are before and after it. The
     // bones of a limb share one contour.
@@ -656,6 +676,10 @@ struct View {
     pixel: f32,
     forward: [f32; 3],
     samples: u32,
+    lamp: [f32; 3],
+    lamp_pad: u32,
+    sky: [f32; 3],
+    sky_pad: u32,
     bounds_center: [f32; 3],
     show_bones: u32,
     size: [f32; 2],
@@ -707,6 +731,7 @@ pub struct Frame {
     pub tool: Tool,
     /// The grid under the creature, if it shows.
     pub ground: Option<Ground>,
+    pub light: Light,
 }
 
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
@@ -925,6 +950,10 @@ impl Renderer {
             pixel: 2.0 * half_height / height,
             forward: forward.into(),
             samples: frame.samples.max(1),
+            lamp: frame.light.lamp.into(),
+            lamp_pad: 0,
+            sky: frame.light.sky.into(),
+            sky_pad: 0,
             bounds_center: center.into(),
             show_bones: frame.show_bones.into(),
             size: [width, height],

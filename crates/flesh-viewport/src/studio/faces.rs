@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use flesh_kernel::{Eye, Mouth, Pose, PosedEye, PosedHead, Vec2, Vec3, twin_name};
 
-use super::{Change, Studio};
+use super::Studio;
 use crate::OrbitCamera;
 
 /// What is seen moving by less than this, relative to how much it does, goes by up and down
@@ -162,10 +162,11 @@ impl Studio {
         let Some(grab) = self.face_grab.take() else {
             return;
         };
-        if self.pose.openings() != grab.before.openings() {
-            let change = Change::Pose(grab.before);
-            self.changes.push((self.strokes.len(), change));
-            self.undone.clear();
+        let before = &grab.before;
+        if self.pose.openings() != before.openings()
+            || self.pose.expressions() != before.expressions()
+        {
+            self.note_pose(grab.before);
         }
     }
 
