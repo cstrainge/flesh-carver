@@ -144,6 +144,13 @@ fn hint(text: impl Into<String>) -> Setting {
 
 /// All that can be set right now: the tool first, then what is selected, then the creature.
 pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
+    if desk.sets_limits {
+        // Nothing else, so that it is clear what they are about.
+        return vec![Group {
+            title: "Joint limits".to_owned(),
+            settings: vec![Setting::Own(limits::settings)],
+        }];
+    }
     let mut selected = selected(desk);
     let dials = desk.dials.iter().enumerate();
     let dials = dials
@@ -599,9 +606,7 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                     Action::Heal,
                 )]));
             }
-            if desk.turning.is_some() {
-                list.push(Setting::Own(limits::choice));
-            }
+            list.extend(set_limits(desk));
         }
         (Tool::Muscle, _) => {
             // A strung muscle has a tone of its own.
@@ -615,6 +620,14 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
         _ => {}
     }
     list
+}
+
+/// The way to the limits, which only show once they are asked for.
+fn set_limits(desk: &Desk<'_>) -> Option<Setting> {
+    desk.turning?;
+    let more = "How far this joint bends and twists, so that you cannot overextend it.";
+    let press = Press::new("Set limits", more, Action::SetLimits(true));
+    Some(Setting::Buttons(vec![press]))
 }
 
 fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
@@ -632,6 +645,7 @@ fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     }
     if desk.turning.is_some() {
         list.push(Setting::Own(limits::lock));
+        list.extend(set_limits(desk));
     }
     if let Some(is_on) = desk.is_secondary {
         list.push(Setting::Switch {
