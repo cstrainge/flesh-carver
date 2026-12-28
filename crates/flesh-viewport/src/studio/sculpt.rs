@@ -820,7 +820,7 @@ impl Studio {
                 .strokes
                 .iter()
                 .flatten()
-                .filter(|scar| scar.brush().is_some() && scar.mask().is_none())
+                .filter(|scar| scar.is_clay())
                 .filter_map(|scar| scar.points().first()?.first());
             if !anchors.any(|anchor| anchor.bone == plate.name) {
                 return None;

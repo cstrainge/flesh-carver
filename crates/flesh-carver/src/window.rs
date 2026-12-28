@@ -192,6 +192,8 @@ impl Shell {
         };
         if let Some(studio) = self.app.changed() {
             screen.load(studio);
+        } else if screen.has_hair_come() {
+            screen.load(self.app.studio());
         }
         let again = match screen.draw(frame, output, is_still) {
             Ok(again) => again,

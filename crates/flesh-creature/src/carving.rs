@@ -48,6 +48,9 @@
 //!   the width, and how much paint, which is negative if it wiped paint off.
 //!   At the end of the line of any stroke, `slider` and the name of a slider of the creature
 //!   say that the stroke comes and goes with it: `crease 0.004 0.5 slider wrinkled`.
+//! - `hair` is a lock of hair: how thick it is from its middle, how much hair is in it from 0
+//!   to 1, the point where it is rooted, and then `along` with where it goes from there. That
+//!   is measured the way the bone lies: to its side, along it, and to its front.
 //! - `lift` goes on with the same stroke elsewhere, where the brush left the flesh.
 //! - `bone` and `spline` tell where the points of a limb were, as its `points` in the
 //!   creature's file. Bones go by the number of a point, so when the file has gained
@@ -70,6 +73,9 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io};
+
+/// Comes before the path of a lock of hair.
+const ALONG: &str = "along ";
 
 pub(crate) mod section;
 
@@ -511,6 +517,10 @@ fn stroke_text(stroke: &[Scar]) -> String {
         for anchors in scar.points() {
             let _ = writeln!(text, " {}", point(anchors));
         }
+        if let Some(hair) = scar.hair() {
+            let along: Vec<_> = hair.iter().map(|p| tuple(*p, 1e5)).collect();
+            let _ = writeln!(text, " {ALONG}{}", along.join(" "));
+        }
     }
     text
 }
@@ -599,7 +609,7 @@ struct Contents {
 /// A scar that is still being read, and its points.
 type Stretch = (Scar, Vec<Vec<Anchor>>);
 
-const BRUSHES: [Brush; 9] = [
+const BRUSHES: [Brush; 10] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -609,6 +619,7 @@ const BRUSHES: [Brush; 9] = [
     Brush::Inflate,
     Brush::Bone,
     Brush::Scar,
+    Brush::Hair,
 ];
 
 fn word_for(brush: Brush) -> &'static str {
@@ -623,6 +634,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Bone => "bony",
         Brush::Scar => "wound",
         Brush::Paint => "paint",
+        Brush::Hair => "hair",
     }
 }
 
@@ -697,6 +709,16 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
             continue;
         }
         let code = &words_of(code);
+        if stroke.is_some()
+            && let (Some(old), Some((scar, _))) =
+                (contents.written.last_mut(), last_of(&mut strokes))
+            && matches!(scar.brush(), Some((Brush::Hair, _)))
+            && let Some(along) = code.strip_prefix(ALONG).and_then(read_tuples)
+        {
+            *scar = scar.with_hair(along.into());
+            old.go_on(&mut waiting, line, comment);
+            continue;
+        }
         let is_lift = word == "lift";
         let count = strokes.len();
         let is_read = (!is_lift || stroke.is_some())

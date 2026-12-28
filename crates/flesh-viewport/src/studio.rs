@@ -23,6 +23,7 @@ use crate::{
 
 #[cfg(test)]
 mod beating;
+mod bond;
 mod cleave;
 mod covers;
 mod drags;
@@ -39,6 +40,7 @@ mod joints;
 mod limbs;
 mod limits;
 mod links;
+mod locks;
 mod masks;
 mod mirror;
 mod mouths;
@@ -69,6 +71,8 @@ use joint_gizmo::JointGrab;
 use limbs::LimbGrab;
 use limits::TurnGrab;
 pub use limits::{Kind, Room, Stop, TurnDial, TurnGrip};
+use locks::Hair;
+pub use locks::Pulled;
 pub use masks::MaskBrush;
 use masks::Masks;
 use mirror::{held_in_middle, stretch_twin};
@@ -260,6 +264,7 @@ pub struct Studio {
     shells: Vec<Arc<Clay>>,
     brushes: Brushes,
     masks: Masks,
+    hair: Hair,
     sculpting: Option<Sculpting>,
     /// The stroke that was picked to be changed.
     picked_stroke: Option<PickedStroke>,
@@ -417,6 +422,7 @@ impl Studio {
             shells: Vec::new(),
             brushes: Brushes::default(),
             masks: Masks::default(),
+            hair: Hair::default(),
             sculpting: None,
             picked_stroke: None,
             wounds: OnceCell::default(),
@@ -1562,7 +1568,8 @@ impl Studio {
                 pose.stretch(joint, 1.0 + (goal.stretched(joint) - 1.0) * amount);
             }
             pose.shift(goal.shifted() * amount);
-            self.pose = self.planted(pose, &goal);
+            let pose = self.planted(pose, &goal);
+            self.pose = self.armature.closed(&pose, None);
             self.repose();
         } else {
             self.set_flex(amount);
@@ -1789,6 +1796,7 @@ impl Studio {
         self.handles = self.find_handles(&self.sway.pose(&self.armature, &self.pose));
         self.strands = self.strokes.iter().map(|s| self.trace(s)).collect();
         self.settle();
+        self.comb();
     }
 
     /// Bends the hinge to a point in its range: 0 is open and 1 is closed.
