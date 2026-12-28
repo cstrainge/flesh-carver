@@ -2,8 +2,8 @@ use std::{cell::Cell, path::Path, sync::Arc};
 
 use flesh_creature::{Called, Carving, Document, SaveError, Shoot};
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Joints, Pose,
-    Quat, Scar, ScarRelief, Side, Strand, Sway, Vec3, mirrored,
+    Armature, Bone, Brush, Clay, CrossSection, Field, Follow, Hinge, Joint, JointId, Pose, Quat,
+    Scar, ScarRelief, Side, Strand, Sway, Vec2, Vec3, mirrored,
 };
 
 use crate::{
@@ -15,6 +15,7 @@ use crate::{
 
 #[cfg(test)]
 mod beating;
+mod covers;
 mod eyes;
 mod faces;
 mod fan;
@@ -24,6 +25,7 @@ mod join;
 mod joint_gizmo;
 mod joints;
 mod limbs;
+mod limits;
 mod mirror;
 mod mouths;
 mod plates;
@@ -41,6 +43,8 @@ use group::GroupGrab;
 pub use group::Part;
 use joint_gizmo::JointGrab;
 use limbs::LimbGrab;
+use limits::TurnGrab;
+pub use limits::{Kind, Room, TurnDial, TurnGrip};
 use mirror::{held_in_middle, stretch_twin};
 pub use mouths::Feature;
 use mouths::JawGrab;
@@ -91,7 +95,6 @@ pub(crate) struct Body {
     pub(crate) armature: Armature,
     /// The joints that can be grabbed.
     pub(crate) points: Vec<JointId>,
-    pub(crate) joints: Joints,
 }
 
 /// Where a new piece of limb comes out.
@@ -108,6 +111,9 @@ struct Bud {
     /// How thick it is where it starts.
     radius: f32,
 }
+
+/// How far a limb can be made to glide, relative to how thick the body beneath it is.
+const GLIDE: f32 = 1.5;
 
 /// How thick a new limb is, relative to what it grows from.
 const LIMB: f32 = 0.5;
@@ -156,7 +162,6 @@ pub struct Studio {
     pub(crate) document: Option<Document>,
     /// The joints that can be grabbed.
     pub(crate) points: Vec<JointId>,
-    joints: Joints,
     pub(crate) pose: Pose,
     /// Whether what is done on one side happens on the other too.
     mirror: bool,
@@ -191,6 +196,9 @@ pub struct Studio {
     /// The flesh in the hand, to make the creature bonier or plumper.
     pub(crate) kneading: Option<Kneading>,
     pub(crate) fattens_spot: bool,
+    /// Whether the Shape tool only changes the skin near the pointer, and how much of it.
+    pub(crate) shapes_spot: bool,
+    pub(crate) pinch_size: f32,
     /// The side of a body in the hand, to make it wider or deeper.
     pub(crate) molding: Option<Molding>,
     pub(crate) pinch: Option<Pinch>,
@@ -228,6 +236,7 @@ pub struct Studio {
     select_grab: Option<SelectGrab>,
     joint_grab: Option<JointGrab>,
     limb_grab: Option<LimbGrab>,
+    turn_grab: Option<TurnGrab>,
     row: Option<Row>,
     /// Whether the next drag with Select pulls out a row.
     pulls_row: bool,
@@ -254,7 +263,7 @@ impl Studio {
     /// # Panics
     ///
     /// If the armature is not valid.
-    pub fn new(armature: Armature, joints: Joints) -> Self {
+    pub fn new(armature: Armature) -> Self {
         let flesh = armature.compile().expect("the armature is valid");
         let points = armature
             .joints(&Pose::default())
@@ -265,7 +274,6 @@ impl Studio {
             armature,
             document: None,
             points,
-            joints,
             pose: Pose::default(),
             mirror: false,
             strokes: Vec::new(),
@@ -286,6 +294,8 @@ impl Studio {
             flexing: None,
             kneading: None,
             fattens_spot: false,
+            shapes_spot: false,
+            pinch_size: crate::shape::PINCH,
             molding: None,
             pinch: None,
             resting: None,
@@ -311,6 +321,7 @@ impl Studio {
             select_grab: None,
             joint_grab: None,
             limb_grab: None,
+            turn_grab: None,
             row: None,
             pulls_row: false,
             group: Vec::new(),
@@ -332,12 +343,17 @@ impl Studio {
     pub fn open(document: Document) -> Option<Self> {
         let body = document.build();
         let points = own_points(&body);
-        let mut studio = Self::new(body.armature?, Joints::default());
+        let mut studio = Self::new(body.armature?);
         studio.points = points;
         let carving = document.carving();
         for (joint, turn) in &carving.turns {
             if let Some(joint) = studio.armature.find(joint) {
                 studio.pose.bend(joint, *turn);
+            }
+        }
+        for (joint, by) in &carving.glides {
+            if let Some(joint) = studio.armature.find(joint) {
+                studio.pose.glide(joint, *by);
             }
         }
         for (name, to) in &carving.openings {
@@ -419,11 +435,17 @@ impl Studio {
             let name = self.armature.name(joint).to_owned();
             (name, pose.rotation(joint))
         });
+        let joints = self.armature.joints(pose).into_iter();
+        let glides = joints.map(|(joint, _)| {
+            let name = self.armature.name(joint).to_owned();
+            (name, pose.glided(joint))
+        });
         let openings = pose.openings().iter();
         let openings = openings.map(|(name, to)| (name.to_string(), *to));
         Carving {
             mirror: self.mirror,
             turns: turns.filter(|(_, turn)| *turn != Quat::IDENTITY).collect(),
+            glides: glides.filter(|(_, by)| *by != Vec2::ZERO).collect(),
             openings: openings.collect(),
             strokes: self.strokes.clone(),
         }
@@ -567,7 +589,6 @@ impl Studio {
         Body {
             armature: self.armature.clone(),
             points: self.points.clone(),
-            joints: self.joints.clone(),
         }
     }
 
@@ -821,24 +842,29 @@ impl Studio {
             self.pose = grab.pose.carried(&before.armature, &body.armature);
             self.set_body(body);
         } else if tool == Tool::Pose {
-            self.pose =
-                before
-                    .armature
-                    .reach(&grab.pose, grab.joint, grab.to, &self.joints, grab.facing);
+            self.pose = before
+                .armature
+                .reach(&grab.pose, grab.joint, grab.to, grab.facing);
             self.mirror_pose(&grab.pose);
         } else {
             let radius = before.armature.joint_at_rest(grab.joint).radius * grab.thicker;
+            let (lead, to) = match follow {
+                Follow::Limb if grab.to != grab.from => piece_in_hand(&grab),
+                _ => (grab.joint, grab.to),
+            };
+            let to = aimed(&grab, lead, to, follow);
             if let Some(document) = &mut self.document {
-                let Some(armature) = stretch_file(document, &grab, radius, follow, self.mirror)
-                else {
+                let radius = (grab.thicker != 1.0 && lead == grab.joint).then_some(radius);
+                let stretched =
+                    stretch_file(document, &grab, (lead, to), radius, follow, self.mirror);
+                let Some(armature) = stretched else {
                     self.grab = Some(grab);
                     return;
                 };
                 self.armature = armature;
             } else {
                 self.armature = before.armature.clone();
-                self.armature
-                    .move_joint(&grab.pose, grab.joint, grab.to, follow);
+                self.armature.move_joint(&grab.pose, lead, to, follow);
                 self.armature.set_radius(grab.joint, radius);
             }
         }
@@ -850,7 +876,6 @@ impl Studio {
     pub(crate) fn set_body(&mut self, body: Body) {
         self.armature = body.armature;
         self.points = body.points;
-        self.joints = body.joints;
     }
 
     /// Lets go of the joint in hand.
@@ -926,11 +951,7 @@ impl Studio {
                 return false;
             };
             document.release();
-            Body {
-                armature,
-                points,
-                joints: Joints::default(),
-            }
+            Body { armature, points }
         } else {
             let mut armature = before.armature.clone();
             if !armature.remove(joint) {
@@ -1018,7 +1039,9 @@ impl Studio {
         let joints = self.armature.joints(pose);
         let mut joints = joints.iter();
         !pose.openings().is_empty()
-            || joints.any(|(joint, _)| pose.rotation(*joint) != Quat::IDENTITY)
+            || joints.any(|(joint, _)| {
+                pose.rotation(*joint) != Quat::IDENTITY || pose.glided(*joint) != Vec2::ZERO
+            })
     }
 
     /// Turns every joint back to rest.
@@ -1047,8 +1070,9 @@ impl Studio {
     /// if it has one, or else bites. Eyes blink. Nothing of this is saved.
     pub fn play(&mut self, amount: f32, seconds: f32) {
         let moves = self.is_posed() || self.has_beats();
+        let flexes = !moves && self.hinge().is_some();
         let goal = self.resting.get_or_insert_with(|| self.pose.clone());
-        if moves || self.joints.hinges.is_empty() {
+        if !flexes {
             let goal = goal.clone();
             let mut pose = goal.clone();
             for beat in self.armature.beats() {
@@ -1057,7 +1081,11 @@ impl Studio {
             pose.run(seconds);
             self.play_face(&mut pose, &goal, amount, seconds, !moves);
             for (joint, _) in self.armature.joints(&goal) {
-                pose.bend(joint, Quat::IDENTITY.slerp(goal.rotation(joint), amount));
+                // What is locked stays the way it is posed.
+                if !self.armature.is_locked(joint) {
+                    pose.bend(joint, Quat::IDENTITY.slerp(goal.rotation(joint), amount));
+                    pose.glide(joint, goal.glided(joint) * amount);
+                }
             }
             self.pose = pose;
             self.repose();
@@ -1103,6 +1131,62 @@ impl Studio {
         true
     }
 
+    /// How far the limb of a handle glides over the body, and the most that makes sense. `None`
+    /// if there is nothing for it to glide over.
+    pub fn glide(&self, handle: usize) -> Option<[f32; 2]> {
+        let first = self.start_of_limb(handle)?;
+        let radius = self.armature.ground_beneath(first)?;
+        Some([self.armature.joint_at_rest(first).glide, GLIDE * radius])
+    }
+
+    /// The first joint of the limb that a handle is on, if it grows out of another.
+    fn start_of_limb(&self, handle: usize) -> Option<JointId> {
+        let mut joint = self.handles[handle].joint;
+        while !self.armature.is_sprout(joint) {
+            joint = self.armature.parent_of(joint)?;
+        }
+        Some(joint)
+    }
+
+    /// Around the places that the limb of a handle can glide to.
+    pub fn glide_rim(&self, handle: usize) -> Vec<Vec3> {
+        let first = self.start_of_limb(handle);
+        first.map_or_else(Vec::new, |first| self.armature.glide_rim(&self.pose, first))
+    }
+
+    /// Lets the whole limb of a handle glide this far over the body, in meters. Returns false
+    /// if the creature's file keeps it from changing. Finish with
+    /// [`drop_joint`](Self::drop_joint).
+    pub fn set_glide(&mut self, handle: usize, glide: f32) -> bool {
+        let Some(joint) = self.start_of_limb(handle) else {
+            return true;
+        };
+        if self.grab.is_none() {
+            self.grab = Some(self.hold(joint, Tool::Stretch, Vec3::ZERO, Vec3::Z));
+        }
+        let glide = (glide.max(0.0) * 1e3).round() / 1e3;
+        let twin = self.other(self.armature.name(joint));
+        if let Some(document) = &mut self.document {
+            if !document.set_glide(self.armature.name(joint), glide) {
+                return false;
+            }
+            if let Some(twin) = twin {
+                document.also(|document| document.set_glide(&twin, glide));
+            }
+            let Some(armature) = document.build().armature else {
+                return false;
+            };
+            self.armature = armature;
+        } else {
+            self.armature.set_glide(joint, glide);
+        }
+        if let Some(grab) = &mut self.grab {
+            grab.moved = true;
+        }
+        self.repose();
+        true
+    }
+
     /// Lets loose limbs and plates swing after the body for so many seconds. Returns whether any of
     /// them still moves.
     pub fn sway(&mut self, seconds: f32) -> bool {
@@ -1132,8 +1216,13 @@ impl Studio {
         }
     }
 
+    /// The hinge that the demo arm plays with. Other creatures show off their own poses.
     fn hinge(&self) -> Option<Hinge> {
-        self.joints.hinges.first().copied()
+        if self.document.is_some() {
+            return None;
+        }
+        let mut joints = self.points.iter();
+        joints.find_map(|joint| self.armature.hinge(*joint))
     }
 
     /// The angle of the hinge from rest.
@@ -1225,11 +1314,7 @@ impl Studio {
         let points = own_points(&built);
         if let Some(armature) = built.armature {
             self.pose = self.pose.carried(&self.armature, &armature);
-            self.set_body(Body {
-                armature,
-                points,
-                joints: Joints::default(),
-            });
+            self.set_body(Body { armature, points });
             self.repose();
         }
     }
@@ -1492,15 +1577,8 @@ impl Body {
     fn moved_to(&self, armature: Armature) -> Self {
         let find = |joint: JointId| armature.find(self.armature.name(joint));
         let points = self.points.iter().filter_map(|joint| find(*joint));
-        let hinges = self.joints.hinges.iter().filter_map(|hinge| {
-            let joint = find(hinge.joint)?;
-            Some(Hinge { joint, ..*hinge })
-        });
         Self {
             points: points.collect(),
-            joints: Joints {
-                hinges: hinges.collect(),
-            },
             armature,
         }
     }
@@ -1597,12 +1675,7 @@ fn grow_limb(
         let points = own_points(&built);
         let armature = built.armature?;
         let tip = armature.find(&grown)?;
-        let joints = Joints::default();
-        let body = Body {
-            armature,
-            points,
-            joints,
-        };
+        let body = Body { armature, points };
         return Some((body, tip));
     }
     if buried {
@@ -1700,21 +1773,60 @@ fn shoot_and_twin<'a>(body: &Armature, mut shoot: Shoot<'a>) -> (Shoot<'a>, Opti
     (shoot, Some(twin))
 }
 
+/// The joint to move and where to, when what is in the hand is part of a locked piece. All
+/// of that goes along, so it keeps its shape.
+fn piece_in_hand(grab: &Grab) -> (JointId, Vec3) {
+    let before = &grab.before.armature;
+    let lead = before.start_of_piece(grab.joint);
+    let at = before.joints(&grab.pose);
+    let place = |joint: JointId| at.iter().find(|(other, _)| *other == joint);
+    let start = place(lead).map_or(grab.from, |(_, at)| *at);
+    match lead == grab.joint {
+        true => (lead, grab.to),
+        false => (lead, start + grab.to - grab.from),
+    }
+}
+
+/// Where to ask for a joint so that it ends up at `to`. A limb that gets another shape can
+/// bend in another way, because its limits go along with it.
+fn aimed(grab: &Grab, lead: JointId, to: Vec3, follow: Follow) -> Vec3 {
+    let mut goal = to;
+    let mut best = (to, f32::INFINITY);
+    for _ in 0..8 {
+        let mut body = grab.before.armature.clone();
+        body.move_joint(&grab.pose, lead, goal, follow);
+        let mut joints = body.joints(&grab.pose).into_iter();
+        let Some((_, at)) = joints.find(|(joint, _)| *joint == lead) else {
+            break;
+        };
+        let missed = to - at;
+        if missed.length() < best.1 {
+            best = (goal, missed.length());
+        }
+        if missed.length() < 1e-5 {
+            break;
+        }
+        goal += missed;
+    }
+    best.0
+}
+
 /// Pulls a point in the creature's file so that it gets to where the pointer is in
 /// the pose, and makes it `radius` thick.
 fn stretch_file(
     document: &mut Document,
     grab: &Grab,
-    radius: f32,
+    (joint, mut to): (JointId, Vec3),
+    radius: Option<f32>,
     follow: Follow,
     mirror: bool,
 ) -> Option<Armature> {
     let before = &grab.before.armature;
-    let (name, mut to) = (before.name(grab.joint), grab.to);
-    if mirror && before.is_in_middle(grab.joint) {
-        to = held_in_middle(before, &grab.pose, grab.joint, to);
+    let name = before.name(joint);
+    if mirror && before.is_in_middle(joint) {
+        to = held_in_middle(before, &grab.pose, joint, to);
     }
-    let mut goal = before.rest_position(&grab.pose, grab.joint, to);
+    let mut goal = before.rest_position(&grab.pose, joint, to);
     let mut armature = None;
     // Bent curves change shape along the way, so see where the point lands and
     // correct. At rest the first try is right.
@@ -1724,22 +1836,21 @@ fn stretch_file(
         }
         let built = document.build().armature?;
         let mut joints = built.joints(&grab.pose).into_iter();
-        let (_, landed) = joints.find(|(joint, _)| *joint == grab.joint)?;
+        let (_, landed) = joints.find(|(other, _)| *other == joint)?;
         let missed = to - landed;
-        goal += built.rest_position(&grab.pose, grab.joint, to)
-            - built.rest_position(&grab.pose, grab.joint, landed);
+        goal += built.rest_position(&grab.pose, joint, to)
+            - built.rest_position(&grab.pose, joint, landed);
         armature = Some(built);
         if missed.length() < 3e-4 {
             break;
         }
     }
-    let radius = (grab.thicker != 1.0).then_some(radius);
     if radius.is_some_and(|radius| document.set_radius(name, radius)) {
         armature = document.build().armature;
     }
     let after = armature?;
     let bodies = [before, &after];
-    if mirror && stretch_twin(document, bodies, grab.joint, radius, follow == Follow::Limb) {
+    if mirror && stretch_twin(document, bodies, joint, radius, follow == Follow::Limb) {
         return document.build().armature;
     }
     Some(after)
@@ -1771,8 +1882,8 @@ mod tests {
     }
 
     fn studio() -> Studio {
-        let (arm, joints) = clawed_arm();
-        Studio::new(arm, joints)
+        let arm = clawed_arm();
+        Studio::new(arm)
     }
 
     /// A stroke that runs through the elbow in the opening view.

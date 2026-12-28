@@ -382,3 +382,19 @@ fn limbs_keep_their_place_on_a_body_that_widens() {
     assert!(to(arm).distance(Vec3::new(0.36, 0.44, 0.02)) < 1e-4);
     assert!(to(half).x > 0.13 && to(half).x < 0.2);
 }
+
+#[test]
+fn a_bone_can_run_the_way_its_front_faces() {
+    // This one is normalized to just short of 1.
+    let axis = Vec3::Z * 0.84;
+    for front in [Vec3::Z, -Vec3::Z, Vec3::new(1e-7, 0.0, 1.0)] {
+        let start = Vec3::Z * 0.13;
+        let sections = [CrossSection::ROUND; 2];
+        let bone = TaperedCapsule::new(start, start + axis, 0.03, 0.02, front, sections);
+        for [a, b] in [[0, 1], [1, 2], [2, 0]] {
+            assert!(bone.frame()[a].dot(bone.frame()[b]).abs() < 1e-3);
+        }
+        let above = bone.distance(Vec3::new(0.0, 0.3, 0.5)).value;
+        assert!((above - 0.274).abs() < 2e-3, "{above}");
+    }
+}

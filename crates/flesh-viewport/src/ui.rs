@@ -11,21 +11,25 @@ use egui::{
 };
 use flesh_creature::Clay;
 use flesh_kernel::{Brush, Pupil};
-use flesh_viewport::{Brushes, Dial, FanKind, Feature, Grip, Icon, Studio, Tool};
+use flesh_viewport::{Brushes, Dial, FanKind, Feature, Grip, Icon, Kind, Room, Studio, Tool};
 
-use crate::{app::Tunes, shelf};
+use crate::{
+    app::Tunes,
+    limits::{self, Limits},
+    shelf,
+};
 
-const PANEL: Color32 = Color32::from_rgb(0x16, 0x19, 0x1F);
+pub const PANEL: Color32 = Color32::from_rgb(0x16, 0x19, 0x1F);
 const RAISED: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x39);
 const EDGE: Color32 = Color32::from_rgb(0x3A, 0x40, 0x4C);
-const OXBLOOD: Color32 = Color32::from_rgb(0x7A, 0x23, 0x2D);
-const BONE: Color32 = Color32::from_rgb(0xF7, 0xF5, 0xF0);
-const DIM: Color32 = Color32::from_rgb(0xA9, 0xAD, 0xB6);
+pub const OXBLOOD: Color32 = Color32::from_rgb(0x7A, 0x23, 0x2D);
+pub const BONE: Color32 = Color32::from_rgb(0xF7, 0xF5, 0xF0);
+pub const DIM: Color32 = Color32::from_rgb(0xA9, 0xAD, 0xB6);
 const ALARM: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x7A);
 /// The gizmo's arrows. None of them looks like flesh or bone.
-const ALONG: Color32 = Color32::from_rgb(0x8F, 0xD1, 0x5A);
-const AROUND: Color32 = Color32::from_rgb(0x5A, 0xB4, 0xF0);
-const OUT: Color32 = Color32::from_rgb(0xF2, 0xC1, 0x4E);
+pub const ALONG: Color32 = Color32::from_rgb(0x8F, 0xD1, 0x5A);
+pub const AROUND: Color32 = Color32::from_rgb(0x5A, 0xB4, 0xF0);
+pub const OUT: Color32 = Color32::from_rgb(0xF2, 0xC1, 0x4E);
 
 /// How far the panels stay from the edges of the window.
 const GAP: f32 = 12.0;
@@ -112,6 +116,7 @@ pub struct Desk<'a> {
     pub fat: f32,
     /// Whether a drag only fattens one place.
     pub fattens_spot: bool,
+    pub shapes_spot: bool,
     /// Whether what is selected could be on the other side too, but is not.
     pub can_copy: bool,
     /// Whether what is selected can be repeated in a row.
@@ -143,6 +148,20 @@ pub struct Desk<'a> {
     pub hearts: Vec<Heart>,
     pub dots: Vec<Dot>,
     pub gizmo: Option<Handles>,
+    /// How far the selected joint turns, to drag.
+    pub limits: Option<Limits>,
+    /// Around the places that its limb can glide to, in pixels of the window.
+    pub glides: Vec<[f32; 2]>,
+    /// The joints that are locked, in pixels of the window.
+    pub locks: Vec<[f32; 2]>,
+    /// How the selected joint turns, if it can.
+    pub turning: Option<Kind>,
+    /// How much it twists and gives to the side, if that has a limit.
+    pub rooms: Vec<(Room, [f32; 2])>,
+    /// Whether the rest of its limb turns in another way.
+    pub can_share_turning: bool,
+    /// Whether the selected joints are one solid piece. `None` if there are not several.
+    pub is_group_locked: Option<bool>,
     /// The edges of all parts that are selected together, or one point for a joint.
     pub marks: Vec<Vec<[f32; 2]>>,
     /// Whether two plates are selected that could be one.
@@ -212,8 +231,14 @@ pub enum Action {
     Relax,
     Thickness(f32),
     Tone(f32),
+    Turning(Kind),
+    Room(Room, f32),
+    ShareTurning,
+    /// Makes one solid piece of the joints that are selected, or not.
+    LockGroup(bool),
     Fat(f32),
     FattenSpot(bool),
+    ShapeSpot(bool),
     LimbFollows(bool),
     Brush(f32),
     Sculpt(Brushes),
@@ -278,6 +303,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     hearts(ui, desk);
     marks(ui, desk);
     gizmo(ui, desk);
+    limits::draw(ui, desk);
     dots(ui, desk);
     ring(ui, desk);
     sketch(ui, desk);
@@ -876,9 +902,10 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             tone_setting(
                 ui,
                 desk,
-                "Drag a limb, jaw or eyelid. Click a joint to set how firm or floppy it is.",
+                "Drag a limb, jaw or eyelid. Click a joint to lock it or set how it turns.",
                 actions,
             );
+            limits::choice(ui, desk, actions);
         }
         Tool::Select if desk.pulls_row => {
             row_button(ui, desk, actions);
@@ -923,6 +950,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 count => format!("{count} parts. Drag one and they all go. Delete takes them out."),
             };
             ui.label(RichText::new(hint).color(DIM));
+            limits::group_lock(ui, desk, actions);
             if desk.can_join
                 && ui
                     .button("Join")
@@ -949,6 +977,7 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     ui.label(RichText::new(hint).color(DIM));
                 }
             }
+            limits::lock(ui, desk, actions);
             row_button(ui, desk, actions);
             copy_button(ui, desk, actions);
             if desk.starts_limb {
@@ -968,7 +997,28 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
             }
         }
         Tool::Shape => {
-            let hint = "Only the place you pull changes. Try a broad chest and a narrow waist.";
+            for (spot, label, more) in [
+                (
+                    false,
+                    "All around",
+                    "A pull makes the body wider or deeper there.",
+                ),
+                (
+                    true,
+                    "Just here",
+                    "A pull only takes the skin near it along, at the end of any limb.",
+                ),
+            ] {
+                let choice = ui.selectable_label(desk.shapes_spot == spot, label);
+                if choice.on_hover_text(more).clicked() {
+                    actions.push(Action::ShapeSpot(spot));
+                }
+            }
+            let hint = if desk.shapes_spot {
+                "Pull brows, cheeks and snouts out of the end of a limb, or push them in."
+            } else {
+                "Try a broad chest and a narrow waist."
+            };
             ui.label(RichText::new(hint).color(DIM));
         }
         Tool::Fan => {
@@ -981,7 +1031,8 @@ fn tool_settings(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                 }
             }
             let eye = "Click anywhere on the skin to open an eye. Drag one to move it.";
-            let mouth = "Click a head to cut a mouth there. Drag a jaw to open it.";
+            let mouth = "Click the end of a limb to cut a mouth. Drag a jaw to open it, its lips to \
+                         bend them, or a tooth to make it longer.";
             for (feature, label, more) in
                 [(Feature::Eye, "Eye", eye), (Feature::Mouth, "Mouth", mouth)]
             {
