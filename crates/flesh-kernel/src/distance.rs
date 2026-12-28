@@ -31,6 +31,9 @@ const CROOK_DEPTH: f32 = 0.5;
 /// sections do not quite match at a joint would show a seam without it. It costs
 /// a swelling of a twentieth of the softness.
 const SEAM: f32 = 0.02;
+/// The same between two bones of a limb with one [`Contour`](crate::Contour), which match at
+/// their joint. A little is left, or the blend would start with a kink.
+const NO_SEAM: f32 = 1e-4;
 /// Stands in for the distance to the joint where two shapes share none, as with a
 /// muscle that lies on a bone. All of what is between them counts as a crook.
 pub(crate) const NO_BALL: f32 = 1e6;
@@ -51,6 +54,16 @@ pub(crate) const BLEND_SLOPE: f32 = 1.25;
 /// `share` ignores the ball, so ownership still passes smoothly from bone to
 /// bone along a straight limb.
 pub fn smooth_min(a: Distance, b: Distance, softness: f32, ball: f32) -> Blend {
+    melt(a, b, softness, ball, SEAM)
+}
+
+/// How much softness is left without a crook, between two bones that match or do not.
+pub(crate) fn seam(is_match: bool) -> f32 {
+    if is_match { NO_SEAM } else { SEAM }
+}
+
+/// [`smooth_min`] with another [`seam`].
+pub(crate) fn melt(a: Distance, b: Distance, softness: f32, ball: f32, seam: f32) -> Blend {
     let gap = (a.value - b.value).abs();
     let (mut dip, mut mix) = (0.0, 0.0);
     if gap < softness {
@@ -58,7 +71,7 @@ pub fn smooth_min(a: Distance, b: Distance, softness: f32, ball: f32) -> Blend {
         // The harmonic mean is smooth and vanishes when either one does.
         let crook = 2.0 * past_a * past_b / (past_a + past_b).max(1e-20);
         let reach =
-            softness * ((crook + SEAM * softness) / (crook + CROOK_DEPTH * softness)).sqrt();
+            softness * ((crook + seam * softness) / (crook + CROOK_DEPTH * softness)).sqrt();
         let overlap = (reach - gap).max(0.0);
         dip = overlap * overlap / (4.0 * reach);
         mix = (softness - gap) / (2.0 * softness);

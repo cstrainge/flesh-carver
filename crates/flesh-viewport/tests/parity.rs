@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Eye, Field, Form, Head, HeadMap,
-    Hook, Joint, Mouth, Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped, Strap, TaperedCapsule,
-    Vec2, Vec3, Web,
+    Hook, Joint, Miter, Mouth, Part, Plate, Pose, Quat, Scar, ScarRelief, Shaped, Strap,
+    TaperedCapsule, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
     ClayBuffer, FIELD_SHADER, Gpu, PlateBuffers, ScarBuffers, Segment, SpaceMap, clawed_arm,
@@ -163,7 +163,13 @@ fn contoured() -> Field {
     let bone = |a, b, radii, span| {
         let sections = [CrossSection::new(1.3, 0.2, 0.1), CrossSection::ROUND];
         let contour = contour.clone();
+        let axis = |a: Vec3, b: Vec3| (b - a).normalize();
+        let way = (axis(ends[0], knee) + axis(knee, ends[1])).normalize();
+        let own = axis(a, b);
+        let ways = if a == knee { [way, own] } else { [own, way] };
+        let miter = Miter::new(own, ways, Vec3::Z);
         TaperedCapsule::curved(a, b, radii, [0.02, -0.02], Vec3::Z, sections)
+            .mitred(miter)
             .shaped(Some(Shaped { contour, span }))
     };
     let part = |name: &str, capsule: TaperedCapsule, continues| Part {

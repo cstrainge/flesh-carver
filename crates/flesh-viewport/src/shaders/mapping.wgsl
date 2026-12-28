@@ -82,7 +82,7 @@ fn mark(to: u32, parent: u32, c: vec3f, r: f32, is_block: bool) {
                 marked |= 1u << bit;
             }
             clay = min(clay, away - segments[i].rise - softness);
-            d = min(d, smooth_min(under, away, softness, ball));
+            d = min(d, smooth_min(under, away, softness, ball, segments[i].seam));
         }
         map[to + CELL_MASKS + word] = marked;
     }
