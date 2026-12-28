@@ -921,6 +921,39 @@ fn tiny_solid_limbs_are_light() {
 }
 
 #[test]
+fn thin_wings_keep_their_outline() {
+    let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
+    let place = |t: f32| Vec3::new(0.0, 0.48 + t, 0.2 * (3.0 * t).sin());
+    let radius = |t: f32| 0.012 * (1.0 - t.powi(6)).max(0.01).sqrt();
+    let root = Joint::new(place(0.0), radius(0.0), 0.0);
+    let mut last = body.sprout(Armature::ROOT, None, "wing", root);
+    let form = Form {
+        width: 12.0,
+        ..Form::default()
+    };
+    body.set_solid(last, 1.0, form);
+    for i in 1..=12 {
+        let t = i as f32 / 12.0;
+        let solid = Bone {
+            solid: 1.0,
+            ..Bone::default()
+        };
+        let joint = Joint::new(place(t), radius(t), 0.0);
+        last = body.grow(last, format!("wing_{i}"), joint, solid);
+    }
+    let field = body.compile().unwrap();
+    let model = Model::new("winged", &body, &field).unwrap();
+    let wing = model.pieces.iter().find(|piece| piece.name == "wing");
+    let mesh = &wing.unwrap().versions[0].mesh;
+    let off = mesh.quads.iter().map(|quad| {
+        let middle: Vec3 = quad.iter().map(|i| mesh.points[*i as usize]).sum();
+        field.plate_distance(0, 0.25 * middle).abs()
+    });
+    let mean = off.sum::<f32>() / mesh.quads.len() as f32;
+    assert!(mean < 4e-4, "{mean} off on average");
+}
+
+#[test]
 fn joints_move_the_flesh_beyond_them() {
     let model = model();
     let joint = |name: &str| {
