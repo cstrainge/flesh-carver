@@ -6,10 +6,10 @@ use fbxcel::{
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
-use crate::{Kind, Model, Moves, Piece, Shape, bake::file};
+use crate::{Kind, Model, Moves, Piece, Shape, Size, bake::file};
 
-/// FBX files are in centimeters.
-const SCALE: f32 = 100.0;
+/// FBX files are in centimeters, unless somebody wants something else.
+const UNIT: f32 = 0.01;
 /// What FBX counts time in, for a second.
 const SECOND: i64 = 46_186_158_000;
 /// How long each joint bends and comes back in the clip, and how many keys that takes.
@@ -33,7 +33,7 @@ use Value::{Bool, Double, Doubles, Floats, Int, Ints, Long, Longs, Text};
 /// its versions in groups that game engines switch between by distance. If its textures are
 /// in a folder next to the file, its materials show them.
 pub fn write_fbx(model: &Model, textures: Option<&str>, to: impl Write + Seek) -> io::Result<()> {
-    let written = Scene::new(to).and_then(|scene| scene.write(model, textures));
+    let written = Scene::new(to, model.size).and_then(|scene| scene.write(model, textures));
     written.map_err(|error| match error {
         Error::Io(error) => error,
         error => io::Error::other(error.to_string()),
@@ -49,11 +49,18 @@ struct Scene<W: Write + Seek> {
     drives: Vec<(i64, i64, &'static str)>,
     /// The strength of each bend, for every version of the pieces that it shapes.
     channels: Vec<Vec<i64>>,
+    /// How many units of the file a meter of the model is.
+    scale: f32,
+    /// In meters.
+    unit: f32,
 }
 
 impl<W: Write + Seek> Scene<W> {
-    fn new(to: W) -> Result<Self, Error> {
+    fn new(to: W, size: Size) -> Result<Self, Error> {
+        let unit = size.unit.unwrap_or(UNIT);
         Ok(Self {
+            scale: size.scale / unit,
+            unit,
             to: Writer::new(to, FbxVersion::V7_4)?,
             last_id: 1_000_000,
             links: Vec::new(),
@@ -179,8 +186,9 @@ impl<W: Write + Seek> Scene<W> {
         ] {
             self.integer(name, value)?;
         }
+        let centimeters = (f64::from(self.unit) * 1e4).round() / 100.0;
         for name in ["UnitScaleFactor", "OriginalUnitScaleFactor"] {
-            self.property(name, ["double", "Number", ""], vec![Double(1.0)])?;
+            self.property(name, ["double", "Number", ""], vec![Double(centimeters)])?;
         }
         self.close()?;
         self.close()?;
@@ -309,7 +317,10 @@ impl<W: Write + Seek> Scene<W> {
         let id = self.object("Model", name, ["Model", kind])?;
         self.node("Version", &[Int(232)])?;
         self.open("Properties70", &[])?;
-        let at = (at * SCALE).to_array().map(|v| Double(v.into())).into();
+        let at = (at * self.scale)
+            .to_array()
+            .map(|v| Double(v.into()))
+            .into();
         self.property("Lcl Translation", ["Lcl Translation", "", "A"], at)?;
         let turns = euler(turn, None)
             .to_array()
@@ -417,7 +428,10 @@ impl<W: Write + Seek> Scene<W> {
     fn geometry(&mut self, name: &str, shape: &Shape) -> Result<i64, Error> {
         let id = self.object("Geometry", name, ["Geometry", "Mesh"])?;
         self.node("GeometryVersion", &[Int(124)])?;
-        self.node("Vertices", &[Doubles(numbers(&shape.mesh.points, SCALE))])?;
+        self.node(
+            "Vertices",
+            &[Doubles(numbers(&shape.mesh.points, self.scale))],
+        )?;
         // The last corner of a face is marked by turning over all its bits.
         let corners = shape.mesh.quads.iter().flat_map(|q| {
             let [a, b, c, d] = q.map(|i| i as i32);
@@ -456,7 +470,7 @@ impl<W: Write + Seek> Scene<W> {
             self.node("Name", &[Text("Depth")])?;
             self.node("MappingInformationType", &[Text("ByPolygonVertex")])?;
             self.node("ReferenceInformationType", &[Text("IndexToDirect")])?;
-            let depths = shape.depths.iter().map(|depths| *depths * SCALE);
+            let depths = shape.depths.iter().map(|depths| *depths * self.scale);
             let depths = depths.flat_map(|p| [p.x.into(), p.y.into()]);
             self.node("UV", &[Doubles(depths.collect())])?;
             let corners = shape.mesh.quads.iter().flatten().map(|i| *i as i32);
@@ -506,7 +520,7 @@ impl<W: Write + Seek> Scene<W> {
         self.node("Version", &[Int(100)])?;
         let points = moves.iter().map(|(i, ..)| *i as i32).collect();
         self.node("Indexes", &[Ints(points)])?;
-        self.node("Vertices", &[Doubles(numbers(&ways, SCALE))])?;
+        self.node("Vertices", &[Doubles(numbers(&ways, self.scale))])?;
         self.node("Normals", &[Doubles(numbers(&normals, 1.0))])?;
         self.close()?;
         let channel = self.object("Deformer", name, ["SubDeformer", "BlendShapeChannel"])?;
@@ -589,7 +603,7 @@ impl<W: Write + Seek> Scene<W> {
                     if turns.last().is_none_or(|(at, _)| *at < time(which, key)) {
                         turns.push((time(which, key), angles));
                         let place = start + back * shift * strength(key);
-                        places.push((time(which, key), place * SCALE));
+                        places.push((time(which, key), place * self.scale));
                     }
                 }
             }
@@ -652,7 +666,7 @@ impl<W: Write + Seek> Scene<W> {
             Some((i as i32, f64::from(*share)))
         });
         let (points, shares): (Vec<i32>, Vec<f64>) = moved.unzip();
-        let bind = placed(model, joint);
+        let bind = placed(model, joint, self.scale);
         let id = self.object(
             "Deformer",
             &model.joints[joint].name,
@@ -676,10 +690,11 @@ impl<W: Write + Seek> Scene<W> {
         self.node("Version", &[Int(100)])?;
         self.node("NbPoseNodes", &[Int((joints.len() + meshes.len()) as i32)])?;
         let meshes = meshes.iter().map(|id| (*id, Mat4::IDENTITY));
+        let scale = self.scale;
         let joints = joints
             .iter()
             .enumerate()
-            .map(|(i, id)| (*id, placed(model, i)));
+            .map(|(i, id)| (*id, placed(model, i, scale)));
         for (id, place) in meshes.chain(joints) {
             self.open("PoseNode", &[])?;
             self.node("Node", &[Long(id)])?;
@@ -749,10 +764,10 @@ fn bending_joints(model: &Model) -> std::collections::BTreeSet<usize> {
     bends.chain(model.blink.iter().map(|lid| lid.0)).collect()
 }
 
-/// Where a joint is, in centimeters.
-fn placed(model: &Model, joint: usize) -> Mat4 {
+/// Where a joint is, in units of the file.
+fn placed(model: &Model, joint: usize, scale: f32) -> Mat4 {
     let joint = &model.joints[joint];
-    Mat4::from_rotation_translation(joint.turn, joint.position * SCALE)
+    Mat4::from_rotation_translation(joint.turn, joint.position * scale)
 }
 
 fn matrix(matrix: Mat4) -> Value<'static> {
