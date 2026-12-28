@@ -8,7 +8,7 @@ use std::{
 use glam::{Quat, Vec2, Vec3};
 
 use crate::{
-    Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hook, Miter, Part, Plate,
+    Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hide, Hook, Miter, Part, Plate,
     PosedPlate, PosedTug, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Tug, Turning, Web,
     WebPanel,
     beat::Rhythm,
@@ -212,6 +212,7 @@ pub struct Armature {
     webs: Vec<Web>,
     heads: Vec<Head>,
     eyes: Vec<Eye>,
+    hides: Vec<Hide>,
     pub(crate) expressions: Vec<Expression>,
     pub(crate) tugs: Vec<Tug>,
     pub(crate) ties: Vec<Tie>,
@@ -535,6 +536,7 @@ impl Armature {
             webs: Vec::new(),
             heads: Vec::new(),
             eyes: Vec::new(),
+            hides: Vec::new(),
             expressions: Vec::new(),
             tugs: Vec::new(),
             ties: Vec::new(),
@@ -1629,6 +1631,95 @@ impl Armature {
         flexed
     }
 
+    /// How fast the flesh of a level bone thickens where it starts and ends, so that it goes
+    /// on from one bone into the next without a step or a ring.
+    fn flow(&self, index: usize) -> [f32; 2] {
+        let taper = |i: usize| {
+            let (_, joint) = self.joint(i);
+            let limb = &self.limbs[i - 1];
+            let start = match limb.sprout {
+                Some(_) => joint.radius,
+                None => self.joint(limb.parent).1.radius,
+            };
+            let bone = joint.position - self.anchor(i);
+            let length = bone.length().max(1e-6);
+            ((joint.radius - start) / length, bone / length)
+        };
+        // Level on top of a bulge, and never steeper than either side is.
+        let through = |(a, into): (f32, Vec3), (b, out): (f32, Vec3)| {
+            let is_even = a * b > 0.0 && into.dot(out) > 0.5;
+            let slope = if is_even { 2.0 * a * b / (a + b) } else { 0.0 };
+            slope.clamp(-0.5, 0.5)
+        };
+        let own = taper(index);
+        let before = self.runs_on_from(index).map(|before| {
+            let (slope, way) = taper(before);
+            // Two bones that leave the root point away from each other.
+            match self.grown_from(index) == self.grown_from(before) {
+                true => (-slope, -way),
+                false => (slope, way),
+            }
+        });
+        [
+            before.map_or(0.0, |before| through(before, own)),
+            self.level_after(index, index)
+                .map_or(0.0, |after| through(own, taper(after))),
+        ]
+    }
+
+    /// The only level bone that starts at a joint, besides `not`.
+    fn level_after(&self, joint: usize, not: usize) -> Option<usize> {
+        let limbs = (1..).zip(&self.limbs).filter(|(i, limb)| {
+            let is_next = limb.sprout.is_none() && limb.bone.is_level;
+            *i != not && is_next && self.grown_from(*i) == joint
+        });
+        let mut limbs = limbs.map(|(i, _)| i);
+        // Where it forks there is no telling which one it goes on into.
+        limbs.next().filter(|_| limbs.next().is_none())
+    }
+
+    /// The joint that a bone starts at. If its limb goes on from the end of another one that
+    /// is just as thick, that is the joint there.
+    fn grown_from(&self, index: usize) -> usize {
+        let mut start = self.limbs[index - 1].parent;
+        while self.goes_on(start) {
+            start = self.limbs[start - 1].parent;
+        }
+        start
+    }
+
+    /// Whether a limb that sprouts at this joint goes on from where another one ends, with
+    /// level flesh that is just as thick.
+    fn goes_on(&self, index: usize) -> bool {
+        let Some(Sprout { next: None, .. }) = self.sprout_at(index) else {
+            return false;
+        };
+        let (_, joint) = self.joint(index);
+        let (_, host) = self.joint(self.limbs[index - 1].parent);
+        let is_level = |limb: &Limb| limb.sprout.is_none() && limb.bone.is_level;
+        joint.position.distance(host.position) < 1e-5
+            && (joint.radius - host.radius).abs() < 0.1 * host.radius
+            && self
+                .limbs
+                .iter()
+                .any(|limb| limb.parent == index && is_level(limb))
+    }
+
+    /// The level bone that a level bone goes on from as one piece of flesh. From the root,
+    /// that is the other one of two.
+    fn runs_on_from(&self, index: usize) -> Option<usize> {
+        let limb = &self.limbs[index - 1];
+        if limb.sprout.is_some() || !limb.bone.is_level {
+            return None;
+        }
+        let before = self.grown_from(index);
+        if before == 0 {
+            return self.level_after(0, index);
+        }
+        let is_whole = self.limbs[before - 1].bone.is_level;
+        (is_whole && self.level_after(before, index).is_none()).then_some(before)
+    }
+
     /// How much room each bone has for flesh to swell or sink between its joints. See
     /// [`Fat::room`].
     fn rooms(&self) -> Vec<f32> {
@@ -1952,6 +2043,19 @@ impl Armature {
                 });
             }
         }
+        for hide in &self.hides {
+            let problem = if names.insert(&hide.name) {
+                hide.problem()
+            } else {
+                Some("name is used twice")
+            };
+            if let Some(problem) = problem {
+                return Err(ArmatureError {
+                    joint: hide.name.to_string(),
+                    problem,
+                });
+            }
+        }
         for plate in &self.plates {
             let problem = if names.insert(&plate.name) {
                 plate.problem()
@@ -1986,6 +2090,26 @@ impl Armature {
         let before = self.straps.len();
         self.straps.retain(|strap| &*strap.name != name);
         self.straps.len() < before
+    }
+
+    /// What repeats all over the skin. See [`Pelt::lay`](crate::Pelt::lay).
+    pub fn hides(&self) -> &[Hide] {
+        &self.hides
+    }
+
+    pub fn add_hide(&mut self, hide: Hide) {
+        self.hides.push(hide);
+    }
+
+    pub fn hide_mut(&mut self, name: &str) -> Option<&mut Hide> {
+        self.hides.iter_mut().find(|hide| &*hide.name == name)
+    }
+
+    /// Takes off a hide. Returns false if there is none by that name.
+    pub fn remove_hide(&mut self, name: &str) -> bool {
+        let before = self.hides.len();
+        self.hides.retain(|hide| &*hide.name != name);
+        self.hides.len() < before
     }
 
     pub fn eyes(&self) -> &[Eye] {
@@ -2246,7 +2370,8 @@ impl Armature {
             parts.push((0, 0, part));
         }
         for (index, limb) in (1..).zip(&self.limbs) {
-            if self.is_solid(JointId(index)) {
+            // Where a limb only goes on, its stub would show as a ring.
+            if self.is_solid(JointId(index)) || self.goes_on(index) {
                 continue;
             }
             let stretch = self.stretch_at(index, pose);
@@ -2269,6 +2394,11 @@ impl Armature {
             let ends = [self.joint(limb.parent).1.radius, limb.joint.radius];
             let fat = self.fat_between(limb.parent, index);
             let swell = fat.swell(rooms[index], ends);
+            let flow = if limb.bone.is_level {
+                fleshed.flow(index)
+            } else {
+                [0.0; 2]
+            };
             let miter = self.miter(index);
             let capsule = |from: Vec3, to, thickness: f32, front| match cores[index] {
                 Some((radii, slopes)) => TaperedCapsule::curved(
@@ -2285,7 +2415,14 @@ impl Armature {
                     let stub = self.stub(index);
                     let radii = [start_joint.radius, end.radius].map(|r| r * thickness * stub);
                     let bone = if limb.bone.is_level || limb.bone.shaped.is_some() {
-                        TaperedCapsule::curved(from, to, radii, [0.0; 2], front, sections)
+                        TaperedCapsule::curved(
+                            from,
+                            to,
+                            radii,
+                            flow.map(|m| m * thickness),
+                            front,
+                            sections,
+                        )
                     } else {
                         TaperedCapsule::new(from, to, radii[0], radii[1], front, sections)
                     };
@@ -2323,6 +2460,17 @@ impl Armature {
                 let into = (from - frames[before].0).normalize_or_zero();
                 into.cross((to - from).normalize_or_zero()).length()
             });
+            // So do level bones that go on from one into the next.
+            let seamless = match fleshed.runs_on_from(index) {
+                Some(before) => {
+                    let ways = [before, index].map(|i| {
+                        let from = frames[self.limbs[i - 1].parent].0;
+                        (frames[i].0 - from).normalize_or_zero()
+                    });
+                    seamless.min((2.0 * ways[0].cross(ways[1]).length()).min(1.0))
+                }
+                None => seamless,
+            };
             let crease = FOLDED_SOFTNESS + (1.0 - FOLDED_SOFTNESS) * fold.powf(1.5);
             let part = Part {
                 name: limb.name.clone(),
@@ -2921,7 +3069,8 @@ impl Armature {
                     next: Some(next),
                     t,
                 }) => (next, t),
-                _ => (limb.parent, 1.0),
+                // A limb that only goes on is one with the other, as if it had no start.
+                _ => (self.grown_from(index), 1.0),
             };
             // Nothing comes before the bones that leave the root.
             (host > 0 || self.is_ball()).then(|| Mount {
@@ -2936,7 +3085,10 @@ impl Armature {
             };
             let (start, is_stub) = match index {
                 0 => (at(0), false),
-                _ => (self.anchor(index), self.sprout_at(index).is_some()),
+                _ => {
+                    let is_stub = self.sprout_at(index).is_some() && !self.goes_on(index);
+                    (self.anchor(index), is_stub)
+                }
             };
             let from = if is_stub {
                 index
@@ -2944,7 +3096,7 @@ impl Armature {
                 self.parent(index).unwrap_or(0)
             };
             let root = self.parent(index).and_then(|hip| {
-                let sprout = self.sprout_at(hip)?;
+                let sprout = self.sprout_at(hip).filter(|_| !self.goes_on(hip))?;
                 let host = sprout.next.or(self.parent(hip))?;
                 let bones = owners.iter().zip(parts);
                 let mut bones = bones.filter(|(owner, part)| **owner == host && !part.is_muscle);

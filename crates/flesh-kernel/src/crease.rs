@@ -43,6 +43,13 @@ pub struct Crease {
     inside: Option<Vec3>,
 }
 
+impl Crease {
+    /// How thick the limb is there. No line is as wide.
+    pub(crate) fn radius(&self) -> f32 {
+        self.radius
+    }
+}
+
 /// Where a line goes. Lengths are in the thickness of the joint.
 struct Course {
     /// Its middle: which way that is from the joint, and how far along the limb.

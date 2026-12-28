@@ -370,6 +370,7 @@ fn pick(tool: Tool, is_in_hand: bool) -> Command {
         Tool::String => "drive rig heart beat move plates",
         Tool::Scar => "wound gash cut skin",
         Tool::Mask => "paint texture glow",
+        Tool::Skin => "scales hide armor bark cobbles shingles pattern cover dress",
         Tool::Hair => "fur mane beard whisker lash tendril strand lock",
         Tool::Cut => "remove delete chop erase",
         Tool::Fuse => "melt merge blend weld join",
@@ -489,6 +490,13 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
         .words("hide grid floor plane")
         .keys([plain("g")])
         .on(desk.shows_ground),
+        Command::new(
+            "Put the ground under the creature",
+            "Level, and right under it as it stands now",
+            Action::FloorToFeet,
+        )
+        .under(Menu::View, 2)
+        .words("floor plane feet reset level stand"),
         Command::new(
             "Park the light",
             "It stays where it is while you turn the view, or follows you again",
