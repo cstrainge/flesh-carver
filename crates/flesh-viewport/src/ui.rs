@@ -150,12 +150,14 @@ pub struct Desk<'a> {
     pub gizmo: Option<Handles>,
     /// How far the selected joint turns, to drag.
     pub limits: Option<Limits>,
+    /// Around the places that its limb can glide to, in pixels of the window.
+    pub glides: Vec<[f32; 2]>,
     /// The joints that are locked, in pixels of the window.
     pub locks: Vec<[f32; 2]>,
     /// How the selected joint turns, if it can.
     pub turning: Option<Kind>,
     /// How much it twists and gives to the side, if that has a limit.
-    pub rooms: Vec<(Room, f32)>,
+    pub rooms: Vec<(Room, [f32; 2])>,
     /// Whether the rest of its limb turns in another way.
     pub can_share_turning: bool,
     /// Whether the selected joints are one solid piece. `None` if there are not several.

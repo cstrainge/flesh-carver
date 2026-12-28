@@ -656,6 +656,28 @@ impl Document {
         changed
     }
 
+    /// Lets the whole limb that a point is in glide this far over the body, in meters. See
+    /// [`Joint::glide`](flesh_kernel::Joint::glide). It works like
+    /// [`set_tone`](Self::set_tone).
+    pub fn set_glide(&mut self, joint: &str, glide: f32) -> bool {
+        let drag = self.start(&format!("glide {joint}"));
+        self.set_tree(drag.before.clone());
+        let target = drag.points.iter().find(|h| h.joint == joint);
+        let number = Num::from((f64::from(glide) * 1e3).round() / 1e3).to_string();
+        let tree = target.and_then(|target| self.with_line(&drag, target, "glide", number));
+        let changed = tree.is_some_and(|tree| {
+            self.set_tree(tree);
+            let points = self.build().points;
+            let now = points.iter().find(|h| h.joint == joint);
+            now.is_some_and(|now| (now.glide - glide).abs() < 6e-4)
+        });
+        if !changed {
+            self.set_tree(drag.before.clone());
+        }
+        self.drag = Some(drag);
+        changed
+    }
+
     /// Locks a joint, limits it or lets it go. See
     /// [`Joint::turning`](flesh_kernel::Joint::turning). It works like
     /// [`set_tone`](Self::set_tone).

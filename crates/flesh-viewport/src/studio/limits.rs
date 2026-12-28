@@ -65,16 +65,8 @@ pub enum Room {
     Twist,
     /// How far a hinge gives to either side.
     Aside,
-}
-
-impl Room {
-    /// The most that there can be, in radians.
-    pub fn most(self) -> f32 {
-        match self {
-            Self::Twist => Turning::FARTHEST,
-            Self::Aside => PI / 4.0,
-        }
-    }
+    /// How far its limb glides over the body, in meters.
+    Glide,
 }
 
 /// The limits of a joint on the image, in window heights.
@@ -277,13 +269,14 @@ impl Studio {
         self.armature.twist(joint, turn)
     }
 
-    /// How much room a joint has, if it has any limits.
-    pub fn room(&self, handle: usize, room: Room) -> Option<f32> {
+    /// How much room a joint has, if it has any limits, and the most that it can have.
+    pub fn room(&self, handle: usize, room: Room) -> Option<[f32; 2]> {
         match (self.turning(handle), room) {
             (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, Room::Twist) => {
-                Some(twist)
+                Some([twist, Turning::FARTHEST])
             }
-            (Turning::Hinge { give, .. }, Room::Aside) => Some(give),
+            (Turning::Hinge { give, .. }, Room::Aside) => Some([give, PI / 4.0]),
+            (_, Room::Glide) => self.glide(handle),
             _ => None,
         }
     }
@@ -291,6 +284,9 @@ impl Studio {
     /// Gives a joint more or less room. Finish with [`drop_joint`](Self::drop_joint).
     /// Returns false if the creature's file keeps it from changing.
     pub fn set_room(&mut self, handle: usize, room: Room, angle: f32) -> bool {
+        if room == Room::Glide {
+            return self.set_glide(handle, angle);
+        }
         let mut turning = self.turning(handle);
         match (&mut turning, room) {
             (Turning::Hinge { twist, .. } | Turning::Cone { twist, .. }, Room::Twist) => {
@@ -1086,6 +1082,55 @@ mod tests {
             studio.turning_kind(handle(&studio, "arm_left.2")),
             Kind::Free
         );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_shoulder_glides_over_the_body_on_both_sides() {
+        let (mut studio, camera, folder) = beast("glide");
+        let hand = handle(&studio, "arm_left.3");
+        // The arm starts beside the body here, and that is fine as well.
+        let [none, most] = studio.room(hand, Room::Glide).unwrap();
+        assert!(none == 0.0 && most > 0.05);
+        assert!(
+            studio
+                .room(handle(&studio, "body.1"), Room::Glide)
+                .is_none()
+        );
+        assert!(studio.set_room(hand, Room::Glide, 0.08));
+        studio.drop_joint();
+        let start = handle(&studio, "arm_left.0");
+        assert_eq!(studio.room(start, Room::Glide).unwrap()[0], 0.08);
+        assert!(studio.glide_rim(hand).len() > 40);
+
+        let up = Vec3::new(0.0, 0.06, 0.0);
+        let rest = ["arm_left.0", "arm_right.0"].map(|name| place(&studio, name));
+        pull(&mut studio, &camera, "arm_left.0", up, Tool::Pose);
+        let now = ["arm_left.0", "arm_right.0"].map(|name| place(&studio, name));
+        for i in 0..2 {
+            assert!(
+                now[i].distance(rest[i] + up) < 5e-3,
+                "{:?} {:?}",
+                now[i],
+                rest[i]
+            );
+        }
+        assert!(studio.is_posed());
+        // Play goes there and back.
+        studio.play(0.0, 0.0);
+        assert!(place(&studio, "arm_left.0").distance(rest[0]) < 1e-5);
+        studio.stop_playing();
+        assert!(place(&studio, "arm_left.0").distance(now[0]) < 1e-5);
+
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&folder.join("beast.flesh")).unwrap()).unwrap();
+        for (i, name) in ["arm_left.0", "arm_right.0"].into_iter().enumerate() {
+            assert!(place(&again, name).distance(now[i]) < 1e-3);
+        }
+        studio.undo();
+        assert!(place(&studio, "arm_left.0").distance(rest[0]) < 1e-5);
+        studio.undo();
+        assert_eq!(studio.room(start, Room::Glide).unwrap()[0], 0.0);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

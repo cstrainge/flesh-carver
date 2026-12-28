@@ -622,8 +622,9 @@ impl App {
                 }
                 _ => Vec::new(),
             },
+            glides: self.glide_rim().iter().map(pixels).collect(),
             turning: self.turned().map(|joint| self.studio.turning_kind(joint)),
-            rooms: [Room::Twist, Room::Aside]
+            rooms: [Room::Twist, Room::Aside, Room::Glide]
                 .into_iter()
                 .filter_map(|room| Some((room, self.studio.room(self.turned()?, room)?)))
                 .collect(),
@@ -1176,6 +1177,14 @@ impl App {
             grips: grips.map(|(grip, at)| (grip, on_window(at))).collect(),
             hot: self.limit,
         })
+    }
+
+    /// How far the limb in hand glides, on the skin.
+    fn glide_rim(&self) -> Vec<Vec3> {
+        let turned = self
+            .turned()
+            .filter(|_| self.tool == Tool::Pose && self.playing.is_none() && self.show_bones);
+        turned.map_or_else(Vec::new, |joint| self.studio.glide_rim(joint))
     }
 
     fn limit_under_cursor(&self) -> Option<TurnGrip> {
