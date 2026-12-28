@@ -9,14 +9,14 @@ if [ "$(uname)" != Darwin ]; then
 fi
 
 export CARGO_TARGET_DIR="$PWD/target"
-cargo build --release -p flesh-viewport
+cargo build --release -p flesh-carver
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 
 app=target/FleshCarver.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/flesh-viewport "$app/Contents/MacOS/FleshCarver"
-cp crates/flesh-viewport/icon/mac.icns "$app/Contents/Resources/FleshCarver.icns"
+cp target/release/flesh-carver "$app/Contents/MacOS/FleshCarver"
+cp crates/flesh-carver/icon/mac.icns "$app/Contents/Resources/FleshCarver.icns"
 cp -R pieces "$app/Contents/Resources/pieces"
 cat > "$app/Contents/Info.plist" <<END
 <?xml version="1.0" encoding="UTF-8"?>
