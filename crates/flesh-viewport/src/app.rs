@@ -117,6 +117,8 @@ pub fn start(creature: Creature, camera: OrbitCamera, show_bones: bool) -> App {
         is_covered: false,
         is_typing: false,
         leaves_field: false,
+        unfolds: false,
+        forms: 0,
         sheet: Sheet::default(),
         keeping: None,
         crashed: folder.as_deref().map_or(Vec::new(), recovery::leftovers),
@@ -170,6 +172,7 @@ pub fn start(creature: Creature, camera: OrbitCamera, show_bones: bool) -> App {
         is_done: false,
         message: None,
         renamed: None,
+        naming: None,
         after_typing: None,
         changed: false,
     }
@@ -312,6 +315,10 @@ pub struct App {
     is_typing: bool,
     /// Whether that field has to give it back.
     leaves_field: bool,
+    /// Whether the settings have to be in sight.
+    unfolds: bool,
+    /// How many times the form for a slider was opened.
+    forms: usize,
     sheet: Sheet,
     /// The joint whose limb is about to become a piece.
     keeping: Option<String>,
@@ -399,6 +406,8 @@ pub struct App {
     message: Option<(String, Instant)>,
     /// A mask that gets another name once the stroke in hand is done.
     renamed: Option<(usize, String)>,
+    /// The slider that gets another name.
+    naming: Option<String>,
     after_typing: Option<AfterTyping>,
     /// Whether the creature differs from what the screen has.
     changed: bool,
@@ -596,6 +605,11 @@ impl App {
     /// Whether the field that has the keyboard has to give it back, since this was last asked.
     pub fn leaves_field(&mut self) -> bool {
         std::mem::take(&mut self.leaves_field)
+    }
+
+    /// Whether the settings have to be unfolded now.
+    pub fn unfolds(&mut self) -> bool {
+        std::mem::take(&mut self.unfolds)
     }
 
     pub fn errands(&mut self) -> Vec<Errand> {
@@ -973,6 +987,13 @@ impl App {
                 Tunes::Nothing => Vec::new(),
             },
             sliders: self.studio.sliders(),
+            can_make_sliders: self.studio.can_save(),
+            shaping: self
+                .studio
+                .is_shaping()
+                .then(|| self.studio.shaped_slider()),
+            naming: self.naming.as_deref(),
+            form: self.forms,
             notices: &self.notices,
             message: match &self.message {
                 Some((text, _)) => Some(text),
@@ -1267,7 +1288,39 @@ impl App {
             Action::Slider(name, value) => {
                 self.stop_playing();
                 self.studio.set_slider(&name, value);
+                self.tuning = Some(Tuning::Joint);
             }
+            Action::ResetSliders => {
+                self.stop_playing();
+                self.studio.reset_sliders();
+            }
+            Action::ShuffleSliders => {
+                self.stop_playing();
+                self.studio.shuffle_sliders();
+            }
+            Action::NewSlider => self.start_slider(None),
+            Action::EditSlider(name) => self.start_slider(Some(&name)),
+            Action::FinishSlider(label, group) => self.finish_slider(&label, &group),
+            Action::CancelSlider => {
+                self.stop_playing();
+                self.studio.cancel_slider();
+                self.message = None;
+            }
+            Action::DeleteSlider(name) => {
+                self.stop_playing();
+                self.studio.delete_slider(&name);
+            }
+            Action::NameSlider(name) => {
+                self.forms += 1;
+                self.naming = Some(name);
+            }
+            Action::LabelSlider(label, group) => {
+                if let Some(name) = self.naming.take() {
+                    self.stop_playing();
+                    self.studio.label_slider(&name, &label, &group);
+                }
+            }
+            Action::KeepName => self.naming = None,
         }
         self.changed = true;
     }
@@ -1288,6 +1341,45 @@ impl App {
         self.stop_playing();
         self.studio.rest_beats();
         self.changed = true;
+    }
+
+    fn start_slider(&mut self, slider: Option<&str>) {
+        self.stop_playing();
+        self.naming = None;
+        if self.studio.start_slider(slider) {
+            self.forms += 1;
+            self.unfolds = true;
+            self.say("Everything you reshape now goes into the slider, until you press Done.");
+        }
+    }
+
+    fn finish_slider(&mut self, label: &str, group: &str) {
+        self.stop_playing();
+        match self.studio.finish_slider(label, group) {
+            Ok(left_out) => {
+                // What is left in the panel is the new slider.
+                self.pick_part(None);
+                self.message = None;
+                if !left_out.is_empty() {
+                    let left_out = left_out.join(", ");
+                    self.say(format!(
+                        "A slider can't change this, so it stays: {left_out}"
+                    ));
+                }
+            }
+            Err(why) => self.say(why),
+        }
+    }
+
+    /// Whether a slider has to be finished before anything can happen to the whole creature.
+    /// Tells the artist if so.
+    fn is_kept_by_slider(&mut self) -> bool {
+        let is_shaping = self.studio.is_shaping();
+        if is_shaping {
+            self.unfolds = true;
+            self.say("Finish the slider first. Press Done or Cancel on the right.");
+        }
+        is_shaping
     }
 
     fn set_mirror(&mut self, on: bool) {
@@ -1351,6 +1443,9 @@ impl App {
     fn put_away(&mut self, next: Next) {
         if self.is_typing {
             return self.finish_typing(AfterTyping::PutAway(next));
+        }
+        if self.is_kept_by_slider() {
+            return;
         }
         self.let_go();
         self.finish_tuning();
@@ -1428,6 +1523,7 @@ impl App {
         self.has_begun = true;
         self.hovered = None;
         self.selected = None;
+        self.naming = None;
         self.save_error = None;
         self.message = None;
         self.changed = true;
@@ -1469,6 +1565,9 @@ impl App {
 
     /// Saves the creature where it is. A new one first needs a name.
     fn save(&mut self) {
+        if self.is_kept_by_slider() {
+            return;
+        }
         if !self.studio.can_save() || self.is_new {
             return self.ask_where_to_save();
         }
@@ -1480,6 +1579,9 @@ impl App {
         if !self.studio.can_save() {
             return self
                 .say("The demo arm cannot be saved. Start a new creature to keep your work.");
+        }
+        if self.is_kept_by_slider() {
+            return;
         }
         let name = if self.is_new {
             // The dialog cannot start in a folder that is not there.
@@ -1554,6 +1656,9 @@ impl App {
     }
 
     fn ask_where_to_export(&mut self, in_layers: bool) {
+        if self.is_kept_by_slider() {
+            return;
+        }
         let dialog = self
             .bare_dialog()
             .add_filter("FBX, with bones", &["fbx"])

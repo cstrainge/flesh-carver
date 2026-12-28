@@ -22,6 +22,7 @@ section     = "params"    "{" param* "}"
             | "materials" "{" (NAME block)* "}"
             | "anatomy"   "{" (NAME NAME block | scatter)* "}"
             | "react"     "{" (path op expr NL)* "}"
+            | "sliders"   "{" (NAME "{" (path op expr NL)* "}")* "}"
 param       = NAME "=" expr ("[" range "]")? ("rand" "(" range ")")? NL   (either order)
 block       = "{" property* "}"
 property    = NAME op expr NL
@@ -175,6 +176,45 @@ creature ghoul : base_biped + trait_emaciated {
    everything it inherits. One that is inherited twice counts once.
 10. A base that no loaded file declares is looked for in the same folder, in a
     file with its name. If it is not there, the creature loads without it.
+
+## Sliders
+
+A creature can bring its own sliders, each with a name and what it does to this body. The
+viewport writes them when the artist reshapes the creature and names that, so nobody has to
+type this.
+
+```
+sliders {
+  claws {
+    label = "Long claws"           // what the panel says
+    group = "Hands"                // the title it goes under, if any
+    value = 0.4                    // where it stands
+    range = [-1, 1]
+    index.stretch *= [1, 1, 1.6]   // one per bone
+    index.radius  *= [1, 1, 1, 0.8]
+    index.turn    += [(0, 0, 0), (0, 0, 0), (0, 0, 20deg)]
+    index.start   += (0, 0.01, 0)
+  }
+}
+```
+
+- Each line says what happens at 1. `+=` and `-=` are taken times the value, and `*=` and
+  `/=` to the power of it. So a slider does nothing at 0, half of it and then the other
+  half is the whole, and below 0 it does the opposite. No size ever gets below 0.
+- Sliders add up in any order. They change what `anatomy` says, and `react` comes after them.
+- `stretch`, `turn` and `start` of a limb work on its `points`: how much longer each bone
+  gets, how far it turns with all beyond it, and how far the first point moves. Because they
+  are relative, the limb can be reshaped later and the slider still fits.
+- `label`, `group` and `range` can be left out. The range is `[-1, 1]` then.
+- A slider cannot add or remove parts or joints, or change colors and other things without a
+  number.
+- A name in `sliders` never gets in the way of one in a formula. For a number that formulas
+  use, there is `params`. Those show up as sliders too.
+- A creature that starts from another gets its sliders, and only has to say where they stand:
+  `sliders { claws { value = 1 } }`.
+
+The rest of the file always describes the creature with all of these at 0. Moving a slider
+changes its `value` and nothing else.
 
 ## Splines and bones
 

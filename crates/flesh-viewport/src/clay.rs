@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use flesh_kernel::{CHILDREN, Clay, Coat, Field, Mask, PAGE, TaperedCapsule, Vec3};
+use flesh_kernel::{CHILDREN, Clay, Coat, Field, Mask, PAGE, TaperedCapsule, Vec3, quantized};
 use half::f16;
 
 /// Words of the head, of a bone, of a cell and of a page. The same as in `field.wgsl`.
@@ -116,7 +116,7 @@ impl ClayBuffer {
     ) {
         let skin = flesh.coat().map(|coat| {
             let mut load = coated(coat);
-            load.head[15] = coat.rises(flesh).others.to_bits();
+            load.head[15] = quantized(coat.rises(flesh).others).to_bits();
             load
         });
         let shells = flesh.shells().iter().flatten().map(|clay| shell(clay));
