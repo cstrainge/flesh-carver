@@ -15,6 +15,8 @@ const SOCKET: f32 = 0.55;
 const RIM: f32 = 0.09;
 /// Past this the skin is as it was.
 const REACH: f32 = 1.6;
+/// How far down no light gets into an empty opening.
+const DARK: f32 = 0.7;
 /// The most that the distance to the skin around an eye changes per unit travelled.
 pub(crate) const SLOPE: f32 = 1.35;
 
@@ -321,6 +323,7 @@ impl Eye {
             },
             skin: self.sunk,
             has_ball: self.has_ball,
+            stays_open: !self.has_ball,
             gaze: turn * Quat::from_rotation_y(look.x * front) * Quat::from_rotation_x(-look.y),
             bulge: self.bulge.clamp(0.0, 1.0),
             iris: self.iris,
@@ -328,6 +331,11 @@ impl Eye {
             pupil: self.pupil,
         }
     }
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Whether points go once around the middle, counterclockwise.
@@ -534,6 +542,8 @@ pub struct PosedEye {
     /// Where the skin was, along z.
     pub skin: f32,
     pub has_ball: bool,
+    /// Whether clay does not close it, because there never was a ball.
+    pub stays_open: bool,
     /// Whether the lids bend around a ball, be it there or not.
     pub is_round: bool,
     /// How far the hollow of a socket goes back from the middle.
@@ -734,14 +744,35 @@ impl PosedEye {
             let near = (SOCKET - (skin - socket).abs()).max(0.0);
             skin = skin.min(socket) - near * near / (4.0 * SOCKET);
         }
-        let mut slot = self.slot(q, away, gap, lifted);
-        if self.is_round && !self.has_ball {
-            let hollow = self.hollow(q);
-            let near = (INNER - (slot - hollow).abs()).max(0.0);
-            slot = slot.min(hollow) - near * near / (4.0 * INNER);
-        }
+        let slot = self.opening(q, away, gap, lifted);
         let near = (RIM - (skin + slot).abs()).max(0.0);
         (skin.max(-slot) + near * near / (4.0 * RIM)) * self.size
+    }
+
+    /// Cuts the opening again through what lies on the skin and is `high` there.
+    pub(crate) fn reopened(&self, p: Vec3, skin: f32, high: f32) -> f32 {
+        let mut q = self.turn.inverse() * (p - self.center) / self.size;
+        // Goes on through all of it, however high that is.
+        q.z -= (high / self.size).clamp(0.0, (q.z - self.skin).max(0.0));
+        let (skin, away) = (skin / self.size, q.length());
+        if away - REACH - self.most_lift >= RIM - skin {
+            return skin * self.size;
+        }
+        let gap = self.gap(q.truncate());
+        let slot = self.opening(q, away, gap, self.lifted(q.truncate(), gap));
+        // Where nothing lies on it, its rim is round already.
+        let covers = (high / (RIM * self.size)).clamp(0.0, 1.0);
+        let near = (RIM - (skin + slot).abs()).max(0.0);
+        (skin.max(-slot) + covers * near * near / (4.0 * RIM)) * self.size
+    }
+
+    /// How dark it is at a point in an empty opening, from 0 outside to 1 far down.
+    pub(crate) fn dark(&self, p: Vec3) -> f32 {
+        let q = self.turn.inverse() * (p - self.center) / self.size;
+        if self.is_round || q.length() > REACH || self.gap(q.truncate()) > RIM {
+            return 0.0;
+        }
+        smooth((self.skin - RIM - q.z) / DARK)
     }
 
     /// Distance to the edge of the opening between the lids, across it.
@@ -799,6 +830,18 @@ impl PosedEye {
         let around = (0..SPOKES).map(|i| (self.lift[(i + 1) % SPOKES] - self.lift[i]).abs());
         let around = around.fold(0.0, f32::max) / (step * ALIKE);
         SLOPE + 1.54 / RISE * self.most_lift + around
+    }
+
+    /// The same as [`slot`](Self::slot) with the round hollow behind it, if there is one
+    /// without a ball.
+    fn opening(&self, q: Vec3, away: f32, gap: f32, lifted: f32) -> f32 {
+        let slot = self.slot(q, away, gap, lifted);
+        if !self.is_round || self.has_ball {
+            return slot;
+        }
+        let hollow = self.hollow(q);
+        let near = (INNER - (slot - hollow).abs()).max(0.0);
+        slot.min(hollow) - near * near / (4.0 * INNER)
     }
 
     /// Distance to the opening, by that to its edge.
