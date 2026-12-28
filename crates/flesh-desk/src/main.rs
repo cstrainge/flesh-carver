@@ -12,6 +12,8 @@ mod bar;
 mod check;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod copied;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod forms;
 #[cfg(target_os = "macos")]
 mod live;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
