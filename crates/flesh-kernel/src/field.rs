@@ -10,6 +10,9 @@ use crate::{
     eye,
 };
 
+/// How far away flesh can still pull on other flesh, relative to the softest there is.
+/// Several pieces in a row can hand it on.
+const PULL: f32 = 3.0;
 /// Something laid this far above the bare flesh, in meters, was laid on the muscle there.
 const ON_TOP: f32 = 0.01;
 
@@ -201,12 +204,37 @@ impl Part {
     }
 }
 
+/// What the slope of a [`Field`] comes from.
+#[derive(Clone, Debug, Default)]
+struct Steepness {
+    /// Each part, melted into the others.
+    parts: Vec<f32>,
+    /// The steepest of what else melts into the flesh.
+    heads: f32,
+    folds: f32,
+    plates: f32,
+    /// What lies on all of it.
+    cover: f32,
+}
+
+impl Steepness {
+    /// The most where these parts are the only ones near.
+    fn with(&self, flesh: f32) -> f32 {
+        (flesh.max(self.heads) + self.folds).max(self.plates) + self.cover
+    }
+}
+
 /// A whole creature as one distance function.
 #[derive(Clone, Debug)]
 pub struct Field {
     parts: Vec<Part>,
     /// The sphere around each, with its detail.
     spheres: Vec<(Vec3, f32)>,
+    /// The same at rest, without its detail.
+    rest_spheres: Vec<(Vec3, f32)>,
+    steepness: Steepness,
+    /// The softest of all parts.
+    softest: f32,
     /// One for each part: 0 for a bone, and the same number for all pieces of a muscle.
     strands: Vec<u32>,
     /// What melts with what, and where the rest touches.
@@ -250,6 +278,9 @@ impl Field {
         }
         let mut field = Self {
             spheres: Vec::new(),
+            rest_spheres: Vec::new(),
+            steepness: Steepness::default(),
+            softest: 0.0,
             strands,
             layout: Layout::melted(parts.len()),
             folds: vec![None; parts.len()],
@@ -542,6 +573,10 @@ impl Field {
             (center, radius + part.max_relief())
         });
         self.spheres = around.collect();
+        let resting = self.parts.iter().map(|part| part.rest.bounding_sphere());
+        self.rest_spheres = resting.collect();
+        let softness = self.parts.iter().map(|part| part.softness);
+        self.softest = softness.fold(0.0, f32::max);
         let spheres = || self.parts.iter().map(|part| part.posed.bounding_sphere());
         let low = spheres().fold(Vec3::INFINITY, |low, (c, r)| low.min(c - r));
         let high = spheres().fold(Vec3::NEG_INFINITY, |high, (c, r)| high.max(c + r));
@@ -569,10 +604,13 @@ impl Field {
                 c.start().distance(center).max(c.end().distance(center)) + flesh + part.max_relief()
             })
             .fold(0.0, f32::max);
-        let mut steepest = self.parts.iter().map(Part::slope).fold(1.0, f32::max);
-        if self.parts[1..].iter().any(|part| part.softness > 0.0) {
-            steepest *= BLEND_SLOPE;
-        }
+        let blend = match self.parts[1..].iter().any(|part| part.softness > 0.0) {
+            true => BLEND_SLOPE,
+            false => 1.0,
+        };
+        let slopes = self.parts.iter().map(|part| part.slope().max(1.0) * blend);
+        let slopes: Vec<f32> = slopes.collect();
+        let steepest = slopes.iter().fold(1.0, |a: f32, b| a.max(*b));
 
         let joint_detail = self.joint_detail.as_ref();
         self.center = center;
@@ -604,17 +642,12 @@ impl Field {
             + max_relief(joint_detail)
             + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high());
         self.flesh_slope = steepest;
-        let steepest = self
-            .heads
-            .iter()
-            .map(PosedHead::slope)
-            .fold(steepest, f32::max);
-        let steepest = if self.eyes.is_empty() {
-            steepest
+        let heads = self.heads.iter().map(PosedHead::slope).fold(1.0, f32::max);
+        let heads = if self.eyes.is_empty() {
+            heads
         } else {
-            steepest.max(eye::SLOPE)
+            heads.max(eye::SLOPE)
         };
-        let body = steepest + self.most_from_folds(Fold::slope);
         let plates =
             shells().map(|(plate, shell)| plate.slope() + shell.map_or(0.0, |clay| clay.slope()));
         // The clay is stretched and squeezed a little on its way.
@@ -623,8 +656,14 @@ impl Field {
             true => coat.clay().slope(),
             false => 1.3 * coat.clay().slope(),
         });
-        self.slope_bound =
-            plates.fold(body, f32::max) + clay + joint_detail.map_or(0.0, |detail| detail.slope());
+        self.steepness = Steepness {
+            parts: slopes,
+            heads,
+            folds: self.most_from_folds(Fold::slope),
+            plates: plates.fold(0.0, f32::max),
+            cover: clay + joint_detail.map_or(0.0, |detail| detail.slope()),
+        };
+        self.slope_bound = self.steepness.with(steepest);
     }
 
     /// The most of `value` that everything that pushes flesh out in one place comes to.
@@ -773,20 +812,43 @@ impl Field {
 
     /// Distance to the resting body, without plates and detail.
     pub fn body_at_rest(&self, p: Vec3) -> f32 {
-        self.resting(p, self.parts.iter())
+        self.resting(p, |_| true)
     }
 
     /// The same with only some of the parts.
-    fn resting<'a>(&self, p: Vec3, parts: impl Iterator<Item = &'a Part>) -> f32 {
+    fn resting(&self, p: Vec3, is_in: impl Fn(&Part) -> bool) -> f32 {
+        self.resting_within(p, is_in, PULL * self.softest)
+    }
+
+    fn resting_within(&self, p: Vec3, is_in: impl Fn(&Part) -> bool, pull: f32) -> f32 {
+        // Nothing much further away than the part with the nearest sphere can matter.
+        let away = |i: usize| {
+            let (center, radius) = self.rest_spheres[i];
+            p.distance(center) - radius
+        };
+        let mut parts: Vec<(usize, f32)> = (0..self.parts.len()).map(|i| (i, away(i))).collect();
+        let known = |(i, _): &&(usize, f32)| is_in(&self.parts[*i]);
+        let first = parts.iter().filter(known);
+        let first = first.min_by(|a, b| a.1.total_cmp(&b.1));
+        let skin = first.map_or(0.0, |(i, _)| self.parts[*i].rest.distance(p).value);
+        // The nearest one itself must not get lost to rounding.
+        let far = skin + pull + 1e-4;
+        parts.retain(|(i, away)| *away <= far && is_in(&self.parts[*i]));
+        let parts = parts
+            .iter()
+            .map(|(i, _)| (&self.parts[*i], self.strands[*i]));
+        // The first piece of a muscle can be out of reach when the next is not.
+        let mut strand = 0;
         let mut total = Distance {
             value: 1e6,
             slope: 1.0,
         };
         let mut under = total;
-        for part in parts {
-            if !part.continues {
+        for (part, piece) in parts {
+            if !part.continues || piece != strand {
                 under = total;
             }
+            strand = piece;
             let ball = if part.is_muscle {
                 NO_BALL
             } else {
@@ -820,11 +882,10 @@ impl Field {
     /// of the muscle, or on its far end. What `is_buried` stays under muscles that it was
     /// not laid on, like a rib.
     pub(crate) fn surface_at_rest(&self, p: Vec3, is_buried: bool) -> Vec3 {
-        let is_strap = |part: &&Part| part.is_muscle && part.name.contains("/strap/");
-        let others: Vec<_> = self.parts.iter().filter(|part| !is_strap(part)).collect();
-        let bare = |p: Vec3| self.resting(p, others.iter().copied());
+        let is_strap = |part: &Part| part.is_muscle && part.name.contains("/strap/");
+        let bare = |p: Vec3| self.resting(p, |part| !is_strap(part));
         let height = bare(p);
-        if others.len() == self.parts.len() || self.body_at_rest(p) > height - 1e-6 {
+        if !self.parts.iter().any(is_strap) || self.body_at_rest(p) > height - 1e-6 {
             return self.settle_at_rest(p);
         }
         let foot = descend(p, bare);
@@ -990,9 +1051,19 @@ impl Field {
             if distance.value < 5e-5 {
                 return Some(p);
             }
-            t += distance.step();
+            t += distance.value / self.slope_within(p, distance.value);
         }
         None
+    }
+
+    /// The most that distances change per unit travelled, no further than `reach` from
+    /// `p`. One steep part does not slow down rays that pass far from it.
+    fn slope_within(&self, p: Vec3, reach: f32) -> f32 {
+        let reach = reach + PULL * self.softest;
+        let parts = self.spheres.iter().zip(&self.steepness.parts);
+        let near = parts.filter(|((center, radius), _)| p.distance(*center) < radius + reach);
+        self.steepness
+            .with(near.map(|(_, slope)| *slope).fold(1.0, f32::max))
     }
 
     /// The point of a ray that comes closest to the surface, or where it meets it.
@@ -1157,4 +1228,58 @@ fn gradient(p: Vec3, distance: impl Fn(Vec3) -> f32) -> Vec3 {
 
 fn max_relief(detail: Option<&Arc<dyn Detail>>) -> f32 {
     detail.map_or(0.0, |detail| detail.max_relief().max(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Armature, Bone, Joint, Pose, Strap};
+
+    #[test]
+    fn what_is_far_away_does_not_matter() {
+        let joint = |x: f32, y: f32| Joint::new(Vec3::new(x, y, 0.0), 0.05, 0.05);
+        let mut body = Armature::new("hip", joint(0.0, 0.0));
+        let chest = body.grow(Armature::ROOT, "chest", joint(0.0, 0.4), Bone::default());
+        let elbow = body.grow(chest, "elbow", joint(0.3, 0.45), Bone::default());
+        body.grow(elbow, "hand", joint(0.35, 0.2), Bone::default());
+        body.grow(Armature::ROOT, "knee", joint(0.1, -0.4), Bone::default());
+        let flesh = body.compile().unwrap();
+        let on = |x: f32, y: f32| {
+            let from = Vec3::new(x, y, 1.0);
+            flesh.raycast(from, Vec3::NEG_Z).unwrap()
+        };
+        for (i, ends) in [
+            [on(0.0, 0.1), on(0.2, 0.43)],
+            [on(0.01, 0.2), on(0.32, 0.35)],
+            [on(0.0, 0.05), on(0.07, -0.3)],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut strap = Strap::between(format!("m{i}"), &flesh, ends).unwrap();
+            strap.soft = 0.5 * i as f32;
+            body.add_strap(strap);
+        }
+        let flesh = body.compile_posed(&Pose::default()).unwrap();
+        let mut seed = 7u32;
+        let mut roll = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+        // A ball by itself, right on its skin.
+        let ball = Armature::new("ball", Joint::new(Vec3::ZERO, 0.1, 0.03));
+        let ball = ball.compile().unwrap();
+        for i in 0..100 {
+            let on = Vec3::new(roll() - 0.5, roll() - 0.5, 0.3).normalize() * 0.1;
+            assert!(ball.body_at_rest(on).abs() < 1e-6, "{i}");
+        }
+        for _ in 0..4000 {
+            let p = Vec3::new(roll() - 0.3, 1.4 * roll() - 0.7, 0.4 * roll() - 0.2);
+            let all = flesh.resting_within(p, |_| true, 1e6);
+            let near = flesh.body_at_rest(p);
+            assert!((all - near).abs() < 1e-6, "{p}: {all} {near}");
+            let slope = flesh.slope_within(p, 0.1);
+            assert!(slope <= flesh.slope_bound() + 1e-6);
+        }
+    }
 }
