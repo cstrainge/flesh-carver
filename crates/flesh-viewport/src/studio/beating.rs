@@ -929,13 +929,14 @@ fn all_of(studio: &Studio) -> ([String; 2], Vec<Vec3>, Vec<Vec3>) {
 }
 
 /// Whether two of these are the same creature. The files have to be, but carrying a pose from
-/// body to body and back rounds the places a little.
+/// body to body and back rounds the places a little,
+/// and a long limb makes more of that.
 fn is_same(
     a: &([String; 2], Vec<Vec3>, Vec<Vec3>),
     b: &([String; 2], Vec<Vec3>, Vec<Vec3>),
 ) -> bool {
     let close = |a: &[Vec3], b: &[Vec3]| {
-        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 2e-5)
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.distance(*b) < 2e-4)
     };
     a.0 == b.0 && close(&a.1, &b.1) && close(&a.2, &b.2)
 }
