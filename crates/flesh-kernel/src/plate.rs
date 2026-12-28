@@ -709,7 +709,7 @@ pub struct Seat {
 
 impl Seat {
     pub(crate) fn on(bone: &TaperedCapsule, along: f32) -> Self {
-        let [side, axis, front] = bone.frame();
+        let [side, axis, front] = bone.frame_at(along);
         Self {
             at: bone.start().lerp(bone.end(), along),
             turn: Quat::from_mat3(&Mat3::from_cols(side, axis, front)).normalize(),

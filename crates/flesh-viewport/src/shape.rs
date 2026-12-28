@@ -79,7 +79,7 @@ impl Molding {
     /// Works out whether a pull makes the body wider or deeper. That is up to how the
     /// skin faces there and where the pointer goes. `None` if it only goes along the body.
     fn way(&self, pull: Vec3) -> Option<Way> {
-        let [side, _, front] = self.bone.frame();
+        let [side, _, front] = self.bone.frame_at(self.bone.coords(self.hit).t);
         let out = (self.hit - self.along).normalize_or_zero();
         let goes = pull.normalize_or_zero();
         let ways = [(side, true), (front, false)].map(|(axis, is_width)| {

@@ -432,6 +432,10 @@ flesh-carver check creatures                                 # can all of it be 
 
 - `export` never changes a creature. `--texture-size 512` is quicker for a trial build,
   `--layers` splits bones and flesh, and `--format obj --lod 2` gives the lightest quads.
+- All variants of a creature have the same bones, turned the same way at rest, and shapes with
+  the same names. Only where the bones are differs, so one set of animations fits all of them.
+  Keep the lengths of each variant when you put a clip on it. In Unreal that is **Skeleton**
+  under Translation Retargeting. We have not run this in an engine yet.
 - `set` saves the result as another creature. It only replaces a file with `--force`, and only
   changes the creature itself with `--in-place`. An export is always at rest, whatever the pose.
 - They end with 0 if all went well, 1 if a creature failed and 2 if the command makes no sense.
