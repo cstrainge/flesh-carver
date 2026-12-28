@@ -997,7 +997,7 @@ const EYE_CORNEA = 0.62;
 const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
 const HEAD_START = 4u;
-const HEAD_SIZE = 53u;
+const HEAD_SIZE = 56u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
 const HEAD_CORE = vec2f(0.2, 0.8);
@@ -1401,9 +1401,10 @@ fn head_teeth(at: u32, mouth: Mouth, q: vec3f) -> f32 {
     return nearest * TOOTH_STEP;
 }
 
-// Distance to the nearest hollow of a mouth, relative to the length of its head.
-fn mouth_near(p: vec3f) -> f32 {
-    var nearest = 1e6;
+// The color inside of the mouth that a point is in, and how much it is, from 0 to 1. See
+// `PosedHead::in_mouth` in the kernel.
+fn in_mouth(p: vec3f) -> vec4f {
+    var deepest = vec4f(0.0);
     let count = sizes.heads;
     for (var i = 0u; i < count; i++) {
         let at = HEAD_START + i * HEAD_SIZE;
@@ -1419,9 +1420,13 @@ fn mouth_near(p: vec3f) -> f32 {
         let mouth = mouth_of(at);
         let ends = vec2f(head_data[at + 16u], head_data[at + 17u]);
         let skin = head_height(u32(head_data[at + 18u]), ends, mouth_shut(mouth, q));
-        nearest = min(nearest, mouth_hollow(mouth, q, skin));
+        let near = 1.0 - smoothstep(0.001, 0.011, mouth_hollow(mouth, q, skin));
+        let inside = near * smoothstep(0.004, 0.014, -skin);
+        if inside > deepest.w {
+            deepest = vec4f(head_vector(at + 53u), inside);
+        }
     }
-    return nearest;
+    return deepest;
 }
 
 struct Melted {
@@ -1612,7 +1617,6 @@ fn worn_at(p: vec3f) -> Worn {
         let skin = head_height(u32(head_data[at + 18u]), ends, mouth_shut(mouth, q));
         let share = smoothstep(0.0, MOUTH_LIP, mouth_hollow(mouth, q, skin));
         worn.height *= share;
-        worn.cover *= share;
     }
     return worn;
 }

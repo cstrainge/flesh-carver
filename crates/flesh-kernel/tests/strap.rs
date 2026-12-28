@@ -302,3 +302,25 @@ fn a_swelling_strap_lifts_a_plate_straight_up_and_goes_over_a_buried_one() {
         );
     }
 }
+
+#[test]
+fn a_wide_end_is_no_thicker_and_closes_when_it_swings() {
+    let (mut arm, elbow) = strapped(true, 0.02);
+    let end = |field: &Field| {
+        let part = field.strap("muscle1").next().unwrap();
+        let ([radius, _], [section, _]) = (part.posed.radii(), part.posed.sections());
+        let wide = section.aspect.sqrt();
+        [radius * wide, radius / wide]
+    };
+    let [_, thick] = end(&bent(&arm, elbow, 0.0));
+    let [wide, _] = end(&bent(&arm, elbow, 0.0));
+    arm.strap_mut("muscle1").unwrap().wide = [3.0, 1.0];
+    let [wider, now] = end(&bent(&arm, elbow, 0.0));
+    assert!((wider - 3.0 * wide).abs() < 1e-4, "{wide} {wider}");
+    assert!((now - thick).abs() < 1e-4, "{thick} {now}");
+    let mut pose = Pose::default();
+    let turned = Quat::from_rotation_y(1.2);
+    pose.bend(elbow, turned);
+    let [swung, _] = end(&arm.compile_posed(&pose).unwrap());
+    assert!(swung < wider && swung >= wide, "{wide} {swung} {wider}");
+}

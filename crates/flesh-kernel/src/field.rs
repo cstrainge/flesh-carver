@@ -546,7 +546,6 @@ impl Field {
         let share = self.heads.iter().map(inside).fold(1.0, f32::min);
         let mut worn = hide.at(self.closed(p));
         worn.height *= share;
-        worn.cover *= share;
         Some(worn)
     }
 

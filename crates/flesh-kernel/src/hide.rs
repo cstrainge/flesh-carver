@@ -205,6 +205,18 @@ fn limb_of(part: &str) -> &str {
     part.split_once(['.', '/']).map_or(part, |(limb, _)| limb)
 }
 
+/// How far apart the middles of two pieces are that touch, in the sum of their halves.
+const BESIDE: f32 = 1.3;
+
+/// Pieces closer than this overlap, and say little about how the skin stretches.
+const CLOSE: f32 = 0.6;
+
+/// Pieces that part by less than this share stay as large as they are.
+const SLACK: f32 = 0.03;
+
+/// How much longer or wider a piece can get when the skin under it stretches.
+const MOST_GROWN: f32 = 3.0;
+
 /// One piece on the resting skin.
 #[derive(Clone, Debug)]
 struct Piece {
@@ -213,6 +225,18 @@ struct Piece {
     along: Vec3,
     look: Look,
     anchors: Vec<Anchor>,
+    /// The pieces next to it.
+    beside: Vec<Beside>,
+}
+
+/// A piece that lies next to another one.
+#[derive(Clone, Copy, Debug)]
+struct Beside {
+    index: u32,
+    /// Whether it lies ahead or behind, and not to a side.
+    is_ahead: bool,
+    /// How far off it is that way, at rest.
+    away: f32,
 }
 
 impl Piece {
@@ -609,6 +633,30 @@ impl Neighbors {
         })
     }
 
+    /// The pieces that touch one.
+    fn beside(&self, pieces: &[Piece], index: usize) -> Vec<Beside> {
+        let piece = &pieces[index];
+        let tile = piece.tile();
+        let [x, y, z] = self.key(piece.at);
+        let near = (-1..=1).flat_map(|i| (-1..=1).map(move |j| [x + i, y + j]));
+        let near = near.flat_map(|[x, y]| (-1..=1).map(move |k| [x, y, z + k]));
+        let here = near.flat_map(|key| self.cells.get(&key).into_iter().flatten());
+        here.filter(|i| **i as usize != index)
+            .filter_map(|i| {
+                let other = &pieces[*i as usize];
+                let from = other.at - piece.at;
+                let away = [tile.across, tile.along].map(|way| from.dot(way).abs());
+                let [a, b] = [0, 1].map(|k| away[k] / (piece.look.half[k] + other.look.half[k]));
+                let is_ahead = b > a;
+                ((CLOSE..BESIDE).contains(&a.max(b)) && other.out.dot(piece.out) > 0.0).then_some(Beside {
+                    index: *i,
+                    is_ahead,
+                    away: away[usize::from(is_ahead)],
+                })
+            })
+            .collect()
+    }
+
     fn add(&mut self, index: usize, at: Vec3) {
         let key = self.key(at);
         self.cells.entry(key).or_default().push(index as u32);
@@ -698,6 +746,11 @@ impl Pelt {
         for (piece, anchors) in pieces.iter_mut().zip(bound) {
             piece.anchors = anchors;
         }
+        let all: Vec<usize> = (0..pieces.len()).collect();
+        let beside = spread(&all, |i| near.beside(&pieces, *i));
+        for (piece, beside) in pieces.iter_mut().zip(beside) {
+            piece.beside = beside;
+        }
         let whole = hides.iter().find(|hide| hide.on.is_empty());
         let skin = whole.map(|hide| {
             let grain = hide.zones[1];
@@ -779,7 +832,26 @@ impl Pelt {
                 look: piece.look,
             })
         });
-        PosedPelt::new(pieces.into_iter().flatten().collect(), self.skin)
+        // Pieces grow where the skin stretches, or it would show bald between them.
+        let all: Vec<usize> = (0..pieces.len()).collect();
+        let grown = spread(&all, |i| {
+            let mut tile = pieces[*i]?;
+            let mut grow = [1f32; 2];
+            for beside in &self.pieces[*i].beside {
+                let Some(other) = &pieces[beside.index as usize] else {
+                    continue;
+                };
+                let axis = usize::from(beside.is_ahead);
+                let way = [tile.across, tile.along][axis];
+                let away = (other.at - tile.at).dot(way).abs();
+                grow[axis] = grow[axis].max(away / beside.away.max(1e-6) - SLACK);
+            }
+            for (half, grow) in tile.look.half.iter_mut().zip(grow) {
+                *half *= grow.min(MOST_GROWN);
+            }
+            Some(tile)
+        });
+        PosedPelt::new(grown.into_iter().flatten().collect(), self.skin)
     }
 }
 
@@ -976,6 +1048,7 @@ impl<'a> Covering<'a> {
             along,
             look,
             anchors: Vec::new(),
+            beside: Vec::new(),
         })
     }
 }

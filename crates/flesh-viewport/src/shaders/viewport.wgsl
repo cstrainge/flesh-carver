@@ -22,12 +22,18 @@ struct View {
     handle_shape: u32,
     // 1 to show plates through the skin.
     show_plates: u32,
+    // 1 to light up one bone, whether the others show or not.
+    lights_bone: u32,
     // The grid on the ground. It is gone this far from its middle, and a reach of 0 means
     // that there is none.
     ground_middle: vec2f,
     ground_height: f32,
     ground_square: f32,
     ground_reach: f32,
+    // How strongly the bones cover what is behind them, from 0 to 1.
+    bone_strength: f32,
+    lit_start: vec3f,
+    lit_end: vec3f,
 }
 
 @group(0) @binding(1) var<uniform> view: View;
@@ -45,7 +51,6 @@ const SCAR = vec3f(0.19, 0.045, 0.040);
 const WOUND = vec3f(0.10, 0.002, 0.004);
 
 // Skin torn open just now.
-const GUM = vec3f(0.115, 0.010, 0.017);
 const RAW = vec3f(0.27, 0.012, 0.012);
 // Old bone, and bone with blood rubbed into it.
 const TOOTH = vec3f(0.27, 0.21, 0.135);
@@ -218,13 +223,14 @@ fn clay(p: vec3f, n: vec3f, ray: vec3f) -> vec3f {
     
     let cut = smoothstep(0.25, 0.75, scar.wound);
     // Wet and dark, down into the throat.
-    let inside = 1.0 - smoothstep(0.001, 0.011, mouth_near(p));
+    let mouth = in_mouth(p);
+    let inside = mouth.w;
     var outside = OXBLOOD;
     if sizes.hide != 0u {
         let worn = worn_at(p);
         outside = mix(outside, worn.color, worn.cover);
     }
-    let bare_tissue = mix(mix(outside, RAW, layers.raw), GUM, inside);
+    let bare_tissue = mix(mix(outside, RAW, layers.raw), mouth.xyz, inside);
     let tissue = mix(mix(bare_tissue, SCAR, healed), WOUND, cut);
     if head_data[1] > 0.0 {
         let eyed = with_eyes(p, 1e6);
@@ -298,12 +304,21 @@ fn ground_cover(ray: vec3f) -> f32 {
     return max(0.035 * thin, 0.10 * bold) * (1.0 - smoothstep(0.25, 1.0, away)) * height;
 }
 
-// How strongly the armature's lines cover this ray.
+// How strongly the bone that is lit up covers this ray.
+fn lit_cover(ray: vec3f) -> f32 {
+    let start = view.lit_start - view.eye;
+    let bone = view.lit_end - view.lit_start;
+    let along = dot(bone, ray);
+    let spread = dot(bone, bone) - along * along;
+    let u = clamp((dot(start, ray) * along - dot(start, bone)) / max(spread, 1e-9), 0.0, 1.0);
+    return 1.0 - smoothstep(1.5, 2.5, pixels_away(start + bone * u, ray));
+}
+
 // How much of the primary bones and of the secondary ones covers what is behind them. Those
 // that stay out of the exported skeleton are dashed.
 fn bone_cover(ray: vec3f) -> vec2f {
     var cover = vec2f(0.0);
-    for (var i = 0u; i < sizes.segments; i++) {
+    for (var i = 0u; i < sizes.segments && view.show_bones != 0u; i++) {
         if segments[i].is_muscle != 0u {
             continue;
         }
@@ -322,18 +337,26 @@ fn bone_cover(ray: vec3f) -> vec2f {
         }
         cover[kind] = max(cover[kind], line);
     }
+    cover *= view.bone_strength;
     let handle_count = arrayLength(&handles);
     for (var i = 0u; i < handle_count && view.handle_shape != 3u; i++) {
+        if view.show_bones == 0u && i != view.hot_handle {
+            continue;
+        }
         let away = handle_away(handles[i].xyz - view.eye, ray);
         let kind = u32(handles[i].w);
+        let strength = select(view.bone_strength, 1.0, i == view.hot_handle);
         if view.handle_shape == 2u {
             let edge = select(0.0, 1.5, i == view.hot_handle);
-            cover[kind] = max(cover[kind], 1.0 - smoothstep(edge - 0.5, edge + 0.5, away));
+            cover[kind] = max(cover[kind], strength * (1.0 - smoothstep(edge - 0.5, edge + 0.5, away)));
         } else if i == view.hot_handle {
             cover[kind] = max(cover[kind], 1.0 - smoothstep(7.5, 8.5, away));
         } else {
-            cover[kind] = max(cover[kind], 1.0 - smoothstep(0.6, 1.6, abs(away - 5.0)));
+            cover[kind] = max(cover[kind], strength * (1.0 - smoothstep(0.6, 1.6, abs(away - 5.0))));
         }
+    }
+    if view.lights_bone != 0u {
+        cover.x = max(cover.x, lit_cover(ray));
     }
     return cover;
 }
@@ -415,7 +438,7 @@ fn shade(uv: vec2f) -> vec3f {
     } else {
         color = mix(color, BONE, ground_cover(ray));
     }
-    if view.show_bones != 0u {
+    if view.show_bones != 0u || view.lights_bone != 0u || view.hot_handle < arrayLength(&handles) {
         let cover = bone_cover(ray);
         color = mix(mix(color, HELPER, cover.y), BONE, cover.x);
     }

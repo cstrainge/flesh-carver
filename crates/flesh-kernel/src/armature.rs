@@ -1747,7 +1747,7 @@ impl Armature {
                     ((line[i], out(line[i]).normalize_or(side)), way)
                 });
                 let bow = bow(ends, side);
-                TaperedCapsule::bowed(from, to, radii, side, CrossSection::ROUND, bow)
+                TaperedCapsule::bowed(from, to, radii, side, [CrossSection::ROUND; 2], bow)
             };
             [half(0, [from_radius, radius]), half(1, [radius, to_radius])]
         };

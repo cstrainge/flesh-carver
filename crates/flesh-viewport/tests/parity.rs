@@ -545,6 +545,7 @@ fn strapped() -> Field {
         strap.bulges[0].radius = 0.035;
         (strap.flat, strap.blocks, strap.layer) = (0.8, blocks, layer);
         strap.soft = 0.4 * i as f32;
+        strap.wide = [1.0 + i as f32, 1.0];
         arm.add_strap(strap);
     }
     let mut pose = Pose::default();
