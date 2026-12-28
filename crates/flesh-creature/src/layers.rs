@@ -268,7 +268,9 @@ impl<'a> Creature<'a> {
         let settings = self.reshapers.iter().zip(positions);
         settings.map(|(slider, (value, range))| SliderSetting {
             name: slider.name.to_owned(),
-            label: slider.label.map_or_else(|| spoken(slider.name), str::to_owned),
+            label: slider
+                .label
+                .map_or_else(|| spoken(slider.name), str::to_owned),
             group: slider.group.map(str::to_owned),
             reshapes: true,
             value,

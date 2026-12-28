@@ -164,7 +164,8 @@ impl<'a> Creature<'a> {
 /// The name of a property, for as long as the creature is there.
 fn known<'a>(part: &Part<'a>, property: &str) -> Option<&'a str> {
     let own = part.properties.iter().find(|p| p.name == property);
-    own.map(|p| p.name).or_else(|| usual(part.kind, property)?.0)
+    own.map(|p| p.name)
+        .or_else(|| usual(part.kind, property)?.0)
 }
 
 /// How many points a limb has.
@@ -286,8 +287,8 @@ impl Change {
                     None => new,
                     Some(by) => fit(property, &new, by, 0.0, &|a, b| a + b)?,
                 };
-                let is_lost = WAYS.contains(&property)
-                    && triple(&new).is_none_or(|way| length(way) < 0.02);
+                let is_lost =
+                    WAYS.contains(&property) && triple(&new).is_none_or(|way| length(way) < 0.02);
                 Some(if is_lost { old } else { new })
             }
         }
@@ -367,7 +368,9 @@ fn spread(value: &Value, count: usize) -> Option<Value> {
         let high = (low + 1).min(numbers.len() - 1);
         numbers[low] + (numbers[high] - numbers[low]) * at.fract()
     };
-    Some(Value::List((0..count).map(|i| Value::Number(at(i))).collect()))
+    Some(Value::List(
+        (0..count).map(|i| Value::Number(at(i))).collect(),
+    ))
 }
 
 /// One number for each bone. Those that are not there have no muscle.
@@ -435,12 +438,16 @@ fn map(value: &Value, of: &dyn Fn(f64) -> Option<f64>) -> Option<Value> {
 fn join(a: &Value, b: &Value, neutral: Option<f64>, of: &dyn Fn(f64, f64) -> f64) -> Option<Value> {
     Some(match (a, b) {
         (Value::Number(a), Value::Number(b)) => Value::Number(of(*a, *b)),
-        (Value::List(a), Value::Number(_)) => {
-            Value::List(a.iter().map(|a| join(a, b, neutral, of)).collect::<Option<_>>()?)
-        }
-        (Value::Number(_), Value::List(b)) => {
-            Value::List(b.iter().map(|b| join(a, b, neutral, of)).collect::<Option<_>>()?)
-        }
+        (Value::List(a), Value::Number(_)) => Value::List(
+            a.iter()
+                .map(|a| join(a, b, neutral, of))
+                .collect::<Option<_>>()?,
+        ),
+        (Value::Number(_), Value::List(b)) => Value::List(
+            b.iter()
+                .map(|b| join(a, b, neutral, of))
+                .collect::<Option<_>>()?,
+        ),
         (Value::List(a), Value::List(b)) => {
             if a.len() != b.len() && neutral.is_none() {
                 return None;
@@ -470,8 +477,7 @@ fn fit(
             Some(Value::Path(place_at(limb, of(at, *by))))
         }
         (Value::List(items), Value::List(by))
-            if items.len() != by.len()
-                && (SPREAD.contains(&property) || property == "muscle") =>
+            if items.len() != by.len() && (SPREAD.contains(&property) || property == "muscle") =>
         {
             let mut by = by.clone();
             by.resize(items.len(), Value::Number(neutral));
@@ -577,17 +583,27 @@ fn longest<T: Default + Clone>(list: &mut Vec<T>, count: usize) {
 
 impl Bends {
     fn apply(&self, points: &Value) -> Option<Value> {
-        self.walk(points, |way, i| {
-            let long = self.stretch.get(i).copied().unwrap_or(0.0).exp();
-            times(turned(way, self.turn_at(i)), long)
-        }, self.start, [0.0; 3])
+        self.walk(
+            points,
+            |way, i| {
+                let long = self.stretch.get(i).copied().unwrap_or(0.0).exp();
+                times(turned(way, self.turn_at(i)), long)
+            },
+            self.start,
+            [0.0; 3],
+        )
     }
 
     fn undo(&self, points: &Value) -> Option<Value> {
-        self.walk(points, |way, i| {
-            let long = (-self.stretch.get(i).copied().unwrap_or(0.0)).exp();
-            times(turned(way, times(self.turn_at(i), -1.0)), long)
-        }, [0.0; 3], times(self.start, -1.0))
+        self.walk(
+            points,
+            |way, i| {
+                let long = (-self.stretch.get(i).copied().unwrap_or(0.0)).exp();
+                times(turned(way, times(self.turn_at(i), -1.0)), long)
+            },
+            [0.0; 3],
+            times(self.start, -1.0),
+        )
     }
 
     fn turn_at(&self, i: usize) -> Triple {
@@ -639,7 +655,10 @@ impl std::fmt::Display for Mismatch {
                 write!(f, "A slider can't add parts, and {part} is new. {undo}")
             }
             Mismatch::Gone(part) => {
-                write!(f, "A slider can't take parts off, and {part} is gone. {undo}")
+                write!(
+                    f,
+                    "A slider can't take parts off, and {part} is gone. {undo}"
+                )
             }
             Mismatch::Joints(limb) => write!(
                 f,
@@ -698,7 +717,13 @@ pub(crate) fn difference(
         names.dedup();
         names.retain(|property| *property != "points");
         for property in names {
-            match compare(part.kind, property, old.get(property), new.get(property), count) {
+            match compare(
+                part.kind,
+                property,
+                old.get(property),
+                new.get(property),
+                count,
+            ) {
                 Some(None) => {}
                 Some(Some(line)) => lines.push(format!("{name}.{property} {line}")),
                 None => left_out.push(format!("{name}'s {}", property.replace('_', " "))),
@@ -848,7 +873,9 @@ fn write(
         Value::Number(n) => number(*n),
         Value::Path(path) => path.clone(),
         Value::List(items) => {
-            let items = items.iter().map(|item| write(item, holds_tuples, false, number));
+            let items = items
+                .iter()
+                .map(|item| write(item, holds_tuples, false, number));
             let items = items.collect::<Vec<_>>().join(", ");
             match is_tuple {
                 true => format!("({items})"),
@@ -895,9 +922,10 @@ fn replaced(
         (Some(Expr::List(nodes) | Expr::Tuple(nodes)), Value::List(items))
             if nodes.len() == items.len() =>
         {
-            nodes.into_iter().zip(items).all(|(node, item)| {
-                replaced(source.with(node), sliders, item, number, spots)
-            })
+            nodes
+                .into_iter()
+                .zip(items)
+                .all(|(node, item)| replaced(source.with(node), sliders, item, number, spots))
         }
         (Some(_), Value::Number(new)) => {
             let Ok(Value::Number(old)) = evaluate(source, sliders) else {

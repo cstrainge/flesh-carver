@@ -71,7 +71,10 @@ fn shape(document: &Document) -> Vec<(Vec3, f32)> {
 fn assert_same(a: &[(Vec3, f32)], b: &[(Vec3, f32)], by: f32) {
     assert_eq!(a.len(), b.len());
     for (a, b) in a.iter().zip(b) {
-        assert!(a.0.distance(b.0) < by && (a.1 - b.1).abs() < by, "{a:?} {b:?}");
+        assert!(
+            a.0.distance(b.0) < by && (a.1 - b.1).abs() < by,
+            "{a:?} {b:?}"
+        );
     }
 }
 
@@ -129,7 +132,12 @@ fn sliders_can_be_moved_in_any_order() {
     for (slider, at) in [("bulky", 0.8), ("long", -0.6), ("bent", 1.0)] {
         a.set_slider(slider, at);
     }
-    for (slider, at) in [("bent", -1.0), ("long", -0.6), ("bent", 1.0), ("bulky", 0.8)] {
+    for (slider, at) in [
+        ("bent", -1.0),
+        ("long", -0.6),
+        ("bent", 1.0),
+        ("bulky", 0.8),
+    ] {
         b.set_slider(slider, at);
     }
     assert_same(&shape(&a), &shape(&b), 1e-6);
@@ -158,7 +166,10 @@ fn tools_work_on_what_is_on_the_screen() {
     assert!(arm.set_tone("arm.1", 0.4));
     arm.release();
     assert!((point(&arm, "arm.1").1 - 0.11).abs() < 2e-4);
-    assert_eq!(arm.muscle("arm.1").map(|m| (m * 100.0).round()), Some(200.0));
+    assert_eq!(
+        arm.muscle("arm.1").map(|m| (m * 100.0).round()),
+        Some(200.0)
+    );
 
     // It is still there after saving, and the sliders still go both ways.
     let seen = shape(&arm);
@@ -211,14 +222,14 @@ fn reshaping_makes_a_slider() {
     let start = shape(&arm);
     let text = arm.text();
     assert!(arm.start_shaping(None));
-    assert_eq!(arm.finish_shaping("Nothing"), Err(Mismatch::Same));
+    assert_eq!(arm.finish_shaping("Nothing", ""), Err(Mismatch::Same));
     let to = point(&arm, "arm.2").0 + Vec3::new(0.2, -0.3, 0.1);
     assert!(arm.drag("arm.2", to, true));
     arm.release();
     assert!(arm.set_radius("hand.1", 0.05));
     arm.release();
     let reached = shape(&arm);
-    let made = arm.finish_shaping("Long \"claw\" hand").unwrap();
+    let made = arm.finish_shaping("Long \"claw\" hand", "").unwrap();
     assert_eq!(made.name, "long__claw__hand");
     assert_eq!(made.left_out, Vec::<String>::new());
     assert_same(&reached, &shape(&arm), 3e-4);
@@ -228,12 +239,12 @@ fn reshaping_makes_a_slider() {
 
     // It can be given another shape, and keeps its place among the others.
     assert!(arm.start_shaping(Some(&made.name)));
-    assert_eq!(arm.shaped_slider().as_deref(), Some("Long  claw  hand"));
+    assert_eq!(arm.shaped_slider().unwrap().label, "Long  claw  hand");
     assert_same(&reached, &shape(&arm), 3e-4);
     assert!(arm.set_radius("hand.1", 0.09));
     arm.release();
     let bigger = shape(&arm);
-    let made = arm.finish_shaping("Meaty").unwrap();
+    let made = arm.finish_shaping("Meaty", "").unwrap();
     assert_same(&bigger, &shape(&arm), 3e-4);
     let label = |arm: &Document| arm.slider_settings().pop().unwrap().label;
     assert_eq!(label(&arm), "Meaty");
@@ -262,13 +273,13 @@ fn a_slider_cannot_add_parts_and_says_so() {
     assert!(arm.start_shaping(None));
     assert!(arm.delete("hand.1"));
     arm.release();
-    let gone = arm.finish_shaping("x");
+    let gone = arm.finish_shaping("x", "");
     assert_eq!(gone, Err(Mismatch::Gone("hand".to_owned())));
     assert!(arm.is_shaping());
     arm.undo();
     assert!(arm.split("arm.1", 0.5).is_some());
     arm.release();
-    let joints = arm.finish_shaping("x");
+    let joints = arm.finish_shaping("x", "");
     assert_eq!(joints, Err(Mismatch::Joints("arm".to_owned())));
 }
 
@@ -279,7 +290,7 @@ fn fat_can_go_into_a_slider() {
     assert!(arm.start_shaping(None));
     assert!(arm.set_fat(0.8));
     arm.release();
-    let made = arm.finish_shaping("Fatter").unwrap();
+    let made = arm.finish_shaping("Fatter", "").unwrap();
     let fat = |arm: &Document| arm.build().armature.unwrap().fat();
     assert!((fat(&arm) - 0.8).abs() < 1e-4);
     arm.set_slider(&made.name, 0.5);

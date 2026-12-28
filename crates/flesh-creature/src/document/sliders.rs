@@ -144,11 +144,18 @@ fn unsettle(library: &Library, name: &str, settled: &Settled) -> Option<Tree> {
         };
         // What has not moved keeps the number or the formula that it had.
         let before = before.and_then(|(_, before)| before.as_ref());
-        let before = before.map(|before| parse(&format!("trait t {{ params {{ x = {before}\n}} }}")).tree);
+        let before =
+            before.map(|before| parse(&format!("trait t {{ params {{ x = {before}\n}} }}")).tree);
         let text = before.as_ref().and_then(|before| {
             let line = creatures(before).next()?.params().next()?;
             let node = line.default()?;
-            Some(rewritten(source.with(node), &sliders, property, &old, &tidy))
+            Some(rewritten(
+                source.with(node),
+                &sliders,
+                property,
+                &old,
+                &tidy,
+            ))
         });
         let text = text.unwrap_or_else(|| written(property, &old, &tidy));
         edits.push(Edit::replace(source.node, text)?);
@@ -277,11 +284,11 @@ impl Document {
         self.shaping.is_some()
     }
 
-    /// What the slider that is being changed is called, if it is not a new one.
-    pub fn shaped_slider(&self) -> Option<String> {
+    /// The slider that is being changed, if it is not a new one.
+    pub fn shaped_slider(&self) -> Option<crate::SliderSetting> {
         let name = self.shaping.as_ref()?.slider.as_ref()?;
         let mut all = self.sliders_before()?.into_iter();
-        Some(all.find(|slider| slider.name == *name)?.label)
+        all.find(|slider| slider.name == *name)
     }
 
     fn sliders_before(&self) -> Option<Vec<crate::SliderSetting>> {
@@ -350,14 +357,15 @@ impl Document {
     }
 
     /// Makes a slider of all that has changed since [`start_shaping`](Self::start_shaping),
-    /// and leaves it all the way up. That is one step to undo.
-    pub fn finish_shaping(&mut self, label: &str) -> Result<Shaped, Mismatch> {
+    /// and leaves it all the way up. That is one step to undo. The group is the title that
+    /// it goes under, or nothing.
+    pub fn finish_shaping(&mut self, label: &str, group: &str) -> Result<Shaped, Mismatch> {
         self.cancel();
         let Some(shaping) = self.shaping.take() else {
             return Err(Mismatch::Same);
         };
         let table = (self.tree().clone(), self.settled.clone());
-        let shaped = self.try_shaping(&shaping, label);
+        let shaped = self.try_shaping(&shaping, [label, group]);
         match shaped {
             Ok((file, shaped)) => {
                 self.undo.truncate(shaping.edits);
@@ -374,7 +382,11 @@ impl Document {
         }
     }
 
-    fn try_shaping(&mut self, shaping: &Shaping, label: &str) -> Result<(Tree, Shaped), Mismatch> {
+    fn try_shaping(
+        &mut self,
+        shaping: &Shaping,
+        [label, group]: [&str; 2],
+    ) -> Result<(Tree, Shaped), Mismatch> {
         let mut library = Library::default();
         library.files.clone_from(&self.library.files);
         library.files[0].1 = parse(&shaping.from).tree;
@@ -388,17 +400,22 @@ impl Document {
         self.set_tree(parse(&shaping.before).tree);
         let label = quotable(label);
         let label = if label.is_empty() { "Slider" } else { &label };
+        let mut named = vec![format!("label = \"{label}\"")];
+        let group = quotable(group);
+        if !group.is_empty() {
+            named.push(format!("group = \"{group}\""));
+        }
         let view = creatures(self.tree()).find(|c| c.name() == Some(&self.name));
         let view = view.ok_or(Mismatch::Same)?;
         let (name, edit) = match &shaping.slider {
             Some(name) => {
                 let own = view.sliders().filter(|own| own.name() == Some(name)).last();
                 let own = own.ok_or(Mismatch::Same)?;
-                let mut lines = Vec::new();
+                let mut lines = named;
                 for line in own.lines() {
                     match target(line) {
                         Some(Expr::Name("value")) => lines.push("value = 1".to_owned()),
-                        Some(Expr::Name("label")) => lines.push(format!("label = \"{label}\"")),
+                        Some(Expr::Name("label" | "group")) => {}
                         Some(Expr::Name(_)) => lines.push(line.node().text()),
                         _ => {}
                     }
@@ -408,11 +425,8 @@ impl Document {
             }
             None => {
                 let name = self.free_slider_name(label);
-                let mut lines = vec![
-                    format!("label = \"{label}\""),
-                    "value = 1".to_owned(),
-                    "range = [-1, 1]".to_owned(),
-                ];
+                let mut lines = named;
+                lines.extend(["value = 1", "range = [-1, 1]"].map(str::to_owned));
                 lines.extend(done.lines);
                 let edit = Edit::add_slider(view, &name, &lines);
                 (name, edit)
@@ -429,7 +443,10 @@ impl Document {
         let creature = self.creature();
         let is_taken = |name: &str| {
             creature.reshapers.iter().any(|slider| slider.name == name)
-                || creature.sliders().iter().any(|slider| slider.name() == name)
+                || creature
+                    .sliders()
+                    .iter()
+                    .any(|slider| slider.name() == name)
         };
         let names = (2..).map(|i| format!("{stem}_{i}"));
         let mut names = std::iter::once(stem.clone()).chain(names);
@@ -468,9 +485,19 @@ impl Document {
                     continue;
                 };
                 let view = creatures(&tree).find(|c| c.name() == Some(&document.name))?;
-                let own = view.sliders().filter(|own| own.name() == Some(name)).last()?;
-                let text = format!("\"{}\"", quotable(text));
-                let edit = Edit::set_property(own.node(), property, text)?;
+                let own = view
+                    .sliders()
+                    .filter(|own| own.name() == Some(name))
+                    .last()?;
+                let text = quotable(text);
+                let line = own.lines().find(
+                    |line| matches!(target(*line), Some(Expr::Name(name)) if name == property),
+                );
+                let edit = match line {
+                    Some(line) if text.is_empty() => Edit::remove(line.node()),
+                    None if text.is_empty() => continue,
+                    _ => Edit::set_property(own.node(), property, format!("\"{text}\""))?,
+                };
                 tree = tree.apply(vec![edit]).ok()?;
             }
             Some(tree)
@@ -545,7 +572,8 @@ pub(super) fn renumbered(
     let Some(Expr::Field { base, name }) = target(line) else {
         return None;
     };
-    let is_per_point = matches!(name, "stretch" | "turn") || super::points::PER_POINT.contains(&name);
+    let is_per_point =
+        matches!(name, "stretch" | "turn") || super::points::PER_POINT.contains(&name);
     let list = line.value()?;
     let Some(Expr::List(items)) = list.expr() else {
         return None;
@@ -565,7 +593,10 @@ pub(super) fn renumbered(
 }
 
 /// What a line of a slider does on the other side of the body.
-pub(super) fn mirrored_value(property: &str, line: flesh_syntax::ast::Assignment<'_>) -> Option<String> {
+pub(super) fn mirrored_value(
+    property: &str,
+    line: flesh_syntax::ast::Assignment<'_>,
+) -> Option<String> {
     let value = line.value()?;
     if property == "skin" {
         return super::across::mirrored_skin(value);

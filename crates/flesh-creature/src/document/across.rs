@@ -321,7 +321,11 @@ fn with_copies(tree: &Tree, creature: &str, body: &Body, named: &Names) -> Optio
         let op = op.get(..2)?;
         let value = super::sliders::mirrored_value(name, line)?;
         let twin = format!("{}.{name} {op} {value}", twin_name(new)?);
-        edits.extend(parts_in(base).first().and_then(|name| Edit::rename(*name, new)));
+        edits.extend(
+            parts_in(base)
+                .first()
+                .and_then(|name| Edit::rename(*name, new)),
+        );
         edits.push(Edit::add_below(line.node(), &twin)?);
     }
     // Anything else comes from a base, or is in two pieces.

@@ -18,6 +18,7 @@ mod screen;
 mod settings;
 mod shelf;
 mod side;
+mod sliders;
 mod ui;
 const USAGE: &str = "\
 Usage: flesh-viewport [CREATURE.flesh] [options]
