@@ -11,8 +11,9 @@ const SWELL_SLOPE: f32 = 3.0793;
 /// The most that a cap goes on with the slope of a curved bone. Beyond that it would
 /// turn into a spike.
 const STEEPEST_CAP: f32 = 0.5;
-/// How far past its ends a bowed capsule goes on straight, relative to its length.
-const BOW_PAST: f32 = 0.25;
+/// How far from a bowed capsule the closest place on it is still looked for, relative to
+/// its radius. From further away the closest place straight across the bone has to do.
+const BOW_NEAR: f32 = 3.0;
 
 /// A point described by the bone it sits on, so it can follow that bone anywhere.
 ///
@@ -42,13 +43,20 @@ pub struct Bow {
 }
 
 impl Bow {
-    /// How far off the straight line it is at `t`, which can be past the ends.
+    /// How far off the straight line it is at `t`. It goes on straight past the ends.
     fn offset(&self, t: f32) -> Vec2 {
         let [a, b] = self.slopes;
-        let past = t.clamp(-BOW_PAST, 1.0 + BOW_PAST);
+        let past = t;
         let t = t.clamp(0.0, 1.0);
         let on = a * (t * (1.0 - t) * (1.0 - t)) - b * (t * t * (1.0 - t));
         on + a * past.min(0.0) + b * (past - 1.0).max(0.0)
+    }
+
+    /// Which way it goes at `t`, off the straight line, for the whole length of the bone.
+    fn slope(&self, t: f32) -> Vec2 {
+        let [a, b] = self.slopes;
+        let t = t.clamp(0.0, 1.0);
+        a * ((1.0 - t) * (1.0 - 3.0 * t)) - b * (t * (2.0 - 3.0 * t))
     }
 
     fn turn(&self, t: f32) -> Vec2 {
@@ -60,7 +68,7 @@ impl Bow {
     fn most(&self) -> f32 {
         let [a, b] = self.slopes.map(Vec2::length);
         // A curve like that peaks at 4/27 of its slope.
-        (0.149 * (a + b)).max(BOW_PAST * a.max(b))
+        0.149 * (a + b)
     }
 }
 
@@ -598,31 +606,52 @@ impl TaperedCapsule {
             let q = miter.middle(t) * self.length() + side * q.x + along * q.y + front * q.z;
             return self.start + self.side * q.x + self.axis * q.y + self.front * q.z;
         }
-        let y = t * self.length() + q.y;
-        let mut off = Vec2::new(q.x, q.z);
+        let goal = Vec3::new(q.x, t * self.length() + q.y, q.z);
+        let mut at = goal;
         if self.bow != Bow::default() {
-            let t = y * self.inv_length;
-            let turn = self.bow.turn(t);
-            off = Vec2::new(
-                off.x * turn.x + off.y * turn.y,
-                off.y * turn.x - off.x * turn.y,
-            ) + self.bow.offset(t);
+            for _ in 0..12 {
+                at += self.turned_back(goal - self.unbowed(at), at.y * self.inv_length);
+            }
         }
-        self.start + self.axis * y + self.side * off.x + self.front * off.y
+        self.start + self.axis * at.y + self.side * at.x + self.front * at.z
     }
 
-    /// Where a point in the bone's frame would be if it were straight.
+    /// An offset from the straight bone, turned like the section at `t`.
+    fn turned_back(&self, q: Vec3, t: f32) -> Vec3 {
+        let turn = self.bow.turn(t);
+        Vec3::new(
+            q.x * turn.x + q.z * turn.y,
+            q.y,
+            q.z * turn.x - q.x * turn.y,
+        )
+    }
+
+    /// Where a point in the bone's frame would be if it were straight: as far along, and as
+    /// far from the curve. Two pieces that go the same way where they meet agree on that.
     fn unbowed(&self, q: Vec3) -> Vec3 {
         if self.bow == Bow::default() {
             return q;
         }
         let t = q.y * self.inv_length;
         let off = Vec2::new(q.x, q.z) - self.bow.offset(t);
+        // The closest place on the curve is where that goes square to the way there.
+        let way = self.bow.slope(t) * self.inv_length;
+        let near = BOW_NEAR * self.r0.max(self.r1);
+        let near = (near / off.length().max(1e-20)).min(1.0);
+        let along = near * off.dot(way) / (1.0 + way.length_squared());
+        let y = q.y + along;
+        let t = y * self.inv_length;
+        let off = Vec2::new(q.x, q.z) - self.bow.offset(t);
+        let away = off.length_squared();
+        let off = off * ((away + along * along) / away.max(1e-20)).sqrt();
+        // Past the ends the curve is longer than the straight line.
+        let on = y.clamp(0.0, self.length());
+        let past = (y - on) * (self.bow.slope(t) * self.inv_length).length().hypot(1.0);
         let turn = self.bow.turn(t);
         // From the front to the side.
         Vec3::new(
             off.x * turn.x - off.y * turn.y,
-            q.y,
+            on + past,
             off.x * turn.y + off.y * turn.x,
         )
     }

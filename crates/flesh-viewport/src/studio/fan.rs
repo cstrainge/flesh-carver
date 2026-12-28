@@ -322,8 +322,14 @@ impl Studio {
     }
 
     fn grab_fan(&self, hit: Vec3, facing: Vec3) -> Option<FanGrab> {
+        // With the mirror off, each side is on its own.
+        let own = |made: &Made, is_twin: bool| match self.mirror {
+            true => Some((made.clone(), is_twin)),
+            false => Some((made.alone(&self.armature, is_twin)?, false)),
+        };
         let (made, work) = if let Some(web) = self.flesh.web_at(hit) {
             let (made, i, is_twin) = self.made_of(&web.web, true)?;
+            let (made, is_twin) = own(made, is_twin)?;
             let names = if is_twin { &made.twins } else { &made.names };
             let base = format!("{}.0", names.rays[i]).into();
             let hold = Hold::new(self, (hit, facing), base, is_twin, made.plan.clone())?;
@@ -332,11 +338,12 @@ impl Studio {
         } else {
             let limb = self.limb_at(hit)?;
             let (made, ray, is_twin) = self.made_of(&limb, false)?;
+            let (made, is_twin) = own(made, is_twin)?;
             let base = format!("{limb}.0").into();
             let hold = Hold::new(self, (hit, facing), base, is_twin, made.plan.clone())?;
             (made, Work::Swing { ray, hold })
         };
-        self.hold_fan(made, work)
+        self.hold_fan(&made, work)
     }
 
     /// Takes a fan off the body, to put it back changed.
@@ -618,7 +625,17 @@ impl Studio {
         let change = Change::Bones(grab.before, pose, self.strokes.clone());
         self.changes.push((self.strokes.len(), change));
         self.undone.clear();
+        // What was the other side of it can still be tuned, on its own.
+        let other = self.fans.iter().rev().find_map(|fan| {
+            let is_twin = [&fan.names, &fan.twins]
+                .into_iter()
+                .position(|names| !names.rays.is_empty() && *names == grab.old[0])?
+                == 1;
+            let is_left = made.twins.rays.is_empty() && !fan.twins.rays.is_empty();
+            is_left.then(|| fan.alone(&self.armature, !is_twin))?
+        });
         self.set_body(body);
+        self.fans.extend(other);
         self.fans.push(made);
         self.fan_is_next = false;
         if let Ok(flesh) = self.armature.compile_posed(&self.pose) {
@@ -632,7 +649,10 @@ impl Studio {
 
     fn tune_fan(&mut self, change: impl FnOnce(&mut Plan)) {
         if self.fan_grab.is_none() {
-            let made = self.made().cloned();
+            let made = self.made().and_then(|made| match self.mirror {
+                true => Some(made.clone()),
+                false => made.alone(&self.armature, false),
+            });
             self.fan_grab = made.and_then(|made| self.hold_fan(&made, Work::Tune));
         }
         let Some(mut grab) = self.fan_grab.take() else {
@@ -867,10 +887,27 @@ impl Plan {
         }
     }
 
+    /// How a ray was pulled away. Of a fan across the middle, the first half tells for both.
+    fn nudge(&self, i: usize, is_across: bool) -> Nudge {
+        let nudge = |i: usize| self.nudges.get(i).copied().unwrap_or(STILL);
+        let other = self.shape.rays - 1 - i;
+        if !is_across || i < other {
+            return nudge(i);
+        }
+        let first = nudge(other);
+        Nudge {
+            // One in the middle stays there.
+            turn: match i == other {
+                true => Quat::IDENTITY,
+                false => mirrored_turn(first.turn),
+            },
+            ..first
+        }
+    }
+
     /// Which way a ray goes and how long it is.
     fn way(&self, i: usize, is_across: bool) -> (Vec3, f32) {
         let Shape {
-            rays,
             spread,
             round,
             slant,
@@ -879,28 +916,8 @@ impl Plan {
         let x = self.across(i);
         let Seat { out, axis, .. } = self.seat;
         let turn = Quat::from_axis_angle(axis, x * spread);
-        let other = rays - 1 - i;
-        let nudge = |i: usize| self.nudges.get(i).copied().unwrap_or(STILL);
-        let (nudge, slant) = if is_across {
-            let nudge = if i > other {
-                let nudge = nudge(other);
-                Nudge {
-                    turn: mirrored_turn(nudge.turn),
-                    ..nudge
-                }
-            } else if i == other {
-                // It stays in the middle.
-                Nudge {
-                    turn: Quat::IDENTITY,
-                    ..nudge(i)
-                }
-            } else {
-                nudge(i)
-            };
-            (nudge, 0.0)
-        } else {
-            (nudge(i), slant)
-        };
+        let nudge = self.nudge(i, is_across);
+        let slant = if is_across { 0.0 } else { slant };
         let long = 1.0 - round * (2.0 * x).powi(2) - slant * (x + 0.5 * slant.signum());
         let length = self.length * long.max(0.15) * nudge.stretch;
         (nudge.turn * turn * out, length)
@@ -1219,6 +1236,43 @@ fn write(
 }
 
 impl Made {
+    /// One side of it, as if there were no other.
+    fn alone(&self, body: &Armature, is_twin: bool) -> Option<Self> {
+        let mut plan = self.plan.clone();
+        let mut names = self.names.clone();
+        match self.halves {
+            Halves::Alone => {}
+            Halves::Twins(_) if is_twin => {
+                let seat = &mut plan.seat;
+                seat.from = body.twin(&seat.from)?;
+                if let Some((next, _)) = &mut seat.toward {
+                    *next = body.twin(next)?;
+                }
+                let middle = Vec3::X * body.middle();
+                seat.center = mirrored(seat.center - middle) + middle;
+                seat.out = mirrored(seat.out);
+                // The rays keep their order, and so turn the other way.
+                seat.axis = -mirrored(seat.axis);
+                for nudge in &mut plan.nudges {
+                    nudge.turn = mirrored_turn(nudge.turn);
+                }
+                names = self.twins.clone();
+            }
+            Halves::Twins(_) => {}
+            Halves::Across(_) => {
+                let rays = plan.shape.rays;
+                plan.nudges = (0..rays).map(|i| plan.nudge(i, true)).collect();
+                plan.shape.slant = 0.0;
+            }
+        }
+        Some(Self {
+            plan,
+            halves: Halves::Alone,
+            names,
+            twins: FanNames::default(),
+        })
+    }
+
     /// Whether a fan is still as it was made, with nothing else on it.
     fn is_as_made(&self, body: &Armature) -> bool {
         let mut bare = body.clone();

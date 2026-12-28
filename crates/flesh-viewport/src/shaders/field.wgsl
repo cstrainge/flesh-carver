@@ -171,17 +171,41 @@ fn in_frame(index: u32, p: vec3f) -> vec3f {
     return vec3f(dot(d, (*s).side), dot(d, (*s).axis), dot(d, (*s).front));
 }
 
-// Where a point in the segment's frame would be if that were straight.
+// How far off the straight line a bowed segment is at `t`.
+fn bow_offset(index: u32, at: f32) -> vec2f {
+    let s = &segments[index];
+    let t = clamp(at, 0.0, 1.0);
+    return (*s).bow0 * (t * (1.0 - t) * (1.0 - t) + min(at, 0.0))
+        + (*s).bow1 * (max(at - 1.0, 0.0) - t * t * (1.0 - t));
+}
+
+// Which way it goes there, per unit along it.
+fn bow_slope(index: u32, at: f32) -> vec2f {
+    let s = &segments[index];
+    let t = clamp(at, 0.0, 1.0);
+    return ((*s).bow0 * ((1.0 - t) * (1.0 - 3.0 * t)) - (*s).bow1 * (t * (2.0 - 3.0 * t)))
+        * (*s).inv_length;
+}
+
+// Where a point in the segment's frame would be if that were straight. The same as in
+// capsule.rs.
 fn unbowed(index: u32, q: vec3f) -> vec3f {
     let s = &segments[index];
-    let far = q.y * (*s).inv_length;
-    let past = clamp(far, -0.25, 1.25);
-    let t = clamp(far, 0.0, 1.0);
-    let off = q.xz - (*s).bow0 * (t * (1.0 - t) * (1.0 - t) + min(past, 0.0))
-        - (*s).bow1 * (max(past - 1.0, 0.0) - t * t * (1.0 - t));
-    let angle = mix((*s).twist.x, (*s).twist.y, t);
+    var t = q.y * (*s).inv_length;
+    var off = q.xz - bow_offset(index, t);
+    let way = bow_slope(index, t);
+    let near = min(3.0 * max((*s).radii.x, (*s).radii.y) / max(length(off), 1e-20), 1.0);
+    let along = near * dot(off, way) / (1.0 + dot(way, way));
+    let y = q.y + along;
+    t = y * (*s).inv_length;
+    off = q.xz - bow_offset(index, t);
+    let away = dot(off, off);
+    off *= sqrt((away + along * along) / max(away, 1e-20));
+    let on = clamp(y, 0.0, (*s).length);
+    let past = (y - on) * length(vec3f(bow_slope(index, t), 1.0));
+    let angle = mix((*s).twist.x, (*s).twist.y, clamp(t, 0.0, 1.0));
     let turn = vec2f(cos(angle), sin(angle));
-    return vec3f(off.x * turn.x - off.y * turn.y, q.y, off.x * turn.y + off.y * turn.x);
+    return vec3f(off.x * turn.x - off.y * turn.y, on + past, off.x * turn.y + off.y * turn.x);
 }
 
 fn is_mitred(index: u32) -> bool {

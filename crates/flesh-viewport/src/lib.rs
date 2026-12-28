@@ -7,6 +7,7 @@ mod camera;
 mod clay;
 mod demo;
 mod fat;
+mod larder;
 mod muscles;
 mod renderer;
 mod shape;
