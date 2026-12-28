@@ -11,7 +11,7 @@ use crate::head::{cell, weights};
 /// that the flesh runs from bone to bone without a seam. Each row goes around: from the
 /// front over the side and the back, and around to the front again.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Form {
+pub struct Contour {
     spokes: usize,
     out: Vec<f32>,
     /// The mean of each row. The tip of a limb has no angle around it, and is that far out.
@@ -19,7 +19,7 @@ pub struct Form {
     most: f32,
 }
 
-impl Form {
+impl Contour {
     /// The fewest and the most rows, and the same for the numbers in each.
     pub const ROWS: [usize; 2] = [2, 64];
     pub const SPOKES: [usize; 2] = [4, 48];
@@ -88,10 +88,10 @@ impl Form {
     }
 }
 
-/// The piece of a [`Form`] that a bone has, from where to where along the limb.
+/// The piece of a [`Contour`] that a bone has, from where to where along the limb.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shaped {
-    pub form: Arc<Form>,
+    pub contour: Arc<Contour>,
     pub span: [f32; 2],
 }
 
@@ -102,32 +102,32 @@ mod tests {
 
     #[test]
     fn a_level_form_is_that_far_out_everywhere() {
-        let form = Form::new(vec![1.5; 5 * 8], 8).unwrap();
+        let contour = Contour::new(vec![1.5; 5 * 8], 8).unwrap();
         for n in [Vec3::X, Vec3::Y, Vec3::NEG_Z, Vec3::ONE.normalize()] {
-            assert!((form.at(0.3, n) - 1.5).abs() < 1e-5);
+            assert!((contour.at(0.3, n) - 1.5).abs() < 1e-5);
         }
     }
 
     #[test]
     fn rows_go_from_the_front_over_the_side() {
         let row = [1.0, 1.0, 3.0, 1.0, 1.0, 1.0, 1.0, 1.0];
-        let form = Form::new(row.repeat(3), 8).unwrap();
-        assert!(form.at(0.5, Vec3::X) > 2.0);
+        let contour = Contour::new(row.repeat(3), 8).unwrap();
+        assert!(contour.at(0.5, Vec3::X) > 2.0);
         for n in [Vec3::Z, Vec3::NEG_X, Vec3::NEG_Z] {
-            assert!(form.at(0.5, n) < 1.1);
+            assert!(contour.at(0.5, n) < 1.1);
         }
     }
 
     #[test]
     fn two_bones_of_a_limb_meet_without_a_step() {
         let numbers = (0..6 * 7).map(|i| 1.0 + 0.4 * (i as f32 * 1.7).sin());
-        let form = Form::new(numbers.collect(), 7).unwrap();
+        let contour = Contour::new(numbers.collect(), 7).unwrap();
         let bone = |a: f32, b: f32, span| {
             let round = [CrossSection::ROUND; 2];
-            let form = form.clone();
+            let contour = contour.clone();
             let (a, b) = (Vec3::Y * a, Vec3::Y * b);
             TaperedCapsule::curved(a, b, [0.2; 2], [0.0; 2], Vec3::Z, round)
-                .shaped(Some(Shaped { form, span }))
+                .shaped(Some(Shaped { contour, span }))
         };
         let bones = [bone(0.0, 1.0, [0.0, 0.5]), bone(1.0, 2.0, [0.5, 1.0])];
         for i in 0..20 {
@@ -139,8 +139,8 @@ mod tests {
 
     #[test]
     fn uneven_or_empty_numbers_are_no_form() {
-        assert!(Form::new(vec![1.0; 13], 6).is_none());
-        assert!(Form::new(vec![1.0; 6], 6).is_none());
-        assert!(Form::new(vec![0.0; 12], 6).is_none());
+        assert!(Contour::new(vec![1.0; 13], 6).is_none());
+        assert!(Contour::new(vec![1.0; 6], 6).is_none());
+        assert!(Contour::new(vec![0.0; 12], 6).is_none());
     }
 }

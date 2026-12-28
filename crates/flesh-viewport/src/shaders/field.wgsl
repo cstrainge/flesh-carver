@@ -51,7 +51,7 @@ struct Segment {
     // How far the section is turned at each end.
     twist: vec2f,
     // Which of the shaped bones it is, counting from 1, or 0.
-    form: u32,
+    contour: u32,
     pad: u32,
 }
 
@@ -181,17 +181,17 @@ fn start_ball(index: u32, p: vec3f) -> f32 {
     let away = length(q);
     let n = select(vec3f(0.0, 0.0, 1.0), q / max(away, 1e-20), away > 0.0);
     return away - (*s).radii.x * section_reach((*s).section0, n)
-        * form_out(index, 0.0, (*s).radii.x, n) / (1.0 - cap_slope(index, 0.0) * n.y);
+        * contour_out(index, 0.0, (*s).radii.x, n) / (1.0 - cap_slope(index, 0.0) * n.y);
 }
 
 // How much further out the skin of a bone is for the shape of its flesh, at `t` along it in
-// the direction `n`. The same as `Form::at` in form.rs.
-fn form_out(index: u32, t: f32, radius: f32, n: vec3f) -> f32 {
-    let form = segments[index].form;
-    if form == 0u {
+// the direction `n`. The same as `Contour::at` in contour.rs.
+fn contour_out(index: u32, t: f32, radius: f32, n: vec3f) -> f32 {
+    let contour = segments[index].contour;
+    if contour == 0u {
         return 1.0;
     }
-    let bone = u32(head_data[3]) + (form - 1u) * 3u;
+    let bone = u32(head_data[3]) + (contour - 1u) * 3u;
     let start = u32(head_data[bone]);
     let rows = u32(head_data[start]);
     let spokes = u32(head_data[start + 1u]);
@@ -250,7 +250,7 @@ fn segment_within(index: u32, p: vec3f, span: vec2f) -> f32 {
     let curve = t * (1.0 - t) * ((*s).bend.x * (1.0 - t) - (*s).bend.y * t);
     let hump = 4.0 * t * (1.0 - t);
     let radius = mix((*s).radii.x, (*s).radii.y, t) + curve + (*s).swell * hump * hump;
-    return away - radius * section_reach(section, n) * form_out(index, t, radius, n)
+    return away - radius * section_reach(section, n) * contour_out(index, t, radius, n)
         / (1.0 - cap_slope(index, t) * n.y);
 }
 

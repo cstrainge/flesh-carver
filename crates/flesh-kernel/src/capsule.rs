@@ -403,7 +403,7 @@ impl TaperedCapsule {
 
     /// No part of the flesh is further from the bone than this, but for its sections.
     pub fn thickest(&self) -> f32 {
-        let most = self.shaped.as_ref().map_or(1.0, |shaped| shaped.form.most());
+        let most = self.shaped.as_ref().map_or(1.0, |shaped| shaped.contour.most());
         self.r0.max(self.r1) * most
     }
 
@@ -429,7 +429,7 @@ impl TaperedCapsule {
         // A cap that goes on widening reaches furthest at its pole.
         let cap = |t: f32| self.radius(t) / (1.0 - self.cap_slope(t).abs());
         let body = self.r0.max(self.r1) + bulge + self.swell.max(0.0);
-        let most = self.shaped.as_ref().map_or(1.0, |shaped| shaped.form.most());
+        let most = self.shaped.as_ref().map_or(1.0, |shaped| shaped.contour.most());
         let reach = body.max(cap(0.0)).max(cap(1.0)) * widest(a).max(widest(b)) * most;
         let half = 0.5 * self.length();
         (
@@ -501,12 +501,12 @@ impl TaperedCapsule {
 
     /// How much further out the skin is for the shape of the flesh.
     fn out(&self, t: f32, n: Vec3) -> f32 {
-        let Some(Shaped { form, span }) = &self.shaped else {
+        let Some(Shaped { contour, span }) = &self.shaped else {
             return 1.0;
         };
         // The point of a cap in this direction is that much further along.
         let along = t + n.y * self.radius(t) * self.inv_length;
-        form.at(span[0] + (span[1] - span[0]) * along, n)
+        contour.at(span[0] + (span[1] - span[0]) * along, n)
     }
 
     /// How fast the radius of a cap at `t` changes along the bone. Only a curved bone's

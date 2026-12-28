@@ -2,7 +2,7 @@ use crate::layers::{Creature, Part};
 use crate::value::{Sliders, Value, assign, evaluate};
 use crate::{Notice, Source, pieces};
 use flesh_kernel::{
-    Armature, Beat, Bone, Bulge, CrossSection, Eye, Form, Head, HeadMap, Hook, Joint, JointId, Lesson,
+    Armature, Beat, Bone, Bulge, CrossSection, Eye, Contour, Head, HeadMap, Hook, Joint, JointId, Lesson,
     Mouth, Plate, Pupil, Root, Shaped, Shift, Strap, Tie, Turning, Vec2, Vec3, Web,
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr};
@@ -169,7 +169,7 @@ struct Spline<'a> {
     /// Which way the front of its sections faces.
     front: Vec3,
     /// The shape of its flesh, if it has one.
-    form: Option<Arc<Form>>,
+    contour: Option<Arc<Contour>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1007,14 +1007,14 @@ impl<'a> Spline<'a> {
         let Some(front) = front else {
             return fail("needs its `front` written like `(0, 0, 1)`");
         };
-        let form = match properties.get("skin") {
+        let contour = match properties.get("skin") {
             None => None,
             Some(skin) => {
-                let form = rows(skin).and_then(|(numbers, spokes)| Form::new(numbers, spokes));
-                let Some(form) = form else {
+                let contour = rows(skin).and_then(|(numbers, spokes)| Contour::new(numbers, spokes));
+                let Some(contour) = contour else {
                     return fail("needs a `skin` of even rows of 4 or more numbers above 0");
                 };
-                Some(form)
+                Some(contour)
             }
         };
         let bones = positions.len() - 1;
@@ -1063,7 +1063,7 @@ impl<'a> Spline<'a> {
             elasticity: elasticity.max(0.0),
             glide: glide.max(0.0),
             front: front.normalize(),
-            form,
+            contour,
         })
     }
 
@@ -1416,8 +1416,8 @@ fn extend(
             // The steps of a curve are too short to level off at each.
             is_level: spline.kind == "bone" && sections != [CrossSection::ROUND; 2],
             elasticity: spline.elasticity as f32,
-            shaped: spline.form.clone().map(|form| Shaped {
-                form,
+            shaped: spline.contour.clone().map(|contour| Shaped {
+                contour,
                 span: [previous.along, point.along],
             }),
         };

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Form, Head, HeadMap, Hook, Joint, Mouth, Part,
+    Armature, Bone, Brush, Clay, CrossSection, Eye, Field, Contour, Head, HeadMap, Hook, Joint, Mouth, Part,
     Plate, Pose, Quat, Scar, ScarRelief, Shaped, Strap, TaperedCapsule, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
@@ -125,18 +125,18 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
     bytemuck::cast_slice(&mapped).to_vec()
 }
 
-/// A bent limb of two bones that share one lumpy form.
-fn formed() -> Field {
+/// A bent limb of two bones that share one lumpy contour.
+fn contoured() -> Field {
     let spokes = 9;
     let numbers = (0..7 * spokes).map(|i| 1.0 + 0.4 * (i as f32 * 1.7).sin());
-    let form = Form::new(numbers.collect(), spokes).unwrap();
+    let contour = Contour::new(numbers.collect(), spokes).unwrap();
     let knee = Vec3::new(0.1, 0.0, 0.0);
     let ends = [Vec3::new(-0.5, 0.1, 0.0), Vec3::new(0.3, -0.5, 0.2)];
     let bone = |a, b, radii, span| {
         let sections = [CrossSection::new(1.3, 0.2, 0.1), CrossSection::ROUND];
-        let form = form.clone();
+        let contour = contour.clone();
         TaperedCapsule::curved(a, b, radii, [0.02, -0.02], Vec3::Z, sections)
-            .shaped(Some(Shaped { form, span }))
+            .shaped(Some(Shaped { contour, span }))
     };
     let part = |name: &str, capsule: TaperedCapsule, continues| Part {
         name: name.into(),
@@ -519,7 +519,7 @@ fn shader_and_kernel_agree() {
     let headed = headed();
     assert_eq!(headed.heads().len(), 2);
     for (mut field, scars) in [
-        (formed(), smooth()),
+        (contoured(), smooth()),
         (headed, smooth()),
         (chewing(), smooth()),
         (strapped(), smooth()),
