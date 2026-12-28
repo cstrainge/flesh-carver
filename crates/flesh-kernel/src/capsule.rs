@@ -1,20 +1,16 @@
-use std::{
-    collections::HashMap,
-    f32::consts::{FRAC_PI_2, PI, TAU},
-    sync::{Arc, LazyLock, Mutex},
-};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use glam::{Quat, Vec2, Vec3};
 
-use crate::{Contour, CrossSection, Distance, Miter, Shaped};
+use crate::{
+    Contour, CrossSection, Distance, Miter, Shaped,
+    memo::{Digest, Memo},
+};
 
 /// Headroom on the sampled slope bound. See [`TaperedCapsule::slope_bound`].
 const SLOPE_MARGIN: f32 = 1.05;
-/// See [`TaperedCapsule::measured_slope`]. The numbers of a shape and the address of its
-/// contour, which is kept here so that no other can get the same one.
-type KnownSlopes = HashMap<(Vec<i32>, usize), (Option<Arc<Contour>>, f32)>;
-static KNOWN_SLOPES: LazyLock<Mutex<KnownSlopes>> = LazyLock::new(Default::default);
-const MOST_KNOWN: usize = 10_000;
+/// See [`TaperedCapsule::measured_slope`].
+static SLOPES: Memo<f32, 8192> = Memo::new();
 /// The steepest that the profile of a swelling gets, for one of height and length 1.
 const SWELL_SLOPE: f32 = 3.0793;
 /// The most that a cap goes on with the slope of a curved bone. Beyond that it would
@@ -703,10 +699,10 @@ impl TaperedCapsule {
     fn measured_slope(&self) -> f32 {
         // Turning a bone changes the last digits of all its numbers.
         const STEPS: f32 = 16384.0;
-        let mut key = Vec::with_capacity(24);
+        let mut digest = Digest::new();
         let mut round = |n: f32| {
             let steps = (n * STEPS).round();
-            key.push(steps as i32);
+            digest.put(steps as i32);
             steps / STEPS
         };
         // Only its proportions matter.
@@ -748,22 +744,56 @@ impl TaperedCapsule {
             }),
             slope_bound: 1.0,
         };
-        let contour = self.shaped.as_ref().map(|shaped| &shaped.contour);
-        let key = (
-            key,
-            contour.map_or(0, |contour| Arc::as_ptr(contour) as usize),
-        );
-        let known = || KNOWN_SLOPES.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, slope)) = known().get(&key) {
-            return *slope;
+        digest.put(self.shaped.as_ref().map(|shaped| shaped.contour.stamp()));
+        SLOPES.get(digest.key(), || shape.sample_slope())
+    }
+
+    /// Puts all that it is into a digest.
+    pub(crate) fn digest(&self, digest: &mut Digest) {
+        // Whoever adds something here has to put it in, too.
+        let Self {
+            start,
+            side,
+            axis,
+            front,
+            inv_length,
+            lean,
+            bend,
+            swell,
+            bow: Bow { slopes, twist },
+            r0,
+            r1,
+            sections,
+            shaped,
+            miter,
+            slope_bound,
+        } = self;
+        for p in [start, side, axis, front] {
+            digest.point(*p);
         }
-        let slope = shape.sample_slope();
-        let mut known = known();
-        if known.len() >= MOST_KNOWN {
-            known.clear();
+        digest.numbers([*inv_length, *lean, *swell, *r0, *r1, *slope_bound]);
+        digest.numbers(*bend);
+        for slope in slopes {
+            digest.numbers(slope.to_array());
         }
-        known.insert(key, (contour.cloned(), slope));
-        slope
+        digest.numbers(*twist);
+        for CrossSection {
+            aspect,
+            pinch,
+            flatten,
+        } in sections
+        {
+            digest.numbers([*aspect, *pinch, *flatten]);
+        }
+        let Miter { slopes, tip, paces } = miter;
+        for slope in slopes {
+            digest.numbers(slope.to_array());
+        }
+        digest.number(*tip).numbers(*paces);
+        digest.put(shaped.is_some());
+        if let Some(Shaped { contour, span }) = shaped {
+            digest.numbers(*span).put(contour.stamp());
+        }
     }
 
     fn sample_slope(&self) -> f32 {

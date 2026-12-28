@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -246,6 +246,9 @@ pub struct Studio {
     sculpting: Option<Sculpting>,
     /// The stroke that was picked to be changed.
     picked_stroke: Option<PickedStroke>,
+    /// The same as `strands` for scars that are sculpted into the clay. They are only to find
+    /// those by, so they wait until somebody looks.
+    wounds: OnceCell<Vec<Vec<Strand>>>,
     /// Where all strokes run, until something moves.
     courses: RefCell<Option<Vec<Course>>>,
     /// Whether the clay was made once more to know what each stroke did.
@@ -383,6 +386,7 @@ impl Studio {
             masks: Masks::default(),
             sculpting: None,
             picked_stroke: None,
+            wounds: OnceCell::default(),
             courses: RefCell::default(),
             has_recalled: false,
             size: flesh.bounding_sphere().1,
@@ -1053,6 +1057,60 @@ impl Studio {
         true
     }
 
+    /// How deep the skin creases at a handle, or on average at the joints of its whole limb.
+    /// `None` if nothing bends there.
+    pub fn crease(&self, handle: usize, is_whole: bool) -> Option<f32> {
+        let on_it = self.creased(handle, is_whole);
+        let depths = on_it
+            .iter()
+            .map(|joint| self.armature.joint_at_rest(*joint).crease);
+        (!on_it.is_empty()).then(|| depths.sum::<f32>() / on_it.len() as f32)
+    }
+
+    fn creased(&self, handle: usize, is_whole: bool) -> Vec<JointId> {
+        let own = self.handle_name(handle);
+        let limb = |name: &str| name.split('.').next().map(str::to_owned);
+        let joints = self.handles.iter().map(|handle| handle.joint);
+        let joints = joints.filter(|joint| self.armature.folds(*joint));
+        let joints = joints.filter(|joint| {
+            let name = self.armature.name(*joint);
+            name == own || is_whole && limb(name) == limb(own)
+        });
+        joints.collect()
+    }
+
+    /// Creases the skin at a handle, or all along its limb. Returns false if the creature's
+    /// file keeps it from changing. Finish with [`drop_joint`](Self::drop_joint).
+    pub fn set_crease(&mut self, handle: usize, crease: f32, is_whole: bool) -> bool {
+        let Handle { joint, position } = self.handles[handle];
+        if self.grab.is_none() {
+            self.grab = Some(self.hold(joint, Tool::Stretch, position, Vec3::Z));
+        }
+        let crease = (crease.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        let twin = self.other(self.armature.name(joint));
+        if self.document.is_none() {
+            for joint in self.creased(handle, is_whole) {
+                self.armature.set_crease(joint, crease);
+            }
+        } else if let Some(document) = &mut self.document {
+            if !document.set_crease(self.armature.name(joint), crease, is_whole) {
+                return false;
+            }
+            if let Some(twin) = twin {
+                document.also(|document| document.set_crease(&twin, crease, is_whole));
+            }
+            let Some(armature) = document.build().armature else {
+                return false;
+            };
+            self.armature = armature;
+        }
+        if let Some(grab) = &mut self.grab {
+            grab.moved = true;
+        }
+        self.repose();
+        true
+    }
+
     /// Brings the body up to date with the joint in hand.
     fn carry_on(&mut self) {
         let Some(mut grab) = self.grab.take() else {
@@ -1223,6 +1281,27 @@ impl Studio {
         true
     }
 
+    /// Where a scar runs, whether it is in the clay or not.
+    fn run_of(&self, stroke: usize, scar: usize) -> &Strand {
+        let Some((Brush::Scar, _)) = self.strokes[stroke][scar].brush() else {
+            return &self.strands[stroke][scar];
+        };
+        let wound = |scar: &Scar| match scar.brush() {
+            Some((Brush::Scar, _)) => {
+                let points = scar.points().to_vec();
+                Scar::from_points(scar.width() / sculpt::WOUND, points).strand(&self.flesh)
+            }
+            _ => Strand::default(),
+        };
+        let wounds = self.wounds.get_or_init(|| {
+            let strokes = self.strokes.iter();
+            strokes
+                .map(|stroke| stroke.iter().map(wound).collect())
+                .collect()
+        });
+        &wounds[stroke][scar]
+    }
+
     /// The stroke under a ray, and which of its scars.
     fn scar_under(&self, origin: Vec3, ray: Vec3) -> Option<(usize, usize)> {
         let hit = self.flesh.raycast(origin, ray)?;
@@ -1234,8 +1313,8 @@ impl Studio {
         };
         let strokes = self.strands.iter().enumerate();
         let scars = strokes.flat_map(|(stroke, strands)| {
-            let scars = strands.iter().enumerate();
-            scars.map(move |(scar, strand)| ((stroke, scar), away(strand)))
+            let scars = 0..strands.len();
+            scars.map(move |scar| ((stroke, scar), away(self.run_of(stroke, scar))))
         });
         let (nearest, _) = scars
             .filter(|(_, away)| *away < 2.0)
@@ -1248,8 +1327,8 @@ impl Studio {
         let Some((stroke, scar)) = self.scar_under(origin, ray) else {
             return Vec::new();
         };
-        let wiped = &self.strands[stroke][self.wiped(stroke, scar)];
-        let points = wiped.iter().flat_map(Strand::points);
+        let wiped = self.wiped(stroke, scar);
+        let points = wiped.flat_map(|scar| self.run_of(stroke, scar).points());
         points.map(|point| point.position).collect()
     }
 
@@ -1821,11 +1900,7 @@ impl Studio {
 
     fn trace(&self, stroke: &[Scar]) -> Vec<Strand> {
         let strand = |scar: &Scar| match scar.brush() {
-            // It is in the clay, and this is only to find it by.
-            Some((Brush::Scar, _)) => {
-                let points = scar.points().to_vec();
-                Scar::from_points(scar.width() / sculpt::WOUND, points).strand(&self.flesh)
-            }
+            // It is in the clay.
             Some(_) => Strand::default(),
             None => scar.strand(&self.flesh),
         };
@@ -1849,6 +1924,7 @@ impl Studio {
 
     fn settle(&mut self) {
         self.courses.take();
+        self.wounds.take();
         let strokes = self.strokes.iter().zip(&self.strands);
         let scars = strokes.flat_map(|(stroke, strands)| stroke.iter().zip(strands));
         let scars = scars.filter(|(scar, _)| scar.brush().is_none());
