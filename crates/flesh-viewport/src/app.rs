@@ -728,7 +728,10 @@ impl App {
     /// Where to look at the creature from, for one that would see it if there were no panels.
     fn framed(&self, camera: OrbitCamera) -> OrbitCamera {
         if self.has_own_place {
-            camera
+            // The view fits the height, and a narrow one must not cut off the sides.
+            let [width, height] = self.sheet.size.map(|side| side as f32);
+            let distance = camera.distance * (height / width).max(1.0);
+            OrbitCamera { distance, ..camera }
         } else {
             between_panels(camera)
         }
@@ -4372,7 +4375,8 @@ impl App {
             let whole = self.whole();
             // The first view sits a little closer, because creatures rarely fill their sphere.
             let distance = 0.8 * whole.distance;
-            self.glide_to(OrbitCamera { distance, ..whole }, None);
+            let whole = self.framed(OrbitCamera { distance, ..whole });
+            self.glide_to(whole, None);
         } else if let Some(spot) = self.spot.take() {
             self.glide_to(spot, None);
         }
