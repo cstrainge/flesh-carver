@@ -1,4 +1,8 @@
-use std::{cell::Cell, path::Path, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    path::Path,
+    sync::Arc,
+};
 
 use flesh_creature::pieces::{FanShape, Ready};
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, SaveError, Shoot};
@@ -40,6 +44,7 @@ mod select;
 mod solids;
 mod straps;
 mod strings;
+mod whole_limb;
 
 pub use drags::Pull;
 use eyes::EyeGrab;
@@ -65,6 +70,7 @@ use straps::StrapGrab;
 pub use straps::{Knot, Strung};
 use strings::StringGrab;
 pub use strings::{HungBeat, HungString, Tied};
+use whole_limb::{LimbRoot, Measure};
 
 /// A joint that can be grabbed, and where it is in the current pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -257,6 +263,12 @@ pub struct Studio {
     select_grab: Option<SelectGrab>,
     joint_grab: Option<JointGrab>,
     limb_grab: Option<LimbGrab>,
+    limb_grip: Option<Grip>,
+    /// Where the selected limb comes out of the body, until something moves.
+    limb_root: RefCell<Option<LimbRoot>>,
+    limb_measure: RefCell<Option<Measure>>,
+    /// How long the limb was when its dial was grabbed.
+    limb_length: f32,
     turn_grab: Option<TurnGrab>,
     row: Option<Row>,
     split: Option<cleave::Split>,
@@ -353,6 +365,10 @@ impl Studio {
             select_grab: None,
             joint_grab: None,
             limb_grab: None,
+            limb_grip: None,
+            limb_root: RefCell::default(),
+            limb_measure: RefCell::default(),
+            limb_length: 0.0,
             turn_grab: None,
             row: None,
             split: None,
@@ -1057,7 +1073,11 @@ impl Studio {
     /// has to stay: the joint that the body starts from, or one that the creature's
     /// file inherits.
     pub fn delete(&mut self, handle: usize) -> bool {
-        let Handle { joint, .. } = self.handles[handle];
+        self.delete_from(self.handles[handle].joint)
+    }
+
+    /// The same for a joint, which has no handle if it is right on another one.
+    pub fn delete_from(&mut self, joint: JointId) -> bool {
         if self.grab.is_some() {
             return false;
         }
@@ -1413,6 +1433,7 @@ impl Studio {
     /// Brings everything up to date with the body and its pose.
     pub(crate) fn repose(&mut self) {
         self.muscle_found.take();
+        self.limb_root.take();
         self.flesh = self
             .armature
             .compile_swaying(&self.pose, &self.sway)

@@ -1202,11 +1202,13 @@ fn a_whole_limb_slides_with_all_that_is_on_it() {
     let text = base.text();
     let mut slide = Slide {
         limb: "arm.0",
-        home: "body.2",
+        home: Some("body.2"),
         along: 0.75,
         from: Vec3::new(0.1, 0.2, 0.0),
         to: Vec3::new(0.0, 0.7, 0.1),
         turn: Quat::from_rotation_y(-1.0),
+        size: 1.0,
+        length: 1.0,
     };
     assert!(base.slide(&slide));
     // Every move starts over.
@@ -1324,11 +1326,13 @@ fn a_flat_limb_keeps_its_flat_side_when_it_slides() {
         let from = middle.with_y(0.4) * Vec3::new(0.3, 1.0, 0.3);
         let slide = |turn: f32, to: Vec3| Slide {
             limb: "arm_left.0",
-            home: "body.1",
+            home: Some("body.1"),
             along: 0.7,
             from,
             to,
             turn: Quat::from_rotation_y(turn) * Quat::from_rotation_x(0.4),
+            size: 1.0,
+            length: 1.0,
         };
         let slides = [(0.9, 0.1), (-1.57, 0.0), (3.0, -0.1)];
         for (turn, x) in slides {

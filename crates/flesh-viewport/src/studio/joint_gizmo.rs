@@ -63,6 +63,7 @@ impl Studio {
             arrows,
             ring: None,
             knob: plus(middle, [side, -side]),
+            aim: None,
         }
     }
 

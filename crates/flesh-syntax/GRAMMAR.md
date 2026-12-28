@@ -269,7 +269,6 @@ creature hand {
       joints = 3
       spread = 0.75
       skin   = 0.42
-      thumb  = true
     }
   }
 }
@@ -279,8 +278,8 @@ creature hand {
 `spread` is the angle from the first to the last. `thick` is how thick they are for their
 length, `taper` how thick they end, and `root` how far apart the outer ones start, for their
 length too. `round` makes the outer ones shorter, and `slant` the last ones. `skin` is how far
-out the skin between them goes, and `hollow` how hollow its edge is. `thumb = true` pulls one
-aside, and `heads = true` puts a head on each. All of them can be left out.
+out the skin between them goes, and `hollow` how hollow its edge is. `heads = true` puts a head
+on each. All of them can be left out.
 
 ## Muscles between bones
 

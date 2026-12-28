@@ -117,7 +117,7 @@ impl Document {
         let slide = &copy.slide;
         let first = drag.points.iter().find(|h| h.joint == slide.limb)?;
         let block = own_block(&drag.before, &self.name, &first.kind, &first.spline)?;
-        let home = across.unwrap_or(slide.home);
+        let home = across.or(slide.home)?;
         let (parent, along, _) = self.seat_on(field, drag, home, slide.along)?;
         let seat = body.seat_at_rest(field, home, along)?;
         let front = body.bone(body.find(&format!("{}.1", first.spline))?)?.front;

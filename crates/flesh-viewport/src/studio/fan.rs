@@ -485,10 +485,7 @@ impl Studio {
                     }
                 });
                 if let Some(plan) = &mut grab.plan {
-                    let halves = plan.settle(bare, self.mirror);
-                    if plan.shape.has_thumb {
-                        plan.give_thumb(bare, halves);
-                    }
+                    plan.settle(bare, self.mirror);
                 }
             }
             Work::Swing { ray, hold } => {
@@ -824,24 +821,6 @@ impl Plan {
         seat.axis = square(seat.axis, seat.out);
         // The first ray is the one that is turned back the furthest.
         Halves::Across(Side::at(-seat.axis.cross(seat.out).x))
-    }
-
-    /// Pulls the first or last ray aside: the one nearer the front, the top, or the middle
-    /// of the body.
-    fn give_thumb(&mut self, body: &Armature, halves: Halves) {
-        if matches!(halves, Halves::Across(_)) || self.shape.rays < 3 {
-            return;
-        }
-        let across = self.seat.axis.cross(self.seat.out);
-        let inward = body.middle() - self.seat.center.x;
-        let last = across.y + across.z + 0.5 * across.x * inward.signum() > 0.0;
-        self.nudges = vec![STILL; self.shape.rays];
-        let thumb = if last { self.shape.rays - 1 } else { 0 };
-        let turn = if last { 0.6 } else { -0.6 };
-        self.nudges[thumb] = Nudge {
-            turn: Quat::from_axis_angle(self.seat.axis, turn),
-            stretch: 0.72,
-        };
     }
 
     /// Pulls a ray from where one arm points to where the other does.
