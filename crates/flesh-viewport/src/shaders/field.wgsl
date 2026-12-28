@@ -1771,7 +1771,7 @@ fn specked(specks: f32, long: f32, spot: vec2f, index: u32) -> f32 {
         return 0.0;
     }
     let at = spot * vec2f(1.0, long);
-    let grain = 0.65 * flecks(4.0 * at + 64.0, index) + 0.35 * flecks(9.0 * at + 64.0, index ^ 0x5555u);
+    let grain = 0.65 * flecks(6.0 * at + 64.0, index) + 0.35 * flecks(14.0 * at + 64.0, index ^ 0x5555u);
     return smoothstep(0.0, 1.0, (1.1 * specks - 0.15 - grain) / 0.16 + 0.5);
 }
 

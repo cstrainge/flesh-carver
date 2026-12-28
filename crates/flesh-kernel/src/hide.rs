@@ -319,7 +319,7 @@ impl Look {
         let long = self.half[1] / self.half[0];
         // Counted from far off, so that no cell is below 0.
         let at = |fine: f32| [fine * x + 64.0, fine * long * y + 64.0];
-        let grain = 0.65 * flecks(at(4.0), index) + 0.35 * flecks(at(9.0), index ^ 0x5555);
+        let grain = 0.65 * flecks(at(6.0), index) + 0.35 * flecks(at(14.0), index ^ 0x5555);
         ease((1.1 * self.specks - 0.15 - grain) / 0.16 + 0.5)
     }
 
