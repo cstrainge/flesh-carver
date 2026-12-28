@@ -33,6 +33,8 @@ pub struct Joint {
     /// How much what is beyond it lags behind and swings when it is moved, from 0 for
     /// fixed to 1. See [`Sway`].
     pub loose: f32,
+    /// How deep the skin creases where it bends, from 0 for smooth to 1.
+    pub crease: f32,
     /// How much plumper the flesh is around here than the whole creature, or bonier
     /// below zero. See [`Armature::set_fat`].
     pub fat: f32,
@@ -55,6 +57,7 @@ impl Joint {
             softness,
             tone: Self::TONE,
             loose: 0.0,
+            crease: 0.0,
             fat: 0.0,
             turning: Turning::Free,
             glide: 0.0,
@@ -682,6 +685,15 @@ impl Armature {
             0 => self.root.tone = tone,
             i => self.limbs[i - 1].joint.tone = tone,
         }
+    }
+
+    /// Creases the skin where a joint bends it. See [`Joint::crease`].
+    ///
+    /// # Panics
+    ///
+    /// If `joint` belongs to another armature and does not exist here.
+    pub fn set_crease(&mut self, joint: JointId, crease: f32) {
+        self.joint_mut(joint).crease = crease;
     }
 
     /// Locks a joint, limits it or lets it go. See [`Turning`].
@@ -1712,6 +1724,9 @@ impl Armature {
             if !(0.0..=1.0).contains(&joint.loose) {
                 return fail("loose must be within 0 to 1");
             }
+            if !(0.0..=1.0).contains(&joint.crease) {
+                return fail("crease must be within 0 to 1");
+            }
             if !joint.fat.is_finite() {
                 return fail("fat must be finite");
             }
@@ -2252,6 +2267,7 @@ impl Armature {
         field.set_eyes(eyes);
         let seat = |plate| self.seat_plate(plate, &field, &owners, &frames);
         let (seats, places) = self.plates.iter().map(seat).map(Option::unzip).unzip();
+        field.set_creases(self.creases(&fleshed));
         Ok(BodyInPose {
             field,
             seats,

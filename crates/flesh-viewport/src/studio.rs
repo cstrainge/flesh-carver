@@ -1047,6 +1047,60 @@ impl Studio {
         true
     }
 
+    /// How deep the skin creases at a handle, or on average at the joints of its whole limb.
+    /// `None` if nothing bends there.
+    pub fn crease(&self, handle: usize, is_whole: bool) -> Option<f32> {
+        let on_it = self.creased(handle, is_whole);
+        let depths = on_it
+            .iter()
+            .map(|joint| self.armature.joint_at_rest(*joint).crease);
+        (!on_it.is_empty()).then(|| depths.sum::<f32>() / on_it.len() as f32)
+    }
+
+    fn creased(&self, handle: usize, is_whole: bool) -> Vec<JointId> {
+        let own = self.handle_name(handle);
+        let limb = |name: &str| name.split('.').next().map(str::to_owned);
+        let joints = self.handles.iter().map(|handle| handle.joint);
+        let joints = joints.filter(|joint| self.armature.folds(*joint));
+        let joints = joints.filter(|joint| {
+            let name = self.armature.name(*joint);
+            name == own || is_whole && limb(name) == limb(own)
+        });
+        joints.collect()
+    }
+
+    /// Creases the skin at a handle, or all along its limb. Returns false if the creature's
+    /// file keeps it from changing. Finish with [`drop_joint`](Self::drop_joint).
+    pub fn set_crease(&mut self, handle: usize, crease: f32, is_whole: bool) -> bool {
+        let Handle { joint, position } = self.handles[handle];
+        if self.grab.is_none() {
+            self.grab = Some(self.hold(joint, Tool::Stretch, position, Vec3::Z));
+        }
+        let crease = (crease.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        let twin = self.other(self.armature.name(joint));
+        if self.document.is_none() {
+            for joint in self.creased(handle, is_whole) {
+                self.armature.set_crease(joint, crease);
+            }
+        } else if let Some(document) = &mut self.document {
+            if !document.set_crease(self.armature.name(joint), crease, is_whole) {
+                return false;
+            }
+            if let Some(twin) = twin {
+                document.also(|document| document.set_crease(&twin, crease, is_whole));
+            }
+            let Some(armature) = document.build().armature else {
+                return false;
+            };
+            self.armature = armature;
+        }
+        if let Some(grab) = &mut self.grab {
+            grab.moved = true;
+        }
+        self.repose();
+        true
+    }
+
     /// Brings the body up to date with the joint in hand.
     fn carry_on(&mut self) {
         let Some(mut grab) = self.grab.take() else {

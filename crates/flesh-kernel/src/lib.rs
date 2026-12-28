@@ -27,6 +27,7 @@ mod capsule;
 mod clay;
 mod contact;
 mod contour;
+mod crease;
 mod distance;
 mod eye;
 mod fat;
@@ -64,6 +65,7 @@ pub use clay::{
 };
 pub use contact::{Meeting, Member};
 pub use contour::{Contour, Miter, Shaped};
+pub use crease::Crease;
 pub use distance::{Blend, Distance, smooth_min};
 pub use eye::{Eye, Lid, PosedEye, Pupil, SPOKES as EYE_SPOKES};
 pub use field::{Detail, Field, Part};
