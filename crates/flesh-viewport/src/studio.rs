@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -25,6 +26,7 @@ mod beating;
 mod cleave;
 mod covers;
 mod drags;
+mod expressions;
 mod eyes;
 mod faces;
 mod fan;
@@ -35,6 +37,7 @@ mod joint_gizmo;
 mod joints;
 mod limbs;
 mod limits;
+mod links;
 mod masks;
 mod mirror;
 mod mouths;
@@ -54,6 +57,7 @@ mod webs;
 mod whole_limb;
 
 pub use drags::Pull;
+use expressions::TugGrab;
 use eyes::EyeGrab;
 use faces::FaceGrab;
 use fan::{FanGrab, Made};
@@ -62,7 +66,7 @@ pub use group::Part;
 use joint_gizmo::JointGrab;
 use limbs::LimbGrab;
 use limits::TurnGrab;
-pub use limits::{Kind, Room, TurnDial, TurnGrip};
+pub use limits::{Kind, Room, Stop, TurnDial, TurnGrip};
 pub use masks::MaskBrush;
 use masks::Masks;
 use mirror::{held_in_middle, stretch_twin};
@@ -221,6 +225,10 @@ pub struct Studio {
     /// then.
     changes: Vec<(usize, Change)>,
     undone: Vec<Edit>,
+    /// Strokes that one drag made on linked limbs, and that are undone together.
+    bundles: Vec<Range<usize>>,
+    /// The limbs that get what is sculpted on any of them, by their names.
+    linked: Vec<Arc<str>>,
     /// How everything was before the slider that is being made.
     mark: Option<Mark>,
     handles: Vec<Handle>,
@@ -291,6 +299,16 @@ pub struct Studio {
     feature: Option<Feature>,
     jaw_grab: Option<JawGrab>,
     face_grab: Option<FaceGrab>,
+    tug_grab: Option<TugGrab>,
+    /// The pull at the skin that was in hand last.
+    tug_in_hand: Option<Arc<str>>,
+    /// Whether a drag for an expression takes hold of skin wherever it starts.
+    pulls_skin: bool,
+    /// The pose to go back to when the expression that is being made is done, and the body
+    /// that it was for.
+    posed_before: Option<(Armature, Pose)>,
+    /// How many changes there were before the expression that is being made.
+    expressed_from: usize,
     /// The head whose mouth was in hand last.
     mouth_in_hand: Option<Arc<str>>,
     web_grab: Option<WebGrab>,
@@ -318,6 +336,8 @@ pub struct Studio {
     turn_grab: Option<TurnGrab>,
     /// Whether the dial sets limits, and does not pose.
     sets_limits: bool,
+    /// The joint that was turned last with one of its handles, which one, and whether back.
+    last_turn: Option<(JointId, TurnGrip, bool)>,
     row: Option<Row>,
     split: Option<cleave::Split>,
     /// Whether the next drag with Select pulls out a row.
@@ -370,6 +390,8 @@ impl Studio {
             clean: None,
             changes: Vec::new(),
             undone: Vec::new(),
+            bundles: Vec::new(),
+            linked: Vec::new(),
             mark: None,
             handles: Vec::new(),
             grab: None,
@@ -415,6 +437,11 @@ impl Studio {
             feature: None,
             jaw_grab: None,
             face_grab: None,
+            tug_grab: None,
+            tug_in_hand: None,
+            pulls_skin: false,
+            posed_before: None,
+            expressed_from: 0,
             mouth_in_hand: None,
             web_grab: None,
             web_in_hand: None,
@@ -433,6 +460,7 @@ impl Studio {
             limb_length: 0.0,
             turn_grab: None,
             sets_limits: false,
+            last_turn: None,
             row: None,
             split: None,
             pulls_row: false,
@@ -505,6 +533,9 @@ impl Studio {
         studio.pose = pose;
         for (name, to) in &carving.openings {
             studio.pose.open(name, Some(*to));
+        }
+        for (name, sides) in &carving.expressions {
+            studio.pose.express_sides(name, *sides);
         }
         studio.strokes = carving.strokes.clone();
         studio.opened = studio.strokes.len();
@@ -605,7 +636,7 @@ impl Studio {
 
     /// The scars and the pose, also while something else is playing.
     fn carving(&self) -> Carving {
-        let pose = self.resting.as_ref().unwrap_or(&self.pose);
+        let pose = &self.pose_apart();
         let joints = self.armature.joints(pose).into_iter();
         let turns = joints.map(|(joint, _)| {
             let name = self.armature.name(joint).to_owned();
@@ -630,6 +661,8 @@ impl Studio {
         };
         let openings = pose.openings().iter();
         let openings = openings.map(|(name, to)| (name.to_string(), *to));
+        let expressions = pose.expressions().iter();
+        let expressions = expressions.map(|(name, sides)| (name.to_string(), *sides));
         Carving {
             mirror: self.mirror,
             turns: turns.filter(|(_, turn)| *turn != Quat::IDENTITY).collect(),
@@ -639,6 +672,7 @@ impl Studio {
             pins: marked(&|joint| pose.is_pinned(joint)),
             shift: pose.shifted(),
             openings: openings.collect(),
+            expressions: expressions.collect(),
             masks: self.masks.labels.clone(),
             strokes: self.strokes.clone(),
         }
@@ -1266,6 +1300,7 @@ impl Studio {
         let Some(grab) = self.grab.take() else {
             return;
         };
+        self.last_turn = None;
         let mut changed = match grab.bud {
             Some(_) => grab.grown.is_some(),
             None => grab.moved,
@@ -1279,11 +1314,11 @@ impl Studio {
             is_rounded = document.release();
         }
         if changed {
-            let change = if posed {
-                Change::Pose(grab.pose)
-            } else {
-                Change::Shape(grab.before)
-            };
+            if posed {
+                self.note_pose(grab.pose);
+                return;
+            }
+            let change = Change::Shape(grab.before);
             self.changes.push((self.strokes.len(), change));
             self.undone.clear();
             if is_rounded {
@@ -1327,6 +1362,7 @@ impl Studio {
         }
         let before = self.body();
         let twin = self.other(before.armature.name(joint));
+        let mut is_rounded = false;
         let body = if let Some(document) = &mut self.document {
             if !document.delete(before.armature.name(joint)) {
                 document.cancel();
@@ -1341,7 +1377,7 @@ impl Studio {
                 document.cancel();
                 return false;
             };
-            document.release();
+            is_rounded = document.release();
             Body { armature, points }
         } else {
             let mut armature = before.armature.clone();
@@ -1362,7 +1398,11 @@ impl Studio {
         for scar in self.strokes.iter_mut().flatten() {
             scar.prune(&flesh);
         }
-        self.repose();
+        if is_rounded {
+            self.rebuild();
+        } else {
+            self.repose();
+        }
         true
     }
 
@@ -1453,6 +1493,7 @@ impl Studio {
 
     /// Turns every joint back to rest. Pins hold on to wherever they are then.
     pub fn relax(&mut self) {
+        self.finish_expression();
         self.stop_playing();
         if !self.is_posed() {
             return;
@@ -1488,6 +1529,9 @@ impl Studio {
             }
             pose.run(seconds);
             self.play_face(&mut pose, &goal, amount, seconds, !moves);
+            for (name, sides) in goal.expressions() {
+                pose.express_sides(name, sides.map(|share| share * amount));
+            }
             for (joint, _) in self.armature.joints(&goal) {
                 // What is locked stays the way it is posed.
                 if !self.armature.is_locked(joint) {
@@ -1852,6 +1896,11 @@ impl Studio {
         {
             self.pick_mask_of(&stroke);
             self.undone.push(Edit::Stroke(stroke));
+            while self.is_bundled(self.strokes.len())
+                && let Some(stroke) = self.strokes.pop()
+            {
+                self.undone.push(Edit::Stroke(stroke));
+            }
             self.repose();
         }
         self.find_stroke_again();
@@ -1863,6 +1912,12 @@ impl Studio {
             Some(Edit::Stroke(stroke)) => {
                 self.pick_mask_of(&stroke);
                 self.strokes.push(stroke);
+                while self.is_bundled(self.strokes.len())
+                    && let Some(Edit::Stroke(stroke)) =
+                        self.undone.pop_if(|edit| matches!(edit, Edit::Stroke(_)))
+                {
+                    self.strokes.push(stroke);
+                }
                 self.repose();
             }
             Some(Edit::Change(after)) => {

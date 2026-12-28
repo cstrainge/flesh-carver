@@ -54,6 +54,7 @@ enum Edit {
     Thicken,
     Crease,
     Wring,
+    Stop,
     SlideLimb,
     WholeLimb,
     AddJoint,
@@ -78,6 +79,7 @@ enum Edit {
     TuneEye,
     TuneMouth,
     CloseMouth,
+    Express,
     TuneSkin,
     Fan,
     Row,
@@ -95,12 +97,13 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 40] = [
+const ALL: [Edit; 42] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Thicken,
     Edit::Crease,
     Edit::Wring,
+    Edit::Stop,
     Edit::SlideLimb,
     Edit::WholeLimb,
     Edit::AddJoint,
@@ -125,6 +128,7 @@ const ALL: [Edit; 40] = [
     Edit::TuneEye,
     Edit::TuneMouth,
     Edit::CloseMouth,
+    Edit::Express,
     Edit::TuneSkin,
     Edit::Fan,
     Edit::Row,
@@ -300,6 +304,13 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
             studio.set_wring(handle, dice.between(0.0, 1.0));
             studio.drop_joint();
+        }
+        Edit::Stop => {
+            if studio.stop(handle).is_some_and(|stop| stop.is_limit) {
+                studio.go_further(handle);
+            } else {
+                studio.stop_here(handle);
+            }
         }
         Edit::SlideLimb => {
             let starts: Vec<_> = (0..studio.handles().len())
@@ -536,6 +547,40 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         }
         Edit::CloseMouth => {
             studio.mouth_delete();
+        }
+        Edit::Express => {
+            let old = dice.pick(&studio.expressions());
+            match old {
+                Some((name, _)) if dice.below(6) == 0 => {
+                    studio.delete_expression(&name);
+                    return name.to_string();
+                }
+                Some((name, _)) if dice.below(2) == 0 => studio.edit_expression(&name),
+                _ => {
+                    let name = ["snarl", "eyeBlink", "breath", "jawOpen"][dice.below(4)];
+                    studio.new_expression(name);
+                }
+            }
+            studio.set_pulls_skin(dice.below(2) == 0);
+            if studio.tug_press(&camera, ray(place)) {
+                for at in on_way(place, to, 3) {
+                    studio.tug_drag(camera.eye(), ray(at));
+                }
+                studio.tug_wheel(dice.between(0.5, 2.0));
+                studio.tug_release();
+            } else if studio.face_press(&camera, ray(place)) {
+                studio.face_drag(camera.eye(), ray(to));
+                studio.face_release();
+            }
+            if dice.below(4) == 0 {
+                studio.undo();
+            }
+            studio.finish_expression();
+            for (name, _) in studio.expressions() {
+                // Little enough to leave the rest where it is.
+                studio.express(&name, 0.0);
+            }
+            studio.face_release();
         }
         Edit::TuneSkin => {
             let webs = studio.armature().webs().iter();
@@ -990,7 +1035,7 @@ fn beating(seed: u64) -> Result<(), String> {
                 troubles.push(format!("{edit:?} {on}: {}", wrong.join("\n    ")));
             }
             if steps(&studio) == then {
-                if now != was {
+                if !is_same(&now, &was) {
                     return Err("it changed, but there is nothing to undo".to_owned());
                 }
                 continue;
@@ -1014,7 +1059,7 @@ fn beating(seed: u64) -> Result<(), String> {
             studio.undo();
         }
         studio.set_mirror(true);
-        if all_of(&studio) != first {
+        if !is_same(&all_of(&studio), &first) {
             return Err("undoing everything does not bring back the first".to_owned());
         }
         if !troubles.is_empty() {

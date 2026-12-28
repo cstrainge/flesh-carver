@@ -20,6 +20,7 @@ const TOLERANCE: f32 = 2e-4;
 mod across;
 mod cleave;
 mod contours;
+mod expressions;
 mod eyes;
 mod grafts;
 mod heads;
@@ -1851,6 +1852,11 @@ impl Document {
         for eye in before.eyes() {
             if after.eyes().iter().all(|left| left.name != eye.name) {
                 edits.extend(block("eye", &eye.name).map(Edit::remove));
+            }
+        }
+        for tug in before.tugs() {
+            if after.tugs().iter().all(|left| left.name != tug.name) {
+                edits.extend(block("tug", &tug.name).map(Edit::remove));
             }
         }
         for head in before.heads() {

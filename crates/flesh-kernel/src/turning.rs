@@ -370,6 +370,31 @@ impl Armature {
         untwisted(bend, along, Quat::from_rotation_arc(along, bend * along))
     }
 
+    /// How far a turn of a joint goes in terms of other limits than its own: how far it is
+    /// bent, how far to the side of that, and how far it is twisted. A cone has no side, and
+    /// its bend is told from its middle. Without limits there is nothing to tell it from.
+    pub fn turn_parts(&self, joint: JointId, bend: Quat, limits: Turning) -> [f32; 3] {
+        let [along, _] = self.limb_beyond(joint);
+        match limits {
+            Turning::Free | Turning::Locked => [0.0; 3],
+            Turning::Hinge {
+                way,
+                twist,
+                follows,
+                ..
+            } => {
+                let plane = [along, self.toward(joint, way)];
+                hinge_parts(bend, plane, follows && twist > 0.0)
+            }
+            Turning::Cone { way, lean, .. } => {
+                let middle = along * lean.cos() + self.toward(joint, way) * lean.sin();
+                let now = bend * along;
+                let twist = untwisted(bend, along, Quat::from_rotation_arc(along, now));
+                [middle.angle_between(now), 0.0, twist]
+            }
+        }
+    }
+
     /// Which way a hinge bends, and whether that turns along with its twist.
     pub(crate) fn hinge_plane(&self, joint: JointId) -> Option<([Vec3; 2], bool)> {
         let Turning::Hinge {

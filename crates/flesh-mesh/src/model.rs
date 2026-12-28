@@ -6,9 +6,10 @@ use glam::Vec2;
 use rayon::prelude::*;
 
 use crate::{
-    Bend, Density, Mesh, MeshError, Surface,
+    Bend, Density, Face, Mesh, MeshError, Surface,
     bends::{Bending, bends, plate_shares},
     bits::{ball, limb, teeth},
+    expressions::faces,
     mesh,
     pack::pack,
     unwrap::{Flat, unwrap},
@@ -44,6 +45,8 @@ pub struct Model {
     pub pieces: Vec<Piece>,
     /// What the skin does besides following the skeleton when a joint bends.
     pub bends: Vec<Bend>,
+    /// What it can do with its face, or with anything else.
+    pub faces: Vec<Face>,
     /// The joints of all eyelids, and how they turn to shut the eyes.
     pub blink: Vec<(usize, Quat)>,
     /// Plates that could not be turned into a mesh, and why.
@@ -345,6 +348,7 @@ impl Model {
             name: name.to_owned(),
             blink: blink.collect(),
             bends,
+            faces: faces(armature, secondary, &skeleton, [field, &ajar], &pieces),
             joints: skeleton.joints,
             pieces,
             notices,
@@ -570,10 +574,10 @@ fn shown(shape: &Shape, field: &Field) -> Vec<f32> {
 }
 
 /// The joints of an eye.
-struct EyeJoints {
+pub(crate) struct EyeJoints {
     /// `None` for an opening without a ball.
-    ball: Option<usize>,
-    lids: Vec<usize>,
+    pub(crate) ball: Option<usize>,
+    pub(crate) lids: Vec<usize>,
 }
 
 pub(crate) struct Skeleton {
@@ -585,9 +589,9 @@ pub(crate) struct Skeleton {
     /// The joint that moves each part of the field.
     movers: Vec<usize>,
     /// The joint of the jaw in each head of the field that has a mouth.
-    jaws: Vec<Option<usize>>,
+    pub(crate) jaws: Vec<Option<usize>>,
     /// The joints of each eye of the field: the ball, the upper and the lower lid.
-    eyes: Vec<EyeJoints>,
+    pub(crate) eyes: Vec<EyeJoints>,
 }
 
 /// What the variants of a creature come from.
