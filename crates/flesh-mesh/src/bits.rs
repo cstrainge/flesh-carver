@@ -76,7 +76,7 @@ fn spread(p: Vec3) -> Vec3 {
 /// looks.
 pub(crate) fn ball(eye: &PosedEye, cuts: usize, joint: usize) -> Shape {
     let (points, quads) = cube(2 << cuts);
-    let normals = points.iter().map(|p| eye.turn * spread(*p).normalize());
+    let normals = points.iter().map(|p| eye.gaze * spread(*p).normalize());
     let normals: Vec<Vec3> = normals.collect();
     // The half that looks is one island, with the pupil right in the middle, and the other
     // half is another.
@@ -96,10 +96,11 @@ pub(crate) fn ball(eye: &PosedEye, cuts: usize, joint: usize) -> Shape {
         }
     });
     let flats = flats.collect();
-    let points = normals.iter().map(|out| eye.center + *out * eye.size);
+    let points = normals.iter().map(|out| eye.on_ball(*out));
     Shape {
         uvs: Vec::new(),
         open: Vec::new(),
+        depths: Vec::new(),
         mesh: Mesh {
             flats,
             points: points.collect(),
@@ -119,6 +120,7 @@ pub(crate) fn teeth(head: &PosedHead, count: usize, joints: [usize; 2]) -> Shape
         mesh: Mesh::default(),
         uvs: Vec::new(),
         open: Vec::new(),
+        depths: Vec::new(),
         normals: Vec::new(),
         weights: Vec::new(),
     };
@@ -224,6 +226,7 @@ pub(crate) fn limb(
     Shape {
         uvs: Vec::new(),
         open: Vec::new(),
+        depths: Vec::new(),
         normals: mesh.normals(),
         weights: mesh.points.iter().map(|p| shares(*p)).collect(),
         mesh,

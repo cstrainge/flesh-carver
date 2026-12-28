@@ -68,7 +68,10 @@ const CLAY_CHECK: Duration = Duration::from_millis(100);
 pub enum Picked {
     Open(PathBuf),
     SaveAs(PathBuf),
-    Export(PathBuf),
+    Export {
+        path: PathBuf,
+        in_layers: bool,
+    },
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
     /// An export is done, or went wrong.
@@ -813,6 +816,12 @@ impl App {
             dressed: self.studio.dressed_limb(),
             hide_zone: self.studio.hide_zone(),
             hide_colors: self.studio.hide_colors(),
+            ball: self.studio.tuned_eye().map(|eye| {
+                (
+                    eye.has_ball,
+                    [eye.iris, eye.white].map(|color| color.to_array()),
+                )
+            }),
             brushes: self.studio.brushes(),
             tunes: self.tunes(),
             dials: match self.tunes() {
@@ -872,7 +881,7 @@ impl App {
             Action::Browse => self.browse(),
             Action::Save => self.save(),
             Action::SaveAs => self.ask_where_to_save(),
-            Action::Export => self.ask_where_to_export(),
+            Action::Export { in_layers } => self.ask_where_to_export(in_layers),
             Action::Discard => self.go_on(),
             Action::KeepWorking => self.next = None,
             Action::Undo => self.undo(false),
@@ -1012,6 +1021,11 @@ impl App {
                 if !self.studio.undress() {
                     self.say("This comes from another creature.");
                 }
+            }
+            Action::Ball(has_ball) => self.studio.set_ball(has_ball),
+            Action::EyeColors(colors) => {
+                self.tuning = Some(Tuning::Dial);
+                self.studio.set_eye_colors(colors);
             }
             Action::SolidColor(color) => {
                 self.tuning = Some(Tuning::Dial);
@@ -1233,7 +1247,7 @@ impl App {
     fn wait_for(
         &self,
         file: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
-        picked: fn(PathBuf) -> Picked,
+        picked: impl FnOnce(PathBuf) -> Picked + Send + 'static,
     ) {
         let dialogs = self.dialogs.clone();
         std::thread::spawn(move || {
@@ -1337,18 +1351,21 @@ impl App {
         });
     }
 
-    fn ask_where_to_export(&mut self) {
+    fn ask_where_to_export(&mut self, in_layers: bool) {
         let dialog = self
             .bare_dialog()
             .add_filter("FBX, with bones", &["fbx"])
             .add_filter("OBJ, only the quads", &["obj"])
             .set_file_name(format!("{}.fbx", self.name()));
-        self.wait_for(dialog.save_file(), Picked::Export);
+        self.wait_for(dialog.save_file(), move |path| Picked::Export {
+            path,
+            in_layers,
+        });
     }
 
     /// Writes the creature for other tools. That takes a few seconds, so it happens on
     /// the side.
-    fn export(&mut self, mut path: PathBuf) {
+    fn export(&mut self, mut path: PathBuf, in_layers: bool) {
         if path.extension().is_none() {
             path.set_extension("fbx");
         }
@@ -1359,7 +1376,7 @@ impl App {
         let scars = self.studio.strokes().to_vec();
         let events = self.dialogs.clone();
         std::thread::spawn(move || {
-            let told = crate::export::export(&name, &armature, &flesh, &scars, &path);
+            let told = crate::export::export(&name, &armature, &flesh, &scars, &path, in_layers);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
             // It fails if the window is gone, and then nobody needs the answer.
             let _ = events.send_event(Picked::Exported(told));
@@ -1866,6 +1883,9 @@ impl App {
                 }
                 Tool::Fan if self.studio.feature() == Some(Feature::Eye) => {
                     match self.studio.eye_under(self.camera.eye(), ray) {
+                        Some(_) if self.studio.is_on_edge(self.camera.eye(), ray) => {
+                            CursorIcon::Grab
+                        }
                         Some(_) => CursorIcon::Move,
                         None => CursorIcon::Copy,
                     }
@@ -3264,7 +3284,7 @@ impl ApplicationHandler<Picked> for App {
         match picked {
             Picked::Open(path) => self.put_away(Next::Open(path)),
             Picked::SaveAs(path) => self.save_as(path),
-            Picked::Export(path) => self.export(path),
+            Picked::Export { path, in_layers } => self.export(path, in_layers),
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Exported(told) => self.say(told),
             #[cfg(target_os = "macos")]

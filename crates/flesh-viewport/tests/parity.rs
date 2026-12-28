@@ -384,6 +384,14 @@ fn headed() -> Field {
         let hit = rest.raycast(from, (to - from).normalize()).unwrap();
         let mut eye = Eye::on(format!("eye{i}"), &rest, hit, 0.012 + 0.008 * i as f32).unwrap();
         eye.open = 0.5 * i as f32;
+        if i == 1 {
+            // Shuts like a purse, and looks aside.
+            (eye.lids, eye.bulge, eye.rim) = (5, 1.0, Eye::ring());
+            eye.look = Vec2::new(0.4, -0.3);
+        } else if i == 2 {
+            // A gill.
+            (eye.lids, eye.has_ball, eye.open, eye.depth) = (1, false, 0.4, 1.5);
+        }
         armature.add_eye(eye);
     }
     let mut pose = Pose::default();
@@ -465,6 +473,9 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
         (Brush::Scar, 0.03, -1.0),
         (Brush::Edge, 0.04, 0.8),
         (Brush::Inflate, 0.05, 0.6),
+        // These are for the finest grid.
+        (Brush::Crease, 0.0025, 1.0),
+        (Brush::Inflate, 0.003, 1.0),
     ];
     let mut clay = Clay::new(arm.clone());
     for (i, (brush, width, strength)) in (0..).zip(strokes) {
@@ -482,6 +493,7 @@ fn sculpted(arm: &Field) -> Arc<Clay> {
         clay.add(&[sculpt]);
     }
     assert!(clay.high() > 0.01 && clay.depth() > 0.005);
+    assert!(!clay.tables().is_empty());
     Arc::new(clay)
 }
 
@@ -713,6 +725,9 @@ fn shader_and_kernel_agree() {
             // Under a jaw, looking for the place on the mold rounds a little differently.
             let is_carried = field.coat().is_some() && !field.heads().is_empty();
             let slack = if is_carried { 2e-4 } else { 1e-4 };
+            // Off the skin, looking for the place under clay rounds a little differently too.
+            let has_coat = field.coat().is_some();
+            let slack = slack + if has_coat { 0.01 * kernel.abs() } else { 0.0 };
             // Far from a solid limb, rounding can pick another piece of it that is as close.
             let has_limbs = field.plates().iter().any(|plate| plate.is_limb);
             let slack = slack + if has_limbs { 0.012 * kernel.abs() } else { 0.0 };

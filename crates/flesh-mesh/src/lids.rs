@@ -43,7 +43,7 @@ pub(crate) fn place(surface: Surface, mesh: &mut Mesh) {
         } else {
             // Skin that flows into the lids can lift them a bit.
             let on = surface.settle(p);
-            p + (on - p).clamp_length_max(0.15 * eye.size)
+            p + (on - p).clamp_length_max(if eye.has_ball { 0.15 } else { 0.5 } * eye.size)
         };
     }
 }

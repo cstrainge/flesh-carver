@@ -205,6 +205,8 @@ impl Part {
 #[derive(Clone, Debug)]
 pub struct Field {
     parts: Vec<Part>,
+    /// The sphere around each, with its detail.
+    spheres: Vec<(Vec3, f32)>,
     /// One for each part: 0 for a bone, and the same number for all pieces of a muscle.
     strands: Vec<u32>,
     /// What melts with what, and where the rest touches.
@@ -248,6 +250,7 @@ impl Field {
             });
         }
         let mut field = Self {
+            spheres: Vec::new(),
             strands,
             layout: Layout::melted(parts.len()),
             folds: vec![None; parts.len()],
@@ -574,6 +577,11 @@ impl Field {
     }
 
     fn measure(&mut self) {
+        let around = self.parts.iter().map(|part| {
+            let (center, radius) = part.posed.bounding_sphere();
+            (center, radius + part.max_relief())
+        });
+        self.spheres = around.collect();
         let spheres = || self.parts.iter().map(|part| part.posed.bounding_sphere());
         let low = spheres().fold(Vec3::INFINITY, |low, (c, r)| low.min(c - r));
         let high = spheres().fold(Vec3::NEG_INFINITY, |high, (c, r)| high.max(c + r));
@@ -993,14 +1001,14 @@ impl Field {
             if next == 0 || next != strand {
                 (under, strand) = (total, next);
             }
+            let (center, radius) = self.spheres[part];
             let part = &self.parts[part];
             let softness = part.softness.max(width);
             // A bone this far beyond the flesh so far cannot change the blend.
             // Comparing with the running result keeps skipping exact. Comparing
             // with the nearest bone overall would drop bones that still matter
             // to a blend further down the chain.
-            let (center, radius) = part.posed.bounding_sphere();
-            let at_least = p.distance(center) - radius - part.max_relief();
+            let at_least = p.distance(center) - radius;
             if at_least >= (total.value + softness).min(nearest + 2.0 * softness) {
                 continue;
             }

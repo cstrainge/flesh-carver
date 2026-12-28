@@ -9,3 +9,4 @@ publish.workspace = true
 
 [dependencies]
 glam = "0.34"
+rayon = "1"

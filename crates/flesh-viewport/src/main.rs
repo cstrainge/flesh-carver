@@ -29,6 +29,7 @@ exist yet starts out as a bare torso.
                    a dense screen unless --size says otherwise. Saves nothing
   --export FILE    Write a mesh instead: .fbx with bones for Blender and game engines,
                    or .obj with the quads alone
+  --layers         With --export: bones and flesh in a file each
   --size WxH       Image size (default 1600x1000)
   --yaw DEGREES    Camera angle around the creature
   --pitch DEGREES  Camera angle above it
@@ -46,6 +47,7 @@ struct Options {
     sliders: Vec<(String, f64)>,
     shot: Option<PathBuf>,
     export: Option<PathBuf>,
+    in_layers: bool,
     bench: bool,
     size: Option<[u32; 2]>,
     view: View,
@@ -71,6 +73,7 @@ impl Options {
             sliders: Vec::new(),
             shot: None,
             export: None,
+            in_layers: false,
             bench: false,
             size: None,
             view: View::default(),
@@ -89,6 +92,7 @@ impl Options {
                 "-h" | "--help" => return Ok(None),
                 "--shot" => options.shot = Some(value()?.into()),
                 "--export" => options.export = Some(value()?.into()),
+                "--layers" => options.in_layers = true,
                 "--bench" => options.bench = true,
                 "--size" => {
                     let text = value()?;
@@ -187,7 +191,8 @@ fn run(mut creature: Creature, options: Options) -> Result<(), Box<dyn Error>> {
                 creature.studio.armature(),
                 &creature.studio.resting_flesh(),
                 creature.studio.strokes(),
-                path
+                path,
+                options.in_layers,
             )?
         );
         return Ok(());

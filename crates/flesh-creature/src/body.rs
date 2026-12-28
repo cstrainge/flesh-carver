@@ -724,11 +724,50 @@ fn eye(
         },
         Some(_) => None,
     };
+    let color = |property: &str, default: Vec3| match properties.get(property) {
+        None => Ok(default),
+        Some(Value::Color(color)) => Ok(light(shown(*color))),
+        Some(_) => Err(fail(&format!(
+            "needs a color like `#c08030` for `{property}`"
+        ))),
+    };
+    let has_ball = match properties.get("ball") {
+        None => true,
+        Some(Value::Bool(has_ball)) => *has_ball,
+        Some(_) => return Err(fail("needs `true` or `false` for `ball`")),
+    };
+    let rim = match properties.get("rim") {
+        None => Some(Eye::almond()),
+        Some(Value::List(points)) => points.iter().map(position).collect(),
+        Some(_) => None,
+    };
+    let rim = rim.ok_or_else(|| {
+        fail("needs a `rim` written like `[(0.9, 0, 1), (0, 0.8, 0), (-0.9, 0, 1), (0, -0.6, 0)]`")
+    })?;
+    let quarter = std::f32::consts::FRAC_PI_2;
     Ok(Eye {
         name: name.into(),
         home: home.into(),
         along,
         toward,
+        rim,
+        has_ball,
+        sunk: number(
+            "sunk",
+            if has_ball { Eye::SUNK } else { Eye::HOLE },
+            [-0.5, 1.2],
+        )?,
+        depth: number("depth", 1.0, [0.1, 2.0])?,
+        lids: number("lids", 2.0, [0.0, Eye::MOST_LIDS as f32])?.round() as usize,
+        lids_from: number("lids_from", quarter, [-10.0, 10.0])?,
+        meet: number("meet", 0.0, [-0.8, 0.8])?,
+        look: Vec2::new(
+            number("look_front", 0.0, [-quarter, quarter])?,
+            number("look_up", 0.0, [-quarter, quarter])?,
+        ),
+        bulge: number("bulge", 0.0, [0.0, 1.0])?,
+        iris: color("iris", Eye::IRIS)?,
+        white: color("white", Eye::WHITE)?,
         size: number("size", 0.02, [0.001, 1.0])?,
         open: number("open", 0.75, [0.0, 1.0])?,
         tilt: number("tilt", 0.0, [-1.0, 1.0])?,
@@ -767,7 +806,7 @@ fn hide(part: &Part<'_>, properties: &Properties<'_>) -> Result<Hide, Notice> {
     for (property, field) in GRAIN_COLORS {
         let colors = zones(property);
         let colors = colors.iter().map(|color| match color {
-            Value::Color(color) => Some(light(*color)),
+            Value::Color(color) => Some(light(shown(*color))),
             _ => None,
         });
         let colors: Option<Vec<Vec3>> = colors.collect();
@@ -1312,14 +1351,12 @@ fn shown(color: u32) -> Vec3 {
     Vec3::new(part(16), part(8), part(0))
 }
 
-/// The same as light: `#808080` is 0.216.
-fn light(color: u32) -> Vec3 {
-    let part = |shade: f32| match shade <= 0.04045 {
-        true => shade / 12.92,
-        false => ((shade + 0.055) / 1.055).powf(2.4),
-    };
-    let color = shown(color);
-    Vec3::new(part(color.x), part(color.y), part(color.z))
+/// The light that a color on a screen gives off.
+fn light(shown: Vec3) -> Vec3 {
+    shown.map(|x| match x <= 0.040_45 {
+        true => x / 12.92,
+        false => ((x + 0.055) / 1.055).powf(2.4),
+    })
 }
 
 /// What a limb is like where it is solid, or the property that makes no sense.

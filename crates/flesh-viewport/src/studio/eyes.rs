@@ -1,9 +1,9 @@
 //! Opening eyes in the skin, and moving them around.
 
-use std::sync::Arc;
+use std::{f32::consts::TAU, sync::Arc};
 
 use flesh_creature::Called;
-use flesh_kernel::{Eye, Field, Pupil, Seat, Side, Vec3};
+use flesh_kernel::{Eye, Field, Pupil, Seat, Side, Vec2, Vec3};
 
 use super::{Body, Change, Studio};
 use crate::{Dial, OrbitCamera};
@@ -16,6 +16,12 @@ const SIZES: [f32; 2] = [0.002, 0.08];
 const MIDDLE: f32 = 0.12;
 /// The lids count as the eye too, up to here from its middle, relative to its size.
 const LIDS: f32 = 1.25;
+/// A press this far out from the middle, relative to the edge of the opening, pulls the edge.
+const EDGE: f32 = 0.75;
+/// How near and how far from the middle the edge can be, and how near its points are to each
+/// other, in radians.
+const EDGES: [f32; 2] = [0.1, 1.0];
+const APART: f32 = 0.12;
 
 /// An eye in the hand, or one that is being tuned.
 pub(crate) struct EyeGrab {
@@ -25,6 +31,95 @@ pub(crate) struct EyeGrab {
     /// `None` while it is new.
     name: Option<Arc<str>>,
     eye: Eye,
+    /// The point of its rim that is being pulled.
+    corner: Option<usize>,
+}
+
+/// Something about an eye that a dial changes.
+struct Knob {
+    label: &'static str,
+    range: [f32; 2],
+    get: fn(&Eye) -> f32,
+    set: fn(&mut Eye, f32),
+    /// What it is called in a pose, after the name of the eye.
+    posed: Option<&'static str>,
+}
+
+impl Knob {
+    fn new(
+        label: &'static str,
+        range: [f32; 2],
+        get: fn(&Eye) -> f32,
+        set: fn(&mut Eye, f32),
+    ) -> Self {
+        Self {
+            label,
+            range,
+            get,
+            set,
+            posed: None,
+        }
+    }
+
+    fn posed(self, part: &'static str) -> Self {
+        Self {
+            posed: Some(part),
+            ..self
+        }
+    }
+
+    /// Those that do anything for an eye.
+    fn all(eye: &Eye) -> Vec<Self> {
+        let mut all = vec![Self::new("Size", SIZES, |e| e.size, |e, to| e.size = to)];
+        if eye.lids > 0 {
+            all.push(Self::new("Open", [0.0, 1.0], |e| e.open, |e, to| e.open = to).posed(""));
+        }
+        let lids = |e: &mut Eye, to: f32| e.lids = to.round() as usize;
+        all.extend([
+            Self::new("Angry", [-0.8, 0.8], |e| e.tilt, |e, to| e.tilt = to),
+            Self::new(
+                "Lids",
+                [0.0, Eye::MOST_LIDS as f32],
+                |e| e.lids as f32,
+                lids,
+            ),
+        ]);
+        if eye.lids > 0 {
+            let set = |e: &mut Eye, to: f32| e.lids_from = to;
+            all.push(Self::new("Lids from", [0.0, TAU], |e| e.lids_from, set));
+        }
+        if eye.lids == 2 {
+            all.push(Self::new(
+                "Meet",
+                [-0.5, 0.5],
+                |e| e.meet,
+                |e, to| e.meet = to,
+            ));
+        }
+        all.push(Self::new(
+            "Sunk",
+            [-0.2, 1.2],
+            |e| e.sunk,
+            |e, to| e.sunk = to,
+        ));
+        if eye.has_ball {
+            let look = [-0.8, 0.8];
+            all.extend([
+                Self::new("Look ahead", look, |e| e.look.x, |e, to| e.look.x = to)
+                    .posed(".look_front"),
+                Self::new("Look up", look, |e| e.look.y, |e, to| e.look.y = to).posed(".look_up"),
+                Self::new("Bulge", [0.0, 1.0], |e| e.bulge, |e, to| e.bulge = to),
+            ]);
+        } else {
+            all.push(Self::new(
+                "Depth",
+                [0.1, 2.0],
+                |e| e.depth,
+                |e, to| e.depth = to,
+            ));
+        }
+        all
+    }
 }
 
 impl Studio {
@@ -46,7 +141,8 @@ impl Studio {
     pub fn eye_press(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
         if let Some(name) = self.eye_under(camera.eye(), ray) {
             self.eye_in_hand = Some(name.clone());
-            self.eye_grab = self.hold_eye(&name);
+            let corner = self.corner_under(camera.eye(), ray, &name);
+            self.eye_grab = self.hold_eye(&name).map(|grab| EyeGrab { corner, ..grab });
             return self.eye_grab.is_some();
         }
         let hit = self.flesh.raycast(camera.eye(), ray);
@@ -59,6 +155,7 @@ impl Studio {
             bare: self.flesh.clone(),
             name: None,
             eye,
+            corner: None,
         };
         self.show_eye(&grab);
         self.eye_grab = Some(grab);
@@ -78,11 +175,11 @@ impl Studio {
         };
         Some(match last {
             Some(last) => Eye {
-                size: last.size,
-                open: last.open,
-                tilt: last.tilt,
-                pupil: last.pupil,
-                ..eye
+                name: eye.name,
+                home: eye.home,
+                along: eye.along,
+                toward: eye.toward,
+                ..last.clone()
             },
             None => Eye {
                 size: size()?,
@@ -103,7 +200,55 @@ impl Studio {
             before,
             name: Some(name.clone()),
             eye: self.eye_named(name)?.clone(),
+            corner: None,
         })
+    }
+
+    /// The point of the rim of an eye that a press there would pull.
+    fn corner_under(&self, origin: Vec3, ray: Vec3, name: &str) -> Option<usize> {
+        let hit = self.flesh.raycast(origin, ray)?;
+        let mut eyes = self.flesh.eyes().iter();
+        let (at, share) = eyes.find(|eye| *eye.name == *name)?.on_rim(hit);
+        let rim = &self.eye_named(name)?.rim;
+        let away = |i: &usize| at.angle_to(rim[*i].truncate()).abs();
+        let nearest = (0..rim.len()).min_by(|a, b| away(a).total_cmp(&away(b)));
+        nearest.filter(|_| share > EDGE)
+    }
+
+    /// Whether a press would pull the edge of an eye and not all of it.
+    pub fn is_on_edge(&self, origin: Vec3, ray: Vec3) -> bool {
+        let name = self.eye_under(origin, ray);
+        name.is_some_and(|name| self.corner_under(origin, ray, &name).is_some())
+    }
+
+    /// Pulls a point of the rim to a ray.
+    fn pull_corner(&self, grab: &mut EyeGrab, corner: usize, origin: Vec3, ray: Vec3) -> bool {
+        let mut eyes = self.flesh.eyes().iter();
+        let Some(eye) = eyes.find(|eye| Some(&eye.name) == grab.name.as_ref()) else {
+            return false;
+        };
+        let out = eye.turn * Vec3::Z;
+        let along = (eye.center + out * eye.size - origin).dot(out) / ray.dot(out);
+        if !(along.is_finite() && along > 0.0) {
+            return false;
+        }
+        let (to, _) = eye.on_rim(origin + ray * along);
+        let mut rim = grab.eye.rim.to_vec();
+        let count = rim.len();
+        let old = rim[corner].truncate();
+        // It stays between its neighbors.
+        let room = |i: usize| old.angle_to(rim[i % count].truncate());
+        let turn = old.angle_to(to);
+        let least = room(corner + count - 1) + APART;
+        let most = room(corner + 1) - APART;
+        if !turn.is_finite() || least > most {
+            return false;
+        }
+        let way = Vec2::from_angle(turn.clamp(least, most)).rotate(old.normalize());
+        let at = way * to.length().clamp(EDGES[0], EDGES[1] - 1e-3);
+        rim[corner] = at.extend(rim[corner].z);
+        grab.eye.rim = rim.into();
+        true
     }
 
     /// Moves the eye in hand over the skin, to where a ray meets it.
@@ -111,6 +256,13 @@ impl Studio {
         let Some(mut grab) = self.eye_grab.take() else {
             return;
         };
+        if let Some(corner) = grab.corner {
+            if self.pull_corner(&mut grab, corner, origin, ray) {
+                self.show_eye(&grab);
+            }
+            self.eye_grab = Some(grab);
+            return;
+        }
         let hit = grab.bare.raycast(origin, ray);
         let there = hit.and_then(|hit| Eye::on("new", &grab.bare, hit, 1.0));
         if let Some(there) = there {
@@ -248,28 +400,51 @@ impl Studio {
         let Some(eye) = self.tuned_eye() else {
             return Vec::new();
         };
-        let dial = |label: &str, value, range| Dial {
-            label: label.to_owned(),
-            value,
-            range,
-        };
-        vec![
-            dial("Size", eye.size, SIZES),
-            dial("Open", self.opening(&eye.name), [0.0, 1.0]),
-            dial("Angry", eye.tilt, [-0.8, 0.8]),
-        ]
+        let dials = Knob::all(eye).into_iter().map(|knob| Dial {
+            label: knob.label.to_owned(),
+            value: match knob.posed {
+                Some(part) => self.opening(&format!("{}{part}", eye.name)),
+                None => (knob.get)(eye),
+            },
+            range: knob.range,
+        });
+        dials.collect()
     }
 
     pub fn set_eye_dial(&mut self, index: usize, value: f32) {
-        let name = self.tuned_eye().map(|eye| eye.name.clone());
-        if let Some(name) = name.filter(|name| index == 1 && self.is_face_posed(name)) {
-            return self.turn_face(&name, value);
+        let Some(eye) = self.tuned_eye() else {
+            return;
+        };
+        let Some(knob) = Knob::all(eye).into_iter().nth(index) else {
+            return;
+        };
+        if let Some(part) = knob.posed {
+            let name: Arc<str> = format!("{}{part}", eye.name).into();
+            if self.is_face_posed(&name) {
+                return self.turn_face(&name, value);
+            }
         }
-        self.tune_eye(|eye| match index {
-            0 => eye.size = value,
-            1 => eye.open = value,
-            _ => eye.tilt = value,
+        self.tune_eye(|eye| (knob.set)(eye, value));
+    }
+
+    /// Puts a ball in the opening that was in hand last or takes it out, as one step to
+    /// undo.
+    pub fn set_ball(&mut self, has_ball: bool) {
+        self.tune_eye(|eye| {
+            let plain = if has_ball { Eye::SUNK } else { Eye::HOLE };
+            let other = if has_ball { Eye::HOLE } else { Eye::SUNK };
+            if eye.has_ball != has_ball && eye.sunk == other {
+                eye.sunk = plain;
+            }
+            eye.has_ball = has_ball;
         });
+        self.eye_release();
+    }
+
+    /// Changes the color around the pupil and that of the rest of the ball. Finish with
+    /// [`eye_release`](Self::eye_release).
+    pub fn set_eye_colors(&mut self, [iris, white]: [[f32; 3]; 2]) {
+        self.tune_eye(|eye| (eye.iris, eye.white) = (iris.into(), white.into()));
     }
 
     /// Gives the eye that was in hand last another pupil, as one step to undo.
@@ -379,15 +554,21 @@ mod tests {
         // Pose pulls the lids open and shut, on both sides.
         let shape = text(&studio);
         let eye = studio.flesh.eyes()[0].center;
+        let size = studio.flesh.eyes()[0].size;
         let lid = |up: f32| {
-            let at = camera.locate(eye + Vec3::Y * up);
+            let at = camera.locate(eye + Vec3::Y * (0.8 * size + up));
             camera.ray(at[0], at[1])
         };
         assert!(studio.face_press(&camera, lid(0.0)));
         studio.face_drag(camera.eye(), lid(0.1 * radius));
         studio.face_release();
         let lids = |studio: &Studio| -> Vec<f32> {
-            studio.flesh.eyes().iter().map(|eye| eye.open).collect()
+            studio
+                .flesh
+                .eyes()
+                .iter()
+                .map(|eye| eye.lids[0].open)
+                .collect()
         };
         let [a, b] = lids(&studio)[..] else {
             panic!("an eye got lost");

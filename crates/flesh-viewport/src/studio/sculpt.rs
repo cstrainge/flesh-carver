@@ -35,7 +35,7 @@ impl Brushes {
         Brush::Edge,
     ];
     /// The narrowest and the widest, relative to the size of the creature.
-    pub const WIDTHS: [f32; 2] = [0.006, 0.2];
+    pub const WIDTHS: [f32; 2] = [0.0015, 0.2];
 
     pub fn width(&self) -> f32 {
         self.widths[self.picked as usize]

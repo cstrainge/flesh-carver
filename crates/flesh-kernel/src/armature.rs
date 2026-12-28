@@ -337,8 +337,9 @@ impl Pose {
         self.at(joint.0).0
     }
 
-    /// Opens the jaw of a head, in radians, or the lids of an eye, from 0 to 1. `None` puts
-    /// them back to rest.
+    /// Opens the jaw of a head, in radians, or all lids of an eye, from 0 to 1. `None` puts
+    /// them back to rest. `eye.lid1` is only the first lid, and `eye.look_front` and
+    /// `eye.look_up` turn the ball, in radians.
     pub fn open(&mut self, name: &str, to: Option<f32>) -> &mut Self {
         self.openings.retain(|(other, _)| **other != *name);
         if let Some(to) = to.filter(|to| to.is_finite()) {
@@ -439,7 +440,7 @@ impl Armature {
     pub fn opens(&self, name: &str) -> bool {
         let mut heads = self.heads.iter();
         heads.any(|head| *head.name == *name && head.mouth.is_some())
-            || self.eyes.iter().any(|eye| *eye.name == *name)
+            || self.eyes.iter().any(|eye| eye.opens(name))
     }
 
     pub const ROOT: JointId = JointId(0);
@@ -1425,7 +1426,21 @@ impl Armature {
         // Halfway between the two bones, wherever they point.
         let ways = [before, after]
             .map(|next| next.map_or(axis, |next| (axis + way(next)).normalize_or(axis)));
-        Miter::new(axis, ways, own.bone.front)
+        let length = |index: usize| self.joint(index).1.position.distance(self.anchor(index));
+        let pace = |next: usize| length(index) / length(next).max(1e-6);
+        let paces = [before, after].map(|next| next.map_or(1.0, pace));
+        Miter::new(axis, ways, own.bone.front).paced(paces)
+    }
+
+    /// How thick the stub is that connects a limb to the body, relative to the start of the
+    /// limb. It stays inside one with a shape.
+    fn stub(&self, index: usize) -> f32 {
+        let is_stub = self.limbs[index - 1].sprout.is_some();
+        let first = self.limbs.iter().find(|limb| limb.parent == index);
+        let shape = first.and_then(|limb| limb.bone.shaped.as_ref());
+        shape
+            .filter(|_| is_stub)
+            .map_or(1.0, |shape| shape.contour.thinnest_start().min(1.0))
     }
 
     /// Like [`anchor`](Self::anchor), with the bone it is on stretched but not
@@ -2238,7 +2253,8 @@ impl Armature {
                 .mitred(miter)
                 .shaped(limb.bone.shaped.clone()),
                 None => {
-                    let radii = [start_joint.radius, end.radius].map(|r| r * thickness);
+                    let stub = self.stub(index);
+                    let radii = [start_joint.radius, end.radius].map(|r| r * thickness * stub);
                     let bone = if limb.bone.is_level || limb.bone.shaped.is_some() {
                         TaperedCapsule::curved(
                             from,
@@ -2374,7 +2390,7 @@ impl Armature {
             let ends = self.ends_of(&eye.home, eye.along, &field, &frames)?;
             let alone = self.alone(&field, &owners, &eye.home, ends[0].at, 2.0 * eye.size);
             let flesh = alone.as_ref().unwrap_or(&field);
-            Some(eye.placed(flesh, ends[0], ends[1], pose.opening(&eye.name)))
+            Some(eye.placed(flesh, ends[0], ends[1], pose))
         });
         let eyes = eyes.collect();
         field.set_eyes(eyes);
