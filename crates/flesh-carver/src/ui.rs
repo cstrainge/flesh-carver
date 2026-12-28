@@ -406,6 +406,9 @@ fn tray(context: &Context, desk: &Desk<'_>) {
                 let card = desk.tool.card();
                 let hint = match desk.tool {
                     Tool::Pose if desk.sets_limits => limits::HINT,
+                    Tool::Pose if desk.stop.is_some_and(|stop| stop.is_limit) => {
+                        "The joint is at its limit. On the right you can let it go further."
+                    }
                     Tool::Pose => pose_hint(desk.pull),
                     Tool::Sculpt if desk.picks_strokes => {
                         "Click a stroke and drag it over the skin. Delete takes it out. Esc goes \

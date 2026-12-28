@@ -7,7 +7,7 @@
 use flesh_kernel::{Brush, Pupil};
 
 use crate::{
-    Brushes, Dial, Feature, MaskBrush, MuscleKind, Pull, Studio, Tool,
+    Brushes, Dial, Feature, MaskBrush, MuscleKind, Pull, Stop, Studio, Tool, TurnGrip,
     app::Tunes,
     desk::{Action, Desk, command},
     sliders,
@@ -679,12 +679,37 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
     list
 }
 
+/// Sets a limit without any numbers: pose the joint as far as it should go, and press this.
+/// At a limit it lets the joint go on instead.
+fn stop_here(stop: Stop) -> Press {
+    let [does, doing] = match stop.way {
+        TurnGrip::Sway => ["lean", "leaning"],
+        TurnGrip::Twist => ["twist", "twisting"],
+        _ => ["bend", "bending"],
+    };
+    let degrees = stop.angle.to_degrees().round();
+    if stop.is_limit {
+        let more = format!(
+            "It stops at {degrees}° now. This takes that limit away, so that you can set another."
+        );
+        return Press::new(format!("Let it {does} further"), more, Action::GoFurther);
+    }
+    let more = format!(
+        "Makes this the farthest it goes this way: {degrees}°. Then turn it the other way and do \
+         the same."
+    );
+    Press::new(format!("Stop {doing} here"), more, Action::StopHere)
+}
+
 /// The way to the limits, which only show once they are asked for.
 fn set_limits(desk: &Desk<'_>) -> Option<Setting> {
     desk.turning?;
     let more = "How far this joint bends and twists, so that you cannot overextend it.";
-    let press = Press::new("Set limits", more, Action::SetLimits(true));
-    Some(Setting::Buttons(vec![press]))
+    let mut presses = vec![Press::new("Set limits", more, Action::SetLimits(true))];
+    if let Some(stop) = desk.stop {
+        presses.insert(0, stop_here(stop));
+    }
+    Some(Setting::Buttons(presses))
 }
 
 fn joint(desk: &Desk<'_>, list: &mut Vec<Setting>) {

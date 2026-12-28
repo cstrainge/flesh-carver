@@ -62,7 +62,7 @@ pub use group::Part;
 use joint_gizmo::JointGrab;
 use limbs::LimbGrab;
 use limits::TurnGrab;
-pub use limits::{Kind, Room, TurnDial, TurnGrip};
+pub use limits::{Kind, Room, Stop, TurnDial, TurnGrip};
 pub use masks::MaskBrush;
 use masks::Masks;
 use mirror::{held_in_middle, stretch_twin};
@@ -318,6 +318,8 @@ pub struct Studio {
     turn_grab: Option<TurnGrab>,
     /// Whether the dial sets limits, and does not pose.
     sets_limits: bool,
+    /// The joint that was turned last with one of its handles, which one, and whether back.
+    last_turn: Option<(JointId, TurnGrip, bool)>,
     row: Option<Row>,
     split: Option<cleave::Split>,
     /// Whether the next drag with Select pulls out a row.
@@ -433,6 +435,7 @@ impl Studio {
             limb_length: 0.0,
             turn_grab: None,
             sets_limits: false,
+            last_turn: None,
             row: None,
             split: None,
             pulls_row: false,
@@ -1266,6 +1269,7 @@ impl Studio {
         let Some(grab) = self.grab.take() else {
             return;
         };
+        self.last_turn = None;
         let mut changed = match grab.bud {
             Some(_) => grab.grown.is_some(),
             None => grab.moved,
@@ -1327,6 +1331,7 @@ impl Studio {
         }
         let before = self.body();
         let twin = self.other(before.armature.name(joint));
+        let mut is_rounded = false;
         let body = if let Some(document) = &mut self.document {
             if !document.delete(before.armature.name(joint)) {
                 document.cancel();
@@ -1341,7 +1346,7 @@ impl Studio {
                 document.cancel();
                 return false;
             };
-            document.release();
+            is_rounded = document.release();
             Body { armature, points }
         } else {
             let mut armature = before.armature.clone();
@@ -1362,7 +1367,11 @@ impl Studio {
         for scar in self.strokes.iter_mut().flatten() {
             scar.prune(&flesh);
         }
-        self.repose();
+        if is_rounded {
+            self.rebuild();
+        } else {
+            self.repose();
+        }
         true
     }
 

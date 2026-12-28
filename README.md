@@ -71,6 +71,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   and whips, like a tail or a tentacle.
   The orange dot bends the limb forward and back, the teal one bends it to the side, and the
   purple one twists it about itself. A lock takes the place of a dot that cannot go anywhere.
+  To give a joint a limit, turn it as far as it should go and press *Stop bending here*, or
+  the same for leaning and twisting. Then turn it the other way and do that again. At a limit
+  a lock shows up beside the dot, and the button lets the joint go further instead.
   *Set limits* shows how far the joint goes, and is the same for every joint. *Forward and
   back*, *Side to side* and *Twist* each have a *Lock* and a slider, and a dot of the same
   color to drag on the creature. A bend turns along with the twist, so a hand that is turned

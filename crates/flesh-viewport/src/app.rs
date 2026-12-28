@@ -940,6 +940,7 @@ impl App {
             is_broken: self
                 .turned()
                 .is_some_and(|joint| self.studio.is_broken(joint)),
+            stop: self.turned().and_then(|joint| self.studio.stop(joint)),
             glides: self.glide_rim().iter().map(pixels).collect(),
             turning: self.turned().map(|joint| self.studio.turning_kind(joint)),
             sets_limits: self.tool == Tool::Pose && self.studio.sets_limits(),
@@ -1226,6 +1227,20 @@ impl App {
                 }
                 self.stop_playing();
                 self.studio.set_sets_limits(sets_limits);
+            }
+            Action::StopHere | Action::GoFurther => {
+                self.stop_playing();
+                if let Some(joint) = self.turned() {
+                    let changed = if action == Action::StopHere {
+                        self.studio.stop_here(joint)
+                    } else {
+                        self.studio.go_further(joint)
+                    };
+                    if !changed {
+                        self.say(TURNING_STAYS);
+                    }
+                    self.changed = true;
+                }
             }
             Action::LockWay(way, locks) => {
                 self.stop_playing();

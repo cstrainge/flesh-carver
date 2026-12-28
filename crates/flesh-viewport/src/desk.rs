@@ -11,7 +11,7 @@ use flesh_mesh::Print;
 
 use crate::{
     Axis, Brushes, Dial, Face, Feature, Grip, Kind, Light, MaskBrush, MuscleKind, OrbitCamera,
-    OwnSlider, Pull, Room, Tool, TurnGrip, app::Tunes, hand::CursorIcon,
+    OwnSlider, Pull, Room, Stop, Tool, TurnGrip, app::Tunes, hand::CursorIcon,
 };
 
 /// The brush, in pixels of the window.
@@ -207,6 +207,8 @@ pub struct Desk<'a> {
     /// Whether the selected joint is pinned, if there is one.
     pub is_pinned: Option<bool>,
     pub is_broken: bool,
+    /// Where the selected joint is, to stop it there or let it go further.
+    pub stop: Option<Stop>,
     /// How the selected joint turns, if it can.
     pub turning: Option<Kind>,
     /// Whether the selected limb stays out of the exported skeleton, if it can.
@@ -341,6 +343,9 @@ pub enum Action {
     Turning(Kind),
     /// Shows the limits of joints to change them, or puts them away.
     SetLimits(bool),
+    /// Makes where the joint is now its limit, or takes away the one that it is at.
+    StopHere,
+    GoFurther,
     /// Locks one of the ways a joint turns, or lets it go.
     LockWay(TurnGrip, bool),
     Room(Room, f32),
