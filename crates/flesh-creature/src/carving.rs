@@ -427,7 +427,7 @@ struct Contents {
 /// A scar that is still being read, and its points.
 type Stretch = (Scar, Vec<Vec<Anchor>>);
 
-const BRUSHES: [Brush; 8] = [
+const BRUSHES: [Brush; 9] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -435,6 +435,7 @@ const BRUSHES: [Brush; 8] = [
     Brush::Folds,
     Brush::Edge,
     Brush::Inflate,
+    Brush::Bone,
     Brush::Scar,
 ];
 
@@ -447,6 +448,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Folds => "folds",
         Brush::Edge => "edge",
         Brush::Inflate => "inflate",
+        Brush::Bone => "bone",
         Brush::Scar => "wound",
         Brush::Paint => "paint",
     }

@@ -166,11 +166,13 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   swells it straight out, *Crease* cuts a sharp fold, *Smooth* irons out lumps and
   creases, in the body too, and *Move* pulls a whole lump along. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
-  around a plate under the skin, like a kneecap. *Edge* finds the rim next to the
+  around a plate under the skin, like a kneecap. *Bone* brings out the skeleton where you
+  rub: joints knob out of a hollow, shafts show as a ridge, and so does a plate under the
+  skin. Alt buries them again. *Edge* finds the rim next to the
   pointer and sharpens it into a blade; Alt cuts it flat. Hold Shift to smooth with any
   brush and Alt to dig in instead of building up. The ring shows the size. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
-  clay too, all but folds. A stroke stays on the plate or the skin where it began.
+  clay too, all but folds and bones. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
   Nothing you sculpt is final: pick *Old strokes* on the right and click any stroke, however
   old, to drag it elsewhere, give it another brush, size or strength, or delete it. What you
