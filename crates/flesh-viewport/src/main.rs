@@ -9,6 +9,7 @@ mod export;
 mod limits;
 #[cfg(target_os = "macos")]
 mod mac;
+mod pulls;
 mod screen;
 mod shelf;
 mod ui;

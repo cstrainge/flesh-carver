@@ -597,6 +597,22 @@ impl App {
                 }
                 _ => Vec::new(),
             },
+            pins: if self.tool == Tool::Pose && self.show_bones {
+                self.studio.pins().iter().map(pixels).collect()
+            } else {
+                Vec::new()
+            },
+            cracks: if self.tool == Tool::Pose && self.show_bones {
+                self.studio.cracks().iter().map(pixels).collect()
+            } else {
+                Vec::new()
+            },
+            drawn: self.studio.drawn_line().iter().map(pixels).collect(),
+            pull: self.studio.pull_kind(),
+            is_pinned: selected.map(|handle| self.studio.is_pinned(handle)),
+            is_broken: self
+                .turned()
+                .is_some_and(|joint| self.studio.is_broken(joint)),
             glides: self.glide_rim().iter().map(pixels).collect(),
             turning: self.turned().map(|joint| self.studio.turning_kind(joint)),
             rooms: [Room::Twist, Room::Aside, Room::Glide]
@@ -765,6 +781,23 @@ impl App {
                     && !self.studio.share_turning(joint)
                 {
                     self.say(TURNING_STAYS);
+                }
+            }
+            Action::Pull(pull) => self.studio.set_pull_kind(pull),
+            Action::Pin(is_pinned) => {
+                self.stop_playing();
+                if let Some(handle) = self.selected() {
+                    self.studio.set_pinned(handle, is_pinned);
+                }
+            }
+            Action::Unpin => {
+                self.stop_playing();
+                self.studio.unpin();
+            }
+            Action::Heal => {
+                self.stop_playing();
+                if let Some(joint) = self.turned() {
+                    self.studio.heal(joint);
                 }
             }
             Action::LockGroup(locks) => {

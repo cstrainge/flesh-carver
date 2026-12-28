@@ -7,6 +7,7 @@
 //! mirror on
 //! bone limb (0, 0, 0) (0, 0.4, 0) (0.1, 0.7, 0)
 //! turn limb.1 (0, 0, -35.5)
+//! pin limb.2
 //! scar 0.0065
 //!   limb.1 0.8312 92.41 0
 //!   71.5% limb.1 0.9406 92.38 0, 28.5% limb.2 0 92.38 0.0012 tilt -14.2
@@ -18,6 +19,10 @@
 //!   other too.
 //! - `turn` is a joint and how far it is turned from rest: an axis, as long as the
 //!   angle in degrees.
+//! - `stretch` is a joint and how long the bone that leads to it is, relative to rest.
+//! - `broken` is a joint that is forced past its limits.
+//! - `pin` is a joint that stays where it is while others are pulled.
+//! - `shift` is how far the whole body has moved from where it is at rest.
 //! - `scar` starts a stroke and gives its width. Each line under it is a point: a
 //!   bone, how far along it from 0 to 1, the angle around it from its front in
 //!   degrees, and the height above it. `tilt` is the angle toward the bone's far end,
@@ -58,6 +63,14 @@ pub struct Carving {
     /// How far limbs have glided over the body, in meters, by their first joint. See
     /// [`Pose::glide`](flesh_kernel::Pose::glide).
     pub glides: Vec<(String, Vec2)>,
+    /// How long bones are, relative to rest, by the joint they lead to.
+    pub stretches: Vec<(String, f32)>,
+    /// Joints that are forced past their limits.
+    pub broken: Vec<String>,
+    /// Joints that stay where they are while others are pulled.
+    pub pins: Vec<String>,
+    /// How far the whole body has moved from where it is at rest.
+    pub shift: Vec3,
     /// How far jaws and eyes are open that are not at rest, by the name of the head or eye.
     pub openings: Vec<(String, f32)>,
     /// One entry per stroke, with a scar for each stretch between lifts.
@@ -131,6 +144,10 @@ impl CarveFile {
         let is_lost = |joint: &str| missing.contains(limb_of(joint));
         let (lost_turns, turns) = carving.turns.into_iter().partition(|(j, _)| is_lost(j));
         let (lost_glides, glides) = carving.glides.into_iter().partition(|(j, _)| is_lost(j));
+        let (lost_stretches, stretches) =
+            carving.stretches.into_iter().partition(|(j, _)| is_lost(j));
+        let (lost_broken, broken) = carving.broken.into_iter().partition(|j| is_lost(j));
+        let (lost_pins, pins) = carving.pins.into_iter().partition(|j| is_lost(j));
         let opens = |name: &str| {
             let armature = body.armature.as_ref();
             armature.is_some_and(|armature| armature.opens(name))
@@ -149,6 +166,10 @@ impl CarveFile {
                 mirror: carving.mirror,
                 turns,
                 glides,
+                stretches,
+                broken,
+                pins,
+                shift: carving.shift,
                 openings,
                 strokes,
             },
@@ -156,6 +177,10 @@ impl CarveFile {
                 mirror: false,
                 turns: lost_turns,
                 glides: lost_glides,
+                stretches: lost_stretches,
+                broken: lost_broken,
+                pins: lost_pins,
+                shift: Vec3::ZERO,
                 openings: lost_openings,
                 strokes: lost_strokes,
             },
@@ -227,6 +252,22 @@ impl CarveFile {
             let [along, around] = by.to_array().map(|x| number(x, 1e4));
             text += &format!("glide {joint} {along} {around}\n");
         }
+        for (joint, long) in carving.stretches.iter().chain(&self.lost.stretches) {
+            let long = number(*long, 1e4);
+            if long.value != 1.0 {
+                text += &format!("stretch {joint} {long}\n");
+            }
+        }
+        for joint in carving.broken.iter().chain(&self.lost.broken) {
+            text += &format!("broken {joint}\n");
+        }
+        for joint in carving.pins.iter().chain(&self.lost.pins) {
+            text += &format!("pin {joint}\n");
+        }
+        let shift = tuple(carving.shift, 1e4);
+        if shift != "(0, 0, 0)" {
+            text += &format!("shift {shift}\n");
+        }
         for (name, to) in carving.openings.iter().chain(&self.lost.openings) {
             text += &format!("open {name} {}\n", number(*to, 1e3));
         }
@@ -279,7 +320,11 @@ fn names(carving: &Carving) -> impl Iterator<Item = &str> {
     let bones = scars.flat_map(Scar::points).flatten().map(|a| &*a.bone);
     let joints = carving.turns.iter().map(|(joint, _)| &**joint);
     let glides = carving.glides.iter().map(|(joint, _)| &**joint);
-    joints.chain(glides).chain(bones).map(limb_of)
+    let stretches = carving.stretches.iter().map(|(joint, _)| &**joint);
+    let marked = carving.broken.iter().chain(&carving.pins);
+    let joints = joints.chain(glides).chain(stretches);
+    let joints = joints.chain(marked.map(|joint| &**joint));
+    joints.chain(bones).map(limb_of)
 }
 
 fn number(x: f32, per_unit: f64) -> Num {
@@ -437,6 +482,19 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             let by = Vec2::new(read_number(along)?, read_number(around)?);
             contents.carving.glides.push((joint.to_owned(), by));
         }
+        "stretch" => {
+            let (joint, long) = rest.split_once(' ')?;
+            let long = read_number(long).filter(|long| *long > 0.0)?;
+            contents.carving.stretches.push((joint.to_owned(), long));
+        }
+        "broken" if place(rest).is_some() => contents.carving.broken.push(rest.to_owned()),
+        "pin" if place(rest).is_some() => contents.carving.pins.push(rest.to_owned()),
+        "shift" => {
+            let [shift] = read_tuples(rest)?[..] else {
+                return None;
+            };
+            contents.carving.shift = shift;
+        }
         "open" => {
             let (name, to) = rest.split_once(' ')?;
             let to = read_number(to)?;
@@ -576,7 +634,27 @@ impl<'a> Renumbering<'a> {
             }
         }
         carving.turns = turns;
+
+        for marked in [&mut carving.broken, &mut carving.pins] {
+            marked.retain_mut(|joint| self.rename(joint));
+            marked.dedup();
+        }
+        carving
+            .stretches
+            .retain_mut(|(joint, _)| self.rename(joint));
+        carving.stretches.dedup_by(|a, b| a.0 == b.0);
         whole
+    }
+
+    /// Gives a joint its new name. Returns false if it is gone.
+    fn rename(&self, joint: &mut String) -> bool {
+        if limb_of(joint) != self.name {
+            return true;
+        }
+        let renamed = self.joint(joint);
+        let is_there = renamed.is_some();
+        *joint = renamed.unwrap_or_default();
+        is_there
     }
 
     fn bone(&self, bone: &str, t: f32) -> Option<(String, f32)> {
