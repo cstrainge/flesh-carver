@@ -359,11 +359,54 @@ mod tests {
 
     use super::super::masks::tests::{beast, stroke};
     use super::*;
+    use crate::{Frame, Gpu, Light, Renderer, SNAPSHOT, Tool, pixels};
 
     fn sorted(tint: &Tint) -> Vec<flesh_mesh::Brick> {
         let mut all = tint.bricks.clone();
         all.sort_by(|a, b| (&a.plate, a.at).cmp(&(&b.plate, b.at)));
         all
+    }
+
+    #[test]
+    fn a_closer_look_shows_the_same_paint() {
+        let (mut studio, camera, _) = beast("close");
+        let ends = [0.03, 0.09].map(|x| Vec3::new(x, 0.0, 0.0));
+        stroke(&mut studio, &camera, ends[0], ends[1], false);
+        studio.set_mask_finish(Some(Finish {
+            color: [20, 220, 30],
+            ..Finish::SCAR
+        }));
+        // Where the skin was at rest is found in another way once there is clay.
+        studio.set_brushes(studio.brushes().with(Brush::Clay, 0.01, 0.3));
+        assert!(studio.sculpt_press(&camera, camera.ray(0.0, 0.0), false, false));
+        studio.sculpt_drag(camera.eye(), camera.ray(0.0, 0.02));
+        studio.sculpt_release();
+        studio.show_masks(false);
+        studio.finish_clay();
+        studio.finish_tint();
+        let gpu = Gpu::open(&wgpu::Instance::default(), None).unwrap();
+        let renderer = Renderer::new(&gpu, SNAPSHOT, &studio);
+        // What share of the image is green, in fine pixels and in coarse ones.
+        let [fine, coarse] = [12, 2].map(|scale| {
+            let frame = Frame {
+                camera,
+                size: [96 * scale, 64 * scale],
+                samples: 1,
+                show_bones: false,
+                bone_strength: 1.0,
+                lit_bone: None,
+                hot_handle: None,
+                tool: Tool::Stretch,
+                ground: None,
+                light: Light::default(),
+            };
+            let pixels = pixels(&gpu, &renderer, &frame).unwrap();
+            let (all, _) = pixels.as_chunks::<4>();
+            let green = all.iter().filter(|[r, g, ..]| g > r && *g > 60).count();
+            green as f32 / all.len() as f32
+        });
+        assert!(coarse > 0.003, "only {coarse} of it is painted");
+        assert!((fine / coarse - 1.0).abs() < 0.2, "{fine} and {coarse}");
     }
 
     #[test]

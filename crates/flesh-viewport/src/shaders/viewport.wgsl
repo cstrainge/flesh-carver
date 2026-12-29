@@ -144,6 +144,11 @@ fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
     if view.scar_height == 0.0 && h < 0.5 * gap {
         let smoothed = smooth_normal(p);
         if any(smoothed != vec3f(0.0)) {
+            if tint_entry(0u).y != 0u {
+                // `tinted` goes by where the skin was at rest.
+                clay_measure(p, h * sqrt(3.0), skin);
+                clay_measured();
+            }
             return smoothed;
         }
     }
