@@ -3,7 +3,7 @@
 //! A creature is written into `.flesh_carver/NAME` of the project, which Godot doesn't look
 //! into. Once it is whole it goes to `creatures/NAME`, and Godot imports it even without help. A
 //! small add-on in the project does that at once, and puts the creature into the open scene. See
-//! `godot/flesh_carver` in the repository.
+//! `crates/flesh-viewport/godot` in the repository.
 
 use std::{
     env,
@@ -19,16 +19,10 @@ use crate::engines::{READY, hold, install, name};
 const ADDON: [(&str, &str); 3] = [
     (
         "plugin.cfg",
-        include_str!("../../../godot/flesh_carver/plugin.cfg"),
+        include_str!("../godot/flesh_carver/plugin.cfg"),
     ),
-    (
-        "plugin.gd",
-        include_str!("../../../godot/flesh_carver/plugin.gd"),
-    ),
-    (
-        "skin.gd",
-        include_str!("../../../godot/flesh_carver/skin.gd"),
-    ),
+    ("plugin.gd", include_str!("../godot/flesh_carver/plugin.gd")),
+    ("skin.gd", include_str!("../godot/flesh_carver/skin.gd")),
 ];
 /// How to tell our add-on from one of the same name.
 const OURS: &str = "author=\"Flesh Carver\"";
@@ -42,7 +36,7 @@ const NEW: &str = "new";
 const SHOWN: [&str; 4] = ["_color.png", "_normal.png", "_orm.png", "_subsurface.png"];
 
 /// A floor, a sun and a sky, with a camera that the add-on points at the creature.
-const SCENE: &str = include_str!("../../../godot/main.tscn");
+const SCENE: &str = include_str!("../godot/main.tscn");
 
 /// A Godot project on this computer.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -19,8 +19,9 @@ func _initialize() -> void:
 	var box := mesh.get_aabb()
 	_check("stands on the ground", absf(box.position.y) < 0.03, box)
 	_check("is as large as it should be", box.size.y > 0.5 and box.size.y < 1.5, box.size)
-	_check("has a bone on the ground", bones.find_bone("root") == 0 or bones.find_bone("root") > 0, bones.get_bone_count())
-	_check("faces z", bones.get_bone_global_rest(bones.find_bone("skull.1")).origin.z > 0.0 if bones.find_bone("skull.1") >= 0 else true, "")
+	_check("has a bone on the ground", bones.find_bone("root") >= 0, bones.get_bone_count())
+	var eyes := range(bones.get_bone_count()).filter(func(i): return "eye" in bones.get_bone_name(i))
+	_check("faces z", eyes and eyes.all(func(i): return bones.get_bone_global_rest(i).origin.z > 0.2), eyes)
 	_check("has shapes", mesh.mesh.get_blend_shape_count() > 0, mesh.mesh.get_blend_shape_count())
 	for i in mesh.mesh.get_surface_count():
 		var look := mesh.mesh.surface_get_material(i) as StandardMaterial3D
