@@ -12,7 +12,7 @@ use std::{
 
 use flesh_creature::{Clay, pieces};
 
-use crate::{desk::Action, larder, portrait, recovery, shelf};
+use crate::{desk::Action, larder, paper, portrait, recovery, shelf};
 
 /// How big the pictures are that the program draws.
 const SIZE: &str = "660x450";
@@ -118,7 +118,9 @@ impl Sketch {
         let drawn = || portrait::look_at(&place(&self.path)?.1);
         // One that lies next to a creature can be of anything.
         let png = match self.is_creature {
-            true => portrait::of(&self.path),
+            true => portrait::of(&self.path)
+                .and_then(|png| paper::wrap(&png))
+                .map(Arc::from),
             false => beside().or_else(drawn).or_else(|| portrait::of(&self.path)),
         };
         let without = match self.draws {
