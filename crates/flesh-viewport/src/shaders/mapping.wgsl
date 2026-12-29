@@ -328,8 +328,12 @@ fn middle_distance(cell: vec3i) -> f32 {
     let size = vec3i(vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u]));
     let to = cell_words(vec3u(clamp(cell, vec3i(0), size - 1)));
     let d = map_number(to + CELL_DISTANCE);
-    // Far away it is at least the room there.
-    return select(d, map_number(to + CELL_ROOM), d == FAR);
+    if d != FAR {
+        return d;
+    }
+    // Far away it is at least the room there, and outside at least a cell.
+    let room = map_number(to + CELL_ROOM);
+    return select(room, max(room, map_number(MAP_EDGE)), room > 0.0);
 }
 
 // How steep the distance gets around a cell, going by the middles of those next to it.

@@ -184,6 +184,10 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
         let scar = skin_scarring(p);
         let away = min(flesh.skin - scar.raised + scar.carved, flesh.hard + scar.gouged);
         let step = away / (slope + view.scar_slope);
+        if away > 0.5 * skin_guess && skin_guess > 0.0 {
+            t += max(step, 0.1 * blur);
+            continue;
+        }
         if step < 0.25 * view.pixel * t {
             if away < 0.0 && last.y > 0.0 {
                 // It went too far, so the skin is somewhere in between.
