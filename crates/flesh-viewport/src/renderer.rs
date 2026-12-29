@@ -1393,7 +1393,7 @@ pub(crate) fn body_pipeline(
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("viewport"),
-        source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
+        source: wgpu::ShaderSource::Wgsl(tried().into()),
     });
     let targets = [Some(format.into()), Some(hair::DEPTH.into())];
     let (entry, targets) = match body {
@@ -1524,4 +1524,34 @@ fn bind(
         layout: &body_layout(device),
         entries: &entries,
     })
+}
+
+/// The shader, with stages left out as `FLESH_TRY` says. An experiment.
+fn tried() -> String {
+    let whole = format!("{FIELD_SHADER}{VIEWPORT_SHADER}");
+    let swap = |text: String, old: &str, new: &str| {
+        assert!(text.contains(old), "{old}");
+        text.replacen(old, new, 1)
+    };
+    let march = "    let t = march(view.eye, ray);\n    if t >= 0.0 {\n        let p = view.eye + ray * t;\n        let layers";
+    let near = "let layers = flesh_near(p, 1.0);";
+    let normal = "let normal = surface_normal(p, max(view.pixel * t, 2e-4), layers.skin);";
+    let quick = march.replace(" march(", " quick_march(");
+    match std::env::var("FLESH_TRY").as_deref() {
+        Ok("march") => swap(whole, march, &quick),
+        Ok("cached") => {
+            let text = swap(whole, march, &quick);
+            let text = swap(text, near, "var layers: Flesh; layers.plate = NO_PLATE; layers.hard = 1.0;");
+            swap(text, normal, "let h = map_number(MAP_EDGE) / f32(CELL_SAMPLES); var slope = vec3f(0.0); for (var i = 0u; i < 4u; i++) { let way = cube_corner(i); slope += way * solid_distance(p + way * h, cell_at(p + way * h)); } let normal = normalize(slope);")
+        }
+        Ok("looks") => {
+            let text = swap(whole, "fn flesh_in(", "var<private> looks: f32;\nfn flesh_in(");
+            let at = text.find("fn flesh_in(").unwrap();
+            let open = at + text[at..].find("{\n").unwrap() + 2;
+            let text = format!("{}    looks += 1.0;\n{}", &text[..open], &text[open..]);
+            let text = swap(text, near, "let marched = looks; let layers = flesh_near(p, 1.0);"); let text = swap(text, "    steps_left = MOST_STEPS;\n    let ray", "    steps_left = MOST_STEPS; looks = 0.0;\n    let ray");
+            swap(text, "color = clay(p, normal, ray, layers);", "color = clay(p, normal, ray, layers); return vec4f(marched / 255.0, (looks - marched) / 255.0, 1.0, 1.0);")
+        }
+        _ => whole,
+    }
 }
