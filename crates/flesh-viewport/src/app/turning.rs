@@ -149,6 +149,13 @@ impl App {
         }
     }
 
+    pub(super) fn show_help(&mut self, shows: bool) {
+        self.shows_help = shows;
+        if !self.travel.is_replay {
+            prefs::show_help(shows);
+        }
+    }
+
     pub(super) fn light(&self) -> Light {
         let follows = || Light::following(&self.camera);
         self.parked.unwrap_or_else(follows)
@@ -174,7 +181,7 @@ impl App {
             start: self.cursor,
             before: self.parked,
             around: self.studio.framed_middle(&self.camera),
-            is_held: self.modifiers.control_key() || self.modifiers.super_key(),
+            is_held: self.pressed_keys.control_key() || self.pressed_keys.super_key(),
         });
         self.parked = Some(self.light());
     }

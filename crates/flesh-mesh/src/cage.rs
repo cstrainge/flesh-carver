@@ -124,6 +124,8 @@ const SQUARE_ENOUGH: f32 = 0.6;
 const STUB: f32 = 0.8;
 /// The same for thin limbs, relative to the way around them.
 const STUMP: f32 = 0.3;
+/// How far the finest mesh may stay from the end of a bone, relative to how thick that is.
+const LOST: f32 = 1.5;
 /// Rounds of looking for places where no quad is folded over.
 const UNFOLD: i32 = 8;
 /// Rounds of evening out the quads of a sculpted plate.
@@ -217,6 +219,9 @@ const FOLDED: f32 = 0.015;
 /// quads of the cage. Blunt tips always leave a bit. A thumb that was cut in two leaves about ten.
 const HOLE: f32 = 0.35;
 const BARE: f32 = 2.0;
+/// How far even a single point of the skin sticks out where a part is gone, in edges. Blunt tips
+/// stay below that.
+const GONE: f32 = 0.6;
 
 /// The meshes of a creature whose cage is that of a smoother `surface`. `None` if one of its
 /// mouths does not fit in.
@@ -227,7 +232,7 @@ fn grow(
 ) -> Result<Option<Vec<Mesh>>, MeshError> {
     let notes = surface.notes();
     let quick = surface.quickly(&notes);
-    let mut best: Option<(f32, Mesh, Vec<Vec3>)> = None;
+    let mut best: Option<(usize, f32, Mesh, Vec<Vec3>)> = None;
     let mut trouble = None;
     for effort in EFFORTS {
         let (cage, [pins, skin]) = match cage(surface, quick, density, effort) {
@@ -242,19 +247,25 @@ fn grow(
         ease(quick, &mut finer, &pins, 10);
         iron(quick, &mut finer, &pins);
         let folded = finer.folded(quick) as f32 / finer.quads.len().max(1) as f32;
-        let bare = finer.bare(&skin, HOLE * density.edge * effort.edge);
-        let bare = bare as f32 / skin.len().max(1) as f32;
+        let edge = density.edge * effort.edge;
+        let bare = finer.bare(&skin, HOLE * edge);
+        // A small part can be gone and leave little of the skin bare.
+        let lost = missing(surface, &finer).len() + finer.gaps(&bare, GONE * edge);
+        let bare = bare.len() as f32 / skin.len().max(1) as f32;
 
         let wrong = folded + bare;
-        if best.as_ref().is_none_or(|(least, ..)| wrong < *least) {
-            best = Some((wrong, cage, pins));
+        let is_better = |(least, then, ..): &(usize, f32, Mesh, Vec<Vec3>)| {
+            lost < *least || lost == *least && wrong < *then
+        };
+        if best.as_ref().is_none_or(is_better) {
+            best = Some((lost, wrong, cage, pins));
         }
-        let quads = bare * finer.area() / (density.edge * effort.edge).powi(2);
-        if folded <= FOLDED && quads <= BARE {
+        let quads = bare * finer.area() / edge.powi(2);
+        if lost == 0 && folded <= FOLDED && quads <= BARE {
             break;
         }
     }
-    let Some((_, mut cage, pins)) = best else {
+    let Some((_, _, mut cage, pins)) = best else {
         return Err(trouble.unwrap_or_else(|| MeshError("there is nothing".into())));
     };
     let all_cut = |cage: &Mesh| {
@@ -509,6 +520,30 @@ fn sticks_out(surface: Surface, end: Vec3, tip: Vec3) -> bool {
         surface.distance(end - out * 0.5 + (side * cos + other * sin) * 1.6) > 0.0
     };
     2 * (0..WAYS).filter(is_free).count() >= WAYS
+}
+
+/// The bones whose ends the mesh does not reach, though they stand free.
+pub(crate) fn missing(surface: Surface, mesh: &Mesh) -> Vec<String> {
+    let bones: Vec<_> = surface.parts().iter().filter(|p| !p.is_muscle).collect();
+    let is_missing = |(i, part): &(usize, &&flesh_kernel::Part)| {
+        let bone = &part.posed;
+        let [_, radius] = bone.radii();
+        let end = bone.end();
+        let p = end + bone.frame()[1] * radius;
+        let others = bones.iter().enumerate().filter(|(j, _)| j != i);
+        let covered = others.map(|(_, other)| other.posed.distance(p).value);
+        if covered.fold(f32::INFINITY, f32::min) < 0.35 * radius {
+            return false;
+        }
+        let tip = surface.settle(p);
+        if tip.distance(p) > radius || !sticks_out(surface, end, tip) {
+            return false;
+        }
+        let away = mesh.points.iter().map(|q| q.distance_squared(tip));
+        away.fold(f32::INFINITY, f32::min).sqrt() > LOST * radius
+    };
+    let missing = bones.par_iter().enumerate().filter(is_missing);
+    missing.map(|(_, part)| part.name.to_string()).collect()
 }
 
 /// Points of the mesh where limbs end. The flow starts at the first. Claws are thinner
@@ -1544,9 +1579,27 @@ impl Mesh {
         }
     }
 
-    /// How many quads face away from what is out there.
-    /// How many of the points are further than `far` from every quad.
-    fn bare(&self, points: &[Vec3], far: f32) -> usize {
+    /// How many of these points stick out of the mesh by more than `far`. It goes straight over
+    /// narrow forks, so those down in there don't count.
+    fn gaps(&self, points: &[Vec3], far: f32) -> usize {
+        let middles = self.quads.iter().map(|quad| {
+            let [a, b, c, d] = quad.map(|i| self.points[i as usize]);
+            (0.25 * (a + b + c + d), (c - a).cross(d - b))
+        });
+        let middles: Vec<_> = middles.collect();
+        let is_gone = |p: &&Vec3| {
+            let away = |(middle, _): &&(Vec3, Vec3)| middle.distance_squared(**p);
+            let nearest = middles.iter().min_by(|a, b| away(a).total_cmp(&away(b)));
+            nearest.is_some_and(|(middle, out)| {
+                (**p - *middle).dot(out.normalize_or_zero()) > far
+                    && self.points.iter().all(|q| q.distance(**p) > far)
+            })
+        };
+        points.par_iter().filter(is_gone).count()
+    }
+
+    /// Those of the points that are further than `far` from every quad.
+    fn bare(&self, points: &[Vec3], far: f32) -> Vec<Vec3> {
         const SIDE: usize = 5;
         let cube = |p: Vec3| (p / far).floor().as_ivec3();
         let mut near: HashMap<IVec3, Vec<Vec3>> = HashMap::default();
@@ -1566,9 +1619,10 @@ impl Mesh {
                 all.is_some_and(|all| all.iter().any(|q| q.distance_squared(**p) < far * far))
             })
         };
-        points.par_iter().filter(is_bare).count()
+        points.par_iter().filter(is_bare).copied().collect()
     }
 
+    /// How many quads face away from what is out there.
     fn folded(&self, surface: Surface) -> usize {
         let quads = self.quads.par_iter();
         quads.filter(|quad| self.is_folded(surface, quad)).count()
@@ -1951,5 +2005,31 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
                 put(mesh, &mut normals, i, old.0, old.1);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flesh_kernel::{Armature, Joint};
+
+    use super::*;
+
+    #[test]
+    fn a_limb_that_got_lost_is_noticed() {
+        let joint = |p: [f32; 3], radius| Joint::new(Vec3::from(p), radius, 0.01);
+        let mut body = Armature::new("body", joint([0.0; 3], 0.1));
+        body.sprout(Armature::ROOT, None, "nose", joint([0.0, 0.05, 0.3], 0.03));
+        body.sprout(Armature::ROOT, None, "toe", joint([0.3, 0.0, 0.0], 0.03));
+        let field = body.compile().unwrap();
+        let surface = Surface::skin(&field);
+        let density = Density {
+            edge: 0.05,
+            cuts: 2,
+        };
+        let mut mesh = mesh(surface, density).unwrap().remove(0);
+        assert_eq!(missing(surface, &mesh), [""; 0]);
+        // Without its toe.
+        mesh.points.retain(|p| p.x < 0.2);
+        assert_eq!(missing(surface, &mesh), ["toe"]);
     }
 }

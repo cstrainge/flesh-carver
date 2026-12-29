@@ -34,6 +34,12 @@ A tab also hands you the tool you last took from it. The same tools work on ever
 you can set about the tool and about the part that is selected is in the panel on the right,
 and only that. *Hide settings* at the top folds it away, and *Settings* brings it back.
 
+The bottom of the window says what the tool does and what each key changes. Hold a key and it
+lights up, with what a drag would do now. Click a key there and it stays held until you click it
+again. The button with the three dots, or `F1`, opens a card with steps and tricks for the tool.
+The cards are the files in [crates/flesh-viewport/help](crates/flesh-viewport/help). *Show hints* in the *View* menu turns
+the text off.
+
 - **Select** picks up anything: a plate, rib, muscle, joint, eye, mouth, or the skin of a fin.
   A click on bare flesh picks its limb, and *Muscle* swells or slims all of that bone. The
   gizmo then has the whole limb, be it a leg or a finger: drag its flesh or its arrows to
@@ -166,7 +172,8 @@ and only that. *Hide settings* at the top folds it away, and *Settings* brings i
 - **Pieces** pulls out a whole hand, claw, fin or head in one drag. Hold `Ctrl` (`Cmd` on a
   Mac) for that, and for a new eye or mouth. Without it, a drag only changes what is there.
   Pieces are ordinary
-  `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
+  `.flesh` files in the folder `pieces`, and the program has a copy of them inside for when
+  that folder is missing. To add your own, select a limb and click *Keep as
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, sculpting
   and scars too, and every creature can use it. Only paint on masks stays behind.
   Pull a claw out of one toe, select it and click *Copy to the rest*, and every toe gets one.
@@ -193,7 +200,7 @@ and only that. *Hide settings* at the top folds it away, and *Settings* brings i
   shorter. The sliders set how wide the mouth is, where its jaw hangs, how far the upper
   teeth hang over the lip, the tongue, and all the teeth at once. Pose moves the jaw and the eyelids
   too, and clay on the jaw comes along.
-- **Prefabs.** *Keep as prefab* in the search (`Ctrl+Shift+P`) keeps a whole creature in
+- **Prefabs.** *Keep as prefab* in the search (`Ctrl+K`) keeps a whole creature in
   `Documents/FleshCarver/Bodies`, to start others from. A folder called `bodies` next to the
   program works the same way.
 - **Muscle** strings muscles between any two places. Hold Ctrl (Cmd on a Mac) and drag from one
@@ -438,8 +445,8 @@ skinny one.
 With a pen, give the held keys to its side buttons and to those on the tablet, as *Keystroke* in
 Wacom's settings.
 
-Can't find something? Press Ctrl+Shift+P, or Cmd+Shift+P on a Mac, and type what you want to
-do. *Find* at the top opens the same list. It has every tool, brush, setting and command with
+Can't find something? Click the box at the top, or press Ctrl+K (Cmd+K on a Mac), and type
+what you want to do in your own words. It has every tool, brush, setting and command with
 its shortcut, and knows other words for them, such as "horn" or "symmetry". What cannot be
 done yet says what to click first.
 
@@ -484,7 +491,7 @@ Everything has a button. These are quicker:
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
 | Ctrl or Cmd with `N`, `O`, `Q` | New creature, open one, quit |
-| Ctrl+Shift+P or Cmd+Shift+P, or Ctrl or Cmd with `K` | Find any tool or command and run it |
+| Ctrl+K or Cmd+K, or Ctrl or Cmd with Shift and `P` | Find any tool or command and run it |
 
 Nothing goes to disk until you save. The top bar says when there is something to save,
 and you are asked before you close a creature that has unsaved changes. The first time you
@@ -623,8 +630,7 @@ SIGN_AS="Developer ID Application: YOUR NAME (TEAMID)" NOTARY_PROFILE=notary ./m
 Neither the certificate nor the password belongs in this repository. For another program, change
 the names at the top of the script.
 
-The [commands for a build](#use-it-in-a-build) work from inside the app as well. Use an alias, not
-a link, or it does not find its ready-made pieces:
+The [commands for a build](#use-it-in-a-build) work from inside the app as well:
 
 ```sh
 alias flesh-carver='"/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"'
@@ -691,7 +697,9 @@ How it works is in [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 ### Into Unreal
 
 Pick **File > Send to Unreal**. The first time it asks for your project's `.uproject` file, and
-after that it's one click. **Send to another Unreal project** changes which one it is. Without the window:
+after that it's one click. **Send to another Unreal project** changes which one it is. **Send to new Unreal project** asks for
+a name, makes a project with a floor and a sky, and opens it with the creature inside. It uses the
+newest Unreal on your computer, and asks once where that is if it can't find any. Without the window:
 
 ```sh
 flesh-carver export imp.flesh --send-to path/to/MyGame
@@ -703,7 +711,8 @@ Windows.
 
 - The first time, this adds a small plugin to the project. Restart Unreal once after that, and again
   when it says that the plugin has changed.
-- Everything is in `Content/FleshCarver/imp`. The level is not saved for you.
+- Everything is in `Content/FleshCarver/imp`. The level is not saved for you, except once in
+  a project that Flesh Carver made.
 - **Send it again** and the creature changes where it stands, with new and changed moves. A move
   that you deleted or renamed leaves its old clip behind.
 - Notifies and curves that you add to a clip in Unreal stay. Edits to its bones or to the creature's

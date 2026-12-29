@@ -1,11 +1,11 @@
 //! Opening, saving and exporting, and the questions about it.
 
-use std::error::Error;
+use std::{error::Error, sync::Mutex};
 
 use super::*;
 use crate::{
     export::Exported,
-    unreal::{self, Project},
+    unreal::{self, Engine, Project},
 };
 
 impl App {
@@ -75,12 +75,15 @@ impl App {
                         self.keeper.take_over(leftover);
                         // Letting go of the others means they are offered the next time.
                         let others = std::mem::take(&mut self.crashed);
-                        self.say(if others.is_empty() {
-                            "It's back. Press Save to keep it."
-                        } else {
-                            "It's back. Press Save to keep it. There is more from other \
-                             windows, and you are asked about that at the next start."
-                        });
+                        let mut back = "It's back. Press Save to keep it.".to_owned();
+                        if !others.is_empty() {
+                            back += " There is more from other windows, and you are asked \
+                                     about that at the next start.";
+                        }
+                        if let Some(missing) = missing(&self.notices) {
+                            back = format!("{back} {missing}");
+                        }
+                        self.say(back);
                     }
                     Err(error) => {
                         self.say(format!("It could not be brought back: {error}"));
@@ -126,9 +129,17 @@ impl App {
         // Even the same file may have changed.
         self.reload = Reload::default();
         self.message = None;
+        if let Some(missing) = missing(&self.notices) {
+            self.say(missing);
+        }
         self.changed = true;
         self.redraw();
         self.hear_shown();
+    }
+
+    /// Linux may have nothing that shows a file dialog.
+    pub fn miss_dialog(&mut self) {
+        self.say("No file picked. If no window to pick one opened, install zenity and try again.");
     }
 
     pub(super) fn dialog(&self) -> rfd::AsyncFileDialog {
@@ -150,18 +161,18 @@ impl App {
     pub(super) fn ask_for_file(
         &mut self,
         dialog: rfd::AsyncFileDialog,
-        saves: bool,
+        wants: Wants,
         picked: impl FnOnce(PathBuf) -> Picked + Send + 'static,
     ) {
         self.errands.push(Errand::File {
             dialog: Box::new(dialog),
-            saves,
+            wants,
             picked: Box::new(picked),
         });
     }
 
     pub(super) fn browse(&mut self) {
-        self.ask_for_file(self.dialog(), false, Picked::Open);
+        self.ask_for_file(self.dialog(), Wants::Open, Picked::Open);
     }
 
     /// Saves the creature where it is. A new one first needs a name.
@@ -193,7 +204,11 @@ impl App {
         } else {
             format!("{} copy.flesh", self.name())
         };
-        self.ask_for_file(self.dialog().set_file_name(name), true, Picked::SaveAs);
+        self.ask_for_file(
+            self.dialog().set_file_name(name),
+            Wants::Save,
+            Picked::SaveAs,
+        );
     }
 
     pub(super) fn save_as(&mut self, picked: PathBuf) {
@@ -224,7 +239,7 @@ impl App {
             _ => dialog,
         };
         let name = dialog.set_file_name("my_piece.flesh");
-        self.ask_for_file(name, true, Picked::Piece);
+        self.ask_for_file(name, Wants::Save, Picked::Piece);
     }
 
     /// Writes the limb that was selected as a piece, and has it ready to drag out.
@@ -261,7 +276,7 @@ impl App {
     pub(super) fn draw_next(&mut self) {
         let is_soon = |prefab: &&Prefab| matches!(prefab.picture, Picture::Soon);
         let next = self.prefabs.iter().find(is_soon);
-        if let Some(path) = next.and_then(|prefab| prefab.path.clone())
+        if let Some(path) = next.and_then(|prefab| prefab.drawn_from.clone())
             && !self.is_drawing
         {
             self.is_drawing = true;
@@ -286,7 +301,7 @@ impl App {
             Err(_) => dialog,
         };
         let name = dialog.set_file_name(format!("{}.flesh", self.name()));
-        self.ask_for_file(name, true, Picked::Body);
+        self.ask_for_file(name, Wants::Save, Picked::Body);
     }
 
     /// Writes the creature as one to start others from. It stays the one that is worked on,
@@ -319,7 +334,10 @@ impl App {
             .add_filter("FBX, with bones", &["fbx"])
             .add_filter("OBJ, only the quads", &["obj"])
             .set_file_name(format!("{}.fbx", self.name()));
-        self.ask_for_file(dialog, true, move |path| Picked::Export { path, order });
+        self.ask_for_file(dialog, Wants::Save, move |path| Picked::Export {
+            path,
+            order,
+        });
     }
 
     pub(super) fn ask_where_to_print(&mut self) {
@@ -328,7 +346,10 @@ impl App {
             .add_filter("STL, for any slicer", &["stl"])
             .set_file_name(format!("{}.stl", self.name()));
         let print = self.print;
-        self.ask_for_file(dialog, true, move |path| Picked::Print { path, print });
+        self.ask_for_file(dialog, Wants::Save, move |path| Picked::Print {
+            path,
+            print,
+        });
     }
 
     /// Writes the creature as a solid, the way it stands there.
@@ -336,12 +357,14 @@ impl App {
         if path.extension().is_none() {
             path.set_extension("stl");
         }
-        self.say("Casting it in one piece...");
         self.studio.finish_clay();
         let flesh = self.studio.standing_flesh();
+        let scars = self.studio.strokes().to_vec();
+        let work = self.begin("Casting it in one piece");
         self.errands.push(Errand::Work(Box::new(move || {
-            let told = export::print(&flesh, &print, &path);
+            let told = export::print(&flesh, &scars, &print, &path);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
+            drop(work);
             Picked::Exported(told)
         })));
     }
@@ -350,7 +373,7 @@ impl App {
     pub(super) fn send_to_unreal(&mut self) {
         let last = prefs::unreal_project().and_then(|last| Project::open(&last).ok());
         match last {
-            Some(project) => self.send(project),
+            Some(project) => self.send(project, None),
             // The first time, or the project is gone.
             None => self.ask_where_to_send(),
         }
@@ -368,17 +391,77 @@ impl App {
         if usual.is_dir() {
             dialog = dialog.set_directory(usual);
         }
-        self.ask_for_file(dialog, false, Picked::Project);
+        self.ask_for_file(dialog, Wants::Open, Picked::Project);
     }
 
     pub(super) fn pick_project(&mut self, path: &Path) {
         match Project::open(path) {
             Ok(project) => {
                 prefs::set_unreal_project(project.folder());
-                self.send(project);
+                self.send(project, None);
             }
             Err(error) => self.say(format!("Nothing was sent: {error}")),
         }
+    }
+
+    pub(super) fn ask_for_new_project(&mut self) {
+        if !self.can_send() {
+            return;
+        }
+        if Engine::newest(prefs::unreal_engine()).is_none() {
+            self.say("Unreal is hiding. Show me the folder it is in, such as UE_5.9.");
+            let dialog = rfd::AsyncFileDialog::new().set_title("Which folder is Unreal in?");
+            return self.ask_for_file(dialog, Wants::Folder, Picked::Engine);
+        }
+        // Where Unreal puts them.
+        let usual = shelf::documents().join("Unreal Projects");
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title("Name the new Unreal project")
+            .add_filter("Unreal project", &["uproject"])
+            .set_file_name(format!("{}.uproject", unreal::name(self.name())));
+        if std::fs::create_dir_all(&usual).is_ok() {
+            dialog = dialog.set_directory(usual);
+        }
+        self.ask_for_file(dialog, Wants::Save, Picked::NewProject);
+    }
+
+    /// Remembers where Unreal is, and goes on to what that was for.
+    pub(super) fn pick_engine(&mut self, folder: &Path) {
+        match Engine::around(folder) {
+            Some(engine) => {
+                prefs::set_unreal_engine(engine.folder());
+                self.ask_for_new_project();
+            }
+            None => self.say("There is no Unreal in that folder. Nothing was made."),
+        }
+    }
+
+    /// Makes an Unreal project, and opens it once the creature is in there.
+    pub(super) fn make_project(&mut self, path: &Path) {
+        if !self.can_send() {
+            return;
+        }
+        let Some(engine) = Engine::newest(prefs::unreal_engine()) else {
+            return self.ask_for_new_project();
+        };
+        match Project::create(path, &engine) {
+            Ok(project) => {
+                prefs::set_unreal_project(project.folder());
+                self.send(project, Some(engine));
+            }
+            Err(error) => self.say(format!("No project was made: {error}")),
+        }
+    }
+
+    /// Shows what is being done until the result is dropped.
+    fn begin(&mut self, doing: &str) -> Arc<Work> {
+        let work = Arc::new(Work {
+            doing: Mutex::new(doing.to_owned()),
+            since: self.now(),
+        });
+        self.works.push(Arc::downgrade(&work));
+        self.redraw();
+        work
     }
 
     fn can_send(&mut self) -> bool {
@@ -397,14 +480,17 @@ impl App {
         true
     }
 
-    fn send(&mut self, project: Project) {
+    /// An `engine` opens the project afterwards.
+    fn send(&mut self, project: Project, engine: Option<Engine>) {
         if !self.can_send() {
             return;
         }
         let (name, to) = (unreal::name(self.name()), project.name());
         let side = self.order.side / 1024;
+        let behind = export::left_behind(self.studio.strokes());
+        let behind = behind.map_or(String::new(), |what| format!(" {what}"));
         self.say(format!(
-            "Sending {name} to {to} with {side}K textures. That takes a minute or two."
+            "Sending {name} to {to} with {side}K textures. That takes a minute or two.{behind}"
         ));
         let settings = Settings {
             for_unreal: true,
@@ -415,23 +501,29 @@ impl App {
         let path = project.file(&name);
         let write = self.exporter(name.clone(), path, settings);
         let sending = self.sending.clone();
+        let makes_new = engine.is_some();
         self.errands.push(Errand::Work(Box::new(move || {
-            let send = || -> Result<bool, Box<dyn Error>> {
+            let send = || -> Result<(bool, bool), Box<dyn Error>> {
                 let is_changed = project.prepare()?;
                 project.hold(&name)?;
                 project.release(&name, &write()?.moves)?;
-                Ok(is_changed)
+                // A new one that does not open can be opened by hand.
+                let opens = engine.is_some_and(|engine| engine.edit(&project).is_ok());
+                Ok((is_changed && !makes_new, opens))
             };
             let told = match send() {
-                Ok(false) => format!("{name} is in {to}. Unreal takes it in when it is open."),
-                Ok(true) => format!(
+                Ok((_, true)) => format!(
+                    "{name} is in {to}, and Unreal is opening it. The first start takes a while."
+                ),
+                Ok((false, _)) => format!("{name} is in {to}. Unreal takes it in when it is open."),
+                Ok((true, _)) => format!(
                     "{name} is in {to}, with a plugin that takes it in. If Unreal is open, \
                      restart it once."
                 ),
                 Err(error) => format!("Nothing was sent: {error}"),
             };
             drop(sending);
-            Picked::Exported(told)
+            Picked::Exported(told + &behind)
         })));
     }
 
@@ -441,7 +533,6 @@ impl App {
         if path.extension().is_none() {
             path.set_extension("fbx");
         }
-        self.say("Turning flesh into quads...");
         let settings = Settings {
             in_layers: order.in_layers,
             for_unreal: order.for_unreal,
@@ -474,6 +565,7 @@ impl App {
         };
         self.studio.finish_clay();
         let flesh = self.studio.resting_flesh();
+        let work = self.begin("Turning flesh into quads");
         let moves = self.studio.moves().to_vec();
         let floor = self.studio.standing_on();
         let scars = self.studio.strokes().to_vec();
@@ -490,6 +582,7 @@ impl App {
                 &masks,
                 &path,
                 &Settings { size, ..settings },
+                &|doing| work.is(doing),
             )
         }
     }
@@ -528,12 +621,93 @@ impl App {
     }
 }
 
+/// Something that takes a while and is done on the side.
+pub(super) struct Work {
+    doing: Mutex<String>,
+    since: Instant,
+}
+
+impl Work {
+    fn is(&self, doing: String) {
+        *self.doing.lock().expect("nobody panics") = doing;
+    }
+
+    /// What to show at this moment.
+    pub fn told(&self, now: Instant) -> String {
+        let doing = self.doing.lock().expect("nobody panics");
+        match now.saturating_duration_since(self.since).as_secs() {
+            0 => format!("{doing}..."),
+            seconds => format!("{doing}... {}:{:02}", seconds / 60, seconds % 60),
+        }
+    }
+}
+
+/// What to say about parts of a creature that cannot be shown. `None` if there are none.
+pub(super) fn missing(notices: &[String]) -> Option<String> {
+    let first = notices.first()?;
+    // Where in the file that is says nothing to an artist.
+    let first = first.find('`').map_or(&**first, |start| &first[start..]);
+    Some(match notices.len() - 1 {
+        0 => format!("{first}."),
+        1 => format!("{first}. 1 more thing is missing."),
+        more => format!("{first}. {more} more things are missing."),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
 
     use super::*;
     use crate::app::{first_view, start_in};
+
+    #[test]
+    fn exports_tell_what_they_do_and_what_stays_behind() {
+        let folder = std::env::temp_dir().join(format!("flesh-tells-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("worm.flesh");
+        let worm = "creature worm {\n  anatomy {\n    bone body {\n      \
+                    points = [(0, 0, 0), (0, 0.4, 0), (0, 0.8, 0)]\n      \
+                    radius = [0.2, 0.18, 0.1]\n    }\n  }\n}\n";
+        fs::write(&path, worm).unwrap();
+        let creature = Creature::open(&path, &[]).unwrap();
+        let camera = first_view(&creature.studio, false);
+        let mut app = start_in(None, creature, camera, true);
+        let flesh = app.studio.resting_flesh();
+        let run = [Vec3::new(0.2, 0.4, 0.0), Vec3::new(0.4, 0.4, 0.0)];
+        let lock = flesh_kernel::Scar::lock(0.02, 0.5, &flesh, &run).unwrap();
+        assert!(export::left_behind(&[vec![lock.clone()]]).is_some());
+        assert!(export::left_behind(app.studio.strokes()).is_none());
+        let told = export::print(
+            &flesh,
+            &[vec![lock]],
+            &Print::default(),
+            &folder.join("worm.stl"),
+        );
+        let told = told.unwrap();
+        assert!(told.contains("Hair"), "{told}");
+
+        app.errands();
+        let order = Parcel {
+            side: 64,
+            ..app.order
+        };
+        app.export(folder.join("worm.fbx"), order);
+        let now = app.now() + Duration::from_secs(75);
+        app.go_on_to(now);
+        let shown = app.desk().message.map(str::to_owned);
+        assert_eq!(shown.as_deref(), Some("Turning flesh into quads... 1:15"));
+        assert!(app.next_change(now).is_some(), "the seconds go on");
+        for errand in app.errands() {
+            if let Errand::Work(work) = errand {
+                app.pick_up(work());
+            }
+        }
+        app.go_on_to(app.now());
+        let shown = app.desk().message.unwrap();
+        assert!(shown.starts_with("Exported worm.fbx"), "{shown}");
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn a_creature_goes_to_unreal_in_one_go() {
@@ -554,12 +728,14 @@ mod tests {
         app.errands();
 
         app.is_new = true;
-        app.send(project.clone());
+        app.make_project(&folder.join("Other.uproject"));
+        assert!(!folder.join("Other").exists(), "it has no name yet");
+        app.send(project.clone(), None);
         assert!(app.errands().is_empty(), "it has no name yet");
         app.is_new = false;
-        app.send(project.clone());
+        app.send(project.clone(), None);
         let work = app.errands();
-        app.send(project.clone());
+        app.send(project.clone(), None);
         assert!(app.errands().is_empty(), "one is still on its way");
 
         let ready = project.file("my_worm").with_file_name("ready");
@@ -574,7 +750,7 @@ mod tests {
             assert!(told.contains("restart"), "{told}");
         }
         assert!(ready.exists() && project.file("my_worm").exists());
-        app.send(project);
+        app.send(project, None);
         assert_eq!(app.errands().len(), 1, "the next one can go");
         fs::remove_dir_all(folder).unwrap();
     }

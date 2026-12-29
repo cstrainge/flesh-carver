@@ -11,7 +11,7 @@ fn out_at(field: &Field, p: Vec3) -> Vec3 {
 
 #[test]
 fn a_muscle_lies_on_a_thumb_without_a_crease_across_it() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/arm.flesh");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/samples/arm.flesh");
     let sample = flesh_creature::Document::open(path.as_ref()).unwrap();
     let mut arm = sample.build().armature.unwrap();
     let flesh = arm.compile().unwrap();
@@ -62,7 +62,7 @@ fn a_muscle_lies_on_a_thumb_without_a_crease_across_it() {
 
 #[test]
 fn a_tendon_stays_in_the_hand_when_a_knuckle_is_pulled_far_out() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/arm.flesh");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/samples/arm.flesh");
     let text = std::fs::read_to_string(path).unwrap();
     let was = "(0.00030, 0.00000, -0.00147), (0.04938, 0.02021, -0.01931), \
                (0.07132, 0.02869, -0.04246), (0.08578, 0.03388, -0.06823)";
@@ -122,7 +122,7 @@ fn a_tendon_stays_in_the_hand_when_a_knuckle_is_pulled_far_out() {
 
 #[test]
 fn a_wide_flatten_beside_the_thumb_leaves_the_palm_alone() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/arm.flesh");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/samples/arm.flesh");
     let sample = flesh_creature::Document::open(path.as_ref()).unwrap();
     let mut field = sample.build().armature.unwrap().compile().unwrap();
     let thumb = field.part("thumb.1").unwrap().posed.clone();

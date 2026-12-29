@@ -4,19 +4,20 @@ use flesh_viewport::{
     colors::{BONE, DIM, EDGE, OXBLOOD, PANEL},
     commands::{self, Command},
     desk::Action,
+    find,
 };
 use gpui::{
-    AnyElement, Context, Entity, ScrollHandle, SharedString, Subscription, Window, div, prelude::*,
-    px, rgba,
+    AnyElement, Context, Div, Entity, FontWeight, ScrollHandle, SharedString, Subscription, Window,
+    div, prelude::*, px, rgba,
 };
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 
 use super::Shell;
-use crate::paint::color as tint;
+use crate::{help::rich, paint::color as tint};
 
-const ROW: f32 = 30.0;
+const ROW: f32 = 46.0;
 /// How many rows show at once, if the window is high enough.
-const ROWS: f32 = 12.0;
+const ROWS: f32 = 10.0;
 
 /// It is there as long as the search is open, so it starts empty each time.
 pub struct Search {
@@ -25,6 +26,13 @@ pub struct Search {
     pub marked: usize,
     list: ScrollHandle,
     _typed: Subscription,
+}
+
+/// What was found, the tag it was found by, and the title it is under in the whole list.
+pub struct Hit {
+    pub command: Command,
+    why: Option<String>,
+    title: Option<String>,
 }
 
 impl Search {
@@ -54,6 +62,16 @@ impl Search {
     }
 }
 
+impl From<Command> for Hit {
+    fn from(command: Command) -> Self {
+        Self {
+            command,
+            why: None,
+            title: None,
+        }
+    }
+}
+
 impl Shell {
     /// Opens or closes the search if the app wants that.
     pub fn follow_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -71,7 +89,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub fn found(&self, cx: &Context<Self>) -> Vec<Command> {
+    pub fn found(&self, cx: &Context<Self>) -> Vec<Hit> {
         let Some(search) = &self.search else {
             return Vec::new();
         };
@@ -79,15 +97,17 @@ impl Shell {
         let all = commands::all(&desk).into_iter();
         let all: Vec<_> = all.map(|command| self.marked(command)).collect();
         let text = search.field.read(cx).value();
-        let found = commands::find(&all, &text, desk.recent);
-        let place = |one: &&Command| all.iter().position(|other| std::ptr::eq(other, *one));
-        let places: Vec<usize> = found.iter().filter_map(place).collect();
-        let mut all: Vec<_> = all.into_iter().map(Some).collect();
-        places.into_iter().filter_map(|i| all[i].take()).collect()
+        let found = find::find(&all, &text, desk.recent).into_iter();
+        let own = found.map(|found| Hit {
+            command: found.command.clone(),
+            why: found.why,
+            title: found.title,
+        });
+        own.collect()
     }
 
     fn run_found(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let command = self.found(cx).into_iter().nth(at);
+        let command = self.found(cx).into_iter().nth(at).map(|hit| hit.command);
         let Some(command) = command.filter(|command| command.why_not.is_none()) else {
             return;
         };
@@ -116,16 +136,29 @@ impl Shell {
         let nothing = found.is_empty().then(|| {
             let text = match self.app.desk().choices {
                 Some(_) => "Start or open a creature first. Then all tools are in here too.",
-                None => "Nothing is called that. Try another word for it.",
+                None => {
+                    "I don't know that one. Try other words, or empty the box to see everything."
+                }
             };
             div().p_2().text_color(tint(DIM)).child(text)
         });
         let mut rows = Vec::new();
-        for (i, command) in found.into_iter().enumerate() {
-            rows.push(row(i, command, i == marked, cx));
+        let mut above = None;
+        for (i, hit) in found.into_iter().enumerate() {
+            // It belongs to the row, so that rows can be counted.
+            let title = hit
+                .title
+                .clone()
+                .filter(|title| above.as_ref() != Some(title));
+            let title = title.map(|title| {
+                above = Some(title.clone());
+                heading(title)
+            });
+            let row = row(i, hit, i == marked, cx);
+            rows.push(div().flex_none().children(title).child(row));
         }
         let room = window.viewport_size();
-        let height = (room.height - px(110.0)).min(px(ROWS * ROW));
+        let height = (room.height - px(90.0)).min(px(ROWS * ROW));
         let list = div()
             .id("found")
             .max_h(height)
@@ -135,8 +168,8 @@ impl Shell {
         let card = div()
             .id("search")
             .occlude()
-            .w((room.width - px(24.0)).min(px(580.0)))
-            .p(px(10.0))
+            .w((room.width - px(24.0)).min(px(600.0)))
+            .p(px(8.0))
             .flex()
             .flex_col()
             .gap_1()
@@ -168,7 +201,7 @@ impl Shell {
             .flex()
             .justify_center()
             .items_start()
-            .pt(px(12.0))
+            .pt(px(4.0))
             .bg(rgba(0x0000003C))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.act(Action::Search(false), window, cx);
@@ -179,56 +212,83 @@ impl Shell {
     }
 }
 
-/// Its name, what it does, and its keys.
-fn row(
-    at: usize,
-    command: Command,
-    is_marked: bool,
-    cx: &mut Context<Shell>,
-) -> impl IntoElement + use<> {
+pub fn heading(title: String) -> impl IntoElement {
+    div()
+        .px(px(10.0))
+        .pt(px(10.0))
+        .pb(px(2.0))
+        .text_size(px(12.0))
+        .text_color(tint(DIM))
+        .child(SharedString::from(title))
+}
+
+/// Its name, its keys, and under them what it does. The menus have the same.
+pub fn told(hit: &Hit, is_marked: bool) -> Div {
+    let command = &hit.command;
     let can = command.why_not.is_none();
     let (color, dim) = match (can, is_marked) {
         (true, true) => (BONE, BONE.faded(0.8)),
         (true, false) => (BONE, DIM),
         (false, _) => (DIM, DIM),
     };
-    let on = command.is_on.then(|| "on".to_owned());
+    let name = command.name(hit.title.as_deref()).to_owned();
     let keys = command.keys.first().map(|keys| keys.label());
-    let keys: Vec<String> = on.into_iter().chain(keys).collect();
-    let more = command.why_not.map_or(command.more, str::to_owned);
+    let on = command.is_on.then_some("on");
+    let more = command.why_not.unwrap_or(&command.more);
+    let small = |text: String| {
+        let text = div()
+            .flex_none()
+            .text_size(px(12.0))
+            .child(SharedString::from(text));
+        text.font_weight(FontWeight::SEMIBOLD).text_color(tint(dim))
+    };
+    let first = div()
+        .flex()
+        .items_baseline()
+        .gap_2()
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::BOLD)
+                .text_color(tint(color))
+                .child(SharedString::from(name)),
+        )
+        .children(keys.map(small))
+        .children(on.map(|on| small(on.to_owned())))
+        .child(div().flex_1())
+        // So that it is clear why it is here, and what we call it.
+        .children(hit.why.clone().map(|why| {
+            let why = SharedString::from(format!("\u{201C}{why}\u{201D}"));
+            let why = div().min_w_0().truncate().text_size(px(12.0)).child(why);
+            why.text_color(tint(dim))
+        }));
+    let second = (!more.is_empty()).then(|| {
+        let more = rich(more);
+        let second = div().w_full().truncate().text_size(px(12.0));
+        second.text_color(tint(dim)).child(more)
+    });
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(first)
+        .children(second)
+}
+
+fn row(at: usize, hit: Hit, is_marked: bool, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     div()
         .id(at)
         .h(px(ROW))
         .flex_none()
         .flex()
         .items_center()
-        .gap_3()
         .px(px(10.0))
         .rounded_md()
         .when(is_marked, |row| row.bg(tint(OXBLOOD)))
         .cursor_pointer()
-        .child(
-            div()
-                .flex_none()
-                .text_color(tint(color))
-                .child(SharedString::from(command.label)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_xs()
-                .text_color(tint(dim))
-                .child(SharedString::from(more)),
-        )
-        .child(
-            div()
-                .flex_none()
-                .text_xs()
-                .text_color(tint(dim))
-                .child(SharedString::from(keys.join("   "))),
-        )
+        .child(told(&hit, is_marked))
         // Only if the mouse moves, and not when the list moves under it.
         .on_mouse_move(cx.listener(move |this, _, _, cx| {
             if let Some(search) = this.search.as_mut().filter(|search| search.marked != at) {
