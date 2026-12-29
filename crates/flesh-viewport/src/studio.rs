@@ -30,13 +30,16 @@ mod combing;
 mod covers;
 mod drags;
 mod duplicates;
+mod edit_layers;
 mod expressions;
 mod eyes;
 mod faces;
 mod fan;
 mod fuse;
 mod group;
+mod growing_hair;
 mod hide;
+mod in_hand;
 mod isolate;
 mod jiggle;
 mod join;
@@ -76,45 +79,33 @@ mod webs;
 mod whole_limb;
 
 pub use drags::Pull;
-use expressions::TugGrab;
-use eyes::EyeGrab;
-use faces::FaceGrab;
-use fan::{FanGrab, Made};
-use group::GroupGrab;
+use fan::Made;
 pub use group::Part;
 use hide::{Dressing, Wardrobe};
 pub use hide::{HideLook, HideZone};
-use joint_gizmo::JointGrab;
-use limbs::LimbGrab;
-use limits::TurnGrab;
+use in_hand::InHand;
 pub use limits::{Kind, Room, Stop, TurnDial, TurnGrip};
 use locks::Hair;
-pub use locks::Pulled;
+pub use locks::{HairWay, Pulled};
 pub use masks::MaskBrush;
 use masks::Masks;
 use mirror::{held_in_middle, stretch_twin};
 pub use mouths::Feature;
-use mouths::JawGrab;
 pub use muscle_groups::MuscleKind;
 use old_strokes::{Course, PickedStroke};
-use plates::PlateGrab;
 use reread::Reread;
 use rows::Row;
 pub use sculpt::Brushes;
 use sculpt::{Remake, Sculpting, Shelving};
-use select::SelectGrab;
 pub use select::{CornerDot, Gizmo, Grip};
 pub use sliders::OwnSlider;
 use sliders::{Mark, Whole};
 use solid::Solid;
 use stage::Stage;
-use straps::StrapGrab;
 pub use straps::{Knot, KnotKind, MuscleHold, Strung};
-use strings::StringGrab;
 pub use strings::{HungBeat, HungString, Tied};
 use surveys::Surveys;
 pub use webbing::Webbed;
-use webs::WebGrab;
 pub(crate) use whole_limb::WHOLE;
 use whole_limb::{LimbRoot, Measure};
 
@@ -285,6 +276,8 @@ pub struct Studio {
     mark: Option<Mark>,
     handles: Vec<Handle>,
     pub(crate) grab: Option<Grab>,
+    /// The part or dial in the hand. A joint can be in hand along with it, see `grab`.
+    in_hand: InHand,
     /// The strokes in the current pose.
     strands: Vec<Vec<Strand>>,
     scars: ScarRelief,
@@ -353,7 +346,6 @@ pub struct Studio {
     stage: Option<Stage>,
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
     touch: Option<(Vec3, Vec3)>,
-    plate_grab: Option<PlateGrab>,
     /// Whether the plate tool draws ribs only.
     draws_ribs: bool,
     /// Loose plates in the middle of a swing.
@@ -362,9 +354,6 @@ pub struct Studio {
     standing: standing::Standing,
     /// The ground that the flesh has been pressed on since it last changed.
     stood: Option<flesh_kernel::Floor>,
-    string_grab: Option<StringGrab>,
-    strap_grab: Option<StrapGrab>,
-    fan_grab: Option<FanGrab>,
     /// Every fan that was made since the creature was opened, in each shape that it had.
     fans: Vec<Made>,
     /// Which of them can be tuned, and after which change that was.
@@ -373,9 +362,6 @@ pub struct Studio {
     pub(crate) muscle_found: Cell<(Option<usize>, Option<f32>)>,
     /// What the next one is.
     feature: Option<Feature>,
-    jaw_grab: Option<JawGrab>,
-    face_grab: Option<FaceGrab>,
-    tug_grab: Option<TugGrab>,
     /// The pull at the skin that was in hand last.
     tug_in_hand: Option<Arc<str>>,
     /// Whether a drag for an expression takes hold of skin wherever it starts.
@@ -387,11 +373,9 @@ pub struct Studio {
     expressed_from: usize,
     /// The head whose mouth was in hand last.
     mouth_in_hand: Option<Arc<str>>,
-    web_grab: Option<WebGrab>,
     /// The skin between limbs that was selected last.
     web_in_hand: Option<Arc<str>>,
     webbing: webbing::Webbing,
-    eye_grab: Option<EyeGrab>,
     /// The eye that was in hand last.
     eye_in_hand: Option<Arc<str>>,
     /// What can be dragged out of the body, and which one is next.
@@ -401,18 +385,13 @@ pub struct Studio {
     fan_shape: FanShape,
     /// Whether the dials are for that, and not for the last one.
     fan_is_next: bool,
-    select_grab: Option<SelectGrab>,
-    joint_grab: Option<JointGrab>,
-    limb_grab: Option<LimbGrab>,
     limb_grip: Option<Grip>,
-    solid_grab: Option<solid_gizmo::SolidGrab>,
     open_solid: solid_gizmo::OpenSolid,
     /// Where the selected limb comes out of the body, until something moves.
     limb_root: RefCell<Option<LimbRoot>>,
     limb_measure: RefCell<Option<Measure>>,
     /// How long the limb was when its dial was grabbed.
     limb_length: f32,
-    turn_grab: Option<TurnGrab>,
     /// Whether the dial sets limits, and does not pose.
     sets_limits: bool,
     /// The joint that was turned last with one of its handles, which one, and whether back.
@@ -426,7 +405,6 @@ pub struct Studio {
     /// The limbs that show while the rest is hidden, and what that looks like.
     isolated: Option<isolate::Isolated>,
     seen: OnceCell<Option<Field>>,
-    group_grab: Option<GroupGrab>,
     /// Where a plate is being drawn.
     sketch: Option<Strand>,
     /// What is being drawn, on the other side.
@@ -440,7 +418,6 @@ pub struct Studio {
     /// Strung muscles that are selected together. They only count while
     /// `picked_strap` is one of them.
     picked_muscles: Vec<Arc<str>>,
-    muscles_grab: Option<muscle_groups::MusclesGrab>,
     muscle_kind: MuscleKind,
 }
 
@@ -484,6 +461,7 @@ impl Studio {
             mark: None,
             handles: Vec::new(),
             grab: None,
+            in_hand: InHand::default(),
             strands: Vec::new(),
             scars: ScarRelief::default(),
             brush: Self::BRUSH,
@@ -527,46 +505,32 @@ impl Studio {
             moves: Arc::new([]),
             stage: None,
             touch: None,
-            plate_grab: None,
             draws_ribs: false,
             sway: Sway::default(),
             loose: jiggle::LooseSkin::default(),
             standing: Default::default(),
             stood: None,
-            string_grab: None,
-            strap_grab: None,
-            fan_grab: None,
             fans: Vec::new(),
             fan_found: Cell::default(),
             muscle_found: Cell::default(),
             feature: None,
-            jaw_grab: None,
-            face_grab: None,
-            tug_grab: None,
             tug_in_hand: None,
             pulls_skin: false,
             posed_before: None,
             expressed_from: 0,
             mouth_in_hand: None,
-            web_grab: None,
             web_in_hand: None,
             webbing: webbing::Webbing::default(),
-            eye_grab: None,
             eye_in_hand: None,
             pieces: Vec::new(),
             piece: None,
             fan_shape: FanShape::default(),
             fan_is_next: false,
-            select_grab: None,
-            joint_grab: None,
-            limb_grab: None,
             limb_grip: None,
-            solid_grab: None,
             open_solid: None,
             limb_root: RefCell::default(),
             limb_measure: RefCell::default(),
             limb_length: 0.0,
-            turn_grab: None,
             sets_limits: false,
             last_turn: None,
             row: None,
@@ -575,14 +539,12 @@ impl Studio {
             group: Vec::new(),
             isolated: None,
             seen: OnceCell::new(),
-            group_grab: None,
             sketch: None,
             reflection: Vec::new(),
             picked: None,
             picked_beat: None,
             picked_strap: None,
             picked_muscles: Vec::new(),
-            muscles_grab: None,
             muscle_kind: MuscleKind::default(),
             flesh,
         };
@@ -2141,12 +2103,13 @@ impl Studio {
         self.lift();
         self.reflection.clear();
         let twins = self.strokes.last().map(|stroke| self.twin_scars(stroke));
-        if let Some(stroke) = self.strokes.last_mut() {
+        if let Some(mut stroke) = self.strokes.pop() {
             stroke.retain(Scar::is_visible);
             stroke.extend(twins.into_iter().flatten());
-            if stroke.is_empty() {
-                self.strokes.pop();
-            } else {
+            if !stroke.is_empty() {
+                self.onto_layer(&mut stroke);
+                self.strokes.push(stroke);
+                self.dose_strokes();
                 self.undone.clear();
             }
         }

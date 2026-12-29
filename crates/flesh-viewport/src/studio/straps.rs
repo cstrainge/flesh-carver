@@ -186,7 +186,7 @@ impl Studio {
         if let Work::End { strap, .. } = &work {
             self.picked_strap = Some(strap.name.clone());
         }
-        self.strap_grab = Some(StrapGrab {
+        self.take_hold(StrapGrab {
             before: self.body(),
             work,
         });
@@ -379,7 +379,7 @@ impl Studio {
         let Some(work) = work else {
             return false;
         };
-        self.strap_grab = Some(StrapGrab {
+        self.take_hold(StrapGrab {
             before: self.body(),
             work,
         });
@@ -607,7 +607,7 @@ impl Studio {
 
     /// The same places, to show them.
     pub fn spare_knots(&self, camera: &OrbitCamera, reach: f32) -> Vec<Knot> {
-        if self.strap_grab.is_some() {
+        if self.in_hand.has::<StrapGrab>() {
             return Vec::new();
         }
         let alone = self.picked_strap().filter(|_| self.muscles().len() == 1);
@@ -708,10 +708,13 @@ impl Studio {
         let dots = self.knots();
         let dots: Vec<_> = dots.iter().map(|dot| camera.locate(dot.at)).collect();
         let [right, up, _] = camera.axes();
-        let held = self.strap_grab.as_ref().and_then(|grab| match &grab.work {
-            Work::Path { bend, off, .. } => Some((*bend, *off)),
-            _ => None,
-        });
+        let held = self
+            .in_hand
+            .get::<StrapGrab>()
+            .and_then(|grab| match &grab.work {
+                Work::Path { bend, off, .. } => Some((*bend, *off)),
+                _ => None,
+            });
         let knots = spots.into_iter().filter_map(|(kind, along)| {
             let at = place_on(&line, along)?;
             let here = camera.locate(at);
@@ -761,7 +764,7 @@ impl Studio {
     /// Brings what is in hand to the pointer. Ends and bulges stay on the skin they are on,
     /// unless they `leap` to what is under it.
     pub fn strap_drag(&mut self, camera: &OrbitCamera, to: [f32; 2], leaps: bool) {
-        let Some(mut grab) = self.strap_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<StrapGrab>() else {
             return;
         };
         let on = |flesh: &Field| flesh.raycast(camera.eye(), camera.ray(to[0], to[1]));
@@ -848,12 +851,12 @@ impl Studio {
             }
             Work::Tune => {}
         }
-        self.strap_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Lets go of a muscle.
     pub fn strap_release(&mut self) -> Strung {
-        let Some(grab) = self.strap_grab.take() else {
+        let Some(grab) = self.in_hand.take::<StrapGrab>() else {
             return Strung::Fine;
         };
         let is_new = matches!(grab.work, Work::Draw { .. });
@@ -1005,11 +1008,11 @@ impl Studio {
     }
 
     pub fn has_strap_in_hand(&self) -> bool {
-        self.strap_grab.is_some()
+        self.in_hand.has::<StrapGrab>()
     }
 
     fn is_drawing_strap(&self) -> bool {
-        let grab = self.strap_grab.as_ref();
+        let grab = self.in_hand.get::<StrapGrab>();
         grab.is_some_and(|grab| matches!(grab.work, Work::Draw { .. }))
     }
 
@@ -1090,8 +1093,8 @@ impl Studio {
         let Some(mut strap) = self.picked_strap().cloned() else {
             return;
         };
-        if self.strap_grab.is_none() {
-            self.strap_grab = Some(StrapGrab {
+        if !self.in_hand.has::<StrapGrab>() {
+            self.take_hold(StrapGrab {
                 before: self.body(),
                 work: Work::Tune,
             });
@@ -1393,7 +1396,7 @@ mod tests {
         assert!(studio.pick_strap_under(camera.eye(), ray));
         studio.deselect();
         assert!(studio.strap_press(&camera, end, REACH, false));
-        let grab = studio.strap_grab.as_ref().unwrap();
+        let grab = studio.in_hand.get::<StrapGrab>().unwrap();
         assert!(matches!(grab.work, Work::End { end: 1, .. }));
         assert_eq!(studio.picked_strap, Some(name));
         studio.strap_release();

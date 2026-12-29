@@ -220,6 +220,10 @@ sliders {
 - Sculpting, scars and paint can go with a slider too. Those are in the `carving` block, where the
   line of such a stroke ends in `slider` and the slider's name.
 - `label`, `group` and `range` can be left out. The range is `[-1, 1]` then.
+- `layer = true` makes it an edit layer: the artist picks it, and whatever they do goes into it.
+  Its `value` is how strong it is, and it comes with `range = [0, 1]`. `hidden = true` makes it
+  do nothing, in exports too. `locked = true` keeps it from changing. The first one in the file
+  is the lowest.
 - A slider cannot add or remove parts or joints, or change colors and other things without a
   number.
 - A name in `sliders` never gets in the way of one in a formula. For a number that formulas
