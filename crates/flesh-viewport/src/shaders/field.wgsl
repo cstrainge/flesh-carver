@@ -1279,7 +1279,7 @@ const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
 const EYE_DARK = 0.7;
 const HEAD_START = 6u;
-const HEAD_SIZE = 61u;
+const HEAD_SIZE = 62u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
 const HEAD_CORE = vec2f(0.2, 0.8);
@@ -1530,7 +1530,7 @@ const TOOTH_SIZE = 8u;
 const TOOTH_HOOK = 0.1;
 const TOOTH_STEP = 0.7;
 const MOUTH_AHEAD = 0.055;
-const MOUTH_THROAT = 1.9;
+const MOUTH_NECK = 1.24159265;
 const MOUTH_DRAPE = 0.4;
 const MOUTH_BEHIND_CORNER = 0.12;
 const DRAPE_STEPS = 16;
@@ -1550,6 +1550,8 @@ struct Mouth {
     // How round the lips are, and how far the mouth goes on inside of the cheeks.
     lip: f32,
     cheeks: f32,
+    // How far down the jaw goes before the skin stretches to the neck.
+    throat: f32,
 }
 
 fn turned(v: vec2f, angle: f32) -> vec2f {
@@ -1590,10 +1592,10 @@ fn mouth_shut(mouth: Mouth, q: vec3f) -> vec3f {
     if below <= -MOUTH_DRAPE * mouth.open {
         return q;
     }
-    let back = max((below - MOUTH_THROAT) / (3.14159265 - MOUTH_THROAT), 0.0);
+    let back = clamp((below - mouth.throat) / MOUTH_NECK, 0.0, 1.0);
     var turn = min(mouth.open * (1.0 - back), max(below, 0.0));
     // Down the throat and around the back there are no cheeks.
-    let drape = select(0.0, mouth_drapes(mouth, length(on_line)), below < MOUTH_THROAT);
+    let drape = select(0.0, mouth_drapes(mouth, length(on_line)), below < mouth.throat);
     turn += drape * (below - draped(below, mouth.open) - turn);
     let shut = turned(hinged, turn) + mouth.hinge;
     return vec3f(q.x, shut.y, shut.x);
@@ -1761,6 +1763,7 @@ fn mouth_of(at: u32) -> Mouth {
         head_data[at + 52u],
         head_data[at + 56u],
         head_data[at + 60u],
+        head_data[at + 61u],
     );
 }
 
@@ -1784,19 +1787,22 @@ fn jaws_relaxed(posed: vec3f) -> vec3f {
         if below <= 0.0 && drape == 0.0 {
             continue;
         }
-        let throat = 3.14159265 - MOUTH_THROAT;
-        let shut = below - mouth.open * (1.0 - max((below - MOUTH_THROAT) / throat, 0.0));
+        let end = mouth.throat + MOUTH_NECK;
+        if below >= end {
+            continue;
+        }
+        let shut = below - mouth.open * (1.0 - max((below - mouth.throat) / MOUTH_NECK, 0.0));
         let relaxed = select(
-            (shut + rest * 3.14159265 / throat) / (1.0 + rest / throat),
+            (shut + rest * end / MOUTH_NECK) / (1.0 + rest / MOUTH_NECK),
             shut + rest,
-            shut <= MOUTH_THROAT - rest,
+            shut <= mouth.throat - rest,
         );
         var turn = below - relaxed;
         if below < mouth.open {
             turn = (mouth.open - rest) * max(below, 0.0) / mouth.open;
         }
         let cheek = draped(below, mouth.open);
-        if drape > 0.0 && below < MOUTH_THROAT {
+        if drape > 0.0 && below < mouth.throat {
             var low = cheek;
             var high = cheek + rest;
             for (var step = 0; step < DRAPE_STEPS; step++) {

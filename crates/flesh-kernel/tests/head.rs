@@ -93,6 +93,7 @@ fn mouths() -> Vec<(Mouth, Field)> {
     let cheeky = Mouth {
         corner: 0.7,
         cheeks: 0.25,
+        throat: 1.0,
         open: 0.5,
         ..usual
     };

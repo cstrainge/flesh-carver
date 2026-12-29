@@ -543,6 +543,9 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     lips, such as `#5f1a22`, and `teeth_color` that of the tips of the teeth.
     `mouth_cheeks` is how far the mouth goes on behind its corners, inside of the cheeks, for
     a face with a small mouth and teeth further back. It is 0 unless it says so.
+    `mouth_throat` is how far down around its hinge the jaw goes, from 0.5 to 1.9, which it
+    is by default. From there the skin stretches to the neck. A small one is for a short jaw
+    over a neck that stands upright, and such a mouth opens less far.
 12. `teeth_thickness` is how thick the teeth are for their length. 1 is as usual.
 13. `teeth_lean` is how far the teeth lean out of the mouth, in radians. Below zero they
     lean in.

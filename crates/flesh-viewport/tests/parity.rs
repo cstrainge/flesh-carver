@@ -443,12 +443,14 @@ fn headed(snarl: f32) -> Field {
         ("nose", joint(0.0, 0.28, 0.35, 0.02)),
         ("other", joint(0.2, 0.4, 0.1, 0.02)),
     ];
-    // One roars, and the other shows its fangs with its mouth shut.
+    // One roars, and the other shows its fangs and has cheeks.
     let grin = Mouth {
         smile: 0.7,
         teeth: 6,
         fangs: 1.0,
         cheeks: 0.2,
+        throat: 1.1,
+        open: 0.3,
         ..Mouth::default()
     };
     let roar = Mouth {
