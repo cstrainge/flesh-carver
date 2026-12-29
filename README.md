@@ -586,6 +586,10 @@ comes out as `noseSneerLeft` and `noseSneerRight`. Names of your own stay as the
 a creature has no expression for is left out. Use either the shapes or the bones of a jaw or a
 lid, because the two add up. In Unreal, turn on **Import Morph Targets**. Nanite ignores them.
 
+Every move from the timeline is a clip of its own, under its own name, with bones and shapes
+worked out for each of its 30 frames a second. Nothing has to be wired up to play one. Jiggle
+and loose limbs are not in it yet.
+
 All skin is laid out flat for textures, with seams where they show least, and all versions
 share that layout. Next to the `.fbx` you get a folder of textures, and Blender shows the
 color and the normals by itself. For the skin these are:

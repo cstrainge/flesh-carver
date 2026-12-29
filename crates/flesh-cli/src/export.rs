@@ -337,6 +337,7 @@ fn one(job: &Job, run: &Run) -> Result<(Option<String>, Skeleton), Failure> {
         studio.shown_armature(),
         original.original().as_ref(),
         &studio.resting_flesh(),
+        studio.moves(),
         studio.strokes(),
         studio.masks(),
         &job.to,
