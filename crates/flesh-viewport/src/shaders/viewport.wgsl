@@ -241,7 +241,16 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                     state = SEEKS;
                     tries = 0;
                     until = t + gap;
+                    // It should go on into the flesh like it came. If not, this is thin.
+                    let fall = (before.y - d) / (t - before.x);
                     t = mix(before.x, t, before.y / (before.y - d));
+                    let behind = origin + ray * (t + gap);
+                    if solid_distance(behind, cell_at(behind)) > -0.5 * fall * gap {
+                        state = WALKS;
+                        t = max(select(before.x, close, close >= 0.0) - gap, span.x);
+                        last = vec2f(t, -1.0);
+                        continue;
+                    }
                     if close < 0.0 {
                         close = before.x;
                     }
@@ -298,6 +307,14 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
             t += min(clear, flesh.horizon);
             continue;
         }
+        if state != WALKS && (takes_care || abs(flesh.distance - solid_distance(p, cell)) > AGREE * gap) {
+            // Something here is thinner or sharper than the samples can tell, so there may be
+            // more of it before this.
+            state = WALKS;
+            t = max(close - gap, span.x);
+            last = vec2f(t, -1.0);
+            continue;
+        }
         let scar = skin_scarring(p);
         let away = min(flesh.skin - scar.raised + scar.carved, flesh.hard + scar.gouged);
         let step = away / (slope + view.scar_slope);
@@ -312,6 +329,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                 t = middle;
             } else if tries <= 3 && away <= 0.0 {
                 // In between it goes in.
+                is_smooth = last.y - away < FLAT * abs(t - last.x);
                 let there = mix(last.x, t, last.y / (last.y - away));
                 state = SEEKS;
                 tries = 1;
@@ -327,7 +345,7 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
                 let bend = 0.5 * (heights.x + heights.z) - heights.y;
                 let lean = 0.5 * (heights.z - heights.x);
                 let along = -0.5 * lean / max(bend, 1e-12);
-                is_smooth = bend > 0.0 && abs(along) < 2.0;
+                is_smooth = bend > 0.0 && bend < FLAT * aside && abs(along) < 2.0;
                 heights = vec3f(bend, heights.y + 0.5 * lean * along, 0.0);
                 t = max(middle + along * aside, span.x);
             } else if away > enough + 4.0 * abs(away - heights.y) {
@@ -403,11 +421,18 @@ fn march(origin: vec3f, ray: vec3f) -> f32 {
     return -1.0;
 }
 
+// Whether rays look at the flesh itself wherever they come close to it.
+var<private> takes_care: bool;
+
 // What the last ray that met the creature came upon.
 var<private> found: Flesh;
 
 // What a ray does: follow the samples, look for the exact place, or look at the flesh all along.
 // Where it passes close by, it first looks for how close it gets.
+// How far the samples may be off where a ray relies on them, in gaps between them.
+const AGREE = 0.07;
+// A ray that only grazes smooth flesh comes and goes no steeper than this. Else it is thin.
+const FLAT = 0.3;
 const SKIMS = 0u;
 const SEEKS = 1u;
 const WALKS = 2u;
@@ -733,11 +758,25 @@ fn shade(uv: vec2f) -> vec4f {
     steps_left = MOST_STEPS;
     let ray = normalize(view.forward + view.right * uv.x + view.up * uv.y);
     var color = background(uv);
-    let t = march(view.eye, ray);
+    var t = -1.0;
+    var normal = vec3f(0.0);
+    // One loop, because drivers copy the whole of `march` to each place that calls it.
+    takes_care = false;
+    for (var i = 0; i < 2; i++) {
+        t = march(view.eye, ray);
+        if t < 0.0 {
+            break;
+        }
+        normal = surface_normal(view.eye + ray * t, max(view.pixel * t, 2e-4), found.skin);
+        if takes_care || dot(normal, ray) <= 0.0 {
+            break;
+        }
+        // This faces away, so the ray went through something thin before it.
+        takes_care = true;
+    }
     if t >= 0.0 {
         let p = view.eye + ray * t;
         let layers = found;
-        let normal = surface_normal(p, max(view.pixel * t, 2e-4), layers.skin);
         color = clay(p, normal, ray, layers);
         if view.show_plates != 0u && layers.skin < layers.hard {
             color = mix(color, BONE, buried_cover(ray, t));
