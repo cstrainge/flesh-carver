@@ -413,6 +413,8 @@ pub struct Clay {
     /// What was on the coarse grid where a stroke changed it, before that was [rounded
     /// off](Self::round_off).
     straight: HashMap<[i32; 3], Option<Arc<Page>>>,
+    /// Whether the hand is still moving, and it only has to be quick.
+    is_sketch: bool,
 }
 
 /// The folds of the skin, and what they are on each page that a brush has been to.
@@ -874,6 +876,7 @@ impl Clay {
             owed: Vec::new(),
             known: Arc::default(),
             straight: HashMap::new(),
+            is_sketch: false,
         }
     }
 
@@ -1426,6 +1429,14 @@ impl Clay {
         self.repeat(stroke);
     }
 
+    /// The same for flesh that is still being [dragged](Brush::grabs). It leaves out what makes
+    /// it even, so this has to be redone once the hand lets go.
+    pub fn sketch(&mut self, stroke: &[Scar]) {
+        self.is_sketch = true;
+        self.redo(stroke);
+        self.is_sketch = false;
+    }
+
     fn repeat(&mut self, stroke: &[Scar]) {
         let dose = stroke.first().map_or(1.0, Scar::dose);
         if dose == 0.0 {
@@ -1710,6 +1721,7 @@ impl Clay {
                 } else {
                     self.drag(brush, width, strength, [from, to]);
                 }
+                self.round_off();
             }
             return;
         }
@@ -2210,6 +2222,9 @@ impl Clay {
             Brush::Move | Brush::Tug | Brush::Twist | Brush::Swell | Brush::Pinch => {
                 // All have to see the clay as it was before another one moved.
                 for outcome in [2, 1, 0].map(|grid| self.outcome(dab, grid)) {
+                    if outcome.grid == 0 && !self.is_full() && !self.is_sketch {
+                        self.keep_straight(&outcome);
+                    }
                     self.commit(outcome);
                 }
             }
@@ -2474,17 +2489,23 @@ impl Clay {
             self.commit(outcome);
             return;
         }
+        self.keep_straight(&outcome);
+        self.commit(outcome);
+        // These go on from what is there, and the others can wait until the end of the stroke.
+        if matches!(dab.brush, Brush::Smooth | Brush::Flat) {
+            self.round_off();
+        }
+    }
+
+    /// Remembers what the coarse grid was like where it is about to change, for
+    /// [`round_off`](Self::round_off).
+    fn keep_straight(&mut self, outcome: &Outcome) {
         for (at, _) in &outcome.pages {
             if !self.straight.contains_key(at) {
                 let page = self.page_at(*at, 0);
                 let page = page.map(|page| self.pages[page as usize - 1].clone());
                 self.straight.insert(*at, page);
             }
-        }
-        self.commit(outcome);
-        // These go on from what is there, and the others can wait until the end of the stroke.
-        if matches!(dab.brush, Brush::Smooth | Brush::Flat) {
-            self.round_off();
         }
     }
 
@@ -2911,7 +2932,7 @@ impl Clay {
         let mut above: Vec<_> = changes.keys().copied().collect();
         above.sort_unstable();
         let bricks = spread(&above, |at| {
-            self.is_by_surface(at, 1.5 * brick).then(|| children(*at))
+            self.is_by_surface(at, 4.0 * brick).then(|| children(*at))
         });
         let bricks: Vec<_> = bricks.into_iter().flatten().flatten().collect();
         // How much of each of those each node gets, less what it has anyway.
@@ -2940,9 +2961,18 @@ impl Clay {
             shares
         });
         let pages = spread(&bricks, |at| {
-            let middle = self.low + (Vec3::from_array(at.map(|i| i as f32)) + 0.5) * brick;
-            let inside = self.lookup(middle, false) - self.rough_base(middle);
-            if inside.abs() > 1.5 * brick {
+            // Whether the skin can be in it. Dragged clay can be so steep that the middle alone
+            // does not tell.
+            let mut inside = [f32::INFINITY, f32::NEG_INFINITY];
+            for i in 0..8 {
+                let corner = [i & 1, i >> 1 & 1, i >> 2];
+                let node = [0, 1, 2].map(|axis| (at[axis] + corner[axis]) as f32);
+                let q = self.low + Vec3::from_array(node) * brick;
+                let here = self.lookup(q, false) - self.rough_base(q);
+                inside = [inside[0].min(here), inside[1].max(here)];
+            }
+            let more = 0.5 * (inside[1] - inside[0]).max(brick);
+            if inside[0] > more || inside[1] < -more {
                 return None;
             }
             let first = at.map(|i| i * side / steps - 1);
@@ -3374,13 +3404,14 @@ impl Clay {
         let voxel = self.step(grid);
         let spared = self.spared_near(dab);
         let ways = dab.flow.map(|flow| {
-            // Nobody sees what is deep inside.
+            // Nobody sees what is deep inside, or was. Twisted flesh can be steep.
+            let far = if self.is_sketch { 1.5 } else { 2.5 };
             let middle = corner + 0.5 * SIDE as f32 * voxel;
             let is_near = [middle, flow.source(middle)].into_iter().any(|q| {
                 let away = self.rough_base(q) - self.lookup(q, false);
-                away.abs() < 1.5 * SIDE as f32 * voxel
+                away.abs() < far * SIDE as f32 * voxel
             });
-            flow.sources(corner, voxel, is_near)
+            flow.sources(corner, voxel, is_near, is_near && !self.is_sketch)
         });
         // What is on the other grids, for a whole page at once where that is possible.
         let brick = ((corner - self.low) / (SIDE as f32 * voxel)).round();
@@ -3568,7 +3599,14 @@ impl Clay {
                         self.sample(source, grid, false)
                     } else {
                         let base = base.map_or(0.0, |base| base[i]);
-                        base - self.rough_base(source) + self.sample(source, grid, false)
+                        let brought = self.sample(source, grid, false);
+                        let mut under = self.rough_base(source);
+                        // What is known already goes in straight lines, and the skin that it
+                        // meets would show where that begins.
+                        if !self.is_sketch && (under - brought).abs() < 3.0 * voxel {
+                            under = self.mold.distance(source);
+                        }
+                        base - under + brought
                     }
                 }
             };
