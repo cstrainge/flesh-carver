@@ -1,6 +1,6 @@
 <img src="docs/icon.png" width="160" alt="A ball of red clay with a cleaver sunk in the top">
 
-# FleshCarver
+# Flesh Carver
 
 An expressive creature design suite, for your dreams as much as your nightmares.
 
@@ -15,7 +15,7 @@ field, and no vertices exist until export.
 cargo run --release
 ```
 
-On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
+On a Mac, `./mac-app.sh` makes `Flesh Carver.app`, to drag into Applications and double-click.
 [For other people's Macs](#a-mac-app-to-hand-out), it needs signing.
 
 Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
@@ -70,7 +70,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   and *Heal* brings them back. *Pinned* keeps a joint where it is while you pull the rest:
   pin the feet and pull the hips down, and the creature crouches. *Play* shows the movement
   from rest to the pose and back, and *Relax* puts every limb at rest. Click a joint
-  to set its *tone*, or how loose its limb is. A *loose limb* trails behind the body
+  to set its *tone* or its *Floppiness*. A floppy limb trails behind the body
   and whips, like a tail or a tentacle.
   The orange dot bends the limb forward and back, the teal one bends it to the side, and the
   purple one twists it about itself. Point at one and it says so, with a faint hint of where
@@ -210,7 +210,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   the other. A click on the heart holds the breath, to show a rib where it belongs when
   full; the rest copy it, mirrored on the other side. *Play* sets everything going.
   *Nerves* makes it twitch.
-  Ribs under the skin inflate it as they breathe. *Loose* makes them
+  Ribs under the skin inflate it as they breathe. *Floppiness* makes them
   lag behind the body, swing and settle, when it plays and when you pose it.
 - **Scar** leaves an old scar where you drag. It knows which way the limb runs: a cut
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
@@ -480,7 +480,7 @@ from someone Apple knows, and after Apple has looked it over. You set that up on
    xcrun notarytool store-credentials notary --apple-id YOU@EXAMPLE.COM --team-id TEAMID
    ```
 
-From then on this signs the app, has Apple check it, and also makes `target/FleshCarver-VERSION.zip`
+From then on this signs the app, has Apple check it, and also makes `target/flesh-carver-VERSION.zip`
 to hand out:
 
 ```sh
@@ -494,7 +494,7 @@ The [commands for a build](#use-it-in-a-build) work from inside the app as well.
 a link, or it does not find its ready-made pieces:
 
 ```sh
-alias flesh-carver=/Applications/FleshCarver.app/Contents/MacOS/flesh-carver
+alias flesh-carver='"/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"'
 ```
 
 ## Take it to Blender or a game engine

@@ -145,6 +145,9 @@ impl Press {
     }
 }
 
+/// The dial for how much something swings behind the body.
+pub const FLOPPY: &str = "Floppiness";
+
 impl Slide {
     pub fn new(
         label: impl Into<String>,
@@ -195,6 +198,12 @@ impl Slide {
 
     fn dial(dial: &Dial, act: impl Fn(f32) -> Action + 'static) -> Self {
         let [low, high] = dial.range;
+        if dial.label == FLOPPY {
+            let more = "How much it lags behind and swings when the body moves, like a tail or an \
+                 ear. You see it while you pose and in Play.";
+            let slide = Self::new(&dial.label, dial.value, dial.range, act);
+            return slide.between("stiff", "floppy").more(more);
+        }
         Self {
             counts: low >= 1.0 && low.fract() == 0.0 && high.fract() == 0.0,
             ..Self::new(&dial.label, dial.value, dial.range, act)

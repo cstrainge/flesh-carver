@@ -80,7 +80,7 @@ impl Screen {
         let is_tight = room[0] < 1280.0 || room[1] < 800.0;
         let size = LogicalSize::new(1280.0_f64.min(room[0]), 800.0_f64.min(room[1]));
         let attributes = WindowAttributes::default()
-            .with_title("FleshCarver")
+            .with_title("Flesh Carver")
             .with_min_inner_size(LogicalSize::new(820, 560))
             .with_inner_size(size)
             .with_maximized(is_tight);

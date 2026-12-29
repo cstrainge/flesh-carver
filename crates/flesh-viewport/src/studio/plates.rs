@@ -4,7 +4,7 @@ use flesh_creature::Called;
 use flesh_kernel::{Plate, PosedPlate, Scar, Strand, Vec3};
 
 use super::{Body, Change, Studio};
-use crate::{Dial, OrbitCamera};
+use crate::{Dial, OrbitCamera, settings::FLOPPY};
 
 /// The share of a joint's turn that a new plate over it takes: as a kneecap does.
 const RIDE: f32 = 0.5;
@@ -336,7 +336,7 @@ impl Studio {
                 [-1.0, 1.0],
             ),
             dial("Swollen skin", plate.swell, [0.0, Plate::FULLEST]),
-            dial("Loose", plate.loose, [0.0, 1.0]),
+            dial(FLOPPY, plate.loose, [0.0, 1.0]),
         ];
         if let Some(ride) = plate.ride {
             dials.push(dial("Goes with the joint", ride, [0.0, 1.0]));
