@@ -18,6 +18,19 @@ const HOLLOW: f32 = 0.04;
 const FURROW: f32 = 0.006;
 pub(crate) const SWELL: f32 = 0.7;
 const TONGUE: f32 = 0.03;
+/// How far under the skin the middle of the gums is, half their width there, and how round they
+/// are.
+const GUM_DEEP: f32 = 0.042;
+const GUM_WIDE: f32 = 0.013;
+const GUM_ROUND: f32 = 0.008;
+/// The most that half the width of an arch of gums is, relative to how long that is.
+const GUM_WIDEST: f32 = 0.52;
+/// How much higher than the gums the palate behind them starts. It takes gums this far back
+/// for all of it.
+const PALATE: f32 = 0.02;
+const GUM_SOON: f32 = 0.01;
+/// How far under the skin lips in front of gums start to close, and over how far they do.
+const SEAL: [f32; 2] = [0.006, 0.012];
 /// How far the cheeks draw back between the jaws, relative to how far those are apart.
 const CHEEK: f32 = 0.9;
 /// How fast a mouth with cheeks goes back behind its corners under the skin, how far it does
@@ -122,6 +135,13 @@ pub struct Mouth {
     pub uneven: f32,
     /// How thick the tongue on the floor of the mouth is, from 0 for none to 1.
     pub tongue: f32,
+    /// How far from where the lips meet the gums are that the teeth stand in, behind the lips.
+    /// At 0 the teeth stand in the lips. As long as the teeth, they meet edge to edge.
+    pub gums: f32,
+    /// The arch that the gums stand in inside of cheeks: half its width, and where along the
+    /// line it has its front and its back. All 0 for gums that follow the skin. It is worked
+    /// out for a head that is in place.
+    pub arch: [f32; 3],
     /// How far the mouth goes on behind its corners, inside of the cheeks, with teeth there.
     pub cheeks: f32,
     /// How far down around the hinge the jaw goes, in radians below the line of the mouth. From
@@ -158,6 +178,8 @@ impl Default for Mouth {
             lean: 0.0,
             uneven: 0.0,
             tongue: 0.0,
+            gums: 0.0,
+            arch: [0.0; 3],
             cheeks: 0.0,
             throat: THROAT,
             round_corners: ROUND,
@@ -181,6 +203,7 @@ impl Mouth {
     /// down, for a mouth on the underside of a head, or on the flat face of one that stands
     /// upright.
     pub const STEEPEST: f32 = 1.9;
+    pub const HIGHEST_GUMS: f32 = 0.1;
     pub const MOST_TEETH: usize = 20;
     pub const MOST_BENDS: usize = 20;
     /// As many bends as a mouth gets when its lips are first bent.
@@ -197,6 +220,8 @@ impl Mouth {
             line: self.line.clamp(-Self::STEEPEST, Self::STEEPEST),
             hinge: self.hinge.clamp(Vec2::new(-0.2, -0.5), Vec2::new(0.6, 0.5)),
             corner,
+            arch: self.arch,
+            gums: self.gums.clamp(0.0, Self::HIGHEST_GUMS),
             cheeks: self.cheeks.clamp(0.0, corner - hinge - LEAST_CHEEK),
             open: self.open.clamp(0.0, self.widest()),
             smile: self.smile.clamp(-1.0, 1.0),
@@ -266,6 +291,7 @@ impl Mouth {
             self.lean,
             self.uneven,
             self.tongue,
+            self.gums,
             self.cheeks,
             self.throat,
             self.round_corners,
@@ -499,7 +525,13 @@ impl Mouth {
         let tongue = self.tongue * level(SWELL * (deep - FURROW).max(0.0), TONGUE);
         let floor = rise + self.tongue * (level(RISE * FURROW, HOLLOW).min(rise) - rise) - tongue;
         let steep = self.steepness();
-        let gap = (above / steep - rise).max(below / steep - floor) - LINE * self.round() / LIP;
+        let gap = (above / steep - rise).max(below / steep - floor);
+        // With gums behind them, shut lips are sealed a little way in, or teeth shine through.
+        let seal = self.has_gums() * ((-skin - SEAL[0]) / SEAL[1]).clamp(0.0, 1.0);
+        let gap = gap - LINE * self.round() / LIP * (1.0 - seal);
+        let gums = [(lips[0].x, upper.x), (lips[1].x, lower.x)];
+        let gums = gums.map(|(side, along)| self.gum_depth(side, along, -skin));
+        let gap = self.with_gums(gap, [above / steep, below / steep], -skin, gums);
         // The cheeks draw back between the jaws, and inside it goes on to the throat.
         let between = round_max(above, below, self.round_corners).min(0.0);
         let corner = self.corner - self.hinge.x - upper.x.max(lower.x) + CHEEK * between;
@@ -508,6 +540,88 @@ impl Mouth {
         let slower = (1.0 + CHEEK) / (1.0 + CHEEK + inward);
         let corner = (corner - 2.0 * rise - inside) / (1.0 + CHEEK) * slower;
         round_max(gap, corner, 0.3 * self.round_corners * slower).max(skin - AHEAD)
+    }
+
+    /// How much there is of what comes with gums, from 0 to 1.
+    fn has_gums(&self) -> f32 {
+        (self.gums / GUM_SOON).min(1.0)
+    }
+
+    /// Finds the arch for gums inside of cheeks, in a shut head whose skin is `skin` away from
+    /// a point.
+    pub(crate) fn arched(self, skin: impl Fn(Vec3) -> f32) -> Self {
+        let mut arched = Self {
+            arch: [0.0; 3],
+            ..self
+        };
+        if self.gums <= 0.0 || self.cheeks <= 0.0 {
+            return arched;
+        }
+        let line = Vec2::from_angle(-self.line);
+        let is_deep = |along: f32, side: f32| {
+            let at = self.hinge + line * along + line.perp() * self.bend(along);
+            skin(Vec3::new(side, at.y, at.x)) < -GUM_DEEP
+        };
+        let furthest = |[mut low, mut high]: [f32; 2], is_in: &dyn Fn(f32) -> bool| {
+            for _ in 0..16 {
+                let middle = 0.5 * (low + high);
+                if is_in(middle) {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            low
+        };
+        let corner = self.corner - self.hinge.x;
+        let back = corner - self.cheeks;
+        let front = furthest([back, 1.5], &|along| is_deep(along, 0.0));
+        let at = corner.min(0.5 * (front + back));
+        let wide = furthest([0.0, 0.5], &|side| is_deep(at, side));
+        let wide = wide.min(GUM_WIDEST * (front - back));
+        if front > back + GUM_DEEP && wide > GUM_WIDE {
+            arched.arch = [wide, front, back];
+        }
+        arched
+    }
+
+    /// How deep a place is as gums see it, which are at [`GUM_DEEP`]. `deep` is how far under
+    /// the skin it is.
+    fn gum_depth(&self, side: f32, along: f32, deep: f32) -> f32 {
+        let [wide, front, back] = self.arch;
+        if wide <= 0.0 {
+            return deep;
+        }
+        // An ellipse in front, and straight on behind that.
+        let size = Vec2::new(wide, front - back);
+        let at = Vec2::new(side, (along - back).max(0.0)) / size;
+        let far = at.length();
+        let steep = (at / size).length();
+        let per = if steep > 1e-4 { far / steep } else { wide };
+        GUM_DEEP - (far - 1.0) * per
+    }
+
+    /// Makes room behind the lips for gums and what they hold. `gap` is the distance to the
+    /// hollow without them, `lips` how far it is above the upper lip and below the lower one,
+    /// `deep` how far under the skin, and `gums` how far that is for the gums of both jaws.
+    fn with_gums(&self, gap: f32, lips: [f32; 2], deep: f32, gums: [f32; 2]) -> f32 {
+        if self.gums <= 0.0 {
+            return gap;
+        }
+        let share = self.has_gums();
+        let roof = self.gums + PALATE * share;
+        let behind = (gums[1] - GUM_DEEP - GUM_WIDE - FURROW).max(0.0);
+        let tongue = self.tongue * level(SWELL * behind, TONGUE + roof);
+        let [above, below] = lips;
+        let room = (above - roof).max(below - roof + tongue);
+        let room = round_max(THICK - deep, room, GUM_ROUND);
+        let mut open = -round_max(-gap, -room, GUM_ROUND);
+        for (lip, deep) in lips.into_iter().zip(gums) {
+            let ridge = (deep - GUM_DEEP).abs() - GUM_WIDE * share;
+            let ridge = round_max(ridge, self.gums - lip, GUM_ROUND);
+            open = round_max(open, -ridge, GUM_ROUND);
+        }
+        open
     }
 
     /// How round the lips are, relative to the length of the head.
@@ -576,6 +690,7 @@ impl Mouth {
             } else {
                 self.round()
             } * up;
+            let back = if is_lower { -self.gums } else { self.gums } * up;
             let wide_at = |along: f32, lip: Vec3, inset: f32| {
                 if skin(place(along, 0.0) + lip) > -inset {
                     return None;
@@ -613,7 +728,10 @@ impl Mouth {
                 let inset = INSET + self.overbite.max(pinch) * (bite - INSET);
                 // Those outside stand on the slope of the lip, however thin that is.
                 let deeper = pinch * (LIP / self.round() - 1.0).max(0.0);
-                let Some(mut side) = wide(lip * (1.0 + deeper), inset) else {
+                // Gums of their own are further in, and hold the teeth back from the lips.
+                let inset = inset + self.has_gums() * (GUM_DEEP - inset);
+                let lip = lip * (1.0 + deeper) * (1.0 - self.has_gums()) + back;
+                let Some(mut side) = wide(lip, inset) else {
                     break;
                 };
                 if along < front {
@@ -625,10 +743,19 @@ impl Mouth {
                 // Deep inside, the palate is higher than the lips and the floor lower. The
                 // teeth reach from there to where they meet.
                 let deep = (-skin(place(along, side)) - THICK).max(0.0);
-                gum.push(place(along, side));
-                gum_away.push(level(RISE * deep, HOLLOW));
+                gum.push(place(along, side) + back);
+                gum_away.push(level(RISE * deep, HOLLOW) * (1.0 - self.has_gums()));
             }
-            if let Some(front) = gum.last().copied() {
+            let [arch_wide, arch_front, arch_back] = self.arch;
+            if arch_wide > 0.0 {
+                let around = (0..=GUM_STEPS).map(|i| {
+                    let turn = i as f32 / GUM_STEPS as f32 * std::f32::consts::FRAC_PI_2;
+                    let along = arch_back + (arch_front - arch_back) * turn.sin();
+                    place(along, arch_wide * turn.cos()) + back
+                });
+                gum = around.collect();
+                gum_away = vec![0.0; gum.len()];
+            } else if let Some(front) = gum.last().copied() {
                 gum.push(front * Vec3::new(0.0, 1.0, 1.0));
                 gum_away.push(gum_away[gum_away.len() - 1]);
             }
@@ -650,7 +777,9 @@ impl Mouth {
                 (gum[gum.len() - 1], gum_away[gum_away.len() - 1])
             };
             // The teeth of one jaw go between those of the other.
-            let shift = if is_lower { 0.95 } else { 0.5 };
+            // In an arch of their own they stand on each other.
+            let is_between = is_lower && arch_wide == 0.0;
+            let shift = if is_between { 0.95 } else { 0.5 };
             let fang = if is_lower { 0.8 } else { 0.72 };
             for (i, longer) in longer.iter().enumerate().take(count) {
                 let odd = [0, 1, 2, 3].map(|kind| self.uneven * chance([jaw, i, kind]));
@@ -664,7 +793,11 @@ impl Mouth {
                 let near = ((far - fang) * (count as f32).min(8.0)).powi(2);
                 let mut long = self.long
                     * longer
-                    * (0.55 + 0.45 * far)
+                    * (if arch_wide > 0.0 {
+                        1.0
+                    } else {
+                        0.55 + 0.45 * far
+                    })
                     * (1.0 + 2.5 * self.fangs * (-near).exp());
                 let wide = (0.46 * step).min(0.32 * self.thick * long)
                     * (1.0 + 0.5 * self.fangs * (-near).exp());

@@ -98,6 +98,20 @@ fn mouths() -> Vec<(Mouth, Field)> {
         open: 0.5,
         ..usual
     };
+    // Gums on their own, and in an arch.
+    let gummy = Mouth {
+        gums: 0.05,
+        tongue: 1.0,
+        open: 0.5,
+        ..usual
+    };
+    let human = Mouth {
+        gums: 0.05,
+        blunt: 1.0,
+        flat: 1.0,
+        tongue: 0.6,
+        ..cheeky
+    };
     let open = |open: f32| Mouth { open, ..usual };
     let mouths = [
         usual,
@@ -107,6 +121,8 @@ fn mouths() -> Vec<(Mouth, Field)> {
         Mouth { smile: -1.0, ..odd },
         snap,
         cheeky,
+        gummy,
+        human,
         under,
     ];
     let with = |mouth: Mouth| {
@@ -1101,4 +1117,49 @@ fn a_tooth_is_a_fang_or_a_peg_or_a_chisel() {
         chisel[0] > 0.85 && chisel[1] < 0.5 && tip[0] > 0.8,
         "{chisel:?} {tip:?}"
     );
+}
+
+/// Behind the lips of a head with gums, teeth stand in an arch and meet, and nothing shows.
+#[test]
+fn teeth_in_gums_stand_in_an_arch_and_meet_behind_shut_lips() {
+    let mut armature = neck();
+    let mouth = Mouth {
+        teeth: 8,
+        fangs: 0.0,
+        long: 0.05,
+        gums: 0.05,
+        cheeks: 0.15,
+        corner: 0.7,
+        blunt: 1.0,
+        flat: 1.0,
+        ..Mouth::default()
+    };
+    armature.head_mut("head").unwrap().mouth = Some(mouth);
+    let field = armature.compile().unwrap();
+    let head = &field.heads()[0];
+    let [wide, front, back] = head.mouth.unwrap().arch;
+    assert!(wide > 0.03 && front > back + 0.1, "{wide} {front} {back}");
+    let of = |is_lower: bool| {
+        let jaw = head
+            .teeth
+            .iter()
+            .filter(move |tooth| tooth.is_lower == is_lower);
+        jaw.collect::<Vec<_>>()
+    };
+    for (upper, lower) in of(false).into_iter().zip(of(true)) {
+        // One above the other, with their ends less than their own width apart.
+        let apart = upper.tip.distance(lower.tip) / upper.radius;
+        assert!(apart < 3.0, "{apart}: {upper:?} {lower:?}");
+        assert!(upper.root.y > lower.root.y + 0.05);
+    }
+    // Nothing shows from the front.
+    for i in 0..=40 {
+        let from = Vec3::new(0.0, mouth.hinge.y - 0.05 + 0.0025 * i as f32, 2.0);
+        let hit = field.raycast(head.posed.outside(from), head.posed.turn * Vec3::NEG_Z);
+        let front = of(false)[mouth.teeth - 1].root.z;
+        assert!(head.inside(hit.unwrap()).z > front + 0.015, "{from}");
+    }
+    // From the back to the front they get closer to the middle.
+    let sides: Vec<_> = of(false).iter().map(|tooth| tooth.root.x).collect();
+    assert!(sides.windows(2).all(|two| two[0] > two[1]), "{sides:?}");
 }

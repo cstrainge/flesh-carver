@@ -1291,7 +1291,7 @@ const EYE_CORNEA = 0.62;
 const EYE_REACH = 1.6;
 const EYE_DARK = 0.7;
 const HEAD_START = 9u;
-const HEAD_SIZE = 63u;
+const HEAD_SIZE = 67u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
 const HEAD_CORE = vec2f(0.2, 0.8);
@@ -1598,6 +1598,12 @@ const MOUTH_FURROW = 0.006;
 const MOUTH_SWELL = 0.7;
 const MOUTH_TONGUE = 0.03;
 const MOUTH_CHEEK = 0.9;
+const MOUTH_GUM_DEEP = 0.042;
+const MOUTH_GUM_WIDE = 0.013;
+const MOUTH_GUM_ROUND = 0.008;
+const MOUTH_PALATE = 0.02;
+const MOUTH_GUM_SOON = 0.01;
+const MOUTH_SEAL = vec2f(0.006, 0.012);
 const MOUTH_INWARD = 3.0;
 const MOUTH_SHALLOW = 0.1;
 const TOOTH_SIZE = 12u;
@@ -1629,6 +1635,10 @@ struct Mouth {
     throat: f32,
     // How round its corners are.
     round: f32,
+    // How far from where the lips meet the gums are.
+    gums: f32,
+    // Half the width of the arch they stand in, and where its front and its back are.
+    arch: vec3f,
 }
 
 fn turned(v: vec2f, angle: f32) -> vec2f {
@@ -1811,6 +1821,39 @@ fn level(x: f32, most: f32) -> f32 {
     return most * (1.0 - exp(-x / most));
 }
 
+// How deep a place is as gums see it. See `Mouth::gum_depth`.
+fn mouth_gum_depth(mouth: Mouth, side: f32, along: f32, deep: f32) -> f32 {
+    if mouth.arch.x <= 0.0 {
+        return deep;
+    }
+    let size = vec2f(mouth.arch.x, mouth.arch.y - mouth.arch.z);
+    let at = vec2f(side, max(along - mouth.arch.z, 0.0)) / size;
+    let far = length(at);
+    let steep = length(at / size);
+    let per = select(mouth.arch.x, far / max(steep, 1e-4), steep > 1e-4);
+    return MOUTH_GUM_DEEP - (far - 1.0) * per;
+}
+
+// Takes the gums of one jaw out of the hollow.
+fn mouth_ridge(mouth: Mouth, open: f32, lip: f32, deep: f32) -> f32 {
+    let wide = abs(deep - MOUTH_GUM_DEEP) - MOUTH_GUM_WIDE * min(mouth.gums / MOUTH_GUM_SOON, 1.0);
+    let ridge = round_max(wide, mouth.gums - lip, MOUTH_GUM_ROUND);
+    return round_max(open, -ridge, MOUTH_GUM_ROUND);
+}
+
+// Room behind the lips for gums. See `Mouth::with_gums`.
+fn mouth_gums(mouth: Mouth, gap: f32, lips: vec2f, deep: f32, gums: vec2f) -> f32 {
+    let share = min(mouth.gums / MOUTH_GUM_SOON, 1.0);
+    let roof = mouth.gums + MOUTH_PALATE * share;
+    let behind = max(gums.y - MOUTH_GUM_DEEP - MOUTH_GUM_WIDE - MOUTH_FURROW, 0.0);
+    let tongue = mouth.tongue * level(MOUTH_SWELL * behind, MOUTH_TONGUE + roof);
+    let high = max(lips.x - roof, lips.y - roof + tongue);
+    let room = round_max(MOUTH_THICK - deep, high, MOUTH_GUM_ROUND);
+    let open = -round_max(-gap, -room, MOUTH_GUM_ROUND);
+    let upper = mouth_ridge(mouth, open, lips.x, gums.x);
+    return mouth_ridge(mouth, upper, lips.y, gums.y);
+}
+
 // Distance to the hollow of the mouth, where the skin of the head is `skin` away.
 fn mouth_hollow(mouth: Mouth, on_upper: vec3f, on_lower: vec3f, skin: f32) -> f32 {
     let upper = turned(on_upper.zy - mouth.hinge, mouth.line);
@@ -1822,7 +1865,17 @@ fn mouth_hollow(mouth: Mouth, on_upper: vec3f, on_lower: vec3f, skin: f32) -> f3
     let tongue = mouth.tongue * level(MOUTH_SWELL * max(deep - MOUTH_FURROW, 0.0), MOUTH_TONGUE);
     let furrow = min(level(MOUTH_RISE * MOUTH_FURROW, MOUTH_HOLLOW), rise);
     let floor = rise + mouth.tongue * (furrow - rise) - tongue;
-    let gap = max(above / mouth.steep - rise, below / mouth.steep - floor) - MOUTH_LINE * mouth.lip;
+    let slit = max(above / mouth.steep - rise, below / mouth.steep - floor);
+    let seal = clamp((-skin - MOUTH_SEAL.x) / MOUTH_SEAL.y, 0.0, 1.0);
+    let share = min(mouth.gums / MOUTH_GUM_SOON, 1.0);
+    var gap = slit - MOUTH_LINE * mouth.lip * (1.0 - share * seal);
+    if mouth.gums > 0.0 {
+        let gums = vec2f(
+            mouth_gum_depth(mouth, on_upper.x, upper.x, -skin),
+            mouth_gum_depth(mouth, on_lower.x, lower.x, -skin),
+        );
+        gap = mouth_gums(mouth, gap, vec2f(above, below) / mouth.steep, -skin, gums);
+    }
     let between = min(round_max(above, below, mouth.round), 0.0);
     let corner = mouth.corner - mouth.hinge.x - max(upper.x, lower.x) + MOUTH_CHEEK * between;
     let inward = MOUTH_INWARD * min(mouth.cheeks / MOUTH_SHALLOW, 1.0);
@@ -1851,6 +1904,8 @@ fn mouth_of(at: u32) -> Mouth {
         head_data[at + 60u],
         head_data[at + 61u],
         head_data[at + 62u],
+        head_data[at + 63u],
+        head_vector(at + 64u),
     );
 }
 

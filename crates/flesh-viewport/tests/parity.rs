@@ -495,6 +495,7 @@ fn headed(snarl: f32) -> Field {
         blunt: 0.6,
         flat: 0.8,
         fangs: 1.0,
+        gums: 0.05,
         cheeks: 0.2,
         throat: 1.1,
         round_corners: 0.04,

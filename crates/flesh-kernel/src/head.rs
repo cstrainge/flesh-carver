@@ -478,12 +478,15 @@ impl Head {
 
     /// Puts it on its bone, with its jaw as far open as `open`, or else as it is at rest.
     /// `None` if the bone has no length.
-    fn teeth_of(&self, mouth: Mouth) -> Vec<Tooth> {
-        static TEETH: Memo<Vec<Tooth>, 64> = Memo::new();
+    fn teeth_of(&self, mouth: Mouth) -> ([f32; 3], Vec<Tooth>) {
+        static TEETH: Memo<([f32; 3], Vec<Tooth>), 64> = Memo::new();
         let mut digest = Digest::new();
         self.map.digest(&mut digest);
         let key = digest.printed(&mouth).key();
-        TEETH.get(key, || mouth.grow_teeth(|q| self.map.height(q)))
+        TEETH.get(key, || {
+            let mouth = mouth.arched(|q| self.map.height(q));
+            (mouth.arch, mouth.grow_teeth(|q| self.map.height(q)))
+        })
     }
 
     pub(crate) fn placed(
@@ -515,6 +518,8 @@ impl Head {
             let open = open.unwrap_or(mouth.open);
             Mouth { open, ..mouth }.limited()
         });
+        let (arch, teeth) = mouth.map_or_else(Default::default, |mouth| self.teeth_of(mouth));
+        let mouth = mouth.map(|mouth| Mouth { arch, ..mouth });
         (rest.length() > 0.0 && posed.length() > 0.0).then(|| PosedHead {
             name: self.name.clone(),
             home: self.home.clone(),
@@ -525,7 +530,7 @@ impl Head {
             mouth,
             rest_open,
             is_filled: false,
-            teeth: mouth.map_or(Vec::new(), |mouth| self.teeth_of(mouth)),
+            teeth,
         })
     }
 }

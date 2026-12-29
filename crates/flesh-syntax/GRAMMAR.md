@@ -541,6 +541,9 @@ A head has a mouth as soon as one of these is there. Angles are in radians.
     1. `mouth_full` is how full and round the lips are, from 0 for skin on
     skin to 2, and 1 is as usual. `mouth_color` is the color of all that is behind the
     lips, such as `#5f1a22`, and `teeth_color` that of the tips of the teeth.
+    `mouth_gums` is how far from where the lips meet the gums are, up to 0.1. Then the teeth
+    stand in a ridge behind the lips. With the same number as `teeth_length`, upper and
+    lower teeth meet. At 0, which it is by default, the teeth stand in the lips.
     `mouth_cheeks` is how far the mouth goes on behind its corners, inside of the cheeks, for
     a face with a small mouth and teeth further back. It is 0 unless it says so.
     `mouth_throat` is how far down around its hinge the jaw goes, from 0.5 to 1.9, which it
