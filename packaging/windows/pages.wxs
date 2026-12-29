@@ -73,12 +73,12 @@
 
       <Dialog Id="Done" Width="370" Height="270" Title="[ProductName]">
         <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
-        <Control Id="Close" Type="PushButton" X="196" Y="241" Width="66" Height="18" Cancel="yes" Text="Close">
-          <Publish Event="EndDialog" Value="Return" />
-        </Control>
         <Control Id="Start" Type="PushButton" X="268" Y="241" Width="92" Height="18" Default="yes" Text="&amp;Start carving" DisableCondition="REMOVE" HideCondition="REMOVE">
           <Publish Event="DoAction" Value="Start" Order="1" />
           <Publish Event="EndDialog" Value="Return" Order="2" />
+        </Control>
+        <Control Id="Close" Type="PushButton" X="196" Y="241" Width="66" Height="18" Cancel="yes" Text="Close">
+          <Publish Event="EndDialog" Value="Return" />
         </Control>
         <Control Id="Installed" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Hidden="yes" ShowCondition="NOT REMOVE" Text="{\Lead}It's in. You find it in the Start menu, and a double-click on a .flesh file opens it too." />
         <Control Id="Removed" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Hidden="yes" ShowCondition="REMOVE" Text="{\Lead}It's gone. Your creatures are still where you saved them." />

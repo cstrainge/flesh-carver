@@ -71,7 +71,8 @@ $setup.WaitForExit(30000) | Out-Null
 Assert 'it is in the Start menu' (Test-Path $menu)
 Assert 'the list of libraries is there' (Test-Path "$folder\LIBRARIES.txt")
 $listed = Listed
-Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall, HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall | Get-ItemProperty | Where-Object { "$_" -match 'Flesh' } | Format-List *
+foreach ($root in 'HKCU:\Software', 'HKLM:\Software', 'HKCU:\Software\WOW6432Node', 'HKLM:\Software\WOW6432Node') { Get-ItemProperty "$root\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction Ignore | Where-Object { "$_" -match 'Flesh' } | Format-List * }
+Get-Content target/logs/by-hand.txt | Select-String 'Uninstall|ALLUSERS|MSIINSTALLPERUSER|RegisterProduct|Privileged|ARP' | Select-Object -First 40
 Assert 'Windows lists it once' ($listed.Count -eq 1)
 $listed | Format-List DisplayName, DisplayVersion, Publisher, DisplayIcon, URLInfoAbout, EstimatedSize
 
