@@ -72,7 +72,7 @@ impl Studio {
     pub fn group_starts(&self) -> Vec<JointId> {
         let starts = self.group.iter().filter_map(|part| match part {
             Part::Limb(name) | Part::Joint(name) => self.armature.find(name),
-            Part::Plate(_) => None,
+            Part::Plate(_) | Part::Strap(_) => None,
         });
         starts.collect()
     }

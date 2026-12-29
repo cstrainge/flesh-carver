@@ -107,6 +107,11 @@ enum Edit {
     TuneWeb,
     Paint,
     Mask,
+    /// Only one limb shows, or all of it again. The edits after it have to live with that.
+    Isolate,
+    PullString,
+    TuneString,
+    CutString,
     MakeSlider,
     MoveSlider,
     /// Edit layers are made, picked, hidden and merged. What is picked stays in hand for the
@@ -194,6 +199,13 @@ const ON_WEBS: [Edit; 5] = [
     Edit::TuneWeb,
 ];
 const ON_SLIDERS: [Edit; 3] = [Edit::MakeSlider, Edit::MoveSlider, Edit::Layers];
+const ON_STRINGS: [Edit; 5] = [
+    Edit::Isolate,
+    Edit::PullString,
+    Edit::PullString,
+    Edit::TuneString,
+    Edit::CutString,
+];
 /// What a slider is made of.
 const RESHAPING: [Edit; 14] = [
     Edit::Stretch,
@@ -476,7 +488,11 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 let plate = dice
                     .pick(&plates)
                     .map(|plate| Part::Plate(plate.name.clone()));
-                let any = [Some(joint), limb, plate].into_iter().flatten();
+                let straps: Vec<_> = studio.armature.straps().iter().collect();
+                let strap = dice
+                    .pick(&straps)
+                    .map(|strap| Part::Strap(strap.name.clone()));
+                let any = [Some(joint), limb, plate, strap].into_iter().flatten();
                 parts.extend(dice.pick(&any.collect::<Vec<_>>()));
             }
             parts.dedup();
@@ -593,6 +609,44 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             let Some(plate) = plate else { return name };
             studio.plate_delete(&plate);
             return plate.to_string();
+        }
+        Edit::Isolate => {
+            if studio.isolated().is_some() {
+                studio.show_all();
+            } else {
+                let limb = studio.whole_limb(handle);
+                studio.isolate(&[limb.unwrap_or(studio.handles()[handle].joint)]);
+            }
+        }
+        Edit::PullString => {
+            let shown: Vec<_> = studio.flesh().plates().iter().map(|p| p.origin).collect();
+            let ends = [dice.pick(&shown), dice.pick(&shown)].map(|p| p.unwrap_or(position));
+            let [from, to] = ends.map(|p| camera.locate(p));
+            if studio.string_pull(&camera, from, REACH) {
+                for at in on_way(from, to, 4) {
+                    studio.string_drag(&camera, at);
+                }
+                studio.string_release(&camera, to, REACH);
+            }
+        }
+        Edit::TuneString => {
+            let Some(plate) = plate else { return name };
+            studio.pick_plate(plate.clone());
+            let dials = studio.string_dials();
+            if !dials.is_empty() {
+                let index = dice.below(dials.len());
+                let [low, high] = dials[index].range;
+                studio.set_string_dial(index, dice.between(low, high));
+                studio.finish_string_dial();
+            }
+            return plate.to_string();
+        }
+        Edit::CutString => {
+            let ties: Vec<_> = studio.armature().ties().iter().collect();
+            let tie = dice.pick(&ties).map(|tie| tie.name.to_string());
+            let Some(tie) = tie else { return name };
+            studio.string_delete(&tie);
+            return tie;
         }
         Edit::PullMuscle => {
             let Some(strap) = strap else { return name };
@@ -1319,6 +1373,9 @@ impl Places {
             let tilted = [Some(on.to_owned()), twin_name(on)];
             let tilt = |name: &String| match edit {
                 Edit::Row if tilted.contains(&Some(name.clone())) => 2.0 * self.thick[name],
+                // A plate is stiff. With a corner pulled far away, its middle leaves a round body.
+                Edit::MovePlate | Edit::ReshapePlate if tilted.contains(&Some(name.clone())) => 0.1,
+                Edit::MakeSlider if on.contains(&format!("MovePlate {name} ")) => 0.1,
                 _ => 0.0,
             };
             for (name, was) in &self.gaps {
@@ -1479,24 +1536,26 @@ fn beating(seed: u64) -> Result<(), String> {
     let mut mask_dice = Dice(!seed);
     let mut hair_dice = Dice(!seed << 13);
     let mut web_dice = Dice(!seed << 21);
+    let mut string_dice = Dice(!seed << 13);
     let mut slider_dice = Dice(!seed << 7);
     let first = all_of(&studio);
     let mut log = Vec::new();
     // These do not keep it from being beaten further.
     let mut troubles = Vec::new();
     let result = (|| {
-        // Hair and webs are more on top, so that the others are the same as without them.
+        // Hair, webs and strings are more on top, so that the others are the same as without them.
         let turns =
             (0..2 * EDITS).flat_map(|i| [(i, false, false), (i, true, false), (i, false, true)]);
         let is_on = |(i, is_hair, is_web): &(usize, bool, bool)| match (is_hair, is_web) {
             (true, _) => i % 8 == 5,
-            (_, true) => i % 8 == 3,
+            (_, true) => i % 4 == 3,
             _ => true,
         };
         for (i, is_hair, is_web) in turns.filter(is_on) {
             // One of the others between each of these.
             let (dice, edits) = match i % 4 {
                 _ if is_hair => (&mut hair_dice, &ON_HAIR[..]),
+                _ if is_web && i % 8 == 7 => (&mut string_dice, &ON_STRINGS[..]),
                 _ if is_web => (&mut web_dice, &ON_WEBS[..]),
                 1 => (&mut mask_dice, &ON_MASKS[..]),
                 3 => (&mut slider_dice, &ON_SLIDERS[..]),
