@@ -61,7 +61,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   set how close they are and how big the last one is.
   *Split in two* cuts the limb of the picked joint in two along its length, from that joint
   on. A hand shares out its fingers, and muscles, plates and clay go with the half that they
-  are on. Its dials then set how far apart the halves are and turn the cut.
+  are on. Its dials then set how far apart the halves are and turn the cut. With *Mirror* on,
+  a tail in the middle becomes a left and a right one.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Drag the flesh, and that part swings from the
