@@ -10,7 +10,7 @@ use std::{
 
 use flesh_mesh::{Print, Size};
 
-use crate::studio::WHOLE;
+use crate::studio::{WHOLE, Webbed};
 use crate::{
     Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HungString, KnotKind,
     Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part, Pulled, Room, Strung, Studio,
@@ -270,6 +270,8 @@ enum Drag {
     Jaw,
     /// Skin between limbs that is pulled further out.
     Web,
+    /// A line for a web, or the web that comes out of it.
+    Line,
     /// A jaw or an eyelid that is being posed.
     Face,
     /// Skin that is being pulled for an expression.
@@ -606,6 +608,7 @@ impl App {
             Some((_, Drag::Eye)) => self.pull_eye(),
             Some((_, Drag::Jaw)) => self.pull_jaw(),
             Some((_, Drag::Web)) => self.pull_web(),
+            Some((_, Drag::Line)) => self.pull_line(),
             Some((_, Drag::Face)) => self.pull_face(),
             Some((_, Drag::Tug)) => self.pull_tug(),
             Some((_, Drag::Part)) => self.pull_part(),
@@ -1010,6 +1013,9 @@ impl App {
         if is_working && self.tunes() == Tunes::Web {
             marks.extend(self.studio.web_marks());
         }
+        if self.tool == Tool::Web && self.studio.has_line() {
+            marks.push(self.studio.web_line());
+        }
         // Its lines would cover what is changing.
         let changes_stroke = self.is_over_panel()
             || self.tuning == Some(Tuning::Stroke)
@@ -1182,6 +1188,7 @@ impl App {
             dots,
             gizmo,
             draws_ribs: self.studio.draws_ribs(),
+            has_line: self.studio.has_line(),
             skin_stretches: self.studio.skin_stretches(),
             sketch: self.studio.plate_edge().iter().map(pixels).collect(),
             strings: strings.collect(),
@@ -1863,6 +1870,7 @@ impl App {
             self.studio.finish_expression();
         }
         self.tool = tool;
+        self.studio.drop_line();
         self.studio.show_masks(tool == Tool::Mask);
         self.message = None;
         if tool == Tool::Fan
@@ -2317,6 +2325,7 @@ impl App {
             Tool::Pose | Tool::Muscle => self.studio.folding(handle),
             Tool::Shape
             | Tool::Fan
+            | Tool::Web
             | Tool::Fat
             | Tool::Skin
             | Tool::Plate
@@ -2467,6 +2476,11 @@ impl App {
             Tool::Pose => Tunes::Loose,
             Tool::Shape => Tunes::Shape,
             Tool::Hair => Tunes::Lock,
+            Tool::Web
+                if self.tuned == Some(Tunes::Web) && self.studio.picked_web_name().is_some() =>
+            {
+                Tunes::Web
+            }
             Tool::Muscle => Tunes::Strap,
             Tool::Skin => Tunes::Skin,
             Tool::Fan => match self.studio.feature() {
@@ -2564,6 +2578,7 @@ impl App {
         match self.tool {
             Tool::Shape
             | Tool::Fan
+            | Tool::Web
             | Tool::Fat
             | Tool::Skin
             | Tool::Scar
@@ -2778,6 +2793,17 @@ impl App {
             }
             return;
         }
+        if self.tool == Tool::Web {
+            let is_on_line = self.is_on_line();
+            self.pointer = if self.makes() && self.is_on_skin() {
+                CursorIcon::Copy
+            } else if !self.makes() && (is_on_line || self.web_under_cursor().is_some()) {
+                CursorIcon::Move
+            } else {
+                CursorIcon::Default
+            };
+            return;
+        }
         if let Some(scar) = self.scar_under_cursor() {
             self.doomed = scar;
             self.pointer = CursorIcon::Crosshair;
@@ -2941,6 +2967,7 @@ impl App {
                 Tool::Grow | Tool::Fan => CursorIcon::Copy,
                 Tool::String => CursorIcon::Alias,
                 Tool::Select
+                | Tool::Web
                 | Tool::Plate
                 | Tool::Scar
                 | Tool::Sculpt
@@ -3282,6 +3309,23 @@ impl App {
                 self.grabbed_at = self.cursor;
                 self.studio.fan_press(&self.camera, at).then_some(Drag::Fan)
             }
+            Tool::Web => {
+                let (at, reach) = self.touch()?;
+                self.grabbed_at = self.cursor;
+                if self.makes() {
+                    return self
+                        .studio
+                        .line_press(&self.camera, at)
+                        .then_some(Drag::Line);
+                }
+                if self.studio.line_grab(&self.camera, at, reach) {
+                    return Some(Drag::Line);
+                }
+                if self.studio.web_press(&self.camera, ray) {
+                    return Some(Drag::Web);
+                }
+                self.is_on_skin().then_some(Drag::Bare)
+            }
             Tool::Skin => {
                 self.studio.flesh().raycast(eye, ray)?;
                 self.studio.dress_press(eye, ray);
@@ -3529,7 +3573,7 @@ impl App {
                 Some(Target::Strap(strap))
             }
             Tool::Select if self.tuned == Some(Tunes::Mouth) => Some(Target::Mouth),
-            Tool::Select if self.tuned == Some(Tunes::Web) => {
+            Tool::Select | Tool::Web if self.tuned == Some(Tunes::Web) => {
                 self.studio.picked_web_name().map(Target::Web)
             }
             Tool::Select if self.tuned == Some(Tunes::Eye) => {
@@ -3611,6 +3655,21 @@ impl App {
         } else {
             self.select(self.studio.handle_under(eye, ray, false));
             self.is_whole = true;
+        }
+    }
+
+    /// Selects the web under a click of the Web tool. The line stays only for one that hits it.
+    fn pick_line_or_web(&mut self) {
+        if self.is_on_line() {
+            return;
+        }
+        self.changed = true;
+        self.studio.drop_line();
+        self.studio.deselect();
+        self.select(None);
+        let (eye, ray) = (self.camera.eye(), self.ray(self.cursor));
+        if self.studio.pick_web(eye, ray) {
+            self.tuned = Some(Tunes::Web);
         }
     }
 
@@ -3898,6 +3957,23 @@ impl App {
         }
     }
 
+    fn is_on_line(&self) -> bool {
+        self.touch().is_some_and(|(at, reach)| {
+            let near = self.studio.line_near(&self.camera, at, reach);
+            near.is_some()
+        })
+    }
+
+    /// Brings the web that comes out of a line to the pointer.
+    fn pull_line(&mut self) {
+        if self.is_still() || self.studio.is_drawing_line() {
+            return;
+        }
+        self.studio
+            .web_line_drag(&self.camera, self.place(self.cursor));
+        self.changed = true;
+    }
+
     fn pull_web(&mut self) {
         if !self.is_still() {
             let ray = self.ray(self.cursor);
@@ -3983,7 +4059,8 @@ impl App {
             | Drag::Stroke
             | Drag::Done => {}
             Drag::Sculpt if self.studio.is_moving_lump() => {}
-            Drag::Paint | Drag::Sculpt | Drag::Plate | Drag::String | Drag::Lock => {
+            Drag::Line if !self.studio.is_drawing_line() => {}
+            Drag::Paint | Drag::Sculpt | Drag::Plate | Drag::String | Drag::Lock | Drag::Line => {
                 if self.trail.is_empty() {
                     self.trail.push(from);
                 }
@@ -4043,6 +4120,12 @@ impl App {
                         let place = self.place(at);
                         self.studio.lock_drag(&self.camera, place);
                     }
+                }
+            }
+            Drag::Line => {
+                for at in spots {
+                    let place = self.place(at);
+                    self.studio.web_line_drag(&self.camera, place);
                 }
             }
             Drag::Plate => {
@@ -4173,8 +4256,33 @@ impl App {
                     self.studio.deselect();
                     self.select(None);
                     self.tuned = Some(Tunes::Web);
+                } else if self.tool == Tool::Web {
+                    self.pick_line_or_web();
                 } else {
                     self.pick_flesh();
+                }
+            }
+            Some((_, Drag::Line)) => {
+                self.pull_line();
+                match self.studio.web_line_release() {
+                    Webbed::Line => {
+                        self.studio.deselect();
+                        self.select(None);
+                        self.say("Now drag the line, and the web comes out of it.");
+                    }
+                    Webbed::Web => {
+                        self.studio.deselect();
+                        self.select(None);
+                        self.tuned = Some(Tunes::Web);
+                    }
+                    Webbed::TooShort if !self.is_dragged => self.pick_line_or_web(),
+                    Webbed::TooShort if self.studio.has_line() => {
+                        self.say("Drag the line farther to pull a web out of it.");
+                    }
+                    Webbed::TooShort => self.say("Draw a longer line on the skin."),
+                    Webbed::Refused => {
+                        self.say("There is no way to hang a web here. Try another line.");
+                    }
                 }
             }
             Some((_, Drag::Jaw)) => {
@@ -4258,6 +4366,14 @@ impl App {
                 self.studio.row_release();
             }
             Some((_, Drag::Box)) => self.select_box(),
+            Some((_, Drag::Bare)) if self.tool == Tool::Web => {
+                if self.is_dragged {
+                    let key = desk::command();
+                    self.say(format!("Hold {key} to draw a line for a web here."));
+                } else {
+                    self.pick_line_or_web();
+                }
+            }
             Some((_, Drag::Bare)) if self.is_dragged => {
                 let key = desk::command();
                 self.say(format!("Hold {key} and drag to make a muscle here."));
@@ -4311,6 +4427,11 @@ impl App {
 
     fn undo(&mut self, redo: bool) {
         self.stop_playing();
+        // The line is what was done last, though nothing on the creature.
+        if !redo && self.studio.has_line() {
+            return self.studio.drop_line();
+        }
+        self.studio.drop_line();
         if redo {
             self.studio.redo();
         } else {
@@ -4336,6 +4457,9 @@ impl App {
             self.changed = true;
         } else if matches!(self.drag, Some((_, Drag::Tug))) {
             self.studio.tug_wheel(amount.exp());
+            self.changed = true;
+        } else if matches!(self.drag, Some((_, Drag::Line))) && self.studio.web_wheel(amount.exp())
+        {
             self.changed = true;
         } else if matches!(self.drag, Some((_, Drag::Fan))) {
             self.studio.fan_wheel(amount);
@@ -4405,6 +4529,8 @@ impl App {
             self.studio.tug_wheel(factor);
         } else if matches!(self.drag, Some((_, Drag::Fan))) {
             self.studio.fan_wheel(factor - 1.0);
+        } else if matches!(self.drag, Some((_, Drag::Line))) {
+            self.studio.web_wheel(factor);
         } else if self.tool == Tool::Scar {
             self.studio.set_brush(self.studio.brush() * factor);
         } else if self.tool == Tool::Sculpt {
@@ -4804,6 +4930,7 @@ impl App {
         self.select(None);
         self.studio.finish_expression();
         self.studio.deselect();
+        self.studio.drop_line();
     }
 
     /// Whether a brush takes away instead of adding.
@@ -4959,6 +5086,38 @@ pub mod tests {
         let beside = Point::new(150.0, 150.0);
         drag(&mut app, beside, beside);
         assert_eq!(app.selected(), None);
+    }
+
+    #[test]
+    fn a_line_with_ctrl_makes_a_web_and_a_plain_drag_does_not() {
+        let mut app = table();
+        app.key(Key::Character("w".into()));
+        assert_eq!(app.desk().tool, Tool::Web);
+        let [from, to] = [1, 2].map(|i| joint(&app, i));
+        let half = Point::new(0.5 * (from.x + to.x), 0.5 * (from.y + to.y));
+        drag(&mut app, from, to);
+        assert!(!app.studio.has_line());
+        assert!(!app.studio.is_unsaved());
+
+        let held = Modifiers {
+            control: !cfg!(target_os = "macos"),
+            logo: cfg!(target_os = "macos"),
+            ..Modifiers::default()
+        };
+        app.set_modifiers(held);
+        drag(&mut app, from, to);
+        app.set_modifiers(Modifiers::default());
+        assert!(app.studio.has_line());
+        assert!(!app.studio.is_unsaved());
+
+        let webs = |app: &App| app.studio.armature().webs().len();
+        drag(&mut app, half, Point::new(half.x + 400.0, half.y));
+        assert!(!app.studio.has_line());
+        assert!(webs(&app) > 0);
+        assert!(app.studio.picked_web_name().is_some());
+        assert!(!app.desk().dials.is_empty());
+        command(&mut app, "z");
+        assert_eq!(webs(&app), 0);
     }
 
     #[test]
