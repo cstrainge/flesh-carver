@@ -18,6 +18,8 @@ use flesh_mesh::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::hair_strips::{BUDGETS, Growth, feather_bones, strips};
+
 /// How many textures are written at the same time.
 const PACKERS: usize = 3;
 
@@ -27,6 +29,9 @@ pub const NORMAL: usize = 4096;
 pub const HERO: usize = 8192;
 /// Sizes for crowds and small devices.
 pub const SMALLER: [usize; 2] = [2048, 1024];
+
+/// The most for pictures of hair. Many strips share them.
+const HAIR: usize = 2048;
 
 /// What to say to that.
 pub const TEXTURES: &str = "With its bones, every level of detail and its textures. Larger ones show \
@@ -86,8 +91,8 @@ impl Default for Settings {
     }
 }
 
-/// What a creature has that no file gets yet, in words for the artist. `None` if all of it goes
-/// along.
+/// What a creature has that does not go into a print or an `.obj` yet, in words for the artist.
+/// `None` if all of it goes along.
 pub fn left_behind(scars: &[Vec<Scar>]) -> Option<&'static str> {
     let shown = || scars.iter().flatten().filter(|scar| scar.is_visible());
     let has_hair = shown().any(|scar| scar.hair().is_some());
@@ -249,21 +254,41 @@ pub fn export(
     let masks: Vec<_> = masks
         .map(|label| painted(flesh, label, scars, None))
         .collect();
-    let behind = left_behind(scars).map_or(String::new(), |what| format!(" {what}"));
+    // Without a picture, strips of hair are just planks.
+    let is_bare = path
+        .extension()
+        .is_some_and(|ending| ending.eq_ignore_ascii_case("obj"));
+    let mut growth = Growth::default();
+    // Rows that a slider hides still have their bones.
+    let mut grown = scars.iter().flatten();
+    if !is_bare && grown.any(|scar| scar.hair().is_some() || scar.row().is_some()) {
+        doing("Turning hair and feathers into strips".into());
+        growth = strips(flesh, scars, BUDGETS, settings.side.min(HAIR));
+        doing("Turning flesh into quads".into());
+    }
+    let feathers = |posed: &Field| feather_bones(posed, scars);
     if !settings.in_layers {
         let mut model = Model::variant(name, armature, original, flesh)?;
         model.size = settings.size;
-        model.add_moves(armature, original, flesh, moves, floor);
-        let mut done = write(&model, floor, scars, &masks, &coats, path, settings, doing)?;
-        done.told += &behind;
-        return Ok(done);
+        model.add_strips(&growth.strips);
+        model.add_moves_with(armature, original, flesh, moves, floor, Some(&feathers));
+        let looks = Looks {
+            scars,
+            masks: &masks,
+            coats: &coats,
+            hair: &growth.pictures,
+        };
+        return write(&model, floor, &looks, path, settings, doing);
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ending = path.extension().unwrap_or_default().to_string_lossy();
     let mut layers = Model::layers(name, armature, original, flesh)?;
-    for (_, model) in &mut layers {
+    for (layer, model) in &mut layers {
         model.size = settings.size;
-        model.add_moves(armature, original, flesh, moves, floor);
+        if layer == "flesh" {
+            model.add_strips(&growth.strips);
+        }
+        model.add_moves_with(armature, original, flesh, moves, floor, Some(&feathers));
     }
     if layers.len() < 2 {
         return Err("it has nothing hard in it that could be a layer of its own".into());
@@ -273,7 +298,17 @@ pub fn export(
         let layer = layer.replace(|c: char| !c.is_alphanumeric() && c != '-', "_");
         let file = format!("{stem}_{layer}.{ending}");
         let path = path.with_file_name(file);
-        write(model, floor, scars, &masks, &coats, &path, settings, doing)
+        let looks = Looks {
+            scars,
+            masks: &masks,
+            coats: &coats,
+            hair: if layer == "flesh" {
+                &growth.pictures
+            } else {
+                &[]
+            },
+        };
+        write(model, floor, &looks, &path, settings, doing)
     });
     let mut all = told.collect::<Result<Vec<_>, _>>()?.into_iter();
     let mut first = all.next().expect("there are at least two");
@@ -281,7 +316,6 @@ pub fn export(
         first.told += &format!(" {}", layer.told);
         first.files.extend(layer.files);
     }
-    first.told += &behind;
     Ok(first)
 }
 
@@ -341,13 +375,36 @@ fn write_pieces(solids: &[Solid], path: &Path) -> io::Result<String> {
     Ok(folder)
 }
 
-#[expect(clippy::too_many_arguments)]
+/// What textures show.
+struct Looks<'a> {
+    scars: &'a [Vec<Scar>],
+    masks: &'a [Mask],
+    coats: &'a Coats,
+    /// These are ready.
+    hair: &'a [Texture],
+}
+
+impl Looks<'_> {
+    /// A `.glb` takes how see-through hair is from the color.
+    fn see_through(&self) -> Vec<Texture> {
+        let mut all = self.hair.to_vec();
+        let opacity = self.hair.iter().find(|one| one.shows == "opacity");
+        let color = all.iter_mut().find(|one| one.shows == "color");
+        if let (Some(opacity), Some(color)) = (opacity, color) {
+            let pixels = color.pixels.as_chunks::<3>().0.iter().zip(&opacity.pixels);
+            color.pixels = pixels
+                .flat_map(|(rgb, a)| [rgb[0], rgb[1], rgb[2], *a])
+                .collect();
+            color.channels = 4;
+        }
+        all
+    }
+}
+
 fn write(
     model: &Model,
     floor: Option<&Floor>,
-    scars: &[Vec<Scar>],
-    masks: &[Mask],
-    coats: &Coats,
+    looks: &Looks<'_>,
     path: &Path,
     settings: &Settings,
     doing: Hears<'_>,
@@ -367,6 +424,9 @@ fn write(
         Some("obj") => {
             whole(path, |to| write_obj(&model.joined(), version, to))?;
             told += ". An .obj has only quads, without bones, moves or textures.";
+            if let Some(behind) = left_behind(looks.scars) {
+                told += &format!(" {behind}");
+            }
         }
         Some(ending @ ("fbx" | "glb")) => {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -394,11 +454,19 @@ fn write(
             };
             thread::scope(|scope| {
                 let packers = [(); PACKERS].map(|()| scope.spawn(pack));
-                let scars = scars.iter().flatten();
-                let baked = bake(model, scars, masks, coats, settings.side, |texture| {
+                let mut hand = |texture: Texture| {
                     files.push(there.join(called(&texture)));
                     doing(format!("Painting the textures, {} done", files.len() - 1));
                     ready.send(texture)
+                };
+                let hair = match ending {
+                    "glb" => looks.see_through(),
+                    _ => looks.hair.to_vec(),
+                };
+                let handed = hair.into_iter().try_for_each(&mut hand);
+                let scars = looks.scars.iter().flatten();
+                let baked = handed.and_then(|()| {
+                    bake(model, scars, looks.masks, looks.coats, settings.side, hand)
                 });
                 drop(ready);
                 for packer in packers {
@@ -477,6 +545,7 @@ fn save(texture: &Texture, path: &Path, settings: &Settings) -> io::Result<()> {
     png.set_color(match texture.channels {
         _ if is_surface => png::ColorType::Rgba,
         1 => png::ColorType::Grayscale,
+        4 => png::ColorType::Rgba,
         _ => png::ColorType::Rgb,
     });
     if texture.shows == "color" {
