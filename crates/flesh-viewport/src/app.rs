@@ -1507,12 +1507,21 @@ pub mod tests {
             ("open the jaw", "Open the jaw"),
             ("open jaw", "Open the jaw"),
             ("jaw", "Pose: Jaw"),
+            ("shut the jaw", "Shut the jaw"),
+        ] {
+            let list = crate::commands::all(&app.desk());
+            let found = crate::find::find(&list, text, &[]);
+            assert_eq!(found[0].command.label, label, "for {text:?}");
+        }
+        // These are the names of expressions too.
+        for (text, label) in [
             ("close mouth", "Shut the jaw"),
             ("blink", "Shut the eyelids"),
         ] {
             let list = crate::commands::all(&app.desk());
             let found = crate::find::find(&list, text, &[]);
-            assert_eq!(found[0].command.label, label, "for {text:?}");
+            let first: Vec<_> = found.iter().take(3).map(|it| &*it.command.label).collect();
+            assert!(first.contains(&label), "for {text:?}: {first:?}");
         }
 
         // On the left of the lower jaw, a little below the middle of the lip.
