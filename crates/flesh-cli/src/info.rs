@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use flesh_kernel::Pose;
+use flesh_kernel::{Pose, Quat};
 use serde_json::{Value, json};
 
 use crate::{
@@ -26,8 +26,9 @@ layers. A folder stands for all .flesh files in it.
 pub const CHECK_USAGE: &str = "\
 Usage: flesh-carver check CREATURE...
 
-Fails if anything in a creature cannot be read or used, and tells what and where. A folder
-stands for all .flesh files in it.";
+Fails if anything in a creature cannot be read or used, and tells what and where. Also
+lists the joints that its pose turns further than their limits let them. A folder stands
+for all .flesh files in it.";
 
 pub fn run(args: Vec<String>) -> Result<(), Problem> {
     let (wants_json, args): (Vec<_>, _) = args.into_iter().partition(|arg| arg == "--json");
@@ -57,8 +58,21 @@ pub fn check(args: Vec<String>) -> Result<(), Problem> {
         &paths(args)?,
         |path| path,
         |path| {
-            open(path, &Changes::default(), true)?;
+            let document = open(path, &Changes::default(), true)?;
             println!("{}: fine", path.display());
+            if let Some(armature) = document.build().armature {
+                let pose = document.carving().stance().pose(&armature);
+                for (joint, turns) in armature.cut_short(&pose) {
+                    let [asked, got] =
+                        turns.map(|turn| turn.angle_between(Quat::IDENTITY).to_degrees());
+                    let short = turns[0].angle_between(turns[1]).to_degrees();
+                    println!(
+                        "  {} is stopped by its limits: turned {asked:.0} degrees, it gets to \
+                         {got:.0}, {short:.0} away",
+                        armature.name(joint)
+                    );
+                }
+            }
             Ok(())
         },
     )

@@ -44,6 +44,7 @@ mod pace;
 pub mod page;
 pub mod place;
 pub mod plain;
+pub mod portrait;
 pub mod prefabs;
 pub mod prefs;
 pub mod recovery;

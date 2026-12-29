@@ -383,6 +383,17 @@ impl Armature {
         untwisted(bend, along, Quat::from_rotation_arc(along, bend * along))
     }
 
+    /// The joints that a pose turns further than the body lets them, with how far it asks for and
+    /// how far they get.
+    pub fn cut_short(&self, pose: &Pose) -> Vec<(JointId, [Quat; 2])> {
+        let settled = self.settled(pose);
+        let joints = self.joints(pose).into_iter().map(|(joint, _)| joint);
+        let turns = joints.map(|joint| (joint, [pose, &settled].map(|pose| pose.rotation(joint))));
+        turns
+            .filter(|(_, [asked, got])| asked.angle_between(*got) > 0.5_f32.to_radians())
+            .collect()
+    }
+
     /// How far a turn of a joint goes in terms of other limits than its own: how far it is
     /// bent, how far to the side of that, and how far it is twisted. A cone has no side, and
     /// its bend is told from its middle. Without limits there is nothing to tell it from.
