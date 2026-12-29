@@ -66,6 +66,7 @@ mod surface;
 mod twins;
 mod unwrap;
 mod webs;
+mod weights;
 
 pub use bake::{Texture, bake};
 pub use bends::{Bend, Moves};
