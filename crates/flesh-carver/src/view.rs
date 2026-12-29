@@ -8,6 +8,7 @@ use std::{
 
 use flesh_viewport::{
     Coming, Frame, Gpu, Light, OrbitCamera, Pace, Renderer, Small, Studio, clawed_arm,
+    portrait::{Easel, Plate},
     trip::Shutter,
 };
 use gpui::{Bounds, NativeView, Pixels, RenderImage, Window};
@@ -35,6 +36,8 @@ pub struct Engine {
     format: wgpu::TextureFormat,
     sharp: Option<Sharp>,
     outline: Outline,
+    /// The small picture for the list of creatures, while it is being drawn.
+    easel: Option<Easel>,
 }
 
 /// The sharp image, which takes too long to draw at once. It is drawn out of sight, a few rows
@@ -111,6 +114,7 @@ impl Engine {
             format,
             sharp: None,
             outline: Outline::default(),
+            easel: None,
         })
     }
 
@@ -199,6 +203,7 @@ impl Engine {
             (sharp.frame, sharp.rows, sharp.is_done) = (Some(*frame), 0, false);
         }
         if !sharp.is_done {
+            self.easel = None;
             let until = Some(Instant::now() + SPELL);
             sharp.is_done =
                 self.creature
@@ -228,6 +233,20 @@ impl Engine {
         Some(now)
     }
 
+    /// Goes on for a moment with a small picture of the creature from there. Returns it once
+    /// all of it is drawn. Anything else that is drawn meanwhile makes it start over.
+    fn portray(&mut self, camera: OrbitCamera) -> Option<Arc<Plate>> {
+        let easel = self.easel.take().filter(|easel| easel.camera() == camera);
+        let mut easel = easel.unwrap_or_else(|| Easel::new(&self.gpu, &self.creature, camera));
+        if !easel.go_on(&self.gpu, &self.creature, Instant::now() + SPELL) {
+            self.easel = Some(easel);
+            return None;
+        }
+        let plate = Arc::new(Plate::default());
+        easel.finish(&self.gpu, plate.clone());
+        Some(plate)
+    }
+
     /// Something to draw this frame on out of sight, which can be copied from. That is `old`
     /// if it fits.
     pub fn canvas(&self, size: [u32; 2], old: Option<Canvas>) -> Canvas {
@@ -255,6 +274,7 @@ impl Engine {
     }
 
     fn start_over(&mut self) {
+        self.easel = None;
         if let Some(sharp) = &mut self.sharp {
             sharp.frame = None;
         }
@@ -327,6 +347,11 @@ impl View {
         self.engine_mut().draw_outline(camera, now, window)
     }
 
+    /// See [`Engine::portray`].
+    pub fn portray(&mut self, camera: OrbitCamera) -> Option<Arc<Plate>> {
+        self.engine_mut().portray(camera)
+    }
+
     pub fn outline(&self) -> Option<Arc<RenderImage>> {
         self.engine().outline.image.clone()
     }
@@ -363,6 +388,14 @@ impl View {
     /// Whether to leave the creature as it is for now. See [`Gpu::is_busy`].
     pub fn is_busy(&self) -> bool {
         self.engine().gpu.is_busy()
+    }
+
+    /// Which graphics card draws, and how.
+    pub fn card(&self) -> String {
+        let card = self.engine().gpu.adapter.get_info();
+        let words = [card.name, card.backend.to_string(), card.driver_info];
+        let words: Vec<_> = words.into_iter().filter(|word| !word.is_empty()).collect();
+        words.join(", ")
     }
 
     /// Whether the graphics card has given up. Only a new view helps then.
