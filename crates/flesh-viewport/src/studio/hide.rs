@@ -404,9 +404,8 @@ impl Studio {
         match known {
             Some(mask) => self.pick_mask(mask),
             None => self.add_label(MaskLabel {
-                name,
                 exports: false,
-                finish: None,
+                ..MaskLabel::new(name)
             }),
         }
         self.mask_press(camera, ray, wipes)
