@@ -47,8 +47,10 @@ pub fn run(
     let events = events.build()?;
     let context = egui::Context::default();
     ui::set_look(&context);
+    let mut app = app::start(creature, camera, show_bones);
+    app.set_build(env!("FLESH_BUILD"));
     let mut shell = Shell {
-        app: app::start(creature, camera, show_bones),
+        app,
         context,
         returns: events.create_proxy(),
         cursor: Point::default(),
@@ -195,10 +197,12 @@ impl Shell {
         } else if screen.has_hair_come() {
             screen.load(self.app.studio());
         }
-        let again = match screen.draw(frame, output, is_still) {
+        let shutter = self.app.shutter();
+        let again = match screen.draw(frame, output, is_still, shutter) {
             Ok(again) => again,
             Err(error) => return self.fail(events, error),
         };
+        self.app.drawn();
         let next = again.into_iter().chain(self.app.next_change(now)).min();
         // The panels show what was there before the actions.
         if acted || next.is_some_and(|at| at <= Instant::now()) {

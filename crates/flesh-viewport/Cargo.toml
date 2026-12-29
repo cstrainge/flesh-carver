@@ -16,6 +16,7 @@ flesh-mesh = { path = "../flesh-mesh" }
 flate2 = "1"
 glam = "0.34"
 half = "2"
+jiff = "1"
 png = "0.18"
 rayon = "1"
 serde = { version = "1", features = ["derive", "rc"] }

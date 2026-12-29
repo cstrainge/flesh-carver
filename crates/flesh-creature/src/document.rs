@@ -360,6 +360,14 @@ impl Document {
         self.library.files[1..].iter().map(|(_, tree)| tree.text())
     }
 
+    /// The same with the name of the creature that each is read for.
+    pub fn inherited_files(&self) -> impl Iterator<Item = (String, String)> {
+        self.library.files[1..].iter().map(|(file, tree)| {
+            let name = Path::new(file).file_stem().unwrap_or_default();
+            (name.to_string_lossy().into_owned(), tree.text())
+        })
+    }
+
     /// What the file held when it was last read or written, and what an older `.carve`
     /// file holds that is not in there yet.
     pub fn saved(&self) -> [String; 2] {

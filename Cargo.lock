@@ -2040,6 +2040,7 @@ dependencies = [
  "flesh-mesh",
  "glam",
  "half",
+ "jiff 1.1.1",
  "png",
  "pollster 1.0.3",
  "rayon",

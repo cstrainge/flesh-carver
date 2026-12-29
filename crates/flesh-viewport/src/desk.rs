@@ -236,6 +236,10 @@ pub struct Desk<'a> {
     pub shaping: Option<Option<OwnSlider>>,
     /// The slider that gets another name.
     pub naming: Option<&'a str>,
+    /// How many moments are marked, while what the hand does is being recorded.
+    pub records: Option<usize>,
+    /// The mark that wants a word about why, in one line. The answer is [`Action::SayWhy`].
+    pub asks_why: Option<usize>,
     /// Tells the form for that apart from earlier ones, which are done.
     pub form: usize,
     pub notices: &'a [String],
@@ -509,6 +513,12 @@ pub enum Action {
     NameSlider(String),
     LabelSlider(String, String),
     KeepName,
+    /// Records what the hand does from now on, or ends that. See [`trip`](crate::trip).
+    Record(bool),
+    /// This moment sucks. Soon after another one, asks why.
+    Mark,
+    /// Why the last mark sucks. Nothing if it is empty.
+    SayWhy(String),
 }
 
 /// What the ball asks for. A drag tells how far it went in all.

@@ -659,6 +659,30 @@ impl Studio {
         self.contents() != self.clean
     }
 
+    /// What its files held when it was opened or last saved.
+    pub(crate) fn clean_texts(&self) -> Option<&[String; 2]> {
+        self.clean.as_ref()
+    }
+
+    /// Counts the creature as something to lose, whatever it is like.
+    pub(crate) fn set_unsaved(&mut self) {
+        self.clean = None;
+    }
+
+    /// How big the creature was when it came.
+    pub(crate) fn size_at_first(&self) -> f32 {
+        self.size
+    }
+
+    pub(crate) fn set_size_at_first(&mut self, size: f32) {
+        self.size = size;
+    }
+
+    /// Whether it bends by itself when it is played.
+    pub(crate) fn flexes(&self) -> bool {
+        self.flexes
+    }
+
     /// Counts the creature as it is now as nothing to lose.
     pub fn set_clean(&mut self) {
         self.clean = self.contents();
