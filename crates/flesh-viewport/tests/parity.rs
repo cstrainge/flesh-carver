@@ -180,13 +180,7 @@ fn run(
         map.prepare_press(device);
     }
     if is_mapped {
-        map.update(
-            &gpu,
-            field,
-            scar_height,
-            (&shape, &moved),
-            &Change::all(),
-        );
+        map.update(gpu, field, scar_height, (&shape, &moved), &Change::all());
     }
     shape.push((10, map.buffer()));
     let shape = group(0, &shape);
