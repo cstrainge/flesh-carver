@@ -222,6 +222,8 @@ pub struct Desk<'a> {
     pub mouth_colors: Option<[Vec3; 2]>,
     /// Whether that eye has a ball, and the colors of its iris and the rest.
     pub ball: Option<(bool, [[f32; 3]; 2])>,
+    /// Whether it is round behind that eye where it has none.
+    pub is_socket: bool,
     pub brushes: Brushes,
     /// Whether a click picks a stroke that was sculpted before, and whether one is in hand,
     /// which the brushes then are for.
@@ -253,6 +255,8 @@ pub struct Desk<'a> {
     pub shaped: Option<Arc<str>>,
     /// Whether a drag for that takes hold of skin wherever it starts.
     pub pulls_skin: bool,
+    /// Whether all eyes are posed together, if there are more than two.
+    pub eyes_together: Option<bool>,
     /// Whether a pull at the skin was in hand last.
     pub has_tug: bool,
     pub sliders: Vec<OwnSlider>,
@@ -613,6 +617,8 @@ pub enum Action {
     HideColors([Vec3; 2]),
     Undress,
     Ball(bool),
+    /// Whether it is round behind an eye without a ball, instead of straight.
+    Socket(bool),
     MouthColors([[f32; 3]; 2]),
     EyeColors([[f32; 3]; 2]),
     Dial(usize, f32),
@@ -639,6 +645,8 @@ pub enum Action {
     FinishExpression,
     CancelExpression,
     PullSkin(bool),
+    /// Whether all eyes do what one of them is posed to do.
+    PoseEyes(bool),
     ResetSliders,
     ShuffleSliders,
     /// From now on, all that is reshaped goes into a new slider.
