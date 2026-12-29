@@ -137,6 +137,11 @@ impl App {
         self.hear_shown();
     }
 
+    /// Linux may have nothing that shows a file dialog.
+    pub fn miss_dialog(&mut self) {
+        self.say("No file picked. If no window to pick one opened, install zenity and try again.");
+    }
+
     pub(super) fn dialog(&self) -> rfd::AsyncFileDialog {
         self.bare_dialog().add_filter("Creatures", &["flesh"])
     }
