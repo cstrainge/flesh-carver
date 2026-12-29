@@ -3,27 +3,34 @@
 
 use std::{cell::Cell, time::Duration};
 
-/// How many milliseconds a piece should take.
+/// How many milliseconds a piece should take, and the most that one may if all of it turns out to
+/// be as dear as the dearest so far.
 const BUDGET: f32 = 25.0;
-/// On some cards a few pixels take as long as many, because they are drawn side by side. So
-/// pieces do not get smaller than this share of the image, unless they take too long.
-const FEWEST: f32 = 16.0;
 const TOO_LONG: f32 = 100.0;
+/// On some cards any piece takes a while, however small. It should be worth that.
+const WORTH: f32 = 2.5;
 /// How many samples to start with when it is not known how long any of them takes, and the most
 /// until a whole image has been drawn. The first pieces may have nothing in them.
 const FIRST: f32 = 4096.0;
 const MOST_FIRST: f32 = 65536.0;
+const FEWEST: f32 = 256.0;
 /// How much larger than the last one the next one may be.
 const MOST_GAIN: f32 = 2.0;
-/// The rows of a piece that is not as wide as the image, and the fewest columns.
-const BAND: u32 = 8;
+/// The fewest pixels along the sides of a piece.
+const LEAST_SIDE: u32 = 8;
 
 /// Remembers how long the last pieces took.
 pub struct Strips {
     /// How many samples a piece may have.
     most: Cell<f32>,
-    /// The most milliseconds that a piece of this image took, out of those of about that size.
-    longest: Cell<f32>,
+    /// The fewest milliseconds that a piece ever took.
+    setup: Cell<f32>,
+    /// The most milliseconds that a sample took, in this image and before it. Each is the
+    /// average of a piece.
+    dearest_here: Cell<f32>,
+    dearest_before: Cell<f32>,
+    /// How many rows the pieces have that go from side to side now.
+    band: Cell<u32>,
     is_new: Cell<bool>,
 }
 
@@ -53,7 +60,10 @@ impl Strips {
     pub fn new() -> Self {
         Self {
             most: Cell::new(FIRST),
-            longest: Cell::new(0.0),
+            setup: Cell::new(f32::INFINITY),
+            dearest_here: Cell::new(0.0),
+            dearest_before: Cell::new(0.0),
+            band: Cell::new(LEAST_SIDE),
             is_new: Cell::new(true),
         }
     }
@@ -65,84 +75,121 @@ impl Strips {
 
     /// The next piece of an image with this many `[columns, rows]`, and this many samples along
     /// each side of a pixel. `done` says how far it has got: it starts at 0, and there is no
-    /// next piece once the image is finished.
+    /// next piece once the image is finished. Only one image can be under way.
     pub fn next(&self, done: &mut u32, size: [u32; 2], on_side: u32) -> Option<Piece> {
         let [columns, rows] = size;
         if *done >= columns * rows {
             return None;
         }
         let each = (on_side * on_side) as f32;
-        let row = columns as f32 * each;
-        let samples = self.most.get();
+        let samples = self.most.get().min(self.limit());
         let [x, y] = [*done % columns, *done / columns];
         let left = rows - y;
-        let whole = (samples / row).min(left as f32) as u32;
-        let piece = if x == 0 && whole >= BAND.min(left) {
+        if x == 0 {
+            // About square, because a creature is seldom as wide as the image, and a piece with
+            // nothing but creature in it says more about how dear that is.
+            let wide = columns as f32 * each;
+            let high = if samples >= wide * LEAST_SIDE as f32 {
+                samples / wide
+            } else {
+                (samples / each).sqrt()
+            };
+            let high = (high as u32).clamp(LEAST_SIDE.min(left), left);
             // No sliver at the end.
-            let whole = if left - whole < BAND { left } else { whole };
-            Piece {
-                corner: [0, y],
-                size: [columns, whole],
-            }
+            let high = if left - high < LEAST_SIDE { left } else { high };
+            self.band.set(high);
+        }
+        let high = self.band.get().min(left);
+        let wide = (samples / (each * high as f32)) as u32;
+        let wide = wide.clamp(LEAST_SIDE.min(columns - x), columns - x);
+        let wide = if columns - x - wide < LEAST_SIDE {
+            columns - x
         } else {
-            let high = BAND.min(left);
-            let wide = (samples / (each * high as f32)).min(columns as f32) as u32;
-            Piece {
-                corner: [x, y],
-                size: [wide.max(BAND).min(columns - x), high],
-            }
+            wide
         };
-        let across = x + piece.size[0];
+        let across = x + wide;
         *done = if across < columns {
             y * columns + across
         } else {
-            (y + piece.size[1]) * columns
+            (y + high) * columns
         };
-        Some(piece)
+        Some(Piece {
+            corner: [x, y],
+            size: [wide, high],
+        })
+    }
+
+    /// How many milliseconds a piece is meant to take, and may at most.
+    fn aims(&self) -> [f32; 2] {
+        let setup = self.setup.get();
+        let setup = if setup.is_finite() { setup } else { 0.0 };
+        let aim = (WORTH * setup).clamp(BUDGET, TOO_LONG);
+        [aim, TOO_LONG.max(2.0 * aim)]
+    }
+
+    /// The most samples for a piece, whatever the last ones took: the next one may be all
+    /// creature.
+    fn limit(&self) -> f32 {
+        let dearest = self.dearest_here.get().max(self.dearest_before.get());
+        let [_, most] = self.aims();
+        let limit = if dearest > 0.0 {
+            (most - self.setup.get()).max(1.0) / dearest
+        } else if self.is_new() {
+            MOST_FIRST
+        } else {
+            f32::INFINITY
+        };
+        limit.max(FEWEST)
     }
 
     /// A piece with this many samples took that long.
     pub fn learn(&self, samples: f32, took: Duration) {
-        let took = 1000.0 * took.as_secs_f32();
-        let most = self.most.get();
-        if took > TOO_LONG {
-            self.most
-                .set((0.7 * samples.min(most) * TOO_LONG / took).max(FIRST / 16.0));
-            self.longest.set(TOO_LONG);
-        } else if samples > 0.5 * most {
-            self.longest.set(self.longest.get().max(took));
-            if self.is_new() && took < 0.5 * TOO_LONG {
-                self.most.set((MOST_GAIN * most).min(MOST_FIRST));
-            }
+        let took = (1000.0 * took.as_secs_f32()).max(1e-3);
+        let setup = self.setup.get().min(took);
+        self.setup.set(setup);
+        // Anything less is as much chance as work.
+        if took > 2.0 * setup + 1.0 {
+            let dear = (took - setup) / samples.max(1.0);
+            self.dearest_here.set(self.dearest_here.get().max(dear));
         }
+        let [aim, _] = self.aims();
+        let most = self.most.get();
+        if took > aim {
+            // It gets smaller right away, and can grow again where there is less to do.
+            self.most.set((samples.min(most) * aim / took).max(FEWEST));
+        } else if samples > 0.5 * most {
+            self.most.set(most * (aim / took).min(MOST_GAIN));
+        }
+        self.most.set(self.most.get().min(self.limit()));
     }
 
     /// The last image took that long, which had this many samples. Nobody timed its pieces.
     pub fn learn_all(&self, samples: f32, took: Duration) {
-        let pieces = (samples / self.most.get()).ceil().max(1.0);
+        let most = self.most.get().min(self.limit());
+        let pieces = (samples / most).ceil().max(1.0);
         // All of the creature may be in a few of them.
         let took = took.mul_f32((4.0 / pieces).min(1.0));
+        let setup = self.setup.get();
         self.learn(samples / pieces, took);
-        self.finish(samples);
+        // That was no piece by itself.
+        self.setup.set(setup);
+        self.finish();
     }
 
-    /// All of an image with this many samples has been drawn.
-    pub fn finish(&self, samples: f32) {
+    /// All of an image has been drawn.
+    pub fn finish(&self) {
         self.is_new.set(false);
-        let longest = self.longest.take().max(1e-3);
-        if longest >= TOO_LONG {
-            return;
-        }
-        let most = self.most.get();
-        let grown = |to: f32| most * (to / longest).min(MOST_GAIN);
-        let least = grown(TOO_LONG).min(samples / FEWEST);
-        self.most.set(grown(BUDGET).max(least).min(1e9));
+        // The next one may be of something lighter.
+        let before = 0.5 * self.dearest_before.get();
+        self.dearest_before
+            .set(self.dearest_here.take().max(before));
     }
 
     /// There is something else to see now, which may take much longer.
     pub fn doubt(&self) {
         self.most.set(self.most.get().min(FIRST));
-        self.longest.set(0.0);
+        self.dearest_here.set(0.0);
+        self.dearest_before.set(0.0);
         self.is_new.set(true);
     }
 }
@@ -153,19 +200,30 @@ mod tests {
 
     const SIZE: [u32; 2] = [2560, 1600];
 
-    /// Draws an image where a sample costs as many milliseconds as its row says, and returns how
-    /// long each piece took. Each takes at least `floor`.
-    fn image(strips: &Strips, on_side: u32, floor: f32, cost: impl Fn(u32) -> f32) -> Vec<f32> {
+    /// Draws an image where a sample costs as many milliseconds as `cost` says for its column
+    /// and row, and returns how long each piece took. Each takes at least `setup`.
+    fn image(
+        strips: &Strips,
+        on_side: u32,
+        setup: f32,
+        cost: impl Fn(u32, u32) -> f32,
+    ) -> Vec<f32> {
         let mut took = Vec::new();
         let mut done = 0;
         let mut seen = 0;
         while let Some(piece) = strips.next(&mut done, SIZE, on_side) {
             seen += piece.size[0] * piece.size[1];
-            assert!(piece.corner[0] + piece.size[0] <= SIZE[0]);
-            let rows = piece.corner[1]..piece.corner[1] + piece.size[1];
-            assert!(rows.end <= SIZE[1]);
-            let across = (piece.size[0] * on_side * on_side) as f32;
-            let time = floor + rows.map(|row| across * cost(row)).sum::<f32>();
+            let [x, y] = piece.corner;
+            let [across, down] = [x + piece.size[0], y + piece.size[1]];
+            assert!(across <= SIZE[0] && down <= SIZE[1]);
+            // Every eighth pixel will do.
+            let spots = (y..down)
+                .step_by(8)
+                .flat_map(|row| (x..across).step_by(8).map(move |column| (column, row)));
+            let (sum, count) = spots.fold((0.0, 0.0), |(sum, count), (column, row)| {
+                (sum + cost(column, row), count + 1.0)
+            });
+            let time = setup + sum / count * piece.samples(on_side);
             strips.learn(
                 piece.samples(on_side),
                 Duration::from_secs_f32(time / 1000.0),
@@ -173,7 +231,7 @@ mod tests {
             took.push(time);
         }
         assert_eq!(seen, SIZE[0] * SIZE[1], "each pixel once");
-        strips.finish((seen * on_side * on_side) as f32);
+        strips.finish();
         took
     }
 
@@ -184,10 +242,10 @@ mod tests {
     #[test]
     fn a_light_image_soon_takes_one_piece() {
         let strips = Strips::new();
-        for _ in 0..8 {
-            image(&strips, 1, 0.0, |_| 1e-6);
+        for _ in 0..3 {
+            image(&strips, 1, 0.0, |_, _| 1e-6);
         }
-        assert_eq!(image(&strips, 1, 0.0, |_| 1e-6).len(), 1);
+        assert_eq!(image(&strips, 1, 0.0, |_, _| 1e-6).len(), 1);
     }
 
     #[test]
@@ -196,10 +254,33 @@ mod tests {
         for heavy in [1e-5, 1e-4, 1e-3, 1e-2] {
             let strips = Strips::new();
             for on_side in [1, 1, 3, 2, 1, 1, 1] {
-                let cost = |row| if row < 800 { 1e-7 } else { heavy };
+                let cost = |_, row| if row < 800 { 1e-7 } else { heavy };
                 let most = longest(&image(&strips, on_side, 0.0, cost));
-                assert!(most < 1000.0, "{most} ms at {heavy}");
+                assert!(most < 4.0 * TOO_LONG, "{most} ms at {heavy}");
             }
+        }
+    }
+
+    #[test]
+    fn pieces_grow_again_beside_the_creature() {
+        // A card that takes a millisecond for anything, and a creature in the middle that is a
+        // thousand times as dear as what is around it.
+        let cost = |column: u32, row: u32| {
+            let is_creature = (900..1700).contains(&column) && (400..1200).contains(&row);
+            if is_creature { 2e-4 } else { 2e-7 }
+        };
+        let strips = Strips::new();
+        for on_side in [3, 3, 1, 3] {
+            let took = image(&strips, on_side, 1.0, cost);
+            let all: f32 = took.iter().sum();
+            let work = all - took.len() as f32;
+            assert!(longest(&took) < 2.0 * TOO_LONG, "{} ms", longest(&took));
+            // Even the first time, when nothing is known until the creature comes.
+            assert!(
+                (took.len() as f32) < 0.2 * work + 16.0,
+                "{} pieces for {work} ms",
+                took.len()
+            );
         }
     }
 
@@ -207,22 +288,22 @@ mod tests {
     fn a_card_that_is_slow_with_few_pixels_gets_large_pieces() {
         // About what an A18 Pro needs.
         let strips = Strips::new();
-        for _ in 0..6 {
-            image(&strips, 1, 45.0, |_| 1.2e-4);
+        for _ in 0..3 {
+            image(&strips, 1, 45.0, |_, _| 1.2e-4);
         }
-        let took = image(&strips, 1, 45.0, |_| 1.2e-4);
-        assert!(took.len() <= 20, "{} pieces", took.len());
-        assert!(longest(&took) < 1.5 * TOO_LONG, "{} ms", longest(&took));
+        let took = image(&strips, 1, 45.0, |_, _| 1.2e-4);
+        assert!(took.len() <= 12, "{} pieces", took.len());
+        assert!(longest(&took) < 2.5 * TOO_LONG, "{} ms", longest(&took));
     }
 
     #[test]
     fn another_creature_starts_with_care() {
         let strips = Strips::new();
-        for _ in 0..8 {
-            image(&strips, 1, 0.0, |_| 1e-6);
+        for _ in 0..3 {
+            image(&strips, 1, 0.0, |_, _| 1e-6);
         }
         strips.doubt();
-        let most = longest(&image(&strips, 1, 0.0, |_| 1e-3));
+        let most = longest(&image(&strips, 1, 0.0, |_, _| 1e-3));
         assert!(most < 1.5 * TOO_LONG, "{most} ms");
     }
 }
