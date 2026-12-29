@@ -308,6 +308,7 @@ impl App {
             }
             Action::Pull(pull) => self.studio.set_pull_kind(pull),
             Action::Growth(growth) => self.studio.set_growth(growth),
+            Action::Drawn(drawn) => self.studio.set_drawn(drawn),
             Action::Pin(is_pinned) => {
                 self.stop_playing();
                 if let Some(handle) = self.pinnable() {
