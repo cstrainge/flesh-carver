@@ -1117,7 +1117,7 @@ impl Studio {
         let [_, _, facing] = camera.axes();
         // It comes out level with the bone, so the limb is as long as it looks. But one
         // that is pulled out of a flank comes out level with that.
-        let flank = self.flank(end, &bone, from, hit, facing);
+        let flank = self.flank(end, bone, from, hit, facing);
         let flank = flank.filter(|_| !bud.extend);
         let from = from + flank.map_or(Vec3::ZERO, |thick| inside(thick, bud.radius));
         if flank.is_some() {
@@ -1129,7 +1129,7 @@ impl Studio {
             && let Some(under) = grab.under(camera.eye(), ray)
         {
             let way = (under - from).normalize_or_zero();
-            let thick = reach(&bone, from, way);
+            let thick = reach(bone, from, way);
             let aside = (under - from).clamp_length_max((thick - bud.radius).max(0.0));
             if aside.length() > 0.2 * thick {
                 bud.base = Some(from + aside);
@@ -1945,7 +1945,7 @@ impl Studio {
             .sway
             .advance(&self.armature, &self.pose, &self.flesh, held, seconds);
         // Playing puts it in the next pose anyway.
-        let plays = self.stage.as_ref().map_or(true, |stage| stage.plays);
+        let plays = self.stage.as_ref().is_none_or(|stage| stage.plays);
         if is_moving && (self.resting.is_none() || !plays) {
             self.repose();
         }

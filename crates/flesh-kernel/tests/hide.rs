@@ -301,7 +301,7 @@ fn painted_pieces_thin_out_where_the_paint_ends() {
         painted: vec!["scales".into()],
         ..hide(0.015)
     };
-    let pelt = Pelt::lay(&rest, &[painted.clone()]).unwrap();
+    let pelt = Pelt::lay(&rest, std::slice::from_ref(&painted)).unwrap();
     let up = |x: f32, z: f32| {
         rest.raycast(Vec3::new(x, 2.0, z), Vec3::NEG_Y)
             .expect("the back is there")

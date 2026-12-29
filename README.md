@@ -227,7 +227,7 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   skin. Alt buries them again. *Edge* finds the rim next to the
   pointer and sharpens it into a blade; Alt cuts it flat. Most brushes have an opposite next
   to them, such as Inflate and Deflate. Hold Alt for the opposite of the one in hand, and
-  Shift to smooth. With a pen, press harder for more (so far on Windows, and on a Mac only in the new window, `flesh-desk`). The ring shows the size, and has the color of what the brush will do. What you sculpt
+  Shift to smooth. With a pen, press harder to go deeper, and with *Pen changes size* wider too (so far on Windows, and on a Mac only in the new window, `flesh-desk`). The ring shows the size, and has the color of what the brush will do. What you sculpt
   rides on the flesh, so it bends, bulges and stretches with the body. Bare plates take
   clay too, all but folds and bones. A stroke stays on the plate or the skin where it began.
   Brushes work around thin spines, unless you start on one or stroke along it.
@@ -708,7 +708,7 @@ From the command line: `flesh-carver print imp.flesh --size 150 --hollow 2 --out
 - `flesh-carver`: the program itself, with its window and its panels.
 - `flesh-desk`: the next window, made with GPUI, which gets the new layout. Start it with
   `cargo run --release -p flesh-desk`. On Linux it needs
-  `libxkbcommon-x11-dev` to build.
+  `libfontconfig-dev` and `libxkbcommon-x11-dev` to build.
   Do not run it on a Mac for now: it made the graphics card of one restart.
 
 ## License
