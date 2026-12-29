@@ -765,9 +765,9 @@ flesh-carver check creatures                                 # can all of it be 
 - `export` never changes a creature. `--texture-size 8k` is for a hero, `512` is quicker for a trial build,
   `--layers` splits bones and flesh, `--unreal` is for Unreal, and `--format obj --lod 2` gives the lightest quads.
 - All variants of a creature have the same bones, turned the same way at rest, and shapes with
-  the same names. Only where the bones are differs, so one set of animations fits all of them.
-  Keep the lengths of each variant when you put a clip on it. In Unreal that is **Skeleton**
-  under Translation Retargeting.
+  the same names. Only where the bones are differs. That is made for sharing one set of
+  animations between all of them, with each variant keeping its own lengths. The setting for
+  that in Unreal should be **Skeleton** under Translation Retargeting.
 - `set` saves the result as another creature. It only replaces a file with `--force`, and only
   changes the creature itself with `--in-place`. An export is always at rest, whatever the pose.
 - What `export` already put in an `--out-dir` is skipped as long as nothing about it has
@@ -836,7 +836,8 @@ swinging loosely, is lost.
 A hard secondary limb, such as a spine on a leg, is joined to the hard limb it grows from, so
 that a game does not draw hundreds of pieces. Give it an `export` layer to keep it separate.
 
-To fill the shell in Unreal, import both onto one skeleton with **Import Morph Targets** on,
+The shell is made for a volume shader, which is yours to write. A recipe for Unreal, as a starting
+point and not a finished material: import both onto one skeleton with **Import Morph Targets** on,
 and give the flesh a translucent material that marches from the surface into the shell. The
 bones are opaque, so stop at the scene depth. Take the noise from **Pre-Skinned Local
 Position**, moved along the view ray, and it sticks to the body when that moves. Unreal's own
