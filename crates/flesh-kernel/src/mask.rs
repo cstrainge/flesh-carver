@@ -23,6 +23,63 @@ pub struct Finish {
     pub metal: u8,
     /// Where it goes by itself.
     pub places: Places,
+    pub spread: Spread,
+    /// How deep it wears the surface off, from 0 for not at all to 100. Then what is inside the
+    /// creature shows there and not the look itself.
+    pub wears: u8,
+}
+
+/// How a [`Finish`] spreads over its [`Places`], each from 0 to 100.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Spread {
+    /// How broad the folds, edges and seams are that count.
+    pub size: u8,
+    /// From fading out softly to ending at once.
+    pub contrast: u8,
+    /// How large blotches are.
+    pub blotches: u8,
+    /// Another number has the blotches elsewhere.
+    pub seed: u8,
+}
+
+impl Default for Spread {
+    fn default() -> Self {
+        Self::EVEN
+    }
+}
+
+/// One of the numbers in [`Spread`], and its word in the creature's file.
+pub type SpreadNumber = (&'static str, fn(&mut Spread) -> &mut u8);
+
+impl Spread {
+    const EVEN: Self = Self {
+        size: 50,
+        contrast: 50,
+        blotches: 50,
+        seed: 0,
+    };
+
+    pub const ALL: [SpreadNumber; 4] = [
+        ("size", |spread| &mut spread.size),
+        ("contrast", |spread| &mut spread.contrast),
+        ("blotches", |spread| &mut spread.blotches),
+        ("seed", |spread| &mut spread.seed),
+    ];
+
+    /// How much larger than usual something of this size is.
+    pub fn scale(size: u8) -> f32 {
+        4f32.powf((f32::from(size) - 50.0) / 50.0)
+    }
+
+    /// An amount from 0 to 1 with this contrast.
+    pub fn contrasted(&self, much: f32) -> f32 {
+        let power = 8f32.powf((f32::from(self.contrast) - 50.0) / 50.0);
+        if much < 0.5 {
+            0.5 * (2.0 * much).powf(power)
+        } else {
+            1.0 - 0.5 * (2.0 * (1.0 - much)).powf(power)
+        }
+    }
 }
 
 /// Where on the creature a [`Finish`] goes without being painted, each from 0 for not at all
@@ -33,6 +90,8 @@ pub struct Finish {
 pub struct Places {
     /// Down in creases, and between what stands out.
     pub folds: u8,
+    /// Where a plate, a claw or the like meets skin or another one.
+    pub seams: u8,
     /// On ridges, rims and points.
     pub edges: u8,
     /// Where bone or a plate is close below.
@@ -54,6 +113,7 @@ pub type PlaceNumber = (&'static str, fn(&mut Places) -> &mut u8);
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Site {
     pub folds: f32,
+    pub seams: f32,
     pub edges: f32,
     pub bone: f32,
     pub thin: f32,
@@ -66,6 +126,7 @@ pub struct Site {
 impl Places {
     const NOWHERE: Self = Self {
         folds: 0,
+        seams: 0,
         edges: 0,
         bone: 0,
         thin: 0,
@@ -74,8 +135,9 @@ impl Places {
         patchy: 0,
     };
 
-    pub const ALL: [PlaceNumber; 7] = [
+    pub const ALL: [PlaceNumber; 8] = [
         ("folds", |places| &mut places.folds),
+        ("seams", |places| &mut places.seams),
         ("edges", |places| &mut places.edges),
         ("bone", |places| &mut places.bone),
         ("thin", |places| &mut places.thin),
@@ -88,19 +150,21 @@ impl Places {
     pub fn is_nowhere(&self) -> bool {
         let all = [
             self.folds,
+            self.seams,
             self.edges,
             self.bone,
             self.thin,
             self.muscle,
             self.top,
         ];
-        all == [0; 6]
+        all == [0; 7]
     }
 
     /// How much there is by itself at a point like this, from 0 to 1.
     pub fn at(&self, site: &Site) -> f32 {
         let all = [
             (self.folds, site.folds),
+            (self.seams, site.seams),
             (self.edges, site.edges),
             (self.bone, site.bone),
             (self.thin, site.thin),
@@ -126,6 +190,8 @@ impl Finish {
         pores: 0,
         metal: 0,
         places: Places::NOWHERE,
+        spread: Spread::EVEN,
+        wears: 0,
     };
 
     /// The light that its color gives off.
