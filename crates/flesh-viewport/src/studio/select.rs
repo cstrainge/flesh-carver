@@ -7,6 +7,9 @@ use crate::OrbitCamera;
 
 /// How long the gizmo's arrows are, in window heights.
 pub(super) const ARROW: f32 = 0.085;
+/// The part of an arrow next to the middle that is left out. What is under the pointer there
+/// goes along in a loose drag.
+const LOOSE: f32 = 0.35;
 /// Points on an arrow that follows the skin.
 const BENDS: usize = 8;
 /// The smallest that the ring gets, in window heights, and how far it stays off the plate.
@@ -167,6 +170,23 @@ pub(super) fn side_seen(skin: &Field, pattern: &Pattern, camera: &OrbitCamera) -
     }
 }
 
+/// The part of an arrow that can be seen and grabbed, without what is next to the middle.
+pub(crate) fn shaft(line: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let long = |ends: &[[f32; 2]]| length(minus(ends[1], ends[0]));
+    let mut skip = LOOSE * line.windows(2).map(long).sum::<f32>();
+    for (i, ends) in line.windows(2).enumerate() {
+        let span = long(ends);
+        if skip < span {
+            let way = minus(ends[1], ends[0]).map(|side| side * skip / span);
+            let mut rest = line[i..].to_vec();
+            rest[0] = plus(ends[0], way);
+            return rest;
+        }
+        skip -= span;
+    }
+    line.to_vec()
+}
+
 /// How far a point is from a line through points.
 fn away(line: &[[f32; 2]], at: [f32; 2]) -> f32 {
     let spans = line.windows(2).map(|ends| {
@@ -272,7 +292,7 @@ impl Gizmo {
             return end;
         }
         let near = |line: &[[f32; 2]]| away(line, at) < 0.5 * reach;
-        let arrow = self.arrows.iter().find(|(_, line)| near(line));
+        let arrow = self.arrows.iter().find(|(_, line)| near(&shaft(line)));
         let ring = self.ring.filter(|r| (from_middle - r).abs() < 0.6 * reach);
         arrow
             .map(|(grip, _)| *grip)
@@ -851,6 +871,22 @@ mod tests {
 
     fn corners(studio: &Studio) -> usize {
         studio.armature.plates()[0].outline.len()
+    }
+
+    #[test]
+    fn next_to_the_middle_no_arrow_is_in_the_way() {
+        let (studio, camera, _) = oval();
+        let gizmo = studio.gizmo(&camera).unwrap();
+        for (grip, line) in &gizmo.arrows {
+            let (near, far) = (shaft(line)[0], *line.last().unwrap());
+            let place = |t: f32| [0, 1].map(|i| near[i] + (far[i] - near[i]) * t);
+            assert_eq!(
+                studio.grip_near(&camera, place(0.4), 0.2 * REACH),
+                Some(*grip)
+            );
+            let inside = [0, 1].map(|i| gizmo.middle[i] + (near[i] - gizmo.middle[i]) * 0.6);
+            assert_eq!(studio.grip_near(&camera, inside, 0.2 * REACH), None);
+        }
     }
 
     #[test]
