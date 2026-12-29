@@ -14,9 +14,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use crate::{Gpu, Light, OrbitCamera, Renderer, Small, Studio, larder, snapshot::png};
+use crate::{Gpu, Light, OrbitCamera, Renderer, Small, Studio, larder, outside, snapshot::png};
 
-/// In the folder for everything that is kept only to save time.
+/// In the folder for everything that is kept only to save time. The Mac app looks in there for
+/// Finder: packaging/mac/preview.
 const FOLDER: &str = "Portraits/v1";
 /// How many pixels the longer side of one has.
 const SIDE: u32 = 512;
@@ -177,7 +178,8 @@ pub struct Plate(Mutex<Exposure>);
 #[derive(Default)]
 struct Exposure {
     png: Option<Arc<[u8]>>,
-    file: Option<PathBuf>,
+    /// Where it goes, and the file with the creature.
+    file: Option<[PathBuf; 2]>,
 }
 
 impl Plate {
@@ -188,20 +190,24 @@ impl Plate {
             inside.png = Some(png.clone());
             inside.file.take()
         };
-        if let Some(file) = file {
+        if let Some([file, creature]) = file {
             write(&file, &png);
+            outside::show(&creature, &png);
         }
     }
 
-    /// Keeps it in this file, now or as soon as it is developed. The writing happens on the
-    /// side.
-    pub fn keep_in(&self, file: PathBuf) -> Option<JoinHandle<()>> {
+    /// Keeps it in this file, now or as soon as it is developed, and shows it to file managers.
+    /// The writing happens on the side.
+    pub fn keep_in(&self, file: PathBuf, creature: PathBuf) -> Option<JoinHandle<()>> {
         let mut inside = self.0.lock().expect("nobody panics");
         let Some(png) = inside.png.clone() else {
-            inside.file = Some(file);
+            inside.file = Some([file, creature]);
             return None;
         };
-        Some(std::thread::spawn(move || write(&file, &png)))
+        Some(std::thread::spawn(move || {
+            write(&file, &png);
+            outside::show(&creature, &png);
+        }))
     }
 }
 
@@ -225,6 +231,15 @@ fn folder() -> Option<PathBuf> {
 /// The picture of a creature as its file is now, if there is one.
 pub(crate) fn of(creature: &Path) -> Option<Arc<[u8]>> {
     look_at(&place(&fs::read(creature).ok()?)?)
+}
+
+/// Shows one that is there already to file managers. The file may have moved since.
+pub(crate) fn show_outside(picture: PathBuf, creature: PathBuf) {
+    std::thread::spawn(move || {
+        if let Some(png) = look_at(&picture) {
+            outside::show(&creature, &png);
+        }
+    });
 }
 
 /// Reads a picture, and notes that somebody wanted to see it.
@@ -387,11 +402,15 @@ mod tests {
         let folder = scratch("plates");
         let [early, late] = ["early.png", "late.png"].map(|name| folder.join(name));
         let plate = Plate::default();
-        assert!(plate.keep_in(early.clone()).is_none());
+        assert!(plate.keep_in(early.clone(), PathBuf::new()).is_none());
         assert!(!early.exists());
         plate.expose(b"creature".to_vec());
         assert_eq!(fs::read(&early).unwrap(), b"creature");
-        plate.keep_in(late.clone()).unwrap().join().unwrap();
+        plate
+            .keep_in(late.clone(), PathBuf::new())
+            .unwrap()
+            .join()
+            .unwrap();
         assert_eq!(look_at(&late).as_deref(), Some(&b"creature"[..]));
         assert_eq!(pictures(&folder).count(), 2, "no drafts are left");
         fs::remove_dir_all(folder).unwrap();
@@ -442,7 +461,7 @@ mod tests {
         let folder = scratch("cut-out");
         let file = folder.join("arm.png");
         let plate = Arc::new(Plate::default());
-        assert!(plate.keep_in(file.clone()).is_none());
+        assert!(plate.keep_in(file.clone(), PathBuf::new()).is_none());
         easel.finish(&gpu, plate);
         let start = Instant::now();
         while !file.exists() && start.elapsed() < Duration::from_secs(60) {

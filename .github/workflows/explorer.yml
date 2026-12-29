@@ -1,0 +1,30 @@
+name: Explorer trial
+on:
+  push:
+    branches: [claude/project-thread-qtzsd1]
+    paths: [".github/workflows/explorer.yml"]
+jobs:
+  try:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          cargo build --locked --release --manifest-path packaging/windows/explorer/Cargo.toml --target x86_64-pc-windows-msvc --target-dir target/explorer
+          $dll = (Resolve-Path target/explorer/x86_64-pc-windows-msvc/release/explorer.dll).Path
+          $to = "$env:LOCALAPPDATA\flesh-carver-explorer.dll"; Copy-Item $dll $to; (Get-Item $to).Length
+          $c = '{748B3AC8-5D9D-41B0-B5E8-2AAAE51B1AA2}'; $k = 'HKCU:\Software\Classes'
+          New-Item -Force "$k\CLSID\$c\InprocServer32" -Value $to | Out-Null
+          New-ItemProperty "$k\CLSID\$c\InprocServer32" -Name ThreadingModel -Value Apartment | Out-Null
+          New-Item -Force "$k\FleshCarver.Creature\ShellEx\{E357FCCD-A995-4576-B01F-234630154E96}" -Value $c | Out-Null
+          New-ItemProperty "$k\FleshCarver.Creature" -Name TypeOverlay -Value '' | Out-Null
+          New-ItemProperty "$k\FleshCarver.Creature" -Name Treatment -Value 0 -PropertyType DWord | Out-Null
+          New-Item -Force "$k\FleshCarver.Creature\DefaultIcon" -Value "$pwd\packaging\windows\creature.ico" | Out-Null
+          New-Item -Force "$k\.flesh" -Value FleshCarver.Creature | Out-Null
+      - run: packaging/windows/try-explorer.ps1
+      - if: always()
+        shell: bash
+        run: for f in target/pictures/*.png; do echo "PICTURE $(basename $f)"; base64 < $f | tr -d '\n'; echo; done
+# 1798584109

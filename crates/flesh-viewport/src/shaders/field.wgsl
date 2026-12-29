@@ -191,6 +191,9 @@ const PRESSES: bool = true;
 /// Whether the samples of a pixel share their steps, see `Abilities`.
 const SHARES_STEPS: bool = true;
 
+/// Whether smooth skin is lit by the flesh too, and not by the samples in the map, see `Abilities`.
+const ASKS_FLESH: bool = true;
+
 fn has_press() -> bool {
     if !PRESSES {
         return false;

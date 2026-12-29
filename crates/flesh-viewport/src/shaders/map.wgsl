@@ -34,6 +34,8 @@ const CELL_STEEP = 3u;
 const CELL_NEAR = 4u;
 // Set in that word where there are thin parts, which the samples in `solid` can miss.
 const CELL_THIN = 2u;
+// Set there where the skin has wrinkles that are too fine for those samples.
+const CELL_FINE = 4u;
 const CELL_SLOPE = 5u;
 const CELL_MASKS = 6u;
 // A block has these in place of the third and the fourth: whether anything in it has changed, and whether
