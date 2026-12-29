@@ -99,6 +99,11 @@ impl Studio {
         self.webbing.bare.is_some() && self.webbing.pull.is_none()
     }
 
+    /// Whether a web is being pulled out of the line.
+    pub(super) fn is_pulling_web(&self) -> bool {
+        self.webbing.pull.is_some()
+    }
+
     pub fn has_line(&self) -> bool {
         !self.webbing.line.is_empty()
     }
@@ -586,7 +591,7 @@ impl<'a> Line<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use flesh_creature::Document;
     use flesh_kernel::Pose;
 
@@ -656,6 +661,49 @@ mod tests {
             studio.web_line_drag(camera, at);
         }
         studio.web_line_release()
+    }
+
+    /// How far the skin in a box is from what it would be if the creature came out of its file.
+    pub(crate) fn leftover_clay(studio: &Studio, [low, high]: [Vec3; 2]) -> f32 {
+        let rest = studio.resting_shape();
+        let mut anew = flesh_kernel::Clay::new(rest.clone());
+        anew.follow(&rest, &studio.strokes);
+        let [mut a, mut b] = [rest.clone(), rest];
+        a.set_clay(Some(studio.clay.clone()));
+        b.set_clay(Some(std::sync::Arc::new(anew)));
+        let away = |i: usize| {
+            let at = Vec3::new(0.618_034, 0.754_878, 0.569_84) * i as f32;
+            let p = low + (high - low) * at.fract();
+            (a.distance(p).value - b.distance(p).value).abs()
+        };
+        (0..4_000).map(away).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn sculpting_goes_along_with_a_new_web() {
+        let mut studio = open("clay", BEAST);
+        studio.set_mirror(false);
+        let camera = facing(&studio, 0.0, 0.0);
+        let ray = |x: f32, y: f32| {
+            let [x, y] = camera.locate(Vec3::new(x, y, 0.0));
+            camera.ray(x, y)
+        };
+        assert!(studio.sculpt_press(&camera, ray(0.3, 0.86), false, false));
+        for i in 1..=20 {
+            studio.sculpt_drag(camera.eye(), ray(0.3 + 0.015 * i as f32, 0.86));
+        }
+        studio.sculpt_release();
+        studio.finish_clay();
+        let line = [Vec3::new(0.25, 0.86, 0.0), Vec3::new(0.7, 0.81, 0.0)];
+        let ends = [Vec3::new(0.45, 0.85, 0.0), Vec3::new(0.45, 0.45, 0.0)];
+        assert_eq!(web(&mut studio, &camera, &line, ends), Webbed::Web);
+        studio.finish_clay();
+
+        let most = leftover_clay(
+            &studio,
+            [Vec3::new(0.2, 0.4, -0.1), Vec3::new(0.8, 1.0, 0.1)],
+        );
+        assert!(most < 1e-3, "{most}");
     }
 
     fn is_solid(studio: &Studio, x: f32, y: f32) -> bool {
