@@ -20,7 +20,7 @@ use crate::{
     side::twin_name,
     snug::Skeleton,
     solid::{Run, Stop as Joined},
-    strap::{JointBend, RootSeat, StrapBed, bow, bunching},
+    strap::{JointBend, RootSeat, StrapBed, bow, bunching, fuller, shortened},
     tie::Place,
     tug::{Footing, shared},
     web::Stop,
@@ -1679,9 +1679,9 @@ impl Armature {
             }
             let length = length.clamp(0.5, 2.0);
             let tone = self.joint(muscle.next).1.tone;
-            let swell = length.powf(-0.5 * muscle.bulge * bunching(tone));
+            let swell = fuller(length, muscle.bulge * bunching(tone));
             let t = (belly - origin).dot(bone) / bone.length_squared();
-            let slide = (t * length).min(t.max(0.9)) - t;
+            let slide = (t * shortened(length)).min(t.max(0.9)) - t;
             let lift = turn * self.muscle_side(index, muscle) * limb.joint.radius;
             flexed[index] = (
                 belly + bone * slide + lift * MUSCLE_RISE * (swell - 1.0),
@@ -1935,7 +1935,15 @@ impl Armature {
                     ((line[i], out(line[i]).normalize_or(side)), way)
                 });
                 let bow = bow(ends, side);
-                TaperedCapsule::bowed(from, to, radii, side, [CrossSection::ROUND; 2], bow)
+                TaperedCapsule::bowed(
+                    from,
+                    to,
+                    radii,
+                    [0.0; 2],
+                    side,
+                    [CrossSection::ROUND; 2],
+                    bow,
+                )
             };
             [half(0, [from_radius, radius]), half(1, [radius, to_radius])]
         };

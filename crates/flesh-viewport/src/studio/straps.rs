@@ -581,7 +581,11 @@ impl Studio {
         let Some(strap) = self.picked_strap().filter(|_| self.muscles().len() == 1) else {
             return Vec::new();
         };
-        let line = self.flesh.strap_line(&strap.name);
+        let mut line = self.flesh.strap_line(&strap.name);
+        // The ends of a soft one are deep in the flesh, but their dots are on the skin.
+        if let (Some([from, to]), [first, .., last]) = (self.strap_ends(strap), &mut line[..]) {
+            (first.1, last.1) = (from, to);
+        }
         let place = |at: f32| {
             let ends = line.windows(2).find(|ends| ends[1].0 >= at)?;
             let [(a, from), (b, to)] = [ends[0], ends[1]];
