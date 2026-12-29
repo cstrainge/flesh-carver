@@ -16,6 +16,7 @@ cargo run --release
 ```
 
 On a Mac, `./mac-app.sh` makes `FleshCarver.app`, to drag into Applications and double-click.
+[For other people's Macs](#a-mac-app-to-hand-out), it needs signing.
 
 Pick **New creature** to get a torso to pull limbs out of, or start from a bare ball of clay. Nothing is
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
@@ -423,6 +424,44 @@ it a little softer while something moves, and sharp again as soon as it stops.
 On Linux the window needs `libxkbcommon-x11` (X11) or `libxkbcommon` (Wayland).
 
 
+## A Mac app to hand out
+
+`./mac-app.sh` makes an app that is fine on your own Mac. Others only trust it with a signature
+from someone Apple knows, and after Apple has looked it over. You set that up once:
+
+1. Join the [Apple Developer Program](https://developer.apple.com/programs/).
+2. Make a **Developer ID Application** certificate, in Xcode under *Settings*, *Accounts*,
+   *Manage Certificates*. This shows its full name:
+
+   ```sh
+   security find-identity -v -p codesigning
+   ```
+
+3. Make an [app-specific password](https://support.apple.com/102654), and save it in your
+   keychain as `notary`. It asks for the password, so that it does not end up in your shell's
+   history:
+
+   ```sh
+   xcrun notarytool store-credentials notary --apple-id YOU@EXAMPLE.COM --team-id TEAMID
+   ```
+
+From then on this signs the app, has Apple check it, and also makes `target/FleshCarver-VERSION.zip`
+to hand out:
+
+```sh
+SIGN_AS="Developer ID Application: YOUR NAME (TEAMID)" NOTARY_PROFILE=notary ./mac-app.sh
+```
+
+Neither the certificate nor the password belongs in this repository. For another program, change
+the names at the top of the script.
+
+The [commands for a build](#use-it-in-a-build) work from inside the app as well. Use an alias, not
+a link, or it does not find its ready-made pieces:
+
+```sh
+alias flesh-carver=/Applications/FleshCarver.app/Contents/MacOS/flesh-carver
+```
+
 ## Take it to Blender or a game engine
 
 **Export** writes the creature at rest as an `.fbx`: quads that loop around every limb, the
@@ -458,11 +497,12 @@ color and the normals by itself. For the skin these are:
 
 | File | What it shows |
 | --- | --- |
-| `skin_color` | flesh, redder over muscle and paler over buried bone, or what the Skin tool put on it, with its scars |
+| `skin_color` | flesh, redder over muscle and in folds, and paler over buried bone, or what the Skin tool put on it, with its scars |
 | `skin_normal` | everything finer than the quads, scars included; green points up (OpenGL) |
-| `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it |
+| `skin_orm` | shade in red, roughness in green, metal in blue, as game engines like it. Shade is only in here and not in the color |
 | `skin_height` | how far scales and the like stand out, to push the surface out with |
 | `skin_id` | a color for each limb |
+| `skin_subsurface` | how much light glows through, white the most. In Unreal it goes into Opacity of a material with the shading model Subsurface Profile, with sRGB off |
 | `skin_muscle`, `skin_bone`, `skin_scar`, `skin_thickness` | masks to paint with in Substance |
 | `skin_mask_NAME`, `plate_mask_NAME` | your own masks: white where you painted, black elsewhere. They are plain amounts, so turn sRGB off for them in Unreal |
 
