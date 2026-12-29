@@ -8,7 +8,8 @@ use glam::{Quat, Vec3};
 
 use crate::{
     Clay, Coat, Crease, Distance, Drift, Fold, Lump, Meeting, Member, Mouth, Pelt, PosedEye,
-    PosedHead, PosedPelt, PosedPlate, PosedTug, Shaped, Stiff, TaperedCapsule, WebPanel, Worn,
+    PosedHead, PosedPelt, PosedPlate, PosedTug, Press, Shaped, Stiff, TaperedCapsule, WebPanel,
+    Worn,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, NO_BALL, melt, seam},
     eye,
@@ -287,6 +288,7 @@ pub struct Field {
     stiff: Option<Arc<Stiff>>,
     /// How far the skin has moved from where the bones have it.
     drift: Option<Arc<Drift>>,
+    press: Option<Arc<Press>>,
     /// The clay on each of the plates.
     shells: Vec<Option<Arc<Clay>>>,
     /// Whether to show that as it was before the stroke in hand.
@@ -338,6 +340,7 @@ impl Field {
             coat: None,
             stiff: None,
             drift: None,
+            press: None,
             shells: Vec::new(),
             is_looking_back: false,
             hide: None,
@@ -693,6 +696,7 @@ impl Field {
         let plates = plates.filter(|(plate, _)| is_kept(&plate.name));
         (field.plates, field.shells) = plates.map(|(p, shell)| (p.clone(), shell.clone())).unzip();
         field.drift = self.drift.clone();
+        field.press = self.press.clone();
         field.tugs = self.tugs.clone();
         field.stiff = self.stiff.clone();
         field.joint_detail = self.joint_detail.clone();
@@ -764,8 +768,32 @@ impl Field {
         self.drift.as_ref()
     }
 
+    /// Presses the flesh against the floor. What was worked out for one pose is wrong for any
+    /// other.
+    pub fn set_press(&mut self, press: Option<Arc<Press>>) {
+        self.press = press;
+        self.measure();
+    }
+
+    pub fn press(&self) -> Option<&Arc<Press>> {
+        self.press.as_ref()
+    }
+
+    /// How much steeper distances to the skin can get where it moved.
+    pub fn moved_slope(&self) -> f32 {
+        let drift = self.drift.as_ref().map_or(0.0, |drift| drift.slope());
+        let press = self.press.as_ref().map_or(0.0, |press| press.slope());
+        drift + press + drift * press
+    }
+
+    fn moved_most(&self) -> f32 {
+        let drift = self.drift.as_ref().map_or(0.0, |drift| drift.most());
+        drift + self.press.as_ref().map_or(0.0, |press| press.most())
+    }
+
     /// Where the skin at `p` would be if it had not moved.
     fn undrifted(&self, p: Vec3) -> Vec3 {
+        let p = self.press.as_ref().map_or(p, |press| press.from(p));
         self.drift.as_ref().map_or(p, |drift| p - drift.at(p))
     }
 
@@ -974,7 +1002,7 @@ impl Field {
             + max_relief(joint_detail)
             + self.coat.as_ref().map_or(0.0, |coat| coat.clay().high())
             + self.hide.as_ref().map_or(0.0, PosedPelt::high)
-            + self.drift.as_ref().map_or(0.0, |drift| drift.most());
+            + self.moved_most();
         self.flesh_slope = steepest;
         let heads = self.heads.iter().map(PosedHead::slope).fold(1.0, f32::max);
         let heads = if self.eyes.is_empty() {
@@ -1002,7 +1030,7 @@ impl Field {
             strain: self.strain(),
             plates: plates.fold(0.0, f32::max),
             cover: clay + hide + joint_detail.map_or(0.0, |detail| detail.slope()),
-            drift: self.drift.as_ref().map_or(0.0, |drift| drift.slope()),
+            drift: self.moved_slope(),
         };
         self.slope_bound = self.steepness.with(steepest);
     }
@@ -1670,7 +1698,7 @@ impl Field {
         });
         let eyes = self.eyes.iter().map(|eye| eye.sphere());
         let worn = self.hide.as_ref().map_or(0.0, |hide| hide.high());
-        let drift = self.drift.as_ref().map_or(0.0, |drift| drift.most());
+        let drift = self.moved_most();
         let more =
             coat + worn + drift + max_relief(self.joint_detail.as_ref()) + self.furthest_tug();
         let spheres = parts.chain(webs).chain(heads).chain(plates).chain(eyes);
