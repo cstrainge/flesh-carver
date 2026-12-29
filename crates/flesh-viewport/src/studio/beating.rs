@@ -822,7 +822,12 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             brushes.picked = Brushes::ALL[brush];
             studio.set_brushes(brushes);
             let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
-            sculpt(studio, &camera, at, to);
+            if brushes.picked == Brush::Trim {
+                let ends = [at, to].map(|[x, y]| camera.ray(x, y));
+                studio.trim(&camera, ends, dice.below(2) == 0);
+            } else {
+                sculpt(studio, &camera, at, to);
+            }
         }
         Edit::Bones => {
             studio.set_depth(Anatomy::Bones);

@@ -32,7 +32,7 @@ pub struct Brushes {
 }
 
 impl Brushes {
-    pub const ALL: [Brush; 10] = [
+    pub const ALL: [Brush; 11] = [
         Brush::Clay,
         Brush::Inflate,
         Brush::Flat,
@@ -43,6 +43,7 @@ impl Brushes {
         Brush::Bone,
         Brush::Folds,
         Brush::Edge,
+        Brush::Trim,
     ];
     /// The narrowest and the widest, relative to the size of the creature.
     pub const WIDTHS: [f32; 2] = [0.0015, 0.2];
@@ -55,34 +56,43 @@ impl Brushes {
     /// The same with this brush in hand.
     pub fn with(mut self, brush: Brush, width: f32, strength: f32) -> Self {
         self.picked = brush;
-        self.widths[brush as usize] = width;
-        self.strengths[brush as usize] = strength;
+        self.widths[Self::slot(brush)] = width;
+        self.strengths[Self::slot(brush)] = strength;
         self
     }
 
+    /// Where its width and strength are kept. A cut has neither, and shares the place of the
+    /// scar tool, which keeps its own elsewhere.
+    fn slot(brush: Brush) -> usize {
+        match brush {
+            Brush::Trim => Brush::Scar as usize,
+            _ => brush as usize,
+        }
+    }
+
     pub fn width(&self) -> f32 {
-        self.widths[self.picked as usize]
+        self.widths[Self::slot(self.picked)]
     }
 
     pub fn set_width(&mut self, width: f32) {
         let [narrow, wide] = Self::WIDTHS;
-        self.widths[self.picked as usize] = width.clamp(narrow, wide);
+        self.widths[Self::slot(self.picked)] = width.clamp(narrow, wide);
     }
 
     pub fn strength(&self) -> f32 {
-        self.strengths[self.picked as usize]
+        self.strengths[Self::slot(self.picked)]
     }
 
     /// How strong a brush looks, from 0 to 1. Moving has no strength.
     pub fn shown(&self, brush: Brush) -> f32 {
         match brush {
-            Brush::Move => 0.0,
-            _ => self.strengths[brush as usize].abs(),
+            Brush::Move | Brush::Trim => 0.0,
+            _ => self.strengths[Self::slot(brush)].abs(),
         }
     }
 
     pub fn set_strength(&mut self, strength: f32) {
-        self.strengths[self.picked as usize] = strength.clamp(-1.0, 1.0);
+        self.strengths[Self::slot(self.picked)] = strength.clamp(-1.0, 1.0);
     }
 }
 
@@ -225,6 +235,10 @@ impl Studio {
         smooths: bool,
         digs: bool,
     ) -> bool {
+        // That takes a whole line, see `trim`.
+        if self.brushes.picked == Brush::Trim && !smooths {
+            return false;
+        }
         let own = self.brushes.strength();
         let picked = self.brushes.picked;
         let cuts = self.brushes.cuts && !smooths && Brushes::can_cut(picked);
@@ -237,7 +251,7 @@ impl Studio {
         } else {
             Deed::new(picked, digs != (own < 0.0))
         };
-        let strength = self.brushes.strengths[deed.brush as usize];
+        let strength = self.brushes.strengths[Brushes::slot(deed.brush)];
         let blank = Scar::sculpting(deed.brush, self.sculpt_width(), deed.signed(strength))
             .with_taper(self.brushes.tapers)
             .with_cut(cuts && !digs)
@@ -750,7 +764,12 @@ impl Studio {
                 let rest = self.resting_shape();
                 let behind = self.clay.is_behind(&rest, &self.strokes);
                 // Creases take long enough to hold up a slider.
-                let is_quick = is_creased && behind.is_some_and(|behind| behind <= AT_ONCE);
+                let last = self.strokes.last().and_then(|stroke| stroke.first());
+                let is_cut =
+                    last.is_some_and(|scar| matches!(scar.brush(), Some((Brush::Trim, _))));
+                // And so does a cut through something thick.
+                let is_quick =
+                    is_creased && !is_cut && behind.is_some_and(|behind| behind <= AT_ONCE);
                 if !self.in_background || is_quick {
                     self.shape_clay(None, &None, &None, |clay, strokes| {
                         clay.follow(&rest, strokes)
@@ -1070,7 +1089,7 @@ impl Studio {
     }
 
     /// Waits until the clay on plates goes with their shape.
-    fn finish_plates(&mut self) {
+    pub(super) fn finish_plates(&mut self) {
         if self.plates_remake.take().is_none() {
             return;
         }
@@ -1208,6 +1227,18 @@ pub(super) mod tests {
             brushes.picked = brush;
             studio.set_brushes(brushes);
             let from = Vec3::new(0.04, 0.02, 0.0);
+            if brush == Brush::Trim {
+                let ends =
+                    [-0.5, 0.5].map(|y| (Vec3::new(0.12, y, 0.0) - camera.eye()).normalize());
+                assert_eq!(
+                    studio.trim(&camera, ends, false),
+                    crate::studio::Trimmed::Fine
+                );
+                let out = studio.flesh().raycast(Vec3::new(0.14, 0.01, 5.0), -Vec3::Z);
+                assert!(out.is_none(), "{out:?}");
+                assert_eq!(studio.strokes.last().unwrap().len(), 2);
+                continue;
+            }
             stroke(
                 &mut studio,
                 &camera,
@@ -1219,6 +1250,7 @@ pub(super) mod tests {
             let stretches = studio.strokes.last().unwrap().len();
             assert!(matches!(stretches, 2 | 4), "{brush:?} {stretches}");
         }
+        studio.set_brushes(Brushes::default());
         // One along the middle is there once.
         stroke(&mut studio, &camera, Vec3::Y * 0.05, Vec3::Y * -0.05, false);
         assert_eq!(studio.strokes.last().unwrap().len(), 1);
