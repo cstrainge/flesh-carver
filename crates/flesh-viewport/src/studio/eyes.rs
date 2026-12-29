@@ -156,7 +156,9 @@ impl Studio {
     /// The eye under a ray, by its ball or its lids.
     pub fn eye_under(&self, origin: Vec3, ray: Vec3) -> Option<Arc<str>> {
         let hit = self.seen().raycast(origin, ray)?;
-        let away = |eye: &flesh_kernel::PosedEye| hit.distance(eye.center) / eye.size;
+        let away = |eye: &flesh_kernel::PosedEye| {
+            eye.entered(origin, ray, hit).distance(eye.center) / eye.size
+        };
         let eyes = self.flesh().eyes().iter().filter(|eye| away(eye) < LIDS);
         let nearest = eyes.min_by(|a, b| away(a).total_cmp(&away(b)));
         nearest.map(|eye| eye.name.clone())
@@ -250,7 +252,8 @@ impl Studio {
     fn corner_under(&self, origin: Vec3, ray: Vec3, name: &str) -> Option<usize> {
         let hit = self.seen().raycast(origin, ray)?;
         let mut eyes = self.flesh().eyes().iter();
-        let (at, share) = eyes.find(|eye| *eye.name == *name)?.on_rim(hit);
+        let eye = eyes.find(|eye| *eye.name == *name)?;
+        let (at, share) = eye.on_rim(eye.entered(origin, ray, hit));
         let rim = &self.eye_named(name)?.rim;
         let away = |i: &usize| at.angle_to(rim[*i].truncate()).abs();
         let nearest = (0..rim.len()).min_by(|a, b| away(a).total_cmp(&away(b)));
@@ -705,6 +708,21 @@ mod tests {
         assert_eq!(studio.flesh.eyes().len(), 2);
         studio.undo();
         assert_eq!(text(&studio), one);
+        // An empty one is held by its middle, however deep it is.
+        assert!(studio.eye_press(&camera, ray(0.0, 0.2)));
+        studio.eye_release();
+        studio.set_ball(false);
+        studio.set_eye_dial(8, 2.0);
+        studio.eye_release();
+        let deep = studio.armature.eyes()[0].depth;
+        assert!(deep > 1.9, "{deep}");
+        let name = studio.armature.eyes()[0].name.clone();
+        let middle = ray(0.0, 0.2);
+        assert_eq!(studio.eye_under(camera.eye(), middle), Some(name));
+        assert!(!studio.is_on_edge(camera.eye(), middle));
+        while text(&studio) != one {
+            studio.undo();
+        }
         studio.undo();
         studio.undo();
         assert_eq!(text(&studio), bare);

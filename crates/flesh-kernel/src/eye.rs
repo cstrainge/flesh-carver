@@ -463,32 +463,39 @@ fn evened(beyond: f32, grows: f32, least: f32) -> f32 {
     near / grows + (beyond - near) * least
 }
 
-/// Where the resting skin is on the way out of the body.
+/// Where the resting skin is on the way out of the body. A mouth on the way is not outside.
 fn leave(flesh: &Field, from: Vec3, way: Vec3) -> Vec3 {
     let far = flesh.rest_size();
     let mut t = 0.0;
-    // It may start in the hollow of a mouth.
-    for _ in 0..400 {
-        let off = flesh.body_at_rest(from + way * t);
-        if off < 0.0 {
-            // Off the edge of it, or it would seem to be the skin.
-            t += if t > 0.0 { 2e-4 * far } else { 0.0 };
-            break;
+    loop {
+        // It may start in the hollow of a mouth.
+        let start = t;
+        for _ in 0..400 {
+            let off = flesh.body_at_rest(from + way * t);
+            if off < 0.0 {
+                // Off the edge of it, or it would seem to be the skin.
+                t += if t > 0.0 { 2e-4 * far } else { 0.0 };
+                break;
+            }
+            t += (0.4 * off).max(1e-4);
+            if t > far {
+                return from + way * start;
+            }
         }
-        t += (0.4 * off).max(1e-4);
-        if t > far {
-            t = 0.0;
-            break;
+        for _ in 0..400 {
+            let deep = -flesh.body_at_rest(from + way * t);
+            if deep < 2e-5 || t > far {
+                break;
+            }
+            t += (0.4 * deep).max(1e-5);
         }
+        let at = from + way * t;
+        let mut heads = flesh.heads().iter();
+        if t > far || !heads.any(|head| head.covers_at_rest(at)) {
+            return at;
+        }
+        t += 1e-4;
     }
-    for _ in 0..400 {
-        let deep = -flesh.body_at_rest(from + way * t);
-        if deep < 2e-5 || t > far {
-            break;
-        }
-        t += (0.4 * deep).max(1e-5);
-    }
-    from + way * t
 }
 
 /// One lid of a [`PosedEye`].
@@ -576,6 +583,20 @@ impl PosedEye {
         let q = lids.fold(q.truncate(), |q, lid| lid.unfolded(q));
         let share = q.length() / radius(&self.rim, q).0;
         (q * Vec2::new(self.front, 1.0), share)
+    }
+
+    /// Where a ray that ends at `hit` went into the opening, if that is down in an empty one,
+    /// or else `hit`.
+    pub fn entered(&self, origin: Vec3, ray: Vec3, hit: Vec3) -> Vec3 {
+        let inside = |p: Vec3| self.turn.inverse() * (p - self.center) / self.size;
+        let (from, to) = (inside(origin), inside(hit));
+        if self.has_ball || to.z >= self.skin || from.z <= self.skin {
+            return hit;
+        }
+        let share = (from.z - self.skin) / (from.z - to.z);
+        let at = origin + ray * (ray.dot(hit - origin) * share);
+        let is_in = self.on_rim(at).1 < 1.0;
+        if is_in { at } else { hit }
     }
 
     /// How far ahead the middle of the smaller ball in front is.
