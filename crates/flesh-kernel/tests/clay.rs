@@ -1099,3 +1099,45 @@ fn smooth_and_flatten_leave_no_grid_on_a_lumpy_finger() {
         }
     }
 }
+
+#[test]
+fn a_stroke_of_clay_shows_no_ribs_and_no_grid() {
+    let bare = Clay::new(fingers());
+    for (width, strength, most) in [
+        (0.05, 0.6, [0.1, 0.25]),
+        (0.09, 0.8, [0.02, 0.06]),
+        (0.09, -0.8, [0.02, 0.02]),
+    ] {
+        let mut clay = bare.clone();
+        clay.add(&[along_top(&bare, Brush::Clay, width, strength)]);
+        let body = wearing(&fingers(), &clay);
+        let step = 0.001;
+        let height = |x: f32, z: f32| {
+            let p = body.raycast(Vec3::new(x, 0.5, z), -Vec3::Y);
+            p.expect("the finger is below").y
+        };
+        let mut worst = [0.0_f32; 2];
+        for row in 0..3 {
+            // Along the middle, and across its sides.
+            let ways: [&dyn Fn(i32) -> f32; 2] = [
+                &|i| height(i as f32 * step - 0.05, row as f32 * 0.1 * width),
+                &|i| height(row as f32 * 0.0137, i as f32 * step - 0.05),
+            ];
+            for (worst, way) in worst.iter_mut().zip(ways) {
+                let line: Vec<_> = (0..100).map(way).collect();
+                let bends = line
+                    .windows(3)
+                    .map(|at| (at[0] + at[2] - 2.0 * at[1]) / step)
+                    .collect::<Vec<_>>();
+                // How much it changes from one step to the next, not how round it is.
+                for pair in bends.windows(2) {
+                    *worst = worst.max((pair[1] - pair[0]).abs());
+                }
+            }
+        }
+        assert!(
+            worst[0] < most[0] && worst[1] < most[1],
+            "{width} {strength}: {worst:?}"
+        );
+    }
+}

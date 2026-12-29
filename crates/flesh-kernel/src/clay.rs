@@ -410,6 +410,9 @@ pub struct Clay {
     /// [`fill_in`](Self::fill_in).
     owed: Vec<([i32; 3], i32)>,
     known: Arc<Known>,
+    /// What was on the coarse grid where a stroke changed it, before that was [rounded
+    /// off](Self::round_off).
+    straight: HashMap<[i32; 3], Option<Arc<Page>>>,
 }
 
 /// The folds of the skin, and what they are on each page that a brush has been to.
@@ -863,6 +866,7 @@ impl Clay {
             folds: None,
             owed: Vec::new(),
             known: Arc::default(),
+            straight: HashMap::new(),
         }
     }
 
@@ -1432,6 +1436,7 @@ impl Clay {
             since: self.clock,
             marks: Marks::default(),
         };
+        self.straight.clear();
         self.others.clear();
     }
 
@@ -1693,10 +1698,15 @@ impl Clay {
         }
         let near = |i: usize| points.get(i).copied().flatten();
         if brush == Brush::Edge {
+            let is_end = which.end == points.len();
             self.sharpen(&points, which, scar, strength, &spared);
+            if is_end {
+                self.round_off();
+            }
             self.spared.clear();
             return;
         }
+        let is_end = which.end == points.len();
         let spots = which.filter_map(|i| {
             let p = near(i)?;
             let width = scar.width_for(scar.press(i));
@@ -1774,6 +1784,9 @@ impl Clay {
         }
         self.spared.clear();
         self.shown = None;
+        if is_end {
+            self.round_off();
+        }
     }
 
     /// For each point of a stroke, the parts that the brush has to spare there, and whether
@@ -2415,13 +2428,40 @@ impl Clay {
     }
 
     fn work(&mut self, dab: Dab, grid: usize) {
-        let is_leveling = matches!(dab.brush, Brush::Smooth | Brush::Flat);
         let outcome = self.outcome(dab, grid);
-        let rest = (grid == 0 && is_leveling && !self.is_full()).then(|| self.rounded(&outcome));
-        self.commit(outcome);
-        if let Some(rest) = rest {
-            self.commit(rest);
+        if grid > 0 || self.is_full() || matches!(dab.brush, Brush::Paint | Brush::Hair) {
+            self.commit(outcome);
+            return;
         }
+        for (at, _) in &outcome.pages {
+            if !self.straight.contains_key(at) {
+                let page = self.page_at(*at, 0);
+                let page = page.map(|page| self.pages[page as usize - 1].clone());
+                self.straight.insert(*at, page);
+            }
+        }
+        self.commit(outcome);
+        // These go on from what is there, and the others can wait until the end of the stroke.
+        if matches!(dab.brush, Brush::Smooth | Brush::Flat) {
+            self.round_off();
+        }
+    }
+
+    /// Makes up for the straight lines between the nodes of the coarse grid, wherever that has
+    /// changed since the last time.
+    fn round_off(&mut self) {
+        let straight: Vec<_> = std::mem::take(&mut self.straight).into_iter().collect();
+        let changes = spread(&straight, |(at, old)| {
+            let new = self.page_at(*at, 0);
+            let mut change = Box::new(new.map_or(EMPTY, |page| *self.pages[page as usize - 1]));
+            if let Some(old) = old {
+                let both = change.iter_mut().zip(&**old);
+                both.for_each(|(new, old)| *new -= old);
+            }
+            (*at, change)
+        });
+        let rounded = self.rounded(&changes.into_iter().collect());
+        self.commit(rounded);
     }
 
     /// Whether a brush that takes along what is there does it to the skin of the body itself on
@@ -2795,25 +2835,14 @@ impl Clay {
     /// What the fine grid has to add to a change of the coarse one. That goes in straight lines
     /// from node to node, and where it takes away much of the shape of the body, those show as
     /// facets. This makes the change a smooth one.
-    fn rounded(&self, change: &Outcome) -> Outcome {
+    fn rounded(&self, changes: &HashMap<[i32; 3], Box<Page>>) -> Outcome {
         // It spans two coarse voxels. This is one more on each side.
         const NEAR: usize = SIDE / FINER + 3;
         let side = SIDE as i32;
         let voxel = self.step(1);
         let brick = voxel * SIDE as f32;
-        let changes = spread(&change.pages, |(at, new)| {
-            let mut change = new.clone();
-            if let Some(page) = self.page_at(*at, 0) {
-                let old = &*self.pages[page as usize - 1];
-                change
-                    .iter_mut()
-                    .zip(old)
-                    .for_each(|(new, old)| *new -= old);
-            }
-            (*at, change)
-        });
-        let changes: HashMap<_, _> = changes.into_iter().collect();
-        let above: Vec<_> = change.pages.iter().map(|(at, _)| *at).collect();
+        let mut above: Vec<_> = changes.keys().copied().collect();
+        above.sort_unstable();
         let bricks = spread(&above, |at| {
             self.is_by_surface(at, 1.5 * brick).then(|| children(*at))
         });
@@ -3246,14 +3275,13 @@ impl Clay {
                     let distance = base - before - other;
                     // Nothing for a pen that hardly touches.
                     let least = 0.05 * (10.0 * strength.abs()).min(1.0);
-                    let lift = strength.signum() * (least + 0.3 * strength.abs());
+                    let lift = strength.signum() * (least + 0.37 * strength.abs());
                     let plane = (up - lift * fade(ahead)) * width;
-                    let wanted = if strength > 0.0 {
-                        distance.min(plane)
-                    } else {
-                        distance.max(plane)
-                    };
-                    before + (distance - wanted) * weight
+                    // How much is missing up to there. It starts softly, or the edge of what each
+                    // dab lays down would show as a rib.
+                    let missing = (strength.signum() * (distance - plane)).max(0.0);
+                    let laid = missing * missing / (missing + 0.1 * width);
+                    before + strength.signum() * laid * weight
                 }
                 Brush::Crease => {
                     let side = from.dot(across);
