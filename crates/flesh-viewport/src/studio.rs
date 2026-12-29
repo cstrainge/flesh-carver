@@ -2,14 +2,14 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     ops::Range,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, mpsc},
 };
 
 use flesh_creature::pieces::{FanShape, Ready};
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Field, Floor, Follow, Hinge, Joint, JointId, Pose,
-    Quat, Scar, ScarRelief, Side, Strand, Sway, Vec2, Vec3, mirrored,
+    Armature, Bone, Brush, Clay, CrossSection, Field, Floor, Follow, Hinge, Joint, JointId, Move,
+    Pose, Quat, Scar, ScarRelief, Side, Stance, Strand, Sway, Vec2, Vec3, mirrored,
 };
 
 use crate::{
@@ -26,6 +26,7 @@ mod beating;
 mod bond;
 mod carry;
 mod cleave;
+mod combing;
 mod covers;
 mod drags;
 mod expressions;
@@ -61,10 +62,12 @@ mod sliders;
 mod solid;
 mod solid_gizmo;
 mod solids;
+mod stage;
 mod standing;
 mod straps;
 mod strings;
 mod surveys;
+mod tight;
 mod webbing;
 mod webs;
 mod whole_limb;
@@ -101,6 +104,7 @@ pub use select::{CornerDot, Gizmo, Grip};
 pub use sliders::OwnSlider;
 use sliders::{Mark, Whole};
 use solid::Solid;
+use stage::Stage;
 use straps::StrapGrab;
 pub use straps::{Knot, KnotKind, MuscleHold, Strung};
 use strings::StringGrab;
@@ -130,6 +134,10 @@ enum Change {
     /// The bones are different ones, so the pose and the scars changed too.
     Bones(Body, Pose, Vec<Vec<Scar>>),
     Pose(Pose),
+    /// The creature does something else.
+    Moves(Arc<[Move]>),
+    /// Something of the above that the moves had to follow.
+    WithMoves(Box<Change>, Arc<[Move]>),
     /// A scar was wiped off.
     Scars(Vec<Vec<Scar>>),
     /// One stroke of sculpting was changed or taken out.
@@ -147,10 +155,13 @@ enum Change {
 impl Change {
     /// Whether the creature's own file changed too.
     fn reshapes(&self) -> bool {
-        matches!(
-            self,
-            Change::Shape(_) | Change::Bones(..) | Change::Slider(_)
-        )
+        match self {
+            Change::WithMoves(change, _) => change.reshapes(),
+            _ => matches!(
+                self,
+                Change::Shape(_) | Change::Bones(..) | Change::Slider(_)
+            ),
+        }
     }
 }
 
@@ -280,6 +291,8 @@ pub struct Studio {
     shelves: Option<PathBuf>,
     /// New clay that is being made while the old one is still in use.
     remake: Option<Remake>,
+    /// The same for plates that have another shape now.
+    plates_remake: Option<mpsc::Receiver<Vec<Arc<Clay>>>>,
     /// Which strokes were made at once and are still one in the clay.
     in_one: Vec<Range<usize>>,
     /// Clay for a slider that moves.
@@ -321,6 +334,10 @@ pub struct Studio {
     pub(crate) side_pull: Option<SidePull>,
     /// The pose to go back to after playing.
     resting: Option<Pose>,
+    /// What the creature does, from key pose to key pose.
+    moves: Arc<[Move]>,
+    /// The frame of a move that it shows, while the pose to go back to waits.
+    stage: Option<Stage>,
     /// Where the pointer last touched the flesh, and the smoothed tip behind it.
     touch: Option<(Vec3, Vec3)>,
     plate_grab: Option<PlateGrab>,
@@ -457,6 +474,7 @@ impl Studio {
             wardrobe: Wardrobe::default(),
             dressing: Dressing::default(),
             remake: None,
+            plates_remake: None,
             in_one: Vec::new(),
             fade: None,
             surveys: Surveys::default(),
@@ -485,6 +503,8 @@ impl Studio {
             pinch: None,
             side_pull: None,
             resting: None,
+            moves: Arc::new([]),
+            stage: None,
             touch: None,
             plate_grab: None,
             draws_ribs: false,
@@ -582,37 +602,8 @@ impl Studio {
         let mut studio = Self::new(body.armature?);
         studio.points = points;
         let carving = document.carving();
-        for (joint, turn) in &carving.turns {
-            if let Some(joint) = studio.armature.find(joint) {
-                studio.pose.bend(joint, *turn);
-            }
-        }
-        for (joint, by) in &carving.glides {
-            if let Some(joint) = studio.armature.find(joint) {
-                studio.pose.glide(joint, *by);
-            }
-        }
-        let find = |joint: &String| studio.armature.find(joint);
-        let mut pose = studio.pose.clone();
-        for (joint, long) in &carving.stretches {
-            if let Some(joint) = find(joint) {
-                pose.stretch(joint, *long);
-            }
-        }
-        for joint in carving.broken.iter().filter_map(find) {
-            pose.set_broken(joint, true);
-        }
-        for joint in carving.pins.iter().filter_map(find) {
-            pose.set_pin(joint, true);
-        }
-        pose.shift(carving.shift);
-        studio.pose = pose;
-        for (name, to) in &carving.openings {
-            studio.pose.open(name, Some(*to));
-        }
-        for (name, sides) in &carving.expressions {
-            studio.pose.express_sides(name, *sides);
-        }
+        studio.pose = carving.stance().pose(&studio.armature);
+        studio.moves = carving.moves.clone().into();
         studio.strokes = carving.strokes.clone();
         studio.opened = studio.strokes.len();
         studio.masks.labels = carving.masks.clone();
@@ -676,6 +667,30 @@ impl Studio {
         self.contents() != self.clean
     }
 
+    /// What its files held when it was opened or last saved.
+    pub(crate) fn clean_texts(&self) -> Option<&[String; 2]> {
+        self.clean.as_ref()
+    }
+
+    /// Counts the creature as something to lose, whatever it is like.
+    pub(crate) fn set_unsaved(&mut self) {
+        self.clean = None;
+    }
+
+    /// How big the creature was when it came.
+    pub(crate) fn size_at_first(&self) -> f32 {
+        self.size
+    }
+
+    pub(crate) fn set_size_at_first(&mut self, size: f32) {
+        self.size = size;
+    }
+
+    /// Whether it bends by itself when it is played.
+    pub(crate) fn flexes(&self) -> bool {
+        self.flexes
+    }
+
     /// Counts the creature as it is now as nothing to lose.
     pub fn set_clean(&mut self) {
         self.clean = self.contents();
@@ -716,45 +731,13 @@ impl Studio {
     /// The scars and the pose, also while something else is playing.
     fn carving(&self) -> Carving {
         let pose = &self.pose_apart();
-        let joints = self.armature.joints(pose).into_iter();
-        let turns = joints.map(|(joint, _)| {
-            let name = self.armature.name(joint).to_owned();
-            (name, pose.rotation(joint))
-        });
-        let joints = self.armature.joints(pose).into_iter();
-        let glides = joints.map(|(joint, _)| {
-            let name = self.armature.name(joint).to_owned();
-            (name, pose.glided(joint))
-        });
-        let joints = self.armature.joints(pose).into_iter();
-        let stretches = joints.map(|(joint, _)| {
-            let name = self.armature.name(joint).to_owned();
-            (name, pose.stretched(joint))
-        });
-        let marked = |is_marked: &dyn Fn(JointId) -> bool| -> Vec<String> {
-            let joints = self.armature.joints(pose).into_iter();
-            let joints = joints.filter(|(joint, _)| is_marked(*joint));
-            joints
-                .map(|(joint, _)| self.armature.name(joint).to_owned())
-                .collect()
-        };
-        let openings = pose.openings().iter();
-        let openings = openings.map(|(name, to)| (name.to_string(), *to));
-        let expressions = pose.expressions().iter();
-        let expressions = expressions.map(|(name, sides)| (name.to_string(), *sides));
         Carving {
             mirror: self.mirror,
-            turns: turns.filter(|(_, turn)| *turn != Quat::IDENTITY).collect(),
-            glides: glides.filter(|(_, by)| *by != Vec2::ZERO).collect(),
-            stretches: stretches.filter(|(_, long)| *long != 1.0).collect(),
-            broken: marked(&|joint| pose.is_broken(joint)),
-            pins: marked(&|joint| pose.is_pinned(joint)),
-            shift: pose.shifted(),
+            moves: self.moves.to_vec(),
             floor: self.standing.set,
-            openings: openings.collect(),
-            expressions: expressions.collect(),
             masks: self.masks.labels.clone(),
             strokes: self.strokes.clone(),
+            ..Carving::posed(Stance::of(&self.armature, pose))
         }
     }
 
@@ -1653,6 +1636,10 @@ impl Studio {
         self.changes
             .push((self.strokes.len(), Change::Bones(before, pose, strokes)));
         self.undone.clear();
+        // A new limb may get the name of this one, and should not move like it.
+        self.fit_moves(|stance| {
+            stance.rename(|name| body.armature.find(name).map(|_| name.to_owned()));
+        });
         self.set_body(body);
         let rest = self.armature.compile_posed(&self.pose);
         let flesh = rest.expect("cutting joints off keeps an armature valid");
@@ -1748,12 +1735,18 @@ impl Studio {
 
     /// Whether any joint is turned from rest, or a jaw or an eye opened or shut.
     pub fn is_posed(&self) -> bool {
-        let pose = self.resting.as_ref().unwrap_or(&self.pose);
-        !pose.is_at_rest()
+        let still = self.resting.as_ref().filter(|_| self.stage.is_none());
+        !still.unwrap_or(&self.pose).is_at_rest()
     }
 
     /// Turns every joint back to rest. Pins hold on to wherever they are then.
     pub fn relax(&mut self) {
+        if self.stage.is_some() {
+            let relaxed = self.pose.relaxed();
+            let before = std::mem::replace(&mut self.pose, relaxed);
+            self.note_pose(before);
+            return self.repose();
+        }
         self.finish_expression();
         self.stop_playing();
         if !self.is_posed() {
@@ -1952,7 +1945,8 @@ impl Studio {
             .sway
             .advance(&self.armature, &self.pose, &self.flesh, held, seconds);
         // Playing puts it in the next pose anyway.
-        if is_moving && self.resting.is_none() {
+        let plays = self.stage.as_ref().map_or(true, |stage| stage.plays);
+        if is_moving && (self.resting.is_none() || !plays) {
             self.repose();
         }
         is_moving
@@ -1964,8 +1958,9 @@ impl Studio {
         self.repose();
     }
 
-    /// Goes back to the pose from before [`play`](Self::play).
+    /// Goes back to the pose from before [`play`](Self::play) or [`stand`](Self::stand).
     pub fn stop_playing(&mut self) {
+        self.stage = None;
         if let Some(pose) = self.resting.take() {
             self.pose = pose;
             self.repose();
@@ -2221,6 +2216,11 @@ impl Studio {
                 )
             }
             Change::Pose(pose) => Change::Pose(std::mem::replace(&mut self.pose, pose)),
+            Change::Moves(moves) => Change::Moves(std::mem::replace(&mut self.moves, moves)),
+            Change::WithMoves(change, moves) => {
+                let moves = std::mem::replace(&mut self.moves, moves);
+                Change::WithMoves(Box::new(self.swap(*change)), moves)
+            }
             Change::Scars(strokes) => Change::Scars(std::mem::replace(&mut self.strokes, strokes)),
             Change::Stroke(index, stroke) => {
                 Change::Stroke(index, std::mem::replace(&mut self.strokes[index], stroke))
@@ -2645,6 +2645,8 @@ fn stretch_file(
     Some(after)
 }
 
+#[cfg(test)]
+mod claws;
 #[cfg(test)]
 mod tests {
     use super::*;

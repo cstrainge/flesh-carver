@@ -10,7 +10,7 @@ use std::sync::Arc;
 use glam::{Quat, Vec3};
 
 use crate::{
-    Armature, Bulge, JointId, Lesson, Plate, Root, Scar, Strap, Tie, Web, scar::Anchor,
+    Armature, Bend, JointId, Lesson, Plate, Root, Scar, Strap, Tie, Web, scar::Anchor,
     scar::bind_to_plate,
 };
 
@@ -235,16 +235,16 @@ impl Strap {
         (!is_along && !is_across).then(|| Self {
             ends,
             group: group.map(twin_of),
-            bulges: self.mirrored_bulges(),
+            bends: self.mirrored_bends(),
             ..self.clone()
         })
     }
 
-    /// Its bulges, as seen in the mirror.
-    pub fn mirrored_bulges(&self) -> Vec<Bulge> {
-        let mirrored = self.bulges.iter().map(|bulge| Bulge {
-            aside: -bulge.aside,
-            ..*bulge
+    /// Its bends, as seen in the mirror.
+    pub fn mirrored_bends(&self) -> Vec<Bend> {
+        let mirrored = self.bends.iter().map(|bend| Bend {
+            aside: -bend.aside,
+            ..*bend
         });
         mirrored.collect()
     }
@@ -310,7 +310,7 @@ impl Scar {
             let flesh = body.compile().ok()?;
             let plate = flesh.plate(name)?;
             let points = self.points().iter().flatten().map(|anchor| {
-                let there = plate.outside(anchor.coords.direction * anchor.coords.height);
+                let there = plate.outside(plate.held(anchor.coords));
                 vec![bind_to_plate(plate, mirrored(there))]
             });
             let twin = self.with_points(points.collect());

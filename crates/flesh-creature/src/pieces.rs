@@ -11,6 +11,7 @@ use std::{
 use flesh_kernel::HeadMap;
 
 use crate::body::properties;
+use crate::carving;
 use crate::graft::Piece;
 use crate::layers::{Creature, Part};
 use crate::value::Value;
@@ -96,7 +97,10 @@ pub fn read(name: &str, text: &str) -> Result<What, String> {
         .map_err(|error| error.to_string())?;
     match creature.parts.iter().find(|part| part.kind == "fan") {
         Some(fan) => Ok(What::Fan(FanShape::read(&creature, fan)?)),
-        None => Ok(What::Parts(Arc::new(Piece::read(&creature)?))),
+        None => Ok(What::Parts(Arc::new(Piece {
+            strokes: carving::strokes_in(text),
+            ..Piece::read(&creature)?
+        }))),
     }
 }
 
