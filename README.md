@@ -61,7 +61,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   set how close they are and how big the last one is.
   *Split in two* cuts the limb of the picked joint in two along its length, from that joint
   on. A hand shares out its fingers, and muscles, plates and clay go with the half that they
-  are on. Its dials then set how far apart the halves are and turn the cut.
+  are on. Its dials then set how far apart the halves are and turn the cut. With *Mirror* on,
+  a tail in the middle becomes a left and a right one.
   A part with nothing like it on the other side has a *Copy to other side* button, which
   takes along all that is on it.
 - **Pose** moves a limb without stretching it. Drag the flesh, and that part swings from the
@@ -252,8 +253,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   right. With no fill at all it is a single hair. Pick *Paint* to grow a whole patch, or a whole
   head: drag over the skin and hair grows there, lying the way you drag and thinner toward the
   edge. It leaves claws, plates, scales and scars bare, unless you start on one. Hold Alt to
-  take hair off. Hair goes along when you pose or reshape
-  the body and stays out of its way. It does not swing yet, and exports leave it out.
+  take hair off. Pick *Style* for waves, curls, clumps, frizz, flyaways and the colors at the
+  roots and the tips: set them and drag over hair to give it that look, or style all of it at
+  once. Hair goes along when you pose or reshape the body and stays out of its way. It does not swing yet, and exports leave it out.
 - **Mask** marks places for other programs: where mist leaks out, what glows, what is wet.
   What a mask means is up to you. Make as many as you like, name them, and paint each one on
   the creature with a soft brush. Hold Alt to wipe. A mask changes nothing about the shape,

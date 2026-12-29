@@ -21,18 +21,29 @@ struct LockPoint {
     radius: f32,
     // Points out of the lock, without twisting from one point to the next.
     side: vec3f,
-    // At the root how many strands there are, and after that what their shape goes by.
+    // Something about the whole lock, another thing at each point. See the numbers below.
     extra: f32,
 }
 
 // These match hair.rs.
 const LOCK_POINTS = 16u;
-const STRAND_STEPS = 12u;
 const STRIDE = 1024u;
 const NEAR = 0.001;
 
-const ROOT_COLOR = vec3f(0.012, 0.007, 0.005);
-const TIP_COLOR = vec3f(0.075, 0.036, 0.018);
+// At which point of a lock each number about it is. They match `Lock::told` in hair.rs.
+const SHARE = 0u;
+const SEED = 1u;
+const STEPS = 2u;
+const WAVE = 3u;
+const WAVES = 4u;
+const CLUMP = 5u;
+const FRIZZ = 6u;
+const STRAY = 7u;
+const ROOT = 8u;
+const TIP = 11u;
+// How many points hair in a lock gathers in, and how many of all hairs can stand out.
+const CLUMPS = 7u;
+const STRAYS = 0.3;
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> locks: array<LockPoint>;
@@ -66,6 +77,12 @@ struct Strand {
     @location(2) ray: vec3f,
     // How far along it is, how far from the middle of the lock, and a number of its own.
     @location(3) place: vec3f,
+    @location(4) @interpolate(flat) root: vec3f,
+    @location(5) @interpolate(flat) tip: vec3f,
+}
+
+fn told(lock: u32, what: u32) -> f32 {
+    return locks[lock * LOCK_POINTS + what].extra;
 }
 
 fn mixed(n: u32) -> u32 {
@@ -79,6 +96,12 @@ fn chance(n: u32) -> f32 {
     return f32(mixed(n) >> 8u) / 16777216.0;
 }
 
+// Where in a lock that is one thick a hair is, to its side and across.
+fn spot(seed: u32) -> vec2f {
+    let angle = 6.2831853 * chance(seed);
+    return vec2f(cos(angle), sin(angle)) * sqrt(chance(seed + 2u));
+}
+
 fn strand_at(lock: u32, seed: u32, t: f32, spread: f32) -> vec3f {
     let at = t * f32(LOCK_POINTS - 1u);
     let i = min(u32(at), LOCK_POINTS - 2u);
@@ -88,22 +111,47 @@ fn strand_at(lock: u32, seed: u32, t: f32, spread: f32) -> vec3f {
     let ahead = normalize(b.center - a.center);
     let side = normalize(mix(a.side, b.side, f));
     let other = cross(ahead, side);
-    let angle = 6.2831853 * chance(seed) + 0.8 * sin(5.0 * t + 6.28 * chance(seed + 1u));
-    let away = spread * sqrt(chance(seed + 2u)) * mix(a.radius, b.radius, f);
-    return mix(a.center, b.center, f) + (side * cos(angle) + other * sin(angle)) * away;
+    // It wanders a little around the middle.
+    let turn = 0.8 * sin(5.0 * t + 6.28 * chance(seed + 1u));
+    let own = spot(seed);
+    var off = vec2f(own.x * cos(turn) - own.y * sin(turn), own.x * sin(turn) + own.y * cos(turn));
+
+    let whole = u32(told(lock, SEED)) * STRIDE + STRIDE - 1u;
+    let group = mixed(whole) + 16u * (mixed(seed + 6u) % CLUMPS);
+    let gathers = told(lock, CLUMP) * smoothstep(0.0, 0.7, t);
+    off = mix(off, 0.85 * spot(group) + 0.12 * own, gathers);
+    // Some stand out, more toward the tip.
+    if chance(seed + 7u) < STRAYS * told(lock, STRAY) {
+        off += own * (t * (1.0 + 3.0 * chance(seed + 8u)));
+    }
+    off *= spread;
+
+    let frizz = told(lock, FRIZZ) * t;
+    let kinks = 6.2831853 * vec4f(chance(seed + 9u), chance(seed + 10u), chance(seed + 11u), chance(seed + 12u));
+    off += 0.45 * frizz * vec2f(
+        sin(19.0 * t + kinks.x) + 0.6 * sin(37.0 * t + kinks.y),
+        sin(23.0 * t + kinks.z) + 0.6 * sin(41.0 * t + kinks.w),
+    );
+
+    // Hair that gathers waves together, and the rest nearly so.
+    let wave = told(lock, WAVE);
+    let phase = 6.2831853 * (told(lock, WAVES) * t + chance(whole) + 0.12 * chance(group + 1u))
+        + 0.5 * chance(seed + 13u);
+    let swing = 1.5 * wave * smoothstep(0.0, 0.3, t);
+    off += swing * vec2f(sin(phase), wave * cos(phase));
+    return mix(a.center, b.center, f) + (side * off.x + other * off.y) * mix(a.radius, b.radius, f);
 }
 
 @vertex
 fn strand(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> Strand {
     let lock = index / STRIDE;
-    let root = locks[lock * LOCK_POINTS];
-    let share = max(root.extra, 1.0);
+    let share = max(told(lock, SHARE), 1.0);
     // A single one is all there is of the lock, and runs down its middle.
     let spread = 1.0 - 1.0 / sqrt(share);
-    let seed = mixed(u32(locks[lock * LOCK_POINTS + 1u].extra) * STRIDE + index % STRIDE);
+    let seed = mixed(u32(told(lock, SEED)) * STRIDE + index % STRIDE);
     // Not all of them are as long as the lock.
     let reach = 1.0 - 0.3 * chance(seed + 3u) * chance(seed + 4u) * spread;
-    let t = f32(corner / 2u) / f32(STRAND_STEPS);
+    let t = f32(corner / 2u) / told(lock, STEPS);
     let p = strand_at(lock, seed, t * reach, spread);
     let along = normalize(
         strand_at(lock, seed, min(t * reach + 0.02, 1.0), spread)
@@ -134,6 +182,8 @@ fn strand(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u3
         out / max(length(out), 1e-6),
         from_eye,
         vec3f(t, mix(1.0, sqrt(chance(seed + 2u)), spread), chance(seed + 5u)),
+        vec3f(told(lock, ROOT), told(lock, ROOT + 1u), told(lock, ROOT + 2u)),
+        vec3f(told(lock, TIP), told(lock, TIP + 1u), told(lock, TIP + 2u)),
     );
 }
 
@@ -148,8 +198,12 @@ fn hair(in: Strand) -> @location(0) vec4f {
     let open = mix(0.25, 1.0, in.place.y) * mix(0.35, 1.0, smoothstep(0.0, 0.25, in.place.x));
     let half_way = normalize(key + toward);
     let glint = pow(max(1.0 - pow(dot(along, half_way), 2.0), 0.0), 60.0);
-    let color = mix(ROOT_COLOR, TIP_COLOR, in.place.x) * mix(0.7, 1.4, in.place.z);
+    // Lit from the front it is as bright as the color says.
+    let color = mix(in.root, in.tip, in.place.x) / 3.0 * mix(0.7, 1.4, in.place.z);
     let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(in.out, view.sky));
     let lit = color * (across * facing * facing * 3.4 + sky) + vec3f(0.16, 0.14, 0.12) * glint * facing;
-    return vec4f(min(lit * open, vec3f(1.0)), 1.0);
+    // The lamp behind it glows through hair that has little of the lock in its way.
+    let through = pow(max(dot(-toward, key), 0.0), 6.0) * in.place.y * in.place.y * smoothstep(0.1, 0.6, in.place.x);
+    let glow = 4.0 * color * across * through;
+    return vec4f(min((lit + glow) * open, vec3f(1.0)), 1.0);
 }
