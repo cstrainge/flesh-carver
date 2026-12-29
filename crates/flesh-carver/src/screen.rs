@@ -27,8 +27,8 @@ const REST: Duration = Duration::from_millis(60);
 /// How long to go on with the sharp image before looking whether the hand has moved again.
 const SPELL: Duration = Duration::from_millis(10);
 
-/// How often to look whether hair can be drawn.
-const HAIR_CHECK: Duration = Duration::from_millis(100);
+/// How often to look whether everything is ready.
+const WAIT_CHECK: Duration = Duration::from_millis(100);
 
 pub struct Screen {
     pub window: Arc<Window>,
@@ -219,10 +219,10 @@ impl Screen {
         self.scene.shown = None;
     }
 
-    /// Whether hair can be drawn now that could not before, once the creature is loaded again.
-    pub fn has_hair_come(&self) -> bool {
+    /// Whether the creature should be loaded again, because more of it can be drawn now.
+    pub fn is_due(&self) -> bool {
         let creature = self.creature.as_ref();
-        creature.is_some_and(Renderer::has_hair_come)
+        creature.is_some_and(Renderer::is_due)
     }
 
     /// Lets the panels know what happened.
@@ -302,8 +302,8 @@ impl Screen {
             if frame.tool == Tool::Hair {
                 creature.expect_hair(gpu);
             }
-            if creature.waits_for_hair() {
-                let soon = Instant::now() + HAIR_CHECK;
+            if creature.is_waiting() {
+                let soon = Instant::now() + WAIT_CHECK;
                 again = Some(again.map_or(soon, |again| again.min(soon)));
             }
         }

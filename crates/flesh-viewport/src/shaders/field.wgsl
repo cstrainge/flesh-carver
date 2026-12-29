@@ -354,11 +354,9 @@ fn contour_out(index: u32, t: f32, radius: f32, n: vec3f, away: f32) -> f32 {
     let means = start + 2u;
     let numbers = means + rows;
     var on_bone = t + n.y * min(away, radius * 8.0) * segments[index].inv_length;
-    if on_bone < 0.0 {
-        on_bone *= head_data[bone + 3u];
-    } else if on_bone > 1.0 {
-        on_bone = 1.0 + (on_bone - 1.0) * head_data[bone + 4u];
-    }
+    // Read either way. Doing it only where needed crashed CPU Vulkan.
+    let paces = vec2f(head_data[bone + 3u], head_data[bone + 4u]);
+    on_bone = clamp(on_bone, 0.0, 1.0) + min(on_bone, 0.0) * paces.x + max(on_bone - 1.0, 0.0) * paces.y;
     let along = clamp(mix(head_data[bone + 1u], head_data[bone + 2u], on_bone), 0.0, 1.0);
     let row = along * f32(rows - 1u);
     let first_row = min(u32(row), rows - 2u);
@@ -1055,6 +1053,10 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     if (clay_data[clay_at + CLAY_STATE] & 3u) == 1u {
         return vec4f(posed, 1.0);
     }
+    if is_one_skin() && (clay_data[CLAY_STIFF] == 0u || skin_place.w == 0.0) {
+        // The flesh has just been measured there.
+        return skin_place;
+    }
     let p = jaws_relaxed(posed);
     var owner = 0u;
     var nearest = 1e6;
@@ -1072,12 +1074,17 @@ fn clay_to_mold(posed: vec3f, skin: f32) -> vec4f {
     }
     // The highest bit says that there is no clay near it.
     if owner == 0u || (clay_data[owner + 31u] >> 31u) != 0u {
-        return vec4f(0.0);
+        return select(vec4f(0.0), skin_place, is_one_skin());
     }
     var q = clay_carry(clay_bone_now(owner), clay_bone(owner + 16u), p);
+    var tries = CLAY_TRIES;
+    if is_one_skin() {
+        q = skin_place.xyz;
+        tries = 0;
+    }
     let first = clay_at + clay_data[owner + 31u];
     let count = clay_data[owner + 15u];
-    for (var step = 0; step < CLAY_TRIES; step++) {
+    for (var step = 0; step < tries; step++) {
         var back = vec4f(0.0);
         for (var i = 0u; i < count && spend(); i++) {
             let word = clay_at + CLAY_HEAD + clay_data[first + i] * BONE_WORDS;
@@ -1257,9 +1264,10 @@ fn clay_measured() {
     clay_spread = vec3f(1.0);
 }
 
-// How many heads and eyes there are, where the eyes and the shaped bones start, then
-// HEAD_SIZE numbers for each head, and then their maps and the rest, as
-// `head_buffer` in renderer.rs lays them out.
+// How many heads and eyes there are, where the eyes and the shaped bones start,
+// how many segments there are for the body as it is now, and where the skin starts that
+// bends as one piece, or 0. Then HEAD_SIZE numbers for each head, and then their maps and
+// the rest, as `head_buffer` in renderer.rs lays them out.
 @group(0) @binding(9) var<storage, read> head_data: array<f32>;
 // The numbers for each eye, and what the lids look like. See `eye.rs` in the kernel.
 const EYE_SIZE = 115u;
@@ -1277,7 +1285,7 @@ const EYE_CORNEA = 0.62;
 const EYE_REACH = 1.6;
 const EYE_SLOPE = 1.35;
 const EYE_DARK = 0.7;
-const HEAD_START = 6u;
+const HEAD_START = 8u;
 const HEAD_SIZE = 60u;
 // The same as in head.rs.
 const HEAD_BLUNT = 2.4;
@@ -1900,14 +1908,25 @@ struct Melted {
     horizon: f32,
 }
 
-// Melts heads into the flesh. The skin comes from where `pulled` says, but teeth stay.
-fn with_heads(posed: vec3f, pulled: Pulled, flesh: f32, slope: f32) -> Melted {
+// Melts heads into the flesh, `count` of them from the one numbered `first` on. The skin comes
+// from where `pulled` says, but teeth stay.
+fn with_heads(
+    posed: vec3f,
+    pulled: Pulled,
+    flesh: f32,
+    slope: f32,
+    first: u32,
+    count: u32,
+) -> Melted {
     let p = pulled.at;
     let steep = drift_steep();
     var melted = Melted(flesh, slope, 1e6, 1e6);
-    let count = sizes.heads;
-    for (var i = 0u; i < count && spend(); i++) {
+    for (var i = first; i < first + count && spend(); i++) {
         let at = HEAD_START + i * HEAD_SIZE;
+        // One without a mouth is part of the skin that bends.
+        if first == 0u && is_one_skin() && head_data[at + 19u] <= 0.0 {
+            continue;
+        }
         let size = head_data[at + 3u];
         let softness = head_data[at + 13u];
         let offset = p - head_vector(at);
@@ -2148,62 +2167,71 @@ struct Flesh {
     plate: u32,
 }
 
-// The blended bones, what their folds push out, and plates, without scars. `slope` is that
-// of the bones. Folds are steeper, but only slow a ray that is inside one.
-fn flesh_near(p: vec3f, slope: f32) -> Flesh {
-    return flesh_in(p, slope, cell_at(p).at);
+// Segments melted together, and their folds.
+struct Walked {
+    distance: f32,
+    // What folds push out, and what creases do where parts touch.
+    relief: f32,
+    pressed: f32,
+    // The most that those do which are not here, how steep the ones here are, and how far
+    // away the nearest of the others is.
+    height: f32,
+    slope: f32,
+    horizon: f32,
 }
 
-// The same, where only the parts can matter that are marked in the cell whose words start at
-// `cell`. All of them can if that is 0.
-fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
-    // Where the skin comes from, and what can matter there.
-    let pulled = skin_source(posed);
-    let p = pulled.at;
-    let steep = drift_steep();
-    var cell = posed_cell;
-    if pulled.stretch != 1.0 && cell != 0u {
-        // Cells go by where skin is now. Which one has the marks for a place that skin came
-        // from is not known.
-        cell = select(cell_elsewhere(p), 0u, has_drift());
-    }
+// Goes through the first `count` segments, or through that many in the list that starts at
+// `list` in `head_data`, if that is not 0. `cell` is as for `flesh_in`. With
+// `only_muscles` it lays those on flesh that is `start` away, and leaves out the rest.
+fn walk(p: vec3f, start: f32, cell: u32, count: u32, list: u32, only_muscles: bool) -> Walked {
     // The nearest of the groups before, and the one that is being melted together.
     var nearest_group = 1e6;
     var group = 0u;
-    var d = 1e6;
+    var d = start;
     // What the muscle at hand lies on. All of its pieces melt into that.
-    var under = 1e6;
+    var under = start;
     var strand = 0u;
     var pressed = 0.0;
-    var steepest = slope;
+    var steepest = 0.0;
     var relief = 0.0;
     var height = 0.0;
     var contact_height = 0.0;
     var contact_slope = 0.0;
     var horizon = 1e6;
-    let count = sizes.segments;
-    let web_count = sizes.webs;
     var word = 0u;
     var bits = 0xffffffffu;
+    var listed = 0u;
     if cell != 0u {
         bits = map[cell + CELL_MASKS];
         height = map_number(MAP_FOLDS);
         horizon = MAP_BEYOND * map_number(MAP_EDGE);
     }
     loop {
-        // The next segment that is marked.
-        while bits == 0u && (word + 1u) * 32u < count && spend() {
-            word++;
-            bits = 0xffffffffu;
-            if cell != 0u {
-                bits = map[cell + CELL_MASKS + word];
+        var i = 0u;
+        if list != 0u {
+            if listed >= count || !spend() {
+                break;
             }
+            i = u32(head_data[list + listed]);
+            listed++;
+        } else {
+            // The next segment that is marked.
+            while bits == 0u && (word + 1u) * 32u < count && spend() {
+                word++;
+                bits = 0xffffffffu;
+                if cell != 0u {
+                    bits = map[cell + CELL_MASKS + word];
+                }
+            }
+            i = word * 32u + countTrailingZeros(bits);
+            if bits == 0u || i >= count || !spend() {
+                break;
+            }
+            bits &= bits - 1u;
         }
-        let i = word * 32u + countTrailingZeros(bits);
-        if bits == 0u || i >= count || !spend() {
-            break;
+        if only_muscles && segments[i].strand == 0u {
+            continue;
         }
-        bits &= bits - 1u;
         if segments[i].fold_height > 0.0 {
             let line = segments[i].fold_along;
             let from_center = p - segments[i].fold_center;
@@ -2224,7 +2252,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
                     contact_slope += sharp * sharp * sharp * sharp;
                 } else {
                     relief += pushed;
-                    steepest += segments[i].fold_slope * steep;
+                    steepest += segments[i].fold_slope;
                 }
             } else {
                 horizon = min(horizon, away - radius);
@@ -2239,7 +2267,7 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         if segments[i].is_contact != 0u {
             continue;
         }
-        if segments[i].group != group {
+        if segments[i].group != group && !only_muscles {
             group = segments[i].group;
             nearest_group = min(nearest_group, d);
             d = 1e6;
@@ -2260,7 +2288,668 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
         }
         d = min(d, smooth_min(under, segment_distance(i, p), softness, ball, segments[i].seam));
     }
-    d = min(d, nearest_group);
+    return Walked(
+        min(d, nearest_group),
+        relief,
+        sqrt(sqrt(pressed)),
+        height + sqrt(sqrt(contact_height)),
+        steepest + sqrt(sqrt(contact_slope)),
+        horizon,
+    );
+}
+
+// Skin that bends as one piece. See one_skin.rs in the kernel for all of this.
+const HOLD_SIZE = 29u;
+const HOLD_STARTS = 5u;
+const HOLD_STEPS = 24;
+const HOLDERS = 4;
+const HOLD_GOOD = 0.5;
+const HOLD_EASE = 1e-3;
+const HOLD_STRIDE = 0.6;
+const HOLD_EXACT = 4e-4;
+const HOLD_LOST = 0.02;
+const HOLD_PROBE = 0.02;
+const HOLD_CORE = vec2f(0.9, 0.42);
+const HOLD_WEAK = 6.0;
+const HOLD_NEAR = 2.2;
+// A number that is wrong should not keep the card busy.
+const MOST_HOLDS = 1024u;
+const NO_HOLD = 0xffffffffu;
+const NEAR_STEPS = 8;
+// Whether to go looking for the skin where the map has no page about it. That takes long, so
+// it is not for images.
+const FINDS_ALL = true;
+// Whether there can be such skin. Without it, everything else is quicker.
+const CAN_BEND = true;
+
+fn head_four(at: u32) -> vec4f {
+    return vec4f(head_vector(at), head_data[at + 3u]);
+}
+
+fn hold_at(hold: u32) -> u32 {
+    return u32(head_data[7]) + 3u + hold * HOLD_SIZE;
+}
+
+fn hold_thick(hold: u32) -> f32 {
+    return head_data[hold_at(hold) + 7u];
+}
+
+fn from_line(start: vec3f, axis: vec3f, long: f32, p: vec3f) -> f32 {
+    let offset = p - start;
+    return length(offset - axis * clamp(dot(offset, axis), 0.0, long));
+}
+
+fn hold_away_now(hold: u32, p: vec3f) -> f32 {
+    let at = hold_at(hold);
+    return from_line(head_vector(at + 8u), head_vector(at + 12u), head_data[at + 11u], p);
+}
+
+fn hold_loose(hold: u32, q: vec3f) -> f32 {
+    let at = hold_at(hold);
+    let start = head_four(at);
+    let axis = head_four(at + 4u);
+    let inset = min(HOLD_CORE.x * axis.w, HOLD_CORE.y * start.w);
+    let away = from_line(start.xyz + axis.xyz * inset, axis.xyz, start.w - 2.0 * inset, q) / axis.w;
+    return away * away;
+}
+
+// Turns `v` by a quaternion.
+fn rotated(turn: vec4f, v: vec3f) -> vec3f {
+    let t = 2.0 * cross(turn.xyz, v);
+    return v + turn.w * t + cross(turn.xyz, t);
+}
+
+fn unspun(turn: vec4f, v: vec3f) -> vec3f {
+    return rotated(vec4f(-turn.xyz, turn.w), v);
+}
+
+// Whether all bones that `hold_carry` found last move as one.
+var<private> is_stiff: bool = false;
+
+fn hold_carry(hold: u32, q: vec3f) -> vec3f {
+    let own = hold_at(hold);
+    let own_turn = head_four(own + 16u);
+    let first = u32(head_data[own + 24u]);
+    let count = min(u32(head_data[own + 25u]), MOST_HOLDS);
+    var tightest = 1e12;
+    for (var i = 0u; i < count && spend(); i++) {
+        tightest = min(tightest, hold_loose(u32(head_data[first + i]), q));
+    }
+    var turn = vec4f(0.0);
+    var shift = vec4f(0.0);
+    var longer = vec3f(0.0);
+    var total = 0.0;
+    var kin = -1.0;
+    is_stiff = true;
+    for (var i = 0u; i < count && spend(); i++) {
+        let bone = u32(head_data[first + i]);
+        let loose = hold_loose(bone, q) - tightest;
+        if loose > HOLD_WEAK {
+            continue;
+        }
+        let at = hold_at(bone);
+        let weight = exp(-loose) - exp(-HOLD_WEAK);
+        let own_kin = head_data[at + 26u];
+        is_stiff = is_stiff && (kin < 0.0 || kin == own_kin);
+        kin = own_kin;
+        let bone_turn = head_four(at + 16u);
+        let share = select(weight, -weight, dot(bone_turn, own_turn) < 0.0);
+        turn += bone_turn * share;
+        shift += head_four(at + 20u) * share;
+        let start = head_four(at);
+        let along = clamp(dot(q - start.xyz, head_vector(at + 4u)), 0.0, start.w);
+        let more = head_data[at + 11u] / max(start.w, 1e-6) - 1.0;
+        longer += head_vector(at + 12u) * (along * more * weight);
+        total += weight;
+    }
+    let long = max(length(turn), 1e-6);
+    turn /= long;
+    shift /= long;
+    // The first three of `shift` times the opposite of `turn`.
+    let away = 2.0 * (shift.xyz * turn.w - turn.xyz * shift.w - cross(shift.xyz, turn.xyz));
+    return rotated(turn, q) + away + longer / max(total, 1e-6);
+}
+
+fn within(v: vec3f, most: f32) -> vec3f {
+    let long = length(v);
+    return select(v, v * (most / long), long > most);
+}
+
+fn inverted(m: mat3x3f) -> mat3x3f {
+    let rows = mat3x3f(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
+    return transpose(rows) * (1.0 / dot(m[2], rows[2]));
+}
+
+fn is_around(hold: u32, other: u32) -> bool {
+    let at = hold_at(hold);
+    let first = u32(head_data[at + 24u]);
+    let count = min(u32(head_data[at + 25u]), MOST_HOLDS);
+    var is_there = false;
+    for (var i = 0u; i < count && spend(); i++) {
+        is_there = is_there || u32(head_data[first + i]) == other;
+    }
+    return is_there;
+}
+
+// The flesh of the bones at a place of the resting body that a bone holds.
+fn resting_flesh(hold: u32, q: vec3f) -> f32 {
+    let own = hold_at(hold);
+    let walked = walk(q, 1e6, 0u, u32(head_data[own + 28u]), u32(head_data[own + 27u]), false);
+    let heads = u32(head_data[u32(head_data[7]) + 1u]);
+    let melted = with_heads(q, Pulled(q, 1.0, 1e6, 0u, q, q), walked.distance, 1.0, u32(head_data[0]), heads);
+    return melted.distance - walked.relief - walked.pressed;
+}
+
+// What `skin_back` waits for from `hold_carry`.
+const BACK_NEXT = 0u;
+const BACK_BEGIN = 1u;
+const BACK_STEP = 2u;
+const BACK_PULL = 3u;
+const BACK_ASIDE = 4u;
+// What it measures for how the body is pulled there.
+const PULL_TO_STEP = 0u;
+const PULL_AT_END = 1u;
+const PULL_ASIDE = 2u;
+// Far more than it takes.
+const BACK_MOST = 1500;
+
+// What `skin_back` found last: the bone that holds the place, and how much room the skin has
+// there, or 0 where there is nothing.
+var<private> back_hold: u32 = 0u;
+var<private> back_room: f32 = 0.0;
+
+// Where a point was on the resting body, and how far it is from the flesh of the bones.
+//
+// In the kernel this is `back`, `settle`, `follow`, `pull` and `unfolded`. Here they are all
+// one loop that looks at one place each time round, as graphics cards copy each function to
+// wherever it is called from, and would choke on hundreds of copies of `hold_carry`.
+fn skin_back(p: vec3f, places_only: bool) -> vec4f {
+    let count = min(u32(head_data[u32(head_data[7])]), MOST_HOLDS);
+    var starts: array<u32, HOLD_STARTS>;
+    var near: array<f32, HOLD_STARTS>;
+    var before: array<vec3f, HOLD_STARTS>;
+    for (var k = 0u; k < HOLD_STARTS; k++) {
+        starts[k] = NO_HOLD;
+        near[k] = 1e12;
+        before[k] = vec3f(1e6);
+    }
+    for (var i = 0u; i < count && spend(); i++) {
+        let away = hold_away_now(i, p) / hold_thick(i);
+        if away >= near[HOLD_STARTS - 1u] {
+            continue;
+        }
+        var place = HOLD_STARTS - 1u;
+        for (var k = 0u; k < HOLD_STARTS; k++) {
+            let other = starts[k];
+            if other == NO_HOLD {
+                break;
+            }
+            if head_data[hold_at(other) + 26u] == head_data[hold_at(i) + 26u] && is_around(i, other) {
+                place = k;
+                break;
+            }
+        }
+        if near[place] <= away {
+            continue;
+        }
+        for (; place > 0u; place--) {
+            if near[place - 1u] <= away {
+                break;
+            }
+            starts[place] = starts[place - 1u];
+            near[place] = near[place - 1u];
+        }
+        starts[place] = i;
+        near[place] = away;
+    }
+
+    var nearest = vec4f(p, 1e6);
+    var k = 0u;
+    var hold = 0u;
+    var phase = BACK_NEXT;
+    // Where it looks next.
+    var x = p;
+    var q = p;
+    var off = vec3f(0.0);
+    var far_off = 0.0;
+    var back = mat3x3f();
+    var is_fresh = false;
+    var stride = 1.0;
+    var step = vec3f(0.0);
+    var steps = 0;
+    var holders = 0;
+    // The measure of how the body is pulled at `spot`, which is at `here` now.
+    var pull = mat3x3f();
+    var pulls = 0u;
+    var why = 0u;
+    var spot = p;
+    var here = p;
+    // The place inside of a fold, while it looks for the one outside.
+    var is_second = false;
+    var first_hold = 0u;
+    var first_place = p;
+    var first_off = 0.0;
+    var first_room = 0.0;
+    var flat_way = vec3f(0.0);
+    for (var round = 0; round < BACK_MOST && spend(); round++) {
+        if phase == BACK_NEXT {
+            if k >= HOLD_STARTS {
+                break;
+            }
+            hold = starts[k];
+            if hold == NO_HOLD || (k > 0u && near[k] > HOLD_NEAR) {
+                break;
+            }
+            let at = hold_at(hold);
+            q = unspun(head_four(at + 16u), p - head_vector(at + 8u)) + head_vector(at);
+            x = q;
+            holders = 0;
+            is_second = false;
+            phase = BACK_BEGIN;
+        }
+        let there = hold_carry(hold, x);
+        let thick = hold_thick(hold);
+        let probe = HOLD_PROBE * thick;
+        var is_stepping = false;
+        var is_pulling = false;
+        var is_over = false;
+        var room = 0.0;
+        if phase == BACK_BEGIN {
+            let turn = head_four(hold_at(hold) + 16u);
+            back = mat3x3f(
+                unspun(turn, vec3f(1.0, 0.0, 0.0)),
+                unspun(turn, vec3f(0.0, 1.0, 0.0)),
+                unspun(turn, vec3f(0.0, 0.0, 1.0)),
+            );
+            off = there - p;
+            is_fresh = false;
+            stride = 1.0;
+            steps = 0;
+            is_stepping = true;
+        } else if phase == BACK_STEP {
+            let next = there - p;
+            let gain = length(next) / length(off);
+            steps++;
+            if gain < 1.0 {
+                let turned = back * (next - off);
+                let along = dot(step, turned);
+                q += step;
+                off = next;
+                stride = 1.0;
+                if gain < HOLD_GOOD {
+                    if abs(along) > 1e-12 {
+                        let row = transpose(back) * step;
+                        let column = (step - turned) / along;
+                        back += mat3x3f(column * row.x, column * row.y, column * row.z);
+                    }
+                    is_fresh = false;
+                    is_stepping = true;
+                }
+            } else if is_fresh {
+                stride *= 0.4;
+                is_stepping = true;
+            }
+            if !is_stepping {
+                why = PULL_TO_STEP;
+                spot = q;
+                here = off + p;
+                is_pulling = true;
+            }
+        } else if phase == BACK_ASIDE {
+            why = PULL_ASIDE;
+            here = there;
+            is_pulling = true;
+        } else {
+            // Not by number, because NVIDIA cards lose what a loop writes to a vector that way.
+            let pulled = (there - here) / probe;
+            pull = mat3x3f(
+                select(pull[0], pulled, pulls == 0u),
+                select(pull[1], pulled, pulls == 1u),
+                select(pull[2], pulled, pulls == 2u),
+            );
+            pulls++;
+            if pulls < 3u {
+                x = spot + probe * vec3f(vec3u(pulls) == vec3u(0u, 1u, 2u));
+                continue;
+            }
+            if why == PULL_TO_STEP {
+                let across = transpose(pull);
+                var eased = across * pull;
+                eased[0].x += HOLD_EASE;
+                eased[1].y += HOLD_EASE;
+                eased[2].z += HOLD_EASE;
+                back = inverted(eased) * across;
+                is_fresh = true;
+                stride = 1.0;
+                is_stepping = true;
+            } else if why == PULL_ASIDE {
+                let more = determinant(pull) - first_room;
+                if abs(more) > 1e-20 {
+                    let away = -2.0 * first_room * probe / more;
+                    q += flat_way * clamp(away, -2.0 * thick, 2.0 * thick);
+                }
+                x = q;
+                is_second = true;
+                holders = 0;
+                phase = BACK_BEGIN;
+                continue;
+            } else {
+                room = determinant(pull);
+                let is_there = far_off <= HOLD_LOST * thick;
+                is_over = true;
+                if is_second {
+                    if !is_there || room <= 0.0 {
+                        hold = first_hold;
+                        q = first_place;
+                        far_off = first_off;
+                        room = first_room;
+                    }
+                } else if is_there && room <= 0.0 {
+                    let rows = transpose(mat3x3f(
+                        cross(pull[1], pull[2]),
+                        cross(pull[2], pull[0]),
+                        cross(pull[0], pull[1]),
+                    ));
+                    // The way in which the body is pressed flat.
+                    flat_way = select(rows[2], rows[1], length(rows[1]) > length(rows[2]));
+                    flat_way = select(flat_way, rows[0], length(rows[0]) > length(flat_way));
+                    let long = length(flat_way);
+                    if long > 1e-20 {
+                        flat_way /= long;
+                        first_hold = hold;
+                        first_place = q;
+                        first_off = far_off;
+                        first_room = room;
+                        spot = q + flat_way * probe;
+                        x = spot;
+                        phase = BACK_ASIDE;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        if is_stepping {
+            if length(off) >= HOLD_EXACT * thick && steps < HOLD_STEPS {
+                step = within(back * off * -stride, HOLD_STRIDE * thick);
+                x = q + step;
+                phase = BACK_STEP;
+                continue;
+            }
+            far_off = length(off);
+            if far_off < HOLD_EXACT * thick {
+                // What is left of the way costs nothing more, and the shading would show it.
+                q -= back * off;
+            }
+            if holders < HOLDERS {
+                var holder = 0u;
+                var least = 1e12;
+                for (var i = 0u; i < count && spend(); i++) {
+                    let loose = hold_loose(i, q);
+                    if loose < least {
+                        least = loose;
+                        holder = i;
+                    }
+                }
+                if holder != hold {
+                    hold = holder;
+                    holders++;
+                    x = q;
+                    phase = BACK_BEGIN;
+                    continue;
+                }
+            } else {
+                far_off = max(far_off, 2.0 * HOLD_LOST * thick);
+            }
+            if !is_second {
+                var is_known = false;
+                for (var i = 0u; i < k; i++) {
+                    is_known = is_known || distance(before[i], q) < 2.0 * HOLD_EXACT * thick;
+                }
+                if is_known {
+                    k++;
+                    phase = BACK_NEXT;
+                    continue;
+                }
+                before[k] = q;
+            }
+            if is_stiff && !is_second {
+                // Nothing is pulled there.
+                room = 1.0;
+                is_over = true;
+            } else {
+                why = PULL_AT_END;
+                spot = q;
+                here = off + p;
+                is_pulling = true;
+            }
+        }
+        if is_pulling {
+            pulls = 0u;
+            x = spot;
+            x.x += probe;
+            phase = BACK_PULL;
+            continue;
+        }
+        if is_over {
+            var flesh = 0.0;
+            // With nothing to compare it to, only the place counts for a page.
+            if !places_only || k > 0u || (starts[1] != NO_HOLD && near[1] <= HOLD_NEAR) {
+                flesh = resting_flesh(hold, q);
+            }
+            let own = hold_thick(hold);
+            var away = max(flesh, -0.5 * own * room * room);
+            if far_off > HOLD_LOST * own || room <= 0.0 {
+                away = max(flesh, 0.0) + far_off;
+            }
+            if away < nearest.w {
+                nearest = vec4f(q, away);
+                back_hold = hold;
+                back_room = select(max(room, 0.0), 0.0, far_off > HOLD_LOST * own);
+            }
+            k++;
+            phase = BACK_NEXT;
+        }
+    }
+    return nearest;
+}
+
+fn is_one_skin() -> bool {
+    return CAN_BEND && head_data[7] > 0.0;
+}
+
+// Where the place at hand was on the resting body, once `one_skin` has been there, and 0 if
+// it was too far off to tell.
+var<private> skin_place: vec4f = vec4f(0.0);
+
+// For distances that are only looked at from afar, about the right place will do.
+var<private> near_is_enough: bool = false;
+
+// The same as `skin_back`, starting from what that found close by, which `map_warps` in
+// mapping.wgsl left on a page of the map. Where the skin folds there can be two places.
+fn skin_near(posed: vec3f, p: vec3f, page: u32) -> vec4f {
+    let edge = map_number(MAP_EDGE);
+    let size = vec3f(vec3u(map[MAP_SIZE], map[MAP_SIZE + 1u], map[MAP_SIZE + 2u]));
+    let spot = (posed - map_low()) / edge;
+    let cell = clamp(floor(spot), vec3f(0.0), size - 1.0);
+    let spacing = edge / f32(CELL_WARPS - 1u);
+    let at = clamp(spot - cell, vec3f(0.0), vec3f(1.0)) * f32(CELL_WARPS - 1u);
+    let base = min(floor(at), vec3f(f32(CELL_WARPS - 2u)));
+    let share = at - base;
+    let first = vec3u(base + round(share));
+    let corner = map_low() + cell * edge;
+
+    var holds: array<u32, 2>;
+    var places: array<vec3f, 2>;
+    var rooms = vec2f(0.0);
+    var total = vec2f(1e-6);
+    let start = warp_at(page, first);
+    holds[0] = start.hold;
+    let turn = head_four(hold_at(start.hold) + 16u);
+    places[0] = start.place + unspun(turn, posed - corner - vec3f(first) * spacing);
+    holds[1] = start.hold;
+    places[1] = places[0];
+    var most = 0.5 * spacing;
+    for (var i = 0u; i < 8u; i++) {
+        let step = (vec3u(i) >> vec3u(0u, 1u, 2u)) & vec3u(1u);
+        let id = vec3u(base) + step;
+        let other = warp_at(page, id);
+        let here = other.place + unspun(turn, posed - corner - vec3f(id) * spacing);
+        let weights = mix(1.0 - share, share, vec3f(step));
+        let weight = weights.x * weights.y * weights.z;
+        let away = distance(here, places[0]);
+        if away <= 0.5 * spacing {
+            rooms.x += other.room * weight;
+            total.x += weight;
+        } else {
+            rooms.y += other.room * weight;
+            total.y += weight;
+        }
+        if away > most {
+            most = away;
+            holds[1] = other.hold;
+            let own = head_four(hold_at(other.hold) + 16u);
+            places[1] = other.place + unspun(own, posed - corner - vec3f(id) * spacing);
+        }
+    }
+    rooms = select(rooms / total, vec2f(start.room), total < vec2f(1e-5));
+    let count = select(1u, 2u, most > 0.5 * spacing);
+
+    var nearest = vec4f(places[0], 1e6);
+    for (var i = 0u; i < count && spend(); i++) {
+        let hold = holds[i];
+        let thick = hold_thick(hold);
+        let own = head_four(hold_at(hold) + 16u);
+        var q = places[i];
+        var off = hold_carry(hold, q) - p;
+        var back = mat3x3f(
+            unspun(own, vec3f(1.0, 0.0, 0.0)),
+            unspun(own, vec3f(0.0, 1.0, 0.0)),
+            unspun(own, vec3f(0.0, 0.0, 1.0)),
+        );
+        for (var round = 0; round < NEAR_STEPS; round++) {
+            if near_is_enough || length(off) < HOLD_EXACT * thick {
+                break;
+            }
+            let step = within(back * off * -1.0, 2.0 * spacing);
+            let next = hold_carry(hold, q + step) - p;
+            let turned = back * (next - off);
+            let along = dot(step, turned);
+            if abs(along) > 1e-12 {
+                let row = transpose(back) * step;
+                let column = (step - turned) / along;
+                back += mat3x3f(column * row.x, column * row.y, column * row.z);
+            }
+            if length(next) < length(off) {
+                q += step;
+                off = next;
+            }
+        }
+        let far_off = select(length(off), 0.0, near_is_enough);
+        if far_off < HOLD_EXACT * thick {
+            q -= back * off;
+        }
+        let flesh = resting_flesh(hold, q);
+        var away = max(flesh, -0.5 * thick * rooms[i] * rooms[i]);
+        if far_off > HOLD_LOST * thick || rooms[i] <= 0.0 {
+            away = max(flesh, 0.0) + far_off;
+        }
+        if away < nearest.w {
+            nearest = vec4f(q, away);
+        }
+    }
+    return nearest;
+}
+
+struct Warp {
+    place: vec3f,
+    hold: u32,
+    room: f32,
+}
+
+fn warp_at(page: u32, id: vec3u) -> Warp {
+    let at = page + 4u * (id.x + CELL_WARPS * (id.y + CELL_WARPS * id.z));
+    let last = map[at + 3u];
+    return Warp(
+        vec3f(map_number(at), map_number(at + 1u), map_number(at + 2u)),
+        last & 0xffffu,
+        f32(last >> 16u) / WARP_ROOM,
+    );
+}
+
+// Distance to the flesh of the bones that bend as one piece, at the skin that comes from `p`.
+// `cell` is that of where it is now, as for `flesh_in`.
+fn one_skin(posed: vec3f, p: vec3f, cell: u32) -> f32 {
+    var page = 0u;
+    if cell != 0u {
+        page = map[cell + CELL_NEAR];
+    }
+    var least = 1e6;
+    skin_place = vec4f(0.0);
+    if page > 1u {
+        let back = skin_near(posed, p, page);
+        skin_place = vec4f(back.xyz, 1.0);
+        least = back.w;
+    } else if FINDS_ALL {
+        let at = u32(head_data[7]);
+        let count = min(u32(head_data[at]), MOST_HOLDS);
+        for (var i = 0u; i < count && spend(); i++) {
+            least = min(least, hold_away_now(i, p) - head_data[hold_at(i) + 15u]);
+        }
+        let is_far = least > head_data[at + 2u];
+        var needed = 0.0;
+        if (clay_data[CLAY_STATE] & 3u) != 0u {
+            // Clay stands out from it, and the grid is looked at a brick ahead.
+            needed = clay_number(CLAY_REACH) + 8.0 * clay_number(CLAY_VOXEL);
+        }
+        if !is_far || least <= needed {
+            let back = skin_back(p, false);
+            skin_place = vec4f(back.xyz, 1.0);
+            if !is_far {
+                least = back.w;
+            }
+        }
+    } else if cell != 0u {
+        // There is no skin in the cell, so it is enough to know how far it is at least.
+        let edge = map_number(MAP_EDGE);
+        let spot = (posed - map_low()) / edge;
+        let away = distance(spot, floor(spot) + 0.5) * edge * map_number(cell + CELL_STEEP);
+        let middle = map_number(cell + CELL_DISTANCE);
+        least = select(middle + away, max(middle - away, 0.1 * edge), middle > 0.0);
+        if middle == CELL_FAR {
+            least = map_number(cell + CELL_ROOM) - distance(spot, floor(spot) + 0.5) * edge;
+        }
+    }
+    return least;
+}
+
+// The blended bones, what their folds push out, and plates, without scars. `slope` is that
+// of the bones. Folds are steeper, but only slow a ray that is inside one.
+fn flesh_near(p: vec3f, slope: f32) -> Flesh {
+    return flesh_in(p, slope, cell_at(p).at);
+}
+
+// The same, where only the parts can matter that are marked in the cell whose words start at
+// `cell`. All of them can if that is 0.
+fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
+    // Where the skin comes from, and what can matter there.
+    let pulled = skin_source(posed);
+    let p = pulled.at;
+    let steep = drift_steep();
+    var cell = posed_cell;
+    if pulled.stretch != 1.0 && cell != 0u {
+        // Cells go by where skin is now. Which one has the marks for a place that skin came
+        // from is not known.
+        cell = select(cell_elsewhere(p), 0u, has_drift());
+    }
+    let web_count = sizes.webs;
+    var start = 1e6;
+    if is_one_skin() {
+        start = one_skin(posed, p, posed_cell);
+    }
+    let walked = walk(p, start, cell, sizes.segments, 0u, is_one_skin());
+    var d = walked.distance;
+    var steepest = slope + walked.slope * steep;
     for (var i = 0u; i < web_count && spend(); i++) {
         // Further away than this it does not reach past the flesh.
         let away = (distance(p, webs[i].center) - webs[i].radius) / webs[i].steep;
@@ -2268,13 +2957,12 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
             d = min(d, web_distance(i, p));
         }
     }
-    let melted = with_heads(posed, pulled, d, steepest);
-    d = melted.distance - relief - sqrt(sqrt(pressed));
+    let melted = with_heads(posed, pulled, d, steepest, 0u, sizes.heads);
+    d = melted.distance - walked.relief - walked.pressed;
     steepest = melted.slope;
-    height += sqrt(sqrt(contact_height));
-    steepest += sqrt(sqrt(contact_slope)) * steep;
     // A fold cannot matter before the bones are closer than it is high.
-    var horizon_from_here = max((horizon + 1e-4) / steep, (d - height) / steepest);
+    var horizon_from_here =
+        max((walked.horizon + 1e-4) / steep, (d - walked.height) / steepest);
     // Plates stay where they are.
     var layers = plated(posed, d, steepest, posed_cell);
     if melted.hard < layers.hard {
@@ -2406,7 +3094,8 @@ var<private> sizes: Sizes;
 
 fn count_all() {
     sizes = Sizes(
-        arrayLength(&segments),
+        // Bones at rest come after these.
+        u32(head_data[6]),
         arrayLength(&webs),
         arrayLength(&plates),
         arrayLength(&corners),

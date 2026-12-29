@@ -103,7 +103,10 @@ fn cube_corner(i: u32) -> vec3f {
 
 // `skin` is how far from the skin `p` is. This goes round and round because drivers copy the
 // whole of `field_distance` to each place that calls it, and take a minute over a few of them.
-fn surface_normal(p: vec3f, h: f32, skin: f32) -> vec3f {
+fn surface_normal(p: vec3f, wide: f32, skin: f32) -> vec3f {
+    // Where the map has no page about skin that bends as one piece, it only knows roughly how
+    // far that is.
+    let h = select(wide, min(wide, 0.2 * map_number(MAP_EDGE)), is_one_skin());
     clay_measure(p, h * sqrt(3.0), skin);
     var slope = vec3f(0.0);
     for (var i = 0u; i < 4u; i++) {

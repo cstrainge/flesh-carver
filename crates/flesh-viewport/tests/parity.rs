@@ -1,6 +1,6 @@
 //! Runs the shader's distance function next to the kernel's.
 
-use std::sync::Arc;
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use flesh_kernel::{
     Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Expression, Eye, Field, Form,
@@ -61,11 +61,60 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
 }
 ";
 
+/// The graphics card, with what takes long to get ready.
+struct Card {
+    gpu: Gpu,
+    map: RefCell<SpaceMap>,
+    pipelines: RefCell<HashMap<String, wgpu::ComputePipeline>>,
+}
+
+impl Card {
+    fn open() -> Option<Self> {
+        match Gpu::open(&wgpu::Instance::default(), None) {
+            Ok(gpu) => Some(Self {
+                map: SpaceMap::new(&gpu.device).into(),
+                pipelines: RefCell::default(),
+                gpu,
+            }),
+            Err(error) => {
+                eprintln!("SKIPPED, no graphics device: {error}");
+                None
+            }
+        }
+    }
+
+    fn pipeline(&self, probe: &str) -> wgpu::ComputePipeline {
+        let mut pipelines = self.pipelines.borrow_mut();
+        let new = || {
+            let device = &self.gpu.device;
+            let source = format!("{FIELD_SHADER}{probe}");
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &shader,
+                entry_point: Some("probe"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        pipelines.entry(probe.into()).or_insert_with(new).clone()
+    }
+}
+
 /// The distances without a map of the space around the creature. With one they have to be
 /// the same.
-fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32; 4]]) -> Vec<f32> {
+fn shader_distances(
+    card: &Card,
+    field: &Field,
+    scars: &ScarRelief,
+    points: &[[f32; 4]],
+) -> Vec<f32> {
     let [mapped, plain] =
-        [true, false].map(|is_mapped| probe(gpu, field, scars, points, is_mapped));
+        [true, false].map(|is_mapped| probe(card, field, scars, points, is_mapped));
     let has_clay = field.coat().is_some() || field.shells().iter().any(Option::is_some);
     for ((point, a), b) in points.iter().zip(&mapped).zip(&plain) {
         // Out where clay does not get to, the map leaves it out. Over a hollow the bare skin is
@@ -81,17 +130,17 @@ fn shader_distances(gpu: &Gpu, field: &Field, scars: &ScarRelief, points: &[[f32
 }
 
 fn probe(
-    gpu: &Gpu,
+    card: &Card,
     field: &Field,
     scars: &ScarRelief,
     points: &[[f32; 4]],
     is_mapped: bool,
 ) -> Vec<f32> {
-    run(gpu, field, scars, None, points, is_mapped, PROBE_SHADER)
+    run(card, field, scars, None, points, is_mapped, PROBE_SHADER)
 }
 
 fn run(
-    gpu: &Gpu,
+    card: &Card,
     field: &Field,
     scars: &ScarRelief,
     mask: Option<&Mask>,
@@ -99,19 +148,9 @@ fn run(
     is_mapped: bool,
     probe: &str,
 ) -> Vec<f32> {
+    let gpu = &card.gpu;
     let device = &gpu.device;
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: None,
-        source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{probe}").into()),
-    });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: None,
-        layout: None,
-        module: &shader,
-        entry_point: Some("probe"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
+    let pipeline = card.pipeline(probe);
     let segments = Segment::all(field);
     let input = |contents: &[u8]| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -173,7 +212,8 @@ fn run(
         (9, &heads),
         (16, &hide),
     ];
-    let mut map = SpaceMap::new(device);
+    let mut map = card.map.borrow_mut();
+    let no_map = input(&[0; 64]);
     if is_mapped {
         map.update(
             device,
@@ -183,8 +223,10 @@ fn run(
             (&shape, &drift),
             &Change::all(),
         );
+        shape.push((10, map.buffer()));
+    } else {
+        shape.push((10, &no_map));
     }
-    shape.push((10, map.buffer()));
     let shape = group(0, &shape);
     let probe = group(1, &[(0, &points_in), (1, &result)]);
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -671,9 +713,7 @@ fn solid_clay(rest: &Field, posed: &Field) -> Field {
 /// clay, at rest and bent.
 #[test]
 fn the_shader_finds_the_same_paint() {
-    let instance = wgpu::Instance::default();
-    let Ok(gpu) = Gpu::open(&instance, None) else {
-        eprintln!("no graphics, so nothing to compare");
+    let Some(card) = Card::open() else {
         return;
     };
     let armature = plated_arm();
@@ -721,7 +761,7 @@ fn the_shader_finds_the_same_paint() {
         }
         let scars = ScarRelief::default();
         let shown = run(
-            &gpu,
+            &card,
             field,
             &scars,
             Some(&mask),
@@ -800,12 +840,8 @@ fn strapped() -> Field {
 
 #[test]
 fn shader_and_kernel_agree() {
-    let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
-        Ok(gpu) => gpu,
-        Err(error) => {
-            eprintln!("SKIPPED, no graphics device: {error}");
-            return;
-        }
+    let Some(card) = Card::open() else {
+        return;
     };
     let armature = clawed_arm();
     let arm = armature.compile().unwrap();
@@ -919,19 +955,15 @@ fn shader_and_kernel_agree() {
         (arm, scarred),
     ];
     for (field, scars) in fields {
-        compare(&gpu, field, scars);
+        compare(&card, field, scars);
     }
 }
 
 /// Skin that has moved a lot, over everything that stays where it is.
 #[test]
 fn they_agree_on_skin_that_moved() {
-    let gpu = match Gpu::open(&wgpu::Instance::default(), None) {
-        Ok(gpu) => gpu,
-        Err(error) => {
-            eprintln!("SKIPPED, no graphics device: {error}");
-            return;
-        }
+    let Some(card) = Card::open() else {
+        return;
     };
     let armature = clawed_arm();
     let arm = armature.compile().unwrap();
@@ -961,12 +993,12 @@ fn they_agree_on_skin_that_moved() {
         (tortured(), ScarRelief::default()),
     ] {
         field.set_drift(Some(drift.clone()));
-        compare(&gpu, field, scars);
+        compare(&card, field, scars);
     }
 }
 
 /// Measures the same points with both.
-fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
+fn compare(card: &Card, mut field: Field, scars: ScarRelief) {
     let (center, radius) = field.bounding_sphere();
     let steps = 20;
     let at = |i: usize| (i as f32 / (steps - 1) as f32 * 2.0 - 1.0) * radius;
@@ -1031,7 +1063,7 @@ fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
         .chain(on_plates)
         .chain(in_mouths)
         .collect();
-    let distances = shader_distances(gpu, &field, &scars, &points);
+    let distances = shader_distances(card, &field, &scars, &points);
     field.set_joint_detail(Some(Arc::new(scars)));
     assert_eq!(distances.len(), points.len());
     for (point, shader) in points.iter().zip(distances) {
@@ -1074,6 +1106,190 @@ fn compare(gpu: &Gpu, mut field: Field, scars: ScarRelief) {
             is_left_out || (kernel - shader).abs() < slack || is_torn(),
             "at {point:?} the kernel says {kernel} and the shader says {shader}"
         );
+    }
+}
+
+/// A shaped arm that is bent hard, with a muscle over the elbow and a head at the end.
+fn stretching() -> Field {
+    let (arm, pose) = stretching_arm();
+    arm.compile_posed(&pose).unwrap()
+}
+
+fn stretching_arm() -> (Armature, Pose) {
+    let spokes = 9;
+    let numbers = (0..7 * spokes).map(|i| 1.0 + 0.1 * (i as f32 * 0.7).sin());
+    let contour = Contour::new(numbers.collect(), spokes).unwrap();
+    let bone = |from: f32| Bone {
+        shaped: Some(Shaped {
+            contour: contour.clone(),
+            span: [from / 2.0, (from + 1.0) / 2.0],
+        }),
+        ..Bone::default()
+    };
+    let joint = |x: f32, radius| Joint::new(Vec3::X * x, radius, 0.0);
+    let mut arm = Armature::new("shoulder", joint(-0.4, 0.09));
+    let elbow = arm.grow(Armature::ROOT, "elbow", joint(0.0, 0.08), bone(0.0));
+    let wrist = arm.grow(elbow, "wrist", joint(0.4, 0.06), bone(1.0));
+    arm.grow(wrist, "nose", joint(0.6, 0.02), Bone::default());
+    arm.add_head(Head {
+        name: "head".into(),
+        home: "nose".into(),
+        map: deer_map(),
+        overhang: Head::OVERHANG,
+        up: Vec3::Y,
+        softness: 0.12,
+        mouth: None,
+    });
+    let flesh = arm.compile().unwrap();
+    let ends = [-0.3, 0.2].map(|x| flesh.settle_at_rest(Vec3::new(x, 0.0, 0.07)));
+    let mut strap = Strap::between("m", &flesh, ends).unwrap();
+    strap.bulges[0].radius = 0.03;
+    arm.add_strap(strap);
+    let mut pose = Pose::default();
+    pose.bend(elbow, Quat::from_rotation_z(1.7));
+    pose.bend(wrist, Quat::from_rotation_y(0.8));
+    (arm, pose)
+}
+
+/// Thick muscles on the same arm, which has fingers that only touch each other.
+fn muscled_arm() -> Field {
+    let (mut arm, _) = stretching_arm();
+    let [elbow, wrist] = ["elbow", "wrist"].map(|name| arm.find(name).unwrap());
+    // The elbow is a muscle's belly here, which no pose can turn.
+    let mut pose = Pose::default();
+    pose.bend(wrist, Quat::from_rotation_y(0.9));
+    arm.add_muscle(elbow, wrist, 1.4);
+    for y in [-0.025, 0.025] {
+        let root = Joint::new(Vec3::new(0.55, y, 0.0), 0.02, 0.02);
+        let root = arm.grow(wrist, format!("root{y}"), root, Bone::default());
+        let tip = Joint::new(Vec3::new(0.8, y, 0.0), 0.02, 0.0);
+        arm.grow(root, format!("tip{y}"), tip, Bone::default());
+    }
+    assert!(arm.compile().unwrap().groups().len() > 1);
+    arm.compile_posed(&pose).unwrap()
+}
+
+/// Skin that bends as one piece. The way back to rest is found in small steps, so the two
+/// round a little differently, and where a crease ends they can pick another side of it.
+#[test]
+fn stretched_skin_agrees() {
+    let Some(card) = Card::open() else {
+        return;
+    };
+    let field = stretching();
+    assert!(field.one_skin().is_some());
+    let mut carved = field.clone();
+    let clay = {
+        let (rest, mut stroke) = (field.one_skin().unwrap().rest().clone(), Vec::new());
+        for i in 0..20 {
+            let from = Vec3::new(-0.2 + 0.02 * i as f32, 0.02, 1.0);
+            stroke.extend(rest.raycast(from, -Vec3::Z));
+        }
+        let mut clay = Clay::new(rest);
+        let mut sculpt = Scar::sculpting(Brush::Clay, 0.04, 0.8);
+        for p in stroke {
+            sculpt.extend(clay.bind(p));
+        }
+        clay.add(&[sculpt]);
+        Arc::new(clay)
+    };
+    carved.set_clay(Some(clay));
+    let solid = solid_clay(field.one_skin().unwrap().rest(), &field);
+    let mut swung = carved.clone();
+    let (arm, mut pose) = stretching_arm();
+    let mut skin = Skin::new(&arm, 1.0).unwrap();
+    pose.shift(Vec3::new(-0.05, -0.08, 0.0));
+    skin.advance(&arm.compile_posed(&pose).unwrap(), 1.0 / 60.0);
+    for _ in 0..3 {
+        skin.advance(&field, 1.0 / 60.0);
+    }
+    let drift = skin.drift().unwrap();
+    assert!(drift.most() > 0.01, "{}", drift.most());
+    swung.set_drift(Some(Arc::new(drift)));
+    let muscled = muscled_arm();
+    let (center, radius) = field.bounding_sphere();
+    for (name, field) in [
+        ("bent", field),
+        ("muscled", muscled),
+        ("carved", carved),
+        ("swung", swung),
+        ("solid", solid),
+    ] {
+        let points: Vec<[f32; 4]> = (0..12_000)
+            .map(|i| {
+                let spread = |by: f64| (f64::from(i) * by).fract() as f32 * 2.0 - 1.0;
+                let q = Vec3::new(spread(0.8191725), spread(0.6710436), spread(0.5497005));
+                (center + q * radius * Vec3::new(1.0, 1.0, 0.5))
+                    .extend(0.0)
+                    .into()
+            })
+            .collect();
+        let scars = ScarRelief::default();
+        for is_mapped in [false, true] {
+            let shader = probe(&card, &field, &scars, &points, is_mapped);
+            let mut far_off = Vec::new();
+            for (point, shader) in points.iter().zip(shader) {
+                let kernel = field
+                    .distance(Vec3::new(point[0], point[1], point[2]))
+                    .value;
+                // Far off, the kernel is content with something in front of the skin.
+                let is_far = kernel > field.one_skin().unwrap().far() && shader > kernel;
+                if !is_far && (kernel - shader).abs() > 3e-4 + 0.02 * kernel.abs() {
+                    far_off.push((point, kernel, shader));
+                }
+            }
+            let share = far_off.len() as f32 / points.len() as f32;
+            assert!(
+                share < 0.003,
+                "{name}, map {is_mapped}, {share}: {:?}",
+                &far_off[..far_off.len().min(12)]
+            );
+        }
+    }
+}
+
+/// Differences between places close together make the shading, so they have to be right too.
+#[test]
+fn stretched_skin_is_not_grainy() {
+    let Some(card) = Card::open() else {
+        return;
+    };
+    const H: f32 = 1e-3;
+    let around = [
+        Vec3::new(1.0, -1.0, -1.0),
+        Vec3::new(-1.0, -1.0, 1.0),
+        Vec3::new(-1.0, 1.0, -1.0),
+        Vec3::ONE,
+    ];
+    let field = stretching();
+    let (center, radius) = field.bounding_sphere();
+    let rays = (0..1500).map(|i| {
+        let spread = |by: f64| (f64::from(i) * by).fract() as f32 * 2.0 - 1.0;
+        center + Vec3::new(spread(0.8191725), spread(0.6710436), 2.0) * radius
+    });
+    let hits: Vec<Vec3> = rays
+        .filter_map(|from| field.raycast(from, -Vec3::Z))
+        .collect();
+    assert!(hits.len() > 100);
+    let corners = hits.iter().flat_map(|hit| around.map(|k| *hit + k * H));
+    let points: Vec<[f32; 4]> = corners.map(|p| p.extend(0.0).into()).collect();
+    let kernel: Vec<f32> = points
+        .iter()
+        .map(|p| field.distance(Vec3::new(p[0], p[1], p[2])).value)
+        .collect();
+    let normals = |distances: &[f32]| -> Vec<Vec3> {
+        let four = distances.as_chunks::<4>().0.iter();
+        let slope = |four: &[f32; 4]| around.iter().zip(four).map(|(k, d)| *k * *d).sum::<Vec3>();
+        four.map(|four| slope(four).normalize_or_zero()).collect()
+    };
+    let scars = ScarRelief::default();
+    for is_mapped in [false, true] {
+        let shader = probe(&card, &field, &scars, &points, is_mapped);
+        let normals = normals(&kernel).into_iter().zip(normals(&shader));
+        let mut off: Vec<f32> = normals.map(|(a, b)| a.angle_between(b)).collect();
+        off.sort_by(f32::total_cmp);
+        let at = |share: f32| off[(share * (off.len() - 1) as f32) as usize];
+        assert!(at(0.97) < 0.02, "map {is_mapped}, {} {}", at(0.5), at(0.97));
     }
 }
 

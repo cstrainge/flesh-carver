@@ -51,7 +51,7 @@ const WIDTH: f32 = 0.6;
 const SAMPLES: usize = 24;
 
 /// Where a limb leaves the bone before it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Mount {
     pub bone: usize,
     /// How far along that bone.
@@ -59,7 +59,7 @@ pub(crate) struct Mount {
 }
 
 /// A bone as the artist sees it. The two halves of a muscled one count as one.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Limb {
     pub mount: Option<Mount>,
     /// Whether this only connects a limb to the side of the body.
@@ -105,7 +105,7 @@ enum Bond {
 }
 
 /// What the parts of a field belong to.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Anatomy {
     pub limbs: Vec<Limb>,
     /// For each part: the bones it holds on to, of which the first is its own. Only a
@@ -439,7 +439,9 @@ impl Layout {
         }
     }
 
-    pub fn new(anatomy: Anatomy, parts: &[Part]) -> Self {
+    /// Skin that `bends_as_one` was sorted and squeezed at rest. Muscles lie on it as wholes:
+    /// cut up for the groups, they would leave seams.
+    pub fn new(anatomy: Anatomy, parts: &[Part], bends_as_one: bool) -> Self {
         debug_assert_eq!(anatomy.owners.len(), parts.len());
         let along = parts.iter().zip(&anatomy.owners).map(|(part, owners)| {
             let limb = &anatomy.limbs[owners[0]];
@@ -452,6 +454,12 @@ impl Layout {
                 .collect(),
             anatomy,
         };
+        if bends_as_one {
+            return Self {
+                kin: Some(Arc::new(kin)),
+                ..Self::melted(parts.len())
+            };
+        }
         let bounds = Bounds::new(parts);
         let close = bounds.close();
         let groups = Sorter::new(&kin, &bounds, &close).sort();

@@ -13,7 +13,8 @@ use wgpu::util::DeviceExt;
 use crate::{
     Change,
     drift::{self, no_drift},
-    renderer::{FIELD_SHADER, Segment},
+    later::Later,
+    renderer::{Segment, field_shader},
 };
 
 /// About how many cells there are, and the most words that they take.
@@ -24,6 +25,9 @@ const BLOCK: usize = 4;
 /// The words of the head, and those of a cell before its marks. The same as in `map.wgsl`.
 const HEAD: usize = 20;
 const CELL: usize = 5;
+/// The same as `WARP_WORDS` there, and the most of those pages.
+const WARP: usize = 108;
+const MOST_WARPS: usize = 60_000;
 /// The same as `CELL_SAMPLES` there.
 const SAMPLES: usize = 4;
 /// The words of the list of cells before the cells. The first of them say how many workgroups
@@ -44,12 +48,12 @@ const SLOW: Duration = Duration::from_millis(200);
 /// `map.wgsl`.
 pub struct SpaceMap {
     layout: wgpu::BindGroupLayout,
-    blocks: wgpu::ComputePipeline,
-    touched: wgpu::ComputePipeline,
-    cells: wgpu::ComputePipeline,
-    near: wgpu::ComputePipeline,
-    listing: wgpu::ComputePipeline,
-    samples: wgpu::ComputePipeline,
+    passes: Passes,
+    /// Those for skin that bends as one piece, once there was some.
+    bending: Option<Later<Passes>>,
+    is_stiff: bool,
+    /// How many pages about bent skin there are, and which are free again.
+    pages: wgpu::Buffer,
     buffer: wgpu::Buffer,
     /// The cells near the skin.
     list: wgpu::Buffer,
@@ -65,6 +69,17 @@ pub struct SpaceMap {
     /// For a creature whose skin is where it belongs.
     no_drift: wgpu::TextureView,
     grid: Option<Grid>,
+}
+
+/// What draws the map, step by step.
+struct Passes {
+    blocks: wgpu::ComputePipeline,
+    touched: wgpu::ComputePipeline,
+    cells: wgpu::ComputePipeline,
+    near: wgpu::ComputePipeline,
+    listing: wgpu::ComputePipeline,
+    warps: wgpu::ComputePipeline,
+    samples: wgpu::ComputePipeline,
 }
 
 /// Where the cells are. It stays the same while a creature moves inside of it, so that what
@@ -84,33 +99,27 @@ struct Grid {
 impl SpaceMap {
     /// Without anything on it.
     pub fn new(device: &wgpu::Device) -> Self {
-        let source = FIELD_SHADER.replace("var<storage, read> map", "var<storage, read_write> map");
-        let mut drawing = include_str!("shaders/mapping.wgsl").to_owned();
         // Where a card cannot write to an image of single small numbers, this one takes up
         // four times the room.
-        let mut format = wgpu::TextureFormat::R16Float;
         let own = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
-        if !device.features().contains(own) {
-            format = wgpu::TextureFormat::Rgba16Float;
-            drawing = drawing.replace("r16float", "rgba16float");
-        }
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("map"),
-            source: wgpu::ShaderSource::Wgsl((source + &drawing).into()),
-        });
-        let buffers =
-            [0, 2, 3, 5, 6, 7, 8, 9, 10, 13, 14, 16].map(|binding| wgpu::BindGroupLayoutEntry {
+        let format = match device.features().contains(own) {
+            true => wgpu::TextureFormat::R16Float,
+            false => wgpu::TextureFormat::Rgba16Float,
+        };
+        let buffers = [0, 2, 3, 5, 6, 7, 8, 9, 10, 13, 14, 16, 17].map(|binding| {
+            wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage {
-                        read_only: binding != 10 && binding != 13,
+                        read_only: ![10, 13, 17].contains(&binding),
                     },
                     has_dynamic_offset: false,
                     min_binding_size: None,
                 },
                 count: None,
-            });
+            }
+        });
         let mut entries = buffers.to_vec();
         entries.extend([11, 12].map(|binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -136,42 +145,11 @@ impl SpaceMap {
             label: Some("map"),
             entries: &entries,
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("map"),
-            bind_group_layouts: &[Some(&layout)],
-            ..Default::default()
-        });
-        let pipeline = &|name: &'static str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(name),
-                layout: Some(&pipeline_layout),
-                module: &shader,
-                entry_point: Some(name),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
-        // All at once, because a card can take seconds over each the first time.
-        let names = [
-            "map_blocks",
-            "map_touched",
-            "map_cells",
-            "map_near",
-            "map_list",
-            "map_samples",
-        ];
-        let [blocks, touched, cells, near, listing, samples] = std::thread::scope(|scope| {
-            names
-                .map(|name| scope.spawn(move || pipeline(name)))
-                .map(|made| made.join().expect("a program for the map"))
-        });
         Self {
-            blocks,
-            touched,
-            cells,
-            near,
-            listing,
-            samples,
+            passes: Passes::new(device, &layout, format, false),
+            bending: None,
+            is_stiff: false,
+            pages: buffer(device, 3),
             layout,
             buffer: buffer(device, HEAD),
             list: buffer(device, LIST_HEAD),
@@ -194,6 +172,31 @@ impl SpaceMap {
             no_drift: no_drift(device),
             grid: None,
         }
+    }
+
+    /// Gets ready in the background for skin that bends as one piece.
+    pub fn expect_bending(&mut self, device: &wgpu::Device) {
+        let (device, layout, format) = (device.clone(), self.layout.clone(), self.format);
+        self.bending
+            .get_or_insert_with(|| Later::new(move || Passes::new(&device, &layout, format, true)));
+    }
+
+    /// Whether it got ready for that.
+    pub fn can_bend(&self) -> bool {
+        self.bending.as_ref().is_some_and(Later::is_ready)
+    }
+
+    /// Waits until it is.
+    pub fn get_ready(&mut self) {
+        if let Some(bending) = &mut self.bending {
+            bending.get();
+        }
+    }
+
+    /// Draws skin that bends as one piece as if each bone had its own, which needs nothing to
+    /// be ready.
+    pub fn set_stiff(&mut self, is_stiff: bool) {
+        self.is_stiff = is_stiff;
     }
 
     pub fn buffer(&self) -> &wgpu::Buffer {
@@ -224,7 +227,14 @@ impl SpaceMap {
     ) {
         let segments = shape.iter().find(|(binding, _)| *binding == 0);
         let segments = segments.map_or(0, |(_, buffer)| buffer.size() as usize);
-        let marks = [segments / size_of::<Segment>(), field.plates().len()];
+        // Bones at rest have no marks.
+        let resting = field
+            .one_skin()
+            .map_or(0, |skin| Segment::count(skin.rest()));
+        let marks = [
+            segments / size_of::<Segment>() - resting,
+            field.plates().len(),
+        ];
         let marks = marks.map(|count| count.div_ceil(32));
         let held = self.grid.take();
         let kept = held.as_ref().filter(|grid| {
@@ -239,7 +249,9 @@ impl SpaceMap {
             low, edge, blocks, ..
         } = grid;
         let words = grid.words();
-        let all = grid.all_words();
+        let first_page = grid.all_words();
+        let pages = pages(field, edge);
+        let all = first_page + WARP * pages;
         if self.buffer.size() < 4 * all as u64 {
             // Some to spare, or every pull at a limb would need a new one.
             self.buffer = buffer(device, all + all / 4);
@@ -272,8 +284,18 @@ impl SpaceMap {
         head[15] = (HEAD + count * words) as u32;
         let folds: f32 = field.folds().iter().flatten().map(|fold| fold.height).sum();
         let creases = field.contacts().iter().map(|fold| fold.height.powi(4));
+        head[17..19].copy_from_slice(&[first_page, pages].map(|n| n as u32));
         head[16] = (folds + creases.sum::<f32>().sqrt().sqrt()).to_bits();
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&head));
+
+        self.grid = Some(grid);
+        if self.pages.size() < 4 * (2 + pages) as u64 {
+            self.pages = buffer(device, 2 + pages);
+            is_all = true;
+        }
+        if is_all {
+            queue.write_buffer(&self.pages, 0, &[0; 8]);
+        }
 
         let mut changes = vec![u32::from(is_all), change.spheres.len() as u32, 0, 0];
         for (bits, count) in [&change.segments, &change.plates].into_iter().zip(marks) {
@@ -285,13 +307,13 @@ impl SpaceMap {
             contents: bytemuck::cast_slice(&changes),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
-        self.grid = Some(grid);
 
-        let entries =
-            shape
-                .iter()
-                .copied()
-                .chain([(10, &self.buffer), (13, &self.list), (14, &changes)]);
+        let entries = shape.iter().copied().chain([
+            (10, &self.buffer),
+            (13, &self.list),
+            (14, &changes),
+            (17, &self.pages),
+        ]);
         let entries = entries.map(|(binding, buffer)| wgpu::BindGroupEntry {
             binding,
             resource: buffer.as_entire_binding(),
@@ -308,6 +330,14 @@ impl SpaceMap {
             layout: &self.layout,
             entries: &entries,
         });
+        let is_bent = field.one_skin().is_some() && !self.is_stiff;
+        if is_bent {
+            self.expect_bending(device);
+        }
+        let passes = match &mut self.bending {
+            Some(bending) if is_bent => bending.get(),
+            _ => &self.passes,
+        };
         let of_blocks = blocks.map(|n| n.div_ceil(BLOCK) as u32);
         let of_cells = blocks.map(|n| n as u32);
         let add = |encoder: &mut wgpu::CommandEncoder, pipeline, [x, y, z]: [u32; 3]| {
@@ -331,20 +361,26 @@ impl SpaceMap {
             };
             wait();
             let start = Instant::now();
-            run(&self.blocks, of_blocks);
-            run(&self.touched, of_blocks);
+            run(&passes.blocks, of_blocks);
+            run(&passes.touched, of_blocks);
             let [x, y, layers] = of_cells;
             in_parts(layers, |first, count| {
                 queue.write_buffer(&changes, FIRST_LAYER, bytemuck::bytes_of(&first));
-                run(&self.cells, [x, y, count]);
+                run(&passes.cells, [x, y, count]);
             });
-            run(&self.near, of_cells);
-            run(&self.listing, of_cells);
-            let rows = self.listed_rows(device, queue).unwrap_or(0);
-            in_parts(rows, |first, count| {
-                queue.write_buffer(&changes, FIRST_ROW, bytemuck::bytes_of(&first));
-                run(&self.samples, [LIST_ROW, count, 1]);
-            });
+            run(&passes.near, of_cells);
+            run(&passes.listing, of_cells);
+            let rows = listed_rows(device, queue, [&self.list, &self.rows]).unwrap_or(0);
+            for pipeline in is_bent
+                .then_some(&passes.warps)
+                .into_iter()
+                .chain([&passes.samples])
+            {
+                in_parts(rows, |first, count| {
+                    queue.write_buffer(&changes, FIRST_ROW, bytemuck::bytes_of(&first));
+                    run(pipeline, [LIST_ROW, count, 1]);
+                });
+            }
             if is_all {
                 self.whole.set(start.elapsed());
             }
@@ -352,42 +388,52 @@ impl SpaceMap {
         }
         let mut encoder = encoder();
         for (pipeline, groups) in [
-            (&self.blocks, of_blocks),
-            (&self.touched, of_blocks),
-            (&self.cells, of_cells),
-            (&self.near, of_cells),
-            (&self.listing, of_cells),
+            (&passes.blocks, of_blocks),
+            (&passes.touched, of_blocks),
+            (&passes.cells, of_cells),
+            (&passes.near, of_cells),
+            (&passes.listing, of_cells),
         ] {
             add(&mut encoder, pipeline, groups);
         }
         encoder.copy_buffer_to_buffer(&self.list, 0, &self.groups, 0, 12);
+        if is_bent {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_pipeline(&passes.warps);
+            pass.dispatch_workgroups_indirect(&self.groups, 0);
+        }
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_bind_group(0, &group, &[]);
-            pass.set_pipeline(&self.samples);
+            pass.set_pipeline(&passes.samples);
             pass.dispatch_workgroups_indirect(&self.groups, 0);
         }
         queue.submit([encoder.finish()]);
     }
+}
 
-    /// How many rows of cells are on the list. None if the card is lost.
-    fn listed_rows(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<u32> {
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&self.list, 4, &self.rows, 0, 4);
-        queue.submit([encoder.finish()]);
-        let has_come = Arc::new(AtomicBool::new(false));
-        let came = has_come.clone();
-        self.rows.map_async(wgpu::MapMode::Read, .., move |result| {
-            came.store(result.is_ok(), Ordering::Release);
-        });
-        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
-        if !has_come.load(Ordering::Acquire) {
-            return None;
-        }
-        let rows = bytemuck::pod_read_unaligned(&self.rows.get_mapped_range(..).ok()?);
-        self.rows.unmap();
-        Some(rows)
+/// How many rows of cells are on the list. None if the card is lost.
+fn listed_rows(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    [list, rows]: [&wgpu::Buffer; 2],
+) -> Option<u32> {
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(list, 4, rows, 0, 4);
+    queue.submit([encoder.finish()]);
+    let has_come = Arc::new(AtomicBool::new(false));
+    let came = has_come.clone();
+    rows.map_async(wgpu::MapMode::Read, .., move |result| {
+        came.store(result.is_ok(), Ordering::Release);
+    });
+    device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+    if !has_come.load(Ordering::Acquire) {
+        return None;
     }
+    let count = bytemuck::pod_read_unaligned(&rows.get_mapped_range(..).ok()?);
+    rows.unmap();
+    Some(count)
 }
 
 /// Runs over all of `count` in parts that take about as long as the budget. `run` gets the first
@@ -403,6 +449,80 @@ fn in_parts(count: u32, run: impl Fn(u32, u32)) {
         let share = BUDGET.as_secs_f32() / start.elapsed().as_secs_f32().max(1e-6);
         most = ((part as f32 * share.min(2.0)) as u32).max(1);
     }
+}
+
+impl Passes {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+        is_bent: bool,
+    ) -> Self {
+        let source = field_shader(is_bent);
+        let source = source.replace("var<storage, read> map", "var<storage, read_write> map");
+        let mut drawing = include_str!("shaders/mapping.wgsl").to_owned();
+        if format == wgpu::TextureFormat::Rgba16Float {
+            drawing = drawing.replace("r16float", "rgba16float");
+        }
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("map"),
+            source: wgpu::ShaderSource::Wgsl((source + &drawing).into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("map"),
+            bind_group_layouts: &[Some(layout)],
+            ..Default::default()
+        });
+        let pipeline = &|name: &'static str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: Some(&pipeline_layout),
+                module: &shader,
+                entry_point: Some(name),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        // All at once, because a card can take seconds over each the first time.
+        let names = [
+            "map_blocks",
+            "map_touched",
+            "map_cells",
+            "map_near",
+            "map_list",
+            "map_warps",
+            "map_samples",
+        ];
+        let made = std::thread::scope(|scope| {
+            names
+                .map(|name| scope.spawn(move || pipeline(name)))
+                .map(|made| made.join().expect("a program for the map"))
+        });
+        let [blocks, touched, cells, near, listing, warps, samples] = made;
+        Self {
+            blocks,
+            touched,
+            cells,
+            near,
+            listing,
+            warps,
+            samples,
+        }
+    }
+}
+
+/// How many cells with an edge this long can have skin in them that bends as one piece.
+fn pages(field: &Field, edge: f32) -> usize {
+    let Some(skin) = field.one_skin() else {
+        return 0;
+    };
+    // The skin of each bone as if it were alone, in a layer several cells thick.
+    let area = skin.holds().iter().map(|hold| {
+        let around = std::f32::consts::TAU * (1.5 * hold.thick + 2.0 * edge);
+        around * (hold.posed_length + 2.0 * hold.thick + 4.0 * edge)
+    });
+    let layers = 5.0;
+    ((layers * area.sum::<f32>() / (edge * edge)) as usize).clamp(64, MOST_WARPS)
 }
 
 impl Grid {

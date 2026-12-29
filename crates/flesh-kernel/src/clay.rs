@@ -23,7 +23,8 @@ use glam::{Mat3, Quat, Vec3};
 use rayon::prelude::*;
 
 use crate::{
-    Anchor, Crease, Field, Part, PosedHead, PosedPlate, Scar, Stiff, StiffNow, TaperedCapsule,
+    Anchor, Crease, Field, OneSkin, Part, PosedHead, PosedPlate, Scar, Stiff, StiffNow,
+    TaperedCapsule,
     bony::{self, Bones},
     crease::Line,
     scar,
@@ -3221,6 +3222,7 @@ pub struct Coat {
     jaws: Vec<PosedHead>,
     /// Whether everything is where it was on the mold.
     is_still: bool,
+    one_skin: Option<Arc<OneSkin>>,
     /// Whether to show the clay as it was when the last stroke began.
     is_before: bool,
     /// The clay that keeps its shape, where its patches are, and which of them are near the
@@ -3276,6 +3278,7 @@ impl Coat {
             bones,
             jaws: jaws.cloned().collect(),
             is_still,
+            one_skin: field.one_skin().cloned(),
             is_before: false,
             stiff: field.stiff().filter(|_| !is_still).cloned(),
             held: Vec::new(),
@@ -3351,6 +3354,9 @@ impl Coat {
 
     /// Where a place on the mold is now, if its clay is soft, and how it is turned.
     fn out_of_mold(&self, q: Vec3) -> (Vec3, Quat) {
+        if let Some(skin) = &self.one_skin {
+            return skin.out_of_rest(q);
+        }
         let near = |bone: &CoatBone| {
             let (t, away) = axis(&bone.mold, q);
             away - radius(&bone.mold, t)
@@ -3491,6 +3497,13 @@ impl Coat {
             return Some(p);
         }
         let p = self.jaws.iter().fold(p, |p, head| head.relaxed(p));
+        let whole = match &self.one_skin {
+            Some(skin) => Some(skin.to_rest(p)?),
+            None => None,
+        };
+        if whole.is_some() && self.stiff.is_none() {
+            return whole;
+        }
         let near = |bone: &CoatBone| {
             let (t, away) = axis(&bone.now, p);
             away - radius(&bone.now, t)
@@ -3498,8 +3511,9 @@ impl Coat {
         let there = self.bones.iter().enumerate();
         let there = there.filter(|(_, bone)| !bone.around.is_empty());
         let (number, owner) = there.min_by(|a, b| near(a.1).total_cmp(&near(b.1)))?;
-        let mut q = carry(&owner.now, &owner.mold, p);
-        for _ in 0..TRIES {
+        let mut q = whole.unwrap_or_else(|| carry(&owner.now, &owner.mold, p));
+        let tries = if whole.is_some() { 0 } else { TRIES };
+        for _ in 0..tries {
             let (mut at, mut back, mut total) = (Vec3::ZERO, Vec3::ZERO, 0.0);
             for i in &owner.around {
                 let bone = &self.bones[*i];

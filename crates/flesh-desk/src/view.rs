@@ -24,7 +24,7 @@ const SPELL: Duration = Duration::from_millis(10);
 /// What draws the creature.
 pub struct Engine {
     pub gpu: Gpu,
-    creature: Renderer,
+    pub creature: Renderer,
     pace: Pace,
     format: wgpu::TextureFormat,
     sharp: Option<Sharp>,
@@ -49,7 +49,7 @@ impl Engine {
     pub fn warm_up(gpu: Gpu, format: wgpu::TextureFormat) -> Self {
         // Any creature will do. The real one is loaded once this is done.
         let studio = Studio::new(clawed_arm());
-        let creature = Renderer::new(&gpu, format, &studio);
+        let creature = Renderer::hasty(&gpu, format, &studio);
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("warm up"),
             size: wgpu::Extent3d {
@@ -252,13 +252,16 @@ impl View {
         engine.creature.expect_hair(&engine.gpu);
     }
 
-    pub fn waits_for_hair(&self) -> bool {
-        self.engine().creature.waits_for_hair()
+    /// Whether to load the creature again, because more of it can be drawn now.
+    pub fn is_due(&self) -> bool {
+        self.engine().creature.is_due()
     }
 
-    /// Whether hair can be drawn now that could not before, once the creature is loaded again.
-    pub fn has_hair_come(&self) -> bool {
-        self.engine().creature.has_hair_come()
+    /// When to look at that again, if it is not all there yet.
+    pub fn next_check(&self, now: Instant) -> Option<Instant> {
+        const CHECK: Duration = Duration::from_millis(100);
+        let is_waiting = self.engine().creature.is_waiting();
+        is_waiting.then(|| now + CHECK)
     }
 
     /// Whether to leave the creature as it is for now. See [`Gpu::is_busy`].

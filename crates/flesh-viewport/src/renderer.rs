@@ -4,14 +4,13 @@ use std::{
     ops::Range,
     sync::Arc,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-    thread::JoinHandle,
     time::Instant,
 };
 
 use bytemuck::{Pod, Zeroable};
 use flesh_kernel::{
-    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Mask, Part, Rises, ScarRelief, Vec3,
-    quantized,
+    Bow, Contour, CrossSection, Detail, Field, Fold, HeadMap, Hold, Mask, Part, Rises, ScarRelief,
+    Vec3, quantized,
 };
 use wgpu::util::DeviceExt;
 
@@ -21,6 +20,7 @@ use crate::{
     drift::{self, drift_texture},
     hair::{self, HairLayer},
     hide::hide_words,
+    later::Later,
     overlay::{self, Overlay},
     strips::{Piece, Strips},
 };
@@ -33,6 +33,13 @@ pub const FIELD_SHADER: &str = concat!(
     include_str!("shaders/map.wgsl"),
     include_str!("shaders/field.wgsl")
 );
+
+/// The same for images and maps. Skin that bends as one piece makes everything slower, so it
+/// is left out unless it `can_bend`.
+pub(crate) fn field_shader(can_bend: bool) -> String {
+    FIELD_SHADER.replace("CAN_BEND = true", &format!("CAN_BEND = {can_bend}"))
+}
+
 const VIEWPORT_SHADER: &str = include_str!("shaders/viewport.wgsl");
 
 /// A graphics device and its queue.
@@ -175,12 +182,39 @@ pub struct Segment {
 
 impl Segment {
     /// Every part of a field, in blend order, group by group, and then the places where
-    /// parts touch.
+    /// parts touch. Where the skin bends as one piece, the bones at rest come after all that.
     pub fn all(field: &Field) -> Vec<Self> {
+        let mut segments = Self::of(field, 0);
+        segments.extend(Self::resting(field));
+        segments
+    }
+
+    /// How many there are of a field, without its bones at rest.
+    pub fn count(field: &Field) -> usize {
+        field.groups().iter().flatten().count() + field.contacts().len()
+    }
+
+    /// The bones at rest of skin that bends as one piece.
+    pub(crate) fn resting(field: &Field) -> Vec<Self> {
+        let Some(skin) = field.one_skin() else {
+            return Vec::new();
+        };
+        let shaped = field.parts().iter();
+        let shaped = shaped.filter(|part| part.posed.shape().is_some()).count();
+        let resting = Self::of(skin.rest(), shaped as u32).into_iter();
+        // Only the bones as they are now are to be seen.
+        let hidden = resting.map(|resting| Self {
+            is_muscle: 1,
+            ..resting
+        });
+        hidden.collect()
+    }
+
+    /// `contours` is how many shaped bones there are before these.
+    pub(crate) fn of(field: &Field, mut contours: u32) -> Vec<Self> {
         let rises = rises(field).parts;
         let mut folds = field.folds().to_vec();
         let mut has_bone = vec![false; field.parts().len()];
-        let mut contours = 0;
         let contours = field.parts().iter().map(|part| {
             let is_shaped = part.posed.shape().is_some();
             contours += u32::from(is_shaped);
@@ -565,28 +599,41 @@ pub(crate) fn web_shapes(field: &Field, segment: impl Fn(usize) -> Option<usize>
     webs
 }
 
+/// The same as `HOLD_SIZE`.
+pub(crate) const HOLD_NUMBERS: usize = 29;
+
 /// How many numbers a skin takes in the shader: its rows, its spokes and the grid.
 fn map_size(map: &HeadMap) -> usize {
     map.radii().len() + 2
 }
 
 /// The same as `HEAD_START`, `HEAD_SIZE`, `EYE_SIZE` and `TUG_SIZE` in `field.wgsl`.
-pub(crate) const HEADS_START: usize = 6;
+pub(crate) const HEADS_START: usize = 8;
 pub(crate) const HEAD_NUMBERS: usize = 60;
 pub(crate) const EYE_NUMBERS: usize = 115;
 pub(crate) const TUG_NUMBERS: usize = 9;
 
 /// The heads and eyes of a [`Field`], laid out for the shader.
 pub fn head_buffer(device: &wgpu::Device, field: &Field) -> wgpu::Buffer {
-    storage(device, "heads", bytemuck::cast_slice(&head_numbers(field)))
+    storage(
+        device,
+        "heads",
+        bytemuck::cast_slice(&head_numbers(field, Segment::count(field))),
+    )
 }
 
-pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
+/// `segments` is how many of them there are for the body as it is now.
+pub(crate) fn head_numbers(field: &Field, segments: usize) -> Vec<f32> {
     const SIZE: usize = HEAD_NUMBERS;
     let heads = field.heads();
     const TOOTH: usize = 8;
     const EYE: usize = EYE_NUMBERS;
     const START: usize = HEADS_START;
+    let skin = field.one_skin();
+    // Those that bend with the skin are there once more, at rest.
+    let resting = skin.map_or(&[][..], |skin| skin.rest().heads());
+    let own = heads.len();
+    let heads: Vec<_> = heads.iter().chain(resting).collect();
     const TUG: usize = TUG_NUMBERS;
     let maps = START + heads.len() * SIZE;
     let mut map = maps;
@@ -595,7 +642,7 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
     let tugs = eyes + field.eyes().len() * EYE;
     let contours = tugs + field.tugs().len() * TUG;
     let counts = [
-        heads.len(),
+        own,
         field.eyes().len(),
         eyes,
         contours,
@@ -603,6 +650,7 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
         tugs,
     ];
     let mut numbers = counts.map(|count| count as f32).to_vec();
+    numbers.extend([segments as f32, 0.0]);
     for (i, head) in heads.iter().enumerate() {
         let place = head.posed;
         numbers.extend(place.origin.to_array());
@@ -633,7 +681,7 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
         }
         numbers.resize(START + (i + 1) * SIZE, 0.0);
     }
-    for head in heads {
+    for head in &heads {
         let radii = head.map.radii();
         let spokes = head.map.spokes();
         numbers.extend([radii.len() / spokes, spokes].map(|n| n as f32));
@@ -680,7 +728,8 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
     // For each shaped bone, where its contour starts and which piece of it the bone has,
     // and how much closer the rows are before and after it. The
     // bones of a limb share one contour.
-    let shapes = field.parts().iter().filter_map(|part| {
+    let resting = skin.map_or(&[][..], |skin| skin.rest().parts());
+    let shapes = field.parts().iter().chain(resting).filter_map(|part| {
         let shaped = part.posed.shape()?;
         Some((shaped, part.posed.miter().paces))
     });
@@ -703,6 +752,94 @@ pub(crate) fn head_numbers(field: &Field) -> Vec<f32> {
         numbers.extend([contour.means().len(), contour.spokes()].map(|n| n as f32));
         numbers.extend(contour.means());
         numbers.extend(contour.numbers());
+    }
+    if let Some(skin) = skin {
+        const HOLD: usize = HOLD_NUMBERS;
+        let start = numbers.len();
+        numbers[7] = start as f32;
+        let holds = skin.holds();
+        numbers.extend([holds.len(), skin.rest().heads().len()].map(|n| n as f32));
+        numbers.push(skin.far());
+        // Which of the resting segments can matter to the flesh around each bone.
+        let resting = Segment::of(skin.rest(), 0);
+        let near = |hold: &Hold| {
+            let own = hold.reach.max(2.2 * hold.thick) + skin.far().min(hold.thick);
+            // How far a line is from the bone.
+            let away = |from: Vec3, to: Vec3| {
+                let steps = (0..=8).map(|i| hold.away(from.lerp(to, i as f32 / 8.0)));
+                steps.fold(f32::INFINITY, f32::min) - from.distance(to) / 16.0
+            };
+            let matters = |segment: &Segment| {
+                let [start, axis, fold, along] = [
+                    segment.start,
+                    segment.axis,
+                    segment.fold_center,
+                    segment.fold_along,
+                ]
+                .map(Vec3::from_array);
+                let end = start + axis * segment.length;
+                let wide = segment.reach - 0.5 * segment.length + segment.softness;
+                segment.is_contact == 0 && away(start, end) < own + wide
+                    || segment.fold_height > 0.0
+                        && away(fold - along, fold + along) < own + segment.fold_radius
+            };
+            // Bones can be in several groups. What is left of one here is often all in another.
+            let mut groups: Vec<Vec<usize>> = Vec::new();
+            for (i, segment) in resting.iter().enumerate().filter(|(_, s)| matters(s)) {
+                let is_next = |group: &&mut Vec<usize>| {
+                    let first = &resting[group[0]];
+                    (first.group, first.is_contact) == (segment.group, segment.is_contact)
+                };
+                match groups.last_mut().filter(is_next) {
+                    Some(group) => group.push(i),
+                    None => groups.push(vec![i]),
+                }
+            }
+            let same = |a: usize, b: usize| {
+                let [a, b] = [&resting[a], &resting[b]];
+                (a.start, a.axis, a.length, a.span) == (b.start, b.axis, b.length, b.span)
+                    && (a.fold_height, b.fold_height) == (0.0, 0.0)
+                    && (a.is_contact, b.is_contact) == (0, 0)
+            };
+            let is_in = |some: &[usize], all: &[usize]| {
+                let mut all = all.iter();
+                some.iter().all(|a| all.any(|b| same(*a, *b)))
+            };
+            let mut kept: Vec<Vec<usize>> = Vec::new();
+            for group in groups {
+                if kept.iter().any(|other| is_in(&group, other)) {
+                    continue;
+                }
+                kept.retain(|other| !is_in(other, &group));
+                kept.push(group);
+            }
+            kept.into_iter()
+                .flatten()
+                .map(|i| (segments + i) as f32)
+                .collect::<Vec<_>>()
+        };
+        let near: Vec<_> = holds.iter().map(near).collect();
+        let mut around = start + 3 + holds.len() * HOLD;
+        for (hold, near) in holds.iter().zip(&near) {
+            for (place, more) in [
+                (hold.start, hold.length),
+                (hold.axis, hold.thick),
+                (hold.posed_start, hold.posed_length),
+                (hold.posed_axis, hold.reach),
+            ] {
+                numbers.extend(place.extend(more).to_array());
+            }
+            numbers.extend(hold.turn.to_array());
+            numbers.extend(hold.shift.to_array());
+            let listed = around + hold.around.len();
+            numbers.extend([around, hold.around.len(), hold.kin].map(|n| n as f32));
+            numbers.extend([listed, near.len()].map(|n| n as f32));
+            around = listed + near.len();
+        }
+        for (hold, near) in holds.iter().zip(&near) {
+            numbers.extend(hold.around.iter().map(|i| *i as f32));
+            numbers.extend(near);
+        }
     }
     numbers
 }
@@ -793,6 +930,14 @@ pub struct Frame {
     pub light: Light,
 }
 
+/// What something that draws the body can do.
+#[derive(Clone, Copy, PartialEq)]
+struct Kind {
+    is_hairy: bool,
+    /// Whether it can draw skin that bends as one piece.
+    is_bent: bool,
+}
+
 /// Draws the creature in a [`Studio`] by sphere tracing it in a fragment shader.
 pub struct Renderer {
     format: wgpu::TextureFormat,
@@ -802,13 +947,14 @@ pub struct Renderer {
     /// How many segments the creature has.
     parts: usize,
     hair: HairLayer,
-    /// Draws the body. The one for a body with hair is only made once there is some.
-    bald: Option<wgpu::RenderPipeline>,
-    hairy: Option<wgpu::RenderPipeline>,
-    /// That one, on its way. It can take long, and nothing waits for it in the window.
-    coming: Option<JoinHandle<wgpu::RenderPipeline>>,
-    /// Which one the creature is bound to.
-    is_hairy: bool,
+    /// What draws the body, each made when it is first needed: without and with hair, and of
+    /// each one for stiff limbs and one for skin that bends as one piece.
+    bodies: [[Option<Later<wgpu::RenderPipeline>>; 2]; 2],
+    /// Which of them the creature is bound to, and which one it needs.
+    body: Kind,
+    needs: Kind,
+    /// Whether to wait for that, or to draw stiff limbs or no hair until it is there.
+    is_patient: bool,
     bind_group: wgpu::BindGroup,
     view_buffer: wgpu::Buffer,
     overlay: Overlay,
@@ -828,6 +974,16 @@ impl Renderer {
     /// The first time ever, a card can take long to get ready for this.
     /// [`Coming`](crate::Coming) does not wait for that.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
+        Self::build(gpu, format, studio, true)
+    }
+
+    /// One for a window. The first creature with skin that bends as one piece takes a while to
+    /// get ready for, and this draws it with stiff limbs until then.
+    pub fn hasty(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
+        Self::build(gpu, format, studio, false)
+    }
+
+    fn build(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio, is_patient: bool) -> Self {
         let device = &gpu.device;
         let body = if studio.locks_of_hair().is_empty() {
             Body::Bare
@@ -836,10 +992,10 @@ impl Renderer {
         };
         let (map, pipeline) = std::thread::scope(|scope| {
             let map = scope.spawn(|| SpaceMap::new(device));
-            let pipeline = body_pipeline(device, format, body);
+            let pipeline = body_pipeline(device, format, body, false);
             (map.join().expect("the map"), pipeline)
         });
-        Self::with(gpu, format, studio, map, (body, pipeline))
+        Self::with(gpu, format, studio, map, (body, pipeline), is_patient)
     }
 
     pub(crate) fn with(
@@ -848,9 +1004,13 @@ impl Renderer {
         studio: &Studio,
         mut map: SpaceMap,
         (body, pipeline): (Body, wgpu::RenderPipeline),
+        is_patient: bool,
     ) -> Self {
         let device = &gpu.device;
-        let is_hairy = matches!(body, Body::Hairy);
+        let body = Kind {
+            is_hairy: matches!(body, Body::Hairy),
+            is_bent: false,
+        };
         let mut hair = HairLayer::new(gpu, format);
         hair.set(gpu, studio.locks_of_hair());
 
@@ -877,6 +1037,10 @@ impl Renderer {
                 (&mut map, &shape, &Change::all()),
                 studio,
             ),
+            bodies: Default::default(),
+            body,
+            needs: body,
+            is_patient,
             shape,
             format,
             strips: Strips::new(),
@@ -885,10 +1049,6 @@ impl Renderer {
             hair,
             clay,
             map,
-            bald: (!is_hairy).then(|| pipeline.clone()),
-            hairy: is_hairy.then_some(pipeline),
-            coming: None,
-            is_hairy,
             view_buffer,
             overlay: Overlay::default(),
             tiles,
@@ -897,45 +1057,22 @@ impl Renderer {
             scar_height: 0.0,
             bounds: (Vec3::ZERO, 0.0),
         };
-        renderer.measure(studio);
-        if renderer.waits_for_hair() {
-            renderer.expect_hair(gpu);
-        }
+        *renderer.slot(body) = Some(Later::ready(pipeline));
+        renderer.show(gpu, studio, &Change::all());
         renderer
     }
 
     /// Puts other locks on the creature than its own, until it is loaded again. A creature
     /// without hair costs no more to draw than before.
     pub fn set_hair(&mut self, gpu: &Gpu, studio: &Studio, locks: &[Lock]) {
-        if !locks.is_empty() && self.hairy.is_none() {
-            self.hairy = Some(body_pipeline(&gpu.device, self.format, Body::Hairy));
-        }
         self.load(gpu, studio);
         self.hair.set(gpu, locks);
-        if self.pick_pipeline() {
-            self.show(gpu, studio, &Change::all());
-        }
+        self.show(gpu, studio, &Change::default());
     }
 
     /// Gets ready for hair on the side, because that takes a while the first time.
     pub fn expect_hair(&mut self, gpu: &Gpu) {
-        if self.hairy.is_none() && self.coming.is_none() {
-            let (device, format) = (gpu.device.clone(), self.format);
-            self.coming = Some(std::thread::spawn(move || {
-                body_pipeline(&device, format, Body::Hairy)
-            }));
-        }
-    }
-
-    /// Whether there is hair that cannot be drawn yet.
-    pub fn waits_for_hair(&self) -> bool {
-        !self.is_hairy && !self.hair.is_empty()
-    }
-
-    /// Whether loading the creature again would bring its hair.
-    pub fn has_hair_come(&self) -> bool {
-        let is_done = self.coming.as_ref().is_some_and(JoinHandle::is_finished);
-        self.waits_for_hair() && (is_done || self.hairy.is_some())
+        self.expect(gpu, true, false);
     }
 
     fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
@@ -947,33 +1084,60 @@ impl Renderer {
             }
             None => self.hair.set(gpu, locks),
         }
-        if let Some(coming) = self.coming.take_if(|coming| coming.is_finished()) {
-            self.hairy = coming.join().ok();
-        }
-        if !self.hair.is_empty() {
-            self.expect_hair(gpu);
-        }
-        self.pick_pipeline();
     }
 
-    /// Returns whether it is another one.
-    fn pick_pipeline(&mut self) -> bool {
-        let is_hairy = self.bald.is_none() || self.hairy.is_some() && !self.hair.is_empty();
-        std::mem::replace(&mut self.is_hairy, is_hairy) != is_hairy
+    fn slot(&mut self, body: Kind) -> &mut Option<Later<wgpu::RenderPipeline>> {
+        &mut self.bodies[usize::from(body.is_hairy)][usize::from(body.is_bent)]
+    }
+
+    /// Starts to make what draws such a body, if nobody has.
+    fn expect(&mut self, gpu: &Gpu, is_hairy: bool, is_bent: bool) {
+        let (device, format) = (gpu.device.clone(), self.format);
+        let slot = self.slot(Kind { is_hairy, is_bent });
+        slot.get_or_insert_with(|| {
+            Later::new(move || {
+                let body = if is_hairy { Body::Hairy } else { Body::Bare };
+                body_pipeline(&device, format, body, is_bent)
+            })
+        });
+        if is_bent {
+            self.map.expect_bending(&gpu.device);
+        }
+    }
+
+    fn is_ready(&self, body: Kind) -> bool {
+        let slot = &self.bodies[usize::from(body.is_hairy)][usize::from(body.is_bent)];
+        slot.as_ref().is_some_and(Later::is_ready) && (!body.is_bent || self.map.can_bend())
+    }
+
+    /// The best one for what the creature needs that is ready.
+    fn best(&self) -> Kind {
+        let Kind { is_hairy, is_bent } = self.needs;
+        let by_worth = [
+            (is_hairy, is_bent),
+            (!is_hairy, is_bent),
+            (is_hairy, false),
+            (!is_hairy, false),
+        ];
+        let by_worth = by_worth.map(|(is_hairy, is_bent)| Kind { is_hairy, is_bent });
+        let ready = by_worth.into_iter().find(|&body| self.is_ready(body));
+        ready.expect("the first one stays")
     }
 
     fn pipeline(&self) -> &wgpu::RenderPipeline {
-        let pipeline = if self.is_hairy {
-            &self.hairy
-        } else {
-            &self.bald
-        };
-        pipeline.as_ref().expect("only what is there is picked")
+        let Kind { is_hairy, is_bent } = self.body;
+        let slot = &self.bodies[usize::from(is_hairy)][usize::from(is_bent)];
+        let made = slot.as_ref().and_then(Later::made);
+        made.expect("only what is there is picked")
     }
 
     /// Draws a body without hair with something better from now on.
     pub(crate) fn set_bald(&mut self, pipeline: wgpu::RenderPipeline) {
-        self.bald = Some(pipeline);
+        let bald = Kind {
+            is_hairy: false,
+            is_bent: false,
+        };
+        *self.slot(bald) = Some(Later::ready(pipeline));
         // It may take far longer than the last one did.
         self.strips.doubt();
     }
@@ -998,7 +1162,32 @@ impl Renderer {
     }
 
     fn show(&mut self, gpu: &Gpu, studio: &Studio, change: &Change) {
-        let parts = studio.flesh().parts().len();
+        let flesh = studio.flesh();
+        let is_shaped = |part: &Part| part.posed.shape().is_some();
+        self.needs = Kind {
+            is_hairy: !self.hair.is_empty(),
+            is_bent: flesh.one_skin().is_some(),
+        };
+        let is_hairy = self.needs.is_hairy;
+        if !self.is_ready(self.needs) {
+            self.expect(gpu, is_hairy, false);
+        }
+        if flesh.parts().iter().any(is_shaped) {
+            self.expect(gpu, is_hairy, true);
+        }
+        if self.is_patient {
+            self.wait_for(self.needs);
+        }
+        let body = self.best();
+        self.wait_for(body);
+        self.map.set_stiff(!body.is_bent);
+        let everything = Change::all();
+        let change = match body.is_bent == self.body.is_bent {
+            true => change,
+            false => &everything,
+        };
+        self.body = body;
+        let parts = flesh.parts().len();
         if change.is_all || parts > self.parts + self.parts / 4 {
             self.strips.doubt();
         }
@@ -1011,6 +1200,36 @@ impl Renderer {
             studio,
         );
         self.measure(studio);
+    }
+
+    fn wait_for(&mut self, body: Kind) {
+        if let Some(slot) = self.slot(body) {
+            slot.get();
+        }
+        if body.is_bent {
+            self.map.get_ready();
+        }
+    }
+
+    /// Waits until everything that the creature needs can be drawn. It shows once the creature
+    /// is [loaded](Self::load) again.
+    pub fn get_ready(&mut self) {
+        for slot in self.bodies.as_flattened_mut().iter_mut().flatten() {
+            slot.get();
+        }
+        self.map.get_ready();
+    }
+
+    /// Whether limbs are only stiff, or hair is missing, because something was not ready the
+    /// last time.
+    pub fn is_waiting(&self) -> bool {
+        let is_bald = self.needs.is_hairy && !self.body.is_hairy;
+        is_bald || self.needs.is_bent != self.body.is_bent
+    }
+
+    /// Whether [loading](Self::load) the creature again would show more of that.
+    pub fn is_due(&self) -> bool {
+        self.is_waiting() && self.best() != self.body
     }
 
     fn measure(&mut self, studio: &Studio) {
@@ -1270,7 +1489,7 @@ impl Renderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
         };
-        if self.is_hairy {
+        if self.body.is_hairy {
             self.hair.draw_body(
                 gpu,
                 encoder,
@@ -1367,10 +1586,13 @@ pub(crate) fn body_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     body: Body,
+    can_bend: bool,
 ) -> wgpu::RenderPipeline {
+    // The map knows where the skin is.
+    let field = field_shader(can_bend).replace("FINDS_ALL = true", "FINDS_ALL = false");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("viewport"),
-        source: wgpu::ShaderSource::Wgsl(format!("{FIELD_SHADER}{VIEWPORT_SHADER}").into()),
+        source: wgpu::ShaderSource::Wgsl((field + VIEWPORT_SHADER).into()),
     });
     let targets = [Some(format.into()), Some(hair::DEPTH.into())];
     let (entry, targets) = match body {

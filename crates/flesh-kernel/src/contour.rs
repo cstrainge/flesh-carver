@@ -282,6 +282,17 @@ pub struct Shaped {
 }
 
 impl Shaped {
+    /// How far out the skin of its piece is on the whole.
+    pub(crate) fn mean(&self) -> f32 {
+        let [from, to] = self.span;
+        let rows = [0.2, 0.5, 0.8].map(|t| from + (to - from) * t);
+        let ways = [Vec3::X, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Z];
+        let out = rows
+            .iter()
+            .flat_map(|along| ways.map(|way| self.contour.at(*along, way)));
+        out.sum::<f32>() / (rows.len() * ways.len()) as f32
+    }
+
     /// Whether the bone before it has the piece right before this one.
     pub(crate) fn goes_on(&self) -> bool {
         self.span[0] > 0.0

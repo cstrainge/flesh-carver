@@ -560,6 +560,20 @@ impl PosedHead {
         mouth.hollow(q, self.map.height(mouth.shut(q)))
     }
 
+    /// Whether it bends with the flesh of the bones where it is that of one piece. One with
+    /// a mouth keeps its own shape.
+    pub fn is_one_with_skin(&self) -> bool {
+        self.mouth.is_none()
+    }
+
+    /// The same head on the resting body.
+    pub(crate) fn resting(&self) -> Self {
+        Self {
+            posed: self.rest,
+            ..self.clone()
+        }
+    }
+
     /// Whether a point of the surface is inside the mouth, from 0 for no to 1. Lips are not:
     /// that starts under what is skin when the mouth is shut.
     pub fn in_mouth(&self, p: Vec3) -> f32 {

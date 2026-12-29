@@ -46,9 +46,6 @@ use crate::{
     view::{Sharpness, View},
 };
 
-/// How often to look whether hair can be drawn.
-const HAIR_CHECK: Duration = Duration::from_millis(100);
-
 const USAGE: &str = "\
 Usage: flesh-desk [CREATURE.flesh] [--copy]
 
@@ -497,14 +494,13 @@ impl Shell {
         let changed = self.app.changed().map(|studio| view.load(studio));
         if changed.is_some() {
             self.sharpness.reset();
-        } else if view.has_hair_come() {
+        } else if view.is_due() {
             view.load(self.app.studio());
             self.sharpness.reset();
         }
         if frame.tool == Tool::Hair {
             view.expect_hair();
         }
-        let hair_check = view.waits_for_hair().then_some(now + HAIR_CHECK);
         let want = self.sharpness.settle(frame, is_still, view.share(), now);
         let is_behind = match view.draw(want, area, window) {
             Ok(is_behind) => is_behind,
@@ -527,8 +523,8 @@ impl Shell {
         let again = (is_behind || self.is_behind || changed.is_some()).then_some(now);
         let next = again
             .into_iter()
+            .chain(view.next_check(now))
             .chain(self.sharpness.sharpens_at())
-            .chain(hair_check)
             .chain(outline)
             .chain(self.app.next_change(now))
             .min();

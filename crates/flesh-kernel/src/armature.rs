@@ -9,13 +9,14 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     Beat, CrossSection, Expression, Eye, Field, Fold, Form, Head, Hide, Miter, Part, Plate,
-    PosedPlate, PosedTug, Root, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Tug, Turning, Web,
-    WebPanel,
+    PosedHead, PosedPlate, PosedTug, Root, Shaped, Side, Strap, Sway, TaperedCapsule, Tie, Tug,
+    Turning, Web, WebPanel,
     beat::Rhythm,
     capsule::square_front,
     contact::{Anatomy, Limb as Piece, Mount},
     fat::Fat,
     memo::{Digest, Key, Memo},
+    one_skin::Resting,
     plate::{Bed, Cover, Seat},
     side::twin_name,
     snug::Skeleton,
@@ -138,10 +139,11 @@ impl Default for Bone {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JointId(pub(crate) usize);
 
-/// The bulk of a muscled limb is a muscle on each side of a thinner core. All of
-/// these are relative to the limb's radius.
 /// How far a knee bends, in radians. A plate that sinks into it has sunk all the way then.
 const DEEP_BEND: f32 = 2.4;
+
+/// The bulk of a muscled limb is a muscle on each side of a thinner core. All of
+/// these are relative to the limb's radius.
 const CORE: f32 = 0.55;
 /// How thick the muscle and the one behind it are, and how far from the bone.
 const FRONT: [f32; 2] = [0.75, 0.42];
@@ -234,6 +236,8 @@ pub struct Armature {
     tight: f32,
     /// Parts and joints that are exported in a layer of their own, with its name.
     layers: Vec<[Arc<str>; 2]>,
+    /// Kept from the last time it was compiled.
+    resting: Resting,
     /// Limbs whose bones come in segments, and how long each is next to the others.
     pub(crate) segments: Vec<(Arc<str>, Vec<f32>)>,
 }
@@ -560,6 +564,7 @@ impl Armature {
             jiggle: 0.0,
             tight: 0.0,
             layers: Vec::new(),
+            resting: Resting::default(),
             segments: Vec::new(),
         }
     }
@@ -2629,7 +2634,6 @@ impl Armature {
         });
         let folds = folds.collect();
         field.set_folds(folds);
-        field.set_anatomy(fleshed.anatomy(&owners, field.parts(), &frames));
         let webs = self.webs.iter();
         let webs = webs.flat_map(|web| self.lay_web(web, field.parts(), &frames));
         let webs = webs.collect();
@@ -2650,6 +2654,29 @@ impl Armature {
         });
         let heads = heads.collect();
         field.set_heads(heads);
+        let is_shaped = |part: &Part| part.rest.shape().is_some();
+        if field.parts().iter().any(is_shaped) {
+            let bones = field.parts().iter().zip(&owners);
+            let bones = bones.filter(|(part, _)| !part.is_muscle);
+            let (bones, owners): (Vec<_>, Vec<_>) = bones
+                .map(|(part, owner)| {
+                    let posed = part.rest.clone();
+                    (
+                        Part {
+                            posed,
+                            ..part.clone()
+                        },
+                        *owner,
+                    )
+                })
+                .unzip();
+            let anatomy = fleshed.anatomy(&owners, &bones, &at_rest);
+            let mut rest = self.resting.flesh(bones, anatomy);
+            let heads = field.heads().iter().filter(|head| head.is_one_with_skin());
+            rest.set_heads(heads.map(PosedHead::resting).collect());
+            field.set_one_skin(rest);
+        }
+        field.set_anatomy(fleshed.anatomy(&owners, field.parts(), &frames));
         let starts = self.limb_starts();
         // Where things lie on the resting skin is the same in every pose.
         let is_plain = self.eyes.is_empty() && self.plates.is_empty();
