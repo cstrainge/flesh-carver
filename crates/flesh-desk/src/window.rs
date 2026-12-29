@@ -45,6 +45,7 @@ use crate::{
     rooms::{Folds, Rooms},
     side::Side,
     stack::Stack,
+    start::Grid,
     timeline::Time,
     view::{Sharpness, View},
 };
@@ -224,6 +225,7 @@ pub struct Shell {
     icon: Arc<gpui::Image>,
     pub ball: over::Ball,
     pub stack: Stack,
+    pub grid: Grid,
     /// The file that is held over the window, to be dropped on it.
     held: Option<PathBuf>,
     pub focus: FocusHandle,
@@ -272,6 +274,7 @@ impl Shell {
             )),
             ball: over::Ball::default(),
             stack: Stack::default(),
+            grid: Grid::default(),
             held: None,
             focus,
             alarm: None,
@@ -463,6 +466,9 @@ impl Shell {
         self.rooms.brush = over::brush_width(&self.app.desk());
         self.rooms.sign = over::sign_width(&self.app.desk());
         self.rooms.opens_stack = self.stack.is_open();
+        if self.app.desk().choices.is_none() {
+            self.grid.close();
+        }
         if self.app.desk().timeline.is_some() {
             self.rooms.time = Rooms::TIMELINE;
         } else {
@@ -839,6 +845,12 @@ impl Shell {
                     .children(missing),
             )
             .children(record)
+            .child(look::with_tip(
+                look::button("prefabs", false).child("Prefabs").on_click(
+                    cx.listener(|this, _, window, cx| this.act(Action::Choose, window, cx)),
+                ),
+                "Ready bodies and parts, and your own creatures",
+            ))
             .child(self.find_button(cx))
             .child(
                 look::button("side", false)
@@ -1028,7 +1040,8 @@ impl Shell {
                     .child(div().flex().flex_wrap().gap_2().children(answers)),
             ));
         }
-        Some(self.start(&desk, desk.choices?, cx))
+        desk.choices?;
+        Some(self.start(&desk, cx))
     }
 
     /// A question with rows of choices, and what to do with them.

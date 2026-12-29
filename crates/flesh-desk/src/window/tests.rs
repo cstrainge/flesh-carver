@@ -606,8 +606,8 @@ fn the_ball_turns_the_view_and_not_the_creature(cx: &mut TestAppContext) {
 fn a_creature_starts_with_a_click_on_its_picture(cx: &mut TestAppContext) {
     let (shell, cx) = open(cx);
     shell.read_with(cx, |shell, _| assert!(shell.app.desk().choices.is_some()));
-    // The three stand side by side in the middle of the window.
-    let ball = point(px(860.0), px(360.0));
+    // It comes first.
+    let ball = point(px(370.0), px(240.0));
     cx.simulate_click(ball, gpui::Modifiers::default());
     cx.run_until_parked();
     shell.read_with(cx, |shell, _| {
@@ -617,7 +617,7 @@ fn a_creature_starts_with_a_click_on_its_picture(cx: &mut TestAppContext) {
     });
     // A click beside the card goes back to it, and one on the card does not.
     act(&shell, Action::Choose, cx);
-    cx.simulate_click(point(px(900.0), px(268.0)), gpui::Modifiers::default());
+    cx.simulate_click(point(px(700.0), px(110.0)), gpui::Modifiers::default());
     cx.run_until_parked();
     shell.read_with(cx, |shell, _| assert!(shell.app.desk().choices.is_some()));
     cx.simulate_click(point(px(20.0), px(400.0)), gpui::Modifiers::default());
