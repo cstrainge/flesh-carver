@@ -36,9 +36,12 @@ impl Times {
 /// A line of the [`Report`].
 pub struct Row {
     pub what: &'static str,
-    /// Work on the processor before there is anything to draw.
+    /// Changing the creature, all of it on the processor.
     pub thinking: Times,
-    /// Work on the graphics card.
+    /// Handing the change to the graphics card, until it has its map of the space around the
+    /// creature again.
+    pub mapping: Times,
+    /// Drawing the image on the graphics card.
     pub drawing: Times,
     pub whole: Times,
     /// From a move of the hand until there is an image that shows it. The one before has to
@@ -59,20 +62,21 @@ impl fmt::Display for Report {
         writeln!(f, "{}, {width}x{height} pixels", self.card)?;
         writeln!(
             f,
-            "{:<16}{:>10}{:>10}{:>10}{:>10}{:>8}{:>10}",
-            "milliseconds", "thinking", "drawing", "both", "worst 5%", "fps", "lag"
+            "{:<16}{:>10}{:>10}{:>10}{:>10}{:>10}{:>8}{:>10}",
+            "milliseconds", "thinking", "mapping", "drawing", "all", "worst 5%", "fps", "lag"
         )?;
         for row in &self.rows {
             let ms = |time: Duration| 1000.0 * time.as_secs_f32();
-            let both = ms(row.whole.within(0.5));
+            let all = ms(row.whole.within(0.5));
             writeln!(
                 f,
-                "{:<16}{:>10.1}{:>10.1}{both:>10.1}{:>10.1}{:>8.0}{:>10.1}",
+                "{:<16}{:>10.1}{:>10.1}{:>10.1}{all:>10.1}{:>10.1}{:>8.0}{:>10.1}",
                 row.what,
                 ms(row.thinking.within(0.5)),
+                ms(row.mapping.within(0.5)),
                 ms(row.drawing.within(0.5)),
                 ms(row.whole.within(0.95)),
-                1000.0 / both.max(1e-3),
+                1000.0 / all.max(1e-3),
                 ms(row.behind.within(0.5)),
             )?;
         }
@@ -247,16 +251,19 @@ impl<'a> Stage<'a> {
         studio: &mut Studio,
         mut step: impl FnMut(&mut Studio, usize) -> Frame,
     ) -> Result<Row, Box<dyn Error>> {
-        let changes = what.starts_with("posing") || what == "sculpting";
-        let [mut thinking, mut drawing, mut whole] = [const { Vec::new() }; 3];
+        let changes = what.starts_with("posing") || matches!(what, "stretching" | "sculpting");
+        let [mut thinking, mut mapping, mut drawing, mut whole] = [const { Vec::new() }; 4];
         let started = Instant::now();
         for i in 0..FRAMES {
             let start = Instant::now();
             let frame = step(studio, i);
+            let thought = Instant::now();
             if changes {
                 self.renderer.load(self.gpu, studio);
+                // Or what the card still has to do would count as drawing.
+                self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
             }
-            let thought = Instant::now();
+            let mapped = Instant::now();
             self.renderer.draw(self.gpu, &self.target, &frame);
             self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
             if self.gpu.is_lost() {
@@ -265,7 +272,8 @@ impl<'a> Stage<'a> {
             // The first one also gets everything ready.
             if i > 0 {
                 thinking.push(thought - start);
-                drawing.push(thought.elapsed());
+                mapping.push(mapped - thought);
+                drawing.push(mapped.elapsed());
                 whole.push(start.elapsed());
                 if started.elapsed() > PATIENCE {
                     break;
@@ -278,6 +286,7 @@ impl<'a> Stage<'a> {
             what,
             behind: Times::new(behind),
             thinking: Times::new(thinking),
+            mapping: Times::new(mapping),
             drawing: Times::new(drawing),
             whole: Times::new(whole),
         })
