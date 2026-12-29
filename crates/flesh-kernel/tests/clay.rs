@@ -1104,9 +1104,9 @@ fn smooth_and_flatten_leave_no_grid_on_a_lumpy_finger() {
 fn a_stroke_of_clay_shows_no_ribs_and_no_grid() {
     let bare = Clay::new(fingers());
     for (width, strength, most) in [
-        (0.05, 0.6, [0.1, 0.25]),
-        (0.09, 0.8, [0.02, 0.06]),
-        (0.09, -0.8, [0.02, 0.02]),
+        (0.05, 0.6, [0.04, 0.2]),
+        (0.09, 0.8, [0.03, 0.04]),
+        (0.09, -0.8, [0.03, 0.01]),
     ] {
         let mut clay = bare.clone();
         clay.add(&[along_top(&bare, Brush::Clay, width, strength)]);
@@ -1114,7 +1114,12 @@ fn a_stroke_of_clay_shows_no_ribs_and_no_grid() {
         let step = 0.001;
         let height = |x: f32, z: f32| {
             let p = body.raycast(Vec3::new(x, 0.5, z), -Vec3::Y);
-            p.expect("the finger is below").y
+            let mut p = p.expect("the finger is below");
+            // A ray stops a little before the skin, now more and now less.
+            for _ in 0..8 {
+                p.y -= body.distance(p).value;
+            }
+            p.y
         };
         let mut worst = [0.0_f32; 2];
         for row in 0..3 {
