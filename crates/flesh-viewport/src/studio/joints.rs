@@ -1,7 +1,7 @@
 //! Taking joints out of the middle of limbs, and putting new ones in.
 
 use flesh_creature::{Document, Renumbered};
-use flesh_kernel::{Armature, Field, Pose, Scar, Vec3};
+use flesh_kernel::{Armature, Field, Pose, Quat, Scar, Stance, Vec3};
 
 use super::{Body, Studio, own_points};
 use crate::OrbitCamera;
@@ -120,6 +120,7 @@ impl Studio {
             }
         }
         self.remember_bones(before, pose, strokes);
+        self.fit_moves(|stance| follow(stance, &changes));
         self.set_body(Body { armature, points });
         if is_rounded {
             self.rebuild();
@@ -147,6 +148,27 @@ fn carried(pose: &Pose, [from, to]: [&Armature; 2], changes: &[Renumbered]) -> P
         }
     }
     carried
+}
+
+/// The same for a pose in one of the creature's moves.
+fn follow(stance: &mut Stance, changes: &[Renumbered]) {
+    let gone = changes.iter().filter(|change| change.is_gone());
+    let gone: Vec<(String, Quat)> = gone
+        .filter_map(|change| {
+            let mut turns = stance.turns.iter();
+            turns.find(|(name, _)| *name == change.joint()).cloned()
+        })
+        .collect();
+    stance.rename(|name| {
+        let change = changes.iter().find(|change| change.is_on(name));
+        change.map_or(Some(name.to_owned()), |change| change.name(name))
+    });
+    for (name, turn) in gone {
+        match stance.turns.iter_mut().find(|(next, _)| *next == name) {
+            Some((_, own)) => *own = turn * *own,
+            None => stance.turns.push((name, turn)),
+        }
+    }
 }
 
 /// A scar or some sculpting on a changed limb, on its new bones where it was at rest.
