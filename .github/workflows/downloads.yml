@@ -1,0 +1,206 @@
+# Builds what people download, and starts each on its own system. The files are at the bottom of
+# the run's page for a few days. Release calls this too. docs/releasing.md has more, also on how
+# to turn signing on.
+name: Downloads
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: [main]
+    paths: ["packaging/**", "mac-app.sh", ".github/workflows/downloads.yml"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: "1.100.1"
+
+jobs:
+  libraries:
+    name: Licenses of the libraries
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSION: "0.9.3"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: |
+          name=cargo-about-$VERSION-x86_64-unknown-linux-musl
+          curl -sSfL "https://github.com/EmbarkStudios/cargo-about/releases/download/$VERSION/$name.tar.gz" \
+              | tar xz -C ~/.cargo/bin --strip-components 1 "$name/cargo-about"
+      - run: packaging/licenses.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: libraries
+          path: target/staged/LIBRARIES.txt
+          retention-days: 1
+
+  windows:
+    name: Windows
+    needs: libraries
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: libraries, path: target/staged }
+      - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: packaging/windows/build.ps1
+      - run: packaging/windows/try.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-windows
+          path: |
+            target/pictures
+            target/logs
+          retention-days: 5
+      - uses: actions/upload-artifact@v7
+        id: unsigned
+        with:
+          # Without signing this is the one to hand out.
+          name: ${{ vars.SIGN_WINDOWS == 'true' && 'unsigned-windows' || 'Flesh-Carver-Windows' }}
+          path: target/downloads/Flesh-Carver-Windows.msi
+          if-no-files-found: error
+          retention-days: 5
+      # Switched off until SignPath has accepted Flesh Carver. Somebody approves each one there.
+      - uses: signpath/github-action-submit-signing-request@v3
+        if: vars.SIGN_WINDOWS == 'true'
+        with:
+          api-token: ${{ secrets.SIGNPATH_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION }}
+          project-slug: flesh-carver
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 3000
+          output-artifact-directory: target/signed
+      - uses: actions/upload-artifact@v7
+        if: vars.SIGN_WINDOWS == 'true'
+        with:
+          name: Flesh-Carver-Windows
+          path: target/signed/Flesh-Carver-Windows.msi
+          if-no-files-found: error
+          retention-days: 5
+
+  mac:
+    name: Mac
+    needs: libraries
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The app's build number is how many commits there are.
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/download-artifact@v8
+        with: { name: libraries, path: target/staged }
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      # Switched off until there is an Apple Developer account.
+      - name: Get the certificate for signing
+        if: vars.SIGN_MAC == 'true'
+        env:
+          CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM: ${{ secrets.APPLE_TEAM }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: |
+          keychain=$RUNNER_TEMP/signing.keychain-db
+          password=$(openssl rand -hex 20)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -t 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf %s "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security default-keychain -s "$keychain"
+          security list-keychains -d user -s "$keychain"
+          xcrun notarytool store-credentials notary --keychain "$keychain" \
+              --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM" --password "$APPLE_PASSWORD"
+          name=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+          echo "SIGN_AS=$name" >> "$GITHUB_ENV"
+          echo "NOTARY_PROFILE=notary" >> "$GITHUB_ENV"
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install dmgbuild==2.0.0
+          PATH="$RUNNER_TEMP/python/bin:$PATH" packaging/mac/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Flesh-Carver-Mac
+          path: target/downloads/Flesh-Carver-Mac.dmg
+          if-no-files-found: error
+          retention-days: 5
+
+  try-mac:
+    name: Start it on ${{ matrix.chip }}
+    needs: mac
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { chip: an Apple chip, system: macos-latest }
+          - { chip: an Intel chip, system: macos-15-intel }
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: Flesh-Carver-Mac, path: target/downloads }
+      - run: packaging/mac/try.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-${{ matrix.system }}
+          path: target/pictures
+          retention-days: 5
+
+  linux:
+    name: Linux
+    needs: libraries
+    # The oldest one there is, because the program needs its C library or a newer one.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: libraries, path: target/staged }
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-x11-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: packaging/linux/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Flesh-Carver-Linux
+          path: target/downloads/Flesh-Carver-Linux.deb
+          if-no-files-found: error
+          retention-days: 5
+
+  try-linux:
+    name: Start it on ${{ matrix.system }}
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["debian:12", "debian:13", "ubuntu:22.04", "ubuntu:26.04"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: Flesh-Carver-Linux, path: target/downloads }
+      - run: docker run --rm -v "$PWD:/here" "$SYSTEM" /here/packaging/linux/try.sh "$SYSTEM"
+        env:
+          SYSTEM: ${{ matrix.system }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-${{ strategy.job-index }}-linux
+          path: target/pictures
+          retention-days: 5

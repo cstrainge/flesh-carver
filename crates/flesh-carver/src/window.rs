@@ -125,6 +125,8 @@ fn run(
         let options = WindowOptions {
             window_bounds: Some(first_bounds(screen, cx)),
             window_min_size: Some(size(px(640.0), px(420.0))),
+            // Linux finds the icon and the name by it, in packaging/linux/flesh-carver.desktop.
+            app_id: Some("flesh-carver".into()),
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
