@@ -417,8 +417,6 @@ pub struct Studio {
     expressed_from: usize,
     /// The head whose mouth was in hand last.
     mouth_in_hand: Option<Arc<str>>,
-    /// The mouth whose number of teeth changed last.
-    recounted: Option<mouths::Recounted>,
     /// The skin between limbs that was selected last.
     web_in_hand: Option<Arc<str>>,
     webbing: webbing::Webbing,
@@ -579,7 +577,6 @@ impl Studio {
             posed_before: None,
             expressed_from: 0,
             mouth_in_hand: None,
-            recounted: None,
             web_in_hand: None,
             webbing: webbing::Webbing::default(),
             eye_in_hand: None,

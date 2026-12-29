@@ -349,11 +349,15 @@ fn balance(around: &mut [(u32, f32)], spots: &[Vec3], at: Vec3, out: Vec3) -> Op
         return None;
     }
     let tilt = Vec2::new(yy * middle.x - xy * middle.y, xx * middle.y - xy * middle.x) / det;
-    let mut total = 0.0;
+    // None may push the point away from itself.
+    let weight = |j: u32| (1.0 - tilt.dot(to(j))).max(0.0);
+    let total: f32 = around.iter().map(|(j, share)| share * weight(*j)).sum();
+    // Between only two of them, or a row, there is no way to have the point in the middle.
+    if total <= 1e-3 {
+        return None;
+    }
     for (j, share) in around.iter_mut() {
-        // None may push the point away from itself.
-        *share *= (1.0 - tilt.dot(to(*j))).max(0.0);
-        total += *share;
+        *share *= weight(*j);
     }
     let mut away = 0.0;
     for (j, share) in around.iter_mut() {
@@ -958,6 +962,35 @@ impl Hard {
 mod tests {
     use super::*;
     use crate::{Armature, Bone, Joint, Sac};
+
+    #[test]
+    fn points_with_only_two_beside_them_keep_both() {
+        let spots = [
+            Vec3::ZERO,
+            Vec3::new(1.0, 0.2, 0.0),
+            Vec3::new(0.3, 1.0, 0.0),
+        ];
+        let mut around = [(1, 0.6), (2, 0.4)];
+        assert!(balance(&mut around, &spots, spots[0], Vec3::Z).is_none());
+        assert_eq!(around, [(1, 0.6), (2, 0.4)]);
+    }
+
+    /// Numbers that are none would fill the air around it.
+    #[test]
+    fn limbs_thinner_than_the_net_keep_their_skin() {
+        let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.1));
+        for i in 0..24 {
+            let turn = i as f32 * 0.7;
+            let way = Vec3::new(turn.cos(), 0.1 * (i % 5) as f32 - 0.2, turn.sin());
+            let thick = 0.004 + 0.0007 * i as f32;
+            let joint = Joint::new(way.normalize() * 4.0, thick, 0.002);
+            body.grow(Armature::ROOT, format!("feeler{i}"), joint, Bone::default());
+        }
+        body.set_tight(0.5);
+        let rest = body.compile().unwrap();
+        let snug = Tight::new(0.5, &rest, &[]).unwrap().pull(&rest);
+        assert!(snug.places().iter().all(|place| place.height.is_finite()));
+    }
 
     #[test]
     fn skin_that_stays_is_level_beside_a_rib_too() {

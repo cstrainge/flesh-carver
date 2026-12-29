@@ -313,6 +313,8 @@ impl App {
             Picked::Export { path, order } => self.export(path, order),
             Picked::Print { path, print } => self.print(path, print),
             Picked::Project(path) => self.pick_project(&path),
+            Picked::Engine(path) => self.pick_engine(&path),
+            Picked::NewProject(path) => self.make_project(&path),
             Picked::Piece(path) => self.keep_piece(&path),
             Picked::Body(path) => self.keep_body(&path),
             Picked::Exported(told) => self.say(told),
