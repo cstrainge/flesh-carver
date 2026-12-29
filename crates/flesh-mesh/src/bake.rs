@@ -40,6 +40,7 @@ pub(crate) fn file(kind: Kind, shows: &str) -> String {
         Kind::Plate => "plate",
         Kind::Eye => "eye",
         Kind::Tooth => "tooth",
+        Kind::Hair => "hair",
     };
     format!("{kind}_{shows}.png")
 }
@@ -80,6 +81,9 @@ const BLOOD: Vec3 = Vec3::new(1.0, 0.72, 0.74);
 /// What is left of anything that burnt.
 const CHAR: Vec3 = Vec3::new(0.012, 0.009, 0.008);
 
+/// How near skin lies to other skin in a cleft that the mesh goes straight over, for the size of
+/// the creature. That is about as wide as the finest quads.
+const CLEFT: f32 = 0.012;
 /// How much of a texture the pixels around each island cover that take the color of its edge.
 /// Seen from afar, engines blend many pixels into one, and that must not mix in what is
 /// between the islands.
@@ -88,6 +92,8 @@ const BLEED: f32 = 1.0 / 256.0;
 const BAND: usize = 32;
 /// How far around a point other flesh can shade it, relative to the size of the creature.
 const SHADE: f32 = 0.16;
+/// How far out it looks for the other side of a small fold, relative to the same.
+const CREASES: [f32; 2] = [0.0012, 0.004];
 /// How thick flesh has to be to let no light through, relative to the same.
 const OPAQUE: f32 = 0.2;
 /// How far apart pores are, relative to the same. It is 2 to 3 mm on a grown man.
@@ -357,12 +363,6 @@ impl<'a> Patch<'a> {
             }
             light[shape.mesh.quads[4 * i][2] as usize] = mean(&[0, 1, 2, 3]);
         }
-        let mut tangents = Tangents {
-            shape,
-            corners: vec![[(Vec3::X, 1.0); 4]; shape.mesh.quads.len()],
-        };
-        // It only fails if there is nothing.
-        let _ = generate_tangents(&mut tangents);
         let mut plates = ground.field.plates().iter();
         let mut eyes = ground.field.eyes().iter();
         Self {
@@ -373,7 +373,7 @@ impl<'a> Patch<'a> {
                 .filter(|_| kind == Kind::Plate),
             eye: eyes.find(|eye| *eye.name == *name),
             light,
-            tangents,
+            tangents: Tangents::new(shape),
             shape,
         }
     }
@@ -420,9 +420,21 @@ impl<'a> Patch<'a> {
 
 /// The ways right and up in the texture for every corner, worked out in the same way as in
 /// all other tools (MikkTSpace), or light would show the seams.
-struct Tangents<'a> {
+pub(crate) struct Tangents<'a> {
     shape: &'a Shape,
-    corners: Vec<[(Vec3, f32); 4]>,
+    pub(crate) corners: Vec<[(Vec3, f32); 4]>,
+}
+
+impl<'a> Tangents<'a> {
+    pub(crate) fn new(shape: &'a Shape) -> Self {
+        let mut tangents = Self {
+            shape,
+            corners: vec![[(Vec3::X, 1.0); 4]; shape.mesh.quads.len()],
+        };
+        // It only fails if there is nothing.
+        let _ = generate_tangents(&mut tangents);
+        tangents
+    }
 }
 
 impl Geometry for Tangents<'_> {
@@ -666,6 +678,8 @@ fn empty(piece: &Patch) -> Look {
             Kind::Plate => PLATE,
             Kind::Eye => piece.eye.map_or(PUPIL, |eye| eye.white),
             Kind::Tooth => TOOTH,
+            // Whoever makes it brings its pictures.
+            Kind::Hair => TOOTH,
         }),
         normal: [128, 128, 255],
         surface: [255, 128, 0],
@@ -686,6 +700,35 @@ impl Ground<'_> {
                 self.field.whole_skin(p) - self.relief.relief(p) - worn
             }
         }
+    }
+
+    /// Which way is out where skin lies against skin. The mesh goes straight over such a cleft, and
+    /// it opens when the creature moves, so the walls down there must not show on it.
+    fn opened_up(&self, spot: &Spot, p: Vec3, normal: Vec3) -> Vec3 {
+        let out = spot.normal.normalize_or(Vec3::Y);
+        let steep = 1.0 - smoothstep(0.8, 0.98, normal.dot(out));
+        if steep <= 0.0 {
+            return normal;
+        }
+        let far = CLEFT * self.size;
+        // Without what is sculpted, or wrinkles would be taken for clefts.
+        let skin = |p| self.field.bare_skin(p);
+        let start = skin(p);
+        let away = uphill(p, (0.75 * spot.pixel).max(5e-5), skin).normalize_or(out);
+        let room = (skin(p + away * far) - start) / far;
+        normal
+            .lerp(out, steep * (1.0 - smoothstep(0.4, 0.95, room)))
+            .normalize_or(out)
+    }
+
+    /// How much light gets into the small folds at a point, which are too small for the
+    /// [light](Self::light) at the points of the mesh.
+    fn creased(&self, p: Vec3, out: Vec3, pixel: f32, distance: impl Fn(Vec3) -> f32) -> f32 {
+        let folds = CREASES.map(|far| {
+            let far = (far * self.size).max(2.0 * pixel);
+            1.0 - distance(p + out * far) / far
+        });
+        1.0 - 0.6 * smoothstep(0.06, 0.9, folds[0].max(folds[1]))
     }
 
     fn light(&self, p: Vec3, out: Vec3, is_skin: bool) -> Light {
@@ -1004,6 +1047,7 @@ impl Ground<'_> {
     fn skin(&self, piece: &Patch, spot: &Spot) -> Look {
         let field = self.field;
         let (p, normal) = settled(spot, |p| self.surface(piece, p));
+        let normal = self.opened_up(spot, p, normal);
         let worn = field.worn(p);
         let [healed, open] = self.relief.marks(p);
         let healed = smoothstep(0.05, 1.0, healed);
@@ -1043,6 +1087,8 @@ impl Ground<'_> {
         let socket = sockets.fold(0.0, f32::max);
 
         let [open, thick, red, green, blue, below] = spot.light;
+        let out = spot.normal.normalize_or(Vec3::Y);
+        let open = open * self.creased(p, out, spot.pixel, |p| self.surface(piece, p));
         // What lies under it is in masks of its own, and does not show in the window.
         let color = worn.map_or(FLESH, |worn| FLESH.lerp(worn.color, worn.cover));
         let rough = 0.52 - 0.08 * muscle - 0.1 * bone + 0.14 * (1.0 - open);
@@ -1104,7 +1150,8 @@ impl Ground<'_> {
         let stain = edge
             .max(-180.0 * self.relief.plate_relief(p))
             .clamp(0.0, 1.0);
-        let open = spot.light[0];
+        let out = spot.normal.normalize_or(Vec3::Y);
+        let open = spot.light[0] * self.creased(p, out, spot.pixel, hard);
         let (bare, rough) = match &field.plates()[plate] {
             limb if limb.is_limb => (limb.light_at(p), 0.65 - 0.5 * limb.shine),
             _ => (PLATE, 0.5),
@@ -1145,6 +1192,17 @@ fn settled(spot: &Spot, distance: impl Fn(Vec3) -> f32) -> (Vec3, Vec3) {
     }
     let p = spot.p + out * away;
     let h = (0.75 * spot.pixel).max(5e-5);
+    let slope = uphill(p, h, distance);
+    let normal = slope.normalize_or(out);
+    // In a narrow crease it may have ended up on the other side.
+    if normal.dot(out) < 0.2 {
+        return (spot.p, out);
+    }
+    (p, normal)
+}
+
+/// Which way a distance grows most.
+fn uphill(p: Vec3, h: f32, distance: impl Fn(Vec3) -> f32) -> Vec3 {
     // Four corners of a cube say as much as six points along the axes.
     let corners = [
         Vec3::new(1.0, -1.0, -1.0),
@@ -1152,16 +1210,8 @@ fn settled(spot: &Spot, distance: impl Fn(Vec3) -> f32) -> (Vec3, Vec3) {
         Vec3::new(-1.0, 1.0, -1.0),
         Vec3::ONE,
     ];
-    let slope: Vec3 = corners
-        .iter()
-        .map(|way| *way * distance(p + *way * h))
-        .sum();
-    let normal = slope.normalize_or(out);
-    // In a narrow crease it may have ended up on the other side.
-    if normal.dot(out) < 0.2 {
-        return (spot.p, out);
-    }
-    (p, normal)
+    let slope = corners.iter().map(|way| *way * distance(p + *way * h));
+    slope.sum()
 }
 
 /// A way out as it is seen from the mesh, for a normal map whose green points up.
@@ -1173,7 +1223,17 @@ fn turned(spot: &Spot, normal: Vec3) -> [u8; 3] {
     } else {
         Vec3::Z
     };
-    own.to_array().map(|v| bits(0.5 + 0.5 * v))
+    // With 256 steps, broad shiny skin would show bands. Noise of up to one step hides them.
+    let mut seed = spot.p.to_array().iter().fold(0x9e37_79b9_u32, |seed, v| {
+        (seed ^ v.to_bits())
+            .wrapping_mul(0x85eb_ca6b)
+            .rotate_left(13)
+    });
+    own.to_array().map(|v| {
+        seed = (seed ^ (seed >> 15)).wrapping_mul(0x2c1b_3c6d);
+        let part = (seed >> 8) as f32 / (1 << 24) as f32;
+        ((0.5 + 0.5 * v).clamp(0.0, 1.0) * 255.0 + part) as u8
+    })
 }
 
 /// What is painted on an eyeball, as in the window.

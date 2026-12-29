@@ -3,7 +3,8 @@
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
 use flesh_kernel::{
-    Brush, Field, Finish, Gash, Move, Places, Pose, Quat, Scar, Spread, Stance, Vec2, Vec3, Within,
+    Brush, Field, Finish, Gash, Move, Places, Pose, Quat, Quill, Scar, Spread, Stance, Vec2, Vec3,
+    Within,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -411,6 +412,40 @@ fn hair_comes_back_as_it_was() {
     assert_eq!(locks.len(), 2);
     for lock in locks {
         assert_close(&lock.run(&flesh), &run, 1e-3);
+    }
+}
+
+#[test]
+fn feathers_come_back_as_they_were() {
+    let path = write("feathers", &beast("bone", SPINE, ARM));
+    let mut document = Document::open(&path).unwrap();
+    let flesh = posed(&document, &[]);
+    let root = |x: f32| flesh.raycast(Vec3::new(x, 0.6, 1.0), -Vec3::Z).unwrap();
+    let line = [0.2, 0.25, 0.3, 0.35].map(root);
+    let ends = [Vec3::new(0.0, -0.3, 0.0), Vec3::new(0.2, -0.2, 0.05)];
+    let ends = ends.map(|way| Quill { way, flat: Vec3::Z });
+    let row = Scar::feathers(0.012, 0.75, 7, &flesh, &line, ends).unwrap();
+    let before = row.plumes(&flesh);
+    let carving = Carving {
+        strokes: vec![vec![row.clone(), row], paint(&flesh, line[0], line[1])],
+        ..Carving::default()
+    };
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    assert!(text.contains("\nfeathers 0.012 0.75\n"), "{text}");
+    save_again(&path);
+    assert_eq!(carve(&path), text);
+    let document = Document::open(&path).unwrap();
+    assert_eq!(document.carving_notices(), []);
+    let rows = &document.carving().strokes[0];
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let after = row.plumes(&flesh);
+        assert_eq!(after.len(), 7);
+        for (a, b) in before.iter().zip(&after) {
+            assert!(a.root.distance(b.root) < 1e-3);
+            assert!(a.quill.way.distance(b.quill.way) < 1e-3);
+        }
     }
 }
 
@@ -945,4 +980,28 @@ fn a_file_keeps_how_hard_a_pen_pressed() {
     for i in 0..points.len() {
         assert_eq!(read.press(i), [0.37, 1.0, 0.0][i % 3]);
     }
+}
+
+#[test]
+fn edges_from_before_stay_the_way_they_were() {
+    let path = scarred("edges", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut carving = document.carving().clone();
+    let count = carving.strokes.len();
+    let points = carving.strokes[0][0].points().to_vec();
+    let new = Scar::sculpting(Brush::Edge, 0.02, 0.5).with_points(points);
+    let old = new.with_spares(false);
+    carving.strokes.push(vec![new.clone(), new.clone()]);
+    carving.strokes.push(vec![old.clone(), old]);
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    for line in ["edge 0.02 0.5 spares", "lift 0.02 0.5 spares"] {
+        assert!(text.contains(&format!("\n{line}\n")), "{line}: {text}");
+    }
+    assert!(text.contains("\nedge 0.02 0.5\n"), "{text}");
+    let again = Document::open(&path).unwrap();
+    assert!(again.carving_notices().is_empty());
+    let read = again.carving().strokes[count..].iter().flatten();
+    let read: Vec<_> = read.map(Scar::spares).collect();
+    assert_eq!(read, [true, true, false, false]);
 }

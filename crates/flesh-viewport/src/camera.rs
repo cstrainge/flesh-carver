@@ -94,10 +94,12 @@ impl OrbitCamera {
         self.distance = distance;
     }
 
-    /// What lies a way through the image, as far away as the target.
-    pub fn beside_target(&self, ray: Vec3) -> Vec3 {
-        let forward = self.axes()[2];
-        self.eye() + ray * (self.distance / ray.dot(forward).max(0.1))
+    /// Looks at what is as far away as `point`, without a change to the image. How far a drag
+    /// slides the view goes by that.
+    pub fn focus(&mut self, point: Vec3) {
+        let (eye, forward) = (self.eye(), self.axes()[2]);
+        self.distance = (point - eye).dot(forward).clamp(0.02, 100.0);
+        self.target = eye + forward * self.distance;
     }
 }
 
@@ -136,7 +138,8 @@ mod tests {
     #[test]
     fn zooming_keeps_the_point_under_the_pointer() {
         let camera = camera();
-        let aside = camera.beside_target(camera.ray(0.3, -0.2));
+        let ray = camera.ray(0.3, -0.2);
+        let aside = camera.eye() + ray * (camera.distance / ray.dot(camera.axes()[2]));
         assert!((aside.z - camera.target.z).abs() < 1e-4);
         for point in [aside, Vec3::new(1.4, 1.7, 4.0)] {
             let was = camera.locate(point);

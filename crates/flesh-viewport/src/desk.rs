@@ -10,11 +10,20 @@ use flesh_kernel::{FatKind, Finish, Floor, Pupil, Sac, Vec3, Veins, Within};
 use flesh_mesh::Print;
 
 use crate::{
-    Anatomy, Axis, BoneDial, Brushes, Dial, Drawn, Face, Feature, Grip, Growth, HairWay, HideLook,
-    HideZone, Kind, Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull, Room, Stop, Tool,
-    TurnGrip, app::Tunes, colors::Color, export::Parcel, hand::CursorIcon, hand::Modifiers,
-    prefabs::Prefab,
+    Anatomy, Axis, BoneDial, Brushes, Dial, Drawn, Face, FaceDial, FacePart, Feature, Grip, Growth,
+    HairWay, HideLook, HideZone, Kind, Light, MaskBrush, MuscleKind, OrbitCamera, OwnSlider, Pull,
+    Room, Stop, Tool, TurnGrip, app::Tunes, colors::Color, engines, export::Parcel,
+    hand::CursorIcon, hand::Modifiers, keymap::Keymap, prefabs::Prefab, prefs::Preference,
 };
+
+/// A part of the face that a drag would open or turn, in pixels of the window.
+pub struct FaceMark {
+    pub part: FacePart,
+    /// Its edge, which lights up.
+    pub edge: Vec<[f32; 2]>,
+    /// Where the front of a jaw goes as it opens.
+    pub way: Vec<[f32; 2]>,
+}
 
 /// The brush, in pixels of the window.
 pub struct Ring {
@@ -118,6 +127,8 @@ pub struct Desk<'a> {
     /// Whether there is a spot to go back to that the artist stepped back from.
     pub can_step_in: bool,
     pub shows_ground: bool,
+    /// What the artist changed about the keys.
+    pub keymap: &'a Keymap,
     /// Whether the text at the bottom says what the tool does.
     pub shows_help: bool,
     /// Whether the whole help card of the tool shows.
@@ -152,6 +163,8 @@ pub struct Desk<'a> {
     pub print: Option<Print>,
     /// The same for an export.
     pub order: Option<Parcel>,
+    /// What of the creature neither of them can take along.
+    pub stays_behind: Option<&'static str>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub show_bones: bool,
@@ -165,6 +178,10 @@ pub struct Desk<'a> {
     pub is_posed: bool,
     /// Whether there are eyeballs to turn.
     pub has_gaze: bool,
+    /// The sliders for jaws and eyelids.
+    pub face_dials: Vec<FaceDial>,
+    /// What a drag with Pose from here opens or turns, in pixels of the window.
+    pub face: Option<FaceMark>,
     /// Whether the window can show a timeline.
     pub can_animate: bool,
     /// The move that is being made, while there is one.
@@ -207,6 +224,8 @@ pub struct Desk<'a> {
     pub has_pen: bool,
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
+    /// What the limb is called that is picked, or that the picked joint is on.
+    pub picked_name: Option<String>,
     /// Whether the joint is on a limb that could be selected as a whole.
     pub has_whole_limb: bool,
     /// Whether that is solid all along, and goes as one piece until someone wants its points.
@@ -411,6 +430,8 @@ pub struct Desk<'a> {
     pub prefabs: &'a [Prefab],
     /// Whether there is a creature to go back to without choosing.
     pub can_go_back: bool,
+    /// The creature that is on its way, once that takes long enough to say so.
+    pub opening: Option<Opening<'a>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -426,7 +447,7 @@ pub enum Saved<'a> {
 }
 
 /// A move of the creature along a line of time, in frames.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Timeline {
     /// All moves of the creature.
     pub names: Vec<Arc<str>>,
@@ -516,6 +537,8 @@ pub enum Action {
     /// Lists the creatures to choose from.
     Choose,
     GoBack,
+    /// Gives up on the creature that is on its way.
+    StopOpening,
     New(Clay),
     /// A new creature that starts out like the body with this name.
     StartFrom(String),
@@ -537,12 +560,13 @@ pub enum Action {
     SetExport(Parcel),
     /// Exports it like that, or lets it be.
     Export(bool),
-    /// Sends it into the Unreal project from last time, or asks which one it is.
-    SendToUnreal,
+    /// Sends it into the game from last time, or asks which one it is.
+    #[serde(alias = "SendToUnreal")]
+    SendToGame,
     /// Asks for another project, and sends it there.
     SendElsewhere,
-    /// Asks for a name, makes a project of that name, and opens it with the creature in it.
-    SendToNew,
+    /// Asks for a name, makes a project of that name for this engine, and opens it with the creature in it.
+    SendToNew(engines::EngineKind),
     /// Asks how to print the creature.
     AskToPrint,
     /// Changes the answer to that.
@@ -605,6 +629,7 @@ pub enum Action {
     ShowGround(bool),
     ShowHelp(bool),
     OpenHelp(bool),
+    Prefer(Preference),
     /// Holds these keys for whoever works with one hand, until it is done again or another tool
     /// is taken.
     Latch(Modifiers),
@@ -753,6 +778,13 @@ pub enum Action {
     },
     ReleaseLink,
     Slider(String, f32),
+    /// Opens a jaw or the eyelids. See [`Desk::face_dials`].
+    OpenFace(usize, f32),
+    /// Opens or shuts all jaws, or all eyelids if not `jaws`.
+    OpenFaces {
+        jaws: bool,
+        open: bool,
+    },
     Express(Arc<str>, f32),
     /// Starts to make an expression, by what the artist calls it.
     NewExpression(String),
@@ -800,6 +832,21 @@ pub enum Action {
     SayWhy(String),
 }
 
+impl Action {
+    /// Whether it makes sense while a creature is on its way, when there is nothing to work on.
+    pub(crate) fn goes_elsewhere(&self) -> bool {
+        matches!(
+            self,
+            Self::StopOpening
+                | Self::Quit
+                | Self::Discard
+                | Self::KeepWorking
+                | Self::Save
+                | Self::Open(_)
+        )
+    }
+}
+
 /// What the ball asks for. A drag tells how far it went in all.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Spin {
@@ -813,6 +860,14 @@ pub struct Spindle {
     pub around: [f32; 2],
     /// The ends of the axes it turns around.
     pub axes: Vec<[[f32; 2]; 2]>,
+}
+
+/// A creature on its way to the table.
+pub struct Opening<'a> {
+    pub name: &'a str,
+    /// What is being done right now, and how far that is.
+    pub what: String,
+    pub can_stop: bool,
 }
 
 /// The light while it is being moved around the creature, in pixels of the window.

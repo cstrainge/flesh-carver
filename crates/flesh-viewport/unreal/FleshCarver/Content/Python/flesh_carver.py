@@ -34,6 +34,7 @@ SURFACES = {
     "bone": {"color": "plate_color", "normal": "plate_normal", "orm": "plate_orm"},
     "eye": {"color": "eye_color", "orm": "eye_orm"},
     "tooth": {"color": "tooth_color", "orm": "tooth_orm"},
+    "hair": {"color": "hair_color", "normal": "hair_normal", "opacity": "hair_opacity"},
 }
 
 _ticker = None
@@ -370,6 +371,9 @@ def base_material(kind, shows):
         material.set_editor_property(
             "shading_model", unreal.MaterialShadingModel.MSM_SUBSURFACE_PROFILE
         )
+    if "opacity" in shows:
+        material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+        material.set_editor_property("two_sided", True)
     kinds = unreal.MaterialSamplerType
     samplers = {"color": kinds.SAMPLERTYPE_COLOR, "normal": kinds.SAMPLERTYPE_NORMAL}
     pins = {
@@ -381,6 +385,7 @@ def base_material(kind, shows):
             ("B", to.MP_METALLIC),
         ],
         "subsurface": [("R", to.MP_OPACITY)],
+        "opacity": [("R", to.MP_OPACITY_MASK)],
     }
     for row, (what, texture) in enumerate(shows.items()):
         sample = library.create_material_expression(

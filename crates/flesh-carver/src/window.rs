@@ -13,10 +13,10 @@ use flesh_viewport::{
     OrbitCamera, Print, Tool,
     app::{self, App, Errand, Picked, Wants},
     colors::{ALARM, BONE, Color, DIM, EDGE, OUT, OXBLOOD, PANEL, RAISED},
-    desk::{Action, Saved, WHICH},
+    desk::{Action, Opening, Saved, WHICH},
     export::{HERO, NORMAL, Parcel, SMALLER, TEXTURES},
     hand::{self, CursorIcon, Key, Point, Sheet},
-    launch,
+    keymap, launch,
     marks::marks,
     recovery::Answer,
     shelf::{self, Creature},
@@ -31,7 +31,7 @@ use gpui::{
 
 use gpui_component::{Theme, ThemeMode};
 
-use self::{note::Note, search::Search};
+use self::{note::Note, prefs::Preferences, search::Search};
 #[cfg(target_os = "macos")]
 use crate::live::{self, Live, Place};
 use crate::{
@@ -49,12 +49,21 @@ use crate::{
     start::Grid,
     timeline::Time,
     view::{Sharpness, View},
+    wheel,
 };
 
 /// How often to look whether hair can be drawn.
 const MORE_CHECK: Duration = Duration::from_millis(100);
 /// How often to look whether the creature can be drawn better than roughly.
 const BEST_CHECK: Duration = Duration::from_millis(250);
+
+/// Without a file dialog on this system, the answer is there about this fast.
+const NO_DIALOG: Duration = Duration::from_secs(3);
+
+fn has_zenity() -> bool {
+    let paths = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&paths).any(|folder| folder.join("zenity").is_file())
+}
 
 const MORE_USAGE: &str = "\
 The window also knows:
@@ -78,8 +87,8 @@ pub fn main() -> ExitCode {
         }
     }
     let more = format!("{}\n\n{MORE_USAGE}", flesh_cli::USAGE);
-    launch::run(rest.into_iter(), &more, |creature, camera, shows_bones| {
-        run(creature, camera, shows_bones, copies, check)
+    launch::run(rest.into_iter(), &more, |creature, camera| {
+        run(creature, camera, copies, check)
     })
 }
 
@@ -100,7 +109,6 @@ fn platform() -> Result<Rc<dyn gpui::Platform>, Box<dyn Error>> {
 fn run(
     creature: Creature,
     camera: OrbitCamera,
-    shows_bones: bool,
     copies: bool,
     check: Option<PathBuf>,
 ) -> Result<(), Box<dyn Error>> {
@@ -109,7 +117,7 @@ fn run(
         "flesh-carver: this window once made a Mac's graphics card restart, and has not been tried \
          on one since. Save your work in other programs first."
     );
-    let mut app = app::start(creature, camera, shows_bones);
+    let mut app = app::start(creature, camera);
     app.set_build(env!("FLESH_BUILD"));
     let platform = platform()?;
     let application = gpui::Application::with_platform(platform);
@@ -125,6 +133,8 @@ fn run(
         let options = WindowOptions {
             window_bounds: Some(first_bounds(screen, cx)),
             window_min_size: Some(size(px(640.0), px(420.0))),
+            // Linux finds the icon and the name by it, in packaging/linux/flesh-carver.desktop.
+            app_id: Some("flesh-carver".into()),
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
@@ -186,9 +196,10 @@ fn first_bounds(screen: Option<Bounds<Pixels>>, cx: &gpui::App) -> WindowBounds 
 }
 
 mod note;
+mod prefs;
 #[cfg(all(feature = "check", target_os = "macos"))]
 mod rehearsal;
-mod search;
+pub mod search;
 #[cfg(test)]
 mod tests;
 
@@ -231,6 +242,7 @@ pub struct Shell {
     pen: Option<Pen>,
     search: Option<Search>,
     note: Option<Note>,
+    preferences: Option<Preferences>,
     pub menu: Option<menus::Open>,
     pub shows_about: bool,
     icon: Arc<gpui::Image>,
@@ -280,6 +292,7 @@ impl Shell {
             pen: None,
             search: None,
             note: None,
+            preferences: None,
             menu: None,
             shows_about: false,
             icon: Arc::new(gpui::Image::from_bytes(
@@ -323,6 +336,7 @@ impl Shell {
         })
         .detach();
         self.copies = copies;
+        self.app.wait_for_picture();
         warm_up(copies, window, cx);
     }
 
@@ -357,7 +371,9 @@ impl Shell {
     fn arrive(&mut self, view: Result<View, String>, cx: &mut Context<Self>) {
         match view {
             Ok(mut view) => {
-                view.load(self.app.studio());
+                if !self.app.is_bare() {
+                    view.load(self.app.studio());
+                }
                 self.view = Some(view);
             }
             Err(problem) => self.problem = Some(problem),
@@ -403,6 +419,12 @@ impl Shell {
         }
         self.follow_search(window, cx);
         self.follow_note(window, cx);
+        if self.app.import().is_some() {
+            self.leave_preferences_field(window, cx);
+        }
+        if let Some(sight) = self.app.take_sight() {
+            self.see(sight, window, cx);
+        }
         if self.app.unfolds() {
             self.folds.side = Some(false);
         }
@@ -427,6 +449,7 @@ impl Shell {
             } => {
                 let dialog = dialog.set_parent(&*window);
                 // Opening it here would call back into GPUI while it is busy with us.
+                let asked = Instant::now();
                 cx.spawn_in(window, async move |this, cx| {
                     let file = match wants {
                         Wants::Open => dialog.pick_file().await,
@@ -438,6 +461,15 @@ impl Shell {
                         // It fails if the window is gone, and then nobody needs the answer.
                         let _ =
                             this.update_in(cx, |this, window, cx| this.pick_up(picked, window, cx));
+                    } else if cfg!(target_os = "linux")
+                        && asked.elapsed() < NO_DIALOG
+                        && !has_zenity()
+                    {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.app.miss_dialog();
+                            this.follow(window, cx);
+                            cx.notify();
+                        });
                     }
                 })
                 .detach();
@@ -519,10 +551,15 @@ impl Shell {
 
     /// Draws the creature under what was laid out.
     fn draw(&mut self, area: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = &mut self.view else {
-            return;
-        };
         let now = Instant::now();
+        let Some(view) = &mut self.view else {
+            // Nothing will ever show then, and the card must not hide why.
+            if self.problem.is_some() && self.app.picture_is_there(now) {
+                return cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
+            let next = self.app.next_change(now);
+            return self.wake_at(next, window, cx);
+        };
         let (frame, is_still) = self.app.frame();
         match view.improve() {
             Ok(true) => self.sharpness.reset(),
@@ -534,6 +571,12 @@ impl Shell {
             }
         }
         let best_check = view.is_rough().then_some(now + BEST_CHECK);
+        // A picture that nobody will see would only hold up the window, and a rough one looks as
+        // if something were wrong with the creature.
+        if self.app.is_bare() || self.app.is_unseen() && view.is_rough() {
+            let next = best_check.into_iter().chain(self.app.next_change(now));
+            return self.wake_at(next.min(), window, cx);
+        }
         let changed = self.app.changed().map(|studio| view.load(studio));
         if changed.is_some() {
             self.sharpness.reset();
@@ -545,7 +588,11 @@ impl Shell {
             view.expect_hair();
         }
         let more_check = view.waits_for_more().then_some(now + MORE_CHECK);
-        let want = self.sharpness.settle(frame, is_still, view.share(), now);
+        let want = match self.app.is_unseen() {
+            // It comes bit by bit, so the window goes on meanwhile.
+            true => self.sharpness.begin_with(frame, view.share()),
+            false => self.sharpness.settle(frame, is_still, view.share(), now),
+        };
         let is_behind = match view.draw(want, area, window) {
             Ok(is_behind) => is_behind,
             Err(_) if view.is_lost() => return self.start_card_again(window, cx),
@@ -555,6 +602,9 @@ impl Shell {
                 return cx.on_next_frame(window, |_, _, cx| cx.notify());
             }
         };
+        if !is_behind && self.app.picture_is_there(now) {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         if let Some(shutter) = self.app.shutter() {
             view.take(frame, shutter);
         }
@@ -657,11 +707,13 @@ impl Shell {
         let Some(button) = button(event.button) else {
             return;
         };
+        // They can mean something else than what is printed on them.
+        self.app.set_modifiers(modifiers(event.modifiers));
         if self.drop_slider(window, cx)
             || self.drop_color(window, cx)
             || self.drop_ball(window, cx)
             || self.drop_stack(event.position, cx)
-            || self.drop_time(event.modifiers.alt, window, cx)
+            || self.drop_time(self.app.desk().held.alt, window, cx)
         {
             return;
         }
@@ -718,6 +770,7 @@ impl Shell {
         let is_typing = self.search.is_some()
             || self.note.is_some()
             || self.is_typing_time()
+            || self.preferences.is_some()
             || self.side.is_typing(window, cx);
         let is_covered = is_typing || !self.shows_creature_at(event.position);
         self.app.set_panels(is_covered, is_typing);
@@ -737,8 +790,19 @@ impl Shell {
     fn typed(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.app.set_modifiers(modifiers(event.keystroke.modifiers));
         #[cfg(target_os = "macos")]
-        if event.keystroke.modifiers.platform && event.keystroke.key == "h" {
+        if event.keystroke.modifiers.platform
+            && event.keystroke.key == "h"
+            && self.preferences.is_none()
+            && !key(&event.keystroke).is_some_and(|key| {
+                self.app
+                    .has_own_key(&key, modifiers(event.keystroke.modifiers))
+            })
+        {
             return cx.hide();
+        }
+        let down = modifiers(event.keystroke.modifiers);
+        if self.preferences_key(key(&event.keystroke), down, window, cx) {
+            return;
         }
         if self.shows_about {
             if matches!(event.keystroke.key.as_str(), "escape" | "enter") {
@@ -759,7 +823,7 @@ impl Shell {
             self.app.set_panels(true, true);
         }
         if let Some(key) = key(&event.keystroke)
-            && !(event.is_held && App::ignores_repeats(&key))
+            && !(event.is_held && self.app.ignores_repeats(&key))
         {
             let had_note = self.note.is_some();
             self.app.key(key);
@@ -788,10 +852,6 @@ impl Shell {
 
     pub fn shows_side(&self) -> bool {
         self.rooms.side > 0.0
-    }
-
-    pub fn is_searching(&self) -> bool {
-        self.search.is_some()
     }
 
     pub fn turn_side(&mut self) {
@@ -880,6 +940,7 @@ impl Shell {
             )
             .child(div().flex().flex_none().children(self.menu_bar(rooms, cx)))
             .children(buttons)
+            .child(self.find_box(rooms, cx))
             .child(
                 div()
                     .flex()
@@ -901,7 +962,6 @@ impl Shell {
                     Some(_) => "",
                 },
             ))
-            .child(self.find_button(cx))
             .child(
                 look::button("side", false)
                     .child(if is_open { "Hide settings" } else { "Settings" })
@@ -947,6 +1007,11 @@ impl Shell {
     /// What has to be answered before anything else, if there is something.
     fn question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let desk = self.app.desk();
+        if let Some(opening) = &desk.opening
+            && !desk.asks_to_save
+        {
+            return Some(self.opening(opening, cx));
+        }
         if desk.asks_to_save {
             let answers = [
                 ("Save", OXBLOOD, Action::Save),
@@ -977,6 +1042,10 @@ impl Shell {
                 ),
             ));
         }
+        let with_rest = |what: &str| match desk.stays_behind {
+            Some(rest) => format!("{what} {rest}"),
+            None => what.to_owned(),
+        };
         if let Some(order) = desk.order {
             let sizes = [
                 (NORMAL, "4K, for most creatures"),
@@ -995,7 +1064,7 @@ impl Shell {
             });
             return Some(self.asking(
                 order.title(),
-                TEXTURES,
+                with_rest(TEXTURES),
                 vec![sizes.into()],
                 [
                     ("Export", Action::Export(true)),
@@ -1034,8 +1103,10 @@ impl Shell {
             });
             return Some(self.asking(
                 "Print it in resin",
-                "One closed solid in the pose it is in now, this long on its longest side. \
-                 Supports are up to your slicer.",
+                with_rest(
+                    "One closed solid in the pose it is in now, this long on its longest side. \
+                     Supports are up to your slicer.",
+                ),
                 vec![sizes.into(), walls.into()],
                 [
                     ("Save .stl", Action::Print(true)),
@@ -1077,7 +1148,9 @@ impl Shell {
                 answers.map(|(text, color, action)| self.choice(text.into(), color, action, cx));
             return Some(ask(
                 group.title.clone(),
-                "One closed solid in the pose it is in now. Supports are up to your slicer.".into(),
+                with_rest(
+                    "One closed solid in the pose it is in now. Supports are up to your slicer.",
+                ),
                 div()
                     .flex()
                     .flex_col()
@@ -1087,15 +1160,54 @@ impl Shell {
                     .child(div().flex().flex_wrap().gap_2().children(answers)),
             ));
         }
+        if self.app.is_opening() {
+            // Too short for words, but nothing can be done with the creature from before.
+            return Some(div().absolute().inset_0().occlude().into_any_element());
+        }
         desk.choices?;
         Some(self.start(&desk, cx))
+    }
+
+    /// Says that a creature is on its way, and how far it is.
+    fn opening(&self, opening: &Opening<'_>, cx: &mut Context<Self>) -> AnyElement {
+        // The first start after an update can take the graphics card much longer than all else.
+        let is_waiting = self.view.as_ref().is_none_or(View::is_rough);
+        let what = match opening.can_stop {
+            false if is_waiting => {
+                "Getting the graphics card ready. Only the first start after an update takes long."
+                    .to_owned()
+            }
+            _ => opening.what.clone(),
+        };
+        let stop = opening
+            .can_stop
+            .then(|| self.choice("Cancel".into(), RAISED, Action::StopOpening, cx));
+        let logo = gpui::img(self.icon.clone()).size(px(128.0));
+        let all = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_3()
+            .child(logo)
+            .child(
+                div()
+                    .max_w_full()
+                    .truncate()
+                    .text_2xl()
+                    .line_height(px(34.0))
+                    .child(format!("Opening {}", opening.name)),
+            )
+            .child(div().text_center().text_color(tint(DIM)).child(what))
+            // Its place stays, so that nothing jumps.
+            .child(div().h(px(38.0)).children(stop));
+        over_all().child(plate(420.0).child(all)).into_any_element()
     }
 
     /// A question with rows of choices, and what to do with them.
     fn asking<T: IntoElement>(
         &self,
         title: &'static str,
-        more: &'static str,
+        more: String,
         rows: Vec<Vec<T>>,
         answers: [(&'static str, Action); 2],
         cx: &mut Context<Self>,
@@ -1115,7 +1227,7 @@ impl Shell {
             .gap_4()
             .children(rows)
             .child(answers);
-        ask(title.into(), more.into(), all)
+        ask(title.into(), more, all)
     }
 
     fn choice(
@@ -1194,6 +1306,16 @@ fn ask(title: String, told: String, answers: impl IntoElement) -> AnyElement {
 /// Lies over everything, so that nothing else can be reached before it is answered.
 pub fn card(title: String, told: String, width: f32, answers: impl IntoElement) -> gpui::Div {
     let told = (!told.is_empty()).then(|| div().flex_none().text_color(tint(DIM)).child(told));
+    over_all().child(
+        plate(width)
+            .child(div().flex_none().text_2xl().child(title))
+            .children(told)
+            .child(answers),
+    )
+}
+
+/// Keeps everything under it out of reach, and has room for something in its middle.
+fn over_all() -> gpui::Div {
     div()
         .absolute()
         .inset_0()
@@ -1203,25 +1325,24 @@ pub fn card(title: String, told: String, width: f32, answers: impl IntoElement) 
         .justify_center()
         .p_4()
         .bg(rgba(0x00000080))
-        .child(
-            div()
-                .w(px(width))
-                // A click on it is not one beside it.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .max_w_full()
-                .max_h_full()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_6()
-                .rounded_xl()
-                .border_1()
-                .border_color(tint(EDGE))
-                .bg(tint(PANEL))
-                .child(div().flex_none().text_2xl().child(title))
-                .children(told)
-                .child(answers),
-        )
+}
+
+/// What the words of a card are on.
+fn plate(width: f32) -> gpui::Div {
+    div()
+        .w(px(width))
+        // A click on it is not one beside it.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .max_w_full()
+        .max_h_full()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_6()
+        .rounded_xl()
+        .border_1()
+        .border_color(tint(EDGE))
+        .bg(tint(PANEL))
 }
 
 impl Render for Shell {
@@ -1261,7 +1382,7 @@ impl Render for Shell {
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 this.app.set_modifiers(modifiers(event.modifiers));
                 this.app.wheel(match event.delta {
-                    ScrollDelta::Lines(by) => [by.x * 0.12, by.y * 0.12],
+                    ScrollDelta::Lines(by) => wheel::turned([by.x, by.y]),
                     // GPUI counts points, and the app wants pixels.
                     ScrollDelta::Pixels(by) => {
                         [by.x, by.y].map(|by| f32::from(by) * window.scale_factor() * 0.003)
@@ -1275,6 +1396,10 @@ impl Render for Shell {
                 this.follow(window, cx);
                 cx.notify();
             }));
+        // Something else than what the artist wants to see is on the table.
+        let is_rough = self.view.as_ref().is_some_and(View::is_rough);
+        let is_hidden = self.app.hides_creature() || is_rough && self.app.desk().choices.is_some();
+        let cover = is_hidden.then(|| div().absolute().inset_0().bg(tint(PANEL)));
         let waiting = self.view.is_none().then(|| {
             let (text, color) = match &self.problem {
                 Some(problem) => (format!("The creature cannot be drawn: {problem}"), ALARM),
@@ -1309,7 +1434,9 @@ impl Render for Shell {
                 .bg(tint(PANEL))
                 .text_color(tint(color))
         };
-        let awaited = self.view.as_ref().and_then(View::awaits);
+        // The card says what it waits for.
+        let awaited = self.view.as_ref().filter(|_| !self.app.is_opening());
+        let awaited = awaited.and_then(View::awaits);
         // Where the eyes are, and not only in the line at the bottom.
         let told = self.message().map(|told| bubble(BONE).child(told));
         let says = div()
@@ -1357,14 +1484,19 @@ impl Render for Shell {
             .text_color(tint(BONE))
             .on_key_down(cx.listener(Self::typed))
             .on_key_up(cx.listener(Self::untyped))
-            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
-                this.app.set_modifiers(modifiers(event.modifiers));
-                cx.notify();
-            }))
+            .on_modifiers_changed(
+                cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
+                    let down = modifiers(event.modifiers);
+                    this.app.set_modifiers(down);
+                    this.preferences_held(down, window, cx);
+                    cx.notify();
+                }),
+            )
             .child(
                 place(div())
                     .children(self.view.as_ref().and_then(View::element))
                     .child(creature.absolute().size_full())
+                    .children(cover)
                     .children(waiting)
                     .child(hand),
             )
@@ -1381,6 +1513,7 @@ impl Render for Shell {
             .children(self.question(cx))
             .children(self.show_note(cx))
             .children(self.show_search(window, cx))
+            .children(self.show_preferences(window, cx))
             .children(self.about(cx))
             .child(landing)
     }
@@ -1415,6 +1548,7 @@ fn key(stroke: &Keystroke) -> Option<Key> {
         "pageup" => Key::PageUp,
         "pagedown" => Key::PageDown,
         "f1" => Key::F1,
+        key if keymap::is_known(key) => Key::Other(key.to_owned()),
         key => {
             let held = stroke.modifiers;
             let is_shortcut = held.control || held.platform || held.alt;

@@ -211,7 +211,11 @@ impl App {
 
     /// Whether the cursor is over a panel.
     pub(super) fn is_over_panel(&self) -> bool {
-        self.choices.is_some() || self.next.is_some() || !self.crashed.is_empty() || self.is_covered
+        self.is_opening()
+            || self.choices.is_some()
+            || self.next.is_some()
+            || !self.crashed.is_empty()
+            || self.is_covered
     }
 
     /// Whether a drag from here turns or slides the view, whatever is under it.
@@ -344,7 +348,10 @@ impl App {
                         .then(|| self.studio.handle_to_swing(eye, ray))
                         .flatten();
                     let is_cutting = self.tool == Tool::Cut;
-                    swing.or_else(|| self.studio.handle_under(eye, ray, is_cutting))
+                    swing.or_else(|| match self.tool {
+                        Tool::Pose => self.studio.handle_to_pull(eye, ray),
+                        _ => self.studio.handle_under(eye, ray, is_cutting),
+                    })
                 })
             }
         }

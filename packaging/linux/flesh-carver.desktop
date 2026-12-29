@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Flesh Carver
+GenericName=Creature Sculptor
+Comment=Sculpt creatures with bones, muscles and skin
+Exec=/opt/flesh-carver/flesh-carver %f
+Icon=flesh-carver
+Categories=Graphics;3DGraphics;
+Keywords=sculpt;creature;clay;rig;
+MimeType=application/x-flesh-carver;
+StartupWMClass=flesh-carver

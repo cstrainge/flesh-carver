@@ -15,6 +15,7 @@ use crate::{
     Studio,
     desk::Action,
     hand::Point,
+    prefs::Preference,
     shelf::{self, Creature},
     trip::{self, Outcome, Shutter, Start, Step, Table, Trip, reveal},
 };
@@ -125,6 +126,11 @@ impl App {
         });
     }
 
+    /// Whether each step has to be done before the next, to be the same in a replay.
+    pub(super) fn is_on_trip(&self) -> bool {
+        self.travel.trip.is_some() || self.travel.is_replay
+    }
+
     /// Writes down what the creature is like now, if that is known.
     pub(super) fn hear_edit(&mut self, draft: Option<&Draft>) {
         if self.travel.trip.is_none() {
@@ -150,13 +156,17 @@ impl App {
             Picked::Export { path, .. } | Picked::Print { path, .. } => {
                 Step::Picked(Outcome::Exported(name(path)))
             }
-            Picked::Project(path) | Picked::Engine(path) | Picked::NewProject(path) => {
+            Picked::Project(path) | Picked::Engine(_, path) | Picked::NewProject(_, path) => {
                 Step::Picked(Outcome::Project(name(path)))
             }
             Picked::Piece(path) => Step::Picked(Outcome::Piece(name(path))),
             Picked::Body(path) => Step::Picked(Outcome::Body(name(path))),
             Picked::Exported(told) => Step::Picked(Outcome::Told(told.clone())),
-            Picked::Touched | Picked::Drawn(..) => Step::Picked(Outcome::Touched),
+            // It changes nothing yet. What the artist takes from it is in what they ask for then.
+            Picked::PrefsTo { .. } | Picked::PrefsFrom(_) => {
+                Step::Picked(Outcome::Told("The preferences.".to_owned()))
+            }
+            Picked::Touched | Picked::Drawn(..) | Picked::Made(_) => Step::Picked(Outcome::Touched),
             #[cfg(target_os = "macos")]
             Picked::Quit => Step::Closing,
         });
@@ -230,6 +240,7 @@ impl App {
             Action::ShowBones(self.show_bones),
             Action::ShowGround(self.shows_ground),
             Action::Latch(self.latched),
+            Action::Prefer(Preference::Keymap(self.keymap.clone())),
             Action::BoneStrength(self.bone_strength),
         ]);
         let linked = studio.linked().into_iter();
@@ -266,6 +277,8 @@ impl App {
         self.let_go();
         self.finish_tuning();
         self.deselect();
+        // A check that is still on its way knows an older creature than the trip starts with.
+        self.check_unsaved_now();
         let Some(table) = self.table() else {
             return self.say("This creature has no file, so there is nothing to record.");
         };
@@ -285,7 +298,10 @@ impl App {
         self.hear(|| Step::Held(held));
         self.hear(|| Step::Pen(pen));
         self.hear(|| Step::Moved([cursor.x, cursor.y]));
-        self.say("Recording. Press T when something sucks.");
+        self.say(
+            self.keymap
+                .tell("Recording. Press `T` when something sucks."),
+        );
     }
 
     /// Ends the recording and shows its file.
@@ -346,11 +362,11 @@ impl App {
         self.hear(|| Step::Marked(mark));
         self.travel.marked = Some(now);
         self.travel.wants_picture = true;
-        self.say(if is_late {
-            "Marked, and recording from here on. Press T again to say why."
+        self.say(self.keymap.tell(if is_late {
+            "Marked, and recording from here on. Press `T` again to say why."
         } else {
-            "Marked. Press T again to say why."
-        });
+            "Marked. Press `T` again to say why."
+        }));
     }
 
     /// Takes a word about the last mark, or none if it is empty.
@@ -470,7 +486,7 @@ impl App {
             Step::Closing => self.quit(),
             Step::Shown(table) => match creature(table, folder) {
                 Ok(creature) => {
-                    self.show(Ok(creature));
+                    self.show(creature);
                     self.lay(table);
                 }
                 Err(error) => self.say(error.to_string()),

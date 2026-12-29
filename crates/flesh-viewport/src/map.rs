@@ -10,6 +10,7 @@ use std::{
 use flesh_kernel::{Field, Vec3};
 use wgpu::util::DeviceExt;
 
+use crate::renderer::Gpu;
 use crate::{
     Change,
     drift::{self, MovedSkin},
@@ -39,6 +40,8 @@ const FIRST_LAYER: u64 = 12;
 const BUDGET: Duration = Duration::from_millis(25);
 /// If all of the map takes longer than this, the card gets it in parts from then on.
 const SLOW: Duration = Duration::from_millis(200);
+/// The same for a card that the rest of the screen is drawn with too.
+const SLOW_SHARED: Duration = Duration::from_millis(40);
 
 /// A map of the space around the creature on the graphics card. It says which parts can
 /// matter where, and where there are none at all, so that rays leap over empty space and
@@ -279,13 +282,13 @@ impl SpaceMap {
     /// The buffer and the image may be others afterwards.
     pub fn update(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        gpu: &Gpu,
         field: &Field,
         scar_height: f32,
         (shape, moved): (&[(u32, &wgpu::Buffer)], &MovedSkin),
         change: &Change,
     ) {
+        let Gpu { device, queue, .. } = gpu;
         let is_pressed = field.press().is_some() && !self.ignores_press;
         let segments = shape.iter().find(|(binding, _)| *binding == 0);
         let segments = segments.map_or(0, |(_, buffer)| buffer.size() as usize);
@@ -406,7 +409,8 @@ impl SpaceMap {
             pass.dispatch_workgroups(x, y, z);
         };
         let encoder = || device.create_command_encoder(&Default::default());
-        if is_all || self.whole.get() > SLOW {
+        let slow = if gpu.is_shared() { SLOW_SHARED } else { SLOW };
+        if is_all || self.whole.get() > slow {
             // All at once could keep the card busy for longer than it stands.
             let wait = || {
                 // This only fails if the card is lost, which `Gpu::is_lost` tells.
@@ -415,8 +419,7 @@ impl SpaceMap {
             let run = |pipeline, groups| {
                 let mut encoder = encoder();
                 add(&mut encoder, pipeline, groups);
-                queue.submit([encoder.finish()]);
-                wait();
+                gpu.run(encoder);
             };
             wait();
             let start = Instant::now();

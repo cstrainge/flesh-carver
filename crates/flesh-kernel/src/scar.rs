@@ -4,7 +4,8 @@ use glam::{Quat, Vec3};
 use rayon::prelude::*;
 
 use crate::{
-    Brush, Coords, Detail, Field, HairLook, Part, PosedPlate, Seat, TaperedCapsule, mirrored,
+    Brush, Coords, Detail, FeatherRow, Field, HairLook, Part, PosedPlate, Seat, TaperedCapsule,
+    mirrored,
 };
 
 /// How far a scar's relief reaches from its center line, in widths.
@@ -39,6 +40,8 @@ pub struct Scar {
     /// what the root is on.
     hair: Option<Arc<[Vec3]>>,
     look: HairLook,
+    /// The feathers on it, if it is a row of them.
+    row: Option<FeatherRow>,
     /// The slider of the creature that it belongs to, and how much of it shows.
     slider: Option<Arc<str>>,
     dose: f32,
@@ -48,6 +51,9 @@ pub struct Scar {
     presses: Vec<f32>,
     /// Whether the brush is narrower too where the pen pressed less.
     tapers: bool,
+    /// Whether a [`Brush::Edge`] leaves what bulges beside it alone, see
+    /// [`spares`](Self::spares).
+    spares: bool,
     /// Whether it opens the skin, so that what is inside shows. See [`Cuts`](crate::Cuts).
     cuts: bool,
     gash: Gash,
@@ -98,6 +104,7 @@ impl Scar {
     pub fn sculpting(brush: Brush, width: f32, strength: f32) -> Self {
         Self {
             brush: Some((brush, strength)),
+            spares: brush == Brush::Edge,
             ..Self::new(width)
         }
     }
@@ -173,6 +180,19 @@ impl Scar {
         }
     }
 
+    /// What a row of [feathers](Self::feathers) is like, or `None` if this is something else.
+    pub fn row(&self) -> Option<&FeatherRow> {
+        self.row.as_ref()
+    }
+
+    /// A row of feathers from what [`row`](Self::row) and [`points`](Self::points) gave.
+    pub fn with_row(&self, row: FeatherRow) -> Self {
+        Self {
+            row: Some(row),
+            ..self.clone()
+        }
+    }
+
     /// Where a lock of hair goes in the pose of `flesh`, from its root to its tip, if nothing
     /// is in its way. Empty if this is something else, or what it was on is gone.
     pub fn run(&self, flesh: &Field) -> Vec<Vec3> {
@@ -182,8 +202,7 @@ impl Scar {
             // Where skin is rough, the way to it can lead far aside, or end in the air.
             let away = |p: Vec3| flesh.distance(p).value.abs();
             let (gap, laid) = (away(free), place(flesh, anchors)?);
-            let is_there =
-                laid.distance(free) <= 2.5 * gap + 1e-4 && away(laid) <= 0.1 * gap + 1e-3;
+            let is_there = laid.distance(free) <= 2.5 * gap + 1e-4 && away(laid) <= 1e-3;
             let root = match is_there {
                 true => laid,
                 false => flesh.settle_on_top(free),
@@ -197,15 +216,15 @@ impl Scar {
         std::iter::once(root).chain(along).collect()
     }
 
-    /// Whether it changes the shape of the skin or of a plate, as a brush does. Scars, paint and
-    /// hair do not.
+    /// Whether it changes the shape of the skin or of a plate, as a brush does. Scars, paint,
+    /// hair and feathers do not.
     pub fn is_clay(&self) -> bool {
         !self.in_bone && self.is_shaping()
     }
 
     /// Whether it changes a shape, wherever that is.
     pub fn is_shaping(&self) -> bool {
-        self.mask.is_none() && self.brush.is_some_and(|(brush, _)| brush != Brush::Hair)
+        self.mask.is_none() && self.brush.is_some_and(|(brush, _)| !brush.grows())
     }
 
     /// Whether it is on the bones [inside](crate::Armature::compile_bones) of the flesh. The
@@ -254,7 +273,7 @@ impl Scar {
     pub fn dose(&self) -> f32 {
         match self.brush {
             // There is no opposite of these.
-            None | Some((Brush::Scar | Brush::Hair, _)) => self.dose.max(0.0),
+            None | Some((Brush::Scar | Brush::Hair | Brush::Feathers, _)) => self.dose.max(0.0),
             Some((Brush::Paint, _)) => self.dose.clamp(0.0, 1.0),
             // Roughening skin up would be noise.
             Some((Brush::Smooth, _)) => self.dose.abs().min(1.0),
@@ -275,9 +294,11 @@ impl Scar {
             && self.in_bone == other.in_bone
             && self.hair == other.hair
             && self.look == other.look
+            && self.row == other.row
             && self.points == other.points
             && self.presses == other.presses
             && self.tapers == other.tapers
+            && self.spares == other.spares
     }
 
     /// The mask that all [veins](Brush::Vein) are on by themselves, for programs that color them
@@ -305,6 +326,20 @@ impl Scar {
     /// Whether it is narrower where the pen presses less.
     pub fn tapers(&self) -> bool {
         self.tapers
+    }
+
+    /// Whether a stroke of [`Brush::Edge`] hardly cuts into what bulges beside it. New ones do
+    /// that. Those from before planed it all off, and have to stay the way they were.
+    pub fn spares(&self) -> bool {
+        self.spares
+    }
+
+    /// The same stroke with that or without.
+    pub fn with_spares(&self, spares: bool) -> Self {
+        Self {
+            spares: spares && matches!(self.brush, Some((Brush::Edge, _))),
+            ..self.clone()
+        }
     }
 
     /// The same stroke as a cut that opens the skin, or as one that only dents it.
@@ -412,11 +447,13 @@ impl Scar {
             girth: self.girth,
             hair: self.hair.clone(),
             look: self.look,
+            row: self.row.clone(),
             slider: self.slider.clone(),
             dose: self.dose,
             points,
             presses,
             tapers: self.tapers,
+            spares: self.spares,
             cuts: self.cuts,
             gash: self.gash,
         }
@@ -425,10 +462,16 @@ impl Scar {
     /// The same stroke with what each of its points becomes, or without those that are `None`.
     pub fn with_each_point(&self, points: impl IntoIterator<Item = Option<Vec<Anchor>>>) -> Self {
         let mut scar = self.with_points(Vec::new());
+        let mut quills = Vec::new();
         for (i, anchors) in points.into_iter().enumerate() {
             if let Some(anchors) = anchors {
                 scar.extend_pressed(anchors, self.press(i));
+                let quill = self.row.as_ref().and_then(|row| row.quills.get(i));
+                quills.extend(quill);
             }
+        }
+        if let Some(row) = &mut scar.row {
+            row.quills = quills.into();
         }
         scar
     }
@@ -467,11 +510,13 @@ impl Scar {
             girth: None,
             hair: None,
             look: HairLook::default(),
+            row: None,
             slider: None,
             dose: 1.0,
             points,
             presses: Vec::new(),
             tapers: false,
+            spares: false,
             cuts: false,
             gash: Gash::default(),
         }
@@ -548,6 +593,11 @@ impl Scar {
                 let is_long = |hair: &Arc<[Vec3]>| hair.iter().any(|p| *p != Vec3::ZERO);
                 !self.points.is_empty() && self.hair.as_ref().is_some_and(is_long)
             }
+            // Without a line it would not know which way to open.
+            Some((Brush::Feathers, _)) => self.row.as_ref().is_some_and(|row| {
+                let is_long = row.quills.iter().any(|quill| quill.way != Vec3::ZERO);
+                is_long && self.points.len() > 1 && row.quills.len() == self.points.len()
+            }),
             Some(_) => !self.points.is_empty(),
         }
     }
@@ -578,6 +628,9 @@ impl Scar {
     pub fn moved_over(&self, old: &Field, new: &Field) -> Vec<Self> {
         if self.hair.is_some() {
             return self.moved_lock(old, new).into_iter().collect();
+        }
+        if self.row.is_some() {
+            return self.moved_row(old, new).into_iter().collect();
         }
         if matches!(self.brush, Some((Brush::Trim, _))) {
             let points = self
@@ -794,7 +847,7 @@ pub(crate) fn bind_to_plate(plate: &PosedPlate, p: Vec3) -> Anchor {
 }
 
 /// Where the bones or the plate hold a point, which need not be on the skin.
-fn place_freely(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
+pub(crate) fn place_freely(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
     let Anchor { bone, coords, .. } = anchors.first()?;
     if let Some(plate) = flesh.plate(bone) {
         return Some(plate.outside(plate.held(*coords)));
@@ -812,7 +865,7 @@ fn place_freely(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
 
 /// How what holds a point is turned in the world. Where bones share it, it turns as far as they
 /// do together, and is told in the frame of the first one.
-fn turn_of(flesh: &Field, anchors: &[Anchor]) -> Option<Quat> {
+pub(crate) fn turn_of(flesh: &Field, anchors: &[Anchor]) -> Option<Quat> {
     let first = anchors.first()?;
     if let Some(plate) = flesh.plate(&first.bone) {
         return Some(plate.turn);
@@ -835,7 +888,7 @@ fn turn_of(flesh: &Field, anchors: &[Anchor]) -> Option<Quat> {
     (own.is_some() && long > 1e-6).then(|| sum / long)
 }
 
-fn place(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
+pub(crate) fn place(flesh: &Field, anchors: &[Anchor]) -> Option<Vec3> {
     if let Some(Anchor { bone, coords, .. }) = anchors.first()
         && let Some(plate) = flesh.plate(bone)
     {

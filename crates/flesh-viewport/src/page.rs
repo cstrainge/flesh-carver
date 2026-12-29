@@ -3,12 +3,12 @@
 //!
 //! The texts are in the folder `help`, one file for each tool and one for all brushes, in this
 //! much of Markdown: `# Title`, `## Heading`, `1.` steps, `-` points, `![what it shows](name)`
-//! alone on a line, `**strong**` and `` `Key` ``. `Ctrl` and `Alt` turn into what the keyboard
-//! at hand has printed on them.
+//! alone on a line, `**strong**` and `` `Key` ``. Keys are the ones that things have at first, and
+//! [`Keymap::say`] turns them into what the artist has now.
 
 use flesh_kernel::Brush;
 
-use crate::{Tool, deed::Deed, help};
+use crate::{Tool, deed::Deed, keymap::Keymap};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
@@ -56,19 +56,41 @@ fn source(tool: Tool) -> &'static str {
     }
 }
 
-/// The picture of that name, as a PNG.
-pub fn picture(_name: &str) -> Option<&'static [u8]> {
-    None
+/// How wide each picture is for its height. The card has to know before one is loaded.
+pub const PICTURE_RATIO: f32 = 1000.0 / 428.0;
+
+/// The picture of that name, as a WebP.
+pub fn picture(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "select" => include_bytes!("../help/pictures/select.webp"),
+        "pose" => include_bytes!("../help/pictures/pose.webp"),
+        "grow" => include_bytes!("../help/pictures/grow.webp"),
+        "sculpt" => include_bytes!("../help/pictures/sculpt.webp"),
+        "muscle" => include_bytes!("../help/pictures/muscle.webp"),
+        _ => return None,
+    })
 }
 
-pub fn page(topic: Topic) -> Vec<Block> {
+/// The whole card, with the keys as they are now.
+pub fn page(topic: Topic, keymap: &Keymap) -> Vec<Block> {
     let mut page = Vec::new();
     if let Some(brush) = topic.brush {
         let deed = Deed::new(brush, false);
-        page = section(BRUSHES, deed.look().label);
+        page = section(&keymap.say(BRUSHES), deed.look().label);
     }
-    page.extend(blocks(source(topic.tool)));
+    page.extend(blocks(&keymap.say(source(topic.tool))));
     page
+}
+
+/// What a tool is for, from the top of its card.
+pub fn purpose(tool: Tool) -> String {
+    let texts = blocks(source(tool))
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::Text(text) => Some(text),
+            _ => None,
+        });
+    texts.take(1).collect()
 }
 
 /// The part of a text under this title.
@@ -87,10 +109,6 @@ fn section(text: &str, title: &str) -> Vec<Block> {
 }
 
 fn blocks(text: &str) -> Vec<Block> {
-    let [control, alt] = help::printed();
-    let text = text
-        .replace("`Ctrl`", &format!("`{control}`"))
-        .replace("`Alt`", &format!("`{alt}`"));
     let mut step = 0;
     let mut blocks: Vec<Block> = Vec::new();
     // Whether the next line goes on with the last block.
@@ -139,6 +157,7 @@ fn blocks(text: &str) -> Vec<Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{help, keymap::is_for_texts};
 
     #[test]
     fn wrapped_lines_are_one_paragraph() {
@@ -157,7 +176,7 @@ mod tests {
     #[test]
     fn every_tool_has_a_card_with_steps_and_tricks() {
         for tool in Tool::ALL {
-            let page = page(Topic { tool, brush: None });
+            let page = page(Topic { tool, brush: None }, &Keymap::default());
             let title = Block::Title(tool.card().label.to_owned());
             assert_eq!(page[0], title);
             assert!(matches!(page[1], Block::Text(_)), "{tool:?} says what for");
@@ -188,13 +207,21 @@ mod tests {
     /// Whoever writes a card finds out here that they made a mistake.
     #[test]
     fn the_cards_are_sound() {
-        const KEYS: [&str; 6] = ["Shift", "Space", "Delete", "Esc", "O", "F1"];
-        let printed = help::printed();
         let texts = Tool::ALL.map(source).into_iter().chain([BRUSHES]);
         for block in texts.flat_map(blocks) {
             let text = match &block {
                 Block::Picture(name, shows) => {
-                    assert!(picture(name).is_some(), "there is no picture {name}");
+                    let picture = picture(name);
+                    let picture = picture.unwrap_or_else(|| panic!("there is no picture {name}"));
+                    // Where a lossy WebP says how big it is.
+                    assert_eq!(&picture[12..16], b"VP8 ", "{name}");
+                    let [width, height] =
+                        [26, 28].map(|at| u16::from_le_bytes([picture[at], picture[at + 1]]));
+                    let ratio = f32::from(width) / f32::from(height);
+                    assert!(
+                        (ratio - PICTURE_RATIO).abs() < 0.01,
+                        "{name} is {width}x{height}"
+                    );
                     shows
                 }
                 Block::Title(text)
@@ -206,7 +233,7 @@ mod tests {
             assert!(text.matches("**").count() % 2 == 0, "{text}");
             assert!(text.matches('`').count() % 2 == 0, "{text}");
             for (style, key) in help::spans(text) {
-                let is_known = KEYS.contains(&key) || printed.contains(&key);
+                let is_known = is_for_texts(key);
                 assert!(style != help::Style::Key || is_known, "{key} in: {text}");
             }
         }
