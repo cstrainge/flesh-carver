@@ -3424,12 +3424,16 @@ impl Clay {
                     let distance = base - before - other;
                     // Nothing for a pen that hardly touches.
                     let least = 0.05 * (10.0 * strength.abs()).min(1.0);
-                    let lift = strength.signum() * (least + 0.37 * strength.abs());
+                    // The soft start takes a fifth of it away again.
+                    let lift = 1.25 * strength.signum() * (least + 0.3 * strength.abs());
                     let plane = (up - lift * fade(ahead)) * width;
                     // How much is missing up to there. It starts softly, or the edge of what each
                     // dab lays down would show as a rib.
-                    let missing = (strength.signum() * (distance - plane)).max(0.0);
-                    let laid = missing * missing / (missing + 0.1 * width);
+                    let missing = strength.signum() * (distance - plane);
+                    if missing <= 0.0 {
+                        continue;
+                    }
+                    let laid = missing * missing / (missing + 0.3 * lift.abs() * width);
                     before + strength.signum() * laid * weight
                 }
                 Brush::Crease => {
