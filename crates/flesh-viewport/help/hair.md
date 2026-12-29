@@ -15,6 +15,7 @@ Grows manes, beards, whiskers, tendrils and feathers.
 ## Good to know
 - Feathers open and shut like a wing when you pose the limb.
 - **Zipped** goes from a closed blade to loose fluff.
+- **Fur** in **Style** makes short, dense hair soft: fine hairs side by side that don't meet at the tip.
 - Hold `Shift` to comb hair without picking **Comb** first.
 - When you paint, hold `Alt` to take hair off.
 - Exports leave hair and feathers out for now.
