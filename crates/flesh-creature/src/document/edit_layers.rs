@@ -9,6 +9,8 @@
 //! itself is still there, so whatever other layers, strokes and poses do to it comes back
 //! with it.
 
+use std::collections::HashSet;
+
 use flesh_kernel::Vec3;
 use flesh_syntax::ast::Expr;
 use flesh_syntax::{Edit, Tree, parse};
@@ -534,13 +536,13 @@ impl Document {
         direct: &[String],
     ) -> Way {
         let done = self.between(before, now, None, 1.0);
-        match done {
+        let touched: HashSet<_> = match done {
             Ok(done) if done.lines.is_empty() && done.left_out.is_empty() => return Way::Elsewhere,
             Ok(done) if !done.left_out.is_empty() => {
                 let what = done.left_out.join(", ");
                 return Way::Plain(format!("An edit layer can't change {what}"));
             }
-            Ok(_) => {}
+            Ok(done) => done.lines.iter().filter_map(|line| subject(line)).collect(),
             Err(why) => {
                 return Way::Plain(match why {
                     Mismatch::Gone(_) => "An edit layer can't take parts off yet".to_owned(),
@@ -548,7 +550,7 @@ impl Document {
                         .to_owned(),
                 });
             }
-        }
+        };
         if let Some(why) = Self::why_not_on(layer) {
             return Way::Plain(why);
         }
@@ -556,6 +558,7 @@ impl Document {
         let table = (self.tree().clone(), self.settled.clone());
         self.set_tree(before.clone());
         let from = self.without_slider(&layer.name);
+        let had = self.lines_of(&layer.name, |_| true).unwrap_or_default();
         self.set_tree(table.0.clone());
         let to = self.without_slider(&layer.name).map(|tree| {
             self.set_tree(tree);
@@ -574,7 +577,16 @@ impl Document {
         let whole = whole.map(|(from, to)| self.between(&from, &to, Some(before), layer.value));
         match whole {
             Some(Ok(done)) if done.left_out.is_empty() && !done.is_extreme => {
-                Way::Layer(done.lines)
+                // What nobody has touched keeps its line, with the very same numbers.
+                let is_touched =
+                    |line: &String| subject(line).is_some_and(|s| touched.contains(&s));
+                let kept = had
+                    .into_iter()
+                    .filter(|line| !is_setting(line) && !is_touched(line));
+                Way::Layer(
+                    kept.chain(done.lines.into_iter().filter(is_touched))
+                        .collect(),
+                )
             }
             _ => Way::Plain(format!("{} can't do that", layer.label)),
         }
@@ -691,6 +703,18 @@ impl Document {
 pub(super) fn is_about(line: &str, part: &str) -> bool {
     let rest = line.trim_start().strip_prefix(part);
     rest.is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// The part that a line of a slider is about, and what about it. Where the points of a limb are
+/// takes several lines, which only make sense together.
+fn subject(line: &str) -> Option<(String, String)> {
+    let target = line.split(['=', '*', '+', '-']).next()?.trim();
+    let (part, property) = target.split_once('.')?;
+    let property = match property {
+        "stretch" | "turn" | "start" => "points",
+        property => property,
+    };
+    Some((part.to_owned(), property.to_owned()))
 }
 
 /// Whether a line of a slider is about the slider, not about what it does.

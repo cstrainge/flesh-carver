@@ -100,6 +100,10 @@ impl App {
             }
             return self.redraw();
         }
+        if key == Key::Escape && self.drag.is_some() {
+            self.put_back();
+            return self.redraw();
+        }
         let is_busy = self.drag.is_some() || self.tuning.is_some();
         if commands::opens_search(&key, self.modifiers) && !is_busy {
             self.searches = true;
