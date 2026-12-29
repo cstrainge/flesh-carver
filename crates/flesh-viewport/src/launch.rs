@@ -387,6 +387,7 @@ fn start(
         creature.studio.finish_clay();
     }
     creature.studio.finish_hide();
+    creature.studio.finish_hair();
     creature.studio.press_flat();
     if let Some(name) = &options.mask {
         let mut masks = creature.studio.masks().iter();
