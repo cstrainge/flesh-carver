@@ -1146,12 +1146,12 @@ fn clay_height(p: vec3f, skin: f32) -> vec3f {
 }
 
 // Gets ready to measure a normal at `p` from points this far from it. Until
-// `clay_measured`, distances are only good for comparing them with each other.
-fn clay_measure(p: vec3f, reach: f32) {
+// `clay_measured`, distances are only good for comparing them with each other. `skin` is what
+// `flesh_near` says at `p`.
+fn clay_measure(p: vec3f, reach: f32, skin: f32) {
     if sizes.clay == 0u {
         return;
     }
-    let skin = flesh_near(p, 1.0).skin;
     clay_spot = p;
     clay_step = reach;
     if (sizes.clay & 3u) != 0u {
