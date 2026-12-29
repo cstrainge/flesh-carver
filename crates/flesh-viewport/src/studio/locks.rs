@@ -115,7 +115,7 @@ impl Studio {
         let which: Vec<Which> = all
             .filter(|(i, side)| self.strokes[*i][*side].hair().is_some())
             .collect();
-        let (flesh, strokes) = (&self.flesh, &self.strokes);
+        let (flesh, strokes) = (self.flesh(), &self.strokes);
         let shown = which
             .par_iter()
             .map(|(i, side)| hung(flesh, &strokes[*i][*side], seed(*i, *side)));
@@ -141,7 +141,7 @@ impl Studio {
             if self.hair.which[i].0 == stroke
                 && let (_, side) = self.hair.which[i]
                 && let lock = &self.strokes[stroke][side]
-                && let Some(lock) = hung(&self.flesh, lock, seed(stroke, side))
+                && let Some(lock) = hung(self.flesh(), lock, seed(stroke, side))
             {
                 self.hair.shown[i] = lock;
             }
@@ -170,7 +170,7 @@ impl Studio {
         let eye = camera.eye();
         let away = |p: Vec3| (p - eye).dot(forward);
         // What the body hides does not count.
-        let skin = self.flesh.raycast(eye, camera.ray(at[0], at[1]));
+        let skin = self.flesh().raycast(eye, camera.ray(at[0], at[1]));
         let skin = skin.map_or(f32::INFINITY, away);
         let locks = self.hair.which.iter().zip(&self.hair.shown);
         let hits = locks.filter_map(|(which, lock)| {
@@ -268,7 +268,7 @@ impl Studio {
         if let Some(dot) = self.lock_dot_near(camera, at, reach)
             && let Some((stroke, side)) = self.hair.picked
         {
-            let run = self.strokes[stroke][side].run(&self.flesh);
+            let run = self.strokes[stroke][side].run(self.flesh());
             self.hair.grab = Some(Grab::Knot {
                 knot: KNOTS[dot],
                 run: evenly(&run, PLACES),
@@ -276,10 +276,10 @@ impl Studio {
             return true;
         }
         let ray = camera.ray(at[0], at[1]);
-        let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
+        let Some(hit) = self.flesh().raycast(camera.eye(), ray) else {
             return false;
         };
-        if self.flesh.is_hard_at(hit) && self.flesh.plate_at(hit).is_none() {
+        if self.flesh().is_hard_at(hit) && self.flesh().plate_at(hit).is_none() {
             return false;
         }
         self.hair.grab = Some(Grab::New {
@@ -341,10 +341,10 @@ impl Studio {
         let [_, _, forward] = camera.axes();
         let away = |p: Vec3| (p - eye).dot(forward);
         let free = eye + ray * (away(last) / ray.dot(forward));
-        let Some(hit) = self.flesh.raycast(eye, ray) else {
+        let Some(hit) = self.flesh().raycast(eye, ray) else {
             return Some(free);
         };
-        let lifted = pushed_out(&self.flesh, hit, 0.8 * width);
+        let lifted = pushed_out(self.flesh(), hit, 0.8 * width);
         let step = free.distance(last);
         let is_in_front = away(lifted) < away(free);
         let is_beside = away(lifted) - away(free) < 2.0 * step;
@@ -365,7 +365,7 @@ impl Studio {
             }
         }
         let run = evenly(&run, PLACES);
-        let mut stroke: Vec<_> = Scar::lock(width, self.hair.fill, &self.flesh, &run)
+        let mut stroke: Vec<_> = Scar::lock(width, self.hair.fill, self.flesh(), &run)
             .into_iter()
             .collect();
         let twins = self.twin_scars(&stroke);
@@ -377,7 +377,7 @@ impl Studio {
         let locks = stroke.iter().enumerate();
         let stroke = self.strokes.len();
         let locks: Vec<_> = locks
-            .filter_map(|(side, lock)| hung(&self.flesh, lock, seed(stroke, side)))
+            .filter_map(|(side, lock)| hung(self.flesh(), lock, seed(stroke, side)))
             .collect();
         self.hair.shown.truncate(self.hair.which.len());
         self.hair.shown.extend(locks);
@@ -390,14 +390,14 @@ impl Studio {
         let (eye, ray) = (camera.eye(), camera.ray(at[0], at[1]));
         let run: Vec<Vec3> = if knot == 0 {
             // Along the skin, and turned with it.
-            let Some(hit) = self.flesh.raycast(eye, ray) else {
+            let Some(hit) = self.flesh().raycast(eye, ray) else {
                 return;
             };
-            if self.flesh.is_hard_at(hit) && self.flesh.plate_at(hit).is_none() {
+            if self.flesh().is_hard_at(hit) && self.flesh().plate_at(hit).is_none() {
                 return;
             }
             let size = self.hair.width * self.size;
-            let [from, to] = [run[0], hit].map(|p| out_of(&self.flesh, p, size));
+            let [from, to] = [run[0], hit].map(|p| out_of(self.flesh(), p, size));
             let turn = Quat::from_rotation_arc(from, to);
             run.iter().map(|p| hit + turn * (*p - run[0])).collect()
         } else {
@@ -410,7 +410,7 @@ impl Studio {
             });
             bent.collect()
         };
-        let lock = self.strokes[stroke][side].rerun(&self.flesh, &run);
+        let lock = self.strokes[stroke][side].rerun(self.flesh(), &run);
         if let Some(lock) = lock {
             self.change_lock((stroke, side), Some(lock));
         }
@@ -502,7 +502,7 @@ impl Studio {
         match stroke {
             [lock] => lock
                 .twin(&self.armature)
-                .is_some_and(|twin| is_same_run(&self.flesh, lock, &twin)),
+                .is_some_and(|twin| is_same_run(self.flesh(), lock, &twin)),
             [lock, other] => lock.twin(&self.armature).is_some_and(|twin| {
                 // Exact, because one that was moved a little on purpose is another one.
                 let [a, b] = [&twin, other].map(|lock| lock.run(rest));
@@ -536,10 +536,10 @@ impl Studio {
         } else {
             let lock = &self.strokes[stroke][side];
             const FINE: usize = 65;
-            let run = evenly(&lock.run(&self.flesh), FINE);
+            let run = evenly(&lock.run(self.flesh()), FINE);
             let last = (along * (FINE - 1) as f32).ceil() as usize;
             let run = evenly(&run[..=last.clamp(1, FINE - 1)], PLACES);
-            let lock = lock.rerun(&self.flesh, &run);
+            let lock = lock.rerun(self.flesh(), &run);
             self.change_lock((stroke, side), lock);
             self.keep_lock();
         }
@@ -574,7 +574,7 @@ impl Studio {
             dial("Fill", fill, [0.0, 1.0]),
         ];
         if let Some(lock) = picked {
-            let long = length(&lock.run(&self.flesh)) / self.size;
+            let long = length(&lock.run(self.flesh())) / self.size;
             dials.push(dial("Length", long, [0.02, long.max(1.5)]));
         }
         dials
@@ -606,11 +606,11 @@ impl Studio {
                 lock.map(|lock| lock.with_brush(brush, self.hair.fill))
             }
             _ => lock.and_then(|lock| {
-                let run = lock.run(&self.flesh);
+                let run = lock.run(self.flesh());
                 let by = value.max(0.02) * self.size / length(&run).max(1e-6);
                 let root = *run.first()?;
                 let run: Vec<_> = run.iter().map(|p| root + (*p - root) * by).collect();
-                lock.rerun(&self.flesh, &run)
+                lock.rerun(self.flesh(), &run)
             }),
         };
         if let (Some(picked), Some(tuned)) = (self.hair.picked, tuned) {

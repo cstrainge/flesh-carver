@@ -868,3 +868,96 @@ fn a_pen_that_presses_harder_leaves_more() {
     let few = stroke.with_points(stroke.points()[..21].to_vec());
     assert!((few.press(10) - 0.5).abs() < 0.03 && few.press(20) == 1.0);
 }
+
+/// Whether a ray down through a place meets any flesh.
+fn is_there(body: &Field, x: f32, y: f32) -> bool {
+    body.raycast(Vec3::new(x, y, 1.0), -Vec3::Z).is_some()
+}
+
+fn limb([from, to]: [Vec3; 2], radius: f32) -> TaperedCapsule {
+    TaperedCapsule::new(from, to, radius, radius, Vec3::Z, [Default::default(); 2])
+}
+
+#[test]
+fn trim_slices_off_what_hangs_past_the_line() {
+    // Two fingers next to each other, on a palm.
+    for (radius, far) in [(0.012, 0.03), (0.05, 0.12)] {
+        let finger = |y: f32| {
+            let [from, to] = [Vec3::new(0.0, y, 0.0), Vec3::new(0.3, y, 0.0)];
+            limb([from, to], radius)
+        };
+        let palm = limb([0.0, far].map(|y| Vec3::new(-0.1, y, 0.0)), 2.0 * radius);
+        let arm = |y: f32| limb([-0.1, 0.0].map(|x| Vec3::new(x, y, 0.0)), radius);
+        let limbs = [palm, arm(0.0), finger(0.0), arm(far), finger(far)];
+        let parts = limbs.into_iter().enumerate().map(|(i, limb)| Part {
+            name: format!("limb.{i}").into(),
+            rest: limb.clone(),
+            posed: limb,
+            softness: 0.0,
+            detail: None,
+            is_muscle: false,
+            continues: false,
+            is_secondary: false,
+        });
+        let body = Field::new(parts.collect());
+        let clay = Clay::new(body.clone());
+        let mut cut = Scar::sculpting(Brush::Trim, 2.0 * radius, 1.0);
+        // Askew, as nobody draws a line straight across.
+        for p in [
+            Vec3::new(0.14, -radius, 0.0),
+            Vec3::new(0.16, radius, 0.0),
+            Vec3::new(0.15, 0.0, -radius),
+            Vec3::new(0.25, 0.0, 0.0),
+        ] {
+            cut.extend(clay.bind(p));
+        }
+        assert!(cut.is_visible());
+        let start = std::time::Instant::now();
+        let mut clay = Clay::new(body.clone());
+        clay.add(&[cut.clone()]);
+        println!(
+            "{:?}, {} pages, {} steep",
+            start.elapsed(),
+            clay.pages().len(),
+            clay.slope()
+        );
+        let mut trimmed = body.clone();
+        trimmed.set_clay(Some(Arc::new(clay.clone())));
+
+        // Nothing is left of it, and the one next to it is as it was.
+        for i in 0..200 {
+            let x = -0.1 + 0.45 * i as f32 / 199.0;
+            for side in [-0.8, -0.4, 0.0, 0.4, 0.8] {
+                let y = side * radius;
+                let line = 0.15 + 0.01 * side;
+                if (x - line).abs() > 0.15 * radius {
+                    let is_kept = is_there(&body, x, y) && x < line;
+                    assert_eq!(is_there(&trimmed, x, y), is_kept, "{radius}: {x} {y}");
+                }
+                let ray = |body: &Field| body.raycast(Vec3::new(x, far + y, 1.0), -Vec3::Z);
+                let [a, b] = [&body, &trimmed].map(ray);
+                assert_eq!(a.is_some(), b.is_some(), "{radius}: {x} {y}");
+                if let (Some(a), Some(b)) = (a, b) {
+                    assert!(a.distance(b) < 2e-4, "{radius}: {x} {y}: {a} {b}");
+                }
+            }
+        }
+        // The cut is flat.
+        let mut worst = 0.0f32;
+        for i in 0..100 {
+            let turn = i as f32 * 2.4;
+            let away = 0.8 * radius * (i as f32 / 99.0).sqrt();
+            let [y, z] = [away * turn.cos(), away * turn.sin()];
+            let hit = trimmed.raycast(Vec3::new(0.5, y, z), -Vec3::X);
+            let hit = hit.expect("the stump is there");
+            worst = worst.max((hit.x - 0.15 - 0.01 * y / radius).abs());
+        }
+        println!("flat to {}", worst / radius);
+        assert!(worst < 0.03 * radius, "{worst}");
+        // It can be taken back.
+        clay.follow(&body, &[]);
+        let mut back = body.clone();
+        back.set_clay(Some(Arc::new(clay)));
+        assert!(is_there(&back, 0.25, 0.0));
+    }
+}

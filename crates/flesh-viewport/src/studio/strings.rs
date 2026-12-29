@@ -204,7 +204,7 @@ impl Studio {
             return None;
         };
         let tie = self.armature.pupil(&self.pose, name).ok()??;
-        let plate = self.flesh.plate(name)?;
+        let plate = self.flesh().plate(name)?;
         let middle = camera.locate(plate.origin);
         let held = on_plane(camera, at, plate.origin, plate.out())?;
         Some(Work::Teach {
@@ -444,7 +444,7 @@ impl Studio {
 
     /// All strings, and the one that is being pulled.
     pub fn strings(&self, camera: &OrbitCamera) -> Vec<HungString> {
-        let plate = |name: &Arc<str>| self.flesh.plate(name).map(|plate| plate.origin);
+        let plate = |name: &Arc<str>| self.flesh().plate(name).map(|plate| plate.origin);
         let mut hung: Vec<_> = self
             .armature
             .ties()
@@ -550,7 +550,7 @@ impl Studio {
 
     fn end_place(&self, end: &End, camera: &OrbitCamera) -> Option<Vec3> {
         match end {
-            End::Plate(name) => self.flesh.plate(name).map(|plate| plate.origin),
+            End::Plate(name) => self.flesh().plate(name).map(|plate| plate.origin),
             End::Joint(name) => {
                 let joint = self.armature.find(name)?;
                 let joints = self.armature.joints(&self.pose);
@@ -570,7 +570,7 @@ impl Studio {
     fn hang(&self, tie: &Tie, camera: &OrbitCamera) -> Vec<Vec3> {
         let ends = [End::Plate, End::Joint, End::Beat].map(|end| end(tie.from.clone()));
         let from = ends.iter().find_map(|end| self.end_place(end, camera));
-        let to = tie.to.first().and_then(|to| self.flesh.plate(to));
+        let to = tie.to.first().and_then(|to| self.flesh().plate(to));
         let to = to.map(|plate| plate.origin);
         match (to, from) {
             (Some(to), Some(from)) => sag(to, from, camera),

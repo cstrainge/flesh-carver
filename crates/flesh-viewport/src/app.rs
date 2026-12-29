@@ -11,7 +11,7 @@ use std::{
 use flesh_mesh::{Print, Size};
 
 use crate::settings::FLOPPY;
-use crate::studio::{WHOLE, Webbed};
+use crate::studio::{Trimmed, WHOLE, Webbed};
 use crate::{
     Axis, Brushes, Deed, Dial, Face, Feature, Frame, Glide, Grip, Ground, HairWay, HungString,
     KnotKind, Light, Looks, Markers, MaskBrush, MuscleHold, OrbitCamera, Part, Pulled, Room,
@@ -329,6 +329,8 @@ enum Drag {
     Lock,
     /// A stroke that was made before.
     Stroke,
+    /// A line to slice something off with.
+    Trim,
     Plate,
     /// Something that the select tool moves.
     Part,
@@ -1182,7 +1184,7 @@ impl App {
         };
         let look = deed.look();
         let has_ring = match self.tool {
-            Tool::Sculpt => !self.picks_strokes,
+            Tool::Sculpt => !self.picks_strokes && deed.brush != Brush::Trim,
             _ => paints,
         };
         let comb = || {
@@ -1271,6 +1273,7 @@ impl App {
                 .studio
                 .cut_in_hand()
                 .map(|ends| ends.each_ref().map(pixels)),
+            trim: self.trim_line(),
             frame: matches!(self.drag, Some((_, Drag::Box)))
                 .then(|| [self.grabbed_at, self.cursor].map(corner)),
             limits: self.limits_on(on_window),
@@ -1636,10 +1639,13 @@ impl App {
             Action::Row(pulls) => self.studio.pull_row(pulls),
             Action::Split => {
                 self.stop_playing();
-                if let Some(joint) = self.selected()
-                    && let Err(why) = self.studio.cleave(joint)
-                {
-                    self.say(why);
+                if let Some(joint) = self.selected() {
+                    match self.studio.cleave(joint) {
+                        Ok(()) => {
+                            self.selected = self.studio.split_joint().or(self.selected.take())
+                        }
+                        Err(why) => self.say(why),
+                    }
                 }
             }
             Action::Isolate => {
@@ -2612,7 +2618,7 @@ impl App {
             path.set_extension("fbx");
         }
         self.say("Turning flesh into quads...");
-        let (name, armature) = (self.name().to_owned(), self.studio.armature().clone());
+        let (name, armature) = (self.name().to_owned(), self.studio.shown_armature().clone());
         let original = self.studio.original();
         let size = Size {
             scale: self.studio.scale(),
@@ -3145,6 +3151,11 @@ impl App {
         let is_steering = self.is_steering() && !has_brush;
         let is_elsewhere = self.is_over_panel() || self.aim.is_some();
         if is_steering || self.playing.is_some() || is_elsewhere {
+            return;
+        }
+        if self.trims() {
+            // It can start anywhere.
+            self.pointer = CursorIcon::Crosshair;
             return;
         }
         if self.picks_strokes {
@@ -3844,6 +3855,10 @@ impl App {
                     self.studio.stroke_press(&self.camera, ray);
                 }
                 Some(Drag::Stroke)
+            }
+            Tool::Sculpt if self.trims() => {
+                self.grabbed_at = self.cursor;
+                Some(Drag::Trim)
             }
             Tool::Sculpt => {
                 let [smooths, digs] = [self.modifiers.shift_key(), self.digs()];
@@ -4600,6 +4615,7 @@ impl App {
             | Drag::Box
             | Drag::Bare
             | Drag::Stroke
+            | Drag::Trim
             | Drag::Done => {}
             Drag::Sculpt if self.studio.is_moving_lump() => {}
             Drag::Line if !self.studio.is_drawing_line() => {}
@@ -4723,7 +4739,7 @@ impl App {
                         if (self.tool == Tool::Sculpt
                             || (self.tool == Tool::Scar || self.paints())
                                 && self.modifiers.alt_key())
-                            && self.is_on_skin() =>
+                            && (self.is_on_skin() || self.trims()) =>
                     {
                         self.press().unwrap_or(Drag::Orbit)
                     }
@@ -4998,6 +5014,15 @@ impl App {
                 if self.is_repeat && !self.is_dragged {
                     let ray = self.ray(self.cursor);
                     self.studio.pick_stroke(&self.camera, ray);
+                }
+                self.changed = true;
+            }
+            Some((_, Drag::Trim)) => {
+                let ends = [self.grabbed_at, self.cursor].map(|at| self.ray(at));
+                let is_cut = self.is_dragged
+                    && self.studio.trim(&self.camera, ends, self.digs()) == Trimmed::Fine;
+                if !is_cut {
+                    self.say("Drag a line right across what you want to cut off.");
                 }
                 self.changed = true;
             }
@@ -5631,6 +5656,29 @@ impl App {
         self.studio.finish_expression();
         self.studio.deselect();
         self.studio.drop_line();
+    }
+
+    /// Whether a drag slices something off, wherever it starts.
+    fn trims(&self) -> bool {
+        self.tool == Tool::Sculpt
+            && !self.picks_strokes
+            && !self.modifiers.shift_key()
+            && self.studio.brushes().picked == Brush::Trim
+    }
+
+    /// The line that is being drawn, and the side that it slices off.
+    fn trim_line(&self) -> Option<[[f32; 2]; 3]> {
+        if !matches!(self.drag, Some((_, Drag::Trim))) || !self.is_dragged {
+            return None;
+        }
+        let ends = [self.grabbed_at, self.cursor];
+        let rays = ends.map(|at| self.ray(at));
+        let out = self.studio.trim_side(&self.camera, rays, self.digs())?;
+        let [right, up, _] = self.camera.axes();
+        let way = [out.dot(right), -out.dot(up)];
+        let long = way[0].hypot(way[1]).max(1e-6);
+        let [a, b] = ends.map(|at| [at.x as f32, at.y as f32]);
+        Some([a, b, way.map(|x| x / long)])
     }
 
     /// Whether a brush takes away instead of adding.

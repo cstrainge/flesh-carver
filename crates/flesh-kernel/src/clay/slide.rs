@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use super::{Brush, Clay, Mold, Quat, SPACING, Scar, Vec3};
+use super::{Anchor, Brush, Clay, Mold, Quat, SPACING, Scar, Vec3};
 use crate::alike::thickness;
 
 /// A limb that is thicker or thinner by less than this part is still as thick.
@@ -30,6 +30,11 @@ impl Clay {
         let span = scar.width().max(3.0 * self.voxel);
         let out = |q: Vec3| self.surface(q, span).1;
         let turn = Quat::from_rotation_arc(out(from), out(to));
+        if matches!(scar.brush(), Some((Brush::Trim, _))) {
+            // A cut stays as straight as it was.
+            let points = course.iter().map(|q| self.bind(to + turn * (*q - from)));
+            return scar.with_points(points.collect());
+        }
         let is_pull = matches!(scar.brush(), Some((Brush::Move, _)));
         if let ([a, b], true) = (&course[..], is_pull) {
             let (start, up) = self.surface(to + turn * (*a - from), span);
@@ -67,7 +72,7 @@ impl Clay {
     /// The same stroke with a wider or narrower brush, and as many points as that needs.
     pub fn resized(&self, scar: &Scar, width: f32) -> Scar {
         let resized = scar.with_width(width);
-        if matches!(scar.brush(), Some((Brush::Move, _)) | None) {
+        if scar.is_whole_only() || scar.brush().is_none() {
             return resized;
         }
         let course = self.course(scar);
@@ -147,6 +152,18 @@ impl Clay {
         }
         let scar = scar.with_girth(Some(now));
         let width = scar.width() * bigger;
+        let grow = |anchors: &Vec<_>| {
+            let mut anchors: Vec<Anchor> = anchors.clone();
+            for anchor in &mut anchors {
+                anchor.coords.height *= bigger;
+            }
+            self.mold.place(&anchors)
+        };
+        if matches!(scar.brush(), Some((Brush::Trim, _))) && !on_plate {
+            let points = scar.points().iter().filter_map(grow);
+            let points = points.map(|q| self.bind(q)).collect();
+            return Cow::Owned(scar.with_width(width).with_points(points));
+        }
         let ([start, end], Some((Brush::Move, _))) = (scar.points(), scar.brush()) else {
             return Cow::Owned(self.resized(&scar, width));
         };
@@ -155,13 +172,7 @@ impl Clay {
             return Cow::Owned(scar.with_width(width));
         }
         // Everything around the bones is bigger, and so is the way that a lump was pulled.
-        let grown = [start, end].map(|anchors| {
-            let mut anchors = anchors.clone();
-            for anchor in &mut anchors {
-                anchor.coords.height *= bigger;
-            }
-            self.mold.place(&anchors)
-        });
+        let grown = [start, end].map(grow);
         let [Some(from), Some(to)] = grown else {
             return Cow::Owned(scar.with_width(width));
         };
