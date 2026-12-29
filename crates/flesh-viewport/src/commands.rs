@@ -394,6 +394,20 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
         .under(Menu::File, 2)
         .words("fbx mesh unity godot game rig topology"),
         Command::new(
+            "Send to Unreal",
+            "Straight into the level that is open there, and again to update it",
+            Action::SendToUnreal,
+        )
+        .under(Menu::File, 2)
+        .words("export game engine ue5 epic project live update"),
+        Command::new(
+            "Send to another Unreal project",
+            "Asks which one, and remembers it",
+            Action::SendElsewhere,
+        )
+        .under(Menu::File, 2)
+        .words("export game engine ue5 epic change uproject"),
+        Command::new(
             "Export for Unreal",
             "One file to drop into Unreal, with nothing to set",
             Action::AskToExport {
