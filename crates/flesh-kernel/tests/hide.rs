@@ -443,7 +443,7 @@ fn pieces_look_like_the_side_that_they_face() {
     let edges = hide.edges;
     let pelt = Pelt::lay(&rest, &[hide]).unwrap();
     rest.set_hide(Some(&pelt));
-    let mut seen = [0; 3];
+    let (mut seen, mut mixed) = ([0; 3], 0);
     for tile in rest.hide().unwrap().tiles() {
         // Close to where one side goes over into the next, it can be either.
         if edges.iter().any(|edge| (tile.out.y - edge).abs() < 0.36) {
@@ -451,10 +451,17 @@ fn pieces_look_like_the_side_that_they_face() {
         }
         let zone = edges.iter().filter(|edge| tile.out.y < **edge).count();
         let of = colors.map(|color| color.dot(tile.look.color));
-        assert!(of[zone] > 0.9 * of.iter().sum::<f32>(), "{zone}: {tile:?}");
+        // What comes out of a fold takes on some of the colors around it.
+        let part = of[zone] / of.iter().sum::<f32>();
+        assert!(part > 0.6, "{zone}: {tile:?}");
+        mixed += usize::from(part < 0.9);
         seen[zone] += 1;
     }
     assert!(seen[0] > 5 && seen[1] > 20 && seen[2] > 5, "{seen:?}");
+    assert!(
+        20 * mixed < seen.iter().sum::<usize>(),
+        "{mixed} mixed ones"
+    );
 }
 
 /// A straight limb in this hide, and places on its side, all of them `step` from the next.
@@ -642,9 +649,11 @@ fn only_ridges_make_a_hide_steeper_for_rays() {
 }
 
 /// A scrap of a zone beside a wide one must not be filled with as many pieces as fit around the
-/// whole limb, and nothing lies on a horn.
+/// whole limb.
 #[test]
 fn no_piece_is_a_sliver() {
+    let (armature, _) = beast();
+    let body = armature.compile().unwrap();
     let grain = Grain {
         size: 0.03,
         rails: 1.0,
@@ -654,16 +663,11 @@ fn no_piece_is_a_sliver() {
         zones: [grain; 3],
         ..Hide::default()
     };
-    let limb = |name: &str, x: f32| {
-        Part::new(
-            name,
-            TaperedCapsule::new(Vec3::new(x, 0.0, 0.0), Vec3::new(x, 0.02, 0.6), 0.12, 0.1),
-        )
-    };
-    let body = Field::new(vec![limb("a", 0.0), limb("b", 0.15)]);
     let mut worn = body.clone();
     worn.set_hide(Pelt::lay(&body, &[hide]).as_ref());
-    for tile in worn.hide().unwrap().tiles() {
+    let tiles = worn.hide().unwrap().tiles();
+    assert!(tiles.len() > 100, "{}", tiles.len());
+    for tile in tiles {
         let [wide, long] = tile.look.half;
         assert!(wide > 0.1 * long, "{:?} at {}", tile.look.half, tile.at);
     }

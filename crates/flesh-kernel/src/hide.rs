@@ -318,11 +318,6 @@ const BLADE: f32 = 0.6;
 /// How narrow the pieces of a row may get where a zone runs out, relative to how long they are.
 const SLIVER: f32 = 0.15;
 
-/// How far from the plane of a piece the skin still counts as in it, in halves of its size,
-/// and how fast it gets out of reach beyond that.
-const LEVEL: f32 = 0.4;
-const ASIDE: f32 = 2.0;
-
 /// How far skin may rise into a piece that lies in a corner, in halves of its size.
 const CORNERED: f32 = 0.22;
 
@@ -2046,11 +2041,10 @@ impl Tile {
         self.away(self.inside(p))
     }
 
-    /// How far a place is from its middle, in halves of its size. Its own thickness and the
-    /// bend of a limb do not count, but skin that goes off to the side is not its business.
-    /// Else a piece in a corner would cut into those that lie on the other side of it.
+    /// How far a place is from its middle, in halves of its size. Its own thickness does
+    /// not count, but the skin on the far side of a thin limb is not its business.
     fn away(&self, [x, y, z]: [f32; 3]) -> f32 {
-        let far = ASIDE * (z.abs() - LEVEL).max(0.0);
+        let far = (z.abs() - 1.0).max(0.0);
         self.look.away([x, y]) + far
     }
 }
