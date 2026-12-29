@@ -808,7 +808,7 @@ impl Shell {
             Some(1) => "Stop recording, 1 mark".to_owned(),
             Some(n) => format!("Stop recording, {n} marks"),
         };
-        let record = (records.is_some() || rooms.has_all_menus).then(|| {
+        let record = (records.is_some() || rooms.window[0] >= 1040.0).then(|| {
             look::button("record", records.is_some())
                 .child(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
