@@ -123,6 +123,7 @@ pub fn bake<'a, E>(
                 paint: on(&layer.paint),
                 wiped: layer.wiped.as_ref().map(on),
                 finish: layer.finish,
+                strength: layer.strength,
             })
             .collect(),
         sculpted: coats.sculpted.each_ref().map(|mask| mask.as_ref().map(on)),
@@ -231,6 +232,8 @@ pub struct Layer {
     /// itself.
     pub wiped: Option<Mask>,
     pub finish: Finish,
+    /// How much of it shows, from 0 to 1.
+    pub strength: f32,
 }
 
 /// The same on a creature in some pose.
@@ -238,6 +241,7 @@ struct PosedLayer<'a> {
     paint: PosedMask<'a>,
     wiped: Option<PosedMask<'a>>,
     finish: Finish,
+    strength: f32,
 }
 
 /// How much light gets to a point and how thick the flesh is there, then how much red, green and
@@ -795,6 +799,7 @@ impl Ground<'_> {
                 let wiped = coat.wiped.as_ref().map_or(0.0, |wiped| wiped.at(p, plate));
                 there = there.max(finish.places.at(&site) * (1.0 - wiped));
             }
+            there *= coat.strength;
             if there > 0.0 {
                 // Nothing alive has the same color all over.
                 let own = finish.light() * (0.85 + 0.3 * self.patches(p));

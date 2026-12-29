@@ -259,6 +259,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   Such a look can also go places by itself. Pick a *Material* such as *Grime* or *Gilded*, and it
   settles in the folds or on the edges, over bone, on thin skin, over muscle or on top, as much as
   its sliders say. Paint where you want more of it, and wipe it off where you want none.
+  Masks with a look stack like paint. The one at the top of the list covers those below, and *Move
+  up* and *Move down* change that. *How much shows* makes one fainter, *Hide* leaves its look out,
+  and *Lock* keeps brushes off it.
   *Solid clay* is a mask with a job: what you paint with it keeps its shape when the creature
   moves. Each patch slides along with the flesh as one piece, like a scale on a crocodile's
   back, and the skin between the patches does the stretching. Leave gaps where it should bend.

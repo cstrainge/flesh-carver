@@ -859,8 +859,20 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         is_on: mask.exports,
         act: Action::ExportMask,
     });
-    if !is_solid {
+    if !is_solid && !mask.is_locked {
         finish(mask.finish, list);
+    }
+    if !is_solid && mask.finish.is_some() {
+        layer(picked, mask, desk.masks.len(), list);
+    }
+    list.push(Setting::Switch {
+        label: "Lock",
+        more: "Keeps brushes and other changes off it".to_owned(),
+        is_on: mask.is_locked,
+        act: Action::LockMask,
+    });
+    if mask.is_locked {
+        return;
     }
     let clear = "Take all paint off this mask";
     let delete = "Undo brings it back";
@@ -868,6 +880,39 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         Press::new("Clear", clear, Action::ClearMask(picked)),
         Press::new("Delete mask", delete, Action::RemoveMask(picked)),
     ]));
+}
+
+/// How the look of a mask goes with those of the others.
+fn layer(picked: usize, mask: &MaskLabel, count: usize, list: &mut Vec<Setting>) {
+    list.push(Setting::Switch {
+        label: "Hide",
+        more: "Leaves its look out. The paint stays".to_owned(),
+        is_on: mask.is_hidden,
+        act: Action::HideMask,
+    });
+    if !mask.is_locked {
+        let strength = f32::from(mask.strength) / 100.0;
+        let slide = Slide::new("How much shows", strength, [0.0, 1.0], Action::MaskStrength);
+        list.push(Setting::Slide(
+            slide.more("How well its look covers what is below"),
+        ));
+    }
+    let mut moves = Vec::new();
+    if picked + 1 < count {
+        let more = "Covers the look of the next one up";
+        moves.push(Press::new("Move up", more, Action::MoveMask(picked, true)));
+    }
+    if picked > 0 {
+        let more = "Goes below the look of the next one down";
+        moves.push(Press::new(
+            "Move down",
+            more,
+            Action::MoveMask(picked, false),
+        ));
+    }
+    if !moves.is_empty() {
+        list.push(Setting::Buttons(moves));
+    }
 }
 
 /// A look to start from: what to call it, what it is, and the look.

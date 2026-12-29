@@ -288,13 +288,16 @@ fn masks_come_back_with_their_paint() {
     };
     let masks: Vec<_> = [("mist-leak", true), ("Glow_2", false), ("empty", true)]
         .map(|(name, exports)| MaskLabel {
-            name: name.into(),
             exports,
+            strength: if name == "Glow_2" { 35 } else { 100 },
+            is_hidden: name != "mist-leak",
+            is_locked: name == "Glow_2",
             finish: match name {
                 "empty" => None,
                 "mist-leak" => Some(grimy),
                 _ => Some(Finish::SCAR),
             },
+            ..MaskLabel::new(name)
         })
         .into();
     let mut strokes = Vec::new();
@@ -314,11 +317,12 @@ fn masks_come_back_with_their_paint() {
         .unwrap();
     let text = carve(&path);
     assert!(
-        text.contains("\nmask Glow_2 kept look #955F57 0.64 0\n"),
+        text.contains("\nmask Glow_2 kept hidden locked strength 0.35 look #955F57 0.64 0\n"),
         "{text}"
     );
     let line = "\nmask mist-leak look #955F57 0.64 0 metal 0.05 folds 0.8 patchy 0.25\n";
     assert!(text.contains(line), "{text}");
+    assert!(text.contains("\nmask empty hidden\n"), "{text}");
 
     let mut again = Document::open(&path).unwrap();
     assert_eq!(again.carving().masks, masks);
@@ -416,11 +420,7 @@ fn strokes_stay_with_their_slider() {
         *scar = scar.on_slider(Some("scabs".into()));
     }
     let mut carving = document.carving().clone();
-    carving.masks.push(MaskLabel {
-        name: "slider".into(),
-        exports: true,
-        finish: None,
-    });
+    carving.masks.push(MaskLabel::new("slider"));
     carving.strokes = strokes;
     document.save_carving(&carving).unwrap();
     let text = carve(&path);
