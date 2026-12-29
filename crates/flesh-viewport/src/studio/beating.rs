@@ -59,6 +59,8 @@ enum Edit {
     Tie,
     SlideLimb,
     WholeLimb,
+    /// Several parts at once, by their gizmo.
+    Several,
     Harden,
     AddJoint,
     Dissolve,
@@ -113,7 +115,7 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 48] = [
+const ALL: [Edit; 49] = [
     Edit::Stretch,
     Edit::Pose,
     Edit::Key,
@@ -124,6 +126,7 @@ const ALL: [Edit; 48] = [
     Edit::Tie,
     Edit::SlideLimb,
     Edit::WholeLimb,
+    Edit::Several,
     Edit::Harden,
     Edit::AddJoint,
     Edit::Dissolve,
@@ -447,6 +450,45 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 studio.limb_release();
             }
             return name;
+        }
+        Edit::Several => {
+            let mut parts = Vec::new();
+            for _ in 0..2 + dice.below(3) {
+                let handle = dice.below(studio.handles().len());
+                let joint = Part::Joint(studio.handle_name(handle).into());
+                let limb = studio.whole_limb(handle);
+                let limb = limb.map(|limb| Part::Limb(studio.armature.name(limb).into()));
+                let plates: Vec<_> = studio.armature.plates().iter().collect();
+                let plate = dice
+                    .pick(&plates)
+                    .map(|plate| Part::Plate(plate.name.clone()));
+                let any = [Some(joint), limb, plate].into_iter().flatten();
+                parts.extend(dice.pick(&any.collect::<Vec<_>>()));
+            }
+            parts.dedup();
+            let name = format!("{parts:?}");
+            studio.group = parts;
+            let grips = [
+                Grip::Along,
+                Grip::Around,
+                Grip::Out,
+                Grip::Turn,
+                Grip::Aim,
+                Grip::Size,
+            ];
+            let grip = dice.pick(&grips).unwrap();
+            let gizmo = studio.group_gizmo(&camera);
+            if let Some(at) = gizmo.and_then(|gizmo| gizmo.place(grip))
+                && studio.group_grip_press(&camera, at, 0.013)
+            {
+                let to = [0, 1].map(|i| at[i] + dice.between(-0.08, 0.08));
+                for at in on_way(at, to, 4) {
+                    studio.group_drag(&camera, at, Follow::Limb);
+                }
+                studio.group_release();
+            }
+            studio.ungroup();
+            return format!("{grip:?} {name}");
         }
         Edit::Split => {
             if studio.cleave(handle).is_ok() {
@@ -1352,6 +1394,20 @@ fn beating(seed: u64) -> Result<(), String> {
                 .keys()
                 .filter_map(|name| Some((name.clone(), before_it(name)?)))
                 .collect();
+            // The root of a limb takes along what it is on, and what lies beside that gives a
+            // little.
+            let with_it = |name: &str| {
+                let body = &studio.armature;
+                let lead = reshape::attached(body, body.find(name)?);
+                let others = reshape::neighbors(body, lead).into_iter();
+                let all = others.map(|(joint, _)| joint).chain([lead]);
+                let all = all.flat_map(|joint| beyond(&studio, body.name(joint)));
+                Some(all.collect::<BTreeSet<_>>())
+            };
+            let pulled: BTreeMap<_, _> = near
+                .keys()
+                .filter_map(|name| Some((name.clone(), with_it(name)?)))
+                .collect();
             let then = steps(&studio);
             let mut made_with = brushes(&studio);
             let strokes_before = studio.strokes.clone();
@@ -1387,11 +1443,17 @@ fn beating(seed: u64) -> Result<(), String> {
                 }
             }
             let now = all_of(&studio);
+            let around = &near;
             let near = match edit {
                 Edit::Thicken => beside.get(&on),
+                Edit::Stretch => pulled.get(&on),
                 _ => near.get(&on),
             };
             let mut near = near.cloned().unwrap_or_default();
+            if edit == Edit::Several {
+                let names = on.split('"').skip(1).step_by(2);
+                near.extend(names.filter_map(|name| around.get(name)).flatten().cloned());
+            }
             if edit == Edit::Tie {
                 near.extend(between_ties(&studio));
             }

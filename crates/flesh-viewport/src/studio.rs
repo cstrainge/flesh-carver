@@ -36,6 +36,7 @@ mod faces;
 mod fan;
 mod fuse;
 mod group;
+mod group_gizmo;
 mod hide;
 mod isolate;
 mod jiggle;
@@ -419,6 +420,7 @@ pub struct Studio {
     isolated: Option<isolate::Isolated>,
     seen: OnceCell<Option<Field>>,
     group_grab: Option<GroupGrab>,
+    group_grip: Option<group_gizmo::GroupGrip>,
     /// Where a plate is being drawn.
     sketch: Option<Strand>,
     /// What is being drawn, on the other side.
@@ -564,6 +566,7 @@ impl Studio {
             isolated: None,
             seen: OnceCell::new(),
             group_grab: None,
+            group_grip: None,
             sketch: None,
             reflection: Vec::new(),
             picked: None,

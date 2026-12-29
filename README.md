@@ -51,6 +51,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   makes it thicker.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
+  They get one gizmo together: an arrow moves all of them one way, up, sideways or to the
+  front. The ring turns, the dot swings and the square sizes each limb and plate on its own
+  place, so fingers stay on the hand. Picked joints turn around their middle.
   A click on bare flesh with `Shift` picks a whole limb.
   With two plates picked, *Join* makes them one.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
