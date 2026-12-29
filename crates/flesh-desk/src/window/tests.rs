@@ -663,7 +663,9 @@ fn a_move_is_made_on_the_timeline(cx: &mut TestAppContext) {
     let start = line(cx).expect("the timeline is open");
     // The creature makes room for it.
     let after = shell.read_with(cx, |shell, _| shell.rooms.view());
-    assert_eq!(after[3] + Rooms::TIMELINE, before[3]);
+    let time = shell.read_with(cx, |shell, _| shell.rooms.time);
+    assert!(time > 0.0);
+    assert_eq!(after[3] + time, before[3]);
 
     act(&shell, Action::NewMove, cx);
     cx.simulate_keystrokes("i");
@@ -749,4 +751,83 @@ fn a_drag_along_the_stack_goes_down_to_the_bones_and_back(cx: &mut TestAppContex
     // A tool for the skin comes back up by itself, so no depth has to be picked first.
     act(&shell, Action::Pick(Tool::Hair), cx);
     assert!(Tool::Hair.works_at(depth(cx)));
+}
+
+#[test]
+fn a_long_hint_ends_with_a_whole_sentence() {
+    let text = "One two. Three four. Five.";
+    assert_eq!(
+        super::sentences(text, |text| text.len() < 22),
+        "One two. Three four."
+    );
+    assert_eq!(super::sentences(text, |_| false), "One two.");
+    assert_eq!(super::sentences("Only one", |_| false), "Only one");
+}
+
+#[gpui::test]
+fn the_menu_knows_whether_the_settings_show(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    for was_open in [true, false, true] {
+        shell.update_in(cx, |shell, window, cx| {
+            let all = shell.rows(Some(flesh_viewport::commands::Menu::View));
+            let shows = |command: &flesh_viewport::commands::Command| {
+                matches!(
+                    command.shows,
+                    Some(flesh_viewport::commands::Sight::Settings)
+                )
+            };
+            let command = all.into_iter().find(shows).unwrap();
+            assert_eq!(command.is_on, was_open);
+            shell.run(command, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            shell.read_with(cx, |shell, _| shell.shows_side()),
+            !was_open
+        );
+    }
+}
+
+#[gpui::test]
+fn the_timeline_has_all_its_buttons_in_any_window(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    cx.simulate_keystrokes("2 n");
+    act(&shell, Action::NewMove, cx);
+    cx.simulate_keystrokes("i");
+    act(&shell, Action::ShowWeight(true), cx);
+    for [width, height] in [
+        [1280.0, 800.0],
+        [1000.0, 700.0],
+        [860.0, 640.0],
+        [640.0, 420.0],
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let places = shell.read_with(cx, |shell, _| shell.time.places.clone());
+        places.borrow_mut().clear();
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let time = shell.read_with(cx, |shell, _| shell.rooms.time().unwrap());
+        let [left, top, wide, high] = time.map(px);
+        let mut places = places.borrow().clone();
+        // What only keeps the two sides of a row apart may have no room at all.
+        places.retain(|at| at.size.height > px(0.0));
+        // Play, Loop, the key, Weight, the length, the name and Done.
+        assert!(places.len() >= 7, "{width}: {places:?}");
+        for (i, at) in places.iter().enumerate() {
+            assert!(at.size.width >= px(40.0), "{width}: {at:?}");
+            assert!(
+                at.left() >= left && at.right() <= left + wide,
+                "{width}: {at:?}"
+            );
+            assert!(
+                at.top() >= top && at.bottom() <= top + high,
+                "{width}: {at:?}"
+            );
+            assert!(
+                places[..i].iter().all(|other| !other.intersects(at)),
+                "{width}: {at:?}"
+            );
+        }
+    }
 }

@@ -922,7 +922,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
         }
         Edit::Fan => {
-            if studio.fan_press(&camera, place) {
+            if studio.fan_press(&camera, place) || studio.fan_pull(&camera, place) {
                 for at in on_way(place, to, 4) {
                     studio.fan_drag(&camera, at);
                 }

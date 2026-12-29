@@ -865,7 +865,7 @@ fn sculpt(desk: &Desk<'_>, list: &mut Vec<Setting>) {
 /// The brush in hand, or the one that the stroke in hand was made with.
 fn brush(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let brushes = desk.brushes;
-    let in_hand = Deed::new(brushes.picked, brushes.strength() < 0.0);
+    let in_hand = Deed::in_hand(brushes);
     let press = |deed: Deed| {
         let mut next = brushes;
         next.picked = deed.brush;
@@ -1552,16 +1552,25 @@ fn surface(look: Finish, list: &mut Vec<Setting>) {
 }
 
 fn fan(desk: &Desk<'_>, list: &mut Vec<Setting>) {
-    let eye = "Click anywhere on the skin to open an eye. Drag its middle to move it, or its edge \
-               to shape it.";
-    let mouth = "Click the end of a limb to cut a mouth. Drag a jaw to open it, its lips to bend \
-                 them, or a tooth to make it longer.";
+    let key = command();
+    let eye = format!(
+        "Hold {key} and click the skin to open an eye. Drag its middle to move it, or its edge to \
+         shape it."
+    );
+    let mouth = format!(
+        "Hold {key} and click the end of a limb to cut a mouth. Drag a jaw to open it, its lips to \
+         bend them, or a tooth to make it longer."
+    );
     let pieces = desk.pieces.iter().map(|piece| {
-        let more = "What your next drag pulls out of the body. Scroll while you pull.";
+        let more =
+            format!("What a drag with {key} held pulls out of the body. Scroll while you pull.");
         let is_next = desk.feature.is_none() && desk.piece.as_ref() == Some(piece);
         Press::new(piece_label(piece), more, Action::Piece(piece.clone())).picked(is_next)
     });
-    let features = [(Feature::Eye, "Eye", eye), (Feature::Mouth, "Mouth", mouth)];
+    let features = [
+        (Feature::Eye, "Eye", eye.clone()),
+        (Feature::Mouth, "Mouth", mouth.clone()),
+    ];
     let features = features.map(|(feature, label, more)| {
         Press::new(label, more, Action::Feature(feature)).picked(desk.feature == Some(feature))
     });
@@ -1996,7 +2005,7 @@ fn pulls(desk: &Desk<'_>) -> Vec<Press> {
 }
 
 /// How the file of a piece is shown: `long_claw` is "Long claw".
-fn piece_label(name: &str) -> String {
+pub(crate) fn piece_label(name: &str) -> String {
     let name = name.replace(['_', '-'], " ");
     let mut letters = name.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);

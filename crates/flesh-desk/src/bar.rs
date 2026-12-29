@@ -487,7 +487,7 @@ mod tests {
     fn table() -> App {
         let creature = Creature::demo();
         let camera = app::first_view(&creature.studio, false);
-        let mut app = app::start(creature, camera, true);
+        let mut app = app::start_in(None, creature, camera, true);
         app.act(Action::Demo);
         app
     }

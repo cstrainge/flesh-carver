@@ -1,12 +1,15 @@
 //! What [`Own`] stands for, as settings like all others, for windows that have no drawing of
 //! their own for it.
 
+use std::borrow::Cow;
+
 use flesh_creature::MaskLabel;
 use flesh_kernel::{Brush, CAPTURED};
 
 use crate::{
     Growth, Kind, MASK_COLORS, Print, Pull, Room, Tool, TurnGrip,
     colors::{Color, NOD, SWAY, TWIST},
+    deed::Deed,
     desk::{Action, Desk},
     expressions,
     settings::{About, Group, Own, Press, Setting, Slide},
@@ -41,7 +44,27 @@ pub fn view_hint(desk: &Desk<'_>) -> &'static str {
 }
 
 /// What the tool in hand does right now.
-pub fn hint(desk: &Desk<'_>) -> &'static str {
+pub fn hint(desk: &Desk<'_>) -> Cow<'static, str> {
+    let picked = desk.brushes.picked;
+    let is_plain = desk.tool == Tool::Sculpt && !desk.picks_strokes && !desk.sets_limits;
+    if is_plain && !picked.grabs() && picked != Brush::Trim {
+        return brush_hint(Deed::in_hand(desk.brushes)).into();
+    }
+    tool_hint(desk).into()
+}
+
+fn brush_hint(deed: Deed) -> String {
+    let look = deed.look();
+    let what = look.more;
+    let keys = match deed.other() {
+        _ if deed.brush == Brush::Smooth => String::new(),
+        Some(other) => format!(" Hold Shift to smooth, or Alt for {}.", other.look().label),
+        None => " Hold Shift to smooth.".to_owned(),
+    };
+    format!("{}: drag on the skin. {what}.{keys}", look.label)
+}
+
+fn tool_hint(desk: &Desk<'_>) -> &'static str {
     match desk.tool {
         Tool::Pose if desk.shaped.is_some() => {
             "Drag the face to where this takes it. Press Done when it is there."
@@ -370,6 +393,24 @@ mod tests {
         let mut app = app::start_in(None, creature, camera, true);
         app.act(Action::Demo);
         app
+    }
+
+    #[test]
+    fn every_brush_says_what_it_does() {
+        let mut app = arm();
+        app.act(Action::Pick(Tool::Sculpt));
+        let mut hints = std::collections::HashSet::new();
+        for deed in Deed::ROWS.iter().flatten().chain(&Deed::LAST) {
+            let mut brushes = app.desk().brushes;
+            brushes.picked = deed.brush;
+            brushes.set_strength(deed.signed(brushes.strength()));
+            app.act(Action::Sculpt(brushes));
+            let hint = hint(&app.desk()).into_owned();
+            assert!(hints.insert(hint.clone()) || deed.is_other, "{hint}");
+        }
+        assert!(hints.contains(
+            "Ridge: drag on the skin. Raises a sharp line. Hold Shift to smooth, or Alt for Crease."
+        ));
     }
 
     /// Two that share a title and a name could not be told apart by who drags one.
