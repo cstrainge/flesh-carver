@@ -567,6 +567,11 @@ fn web(
         sides: [from, to],
         thickness: number("thickness", 0.003)?.clamp(thin, thick),
         hollow: number("hollow", 0.0)?.clamp(0.0, 1.0),
+        hangs: match properties.get("hangs") {
+            None => false,
+            Some(Value::Bool(hangs)) => *hangs,
+            Some(_) => return Err(fail("needs `true` or `false` for `hangs`")),
+        },
     })
 }
 

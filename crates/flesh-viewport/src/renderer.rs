@@ -505,7 +505,7 @@ pub(crate) struct WebShape {
     hang: f32,
     steep: f32,
     softness: f32,
-    pad: f32,
+    pleats: f32,
 }
 
 impl WebShape {
@@ -550,7 +550,7 @@ pub(crate) fn web_shapes(field: &Field, segment: impl Fn(usize) -> Option<usize>
             hang: panel.hang,
             steep: panel.steep,
             softness: web.softness,
-            pad: 0.0,
+            pleats: panel.pleats,
         })
     });
     let mut webs: Vec<_> = webs.collect();
@@ -559,6 +559,7 @@ pub(crate) fn web_shapes(field: &Field, segment: impl Fn(usize) -> Option<usize>
         webs.push(WebShape {
             radius: -1e9,
             steep: 1.0,
+            pleats: 1.0,
             ..WebShape::zeroed()
         });
     }

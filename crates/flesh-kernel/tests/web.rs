@@ -32,6 +32,7 @@ fn web(ray: usize) -> Web {
         sides: [ray - 1, ray].map(|ray| vec![spot(ray, 1, 0.0), spot(ray, 2, 0.9)]),
         thickness: 0.003,
         hollow: 0.3,
+        hangs: false,
     }
 }
 
@@ -163,10 +164,119 @@ fn skin_can_run_from_a_limb_to_the_body() {
         ],
         thickness: 0.004,
         hollow: 0.2,
+        hangs: false,
     });
     let flesh = body.compile().unwrap();
     assert!(is_solid(&flesh, 0.2, 0.3));
     assert!(!is_solid(&flesh, 0.5, 0.05));
     let web = flesh.web_at(Vec3::new(0.2, 0.3, 0.0)).unwrap();
     assert_eq!(&*web.web, "wing");
+}
+
+/// A plain wing: an arm with three long fingers, and skin from finger to finger and from the
+/// last one and the arm to the body.
+fn wing() -> Armature {
+    let joint = |x: f32, y: f32, radius| Joint::new(Vec3::new(x, y, 0.0), radius, 0.4 * radius);
+    let mut body = Armature::new("hip", joint(0.0, -0.8, 0.09));
+    let chest = body.grow(
+        Armature::ROOT,
+        "chest",
+        joint(0.0, 0.1, 0.11),
+        Bone::default(),
+    );
+    let shoulder = body.sprout(chest, None, "arm.0", joint(0.1, 0.0, 0.05));
+    let elbow = body.grow(
+        shoulder,
+        "arm.1",
+        joint(0.45, -0.15, 0.035),
+        Bone::default(),
+    );
+    let wrist = body.grow(elbow, "arm.2", joint(1.0, 0.2, 0.025), Bone::default());
+    for (finger, (turn, long)) in [(20.0_f32, 1.3), (-25.0, 1.2), (-65.0, 1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let (sin, cos) = turn.to_radians().sin_cos();
+        let mut last = wrist;
+        for i in 0..4 {
+            let far = 0.02 + long * i as f32 / 3.0;
+            let at = joint(1.0 + far * cos, 0.2 + far * sin, 0.013 - 0.002 * i as f32);
+            let name = format!("finger{finger}.{i}");
+            last = match i {
+                0 => body.sprout(last, None, name, at),
+                _ => body.grow(last, name, at, Bone::default()),
+            };
+        }
+    }
+    let mut add = |name: &str, sides| {
+        body.add_web(Web {
+            name: name.into(),
+            sides,
+            thickness: 0.0025,
+            hollow: 0.35,
+            hangs: false,
+        })
+    };
+    let finger = |i: usize| {
+        vec![
+            Root::on(format!("finger{i}.1"), 0.0),
+            Root::on(format!("finger{i}.3"), 0.97),
+        ]
+    };
+    add("tip", [finger(0), finger(1)]);
+    add("middle", [finger(1), finger(2)]);
+    add(
+        "arm",
+        [
+            vec![Root::on("arm.1", 0.2), Root::on("finger2.3", 0.97)],
+            vec![Root::on("chest", 0.85), Root::on("chest", 0.1)],
+        ],
+    );
+    body
+}
+
+/// The wing from 0, spread, to 1, folded for walking.
+fn folding(body: &Armature, shut: f32) -> Field {
+    let mut pose = Pose::default();
+    for (joint, turn) in [
+        ("arm.0", -57.0_f32),
+        ("arm.1", 110.0),
+        ("finger0.0", -153.0),
+        ("finger1.0", -105.0),
+        ("finger2.0", -62.0),
+    ] {
+        let turn = Quat::from_rotation_z((turn * shut).to_radians());
+        pose.bend(body.find(joint).unwrap(), turn);
+    }
+    body.compile_posed(&pose).unwrap()
+}
+
+#[test]
+fn look_at_the_wing() {
+    let body = wing();
+    let flesh = body.compile().unwrap();
+    println!("{} panels", flesh.webs().len());
+    for step in 0..=10 {
+        let flesh = folding(&body, step as f32 / 10.0);
+        let mut told = String::new();
+        for web in flesh.webs() {
+            let panel = &web.panel;
+            // How much skin there is across the free end.
+            let mut long = 0.0;
+            for i in 0..2000 {
+                let [a, b] = [i, i + 1].map(|i| panel.point(i as f32 / 2000.0, 0.99));
+                long += a.distance(b);
+            }
+            let [_, a, _, b] = panel.corners;
+            told += &format!(
+                " {}:{:.2}/{:.2} n{} d{:.3}",
+                &web.web[..1],
+                long,
+                a.distance(b),
+                panel.pleats,
+                panel.pleat[1]
+            );
+        }
+        println!("{step}{told}");
+    }
 }

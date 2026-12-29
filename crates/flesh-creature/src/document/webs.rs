@@ -276,6 +276,9 @@ impl Document {
             }
         }
         lines.extend(look(web.thickness, web.hollow));
+        if web.hangs {
+            lines.push(("hangs", "true".to_owned()));
+        }
         Some(lines)
     }
 

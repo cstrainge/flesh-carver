@@ -376,6 +376,7 @@ fn webbed() -> [Field; 2] {
         }),
         thickness: 0.004,
         hollow: 0.6,
+        hangs: false,
     });
     let mut shut = Pose::default();
     shut.bend(fingers[0], Quat::from_rotation_z(-0.3));
@@ -415,6 +416,7 @@ fn drawn() -> [Field; 2] {
         ],
         thickness: 0.02,
         hollow: 0.4,
+        hangs: false,
     });
     let fin = |far: f32| {
         [0.1, 0.4, 0.8]
@@ -426,6 +428,7 @@ fn drawn() -> [Field; 2] {
         sides: [fin(0.07), fin(0.25)],
         thickness: 0.006,
         hollow: 0.3,
+        hangs: false,
     });
     let mut down = Pose::default();
     down.bend(shoulder, Quat::from_rotation_z(-0.7));

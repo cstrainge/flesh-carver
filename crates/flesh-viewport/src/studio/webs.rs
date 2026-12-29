@@ -340,7 +340,7 @@ impl Studio {
             let mut webs = self.armature.webs().iter();
             let now = webs.find(|web| web.name == name)?;
             let [a, b] = twin.sides;
-            let is_same = web.is_free() || now.sides[0][0].home == a[0].home;
+            let is_same = web.is_free() || web.hangs || now.sides[0][0].home == a[0].home;
             let sides = if is_same { [a, b] } else { [b, a] };
             Some(Web {
                 sides,

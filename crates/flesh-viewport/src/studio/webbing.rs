@@ -455,6 +455,7 @@ impl<'a> Line<'a> {
             sides: [side(0), side(last)],
             thickness: FLESHY * self.thick(),
             hollow: FOLD_HOLLOW * (1.0 - tight),
+            hangs: false,
         })
     }
 
@@ -522,6 +523,7 @@ impl<'a> Line<'a> {
             sides: [self.sunk(&self.sketch(ends[0], ends[1]), SUNK), other],
             thickness: THIN * self.thick(),
             hollow: WING_HOLLOW,
+            hangs: false,
         })
     }
 
@@ -581,6 +583,7 @@ impl<'a> Line<'a> {
             sides: [foot, edge],
             thickness: THIN * self.thick(),
             hollow: 0.0,
+            hangs: false,
         })
     }
 }

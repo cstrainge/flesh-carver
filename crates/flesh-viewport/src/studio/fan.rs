@@ -1187,6 +1187,7 @@ fn add(body: &mut Body, fan: &Fan, names: &FanNames) -> Option<()> {
             sides: [side(i), side(i + 1)],
             thickness: skin.thickness,
             hollow: skin.hollow,
+            hangs: false,
         });
     }
     Some(())

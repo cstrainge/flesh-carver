@@ -2356,6 +2356,14 @@ impl Armature {
         let (Some(a), Some(b)) = (side(&web.sides[0]), side(&web.sides[1])) else {
             return Vec::new();
         };
+        if web.hangs {
+            let ends =
+                [0, 1].map(|end| side(&[web.sides[0][end].clone(), web.sides[1][end].clone()]));
+            let [Some(first), Some(last)] = ends else {
+                return Vec::new();
+            };
+            return web.hung(&a, [&first, &last], thick.0 / thick.1);
+        }
         web.panels([&a, &b], thick.0 / thick.1)
     }
 

@@ -137,7 +137,7 @@ struct Web {
     a1: vec3f,
     thick1: f32,
     b0: vec3f,
-    // How high its pleats stand at the start and at the free end.
+    // How deep its pleats are at the start and at the free end.
     pleat0: f32,
     b1: vec3f,
     pleat1: f32,
@@ -149,6 +149,7 @@ struct Web {
     hang: f32,
     steep: f32,
     softness: f32,
+    pleats: f32,
 }
 
 @group(0) @binding(0) var<storage, read> segments: array<Segment>;
@@ -434,7 +435,8 @@ fn smooth_min(a: f32, b: f32, softness: f32, ball: f32, seam: f32) -> f32 {
 
 // The most rounds of closing in on the nearest point of a web, as in web.rs.
 const WEB_ROUNDS = 5;
-const WEB_TURNS = 12.566370614;
+// How much of a pleat's wall the bends at its ends take up.
+const WEB_ROUND = 0.9;
 
 struct OnWeb {
     at: vec3f,
@@ -456,6 +458,31 @@ fn on_web(index: u32, u: f32, v: f32) -> OnWeb {
     return OnWeb(a0 + across * u + out * w, across + twist * w + out * (v * bend), out * edge);
 }
 
+// Zigzag::distance in web.rs: how far a place `s` along pleats and `h` above them is from
+// their middle. `half` is half of how wide a pleat is.
+fn off_pleats(s: f32, h: f32, half_wide: f32, deep: f32) -> f32 {
+    if deep < 1e-3 * half_wide {
+        return abs(h);
+    }
+    let start = s / half_wide - 0.5;
+    let wall = floor(start);
+    var q = vec2f((start - wall - 0.5) * half_wide, h);
+    if (i32(wall) & 1) == 0 {
+        q.y = -h;
+    }
+    let long = length(vec2f(half_wide, deep));
+    let way = vec2f(half_wide, deep) / long;
+    if dot(q, way) > 0.0 {
+        q = -q;
+    }
+    let bend = 0.5 * WEB_ROUND * long * half_wide / deep;
+    let gap = q - vec2f(-0.5 * half_wide, 0.5 * (WEB_ROUND * long * long / deep - deep));
+    if dot(gap, way) < 0.0 {
+        return abs(length(gap) - bend);
+    }
+    return abs(q.x * way.y - q.y * way.x);
+}
+
 fn web_from(index: u32, p: vec3f, start: f32) -> f32 {
     var u = start;
     var v = 0.5;
@@ -474,10 +501,16 @@ fn web_from(index: u32, p: vec3f, start: f32) -> f32 {
         v = next;
     }
     let here = on_web(index, u, v);
-    let wave = mix(webs[index].pleat0, webs[index].pleat1, v) * sin(WEB_TURNS * u);
     let normal = cross(here.du, here.dv);
-    let raised = normal * (wave / max(length(normal), 1e-20));
-    return length(p - here.at - raised) / webs[index].steep - mix(webs[index].thick0, webs[index].thick1, v);
+    let size = length(normal);
+    let out = normal / max(size, 1e-20);
+    let wide = size / max(length(here.dv), 1e-20);
+    let gap = p - here.at;
+    let high = dot(gap, out);
+    let half_wide = max(0.5 * wide / webs[index].pleats, 1e-7);
+    let deep = mix(webs[index].pleat0, webs[index].pleat1, v);
+    let away = vec2f(off_pleats(u * wide, high, half_wide, deep), length(gap - out * high));
+    return length(away) / webs[index].steep - mix(webs[index].thick0, webs[index].thick1, v);
 }
 
 // Distance to a web, melted into the bones it hangs on.

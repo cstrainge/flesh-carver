@@ -12,11 +12,21 @@ const HOLLOW: f32 = 0.9;
 const SOFTNESS: f32 = 0.6;
 /// Knuckles closer together than this, along the skin, share a crease.
 const APART: f32 = 0.03;
-/// The steepest that a pleat stands. Skin that is slack beyond this shrinks, the way
-/// a wing pulls itself together.
-const STEEPEST: f32 = 1.5;
-/// Pleats between two bones.
-const PLEATS: f32 = 2.0;
+/// How wide skin gets when nothing holds it apart, relative to how wide it was made. Like that
+/// of a bat it pulls itself together, and only what is left over falls into pleats.
+const SHRUNK: f32 = 0.4;
+/// How early it begins to hang loose on the way there.
+const LOOSE: f32 = 0.5;
+/// How deep a pleat may get, in thicknesses of the bones beside it, before there are more.
+const DEEP: f32 = 2.5;
+/// The most pleats between two bones.
+const PLEATS: f32 = 8.0;
+/// How much of a pleat's wall is taken up by the bends at its ends.
+const ROUND: f32 = 0.9;
+/// The thinnest that stretching makes skin.
+const THINNEST: f32 = 0.4;
+/// How far the free edge is drawn in when skin is stretched without end.
+const DRAWN: f32 = 0.5;
 /// Rounds of closing in on the nearest point of a panel.
 const ROUNDS: usize = 5;
 
@@ -50,6 +60,10 @@ pub struct Web {
     pub thickness: f32,
     /// How hollow its free edge is, from 0 to 1.
     pub hollow: f32,
+    /// Whether it comes out of the limb on its first side, and its free edge hangs from one
+    /// end of the second side to the other, as behind the arm of a bat. Then it folds between
+    /// what the two ends hold, and never goes across the arm.
+    pub hangs: bool,
 }
 
 impl Web {
@@ -62,7 +76,7 @@ impl Web {
     pub fn is_free(&self) -> bool {
         let [a, b] = &self.sides;
         let is_same = |(a, b): (&Root, &Root)| a.home == b.home && a.along == b.along;
-        a.len() == b.len() && a.iter().zip(b).all(is_same)
+        !self.hangs && a.len() == b.len() && a.iter().zip(b).all(is_same)
     }
 
     /// Whether a side follows its limb by itself.
@@ -96,6 +110,8 @@ impl Web {
             Some("thickness is out of range")
         } else if !(0.0..=1.0).contains(&self.hollow) {
             Some("hollow must be within 0 to 1")
+        } else if self.hangs && self.is_drawn() {
+            Some("skin that hangs needs two places on each side, without offsets")
         } else {
             None
         }
@@ -148,31 +164,23 @@ impl Web {
         if self.is_free() {
             return self.frill(a, b, edge, softness);
         }
-        let fractions = |side: &[Stop]| -> Vec<f32> {
-            let steps = side.windows(2).map(|s| s[0].rest.distance(s[1].rest));
-            let mut far = 0.0;
-            let mut along = vec![0.0];
-            along.extend(steps.map(|step| {
-                far += step;
-                far
-            }));
-            along.iter().map(|at| at / far.max(1e-9)).collect()
-        };
         let (on_a, on_b) = (fractions(a), fractions(b));
         // Two fingers with as many knuckles crease from knuckle to knuckle.
         let cuts: Vec<[f32; 2]> = if a.len() == b.len() {
             on_a.iter().zip(&on_b).map(|(a, b)| [*a, *b]).collect()
         } else {
-            let mut cuts: Vec<f32> = vec![0.0, 1.0];
-            for at in on_a.iter().chain(&on_b) {
-                if cuts.iter().all(|cut| (cut - at).abs() > APART) {
-                    cuts.push(*at);
-                }
-            }
-            cuts.sort_by(f32::total_cmp);
-            cuts.into_iter().map(|cut| [cut; 2]).collect()
+            merged(&on_a, &on_b)
+                .into_iter()
+                .map(|cut| [cut; 2])
+                .collect()
         };
         let thick = |at: f32| self.thickness * (1.0 + (edge - 1.0) * at);
+        let widest = cuts.iter().map(|cut| {
+            let [a, b] = [stop_at(a, &on_a, cut[0]), stop_at(b, &on_b, cut[1])];
+            a[0].distance(b[0])
+        });
+        // The same all the way out, so that they run on from panel to panel.
+        let pleats = pleats(widest.fold(0.0, f32::max), radius);
         let count = cuts.len() - 1;
         let panels = cuts.windows(2).enumerate().map(|(i, cut)| {
             let [from, to] = [cut[0], cut[1]];
@@ -201,13 +209,70 @@ impl Web {
             let thick = [from, to].map(|at| thick(0.5 * (at[0] + at[1])));
             WebPanel {
                 web: self.name.clone(),
-                panel: Panel::new(corners, thick, hollow, widths),
+                panel: Panel::new(corners, thick, hollow, widths, pleats),
                 bones: [on[0][0], on[1][0], on[0][1], on[1][1]],
                 softness,
                 is_frill: false,
             }
         });
         panels.collect()
+    }
+
+    /// The panels of skin that [`hangs`](Self::hangs), strip by strip. It comes out of `limb`,
+    /// and what its ends hang on goes from there to either end of the free edge.
+    pub(crate) fn hung(&self, limb: &[Stop], ends: [&[Stop]; 2], radius: f32) -> Vec<WebPanel> {
+        let cuts = merged(&fractions(ends[0]), &fractions(ends[1]));
+        let outer = ends.map(|end| cut_at(end, &cuts));
+        let on = fractions(limb);
+        let last = cuts.len() - 1;
+        let tips = [outer[0][last], outer[1][last]];
+        // Each strip starts at a joint of the limb, and all of them end on one smooth edge.
+        let line = |i: usize| -> Vec<Stop> {
+            if i == 0 {
+                return outer[0].clone();
+            }
+            if i == limb.len() - 1 {
+                return outer[1].clone();
+            }
+            let (from, at) = (limb[i], on[i]);
+            let short = 1.0 - self.hollow * HOLLOW * 4.0 * at * (1.0 - at);
+            let rest = tips[0].rest.lerp(tips[1].rest, at) - from.rest;
+            let posed = tips[0].posed.lerp(tips[1].posed, at) - from.posed;
+            let stops = cuts.iter().map(|cut| Stop {
+                rest: from.rest + rest * (cut * short),
+                posed: from.posed + posed * (cut * short),
+                bones: from.bones,
+            });
+            stops.collect()
+        };
+        let lines: Vec<Vec<Stop>> = (0..limb.len()).map(line).collect();
+        let edge = EDGE;
+        let thick = |at: f32| self.thickness * (1.0 + (edge - 1.0) * at);
+        let mut panels = Vec::new();
+        for (strip, pair) in lines.windows(2).enumerate() {
+            let [a, b] = pair else { continue };
+            let widths = |k: usize| a[k].rest.distance(b[k].rest);
+            let pleats = pleats((0..=last).map(widths).fold(0.0, f32::max), radius);
+            // How far in the edge curves between the ends of this strip.
+            let middle = 0.5 * (on[strip] + on[strip + 1]);
+            let bow = |at: f32| self.hollow * HOLLOW * 4.0 * at * (1.0 - at);
+            let bow = bow(middle) - 0.5 * (bow(on[strip]) + bow(on[strip + 1]));
+            let part = cuts[last] - cuts[last - 1];
+            for k in 0..last {
+                let hang = if k + 1 == last { bow / part } else { 0.0 };
+                let thick = [cuts[k], cuts[k + 1]].map(thick);
+                let corners = [a[k], a[k + 1], b[k], b[k + 1]].map(|stop| stop.posed);
+                let bones = [a[k + 1].bones[0], b[k + 1].bones[0]];
+                panels.push(WebPanel {
+                    web: self.name.clone(),
+                    panel: Panel::new(corners, thick, hang, [widths(k), widths(k + 1)], pleats),
+                    bones: [bones[0], bones[1], limb[strip + 1].bones[0], bones[1]],
+                    softness: radius * SOFTNESS,
+                    is_frill: false,
+                });
+            }
+        }
+        panels
     }
 
     /// The pieces of skin that goes out from `a` to a free edge at `b`, side by side.
@@ -233,16 +298,141 @@ impl Web {
             let [from, to] = ends;
             let corners = [a[from], b[from], a[to], b[to]].map(|stop| stop.posed);
             let thick = [self.thickness, self.thickness * edge];
+            let pleats = pleats(widths[0].max(widths[1]), softness / SOFTNESS);
             let bones = ends.map(|end| a[end].bones[0]);
             WebPanel {
                 web: self.name.clone(),
-                panel: Panel::new(corners, thick, self.hollow * SCOOP - curve, widths),
+                panel: Panel::new(corners, thick, self.hollow * SCOOP - curve, widths, pleats),
                 bones: [bones[0], bones[1], bones[0], bones[1]],
                 softness,
                 is_frill: true,
             }
         });
         panels.collect()
+    }
+}
+
+/// A path cut at these fractions of its length.
+fn cut_at(path: &[Stop], cuts: &[f32]) -> Vec<Stop> {
+    let on = fractions(path);
+    let cuts = cuts.iter().map(|cut| {
+        let [rest, posed] = stop_at(path, &on, *cut);
+        let next = on.iter().position(|end| *end >= cut - 1e-6);
+        let next = next.unwrap_or(on.len() - 1).max(1);
+        Stop {
+            rest,
+            posed,
+            bones: path[next].bones,
+        }
+    });
+    cuts.collect()
+}
+
+/// How far along a path each of its stops is, from 0 to 1.
+fn fractions(side: &[Stop]) -> Vec<f32> {
+    let steps = side.windows(2).map(|s| s[0].rest.distance(s[1].rest));
+    let mut far = 0.0;
+    let mut along = vec![0.0];
+    along.extend(steps.map(|step| {
+        far += step;
+        far
+    }));
+    along.iter().map(|at| at / far.max(1e-9)).collect()
+}
+
+/// The fractions of two lists without those that are next to each other.
+fn merged(a: &[f32], b: &[f32]) -> Vec<f32> {
+    let mut cuts: Vec<f32> = vec![0.0, 1.0];
+    for at in a.iter().chain(b) {
+        if cuts.iter().all(|cut| (cut - at).abs() > APART) {
+            cuts.push(*at);
+        }
+    }
+    cuts.sort_by(f32::total_cmp);
+    cuts
+}
+
+/// How many pleats skin falls into that was made this wide.
+fn pleats(width: f32, radius: f32) -> f32 {
+    let count = SHRUNK * width / (2.0 * DEEP * radius.max(1e-6));
+    count.ceil().clamp(1.0, PLEATS)
+}
+
+/// How wide skin is that was made `rest` wide and has to span `now`.
+fn cloth(rest: f32, now: f32) -> f32 {
+    let (least, soft) = (SHRUNK * rest, (LOOSE * rest).max(1e-9));
+    let near = (1.0 - (now - least).abs() / soft).max(0.0);
+    now.max(least) + 0.25 * soft * near * near
+}
+
+/// The cross section of a strip in pleats: straight walls that lean one way and the other,
+/// with round bends in between. It starts and ends halfway up.
+#[derive(Clone, Copy)]
+struct Zigzag {
+    /// Half of how wide a pleat is.
+    half: f32,
+    deep: f32,
+}
+
+impl Zigzag {
+    /// Where the bend that ends the wall before the middle of a wall is, and how wide.
+    fn bend(self) -> (f32, f32) {
+        let wall = self.half.hypot(self.deep);
+        let radius = 0.5 * ROUND * wall * self.half / self.deep;
+        (0.5 * (ROUND * wall * wall / self.deep - self.deep), radius)
+    }
+
+    /// Moves a place to the wall that rises through zero, and before the middle of that.
+    fn unfold(self, s: f32, h: f32) -> (f32, f32, f32) {
+        let from = s / self.half - 0.5;
+        let wall = from.floor();
+        let x = (from - wall - 0.5) * self.half;
+        let sign = if wall.rem_euclid(2.0) == 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        (x, h * sign, sign)
+    }
+
+    fn is_flat(self) -> bool {
+        self.deep < 1e-3 * self.half
+    }
+
+    /// How far a place `s` along the strip and `h` above it is from its middle.
+    fn distance(self, s: f32, h: f32) -> f32 {
+        if self.is_flat() {
+            return h.abs();
+        }
+        let (mut x, mut y, _) = self.unfold(s, h);
+        let wall = self.half.hypot(self.deep);
+        let (cos, sin) = (self.half / wall, self.deep / wall);
+        if x * cos + y * sin > 0.0 {
+            (x, y) = (-x, -y);
+        }
+        let (up, radius) = self.bend();
+        let (across, over) = (x + 0.5 * self.half, y - up);
+        if across * cos + over * sin < 0.0 {
+            (across.hypot(over) - radius).abs()
+        } else {
+            (x * sin - y * cos).abs()
+        }
+    }
+
+    /// How high it is at `s`.
+    fn height(self, s: f32) -> f32 {
+        if self.is_flat() {
+            return 0.0;
+        }
+        let (x, _, sign) = self.unfold(s, 0.0);
+        let (up, radius) = self.bend();
+        let across = 0.5 * self.half - x.abs();
+        let is_bent = across < radius * self.deep / self.half.hypot(self.deep);
+        let low = match is_bent {
+            true => up - (radius * radius - across * across).max(0.0).sqrt(),
+            false => -x.abs() * self.deep / self.half,
+        };
+        if x > 0.0 { -low * sign } else { low * sign }
     }
 }
 
@@ -290,8 +480,10 @@ pub struct Panel {
     pub thick: [f32; 2],
     /// How far the end at `v` 1 curves in between the bones, or out if it is below 0.
     pub hang: f32,
-    /// How high its pleats stand at `v` 0 and 1.
+    /// How deep its pleats are at `v` 0 and 1, from top to bottom.
     pub pleat: [f32; 2],
+    /// How many there are from bone to bone.
+    pub pleats: f32,
     /// Sphere around it all.
     pub center: Vec3,
     pub radius: f32,
@@ -301,31 +493,57 @@ pub struct Panel {
 
 impl Panel {
     /// `widths` are how far apart the bones are at rest at `v` 0 and 1.
-    pub fn new(corners: [Vec3; 4], thick: [f32; 2], hang: f32, widths: [f32; 2]) -> Self {
+    pub fn new(
+        corners: [Vec3; 4],
+        thick: [f32; 2],
+        hang: f32,
+        widths: [f32; 2],
+        pleats: f32,
+    ) -> Self {
         let [a0, a1, b0, b1] = corners;
         let now = [a0.distance(b0), a1.distance(b1)];
-        let turns = std::f32::consts::TAU * PLEATS;
-        let slack = |i: usize| {
-            let spare = (widths[i] * widths[i] - now[i] * now[i]).max(0.0);
-            (2.0 * spare).sqrt().min(STEEPEST * now[i])
+        let pleat = [0, 1].map(|i| {
+            let cloth = cloth(widths[i], now[i]);
+            (cloth * cloth - now[i] * now[i]).max(0.0).sqrt() / (2.0 * pleats)
+        });
+        // Taut skin gets thinner, and its free edge is drawn in.
+        let taut = [0, 1].map(|i| (widths[i] / now[i].max(1e-9)).min(1.0));
+        let thick = [0, 1].map(|i| thick[i] * taut[i].max(THINNEST));
+        let hang = match hang > 0.0 {
+            true => (hang + DRAWN * (1.0 - taut[1])).min(HOLLOW.max(hang)),
+            false => hang,
         };
-        let pleat = [0, 1].map(|i| slack(i) / turns);
-        let steep = [0, 1].map(|i| slack(i) / now[i].max(1e-6));
-        let steep = steep[0].max(steep[1]).hypot(1.0);
+        // Pleats that get deeper on the way out lean.
+        let long = a0.distance(a1).min(b0.distance(b1)).max(1e-6);
+        let lean = 0.5 * (pleat[1] - pleat[0]).abs() / long;
+        let steep = lean.min(1.0).hypot(1.0);
         let center = (a0 + a1 + b0 + b1) * 0.25;
         let far = corners.iter().map(|c| c.distance(center));
         let out = (-hang).max(0.0) * a0.distance(a1).max(b0.distance(b1));
-        let radius =
-            out + far.fold(0.0, f32::max) + thick[0].max(thick[1]) * steep + pleat[0].max(pleat[1]);
+        let radius = out
+            + far.fold(0.0, f32::max)
+            + thick[0].max(thick[1]) * steep
+            + 0.5 * pleat[0].max(pleat[1]);
         Self {
             corners,
             thick,
             hang,
             pleat,
+            pleats,
             center,
             radius,
             steep,
         }
+    }
+
+    /// The pleats across it at `v`, and how wide it is there, given how a place moves.
+    fn zigzag(&self, v: f32, du: Vec3, dv: Vec3) -> (Zigzag, f32) {
+        let wide = du.cross(dv).length() / dv.length().max(1e-20);
+        let zigzag = Zigzag {
+            half: (0.5 * wide / self.pleats).max(1e-7),
+            deep: self.pleat[0] + (self.pleat[1] - self.pleat[0]) * v,
+        };
+        (zigzag, wide)
     }
 
     /// How far out the skin goes at `u`, and how fast that changes.
@@ -383,11 +601,14 @@ impl Panel {
             (u, v) = (nu, nv);
         }
         let (at, du, dv) = place(u, v);
-        let high = self.pleat[0] + (self.pleat[1] - self.pleat[0]) * v;
-        let wave = high * (std::f32::consts::TAU * PLEATS * u).sin();
-        let from = p - at - du.cross(dv).normalize_or_zero() * wave;
+        let (zigzag, wide) = self.zigzag(v, du, dv);
+        let out = du.cross(dv).normalize_or_zero();
+        let from = p - at;
+        let high = from.dot(out);
+        let beside = (from - out * high).length();
         let thick = self.thick[0] + (self.thick[1] - self.thick[0]) * v;
-        (from.length() / self.steep - thick, [u, v])
+        let away = zigzag.distance(u * wide, high).hypot(beside);
+        (away / self.steep - thick, [u, v])
     }
 
     /// A point of the pleated middle of the skin.
@@ -397,8 +618,7 @@ impl Panel {
         let w = v * edge;
         let out = (a1 - a0).lerp(b1 - b0, u);
         let du = (b0 - a0).lerp(b1 - a1, w) + out * (v * bend);
-        let high = self.pleat[0] + (self.pleat[1] - self.pleat[0]) * v;
-        let wave = high * (std::f32::consts::TAU * PLEATS * u).sin();
-        a0.lerp(b0, u) + out * w + du.cross(out).normalize_or_zero() * wave
+        let (zigzag, wide) = self.zigzag(v, du, out * edge);
+        a0.lerp(b0, u) + out * w + du.cross(out).normalize_or_zero() * zigzag.height(u * wide)
     }
 }

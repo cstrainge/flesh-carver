@@ -1866,6 +1866,7 @@ fn finned(meat: f32) -> Armature {
             sides: [first, first + 1].map(|ray| vec![hook(ray, 1, 0.0), hook(ray, 2, 0.9)]),
             thickness: 0.012 * meat,
             hollow: 0.2,
+            hangs: false,
         });
         webs.into_iter().for_each(|web| body.add_web(web));
     }
@@ -1925,6 +1926,7 @@ fn a_crest_is_skin_on_the_back() {
         sides: [side(0.09), side(0.3)],
         thickness: 0.004,
         hollow: 0.2,
+        hangs: false,
     });
     let field = body.compile().unwrap();
     let tips: Vec<_> = field
@@ -2003,6 +2005,7 @@ fn a_hand_keeps_all_its_fingers() {
                     .map(|finger| vec![hook(finger, 1, 0.0), hook(finger, 2, 0.26)]),
                 thickness: 0.0128,
                 hollow: 0.15,
+                hangs: false,
             });
         }
     }
