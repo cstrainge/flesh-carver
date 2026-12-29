@@ -2755,10 +2755,11 @@ impl Clay {
             let corner = self.low + Vec3::from_array(at.map(|i| i as f32)) * brick;
             let near = folds.wrinkles.near(corner + 0.5 * brick, 0.87 * brick);
             let mut heights = Box::new([0.0; PAGE]);
+            let mut parted = Vec::new();
             for (i, height) in heights.iter_mut().enumerate() {
                 let node = [i % NODES, i / NODES % NODES, i / NODES / NODES];
                 let q = corner + Vec3::from_array(node.map(|i| i as f32)) * voxel;
-                *height = folds.wrinkles.height(q, &near);
+                *height = folds.wrinkles.height(q, &near, &mut parted);
             }
             (*at, heights)
         });
