@@ -946,3 +946,27 @@ fn a_file_keeps_how_hard_a_pen_pressed() {
         assert_eq!(read.press(i), [0.37, 1.0, 0.0][i % 3]);
     }
 }
+
+#[test]
+fn edges_from_before_stay_the_way_they_were() {
+    let path = scarred("edges", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut carving = document.carving().clone();
+    let count = carving.strokes.len();
+    let points = carving.strokes[0][0].points().to_vec();
+    let new = Scar::sculpting(Brush::Edge, 0.02, 0.5).with_points(points);
+    let old = new.with_spares(false);
+    carving.strokes.push(vec![new.clone(), new.clone()]);
+    carving.strokes.push(vec![old.clone(), old]);
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    for line in ["edge 0.02 0.5 spares", "lift 0.02 0.5 spares"] {
+        assert!(text.contains(&format!("\n{line}\n")), "{line}: {text}");
+    }
+    assert!(text.contains("\nedge 0.02 0.5\n"), "{text}");
+    let again = Document::open(&path).unwrap();
+    assert!(again.carving_notices().is_empty());
+    let read = again.carving().strokes[count..].iter().flatten();
+    let read: Vec<_> = read.map(Scar::spares).collect();
+    assert_eq!(read, [true, true, false, false]);
+}

@@ -91,6 +91,8 @@ const LINE: f32 = 0.5;
 const SPACING: f32 = 0.15;
 /// How far from the skin [`Brush::Edge`] and [`Brush::Flat`] work, in widths.
 const KEEN: f32 = 0.2;
+/// How deep a stroke of [`Brush::Edge`] cuts into what is beside the edge at most, in widths.
+const SHAVED: f32 = 0.02;
 /// How far [`Brush::Inflate`] swells the skin at most in one stroke, in widths.
 const SWELL: f32 = 0.35;
 /// How steep piled up clay is at least, see [`Dab::steep`].
@@ -619,6 +621,8 @@ struct Dab {
     /// How much the distance to the clay changes there per unit travelled, before the stroke.
     /// It should be 1, and grows where clay is piled up.
     steep: f32,
+    /// Whether [the stroke spares](Scar::spares) what is beside it.
+    spares: bool,
 }
 
 impl Spot {
@@ -650,6 +654,7 @@ impl Dab {
             gape: 0.0,
             flanks: [(zero, zero); 2],
             steep: 1.0,
+            spares: false,
         }
     }
 
@@ -1869,6 +1874,7 @@ impl Clay {
                 _ => [(spot.at, spot.out); 2],
             };
             self.dab(Dab {
+                spares: false,
                 flow: None,
                 brush,
                 spot,
@@ -2013,6 +2019,7 @@ impl Clay {
             self.dab(Dab {
                 flow: None,
                 steep: 1.0,
+                spares: scar.spares(),
                 brush: Brush::Edge,
                 spot,
                 width,
@@ -2113,6 +2120,7 @@ impl Clay {
         };
         self.dab(Dab {
             steep: 1.0,
+            spares: false,
             brush: Brush::Move,
             spot,
             width,
@@ -3562,7 +3570,15 @@ impl Clay {
                         continue;
                     }
                     let distance = base - before - others(i, q);
-                    let wanted = dab.keen(q, distance);
+                    let mut wanted = dab.keen(q, distance);
+                    if strength > 0.0 && dab.spares {
+                        // What bulges beside the edge is not to be planed off, only cut into a
+                        // bit, and every dab has to agree on how far.
+                        let start = base - self.lookup(q, true);
+                        let most = SHAVED * width;
+                        let cut = (wanted - start).max(0.0) / most;
+                        wanted = wanted.min(start + most * cut.tanh());
+                    }
                     // Where both are far out or deep inside nothing has to change.
                     let far = distance.min(wanted).max(-distance.max(wanted));
                     let near = fade(((4.0 * far / self.keen_reach(width) - 1.0) / 3.0).max(0.0));
