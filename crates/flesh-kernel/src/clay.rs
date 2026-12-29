@@ -116,6 +116,12 @@ const STRETCH: f32 = 0.2;
 const SWELLING: f32 = 0.1;
 /// Bones this many joints away can still pull on the skin of a bone.
 const HOPS: usize = 2;
+/// How many there may be to a bone that is thick enough to reach, and which part of a bone's
+/// own pull that takes.
+const FAR_HOPS: usize = 4;
+const MINDS: f32 = 0.02;
+/// How much nearer another bone may be to flesh that still counts as a bone's own, in its radii.
+const SLACK: f32 = 0.2;
 
 /// What a stroke of sculpting does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -238,6 +244,8 @@ struct Bone {
     rest: TaperedCapsule,
     /// The bones that pull on its skin, itself included.
     around: Vec<usize>,
+    /// Those of them with a joint at the end that does too, when it is bent.
+    joints: Vec<usize>,
 }
 
 /// What a stroke replaced.
@@ -1960,6 +1968,8 @@ impl Clay {
         self.clock += 1;
         let brick = self.voxel * SIDE as f32;
         let mut bricks = BTreeSet::new();
+        // Those where bones push it out. Looking for them everywhere takes far longer.
+        let mut pushed = HashSet::new();
         for place in snug.places() {
             if place.height.abs().max(place.pushed) < LEAST * self.voxel {
                 continue;
@@ -1982,6 +1992,9 @@ impl Clay {
                     for y in from.y..=to.y {
                         for x in from.x..=to.x {
                             bricks.insert([x, y, z]);
+                            if place.pushed > 0.0 {
+                                pushed.insert([x, y, z]);
+                            }
                         }
                     }
                 }
@@ -2034,6 +2047,16 @@ impl Clay {
             }
             let base = this.cell_at(*at)?.base;
             let base = &this.pages[base as usize - 1];
+            let corner = this.low + Vec3::from_array(at.map(|i| i as f32)) * brick;
+            // That hardly changes within a brick.
+            let inside = inside.as_ref().filter(|_| pushed.contains(at));
+            let thick = inside.map(|inside| {
+                let corners = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
+                    let to = [i & 1, i >> 1 & 1, i >> 2].map(|on| on as f32);
+                    inside.thickness(corner + Vec3::from_array(to) * brick)
+                });
+                (inside, corners)
+            });
             let mut page = Box::new(EMPTY);
             let mut most = 0.0f32;
             for (i, height) in page.iter_mut().enumerate() {
@@ -2054,10 +2077,15 @@ impl Clay {
                         }
                     }
                 }
-                if let Some(inside) = &inside {
-                    let at = Vec3::from_array(at.map(|i| i as f32)) * brick;
-                    let node = Vec3::from_array(node.map(|i| i as f32)) * this.voxel;
-                    sum = inside.over_bones(this.low + at + node, base[i], sum);
+                if let Some((inside, corners)) = &thick {
+                    let to = Vec3::from_array(node.map(|i| i as f32)) * this.voxel;
+                    let thick = || {
+                        let [x, y, z] = (to / brick).to_array();
+                        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+                        let [a, b, c, d] = [0, 2, 4, 6].map(|i| mix(corners[i], corners[i + 1], x));
+                        mix(mix(a, b, y), mix(c, d, y), z)
+                    };
+                    sum = inside.over_bones(corner + to, base[i], sum, thick);
                 }
                 // Far below the skin it can come from either side, and does not matter.
                 *height = sum.min(base[i] + BELOW * this.voxel);
@@ -3591,7 +3619,12 @@ impl Coat {
             }
         });
         let mut bones: Vec<_> = bones.collect();
-        hold_joints(&mut bones);
+        let joints = parts.iter().map(|part| {
+            let bone = on_mold(&part.name).filter(|_| !part.is_muscle);
+            let joints = bone.into_iter().flat_map(|bone| &bone.joints);
+            joints.filter_map(|i| find(&clay.bones[*i].name)).collect()
+        });
+        hold_joints(&mut bones, &joints.collect::<Vec<_>>());
         let is_still = clay.mold.body().is_some_and(|mold| field.is_still(mold));
         let jaws = field.heads().iter().filter(|head| !head.is_jaw_at_rest());
         let mut coat = Self {
@@ -3899,8 +3932,9 @@ impl Coat {
 
 /// Puts a ball in every joint that is bent, turned halfway. What is sculpted over the joint
 /// stays with it, so that a bony point keeps its shape and the skin beside it stretches.
-/// Without it the point itself would be pulled apart between the two bones.
-fn hold_joints(bones: &mut Vec<CoatBone>) {
+/// Without it the point itself would be pulled apart between the two bones. `joints` tells for
+/// each bone at the ends of which others a ball can reach it.
+fn hold_joints(bones: &mut Vec<CoatBone>, joints: &[Vec<usize>]) {
     let count = bones.len();
     let is_there = |bone: &CoatBone| !bone.around.is_empty();
     for before in 0..count {
@@ -3936,8 +3970,10 @@ fn hold_joints(bones: &mut Vec<CoatBone>) {
         let is_near = |bone: &CoatBone| {
             is_there(bone) && there.iter().any(|there| scar::touches(&bone.mold, there))
         };
-        for bone in bones.iter_mut().take(count).filter(|bone| is_near(bone)) {
-            bone.around.push(ball);
+        for (bone, joints) in bones.iter_mut().zip(joints) {
+            if is_near(bone) || joints.contains(&before) {
+                bone.around.push(ball);
+            }
         }
         bones.push(CoatBone {
             now: now.carried(now.start(), turn, now.start()),
@@ -3998,6 +4034,41 @@ fn carry(from: &TaperedCapsule, to: &TaperedCapsule, p: Vec3) -> Vec3 {
         + to_along * (t * to.length() + (y - t * from.length()) * scale)
 }
 
+/// Places in the flesh around a bone at which it is the nearest one or almost.
+fn own_flesh<'a>(
+    bone: &TaperedCapsule,
+    others: impl Iterator<Item = &'a TaperedCapsule> + Clone,
+) -> Vec<Vec3> {
+    let [side, _, front] = bone.frame();
+    let near = |bone: &TaperedCapsule, p: Vec3| {
+        let (t, away) = axis(bone, p);
+        away - radius(bone, t)
+    };
+    let mut places = Vec::new();
+    for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let (middle, thick) = (bone.start().lerp(bone.end(), t), radius(bone, t));
+        for i in 0..8 {
+            let (sin, cos) = (i as f32 * std::f32::consts::TAU / 8.0).sin_cos();
+            // The flesh around a thin bone can be far thicker than the bone.
+            for far in [1.0, 2.0, 3.0] {
+                let p = middle + (side * cos + front * sin) * (thick * far);
+                let own = near(bone, p) - SLACK * thick;
+                if others.clone().all(|other| near(other, p) >= own) {
+                    places.push(p);
+                }
+            }
+        }
+    }
+    places
+}
+
+/// Whether another bone, that holds on `hold` times as hard, has a say in where the flesh of
+/// a bone goes.
+fn minds(flesh: &[Vec3], bone: &TaperedCapsule, other: &TaperedCapsule, hold: f32) -> bool {
+    let pulls = |p: &Vec3| hold * pull(other, *p) > MINDS * pull(bone, *p);
+    flesh.iter().any(pulls)
+}
+
 fn bones(mold: &Field) -> Vec<Bone> {
     let parts: Vec<_> = mold.parts().iter().filter(|part| !part.is_muscle).collect();
     let touching: Vec<Vec<usize>> = parts
@@ -4006,6 +4077,22 @@ fn bones(mold: &Field) -> Vec<Bone> {
             let touching = parts.iter().enumerate();
             let touching = touching.filter(|(_, b)| scar::touches(&a.rest, &b.rest));
             touching.map(|(i, _)| i).collect()
+        })
+        .collect();
+    // A limb can start in the middle of a bone. The bone may cut a corner of its curve there.
+    let hangs = |a: &TaperedCapsule, b: &TaperedCapsule| {
+        let (t, away) = axis(b, a.start());
+        away < 0.5 * radius(b, t)
+    };
+    let joined: Vec<Vec<usize>> = parts
+        .iter()
+        .zip(&touching)
+        .map(|(a, touching)| {
+            let joined = parts.iter().enumerate();
+            let joined = joined.filter(|(i, b)| {
+                touching.contains(i) || hangs(&a.rest, &b.rest) || hangs(&b.rest, &a.rest)
+            });
+            joined.map(|(i, _)| i).collect()
         })
         .collect();
     let around = |i: usize| {
@@ -4019,17 +4106,37 @@ fn bones(mold: &Field) -> Vec<Bone> {
                 }
             }
         }
-        around
+        let kept = around.clone();
+        // A thick bone further along can reach here too, and one that this one hangs on.
+        let own = &parts[i].rest;
+        let mut known = BTreeSet::from([i]);
+        let mut last = vec![i];
+        for _ in 0..FAR_HOPS {
+            let next: BTreeSet<_> = last.iter().flat_map(|j| &joined[*j]).copied().collect();
+            last = next.difference(&known).copied().collect();
+            known.extend(next);
+        }
+        let others = known.into_iter().filter(|k| !kept.contains(k));
+        let flesh = own_flesh(own, parts.iter().map(|part| &part.rest));
+        around.extend(others.filter(|k| minds(&flesh, own, &parts[*k].rest, 1.0)));
+        let ball = |k: &&usize| {
+            let bone = &parts[**k].rest;
+            let ball = TaperedCapsule::sphere(bone.end(), BALL * bone.radii()[1]);
+            minds(&flesh, own, &ball, HOLD)
+        };
+        let joints = around.iter().filter(ball).copied().collect();
+        (around, joints)
     };
-    parts
-        .iter()
-        .enumerate()
-        .map(|(i, part)| Bone {
+    let bones = parts.iter().enumerate().map(|(i, part)| {
+        let (around, joints) = around(i);
+        Bone {
             name: part.name.clone(),
             rest: part.rest.clone(),
-            around: around(i),
-        })
-        .collect()
+            around,
+            joints,
+        }
+    });
+    bones.collect()
 }
 
 /// The brick of the next coarser grid that one is in, and which of its children it is.

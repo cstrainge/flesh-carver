@@ -247,7 +247,7 @@ pub(super) fn tuned(strap: &Strap, index: usize, factor: f32, value: f32) -> Str
     strap
 }
 
-fn thickened(strap: &Strap, factor: f32) -> Strap {
+pub(super) fn thickened(strap: &Strap, factor: f32) -> Strap {
     let mut strap = strap.clone();
     let [thin, thick] = Strap::THICKNESS;
     strap.thickness = (strap.thickness * factor).clamp(thin, thick);
@@ -396,7 +396,7 @@ impl Studio {
     }
 
     /// The body as it is now, but without strung muscles.
-    fn without_straps(&self) -> Option<Field> {
+    pub(super) fn without_straps(&self) -> Option<Field> {
         let mut bare = self.armature.clone();
         let names: Vec<_> = bare.straps().iter().map(|s| s.name.clone()).collect();
         for name in names {
@@ -642,7 +642,7 @@ impl Studio {
 
     /// Shows changed muscles on the body, on both sides. They only go in the file when
     /// they are let go.
-    fn show_muscles(&mut self, straps: &[Strap]) {
+    pub(super) fn show_muscles(&mut self, straps: &[Strap]) {
         let twins: Vec<_> = straps
             .iter()
             .filter_map(|strap| self.twin_of_reshaped(strap))
@@ -1282,7 +1282,7 @@ impl Moved {
 
 /// The places where muscles hold on, two by two, or only one end of each. They turn around
 /// their middle, or around another place.
-fn pattern_of(
+pub(super) fn pattern_of(
     skin: &Field,
     straps: &[Strap],
     end: Option<usize>,
@@ -1301,7 +1301,7 @@ fn pattern_of(
 }
 
 /// Lets muscles hold on where the corners of a pattern are now.
-fn put_ends(skin: &Field, straps: &mut [Strap], pattern: &Pattern, end: Option<usize>) {
+pub(super) fn put_ends(skin: &Field, straps: &mut [Strap], pattern: &Pattern, end: Option<usize>) {
     let ends = straps.iter_mut().flat_map(|strap| match end {
         Some(end) => &mut strap.ends[end..=end],
         None => &mut strap.ends[..],

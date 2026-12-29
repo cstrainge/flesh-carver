@@ -25,6 +25,8 @@ impl App {
             | Action::GoToKey { .. }
             | Action::SetKey
             | Action::Blink
+            | Action::ShowWeight(_)
+            | Action::TakeWeight
             | Action::DeleteKey(_)
             | Action::SlideKey { .. } => self.act_on_move(action),
             Action::Pick(tool) => self.pick(tool),
@@ -542,6 +544,7 @@ impl App {
                 }
             }
             Action::Ball(has_ball) => self.studio.set_ball(has_ball),
+            Action::Socket(is_socket) => self.studio.set_socket(is_socket),
             Action::MouthColors(colors) => {
                 self.tuning = Some(Tuning::Dial);
                 self.studio.set_mouth_colors(colors.map(Vec3::from));
@@ -690,6 +693,7 @@ impl App {
             Action::FinishExpression => self.studio.finish_expression(),
             Action::CancelExpression => self.studio.cancel_expression(),
             Action::PullSkin(pulls) => self.studio.set_pulls_skin(pulls),
+            Action::PoseEyes(together) => self.studio.set_eyes_together(together),
             Action::ResetSliders => {
                 self.stop_playing();
                 self.studio.reset_sliders();

@@ -813,6 +813,7 @@ impl App {
                 self.select(self.studio.limb_handle(&name));
                 self.is_whole = true;
             }
+            Some(Part::Strap(name)) => self.studio.pick_muscle(&name),
             None => {}
         }
         self.changed = true;
@@ -848,6 +849,13 @@ impl App {
             let ray = self.ray(self.cursor);
             if let Some(name) = self.studio.strap_under(self.camera.eye(), ray) {
                 self.stop_playing();
+                let last = self.part_alone();
+                if self.tool == Tool::Select && (last.is_some() || !self.studio.group().is_empty())
+                {
+                    let alone = self.studio.toggle_muscles_too(&name, last);
+                    self.settle_group(alone);
+                    return true;
+                }
                 self.select(None);
                 self.studio.toggle_muscles(&name);
                 self.changed = true;
@@ -866,16 +874,22 @@ impl App {
             return false;
         };
         self.stop_playing();
+        let last = self.part_alone();
+        self.studio.group_muscles();
+        let alone = self.studio.toggle_part(part, last);
+        self.settle_group(alone);
+        true
+    }
+
+    /// The one part that is selected, if that is no muscle.
+    pub(super) fn part_alone(&self) -> Option<Part> {
         let whole = self.limb_in_hand().filter(|_| self.is_whole);
-        let last = match (self.studio.picked(), whole, &self.selected) {
+        match (self.studio.picked(), whole, &self.selected) {
             (Some(plate), ..) => Some(Part::Plate(plate.clone())),
             (None, Some(limb), _) => Some(Part::Limb(self.studio.armature().name(limb).into())),
             (None, None, Some(joint)) => Some(Part::Joint(joint.as_str().into())),
             (None, None, None) => None,
-        };
-        let alone = self.studio.toggle_part(part, last);
-        self.settle_group(alone);
-        true
+        }
     }
 
     pub(super) fn select_box(&mut self) {
@@ -894,7 +908,9 @@ impl App {
 
     /// Lets go of what was selected alone, now that there may be several.
     pub(super) fn settle_group(&mut self, alone: Option<Part>) {
-        if self.studio.group().is_empty() {
+        if self.studio.ungroup_muscles() {
+            self.select(None);
+        } else if self.studio.group().is_empty() {
             self.pick_part(alone);
         } else {
             self.studio.deselect_alone();

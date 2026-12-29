@@ -13,7 +13,6 @@ use crate::{
     Worn,
     contact::{Anatomy, Layout},
     distance::{BLEND_SLOPE, FULL_SEAM, NO_BALL, melt, seam},
-    eye,
     memo::{Digest, Key},
     snug::{Skeleton, Tight},
     tug::{self, Pulled},
@@ -691,6 +690,30 @@ impl Field {
         self.tugs.iter().map(around).fold(0.0, f32::max)
     }
 
+    /// The same creature with its eyeballs taken out.
+    pub fn without_balls(&self) -> Self {
+        let mut field = self.clone();
+        let mut eyes = self.eyes.clone();
+        for eye in eyes.iter_mut().filter(|eye| eye.has_ball) {
+            eye.has_ball = false;
+            // As wide as it is deep, for the ball to fit.
+            eye.back = 1.0;
+        }
+        field.set_eyes(eyes);
+        field
+    }
+
+    /// The same creature with a ball in every socket, so that none is hollow.
+    pub fn with_full_sockets(&self) -> Self {
+        let mut field = self.clone();
+        let mut eyes = self.eyes.clone();
+        for eye in eyes.iter_mut().filter(|eye| eye.is_round) {
+            eye.has_ball = true;
+        }
+        field.set_eyes(eyes);
+        field
+    }
+
     /// The same creature with smooth skin where its eyes are.
     pub fn without_eyes(&self) -> Self {
         let mut field = self.clone();
@@ -1129,11 +1152,7 @@ impl Field {
             + self.moved_most();
         self.flesh_slope = steepest;
         let heads = self.heads.iter().map(PosedHead::slope).fold(1.0, f32::max);
-        let heads = if self.eyes.is_empty() {
-            heads
-        } else {
-            heads.max(eye::SLOPE)
-        };
+        let heads = self.eyes.iter().map(PosedEye::slope).fold(heads, f32::max);
         let plates =
             shells().map(|(plate, shell)| plate.slope() + shell.map_or(0.0, |clay| clay.slope()));
         // The clay is stretched and squeezed a little on its way.
@@ -1308,7 +1327,7 @@ impl Field {
 
     /// Cuts empty openings again that clay has filled. `bare` is the skin under it.
     fn reopened(&self, p: Vec3, bare: f32, coated: f32) -> f32 {
-        let holes = self.eyes.iter().filter(|eye| !eye.has_ball);
+        let holes = self.eyes.iter().filter(|eye| eye.stays_open);
         holes.fold(coated, |skin, eye| eye.reopened(p, skin, bare - coated))
     }
 

@@ -454,6 +454,8 @@ fn headed(snarl: f32) -> Field {
     let grin = Mouth {
         smile: 0.7,
         teeth: 6,
+        blunt: 0.6,
+        flat: 0.8,
         fangs: 1.0,
         ..Mouth::default()
     };
@@ -498,10 +500,15 @@ fn headed(snarl: f32) -> Field {
         let hit = rest.raycast(from, (to - from).normalize()).unwrap();
         let mut eye = Eye::on(format!("eye{i}"), &rest, hit, 0.012 + 0.008 * i as f32).unwrap();
         eye.open = 0.5 * i as f32;
-        if i == 1 {
-            // Shuts like a purse, and looks aside.
-            (eye.lids, eye.bulge, eye.rim) = (5, 1.0, Eye::ring());
-            eye.look = Vec2::new(0.4, -0.3);
+        if i == 0 {
+            // Looks aside from behind a heavy lid.
+            (eye.bulge, eye.look) = (1.0, Vec2::new(0.4, -0.3));
+            eye.lift = [0.0, 0.1, 0.4, 0.2, 0.0, 0.0, 0.0, 0.0].into();
+        } else if i == 1 {
+            // A socket that shuts like a purse.
+            (eye.lids, eye.rim) = (5, Eye::ring());
+            (eye.has_ball, eye.is_socket, eye.depth) = (false, true, 1.6);
+            eye.lift = [0.2; 8].into();
         } else if i == 2 {
             // A gill.
             (eye.lids, eye.has_ball, eye.open, eye.depth) = (1, false, 0.4, 1.5);
