@@ -129,9 +129,10 @@ fn run(
         set_look(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         look::load_fonts(cx);
-        let screen = cx.primary_display().map(|screen| screen.visible_bounds());
+        let (bounds, display_id, placing) = place::opening(&app, cx);
         let options = WindowOptions {
-            window_bounds: Some(first_bounds(screen, cx)),
+            window_bounds: Some(bounds),
+            display_id,
             window_min_size: Some(size(px(640.0), px(420.0))),
             // Linux finds the icon and the name by it, in packaging/linux/flesh-carver.desktop.
             app_id: Some("flesh-carver".into()),
@@ -140,7 +141,13 @@ fn run(
         let opened = cx.open_window(options, move |window, cx| {
             window.set_window_title(&app.title());
             let shell = cx.new(|cx| Shell::new(app, window, cx));
-            shell.update(cx, |shell, cx| shell.begin(copies, window, cx));
+            shell.update(cx, |shell, cx| {
+                shell.placing = placing;
+                // Before anything writes down what is open now.
+                shell.put_panels();
+                shell.begin(copies, window, cx);
+                shell.watch_place(window, cx);
+            });
             shell
         });
         cx.spawn(async move |cx| {
@@ -196,6 +203,7 @@ fn first_bounds(screen: Option<Bounds<Pixels>>, cx: &gpui::App) -> WindowBounds 
 }
 
 mod note;
+mod place;
 mod prefs;
 #[cfg(all(feature = "check", target_os = "macos"))]
 mod rehearsal;
@@ -224,6 +232,7 @@ pub struct Shell {
     pub side: Side,
     pub time: Time,
     folds: Folds,
+    placing: place::Placing,
     rooms: Rooms,
     pub(crate) help: help::Card,
     view: Option<View>,
@@ -280,6 +289,7 @@ impl Shell {
             time: Time::default(),
             help: help::Card::default(),
             folds: Folds::default(),
+            placing: place::Placing::default(),
             rooms: Rooms::new([1280.0, 800.0], Folds::default()),
             view: None,
             is_behind: false,
@@ -432,6 +442,7 @@ impl Shell {
             self.run_errand(errand, window, cx);
         }
         if self.app.is_done() {
+            self.keep_place(window, cx);
             cx.quit();
         }
         if self.app.wants_drawing() {
@@ -537,6 +548,7 @@ impl Shell {
         if !self.is_behind {
             self.app.go_on_to(Instant::now());
         }
+        self.keep_panels();
         window.set_window_edited(self.app.is_unsaved());
         let title = self.app.title();
         if title != self.title {

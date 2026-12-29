@@ -42,6 +42,7 @@ mod one_side;
 mod overlay;
 mod pace;
 pub mod page;
+pub mod place;
 pub mod plain;
 pub mod prefabs;
 pub mod prefs;
