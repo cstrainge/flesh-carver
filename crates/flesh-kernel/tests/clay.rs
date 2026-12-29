@@ -895,6 +895,7 @@ fn trim_slices_off_what_hangs_past_the_line() {
         let arm = |y: f32| limb([-0.1, 0.0].map(|x| Vec3::new(x, y, 0.0)), radius);
         let limbs = [palm, arm(0.0), finger(0.0), arm(far), finger(far)];
         let parts = limbs.into_iter().enumerate().map(|(i, limb)| Part {
+            rooting: Rooting::GoesOn,
             name: format!("limb.{i}").into(),
             rest: limb.clone(),
             posed: limb,

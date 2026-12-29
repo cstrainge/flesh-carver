@@ -10,7 +10,8 @@ use glam::{Vec2, vec2};
 use crate::{
     Grip, TurnGrip,
     colors::{
-        ALARM, ALONG, AROUND, BONE, Color, DIM, NOD, OUT, OXBLOOD, PANEL, STUCK, SWAY, TRIM, TWIST, WHITE,
+        ALARM, ALONG, AROUND, BONE, Color, DIM, NOD, OUT, OXBLOOD, PANEL, STUCK, SWAY, TRIM, TWIST,
+        WHITE,
     },
     desk::{Desk, Dot, Handles, Heart, Limits, Line, Look, Ring, Spindle, Sun},
 };
