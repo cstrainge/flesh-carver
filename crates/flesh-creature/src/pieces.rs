@@ -260,27 +260,6 @@ pub fn text(name: &str) -> Option<String> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_program_without_its_folder_has_all_pieces() {
-        let nothing = BTreeMap::new();
-        let names: Vec<_> = without_file(&nothing).map(|(name, _)| name).collect();
-        assert!(
-            names.contains(&"deer") && names.contains(&"claw"),
-            "{names:?}"
-        );
-        for (name, text) in built_in() {
-            assert!(read(name, text).is_ok(), "{name}");
-        }
-        // One that has a file is not there twice.
-        let found = BTreeMap::from([("deer".to_owned(), PathBuf::new())]);
-        assert!(without_file(&found).all(|(name, _)| name != "deer"));
-    }
-}
-
 /// The skin of the first head in a piece. Files from before heads had their own `skin` name
 /// the animal that theirs came from.
 pub(crate) fn skin(name: &str) -> Option<Arc<HeadMap>> {
@@ -313,4 +292,25 @@ fn first_skin(name: &str, text: &str) -> Option<Arc<HeadMap>> {
     let first = creatures(&library.files[0].1).next()?.name()?.to_owned();
     let armature = library.creature(&first).ok()?.build().armature?;
     armature.heads().first().map(|head| head.map.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_without_its_folder_has_all_pieces() {
+        let nothing = BTreeMap::new();
+        let names: Vec<_> = without_file(&nothing).map(|(name, _)| name).collect();
+        assert!(
+            names.contains(&"deer") && names.contains(&"claw"),
+            "{names:?}"
+        );
+        for (name, text) in built_in() {
+            assert!(read(name, text).is_ok(), "{name}");
+        }
+        // One that has a file is not there twice.
+        let found = BTreeMap::from([("deer".to_owned(), PathBuf::new())]);
+        assert!(without_file(&found).all(|(name, _)| name != "deer"));
+    }
 }
