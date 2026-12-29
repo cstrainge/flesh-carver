@@ -170,7 +170,7 @@ impl Clay {
             .filter(|page| !is_used[*page as usize - 1])
             .collect();
         let tight = rest.tight(strokes);
-        let tasks = clay.tasks(tight.as_ref(), rest.creases(), strokes);
+        let tasks = clay.tasks(Some(rest), tight.as_ref(), rest.creases(), strokes);
         let tasks = tasks.into_iter();
         clay.strokes = tasks.map(|task| (task.deed(), None)).collect();
         clay.measure();
