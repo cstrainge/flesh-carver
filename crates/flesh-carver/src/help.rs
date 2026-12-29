@@ -198,6 +198,8 @@ impl Shell {
             ways,
         } = help::help(&desk);
         let layer = self.stack.hot.map(|what| what.hint());
+        // The keys have nothing to do with the layers.
+        let is_held = is_held && layer.is_none();
         let (name, says) = match (told, layer) {
             (Some(told), _) => (None, told),
             (_, Some(layer)) => (None, layer.to_owned()),

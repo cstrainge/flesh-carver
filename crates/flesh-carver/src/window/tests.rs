@@ -2,7 +2,7 @@ use gpui::{Entity, FileDropEvent, TestAppContext, TouchPhase, VisualTestContext,
 use gpui_component::input::InputState;
 
 use flesh_creature::Clay;
-use flesh_viewport::{Anatomy, Tool, settings::About};
+use flesh_viewport::{Anatomy, HairWay, Tool, settings::About};
 
 use super::*;
 
@@ -891,6 +891,55 @@ fn the_timeline_has_all_its_buttons_in_any_window(cx: &mut TestAppContext) {
             );
         }
     }
+}
+
+#[gpui::test]
+fn hair_and_feathers_grow_and_comb_with_the_mouse(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    let none = gpui::Modifiers::default();
+    let hair = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.app.studio().all_hair().into_owned())
+    };
+    let pull = |held: gpui::Modifiers, cx: &mut VisualTestContext| {
+        let [from, to] = bone(&shell, cx);
+        let along = to - from;
+        let from = from + along * 0.5;
+        // Off to the side of the limb.
+        let to = from + point(-along.y, along.x) * 0.6;
+        cx.simulate_mouse_move(from, None, held);
+        cx.simulate_mouse_down(from, MouseButton::Left, held);
+        for step in 1..=10 {
+            let at = from + (to - from) * (step as f32 / 10.0);
+            cx.simulate_mouse_move(at, MouseButton::Left, held);
+        }
+        cx.simulate_mouse_up(to, MouseButton::Left, held);
+        cx.run_until_parked();
+    };
+    let key = gpui::Modifiers {
+        control: !cfg!(target_os = "macos"),
+        platform: cfg!(target_os = "macos"),
+        ..none
+    };
+    act(&shell, Action::Pick(Tool::Hair), cx);
+    for way in [HairWay::Pull, HairWay::Feathers] {
+        act(&shell, Action::Hair(way), cx);
+        let before = hair(cx).len();
+        pull(none, cx);
+        assert_eq!(hair(cx).len(), before, "{way:?} without the key");
+        pull(key, cx);
+        assert!(hair(cx).len() > before, "{way:?} with the key");
+    }
+    // The brush and the comb need no key.
+    act(&shell, Action::Hair(HairWay::Paint), cx);
+    let before = hair(cx).len();
+    pull(none, cx);
+    let grown = hair(cx);
+    assert!(grown.len() > before + 3, "{} painted", grown.len() - before);
+    act(&shell, Action::Hair(HairWay::Comb), cx);
+    pull(none, cx);
+    let combed = hair(cx);
+    assert_eq!(combed.len(), grown.len());
+    assert!(combed != grown, "the comb moved nothing");
 }
 
 #[gpui::test]

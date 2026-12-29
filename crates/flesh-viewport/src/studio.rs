@@ -43,6 +43,7 @@ mod eyes;
 mod faces;
 pub use faces::{FaceDial, FacePart};
 mod fan;
+mod feathers;
 mod fuse;
 mod group;
 mod group_gizmo;
