@@ -305,6 +305,10 @@ fn map_cells(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) gr
         d = flesh.distance;
         room = max(room, room_of(flesh));
         is_close = room <= MAP_CLOSE * edge && d + steepest * MAP_CLOSE * edge >= 0.0;
+        if is_least && d > edge {
+            // Next to what is known, it would look like a very steep place.
+            d = FAR;
+        }
     }
     if is_close {
         mark(to, parent, c, 0.8661 * edge, false);

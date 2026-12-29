@@ -2762,6 +2762,9 @@ fn is_one_skin() -> bool {
 // it was too far off to tell.
 var<private> skin_place: vec4f = vec4f(0.0);
 
+// Whether `one_skin` only knows how far it is at least.
+var<private> is_least: bool = false;
+
 // For distances that are only looked at from afar, about the right place will do.
 var<private> near_is_enough: bool = false;
 
@@ -2886,6 +2889,7 @@ fn one_skin(posed: vec3f, p: vec3f, cell: u32) -> f32 {
     }
     var least = 1e6;
     skin_place = vec4f(0.0);
+    is_least = false;
     if page > 1u {
         let back = skin_near(posed, p, page);
         skin_place = vec4f(back.xyz, 1.0);
@@ -2897,6 +2901,7 @@ fn one_skin(posed: vec3f, p: vec3f, cell: u32) -> f32 {
             least = min(least, hold_away_now(i, p) - head_data[hold_at(i) + 15u]);
         }
         let is_far = least > head_data[at + 2u];
+        is_least = is_far;
         var needed = 0.0;
         if (clay_data[CLAY_STATE] & 3u) != 0u {
             // Clay stands out from it, and the grid is looked at a brick ahead.
