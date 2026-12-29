@@ -14,6 +14,7 @@ apt-get update -qq
 apt-get install -y -qq --no-install-recommends ./target/downloads/Flesh-Carver-Linux.deb > /dev/null
 ! ldd /opt/flesh-carver/flesh-carver | grep 'not found'
 flesh-carver check "$creature"
+flesh-carver plugins
 [ -f /opt/flesh-carver/LIBRARIES.txt ]
 . /etc/os-release
 newer=

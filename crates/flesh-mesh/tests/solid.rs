@@ -137,3 +137,41 @@ fn what_is_too_small_for_a_hollow_stays_solid() {
     assert_eq!(small.drains, 0);
     assert!(small.notices[0].contains("no room for a hollow"));
 }
+
+#[test]
+fn a_long_print_comes_in_pieces_that_peg_together() {
+    let (_, flesh) = beetle();
+    let print = |most, wall| Print {
+        size: 150.0,
+        most,
+        wall,
+        ..Print::default()
+    };
+    let whole = Solid::new(&flesh, &print(None, None)).unwrap();
+    let pieces = Solid::pieces(&flesh, &print(Some(60.0), None)).unwrap();
+    assert!((3..=5).contains(&pieces.len()), "{}", pieces.len());
+    for piece in &pieces {
+        assert_closed(piece);
+        let [low, high] = bounds(piece);
+        assert!(low.z.abs() < 1e-3);
+        assert!((high - low).max_element() < 60.5, "{}", high - low);
+    }
+    let volume = |pieces: &[Solid]| pieces.iter().map(|piece| piece.volume).sum::<f32>();
+    // Only the room around the pegs is missing.
+    let missing = whole.volume - volume(&pieces);
+    assert!((0.01..0.05 * whole.volume).contains(&missing), "{missing}");
+    // Every hollow drains through a cut, or has holes of its own.
+    let hollow = Solid::pieces(&flesh, &print(Some(60.0), Some(2.0))).unwrap();
+    hollow.iter().for_each(assert_closed);
+    assert!(
+        hollow[0].drains >= 2 * (hollow.len() - 2),
+        "{}",
+        hollow[0].drains
+    );
+    assert!(
+        volume(&hollow) < 0.75 * whole.volume,
+        "{} of {}",
+        volume(&hollow),
+        whole.volume
+    );
+}

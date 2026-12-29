@@ -19,6 +19,7 @@ check = []
 flesh-cli.workspace = true
 flesh-creature.workspace = true
 flesh-kernel.workspace = true
+flesh-plugins.workspace = true
 flesh-viewport.workspace = true
 wgpu = "30"
 

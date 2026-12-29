@@ -70,7 +70,8 @@
 //!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
 //!   pores. `metal` and a number from 0 to 1 can follow, and then where it goes by itself:
 //!   `folds`, `seams`, `edges`, `bone`, `thin`, `muscle`, `top`, `below` (where the mask before it is) and
-//!   `around` (along the edge of that), each with how much, and `patchy`.
+//!   `around` (along the edge of that), each with how much, and `patchy`, which
+//!   breaks that up into blotches, or makes some all over if there is nothing else.
 //!   What is not there is 0. `size`, `contrast`, `blotches` and `seed` say how it spreads there,
 //!   and are 0.5 and for the last one 0 if they are not there. `wears` says how deep it wears the
 //!   surface off, to show what is inside. `raised` says how far it stands out of the surface and

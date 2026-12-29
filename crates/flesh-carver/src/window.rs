@@ -10,7 +10,7 @@ use std::{
 };
 
 use flesh_viewport::{
-    OrbitCamera, Print, Tool,
+    Frame, OrbitCamera, Print, Tool,
     app::{self, App, Errand, Picked, Wants},
     colors::{ALARM, BONE, Color, DIM, EDGE, OUT, OXBLOOD, PANEL, RAISED},
     desk::{Action, Opening, Saved, WHICH},
@@ -119,6 +119,8 @@ fn run(
     );
     let mut app = app::start(creature, camera);
     app.set_build(env!("FLESH_BUILD"));
+    let shelf = flesh_cli::plugins::Shelf::standard(flesh_plugins::Way::Process);
+    app.plug_in(Box::new(shelf));
     let platform = platform()?;
     let application = gpui::Application::with_platform(platform);
     #[cfg(target_os = "macos")]
@@ -129,9 +131,10 @@ fn run(
         set_look(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         look::load_fonts(cx);
-        let screen = cx.primary_display().map(|screen| screen.visible_bounds());
+        let (bounds, display_id, placing) = place::opening(&app, cx);
         let options = WindowOptions {
-            window_bounds: Some(first_bounds(screen, cx)),
+            window_bounds: Some(bounds),
+            display_id,
             window_min_size: Some(size(px(640.0), px(420.0))),
             // Linux finds the icon and the name by it, in packaging/linux/flesh-carver.desktop.
             app_id: Some("flesh-carver".into()),
@@ -140,7 +143,13 @@ fn run(
         let opened = cx.open_window(options, move |window, cx| {
             window.set_window_title(&app.title());
             let shell = cx.new(|cx| Shell::new(app, window, cx));
-            shell.update(cx, |shell, cx| shell.begin(copies, window, cx));
+            shell.update(cx, |shell, cx| {
+                shell.placing = placing;
+                // Before anything writes down what is open now.
+                shell.put_panels();
+                shell.begin(copies, window, cx);
+                shell.watch_place(window, cx);
+            });
             shell
         });
         cx.spawn(async move |cx| {
@@ -195,7 +204,9 @@ fn first_bounds(screen: Option<Bounds<Pixels>>, cx: &gpui::App) -> WindowBounds 
     }
 }
 
+mod about;
 mod note;
+mod place;
 mod prefs;
 #[cfg(all(feature = "check", target_os = "macos"))]
 mod rehearsal;
@@ -224,6 +235,7 @@ pub struct Shell {
     pub side: Side,
     pub time: Time,
     folds: Folds,
+    placing: place::Placing,
     rooms: Rooms,
     pub(crate) help: help::Card,
     view: Option<View>,
@@ -238,6 +250,10 @@ pub struct Shell {
     /// What the title bar says.
     title: String,
     sharpness: Sharpness,
+    /// What shows, and since when nothing has been different.
+    quiet: Option<(Frame, Instant)>,
+    /// Where the small picture of the creature is taken from, while it is.
+    sitting: Option<OrbitCamera>,
     path: Path,
     pen: Option<Pen>,
     search: Option<Search>,
@@ -245,6 +261,9 @@ pub struct Shell {
     preferences: Option<Preferences>,
     pub menu: Option<menus::Open>,
     pub shows_about: bool,
+    /// Whether the version was just copied.
+    has_copied: bool,
+    about_picture: Arc<gpui::Image>,
     icon: Arc<gpui::Image>,
     pub ball: over::Ball,
     pub stack: Stack,
@@ -280,6 +299,7 @@ impl Shell {
             time: Time::default(),
             help: help::Card::default(),
             folds: Folds::default(),
+            placing: place::Placing::default(),
             rooms: Rooms::new([1280.0, 800.0], Folds::default()),
             view: None,
             is_behind: false,
@@ -288,6 +308,8 @@ impl Shell {
             losses: Vec::new(),
             title: String::new(),
             sharpness: Sharpness::default(),
+            quiet: None,
+            sitting: None,
             path: Path::default(),
             pen: None,
             search: None,
@@ -295,6 +317,8 @@ impl Shell {
             preferences: None,
             menu: None,
             shows_about: false,
+            has_copied: false,
+            about_picture: about::picture(),
             icon: Arc::new(gpui::Image::from_bytes(
                 gpui::ImageFormat::Png,
                 include_bytes!("../icon/window.png").to_vec(),
@@ -432,6 +456,7 @@ impl Shell {
             self.run_errand(errand, window, cx);
         }
         if self.app.is_done() {
+            self.keep_place(window, cx);
             cx.quit();
         }
         if self.app.wants_drawing() {
@@ -537,6 +562,7 @@ impl Shell {
         if !self.is_behind {
             self.app.go_on_to(Instant::now());
         }
+        self.keep_panels();
         window.set_window_edited(self.app.is_unsaved());
         let title = self.app.title();
         if title != self.title {
@@ -613,6 +639,32 @@ impl Shell {
         let outline = outline
             .then(|| view.draw_outline(whole, now, window))
             .flatten();
+        let is_settled = is_still && !is_behind && changed.is_none();
+        let is_settled = is_settled && !view.is_rough() && !view.waits_for_more();
+        let since = match self.quiet {
+            Some((last, since)) if last == frame && is_settled => since,
+            _ => {
+                self.quiet = Some((frame, now));
+                self.sitting = None;
+                now
+            }
+        };
+        let portrait = self.app.portrait_after().map(|wait| since + wait);
+        let portrait = match portrait {
+            Some(at) if now >= at && is_settled => {
+                self.sitting = self.sitting.or_else(|| self.app.sit());
+                match self.sitting.map(|camera| view.portray(camera)) {
+                    Some(Some(plate)) => {
+                        self.sitting = None;
+                        self.app.hang(plate);
+                        None
+                    }
+                    Some(None) => Some(now),
+                    None => None,
+                }
+            }
+            portrait => portrait,
+        };
         // The panels were laid out before the creature was measured anew.
         let again = (is_behind || self.is_behind || changed.is_some()).then_some(now);
         let next = again
@@ -621,6 +673,7 @@ impl Shell {
             .chain(more_check)
             .chain(best_check)
             .chain(outline)
+            .chain(portrait)
             .chain(self.app.next_change(now))
             .min();
         self.wake_at(next, window, cx);
@@ -972,38 +1025,6 @@ impl Shell {
             )
     }
 
-    pub fn show_about(&mut self, cx: &mut Context<Self>) {
-        self.shows_about = true;
-        cx.notify();
-    }
-
-    /// What this program is.
-    fn about(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let lines = [
-            "An expressive creature design suite, for your dreams as much as your nightmares.",
-            "Open source, under MIT or Apache 2.0.",
-        ];
-        let source = button_like("Source code on GitHub".into(), RAISED)
-            .on_click(|_, _, cx| cx.open_url(env!("CARGO_PKG_REPOSITORY")));
-        let close = button_like("Close".into(), OXBLOOD).on_click(cx.listener(|this, _, _, cx| {
-            this.shows_about = false;
-            cx.notify();
-        }));
-        self.shows_about.then(|| {
-            ask(
-                "Flesh Carver".into(),
-                concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(gpui::img(self.icon.clone()).size(px(112.0)))
-                    .children(lines)
-                    .child(div().flex().flex_wrap().gap_2().child(close).child(source)),
-            )
-        })
-    }
-
     /// What has to be answered before anything else, if there is something.
     fn question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let desk = self.app.desk();
@@ -1101,13 +1122,36 @@ impl Shell {
                     cx,
                 )
             });
+            let pieces = [
+                (None, "In one piece".to_owned()),
+                (
+                    Some(print.most.unwrap_or(Print::MOST)),
+                    format!(
+                        "Pieces with pegs, up to {:.0} mm",
+                        print.most.unwrap_or(Print::MOST)
+                    ),
+                ),
+            ];
+            let pieces = pieces.map(|(most, text)| {
+                let color = if most.is_some() == print.most.is_some() {
+                    OXBLOOD
+                } else {
+                    PANEL
+                };
+                self.choice(
+                    text.into(),
+                    color,
+                    Action::SetPrint(Print { most, ..print }),
+                    cx,
+                )
+            });
             return Some(self.asking(
                 "Print it in resin",
                 with_rest(
-                    "One closed solid in the pose it is in now, this long on its longest side. \
+                    "Closed and solid, in the pose it is in now, this long on its longest side. \
                      Supports are up to your slicer.",
                 ),
-                vec![sizes.into(), walls.into()],
+                vec![sizes.into(), walls.into(), pieces.into()],
                 [
                     ("Save .stl", Action::Print(true)),
                     ("Keep working", Action::Print(false)),

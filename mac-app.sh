@@ -18,12 +18,16 @@ identifier=io.github.cstrainge.flesh-carver
 icon=crates/flesh-carver/icon/mac.icns
 category=public.app-category.graphics-design
 copyright="Copyright © 2026 The FleshCarver contributors. MIT or Apache 2.0."
-# What goes into Contents/Resources. The tools' `extensions` folder will be in there too.
-resources="crates/flesh-creature/pieces LICENSE-MIT LICENSE-APACHE crates/flesh-kernel/THIRD-PARTY.md crates/flesh-carver/fonts/OFL.txt"
+# What goes into Contents/Resources.
+resources="extensions crates/flesh-creature/pieces LICENSE-MIT LICENSE-APACHE crates/flesh-kernel/THIRD-PARTY.md crates/flesh-carver/fonts/OFL.txt"
+# Tools in TypeScript run on V8, which compiles them on the spot. macOS stops that without this.
+entitlements=crates/flesh-carver/mac.entitlements
 # The files it opens. Leave the ending empty if there are none.
 file_ending=flesh
 file_kind="Flesh Carver Creature"
 file_icon=packaging/mac/creature.icns
+# What Finder shows of them. It has a picture for those without one.
+preview=packaging/mac/preview
 
 fail() {
     echo "$1" >&2
@@ -103,7 +107,8 @@ if [ -n "$file_ending" ]; then
             <string>$file_icon_name</string>
             <key>UTTypeConformsTo</key>
             <array>
-                <string>public.utf8-plain-text</string>
+                <string>public.data</string>
+                <string>public.content</string>
             </array>
             <key>UTTypeTagSpecification</key>
             <dict>
@@ -162,14 +167,97 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint -s "$app/Contents/Info.plist"
 
+# Makes an extension that macOS asks for what is in a file: NAME POINT CLASS PICTURE...
+make_extension() {
+    extension=$app/Contents/PlugIns/$1.appex
+    point=$2
+    class=$3
+    mkdir -p "$extension/Contents/MacOS" "$extension/Contents/Resources"
+    chips=
+    for chip in $(lipo -archs "$program"); do
+        chips="$chips -arch $chip"
+    done
+    # shellcheck disable=SC2086
+    xcrun clang $chips -mmacosx-version-min="$oldest_macos" -Os -Wall -Werror -fobjc-arc \
+        -fapplication-extension -e _NSExtensionMain -framework Cocoa -framework Quartz \
+        -framework QuickLookThumbnailing -o "$extension/Contents/MacOS/$1" "$preview/preview.m"
+    cat > "$extension/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundlePackageType</key>
+    <string>XPC!</string>
+    <key>CFBundleSupportedPlatforms</key>
+    <array>
+        <string>MacOSX</string>
+    </array>
+    <key>CFBundleName</key>
+    <string>$1</string>
+    <key>CFBundleDisplayName</key>
+    <string>$name</string>
+    <key>CFBundleIdentifier</key>
+    <string>$identifier.$1</string>
+    <key>CFBundleExecutable</key>
+    <string>$1</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$version</string>
+    <key>CFBundleVersion</key>
+    <string>$build</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>$oldest_macos</string>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key>
+        <string>$point</string>
+        <key>NSExtensionPrincipalClass</key>
+        <string>$class</string>
+        <key>NSExtensionAttributes</key>
+        <dict>
+            <key>QLSupportedContentTypes</key>
+            <array>
+                <string>$identifier.$file_ending</string>
+            </array>
+            <key>QLSupportsSearchableItems</key>
+            <false/>
+            <key>QLThumbnailMinimumDimension</key>
+            <integer>0</integer>
+        </dict>
+    </dict>
+</dict>
+</plist>
+PLIST
+    plutil -lint -s "$extension/Contents/Info.plist"
+    shift 3
+    for picture in "$@"; do
+        cp "$preview/$picture" "$extension/Contents/Resources/"
+    done
+}
+
+if [ -n "$file_ending" ] && [ -n "$preview" ]; then
+    make_extension preview com.apple.quicklook.preview FleshPreview paper.png steak.png
+    make_extension thumbnail com.apple.quicklook.thumbnail FleshThumbnail paper.png
+fi
+
 # Files from the internet carry marks that codesign refuses.
 xattr -cr "$app"
 # Apple only checks apps with the hardened runtime and a time from its own clock.
-if [ "$sign_as" = - ]; then
-    codesign --force --options runtime --sign - "$app"
-else
-    codesign --force --options runtime --timestamp --sign "$sign_as" "$app"
-fi
+sign() {
+    if [ "$sign_as" = - ]; then
+        codesign --force --options runtime --sign - "$@"
+    else
+        codesign --force --options runtime --timestamp --sign "$sign_as" "$@"
+    fi
+}
+# From the inside out. The extensions say what they have to read, or they see no pictures.
+for extension in "$app/Contents/PlugIns/"*.appex; do
+    [ ! -d "$extension" ] || sign --entitlements "$preview/preview.entitlements" "$extension"
+done
+sign --entitlements "$entitlements" "$app"
 codesign --verify --strict --deep "$app"
 
 if [ -n "$notary_profile" ]; then

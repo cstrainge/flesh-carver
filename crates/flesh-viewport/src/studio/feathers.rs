@@ -359,7 +359,7 @@ fn beside(camera: &OrbitCamera, at: [f32; 2], p: Vec3) -> Vec3 {
 }
 
 /// Every feather of a row in the pose of `flesh`.
-fn hung_feathers(flesh: &Field, row: &Scar, (stroke, side): Which) -> Vec<Lock> {
+pub(crate) fn hung_feathers(flesh: &Field, row: &Scar, (stroke, side): Which) -> Vec<Lock> {
     let zipped = row.brush().map_or(1.0, |(_, zipped)| zipped);
     let feathers = row.plumes(flesh);
     // From the middle of the first one to that of the last.
@@ -382,7 +382,10 @@ fn hung_feathers(flesh: &Field, row: &Scar, (stroke, side): Which) -> Vec<Lock> 
 mod tests {
     use flesh_kernel::{Follow, mirrored};
 
+    use flesh_mesh::StripBone;
+
     use super::*;
+    use crate::hair_strips::{feather_bones, strips};
     use crate::studio::sculpt::tests::beast;
 
     const REACH: f32 = 0.013;
@@ -431,6 +434,84 @@ mod tests {
         assert!(!studio.feather_under(&camera, middle, REACH));
         studio.show_all();
         assert_eq!(studio.seen_hair().len(), row.len());
+    }
+
+    #[test]
+    fn hair_and_feathers_turn_into_strips_that_fit_any_budget() {
+        use flesh_mesh::Hold;
+
+        let (mut studio, ..) = winged("strips");
+        let flesh = studio.resting_flesh();
+        let skin = |i: usize| {
+            let angle = i as f32 * 2.4;
+            let up = Vec3::new(angle.cos(), 0.0, angle.sin());
+            flesh.settle(up * 0.1 + Vec3::Y * (0.05 - 0.0005 * i as f32))
+        };
+        for i in 0..200 {
+            let root = skin(i);
+            let run: Vec<_> = (0..5).map(|k| root * (1.0 + 0.3 * k as f32)).collect();
+            let lock = Scar::lock(0.01, if i % 9 == 0 { 0.0 } else { 0.5 }, &flesh, &run);
+            studio.strokes.push(vec![lock.unwrap()]);
+        }
+        let budgets = [900, 300, 90];
+        let growth = strips(&flesh, &studio.strokes, budgets, 256);
+        assert_eq!(growth.pictures.len(), 3);
+        for picture in &growth.pictures {
+            assert_eq!(picture.pixels.len(), 256 * 256 * picture.channels);
+        }
+        let [hair, plumes] = &growth.strips[..] else {
+            panic!("there are both");
+        };
+        for (mesh, budget) in hair.versions.iter().zip(budgets) {
+            let count = mesh.quads.len();
+            assert!(count <= budget && count > budget / 3, "{count} of {budget}");
+        }
+        for (all, mesh) in growth
+            .strips
+            .iter()
+            .flat_map(|all| all.versions.iter().map(move |mesh| (all, mesh)))
+        {
+            let count = mesh.points.len();
+            assert_eq!((mesh.normals.len(), mesh.holds.len()), (count, count));
+            assert_eq!(mesh.uvs.len(), mesh.quads.len());
+            assert!(mesh.quads.iter().flatten().all(|i| (*i as usize) < count));
+            let inside = |uv: &Vec2| uv.min_element() >= 0.0 && uv.max_element() <= 1.0;
+            assert!(mesh.uvs.iter().flatten().all(inside));
+            assert!(mesh.normals.iter().all(|n| n.is_normalized()));
+            assert!(mesh.points.iter().all(|p| p.length() < 2.0));
+            for hold in &mesh.holds {
+                match hold {
+                    Hold::Skin(root) => assert!(flesh.distance(*root).value.abs() < 2e-3),
+                    Hold::Bone(i) => assert!(*i < all.bones.len()),
+                }
+            }
+        }
+
+        // The bones go where the feathers do, and are the same ones in every pose and with
+        // every slider.
+        let names = |bones: &[StripBone]| -> Vec<String> {
+            bones.iter().map(|bone| bone.name.clone()).collect()
+        };
+        assert!(plumes.bones.len() > 2);
+        let limb = studio.armature.find("limb_right.1").unwrap();
+        let shoulder = studio.armature.parent_of(limb).unwrap_or(limb);
+        for joint in [shoulder, limb] {
+            let turn = flesh_kernel::Quat::from_rotation_z(0.7);
+            studio.pose.bend(joint, turn);
+        }
+        studio.repose();
+        let posed = feather_bones(&studio.flesh, &studio.strokes);
+        assert_eq!(names(&posed), names(&plumes.bones));
+        let far = posed.iter().zip(&plumes.bones);
+        let far = far.map(|(a, b)| a.root.distance(b.root) + a.turn.angle_between(b.turn));
+        assert!(far.fold(0.0, f32::max) > 0.3);
+        for row in &mut studio.strokes[0] {
+            row.set_dose(0.0);
+        }
+        let hidden = strips(&flesh, &studio.strokes, budgets, 64);
+        assert_eq!(names(&hidden.strips[1].bones), names(&plumes.bones));
+        assert!(hidden.strips[1].versions[0].quads.is_empty());
+        assert!(strips(&flesh, &[], budgets, 64).strips.is_empty());
     }
 
     #[test]

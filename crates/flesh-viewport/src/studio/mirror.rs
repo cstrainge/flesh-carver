@@ -175,32 +175,40 @@ impl Studio {
             return;
         }
         let mut pose = self.pose.clone();
-        for (joint, _) in self.armature.joints(before) {
+        // Looking for twins takes long with hundreds of joints, and most have not moved.
+        let joints = self.armature.joints(before);
+        for &(joint, _) in &joints {
+            if self.pose.rotation(joint) == before.rotation(joint) {
+                continue;
+            }
             let turn = self.pose.rotation(joint) * before.rotation(joint).inverse();
             let twin = self.other(self.armature.name(joint));
             if let Some(twin) = twin.and_then(|twin| self.armature.find(&twin))
-                && self.pose.rotation(joint) != before.rotation(joint)
                 && !self.armature.is_locked(twin)
             {
                 let turned = mirrored_turn(turn) * before.rotation(twin);
                 pose.bend(twin, turned.normalize());
             }
         }
-        for (joint, _) in self.armature.joints(before) {
+        for &(joint, _) in &joints {
             let by = self.pose.glided(joint) - before.glided(joint);
+            if by == Vec2::ZERO {
+                continue;
+            }
             let twin = self.other(self.armature.name(joint));
-            if let Some(twin) = twin.and_then(|twin| self.armature.find(&twin))
-                && by != Vec2::ZERO
-            {
+            if let Some(twin) = twin.and_then(|twin| self.armature.find(&twin)) {
                 pose.glide(twin, before.glided(twin) + mirrored_glide(by));
             }
         }
-        for (joint, _) in self.armature.joints(before) {
+        for &(joint, _) in &joints {
+            let [now, then] = [&self.pose, before].map(|pose| pose.stretched(joint));
+            if now == then && self.pose.is_broken(joint) == before.is_broken(joint) {
+                continue;
+            }
             let twin = self.other(self.armature.name(joint));
             let Some(twin) = twin.and_then(|twin| self.armature.find(&twin)) else {
                 continue;
             };
-            let [now, then] = [&self.pose, before].map(|pose| pose.stretched(joint));
             if now != then {
                 pose.stretch(twin, before.stretched(twin) * now / then);
             }

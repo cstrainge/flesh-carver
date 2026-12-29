@@ -1178,3 +1178,39 @@ fn the_preferences_fit_any_window(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn what_was_open_and_folded_comes_back(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    shell.update(cx, |shell, _| {
+        shell.folds.side = Some(true);
+        shell.side.fold(vec!["Pose".into()]);
+        shell.bar.pin_all(Some(vec!["Cut".into()]));
+        shell.app.answer(vec![Action::OpenHelp(true)], None, false);
+        shell.keep_panels();
+        // As at a new start.
+        shell.folds = Folds::default();
+        shell.side.fold(Vec::new());
+        shell.bar.pin_all(None);
+        shell.app.answer(vec![Action::OpenHelp(false)], None, false);
+        shell.put_panels();
+        assert_eq!(shell.folds.side, Some(true));
+        assert_eq!(shell.side.folded(), ["Pose"]);
+        assert_eq!(shell.bar.own_pins(), Some(vec!["Cut".into()]));
+        assert!(shell.app.desk().has_help_open);
+    });
+}
+
+#[gpui::test]
+fn the_version_can_be_copied(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    for wide in [1280.0, 640.0] {
+        cx.simulate_resize(size(px(wide), px(420.0f32.max(wide / 1.6))));
+        shell.update(cx, Shell::show_about);
+        cx.run_until_parked();
+        let report = shell.read_with(cx, |shell, _| shell.report());
+        assert!(report.contains(env!("CARGO_PKG_VERSION")), "{report}");
+        cx.simulate_keystrokes("escape");
+        assert!(!shell.read_with(cx, |shell, _| shell.shows_about));
+    }
+}

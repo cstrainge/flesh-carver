@@ -2359,6 +2359,15 @@ impl Document {
         true
     }
 
+    /// What `redo` would bring back. Without it there is nothing, until it is put back.
+    pub fn take_redo(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.redo)
+    }
+
+    pub fn put_redo(&mut self, redo: Vec<String>) {
+        self.redo = redo;
+    }
+
     /// Repeats the last drag that was undone. Returns false if there is none.
     pub fn redo(&mut self) -> bool {
         self.cancel();

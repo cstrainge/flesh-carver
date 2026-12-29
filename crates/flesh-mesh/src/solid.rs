@@ -15,10 +15,14 @@ use std::{
 use flesh_kernel::{Field, Vec3};
 use rayon::prelude::*;
 
-use crate::MeshError;
+use crate::{
+    MeshError,
+    pieces::{Cell, Cuts},
+};
 
 /// How to print a creature. All lengths are in millimeters.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Print {
     /// How long its longest side gets.
     pub size: f32,
@@ -28,6 +32,10 @@ pub struct Print {
     pub drain: f32,
     /// Bones and plates that would be thinner than this get this thick.
     pub least: f32,
+    /// How long a piece may get. What is longer is cut into several that peg together.
+    pub most: Option<f32>,
+    /// How much room there is around those pegs, on each side.
+    pub gap: f32,
 }
 
 impl Default for Print {
@@ -37,6 +45,8 @@ impl Default for Print {
             wall: None,
             drain: 3.0,
             least: 0.8,
+            most: None,
+            gap: Self::GAP,
         }
     }
 }
@@ -44,11 +54,20 @@ impl Default for Print {
 impl Print {
     /// How thick walls are unless the artist wants something else.
     pub const WALL: f32 = 2.0;
+    /// Enough for resin that swells a little as it cures.
+    pub const GAP: f32 = 0.2;
+    /// The longest piece unless the artist wants something else. Most small printers take it.
+    pub const MOST: f32 = 120.0;
 
     /// How far apart its points are. No finer than printers are, or than fits in a file that
     /// slicers can take.
     fn detail(&self) -> f32 {
-        (self.size / 650.0).max(0.05)
+        let steps = match self.most.filter(|most| *most < self.size) {
+            // Pieces are fuller than whole creatures.
+            Some(most) => most / 500.0,
+            None => self.size / 650.0,
+        };
+        steps.max(0.05)
     }
 }
 
@@ -66,6 +85,10 @@ pub struct Solid {
     pub notices: Vec<String>,
 }
 
+/// Whatever a cut leaves of this size is lost, in millimeters.
+const FLAKE: f32 = 2.0;
+/// And a piece up to this size is easy to lose, in millimeters.
+const SPLINTER: f32 = 10.0;
 /// Cubes along each side of a block.
 const BLOCK: i32 = 8;
 /// Blocks are left out if they are further from the surface than their size times this.
@@ -78,20 +101,35 @@ const COARSE: f32 = 0.4;
 const WORTH: f32 = 0.6;
 
 impl Solid {
-    /// `flesh` has to have its scars as [detail](Field::set_joint_detail).
+    /// The whole creature as one, however large that is. `flesh` has to have its scars as
+    /// [detail](Field::set_joint_detail).
     pub fn new(flesh: &Field, print: &Print) -> Result<Self, MeshError> {
+        let print = Print {
+            most: None,
+            ..*print
+        };
+        let mut all = Self::pieces(flesh, &print)?;
+        Ok(all.swap_remove(0))
+    }
+
+    /// The same in as many pieces as it takes, from the ground up. The first one has the
+    /// notices for all.
+    pub fn pieces(flesh: &Field, print: &Print) -> Result<Vec<Self>, MeshError> {
         let shape = Shape::new(flesh);
         // First roughly, for the size and for the walls.
         let radius = flesh.bounding_sphere().1;
         let rough = Skin::new(&shape, radius / 120.0);
-        let [low, high] = rough.bounds()?;
-        let scale = print.size / (high - low).max_element();
+        let bounds = rough.bounds()?;
+        let scale = print.size / (bounds[1] - bounds[0]).max_element();
         let shape = Shape {
             least: 0.5 * print.least / scale,
             ..shape
         };
         let cell = print.detail() / scale;
         let mut notices = Vec::new();
+        let deep = |p: Vec3| -shape.outside(p);
+        let cuts = print.most.filter(|most| *most < print.size);
+        let cuts = cuts.map(|most| Cuts::new(&deep, bounds, scale, most, print.gap));
         let hollow = print.wall.map(|wall| {
             Hollow::new(
                 &shape,
@@ -99,45 +137,74 @@ impl Solid {
                 0.5 * print.drain / scale,
                 scale,
                 radius,
+                cuts.as_ref(),
             )
         });
-        let (drains, hollow) = match hollow {
-            Some(hollow) if hollow.drains.is_empty() => {
+        let hollow = hollow.filter(|hollow| {
+            if hollow.drains.is_empty() {
                 notices.push("It has no room for a hollow at this size, so it is solid".into());
-                (0, None)
             }
-            Some(hollow) => (hollow.drains.len(), Some(hollow)),
-            None => (0, None),
-        };
-        let shape = Shape { hollow, ..shape };
-        let skin = Skin::new(&shape, cell);
-        let (skin, loose) = skin.whole();
-        if loose > 0 {
-            let parts = if loose == 1 { "part" } else { "parts" };
-            notices.push(format!(
-                "{loose} {parts} touch nothing else, and will come off the printer loose"
-            ));
-        }
-        let [low, high] = skin.bounds()?;
-        let middle = 0.5 * (low + high);
-        // Printers have z up.
-        let place = |p: &Vec3| {
-            let p = Vec3::new(p.x - middle.x, p.y - low.y, p.z - middle.z) * scale;
-            Vec3::new(p.x, -p.z, p.y)
-        };
-        let mut solid = Self {
-            points: skin.points.iter().map(place).collect(),
-            faces: skin.faces,
-            drains,
-            volume: 0.0,
-            notices,
-        };
-        let cubic = solid.faces.iter().map(|face| {
-            let [a, b, c] = face.map(|i| solid.points[i as usize].as_dvec3());
-            a.cross(b).dot(c) / 6.0
+            !hollow.drains.is_empty()
         });
-        solid.volume = (cubic.sum::<f64>() / 1000.0) as f32;
-        Ok(solid)
+        let drains = hollow.as_ref().map_or(0, |hollow| hollow.drains.len());
+        let mut shape = Shape { hollow, ..shape };
+        let mut solids = Vec::new();
+        if let Some(cuts) = cuts {
+            if cuts.bare > 0 {
+                let faces = if cuts.bare == 1 { "cut is" } else { "cuts are" };
+                notices.push(format!(
+                    "{} {faces} too thin for a peg, so those pieces only have glue",
+                    cuts.bare
+                ));
+            }
+            let mut flakes = 0;
+            let mut splinters = Vec::new();
+            let cells = cuts.cells();
+            let mut cuts = Some(cuts);
+            for own in cells {
+                cuts = cuts.or_else(|| shape.cuts.take().map(|(cuts, _)| cuts));
+                shape.cuts = cuts.take().map(|cuts| (cuts, own));
+                for skin in Skin::new(&shape, cell).shells() {
+                    let Ok([low, high]) = skin.bounds() else {
+                        continue;
+                    };
+                    if (high - low).max_element() * scale < FLAKE {
+                        flakes += 1;
+                        continue;
+                    }
+                    solids.push(skin.placed(scale)?);
+                    if (high - low).max_element() * scale < SPLINTER {
+                        splinters.push(solids.len().to_string());
+                    }
+                }
+            }
+            if !splinters.is_empty() {
+                let which = splinters.join(", ");
+                notices.push(format!(
+                    "Under {SPLINTER:.0} mm and easy to lose: piece {which}. Another length may cut better"
+                ));
+            }
+            if flakes > 0 {
+                notices.push(format!(
+                    "{flakes} crumbs under {FLAKE:.0} mm at the cuts are left out"
+                ));
+            }
+        } else {
+            let (skin, loose) = Skin::new(&shape, cell).whole();
+            if loose > 0 {
+                let parts = if loose == 1 { "part" } else { "parts" };
+                notices.push(format!(
+                    "{loose} {parts} touch nothing else, and will come off the printer loose"
+                ));
+            }
+            solids.push(skin.placed(scale)?);
+        }
+        let Some(first) = solids.first_mut() else {
+            return Err(MeshError("there is nothing".into()));
+        };
+        first.notices = notices;
+        first.drains = drains;
+        Ok(solids)
     }
 
     /// Writes a binary STL file, which every slicer reads and takes for millimeters.
@@ -165,6 +232,8 @@ struct Shape<'a> {
     /// Bones are at least this thick, in radius.
     least: f32,
     hollow: Option<Hollow>,
+    /// Where it is cut, and which piece this is.
+    cuts: Option<(Cuts, Cell)>,
 }
 
 impl<'a> Shape<'a> {
@@ -173,6 +242,7 @@ impl<'a> Shape<'a> {
             flesh,
             least: 0.0,
             hollow: None,
+            cuts: None,
         }
     }
 
@@ -207,10 +277,30 @@ impl<'a> Shape<'a> {
 
     fn distance(&self, p: Vec3) -> f32 {
         let away = self.outside(p);
-        match &self.hollow {
-            Some(hollow) => away.max(hollow.inside(p)),
+        let own = self.cuts.as_ref().map(|(_, own)| *own);
+        let away = match &self.hollow {
+            Some(hollow) => away.max(hollow.inside(p, own)),
+            None => away,
+        };
+        match &self.cuts {
+            Some((cuts, own)) => cuts.distance(*own, p, away),
             None => away,
         }
+    }
+
+    /// The corners of a box with all of it.
+    fn room(&self) -> [Vec3; 2] {
+        let (center, radius) = self.flesh.bounding_sphere();
+        let radius = radius + self.least;
+        let all = [center - radius, center + radius];
+        let Some((cuts, own)) = &self.cuts else {
+            return all;
+        };
+        let [low, high] = cuts.room(*own);
+        [
+            all[0].max(low),
+            all[1].min(high + cuts.reach()).max(all[0].max(low)),
+        ]
     }
 }
 
@@ -230,6 +320,8 @@ struct Drain {
     from: Vec3,
     to: Vec3,
     radius: f32,
+    /// The only piece that it is in, if it starts on a cut.
+    own: Option<Cell>,
 }
 
 impl Drain {
@@ -241,7 +333,14 @@ impl Drain {
 }
 
 impl Hollow {
-    fn new(shape: &Shape, wall: f32, hole: f32, scale: f32, radius: f32) -> Self {
+    fn new(
+        shape: &Shape,
+        wall: f32,
+        hole: f32,
+        scale: f32,
+        radius: f32,
+        cuts: Option<&Cuts>,
+    ) -> Self {
         // A large creature with thin walls would take forever otherwise.
         let cell = (COARSE * wall).max(radius / 200.0);
         let skin = Skin::new(shape, cell);
@@ -273,7 +372,8 @@ impl Hollow {
                     least = least.min(p.distance_squared(*q));
                 }
             }
-            least.sqrt() - wall
+            let free = cuts.map_or(f32::INFINITY, |cuts| cuts.free(p, wall));
+            (least.sqrt() - wall).min(free)
         });
         let mut hollow = Self {
             low,
@@ -285,7 +385,9 @@ impl Hollow {
         let worth = WORTH * 1000.0 / (scale * cell).powi(3);
         for room in hollow.rooms() {
             let drains = if room.len() as f32 > worth {
-                hollow.drains_of(shape, &room, &skin, [wall, hole])
+                let hidden = cuts.map(|cuts| hollow.drains_in(cuts, shape, &room, [wall, hole]));
+                let hidden = hidden.filter(|drains| !drains.is_empty());
+                hidden.unwrap_or_else(|| hollow.drains_of(shape, &room, &skin, [wall, hole]))
             } else {
                 Vec::new()
             };
@@ -326,6 +428,51 @@ impl Hollow {
         rooms
     }
 
+    fn place(&self, i: usize) -> Vec3 {
+        let [x, y, _] = self.count;
+        let place = [i % x, i / x % y, i / x / y].map(|v| v as f32);
+        self.low + Vec3::from_array(place) * self.cell
+    }
+
+    /// Two holes for a room on the cuts next to it, where nobody sees them.
+    fn drains_in(
+        &self,
+        cuts: &Cuts,
+        shape: &Shape,
+        room: &[usize],
+        [wall, hole]: [f32; 2],
+    ) -> Vec<Drain> {
+        let own = cuts.cell(self.place(room[0]));
+        let edge = hole + 0.5 * wall;
+        let far = cuts.reach() + 2.0 * wall + 2.0 * self.cell;
+        let ways = room.par_iter().flat_map_iter(|i| {
+            let p = self.place(*i);
+            let near = cuts
+                .faces(own, p)
+                .filter(move |(on, _)| on.distance(p) < far);
+            near.filter_map(move |(on, into)| {
+                let deep = (-shape.outside(on)).min(-shape.outside(p));
+                let is_free = deep > edge && cuts.off_pegs(on) > edge;
+                let drain = Drain {
+                    from: on - into * hole,
+                    to: p + into * self.cell,
+                    radius: hole,
+                    own: Some(own),
+                };
+                is_free.then_some((deep, drain))
+            })
+        });
+        let ways: Vec<(f32, Drain)> = ways.collect();
+        let Some((_, first)) = ways.iter().max_by(|a, b| a.0.total_cmp(&b.0)) else {
+            return Vec::new();
+        };
+        let away = |drain: &Drain| drain.from.distance(first.from);
+        let second = ways.iter().map(|(_, drain)| drain);
+        let second = second.max_by(|a, b| away(a).total_cmp(&away(b)));
+        let second = second.filter(|drain| away(drain) > 4.0 * hole);
+        std::iter::once(first).chain(second).copied().collect()
+    }
+
     /// Two holes for a room: one below, where they show least, and another far from it, or
     /// the air could not get in.
     fn drains_of(
@@ -353,6 +500,7 @@ impl Hollow {
                 from: *p + *out * (1.5 * hole),
                 to: *p - *out * (1.8 * wall),
                 radius: hole,
+                own: None,
             })
             // A drill would run into something else there.
             .filter(|drain| shape.outside(drain.from) > 0.9 * hole)
@@ -386,8 +534,10 @@ impl Hollow {
     }
 
     /// How far a point is in the hollow or in one of its holes.
-    fn inside(&self, p: Vec3) -> f32 {
-        let holes = self.drains.iter().map(|drain| -drain.distance(p));
+    fn inside(&self, p: Vec3, own: Option<Cell>) -> f32 {
+        let holes = self.drains.iter();
+        let holes = holes.filter(|drain| drain.own.is_none() || drain.own == own);
+        let holes = holes.map(|drain| -drain.distance(p));
         holes.fold(self.room(p), f32::max)
     }
 
@@ -478,19 +628,19 @@ fn number(corner: [i32; 3]) -> i64 {
 impl Skin {
     /// Looks everywhere, so that it finds every part of the shape, attached or not.
     fn new(shape: &Shape, cell: f32) -> Self {
-        let (center, radius) = shape.flesh.bounding_sphere();
-        let radius = radius + shape.least;
+        let [from, to] = shape.room();
         let block = BLOCK as f32 * cell;
-        let side = (2.0 * radius / block).ceil() as i32 + 2;
+        let sides = ((to - from) / block).ceil().as_ivec3() + 2;
         // Off the middle, or a creature that is the same on both sides would have corners
         // right on its surface.
-        let low = center - Vec3::splat(0.5 * side as f32 * block) + 0.37 * cell;
+        let low = 0.5 * (from + to - sides.as_vec3() * block) + 0.37 * cell;
+        let [wide, tall, _] = sides.to_array();
         let at = |corner: [i32; 3]| low + Vec3::from_array(corner.map(|v| v as f32)) * cell;
         let table = (0..256).map(|bits| loops(std::array::from_fn(|k| bits >> k & 1 == 1)));
         let table: Vec<_> = table.collect();
-        let blocks = (0..side.pow(3)).into_par_iter();
+        let blocks = (0..sides.element_product()).into_par_iter();
         let found = blocks.flat_map_iter(|i| {
-            let first = [i % side, i / side % side, i / side / side].map(|v| v * BLOCK);
+            let first = [i % wide, i / wide % tall, i / wide / tall].map(|v| v * BLOCK);
             let middle = at(first) + 0.5 * block;
             let mut found: Vec<[(Edge, Vec3); 3]> = Vec::new();
             if shape.distance(middle).abs() > STEEP * block {
@@ -574,9 +724,30 @@ impl Skin {
         normals.into_iter().map(Vec3::normalize_or_zero).collect()
     }
 
-    /// The same without bubbles that are closed in and without crumbs, and how many parts
-    /// there are besides the largest.
-    fn whole(self) -> (Self, usize) {
+    /// As it comes out of the printer, on the ground, with z up.
+    fn placed(self, scale: f32) -> Result<Solid, MeshError> {
+        let [low, high] = self.bounds()?;
+        let middle = 0.5 * (low + high);
+        let place = |p: &Vec3| {
+            let p = Vec3::new(p.x - middle.x, p.y - low.y, p.z - middle.z) * scale;
+            Vec3::new(p.x, -p.z, p.y)
+        };
+        let mut solid = Solid {
+            points: self.points.iter().map(place).collect(),
+            faces: self.faces,
+            ..Solid::default()
+        };
+        let cubic = solid.faces.iter().map(|face| {
+            let [a, b, c] = face.map(|i| solid.points[i as usize].as_dvec3());
+            a.cross(b).dot(c) / 6.0
+        });
+        solid.volume = (cubic.sum::<f64>() / 1000.0) as f32;
+        Ok(solid)
+    }
+
+    /// Which part each point belongs to, and how much is in every part. A bubble is inside
+    /// out, and less than nothing.
+    fn parts(&self) -> (Vec<u32>, Vec<f64>) {
         let mut near: Vec<Vec<u32>> = vec![Vec::new(); self.points.len()];
         for [a, b, c] in &self.faces {
             near[*a as usize].push(*b);
@@ -606,10 +777,11 @@ impl Skin {
             let [a, b, c] = face.map(|i| self.points[i as usize].as_dvec3());
             sizes[shell[face[0] as usize] as usize] += a.cross(b).dot(c) / 6.0;
         }
-        let most = sizes.iter().copied().fold(0.0, f64::max);
-        // A bubble is inside out.
-        let is_kept = |shell: u32| sizes[shell as usize] > 1e-7 * most;
-        let loose = (0..count).filter(|shell| is_kept(*shell)).count();
+        (shell, sizes)
+    }
+
+    /// Only the parts that are wanted.
+    fn only(&self, shell: &[u32], is_kept: impl Fn(u32) -> bool) -> Self {
         let mut whole = Self::default();
         let mut index = vec![u32::MAX; self.points.len()];
         for (i, p) in self.points.iter().enumerate() {
@@ -621,7 +793,27 @@ impl Skin {
         let faces = self.faces.iter();
         let faces = faces.filter(|face| is_kept(shell[face[0] as usize]));
         whole.faces = faces.map(|face| face.map(|i| index[i as usize])).collect();
-        (whole, loose.saturating_sub(1))
+        whole
+    }
+
+    /// The same without bubbles that are closed in and without crumbs, and how many parts
+    /// there are besides the largest.
+    fn whole(self) -> (Self, usize) {
+        let (shell, sizes) = self.parts();
+        let most = sizes.iter().copied().fold(0.0, f64::max);
+        let is_kept = |shell: u32| sizes[shell as usize] > 1e-7 * most;
+        let loose = (0..sizes.len() as u32).filter(|shell| is_kept(*shell));
+        let loose = loose.count();
+        (self.only(&shell, is_kept), loose.saturating_sub(1))
+    }
+
+    /// Every part for itself, without bubbles.
+    fn shells(self) -> Vec<Self> {
+        let (shell, sizes) = self.parts();
+        let most = sizes.iter().copied().fold(0.0, f64::max);
+        let kept = (0..sizes.len()).filter(|part| sizes[*part] > 1e-7 * most);
+        kept.map(|part| self.only(&shell, |own| own as usize == part))
+            .collect()
     }
 }
 
