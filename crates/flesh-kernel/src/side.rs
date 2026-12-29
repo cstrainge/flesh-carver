@@ -330,7 +330,7 @@ impl Scar {
             let from = flesh.plate(&anchor.bone)?.turn;
             Some([from, flesh.plate(&body.twin(&anchor.bone)?)?.turn])
         });
-        let points = self.points().iter().filter_map(|anchors| {
+        let points = self.points().iter().map(|anchors| {
             let twins = anchors.iter().filter_map(|anchor| {
                 let mut twin = Anchor {
                     bone: body.twin(&anchor.bone)?,
@@ -343,7 +343,7 @@ impl Scar {
             let weight: f32 = twins.iter().map(|anchor| anchor.weight).sum();
             (weight > 0.5).then_some(twins)
         });
-        let mut twin = self.with_points(points.collect());
+        let mut twin = self.with_each_point(points);
         if let Some(hair) = self.mirrored_hair(on_plates) {
             twin = twin.with_hair(hair);
         }

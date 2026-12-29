@@ -223,6 +223,25 @@ pub fn marks(key: &Key, held: Modifiers) -> bool {
     plain(MARK).are(key, held)
 }
 
+/// What a drag does while a key is down. For pens, which have no wheel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// Slides the view. Together with [`Zoom`](Self::Zoom) it turns.
+    Slide,
+    Zoom,
+    /// Sizes the brush sideways, and makes it stronger or weaker up and down.
+    Tune,
+}
+
+/// The keys for those.
+const HOLDS: [(&str, Hold); 3] = [("v", Hold::Slide), ("z", Hold::Zoom), ("c", Hold::Tune)];
+
+/// What this key does for as long as it is down.
+pub fn hold(key: &Key, held: Modifiers) -> Option<Hold> {
+    let own = HOLDS.iter().find(|(own, _)| plain(*own).are(key, held));
+    own.map(|(_, hold)| *hold)
+}
+
 /// What opens the search, and closes it again.
 pub fn search_keys() -> [Keys; 2] {
     [with_both("p"), with_command("k")]
@@ -301,7 +320,7 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             run: Vec::new(),
             shows: Some(Sight::About),
             ..Command::new(
-                "About FleshCarver",
+                "About Flesh Carver",
                 "Its version, license and source",
                 Action::Undo,
             )

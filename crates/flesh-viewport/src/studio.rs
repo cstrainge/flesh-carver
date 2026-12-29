@@ -311,6 +311,8 @@ pub struct Studio {
     /// The clay on each plate that was sculpted.
     shells: Vec<Arc<Clay>>,
     brushes: Brushes,
+    /// How hard the pen presses, up to 1.
+    press: f32,
     masks: Masks,
     solid: Solid,
     hair: Hair,
@@ -493,6 +495,7 @@ impl Studio {
             is_clay_due: false,
             shells: Vec::new(),
             brushes: Brushes::default(),
+            press: 1.0,
             masks: Masks::default(),
             solid: Solid::default(),
             hair: Hair::default(),

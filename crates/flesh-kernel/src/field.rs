@@ -1236,17 +1236,20 @@ impl Field {
             let (center, radius) = self.rest_spheres[i];
             p.distance(center) - radius
         };
-        let mut parts: Vec<(usize, f32)> = (0..self.parts.len()).map(|i| (i, away(i))).collect();
-        let known = |(i, _): &&(usize, f32)| is_in(&self.parts[*i]);
-        let first = parts.iter().filter(known);
-        let first = first.min_by(|a, b| a.1.total_cmp(&b.1));
-        let skin = first.map_or(0.0, |(i, _)| self.parts[*i].rest.distance(p).value);
+        let mut first = (None, f32::INFINITY);
+        for i in 0..self.parts.len() {
+            let away = away(i);
+            if away < first.1 && is_in(&self.parts[i]) {
+                first = (Some(i), away);
+            }
+        }
+        let skin = first
+            .0
+            .map_or(0.0, |i| self.parts[i].rest.distance(p).value);
         // The nearest one itself must not get lost to rounding.
         let far = skin + pull + 1e-4;
-        parts.retain(|(i, away)| *away <= far && is_in(&self.parts[*i]));
-        let parts = parts
-            .iter()
-            .map(|(i, _)| (&self.parts[*i], self.strands[*i]));
+        let parts = (0..self.parts.len()).filter(|i| away(*i) <= far && is_in(&self.parts[*i]));
+        let parts = parts.map(|i| (&self.parts[i], self.strands[i]));
         // The first piece of a muscle can be out of reach when the next is not.
         let mut strand = 0;
         let mut total = Distance {
