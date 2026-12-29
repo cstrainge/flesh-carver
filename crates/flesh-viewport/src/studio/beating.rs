@@ -370,6 +370,12 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.stand("move1", dice.below(48) as u32);
             studio.blink();
             studio.tend_take();
+            studio.show_weight(dice.below(2) == 0);
+            studio.tend_weight();
+            studio.ghost(dice.between(0.0, 48.0));
+            if dice.below(4) == 0 {
+                studio.take_weight();
+            }
             studio.perform("move1", dice.between(0.0, 48.0), 0.3);
             studio.stop_playing();
         }

@@ -529,6 +529,24 @@ fn opening(armature: &Armature, key: &Stance, name: &str) -> f32 {
     }
 }
 
+/// Whether the creature can put a joint on the floor. Bellies of muscles only follow.
+fn can_stand(armature: &Armature, joint: JointId) -> bool {
+    joint != Armature::ROOT && !armature.is_belly(joint) && !armature.is_secondary(joint)
+}
+
+/// What touches the floor in a pose, and where.
+pub(crate) fn stands_on(armature: &Armature, pose: &Pose, floor: &Floor) -> Vec<(JointId, Vec3)> {
+    let mut joints = armature.joints(pose);
+    let start = joints[0].1;
+    let reach = joints.iter().map(|(_, at)| at.distance(start));
+    let size = reach.fold(0.0, f32::max);
+    joints.retain(|(joint, at)| {
+        let above = floor.above(*at) - armature.joint_at_rest(*joint).radius;
+        can_stand(armature, *joint) && above < TOUCHES * size
+    });
+    joints
+}
+
 /// Keeps what stands still on its place while the body moves, and everything out of the floor.
 ///
 /// What is pinned in both keys around this moment stands still, and so does what is on the
@@ -559,7 +577,7 @@ fn planted(
             return Some((*joint, along()));
         }
         let floor = floor?;
-        if *joint == Armature::ROOT || armature.is_belly(*joint) || armature.is_secondary(*joint) {
+        if !can_stand(armature, *joint) {
             return None;
         }
         // How far its flesh is above the floor, or below.

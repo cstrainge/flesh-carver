@@ -679,6 +679,7 @@ impl App {
         }
         self.back_on_stage();
         self.tend_take();
+        self.changed |= self.studio.tend_weight();
         self.glide(now);
         self.swing(now);
         self.changed |= self.studio.change_hide();
@@ -1377,6 +1378,14 @@ impl App {
                 _ => Vec::new(),
             },
             hearts: beats.collect(),
+            ghost: self.weight_ghost().map(|ghost| desk::Ghost {
+                bones: ghost
+                    .bones
+                    .iter()
+                    .map(|ends| ends.each_ref().map(pixels))
+                    .collect(),
+                weight: [ghost.weight, ghost.below].each_ref().map(pixels),
+            }),
             dots,
             gizmo,
             draws_ribs: self.studio.draws_ribs(),
@@ -1619,6 +1628,8 @@ impl App {
             | Action::GoToKey { .. }
             | Action::SetKey
             | Action::Blink
+            | Action::ShowWeight(_)
+            | Action::TakeWeight
             | Action::DeleteKey(_)
             | Action::SlideKey { .. } => self.act_on_move(action),
             Action::Pick(tool) => self.pick(tool),
