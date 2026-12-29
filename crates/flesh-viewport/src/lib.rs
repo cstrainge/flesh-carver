@@ -23,6 +23,7 @@ pub use flesh_kernel::Veins;
 pub use flesh_mesh::{Print, Size};
 pub mod engines;
 mod fat;
+pub mod find;
 pub mod godot;
 mod ground;
 mod hair;
