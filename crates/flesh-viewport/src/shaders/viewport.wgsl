@@ -269,6 +269,12 @@ fn shining_through(p: vec3f, n: vec3f, facing: f32) -> f32 {
     if facing > -0.02 {
         return 0.0;
     }
+    // The samples of the solid tell nearly for free that most flesh is thick.
+    let blur = 1.5 * map_number(MAP_EDGE) / f32(CELL_SAMPLES);
+    let deep = p - n * max(SHEER, 2.0 * blur);
+    if solid_distance(deep, cell_at(deep)) < -blur {
+        return 0.0;
+    }
     let there = p - n * SHEER;
     // Out on the other side again, if it is thin enough.
     let thin = clamp(flesh_in(there, 1.0, cell_at(there).at).skin / SHEER, 0.0, 1.0);
