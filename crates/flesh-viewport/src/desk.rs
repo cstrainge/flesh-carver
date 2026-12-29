@@ -77,6 +77,8 @@ pub enum Look {
     BendMore,
     /// Makes a muscle thicker here.
     Thick,
+    /// Makes a muscle wider.
+    Wide,
     /// Letting go removes it.
     Doomed,
     /// Two limbs touch here.

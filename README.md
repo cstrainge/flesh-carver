@@ -175,7 +175,8 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   changes what is there. Drag its flesh or its arrows to move all of it. Drag its dots to
   move the ends, and the one in its middle to slide the bulge along it. That never bends it:
   drag its diamond to steer it around things, and back to make it straight again. Drag the
-  square beside the bulge to make it thicker there. They all stay on the skin that
+  square beside the bulge to make it thicker there, and the bar past it to make all of
+  it wider and no thicker. They all stay on the skin that
   they are on, and never jump to what is behind it or next to it. Press Ctrl (Cmd on a Mac)
   during a drag to put them on whatever is under the pointer. With the key held, small dots
   show where a drag makes another bulge, and small diamonds where one makes another bend. A
