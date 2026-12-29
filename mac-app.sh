@@ -1,51 +1,188 @@
 #!/bin/sh
-# Makes FleshCarver.app on a Mac and shows it in Finder. Run it again after an update.
+# Builds the program, makes a signed Mac app of it in target/ and shows that in Finder.
+# Run it again after an update. README.md tells how to sign it for other people's Macs:
+#
+#   SIGN_AS         the certificate's name, "Developer ID Application: ...". Without it, the
+#                   app is only sealed: fine on your own Mac, not trusted on others.
+#   NOTARY_PROFILE  what `notarytool store-credentials` saved your Apple account as. With it,
+#                   Apple checks the app, and target/ also gets a .zip to hand out.
 set -eu
 cd "$(dirname "$0")"
 
-if [ "$(uname)" != Darwin ]; then
-    echo "A Mac app can only be made on a Mac." >&2
+# All there is to change for another program.
+crate=flesh-carver
+name=FleshCarver
+identifier=io.github.cstrainge.flesh-carver
+icon=crates/flesh-carver/icon/mac.icns
+category=public.app-category.graphics-design
+copyright="Copyright © 2026 The FleshCarver contributors. MIT or Apache 2.0."
+# What goes into Contents/Resources.
+resources="pieces LICENSE-MIT LICENSE-APACHE"
+# The files it opens. Leave the ending empty if there are none.
+file_ending=flesh
+file_kind="FleshCarver Creature"
+
+fail() {
+    echo "$1" >&2
     exit 1
+}
+
+sign_as=${SIGN_AS:--}
+notary_profile=${NOTARY_PROFILE:-}
+[ "$(uname)" = Darwin ] || fail "A Mac app can only be made on a Mac."
+if [ -n "$notary_profile" ] && [ "$sign_as" = - ]; then
+    fail "Apple only checks signed apps, so NOTARY_PROFILE needs SIGN_AS too."
 fi
 
 export CARGO_TARGET_DIR="$PWD/target"
-cargo build --release -p flesh-carver
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+cargo build --release -p "$crate"
+program=target/release/$crate
+version=$(cargo pkgid -p "$crate")
+version=${version##*[#@]}
+# Goes up by itself, so that macOS can tell two builds of a version apart.
+build=$(git rev-list --count HEAD 2>/dev/null) || build=$version
+# What the linker made it for, so that the two always agree.
+oldest_macos=$(otool -l "$program" | awk '$1 == "minos" { print $2; exit }')
+[ -n "$oldest_macos" ] || fail "Can't tell which macOS $program needs."
 
-app=target/FleshCarver.app
+app=target/$name.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/flesh-carver "$app/Contents/MacOS/FleshCarver"
-cp crates/flesh-carver/icon/mac.icns "$app/Contents/Resources/FleshCarver.icns"
-cp -R pieces "$app/Contents/Resources/pieces"
-cat > "$app/Contents/Info.plist" <<END
+cp "$program" "$app/Contents/MacOS/$crate"
+cp "$icon" "$app/Contents/Resources/$name.icns"
+for resource in $resources; do
+    cp -R "$resource" "$app/Contents/Resources/"
+done
+printf 'APPL????' > "$app/Contents/PkgInfo"
+
+files=
+if [ -n "$file_ending" ]; then
+    files="
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>$file_kind</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleTypeIconFile</key>
+            <string>$name</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>$identifier.$file_ending</string>
+            </array>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>$identifier.$file_ending</string>
+            <key>UTTypeDescription</key>
+            <string>$file_kind</string>
+            <key>UTTypeIconFile</key>
+            <string>$name</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.utf8-plain-text</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>$file_ending</string>
+                </array>
+            </dict>
+        </dict>
+    </array>"
+fi
+
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key>
-    <string>FleshCarver</string>
-    <key>CFBundleIdentifier</key>
-    <string>io.github.cstrainge.flesh-carver</string>
-    <key>CFBundleExecutable</key>
-    <string>FleshCarver</string>
-    <key>CFBundleIconFile</key>
-    <string>FleshCarver</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleSupportedPlatforms</key>
+    <array>
+        <string>MacOSX</string>
+    </array>
+    <key>CFBundleName</key>
+    <string>$name</string>
+    <key>CFBundleDisplayName</key>
+    <string>$name</string>
+    <key>CFBundleIdentifier</key>
+    <string>$identifier</string>
+    <key>CFBundleExecutable</key>
+    <string>$crate</string>
+    <key>CFBundleIconFile</key>
+    <string>$name</string>
     <key>CFBundleShortVersionString</key>
     <string>$version</string>
     <key>CFBundleVersion</key>
-    <string>$version</string>
+    <string>$build</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>$copyright</string>
     <key>LSApplicationCategoryType</key>
-    <string>public.app-category.graphics-design</string>
+    <string>$category</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>$oldest_macos</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>$files
 </dict>
 </plist>
-END
-# Not signed by anyone. This only seals it, so that macOS sees that it is whole.
-codesign --force --sign - "$app"
+PLIST
+plutil -lint -s "$app/Contents/Info.plist"
 
-echo "Made $app. Drag it into Applications to keep it."
-open -R "$app"
+# Files from the internet carry marks that codesign refuses.
+xattr -cr "$app"
+# Apple only checks apps with the hardened runtime and a time from its own clock.
+if [ "$sign_as" = - ]; then
+    codesign --force --options runtime --sign - "$app"
+else
+    codesign --force --options runtime --timestamp --sign "$sign_as" "$app"
+fi
+codesign --verify --strict --deep "$app"
+
+if [ -n "$notary_profile" ]; then
+    zip=target/$name-$version.zip
+    answer=target/notary.txt
+    rm -f "$zip"
+    ditto -c -k --keepParent "$app" "$zip"
+    echo "Sending it to Apple. That mostly takes a few minutes."
+    xcrun notarytool submit "$zip" --keychain-profile "$notary_profile" --wait > "$answer" 2>&1 || true
+    if ! grep -q 'status: Accepted' "$answer"; then
+        rm -f "$zip"
+        cat "$answer" >&2
+        id=$(awk '$1 == "id:" { print $2; exit }' "$answer")
+        [ -z "$id" ] || xcrun notarytool log "$id" --keychain-profile "$notary_profile" >&2 || true
+        fail "Apple did not accept it."
+    fi
+    # The app then carries Apple's answer with it, and opens without internet as well. A .zip
+    # cannot, so it is made again.
+    xcrun stapler staple "$app"
+    rm -f "$zip"
+    ditto -c -k --keepParent "$app" "$zip"
+    spctl --assess --type execute "$app"
+    echo "Made $zip, to hand out."
+fi
+
+echo "Made $app, version $version ($build). Drag it into Applications to keep it."
+if [ "$sign_as" = - ]; then
+    echo "Nobody signed it, so other Macs will not trust it. README.md tells how to change that."
+fi
+# Only for a person: in a build process nobody wants a window to pop up.
+if [ -t 1 ]; then
+    open -R "$app"
+fi
