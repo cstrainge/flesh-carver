@@ -580,6 +580,13 @@ impl Clay {
         clay
     }
 
+    /// The same sheet for a slider of another name.
+    pub fn rename_sheet(&mut self, name: Arc<str>) {
+        if self.sheet.is_some() {
+            self.sheet = Some(name);
+        }
+    }
+
     /// The slider whose sculpting this is, or `None` for what is always there.
     pub fn sheet_name(&self) -> Option<&Arc<str>> {
         self.sheet.as_ref()
@@ -819,14 +826,7 @@ impl Clay {
     ) -> bool {
         let creases = match rest {
             Some(rest) => rest.creases().to_vec(),
-            None => {
-                let deeds = self.strokes.iter().map(|(deed, _)| deed);
-                let creases = deeds.filter_map(|deed| match deed {
-                    Deed::Crease(crease) => Some(crease.clone()),
-                    Deed::Stroke(_) => None,
-                });
-                creases.collect()
-            }
+            None => self.own_creases(),
         };
         let all = self.tasks(&creases, strokes);
         let [old, new] = self.compare(&all);
@@ -857,6 +857,32 @@ impl Clay {
             self.carry_out(*task);
         }
         self.fill_in(stop)
+    }
+
+    /// The creases that are in it.
+    fn own_creases(&self) -> Vec<Crease> {
+        let deeds = self.strokes.iter().map(|(deed, _)| deed);
+        let creases = deeds.filter_map(|deed| match deed {
+            Deed::Crease(crease) => Some(crease.clone()),
+            Deed::Stroke(_) => None,
+        });
+        creases.collect()
+    }
+
+    /// Like [`is_behind`](Self::is_behind) on the body that it is on already.
+    pub fn is_behind_here(&self, strokes: &[Vec<Scar>]) -> Option<usize> {
+        let creases = self.own_creases();
+        let all = self.tasks(&creases, strokes);
+        let [old, new] = self.compare(&all);
+        if !self.remembers(old.start) {
+            return None;
+        }
+        if old.is_empty() && new.is_empty() {
+            return Some(0);
+        }
+        let marks = Self::marks_of(&self.strokes[old.clone()]);
+        let top = Self::on_top(&self.strokes, old.end, marks, |_| false);
+        Some(new.len() + top.len())
     }
 
     /// Whether all strokes from this one on can be taken back.
