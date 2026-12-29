@@ -153,7 +153,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
 - **Grow** pulls out new limbs. Hold `Ctrl` (`Cmd` on a Mac) and drag out of the body, or
   from the end of a limb to add to it. Press `Space` on the way to leave a joint there and
   keep pulling. Without the key, a drag moves the joint it starts on.
-- **Pieces** pulls out a whole hand, claw, fin or head in one drag. Pieces are ordinary
+- **Pieces** pulls out a whole hand, claw, fin or head in one drag. Hold `Ctrl` (`Cmd` on a
+  Mac) for that, and for a new eye or mouth. Without it, a drag only changes what is there.
+  Pieces are ordinary
   `.flesh` files in the folder `pieces`. To add your own, select a limb and click *Keep as
   piece*: it goes to `Documents/FleshCarver/Pieces` with all that is on it, sculpting
   and scars too, and every creature can use it. Only paint on masks stays behind.

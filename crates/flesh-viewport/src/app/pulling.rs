@@ -768,6 +768,7 @@ impl App {
                         format!("Hold {key} and draw to make a rib here.")
                     }
                     Tool::Plate => format!("Hold {key} and draw to make a plate here."),
+                    Tool::Fan => self.how_to_add(),
                     _ => format!("Hold {key} and drag to make a muscle here."),
                 });
             }
@@ -777,12 +778,29 @@ impl App {
                 self.select(under);
             }
             Some((_, Drag::Bare)) if self.tool == Tool::Plate => {}
+            Some((_, Drag::Bare)) if self.tool == Tool::Fan => self.say(self.how_to_add()),
             Some((_, Drag::Bare)) => self.pick_muscle(),
             Some((_, Drag::Plate)) => self.studio.plate_release(),
             Some((_, Drag::String)) => self.tie_string(),
             _ => return,
         }
         self.changed = true;
+    }
+
+    /// How the Pieces tool puts what it holds here.
+    fn how_to_add(&self) -> String {
+        let key = desk::command();
+        match self.studio.feature() {
+            Some(Feature::Eye) => format!("Hold {key} and click to open an eye here."),
+            Some(Feature::Mouth) => {
+                format!("Hold {key} and click the end of a limb to cut a mouth.")
+            }
+            None => {
+                let piece = self.studio.piece().map(crate::settings::piece_label);
+                let piece = piece.unwrap_or("piece".to_owned()).to_lowercase();
+                format!("Hold {key} and drag to pull a new {piece} out here.")
+            }
+        }
     }
 
     /// Lets go of a string, and says why if it does not hold.

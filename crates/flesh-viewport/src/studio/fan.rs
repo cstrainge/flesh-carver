@@ -266,21 +266,29 @@ impl Studio {
     }
 
     /// Takes hold of a fan here: by a bone, to pull that one away from the rest, or by its
-    /// skin, to pull that further out. On any other flesh a new fan starts. Returns false
-    /// if there is nothing here.
+    /// skin, to pull that further out. Returns false if there is none.
     pub fn fan_press(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
+        self.fan_take(camera, at, Self::grab_fan)
+    }
+
+    /// Starts a new fan or piece here, whatever is there already. Returns false beside the
+    /// creature.
+    pub fn fan_pull(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
+        self.fan_take(camera, at, Self::start_fan)
+    }
+
+    fn fan_take(
+        &mut self,
+        camera: &OrbitCamera,
+        at: [f32; 2],
+        take: impl Fn(&Self, Vec3, Vec3) -> Option<FanGrab>,
+    ) -> bool {
         let ray = camera.ray(at[0], at[1]);
         let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
         let [_, _, facing] = camera.axes();
-        // On a head that is there, anything but another head is something new.
-        let is_new = !self.pulls_head() && self.flesh().head_at(hit).is_some();
-        let is_new = is_new || self.piece_to_copy().is_some();
-        let grabbed = (!is_new)
-            .then(|| self.grab_fan(hit, facing))
-            .flatten()
-            .or_else(|| self.start_fan(hit, facing));
+        let grabbed = take(self, hit, facing);
         let is_grabbed = grabbed.is_some();
         if let Some(grab) = grabbed {
             self.take_hold(grab);
@@ -288,8 +296,7 @@ impl Studio {
         is_grabbed
     }
 
-    /// The nose of the head under a ray, if a pull there is to aim that head and it cannot
-    /// be made anew. That is so once it has eyes, or when it comes from a file.
+    /// The nose of the head under a ray, for a pull that aims it, if it cannot be made anew. That is so once it has eyes, or when it comes from a file.
     pub fn nose_under(&self, origin: Vec3, ray: Vec3) -> Option<usize> {
         let hit = self.seen().raycast(origin, ray)?;
         let head = self.flesh().head_at(hit)?;
@@ -297,7 +304,7 @@ impl Studio {
             let limb = self.limb_at(hit);
             limb.is_some_and(|limb| self.made_of(&limb, false).is_some())
         };
-        (self.pulls_head() && !is_as_made())
+        (!is_as_made())
             .then(|| self.handle_named(&head.home))
             .flatten()
     }

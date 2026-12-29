@@ -139,6 +139,11 @@ const PLATE_HINT: &str = hold_hint!(
      it under the skin, or up to pull it out. Its dots reshape it."
 );
 
+const PIECE_HINT: &str = hold_hint!(
+    "drag a hand, a claw or any piece you kept out of the body. Scroll while you pull for more \
+     bones, or to turn a claw. Without it, pull one finger aside, or the skin out for more web."
+);
+
 const STRING_HINT: &str = hold_hint!(
     "drag from a joint or a heart across plates, and they move with it. Without it, slide the \
      bead for how much. Past the middle they do the opposite. To show a plate where it belongs, \
@@ -305,9 +310,7 @@ impl Tool {
             },
             Self::Fan => Card {
                 label: "Pieces",
-                hint: "Drag a hand, a claw or any piece you kept out of the body. Scroll while you \
-                       pull for more bones, or to turn a claw. Then pull one finger aside, or the \
-                       skin out for more web.",
+                hint: PIECE_HINT,
                 icon: Icon {
                     lines: &[
                         &[[12.0, 21.0], [2.5, 11.0]],
