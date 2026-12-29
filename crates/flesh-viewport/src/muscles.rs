@@ -56,7 +56,7 @@ impl Studio {
 
     /// The end of the bone whose flesh a ray hits first.
     fn bone_under(&self, origin: Vec3, ray: Vec3) -> Option<JointId> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         let weights = self.flesh.weights(hit, 0.0);
         let (part, _) = weights.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
         self.armature.find(&part.name)

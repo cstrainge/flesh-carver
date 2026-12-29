@@ -418,7 +418,7 @@ mod tests {
 
     #[test]
     fn what_shows_while_linked_limbs_are_sculpted_is_what_stays() {
-        [false, true].map(keeps_what_shows);
+        [false, true].into_iter().for_each(keeps_what_shows);
     }
 
     fn keeps_what_shows(in_background: bool) {
