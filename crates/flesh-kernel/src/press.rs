@@ -202,7 +202,10 @@ impl Press {
     /// floor and the bone.
     fn push(&self, columns: &[Option<Column>]) -> Vec<[f32; 4]> {
         let [nx, ny] = self.counts;
-        let is_inside = |i: usize| i % nx > 0 && i % nx + 1 < nx && i / nx > 0 && i / nx + 1 < ny;
+        let is_inside = |i: usize| {
+            let (x, y) = (i % nx, i / nx);
+            (1..nx - 1).contains(&x) && (1..ny - 1).contains(&y)
+        };
         let squeezed: Vec<f32> = columns
             .iter()
             .map(|column| {

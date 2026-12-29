@@ -36,6 +36,7 @@ exist yet starts out as a bare torso.
                    image, with its number in the name. Only for --shot
   --fat AMOUNT     From -1, skin and bones, to 1, plump. Only for an image
   --tight AMOUNT   How tight its skin is, from 0 to 1
+  --floor HEIGHT   Puts a level floor there, in meters. Only for --shot and --bench
   --jiggle AMOUNT  How loose its flesh is, from 0 to 1. Only for --bench
   --mask NAME      Show one of its masks. Only for an image
   --trial-hair N   Hang this many strands of hair on it. Only for an image
@@ -63,6 +64,7 @@ struct Options {
     fat: Option<f32>,
     jiggle: Option<f32>,
     tight: Option<f32>,
+    floor: Option<f32>,
     mask: Option<String>,
     trial_hair: u32,
     show_bones: bool,
@@ -96,6 +98,7 @@ impl Options {
             fat: None,
             jiggle: None,
             tight: None,
+            floor: None,
             mask: None,
             trial_hair: 0,
             show_bones: true,
@@ -154,6 +157,7 @@ impl Options {
                 }
                 "--fat" => options.fat = Some(number(value()?)?),
                 "--tight" => options.tight = Some(number(value()?)?),
+                "--floor" => options.floor = Some(number(value()?)?),
                 "--jiggle" => options.jiggle = Some(number(value()?)?),
                 "--mask" => options.mask = Some(value()?),
                 "--trial-hair" => {
@@ -280,6 +284,12 @@ fn start(
     camera.yaw = options.view.yaw.unwrap_or(camera.yaw);
     camera.pitch = options.view.pitch.unwrap_or(camera.pitch);
     camera.zoom(options.view.zoom);
+    if let Some(height) = options.floor {
+        creature
+            .studio
+            .set_floor(flesh_kernel::Floor::level(height));
+        creature.studio.release_floor();
+    }
     if let Some(tight) = options.tight {
         creature.studio.set_tight(tight);
         creature.studio.release_fat();
