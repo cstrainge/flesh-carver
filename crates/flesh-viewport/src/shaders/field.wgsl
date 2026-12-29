@@ -993,7 +993,8 @@ fn stiff_share(word: u32, q: vec3f) -> f32 {
     for (var z = 0u; z < 2u; z++) {
         let a = mix(stiff_node(word, low + vec3u(0u, 0u, z)), stiff_node(word, low + vec3u(1u, 0u, z)), t.x);
         let b = mix(stiff_node(word, low + vec3u(0u, 1u, z)), stiff_node(word, low + vec3u(1u, 1u, z)), t.x);
-        sheets[z] = mix(a, b, t.y);
+        let sheet = mix(a, b, t.y);
+        sheets = vec2f(select(sheets.x, sheet, z == 0u), select(sheets.y, sheet, z == 1u));
     }
     return mix(sheets.x, sheets.y, t.z);
 }
@@ -2578,11 +2579,16 @@ fn skin_back(p: vec3f, places_only: bool) -> vec4f {
             here = there;
             is_pulling = true;
         } else {
-            pull[pulls] = (there - here) / probe;
+            // Not by number, because NVIDIA cards lose what a loop writes to a vector that way.
+            let pulled = (there - here) / probe;
+            pull = mat3x3f(
+                select(pull[0], pulled, pulls == 0u),
+                select(pull[1], pulled, pulls == 1u),
+                select(pull[2], pulled, pulls == 2u),
+            );
             pulls++;
             if pulls < 3u {
-                x = spot;
-                x[pulls] += probe;
+                x = spot + probe * vec3f(vec3u(pulls) == vec3u(0u, 1u, 2u));
                 continue;
             }
             if why == PULL_TO_STEP {
