@@ -21,15 +21,16 @@ pub(super) const WOUND: f32 = 5.0;
 pub struct Brushes {
     pub picked: Brush,
     /// Relative to the size of the whole creature.
-    widths: [f32; 10],
-    strengths: [f32; 10],
+    widths: [f32; 11],
+    strengths: [f32; 11],
 }
 
 impl Brushes {
-    pub const ALL: [Brush; 9] = [
+    pub const ALL: [Brush; 10] = [
         Brush::Clay,
         Brush::Inflate,
         Brush::Flat,
+        Brush::Pinch,
         Brush::Crease,
         Brush::Smooth,
         Brush::Move,
@@ -79,8 +80,10 @@ impl Default for Brushes {
         Self {
             picked: Brush::Clay,
             // Clay has to show at the first stroke.
-            widths: [0.07, 0.03, 0.06, 0.08, 0.07, 0.05, 0.12, 0.08, 0.05, 0.07],
-            strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 1.0, 0.5],
+            widths: [
+                0.07, 0.03, 0.06, 0.08, 0.07, 0.05, 0.12, 0.08, 0.05, 0.07, 0.05,
+            ],
+            strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 1.0, 0.5, 0.6],
         }
     }
 }

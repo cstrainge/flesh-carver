@@ -695,3 +695,39 @@ fn fill_brings_a_groove_up_to_what_is_around_it() {
     let left = groove(&clay);
     assert!(left < 0.35 * deep, "{left} {deep}");
 }
+
+#[test]
+fn pinch_makes_a_ridge_narrower_and_spread_makes_it_wider() {
+    let bare = Clay::new(fingers());
+    let mut clay = bare.clone();
+    clay.add(&[along_top(&bare, Brush::Crease, 0.06, -1.0)]);
+    // How far it is around the ridge where it is half as high, and how high it is.
+    let ridge = |clay: &Clay| {
+        let mut body = fingers();
+        body.set_clay(Some(Arc::new(clay.clone())));
+        let height = |i: i32| {
+            let ray = Vec3::new(0.0, 0.5, 0.001 * i as f32);
+            let [body, bare] = [&body, &fingers()].map(|body| body.raycast(ray, -Vec3::Y));
+            body.unwrap().y - bare.unwrap().y
+        };
+        let heights: Vec<f32> = (-40..=40).map(height).collect();
+        let top = heights[40];
+        let wide = heights.iter().filter(|h| **h > 0.5 * top).count();
+        (wide, top)
+    };
+    let (wide, top) = ridge(&clay);
+    assert!(wide > 6 && top > 0.004, "{wide} {top}");
+    for (strength, is_narrower) in [(1.0, true), (-1.0, false)] {
+        let mut clay = clay.clone();
+        clay.add(&[along_top(&bare, Brush::Pinch, 0.06, strength)]);
+        let (now, high) = ridge(&clay);
+        assert_eq!(now < wide, is_narrower, "{strength}: {wide} {now}");
+        assert_ne!(now, wide);
+        // It moves what is there, and neither adds nor takes much.
+        assert!(
+            (0.6..1.3).contains(&(high / top)),
+            "{strength}: {top} {high}"
+        );
+        println!("{strength}: {wide} mm to {now}, {top} to {high}");
+    }
+}

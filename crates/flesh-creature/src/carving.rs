@@ -40,7 +40,7 @@
 //!   for points on its round caps. A point that several bones hold gives the share
 //!   of each. A gouge in a plate has the plate's name there and is measured from
 //!   the plate's middle.
-//! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `flat` and `wound` are
+//! - `clay`, `crease`, `smooth`, `move`, `folds`, `edge`, `inflate`, `bony`, `flat`, `pinch` and `wound` are
 //!   strokes of sculpting, written like a scar. A `wound` is what the Scar tool leaves in
 //!   skin, and `scar` is
 //!   the older kind, and a gouge in a plate.
@@ -660,7 +660,7 @@ struct Contents {
 /// A scar that is still being read, and its points.
 type Stretch = (Scar, Vec<Vec<Anchor>>);
 
-const BRUSHES: [Brush; 11] = [
+const BRUSHES: [Brush; 12] = [
     Brush::Clay,
     Brush::Crease,
     Brush::Smooth,
@@ -671,6 +671,7 @@ const BRUSHES: [Brush; 11] = [
     Brush::Bone,
     Brush::Scar,
     Brush::Flat,
+    Brush::Pinch,
     Brush::Hair,
 ];
 
@@ -686,6 +687,7 @@ fn word_for(brush: Brush) -> &'static str {
         Brush::Bone => "bony",
         Brush::Scar => "wound",
         Brush::Flat => "flat",
+        Brush::Pinch => "pinch",
         Brush::Paint => "paint",
         Brush::Hair => "hair",
     }
