@@ -54,7 +54,7 @@ pub fn run(args: Vec<String>) -> Result<(), Problem> {
         |from| {
             let studio = studio(from, &changes, strict)?;
             let to = out.clone().unwrap_or_else(|| from.with_extension("stl"));
-            let told = print(&studio.standing_flesh(), &how, &to)
+            let told = print(&studio.standing_flesh(), studio.strokes(), &how, &to)
                 .map_err(|error| format!("cannot print to {}: {error}", to.display()))?;
             println!("{}: {told}", from.display());
             Ok(())

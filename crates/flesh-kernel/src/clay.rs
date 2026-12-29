@@ -67,6 +67,10 @@ const PLATE_RESOLUTION: f32 = 60.0;
 const MOST_PAGES: usize = 600_000;
 /// The same for one plate, since there can be many.
 const MOST_ON_PLATE: usize = 30_000;
+/// How wide a brush that swells can be on a plate, in voxels of the coarse grid. It fills all of
+/// the ball around it, which can be far bigger than the plate. What it adds is smooth, so that
+/// it needs no finer clay than this.
+const WIDEST_ON_PLATE: f32 = 96.0;
 /// Brushes at least this many coarse voxels wide work on the coarse grid.
 const BROAD: f32 = 12.0;
 /// A dab narrower than this many voxels goes on the finest grid.
@@ -1197,7 +1201,13 @@ impl Clay {
                 return self.replace(old, &all[new], Some(shift), stop);
             }
         }
-        if !self.is_bare() && fits && self.remembers(old.start) {
+        let own = all.iter().filter_map(|task| match task {
+            Task::Stroke(stroke) => Some(stroke.iter()),
+            _ => None,
+        });
+        let own: Vec<_> = own.flatten().collect();
+        let is_fine_enough = self.too_fine_for(own.iter().copied()).is_none();
+        if !self.is_bare() && fits && is_fine_enough && self.remembers(old.start) {
             if old.end == self.strokes.len() {
                 for (_, patch) in self.strokes.split_off(old.start).into_iter().rev() {
                     self.revert(patch.unwrap_or_default());
@@ -1208,6 +1218,9 @@ impl Clay {
             }
         } else {
             self.renew(rest);
+            if let Some(by) = self.too_fine_for(own.into_iter()) {
+                self.coarsen(by);
+            }
         }
         for task in &all[self.strokes.len()..] {
             if stop() {
@@ -1409,6 +1422,9 @@ impl Clay {
 
     /// Does a whole stroke, as it was saved.
     pub fn add(&mut self, stroke: &[Scar]) {
+        if let Some(by) = self.too_fine_for(stroke.iter()) {
+            self.coarsen(by);
+        }
         self.begin();
         self.repeat(stroke);
         self.finish(stroke);
@@ -1416,6 +1432,11 @@ impl Clay {
     }
 
     fn carry_out(&mut self, task: Task<'_>) {
+        if let Task::Stroke(stroke) = task
+            && let Some(by) = self.too_fine_for(stroke.iter())
+        {
+            self.coarsen(by);
+        }
         self.begin();
         self.work_on(task);
         self.conclude(task.deed());
@@ -1587,17 +1608,38 @@ impl Clay {
         };
         if self.pages.len() - self.free.len() > most {
             // Coarser clay goes further.
-            let deeds: Vec<_> = self.strokes.drain(..).map(|(deed, _)| deed).collect();
-            let made = self.clock + 1;
-            let (voxel, coarser) = (self.voxel * 1.5, self.coarser * 1.5);
-            let sheet = self.sheet.take();
-            *self = Self::with_voxel(self.mask.clone(), self.mold.clone(), voxel);
-            (self.coarser, self.sheet) = (coarser, sheet);
-            (self.clock, self.made) = (made, made);
-            for deed in deeds {
-                self.carry_out(deed.task());
-            }
+            self.coarsen(1.5);
         }
+    }
+
+    /// Does everything once more on a grid that is coarser by this much.
+    fn coarsen(&mut self, by: f32) {
+        let deeds: Vec<_> = self.strokes.drain(..).map(|(deed, _)| deed).collect();
+        let made = self.clock + 1;
+        let (voxel, coarser) = (self.voxel * by, self.coarser * by);
+        let sheet = self.sheet.take();
+        *self = Self::with_voxel(self.mask.clone(), self.mold.clone(), voxel);
+        (self.coarser, self.sheet) = (coarser, sheet);
+        (self.clock, self.made) = (made, made);
+        for deed in deeds {
+            self.carry_out(deed.task());
+        }
+    }
+
+    /// How much coarser a plate has to be for the widest of these brushes that swell it.
+    fn too_fine_for<'a>(&self, scars: impl Iterator<Item = &'a Scar>) -> Option<f32> {
+        if self.plate().is_none() || self.mask.is_some() {
+            return None;
+        }
+        let scars =
+            scars.filter(|scar| scar.brush().is_some_and(|brush| brush.0 == Brush::Inflate));
+        let widths = scars.map(|scar| self.fitted(scar).width());
+        let widest = widths.fold(0.0, f32::max);
+        let mut by = 1.0;
+        while widest > WIDEST_ON_PLATE * self.voxel * by {
+            by *= 1.5;
+        }
+        (by > 1.0).then_some(by)
     }
 
     /// The most that something known about each page adds up to in a coarse brick.
@@ -1705,6 +1747,14 @@ impl Clay {
         let Some((brush, strength)) = scar.brush() else {
             return;
         };
+        // Only at the start of a stroke, because the grid gets made anew.
+        if self.patch.new.is_empty()
+            && self.patch.before.is_empty()
+            && let Some(by) = self.too_fine_for(std::iter::once(scar))
+        {
+            self.coarsen(by);
+            self.begin();
+        }
         let width = scar.width();
         // Plates are too hard to wrinkle, and have no bones.
         if matches!(brush, Brush::Folds | Brush::Bone) && self.plate().is_some() {
@@ -5029,6 +5079,14 @@ impl Survey {
 
     /// The mold's distance at the nodes of a coarse brick.
     fn exact_page(&self, brick: [i32; 3]) -> Box<Page> {
+        // Nobody can tell the difference this far from a plate, and a brush that is much wider
+        // reaches a lot of that.
+        if self.mold.body().is_none() {
+            let middle = self.measured(brick, [SIDE / 2; 3]);
+            if middle.abs() > 2.0 * SIDE as f32 * self.voxel {
+                return self.rough_page(brick);
+            }
+        }
         let mut page = Box::new([0.0; PAGE]);
         for (i, value) in page.iter_mut().enumerate() {
             *value = self.measured(brick, [i % NODES, i / NODES % NODES, i / NODES / NODES]);

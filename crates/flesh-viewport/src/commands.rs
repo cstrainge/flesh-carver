@@ -9,10 +9,11 @@ use flesh_creature::Clay;
 use flesh_kernel::CAPTURED;
 
 use crate::{
-    Face, Kind, Tool,
+    Face, Kind, Tab, Tool,
     desk::{Action, Desk, Saved, Timeline, command},
     expressions,
     hand::{Key, Modifiers},
+    page,
     settings::{self, Press, Setting},
     shelf,
 };
@@ -22,8 +23,8 @@ pub struct Command {
     pub label: String,
     /// What it does, in a sentence.
     pub more: String,
-    /// What else someone may call it.
-    words: String,
+    /// What else someone may call it, with commas between. Ours are in `help/find.txt`.
+    pub(crate) words: String,
     pub keys: Vec<Keys>,
     /// Whether it is a switch that is on, or the one that is picked.
     pub is_on: bool,
@@ -114,6 +115,38 @@ impl Command {
     fn under(self, menu: Menu, part: usize) -> Self {
         let menu = Some((menu, part));
         Self { menu, ..self }
+    }
+
+    /// Where it is when the whole list shows: its place, and the title there.
+    pub(crate) fn heading(&self) -> (usize, String) {
+        let group = self.label.split_once(": ").map(|(group, _)| group);
+        match (self.menu, group) {
+            (Some((Menu::Tools, tab)), _) => {
+                let tab = Tab::ALL[tab.min(Tab::ALL.len() - 1)];
+                (tab as usize, format!("Tools: {}", tab.label()))
+            }
+            (None, Some("Sculpt")) => (10, "Sculpt".to_owned()),
+            // With the menu of that name.
+            (None, Some("Pose")) => (12, Menu::Pose.label().to_owned()),
+            (Some((menu, _)), _) => {
+                let place = match menu {
+                    Menu::Edit => 11,
+                    Menu::Pose => 12,
+                    Menu::View => 13,
+                    _ => 14 + menu as usize,
+                };
+                (place, menu.label().to_owned())
+            }
+            (None, Some(group)) => (30, group.to_owned()),
+            (None, None) => (40, "Parts".to_owned()),
+        }
+    }
+
+    /// Its name without what the title above it says already.
+    pub fn name(&self, title: Option<&str>) -> &str {
+        let label = self.label.strip_prefix("Tool: ").unwrap_or(&self.label);
+        let own = title.and_then(|title| label.strip_prefix(title)?.strip_prefix(": "));
+        own.unwrap_or(label)
     }
 
     fn words(self, words: impl Into<String>) -> Self {
@@ -243,9 +276,9 @@ pub fn hold(key: &Key, held: Modifiers) -> Option<Hold> {
     own.map(|(_, hold)| *hold)
 }
 
-/// What opens the search, and closes it again.
+/// What opens the search, and closes it again. The first one is shown.
 pub fn search_keys() -> [Keys; 2] {
-    [with_both("p"), with_command("k")]
+    [with_command("k"), with_both("p")]
 }
 
 pub fn opens_search(key: &Key, held: Modifiers) -> bool {
@@ -294,29 +327,25 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             Action::New(Clay::Torso),
         )
         .under(Menu::File, 0)
-        .words("fresh start body file")
         .keys([with_command("n")]),
         Command::new(
             "New from a ball of clay",
             "Starts from a lump, to find the body in it",
             Action::New(Clay::Ball),
         )
-        .under(Menu::File, 0)
-        .words("fresh start lump sphere blob file"),
+        .under(Menu::File, 0),
         Command::new(
             "Open a file",
             "Finds a creature on your disk",
             Action::Browse,
         )
-        .under(Menu::File, 0)
-        .words("load browse"),
+        .under(Menu::File, 0),
         Command::new(
             "Try the sample arm",
             "Something to bend and sculpt on",
             Action::Demo,
         )
-        .under(Menu::File, 0)
-        .words("demo example open play"),
+        .under(Menu::File, 0),
         Command {
             run: Vec::new(),
             shows: Some(Sight::About),
@@ -326,15 +355,13 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
                 Action::Undo,
             )
         }
-        .under(Menu::Help, 0)
-        .words("version license help github"),
+        .under(Menu::Help, 0),
         Command::new(
             "Record what I do",
             "Writes down every move, with a copy of the creature, to show Claude what is wrong",
             Action::Record(desk.records.is_none()),
         )
         .under(Menu::Help, 1)
-        .words("trip replay log bug problem feedback report stop")
         .keys([with_both("r")])
         .on(desk.records.is_some()),
         Command::new(
@@ -343,11 +370,9 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             Action::Mark,
         )
         .under(Menu::Help, 1)
-        .words("mark bug problem quirk feedback annoying broken wtf")
         .keys([plain(MARK)]),
         Command::new("Quit", "Asks first if something is not saved", Action::Quit)
             .under(Menu::File, 3)
-            .words("exit close")
             .keys([with_command("q")]),
     ];
     if let Some(choices) = desk.choices {
@@ -365,16 +390,13 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             Action::Choose,
         )
         .under(Menu::File, 0)
-        .words("open load recent files library prefab start template")
         .keys([with_command("o")]),
         Command::new("Save", "Keeps the creature as it is now", Action::Save)
             .under(Menu::File, 1)
-            .words("write file")
             .keys([with_command("s")])
             .unless(is_demo, why),
         Command::new("Save as", "Carries on under another name", Action::SaveAs)
             .under(Menu::File, 1)
-            .words("rename copy file")
             .keys([with_both("s")])
             .unless(is_demo, why),
         Command::new(
@@ -382,8 +404,7 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
             "The whole creature, to start others from",
             Action::KeepBody,
         )
-        .under(Menu::File, 1)
-        .words("template body save library reuse"),
+        .under(Menu::File, 1),
         Command::new(
             "Export whole creature",
             "Quads and bones in one file, for Blender and game engines",
@@ -392,29 +413,25 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
                 for_unreal: false,
             },
         )
-        .under(Menu::File, 2)
-        .words("fbx mesh unity godot game rig topology"),
+        .under(Menu::File, 2),
         Command::new(
             "Send to Unreal",
             "Straight into the level that is open there, and again to update it",
             Action::SendToUnreal,
         )
-        .under(Menu::File, 2)
-        .words("export game engine ue5 epic project live update"),
+        .under(Menu::File, 2),
         Command::new(
             "Send to another Unreal project",
             "Asks which one, and remembers it",
             Action::SendElsewhere,
         )
-        .under(Menu::File, 2)
-        .words("export game engine ue5 epic change uproject"),
+        .under(Menu::File, 2),
         Command::new(
             "Send to new Unreal project",
             "Makes the project and opens it, with the creature in it",
             Action::SendToNew,
         )
-        .under(Menu::File, 2)
-        .words("export game engine ue5 epic create start uproject"),
+        .under(Menu::File, 2),
         Command::new(
             "Export for Unreal",
             "One file to drop into Unreal, with nothing to set",
@@ -423,8 +440,7 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
                 for_unreal: true,
             },
         )
-        .under(Menu::File, 2)
-        .words("fbx mesh game engine rig ue5 epic"),
+        .under(Menu::File, 2),
         Command::new(
             "Export bones and flesh apart",
             "Two files on the same skeleton",
@@ -433,50 +449,24 @@ fn files(desk: &Desk<'_>) -> Vec<Command> {
                 for_unreal: false,
             },
         )
-        .under(Menu::File, 2)
-        .words("fbx mesh unreal unity game rig layers"),
+        .under(Menu::File, 2),
         Command::new(
             "Export for resin printing",
             "One closed solid, posed as it is now, with everything that shows",
             Action::AskToPrint,
         )
-        .under(Menu::File, 2)
-        .words("stl 3d print resin hollow drain slicer lychee chitubox miniature"),
+        .under(Menu::File, 2),
     ]);
     list
 }
 
 fn pick(tool: Tool, is_in_hand: bool) -> Command {
-    let words = match tool {
-        Tool::Select => "pick move gizmo arrows rotate scale",
-        Tool::Sculpt => "clay brush carve add build detail",
-        Tool::Pose => "bend turn rotate animate joint",
-        Tool::Stretch => "longer shorter move joint bone",
-        Tool::Shape => "wide deep narrow torso head width",
-        Tool::Grow => "limb arm leg neck tail extrude bone joint add",
-        Tool::Fan => "hand claw horn finger fin wing paw hoof eye mouth teeth add library",
-        Tool::Web => "webbing skin membrane fin wing frill crest fold bat draw line add",
-        Tool::Muscle => "abs chest tendon strap flesh add",
-        Tool::Fat => {
-            "belly plump skinny weight jiggle wobble squish loose tight gaunt skin guts belly gut stomach"
-        }
-        Tool::Plate => "armor bone rib shell scale add",
-        Tool::String => "drive rig heart beat move plates",
-        Tool::Scar => "wound gash cut skin",
-        Tool::Vein => "blood vessel network random root crack bulge grow",
-        Tool::Mask => "paint texture glow",
-        Tool::Skin => "scales hide armor bark cobbles shingles pattern cover dress",
-        Tool::Hair => "fur mane beard whisker lash tendril strand lock comb brush",
-        Tool::Cut => "remove delete chop erase",
-        Tool::Fuse => "melt merge blend weld join",
-        Tool::Duplicate => "copy clone repeat same again other limb leg finger",
-    };
     let card = tool.card();
     let label = format!("Tool: {}", card.label);
-    Command::new(label, card.hint, Action::Pick(tool))
+    Command::new(label, page::purpose(tool), Action::Pick(tool))
         .under(Menu::Tools, tool.tab() as usize)
         .on(is_in_hand)
-        .words(format!("{words} {}", tool.tab().label().to_lowercase()))
+        .words(tool.tab().label())
         .keys([plain(tool.key())])
 }
 
@@ -484,21 +474,17 @@ fn edits(desk: &Desk<'_>) -> Vec<Command> {
     vec![
         Command::new("Undo", "Takes the last change back", Action::Undo)
             .under(Menu::Edit, 0)
-            .words("back revert")
             .keys([with_command("z")])
             .unless(!desk.can_undo, "There is nothing to undo"),
         Command::new("Redo", "Does it again after all", Action::Redo)
             .under(Menu::Edit, 0)
-            .words("again repeat")
             .keys([with_both("z"), with_command("y")])
             .unless(!desk.can_redo, "There is nothing to redo"),
         Command::new("Delete", "Takes out what is selected", Action::Delete)
             .under(Menu::Edit, 1)
-            .words("remove erase")
             .keys([bare(Key::Delete), bare(Key::Backspace)]),
         Command::new("Select nothing", "Lets go of everything", Action::Deselect)
             .under(Menu::Edit, 1)
-            .words("deselect clear unselect")
             .keys([bare(Key::Escape)]),
         Command::new(
             "Mirror",
@@ -506,7 +492,6 @@ fn edits(desk: &Desk<'_>) -> Vec<Command> {
             Action::Mirror(!desk.is_mirrored),
         )
         .under(Menu::Edit, 2)
-        .words("symmetry both sides left right")
         .keys([plain("m")])
         .on(desk.is_mirrored)
         .unless(!desk.can_mirror, "The demo arm has only one side"),
@@ -516,7 +501,6 @@ fn edits(desk: &Desk<'_>) -> Vec<Command> {
             Action::Resize(1.0 / 0.9),
         )
         .under(Menu::Edit, 3)
-        .words("bigger larger thicker size brush")
         .keys([plain("]")]),
         Command::new(
             "Narrower",
@@ -524,7 +508,6 @@ fn edits(desk: &Desk<'_>) -> Vec<Command> {
             Action::Resize(0.9),
         )
         .under(Menu::Edit, 3)
-        .words("smaller thinner size brush")
         .keys([plain("[")]),
     ]
 }
@@ -545,7 +528,6 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             Action::ResetView,
         )
         .under(Menu::View, 0)
-        .words("center frame reset zoom home fit camera")
         .keys([plain("r")]),
         Command::new(
             "Step back, or in again",
@@ -553,7 +535,6 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             Action::Step,
         )
         .under(Menu::View, 0)
-        .words("zoom out whole creature silhouette outline return spot camera")
         .keys([bare(Key::Space)])
         .unless(
             !desk.is_close && !desk.can_step_in,
@@ -565,7 +546,6 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             Action::LookBack,
         )
         .under(Menu::View, 0)
-        .words("previous camera return")
         .keys([plain(",")])
         .unless(!desk.can_look_back, "You have not turned the view yet"),
         Command::new(
@@ -574,7 +554,6 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             Action::ShowBones(!desk.show_bones),
         )
         .under(Menu::View, 2)
-        .words("hide skeleton joints armature")
         .keys([plain("b")])
         .on(desk.show_bones),
         depth(desk, true),
@@ -593,7 +572,6 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             .unless(!desk.can_isolate, "Pick a limb with Select first"),
         }
         .under(Menu::View, 2)
-        .words("isolate solo hide unhide show only parts")
         .keys([plain("o")]),
         Command::new(
             "Show ground",
@@ -601,7 +579,6 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             Action::ShowGround(!desk.shows_ground),
         )
         .under(Menu::View, 2)
-        .words("hide grid floor plane")
         .keys([plain("g")])
         .on(desk.shows_ground),
         Command::new(
@@ -610,7 +587,6 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             Action::OpenHelp(!desk.has_help_open),
         )
         .under(Menu::View, 2)
-        .words("how to manual tutorial guide explain learn docs instructions what is this")
         .keys([bare(Key::F1)])
         .on(desk.has_help_open),
         Command::new(
@@ -619,22 +595,19 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             Action::ShowHelp(!desk.shows_help),
         )
         .under(Menu::View, 2)
-        .words("help tooltip tip status bar keys modifiers shift ctrl cmd alt hide")
         .on(desk.shows_help),
         Command::new(
             "Put the ground under the creature",
             "Level, and right under it as it stands now",
             Action::FloorToFeet,
         )
-        .under(Menu::View, 2)
-        .words("floor plane feet reset level stand"),
+        .under(Menu::View, 2),
         Command::new(
             "Park the light",
             "It stays where it is while you turn the view, or follows you again",
             Action::ParkLight(desk.parked.is_none()),
         )
         .under(Menu::View, 3)
-        .words("lock fix sun lamp shadow follow camera headlight")
         .keys([plain("l")])
         .on(desk.parked.is_some()),
         Command::new(
@@ -643,7 +616,6 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             Action::MoveLight,
         )
         .under(Menu::View, 3)
-        .words("turn rotate swing sun lamp shadow direction")
         .keys([with_command("l")]),
         Command {
             run: Vec::new(),
@@ -654,21 +626,18 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
                 Action::Undo,
             )
         }
-        .under(Menu::View, 2)
-        .words("options properties panel"),
+        .under(Menu::View, 2),
         Command::new(
             "Play",
             "Moves between rest and this pose, or stops",
             Action::Play,
         )
         .under(Menu::Pose, 0)
-        .words("animate preview motion stop")
         .keys([plain("p")])
         .on(desk.is_playing)
         .unless(!desk.can_play, "Move a limb with Pose first"),
         Command::new("Relax", "Lets everything go back to rest", Action::Relax)
             .under(Menu::Pose, 0)
-            .words("reset pose rest")
             .unless(!desk.is_posed, "It is at rest"),
         Command::new(
             "Look at me",
@@ -676,7 +645,6 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
             Action::LookAtMe,
         )
         .under(Menu::Pose, 0)
-        .words("eyes gaze stare camera aim")
         .unless(!desk.has_gaze, "Give it an eye first"),
     ];
     if desk.can_animate {
@@ -687,7 +655,6 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
                 Action::Animate(desk.timeline.is_none()),
             )
             .under(Menu::Pose, 0)
-            .words("animation timeline keyframe key move action clip walk")
             .keys([plain("n")])
             .on(desk.timeline.is_some()),
         );
@@ -697,9 +664,7 @@ fn views(desk: &Desk<'_>) -> Vec<Command> {
     }
     list.extend(faces.map(|(face, side)| {
         let label = format!("Look from the {side}");
-        Command::new(label, "Of the creature", Action::Face(face))
-            .under(Menu::View, 1)
-            .words("view camera side turn")
+        Command::new(label, "Of the creature", Action::Face(face)).under(Menu::View, 1)
     }));
     list
 }
@@ -712,14 +677,12 @@ fn moves(timeline: &Timeline) -> Vec<Command> {
             "Keeps how the creature stands at this frame. Posing it does that too",
             Action::SetKey,
         )
-        .words("keyframe insert add pose")
         .keys([plain("i")]),
         Command::new(
             "Move: Blink here",
             "Shuts all eyes at this frame and opens them again right after",
             Action::Blink,
-        )
-        .words("eyes lids wink shut close"),
+        ),
         Command::new(
             match timeline.shows_weight {
                 true => "Move: Hide the weight",
@@ -727,38 +690,31 @@ fn moves(timeline: &Timeline) -> Vec<Command> {
             },
             "Where the weight is, and a ghost where it wants the body to go",
             Action::ShowWeight(!timeline.shows_weight),
-        )
-        .words("physics balance gravity heavy ghost mass"),
+        ),
         Command::new(
             "Move: Go where the weight wants",
             "Puts the keys where the ghost is. Undo brings them back",
             Action::TakeWeight,
-        )
-        .words("physics balance gravity ghost jump fall take"),
+        ),
         Command::new(
             "Move: Next key",
             "Goes to the next key pose",
             Action::GoToKey { forward: true },
         )
-        .words("keyframe jump")
         .keys([plain(".")]),
         Command::new(
             "Move: Last key",
             "Goes to the key pose before this one",
             Action::GoToKey { forward: false },
-        )
-        .words("keyframe jump previous back"),
-        Command::new("Move: New", "Starts another move", Action::NewMove)
-            .words("animation clip action add"),
+        ),
+        Command::new("Move: New", "Starts another move", Action::NewMove),
         Command::new(
             "Move: Loop",
             "Goes on from its start when it is over",
             Action::LoopMove(!timeline.loops),
         )
-        .words("repeat cycle walk")
         .on(timeline.loops),
-        Command::new("Move: Delete", "Takes this move out", Action::DeleteMove)
-            .words("remove animation"),
+        Command::new("Move: Delete", "Takes this move out", Action::DeleteMove),
     ];
     let others = timeline.names.iter().filter(|name| **name != timeline.name);
     list.extend(others.map(|name| {
@@ -780,23 +736,15 @@ fn joints_and_masks(desk: &Desk<'_>) -> Vec<Command> {
         let is_locked = turning == Kind::Locked;
         let kind = if is_locked { Kind::Free } else { Kind::Locked };
         let more = "Both sides of it move as one piece";
-        list.push(
-            Command::new("This joint: Locked", more, Action::Turning(kind))
-                .words("solid stiff freeze unlock")
-                .on(is_locked),
-        );
+        list.push(Command::new("This joint: Locked", more, Action::Turning(kind)).on(is_locked));
     }
     if let Some(is_locked) = desk.is_group_locked {
         let more = "Makes one solid piece of these joints, like a hip or a shoulder";
         let act = Action::LockGroup(!is_locked);
-        list.push(
-            Command::new("These parts: Lock together", more, act)
-                .words("solid stiff freeze unlock")
-                .on(is_locked),
-        );
+        list.push(Command::new("These parts: Lock together", more, act).on(is_locked));
     }
     let mut mask = |label: String, more, act| {
-        let mut command = Command::new(label, more, act).words("paint texture");
+        let mut command = Command::new(label, more, act);
         if desk.tool != Tool::Mask {
             command.run.insert(0, Action::Pick(Tool::Mask));
         }
@@ -832,7 +780,7 @@ fn expressions(desk: &Desk<'_>) -> Vec<Command> {
         let label = format!("New expression: {}", expressions::label(name));
         let more = format!("{what}. Then drag the face to show how");
         let act = Action::NewExpression(name.to_owned());
-        Command::new(label, more, act).words("face blend shape morph capture")
+        Command::new(label, more, act)
     });
     new.collect()
 }
@@ -897,7 +845,7 @@ fn add(list: &mut Vec<Command>, title: &str, first: &[Action], settings: Vec<Set
                         shows: Some(Sight::Setting(format!("{title}: {label}"))),
                         ..Command::new(label, "", Action::Undo)
                     };
-                    list.push(with(command.words("color colour tint")));
+                    list.push(with(command));
                 }
             }
             Setting::Hint(_) | Setting::Heading(..) | Setting::Own(_) => {}
@@ -920,7 +868,6 @@ fn depth(desk: &Desk<'_>, inward: bool) -> Command {
     let to = next.unwrap_or(desk.depth);
     Command::new(label, to.hint(), Action::Depth(to))
         .under(Menu::View, 2)
-        .words("anatomy depth inside x-ray xray skeleton bones muscles skin rig")
         .keys([bare(key)])
         .unless(next.is_none(), why_not)
 }
@@ -933,74 +880,102 @@ fn press(press: Press) -> Command {
 }
 
 /// What only shows once something is selected. Someone who looks for it finds out what to
-/// click first. The name is the one that the setting has.
+/// click first. The name is the one that the setting has, then what it does.
 const NEEDS: [(&str, &str, &str); 18] = [
-    ("Thickness", "wide thin size joint", "Click a joint first"),
-    ("Tone", "firm soft muscle", "Click a joint with Pose first"),
-    ("Locked", "lock joint solid stiff", "Click a joint first"),
+    (
+        "Thickness",
+        "How thick the limb is at a joint",
+        "Click a joint first",
+    ),
+    (
+        "Tone",
+        "How tense the muscles around a joint are",
+        "Click a joint with Pose first",
+    ),
+    (
+        "Locked",
+        "The joint stays as it is while the rest moves",
+        "Click a joint first",
+    ),
     (
         "Lock together",
-        "hip shoulder solid joints",
+        "Makes one solid piece of several joints, like a hip or a shoulder",
         "Shift-click several joints first",
     ),
     (
         "Set limits",
-        "constrain rotation twist joint range",
+        "How far a joint may bend, turn and twist",
         "Click a joint first",
     ),
     (
         "Pinned",
-        "pin plant foot joint",
+        "The joint stays where it is while you pose the rest",
         "Click a joint with Pose first",
     ),
     (
         "Secondary bone",
-        "skeleton export joint",
+        "Shapes the flesh, but is left out of the exported skeleton",
         "Click a joint first",
     ),
-    ("Whole limb", "select arm leg", "Click a joint first"),
+    (
+        "Whole limb",
+        "Selects every joint of the limb",
+        "Click a joint first",
+    ),
     (
         "Link",
-        "same several clone instance fingers toes sculpt together",
+        "What you sculpt on one of these limbs shows on all of them",
         "Click a limb with Select first",
     ),
     (
         "Split in two",
-        "divide limb fingers",
+        "Makes a fork, with two limbs from here on",
         "Click a joint in a limb first",
     ),
     (
         "Row",
-        "repeat array copy spikes ribs",
+        "Repeats a part in a line, like spikes on a back",
         "Click a plate or a limb first",
     ),
     (
         "Copy to other side",
-        "mirror twin",
+        "Makes the same part for the left or the right",
         "Turn Mirror off and click a part first",
     ),
     (
         "Keep as piece",
-        "library save preset limb",
+        "Saves the limb so that you can put it on any creature",
         "Click a limb first",
     ),
     (
         "Copy to the rest",
-        "fingers toes same",
+        "Gives the other fingers, toes or spines the same shape",
         "Click a finger, toe or spine first",
     ),
-    ("Join", "merge plates", "Shift-click two plates first"),
+    (
+        "Join",
+        "Makes one plate of two",
+        "Shift-click two plates first",
+    ),
     (
         "Quarter turn",
-        "rotate muscle across",
+        "Turns the muscle by 90 degrees",
         "Click a muscle first",
     ),
-    ("Swap ends", "flip muscle", "Click a muscle first"),
-    ("Skin over it", "stretch tear plate", "Click a plate first"),
+    (
+        "Swap ends",
+        "The muscle starts where it ended",
+        "Click a muscle first",
+    ),
+    (
+        "Skin over it",
+        "Whether skin covers the plate",
+        "Click a plate first",
+    ),
 ];
 
 fn add_missing(list: &mut Vec<Command>) {
-    for (name, words, why) in NEEDS {
+    for (name, more, why) in NEEDS {
         let is_there = |command: &Command| {
             let label = command.label.split_once(": ");
             label.is_some_and(|(_, label)| label == name) || command.words == name
@@ -1009,87 +984,24 @@ fn add_missing(list: &mut Vec<Command>) {
             list.push(Command {
                 why_not: Some(why),
                 run: Vec::new(),
-                ..Command::new(name, "", Action::Undo).words(words)
+                ..Command::new(name, more, Action::Undo)
             });
         }
     }
 }
 
-/// The commands that fit what was typed, best first. With nothing typed, all that can be done
-/// right now, starting with those that were used last.
-pub fn find<'a>(list: &'a [Command], text: &str, recent: &[String]) -> Vec<&'a Command> {
-    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-    let mut found: Vec<(i32, &Command)> = list
-        .iter()
-        .filter(|command| !words.is_empty() || command.why_not.is_none())
-        .filter_map(|command| {
-            let fits: Option<Vec<i32>> = words.iter().map(|word| fit(command, word)).collect();
-            let mut score = fits?.iter().sum::<i32>();
-            if let Some(age) = recent.iter().position(|label| *label == command.label) {
-                score += 15 - age as i32;
-            }
-            if !words.is_empty() {
-                // "Clay" is more of "Sculpt: Clay" than of a longer name.
-                score -= command.label.split_whitespace().count() as i32;
-            }
-            if command.why_not.is_some() {
-                score -= 30;
-            }
-            Some((score, command))
-        })
-        .collect();
-    // It keeps the order of those that fit as well.
-    found.sort_by_key(|(score, _)| -score);
-    found.into_iter().map(|(_, command)| command).collect()
-}
-
-/// How well a word fits, if it does.
-fn fit(command: &Command, word: &str) -> Option<i32> {
-    let label = command.label.to_lowercase();
-    let parts = |text: &str| -> Vec<String> {
-        let parts = text.split(|c: char| !c.is_alphanumeric());
-        let parts = parts.filter(|part| !part.is_empty());
-        parts.map(str::to_lowercase).collect()
-    };
-    let in_label = parts(&label);
-    if in_label.iter().any(|part| part == word) {
-        return Some(120);
-    }
-    if in_label.iter().any(|part| part.starts_with(word)) {
-        return Some(100);
-    }
-    let others = parts(&command.words);
-    if others.iter().any(|part| part == word) {
-        return Some(80);
-    }
-    if others.iter().any(|part| part.starts_with(word)) {
-        return Some(60);
-    }
-    if label.contains(word) {
-        return Some(50);
-    }
-    // The letters in this order, such as "ncr" for "New creature".
-    let mut letters = label.chars();
-    let is_short_for = word.chars().all(|c| letters.any(|letter| letter == c));
-    if word.chars().count() > 1 && label.starts_with(word.chars().next()?) && is_short_for {
-        return Some(20);
-    }
-    let more = command.more.to_lowercase();
-    (word.len() > 2 && parts(&more).iter().any(|part| part.starts_with(word))).then_some(10)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        Tab,
-        app::{App, tests::table},
-    };
+    use crate::app::{App, tests::table};
+    use crate::find::{find, has_tags};
 
     fn best(app: &App, text: &str) -> String {
         let list = all(&app.desk());
         let found = find(&list, text, &[]);
-        found.first().map_or(String::new(), |it| it.label.clone())
+        found
+            .first()
+            .map_or(String::new(), |it| it.command.label.clone())
     }
 
     #[test]
@@ -1166,7 +1078,7 @@ mod tests {
             assert!(tab.tools().next().is_some(), "{tab:?} is empty");
             for tool in tab.tools() {
                 let action = Action::Pick(tool);
-                let has_it = found.iter().any(|it| it.run == [action.clone()]);
+                let has_it = found.iter().any(|it| it.command.run == [action.clone()]);
                 assert!(has_it, "{tool:?} in {tab:?}");
             }
         }
@@ -1181,7 +1093,14 @@ mod tests {
             ("grid", "Show ground"),
             ("sun", "Park the light"),
             ("rotate sun", "Move the light"),
-            ("horn", "Tool: Pieces"),
+            ("claw", "Tool: Pieces"),
+            ("muslce", "Tool: Muscle"),
+            ("scluptor", "Tool: Sculpt"),
+            ("smoooth", "Sculpt: Smooth"),
+            ("symetry", "Mirror"),
+            ("exprot", "Export whole creature"),
+            ("get rid of the skeleton thingy", "Show bones"),
+            ("how do I make it fatter", "Tool: Fat"),
             ("export fbx", "Export whole creature"),
             ("lock hip", "Lock together"),
             ("constrain", "Set limits"),
@@ -1197,7 +1116,7 @@ mod tests {
         let mut app = table();
         app.act(Action::Pick(Tool::Pose));
         let list = all(&app.desk());
-        let crease = find(&list, "crease", &[])[0].run.clone();
+        let crease = find(&list, "crease", &[])[0].command.run.clone();
         for action in crease {
             app.act(action);
         }
@@ -1228,6 +1147,95 @@ mod tests {
         let app = table();
         let list = all(&app.desk());
         let recent = ["Relax", "Show ground"].map(str::to_owned);
-        assert_eq!(find(&list, "", &recent)[0].label, "Show ground");
+        assert_eq!(find(&list, "", &recent)[0].command.label, "Show ground");
+    }
+
+    /// The commands with nothing on the table, and with the arm there and each tool in hand.
+    fn everything() -> Vec<Command> {
+        let mut app = table();
+        let mut list = all(&app.desk());
+        app.act(Action::Demo);
+        for tool in Tool::ALL {
+            app.act(Action::Pick(tool));
+            for command in all(&app.desk()) {
+                if !list.iter().any(|it| it.label == command.label) {
+                    list.push(command);
+                }
+            }
+        }
+        list
+    }
+
+    #[test]
+    fn every_command_says_what_it_does_and_has_tags() {
+        let list = everything();
+        let names = |keep: fn(&Command) -> bool| -> Vec<_> {
+            let missing = list.iter().filter(|command| keep(command));
+            missing.map(|command| command.label.clone()).collect()
+        };
+        let without = names(|command| !has_tags(command));
+        assert!(
+            without.is_empty(),
+            "add them to help/find.txt: {without:#?}"
+        );
+        let silent = names(|command| command.more.is_empty());
+        assert!(
+            silent.is_empty(),
+            "these do not say what they do: {silent:#?}"
+        );
+    }
+
+    /// What people typed who had not seen the tags. `FIND_REQUESTS` is a file with a request in
+    /// each line, then a tab and the names that would be right, with | between them.
+    #[test]
+    #[ignore = "needs a file of requests"]
+    fn how_often_the_right_one_is_near_the_top() {
+        let text = std::fs::read_to_string(std::env::var("FIND_REQUESTS").unwrap()).unwrap();
+        let shows_misses = std::env::var_os("FIND_MISSES").is_some();
+        let app = table();
+        let list = all(&app.desk());
+        let (mut first, mut third, mut count) = (0, 0, 0);
+        for line in text.lines().filter(|line| !line.is_empty()) {
+            let (request, right) = line.split_once('\t').unwrap();
+            let found = find(&list, request, &[]);
+            let labels: Vec<&str> = found.iter().map(|it| &*it.command.label).collect();
+            let place = labels
+                .iter()
+                .position(|label| right.split('|').any(|it| it == *label));
+            count += 1;
+            first += usize::from(place == Some(0));
+            third += usize::from(place.is_some_and(|place| place < 3));
+            if shows_misses && place.is_none_or(|place| place > 2) {
+                let shown = &labels[..labels.len().min(3)];
+                println!("{request:?} is {right}, at {place:?}, shows {shown:?}");
+            }
+        }
+        println!("{count} requests, {first} came first, {third} were in the first three");
+    }
+
+    #[test]
+    fn the_whole_list_has_a_title_over_each_part() {
+        let app = table();
+        let list = all(&app.desk());
+        let found = find(&list, "", &["Show ground".to_owned()]);
+        let titles: Vec<_> = found.iter().map(|it| it.title.clone().unwrap()).collect();
+        assert_eq!(found[0].command.label, "Show ground");
+        assert_eq!(titles[0], "Used last");
+        let mut starts = titles.clone();
+        starts.dedup();
+        let mut once = starts.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(starts.len(), once.len(), "{starts:?}");
+        for tab in Tab::ALL {
+            assert!(titles.contains(&format!("Tools: {}", tab.label())));
+        }
+        assert_eq!(
+            found
+                .iter()
+                .filter(|it| it.command.label == "Show ground")
+                .count(),
+            1
+        );
     }
 }

@@ -250,6 +250,11 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
     let dials = desk.dials.iter().enumerate();
     let dials = dials.map(|(i, dial)| {
         let slide = Slide::dial(dial, move |value| Action::Dial(i, value));
+        let slide = match (desk.tunes, &*dial.label) {
+            (Tunes::Lock, "Thickness") => slide.more("How wide the lock is at its root."),
+            (Tunes::Lock, "Fill") => slide.more("How much hair is in it. None makes one hair."),
+            _ => slide,
+        };
         Setting::Slide(match dial.label.strip_suffix(CENTIMETERS) {
             Some(label) => Slide {
                 label: label.to_owned(),
@@ -274,7 +279,14 @@ pub fn groups(desk: &Desk<'_>) -> Vec<Group> {
         (About::Selected, "Solid shape", shape),
         (About::Selected, "Solid surface", surface),
     ];
+    let linked = release(desk).filter(|_| desk.tool == Tool::Select && desk.marks.is_empty());
+    let linked = linked.map(|release| Setting::Buttons(vec![release]));
     let on_creature = [
+        (
+            About::Creature,
+            "Linked limbs",
+            linked.into_iter().collect(),
+        ),
         (About::Creature, "Bones", bones(desk)),
         (About::Creature, "Ground", ground(desk)),
     ];
@@ -785,13 +797,15 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             } else if desk.fattens_spot {
                 list.push(hint("Try a big belly, or skinny legs."));
             } else {
-                let fat = Slide::new("Build", desk.fat, [-1.0, 1.0], Action::Fat);
+                let fat = Slide::new("Build", desk.fat, [-1.0, 1.0], Action::Fat)
+                    .more("How much fat is on the whole creature.");
                 list.push(Setting::Slide(fat.between("bony", "plump")));
             }
             let tight = Slide::new("Skin", desk.tight, [0.0, 1.0], Action::Tight)
                 .more("Pulls the skin in until bones and muscles stop it.");
             list.push(Setting::Slide(tight.between("as shaped", "tight")));
-            let jiggle = Slide::new("Jiggle", desk.jiggle, [0.0, 1.0], Action::Jiggle);
+            let jiggle = Slide::new("Jiggle", desk.jiggle, [0.0, 1.0], Action::Jiggle)
+                .more("How far fat swings on after a movement.");
             list.push(Setting::Slide(jiggle.between("firm", "waterbed")));
             let squish = Slide::new("Squish", desk.squish, [0.0, 1.0], Action::Squish)
                 .more("How much it gives way where it meets the ground. Bone stops it.");
@@ -1839,7 +1853,10 @@ fn selected(desk: &Desk<'_>) -> Vec<Setting> {
                     "{count} parts. Drag one and they all go. Delete takes them out."
                 )));
             }
-            list.extend(link_group(desk));
+            // With nothing selected it is with what belongs to the whole creature.
+            if !desk.marks.is_empty() {
+                list.extend(link_group(desk));
+            }
             list.extend(isolate(desk));
             if desk.is_group_locked.is_some() {
                 list.push(Setting::Own(Own::GroupLock));

@@ -49,12 +49,21 @@ use crate::{
     start::Grid,
     timeline::Time,
     view::{Sharpness, View},
+    wheel::Wheel,
 };
 
 /// How often to look whether hair can be drawn.
 const MORE_CHECK: Duration = Duration::from_millis(100);
 /// How often to look whether the creature can be drawn better than roughly.
 const BEST_CHECK: Duration = Duration::from_millis(250);
+
+/// Without a file dialog on this system, the answer is there about this fast.
+const NO_DIALOG: Duration = Duration::from_secs(3);
+
+fn has_zenity() -> bool {
+    let paths = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&paths).any(|folder| folder.join("zenity").is_file())
+}
 
 const MORE_USAGE: &str = "\
 The window also knows:
@@ -188,7 +197,7 @@ fn first_bounds(screen: Option<Bounds<Pixels>>, cx: &gpui::App) -> WindowBounds 
 mod note;
 #[cfg(all(feature = "check", target_os = "macos"))]
 mod rehearsal;
-mod search;
+pub mod search;
 #[cfg(test)]
 mod tests;
 
@@ -230,6 +239,7 @@ pub struct Shell {
     path: Path,
     pen: Option<Pen>,
     search: Option<Search>,
+    wheel: Wheel,
     note: Option<Note>,
     pub menu: Option<menus::Open>,
     pub shows_about: bool,
@@ -279,6 +289,7 @@ impl Shell {
             path: Path::default(),
             pen: None,
             search: None,
+            wheel: Wheel::default(),
             note: None,
             menu: None,
             shows_about: false,
@@ -427,6 +438,7 @@ impl Shell {
             } => {
                 let dialog = dialog.set_parent(&*window);
                 // Opening it here would call back into GPUI while it is busy with us.
+                let asked = Instant::now();
                 cx.spawn_in(window, async move |this, cx| {
                     let file = match wants {
                         Wants::Open => dialog.pick_file().await,
@@ -438,6 +450,15 @@ impl Shell {
                         // It fails if the window is gone, and then nobody needs the answer.
                         let _ =
                             this.update_in(cx, |this, window, cx| this.pick_up(picked, window, cx));
+                    } else if cfg!(target_os = "linux")
+                        && asked.elapsed() < NO_DIALOG
+                        && !has_zenity()
+                    {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.app.miss_dialog();
+                            this.follow(window, cx);
+                            cx.notify();
+                        });
                     }
                 })
                 .detach();
@@ -790,10 +811,6 @@ impl Shell {
         self.rooms.side > 0.0
     }
 
-    pub fn is_searching(&self) -> bool {
-        self.search.is_some()
-    }
-
     pub fn turn_side(&mut self) {
         self.folds.side = Some(self.shows_side());
     }
@@ -880,6 +897,7 @@ impl Shell {
             )
             .child(div().flex().flex_none().children(self.menu_bar(rooms, cx)))
             .children(buttons)
+            .child(self.find_box(rooms, cx))
             .child(
                 div()
                     .flex()
@@ -901,7 +919,6 @@ impl Shell {
                     Some(_) => "",
                 },
             ))
-            .child(self.find_button(cx))
             .child(
                 look::button("side", false)
                     .child(if is_open { "Hide settings" } else { "Settings" })
@@ -977,6 +994,10 @@ impl Shell {
                 ),
             ));
         }
+        let with_rest = |what: &str| match desk.stays_behind {
+            Some(rest) => format!("{what} {rest}"),
+            None => what.to_owned(),
+        };
         if let Some(order) = desk.order {
             let sizes = [
                 (NORMAL, "4K, for most creatures"),
@@ -995,7 +1016,7 @@ impl Shell {
             });
             return Some(self.asking(
                 order.title(),
-                TEXTURES,
+                with_rest(TEXTURES),
                 vec![sizes.into()],
                 [
                     ("Export", Action::Export(true)),
@@ -1034,8 +1055,10 @@ impl Shell {
             });
             return Some(self.asking(
                 "Print it in resin",
-                "One closed solid in the pose it is in now, this long on its longest side. \
-                 Supports are up to your slicer.",
+                with_rest(
+                    "One closed solid in the pose it is in now, this long on its longest side. \
+                     Supports are up to your slicer.",
+                ),
                 vec![sizes.into(), walls.into()],
                 [
                     ("Save .stl", Action::Print(true)),
@@ -1077,7 +1100,9 @@ impl Shell {
                 answers.map(|(text, color, action)| self.choice(text.into(), color, action, cx));
             return Some(ask(
                 group.title.clone(),
-                "One closed solid in the pose it is in now. Supports are up to your slicer.".into(),
+                with_rest(
+                    "One closed solid in the pose it is in now. Supports are up to your slicer.",
+                ),
                 div()
                     .flex()
                     .flex_col()
@@ -1095,7 +1120,7 @@ impl Shell {
     fn asking<T: IntoElement>(
         &self,
         title: &'static str,
-        more: &'static str,
+        more: String,
         rows: Vec<Vec<T>>,
         answers: [(&'static str, Action); 2],
         cx: &mut Context<Self>,
@@ -1115,7 +1140,7 @@ impl Shell {
             .gap_4()
             .children(rows)
             .child(answers);
-        ask(title.into(), more.into(), all)
+        ask(title.into(), more, all)
     }
 
     fn choice(
@@ -1261,7 +1286,7 @@ impl Render for Shell {
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 this.app.set_modifiers(modifiers(event.modifiers));
                 this.app.wheel(match event.delta {
-                    ScrollDelta::Lines(by) => [by.x * 0.12, by.y * 0.12],
+                    ScrollDelta::Lines(by) => this.wheel.turn([by.x, by.y], Instant::now()),
                     // GPUI counts points, and the app wants pixels.
                     ScrollDelta::Pixels(by) => {
                         [by.x, by.y].map(|by| f32::from(by) * window.scale_factor() * 0.003)
