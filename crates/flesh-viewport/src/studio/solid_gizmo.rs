@@ -210,7 +210,7 @@ impl Studio {
                 axis: axis.normalize_or(Vec3::Y),
             }
         };
-        self.solid_grab = Some(SolidGrab {
+        self.take_hold(SolidGrab {
             first,
             from: at,
             has_moved: false,
@@ -243,7 +243,7 @@ impl Studio {
 
     /// Does what a dot is held for. Returns false if none is.
     pub(super) fn solid_drag(&mut self, _camera: &OrbitCamera, at: [f32; 2]) -> bool {
-        let Some(mut grab) = self.solid_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<SolidGrab>() else {
             return false;
         };
         let by = minus(at, grab.from);
@@ -281,7 +281,7 @@ impl Studio {
                 }
             }
         }
-        self.solid_grab = Some(grab);
+        self.take_hold(grab);
         true
     }
 }
