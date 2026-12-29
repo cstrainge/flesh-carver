@@ -11,7 +11,7 @@ use std::{
 
 use flesh_viewport::{
     OrbitCamera, Print, Tool,
-    app::{self, App, Errand, Picked},
+    app::{self, App, Errand, Picked, Wants},
     colors::{ALARM, BONE, Color, DIM, EDGE, OUT, OXBLOOD, PANEL, RAISED},
     desk::{Action, Saved, WHICH},
     export::{HERO, NORMAL, Parcel, SMALLER, TEXTURES},
@@ -419,16 +419,16 @@ impl Shell {
         match errand {
             Errand::File {
                 dialog,
-                saves,
+                wants,
                 picked,
             } => {
                 let dialog = dialog.set_parent(&*window);
                 // Opening it here would call back into GPUI while it is busy with us.
                 cx.spawn_in(window, async move |this, cx| {
-                    let file = if saves {
-                        dialog.save_file().await
-                    } else {
-                        dialog.pick_file().await
+                    let file = match wants {
+                        Wants::Open => dialog.pick_file().await,
+                        Wants::Save => dialog.save_file().await,
+                        Wants::Folder => dialog.pick_folder().await,
                     };
                     if let Some(file) = file {
                         let picked = picked(PathBuf::from(file.path()));

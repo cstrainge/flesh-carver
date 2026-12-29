@@ -3,8 +3,11 @@
 Flesh Carver writes a creature into Saved/FleshCarver/NAME, and a file called `ready` last. This
 looks for those, imports the creature into Content/FleshCarver/NAME, sets up its materials, and
 puts it in the open level, in front of the camera, if it isn't in there yet. Sending it again
-updates it where it is, with its moves. Nothing outside of Content/FleshCarver is changed but that level, which
-is not saved.
+updates it where it is, with its moves. Nothing outside of Content/FleshCarver is changed but that
+level, which is not saved.
+
+A project that Flesh Carver just made has no level yet. That one gets a level with a floor and a
+sky, which is saved with the creature in it and opens from then on.
 """
 
 import json
@@ -19,6 +22,10 @@ HOME = "/Game/FleshCarver"
 SHARED = HOME + "/Shared"
 # How often to look for something new, in seconds.
 EVERY = 1.0
+# The level of a project that Flesh Carver made, and what it starts from: the Basic one, or
+# the one that new projects have otherwise.
+LEVEL = "/Game/Main"
+STARTS = ["/Engine/Maps/Templates/Template_Default", "/Engine/Maps/Templates/OpenWorld"]
 
 # What each material of a creature shows: the textures that are called like this after its name.
 SURFACES = {
@@ -60,6 +67,7 @@ def receive():
     """Brings in everything that waits. Returns the names."""
     folder = inbox()
     done = []
+    is_new = os.path.isfile(os.path.join(folder, "new")) and first_level(folder)
     for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
         flag = os.path.join(folder, name, "ready")
         if not os.path.isfile(flag):
@@ -72,9 +80,51 @@ def receive():
             bring(name, os.path.join(folder, name), json.loads(told or "{}").get("moves", []))
             done.append(name)
             unreal.log("Flesh Carver: %s is here" % name)
+            if is_new:
+                show(name)
         except Exception:
             unreal.log_error("Flesh Carver: %s did not make it\n%s" % (name, traceback.format_exc()))
     return done
+
+
+def first_level(folder):
+    """Gives a new project its level. Returns whether that worked. If not, the creature goes into
+    whatever is open."""
+    os.remove(os.path.join(folder, "new"))
+    levels = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
+    if unreal.EditorAssetLibrary.does_asset_exist(LEVEL):
+        return False
+    if not any(levels.new_level_from_template(LEVEL, start) for start in STARTS):
+        unreal.log_warning("Flesh Carver: there is no level to start from")
+        return False
+    config = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_config_dir())
+    with open(os.path.join(config, "DefaultEngine.ini"), "a", encoding="utf-8") as file:
+        file.write("\n[/Script/EngineSettings.GameMapsSettings]\n")
+        file.write("EditorStartupMap=%s\nGameDefaultMap=%s\n" % (LEVEL, LEVEL))
+    # The floor is around the origin, and the creature goes where the camera looks.
+    eye, spot = unreal.Vector(0.0, 600.0, 300.0), unreal.Vector(0.0, 0.0, 0.0)
+    turn = unreal.MathLibrary.find_look_at_rotation(eye, spot)
+    unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).set_level_viewport_camera_info(eye, turn)
+    return True
+
+
+def show(name):
+    """Turns the camera to a creature, and saves the level with it."""
+    try:
+        actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+        for actor in actors.get_all_level_actors():
+            if actor.get_actor_label() == name:
+                middle, half = actor.get_actor_bounds(False)
+                # Creatures look along y. A bit from the side shows more of one.
+                ahead = actor.get_actor_right_vector() + actor.get_actor_forward_vector() * 0.6
+                eye = middle + ahead * (2.2 * half.length()) + unreal.Vector(0.0, 0.0, 0.5 * half.length())
+                turn = unreal.MathLibrary.find_look_at_rotation(eye, middle)
+                editor = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
+                editor.set_level_viewport_camera_info(eye, turn)
+                break
+    except Exception:
+        unreal.log_warning("Flesh Carver: the camera stays where it is\n%s" % traceback.format_exc())
+    unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).save_current_level()
 
 
 def bring(name, folder, moves):
