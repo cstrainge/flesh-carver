@@ -1264,6 +1264,8 @@ fn stretched_skin_agrees() {
     let drift = skin.drift().unwrap();
     assert!(drift.most() > 0.01, "{}", drift.most());
     swung.set_drift(Some(Arc::new(drift)));
+    let mut flat = carved.clone();
+    flat.set_press(Some(pressed(&flat)));
     let muscled = muscled_arm();
     let (center, radius) = field.bounding_sphere();
     for (name, field) in [
@@ -1272,6 +1274,7 @@ fn stretched_skin_agrees() {
         ("carved", carved),
         ("swung", swung),
         ("solid", solid),
+        ("on the floor", flat),
     ] {
         let points: Vec<[f32; 4]> = (0..12_000)
             .map(|i| {
