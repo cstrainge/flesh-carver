@@ -41,6 +41,10 @@ Draw a muscle from one bone to another and it pulls its weight. Bury ribs in a c
 push the skin out as it breathes. Nobody will point at the muscles. They'll just feel that the
 thing is alive.
 
+<p align="center">
+  <img src="docs/readme/arm.webp" width="600" alt="A red arm bends at the elbow, its biceps bunches up and the skin folds in the crook">
+</p>
+
 ### Sculpt one leg, get eight
 
 Do one leg properly, with its claws and its scars. `Shift`-click the other seven and they've

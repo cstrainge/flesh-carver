@@ -125,7 +125,8 @@ impl Shell {
             Some(place(room).child(inside).into_any_element())
         });
         let stack = Some(self.stack(rooms, &desk, cx));
-        [brush, sign, ball, outline, stack]
+        let title = self.stack_title(rooms).map(IntoElement::into_any_element);
+        [brush, sign, ball, outline, title, stack]
             .into_iter()
             .flatten()
             .collect()
