@@ -54,7 +54,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   They get one gizmo together: an arrow moves all of them one way, up, sideways or to the
   front. The ring turns, the dot swings and the square sizes each limb and plate on its own
   place, so fingers stay on the hand. Picked joints turn around their middle.
-  A click on bare flesh with `Shift` picks a whole limb.
+  A click on bare flesh with `Shift` picks a whole limb. *Hide the rest*, or `O`, shows only
+  what is picked, close up, so that nothing is in the way. *Show everything* or `O` brings it
+  all back.
   With two plates picked, *Join* makes them one.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
   overlapping armor, ribs, spines, teeth. Go back to make the row shorter. Its dials then
@@ -175,11 +177,14 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   changes what is there. Drag its flesh or its arrows to move all of it. Drag its dots to
   move the ends, and the one in its middle to slide the bulge along it. That never bends it:
   drag its diamond to steer it around things, and back to make it straight again. Drag the
-  square beside the bulge to make it thicker there. They all stay on the skin that
+  square beside the bulge to make it thicker there, and the bar past it to make all of
+  it wider and no thicker. They all stay on the skin that
   they are on, and never jump to what is behind it or next to it. Press Ctrl (Cmd on a Mac)
   during a drag to put them on whatever is under the pointer. With the key held, small dots
   show where a drag makes another bulge, and small diamonds where one makes another bend. A
   bulge that is dragged into the next melts into it. *Swell* makes the whole flesh of a limb thicker or thinner instead.
+  The dot on such a limb slides its fat part along the bone, and a drag on its flesh sets how
+  fat it is.
   *Fan*, *Sheet* and *Row* make several at once wherever you drag, on any body: a fan from its
   wide end to where the muscles come together, a sheet along its fibers, and a row across
   the way you drag. The sliders set how many there are, how wide they lie at the start and
@@ -229,8 +234,13 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   across it healed wide and puckered, one along it thin. Hold Alt for a fresh gash. On a
   bare plate it carves a gouge, which rides the plate.
 - **Sculpt**, second on the bar, works the skin like clay. *Clay* builds it up, *Inflate*
-  swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold, *Pinch* draws the skin together to sharpen folds and rims, *Trim* slices off what is past a line you draw across it (*Alt* takes the other side), *Smooth* irons out lumps and
-  creases, in the body too, and *Move* pulls a whole lump along. *Folds* wrinkles the skin
+  swells it straight out, *Flatten* planes off what stands out, *Crease* cuts a sharp fold,
+  *Pinch* draws the skin together to sharpen folds and rims, *Trim* slices off what is past a
+  line you draw across it (*Alt* takes the other side), and *Smooth* irons out lumps and
+  creases, in the body too. Four brushes take hold of a lump, and then you drag: *Move*
+  pulls it along. *Tug* does too, but the flesh keeps its volume, so it gets thin or bulges,
+  and it slides over the bones. *Twist* turns it like a knob. *Swell* blows all of it up, and
+  *Shrink* does the opposite. *Folds* wrinkles the skin
   and knows the body: the wrinkles run across the limb, crowd at the joints and part
   around a plate under the skin, like a kneecap. *Bone* brings out the skeleton where you
   rub: joints knob out of a hollow, shafts show as a ridge, and so does a plate under the
@@ -414,6 +424,7 @@ Everything has a button. These are quicker:
 | `I` | Set a key at this frame |
 | `.` | Next key |
 | `B`, `R` | Hide the bones (they still light up under the pointer), show the whole creature |
+| `O` | Show only the picked limbs, or everything again |
 | Click beside the creature | Let go of everything that is selected |
 | Ctrl+Z or Cmd+Z | Undo the last change, or with Shift, redo it |
 | Ctrl+S or Cmd+S | Save, or with Shift, save under another name |
