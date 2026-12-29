@@ -229,10 +229,10 @@ impl Plugin {
 
 /// Waits for the next word, for at most this long.
 ///
-/// Windows wakes whoever sleeps only every 15 ms or so, which is as long as an image takes.
-/// So a short wait there stays awake.
+/// Whoever sleeps for 4 ms is only woken after 15 to 20 on Windows and on some Macs, which is
+/// longer than an image takes. So a short wait stays awake.
 fn hear(ears: &Receiver<String>, most: Duration) -> Result<String, RecvTimeoutError> {
-    if !cfg!(windows) || most > Duration::from_millis(20) {
+    if most > Duration::from_millis(20) {
         return ears.recv_timeout(most);
     }
     let until = Instant::now() + most;
