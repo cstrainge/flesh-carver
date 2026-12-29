@@ -137,6 +137,69 @@ fn a_command_is_found_and_run(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_mark_can_say_why(cx: &mut TestAppContext) {
+    let place = std::env::temp_dir().join(format!("why-{}", std::process::id()));
+    let (shell, cx) = open_arm(cx);
+    shell.update(cx, |shell, _| shell.app.set_trips(&place));
+    let asks = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.app.desk().asks_why.is_some(), shell.note.is_some());
+            shell.note.is_some()
+        })
+    };
+    cx.simulate_keystrokes("2");
+    cx.simulate_keystrokes("t");
+    assert!(!asks(cx));
+    cx.simulate_keystrokes("t");
+    assert!(asks(cx));
+    let text = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| {
+            shell
+                .note
+                .as_ref()
+                .unwrap()
+                .field
+                .read(cx)
+                .value()
+                .to_string()
+        })
+    };
+    assert_eq!(text(cx), "");
+    // These would each pick a tool if the field did not have the keyboard.
+    cx.simulate_input("sculpt");
+    assert_eq!(text(cx), "sculpt");
+    assert_eq!(tool(&shell, cx), Tool::Pose);
+    cx.simulate_keystrokes("enter");
+    assert!(!asks(cx));
+    // The keys work again, so that the next moment can be marked.
+    cx.simulate_keystrokes("t t");
+    assert!(asks(cx));
+    cx.simulate_input("nothing");
+    cx.simulate_keystrokes("escape");
+    assert!(!asks(cx));
+    // A click elsewhere keeps it.
+    cx.simulate_keystrokes("t t");
+    assert!(asks(cx));
+    cx.simulate_input("jumps");
+    let beside = point(px(400.0), px(600.0));
+    cx.simulate_click(beside, gpui::Modifiers::default());
+    assert!(!asks(cx));
+    act(&shell, Action::Record(false), cx);
+
+    let mut files = vec![place.clone()];
+    let mut all = Vec::new();
+    while let Some(path) = files.pop() {
+        match std::fs::read_dir(&path) {
+            Ok(folder) => files.extend(folder.map(|entry| entry.unwrap().path())),
+            Err(_) => all.extend(std::fs::read(&path).unwrap()),
+        }
+    }
+    std::fs::remove_dir_all(&place).unwrap();
+    let has = |text: &str| all.windows(text.len()).any(|part| part == text.as_bytes());
+    assert_eq!(["sculpt", "jumps", "nothing"].map(has), [true, true, false]);
+}
+
+#[gpui::test]
 fn the_arrows_go_around_and_escape_closes(cx: &mut TestAppContext) {
     let (shell, cx) = open_arm(cx);
     cx.simulate_keystrokes(search_keys());
@@ -377,17 +440,17 @@ fn a_slider_follows_the_hand_until_it_lets_go(cx: &mut TestAppContext) {
 fn a_tab_only_changes_the_list(cx: &mut TestAppContext) {
     let (shell, cx) = open_arm(cx);
     act(&shell, Action::Pick(Tool::Pose), cx);
-    // Sculpt is the fourth, and Crease the fourth row of brushes.
+    // Sculpt is the fourth.
     on_the_bar(&shell, 3, true, cx);
     assert_eq!(tool(&shell, cx), Tool::Pose);
     on_the_bar(&shell, 3, false, cx);
     assert_eq!(tool(&shell, cx), Tool::Sculpt);
     let picked = shell.read_with(cx, |shell, _| {
         let entries = crate::bar::entries(&shell.app.desk());
-        let on = entries.into_iter().find(|entry| entry.is_on);
-        on.map(|entry| entry.name)
+        let on = entries.iter().find(|entry| entry.is_on);
+        on.and_then(|entry| entry.pair)
     });
-    assert_eq!(picked.as_deref(), Some("Crease"));
+    assert_eq!(picked, Some(3));
 }
 
 #[gpui::test]
@@ -560,4 +623,17 @@ fn a_creature_starts_with_a_click_on_its_picture(cx: &mut TestAppContext) {
     cx.simulate_click(point(px(20.0), px(400.0)), gpui::Modifiers::default());
     cx.run_until_parked();
     shell.read_with(cx, |shell, _| assert!(shell.app.desk().choices.is_none()));
+}
+
+#[gpui::test]
+fn the_graphics_card_is_started_again_twice_a_minute(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    shell.update(cx, |shell, _| {
+        let start = std::time::Instant::now();
+        let after = |seconds| start + std::time::Duration::from_secs(seconds);
+        assert!(shell.may_try_again(after(0)));
+        assert!(shell.may_try_again(after(10)));
+        assert!(!shell.may_try_again(after(20)));
+        assert!(shell.may_try_again(after(90)));
+    });
 }

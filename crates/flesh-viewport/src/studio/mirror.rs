@@ -1072,7 +1072,10 @@ pub(super) mod tests {
                 .iter()
                 .all(|plate| plate.stretches)
         );
-        let loose = studio.dials().iter().position(|dial| dial.label == "Loose");
+        let loose = studio
+            .dials()
+            .iter()
+            .position(|dial| dial.label == crate::settings::FLOPPY);
         for value in [0.2, 0.5] {
             studio.set_dial(loose.unwrap(), value);
         }

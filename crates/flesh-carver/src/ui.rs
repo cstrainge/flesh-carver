@@ -424,6 +424,14 @@ fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
                     ui.label(RichText::new(hint).color(DIM).size(12.0));
                     return;
                 }
+                if let Some(layer) = &desk.layer {
+                    // Work on the wrong one is only noticed much later.
+                    let text = match &desk.why_not_on_layer {
+                        Some(why) => format!("{why}, so you can't work on it."),
+                        None => format!("Working on {}", layer.label),
+                    };
+                    ui.label(RichText::new(text).strong());
+                }
                 ui.label(plain::hint(desk));
                 let hint = "Drag beside the creature to turn it, or right-drag to turn around a \
                             spot. Scroll: zoom. Shift-drag: slide.";
@@ -651,7 +659,7 @@ pub fn offer(context: &Context, leftover: &Leftover) -> Option<Answer> {
         let title = format!("Bring back {name}?");
         ui.label(RichText::new(title).size(22.0).strong());
         let told = format!(
-            "FleshCarver stopped before you saved. This is your work from {}.",
+            "Flesh Carver stopped before you saved. This is your work from {}.",
             leftover.ago()
         );
         ui.label(RichText::new(told).color(DIM));
@@ -684,7 +692,7 @@ fn chooser(context: &Context, desk: &Desk<'_>, choices: &[PathBuf], actions: &mu
             about::picture(ui, 64.0);
             ui.vertical(|ui| {
                 ui.add_space(6.0);
-                ui.label(RichText::new("FleshCarver").size(28.0).strong());
+                ui.label(RichText::new("Flesh Carver").size(28.0).strong());
                 ui.label(RichText::new("What are we making?").color(DIM));
             });
         });
@@ -749,8 +757,8 @@ mod tests {
 
     #[test]
     fn the_tools_stand_in_more_columns_in_a_low_window() {
-        assert_eq!(tools_abreast(900.0), 1);
-        // One column of 18 tools needs 870.
+        assert_eq!(tools_abreast(920.0), 1);
+        // One column of 19 tools needs 910.
         assert_eq!(tools_abreast(800.0), 2);
         // Full HD at 150%, less the title and task bars.
         assert_eq!(tools_abreast(640.0), 2);

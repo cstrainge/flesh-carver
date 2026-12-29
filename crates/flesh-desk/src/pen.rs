@@ -87,7 +87,13 @@ mod system {
         // Mice have a pressure too, which is always 1, and trackpads have their own idea.
         let is_pen =
             kind == NSEventType::TabletPoint || event.subtype() == NSEventSubtype::TabletPoint;
-        let is_down = kind != NSEventType::LeftMouseUp && event.pressure() > 0.0;
+        // The press itself can come before the pen has felt anything. Without a pressure it
+        // would count as a mouse, which presses fully, and leave a blot.
+        let is_held = matches!(
+            kind,
+            NSEventType::LeftMouseDown | NSEventType::LeftMouseDragged
+        );
+        let is_down = is_held || kind == NSEventType::TabletPoint && event.pressure() > 0.0;
         touch.set((is_pen && is_down).then(|| Touch {
             pressure: event.pressure().clamp(0.0, 1.0),
             is_eraser: is_eraser.get(),

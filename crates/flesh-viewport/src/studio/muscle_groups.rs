@@ -361,12 +361,12 @@ impl Studio {
     }
 
     pub(super) fn muscles_in_hand(&self) -> bool {
-        self.muscles_grab.is_some()
+        self.in_hand.has::<MusclesGrab>()
     }
 
     /// The part of the gizmo that moves muscles right now.
     pub fn muscle_grip_in_hand(&self) -> Option<Grip> {
-        match &self.muscles_grab.as_ref()?.work {
+        match &self.in_hand.get::<MusclesGrab>()?.work {
             Work::Move(moved) => moved.grip,
             _ => None,
         }
@@ -568,7 +568,7 @@ impl Studio {
                 way: None,
             },
         };
-        self.muscles_grab = Some(MusclesGrab {
+        self.take_hold(MusclesGrab {
             before: self.body(),
             skin,
             from: at,
@@ -597,7 +597,7 @@ impl Studio {
         let Some(hit) = skin.raycast(camera.eye(), camera.ray(at[0], at[1])) else {
             return false;
         };
-        self.muscles_grab = Some(MusclesGrab {
+        self.take_hold(MusclesGrab {
             before: self.body(),
             from: at,
             has_moved: false,
@@ -610,7 +610,7 @@ impl Studio {
     /// Brings the muscles in hand to the pointer.
     /// They stay on the skin that they are on, unless they `leap` to what is under it.
     pub fn muscles_drag(&mut self, camera: &OrbitCamera, at: [f32; 2], leaps: bool) {
-        let Some(mut grab) = self.muscles_grab.take() else {
+        let Some(mut grab) = self.in_hand.take::<MusclesGrab>() else {
             return;
         };
         grab.has_moved |= length(minus(at, grab.from)) > SHAKE;
@@ -637,7 +637,7 @@ impl Studio {
                 Work::Tune(_) => {}
             }
         }
-        self.muscles_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Shows changed muscles on the body, on both sides. They only go in the file when
@@ -657,7 +657,7 @@ impl Studio {
 
     /// Lets go of the muscles in hand. All of it is one step to undo.
     pub fn muscles_release(&mut self) -> Strung {
-        let Some(grab) = self.muscles_grab.take() else {
+        let Some(grab) = self.in_hand.take::<MusclesGrab>() else {
             return Strung::Fine;
         };
         if !grab.has_moved && !matches!(grab.work, Work::Tune(_)) {
@@ -909,7 +909,7 @@ impl Studio {
         let Some(first) = straps.first() else {
             return Vec::new();
         };
-        let was = match self.muscles_grab.as_ref().map(|grab| &grab.work) {
+        let was = match self.in_hand.get::<MusclesGrab>().map(|grab| &grab.work) {
             Some(Work::Tune(tune)) => Some(tune),
             _ => None,
         };
@@ -950,13 +950,13 @@ impl Studio {
     }
 
     pub(super) fn set_group_dial(&mut self, index: usize, value: f32) {
-        if self.muscles_grab.is_none() {
+        if !self.in_hand.has::<MusclesGrab>() {
             let Some(skin) = self.without_straps() else {
                 return;
             };
             let whole = self.whole_group();
             let (group, row) = whole.map_or((None, Vec::new()), |(group, row)| (Some(group), row));
-            self.muscles_grab = Some(MusclesGrab {
+            self.take_hold(MusclesGrab {
                 before: self.body(),
                 skin,
                 from: [0.0; 2],
@@ -968,7 +968,7 @@ impl Studio {
                 }),
             });
         }
-        let Some(grab) = self.muscles_grab.take() else {
+        let Some(grab) = self.in_hand.take::<MusclesGrab>() else {
             return;
         };
         if let Work::Tune(tune) = &grab.work {
@@ -996,7 +996,7 @@ impl Studio {
                 _ => {}
             }
         }
-        self.muscles_grab = Some(grab);
+        self.take_hold(grab);
     }
 
     /// Puts muscles with their twins on the body, and selects them.
@@ -1054,7 +1054,7 @@ impl Studio {
         if change(&skin, &mut changed).is_none() {
             return false;
         }
-        self.muscles_grab = Some(MusclesGrab {
+        self.take_hold(MusclesGrab {
             before: self.body(),
             skin,
             from: [0.0; 2],

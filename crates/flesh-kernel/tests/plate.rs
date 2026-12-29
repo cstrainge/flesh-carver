@@ -373,3 +373,86 @@ fn a_plate_over_a_joint_turns_like_a_kneecap() {
     let sides = [-0.001, 0.001].map(|x| off_the_skin(x, 0.8));
     assert!((sides[0][0] - sides[1][0]).abs() < 2e-3, "{sides:?}");
 }
+
+/// An oval in front of the arm, that rides as told.
+fn cap(flesh: &Field, x: f32, ride: Option<f32>) -> Plate {
+    let stroke: Vec<Vec3> = (0..60)
+        .map(|i| {
+            let (sin, cos) = (i as f32 * 0.105).sin_cos();
+            hit(flesh, x + 0.03 * cos, 0.02 * sin)
+        })
+        .collect();
+    let mut plate = Plate::drawn("cap", flesh, &stroke).unwrap();
+    plate.depth = 1.0;
+    plate.ride = ride;
+    plate
+}
+
+#[test]
+fn a_riding_plate_sits_over_the_middle_of_a_deep_bend() {
+    let (bare, elbow) = arm();
+    let flesh = bare.compile().unwrap();
+    let facing = |field: &Field| {
+        let plate = &field.plates()[0];
+        let at = |p: Vec3| plate.outside(p);
+        let middle = plate.path.iter().map(|p| at(*p)).sum::<Vec3>() / plate.path.len() as f32;
+        (middle, (at(Vec3::Z) - at(Vec3::ZERO)).normalize())
+    };
+    // On either side of the joint.
+    for x in [-0.025, -0.01, 0.01, 0.025] {
+        let mut arm = bare.clone();
+        arm.add_plate(cap(&flesh, x, Some(0.5)));
+        let (_, still) = facing(&arm.compile().unwrap());
+        for angle in [0.6, 1.2, 2.2] {
+            let mut pose = Pose::default();
+            pose.bend(elbow, Quat::from_rotation_y(angle));
+            let posed = arm.compile_posed(&pose).unwrap();
+            let (middle, way) = facing(&posed);
+            let half = Quat::from_rotation_y(0.5 * angle);
+            assert!(
+                way.angle_between(half * still) < 0.12,
+                "{x} {angle}: {way} {still}"
+            );
+            // As it bends, it slides to the middle of the outside.
+            if angle > 1.2 {
+                let off = middle.normalize().angle_between(half * Vec3::Z);
+                assert!(off < 0.1, "{x} {angle}: {off}");
+                let away = posed.bare().distance(middle).value;
+                assert!(away.abs() < 0.02, "{x} {angle}: {away}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_riding_plate_goes_as_far_as_it_is_told_and_sinks() {
+    let (bare, elbow) = arm();
+    let flesh = bare.compile().unwrap();
+    let mut pose = Pose::default();
+    pose.bend(elbow, Quat::from_rotation_y(1.2));
+    let posed = |ride, sink| {
+        let mut arm = bare.clone();
+        let mut plate = cap(&flesh, -0.02, Some(ride));
+        plate.sink = sink;
+        arm.add_plate(plate);
+        arm.compile_posed(&pose).unwrap().plates()[0].clone()
+    };
+    let way = |ride| {
+        let plate = posed(ride, 0.0);
+        (plate.outside(Vec3::Z) - plate.outside(Vec3::ZERO)).normalize()
+    };
+    let [first, last] = [way(0.0), way(1.0)];
+    assert!((first.angle_between(last) - 1.2).abs() < 0.02);
+    let deep = |sink| posed(0.5, sink).outside(Vec3::ZERO).length();
+    assert!(deep(1.0) < deep(0.0) - 1e-3 && deep(-1.0) > deep(0.0) + 1e-3);
+}
+
+#[test]
+fn only_a_plate_over_a_joint_can_ride() {
+    let arm = arm().0;
+    let flesh = arm.compile().unwrap();
+    let can_ride = |x| arm.can_ride(&flesh, &cap(&flesh, x, None));
+    assert!(can_ride(-0.02) && can_ride(0.02));
+    // In the middle of a bone, and at the end of the arm.
+    assert!(!can_ride(-0.15) && !can_ride(0.28));
+}

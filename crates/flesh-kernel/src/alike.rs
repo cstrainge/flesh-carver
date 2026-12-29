@@ -105,6 +105,17 @@ impl Alike {
         (!limbs.is_empty()).then_some(Self { limbs, is_flipped })
     }
 
+    /// The same for limbs that belong together already, each by the joints that they start
+    /// at. `is_flipped` is whether left and right change places. `None` if none of them has a
+    /// bone.
+    pub fn of(body: &Armature, pairs: &[[JointId; 2]], is_flipped: bool) -> Option<Self> {
+        let pairs = pairs.iter();
+        let lines = pairs.map(|pair| pair.map(|first| Line::new(body, first).0));
+        let has_bones = |[a, b]: &[Line; 2]| !a.bones.is_empty() && !b.bones.is_empty();
+        let limbs: Vec<_> = lines.filter(has_bones).collect();
+        (!limbs.is_empty()).then_some(Self { limbs, is_flipped })
+    }
+
     /// Whether a bone is one of the limbs that this goes from.
     pub fn has(&self, bone: &str) -> bool {
         let mut from = self.limbs.iter().map(|[from, _]| from);
@@ -228,7 +239,7 @@ impl Echo {
             self.scar = self.pull(clay, body, scar, [start, end]);
             return;
         }
-        for anchors in &scar.points()[self.heard..] {
+        for (i, anchors) in scar.points().iter().enumerate().skip(self.heard) {
             let Some(spot) = self.alike.place(body, anchors) else {
                 // It left the limb, and may come back somewhere else.
                 self.end = None;
@@ -238,8 +249,9 @@ impl Echo {
                 let same = scar.with_width(scar.width() * spot.bigger);
                 same.with_points(Vec::new())
             });
-            let spacing = Clay::spacing(echo.width());
-            let mut add = |q: Vec3| echo.extend(clay.bind(q));
+            let press = scar.press(i);
+            let spacing = Clay::spacing(echo.width_for(press));
+            let mut add = |q: Vec3| echo.extend_pressed(clay.bind(q), press);
             let Some(mut end) = self.end else {
                 add(spot.at);
                 self.end = Some(spot.at);

@@ -10,6 +10,7 @@ mod camera;
 mod change;
 mod clay;
 pub mod colors;
+mod coming;
 pub mod commands;
 mod deed;
 mod demo;
@@ -30,6 +31,7 @@ mod map;
 pub mod marks;
 mod muscles;
 mod one_side;
+mod overlay;
 mod pace;
 pub mod plain;
 mod prefs;
@@ -40,6 +42,7 @@ mod shape;
 pub mod shelf;
 mod size;
 mod sliders;
+mod small;
 mod snapshot;
 mod strips;
 mod studio;
@@ -51,6 +54,7 @@ pub use bench::{Report, bench};
 pub use camera::OrbitCamera;
 pub use change::Change;
 pub use clay::ClayBuffer;
+pub use coming::Coming;
 pub use deed::Deed;
 pub use demo::{clawed_arm, many_knees};
 pub use drift::drift_texture;
@@ -64,10 +68,11 @@ pub use renderer::{
     FIELD_SHADER, Frame, Gpu, LOST, MASK_COLORS, PlateBuffers, Renderer, ScarBuffers, Segment,
     head_buffer, hide_buffer, web_buffer,
 };
+pub use small::Small;
 pub use snapshot::{SNAPSHOT, pixels, save_image, snapshot};
 pub use studio::{
-    Brushes, CornerDot, Feature, Gizmo, Grip, Handle, HideLook, HideZone, HungBeat, HungString,
-    Kind, Knot, KnotKind, MaskBrush, MuscleHold, MuscleKind, OwnSlider, Part, Pull, Pulled, Room,
-    Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
+    Brushes, CornerDot, Feature, Gizmo, Grip, HairWay, Handle, HideLook, HideZone, HungBeat,
+    HungString, Kind, Knot, KnotKind, MaskBrush, MuscleHold, MuscleKind, OwnSlider, Part, Pull,
+    Pulled, Room, Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};
