@@ -2667,6 +2667,11 @@ fn a_look_can_change_one_thing_and_leave_the_others() {
         .zip(&down)
         .filter(|(up, down)| **up > 250 && **down < 5);
     assert!(most.count() > SIDE);
+    // And light falls on its edges, not only on a few pixels that were rounded another way.
+    let [flat, bent] = [&bare, &with(raised)].map(|all| pixels(all, "normal").unwrap());
+    let bent = flat.iter().zip(&bent).filter(|(a, b)| a.abs_diff(**b) > 3);
+    let bent = bent.count();
+    assert!(bent > SIDE, "{bent}");
     let sum = |light, shows| -> u64 {
         let all = pixels(&with(Finish { light, ..finish }), shows).unwrap();
         all.iter().map(|v| u64::from(*v)).sum()

@@ -1255,13 +1255,15 @@ impl<'a> Ground<'a> {
         look
     }
 
-    /// The way out of the surface where looks stand out of it. `here` is how far they do at `p`, and `raised` tells it for places next to that.
+    /// The way out of the surface where looks stand out of it. `here` is how far they do at `p`,
+    /// and `raised` tells it for places next to that, from which way is out there.
     fn bumped(
         &self,
         (p, pixel): (Vec3, f32),
         normal: Vec3,
         here: f32,
-        raised: impl Fn(Vec3) -> f32,
+        distance: impl Fn(Vec3) -> f32,
+        raised: impl Fn(Vec3, Vec3) -> f32,
     ) -> Vec3 {
         if self.coats.iter().all(|coat| coat.finish.raised == 0) {
             return normal;
@@ -1269,7 +1271,16 @@ impl<'a> Ground<'a> {
         // Paint has no finer details than that.
         let far = pixel.max(self.size / 1500.0);
         let (a, b) = normal.any_orthonormal_pair();
-        let slope = |along: Vec3| (raised(p + along * far) - here) / far;
+        // Some looks go by which way the surface faces.
+        let turns = self.coats.iter().any(|coat| coat.finish.places.top > 0);
+        let slope = |along: Vec3| {
+            let q = p + along * far;
+            let out = match turns {
+                true => way_out(q, 0.75 * far, &distance).normalize_or(normal),
+                false => normal,
+            };
+            (raised(q, out) - here) / far
+        };
         (normal - a * slope(a) - b * slope(b)).normalize_or(normal)
     }
 
@@ -1318,11 +1329,12 @@ impl<'a> Ground<'a> {
         let folds =
             |size| self.relief_at(p, normal, Spread::scale(size), |p| self.surface(piece, p));
         let coated = self.coated(p, normal, None, site, folds, old);
-        let normal = self.bumped((p, spot.pixel), normal, coated.raised, |q| {
-            let folds =
-                |size| self.relief_at(q, normal, Spread::scale(size), |p| self.surface(piece, p));
-            self.coated(q, normal, None, site, folds, old).raised
-        });
+        let skin = |p| self.surface(piece, p);
+        let raised = |q, out| {
+            let folds = |size| self.relief_at(q, out, Spread::scale(size), skin);
+            self.coated(q, out, None, site, folds, old).raised
+        };
+        let normal = self.bumped((p, spot.pixel), normal, coated.raised, skin, raised);
         let (color, rough, left) = (coated.color, coated.rough, coated.pores);
         let metal = coated.metal * (1.0 - inside.max(socket).max(cut).max(healed));
         let color = color.lerp(HOLLOW, field.in_hollow(p));
@@ -1384,11 +1396,12 @@ impl<'a> Ground<'a> {
         };
         let folds = |size| self.relief_at(p, normal, Spread::scale(size), hard);
         let coated = self.coated(p, normal, Some(plate), Site::default(), folds, old);
-        let normal = self.bumped((p, spot.pixel), normal, coated.raised, |q| {
-            let folds = |size| self.relief_at(q, normal, Spread::scale(size), hard);
-            self.coated(q, normal, Some(plate), Site::default(), folds, old)
+        let raised = |q, out| {
+            let folds = |size| self.relief_at(q, out, Spread::scale(size), hard);
+            self.coated(q, out, Some(plate), Site::default(), folds, old)
                 .raised
-        });
+        };
+        let normal = self.bumped((p, spot.pixel), normal, coated.raised, hard, raised);
         Look {
             color: shades(coated.color),
             normal: turned(spot, normal),
@@ -1396,6 +1409,19 @@ impl<'a> Ground<'a> {
             ..Look::default()
         }
     }
+}
+
+/// Which way a distance grows the fastest at a point, measured from places about `h` away.
+fn way_out(p: Vec3, h: f32, distance: impl Fn(Vec3) -> f32) -> Vec3 {
+    // Four corners of a cube say as much as six points along the axes.
+    let corners = [
+        Vec3::new(1.0, -1.0, -1.0),
+        Vec3::new(-1.0, -1.0, 1.0),
+        Vec3::new(-1.0, 1.0, -1.0),
+        Vec3::ONE,
+    ];
+    let slopes = corners.iter().map(|way| *way * distance(p + *way * h));
+    slopes.sum()
 }
 
 /// The point of the real surface next to one of the mesh, and which way is out there.
@@ -1416,18 +1442,7 @@ fn settled(spot: &Spot, distance: impl Fn(Vec3) -> f32) -> (Vec3, Vec3) {
     }
     let p = spot.p + out * away;
     let h = (0.75 * spot.pixel).max(5e-5);
-    // Four corners of a cube say as much as six points along the axes.
-    let corners = [
-        Vec3::new(1.0, -1.0, -1.0),
-        Vec3::new(-1.0, -1.0, 1.0),
-        Vec3::new(-1.0, 1.0, -1.0),
-        Vec3::ONE,
-    ];
-    let slope: Vec3 = corners
-        .iter()
-        .map(|way| *way * distance(p + *way * h))
-        .sum();
-    let normal = slope.normalize_or(out);
+    let normal = way_out(p, h, distance).normalize_or(out);
     // In a narrow crease it may have ended up on the other side.
     if normal.dot(out) < 0.2 {
         return (spot.p, out);
