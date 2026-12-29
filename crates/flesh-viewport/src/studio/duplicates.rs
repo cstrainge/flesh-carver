@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flesh_kernel::{Alike, Armature, Clay, Echo, JointId, Pose, Scar, Vec3};
+use flesh_kernel::{Alike, Anchor, Armature, Clay, Echo, JointId, Pose, Scar, Vec3};
 
 use flesh_creature::{COPIED, TOUCHES, Work};
 
@@ -348,17 +348,24 @@ fn copies_of(
     for stroke in strokes {
         for (work, alike) in works.iter().zip(&alikes) {
             let on_limb = |scar: &Scar| {
-                let holder = &scar.points().first()?.first()?.bone;
                 let alike = alike.as_ref()?;
-                if flesh.plate(holder).is_some() || !alike.has(holder) {
-                    return None;
-                }
                 let mut echo = Echo::new(alike.clone());
                 echo.follow(&clay, &clay.fitted(scar));
                 Some(clay.measured(echo.scar()?))
             };
             let copy = stroke.iter().filter_map(|scar| {
-                let copy = on_limb(scar).or_else(|| work.carry(scar, &flesh))?;
+                let mut holders = scar.points().iter().filter_map(|point| point.first());
+                let is_on = |holder: &Anchor| {
+                    let is_limb = alike.as_ref().is_some_and(|it| it.has(&holder.bone));
+                    is_limb && flesh.plate(&holder.bone).is_none()
+                };
+                // One that only runs onto the limb goes there as far as it is on it.
+                let copy = match holders.next().is_some_and(is_on) {
+                    true => on_limb(scar),
+                    false => work
+                        .carry(scar, &flesh)
+                        .or_else(|| holders.any(is_on).then(|| on_limb(scar))?),
+                }?;
                 copy.is_visible().then_some(copy)
             });
             // What came along the last time is there already.
@@ -374,7 +381,7 @@ fn copies_of(
 
 #[cfg(test)]
 mod tests {
-    use flesh_creature::EditLayer;
+    use flesh_creature::{Document, EditLayer};
     use flesh_kernel::{Brush, Coords};
 
     use super::*;
@@ -517,6 +524,94 @@ mod tests {
         assert!((front(&studio, "ring.2") - bare).abs() < 1e-3);
         assert!(front(&studio, "index.2") > bare + 0.05);
     }
+    #[test]
+    fn sculpting_goes_to_one_limb_after_the_other() {
+        let mut studio = Creature::demo().studio;
+        let find = |studio: &Studio, joint: &str| studio.armature.find(joint).unwrap();
+        line_on(&mut studio, "index.2");
+        let count = |studio: &Studio, finger: &str| {
+            let scars = studio.strokes.iter().flatten();
+            let scars = scars.filter(|s| matches!(s.brush(), Some((Brush::Inflate, _))));
+            scars
+                .filter(|s| s.points()[0][0].bone.starts_with(finger))
+                .count()
+        };
+        let had = ["middle.", "ring."].map(|finger| count(&studio, finger));
+        let first = find(&studio, "index.0");
+        studio.set_finished(Some(first));
+        for joint in ["middle.0", "ring.0"] {
+            let joint = find(&studio, joint);
+            studio.duplicate_more(&[joint]);
+        }
+        let has = ["middle.", "ring."].map(|finger| count(&studio, finger));
+        assert!(has[0] > had[0] && has[1] > had[1], "{has:?} {had:?}");
+    }
+
+    #[test]
+    fn sculpting_on_a_muscled_leg_goes_to_legs_with_and_without_muscles() {
+        let leg = |name: &str, at: usize, size: f32, more: &str| {
+            let [a, b, c, d] = [0.13, 0.42, 0.62, 0.075].map(|x| x * size);
+            format!(
+                "bone {name} {{ parent = trunk.points[{at}]
+                points = [({a}, 0, 0), ({b}, {}, 0), ({c}, {}, 0)]
+                radius = [{d}, {}, {}]
+                {more} }}\n",
+                0.16 * size,
+                -0.38 * size,
+                0.055 * size,
+                0.03 * size,
+            )
+        };
+        let text = format!(
+            "creature bug {{ anatomy {{
+            bone trunk {{ points = [(0, 0, 0.45), (0, 0.03, 0), (0, 0, -0.5)]
+            radius = [0.13, 0.16, 0.12] }}
+            {}{}{} }} }}",
+            leg("front", 0, 1.0, "muscle = [1.5, 1.3]"),
+            leg("mid", 1, 0.75, ""),
+            leg("back", 2, 1.25, "muscle = [1.2, 1.1]"),
+        );
+        let path = std::env::temp_dir().join(format!("muscled-{}.flesh", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let mut studio = Studio::open(Document::open(&path).unwrap()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        for bone in ["front.0.3", "front.1", "front.1.3", "front.2"] {
+            line_on(&mut studio, bone);
+        }
+        let first = studio.armature.find("front.0").unwrap();
+        studio.set_finished(Some(first));
+        for joint in ["mid.0", "back.0"] {
+            let joint = studio.armature.find(joint).unwrap();
+            assert!(studio.duplicate_more(&[joint]).is_some());
+        }
+        // Where the middle of each line is on a leg, counted in the size of the leg.
+        let rest = studio.armature.compile().unwrap();
+        let middles = |leg: &str, start: Vec3, size: f32| -> Vec<Vec3> {
+            let scars = studio.strokes.iter().flatten();
+            let on = scars.filter(|scar| {
+                let middle = &scar.points()[scar.points().len() / 2];
+                middle.iter().any(|holder| holder.bone.starts_with(leg))
+            });
+            on.map(|scar| {
+                let places = scar.places(&rest);
+                (places[places.len() / 2].unwrap() - start) / size
+            })
+            .collect()
+        };
+        let own = middles("front.", Vec3::new(0.0, 0.0, 0.45), 1.0);
+        assert_eq!(own.len(), 4);
+        for (leg, start, size) in [
+            ("mid.", Vec3::new(0.0, 0.03, 0.0), 0.75),
+            ("back.", Vec3::new(0.0, 0.0, -0.5), 1.25),
+        ] {
+            let there = middles(leg, start, size);
+            assert_eq!(there.len(), 4, "{leg} {there:?} {own:?}");
+            for (a, b) in own.iter().zip(&there) {
+                assert!(a.distance(*b) < 0.03, "{leg} {a} {b}");
+            }
+        }
+    }
+
     #[test]
     fn each_finger_keeps_its_own_touches_when_the_first_gets_better() {
         let mut studio = Creature::demo().studio;

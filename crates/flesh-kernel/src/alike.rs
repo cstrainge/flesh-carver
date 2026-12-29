@@ -25,6 +25,9 @@ struct Line {
     bones: Vec<Arc<str>>,
     /// Where each bone starts and the last one ends, from 0 to 1.
     stops: Vec<f32>,
+    /// The same counted in the limb's points. Muscles and curves have bones that end between
+    /// two of them.
+    points: Vec<f32>,
 }
 
 impl Line {
@@ -33,18 +36,35 @@ impl Line {
         let name = body.name(first);
         let limb = name.strip_suffix(".0").unwrap_or(name);
         let next = (1..).map_while(|i| body.find(&format!("{limb}.{i}")));
-        let joints: Vec<_> = std::iter::once(first).chain(next).collect();
+        let mains: Vec<_> = std::iter::once(first).chain(next).collect();
+        // From its end back to its start, because there can be more joints between the points.
+        let end = mains[mains.len() - 1];
+        let back = std::iter::successors(Some(end), |joint| body.parent_of(*joint));
+        let mut joints: Vec<_> = back.take_while(|joint| *joint != first).collect();
+        joints.push(first);
+        joints.reverse();
         let places = joints.iter().map(|joint| body.joint_at_rest(*joint));
         let places: Vec<_> = places.map(|joint| joint.position).collect();
         let mut stops = vec![0.0];
         for ends in places.windows(2) {
             stops.push(stops[stops.len() - 1] + ends[0].distance(ends[1]));
         }
+        let mut points = vec![0.0; joints.len()];
+        let at = |main: &JointId| joints.iter().position(|joint| joint == main);
+        let mains: Vec<_> = mains.iter().filter_map(at).collect();
+        for (i, ends) in mains.windows(2).enumerate() {
+            let [from, to] = [stops[ends[0]], stops[ends[1]]];
+            for j in ends[0] + 1..=ends[1] {
+                points[j] = i as f32 + (stops[j] - from) / (to - from).max(1e-9);
+            }
+            points[ends[1]] = (i + 1) as f32;
+        }
         let long = stops[stops.len() - 1].max(1e-9);
         let line = Self {
             stub: name.into(),
             bones: joints[1..].iter().map(|j| body.name(*j).into()).collect(),
             stops: stops.into_iter().map(|stop| stop / long).collect(),
+            points,
         };
         (line, joints)
     }
@@ -55,14 +75,21 @@ impl Line {
             return Some((other.stub.clone(), t));
         }
         let i = self.bones.iter().position(|own| **own == *bone)?;
-        if self.bones.len() == other.bones.len() {
+        // Between the same two points if there are as many. With more or fewer of them, what
+        // counts is how far along the limb it is.
+        let [own, there] = if self.points.last() == other.points.last() {
+            [&self.points, &other.points]
+        } else {
+            [&self.stops, &other.stops]
+        };
+        let is_same = |[a, b]: [&f32; 2]| (a - b).abs() < 1e-3;
+        if own.len() == there.len() && own.iter().zip(there).all(|(a, b)| is_same([a, b])) {
             return Some((other.bones[i].clone(), t));
         }
-        // With more joints or fewer, what counts is how far along the limb it is.
-        let at = self.stops[i] + (self.stops[i + 1] - self.stops[i]) * t;
-        let i = other.stops[1..].iter().position(|stop| at <= *stop);
+        let at = own[i] + (own[i + 1] - own[i]) * t;
+        let i = there[1..].iter().position(|stop| at <= *stop);
         let i = i.unwrap_or(other.bones.len().checked_sub(1)?);
-        let [from, to] = [other.stops[i], other.stops[i + 1]];
+        let [from, to] = [there[i], there[i + 1]];
         let t = (at - from) / (to - from).max(1e-9);
         Some((other.bones.get(i)?.clone(), t.clamp(0.0, 1.0)))
     }
