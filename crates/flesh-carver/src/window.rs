@@ -1101,13 +1101,36 @@ impl Shell {
                     cx,
                 )
             });
+            let pieces = [
+                (None, "In one piece".to_owned()),
+                (
+                    Some(print.most.unwrap_or(Print::MOST)),
+                    format!(
+                        "Pieces with pegs, up to {:.0} mm",
+                        print.most.unwrap_or(Print::MOST)
+                    ),
+                ),
+            ];
+            let pieces = pieces.map(|(most, text)| {
+                let color = if most.is_some() == print.most.is_some() {
+                    OXBLOOD
+                } else {
+                    PANEL
+                };
+                self.choice(
+                    text.into(),
+                    color,
+                    Action::SetPrint(Print { most, ..print }),
+                    cx,
+                )
+            });
             return Some(self.asking(
                 "Print it in resin",
                 with_rest(
-                    "One closed solid in the pose it is in now, this long on its longest side. \
+                    "Closed and solid, in the pose it is in now, this long on its longest side. \
                      Supports are up to your slicer.",
                 ),
-                vec![sizes.into(), walls.into()],
+                vec![sizes.into(), walls.into(), pieces.into()],
                 [
                     ("Save .stl", Action::Print(true)),
                     ("Keep working", Action::Print(false)),

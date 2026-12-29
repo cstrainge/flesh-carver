@@ -372,7 +372,11 @@ impl App {
         self.studio.finish_clay();
         let flesh = self.studio.standing_flesh();
         let scars = self.studio.strokes().to_vec();
-        let work = self.begin("Casting it in one piece");
+        let work = self.begin(if print.most.is_some() {
+            "Cutting it into pieces"
+        } else {
+            "Casting it in one piece"
+        });
         self.errands.push(Errand::Work(Box::new(move || {
             let told = export::print(&flesh, &scars, &print, &path);
             let told = told.unwrap_or_else(|error| format!("Nothing was exported: {error}"));
