@@ -228,6 +228,21 @@ const SPACED: f32 = 0.6;
 /// another one anymore.
 const APART: f32 = 1.8;
 
+/// The same next to spare pieces.
+const FILLED: f32 = 1.2;
+
+/// How far a spare piece may be under the skin to come out, relative to how thick its limb is.
+const BLENDS: f32 = 0.4;
+
+/// How much nearer another limb has to be, in meters, for a piece to have gone over to it.
+const STRAYED: f32 = 5e-3;
+
+/// Further than any piece gets lost, in meters, so that spare ones go last.
+const SPARE: f32 = 1e3;
+
+/// How many steps a piece takes at most on its way down to a lid.
+const LANDING: usize = 40;
+
 /// How well a piece has to face the way that the skin under it does.
 const UPRIGHT: f32 = 0.6;
 
@@ -244,6 +259,8 @@ struct Piece {
     anchors: Vec<Anchor>,
     /// The pieces next to it.
     beside: Vec<Beside>,
+    /// Whether another limb hides it at rest. It shows when that swings away.
+    is_spare: bool,
 }
 
 /// A piece that lies next to another one.
@@ -785,6 +802,12 @@ impl Pelt {
         for (piece, beside) in pieces.iter_mut().zip(beside) {
             piece.beside = beside;
         }
+        pieces.extend(spares(
+            &body,
+            &chains,
+            wears,
+            MOST.saturating_sub(pieces.len()),
+        ));
         let whole = hides.iter().find(|hide| hide.on.is_empty());
         let skin = whole.map(|hide| {
             let grain = hide.zones[1];
@@ -800,6 +823,7 @@ impl Pelt {
 
     /// The pieces where the bones of `body` put them.
     pub(crate) fn posed(&self, body: &Field) -> PosedPelt {
+        let whole = body;
         let clay = body.coat().map(|coat| coat.clay().clone());
         let open = body.without_openings();
         let mut body = open.with_jaws_at_rest();
@@ -831,10 +855,26 @@ impl Pelt {
             }
             let mut at = at / total;
             let upright = out;
-            let lost = body.bare_skin(at).abs();
+            let deep = body.bare_skin(at);
+            let [wide, long] = piece.look.half;
+            if piece.is_spare {
+                // Skin that blends into another limb is higher than each of them alone.
+                let bones = piece.anchors.iter().filter_map(|to| parts.get(&*to.bone));
+                let thick = bones.map(|part| part.rest.radii()[0].max(part.rest.radii()[1]));
+                let blend = BLENDS * thick.fold(0.0, f32::max);
+                if deep.abs() > blend.max(1.5 * wide.max(long)) {
+                    return None;
+                }
+            }
+            // Spare ones only take the room that the others leave.
+            let lost = deep.abs() + if piece.is_spare { SPARE } else { 0.0 };
             settle(body, &mut at, &mut out, &mut along, &piece.look);
             // Where a crease opens, some of what lay in it has no skin left to lie on.
             if body_normal(body, at).dot(upright) < UPRIGHT {
+                return None;
+            }
+            // Nor does it go over to a limb that swung up to it.
+            if strays(piece, body, at) {
                 return None;
             }
             let (to, turn) = open.opened(at);
@@ -843,6 +883,10 @@ impl Pelt {
                 at = to;
                 [out, along] = [out, along].map(|way| turn * way);
                 settle(&open, &mut at, &mut out, &mut along, &piece.look);
+            }
+            if let Some(lid) = onto_lids(whole, at, out) {
+                [at, out] = lid;
+                along = (along - out * along.dot(out)).try_normalize()?;
             }
             let tile = Tile {
                 at,
@@ -854,6 +898,9 @@ impl Pelt {
             Some((tile, lost))
         });
         let pieces = spaced(self.without_strays(pieces));
+        let spares = self.pieces.iter().zip(&pieces);
+        let spares = spares.filter(|(piece, _)| piece.is_spare);
+        let spares: Vec<Tile> = spares.filter_map(|(_, tile)| *tile).collect();
         // Pieces grow where the skin stretches, or it would show bald between them.
         let all: Vec<usize> = (0..pieces.len()).collect();
         let grown = spread(&all, |i| {
@@ -871,8 +918,15 @@ impl Pelt {
                 let away = if side % 2 == 0 { -away } else { away };
                 grow[side] = grow[side].min(away / beside.away.max(1e-6) - SLACK);
             }
+            // Where spare ones came out, those fill it.
+            let around = MOST_GROWN * tile.look.half[0].max(tile.look.half[1]);
+            let is_filled = |spare: &Tile| spare.at.distance_squared(tile.at) < around * around;
+            let most = match spares.iter().any(is_filled) {
+                true => FILLED,
+                false => MOST_GROWN,
+            };
             let grow = grow.map(|by| match by.is_finite() {
-                true => by.clamp(1.0, MOST_GROWN) - 1.0,
+                true => by.clamp(1.0, most) - 1.0,
                 false => 0.0,
             });
             // Only toward the gap, so that it stays off those on the other side.
@@ -908,6 +962,68 @@ impl Pelt {
             (!is_stray).then_some((tile, lost))
         })
     }
+}
+
+/// Whether a place in a pose clearly belongs to another limb than the bones that hold a piece
+/// there, which it did not at rest. Spare ones lay in another limb from the start.
+fn strays(piece: &Piece, body: &Field, at: Vec3) -> bool {
+    let anchors = &piece.anchors;
+    let holds = |part: &Part| {
+        let mut own = anchors.iter().map(|anchor| limb_of(&anchor.bone));
+        own.any(|limb| limb == limb_of(&part.name))
+    };
+    let (mut own, mut other) = ([f32::INFINITY; 2], [f32::INFINITY; 2]);
+    let Some(rest) = anchors
+        .iter()
+        .max_by(|a, b| a.weight.total_cmp(&b.weight))
+        .and_then(|anchor| {
+            body.part(&anchor.bone)
+                .map(|part| part.rest.point(anchor.coords))
+        })
+    else {
+        return false;
+    };
+    for part in body.parts().iter().filter(|part| !part.is_muscle) {
+        let away = [
+            part.rest.distance(rest).value,
+            part.posed.distance(at).value,
+        ];
+        let nearest = if holds(part) { &mut own } else { &mut other };
+        *nearest = [nearest[0].min(away[0]), nearest[1].min(away[1])];
+    }
+    (piece.is_spare || own[0] <= other[0]) && own[1] > other[1] + STRAYED
+}
+
+/// Pieces for the skin that each limb has where another one hides it at rest, up to `most`.
+fn spares<'a>(
+    body: &Field,
+    chains: &[Chain],
+    wears: impl Fn(&str) -> Option<&'a Hide>,
+    most: usize,
+) -> Vec<Piece> {
+    let mut spares = Vec::new();
+    for chain in chains {
+        let is_head = |part: &&Part| body.heads().iter().any(|head| head.home == part.name);
+        let Some(hide) = wears(&chain.parts[0].name).filter(|_| !chain.parts.iter().any(is_head))
+        else {
+            continue;
+        };
+        // The limb as if nothing else were there.
+        let alone = Field::new(chain.parts.iter().map(|part| (*part).clone()).collect());
+        let covering = Covering::new(&alone, chain, hide);
+        let rows = covering.rows();
+        let hidden = spread(&rows, |piece| {
+            let is_hidden = body.bare_skin(piece.at) < -0.1 * piece.look.half[0];
+            is_hidden.then(|| Piece {
+                anchors: bind(&alone, piece.at),
+                is_spare: true,
+                ..piece.clone()
+            })
+        });
+        spares.extend(hidden.into_iter().flatten());
+    }
+    spares.truncate(most);
+    spares
 }
 
 /// Leaves out what ends up on top of others, such as where a joint folds or where skin comes
@@ -978,6 +1094,34 @@ fn settle(body: &Field, at: &mut Vec3, out: &mut Vec3, along: &mut Vec3, look: &
     let lean = *along * slope[0] + across * slope[1];
     *out = (*out + lean.clamp_length_max(1.0)).normalize();
     *along = (*along - *out * along.dot(*out)).normalize();
+}
+
+/// Where a piece lands that lay on the skin as if the eyes in it were not there, and the way
+/// out of the lid. `None` away from eyes, and over the gap between the lids.
+fn onto_lids(body: &Field, at: Vec3, out: Vec3) -> Option<[Vec3; 2]> {
+    let (_, around) = body
+        .eyes()
+        .iter()
+        .map(|eye| eye.sphere())
+        .find(|(middle, around)| at.distance(*middle) < *around)?;
+    let sculpted = |p| body.coated(p, body.bare_skin(p));
+    // From outside, so that it stops at the lid and not behind it.
+    let mut high = around;
+    for _ in 0..LANDING {
+        let p = at + out * high;
+        let away = sculpted(p);
+        if away < 3e-4 {
+            let way = body_normal(body, p);
+            // On the edge of a lid it would stand on its side.
+            let lies = way.dot(out) > UPRIGHT && !body.is_hard_at(p);
+            return lies.then_some([p, way]);
+        }
+        high -= 0.8 * away;
+        if high < -0.5 * around {
+            break;
+        }
+    }
+    None
 }
 
 /// Turns a direction with a bone.
@@ -1177,6 +1321,7 @@ impl<'a> Covering<'a> {
             look,
             anchors: Vec::new(),
             beside: Vec::new(),
+            is_spare: false,
         })
     }
 }

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Field, Grain, Head, Hide, Joint, JointId, Mouth, Pelt, Pose, Quat,
-    Scar, Vec3,
+    Armature, Bone, Brush, Clay, Eye, Field, Grain, Head, Hide, Joint, JointId, Mouth, Pelt, Pose,
+    Quat, Scar, Vec3,
 };
 
 fn joint(x: f32, y: f32, z: f32, radius: f32) -> Joint {
@@ -232,4 +232,63 @@ fn pieces_ride_up_on_what_is_sculpted_under_them() {
     });
     let covered = covered.count();
     assert!(covered > 35, "only {covered} of 40 places wear anything");
+}
+
+#[test]
+fn lids_wear_it_too() {
+    let (mut armature, _) = beast();
+    let bare = armature.compile().unwrap();
+    let from = Vec3::new(1.0, 0.52, 0.2);
+    let at = bare.raycast(from, Vec3::NEG_X).unwrap();
+    let mut eye = Eye::on("eye", &bare, at, 0.05).unwrap();
+    eye.open = 0.4;
+    eye.sunk = 0.1;
+    armature.add_eye(eye);
+    let body = armature.compile().unwrap();
+    let pelt = Pelt::lay(&body, &[hide(0.01)]).unwrap();
+    let mut dressed = body.clone();
+    dressed.set_hide(Some(&pelt));
+    let tiles = dressed.hide().unwrap().tiles();
+    // The ball stands out of the flank, and the lids go around it.
+    let middle = body.eyes()[0].center;
+    let on_lids = (0..400).filter_map(|i| {
+        let [y, z] = [i / 20, i % 20].map(|k| (k as f32 - 9.5) * 0.004);
+        let from = middle + Vec3::new(0.3, y, z);
+        let p = body.raycast(from, Vec3::NEG_X)?;
+        body.eye_at(p).is_none().then_some(p)
+    });
+    let on_lids: Vec<Vec3> = on_lids.collect();
+    let bald = |p: &&Vec3| tiles.iter().all(|tile| tile.at.distance(**p) > 0.012);
+    let bald = on_lids.iter().filter(bald).count();
+    assert!(on_lids.len() > 100, "only {} hit a lid", on_lids.len());
+    assert!(bald * 20 < on_lids.len(), "{bald} of {}", on_lids.len());
+}
+
+#[test]
+fn skin_that_a_limb_hid_wears_it_once_the_limb_swings_away() {
+    let mut armature = Armature::new("body.0", joint(0.0, 0.5, -0.4, 0.12));
+    let end = joint(0.0, 0.5, 0.4, 0.12);
+    armature.grow(Armature::ROOT, "body.1", end, Bone::default());
+    let hip = joint(0.06, 0.48, 0.0, 0.07);
+    let hip = armature.sprout(Armature::ROOT, None, "leg.0", hip);
+    let knee = joint(0.2, 0.42, 0.24, 0.06);
+    armature.grow(hip, "leg.1", knee, Bone::default());
+    let rest = armature.compile().unwrap();
+    let pelt = Pelt::lay(&rest, &[hide(0.02)]).unwrap();
+    // From along the flank to straight out.
+    let mut away = Pose::default();
+    away.bend(hip, Quat::from_rotation_y(1.1));
+    let bare = armature.compile_posed(&away).unwrap();
+    let mut dressed = bare.clone();
+    dressed.set_hide(Some(&pelt));
+    let tiles = dressed.hide().unwrap().tiles();
+    let sizes = tiles
+        .iter()
+        .map(|tile| 2.0 * tile.look.half[0].max(tile.look.half[1]));
+    let largest = sizes.fold(0.0, f32::max);
+    let bald = |p: &Vec3| tiles.iter().all(|tile| tile.at.distance(*p) > 0.02);
+    let points = skin(&bare);
+    let bald = points.iter().filter(|p| bald(p)).count();
+    assert!(largest < 0.04, "a piece is {largest} long");
+    assert!(bald * 25 < points.len(), "{bald} places are bald");
 }
