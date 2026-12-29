@@ -447,6 +447,47 @@ fn strokes_stay_with_their_slider() {
 }
 
 #[test]
+fn cuts_and_what_they_show_are_kept() {
+    let path = scarred("cuts", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut carving = document.carving().clone();
+    let count = carving.strokes.len();
+    let points = carving.strokes[0][0].points().to_vec();
+    let of = |scar: Scar| scar.with_points(points.clone()).with_cut(true);
+    let slit = of(Scar::sculpting(Brush::Clay, 0.02, -0.5));
+    carving
+        .strokes
+        .push(vec![slit.with_taper(true), slit.clone()]);
+    carving
+        .strokes
+        .push(vec![slit.on_slider(Some("scabs".into()))]);
+    carving.masks.push(MaskLabel {
+        exports: false,
+        finish: Some(Finish::SCAR),
+        inside: Some(0.0125),
+        ..MaskLabel::new("fat")
+    });
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    for line in [
+        "clay 0.02 -0.5 tapers cuts",
+        "lift 0.02 -0.5 cuts",
+        "clay 0.02 -0.5 cuts slider scabs",
+        "mask fat kept inside 0.0125 look #955F57 0.64 0",
+    ] {
+        assert!(text.contains(&format!("\n{line}\n")), "{line}: {text}");
+    }
+    let again = Document::open(&path).unwrap();
+    assert!(again.carving_notices().is_empty());
+    assert_eq!(again.carving().masks, carving.masks);
+    let read = &again.carving().strokes;
+    assert!(read[..count].iter().flatten().all(|scar| !scar.cuts()));
+    let cut = read[count..].iter().flatten();
+    assert!(cut.clone().count() == 3 && cut.clone().all(Scar::cuts));
+    assert_eq!(cut.filter(|scar| scar.tapers()).count(), 1);
+}
+
+#[test]
 fn strokes_remember_how_thick_their_limb_was() {
     let path = scarred("girth", "bone");
     let mut document = Document::open(&path).unwrap();

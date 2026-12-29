@@ -21,6 +21,14 @@ pub(super) struct Masks {
     pub shown: Option<Mask>,
 }
 
+/// The layers that a creature has inside until the artist makes others, from the deepest: what
+/// they are called, how thick they are relative to its size, their color and how they shine.
+const INSIDE: [(&str, f32, [u8; 3], u8); 3] = [
+    ("flesh", 0.03, [0x7a, 0x16, 0x14], 80),
+    ("fat", 0.007, [0xd2, 0xa8, 0x58], 65),
+    ("skin", 0.003, [0xb8, 0x62, 0x56], 55),
+];
+
 /// The brush for masks.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MaskBrush {
@@ -91,6 +99,72 @@ impl Studio {
         self.masks.brush.width * self.size
     }
 
+    /// Gives the creature layers inside to start from, if it has none.
+    pub(super) fn fill_inside(&mut self) {
+        if self.masks.labels.iter().any(|label| label.inside.is_some()) {
+            return;
+        }
+        let layers = INSIDE.map(|(name, thick, color, shine)| MaskLabel {
+            exports: false,
+            finish: Some(Finish {
+                color,
+                shine,
+                pores: 0,
+                ..Finish::SCAR
+            }),
+            inside: Some(thick * self.size),
+            ..MaskLabel::new(self.free_name(name, None))
+        });
+        let picked = self.masks.labels.get(self.masks.picked);
+        let picked = picked.map(|label| label.name.clone());
+        let labels = layers.into_iter().chain(self.masks.labels.iter().cloned());
+        self.change_masks(labels.collect(), |scar| Some(scar.clone()));
+        let mut labels = self.masks.labels.iter();
+        if let Some(mask) = labels.position(|label| Some(&label.name) == picked.as_ref()) {
+            self.masks.picked = mask;
+        }
+    }
+
+    /// Puts another layer right under the surface and takes it in hand.
+    pub fn add_inside(&mut self) {
+        if !self.masks.labels.iter().any(|label| label.inside.is_some()) {
+            self.fill_inside();
+            return;
+        }
+        let label = MaskLabel {
+            exports: false,
+            finish: Some(Finish::SCAR),
+            inside: Some(INSIDE[2].1 * self.size),
+            ..MaskLabel::new(self.free_name("layer", None))
+        };
+        let mut labels = self.masks.labels.clone();
+        let last = labels.iter().rposition(|label| label.inside.is_some());
+        labels.insert(last.map_or(0, |last| last + 1), label);
+        self.change_masks(labels, |scar| Some(scar.clone()));
+    }
+
+    /// Changes how thick a layer inside is, relative to the size of the creature. It is one step
+    /// to undo like [`set_mask_finish`](Self::set_mask_finish).
+    pub fn set_inside(&mut self, mask: usize, thick: f32) {
+        let thick = thick.max(0.0) * self.size;
+        self.tune_mask(mask, |label| {
+            if let Some(inside) = &mut label.inside {
+                *inside = thick;
+            }
+        });
+    }
+
+    /// Whether what is in hand is a layer inside, which takes no paint.
+    pub fn is_mask_inside(&self) -> bool {
+        let picked = self.picked_mask();
+        picked.is_some_and(|picked| self.masks.labels[picked].inside.is_some())
+    }
+
+    /// How large the creature is, which the thickness of its layers goes by.
+    pub fn girth(&self) -> f32 {
+        self.size
+    }
+
     /// Whether the mask in hand is locked.
     pub fn is_mask_locked(&self) -> bool {
         let picked = self.picked_mask();
@@ -101,7 +175,7 @@ impl Studio {
     /// there is none. Go on as with [sculpting](Self::sculpt_drag). Returns false if the ray
     /// misses, if it hits an eye or a tooth, or if the mask is locked.
     pub fn mask_press(&mut self, camera: &OrbitCamera, ray: Vec3, wipes: bool) -> bool {
-        if self.is_mask_locked() {
+        if self.is_mask_locked() || self.is_mask_inside() {
             return false;
         }
         let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
@@ -543,6 +617,61 @@ mod tests {
         studio.save().unwrap();
         let again = Studio::open(Document::open(&path).unwrap()).unwrap();
         assert_eq!(again.masks(), locked);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_first_cut_brings_layers_inside() {
+        let (mut studio, camera, path) = beast("mask-inside");
+        studio.add_mask();
+        assert!(studio.rename_mask(0, "moss"));
+        let dig = |studio: &mut Studio, digs: bool| {
+            let [x, y] = camera.locate(Vec3::X * 0.06);
+            assert!(studio.sculpt_press(&camera, camera.ray(x, y), false, digs));
+            studio.sculpt_drag(camera.eye(), camera.ray(x + 0.02, y));
+            studio.sculpt_release();
+            studio.strokes.last().unwrap()[0].clone()
+        };
+        assert!(!dig(&mut studio, true).cuts());
+        assert_eq!(studio.masks().len(), 1);
+
+        let mut brushes = studio.brushes();
+        brushes.cuts = true;
+        studio.set_brushes(brushes);
+        // It digs without Alt, and fills with it.
+        let cut = dig(&mut studio, false);
+        assert!(cut.cuts() && cut.brush().unwrap().1 < 0.0);
+        let fill = dig(&mut studio, true);
+        assert!(!fill.cuts() && fill.brush().unwrap().1 > 0.0);
+        let names = |studio: &Studio| -> Vec<String> {
+            let masks = studio.masks().iter();
+            masks.map(|mask| mask.name.to_string()).collect()
+        };
+        assert_eq!(names(&studio), ["flesh", "fat", "skin", "moss"]);
+        assert_eq!(studio.picked_mask(), Some(3));
+
+        // Another one goes right under the surface, and takes no paint.
+        studio.add_inside();
+        assert_eq!(names(&studio), ["flesh", "fat", "skin", "layer", "moss"]);
+        assert!(studio.picked_mask() == Some(3) && studio.is_mask_inside());
+        studio.set_inside(3, 0.01);
+        studio.finish_release();
+        let thick = studio.masks()[3].inside.unwrap() / studio.girth();
+        assert!((thick - 0.01).abs() < 1e-6, "{thick}");
+        let [x, y] = camera.locate(Vec3::X * 0.06);
+        assert!(!studio.mask_press(&camera, camera.ray(x, y), false));
+        studio.save().unwrap();
+        let again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert_eq!(names(&again), names(&studio));
+        assert_eq!(
+            again
+                .strokes
+                .iter()
+                .flatten()
+                .filter(|scar| scar.cuts())
+                .count(),
+            2
+        );
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

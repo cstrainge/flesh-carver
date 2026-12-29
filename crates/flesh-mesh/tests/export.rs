@@ -1,12 +1,12 @@
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, CrossSection, Expression, Eye, Field, Finish, Follow, Form, Head,
-    HeadMap, Joint, JointId, Mask, Mouth, Places, Plate, Pose, Root, Scar, Stiff, Tug, Turning,
-    Vec2, Vec3, Web,
+    Armature, Bone, Brush, Clay, CrossSection, Cuts, Expression, Eye, Field, Finish, Follow, Form,
+    Head, HeadMap, Joint, JointId, Mask, Mouth, Places, Plate, Pose, Root, Scar, Stiff, Tug,
+    Turning, Vec2, Vec3, Web,
 };
 use flesh_mesh::{
-    Coats, Density, Layer, Model, Role, Surface, Texture, bake, write_fbx, write_obj,
+    Coats, Density, Inside, Layer, Model, Role, Surface, Texture, bake, write_fbx, write_obj,
 };
 
 /// The skin of the deer in `pieces`.
@@ -1024,6 +1024,52 @@ fn scar_tissue_is_pale_and_shiny() {
         let same = pale.iter().zip(&color).filter(|(a, b)| a == b).count();
         assert!(same * 10 > 9 * color.len());
     }
+}
+
+#[test]
+fn a_cut_shows_what_is_inside_and_a_dent_does_not() {
+    const SIDE: usize = 1024;
+    let armature = creature();
+    let mut field = armature.compile().unwrap();
+    let bare = Clay::new(field.clone());
+    let look = |color| Finish {
+        color,
+        ..Finish::SCAR
+    };
+    let layers = vec![(0.004, look([250, 220, 0])), (1.0, look([0, 0, 250]))];
+    let mut dig = Scar::sculpting(Brush::Clay, 0.08, -1.0);
+    for i in 0..8 {
+        let p = Vec3::new(0.0, 0.17 + 0.015 * i as f32, 0.3);
+        dig.extend(bare.bind(Surface::skin(&field).settle(p)));
+    }
+    let clean = field.clone();
+    let mut counts = |cuts: bool| {
+        let strokes = vec![vec![dig.with_cut(cuts)]; 4];
+        let mut clay = bare.clone();
+        clay.follow(&clean, &strokes);
+        field.set_clay(Some(Arc::new(clay)));
+        let model = Model::new("creature", &armature, &field).unwrap();
+        let coats = Coats {
+            inside: Inside {
+                layers: layers.clone(),
+                cuts: Cuts::new(&clean, &strokes),
+            },
+            ..Coats::default()
+        };
+        let all = coated(&model, [], &[], &coats, SIDE);
+        let color = all.iter().find(|texture| texture.shows == "color").unwrap();
+        let mut counts = [0, 0];
+        for pixel in color.pixels.chunks(3) {
+            let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(i32::from);
+            counts[0] += usize::from(r > b + 100 && g > b + 100);
+            counts[1] += usize::from(b > r + 100 && b > g + 100);
+        }
+        counts
+    };
+    assert_eq!(counts(false), [0, 0]);
+    // The wall has a band of the first, and the bottom is all of the second.
+    let [band, bottom] = counts(true);
+    assert!(band > 50 && bottom > 2 * band, "{band} and {bottom}");
 }
 
 #[test]
