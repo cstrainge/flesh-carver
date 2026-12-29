@@ -1,6 +1,8 @@
 # Grow
 Pulls new limbs out of the body, such as legs, tails, horns and tentacles.
 
+![A drag out of the body pulls out a new limb.](grow)
+
 1. Hold `Ctrl` and press on the body where the limb should start.
 2. Drag outward. The limb grows as you go.
 3. Press `Space` on the way wherever you want a joint.
