@@ -1,14 +1,15 @@
 //! Locks of hair that the artist pulls out of the skin.
 
-use flesh_kernel::{Field, HairLook, Quat, Scar, Vec2, Vec3};
+use flesh_kernel::{Feather, Field, HairLook, Quat, Scar, Vec2, Vec3};
 use rayon::prelude::*;
 
 use super::{
     Change, Studio,
     combing::Combing,
+    feathers::{Plumage, Pulling},
     growing_hair::{Growing, HairBrush},
     hair_style::Styling,
-    mirror::is_same_run,
+    mirror::{is_same_run, shape_of},
 };
 use crate::{
     Dial, Lock, OrbitCamera,
@@ -50,6 +51,10 @@ pub(super) struct Hair {
     /// Every lock where it is now. At the end are those that are being pulled out.
     pub(super) shown: Vec<Lock>,
     pub(super) which: Vec<Which>,
+    pub(super) plumage: Plumage,
+    /// Every feather, and the row that it is in, in the same way.
+    pub(super) plumes: Vec<Lock>,
+    pub(super) plume_of: Vec<Which>,
 }
 
 pub(super) enum Grab {
@@ -66,6 +71,9 @@ pub(super) enum Grab {
     Comb(Box<Combing>),
     Growing(Box<Growing>),
     Styling(Box<Styling>),
+    Feathers(Box<Pulling>),
+    /// The first or the last feather of the picked row, and how both were.
+    Feather(usize, [Feather; 2]),
 }
 
 /// What a drag with the hair tool does.
@@ -79,6 +87,8 @@ pub enum HairWay {
     Comb,
     /// Gives hair its waves and colors.
     Style,
+    /// Pulls a row of feathers out of a limb.
+    Feathers,
 }
 
 /// What letting go of a lock did.
@@ -105,6 +115,9 @@ impl Default for Hair {
             before: None,
             shown: Vec::new(),
             which: Vec::new(),
+            plumage: Plumage::default(),
+            plumes: Vec::new(),
+            plume_of: Vec::new(),
         }
     }
 }
@@ -130,14 +143,19 @@ impl Studio {
         let there = which.into_iter().zip(shown);
         let there = there.filter_map(|(which, lock)| Some((which, lock?)));
         (self.hair.which, self.hair.shown) = there.unzip();
-        self.hair.picked = self
-            .hair
-            .picked
-            .filter(|picked| self.hair.which.contains(picked));
+        self.hair.picked = self.hair.picked.filter(|(stroke, side)| {
+            let scar = self.strokes.get(*stroke).and_then(|s| s.get(*side));
+            scar.is_some_and(|scar| scar.hair().is_some() || scar.row().is_some())
+        });
+        self.preen();
     }
 
     /// The same if only this stroke is different.
     fn comb_stroke(&mut self, stroke: usize) {
+        let was_row = self.hair.plume_of.iter().any(|(i, _)| *i == stroke);
+        if was_row || self.strokes[stroke].iter().any(|scar| scar.row().is_some()) {
+            return self.preen();
+        }
         let sides = self.strokes[stroke].len();
         let is_as_before = self.hair.shown.len() == self.hair.which.len()
             && self.hair.which.iter().filter(|(i, _)| *i == stroke).count() == sides;
@@ -214,6 +232,10 @@ impl Studio {
     /// Picks the lock at a place of the image, or none. Returns whether there is one.
     pub fn pick_lock(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
         self.lock_release();
+        if self.pulls_feathers() {
+            self.hair.picked = self.feathers_near(camera, at, reach);
+            return self.hair.picked.is_some();
+        }
         let near = self.lock_near(camera, at, reach);
         self.hair.picked = near.map(|([stroke, side], _)| (stroke, side));
         self.hair.picked.is_some()
@@ -230,6 +252,12 @@ impl Studio {
             return Vec::new();
         };
         let goes_along = self.mirror && self.is_even_hair(scars);
+        if scars.get(side).is_some_and(|scar| scar.row().is_some()) {
+            let sides = (0..scars.len()).filter(|k| *k == side || goes_along);
+            return sides
+                .flat_map(|k| self.feather_lines((stroke, k)))
+                .collect();
+        }
         let locks = self.hair.which.iter().zip(&self.hair.shown);
         locks
             .filter(|((i, k), _)| *i == stroke && (*k == side || goes_along))
@@ -239,6 +267,9 @@ impl Studio {
 
     /// The dots of the picked lock, from its root to its tip.
     pub fn lock_dots(&self) -> Vec<Vec3> {
+        if self.picked_lock().is_some_and(|scar| scar.row().is_some()) {
+            return self.feather_dots();
+        }
         let picked = self
             .hair
             .which
@@ -259,10 +290,11 @@ impl Studio {
     /// Which of those is at a place of the image.
     pub fn lock_dot_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<usize> {
         let dots = self.lock_dots();
+        let is_row = self.pulls_feathers();
         let gaps = dots.iter().enumerate().map(|(i, dot)| {
             let gap = (Vec2::from(camera.locate(*dot)) - Vec2::from(at)).length();
             // The next lock often starts right beside this one.
-            (i, if i == 0 { 2.0 * gap } else { gap })
+            (i, if i == 0 && !is_row { 2.0 * gap } else { gap })
         });
         let near = gaps.filter(|(_, gap)| *gap < reach);
         near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
@@ -272,6 +304,9 @@ impl Studio {
     /// skin. Returns false if there is neither.
     pub fn lock_press(&mut self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> bool {
         self.lock_release();
+        if self.pulls_feathers() {
+            return self.feathers_press(camera, at, reach);
+        }
         if let Some(dot) = self.lock_dot_near(camera, at, reach)
             && let Some((stroke, side)) = self.hair.picked
         {
@@ -333,6 +368,14 @@ impl Studio {
             Some(Grab::Styling(mut styling)) => {
                 self.style_on(&mut styling, camera, at);
                 self.hair.grab = Some(Grab::Styling(styling));
+            }
+            Some(Grab::Feathers(mut pulling)) => {
+                self.pull_feathers(&mut pulling, camera, at);
+                self.hair.grab = Some(Grab::Feathers(pulling));
+            }
+            Some(Grab::Feather(end, ends)) => {
+                self.turn_feather(end, &ends, camera, at);
+                self.hair.grab = Some(Grab::Feather(end, ends));
             }
             None => {}
         }
@@ -442,26 +485,44 @@ impl Studio {
     /// Lets go of a lock, which makes one step to undo of all that was done to it.
     pub fn lock_release(&mut self) -> Pulled {
         match self.hair.grab.take() {
-            Some(Grab::New { path, mut lock }) => {
+            Some(Grab::New { path, lock }) => {
                 self.hair.shown.truncate(self.hair.which.len());
                 let long: f32 = path.windows(2).map(|p| p[0].distance(p[1])).sum();
                 if lock.is_empty() || long < SHORTEST * self.hair.width * self.size {
                     return Pulled::TooShort;
                 }
-                self.onto_layer(&mut lock);
-                self.strands.push(self.trace(&lock));
-                self.strokes.push(lock);
-                self.undone.clear();
-                self.courses.take();
-                self.hair.picked = Some((self.strokes.len() - 1, 0));
-                self.comb();
+                self.keep_new(lock);
+            }
+            Some(Grab::Feathers(pulling)) => {
+                self.hair.plumes.truncate(self.hair.plume_of.len());
+                if pulling.row.is_empty() {
+                    return Pulled::TooShort;
+                }
+                self.keep_new(pulling.row);
             }
             Some(Grab::Comb(combing)) => self.comb_lift(*combing),
             Some(Grab::Styling(styling)) => self.style_lift(*styling),
             Some(Grab::Growing(growing)) => return self.grow_lift(*growing, None),
-            Some(Grab::Knot { .. }) | None => self.keep_lock(),
+            Some(Grab::Knot { .. } | Grab::Feather(..)) | None => self.keep_lock(),
         }
         Pulled::Fine
+    }
+
+    fn keep_new(&mut self, mut stroke: Vec<Scar>) {
+        self.onto_layer(&mut stroke);
+        self.strands.push(self.trace(&stroke));
+        self.strokes.push(stroke);
+        self.undone.clear();
+        self.courses.take();
+        self.hair.picked = Some((self.strokes.len() - 1, 0));
+        self.comb();
+    }
+
+    /// Puts something else in the place of the picked lock or row.
+    pub(super) fn change_picked(&mut self, scar: Scar) {
+        if let Some(picked) = self.hair.picked {
+            self.change_lock(picked, Some(scar));
+        }
     }
 
     fn keep_lock(&mut self) {
@@ -518,7 +579,7 @@ impl Studio {
                 .is_some_and(|twin| is_same_run(&self.flesh, lock, &twin)),
             [lock, other] => lock.twin(&self.armature).is_some_and(|twin| {
                 // Exact, because one that was moved a little on purpose is another one.
-                let [a, b] = [&twin, other].map(|lock| lock.run(rest));
+                let [a, b] = [&twin, other].map(|lock| shape_of(rest, lock));
                 let gaps = a.iter().zip(&b).map(|(a, b)| a.distance(*b));
                 a.len() == b.len() && gaps.fold(0.0, f32::max) < 0.1 * lock.width()
             }),
@@ -563,6 +624,9 @@ impl Studio {
     pub fn lock_dials(&self) -> Vec<Dial> {
         if self.hair.way == HairWay::Paint {
             return self.hair_brush_dials();
+        }
+        if self.pulls_feathers() {
+            return self.feather_dials();
         }
         if self.combs() || self.styles_hair() {
             let mut dials = vec![Dial {
@@ -612,6 +676,9 @@ impl Studio {
     pub fn set_lock_dial(&mut self, index: usize, value: f32) {
         if self.hair.way == HairWay::Paint {
             return self.set_hair_brush_dial(index, value);
+        }
+        if self.pulls_feathers() {
+            return self.set_feather_dial(index, value);
         }
         if self.styles_hair() && index > 0 {
             return self.set_look_dial(index - 1, value);

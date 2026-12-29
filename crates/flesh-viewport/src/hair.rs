@@ -1,7 +1,7 @@
 use std::{borrow::Cow, cell::RefCell};
 
 use bytemuck::{Pod, Zeroable};
-use flesh_kernel::{Drift, Field, HairLook, Vec3};
+use flesh_kernel::{Drift, Feather, Field, HairLook, Quill, Vec3};
 
 use crate::Gpu;
 
@@ -33,7 +33,27 @@ pub struct Lock {
     look: HairLook,
     /// The same number always gives the same strands.
     seed: u32,
+    vane: Option<Vane>,
 }
+
+/// What makes a lock a feather. Its first strand is the shaft, and the others go off to both
+/// sides.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Vane {
+    /// From 0 for loose fluff to 1 for a closed blade.
+    zipped: f32,
+    /// To the side of the shaft, in the flat of the feather.
+    side: Vec3,
+}
+
+/// How many strands a feather is drawn with, and the fewest that still show what it is.
+const BARBS: u32 = 113;
+const FEWEST_BARBS: u32 = 17;
+const BARB_STEPS: u32 = 5;
+/// How much each feather is turned around its shaft, so that it lies over the next.
+const LAP: f32 = 0.12;
+/// How far its tip bends down, compared with its length.
+const SAG: f32 = 0.06;
 
 impl Lock {
     /// The same on skin that has moved. It goes along with its root.
@@ -75,6 +95,29 @@ impl Lock {
             strands: 1 + (fill.clamp(0.0, 1.0).powi(2) * (FULL - 1.0)).round() as u32,
             look,
             seed,
+            vane: None,
+        }
+    }
+
+    pub(crate) fn feather(feather: &Feather, zipped: f32, look: HairLook, seed: u32) -> Self {
+        let Quill { way, flat } = feather.quill;
+        let long = way.length();
+        let side = way.normalize_or(Vec3::Y).cross(flat);
+        let side = side.normalize_or(way.normalize_or(Vec3::Y).any_orthonormal_vector());
+        let points = std::array::from_fn(|i| {
+            let t = i as f32 / (POINTS - 1) as f32;
+            let sag = flat * (SAG * long * t * t);
+            (feather.root + way * t - sag, feather.width)
+        });
+        Self {
+            points,
+            strands: BARBS,
+            look,
+            seed,
+            vane: Some(Vane {
+                zipped: zipped.clamp(0.0, 1.0),
+                side: side * LAP.cos() + flat * LAP.sin(),
+            }),
         }
     }
 
@@ -135,6 +178,7 @@ impl Lock {
             strands: 1,
             look: HairLook::default(),
             seed: 0,
+            vane: None,
         }
     }
 
@@ -149,6 +193,9 @@ impl Lock {
 
     /// In how many steps its strands are drawn. Straight ones need few.
     fn steps(&self) -> u32 {
+        if self.vane.is_some() {
+            return BARB_STEPS;
+        }
         let crooked = if self.look.frizz > 0.0 {
             2 * STEPS
         } else {
@@ -176,8 +223,8 @@ impl Lock {
             tip.x,
             tip.y,
             tip.z,
-            0.0,
-            0.0,
+            f32::from(u8::from(self.vane.is_some())),
+            self.vane.map_or(0.0, |vane| vane.zipped),
         ]
     }
 
@@ -190,7 +237,9 @@ impl Lock {
             let after = self.points[(i + 1).min(POINTS - 1)].0;
             let along = (after - before).normalize_or(Vec3::Y);
             if i == 0 {
-                side = along.any_orthonormal_vector();
+                side = self
+                    .vane
+                    .map_or(along.any_orthonormal_vector(), |vane| vane.side);
             }
             side = (side - along * side.dot(along)).normalize_or(along.any_orthonormal_vector());
             LockPoint {
@@ -215,7 +264,8 @@ fn thinned(locks: &[Lock]) -> Cow<'_, [Lock]> {
     let mut fewer = locks.to_vec();
     for lock in &mut fewer {
         let strands = f64::from(lock.strands.min(STRIDE)) * share;
-        lock.strands = (strands as u32).max(1);
+        let least = if lock.vane.is_some() { FEWEST_BARBS } else { 1 };
+        lock.strands = (strands as u32).max(least);
     }
     fewer.into()
 }
@@ -622,6 +672,7 @@ mod tests {
             points: std::array::from_fn(point),
             strands: 1000,
             seed: 0,
+            vane: None,
         }
     }
 

@@ -756,9 +756,11 @@ fn stroke_text(stroke: &[Scar]) -> String {
         if let Some(hair) = scar.hair() {
             let along: Vec<_> = hair.iter().map(|p| tuple(*p, 1e5)).collect();
             let _ = writeln!(text, " {ALONG}{}", along.join(" "));
-            if scar.look() != HairLook::default() {
-                let _ = writeln!(text, " {LOOK}{}", look_text(scar.look()));
-            }
+        }
+        if scar.brush().is_some_and(|(brush, _)| brush.grows())
+            && scar.look() != HairLook::default()
+        {
+            let _ = writeln!(text, " {LOOK}{}", look_text(scar.look()));
         }
     }
     text
@@ -1056,7 +1058,7 @@ fn read(lines: &[(usize, String)], file: &str) -> Contents {
         if stroke.is_some()
             && let (Some(old), Some((scar, _))) =
                 (contents.written.last_mut(), last_of(&mut strokes))
-            && scar.hair().is_some()
+            && (scar.hair().is_some() || scar.row().is_some())
             && let Some(look) = code.strip_prefix(LOOK).and_then(read_look)
         {
             *scar = scar.with_look(look);

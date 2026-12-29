@@ -248,6 +248,10 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   take hair off. Pick *Style* for waves, curls, clumps, frizz, flyaways and the colors at the
   roots and the tips: set them and drag over hair to give it that look, or style all of it at
   once. Hair goes along when you pose or reshape the body and stays out of its way. It does not swing yet, and exports leave it out.
+  Pick *Feathers* and drag out of a limb to pull a whole row of feathers along it, as long as you
+  drag. Then drag the dots on the first and the last one: the others fan out between them, and
+  open and shut like a wing when you pose the limb. *Zipped* goes from a closed blade to loose
+  barbs. Exports leave feathers out too.
 - **Mask** marks places for other programs: where mist leaks out, what glows, what is wet.
   What a mask means is up to you. Make as many as you like, name them, and paint each one on
   the creature with a soft brush. Hold Alt to wipe. A mask changes nothing about the shape,

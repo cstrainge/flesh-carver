@@ -100,6 +100,8 @@ enum Edit {
     Comb,
     PaintHair,
     StyleHair,
+    /// A row of feathers is pulled out, or the picked one is changed.
+    Feathers,
     PullWeb,
     MoveWeb,
     TuneWeb,
@@ -118,7 +120,8 @@ enum Edit {
     Redo,
 }
 
-const ALL: [Edit; 49] = [
+const ALL: [Edit; 50] = [
+    Edit::Feathers,
     Edit::Layers,
     Edit::Stretch,
     Edit::Pose,
@@ -839,6 +842,31 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             }
             studio.set_hair_way(HairWay::Pull);
         }
+        Edit::Feathers => {
+            studio.set_hair_way(HairWay::Feathers);
+            for dial in 0..2 {
+                studio.set_lock_dial(dial, dice.between(0.0, 1.0));
+            }
+            if studio.lock_press(&camera, place, REACH) {
+                for at in on_way(place, to, 3) {
+                    studio.lock_drag(&camera, at);
+                }
+                studio.lock_release();
+            }
+            if studio.has_lock() && dice.below(2) == 0 {
+                if let Some(dot) = dice.pick(&studio.lock_dots()) {
+                    let from = camera.locate(dot);
+                    if studio.lock_press(&camera, from, REACH) {
+                        studio.lock_drag(&camera, to);
+                        studio.lock_release();
+                    }
+                }
+                let dial = dice.below(4);
+                studio.set_lock_dial(dial, dice.between(0.05, 1.0));
+                studio.lock_release();
+            }
+            studio.set_hair_way(HairWay::Pull);
+        }
         Edit::Comb => {
             studio.set_hair_way(HairWay::Comb);
             studio.set_lock_dial(0, dice.between(0.0, 1.0));
@@ -1191,6 +1219,7 @@ impl Places {
                 | Edit::Comb
                 | Edit::PaintHair
                 | Edit::StyleHair
+                | Edit::Feathers
                 | Edit::PullWeb
                 | Edit::MoveWeb
                 | Edit::TuneWeb
@@ -1311,7 +1340,7 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
     let mut carving = studio.carving();
     if !with_clay {
         for stroke in &mut carving.strokes {
-            stroke.retain(|scar| scar.hair().is_some());
+            stroke.retain(|scar| scar.hair().is_some() || scar.row().is_some());
         }
     }
     let [flesh, carving] = studio.document.as_ref().unwrap().contents(&carving);
@@ -1339,6 +1368,27 @@ fn check(studio: &Studio, path: &Path, with_clay: bool) -> Result<(), String> {
             there.len()
         ));
     }
+    let feathers = |studio: &Studio| -> Vec<_> {
+        let rows = studio.strokes.iter().flatten();
+        rows.map(|row| row.plumes(&studio.flesh))
+            .filter(|row| !row.is_empty())
+            .collect()
+    };
+    let [there, here_too] = [&again, studio].map(feathers);
+    if there.len() != here_too.len() {
+        return Err(format!(
+            "{} rows of feathers, and {} in the file",
+            here_too.len(),
+            there.len()
+        ));
+    }
+    for (a, b) in there.iter().flatten().zip(here_too.iter().flatten()) {
+        let turned = a.quill.way.distance(b.quill.way);
+        if !is_finite(b.root) || !is_finite(b.quill.way) || turned > 1e-2 {
+            return Err(format!("a feather is {turned} away in the file"));
+        }
+    }
+    let [there, here] = [&again, studio].map(Studio::locks_of_hair);
     let locks = studio.strokes.iter().flatten();
     let locks = locks.filter(|scar| scar.hair().is_some());
     let is_swallowed = locks.map(|lock| {

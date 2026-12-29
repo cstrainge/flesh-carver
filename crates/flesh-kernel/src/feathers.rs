@@ -158,6 +158,30 @@ impl Scar {
         (0..row.count).map(feather).collect()
     }
 
+    /// The same row with so many feathers.
+    pub fn with_count(&self, count: u32) -> Self {
+        let row = self.row().map(|row| FeatherRow {
+            count: count.clamp(1, MOST_FEATHERS),
+            ..row.clone()
+        });
+        row.map_or(self.clone(), |row| self.with_row(row))
+    }
+
+    /// The same row with its first and its last feather as `ends` say, in the pose of `flesh`.
+    pub fn fanned(&self, flesh: &Field, ends: [Quill; 2]) -> Option<Self> {
+        let row = self.row()?;
+        let last = self.points().len().saturating_sub(1).max(1) as f32;
+        let quills = self.points().iter().enumerate().map(|(i, anchors)| {
+            let back = turn_of(flesh, anchors)?.inverse();
+            Some(ends[0].between(ends[1], i as f32 / last).turned(back))
+        });
+        let row = self.with_row(FeatherRow {
+            count: row.count,
+            quills: quills.collect::<Option<_>>()?,
+        });
+        row.is_visible().then_some(row)
+    }
+
     /// The same row on a body whose bones have changed. Both are at rest.
     pub(crate) fn moved_row(&self, old: &Field, new: &Field) -> Option<Self> {
         let row = self.row()?;

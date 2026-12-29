@@ -92,7 +92,7 @@ pub fn bench(
     studio.finish_clay();
     let mut stage = Stage::new(gpu, studio, size)?;
     // Or it would be drawn without its hair until that is ready.
-    let own = studio.locks_of_hair().to_vec();
+    let own = studio.all_hair().into_owned();
     if !own.is_empty() {
         stage.renderer.set_hair(gpu, studio, &own);
     }

@@ -225,6 +225,7 @@ fn copies_of(
             && copy.mask() == old.mask()
             && (copy.slider() == old.slider() || copy.slider().is_none() && is_layered(old))
             && copy.hair().is_some() == old.hair().is_some()
+            && copy.row().map(|row| row.count) == old.row().map(|row| row.count)
             && (copy.width() - old.width()).abs() < near
             && {
                 let own = copy.places(&flesh);

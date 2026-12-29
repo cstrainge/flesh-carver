@@ -829,7 +829,7 @@ impl Renderer {
     /// [`Coming`](crate::Coming) does not wait for that.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, studio: &Studio) -> Self {
         let device = &gpu.device;
-        let body = if studio.locks_of_hair().is_empty() {
+        let body = if studio.all_hair().is_empty() {
             Body::Bare
         } else {
             Body::Hairy
@@ -852,7 +852,7 @@ impl Renderer {
         let device = &gpu.device;
         let is_hairy = matches!(body, Body::Hairy);
         let mut hair = HairLayer::new(gpu, format);
-        hair.set(gpu, studio.locks_of_hair());
+        hair.set(gpu, &studio.all_hair());
 
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view"),
@@ -939,13 +939,13 @@ impl Renderer {
     }
 
     fn follow_hair(&mut self, gpu: &Gpu, studio: &Studio) {
-        let locks = studio.locks_of_hair();
+        let locks = studio.all_hair();
         match studio.flesh().drift() {
             Some(drift) => {
                 let carried = locks.iter().map(|lock| lock.carried(drift));
                 self.hair.set(gpu, &carried.collect::<Vec<_>>());
             }
-            None => self.hair.set(gpu, locks),
+            None => self.hair.set(gpu, &locks),
         }
         if let Some(coming) = self.coming.take_if(|coming| coming.is_finished()) {
             self.hairy = coming.join().ok();

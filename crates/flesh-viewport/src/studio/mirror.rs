@@ -261,9 +261,9 @@ impl Studio {
         let twins = stroke.iter().filter_map(|scar| {
             let twin = scar.twin(&self.armature)?;
             // Paint on top of the same paint changes nothing.
-            let is_needed = match scar.hair() {
-                Some(_) => !is_same_run(&self.flesh, scar, &twin),
-                None => scar.mask().is_some() || !lies_on(&self.flesh, scar, &twin),
+            let is_needed = match scar.brush() {
+                Some((brush, _)) if brush.grows() => !is_same_run(&self.flesh, scar, &twin),
+                _ => scar.mask().is_some() || !lies_on(&self.flesh, scar, &twin),
             };
             is_needed.then_some(twin)
         });
@@ -354,8 +354,19 @@ impl Studio {
 
 /// Whether two scars are so close that they look like one.
 /// Whether two locks of hair go the same way.
+/// Where a lock of hair runs, or each feather of a row.
+pub(super) fn shape_of(flesh: &Field, scar: &Scar) -> Vec<Vec3> {
+    if scar.row().is_none() {
+        return scar.run(flesh);
+    }
+    let feathers = scar.plumes(flesh).into_iter();
+    feathers
+        .flat_map(|feather| [feather.root, feather.root + feather.quill.way])
+        .collect()
+}
+
 pub(super) fn is_same_run(flesh: &Field, a: &Scar, b: &Scar) -> bool {
-    let [a_run, b_run] = [a, b].map(|lock| lock.run(flesh));
+    let [a_run, b_run] = [a, b].map(|lock| shape_of(flesh, lock));
     let mut both = a_run.iter().zip(&b_run);
     a_run.len() == b_run.len() && both.all(|(p, q)| p.distance(*q) < a.width())
 }

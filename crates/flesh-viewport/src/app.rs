@@ -3849,6 +3849,14 @@ impl App {
                 if self.studio.lock_press(&self.camera, at, reach) {
                     return Some(Drag::Lock);
                 }
+                if self.studio.pulls_feathers() {
+                    if self.studio.feather_under(&self.camera, at, reach) {
+                        return Some(Drag::Lock);
+                    }
+                    self.studio.seen().raycast(eye, ray)?;
+                    self.say("Feathers grow on the soft skin of a limb.");
+                    return Some(Drag::Done);
+                }
                 // One that sticks out past the body can be picked too.
                 if self.studio.lock_near(&self.camera, at, reach).is_some() {
                     return Some(Drag::Lock);
@@ -4907,14 +4915,20 @@ impl App {
                 let pulled = self.studio.hair_click(&self.camera);
                 if pulled == Pulled::Full {
                     self.say("That is all the hair a creature can have. Use fewer, thicker locks.");
-                } else if self.studio.hair_way() != HairWay::Pull || self.modifiers.shift_key() {
+                } else if !matches!(self.studio.hair_way(), HairWay::Pull | HairWay::Feathers)
+                    || self.modifiers.shift_key()
+                {
                     // Only a click with a bare hand picks a lock.
                 } else if !self.is_dragged {
                     if let Some((at, reach)) = self.touch() {
                         self.studio.pick_lock(&self.camera, at, reach);
                     }
                 } else if pulled == Pulled::TooShort {
-                    self.say("Drag farther to pull a lock of hair out of the skin.");
+                    self.say(if self.studio.pulls_feathers() {
+                        "Drag farther out of the limb to pull feathers."
+                    } else {
+                        "Drag farther to pull a lock of hair out of the skin."
+                    });
                 }
                 self.changed = true;
             }
