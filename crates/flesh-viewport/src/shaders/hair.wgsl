@@ -43,6 +43,8 @@ const ROOT = 8u;
 const TIP = 11u;
 // Whether it is a feather, and how closed that is.
 const VANE = 14u;
+// The same place as for how a feather is zipped, which hair is not.
+const FUR = 15u;
 const ZIPPED = 15u;
 // How many points hair in a lock gathers in, and how many of all hairs can stand out.
 const CLUMPS = 7u;
@@ -82,6 +84,7 @@ struct Strand {
     @location(3) place: vec3f,
     @location(4) @interpolate(flat) root: vec3f,
     @location(5) @interpolate(flat) tip: vec3f,
+    @location(6) @interpolate(flat) fur: f32,
 }
 
 fn told(lock: u32, what: u32) -> f32 {
@@ -236,6 +239,7 @@ fn barb(lock: u32, index: u32, corner: u32) -> Strand {
         vec3f(s, open, own),
         vec3f(told(lock, ROOT), told(lock, ROOT + 1u), told(lock, ROOT + 2u)),
         vec3f(told(lock, TIP), told(lock, TIP + 1u), told(lock, TIP + 2u)),
+        0.0,
     );
 }
 
@@ -246,6 +250,7 @@ fn strand(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u3
         return barb(lock, index % STRIDE, corner);
     }
     let share = max(told(lock, SHARE), 1.0);
+    let fur = told(lock, FUR);
     // A single one is all there is of the lock, and runs down its middle.
     let spread = 1.0 - 1.0 / sqrt(share);
     let seed = mixed(u32(told(lock, SEED)) * STRIDE + index % STRIDE);
@@ -261,7 +266,8 @@ fn strand(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u3
     let ahead = dot(from_eye, view.forward);
     // Fewer strands are fatter, so that they fill the lock just as well. None is so thin that
     // it slips between the samples.
-    let thick = mix(1.0, 1.3, spread) * locks[lock * LOCK_POINTS + 5u].radius / sqrt(share) * (1.0 - 0.7 * t * t);
+    let thick = mix(1.0, 1.3, spread) * locks[lock * LOCK_POINTS + 5u].radius / sqrt(share) * (1.0 - 0.7 * t * t)
+        * mix(1.0, 0.3, fur * spread);
     let half_width = max(thick, 0.55 * view.pixel * ahead);
     let sideways = normalize(cross(from_eye, along));
     let q = from_eye + sideways * (half_width * (f32(corner & 1u) * 2.0 - 1.0));
@@ -284,6 +290,7 @@ fn strand(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u3
         vec3f(t, mix(1.0, sqrt(chance(seed + 2u)), spread), chance(seed + 5u)),
         vec3f(told(lock, ROOT), told(lock, ROOT + 1u), told(lock, ROOT + 2u)),
         vec3f(told(lock, TIP), told(lock, TIP + 1u), told(lock, TIP + 2u)),
+        fur,
     );
 }
 
@@ -301,7 +308,7 @@ fn hair(in: Strand) -> @location(0) vec4f {
     // Lit from the front it is as bright as the color says.
     let color = mix(in.root, in.tip, in.place.x) / 3.0 * mix(0.7, 1.4, in.place.z);
     let sky = mix(0.35, 1.1, 0.5 + 0.5 * dot(in.out, view.sky));
-    let lit = color * (across * facing * facing * 3.4 + sky) + vec3f(0.16, 0.14, 0.12) * glint * facing;
+    let lit = color * (across * facing * facing * 3.4 + sky) + vec3f(0.16, 0.14, 0.12) * (glint * facing * mix(1.0, 0.25, in.fur));
     // The lamp behind it glows through hair that has little of the lock in its way.
     let through = pow(max(dot(-toward, key), 0.0), 6.0) * in.place.y * in.place.y * smoothstep(0.1, 0.6, in.place.x);
     let glow = 4.0 * color * across * through;
