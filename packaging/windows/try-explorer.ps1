@@ -4,8 +4,9 @@
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot/../.."
 New-Item -ItemType Directory -Force target/pictures | Out-Null
-Add-Type -ReferencedAssemblies System.Drawing.Common, System.Drawing.Primitives, System.Private.Windows.GdiPlus @'
-using System; using System.Runtime.InteropServices; using System.Drawing; using System.Drawing.Imaging;
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type @'
+using System; using System.Runtime.InteropServices;
 public static class Thumbnails {
     [StructLayout(LayoutKind.Sequential)] struct Side { public int X, Y; }
     [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -15,16 +16,16 @@ public static class Thumbnails {
         [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory item);
     [StructLayout(LayoutKind.Sequential)] struct Bitmap32 { public int Type, Width, Height, Stride; public short Planes, Bits; public IntPtr Pixels; }
     [DllImport("gdi32.dll")] static extern int GetObject(IntPtr thing, int size, out Bitmap32 about);
+    public static int Width, Height; public static byte[] Bytes;
     // The number that Windows answers with: 0 if there is a thumbnail. Icons do not count.
-    public static int Get(string path, int side, string to) {
+    public static int Get(string path, int side) {
         var kind = typeof(IShellItemImageFactory).GUID;
         SHCreateItemFromParsingName(path, IntPtr.Zero, ref kind, out var item);
         var result = item.GetImage(new Side { X = side, Y = side }, 8, out var bitmap);
         if (result != 0) return result;
         GetObject(bitmap, Marshal.SizeOf<Bitmap32>(), out var about);
-        using var image = new Bitmap(about.Width, about.Height, about.Stride, PixelFormat.Format32bppPArgb, about.Pixels);
-        image.RotateFlip(RotateFlipType.RotateNoneFlipY);
-        image.Save(to, ImageFormat.Png);
+        (Width, Height, Bytes) = (about.Width, about.Height, new byte[about.Stride * about.Height]);
+        Marshal.Copy(about.Pixels, Bytes, 0, Bytes.Length);
         return 0;
     }
 }
@@ -46,7 +47,15 @@ function Creature($name, $lines) {
 }
 function Thumbnail($name, $side = 256) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $result = [Thumbnails]::Get("$folder\$name.flesh", $side, "$PWD/target/pictures/explorer-$name-$side.png")
+    $result = [Thumbnails]::Get("$folder\$name.flesh", $side)
+    if ($result -eq 0) {
+        $size = [Drawing.Rectangle]::new(0, 0, [Thumbnails]::Width, [Thumbnails]::Height)
+        $image = [Drawing.Bitmap]::new($size.Width, $size.Height, 'Format32bppPArgb')
+        $inside = $image.LockBits($size, 'WriteOnly', 'Format32bppPArgb')
+        [Runtime.InteropServices.Marshal]::Copy([Thumbnails]::Bytes, 0, $inside.Scan0, [Thumbnails]::Bytes.Length)
+        $image.UnlockBits($inside)
+        $image.Save("$PWD/target/pictures/explorer-$name-$side.png")
+    }
     Write-Host "${name}: 0x$($result.ToString('x8')) after $($clock.ElapsedMilliseconds) ms"
     $result
 }
@@ -77,7 +86,6 @@ Assert 'it does not run inside Explorer' (-not $inside)
 
 explorer.exe $folder
 Start-Sleep -Seconds 12
-Add-Type -AssemblyName System.Windows.Forms
 $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
 $image = New-Object Drawing.Bitmap $screen.Width, $screen.Height
 [Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
