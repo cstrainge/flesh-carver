@@ -9,6 +9,7 @@ use std::{collections::HashMap, sync::Arc};
 use flesh_viewport::{
     Anatomy, Tab, Tool,
     colors::{BONE, Color, DIM, OXBLOOD, PANEL, RAISED},
+    commands,
     desk::{Action, Desk},
     settings::{self, Setting},
 };
@@ -25,7 +26,7 @@ use crate::{
 pub struct Entry {
     pub name: String,
     pub hint: String,
-    pub key: Option<char>,
+    pub key: Option<String>,
     pub tab: Tab,
     /// The tool that has it.
     tool: Tool,
@@ -58,8 +59,8 @@ fn plain(tool: Tool, desk: &Desk<'_>) -> Entry {
     let card = tool.card();
     Entry {
         name: card.label.to_owned(),
-        hint: card.hint.to_owned(),
-        key: Some(tool.key()),
+        hint: desk.keymap.tell(card.hint),
+        key: commands::tool_key(desk.keymap, tool),
         tab: tool.tab(),
         tool,
         is_on: desk.tool == tool,
@@ -83,7 +84,10 @@ fn brushes(desk: &Desk<'_>) -> Vec<Entry> {
         name: brush.label,
         hint: brush.more,
         // The key takes the brush that was in hand last.
-        key: brush.is_on.then(|| Tool::Sculpt.key()),
+        key: brush
+            .is_on
+            .then(|| commands::tool_key(desk.keymap, Tool::Sculpt))
+            .flatten(),
         tab: Tool::Sculpt.tab(),
         tool: Tool::Sculpt,
         is_on: is_sculpting && brush.is_on,
@@ -379,17 +383,17 @@ impl Shell {
                     .child(picture)
                     .child(div().flex_1().min_w_0().truncate().child(name))
                     .when(has_room, |row| row.child(pin))
-                    .children(entry.key.filter(|_| !is_half).map(|key| {
+                    .children(entry.key.clone().filter(|_| !is_half).map(|key| {
                         div()
                             .flex_none()
                             .text_size(px(13.0))
                             .text_color(tint(if entry.is_on { BONE } else { DIM }))
-                            .child(key.to_string())
+                            .child(key)
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.act_all(actions.clone(), window, cx);
                     }));
-                let hint = match entry.key {
+                let hint = match &entry.key {
                     Some(key) if is_half => format!("{}. {} ({key})", entry.name, entry.hint),
                     _ if is_half => format!("{}. {}", entry.name, entry.hint),
                     _ => entry.hint.clone(),

@@ -15,6 +15,7 @@ use crate::{
     Studio,
     desk::Action,
     hand::Point,
+    prefs::Preference,
     shelf::{self, Creature},
     trip::{self, Outcome, Shutter, Start, Step, Table, Trip, reveal},
 };
@@ -156,6 +157,10 @@ impl App {
             Picked::Piece(path) => Step::Picked(Outcome::Piece(name(path))),
             Picked::Body(path) => Step::Picked(Outcome::Body(name(path))),
             Picked::Exported(told) => Step::Picked(Outcome::Told(told.clone())),
+            // It changes nothing yet. What the artist takes from it is in what they ask for then.
+            Picked::PrefsTo { .. } | Picked::PrefsFrom(_) => {
+                Step::Picked(Outcome::Told("The preferences.".to_owned()))
+            }
             Picked::Touched | Picked::Drawn(..) | Picked::Made(_) => Step::Picked(Outcome::Touched),
             #[cfg(target_os = "macos")]
             Picked::Quit => Step::Closing,
@@ -230,6 +235,7 @@ impl App {
             Action::ShowBones(self.show_bones),
             Action::ShowGround(self.shows_ground),
             Action::Latch(self.latched),
+            Action::Prefer(Preference::Keymap(self.keymap.clone())),
             Action::BoneStrength(self.bone_strength),
         ]);
         let linked = studio.linked().into_iter();
@@ -285,7 +291,10 @@ impl App {
         self.hear(|| Step::Held(held));
         self.hear(|| Step::Pen(pen));
         self.hear(|| Step::Moved([cursor.x, cursor.y]));
-        self.say("Recording. Press T when something sucks.");
+        self.say(
+            self.keymap
+                .tell("Recording. Press `T` when something sucks."),
+        );
     }
 
     /// Ends the recording and shows its file.
@@ -346,11 +355,11 @@ impl App {
         self.hear(|| Step::Marked(mark));
         self.travel.marked = Some(now);
         self.travel.wants_picture = true;
-        self.say(if is_late {
-            "Marked, and recording from here on. Press T again to say why."
+        self.say(self.keymap.tell(if is_late {
+            "Marked, and recording from here on. Press `T` again to say why."
         } else {
-            "Marked. Press T again to say why."
-        });
+            "Marked. Press `T` again to say why."
+        }));
     }
 
     /// Takes a word about the last mark, or none if it is empty.

@@ -380,7 +380,11 @@ impl App {
 
     /// Sends the creature where it went last time, with nothing to answer.
     pub(super) fn send_to_unreal(&mut self) {
-        let last = prefs::unreal_project().and_then(|last| Project::open(&last).ok());
+        let last = self
+            .prefs
+            .folders()
+            .project
+            .and_then(|last| Project::open(&last).ok());
         match last {
             Some(project) => self.send(project, None),
             // The first time, or the project is gone.
@@ -406,7 +410,7 @@ impl App {
     pub(super) fn pick_project(&mut self, path: &Path) {
         match Project::open(path) {
             Ok(project) => {
-                prefs::set_unreal_project(project.folder());
+                self.prefs.set_unreal_project(project.folder());
                 self.send(project, None);
             }
             Err(error) => self.say(format!("Nothing was sent: {error}")),
@@ -417,7 +421,7 @@ impl App {
         if !self.can_send() {
             return;
         }
-        if Engine::newest(prefs::unreal_engine()).is_none() {
+        if Engine::newest(self.prefs.folders().engine).is_none() {
             self.say("Unreal is hiding. Show me the folder it is in, such as UE_5.9.");
             let dialog = rfd::AsyncFileDialog::new().set_title("Which folder is Unreal in?");
             return self.ask_for_file(dialog, Wants::Folder, Picked::Engine);
@@ -438,7 +442,7 @@ impl App {
     pub(super) fn pick_engine(&mut self, folder: &Path) {
         match Engine::around(folder) {
             Some(engine) => {
-                prefs::set_unreal_engine(engine.folder());
+                self.prefs.set_unreal_engine(engine.folder());
                 self.ask_for_new_project();
             }
             None => self.say("There is no Unreal in that folder. Nothing was made."),
@@ -450,12 +454,12 @@ impl App {
         if !self.can_send() {
             return;
         }
-        let Some(engine) = Engine::newest(prefs::unreal_engine()) else {
+        let Some(engine) = Engine::newest(self.prefs.folders().engine) else {
             return self.ask_for_new_project();
         };
         match Project::create(path, &engine) {
             Ok(project) => {
-                prefs::set_unreal_project(project.folder());
+                self.prefs.set_unreal_project(project.folder());
                 self.send(project, Some(engine));
             }
             Err(error) => self.say(format!("No project was made: {error}")),
@@ -687,6 +691,12 @@ mod tests {
         let lock = flesh_kernel::Scar::lock(0.02, 0.5, &flesh, &run).unwrap();
         assert!(export::left_behind(&[vec![lock.clone()]]).is_some());
         assert!(export::left_behind(app.studio.strokes()).is_none());
+        let row = lock.with_row(flesh_kernel::FeatherRow {
+            count: 3,
+            quills: std::sync::Arc::default(),
+        });
+        let told = export::left_behind(&[vec![row]]).unwrap();
+        assert!(told.contains("eathers"), "{told}");
         let told = export::print(
             &flesh,
             &[vec![lock]],
