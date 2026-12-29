@@ -6682,8 +6682,34 @@ pub mod tests {
 
     #[test]
     fn small_drags_on_a_muscle_do_what_they_look_like() {
-        const SIDE: f32 = 900.0;
+        check_small_drags(padded_thumb());
+    }
+
+    #[test]
+    fn a_sunk_muscle_can_still_be_grabbed() {
         let mut app = padded_thumb();
+        let name = app.studio.muscles()[0].clone();
+        app.studio.set_strap_dial(2, 1.0);
+        app.studio.finish_strap_dial();
+        let straps = app.studio.armature().straps();
+        assert!(straps.iter().all(|strap| strap.deep == 1.0));
+        // A click on the skin over it picks it.
+        let belly = app.studio.knots();
+        let belly = belly
+            .iter()
+            .find(|knot| matches!(knot.kind, KnotKind::Bulge(_)));
+        let at = spot(&app, belly.unwrap().at);
+        app.act(Action::Pick(Tool::Select));
+        app.studio.deselect();
+        assert!(app.studio.muscles().is_empty());
+        drag(&mut app, at, at);
+        assert_eq!(app.studio.muscles(), [name]);
+        app.act(Action::Pick(Tool::Muscle));
+        check_small_drags(app);
+    }
+
+    fn check_small_drags(mut app: App) {
+        const SIDE: f32 = 900.0;
         let count = app.studio.armature().straps().len();
         let name = app.studio.muscles()[0].clone();
         let strap = |app: &App| {

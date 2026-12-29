@@ -216,9 +216,9 @@ fn new_name(index: usize) -> Arc<str> {
 /// How softly new ones go over into the body.
 const SOFT: f32 = 0.6;
 
-/// The last dials: how many blocks a muscle is cut into, on which layer it is, and how deep it
-/// sits in there. The first two go in whole steps.
-pub(super) fn step_dials(strap: &Strap) -> [Dial; 3] {
+/// The last dials: how many blocks a muscle is cut into, and on which layer it is. They go in
+/// whole steps.
+pub(super) fn step_dials(strap: &Strap) -> [Dial; 2] {
     let dial = |label: &str, value: usize, most: usize| Dial {
         label: label.to_owned(),
         value: value as f32,
@@ -227,11 +227,6 @@ pub(super) fn step_dials(strap: &Strap) -> [Dial; 3] {
     [
         dial("Blocks", strap.blocks, Strap::BLOCKS),
         dial("Layer", strap.layer, Strap::LAYERS),
-        Dial {
-            label: "Depth".to_owned(),
-            value: strap.deep,
-            range: [0.0, 1.0],
-        },
     ]
 }
 
@@ -242,13 +237,13 @@ pub(super) fn tuned(strap: &Strap, index: usize, factor: f32, value: f32) -> Str
     match index {
         0 => return thickened(&strap, factor),
         1 => strap.flat = value.clamp(0.0, 1.0),
-        2 => strap.tone = value.clamp(0.0, 1.0),
-        3 => strap.soft = value.clamp(0.0, 1.0),
-        4 => strap.taut = value.clamp(0.0, 1.0),
-        5 => return bulging_at(&strap, value),
-        6 => strap.blocks = step(Strap::BLOCKS),
-        7 => strap.layer = step(Strap::LAYERS),
-        _ => strap.deep = value.clamp(0.0, 1.0),
+        2 => strap.deep = value.clamp(0.0, 1.0),
+        3 => strap.tone = value.clamp(0.0, 1.0),
+        4 => strap.soft = value.clamp(0.0, 1.0),
+        5 => strap.taut = value.clamp(0.0, 1.0),
+        6 => return bulging_at(&strap, value),
+        7 => strap.blocks = step(Strap::BLOCKS),
+        _ => strap.layer = step(Strap::LAYERS),
     }
     strap
 }
@@ -932,6 +927,7 @@ impl Studio {
         let mut dials = vec![
             dial("Size", biggest(&straps), [0.001, most]),
             dial("Flat", mean(|strap| strap.flat), [0.0, 1.0]),
+            dial("Depth", mean(|strap| strap.deep), [0.0, 1.0]),
             dial("Tone", mean(|strap| strap.tone), [0.0, 1.0]),
             dial("Soft", mean(|strap| strap.soft), [0.0, 1.0]),
             dial("Tendon", mean(|strap| strap.taut), [0.0, 1.0]),

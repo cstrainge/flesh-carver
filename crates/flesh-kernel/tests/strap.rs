@@ -1,5 +1,6 @@
 use flesh_kernel::{
-    Armature, Bone, Bulge, Field, Joint, JointId, Plate, Pose, Quat, Strap, Vec2, Vec3,
+    Armature, Bone, Bulge, Contour, Field, Joint, JointId, Plate, Pose, Quat, Shaped, Strap, Vec2,
+    Vec3,
 };
 
 const RADII: [f32; 3] = [0.07, 0.06, 0.04];
@@ -449,4 +450,61 @@ fn a_deep_strap_only_shows_as_it_swells() {
         assert!(rest < 0.2 * on_top, "{on_top} {rest}");
         assert!(bent > rest + 0.0005, "{rest} {bent}");
     }
+}
+
+/// On skin with a rough drawn contour, distances are not quite right, and the ends of tendons
+/// once hung in the air beside a finger.
+#[test]
+fn a_deep_strap_ends_inside_a_thin_rough_limb() {
+    let mut worst = 0.0_f32;
+    for lump in 0..24 {
+        let spokes = 12;
+        // Far out on some sides and close to the bone on others, as where fingers fork.
+        let number = |i: usize| {
+            let around = (i % spokes) as f32 * std::f32::consts::TAU / spokes as f32;
+            let lopsided = 1.2 + 0.8 * (around + 0.26 * lump as f32).cos();
+            lopsided * (1.0 + 0.3 * ((i + 31 * lump) as f32 * 1.7).sin())
+        };
+        let contour = Contour::new((0..7 * spokes).map(number).collect(), spokes).unwrap();
+        let joint = |x: f32, radius: f32| Joint::new(Vec3::X * x, radius, 0.002);
+        let bone = |span| Bone {
+            shaped: Some(Shaped {
+                contour: contour.clone(),
+                span,
+            }),
+            ..Bone::default()
+        };
+        let mut finger = Armature::new("knuckle", joint(0.0, 0.009));
+        let middle = finger.grow(
+            Armature::ROOT,
+            "middle",
+            joint(0.04, 0.008),
+            bone([0.0, 0.5]),
+        );
+        finger.grow(middle, "tip", joint(0.08, 0.007), bone([0.5, 1.0]));
+        let bare = finger.compile().unwrap();
+        let on = |x: f32| bare.raycast(Vec3::new(x, 0.1, 0.0), Vec3::NEG_Y).unwrap();
+        let mut strap = Strap::between("tendon", &bare, [on(0.01), on(0.065)]).unwrap();
+        strap.thickness = 0.0035;
+        strap.bulges.clear();
+        (strap.deep, strap.soft) = (1.0, 1.0);
+        // As if the finger had another shape when the tendon was laid.
+        for end in &mut strap.ends {
+            end.offset = end.offset.normalize() * 0.009;
+        }
+        finger.add_strap(strap);
+        let field = finger.compile().unwrap();
+        // Around the finger, how much further out the skin is than without the tendon.
+        for i in 0..14 * 24 {
+            let x = 0.005 + 0.005 * (i / 24) as f32;
+            let (sin, cos) = ((i % 24) as f32 * std::f32::consts::TAU / 24.0).sin_cos();
+            let out = Vec3::new(0.0, cos, sin);
+            let from = Vec3::X * x + out * 0.1;
+            let hits = [&field, &bare].map(|field| field.raycast(from, -out));
+            if let [Some(with), Some(without)] = hits {
+                worst = worst.max((with - without).dot(out));
+            }
+        }
+    }
+    assert!(worst < 0.003, "{worst}");
 }

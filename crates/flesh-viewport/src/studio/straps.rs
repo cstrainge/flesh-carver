@@ -1123,6 +1123,7 @@ impl Studio {
         vec![
             dial("Size", size, [0.001, size.max(THICKEST * long)]),
             dial("Flat", strap.flat, [0.0, 1.0]),
+            dial("Depth", strap.deep, [0.0, 1.0]),
             dial("Tone", strap.tone, [0.0, 1.0]),
             dial("Soft", strap.soft, [0.0, 1.0]),
             dial("Tendon", strap.taut, [0.0, 1.0]),
