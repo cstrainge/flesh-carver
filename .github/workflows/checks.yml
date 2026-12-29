@@ -53,6 +53,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked --workspace --all-targets
 
+  # A file from outside a crate's own folder is missing in its package, and only shows here.
+  packages:
+    name: Packages for crates.io
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libxkbcommon-x11-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo publish --workspace --dry-run --locked
+
   tests:
     name: Tests, ${{ matrix.part.name }}
     strategy:

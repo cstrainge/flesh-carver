@@ -5,9 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+keywords = ["creature", "armature", "sdf", "rigging"]
+categories = ["graphics", "game-development"]
 
 [dependencies]
-flesh-kernel = { path = "../flesh-kernel" }
-flesh-syntax = { path = "../flesh-syntax" }
+flesh-kernel.workspace = true
+flesh-syntax.workspace = true
 serde = { version = "1", features = ["derive"] }

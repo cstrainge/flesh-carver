@@ -276,7 +276,7 @@ impl App {
     pub(super) fn draw_next(&mut self) {
         let is_soon = |prefab: &&Prefab| matches!(prefab.picture, Picture::Soon);
         let next = self.prefabs.iter().find(is_soon);
-        if let Some(path) = next.and_then(|prefab| prefab.path.clone())
+        if let Some(path) = next.and_then(|prefab| prefab.drawn_from.clone())
             && !self.is_drawing
         {
             self.is_drawing = true;

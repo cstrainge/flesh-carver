@@ -905,7 +905,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_sample_arm_gets_a_fold_between_thumb_and_finger() {
-        let text = include_str!("../../../../samples/arm.flesh");
+        let text = include_str!("../../samples/arm.flesh");
         let mut studio = open("arm", text);
         let before = studio.contents();
         let webs = studio.armature.webs().len();
