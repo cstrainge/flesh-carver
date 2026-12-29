@@ -4,8 +4,8 @@
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
 use crate::{
-    Anatomy, Frame, Gpu, Ground, Light, Lock, OrbitCamera, Renderer, SNAPSHOT, Studio, Tool, app,
-    bench, dragon, export, fat_ogre, many_knees, save_image,
+    Anatomy, Frame, Gpu, Ground, Light, Lock, OrbitCamera, Renderer, Studio, Tool, app, bench,
+    dragon, export, fat_ogre, many_knees, save_image,
     shelf::{self, Creature},
     snapshot,
 };
@@ -400,7 +400,7 @@ fn start(
         return snapshot(&gpu, &creature.studio, &frame, &locks, path);
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let mut renderer = Renderer::new(&gpu, SNAPSHOT, &creature.studio);
+    let mut renderer = Renderer::for_pictures(&gpu, &creature.studio);
     for at in 0..frames {
         creature.studio.stand(name, at);
         renderer.load(&gpu, &creature.studio);

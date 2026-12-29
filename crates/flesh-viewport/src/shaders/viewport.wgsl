@@ -743,17 +743,21 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
         return vec4f(1.0, 1.0, 1.0, covered(position.xy));
     }
     var color = vec3f(0.0);
-    // A few slow rays in one pixel would keep the card busy for too long, and no smaller piece of
-    // the image helps against that. Such a pixel makes do with fewer samples.
     var spent = 0u;
-    var count = 0u;
-    while count < samples * samples && spent < MOST_STEPS {
-        let i = count;
+    var count = samples * samples;
+    for (var i = 0u; i < samples * samples; i++) {
         let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
         let uv = (position.xy + offset) / view.size * 2.0 - 1.0;
         color += shade(vec2f(uv.x, -uv.y)).xyz;
-        spent += MOST_STEPS - steps_left;
-        count++;
+        if SHARES_STEPS {
+            // No smaller piece of the image helps against slow rays in one pixel, so it makes do
+            // with fewer samples then.
+            spent += MOST_STEPS - steps_left;
+            if spent >= MOST_STEPS {
+                count = i + 1u;
+                break;
+            }
+        }
     }
     return vec4f(color / f32(count), 1.0);
 }
@@ -770,6 +774,8 @@ fn deep_fragment(@builtin(position) position: vec4f) -> Deep {
     let samples = view.samples;
     var color = vec3f(0.0);
     var ahead = 0.0;
+    var spent = 0u;
+    var count = samples * samples;
     for (var i = 0u; i < samples * samples; i++) {
         let offset = (vec2f(f32(i % samples), f32(i / samples)) + 0.5) / f32(samples) - 0.5;
         let uv = (position.xy + offset) / view.size * 2.0 - 1.0;
@@ -778,7 +784,14 @@ fn deep_fragment(@builtin(position) position: vec4f) -> Deep {
         if seen.w > 0.0 {
             ahead = select(min(ahead, seen.w), seen.w, ahead == 0.0);
         }
+        if SHARES_STEPS {
+            spent += MOST_STEPS - steps_left;
+            if spent >= MOST_STEPS {
+                count = i + 1u;
+                break;
+            }
+        }
     }
     let cover = select(1.0, f32(ahead > 0.0), view.is_outline != 0u);
-    return Deep(vec4f(color / f32(samples * samples), cover), ahead);
+    return Deep(vec4f(color / f32(count), cover), ahead);
 }

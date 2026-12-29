@@ -6,7 +6,7 @@ use std::{
 
 use crate::{
     Gpu, Renderer, SpaceMap, Studio,
-    renderer::{Body, body_pipeline},
+    renderer::{Body, Use, body_pipeline},
 };
 
 /// A [`Renderer`] on its way. The first time ever, or after an update, a graphics card can
@@ -30,13 +30,13 @@ impl Coming {
         // It does not matter if nobody waits for them any more.
         let (device, wake_too) = (gpu.device.clone(), wake.clone());
         thread::spawn(move || {
-            let quick = body_pipeline(&device, format, Body::Quick);
+            let quick = body_pipeline(&device, format, Body::Quick, Use::Window);
             let _ = send_rough.send((SpaceMap::new(&device), quick));
             wake_too();
         });
         let device = gpu.device.clone();
         thread::spawn(move || {
-            let _ = send_best.send(body_pipeline(&device, format, Body::Bare));
+            let _ = send_best.send(body_pipeline(&device, format, Body::Bare, Use::Window));
             wake();
         });
         Self {
