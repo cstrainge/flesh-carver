@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use flesh_kernel::{Anchor, Armature, Field, Mat3, Pose, Quat, Scar, Side, Vec3, twin_name};
+use flesh_kernel::{Anchor, Armature, Field, Mat3, Pose, Quat, Quill, Scar, Side, Vec3, twin_name};
 
 use super::{Called, Document, webs};
 use crate::body::{is_limb, parent_place, place, properties};
@@ -72,6 +72,13 @@ pub(super) fn carried(scar: &Scar, names: &Names, size: f32, flesh: &Field) -> O
     let scar = scar.with_width(scar.width() * size).with_girth(girth);
     let hair = scar.hair().map(|hair| hair.iter().map(|p| *p * size));
     let hair = hair.map(|hair| hair.collect());
+    let row = scar.row().map(|row| {
+        row.each(|quill| Quill {
+            way: quill.way * size,
+            ..quill
+        })
+    });
+    let scar = row.map_or(scar.clone(), |row| scar.with_row(row));
     Some(hair.map_or(scar.clone(), |hair| scar.with_hair(hair)))
 }
 

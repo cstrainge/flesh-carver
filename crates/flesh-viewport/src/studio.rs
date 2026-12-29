@@ -42,6 +42,7 @@ mod expressions;
 mod eyes;
 mod faces;
 mod fan;
+mod feathers;
 mod fuse;
 mod group;
 mod group_gizmo;
