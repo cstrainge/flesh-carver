@@ -3,7 +3,20 @@
 # GitHub's computers.
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot/../.."
-New-Item -ItemType Directory -Force target/pictures | Out-Null
+New-Item -ItemType Directory -Force target/pictures, target/logs | Out-Null
+
+# Whoever has administrator rights in use, as on GitHub, gets no helpers that are installed for one
+# person only. So this starts itself once more without them, as Explorer normally runs.
+$log = "$PWD/target/logs/explorer.txt"
+if ((whoami /groups) -match 'S-1-16-(12288|16384)') {
+    Remove-Item $log -ErrorAction Ignore
+    runas /trustlevel:0x20000 "cmd /c pwsh -NoProfile -File $PSCommandPath > $log.part 2>&1 & echo ended %^errorlevel% >> $log.part & move $log.part $log"
+    foreach ($try in 1..180) { if (Test-Path $log) { break }; Start-Sleep -Seconds 1 }
+    Get-Content $log, "$log.part" -ErrorAction Ignore
+    if (-not (Select-String -Quiet 'It all works' $log)) { exit 1 }
+    exit 0
+}
+whoami /groups | Select-String 'Label'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -90,4 +103,4 @@ $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
 $image = New-Object Drawing.Bitmap $screen.Width, $screen.Height
 [Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
 $image.Save("$PWD/target/pictures/explorer.png")
-exit 0
+Write-Output 'It all works.'
