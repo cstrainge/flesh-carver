@@ -5,6 +5,7 @@
 use std::{cell::Cell, collections::HashSet, rc::Rc};
 
 use flesh_viewport::{
+    Deed, Tool,
     colors::{BONE, DIM, EDGE, OXBLOOD, PANEL},
     desk::{Action, Desk},
     plain,
@@ -422,6 +423,11 @@ impl Shell {
 
     fn group(&self, group: &Group, desk: &Desk<'_>, cx: &mut Context<Self>) -> Div {
         let title = group.title.clone();
+        let is_brush = group.about == About::Tool && desk.tool == Tool::Sculpt;
+        let shown = match is_brush && !desk.picks_strokes && title == Tool::Sculpt.card().label {
+            true => format!("{title}: {}", Deed::in_hand(desk.brushes).look().label),
+            false => title.clone(),
+        };
         let is_folded = self.side.folded.contains(&title);
         // The brushes are in the tool bar.
         let is_in_bar = |setting: &Setting| {
@@ -446,7 +452,7 @@ impl Shell {
                     .cursor_pointer()
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(16.0))
-                    .child(div().min_w_0().truncate().child(title.clone()))
+                    .child(div().min_w_0().truncate().child(shown))
                     .child(div().text_color(tint(DIM)).child(if is_folded {
                         "+"
                     } else {

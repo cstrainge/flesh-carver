@@ -158,6 +158,8 @@ enum Change {
     Slider(Box<Whole>),
     /// The floor was moved.
     Floor(Option<Floor>),
+    /// The mirror was turned on or off.
+    Mirror(bool),
     /// The file was changed by hand and read again.
     Reread(Box<Reread>),
 }
@@ -2314,6 +2316,7 @@ impl Studio {
             ),
             Change::FirstMask(labels) => Change::FirstMask(self.swap_labels(labels)),
             Change::Floor(floor) => Change::Floor(std::mem::replace(&mut self.standing.set, floor)),
+            Change::Mirror(is_on) => Change::Mirror(std::mem::replace(&mut self.mirror, is_on)),
             Change::Slider(whole) => Change::Slider(Box::new(self.swap_whole(*whole))),
             Change::Reread(other) => Change::Reread(Box::new(self.swap_file(*other))),
         };
