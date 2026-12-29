@@ -377,7 +377,7 @@ impl Field {
         self.pads = pads;
     }
 
-    pub(crate) fn pads(&self) -> &[Pad] {
+    pub(crate) fn pads(&self) -> &Arc<[Pad]> {
         &self.pads
     }
 
@@ -394,8 +394,8 @@ impl Field {
     }
 
     /// The bones inside of it at rest, if anyone needed them.
-    pub(crate) fn skeleton(&self) -> Option<&Skeleton> {
-        self.skeleton.as_deref()
+    pub(crate) fn skeleton(&self) -> Option<&Arc<Skeleton>> {
+        self.skeleton.as_ref()
     }
 
     /// How tight the skin is over what is inside, unless it stays as it was shaped.

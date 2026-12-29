@@ -50,7 +50,7 @@ impl Studio {
     /// it still moves, or soon will.
     pub fn wobble(&mut self, seconds: f32) -> bool {
         let jiggle = self.jiggle();
-        if jiggle <= 0.0 {
+        if !self.armature.is_loose() {
             self.loose = LooseSkin::default();
             return false;
         }

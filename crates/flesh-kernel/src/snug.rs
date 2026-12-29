@@ -16,7 +16,7 @@ use glam::Vec3;
 use rayon::prelude::*;
 
 use crate::{
-    Field, Lump, PosedPlate, TaperedCapsule,
+    Field, Lump, Pad, PosedPlate, TaperedCapsule,
     memo::{Digest, Key},
     skin::{Buckets, spread},
 };
@@ -59,6 +59,11 @@ pub(crate) struct Tight {
     /// From 0 for skin that stays as it was shaped, to 1.
     amount: f32,
     key: Key,
+    /// What it goes over. The body in the clay can be an older one, with other things in it.
+    lumps: Vec<Lump>,
+    pads: Arc<[Pad]>,
+    plates: Vec<PosedPlate>,
+    skeleton: Option<Arc<Skeleton>>,
 }
 
 impl Tight {
@@ -92,11 +97,18 @@ impl Tight {
             digest.numbers(lump.turn.to_array());
             digest.numbers(lump.size.to_array());
         }
-        for pad in body.pads() {
+        for pad in body.pads().iter() {
             pad.digest(&mut digest);
         }
         let key = digest.key();
-        Some(Self { amount, key })
+        Some(Self {
+            amount,
+            key,
+            lumps: body.lumps().to_vec(),
+            pads: body.pads().clone(),
+            plates: body.plates().to_vec(),
+            skeleton: body.skeleton().cloned(),
+        })
     }
 
     pub fn is_like(&self, other: &Self) -> bool {
@@ -105,7 +117,12 @@ impl Tight {
 
     /// Pulls the skin of this body tight.
     pub fn pull(&self, body: &Field) -> Snug {
-        let mut net = Net::new(body);
+        let mut body = body.clone();
+        body.set_lumps(self.lumps.clone());
+        body.set_pads(self.pads.clone());
+        body.set_plates(self.plates.clone());
+        body.set_skeleton(self.skeleton.clone());
+        let mut net = Net::new(&body);
         net.solve(self.amount);
         net.finish()
     }

@@ -816,6 +816,9 @@ impl Studio {
         if !self.in_background || self.sculpting.is_some() || is_held {
             return false;
         }
+        if self.is_clay_due && self.resting.is_none() && self.follow_pads() {
+            self.repose();
+        }
         let done = self.remake.as_ref().map(|remake| remake.result.try_recv());
         let clay = match done {
             Some(Err(mpsc::TryRecvError::Empty)) => None,
@@ -903,6 +906,9 @@ impl Studio {
     pub fn finish_clay(&mut self) {
         self.finish_plates();
         self.dose_strokes();
+        if self.follow_pads() {
+            self.repose();
+        }
         self.remake = None;
         self.in_one.clear();
         let rest = self.armature.compile().expect("the armature is valid");

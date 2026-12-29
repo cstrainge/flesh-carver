@@ -950,7 +950,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
         Edit::Mask => {
             let mask = dice.below(studio.masks().len());
             studio.show_masks(dice.below(2) == 0);
-            match dice.below(11) {
+            match dice.below(13) {
                 _ if studio.masks().is_empty() => studio.add_mask(),
                 0 => studio.add_mask(),
                 1 => studio.remove_mask(mask),
@@ -976,6 +976,16 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                     studio.finish_release();
                 }
                 6 => studio.move_mask(mask, dice.below(2) == 0),
+                10 => {
+                    let (name, _, kind) = crate::studio::READY_FAT[dice.below(5)];
+                    studio.add_fat(name, kind);
+                }
+                11 => {
+                    let mut kind = crate::studio::READY_FAT[dice.below(5)].2;
+                    kind.thick = dice.between(0.0, 1.0);
+                    studio.set_fat_kind(kind);
+                    studio.finish_release();
+                }
                 8 => {
                     studio.add_inside();
                     let thick = flesh_kernel::Within::Depth(dice.between(0.0, 0.1));

@@ -172,7 +172,7 @@ impl Skin {
             let normal = body.normal_at_rest(*spot);
             let mut fat = [0.0; 2];
             let limb = radius.max(1e-4);
-            for pad in body.pads() {
+            for pad in body.pads().iter() {
                 let share = pad.share(*spot, normal);
                 let [known, loose] = fat;
                 let all = share + known * (1.0 - share);
@@ -507,7 +507,7 @@ fn key(armature: &Armature, body: &Field) -> Key {
             digest.numbers([joint.tone, joint.fat]);
         }
     }
-    for pad in body.pads() {
+    for pad in body.pads().iter() {
         pad.digest(&mut digest);
         digest.number(pad.kind.loose);
     }

@@ -291,7 +291,11 @@ impl Studio {
         self.tune_mask(mask, |label| label.strength = strength);
     }
 
-    fn tune_mask(&mut self, mask: usize, tune: impl FnOnce(&mut MaskLabel)) {
+    pub(super) fn is_tuning_mask(&self) -> bool {
+        self.masks.tuned.is_some()
+    }
+
+    pub(super) fn tune_mask(&mut self, mask: usize, tune: impl FnOnce(&mut MaskLabel)) {
         let old = self.masks.labels.clone();
         let Some(label) = self.masks.labels.get_mut(mask) else {
             return;
@@ -312,7 +316,9 @@ impl Studio {
     }
 
     pub fn finish_release(&mut self) {
-        self.masks.tuned = None;
+        if self.masks.tuned.take().is_some() && self.has_fat_masks() {
+            self.repose();
+        }
     }
 
     /// Leaves the look of a mask out, or brings it back.

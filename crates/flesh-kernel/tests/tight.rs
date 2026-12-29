@@ -162,3 +162,35 @@ fn a_huge_gut_is_whole_and_leaves_the_back_alone() {
         assert!((two[0] - two[1]).abs() < 8.0 * step, "torn: {two:?}");
     }
 }
+
+#[test]
+fn guts_that_get_bigger_show_on_clay_that_is_there() {
+    let body = |full| {
+        let mut body = trunk(0.5);
+        body.add_sac(Sac {
+            name: "guts".into(),
+            home: "belly".into(),
+            along: 0.5,
+            at: Vec3::Z * 0.3,
+            size: Vec3::splat(0.9),
+            full,
+        });
+        body.compile().unwrap()
+    };
+    let front = |clay: &Clay, rest: &Field| {
+        let mut flesh = rest.clone();
+        flesh.set_clay(Some(Arc::new(clay.clone())));
+        breadth(&flesh, 0.11, std::f32::consts::FRAC_PI_2)
+    };
+    let [small, big] = [0.6, 1.4].map(body);
+    let mut clay = Clay::new(small.clone());
+    clay.follow(&small, &[]);
+    let before = front(&clay, &small);
+    clay.follow(&big, &[]);
+    let after = front(&clay, &big);
+    let mut fresh = Clay::new(big.clone());
+    fresh.follow(&big, &[]);
+    let wanted = front(&fresh, &big);
+    assert!(wanted > before + 0.01, "{before} {wanted}");
+    assert!((after - wanted).abs() < 1e-3, "{after} instead of {wanted}");
+}

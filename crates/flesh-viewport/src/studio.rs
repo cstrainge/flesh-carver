@@ -54,6 +54,7 @@ mod mirror;
 mod mouths;
 mod muscle_groups;
 mod old_strokes;
+mod pads;
 mod pieces;
 mod plates;
 mod reread;
@@ -93,6 +94,7 @@ use mirror::{held_in_middle, stretch_twin};
 pub use mouths::Feature;
 pub use muscle_groups::MuscleKind;
 use old_strokes::{Course, PickedStroke};
+pub use pads::READY_FAT;
 use reread::Reread;
 use rows::Row;
 pub use sculpt::Brushes;
@@ -309,6 +311,7 @@ pub struct Studio {
     press: f32,
     masks: Masks,
     solid: Solid,
+    pads: pads::Pads,
     hair: Hair,
     sculpting: Option<Sculpting>,
     /// The stroke that was picked to be changed.
@@ -483,6 +486,7 @@ impl Studio {
             press: 1.0,
             masks: Masks::default(),
             solid: Solid::default(),
+            pads: pads::Pads::default(),
             hair: Hair::default(),
             sculpting: None,
             picked_stroke: None,
@@ -2003,6 +2007,7 @@ impl Studio {
         self.stood = None;
         self.muscle_found.take();
         self.limb_root.take();
+        self.wear_pads();
         self.flesh = self
             .armature
             .compile_swaying(&self.pose, &self.sway)

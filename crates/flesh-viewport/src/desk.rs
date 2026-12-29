@@ -6,7 +6,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use flesh_creature::{Clay, EditLayer, MaskLabel, Unit};
-use flesh_kernel::{Finish, Floor, Pupil, Sac, Vec3, Within};
+use flesh_kernel::{FatKind, Finish, Floor, Pupil, Sac, Vec3, Within};
 use flesh_mesh::Print;
 
 use crate::{
@@ -563,6 +563,9 @@ pub enum Action {
     AddMask,
     /// Takes the mask in hand that says which clay is solid.
     PickSolid,
+    /// Makes a mask that is fat of this kind, and paints it.
+    AddFat(String, FatKind),
+    FatKind(FatKind),
     PickMask(usize),
     RenameMask(usize, String),
     ExportMask(bool),

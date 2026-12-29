@@ -31,7 +31,7 @@ fn painted(kind: FatKind) -> Armature {
     }
     let mut mask = Mask::new("fat".into(), &rest);
     mask.follow(&rest, &[vec![dabs]]);
-    let smear = Arc::new(Smear::new(&mask).expect("there is paint"));
+    let smear = Arc::new(Smear::new(&mask, &rest).expect("there is paint"));
     body.set_pads(vec![Pad { smear, kind }]);
     body
 }

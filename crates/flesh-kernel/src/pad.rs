@@ -9,7 +9,7 @@ use std::{collections::HashMap, sync::Arc};
 use glam::Vec3;
 
 use crate::{
-    Mask,
+    Field, Mask,
     clay::spread,
     memo::{Digest, Key},
     noise,
@@ -73,6 +73,8 @@ pub struct Smear {
     step: f32,
     /// Stands for all of the spots.
     key: Key,
+    /// Stands for the body that it is on.
+    body: Key,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -85,8 +87,8 @@ struct Spot {
 }
 
 impl Smear {
-    /// `None` if there is no paint on the skin.
-    pub fn new(mask: &Mask) -> Option<Self> {
+    /// `None` if there is no paint on the skin. `rest` is the body at rest that the mask is on.
+    pub fn new(mask: &Mask, rest: &Field) -> Option<Self> {
         let paint = mask.clay(None)?;
         let step = paint.voxel();
         let found = spread(&paint.sculpted_bricks(), |middle| {
@@ -125,9 +127,15 @@ impl Smear {
             cells,
             step,
             key,
+            body: stamp(rest),
         };
         smear.stack();
         Some(smear)
+    }
+
+    /// Whether the body at rest is still what it was made for.
+    pub fn fits(&self, rest: &Field) -> bool {
+        self.body == stamp(rest)
     }
 
     /// Finds out what hangs together, and how high each spot is in that.
@@ -189,6 +197,15 @@ impl Smear {
         // Beyond the last bricks there is none.
         (paint / all.max(0.2), high / painted)
     }
+}
+
+/// Stands for a body at rest, without what is on it.
+fn stamp(rest: &Field) -> Key {
+    let mut digest = Digest::new();
+    for key in rest.rest_keys() {
+        digest.put(key);
+    }
+    digest.key()
 }
 
 /// Cells are as wide as spots are looked for.

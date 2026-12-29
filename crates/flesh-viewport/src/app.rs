@@ -1884,6 +1884,15 @@ impl App {
             Action::MaskBrush(brush) => self.studio.set_mask_brush(brush),
             Action::AddMask => self.studio.add_mask(),
             Action::PickSolid => self.studio.pick_solid(),
+            Action::AddFat(name, kind) => {
+                self.stop_playing();
+                self.studio.add_fat(&name, kind);
+                self.pick(Tool::Mask);
+            }
+            Action::FatKind(kind) => {
+                self.tuning = Some(Tuning::Finish);
+                self.studio.set_fat_kind(kind);
+            }
             Action::PickMask(mask) => self.studio.pick_mask(mask),
             Action::RenameMask(..) | Action::RenameExpression(..) if self.drag.is_some() => {
                 self.renamed = Some(action);

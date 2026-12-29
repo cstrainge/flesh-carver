@@ -5,7 +5,7 @@
 //! there is.
 
 use flesh_creature::MaskLabel;
-use flesh_kernel::{Brush, Finish, Floor, Places, Pupil, Sac, Within};
+use flesh_kernel::{Brush, FatKind, Finish, Floor, Places, Pupil, Sac, Within};
 
 use crate::{
     Brushes, Deed, Dial, Feature, HairWay, HideLook, HideZone, MaskBrush, MuscleKind, Pull, Stop,
@@ -14,6 +14,7 @@ use crate::{
     colors::Color,
     desk::{Action, Desk, command},
     expressions, size, sliders,
+    studio::READY_FAT,
 };
 
 /// Settings that belong together, under a title.
@@ -577,6 +578,11 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
             let squish = Slide::new("Squish", desk.squish, [0.0, 1.0], Action::Squish)
                 .more("How much it gives way where it meets the ground. Bone stops it.");
             list.push(Setting::Slide(squish.between("hard", "soft")));
+            let kinds = READY_FAT.map(|(label, more, kind)| {
+                Press::new(label, more, Action::AddFat(label.to_owned(), kind))
+            });
+            list.push(hint("Or paint some on, wherever you want it:"));
+            list.push(Setting::Buttons(kinds.into()));
         }
         Tool::Plate => {
             let kind = |ribs, label: &str, more: &str| {
@@ -923,6 +929,9 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
     let Some(mask) = desk.masks.get(picked) else {
         return;
     };
+    if let Some(kind) = mask.fat.filter(|_| !mask.is_locked) {
+        fat_kind(kind, list);
+    }
     list.push(Setting::Switch {
         label: "Export",
         more: "Whether this mask comes out as a texture".to_owned(),
@@ -950,6 +959,30 @@ fn mask(desk: &Desk<'_>, list: &mut Vec<Setting>) {
         Press::new("Clear", clear, Action::ClearMask(picked)),
         Press::new("Delete mask", delete, Action::RemoveMask(picked)),
     ]));
+}
+
+/// What painted fat is like.
+fn fat_kind(kind: FatKind, list: &mut Vec<Setting>) {
+    let mut slide =
+        |label, more: &str, ends: [&'static str; 2], field: fn(&mut FatKind) -> &mut f32| {
+            let mut now = kind;
+            let slide = Slide::new(label, *field(&mut now), [0.0, 1.0], move |v| {
+                let mut kind = kind;
+                *field(&mut kind) = v;
+                Action::FatKind(kind)
+            });
+            list.push(Setting::Slide(slide.more(more).between(ends[0], ends[1])));
+        };
+    let thick = "How far it holds the skin out";
+    slide("Thick", thick, ["thin", "huge"], |kind| &mut kind.thick);
+    let loose = "How much it swings when the creature moves";
+    slide("Jiggle", loose, ["firm", "waterbed"], |kind| {
+        &mut kind.loose
+    });
+    let hang = "How much of it has sunk to the bottom";
+    slide("Hang", hang, ["even", "saggy"], |kind| &mut kind.hang);
+    let lumps = "How uneven it is";
+    slide("Lumps", lumps, ["smooth", "lumpy"], |kind| &mut kind.lumps);
 }
 
 /// One of the layers that the creature has inside.
