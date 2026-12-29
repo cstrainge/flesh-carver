@@ -135,18 +135,21 @@ pub fn bench(
     let away = |i: &usize| studio.handles()[*i].position.distance(middle);
     let mut handles: Vec<usize> = (0..studio.handles().len()).collect();
     handles.sort_by(|a, b| away(a).total_cmp(&away(b)));
+    // The one that takes the most others with it.
+    let gives = handles.iter().max_by_key(|i| studio.neighbor_count(**i));
     let ends = [
-        ("posing a tip", handles.last()),
-        ("posing a lot", handles.first()),
+        ("posing a tip", handles.last(), Tool::Pose),
+        ("posing a lot", handles.first(), Tool::Pose),
+        ("stretching", gives.or(handles.last()), Tool::Stretch),
     ];
-    for (what, handle) in ends {
+    for (what, handle, tool) in ends {
         let Some(handle) = handle else {
             continue;
         };
         let position = studio.handles()[*handle].position;
         let eye = camera.eye();
         let reach = 0.3 * position.distance(middle).max(0.2 * camera.distance);
-        studio.grab(*handle, &camera, (position - eye).normalize(), Tool::Pose);
+        studio.grab(*handle, &camera, (position - eye).normalize(), tool);
         let row = stage.time(what, studio, |studio, i| {
             let angle = i as f32 * 0.1;
             let [right, up, _] = camera.axes();

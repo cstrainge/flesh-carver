@@ -207,7 +207,7 @@ impl Studio {
 
     /// The handle at the end of the solid piece under a ray, if that is what shows there.
     pub fn solid_under(&self, origin: Vec3, ray: Vec3) -> Option<usize> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         let plate = self.flesh.plate_at(hit).filter(|plate| plate.is_limb)?;
         let first = self.armature.find(&plate.name)?;
         let piece = self.armature.solid_piece(first);
