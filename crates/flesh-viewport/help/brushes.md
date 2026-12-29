@@ -13,6 +13,7 @@ Pulls flesh along and keeps its volume. It gets thin where you pull and bulges w
 # Twist
 Press on flesh and drag right or left to turn it like a knob.
 - Use it on horns, tails and necks.
+- Flesh resists the further you turn it. Let go and drag again to go on.
 
 # Swell
 Press on a lump and drag to blow all of it up. **Shrink** does the opposite.
