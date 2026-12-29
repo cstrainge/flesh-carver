@@ -37,6 +37,8 @@ use flesh_kernel::{Brush, Follow, Form, JointId, Meeting, Sac, Vec3};
 mod acts;
 mod animate;
 mod brushes;
+#[cfg(test)]
+mod clicks;
 mod files;
 mod finding;
 mod keys;
@@ -1293,7 +1295,7 @@ pub mod tests {
         Point::new(0.5 * width + x * height, (0.5 - y) * height)
     }
 
-    fn drag(app: &mut App, from: Point, to: Point) {
+    pub(super) fn drag(app: &mut App, from: Point, to: Point) {
         app.moved(from);
         app.go_on_to(Instant::now());
         app.button(MouseButton::Left, true);

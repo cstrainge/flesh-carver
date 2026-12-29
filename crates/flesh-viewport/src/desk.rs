@@ -211,6 +211,8 @@ pub struct Desk<'a> {
     pub has_pen: bool,
     /// Whether the selected joint takes its whole limb over the body.
     pub starts_limb: bool,
+    /// What the limb is called that is picked, or that the picked joint is on.
+    pub picked_name: Option<String>,
     /// Whether the joint is on a limb that could be selected as a whole.
     pub has_whole_limb: bool,
     /// Whether that is solid all along, and goes as one piece until someone wants its points.
