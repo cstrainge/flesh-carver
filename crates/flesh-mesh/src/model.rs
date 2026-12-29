@@ -471,10 +471,19 @@ impl Model {
         self.gathered(|i| self.pieces[i].on.as_deref().and_then(place).unwrap_or(i))
     }
 
-    /// The same model as Unreal likes it: a single piece, with z up, standing on the ground
-    /// where its root will be. `ground` is how high that is, which is below its lowest point
-    /// if nobody knows. What it plays moves along.
-    pub fn for_unreal(&self, ground: Option<f32>) -> Self {
+    /// What the bone on the ground is called, which moves a creature through a game.
+    pub(crate) fn root_name(&self) -> &'static str {
+        let is_taken = |joint: &Joint| joint.name.eq_ignore_ascii_case("root");
+        match self.joints.iter().any(is_taken) {
+            true => "ground",
+            false => "root",
+        }
+    }
+
+    /// The same model as game engines like it: a single piece that stands on the ground, where
+    /// its root will be, with y up. `ground` is how high that is, which is below its lowest
+    /// point if nobody knows. What it plays moves along.
+    pub fn for_engine(&self, ground: Option<f32>) -> Self {
         let mut own = self.clone();
         for shape in own.pieces.iter_mut().flat_map(|piece| &mut piece.versions) {
             if !shape.turning.is_empty() {
@@ -512,41 +521,45 @@ impl Model {
             .flat_map(|piece| &piece.versions[0].mesh.points);
         let lowest = points.map(|p| p.y).fold(f32::INFINITY, f32::min);
         let down = Vec3::Y * ground.unwrap_or(if lowest.is_finite() { lowest } else { 0.0 });
+        one.place(|p| p - down, |v| v, Quat::IDENTITY);
+        one
+    }
+
+    /// The same with z up, for Unreal.
+    pub fn for_unreal(&self, ground: Option<f32>) -> Self {
+        let mut one = self.for_engine(ground);
         let turn = |v: Vec3| Vec3::new(v.x, -v.z, v.y);
-        let turned = Quat::from_rotation_x(FRAC_PI_2);
-        for shape in one.pieces.iter_mut().flat_map(|piece| &mut piece.versions) {
-            shape
-                .mesh
-                .points
-                .iter_mut()
-                .for_each(|p| *p = turn(*p - down));
-            shape.normals.iter_mut().for_each(|n| *n = turn(*n));
+        one.place(turn, turn, Quat::from_rotation_x(FRAC_PI_2));
+        one
+    }
+
+    /// Moves and turns all of it. The three say the same, for places, ways and joints.
+    fn place(&mut self, at: impl Fn(Vec3) -> Vec3, way: impl Fn(Vec3) -> Vec3, turned: Quat) {
+        for shape in self.pieces.iter_mut().flat_map(|piece| &mut piece.versions) {
+            shape.mesh.points.iter_mut().for_each(|p| *p = at(*p));
+            shape.normals.iter_mut().for_each(|n| *n = way(*n));
         }
-        let bends = one.bends.iter_mut();
+        let bends = self.bends.iter_mut();
         let bends = bends.flat_map(|b| {
             b.moves
                 .iter_mut()
                 .chain(b.plates.iter_mut().flat_map(|(_, all)| all))
         });
-        let faces = one.faces.iter_mut().flat_map(|face| &mut face.moves);
+        let faces = self.faces.iter_mut().flat_map(|face| &mut face.moves);
         for (_, by, normal) in bends.chain(faces.flat_map(|(_, all)| all)).flatten() {
-            (*by, *normal) = (turn(*by), turn(*normal));
+            (*by, *normal) = (way(*by), way(*normal));
         }
-        for joint in &mut one.joints {
-            joint.position = turn(joint.position - down);
+        for joint in &mut self.joints {
+            joint.position = at(joint.position);
             joint.turn = turned * joint.turn;
         }
-        for track in one.clips.iter_mut().flat_map(|clip| &mut clip.tracks) {
+        for track in self.clips.iter_mut().flat_map(|clip| &mut clip.tracks) {
             // All others are relative to their parents.
-            if one.joints[track.joint].parent.is_none() {
+            if self.joints[track.joint].parent.is_none() {
                 track.turns.iter_mut().for_each(|to| *to = turned * *to);
-                track
-                    .places
-                    .iter_mut()
-                    .for_each(|at| *at = turn(*at - down));
+                track.places.iter_mut().for_each(|p| *p = at(*p));
             }
         }
-        one
     }
 
     /// The same model with every piece made a part of its host.

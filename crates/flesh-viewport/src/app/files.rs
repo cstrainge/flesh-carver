@@ -4,8 +4,8 @@ use std::{error::Error, sync::Mutex};
 
 use super::{opening::Source, *};
 use crate::{
+    engines::{self, Engine, EngineKind, Project},
     export::Exported,
-    unreal::{self, Engine, Project},
 };
 
 impl App {
@@ -343,6 +343,7 @@ impl App {
         let dialog = self
             .bare_dialog()
             .add_filter("FBX, with bones", &["fbx"])
+            .add_filter("GLB, for Godot and other engines", &["glb"])
             .add_filter("OBJ, only the quads", &["obj"])
             .set_file_name(format!("{}.fbx", self.name()));
         self.ask_for_file(dialog, Wants::Save, move |path| Picked::Export {
@@ -381,7 +382,7 @@ impl App {
     }
 
     /// Sends the creature where it went last time, with nothing to answer.
-    pub(super) fn send_to_unreal(&mut self) {
+    pub(super) fn send_to_game(&mut self) {
         let last = self
             .prefs
             .folders()
@@ -398,11 +399,14 @@ impl App {
         if !self.can_send() {
             return;
         }
+        let endings = EngineKind::ALL.map(EngineKind::ending);
         let mut dialog = rfd::AsyncFileDialog::new()
-            .set_title("Which Unreal project?")
-            .add_filter("Unreal project", &["uproject"]);
-        // Where Unreal puts them.
-        let usual = shelf::documents().join("Unreal Projects");
+            .set_title("Which game? Pick its .uproject or project.godot")
+            .add_filter("Unreal or Godot project", &endings);
+        // Next to the last one, or where Unreal puts them. Godot has no such place.
+        let last = self.prefs.folders().project;
+        let last = last.and_then(|last| last.parent().map(Path::to_owned));
+        let usual = last.unwrap_or(shelf::documents().join("Unreal Projects"));
         if usual.is_dir() {
             dialog = dialog.set_directory(usual);
         }
@@ -412,56 +416,78 @@ impl App {
     pub(super) fn pick_project(&mut self, path: &Path) {
         match Project::open(path) {
             Ok(project) => {
-                self.prefs.set_unreal_project(project.folder());
+                self.prefs.set_project(project.folder());
                 self.send(project, None);
             }
             Err(error) => self.say(format!("Nothing was sent: {error}")),
         }
     }
 
-    pub(super) fn ask_for_new_project(&mut self) {
+    pub(super) fn ask_for_new_project(&mut self, kind: EngineKind) {
         if !self.can_send() {
             return;
         }
-        if Engine::newest(self.prefs.folders().engine).is_none() {
-            self.say("Unreal is hiding. Show me the folder it is in, such as UE_5.9.");
-            let dialog = rfd::AsyncFileDialog::new().set_title("Which folder is Unreal in?");
-            return self.ask_for_file(dialog, Wants::Folder, Picked::Engine);
+        let called = kind.name();
+        if Engine::find(kind, self.prefs.folders().engine(kind)).is_none() {
+            let dialog = rfd::AsyncFileDialog::new();
+            let (dialog, wants) = match kind {
+                EngineKind::Unreal => {
+                    self.say("Unreal is hiding. Show me the folder it is in, such as UE_5.9.");
+                    (
+                        dialog.set_title("Which folder is Unreal in?"),
+                        Wants::Folder,
+                    )
+                }
+                EngineKind::Godot => {
+                    self.say("Godot can be anywhere. Show me the program, just this once.");
+                    (dialog.set_title("Where is the Godot program?"), Wants::Open)
+                }
+            };
+            return self.ask_for_file(dialog, wants, move |path| Picked::Engine(kind, path));
         }
-        // Where Unreal puts them.
-        let usual = shelf::documents().join("Unreal Projects");
+        let usual = match kind {
+            // Where Unreal puts them.
+            EngineKind::Unreal => shelf::documents().join("Unreal Projects"),
+            EngineKind::Godot => shelf::documents().join("Godot Projects"),
+        };
+        let ending = kind.ending();
         let mut dialog = rfd::AsyncFileDialog::new()
-            .set_title("Name the new Unreal project")
-            .add_filter("Unreal project", &["uproject"])
-            .set_file_name(format!("{}.uproject", unreal::name(self.name())));
+            .set_title(format!("Name the new {called} project"))
+            .add_filter(format!("{called} project"), &[ending])
+            .set_file_name(format!("{}.{ending}", engines::name(self.name())));
         if std::fs::create_dir_all(&usual).is_ok() {
             dialog = dialog.set_directory(usual);
         }
-        self.ask_for_file(dialog, Wants::Save, Picked::NewProject);
+        self.ask_for_file(dialog, Wants::Save, move |path| {
+            Picked::NewProject(kind, path)
+        });
     }
 
-    /// Remembers where Unreal is, and goes on to what that was for.
-    pub(super) fn pick_engine(&mut self, folder: &Path) {
-        match Engine::around(folder) {
-            Some(engine) => {
-                self.prefs.set_unreal_engine(engine.folder());
-                self.ask_for_new_project();
+    /// Remembers where an engine is, and goes on to what that was for.
+    pub(super) fn pick_engine(&mut self, kind: EngineKind, path: &Path) {
+        match (Engine::picked(kind, path), kind) {
+            (Some(engine), _) => {
+                self.prefs.set_engine(kind, engine.place());
+                self.ask_for_new_project(kind);
             }
-            None => self.say("There is no Unreal in that folder. Nothing was made."),
+            (None, EngineKind::Unreal) => {
+                self.say("There is no Unreal in that folder. Nothing was made.");
+            }
+            (None, EngineKind::Godot) => self.say("That is not Godot. Nothing was made."),
         }
     }
 
-    /// Makes an Unreal project, and opens it once the creature is in there.
-    pub(super) fn make_project(&mut self, path: &Path) {
+    /// Makes a project, and opens it once the creature is in there.
+    pub(super) fn make_project(&mut self, kind: EngineKind, path: &Path) {
         if !self.can_send() {
             return;
         }
-        let Some(engine) = Engine::newest(self.prefs.folders().engine) else {
-            return self.ask_for_new_project();
+        let Some(engine) = Engine::find(kind, self.prefs.folders().engine(kind)) else {
+            return self.ask_for_new_project(kind);
         };
-        match Project::create(path, &engine) {
+        match engine.create(path) {
             Ok(project) => {
-                self.prefs.set_unreal_project(project.folder());
+                self.prefs.set_project(project.folder());
                 self.send(project, Some(engine));
             }
             Err(error) => self.say(format!("No project was made: {error}")),
@@ -484,12 +510,12 @@ impl App {
             return false;
         }
         if self.is_new {
-            // Unreal tells creatures apart by their names, and all new ones have the same.
-            self.say("Save it first. Unreal needs a name to know it by.");
+            // Engines tell creatures apart by their names, and all new ones have the same.
+            self.say("Save it first. The game needs a name to know it by.");
             return false;
         }
         if Arc::strong_count(&self.sending) > 1 {
-            self.say("The last one is still on its way to Unreal.");
+            self.say("The last one is still on its way to the game.");
             return false;
         }
         true
@@ -500,19 +526,18 @@ impl App {
         if !self.can_send() {
             return;
         }
-        let (name, to) = (unreal::name(self.name()), project.name());
+        let (name, to) = (engines::name(self.name()), project.name());
         let side = self.order.side / 1024;
         let behind = export::left_behind(self.studio.strokes());
         let behind = behind.map_or(String::new(), |what| format!(" {what}"));
         self.say(format!(
             "Sending {name} to {to} with {side}K textures. That takes a minute or two.{behind}"
         ));
-        let settings = Settings {
-            for_unreal: true,
-            is_sent: true,
+        let settings = project.settings(Settings {
             side: self.order.side,
             ..Settings::default()
-        };
+        });
+        let called = project.kind().name();
         let path = project.file(&name);
         let write = self.exporter(name.clone(), path, settings);
         let sending = self.sending.clone();
@@ -528,11 +553,13 @@ impl App {
             };
             let told = match send() {
                 Ok((_, true)) => format!(
-                    "{name} is in {to}, and Unreal is opening it. The first start takes a while."
+                    "{name} is in {to}, and {called} is opening it. The first start takes a while."
                 ),
-                Ok((false, _)) => format!("{name} is in {to}. Unreal takes it in when it is open."),
+                Ok((false, _)) => {
+                    format!("{name} is in {to}. {called} takes it in when it is open.")
+                }
                 Ok((true, _)) => format!(
-                    "{name} is in {to}, with a plugin that takes it in. If Unreal is open, \
+                    "{name} is in {to}, with a plugin that takes it in. If {called} is open, \
                      restart it once."
                 ),
                 Err(error) => format!("Nothing was sent: {error}"),
@@ -731,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn a_creature_goes_to_unreal_in_one_go() {
+    fn a_creature_goes_to_a_game_in_one_go() {
         let folder = std::env::temp_dir().join(format!("flesh-send-{}", std::process::id()));
         let game = folder.join("Game");
         fs::create_dir_all(&game).unwrap();
@@ -749,7 +776,7 @@ mod tests {
         app.errands();
 
         app.is_new = true;
-        app.make_project(&folder.join("Other.uproject"));
+        app.make_project(EngineKind::Unreal, &folder.join("Other.uproject"));
         assert!(!folder.join("Other").exists(), "it has no name yet");
         app.send(project.clone(), None);
         assert!(app.errands().is_empty(), "it has no name yet");

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/icon.png" width="340" alt="A ball of red clay with a cleaver sunk in the top">
+  <img src="https://raw.githubusercontent.com/cstrainge/flesh-carver/main/docs/icon.png" width="340" alt="A ball of red clay with a cleaver sunk in the top">
 </p>
 
 <h1 align="center">Flesh Carver</h1>
@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/readme/hero.png" width="700" alt="A green praying mantis, its spiked forelegs ready, turned toward you">
+  <img src="https://raw.githubusercontent.com/cstrainge/flesh-carver/main/docs/readme/hero.png" width="700" alt="A green praying mantis, its spiked forelegs ready, turned toward you">
 </p>
 
 ## Fuck triangles, they're stupid.
@@ -42,7 +42,7 @@ push the skin out as it breathes. Nobody will point at the muscles. They'll just
 thing is alive.
 
 <p align="center">
-  <img src="docs/readme/arm.webp" width="600" alt="A red arm bends at the elbow, its biceps bunches up and the skin folds in the crook">
+  <img src="https://raw.githubusercontent.com/cstrainge/flesh-carver/main/docs/readme/arm.webp" width="600" alt="A red arm bends at the elbow, its biceps bunches up and the skin folds in the crook">
 </p>
 
 ### Sculpt one leg, get eight
@@ -53,29 +53,32 @@ symmetrical.
 
 ## Get your hands dirty
 
-You need [Rust](https://rustup.rs). Then:
+You need [Rust](https://rustup.rs). On Linux, first run
+`sudo apt install libfontconfig-dev libxkbcommon-x11-dev`. On a Mac, save your work in other
+programs before you start it. Then:
 
 ```sh
-git clone https://github.com/cstrainge/flesh-carver
-cd flesh-carver
-cargo run --release
+cargo install flesh-carver
+flesh-carver
 ```
 
-On Linux, first run `sudo apt install libfontconfig-dev libxkbcommon-x11-dev`. On a Mac, save
-your work in other programs before the first start.
-
-1. Click **New creature**. You get a torso.
+1. Pick **Bare torso**.
 2. Pick **Grow**, hold `Ctrl` (`Cmd` on a Mac) and drag out of the body. That's a limb. Pull
    out a few more.
 3. Pick **Pose** and drag one of them around.
 4. Pick **Sculpt** and go nuts.
 
 <p align="center">
-  <img src="docs/readme/window.png" width="900" alt="The Flesh Carver window: a clawed red hand, the Grow tool, and its help card open beside it">
+  <img src="https://raw.githubusercontent.com/cstrainge/flesh-carver/main/docs/readme/window.png" width="900" alt="The Flesh Carver window: a clawed red hand, the Grow tool, and its help card open beside it">
 </p>
 
-That hand comes with it. Open it with `cargo run --release models/clawed-arm.flesh` and rip it
-apart.
+That hand comes with the source. Grab it and rip it apart:
+
+```sh
+git clone https://github.com/cstrainge/flesh-carver
+cd flesh-carver
+cargo run --release models/clawed-arm.flesh
+```
 
 Now poke at everything. The bottom of the window always says what the tool in your hand does.
 Hold a key and it lights up and tells you what a drag would do now. The **•••** button opens a
@@ -85,11 +88,11 @@ permanent: undo goes all the way back, and no file changes until you save.
 
 ## Dig deeper
 
-- [The help cards](crates/flesh-viewport/help), one for every tool
-- [The manual](docs/manual/README.md): Unreal, Blender, keys, files and running it in a build
-- [How the code is laid out](docs/crates.md)
+- [The help cards](https://github.com/cstrainge/flesh-carver/tree/main/crates/flesh-viewport/help), one for every tool
+- [The manual](https://github.com/cstrainge/flesh-carver/blob/main/docs/manual/README.md): Unreal, Blender, keys, files and running it in a build
+- [How the code is laid out](https://github.com/cstrainge/flesh-carver/blob/main/docs/crates.md)
 
 ## License
 
-[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), whichever you like. What you make with it
+[MIT](https://github.com/cstrainge/flesh-carver/blob/main/LICENSE-MIT) or [Apache 2.0](https://github.com/cstrainge/flesh-carver/blob/main/LICENSE-APACHE), whichever you like. What you make with it
 is yours.

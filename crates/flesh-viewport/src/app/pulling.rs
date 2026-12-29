@@ -648,7 +648,10 @@ impl App {
                 self.pull();
                 // The end of a new limb is what to work on next.
                 // After a pose it is the joint that bent, to set its tone.
-                if let Some(held) = self.studio.most_bent().or(self.studio.held()) {
+                let held = self.studio.held();
+                let solid = held.filter(|_| self.tool == Tool::Pose);
+                let solid = solid.and_then(|held| self.studio.bend_of_solid(held));
+                if let Some(held) = self.studio.most_bent().or(solid).or(held) {
                     self.select(Some(held));
                 } else if !self.is_dragged && self.selected.is_none() {
                     let ray = self.ray(self.cursor);
@@ -683,6 +686,19 @@ impl App {
             Some((_, Drag::Face)) => {
                 self.pull_face();
                 self.studio.face_release();
+                // The panel has the slider that it speaks of.
+                if !self.is_dragged {
+                    match &self.face {
+                        Some(FacePart::Jaw(_)) => {
+                            self.say("Drag the jaw to open it, or use the Jaw slider on the right.")
+                        }
+                        Some(FacePart::Lids(_)) => self.say(
+                            "Drag the lid to open or shut it, or use the Eyelids slider on the right.",
+                        ),
+                        Some(FacePart::Ball(_)) => self.say("Drag the eye to turn it."),
+                        None => {}
+                    }
+                }
             }
             Some((_, Drag::Tug)) => {
                 self.pull_tug();
