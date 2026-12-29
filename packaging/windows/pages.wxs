@@ -8,7 +8,7 @@
     <Binary Id="Other" SourceFile="packaging/windows/other.jpg" />
 
     <UI Id="Pages">
-      <!-- The program's colors: crates/flesh-viewport/src/colors.rs. -->
+      <!-- Close to the program's colors. Its exact BONE comes out black here, nobody knows why. -->
       <TextStyle Id="Plain" FaceName="Segoe UI" Size="9" />
       <TextStyle Id="Dim" FaceName="Segoe UI" Size="9" Red="169" Green="173" Blue="182" />
       <TextStyle Id="Lead" FaceName="Segoe UI" Size="11" Red="255" Green="255" Blue="255" />
@@ -24,9 +24,9 @@
       <DialogRef Id="FilesInUse" />
       <DialogRef Id="MsiRMFilesInUse" />
 
-      <!-- The picture comes first in each, or it covers the others. -->
+      <!-- The picture comes first in each and has TabSkip="no", or it covers the buttons. -->
       <Dialog Id="Welcome" Width="370" Height="270" Title="[ProductName]">
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="First" />
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
         <Control Id="Tagline" Type="Text" X="180" Y="146" Width="176" Height="48" Transparent="yes" NoPrefix="yes" Text="{\Lead}An expressive creature design suite, for your dreams as much as your nightmares." />
         <Control Id="Version" Type="Text" X="180" Y="205" Width="176" Height="14" Transparent="yes" NoPrefix="yes" Text="{\Dim}Version [ProductVersion]" />
         <Control Id="Install" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Text="&amp;Install">
@@ -41,7 +41,7 @@
       </Dialog>
 
       <Dialog Id="Folder" Width="370" Height="270" Title="[ProductName]">
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="Other" />
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="Other" />
         <Control Id="Path" Type="PathEdit" X="20" Y="82" Width="330" Height="18" Property="INSTALLFOLDER" />
         <Control Id="List" Type="DirectoryList" X="20" Y="106" Width="330" Height="98" Property="INSTALLFOLDER" Sunken="yes" />
         <Control Id="Head" Type="Text" X="20" Y="18" Width="270" Height="28" Transparent="yes" Text="{\Head}Where should it go?" />
@@ -60,7 +60,7 @@
       </Dialog>
 
       <Dialog Id="Working" Width="370" Height="270" Title="[ProductName]" Modeless="yes">
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="Other" />
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="Other" />
         <Control Id="Cancel" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Cancel="yes" Text="Cancel">
           <Publish Event="SpawnDialog" Value="Stop" />
         </Control>
@@ -72,7 +72,7 @@
       </Dialog>
 
       <Dialog Id="Done" Width="370" Height="270" Title="[ProductName]">
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="First" />
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
         <Control Id="Close" Type="PushButton" X="196" Y="241" Width="66" Height="18" Cancel="yes" Text="Close">
           <Publish Event="EndDialog" Value="Return" />
         </Control>
@@ -86,7 +86,7 @@
 
       <!-- When somebody opens the installer again. -->
       <Dialog Id="Again" Width="370" Height="270" Title="[ProductName]">
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="First" />
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
         <Control Id="Text" Type="Text" X="180" Y="146" Width="176" Height="62" Transparent="yes" NoPrefix="yes" Text="{\Lead}It's installed already. Repair puts back what is missing. Your creatures stay either way." />
         <Control Id="Repair" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Text="&amp;Repair">
           <Publish Event="ReinstallMode" Value="amus" Order="1" />
@@ -103,7 +103,7 @@
       </Dialog>
 
       <Dialog Id="Stopped" Width="370" Height="270" Title="[ProductName]">
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="First" />
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
         <Control Id="Close" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Cancel="yes" Text="Close">
           <Publish Event="EndDialog" Value="Exit" />
         </Control>
@@ -111,7 +111,7 @@
       </Dialog>
 
       <Dialog Id="Failed" Width="370" Height="270" Title="[ProductName]">
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="First" />
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="First" />
         <Control Id="Close" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Cancel="yes" Text="Close">
           <Publish Event="EndDialog" Value="Exit" />
         </Control>
@@ -119,7 +119,7 @@
       </Dialog>
 
       <Dialog Id="Stop" Width="370" Height="270" Title="[ProductName]">
-        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" Text="Other" />
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="270" TabSkip="no" Text="Other" />
         <Control Id="No" Type="PushButton" X="294" Y="241" Width="66" Height="18" Default="yes" Cancel="yes" Text="Keep going">
           <Publish Event="EndDialog" Value="Return" />
         </Control>

@@ -71,6 +71,7 @@ $setup.WaitForExit(30000) | Out-Null
 Assert 'it is in the Start menu' (Test-Path $menu)
 Assert 'the list of libraries is there' (Test-Path "$folder\LIBRARIES.txt")
 $listed = Listed
+Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall, HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall | Get-ItemProperty | Where-Object { "$_" -match 'Flesh' } | Format-List *
 Assert 'Windows lists it once' ($listed.Count -eq 1)
 $listed | Format-List DisplayName, DisplayVersion, Publisher, DisplayIcon, URLInfoAbout, EstimatedSize
 
