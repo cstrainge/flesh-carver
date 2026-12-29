@@ -11,7 +11,7 @@ use gpui::{
     Pixels, Point, Window, div, prelude::*, px,
 };
 
-use crate::{paint::color as tint, rooms::Rooms, window::Shell};
+use crate::{look, paint::color as tint, rooms::Rooms, window::Shell};
 
 /// The stack while the pointer is on it or holds it.
 #[derive(Default)]
@@ -36,6 +36,26 @@ fn at_height(rooms: &Rooms, at: Point<Pixels>) -> Anatomy {
 }
 
 impl Shell {
+    pub fn stack_title(&self, rooms: &Rooms) -> Option<impl IntoElement + use<>> {
+        let [left, top, width, height] = rooms.stack_title()?;
+        let title = look::title("Anatomy")
+            .id("anatomy title")
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(width))
+            .h(px(height))
+            .px(px(6.0))
+            .flex()
+            .items_center()
+            .occlude()
+            .bg(tint(PANEL.faded(0.92)));
+        Some(look::with_tip(
+            title,
+            "What the creature is made of. Click one to see and work that deep.",
+        ))
+    }
+
     pub fn stack(&self, rooms: &Rooms, desk: &Desk<'_>, cx: &mut Context<Self>) -> AnyElement {
         let [left, top, width, height] = rooms.stack();
         let row_height = height / Anatomy::ALL.len() as f32;
