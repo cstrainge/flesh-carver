@@ -29,8 +29,8 @@ Pick **New creature** to get a torso to pull limbs out of, or start from a bare 
 saved until you press **Save**. You can also open a creature from anywhere, or drop its
 `.flesh` file on the window.
 
-Pick a tool from the bar on the left, where tabs sort them by what they do, then drag on the creature. The same tools work on every
-creature, and any part of it will do: you do not have to hit a joint. What
+Pick a tool from the bar on the left, where tabs sort them by what they do, then drag on the creature.
+A tab also hands you the tool you last took from it. The same tools work on every creature, and any part of it will do: you do not have to hit a joint. What
 you can set about the tool and about the part that is selected is in the panel on the right,
 and only that. *Hide settings* at the top folds it away, and *Settings* brings it back.
 
@@ -361,6 +361,7 @@ and only that. *Hide settings* at the top folds it away, and *Settings* brings i
   Shift-click the others, or press *Do all others like it*. They get its claws, plates, muscles and
   sculpting, each at its own size, and keep their own length, thickness and pose. With the mirror
   on, the limbs across get it too. One undo takes all of it back. Then change each one as you like.
+  A claw goes onto the claw of the finger that you click, and never turns the finger hard.
   Do it again later and they get what is new on the first one, while your changes to each limb
   stay. For that there are two edit layers: *Copied limbs* has what came across, and *Own touches*
   above it has what you did to those limbs since. Hide either one to see what it does. Turn on
@@ -632,7 +633,7 @@ alias flesh-carver='"/Applications/Flesh Carver.app/Contents/MacOS/flesh-carver"
 
 ## Take it to Blender or a game engine
 
-**Export** writes the creature at rest as an `.fbx`: quads that loop around every limb, the
+**File > Export whole creature** writes the creature at rest as an `.fbx`: quads that loop around every limb, the
 skeleton with its weights, and two lighter versions for when it is far away. All versions
 share their loops. Faces, hands and other fine shape get smaller quads than the rest, up to a
 hundred thousand or so on a whole person, which takes a few minutes. The lighter ones are hidden when you open the file in Blender. An `.obj`
@@ -690,6 +691,9 @@ How it works is in [`crates/flesh-mesh`](crates/flesh-mesh/src/lib.rs).
 
 ### Into Unreal
 
+Pick **File > Send to Unreal**. The first time it asks for your project's `.uproject` file, and
+after that it's one click. **Send to another Unreal project** changes which one it is. Without the window:
+
 ```sh
 flesh-carver export imp.flesh --send-to path/to/MyGame
 ```
@@ -707,7 +711,7 @@ Windows.
   own shapes are replaced the next time you send it.
 - Give the materials another parent if you like, and that stays too.
 
-To import by hand instead, there is **Export**, then **For Unreal** (`export --unreal`). It writes an
+To import by hand instead, there is **File > Export for Unreal** (`export --unreal`). It writes an
 `.fbx` that you drop into the Content Browser with nothing to set. Color and normals are hooked up,
 but an `.fbx` can't tell Unreal about roughness and light through the skin: put `skin_orm` and
 `skin_subsurface` into the material yourself, or send the creature.
@@ -812,7 +816,7 @@ Blender only. A resin print is as long as you ask for, whatever the real size is
 
 ### Bones and flesh apart
 
-**Export**, then **Bones and flesh apart** (`export --layers` without the window), writes two files on
+**File > Export bones and flesh apart** (`export --layers` without the window), writes two files on
 the same skeleton, for flesh that an engine draws in its own way, like mist or slime:
 
 - `creature_bones.fbx` has everything hard: solid limbs, plates, rods, eyeballs and teeth. They
@@ -846,7 +850,7 @@ Heterogeneous Volumes play back frames and do not follow a skeleton.
 
 ## Print it in resin
 
-Export > For resin printing... saves one closed solid as an `.stl`, in the pose the creature is
+**File > Export for resin printing** saves one closed solid as an `.stl`, in the pose the creature is
 in. Eyes, teeth, plates, sculpted detail and scars are all part of its real surface.
 
 - Pick how long its longest side should be, solid or hollow, and how thick the walls are.

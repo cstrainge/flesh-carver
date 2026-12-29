@@ -288,6 +288,8 @@ pub struct Desk<'a> {
     pub height: Option<f64>,
     /// What the artist picked to see sizes in.
     pub unit: Option<Unit>,
+    /// How much bigger the creature is in the end than it is here.
+    pub scale: f32,
     /// Whether the creature has a file to keep sliders in.
     pub can_make_sliders: bool,
     /// The slider that the creature is reshaped for, or `Some(None)` for a new one.
@@ -524,6 +526,10 @@ pub enum Action {
     SetExport(Parcel),
     /// Exports it like that, or lets it be.
     Export(bool),
+    /// Sends it into the Unreal project from last time, or asks which one it is.
+    SendToUnreal,
+    /// Asks for another project, and sends it there.
+    SendElsewhere,
     /// Asks how to print the creature.
     AskToPrint,
     /// Changes the answer to that.

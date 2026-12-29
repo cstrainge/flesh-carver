@@ -287,7 +287,7 @@ impl Press {
                 from(!is_first, i.wrapping_sub(1), one);
                 from(y > 0, i.wrapping_sub(nx), one);
                 from(y > 0 && !is_first, i.wrapping_sub(nx + 1), two);
-                from(y > 0 && !is_last, i.wrapping_sub(nx) + 1, two);
+                from(y > 0 && !is_last, (i + 1).wrapping_sub(nx), two);
             }
             pushes[i] = most;
         };
