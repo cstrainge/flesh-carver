@@ -306,6 +306,32 @@ fn parts(studio: &Studio) -> BTreeSet<String> {
     named.chain(eyes).chain(webs).chain(heads).collect()
 }
 
+/// What was made on each edit layer, by the names in the file.
+fn on_layers(studio: &Studio) -> BTreeMap<String, Vec<String>> {
+    let document = studio.document.as_ref().unwrap();
+    let layers = studio.edit_layers().into_iter();
+    layers
+        .map(|layer| {
+            let parts = document.parts_on_layer(&layer.name);
+            (layer.name, parts)
+        })
+        .collect()
+}
+
+/// Whether something from [`parts`] is one of these in the file, which has mirrored ones once.
+fn is_one_of(part: &str, names: &[String]) -> bool {
+    let name = part.split_once(' ').map_or(part, |(_, name)| name);
+    // A joint is named after its limb.
+    let name = name.split('.').next().unwrap();
+    let sides = [
+        Some(name),
+        name.strip_suffix("_left"),
+        name.strip_suffix("_right"),
+    ];
+    let mut sides = sides.into_iter().flatten();
+    sides.any(|name| names.iter().any(|other| other == name))
+}
+
 /// Does one edit somewhere. Returns what it was done to.
 fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
     let camera = facing(studio, dice.between(-3.1, 3.1), dice.between(-0.9, 0.9));
@@ -1543,6 +1569,7 @@ fn beating(seed: u64) -> Result<(), String> {
                 _ => dice.pick(edits).unwrap(),
             };
             let before = parts(&studio);
+            let layered = on_layers(&studio);
             let was = all_of(&studio);
             let places = Places::of(&studio);
             let earlier = studio
@@ -1588,7 +1615,15 @@ fn beating(seed: u64) -> Result<(), String> {
             check(&studio, &path, false)?;
             if !edit.removes() {
                 let now = parts(&studio);
-                let gone: Vec<_> = before.difference(&now).collect();
+                let mut gone: Vec<_> = before.difference(&now).collect();
+                // A layer that is deleted takes along what was made on it, and nothing else.
+                if edit == Edit::MoveSlider {
+                    let left = on_layers(&studio);
+                    let mut deleted = layered.iter().filter(|(name, _)| !left.contains_key(*name));
+                    if let Some((_, parts)) = deleted.next() {
+                        gone.retain(|part| !is_one_of(part, parts));
+                    }
+                }
                 if !gone.is_empty() {
                     let new: Vec<_> = now.difference(&before).collect();
                     return Err(format!("{gone:?} vanished, {new:?} are new"));
