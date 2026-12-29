@@ -8,6 +8,7 @@ use std::{
 };
 
 use flesh_kernel::{Brush, Clay, Coat, Field, Scar, Vec3};
+use rayon::prelude::*;
 
 use super::{Studio, links::Follower, surveys::fill_in};
 use crate::{Deed, OrbitCamera, larder::Shelf};
@@ -16,7 +17,7 @@ use crate::{Deed, OrbitCamera, larder::Shelf};
 pub(super) const WOUND: f32 = 5.0;
 
 /// The brushes, and how wide and how strong each of them is.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Brushes {
     pub picked: Brush,
     /// Relative to the size of the whole creature.
@@ -242,6 +243,7 @@ impl Studio {
         {
             return false;
         }
+        self.finish_plates();
         let twin = plate.as_deref().filter(|_| self.mirror);
         let twin = twin.and_then(|plate| self.armature.twin(plate));
         let mask = blank.mask().cloned();
@@ -402,9 +404,10 @@ impl Studio {
             echo.extend(twins);
             are_as_shown &= !self.mirror || echo.len() == 2 * count;
         }
-        let ground = self.ground(mask, sculpting.plate.as_deref());
         for scar in stroke.iter_mut().chain(echoes.iter_mut().flatten()) {
-            *scar = ground.measured(scar);
+            // The other side can be on a plate of its own.
+            let plate = self.plate_of(scar);
+            *scar = self.ground(mask, plate.as_deref()).measured(scar);
         }
         let in_background = self.in_background;
         let mut is_in_one = false;
@@ -712,7 +715,7 @@ impl Studio {
 
     /// Whether sculpting is still being brought up to date.
     pub fn is_remaking(&self) -> bool {
-        self.remake.is_some() || self.is_fade_due()
+        self.remake.is_some() || self.plates_remake.is_some() || self.is_fade_due()
     }
 
     /// Whether there is sculpting that does not show yet.
@@ -728,6 +731,11 @@ impl Studio {
             self.repose();
             return true;
         }
+        let has_plates = self.tend_plates();
+        self.tend_skin() || has_plates
+    }
+
+    fn tend_skin(&mut self) -> bool {
         let is_held = self.grab.is_some() || self.limb_grab.is_some();
         if !self.in_background || self.sculpting.is_some() || is_held {
             return false;
@@ -818,6 +826,7 @@ impl Studio {
     /// Waits until all sculpting is up to date.
     pub fn finish_clay(&mut self) {
         self.fade = None;
+        self.finish_plates();
         self.dose_strokes();
         self.remake = None;
         self.in_one.clear();
@@ -904,12 +913,73 @@ impl Studio {
         });
         let mut shells: Vec<_> = sculpted.collect();
         self.shells.clear();
-        for clay in &mut shells {
-            if !clay.holds(&self.strokes) || !clay.fits(&self.flesh) {
+        // Doing all strokes again on another shape is too slow for every step of a drag.
+        let in_background = self.in_background;
+        let is_reshaped = |clay: &Arc<Clay>| clay.holds(&self.strokes) && !clay.fits(&self.flesh);
+        shells.par_iter_mut().for_each(|clay| {
+            let is_current = clay.holds(&self.strokes) && clay.fits(&self.flesh);
+            if !is_current && !(in_background && is_reshaped(clay)) {
                 Arc::make_mut(clay).follow(&self.flesh, &self.strokes);
             }
+        });
+        let late: Vec<_> = shells
+            .iter()
+            .filter(|clay| is_reshaped(clay))
+            .cloned()
+            .collect();
+        if !late.is_empty() && self.plates_remake.is_none() {
+            let (sender, result) = mpsc::channel();
+            let (flesh, strokes) = (self.flesh.clone(), self.strokes.clone());
+            thread::spawn(move || {
+                let mut late = late;
+                late.par_iter_mut()
+                    .for_each(|clay| Arc::make_mut(clay).follow(&flesh, &strokes));
+                // Nobody may be waiting for it anymore.
+                let _ = sender.send(late);
+            });
+            self.plates_remake = Some(result);
         }
         self.shells = shells;
+    }
+
+    /// Puts clay on plates that another thread made for the shape they have now, and has the
+    /// next made if they went on changing. Returns whether anything changed.
+    fn tend_plates(&mut self) -> bool {
+        let Some(result) = &self.plates_remake else {
+            return false;
+        };
+        let made = match result.try_recv() {
+            Ok(made) => made,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => Vec::new(),
+        };
+        self.plates_remake = None;
+        if self.sculpting.is_some() {
+            return false;
+        }
+        for clay in made {
+            // While a limb is dragged on, what was right a moment ago is better than what is
+            // older still.
+            let mut shells = self.shells.iter_mut();
+            let shell = shells.find(|shell| shell.plate() == clay.plate());
+            if let Some(shell) = shell.filter(|_| clay.holds(&self.strokes)) {
+                *shell = clay;
+            }
+        }
+        self.follow_plates();
+        self.flesh.set_shells(&self.shells);
+        true
+    }
+
+    /// Waits until the clay on plates goes with their shape.
+    fn finish_plates(&mut self) {
+        if self.plates_remake.take().is_none() {
+            return;
+        }
+        let in_background = std::mem::take(&mut self.in_background);
+        self.follow_plates();
+        self.in_background = in_background;
+        self.flesh.set_shells(&self.shells);
     }
 }
 

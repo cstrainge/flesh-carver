@@ -1,7 +1,7 @@
 use glam::Vec3;
 
 /// A camera that circles a target. Angles are in radians.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OrbitCamera {
     pub target: Vec3,
     /// Zero looks along -Z. Positive moves the camera towards +X.

@@ -4,6 +4,7 @@ use rayon::prelude::*;
 use crate::{
     Joint, Kind, Piece, Shape, Surface,
     model::{Original, Skeleton},
+    weights::Shares,
 };
 
 /// How far a joint is bent for its shape, in radians.
@@ -280,11 +281,14 @@ impl Bent<'_> {
     fn whole_shares(&self, piece: &Piece, shape: &Shape) -> Option<Vec<f32>> {
         let (armature, whole, limb) = self.glide?;
         let (_, start) = whole.places.iter().find(|(id, _)| *id == limb)?;
-        let shares = shape.mesh.points.par_iter().map(|p| {
-            let shares = match piece.kind {
-                Kind::Plate => whole.on_solid(armature, &piece.name, *p),
-                _ => whole.shares(self.fields[0], *p),
-            };
+        let points = shape.mesh.points.par_iter();
+        let shares: Vec<Shares> = match piece.kind {
+            Kind::Plate => points
+                .map(|p| whole.on_solid(armature, &piece.name, *p))
+                .collect(),
+            _ => whole.weights(self.fields[0], &shape.mesh),
+        };
+        let shares = shares.iter().map(|shares| {
             let along = shares.iter();
             let along = along.filter(|(joint, _)| is_beyond(&whole.joints, *joint, *start));
             along.map(|(_, share)| share).sum()
