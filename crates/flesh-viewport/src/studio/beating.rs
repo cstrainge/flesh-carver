@@ -1077,6 +1077,8 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 9 => {
                     let mut brushes = studio.brushes();
                     brushes.cuts = !brushes.cuts;
+                    brushes.gash.ragged = dice.below(101) as u8;
+                    brushes.gash.burnt = 50 * dice.below(3) as u8;
                     studio.set_brushes(brushes);
                 }
                 7 => match dice.below(4) {
