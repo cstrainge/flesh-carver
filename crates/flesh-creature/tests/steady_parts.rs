@@ -11,6 +11,43 @@ use flesh_kernel::{Armature, Finish, Floor, Move, Places, Quat, Spread, Stance, 
 
 const ROUNDS: usize = 100;
 
+/// What the beast does not have: guts, a frill, and plates that breathe and hang on a joint.
+const EXTRAS: &str = "
+    sac guts {
+      parent = body.points[1.3]
+      at = (0.12345, -0.05, 0.4321)
+      size = (0.71234, 0.8, 0.61)
+      full = 0.9
+    }
+    tarp crest {
+      from = [body.points[3], body.points[4], body.points[5]]
+      from_offsets = [(0, 0, -0.05), (0, 0, -0.045), (0, 0, -0.04)]
+      edge = [(0, 0, -0.11), (0, 0.01, -0.13), (0, 0.02, -0.08)]
+      thickness = 0.0043
+      hollow = 0.2
+    }
+    beat breath {
+      every = 3.6
+      nerves = 0.1
+    }
+    string breathes {
+      from = breath
+      to = [rod1_left, plate1]
+      pull = 1
+      ripple = 0.18
+      when = (1, 0, 0)
+      slide = (0.0123, 0, 0.004)
+      turn = (7.7, -13.3, 0)
+      rise = 0.7
+      swell = 0.4
+    }
+";
+
+/// The beast with those.
+fn with_extras(text: &str) -> String {
+    text.replacen("  anatomy {", &format!("  anatomy {{{EXTRAS}"), 1)
+}
+
 fn creatures(test: &str) -> Vec<PathBuf> {
     let beast =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../flesh-viewport/tests/fixtures/beast.flesh");
@@ -21,7 +58,11 @@ fn creatures(test: &str) -> Vec<PathBuf> {
     fs::create_dir_all(&folder).unwrap();
     let copy = |from: PathBuf| {
         let to = folder.join(from.file_name().unwrap());
-        fs::write(&to, with_odd_sliders(&from)).unwrap();
+        let mut text = with_odd_sliders(&from);
+        if from.ends_with("beast.flesh") {
+            text = with_extras(&text);
+        }
+        fs::write(&to, text).unwrap();
         let notices = Document::open(&to).unwrap().body().notices.clone();
         assert_eq!(notices, []);
         to
@@ -109,7 +150,11 @@ macro_rules! number {
         let get = find.clone();
         $all.push(Number {
             what: format!("{} {}", $part.name, stringify!($($field)+)),
-            get: Box::new(move |flesh| get(flesh).$($field)+),
+            get: Box::new(move |flesh| {
+                let mut part = get(flesh);
+                let part = &mut part;
+                part.$($field)+
+            }),
             set: Box::new(move |document, to| {
                 let mut part = find(&armature(document));
                 part.$($field)+ = to;
@@ -187,6 +232,61 @@ fn numbers(flesh: &Armature) -> Vec<Number> {
     for hide in flesh.hides().iter().take(2) {
         number!(all, hides, set_hide, hide, [mark_size], [0.0225, 0.0123]);
         number!(all, hides, set_hide, hide, [bands], [0.37, 0.12]);
+    }
+    for sac in flesh.sacs() {
+        number!(all, sacs, set_sac, sac, [full], [0.37, 1.23]);
+        number!(all, sacs, set_sac, sac, [size.y], [0.37, 1.23]);
+        number!(all, sacs, set_sac, sac, [at.x], [0.1234, -0.37]);
+    }
+    let frills = flesh.webs().iter().filter(|web| web.is_free());
+    for web in flesh.webs().iter().take(2).chain(frills.take(1)) {
+        number!(all, webs, set_web, web, [thickness], [0.0225, 0.01237]);
+        number!(all, webs, set_web, web, [hollow], [0.37, 0.12]);
+        let along = web.sides[0][1].along;
+        number!(
+            all,
+            webs,
+            set_web,
+            web,
+            [sides[0][1].along],
+            [along, 0.4321]
+        );
+        if web.is_free() {
+            number!(
+                all,
+                webs,
+                set_web,
+                web,
+                [sides[1][1].offset.z],
+                [-0.13, -0.0987]
+            );
+        }
+    }
+    for beat in flesh.beats() {
+        number!(all, beats, set_beat, beat, [every], [2.37, 4.12]);
+        number!(all, beats, set_beat, beat, [nerves], [0.37, 0.12]);
+    }
+    for tie in flesh.ties() {
+        number!(all, ties, set_tie, tie, [pull], [0.37, -1.12]);
+        number!(all, ties, set_tie, tie, [ripple], [0.37, 0.12]);
+        if tie.lesson.is_some() {
+            number!(
+                all,
+                ties,
+                set_tie,
+                tie,
+                [lesson.as_mut().unwrap().shift.rise],
+                [0.37, 0.12]
+            );
+            number!(
+                all,
+                ties,
+                set_tie,
+                tie,
+                [lesson.as_mut().unwrap().shift.turn.y],
+                [7.4f32.to_radians(), -(21.2f32.to_radians())]
+            );
+        }
     }
     for (head, mouth) in flesh
         .heads()

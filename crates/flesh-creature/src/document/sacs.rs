@@ -33,8 +33,13 @@ impl Document {
     /// Changes one to `sac`, which has the same name, as a move in a drag. Returns false if
     /// there is none by that name.
     pub fn set_sac(&mut self, sac: &Sac) -> bool {
-        let is_there = self.sac(&sac.name).is_some();
-        let lines = is_there.then(|| self.sac_lines(sac)).flatten();
+        let lines = self.sac(&sac.name).and_then(|old| {
+            let old = self.sac_lines(&old)?;
+            let mut lines = self.sac_lines(sac)?;
+            // What stays is not written again, or it would be rounded.
+            lines.retain(|line| !old.contains(line));
+            Some(lines)
+        });
         self.set_lines("sac", &sac.name, lines)
     }
 

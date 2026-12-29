@@ -641,11 +641,19 @@ impl Studio {
                 lock.map(|lock| lock.with_brush(brush, self.hair.fill))
             }
             _ => lock.and_then(|lock| {
-                let run = lock.run(self.flesh());
+                // From how it was when the slider was grabbed, so that it can come back, and with
+                // the same root.
+                let side = self.hair.picked?.1;
+                let first = self
+                    .hair
+                    .before
+                    .as_ref()
+                    .and_then(|before| before.get(side));
+                let run = first.unwrap_or(&lock).run(self.flesh());
                 let by = value.max(0.02) * self.size / length(&run).max(1e-6);
                 let root = *run.first()?;
                 let run: Vec<_> = run.iter().map(|p| root + (*p - root) * by).collect();
-                lock.rerun(self.flesh(), &run)
+                lock.bent(self.flesh(), &run)
             }),
         };
         if let (Some(picked), Some(tuned)) = (self.hair.picked, tuned) {
@@ -702,6 +710,7 @@ fn length(run: &[Vec3]) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use flesh_creature::Document;
     use flesh_kernel::{Follow, mirrored};
 
     use super::*;
@@ -776,6 +785,41 @@ mod tests {
             studio.undo();
         }
         assert!(studio.locks_of_hair().is_empty() && !studio.has_lock());
+    }
+
+    /// Its dials go to and fro in many small steps, and the file is closed in between.
+    #[test]
+    fn a_lock_that_gets_longer_and_shorter_stays_as_it_is() {
+        let (mut studio, camera, path) = beast("lock-steady");
+        let root = Vec3::new(0.05, 0.03, 0.1);
+        pull(&mut studio, &camera, root, Vec3::new(0.12, 0.3, 0.1));
+        let which = studio.hair.picked.unwrap();
+        // How long a lock is goes by the size of the creature when it was opened.
+        studio.save_as(&path).unwrap();
+        let open = || Studio::open(Document::open(&path).unwrap()).unwrap();
+        studio = open();
+        let dials = [[0.31, 0.77], [0.37, 0.83], [0.913, 0.05]];
+        let mut first: Option<String> = None;
+        for round in 0..25 {
+            studio.hair.picked = Some(which);
+            for step in 0..=20 {
+                let t = 1.0 - (step as f32 / 10.0 - 1.0).abs();
+                for (index, [home, away]) in dials.into_iter().enumerate() {
+                    studio.set_lock_dial(index, home + (away - home) * t);
+                }
+            }
+            studio.lock_release();
+            studio.save_as(&path).unwrap();
+            studio = open();
+            studio.hair.picked = Some(which);
+            for (dial, [home, _]) in studio.lock_dials().iter().zip(dials) {
+                let far = (dial.value - home).abs();
+                assert!(far < 1e-3, "{round}: {} is {}", dial.label, dial.value);
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let before = first.get_or_insert_with(|| text.clone());
+            assert_eq!(*before, text, "{round}");
+        }
     }
 
     #[test]
