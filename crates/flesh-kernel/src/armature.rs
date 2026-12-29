@@ -161,7 +161,7 @@ const FOLDED_SOFTNESS: f32 = 0.1;
 
 /// How far flesh rises beside the crease of a joint that is folded shut, and how
 /// far from the crease, relative to the thickness of the flesh that meets there.
-const ROLL_HEIGHT: f32 = 0.95;
+const ROLL_HEIGHT: f32 = 0.35;
 const ROLL_WIDTH: f32 = 0.62;
 /// How far around the limb the rolls go, on the same scale. Much more than this is a cuff.
 const ROLL_REACH: f32 = 1.7;
