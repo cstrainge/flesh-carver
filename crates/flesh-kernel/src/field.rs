@@ -1243,9 +1243,9 @@ impl Field {
         };
         let is_in = |part: &Part| part.rooting != Rooting::Hidden && is_in(part);
         let mut first = (None, f32::INFINITY);
-        for i in 0..self.parts.len() {
+        for (i, part) in self.parts.iter().enumerate() {
             let away = away(i);
-            if away < first.1 && is_in(&self.parts[i]) {
+            if away < first.1 && is_in(part) {
                 first = (Some(i), away);
             }
         }
