@@ -17,6 +17,7 @@ use flesh_viewport::{
     find,
     hand::{Key, Modifiers},
     keymap::{Cap, Keymap, Role},
+    place::Panels,
     portrait,
     prefs::{Import, Preference},
 };
@@ -910,11 +911,10 @@ impl Shell {
             .into_iter()
             .filter_map(|(what, folder)| Some(format!("{what}: {}", folder?.display())))
             .collect();
+        let open = "Also has your pinned tools, what is open and folded";
         let own = match known.is_empty() {
-            true => "Right now that is the same as the other one, because Flesh Carver doesn't \
-                     know any of your folders yet."
-                .to_owned(),
-            false => format!("Also has these folders of yours. {}", known.join(". ")),
+            true => format!("{open}."),
+            false => format!("{open}, and these folders of yours. {}", known.join(". ")),
         };
         let choice = |text: &'static str, more: String, color, is_whole: bool| {
             let button = button_like(text.into(), color).on_click(cx.listener(
@@ -969,10 +969,29 @@ impl Shell {
             };
             Some((what.to_owned(), shown(old), shown(Some(new))))
         });
+        let now = self.app.panels();
+        let mut panels = Vec::new();
+        if let Some(new) = &import.panels {
+            let pins = |panels: &Panels| match &panels.pins {
+                None => "as they came".to_owned(),
+                Some(pins) if pins.is_empty() => "none".to_owned(),
+                Some(pins) => pins.join(", "),
+            };
+            if new.pins != now.pins {
+                panels.push(("Pinned tools".to_owned(), pins(&now), pins(new)));
+            }
+            let open =
+                |panels: &Panels| (panels.hides_settings, panels.help, panels.folded.clone());
+            if open(new) != open(&now) {
+                let what = "What is open and folded".to_owned();
+                panels.push((what, "as it is".to_owned(), "as in the file".to_owned()));
+            }
+        }
         let changes = import.changes.iter();
         let changes = changes.map(|one| (one.what.clone(), one.from.clone(), one.to.clone()));
         let rows: Vec<_> = changes
             .chain(folders)
+            .chain(panels)
             .map(|(what, from, to)| {
                 div()
                     .flex()

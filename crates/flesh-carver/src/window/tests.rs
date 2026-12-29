@@ -5,7 +5,8 @@ use flesh_creature::Clay;
 use flesh_viewport::{
     Anatomy, HairWay, Tool, base_clay,
     keymap::{Cap, Keymap, Keys, Role},
-    prefs::{self, Choices, Preference},
+    place::Panels,
+    prefs::{self, Choices, Folders, Preference},
     settings::About,
 };
 
@@ -1216,5 +1217,72 @@ fn the_base_clay_follows_a_drag_and_can_be_undone(cx: &mut TestAppContext) {
         assert!(page(cx));
         cx.simulate_keystrokes("escape");
         assert!(!page(cx));
+    }
+}
+
+#[gpui::test]
+fn what_was_open_and_folded_comes_back(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    shell.update(cx, |shell, _| {
+        shell.folds.side = Some(true);
+        shell.side.fold(vec!["Pose".into()]);
+        shell.bar.pin_all(Some(vec!["Cut".into()]));
+        shell.app.answer(vec![Action::OpenHelp(true)], None, false);
+        shell.keep_panels();
+        // As at a new start.
+        shell.folds = Folds::default();
+        shell.side.fold(Vec::new());
+        shell.bar.pin_all(None);
+        shell.app.answer(vec![Action::OpenHelp(false)], None, false);
+        shell.put_panels();
+        assert_eq!(shell.folds.side, Some(true));
+        assert_eq!(shell.side.folded(), ["Pose"]);
+        assert_eq!(shell.bar.own_pins(), Some(vec!["Cut".into()]));
+        assert!(shell.app.desk().has_help_open);
+    });
+}
+
+/// Also in the window that is open already, which would write down its own otherwise.
+#[gpui::test]
+fn pinned_tools_come_along_with_an_import(cx: &mut TestAppContext) {
+    let (shell, cx) = open_arm(cx);
+    let pins = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.bar.own_pins());
+    let before = pins(cx);
+    let panels = Panels {
+        pins: Some(vec!["Cut".into()]),
+        ..Panels::default()
+    };
+    let choices = Choices::default();
+    let name = format!("flesh-pins-{}.toml", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let text = prefs::exported(&choices, Some((&Folders::default(), &panels)));
+    std::fs::write(&path, text).unwrap();
+    preferences(&shell, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.app.read_prefs(&path);
+        shell.follow(window, cx);
+    });
+    cx.run_until_parked();
+    let taken = Preference::Take(Box::new(choices));
+    act(&shell, Action::Prefer(taken), cx);
+    cx.run_until_parked();
+    assert_eq!(pins(cx), panels.pins);
+    act(&shell, Action::Prefer(Preference::Undo), cx);
+    cx.run_until_parked();
+    assert_eq!(pins(cx), before);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[gpui::test]
+fn the_version_can_be_copied(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    for wide in [1280.0, 640.0] {
+        cx.simulate_resize(size(px(wide), px(420.0f32.max(wide / 1.6))));
+        shell.update(cx, Shell::show_about);
+        cx.run_until_parked();
+        let report = shell.read_with(cx, |shell, _| shell.report());
+        assert!(report.contains(env!("CARGO_PKG_VERSION")), "{report}");
+        cx.simulate_keystrokes("escape");
+        assert!(!shell.read_with(cx, |shell, _| shell.shows_about));
     }
 }

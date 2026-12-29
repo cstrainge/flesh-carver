@@ -18,6 +18,7 @@ use crate::{
     commands::Entry,
     engines::EngineKind,
     keymap::{Cap, Keymap, Keys, Role},
+    place::{Panels, Place},
 };
 
 const FILE: &str = "preferences.toml";
@@ -126,6 +127,8 @@ pub struct Import {
     pub name: String,
     pub choices: Choices,
     pub folders: Folders,
+    /// What is open, folded and pinned in the window. `None` if it says nothing about that.
+    pub panels: Option<Panels>,
     pub changes: Vec<Difference>,
     /// What cannot be taken over, and why.
     pub skipped: Vec<String>,
@@ -365,17 +368,22 @@ impl Import {
             let place = line.map_or(String::new(), |line| format!(", or line {line} is broken"));
             format!("{NOT_OURS}{place}. Nothing was changed.")
         })?;
-        const PARTS: [&str; 4] = ["view", "held", "keys", "folders"];
+        const PARTS: [&str; 5] = ["view", "held", "keys", "folders", "panels"];
         if !PARTS
             .iter()
             .any(|part| table.get(*part).is_some_and(Value::is_table))
         {
             return Err(format!("{NOT_OURS}. Nothing was changed."));
         }
+        let has_panels = table.get("panels").is_some_and(Value::is_table);
         let mut skipped = Vec::new();
         let choices = read(&table, now, &mut skipped);
         for (name, value) in &table {
-            if name != "version" && !(PARTS.contains(&name.as_str()) && value.is_table()) {
+            // Only in there if it is a copy of the file that the app keeps for itself.
+            if name == "window" && value.is_table() {
+                let why = "Where the window is and how big: that stays as it is here";
+                skipped.push(why.to_owned());
+            } else if name != "version" && !(PARTS.contains(&name.as_str()) && value.is_table()) {
                 skipped.push(format!("{name}: this version does not know it"));
             }
         }
@@ -408,18 +416,21 @@ impl Import {
             name: name.to_owned(),
             choices,
             folders,
+            panels: has_panels.then(|| Panels::read(&table)),
             changes,
             skipped,
         })
     }
 }
 
-/// The text of a file with these, to take along or to give away.
-pub fn exported(choices: &Choices, folders: Option<&Folders>) -> String {
+/// The text of a file with these, to take along or to give away. `own` is only for the artist's
+/// own computers.
+pub fn exported(choices: &Choices, own: Option<(&Folders, &Panels)>) -> String {
     let mut table = Table::new();
     put(&mut table, choices);
-    if let Some(folders) = folders {
+    if let Some((folders, panels)) = own {
         put_folders(&mut table, folders);
+        panels.put(&mut table);
     }
     let mut text = String::new();
     let _ = writeln!(
@@ -429,7 +440,7 @@ pub fn exported(choices: &Choices, folders: Option<&Folders>) -> String {
     );
     let _ = writeln!(text, "# To take them over: Edit, Preferences, Import.");
     let _ = writeln!(text, "# On a Mac, Ctrl is Cmd and Alt is Option.");
-    if folders.is_some() {
+    if own.is_some() {
         let _ = writeln!(text, "# Has folders of your computer in it, at [folders].");
     }
     let _ = write!(text, "\n{table}");
@@ -538,6 +549,23 @@ impl Prefs {
         });
     }
 
+    /// Where the window was.
+    pub fn place(&self) -> Option<Place> {
+        Place::read(&self.known)
+    }
+
+    pub fn keep_place(&mut self, place: &Place) {
+        self.change(|table| place.put(table));
+    }
+
+    pub fn panels(&self) -> Panels {
+        Panels::read(&self.known)
+    }
+
+    pub fn keep_panels(&mut self, panels: &Panels) {
+        self.change(|table| panels.put(table));
+    }
+
     pub fn set_project(&mut self, project: &Path) {
         let project = Some(project.to_owned());
         self.keep_folders(&Folders {
@@ -625,13 +653,22 @@ mod tests {
         fs::write(here.join("godot.exe"), "").unwrap();
         let name = here.to_str().unwrap().replace('\\', "");
         let bare = |text: String| text.replace('\\', "");
-        assert!(!bare(exported(&odd(), None)).contains(&name));
-        let whole = exported(&odd(), Some(&folders));
+        // The title of a folded group can be a name that the artist gave.
+        let panels = Panels {
+            folded: vec!["Left hoof".into()],
+            pins: Some(vec!["Cut".into()]),
+            ..Panels::default()
+        };
+        let shared = bare(exported(&odd(), None));
+        assert!(!shared.contains(&name) && !shared.contains("panels"));
+        let whole = exported(&odd(), Some((&folders, &panels)));
+        assert!(whole.contains("Left hoof"));
         assert!(bare(whole.clone()).contains(&name));
         let import = import(&whole, &Choices::default()).unwrap();
         assert_eq!(import.folders.project, folders.project);
         assert_eq!(import.folders.godot, folders.godot);
         assert_eq!(import.folders.unreal, None);
+        assert_eq!(import.panels, Some(panels));
         assert!(import.skipped[0].contains("not on this computer"));
     }
 
@@ -640,6 +677,7 @@ mod tests {
         let text = r#"
             version = 99
             smell = "bad"
+            window = { shape = "normal" }
             [view]
             hints = false
             ground = "maybe"
@@ -662,6 +700,7 @@ mod tests {
         for what in [
             "newer",
             "smell",
+            "window is",
             "ground",
             "clay",
             "held",

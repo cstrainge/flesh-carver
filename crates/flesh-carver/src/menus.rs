@@ -147,7 +147,7 @@ impl Shell {
                 self.point_at(&name);
             }
             Sight::Settings => self.turn_side(),
-            Sight::About => self.shows_about = true,
+            Sight::About => self.show_about(cx),
             Sight::Preferences => self.open_preferences(window, cx),
             Sight::BaseClay => self.open_base_clay(window, cx),
         }

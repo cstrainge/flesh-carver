@@ -289,6 +289,7 @@ pub fn start_in(
         keymap: choices.keymap,
         prefs,
         before: Vec::new(),
+        has_new_panels: false,
         import: None,
         sight: None,
         has_help_open: false,
@@ -647,6 +648,8 @@ pub struct App {
     prefs: Prefs,
     /// What the preferences were before each change, the last one at the end.
     before: Vec<Before>,
+    /// Whether an import or undo changed what is open in the window, which it has to follow.
+    has_new_panels: bool,
     /// A file with preferences that waits for a yes.
     import: Option<Import>,
     /// What the last key wants to show.

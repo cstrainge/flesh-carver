@@ -129,9 +129,10 @@ fn run(
         set_look(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         look::load_fonts(cx);
-        let screen = cx.primary_display().map(|screen| screen.visible_bounds());
+        let (bounds, display_id, placing) = place::opening(&app, cx);
         let options = WindowOptions {
-            window_bounds: Some(first_bounds(screen, cx)),
+            window_bounds: Some(bounds),
+            display_id,
             window_min_size: Some(size(px(640.0), px(420.0))),
             // Linux finds the icon and the name by it, in packaging/linux/flesh-carver.desktop.
             app_id: Some("flesh-carver".into()),
@@ -140,7 +141,13 @@ fn run(
         let opened = cx.open_window(options, move |window, cx| {
             window.set_window_title(&app.title());
             let shell = cx.new(|cx| Shell::new(app, window, cx));
-            shell.update(cx, |shell, cx| shell.begin(copies, window, cx));
+            shell.update(cx, |shell, cx| {
+                shell.placing = placing;
+                // Before anything writes down what is open now.
+                shell.put_panels();
+                shell.begin(copies, window, cx);
+                shell.watch_place(window, cx);
+            });
             shell
         });
         cx.spawn(async move |cx| {
@@ -195,7 +202,9 @@ fn first_bounds(screen: Option<Bounds<Pixels>>, cx: &gpui::App) -> WindowBounds 
     }
 }
 
+mod about;
 mod note;
+mod place;
 mod prefs;
 #[cfg(all(feature = "check", target_os = "macos"))]
 mod rehearsal;
@@ -224,6 +233,7 @@ pub struct Shell {
     pub side: Side,
     pub time: Time,
     folds: Folds,
+    placing: place::Placing,
     rooms: Rooms,
     pub(crate) help: help::Card,
     view: Option<View>,
@@ -249,6 +259,9 @@ pub struct Shell {
     preferences: Option<Preferences>,
     pub menu: Option<menus::Open>,
     pub shows_about: bool,
+    /// Whether the version was just copied.
+    has_copied: bool,
+    about_picture: Arc<gpui::Image>,
     icon: Arc<gpui::Image>,
     pub ball: over::Ball,
     pub stack: Stack,
@@ -284,6 +297,7 @@ impl Shell {
             time: Time::default(),
             help: help::Card::default(),
             folds: Folds::default(),
+            placing: place::Placing::default(),
             rooms: Rooms::new([1280.0, 800.0], Folds::default()),
             view: None,
             is_behind: false,
@@ -301,6 +315,8 @@ impl Shell {
             preferences: None,
             menu: None,
             shows_about: false,
+            has_copied: false,
+            about_picture: about::picture(),
             icon: Arc::new(gpui::Image::from_bytes(
                 gpui::ImageFormat::Png,
                 include_bytes!("../icon/window.png").to_vec(),
@@ -438,6 +454,7 @@ impl Shell {
             self.run_errand(errand, window, cx);
         }
         if self.app.is_done() {
+            self.keep_place(window, cx);
             cx.quit();
         }
         if self.app.wants_drawing() {
@@ -543,6 +560,7 @@ impl Shell {
         if !self.is_behind {
             self.app.go_on_to(Instant::now());
         }
+        self.keep_panels();
         window.set_window_edited(self.app.is_unsaved());
         let title = self.app.title();
         if title != self.title {
@@ -1003,38 +1021,6 @@ impl Shell {
                         cx.notify();
                     })),
             )
-    }
-
-    pub fn show_about(&mut self, cx: &mut Context<Self>) {
-        self.shows_about = true;
-        cx.notify();
-    }
-
-    /// What this program is.
-    fn about(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let lines = [
-            "An expressive creature design suite, for your dreams as much as your nightmares.",
-            "Open source, under MIT or Apache 2.0.",
-        ];
-        let source = button_like("Source code on GitHub".into(), RAISED)
-            .on_click(|_, _, cx| cx.open_url(env!("CARGO_PKG_REPOSITORY")));
-        let close = button_like("Close".into(), OXBLOOD).on_click(cx.listener(|this, _, _, cx| {
-            this.shows_about = false;
-            cx.notify();
-        }));
-        self.shows_about.then(|| {
-            ask(
-                "Flesh Carver".into(),
-                concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(gpui::img(self.icon.clone()).size(px(112.0)))
-                    .children(lines)
-                    .child(div().flex().flex_wrap().gap_2().child(close).child(source)),
-            )
-        })
     }
 
     /// What has to be answered before anything else, if there is something.
