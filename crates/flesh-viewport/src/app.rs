@@ -1804,6 +1804,12 @@ pub mod tests {
         app.act(Action::Link { all: false });
         assert_eq!(app.studio.linked().len(), 3);
         assert_eq!(offer(&app), ["Release 3 linked"]);
+        // Nothing selected leaves nothing about a selection in the panel.
+        app.act(Action::Deselect);
+        assert_eq!(offer(&app), ["Release 3 linked"]);
+        let groups = crate::settings::groups(&app.desk());
+        let about = crate::settings::About::Selected;
+        assert!(groups.iter().all(|group| group.about != about));
         app.act(Action::ReleaseLink);
         assert!(app.studio.linked().is_empty());
     }
