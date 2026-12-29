@@ -1,7 +1,8 @@
 //! Skin of shaped limbs that bends as one piece.
 
 use flesh_kernel::{
-    Armature, Bone, Contour, Field, Joint, JointId, Pose, Quat, Shaped, Strap, Vec3,
+    Armature, Bone, Contour, Field, Head, HeadMap, Joint, JointId, Mouth, Pose, Quat, Shaped,
+    Strap, Vec3,
 };
 
 /// A limb along Y whose three bones share one contour, with an oval, uneven outline.
@@ -160,6 +161,53 @@ fn muscles_lie_on_it_as_wholes() {
                 "{jump} at {}",
                 along(step)
             );
+        }
+    }
+}
+
+/// A wide body with a head on a thin bone, and a thin ear beside the head.
+#[test]
+fn an_ear_goes_with_its_head_whether_that_has_a_mouth_or_not() {
+    let middle = Vec3::Y * 0.6;
+    let mut body = Armature::new("hip", Joint::new(Vec3::ZERO, 0.2, 0.0));
+    let round = Shaped {
+        contour: Contour::new(vec![1.0; 24], 12).unwrap(),
+        span: [0.0, 1.0],
+    };
+    let chest = Bone {
+        shaped: Some(round),
+        ..Bone::default()
+    };
+    let neck = body.grow(Armature::ROOT, "neck", Joint::new(middle, 0.2, 0.0), chest);
+    let thin = |place: Vec3, radius: f32| Joint::new(place, radius, 0.0);
+    let skull = thin(Vec3::Y * 0.66, 0.01);
+    let skull = body.grow(neck, "skull", skull, Bone::default());
+    let crown = thin(Vec3::Y * 0.85, 0.01);
+    body.grow(skull, "crown", crown, Bone::default());
+    body.add_head(Head {
+        name: "head".into(),
+        home: "crown".into(),
+        map: HeadMap::new(vec![0.3; 25], 5, [0.3, 0.3]).unwrap(),
+        overhang: Head::OVERHANG,
+        up: Vec3::Z,
+        softness: 0.1,
+        mouth: None,
+    });
+    let [root, tip] = [Vec3::new(0.05, 0.75, 0.0), Vec3::new(0.13, 0.83, 0.0)];
+    let ear = body.grow(neck, "ear", thin(root, 0.002), Bone::default());
+    body.grow(ear, "tip", thin(tip, 0.002), Bone::default());
+
+    let turn = Quat::from_rotation_x(0.6);
+    let mut pose = Pose::default();
+    pose.bend(neck, turn);
+    for mouth in [None, Some(Mouth::default())] {
+        body.head_mut("head").unwrap().mouth = mouth;
+        let field = body.compile_posed(&pose).unwrap();
+        for t in [0.6, 0.8, 0.95] {
+            let was = root.lerp(tip, t);
+            let is = middle + turn * (was - middle);
+            let [was, is] = [was, is].map(|p| field.distance(p).value);
+            assert!(is < 0.0 && was > 0.01, "{t} {was} {is} {}", mouth.is_some());
         }
     }
 }

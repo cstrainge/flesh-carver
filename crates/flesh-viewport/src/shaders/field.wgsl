@@ -75,6 +75,8 @@ struct Segment {
     part: u32,
     // How far its flesh is wrung about it at each end.
     wring: vec2f,
+    // How much the distance to it changes at most per unit travelled.
+    steep: f32,
 }
 
 struct ScarChunk {
@@ -185,6 +187,9 @@ var<private> drift_found: vec3f;
 /// Whether this version of the shader can press flesh flat at all. Only having that in it slows
 /// a card down, so there is another version without, see `Abilities`.
 const PRESSES: bool = true;
+
+/// Whether the samples of a pixel share their steps, see `Abilities`.
+const SHARES_STEPS: bool = true;
 
 fn has_press() -> bool {
     if !PRESSES {
@@ -1697,6 +1702,8 @@ const MOUTH_FURROW = 0.006;
 const MOUTH_SWELL = 0.7;
 const MOUTH_TONGUE = 0.03;
 const MOUTH_CHEEK = 0.9;
+const MOUTH_ROUND = 0.09;
+const MOUTH_SNUG = 1.8;
 const MOUTH_INWARD = 3.0;
 const MOUTH_SHALLOW = 0.1;
 const TOOTH_SIZE = 12u;
@@ -1910,6 +1917,14 @@ fn level(x: f32, most: f32) -> f32 {
     return most * (1.0 - exp(-x / most));
 }
 
+// How far the corner goes back between the jaws, relative to how far it is from them.
+fn mouth_drawn(mouth: Mouth) -> f32 {
+    let tight = clamp(2.0 - 2.0 * mouth.round / MOUTH_ROUND, 0.0, 1.0);
+    let half = max(0.5 * mouth.open * (mouth.corner - mouth.hinge.x), 1e-4);
+    let snug = MOUTH_SNUG * min(mouth.round / half, 1.0);
+    return MOUTH_CHEEK + tight * (snug - MOUTH_CHEEK);
+}
+
 // Distance to the hollow of the mouth, where the skin of the head is `skin` away.
 fn mouth_hollow(mouth: Mouth, on_upper: vec3f, on_lower: vec3f, skin: f32) -> f32 {
     let upper = turned(on_upper.zy - mouth.hinge, mouth.line);
@@ -1923,11 +1938,12 @@ fn mouth_hollow(mouth: Mouth, on_upper: vec3f, on_lower: vec3f, skin: f32) -> f3
     let floor = rise + mouth.tongue * (furrow - rise) - tongue;
     let gap = max(above / mouth.steep - rise, below / mouth.steep - floor) - MOUTH_LINE * mouth.lip;
     let between = min(round_max(above, below, mouth.round), 0.0);
-    let corner = mouth.corner - mouth.hinge.x - max(upper.x, lower.x) + MOUTH_CHEEK * between;
+    let drawn = mouth_drawn(mouth);
+    let corner = mouth.corner - mouth.hinge.x - max(upper.x, lower.x) + drawn * between;
     let inward = MOUTH_INWARD * min(mouth.cheeks / MOUTH_SHALLOW, 1.0);
     let inside = level(inward * deep, max(mouth.cheeks, 1e-6));
-    let slower = (1.0 + MOUTH_CHEEK) / (1.0 + MOUTH_CHEEK + inward);
-    let back = (corner - 2.0 * rise - inside) / (1.0 + MOUTH_CHEEK) * slower;
+    let slower = (1.0 + drawn) / (1.0 + drawn + inward);
+    let back = (corner - 2.0 * rise - inside) / (1.0 + drawn) * slower;
     return max(round_max(gap, back, 0.3 * mouth.round * slower), skin - MOUTH_AHEAD);
 }
 
@@ -3098,13 +3114,13 @@ fn warp_at(page: u32, id: vec3u) -> Warp {
 fn one_skin(posed: vec3f, p: vec3f, cell: u32) -> f32 {
     var page = 0u;
     if cell != 0u {
-        page = map[cell + CELL_NEAR];
+        page = map[cell + CELL_NEAR] / CELL_PAGE;
     }
     var least = 1e6;
     skin_place = vec4f(0.0);
     is_least = false;
     skin_guess = 0.0;
-    if page > 1u {
+    if page > 0u {
         let back = skin_near(posed, p, page);
         skin_place = vec4f(back.xyz, 1.0);
         least = back.w;

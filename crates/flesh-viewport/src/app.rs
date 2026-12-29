@@ -45,6 +45,8 @@ mod reload;
 mod showing;
 mod trips;
 mod turning;
+#[cfg(test)]
+mod typed;
 
 use animate::{Animate, keeps_stage};
 use reload::Reload;
@@ -112,6 +114,8 @@ pub enum Picked {
         path: PathBuf,
         print: Print,
     },
+    /// The Unreal project to send the creature to, from now on.
+    Project(PathBuf),
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
     /// Where the creature is kept to start others from.
@@ -278,6 +282,7 @@ pub fn start_in(
             side: export::NORMAL,
         },
         asks_to_export: false,
+        sending: Arc::default(),
         recent: Vec::new(),
         changed: false,
     }
@@ -632,6 +637,8 @@ pub struct App {
     /// The same for exports.
     order: Parcel,
     asks_to_export: bool,
+    /// Something else holds this too while a creature is on its way to Unreal.
+    sending: Arc<()>,
     /// The names of the commands that were picked there, the last one first.
     recent: Vec<String>,
     /// Whether the creature differs from what the screen has.
@@ -1013,6 +1020,8 @@ impl App {
 
     fn undo(&mut self, redo: bool) {
         self.stop_playing();
+        // It is about what was done before, and may not be true any more.
+        self.message = None;
         // The line is what was done last, though nothing on the creature.
         if !redo && self.studio.has_line() {
             return self.studio.drop_line();
@@ -1585,6 +1594,153 @@ pub mod tests {
         drag_new(&mut app, a, b);
         assert_eq!(app.studio.muscles().len(), 1);
         app
+    }
+
+    /// Clicks on the flesh of a finger, which picks all of it. Returns where that was.
+    fn pick_index(app: &mut App) -> Point {
+        app.act(Action::Pick(Tool::Select));
+        let bone = &app.studio.flesh().part("index.1").unwrap().posed;
+        let (start, end) = (bone.start(), bone.end());
+        app.camera.target = start;
+        app.camera.distance = 0.6;
+        let on = spot(app, start.midpoint(end));
+        drag(app, on, on);
+        assert!(app.is_whole && app.limb_in_hand().is_some());
+        on
+    }
+
+    #[test]
+    fn a_picked_limb_goes_along_by_its_flesh_and_escape_puts_it_back() {
+        let mut app = palm();
+        let root = |app: &App| app.studio.flesh().part("index.1").unwrap().posed.start();
+        let on = pick_index(&mut app);
+        let (before, edits, view) = (root(&app), app.studio.edits(), app.camera.yaw);
+        assert!(app.held_limb_under_cursor().is_some());
+        // Another click changes nothing.
+        drag(&mut app, on, on);
+        assert_eq!(app.studio.edits(), edits);
+        assert!(app.limb_in_hand().is_some());
+        let to = Point::new(on.x + 25.0, on.y + 15.0);
+        drag(&mut app, on, to);
+        assert_ne!(app.studio.edits(), edits);
+        assert_eq!(app.camera.yaw, view);
+        assert!(root(&app).distance(before) > 1e-3);
+        app.act(Action::Undo);
+        assert!(root(&app).distance(before) < 1e-5);
+
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.button(MouseButton::Left, true);
+        app.moved(to);
+        app.go_on_to(Instant::now());
+        assert!(root(&app).distance(before) > 1e-3);
+        app.key(Key::Escape);
+        assert!(app.drag.is_none());
+        assert!(root(&app).distance(before) < 1e-5);
+        assert_eq!(app.studio.edits(), edits);
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.button(MouseButton::Left, false);
+        assert!(root(&app).distance(before) < 1e-5);
+        assert_eq!(app.studio.edits(), edits);
+    }
+
+    #[test]
+    fn a_picked_joint_goes_along_by_the_flesh_around_it() {
+        let mut app = palm();
+        let place = |app: &App| app.studio.flesh().part("index.1").unwrap().posed.end();
+        pick_index(&mut app);
+        let bone = &app.studio.flesh().part("index.1").unwrap().posed;
+        // Neither on the joint nor on the dot in the middle that adds one.
+        let near = bone.start().lerp(bone.end(), 0.73);
+        let on = spot(&app, near);
+        app.pick_part(Some(Part::Joint("index.1".into())));
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        assert!(app.joint_under_cursor().is_none(), "beside the joint");
+        assert!(app.held_joint_under_cursor().is_some());
+        assert_eq!(app.pointer, CursorIcon::Move);
+        let (before, edits, view) = (place(&app), app.studio.edits(), app.camera.yaw);
+        let to = Point::new(on.x + 25.0, on.y + 15.0);
+        drag(&mut app, on, to);
+        assert_eq!(app.camera.yaw, view);
+        assert!(place(&app).distance(before) > 1e-3);
+        assert_eq!(app.selected.as_deref(), Some("index.1"));
+        app.act(Action::Undo);
+        assert_eq!(app.studio.edits(), edits);
+        // A click there still picks the whole finger.
+        drag(&mut app, on, on);
+        assert!(app.is_whole && app.limb_in_hand().is_some());
+        assert_eq!(app.studio.edits(), edits);
+    }
+
+    #[test]
+    fn shift_adds_a_joint_of_the_body_by_its_flesh() {
+        let mut app = palm();
+        pick_index(&mut app);
+        let bone = &app.studio.flesh().part("arm.1").unwrap().posed;
+        let (start, end) = (bone.start(), bone.end());
+        app.camera.target = start;
+        app.camera.distance = 2.0;
+        let on = spot(&app, start.lerp(end, 0.4));
+        app.moved(on);
+        assert!(app.joint_under_cursor().is_none());
+        app.set_modifiers(Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        });
+        drag(&mut app, on, on);
+        let parts = app.studio.group().to_vec();
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!(matches!(&parts[1], Part::Joint(name) if name.starts_with("arm.")));
+        // Once more takes it out again.
+        drag(&mut app, on, on);
+        assert!(app.is_whole && app.limb_in_hand().is_some());
+    }
+
+    #[test]
+    fn delete_takes_what_is_picked_and_not_what_is_under_the_pointer() {
+        let mut app = padded_thumb();
+        let name = app.studio.muscles()[0].clone();
+        let line = app.studio.strap_line(&name);
+        let on = spot(&app, line[line.len() / 2]);
+        app.act(Action::Pick(Tool::Select));
+        app.pick_part(Some(Part::Limb("pinky.0".into())));
+        let camera = app.camera;
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.act(Action::Delete);
+        let has = |app: &App, joint: &str| app.studio.armature().find(joint).is_some();
+        let has_muscle = |app: &App| {
+            let mut straps = app.studio.armature().straps().iter();
+            straps.any(|strap| strap.name == name)
+        };
+        assert!(!has(&app, "pinky.1") && has_muscle(&app));
+        // With nothing picked, the pointer says what goes.
+        app.pick_part(None);
+        app.camera = camera;
+        app.moved(on);
+        app.go_on_to(Instant::now());
+        app.act(Action::Delete);
+        assert!(!has_muscle(&app) && has(&app, "thumb.1"));
+    }
+
+    #[test]
+    fn a_muscle_beside_the_picked_parts_is_taken_at_once() {
+        let mut app = padded_thumb();
+        let name = app.studio.muscles()[0].clone();
+        let line = app.studio.strap_line(&name);
+        let on = spot(&app, line[line.len() / 2]);
+        app.act(Action::Pick(Tool::Select));
+        app.pick_part(None);
+        let [pinky, ring] = ["pinky.0", "ring.0"].map(|limb| Part::Limb(limb.into()));
+        app.studio.toggle_part(pinky, Some(ring));
+        assert_eq!(app.studio.group().len(), 2);
+        let view = app.camera.yaw;
+        drag(&mut app, on, Point::new(on.x + 12.0, on.y));
+        assert!(app.studio.group().is_empty());
+        assert_eq!(app.studio.muscles(), [name]);
+        assert_eq!(app.camera.yaw, view);
     }
 
     #[test]

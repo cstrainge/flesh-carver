@@ -15,7 +15,7 @@ use super::{
     limbs::{Lay, LimbGrab, hangs_from},
     select::{
         ARROW, FLATTEST, Gizmo, Grip, SHAKE, dot, height_at, length, minus, plus, pull_along,
-        pull_around,
+        pull_around, side_seen,
     },
     whole_limb::LimbRoot,
 };
@@ -40,6 +40,8 @@ pub(super) struct GroupGrip {
     /// For an arrow: a unit vector, and how many meters a drag goes along it.
     way: Vec3,
     pull: [f32; 2],
+    /// Which way each plate and each muscle turns to follow the pointer.
+    sides: [Vec<f32>; 2],
     axes: [Vec3; 3],
     /// How the limbs point on the whole.
     aim: Vec3,
@@ -199,7 +201,16 @@ impl Studio {
             Vec::new()
         };
         let mut grab = self.hold_group(camera, at, None, start);
+        let side = |skin: &Field, pattern: &Pattern| side_seen(skin, pattern, camera);
+        let plates = grab.plates.iter().map(|plate| side(&grab.skin, &plate.1));
+        let under = grab.under_muscles.as_ref().unwrap_or(&grab.skin);
+        let muscles = grab.muscles.iter();
+        let sides = [
+            plates.collect(),
+            muscles.map(|muscle| side(under, &muscle.pattern)).collect(),
+        ];
         grab.grip = Some(GroupGrip {
+            sides,
             grip,
             middle: gizmo.middle,
             way: way.map_or(Vec3::ZERO, |(_, way)| *way),
@@ -248,16 +259,16 @@ impl Studio {
                 Grip::Turn | Grip::Aim | Grip::Size => {
                     let [now, first] = [at, grab.from].map(|at| length(minus(at, held.middle)));
                     let size = (now / first.max(1e-3)).clamp(SIZES[0], SIZES[1]);
-                    for (_, pattern, _) in &mut grab.plates {
+                    for ((_, pattern, _), side) in grab.plates.iter_mut().zip(&held.sides[0]) {
                         match held.grip {
-                            Grip::Turn => pattern.turn(far),
+                            Grip::Turn => pattern.turn(side * far),
                             Grip::Size => pattern.scale(size),
                             _ => {}
                         }
                     }
-                    for muscle in &mut grab.muscles {
+                    for (muscle, side) in grab.muscles.iter_mut().zip(&held.sides[1]) {
                         match held.grip {
-                            Grip::Turn => muscle.pattern.turn(far),
+                            Grip::Turn => muscle.pattern.turn(side * far),
                             Grip::Size => {
                                 muscle.pattern.scale(size);
                                 muscle.factor = size;

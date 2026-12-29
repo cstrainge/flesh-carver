@@ -20,6 +20,12 @@ pub(crate) const SWELL: f32 = 0.7;
 const TONGUE: f32 = 0.03;
 /// How far the cheeks draw back between the jaws, relative to how far those are apart.
 const CHEEK: f32 = 0.9;
+/// The same for tight corners. In all, they go back this many times how round they are.
+const SNUG: f32 = 1.8;
+/// Along how much of such a corner the lips bend to it, relative to how round it is.
+const SOFT_CORNER: f32 = 1.2;
+/// How far such a mouth opens for [`Mouth::ajar`], in radians.
+const TIGHT_AJAR: f32 = 0.14;
 /// How fast a mouth with cheeks goes back behind its corners under the skin, how far it does
 /// when it is at its fastest, and how much closer to the cheeks the teeth there get.
 const INWARD: f32 = 3.0;
@@ -515,12 +521,23 @@ impl Mouth {
         let gap = (above / steep - rise).max(below / steep - floor) - LINE * self.round() / LIP;
         // The cheeks draw back between the jaws, and inside it goes on to the throat.
         let between = round_max(above, below, self.round_corners).min(0.0);
-        let corner = self.corner - self.hinge.x - upper.x.max(lower.x) + CHEEK * between;
+        let drawn = self.drawn();
+        let corner = self.corner - self.hinge.x - upper.x.max(lower.x) + drawn * between;
         let inward = INWARD * (self.cheeks / SHALLOW).min(1.0);
         let inside = level(inward * deep, self.cheeks.max(1e-6));
-        let slower = (1.0 + CHEEK) / (1.0 + CHEEK + inward);
-        let corner = (corner - 2.0 * rise - inside) / (1.0 + CHEEK) * slower;
+        let slower = (1.0 + drawn) / (1.0 + drawn + inward);
+        let corner = (corner - 2.0 * rise - inside) / (1.0 + drawn) * slower;
         round_max(gap, corner, 0.3 * self.round_corners * slower).max(skin - AHEAD)
+    }
+
+    /// How far the corner goes back between the jaws, relative to how far it is from them.
+    ///
+    /// The cheeks of a snout are along its sides, so that is a lot. On a flat face, where
+    /// corners are tight, it would tear the mouth open to the ears. There it stops.
+    fn drawn(&self) -> f32 {
+        let half = (0.5 * self.open * (self.corner - self.hinge.x)).max(1e-4);
+        let snug = SNUG * (self.round_corners / half).min(1.0);
+        CHEEK + self.tightness() * (snug - CHEEK)
     }
 
     /// How round the lips are, relative to the length of the head.
@@ -551,16 +568,61 @@ impl Mouth {
 
     /// How much of the way a point of the skin goes along with the jaw, from 0 to 1.
     pub(crate) fn jaw_share(&self, q: Vec3) -> f32 {
+        // Shut lips part right at the line. Behind the corner the cheek stretches.
         let at = self.on_line(q);
+        let ahead = at.x + self.hinge.x - self.corner;
+        // On a flat face the lips are short, and all of them bend to the corner.
+        let soft = self.tightness() * self.round_corners;
+        let cheek = if soft > 0.0 {
+            let t = (1.0 - ahead / (SOFT_CORNER * soft)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        } else {
+            f32::from(ahead <= 0.0)
+        };
+        let [lip, behind] = [1e-3, 0.3].map(|least| self.share_within(at, least));
+        lip + cheek * (behind - lip)
+    }
+
+    /// The place on the line of the shut lips above or below one behind their corner. Those in
+    /// front of it stay where they are.
+    pub(crate) fn on_lips(&self, q: Vec3) -> Vec3 {
+        let mut at = self.on_line(q);
+        at.y += (self.bend(at.x) - at.y) * self.behind(at);
+        let to = Vec2::from_angle(-self.line).rotate(at) + self.hinge;
+        Vec3::new(q.x, to.y, to.x)
+    }
+
+    /// Whether a place on the line is behind the corner, from 0 in front of it to 1.
+    fn behind(&self, at: Vec2) -> f32 {
+        let behind = (self.corner - self.hinge.x - at.x) / (0.25 * self.round_corners);
+        (1.0 + behind).clamp(0.0, 1.0)
+    }
+
+    /// The same for a point.
+    pub(crate) fn is_behind(&self, q: Vec3) -> f32 {
+        self.behind(self.on_line(q))
+    }
+
+    /// The same for what is inside of the mouth, where nothing stretches.
+    pub(crate) fn floor_share(&self, q: Vec3) -> f32 {
+        self.share_within(self.on_line(q), 1e-3)
+    }
+
+    fn share_within(&self, at: Vec2, least: f32) -> f32 {
         let below = self.below(at);
         let throat = (below - self.throat) / NECK;
-        // Shut lips part right at the line. Behind the corner the cheek stretches.
-        let cheek = if at.x > self.corner - self.hinge.x {
-            self.open.max(1e-3)
-        } else {
-            self.open.max(0.3)
-        };
-        (below / cheek).clamp(0.0, 1.0) * (1.0 - throat.clamp(0.0, 1.0))
+        (below / self.open.max(least)).clamp(0.0, 1.0) * (1.0 - throat.clamp(0.0, 1.0))
+    }
+
+    /// How far it opens at most for making a mesh of it that is shut again afterwards. On a
+    /// flat face a lot of cheek would have to go back into a line.
+    pub(crate) fn ajar(&self, least: f32, most: f32) -> f32 {
+        most + self.tightness() * (least.max(TIGHT_AJAR).min(most) - most)
+    }
+
+    /// How much this is the mouth of a flat face, whose corners do not go back when it opens.
+    pub(crate) fn tightness(&self) -> f32 {
+        (2.0 - 2.0 * self.round_corners / ROUND).clamp(0.0, 1.0)
     }
 
     /// The place in the open mouth of what is at `q` when it is shut, on the lower jaw.

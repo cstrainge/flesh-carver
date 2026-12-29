@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use glam::{Mat3, Quat, Vec3, Vec4};
 
-use crate::{Field, Part, contact::Anatomy};
+use crate::{Field, Part, PosedHead, contact::Anatomy};
 
 /// Bones that a point can go back with, and the most steps to get there.
 const STARTS: usize = 5;
@@ -85,7 +85,7 @@ pub struct Hold {
 }
 
 impl Hold {
-    fn new(part: &Part, rest: &Field) -> Self {
+    fn new(part: &Part, heads: &[PosedHead]) -> Self {
         let [from, to] = [&part.rest, &part.posed];
         let frame = |[side, axis, front]: [Vec3; 3]| {
             Quat::from_mat3(&Mat3::from_cols(side, axis, front)).normalize()
@@ -94,7 +94,7 @@ impl Hold {
         let away = to.start() - turn * from.start();
         let shift = Quat::from_xyzw(away.x, away.y, away.z, 0.0) * turn * 0.5;
         let (_, sphere) = from.bounding_sphere();
-        let head = rest.heads().iter().any(|head| head.home == part.name);
+        let head = heads.iter().any(|head| head.home == part.name);
         let thick = if head {
             HEAD * from.length()
         } else {
@@ -184,9 +184,10 @@ pub struct OneSkin {
 
 impl OneSkin {
     /// `rest` is the flesh of the bones among `parts` at rest. `None` if nothing has moved.
-    pub(crate) fn new(rest: Field, parts: &[Part]) -> Option<Self> {
+    /// `heads` are all of them, also those with a mouth, which `rest` leaves out.
+    pub(crate) fn new(rest: Field, parts: &[Part], heads: &[PosedHead]) -> Option<Self> {
         let bones = parts.iter().filter(|part| !part.is_muscle);
-        let mut holds: Vec<Hold> = bones.map(|part| Hold::new(part, &rest)).collect();
+        let mut holds: Vec<Hold> = bones.map(|part| Hold::new(part, heads)).collect();
         let is_still = |hold: &Hold| hold.is_with(&holds[0]) && hold.length == hold.posed_length;
         if holds.iter().all(is_still) {
             return None;

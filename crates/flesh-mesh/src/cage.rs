@@ -10,7 +10,7 @@ use crate::{
     dense::Dense,
     finer,
     flow::{Flow, Loop, distances},
-    iron::{iron, stretch},
+    iron::{iron, round_off, stretch},
     lids::{self, Lid},
     limbs::{Kind, Limbs, Tube},
     lips::{self, Lip},
@@ -288,10 +288,13 @@ fn grow(
     }
     let needs_mouths = surface.is_filled();
     let surface = whole;
+    let full = needs_mouths.then(|| surface.with_full_mouths());
+    if needs_mouths && !lips::sew(surface, &mut cage) {
+        return Ok(None);
+    }
+    // All that is inside a mouth stays there from here on, and nothing else gets in.
+    let surface = full.as_ref().map_or(surface, |full| surface.full(full));
     if needs_mouths {
-        if !lips::sew(surface, &mut cage) {
-            return Ok(None);
-        }
         // The corners of a mouth pull the cheeks along, which has to spread out.
         let eyeless = surface.without_eyes();
         let eyeless = surface.on(&eyeless);
@@ -304,8 +307,10 @@ fn grow(
         lids::sew(surface, &mut cage);
     }
     if !cage.lids.is_empty() || !cage.lips.is_empty() {
-        ease(surface, &mut cage, &[], 12);
-        iron(surface, &mut cage, &[]);
+        for _ in 0..3 {
+            ease(surface, &mut cage, &[], 20);
+            iron(surface, &mut cage, &[]);
+        }
     }
     let notes = surface.notes();
     let quick = surface.quickly(&notes);
@@ -316,14 +321,18 @@ fn grow(
         iron(quick, &mut finer, &pins);
         meshes.push(finer);
     }
-    for mesh in &mut meshes {
-        let points = mesh.points.par_iter_mut();
-        points.for_each(|p| *p = surface.settle(*p));
+    let finest = meshes.len() - 1;
+    for (i, mesh) in meshes.iter_mut().enumerate() {
+        let is_lip = mesh.lips();
+        let points = mesh.points.par_iter_mut().zip(is_lip);
+        let points = points.filter(|(_, is_lip)| !is_lip);
+        points.for_each(|(p, _)| *p = surface.settle(*p));
         lids::place(surface, mesh);
         lips::place(surface, mesh);
         mesh.even_out();
         iron(quick, mesh, &pins);
         stretch(quick, mesh, &pins);
+        round_off(quick, mesh, &pins, finest - i);
     }
 
     Ok(Some(meshes))
@@ -1465,6 +1474,15 @@ impl Mesh {
         self.fixed.iter().copied().chain(lids).chain(lips)
     }
 
+    /// Which points are on lips or in a mouth.
+    pub(crate) fn lips(&self) -> Vec<bool> {
+        let mut is_lip = vec![false; self.points.len()];
+        for lip in &self.lips {
+            is_lip[lip.point as usize] = true;
+        }
+        is_lip
+    }
+
     /// Cuts every quad in four.
     pub(crate) fn cut(&self) -> Self {
         let mut points = self.points.clone();
@@ -1738,12 +1756,19 @@ const SMALL_STEP: f32 = 0.3;
 /// How many rings of quads around them get more time too.
 const FOLLOW: usize = 6;
 
+/// How much more a neighbor pulls where the skin turns by a right angle from point to point.
+const GATHER: f32 = 6.0;
+/// How far from a head that goes, relative to its length. By there it has faded out. Ears and
+/// lips have thin rims that are looked at closely. Elsewhere all quads are needed for the shape.
+const NEAR_HEAD: f32 = 0.4;
+
 /// Evens out a mesh along the surface. The points closest to the `tips` are put right on
 /// them and stay there, which keeps claws sharp.
 fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
     let near = mesh.neighbors();
     let mesh_twin = mesh.twin.clone();
     let mut free = vec![true; near.len()];
+    let is_lip = mesh.lips();
     let close = 1e-3 * surface.bounds().1;
     let outs = mesh.normals();
     let reach = (0..near.len()).map(|i| {
@@ -1753,7 +1778,10 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
     });
     let reach: Vec<f32> = reach.collect();
     let points = mesh.points.par_iter_mut().zip(outs.par_iter().zip(&reach));
-    points.for_each(|(p, (out, far))| *p = surface.surfaced(*p, *out, *far));
+    points
+        .zip(&is_lip)
+        .filter(|(_, is_lip)| !**is_lip)
+        .for_each(|((p, (out, far)), _)| *p = surface.surfaced(*p, *out, *far));
     lids::place(surface, mesh);
     lips::place(surface, mesh);
     for i in mesh.held() {
@@ -1804,7 +1832,25 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
             .collect();
     }
 
+    let heads = surface.field().map_or(&[][..], |field| field.heads());
+    let gather = mesh.points.par_iter().map(|p| {
+        let near = heads.iter().map(|head| {
+            let away = head.distance(*p).value / (NEAR_HEAD * head.posed.length);
+            (2.0 - 2.0 * away).clamp(0.0, 1.0)
+        });
+        GATHER * near.fold(0.0, f32::max)
+    });
+    let gather: Vec<f32> = gather.collect();
+
     for round in 0..rounds + more {
+        // Points gather where the skin bends a lot. If they were spread evenly, quads would lie
+        // across a sharp rim at random, with some of its points in front of it and some behind.
+        let bent = near.par_iter().zip(&normals).zip(&gather);
+        let bent = bent.map(|((near, own), gather)| {
+            let turned = near.iter().map(|n| 1.0 - own.dot(normals[*n as usize]));
+            1.0 + gather * turned.sum::<f32>() / near.len().max(1) as f32
+        });
+        let bent: Vec<f32> = bent.collect();
         let old = &mesh.points;
         let moved: Vec<Option<(Vec3, Vec3, bool)>> = (0..old.len())
             .into_par_iter()
@@ -1814,9 +1860,12 @@ fn ease(surface: Surface, mesh: &mut Mesh, tips: &[Vec3], rounds: usize) {
                 // shortcut would pull thin limbs with few edges around them together.
                 let ways = near[i].iter().map(|n| {
                     let way = old[*n as usize] - p;
-                    way.reject_from_normalized(normals[i]).normalize_or_zero() * way.length()
+                    let way =
+                        way.reject_from_normalized(normals[i]).normalize_or_zero() * way.length();
+                    way * bent[*n as usize]
                 });
-                let way = ways.sum::<Vec3>() / near[i].len() as f32;
+                let total = near[i].iter().map(|n| bent[*n as usize]).sum::<f32>();
+                let way = ways.sum::<Vec3>() / total;
                 if !free[i] || !leads(i) || (round >= rounds && !is_deep[i]) {
                     return None;
                 }
