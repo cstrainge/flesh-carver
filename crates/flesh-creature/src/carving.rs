@@ -88,7 +88,7 @@
 //!   is measured the way the bone lies: to its side, along it, and to its front.
 //!   After that, `look` tells what the hairs are like, if they are not plain brown ones. All its
 //!   numbers go from 0 to 1, and what it does not name is 0: `look wave 0.5 tight 0.4 clump 0.3
-//!   frizz 0.1 stray 0.2 root 0.01 0.005 0.02 tip 0.2 0.05 0.4`. The colors are red, green and
+//!   frizz 0.1 stray 0.2 fur 1 root 0.01 0.005 0.02 tip 0.2 0.05 0.4`. The colors are red, green and
 //!   blue, in linear light.
 //! - `feathers` is a row of them: how wide each is from its shaft, how closed it is from 0 for
 //!   fluff to 1 for a blade, and the points of the line that their roots are on. Then `row` with
@@ -893,6 +893,7 @@ fn look_text(look: HairLook) -> String {
         ("clump", look.clump),
         ("frizz", look.frizz),
         ("stray", look.stray),
+        ("fur", look.fur),
     ];
     let mut words: Vec<_> = parts
         .iter()
@@ -950,6 +951,7 @@ fn read_look(text: &str) -> Option<HairLook> {
             "clump" => look.clump = next()?,
             "frizz" => look.frizz = next()?,
             "stray" => look.stray = next()?,
+            "fur" => look.fur = next()?,
             "root" => look.root = Vec3::new(next()?, next()?, next()?),
             "tip" => look.tip = Vec3::new(next()?, next()?, next()?),
             _ => return None,

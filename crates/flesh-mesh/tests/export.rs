@@ -2150,6 +2150,76 @@ fn fins_have_straight_rows_and_palms_are_flesh() {
     }
 }
 
+/// Many thin ribs that start at one point, like those of a wing that opens like a fan.
+#[test]
+fn ribs_of_a_fan_stay_apart() {
+    const RIBS: usize = 11;
+    let joint = |p, radius| Joint::new(p, radius, 0.002);
+    let mut body = Armature::new("body", joint(Vec3::ZERO, 0.1));
+    for (side, x) in [("left", 1.0), ("right", -1.0)] {
+        for rib in 0..RIBS {
+            let turn = 0.12 * rib as f32;
+            let way = Vec3::new(x * turn.cos(), turn.sin(), 0.0);
+            let place = |far: f32| Vec3::new(x * 0.05, 0.0, 0.0) + way * far;
+            let name = |i: usize| format!("rib{rib}_{side}.{i}");
+            let mut from = body.sprout(Armature::ROOT, None, name(0), joint(place(0.0), 0.003));
+            for (i, far) in [(1, 0.4), (2, 0.8)] {
+                from = body.grow(from, name(i), joint(place(far), 0.003), Bone::default());
+            }
+        }
+        for first in 0..RIBS - 1 {
+            let hook = |rib: usize, i: usize, along| Root {
+                home: format!("rib{rib}_{side}.{i}").into(),
+                along,
+                offset: Vec3::ZERO,
+            };
+            body.add_web(Web {
+                name: format!("skin{first}_{side}").into(),
+                sides: [first, first + 1].map(|rib| vec![hook(rib, 1, 0.2), hook(rib, 2, 0.9)]),
+                thickness: 0.001,
+                hollow: 0.2,
+            });
+        }
+    }
+    let field = body.compile().unwrap();
+    let model = Model::new("fan", &body, &field).unwrap();
+    assert!(model.notices.is_empty(), "{:?}", model.notices);
+    let skin = &model.pieces[0].versions;
+    for shape in skin {
+        let mut sides = HashMap::new();
+        for quad in &shape.mesh.quads {
+            for k in 0..4 {
+                *sides.entry((quad[k], quad[(k + 1) % 4])).or_insert(0) += 1;
+            }
+        }
+        for ((a, b), count) in &sides {
+            assert_eq!((*count, sides.get(&(*b, *a))), (1, Some(&1)));
+        }
+    }
+    let count = skin[0].mesh.quads.len();
+    assert!(count < 100_000, "{count} quads");
+    // They go with their own bone, however close the next rib is.
+    let shape = &skin[0];
+    let tips = shape.mesh.points.iter().zip(&shape.weights);
+    for rib in 0..RIBS {
+        let name = format!("rib{rib}_left.2");
+        let bone = field.parts().iter().find(|part| *part.name == *name);
+        let end = bone.unwrap().posed.end();
+        let near = tips.clone().filter(|(p, _)| p.distance(end) < 0.0035);
+        let mut found = 0;
+        for (p, shares) in near {
+            let own = shares.iter().filter(|(joint, _)| {
+                let limb = model.joints[*joint].name.rsplit_once('.');
+                limb.is_some_and(|(limb, _)| limb == format!("rib{rib}_left"))
+            });
+            let own: f32 = own.map(|(_, share)| share).sum();
+            assert!(own > 0.99, "{name} has {own} of {p}");
+            found += 1;
+        }
+        assert!(found > 8, "{name} is gone");
+    }
+}
+
 /// A thin crest down a back, out in the open, comes out whole and rides on the bones under it.
 #[test]
 fn a_crest_is_skin_on_the_back() {
