@@ -542,7 +542,7 @@ fn eyeball(eye: Eye, p: vec3f, n: vec3f, ray: vec3f, shadow: f32, occlusion: f32
 fn clay(p: vec3f, n: vec3f, ray: vec3f, layers: Flesh) -> vec3f {
     let key = view.lamp;
     let facing = dot(n, key);
-    let shadow = soft_shadow(p + n * 0.003, key);
+    let shadow = soft_shadow(p + n * 0.009, key);
     let occlusion = ambient_occlusion(p, n);
 
     // Wrapped, so light creeps past the edge the way it does in flesh.

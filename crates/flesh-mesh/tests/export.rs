@@ -439,6 +439,31 @@ fn opens_on_its_jaw(mouth: Mouth) {
     });
     let longest = sides.fold(0.0, f32::max);
     assert!(longest < 0.04, "{longest}");
+
+    // Skin that stretches for it has enough pixels for that.
+    let area = |[a, b, c, d]: [Vec3; 4]| 0.5 * (c - a).cross(d - b).length();
+    let quads = shape.mesh.quads.iter().zip(&shape.uvs);
+    let mut pixels: Vec<[f32; 3]> = quads
+        .map(|(quad, corners)| {
+            let shut = area(quad.map(|i| shape.mesh.points[i as usize]));
+            let open = area(quad.map(|i| open[i as usize]));
+            let flat = area(corners.map(|p| p.extend(0.0)));
+            [(flat / open).sqrt(), open / shut, open]
+        })
+        .collect();
+    pixels.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let usual = pixels[pixels.len() / 2][0];
+    let stretched = pixels.iter().filter(|[_, more, _]| *more > 2.0);
+    let sum = |poor: bool| -> f32 {
+        let some = stretched.clone().filter(|p| !poor || p[0] < 0.5 * usual);
+        some.map(|[.., open]| open).sum()
+    };
+    assert!(
+        sum(true) < 0.05 * sum(false),
+        "{} of {}",
+        sum(true),
+        sum(false)
+    );
 }
 
 /// The jaw of a head without a neck was opened into the chest for its mesh, and shutting it
@@ -1551,7 +1576,7 @@ fn small_pieces_only_list_the_joints_that_move_them() {
 #[test]
 fn tiny_solid_limbs_are_light() {
     let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
-    let claws = [("claw", 0.5, 0.03), ("spine", 0.03, 0.004)];
+    let claws = [("claw", 0.5, 0.025), ("spine", 0.03, 0.004)];
     for (i, (name, long, radius)) in claws.into_iter().enumerate() {
         let root = Vec3::new(0.2 * i as f32, 0.48, 0.0);
         let last = body.sprout(Armature::ROOT, None, name, Joint::new(root, radius, 0.0));
