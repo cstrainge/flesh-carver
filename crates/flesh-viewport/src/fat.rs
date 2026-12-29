@@ -74,7 +74,7 @@ impl Studio {
 
     /// Makes each of these joints so much plumper than the whole creature, and their twins
     /// if the mirror is on.
-    fn set_fat_at(&mut self, spots: &[(JointId, f32)]) -> bool {
+    pub(crate) fn set_fat_at(&mut self, spots: &[(JointId, f32)]) -> bool {
         self.hold_all();
         let name = |joint: JointId| self.armature.name(joint).to_owned();
         let named: Vec<_> = spots.iter().map(|(at, fat)| (name(*at), *fat)).collect();

@@ -119,6 +119,9 @@ impl App {
             }
             return self.redraw();
         }
+        if key == Key::Escape && self.drag.is_none() && self.is_plugin_at_work() {
+            return self.stop_plug();
+        }
         if key == Key::Escape && self.drag.is_some() {
             self.put_back();
             return self.redraw();

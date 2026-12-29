@@ -53,6 +53,7 @@ fn source(tool: Tool) -> &'static str {
         Tool::Cut => include_str!("../help/cut.md"),
         Tool::Fuse => include_str!("../help/fuse.md"),
         Tool::Duplicate => include_str!("../help/duplicate.md"),
+        Tool::Plug(tool) => &tool.about().help,
     }
 }
 
