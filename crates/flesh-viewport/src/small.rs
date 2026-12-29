@@ -104,7 +104,7 @@ impl Small {
                 .flat_map(|row| &row[..4 * self.size[0] as usize])
                 .copied()
                 .collect();
-            for pixel in pixels.chunks_exact_mut(4) {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
                 if is_blue_first {
                     pixel.swap(0, 2);
                 }
