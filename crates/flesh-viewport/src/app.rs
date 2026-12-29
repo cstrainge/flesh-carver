@@ -2565,19 +2565,19 @@ pub mod tests {
             let has_turned = (before.yaw, before.pitch) != (after.yaw, after.pitch);
             (
                 has_turned,
-                after.distance / before.distance,
+                (after.eye() - before.eye()).dot(before.axes()[2]),
                 app.studio.strokes().len(),
             )
         };
-        let (has_turned, away, _) = dragged(&["v"]);
-        assert!(!has_turned && away == 1.0);
-        let (has_turned, away, _) = dragged(&["z"]);
-        assert!(!has_turned && away < 0.95, "{away}");
+        let (has_turned, closer, _) = dragged(&["v"]);
+        assert!(!has_turned && closer.abs() < 1e-4, "{closer}");
+        let (has_turned, closer, _) = dragged(&["z"]);
+        assert!(!has_turned && closer > 0.1, "{closer}");
         // On the skin too, and without leaving a mark.
         let (has_turned, _, strokes) = dragged(&["v", "z"]);
         assert!(has_turned && strokes == 0);
         // Let go of, they are out of the way.
-        assert_eq!(dragged(&[]), (false, 1.0, 1));
+        assert_eq!(dragged(&[]), (false, 0.0, 1));
     }
 
     #[test]
