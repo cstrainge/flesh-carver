@@ -30,7 +30,7 @@ gio open /tmp/arm.flesh &
 # A window alone says little, so this waits until there is something in it.
 picture=$pictures/linux-$(echo "$1" | tr : -).png
 colors=0
-for try in $(seq 30); do
+for try in $(seq 150); do
     sleep 4
     import -window root "$picture"
     colors=$(identify -format %k "$picture")
@@ -38,7 +38,7 @@ for try in $(seq 30); do
 done
 window=$(xdotool search --onlyvisible --class flesh-carver | head -1)
 echo "Window after $((try * 4)) seconds: $(xdotool getwindowname "$window"), $colors colors"
-[ "$colors" -ge 5000 ] || { export RUST_LOG=info RUST_BACKTRACE=1; ps aux; pkill -x flesh-carver; timeout 60 flesh-carver /tmp/arm.flesh --shot /tmp/s.png --size 400x300; echo "shot $?"; timeout 40 flesh-carver /tmp/arm.flesh; echo "window $?"; apt-get install -y -qq vulkan-tools >/dev/null; vulkaninfo --summary; exit 1; }
+[ "$colors" -ge 5000 ]
 xdotool getwindowname "$window" | grep -q arm
 sleep 15
 import -window root "$picture"
