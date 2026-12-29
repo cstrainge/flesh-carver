@@ -1346,6 +1346,7 @@ impl App {
             can_play: self.studio.can_play(),
             is_playing: self.playing.is_some(),
             is_posed: self.studio.is_posed(),
+            has_gaze: self.studio.has_gaze(),
             can_animate: self.animate.has_line,
             timeline: self.timeline(),
             thickness: selected
@@ -1544,6 +1545,7 @@ impl App {
             | Action::GoToFrame(_)
             | Action::GoToKey { .. }
             | Action::SetKey
+            | Action::Blink
             | Action::DeleteKey(_)
             | Action::SlideKey { .. } => self.act_on_move(action),
             Action::Pick(tool) => self.pick(tool),
@@ -1666,6 +1668,11 @@ impl App {
             Action::Relax => {
                 self.pause();
                 self.studio.relax();
+            }
+            Action::LookAtMe => {
+                self.pause();
+                self.studio.look_at(self.camera.eye());
+                self.changed = true;
             }
             Action::Thickness(thickness) => {
                 if let Some(handle) = self.selected() {
@@ -1873,6 +1880,10 @@ impl App {
                 }
             }
             Action::MaskFinish(finish) => {
+                if finish.is_some_and(|finish| finish.wears > 0) {
+                    // There has to be something to wear down to.
+                    self.studio.fill_inside();
+                }
                 self.tuning = Some(Tuning::Finish);
                 self.studio.set_mask_finish(finish);
             }

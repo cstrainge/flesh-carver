@@ -61,8 +61,10 @@
 //!   lies on top of those of earlier ones. `look #955F57 0.64 0` at the end is what the creature
 //!   looks like there: a color, how much it shines from 0 to 1, and how much is left of the
 //!   pores. `metal` and a number from 0 to 1 can follow, and then where it goes by itself:
-//!   `folds`, `edges`, `bone`, `thin`, `muscle` and `top`, each with how much, and `patchy`.
-//!   What is not there is 0. `paint` is a stroke on one: the name of the mask,
+//!   `folds`, `seams`, `edges`, `bone`, `thin`, `muscle` and `top`, each with how much, and `patchy`.
+//!   What is not there is 0. `size`, `contrast`, `blotches` and `seed` say how it spreads there,
+//!   and are 0.5 and for the last one 0 if they are not there. `wears` says how deep it wears the
+//!   surface off, to show what is inside. `paint` is a stroke on one: the name of the mask,
 //!   the width, and how much paint, which is negative if it wiped paint off.
 //!   At the end of the line of any stroke, `slider` and the name of a slider of the creature
 //!   say that the stroke comes and goes with it: `crease 0.004 0.5 slider wrinkled`.
@@ -85,8 +87,8 @@
 use crate::body::{is_limb, joint_name, place, steps};
 use crate::{Body, LoadError, Notice};
 use flesh_kernel::{
-    Anchor, Armature, Brush, Coords, Finish, Floor, Move, Places, Quat, Scar, Stance, Vec2, Vec3,
-    Within,
+    Anchor, Armature, Brush, Coords, Finish, Floor, Move, Places, Quat, Scar, Spread, Stance, Vec2,
+    Vec3, Within,
 };
 use flesh_syntax::{LineCol, Num};
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,6 +122,8 @@ const MUSCLES: &str = "muscles";
 
 /// Stands for the pose of a key where everything is at rest.
 const AT_REST: &str = "rest";
+/// Before the parts that a key says something about, if that is not everything.
+const ONLY: &str = "only";
 
 /// How long a move is that has keys, but no line of its own.
 const SOME_FRAMES: u32 = 48;
@@ -168,6 +172,7 @@ impl Carving {
             shift: self.shift,
             openings: self.openings.clone(),
             expressions: self.expressions.clone(),
+            only: None,
         }
     }
 
@@ -547,6 +552,15 @@ fn entries_of(carving: &Carving, limbs: &Limbs) -> Vec<Entry> {
         for key in it.keys() {
             let start = format!("at {} {}", it.name, key.frame);
             let mut is_rest = true;
+            if let Some(only) = &key.stance.only {
+                is_rest = false;
+                if only.body {
+                    set(format!("{start} {ONLY} body"));
+                }
+                for part in &only.face {
+                    set(format!("{start} {ONLY} face {part}"));
+                }
+            }
             pose_lines(&Carving::posed(key.stance.clone()), &mut |line| {
                 is_rest = false;
                 set(format!("{start} {line}"));
@@ -648,8 +662,14 @@ fn look(finish: Option<Finish>) -> String {
         let [shine, pores] = [finish.shine, finish.pores].map(|v| f32::from(v) / 100.0);
         let mut text = format!(" look #{r:02X}{g:02X}{b:02X} {shine} {pores}");
         let places = Places::ALL.map(|(word, field)| (word, *field(&mut finish.places)));
-        for (word, much) in [("metal", finish.metal)].into_iter().chain(places) {
-            if much > 0 {
+        let own = [("metal", finish.metal), ("wears", finish.wears)];
+        let own = own.into_iter().chain(places).map(|it| (it, 0));
+        let usual = Spread::ALL.map(|(word, field)| {
+            let now = *field(&mut finish.spread);
+            ((word, now), *field(&mut Spread::default()))
+        });
+        for ((word, much), usual) in own.chain(usual) {
+            if much != usual {
                 let _ = write!(text, " {word} {}", f32::from(much) / 100.0);
             }
         }
@@ -693,6 +713,7 @@ fn key(line: &str) -> String {
             let frame = rest.next().unwrap_or_default();
             format!("at {name} {frame} {}", key(rest.next().unwrap_or_default()))
         }
+        ONLY => line.to_owned(),
         // One can become the other.
         word if is_limb(word) => format!("limb {name}"),
         _ => format!("{word} {name}"),
@@ -1209,6 +1230,25 @@ fn read_line(line: &str, contents: &mut Contents, strokes: &mut Vec<Vec<Stretch>
             let mut words = rest.splitn(3, ' ');
             let (name, frame) = (words.next()?, words.next()?.parse().ok()?);
             let part = words.next()?;
+            let held = part.strip_prefix(ONLY).map(str::trim_start);
+            if frame <= Move::LONGEST
+                && let Some(held) = held
+            {
+                let face = held.strip_prefix("face ");
+                let is_known = held == "body" || face.is_some_and(|face| !face.contains(' '));
+                if !is_known {
+                    return None;
+                }
+                let it = action(&mut contents.carving.moves, name)?;
+                let mut stance = it.key(frame).cloned().unwrap_or_default();
+                let only = stance.only.get_or_insert_default();
+                match face {
+                    Some(face) => only.add_face(face),
+                    None => only.body = true,
+                }
+                it.set_key(frame, stance);
+                return Some(());
+            }
             let is_pose = matches!(
                 part.split(' ').next()?,
                 "turn" | "glide" | "stretch" | "broken" | "pin" | "shift" | "open" | "express"
@@ -1306,7 +1346,10 @@ fn read_line_of_key(line: &str, stance: &Stance) -> Option<Stance> {
     if line != AT_REST {
         read_line(line, &mut contents, &mut Vec::new())?;
     }
-    Some(contents.carving.stance())
+    Some(Stance {
+        only: stance.only.clone(),
+        ..contents.carving.stance()
+    })
 }
 
 /// The move of this name, which is a new one if there is none yet.
@@ -1374,12 +1417,22 @@ fn read_finish<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<Finish> 
         shine: share(words.next())?,
         pores: share(words.next())?,
         metal: 0,
+        wears: 0,
         places: Places::default(),
+        spread: Spread::default(),
     };
     while let Some(word) = words.next() {
         let much = share(words.next())?;
         if word == "metal" {
             finish.metal = much;
+            continue;
+        }
+        if word == "wears" {
+            finish.wears = much;
+            continue;
+        }
+        if let Some((_, field)) = Spread::ALL.iter().find(|(name, _)| *name == word) {
+            *field(&mut finish.spread) = much;
             continue;
         }
         let (_, field) = Places::ALL.iter().find(|(name, _)| *name == word)?;
