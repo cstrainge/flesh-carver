@@ -683,10 +683,15 @@ impl Studio {
     /// Writes the creature, its scars and its pose to its files. This and
     /// [`save_as`](Self::save_as) are all that ever does.
     pub fn save(&mut self) -> Result<(), SaveError> {
+        let floor = self.standing.set;
         self.settle_floor();
         let carving = self.carving();
         if let Some(document) = &mut self.document {
-            document.save_carving(&carving)?;
+            if let Err(error) = document.save_carving(&carving) {
+                // Nothing came of it, so nothing is different from the file either.
+                self.standing.set = floor;
+                return Err(error);
+            }
             self.set_clean();
             self.shelve_clay();
         }
