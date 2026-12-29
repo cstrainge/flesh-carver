@@ -1426,13 +1426,34 @@ impl Field {
         // From outside in, so that it lands on the top of a bump.
         let mut above = high;
         let low = high.max(self.coat.as_ref().map_or(0.0, |coat| coat.clay().depth()));
-        for _ in 0..48 {
+        let gap = |above: f32| {
             let there = p + out * above;
-            let gap = self.skin(there, there);
-            if gap < 2e-5 || above < -low {
+            self.skin(there, there)
+        };
+        // Skin that was pulled far has a slope bound so steep that steps which can never go too
+        // far would take a thousand. So these can, and then it is in between.
+        let (mut over, mut under) = (above, None);
+        for _ in 0..48 {
+            let gap = gap(above);
+            if gap.abs() < 2e-5 || above < -low {
                 break;
             }
-            above -= gap / self.slope_bound;
+            if gap < 0.0 {
+                under = Some(above);
+                break;
+            }
+            over = above;
+            above -= 0.5 * gap;
+        }
+        if let Some(mut under) = under {
+            for _ in 0..16 {
+                let middle = 0.5 * (over + under);
+                match gap(middle) < 0.0 {
+                    true => under = middle,
+                    false => over = middle,
+                }
+            }
+            above = over;
         }
         p + out * above
     }

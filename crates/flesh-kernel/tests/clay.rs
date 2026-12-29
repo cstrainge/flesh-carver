@@ -1029,3 +1029,44 @@ fn trim_slices_off_what_hangs_past_the_line() {
         assert!(is_there(&back, 0.25, 0.0));
     }
 }
+
+#[test]
+fn a_scar_lies_on_top_of_clay_that_was_pulled_far() {
+    // A thin blade next to it makes the slope bound of all of it steep.
+    let thin = CrossSection {
+        aspect: 12.0,
+        flatten: 0.75,
+        ..CrossSection::default()
+    };
+    let blade = |from, to| TaperedCapsule::new(from, to, 0.02, 0.02, Vec3::Z, [thin; 2]);
+    let blade = blade(Vec3::new(0.0, -0.6, 0.0), Vec3::new(0.0, -1.0, 0.0));
+    let mut parts = elbow().parts().to_vec();
+    parts.push(Part {
+        name: "c".into(),
+        rest: blade.clone(),
+        posed: blade,
+        ..parts[0].clone()
+    });
+    let body = Field::new(parts);
+    let mut clay = Clay::new(body.clone());
+    for _ in 0..24 {
+        let stroke = from_front(&clay, &body, Brush::Inflate, 0.03, 1.0);
+        clay.add(&[stroke]);
+    }
+    for _ in 0..12 {
+        let stroke = from_front(&clay, &body, Brush::Inflate, 0.006, 1.0);
+        clay.add(&[stroke]);
+    }
+    let sculpted = wearing(&body, &clay);
+    assert!(sculpted.slope_bound() > 3.0);
+    let mut scar = Scar::new(0.01);
+    for i in 0..20 {
+        let from = Vec3::new(-0.05 + 0.005 * i as f32, 0.0, 1.0);
+        scar.extend(clay.bind(body.raycast(from, Vec3::NEG_Z).unwrap()));
+    }
+    let strand = scar.strand(&sculpted);
+    let away = strand.points().iter();
+    let away = away.map(|at| sculpted.distance(at.position).value.abs());
+    let most = away.fold(0.0, f32::max);
+    assert!(!strand.points().is_empty() && most < 1e-4, "{most}");
+}
