@@ -539,7 +539,8 @@ impl Field {
 
     /// Places all over the skin of a lower jaw, where no other flesh covers it.
     fn chin(&self, head: &PosedHead) -> Vec<Vec3> {
-        const STEPS: usize = 10;
+        // Few of them end up on the jaw.
+        const STEPS: usize = 20;
         let Some(mouth) = head.mouth else {
             return Vec::new();
         };
@@ -572,7 +573,8 @@ impl Field {
         if let Some(hide) = &self.hide {
             open.hide = None;
             open.measure();
-            let whole = open.clone().with_shortcuts();
+            // Pieces are where the skin would be if it did not sink in, and `wear_at` looks there.
+            let whole = open.without_stretched_skin().with_shortcuts();
             let bare = open.without_openings().with_shortcuts();
             open.hide = Some(hide.moved(&whole, &bare, |p| open.opened(self.closed(p))));
         }
@@ -590,6 +592,18 @@ impl Field {
         }
         still.measure();
         still
+    }
+
+    /// The same where jaws stretch no skin, however far they are open.
+    pub fn without_stretched_skin(&self) -> Self {
+        let mut plain = self.clone();
+        let mouths = plain
+            .heads
+            .iter_mut()
+            .filter_map(|head| head.mouth.as_mut());
+        mouths.for_each(|mouth| mouth.folds = 0.0);
+        plain.measure();
+        plain
     }
 
     /// Where a point of the skin goes when the mouths [opened](Self::with_mouths_open) for
@@ -986,7 +1000,12 @@ impl Field {
     /// Puts scales and the like on the skin, or takes them off. They go where the bones and
     /// the clay are now, so they have to be put on again when those change.
     pub fn set_hide(&mut self, pelt: Option<&Pelt>) {
-        self.hide = pelt.map(|pelt| pelt.posed(self));
+        // Pieces are where the skin would be if it did not sink in, and `wear_at` looks there.
+        let sinks = |head: &PosedHead| head.mouth.is_some_and(|mouth| mouth.folds > 0.0);
+        self.hide = pelt.map(|pelt| match self.heads.iter().any(sinks) {
+            true => pelt.posed(&self.without_stretched_skin()),
+            false => pelt.posed(self),
+        });
         self.measure();
     }
 
@@ -1014,7 +1033,8 @@ impl Field {
             t * t * (3.0 - 2.0 * t)
         };
         let share = self.heads.iter().map(inside).fold(1.0, f32::min);
-        let mut worn = hide.at(p);
+        let full = self.heads.iter().map(|head| head.sunk(p)).sum::<Vec3>();
+        let mut worn = hide.at(p + full);
         worn.height *= share;
         Some(worn)
     }

@@ -913,6 +913,13 @@ fn head(
         ("teeth_length", |m, x| m.long = x),
         ("teeth_fangs", |m, x| m.fangs = x),
         ("mouth_tongue", |m, x| m.tongue = x),
+        ("mouth_ridges", |m, x| m.ridges = x),
+        ("mouth_gullet", |m, x| m.gullet = x),
+        ("mouth_folds", |m, x| m.folds = x),
+        ("mouth_gums", |m, x| m.gums = x),
+        ("mouth_cheeks", |m, x| m.cheeks = x),
+        ("mouth_throat", |m, x| m.throat = x),
+        ("mouth_round", |m, x| m.round_corners = x),
         ("mouth_full", |m, x| m.full = x),
     ] {
         let Some(value) = properties.get(property) else {

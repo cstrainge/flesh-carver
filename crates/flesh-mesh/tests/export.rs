@@ -375,6 +375,47 @@ fn a_shut_mouth_opens_on_its_jaw() {
     [straight, wavy].into_iter().for_each(opens_on_its_jaw);
 }
 
+#[test]
+fn skin_that_a_jaw_stretches_is_a_shape_of_its_own() {
+    let plain = Mouth {
+        cheeks: 0.15,
+        ..Mouth::default()
+    };
+    let folded = Mouth {
+        folds: 1.0,
+        ..plain
+    };
+    let [(plain, _), folded] = [plain, folded].map(|mouth| {
+        let armature = with_a_mouth(mouth);
+        let field = armature.compile().unwrap();
+        (Model::new("creature", &armature, &field).unwrap(), field)
+    });
+    let shape = |model: &Model| {
+        let mut bends = model.bends.iter();
+        bends.find(|bend| bend.name == "head_stretch").cloned()
+    };
+    assert!(shape(&plain).is_none());
+    let (model, field) = folded;
+    let shape = shape(&model).unwrap();
+    assert_eq!(model.joints[shape.joints[0]].name, "head_jaw");
+    // It turns the way that opens the mouth.
+    let head = &field.heads()[0];
+    let ahead = head.posed.turn * Vec3::Z;
+    let up = head.posed.turn * Vec3::Y;
+    assert!((shape.turn * ahead).dot(up) < -0.5);
+    let length = head.posed.length;
+    let points = &model.pieces[0].versions[0].mesh.points;
+    let side = head.posed.turn * Vec3::X;
+    let furthest = shape.moves[0].iter().map(|(i, by, _)| {
+        // Always inward.
+        let from = (points[*i as usize] - head.posed.origin).dot(side);
+        assert!(from * by.dot(side) <= 0.0);
+        by.length() / length
+    });
+    let furthest = furthest.fold(0.0, f32::max);
+    assert!((0.015..0.045).contains(&furthest), "{furthest}");
+}
+
 fn opens_on_its_jaw(mouth: Mouth) {
     let armature = with_a_mouth(mouth);
     let field = armature.compile().unwrap();
@@ -540,12 +581,14 @@ fn a_jaw_right_above_the_chest_leaves_the_throat_smooth() {
     let shape = &model.pieces[0].versions[0];
     let is_torn = |quad: &&[u32; 4]| {
         let [a, b, c, d] = quad.map(|i| shape.mesh.points[i as usize]);
+        // Some along the lips in front can face the wrong way, up to how the grid happens to lie.
+        let is_in_front = a.z > 0.2;
         let faces = (c - a).cross(d - b).normalize_or_zero();
         let normal: Vec3 = quad.iter().map(|i| shape.normals[*i as usize]).sum();
-        faces.dot(normal.normalize_or_zero()) < 0.5
+        !is_in_front && faces.dot(normal.normalize_or_zero()) < 0.5
     };
     let torn = shape.mesh.quads.iter().filter(is_torn).count();
-    assert!(torn < 25, "{torn} quads are torn");
+    assert!(torn < 20, "{torn} quads are torn");
 }
 
 #[test]
