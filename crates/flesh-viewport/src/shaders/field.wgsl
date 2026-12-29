@@ -2502,8 +2502,9 @@ fn flesh_in(posed: vec3f, slope: f32, posed_cell: u32) -> Flesh {
     }
     if sizes.hide != 0u {
         let high = hide_number(8u);
-        // Further out it does not matter which piece is near.
-        if layers.skin > 2.0 * high {
+        // Further out it does not matter which piece is near. All points that a normal is
+        // measured from have to be on the same side of that, or it comes out bent.
+        if layers.skin > 2.0 * high && clay_step <= 0.0 {
             horizon_from_here = min(horizon_from_here, (layers.skin - high) / layers.slope);
             layers.skin -= high;
         } else {
