@@ -23,8 +23,20 @@ jobs:
           New-ItemProperty "$k\FleshCarver.Creature" -Name Treatment -Value 0 -PropertyType DWord | Out-Null
           New-Item -Force "$k\FleshCarver.Creature\DefaultIcon" -Value "$pwd\packaging\windows\creature.ico" | Out-Null
           New-Item -Force "$k\.flesh" -Value FleshCarver.Creature | Out-Null
+      - run: |
+          $c = [Guid]'748B3AC8-5D9D-41B0-B5E8-2AAAE51B1AA2'
+          try { $o = [Activator]::CreateInstance([Type]::GetTypeFromCLSID($c)); "made: $o" } catch { "direct: $_" }
+          (Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA
+          Get-Process explorer, dllhost -ErrorAction Ignore | Format-Table Id, Name, SessionId
+          exit 0
       - run: packaging/windows/try-explorer.ps1
+        continue-on-error: true
+      - run: |
+          reg copy 'HKCU\Software\Classes\CLSID\{748B3AC8-5D9D-41B0-B5E8-2AAAE51B1AA2}' 'HKLM\Software\Classes\CLSID\{748B3AC8-5D9D-41B0-B5E8-2AAAE51B1AA2}' /s /f
+          $c = [Guid]'748B3AC8-5D9D-41B0-B5E8-2AAAE51B1AA2'
+          try { $o = [Activator]::CreateInstance([Type]::GetTypeFromCLSID($c)); "made: $o" } catch { "direct: $_" }
+          packaging/windows/try-explorer.ps1
       - if: always()
         shell: bash
         run: for f in target/pictures/*.png; do echo "PICTURE $(basename $f)"; base64 < $f | tr -d '\n'; echo; done
-# 1798588298
+# 1798588382
