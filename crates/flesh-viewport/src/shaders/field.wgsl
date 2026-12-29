@@ -2900,7 +2900,12 @@ fn one_skin(posed: vec3f, p: vec3f, cell: u32) -> f32 {
         for (var i = 0u; i < count && spend(); i++) {
             least = min(least, hold_away_now(i, p) - head_data[hold_at(i) + 15u]);
         }
-        let is_far = least > head_data[at + 2u];
+        var far = head_data[at + 2u];
+        if is_mapping {
+            // Cells have to know for sure whether there is skin in them.
+            far = max(far, 1.1 * map_number(MAP_EDGE));
+        }
+        let is_far = least > far;
         is_least = is_far;
         var needed = 0.0;
         if (clay_data[CLAY_STATE] & 3u) != 0u {
