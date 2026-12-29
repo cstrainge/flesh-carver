@@ -1,17 +1,21 @@
 """Drops an export into Unreal the way an artist would, and writes down what arrived.
 
 Nothing is set for the import, because an artist does not set anything either. Make the files
-first, and then run this in the editor of an empty project that has the Python Editor Script
-Plugin turned on:
+first, and then run this in any project while its editor is closed:
 
     flesh-carver export tests/unreal/test_hound.flesh --unreal --out FOLDER/test_hound.fbx
-    UnrealEditor-Cmd.exe Project.uproject -run=pythonscript -script="check_import.py FOLDER"
+    UnrealEditor-Cmd.exe Project.uproject -EnablePlugins=PythonScriptPlugin \\
+        -run=pythonscript -script="check_import.py FOLDER"
 
-Copy test_hound_gltf.glb into the folder as well to see how the same creature does as glTF, which
-can say how rough it is. Blender made that from the lightest version, with tiny textures.
+What an .fbx can't say to Unreal is how rough a creature is, so the lines about `orm` textures are
+expected here. `--send-to` instead of `--unreal --out` sets that up too.
 
-It imports every .fbx and .glb in the folder, each into a place of its own, and writes
-`report.json` and `report.txt` next to them. For the test creature it also says what is wrong.
+It imports every .fbx in the folder, each into a place of its own in the project under
+Content/FleshCarver/Test, and saves them there to look at. It changes nothing else in the
+project, and says so in the report if Unreal did. A second run starts these places over.
+
+It writes `report.json` and `report.txt` next to the files. For the test creature it also says
+what is wrong.
 In an editor that is open already, set FLESH_CARVER_FILES to the folder and run the file.
 """
 
@@ -22,6 +26,9 @@ import traceback
 
 import unreal
 
+# All that is imported goes in here, and nothing outside of it is saved.
+HOME = "/Game/FleshCarver/Test/"
+
 # What the test creature has, in centimeters. It is 71 high, and 147 from nose to tail.
 HOUND = {
     "bones": 45,
@@ -31,8 +38,8 @@ HOUND = {
     "materials": 4,
     "height": 70.9,
     "length": 147.4,
-    "clips": ["test_hound_look"],
-    "seconds": 2.0,
+    # And how many seconds they take.
+    "clips": {"test_hound_look": 2.0, "test_hound_paw": 1.0},
 }
 
 
@@ -46,6 +53,29 @@ def ask(question, *more):
 
 def name(thing):
     return thing.get_name() if thing else None
+
+
+def everything():
+    """The path of each asset that belongs to the project."""
+    registry = unreal.AssetRegistryHelpers.get_asset_registry()
+    registry.search_all_assets(True)
+    found = registry.get_assets_by_path("/Game", recursive=True)
+    return {str(one.package_name) for one in found}
+
+
+def unsaved():
+    """What was changed and not saved, levels too."""
+    files = unreal.EditorLoadingAndSavingUtils
+    changed = list(files.get_dirty_content_packages()) + list(files.get_dirty_map_packages())
+    return {one.get_name() for one in changed}
+
+
+def strays(before, after):
+    """What is new in `after` and not in our own place, or why that is not known."""
+    for one in (before, after):
+        if isinstance(one, str):
+            return [one]
+    return sorted(one for one in after ^ before if not (one + "/").startswith(HOME))
 
 
 def look_at_material(material):
@@ -161,6 +191,9 @@ def look_at_clip(clip):
 
 def drop(path, place):
     """Imports a file with whatever this editor does by default."""
+    library = unreal.EditorAssetLibrary
+    if library.does_directory_exist(place):
+        library.delete_directory(place)
     task = unreal.AssetImportTask()
     task.set_editor_property("filename", path)
     task.set_editor_property("destination_path", place)
@@ -169,10 +202,11 @@ def drop(path, place):
     task.set_editor_property("save", False)
     ask(task.set_editor_property, "async_", False)
     unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+    library.save_directory(place, only_if_is_dirty=False, recursive=True)
 
     found = {"assets": {}, "meshes": {}, "clips": {}, "textures": {}}
-    for one in unreal.EditorAssetLibrary.list_assets(place, recursive=True):
-        asset = unreal.EditorAssetLibrary.load_asset(one)
+    for one in library.list_assets(place, recursive=True):
+        asset = library.load_asset(one)
         if not asset:
             continue
         found["assets"][asset.get_path_name()] = asset.get_class().get_name()
@@ -232,17 +266,19 @@ def compare(found):
                 # Eyes and teeth are smooth.
                 if shows == "normal" and not any(k in slot["slot"] for k in ("flesh", "bone")):
                     continue
-                if not any(shows in str(one) for one in used):
+                # The underscore matters: "normal" has an "orm" in it.
+                if not any(str(one).endswith("_" + shows) for one in used):
                     wrong.append("%s does not show its %s texture" % (slot["slot"], shows))
     clips = found["clips"]
-    for clip in HOUND["clips"]:
+    for clip, long in HOUND["clips"].items():
         ours = [one for own, one in clips.items() if clip in own]
         if not ours:
             wrong.append("no move called %s, only %r" % (clip, list(clips)))
         for one in ours:
             seconds = one["seconds"]
-            if isinstance(seconds, str) or abs(seconds - HOUND["seconds"]) > 0.05:
+            if isinstance(seconds, str) or abs(seconds - long) > 0.05:
                 wrong.append("%s takes %s seconds" % (clip, seconds))
+            # Its head is still while it paws, but its muscles bulge.
             if isinstance(one["curves"], str) or not one["curves"]:
                 wrong.append("no shapes play in %s: %s" % (clip, one["curves"]))
     if len(clips) > len(HOUND["clips"]):
@@ -260,10 +296,11 @@ def main():
     folder = given[0] if given else os.environ.get("FLESH_CARVER_FILES", here)
     report = {"unreal": unreal.SystemLibrary.get_engine_version(), "files": {}}
     lines = ["Unreal %s" % report["unreal"]]
+    before = ask(everything), ask(unsaved)
     for file in sorted(os.listdir(folder)):
-        if not file.lower().endswith((".fbx", ".glb")):
+        if not file.lower().endswith(".fbx"):
             continue
-        place = "/Game/FleshCarverCheck/" + "".join(c if c.isalnum() else "_" for c in file)
+        place = HOME + "".join(c if c.isalnum() else "_" for c in file)
         try:
             found = drop(os.path.join(folder, file), place)
             if file.startswith("test_hound"):
@@ -274,6 +311,13 @@ def main():
         lines.append("")
         lines.append("%s: %d assets" % (file, len(found.get("assets", []))))
         lines += ["  - " + one for one in found.get("wrong", [])] or ["  nothing wrong"]
+    after = ask(everything), ask(unsaved)
+    report["outside"] = [strays(*both) for both in zip(before, after)]
+    lines.append("")
+    lines.append("outside of %s: " % HOME)
+    kinds = ("added or gone", "changed, but not saved")
+    for kind, some in zip(kinds, report["outside"]):
+        lines.append("  %s: %s" % (kind, ", ".join(some) or "nothing"))
     with open(os.path.join(folder, "report.json"), "w") as to:
         json.dump(report, to, indent=1, default=str)
     with open(os.path.join(folder, "report.txt"), "w") as to:

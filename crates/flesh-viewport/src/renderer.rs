@@ -1107,6 +1107,11 @@ impl Renderer {
         self.waits_for_hair() || self.map.ignores_press
     }
 
+    /// Whether that is how the floor presses the flesh.
+    pub fn waits_for_press(&self) -> bool {
+        self.map.ignores_press
+    }
+
     /// Whether loading the creature again would bring some of that.
     pub fn has_more_come(&self) -> bool {
         let pressing = self.pressing.as_ref();

@@ -395,7 +395,7 @@ impl Studio {
         if let Some(bud) = grab.bud
             && self.growth == Growth::Draw
         {
-            let radius = bud.radius * grab.thicker;
+            let radius = bud.radius * grab.thicker * self.drawn.reach();
             let mut line = match grab.line.take() {
                 Some(line) => line,
                 None => Line::growing(armature, grab, radius),
@@ -549,7 +549,7 @@ mod tests {
     use flesh_creature::Document;
 
     use super::*;
-    use crate::OrbitCamera;
+    use crate::{Drawn, OrbitCamera};
 
     /// A walker with a long neck, and a tentacle next to a pole of a leg.
     const BEAST: &str = "creature beast {
@@ -839,6 +839,92 @@ mod tests {
         });
         draw_limb(&mut studio, &camera, "spine.3", &spiral.collect::<Vec<_>>());
         assert!(count(&studio, "spine") > 20);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn strands_twist_into_a_rope_and_do_not_run_into_each_other() {
+        let (mut studio, camera, folder) = beast("rope");
+        studio.set_drawn(Drawn {
+            strands: 3,
+            coil: 0.0,
+            tip: 1.0,
+        });
+        // Down the middle of the back, so there is one rope and not two.
+        draw_limb(&mut studio, &camera, "spine.3", &[Vec3::new(0.0, 0.8, 0.0)]);
+        let limbs = ["limb", "limb2", "limb3"];
+        let counts = limbs.map(|limb| count(&studio, limb));
+        assert!(counts.iter().all(|count| *count > 6), "{counts:?}");
+        assert_eq!(count(&studio, "limb4") + count(&studio, "limb_left"), 0);
+        // As far apart as they are thick, once they are out of the body.
+        let line = |limb: &str, joints: usize| -> Vec<Vec3> {
+            let places = (1..=joints).map(|i| place(&studio, &format!("{limb}.{i}")));
+            places.collect()
+        };
+        let thick = studio.thickness(studio.handle_named("limb.3").unwrap());
+        let [a, b] = [0, 1].map(|i| line(limbs[i], counts[i]));
+        for p in a.iter().filter(|p| p.y > 2.1 && p.y < 2.5) {
+            let gaps = b.windows(2).map(|pair| {
+                let along = pair[1] - pair[0];
+                let t = (*p - pair[0]).dot(along) / along.length_squared();
+                p.distance(pair[0] + along * t.clamp(0.0, 1.0))
+            });
+            let gap = gaps.fold(f32::INFINITY, f32::min);
+            assert!((1.6..2.8).contains(&(gap / thick)), "{gap} for {thick}");
+        }
+        studio.undo();
+        assert_eq!(count(&studio, "limb") + count(&studio, "limb2"), 0);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_long_rope_is_laid_loosely_and_not_cut_short() {
+        for (strands, coil) in [(5, 0.0), (1, 4.0), (3, 1.5)] {
+            let (mut studio, camera, folder) = beast("long rope");
+            studio.set_drawn(Drawn {
+                strands,
+                coil,
+                tip: 0.3,
+            });
+            let before = studio.handles().len();
+            let line = [0.8, 1.6, 2.4, 3.2].map(|y| Vec3::new(0.0, y, 0.0));
+            draw_limb(&mut studio, &camera, "spine.3", &line);
+            let made = studio.handles().len() - before;
+            assert!((8..=72).contains(&made), "{made} for {strands} strands");
+            let top = studio.handles().iter().map(|h| h.position.y);
+            let top = top.fold(0.0, f32::max);
+            assert!(top > 4.6, "{top} for {strands} strands");
+            std::fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_coil_stays_round_when_the_mirror_is_on() {
+        let (mut studio, camera, folder) = beast("spring");
+        studio.set_drawn(Drawn {
+            strands: 1,
+            coil: 2.0,
+            tip: 0.5,
+        });
+        draw_limb(&mut studio, &camera, "spine.3", &[Vec3::new(0.0, 0.7, 0.0)]);
+        let places: Vec<_> = studio.handles().iter().map(|h| h.position).collect();
+        let above = || places.iter().filter(|p| p.y > 1.95);
+        let wide = |of: fn(&Vec3) -> f32| {
+            let [low, high] =
+                [f32::min, f32::max].map(|pick| above().map(of).reduce(pick).unwrap());
+            high - low
+        };
+        let [x, z] = [wide(|p| p.x), wide(|p| p.z)];
+        assert!(x > 0.1 && z > 0.1, "{x} {z}");
+        // On the side it makes a pair.
+        draw_limb(
+            &mut studio,
+            &camera,
+            "leg_left.1",
+            &[Vec3::new(0.5, 0.1, 0.0)],
+        );
+        let right = studio.handles().iter().filter(|h| h.position.x < -0.4);
+        assert!(right.count() > 3);
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

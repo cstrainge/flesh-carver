@@ -93,8 +93,18 @@ fn tool_hint(desk: &Desk<'_>) -> &'static str {
             }
             _ => Tool::Sculpt.card().hint,
         },
+        Tool::Fat if desk.stuffs => {
+            "Click the creature to put guts in, or drag the ones it has to where they belong."
+        }
+        Tool::Mask if in_hand(desk).is_some_and(|mask| mask.fat.is_some()) => {
+            "Paint where this fat goes. Hold Alt to take it off again."
+        }
         tool => tool.card().hint,
     }
+}
+
+fn in_hand<'a>(desk: &Desk<'a>) -> Option<&'a MaskLabel> {
+    desk.masks.get(desk.picked_mask?)
 }
 
 /// What a drag with the Pose tool does.
@@ -381,6 +391,8 @@ pub fn known_expressions(desk: &Desk<'_>) -> Vec<Press> {
 
 #[cfg(test)]
 mod tests {
+    use flesh_kernel::{FatKind, Floor};
+
     use super::*;
     use crate::{
         app::{self, App},
@@ -411,6 +423,42 @@ mod tests {
         assert!(hints.contains(
             "Ridge: drag on the skin. Raises a sharp line. Hold Shift to smooth, or Alt for Crease."
         ));
+    }
+
+    #[test]
+    fn guts_and_painted_fat_say_what_they_do() {
+        let mut app = arm();
+        app.act(Action::Pick(Tool::Fat));
+        let build = hint(&app.desk()).into_owned();
+        app.act(Action::Stuff(true));
+        let guts = hint(&app.desk()).into_owned();
+        assert!(guts != build && guts.contains("guts"), "{guts}");
+        let kind = FatKind {
+            thick: 0.5,
+            loose: 0.5,
+            hang: 0.0,
+            lumps: 0.0,
+        };
+        app.act(Action::AddFat("Soft".to_owned(), kind));
+        let fat = hint(&app.desk()).into_owned();
+        assert!(fat.contains("this fat"), "{fat}");
+    }
+
+    /// Without its settings the list gets shorter and jumps to the top under the hand.
+    #[test]
+    fn a_moved_ground_keeps_its_settings() {
+        let mut app = arm();
+        app.act(Action::ShowGround(true));
+        app.frame();
+        let floor = app.desk().floor.expect("the ground shows");
+        let height = floor.height - 0.1;
+        app.act(Action::Floor(Floor { height, ..floor }));
+        assert_eq!(app.desk().floor.map(|floor| floor.height), Some(height));
+        assert!(
+            groups(&app.desk())
+                .iter()
+                .any(|group| group.title == "Ground")
+        );
     }
 
     /// Two that share a title and a name could not be told apart by who drags one.

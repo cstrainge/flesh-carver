@@ -35,7 +35,13 @@ impl Studio {
     pub fn limb_under(&self, camera: &OrbitCamera, at: [f32; 2]) -> Option<JointId> {
         let (eye, ray) = (camera.eye(), camera.ray(at[0], at[1]));
         let handle = self.handle_under(eye, ray, false);
-        self.whole_limb(handle.or_else(|| self.solid_under(eye, ray))?)
+        let handle = handle.or_else(|| self.solid_under(eye, ray))?;
+        // Unlike a limb that moves as one, it may also grow from something that is locked, as a
+        // thumb does from the wrist.
+        let (limb, _) = self.handle_name(handle).rsplit_once('.')?;
+        let first = self.armature.find(&format!("{limb}.0"))?;
+        let is_limb = self.document.is_some() && self.armature.parent_of(first).is_some();
+        is_limb.then_some(first)
     }
 
     /// The limbs like this one, without itself. With the mirror on, also without the one
@@ -390,6 +396,28 @@ mod tests {
 
     use super::*;
     use crate::shelf::Creature;
+
+    #[test]
+    fn a_thumb_on_a_locked_wrist_is_a_limb_too() {
+        let studio = Creature::demo().studio;
+        let mut camera = OrbitCamera::framing(studio.flesh().bounding_sphere());
+        for (joint, limb) in [
+            ("thumb.2", Some("thumb.0")),
+            ("index.2", Some("index.0")),
+            ("arm.1", None),
+        ] {
+            let handle = studio.handle_named(joint).expect("it is there");
+            let place = studio.handles()[handle].position;
+            camera.target = place;
+            let at = camera.locate(place);
+            let found = studio.limb_under(&camera, at);
+            assert_eq!(
+                found.map(|limb| studio.armature.name(limb)),
+                limb,
+                "{joint}"
+            );
+        }
+    }
 
     /// Sculpts a line along the front of a bone.
     fn line_on(studio: &mut Studio, bone: &str) {

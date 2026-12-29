@@ -101,4 +101,7 @@ carving {
   at look 40 express jawOpen 1
   at look 45 turn neck.0 (0, -20, 0)
   at look 45 turn tail.0 (0, -30, 0)
+  action paw 30 loop
+  at paw 0 turn front_right.1 (0, 0, 0)
+  at paw 15 turn front_right.1 (-40, 0, 0)
 }
