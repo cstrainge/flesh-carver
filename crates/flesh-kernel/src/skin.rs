@@ -578,29 +578,42 @@ pub(crate) fn spread(body: &Field, gap: f32) -> Vec<Vec3> {
     let (center, radius) = body.bounding_sphere();
     let side = 0.8 * gap;
     let count = (radius / side).ceil() as i32;
-    let mut seen = HashSet::new();
-    let mut nodes = Vec::new();
-    for part in body.parts() {
+    let near = body.parts().par_iter().map(|part| {
         // Only around the flesh there is. Most of the box is empty.
         let (middle, reach) = part.rest.bounding_sphere();
         let low = ((middle - reach - center) / side).floor();
         let high = ((middle + reach - center) / side).ceil();
         let range = |i: usize| (low[i] as i32).max(-count)..=(high[i] as i32).min(count);
+        let mut near = Vec::new();
         for z in range(2) {
             for y in range(1) {
-                for x in range(0) {
+                let mut x = *range(0).start();
+                while x <= *range(0).end() {
                     let from = center + Vec3::new(x as f32, y as f32, z as f32) * side;
-                    // Where limbs overlap, once is enough.
-                    if part.rest.distance(from).value.abs() <= side && seen.insert([x, y, z]) {
-                        nodes.push(from);
+                    let away = part.rest.distance(from).value.abs() / side;
+                    if away <= 1.0 {
+                        near.push(([x, y, z], from));
                     }
+                    // Nothing is nearer than that, with some to spare.
+                    x += (0.7 * (away - 1.0)).max(1.0) as i32;
                 }
             }
         }
-    }
+        near
+    });
+    let near: Vec<_> = near.collect();
+    // Where limbs overlap, once is enough.
+    let mut seen = HashSet::new();
+    let nodes = near.into_iter().flatten();
+    let nodes = nodes.filter_map(|(node, from)| seen.insert(node).then_some(from));
+    let nodes: Vec<_> = nodes.collect();
     let settled: Vec<_> = nodes
         .par_iter()
         .map(|from| {
+            // Most of those in here are deep inside of another limb.
+            if body.body_at_rest(*from).abs() > 3.0 * side {
+                return None;
+            }
             let p = body.settle_at_rest(*from);
             let is_there =
                 p.distance(*from) <= 2.0 * side && body.body_at_rest(p).abs() <= 0.05 * gap;

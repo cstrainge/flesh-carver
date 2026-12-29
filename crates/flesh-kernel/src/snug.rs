@@ -25,8 +25,10 @@ use crate::{
 };
 
 /// Points in the net at most, and the least between two of them, relative to the body.
-const MOST: usize = 12_000;
-const FINEST: f32 = 0.006;
+const MOST: usize = 24_000;
+const FINEST: f32 = 0.0043;
+/// How much further apart they are for a first guess.
+const ROUGH: f32 = 3.0;
 /// How far the tightest skin spans, relative to how thick the limb is.
 const SPAN: f32 = 1.0;
 /// How far skin spans around something that holds it out, even if it is not tight.
@@ -401,6 +403,11 @@ struct Point {
 impl Net {
     fn new(body: &Field, bones: Option<&Field>, is_shaped: bool, gives: bool) -> Self {
         let mut gap = FINEST * body.rest_size();
+        // A rough count first, because one that is too fine takes long.
+        let count = ROUGH * ROUGH * spread(body, ROUGH * gap).len() as f32;
+        if count > MOST as f32 {
+            gap *= (count / MOST as f32).sqrt();
+        }
         let mut spots = spread(body, gap);
         while spots.len() > MOST {
             gap *= (spots.len() as f32 / MOST as f32).sqrt() * 1.05;
