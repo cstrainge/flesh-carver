@@ -12,7 +12,7 @@ use flesh_kernel::{Armature, Bulge, Field, Pattern, Root, Side, Strap, Vec3, twi
 use super::{
     Body, Change, Strung, Studio,
     carry::Carry,
-    select::{ARROW, Gizmo, Grip, SHAKE, Wheel, dot, length, minus, plus, side_seen},
+    select::{ARROW, Gizmo, Grip, SHAKE, dot, length, minus, plus, pull_around, side_seen},
     straps::{COUNT, bulging_at, size, thickest_at},
 };
 use crate::{Dial, OrbitCamera};
@@ -201,7 +201,7 @@ enum How {
         far: Vec3,
     },
     Turn {
-        wheel: Wheel,
+        pull: [f32; 2],
         side: f32,
     },
     Size,
@@ -557,7 +557,7 @@ impl Studio {
                 }
             }
             Some(Grip::Turn) => How::Turn {
-                wheel: Wheel::new(camera.locate(middle), at),
+                pull: pull_around(camera.locate(middle), at),
                 side: side_seen(&skin, &pattern, camera),
             },
             Some(Grip::Size) => How::Size,
@@ -1266,7 +1266,7 @@ impl Moved {
                 bring_end(&mut self.pattern, skin, to, [*far; 2]);
                 pattern = self.pattern.clone();
             }
-            How::Turn { wheel, side } => pattern.turn(*side * wheel.follow(at)),
+            How::Turn { pull, side } => pattern.turn(*side * dot(by, *pull)),
             How::Size => {
                 let [now, first] = [at, from].map(|at| length(minus(at, middle)));
                 factor = (now / first.max(1e-3)).clamp(SIZES[0], SIZES[1]);
@@ -1521,8 +1521,8 @@ mod tests {
         let (m, r) = (gizmo.middle, gizmo.ring.unwrap());
         assert!(studio.muscle_grip_press(&camera, [m[0] - r, m[1]], Grip::Turn));
         for i in 0..=8 {
-            let (sin, cos) = (FRAC_PI_2 * i as f32 / 8.0).sin_cos();
-            let at = [m[0] - r * cos, m[1] - r * sin];
+            // Straight on, even where the ring has turned off.
+            let at = [m[0] - r, m[1] - r * FRAC_PI_2 * i as f32 / 8.0];
             studio.muscles_drag(&camera, at, false);
         }
         studio.muscles_release();

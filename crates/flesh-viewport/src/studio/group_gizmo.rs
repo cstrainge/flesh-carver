@@ -14,8 +14,8 @@ use super::{
     group::{GroupGrab, Part},
     limbs::{Lay, LimbGrab, hangs_from},
     select::{
-        ARROW, FLATTEST, Gizmo, Grip, SHAKE, Wheel, dot, height_at, length, minus, plus,
-        pull_along, side_seen,
+        ARROW, FLATTEST, Gizmo, Grip, SHAKE, dot, height_at, length, minus, plus, pull_along,
+        pull_around, side_seen,
     },
     whole_limb::LimbRoot,
 };
@@ -40,7 +40,6 @@ pub(super) struct GroupGrip {
     /// For an arrow: a unit vector, and how many meters a drag goes along it.
     way: Vec3,
     pull: [f32; 2],
-    wheel: Wheel,
     /// Which way each plate and each muscle turns to follow the pointer.
     sides: [Vec<f32>; 2],
     axes: [Vec3; 3],
@@ -211,13 +210,12 @@ impl Studio {
             muscles.map(|muscle| side(under, &muscle.pattern)).collect(),
         ];
         grab.grip = Some(GroupGrip {
-            wheel: Wheel::new(gizmo.middle, at),
             sides,
             grip,
             middle: gizmo.middle,
             way: way.map_or(Vec3::ZERO, |(_, way)| *way),
             pull: match (grip, line) {
-                (Grip::Turn, _) => [0.0; 2],
+                (Grip::Turn, _) => pull_around(gizmo.middle, at),
                 (_, Some((_, line))) => pull_along(camera, start, line),
                 _ => [0.0; 2],
             },
@@ -256,10 +254,7 @@ impl Studio {
                 .iter()
                 .map(|muscle| muscle.pattern.clone())
                 .collect();
-            let far = match held.grip {
-                Grip::Turn => held.wheel.follow(at),
-                _ => dot(by, held.pull),
-            };
+            let far = dot(by, held.pull);
             match held.grip {
                 Grip::Turn | Grip::Aim | Grip::Size => {
                     let [now, first] = [at, grab.from].map(|at| length(minus(at, held.middle)));
@@ -281,7 +276,7 @@ impl Studio {
                             _ => {}
                         }
                     }
-                    self.turn_or_size(&mut held, &grab.before.armature, by, far, size, follow);
+                    self.turn_or_size(&mut held, &grab.before.armature, by, size, follow);
                     self.lay_group(grab, true);
                 }
                 _ => {
@@ -321,11 +316,11 @@ impl Studio {
         held: &mut GroupGrip,
         before: &flesh_kernel::Armature,
         by: [f32; 2],
-        far: f32,
         size: f32,
         follow: Follow,
     ) {
         let [right, up, forward] = held.axes;
+        let far = dot(by, held.pull);
         let swing = {
             // As if the dot were in the hand, with its way in the plane of the image.
             let to = held.aim + (right * by[0] + up * by[1]) / held.reach;

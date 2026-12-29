@@ -12,7 +12,7 @@ use flesh_kernel::{Field, JointId, Quat, Vec3};
 use super::{
     Studio,
     limbs::{Lay, LimbGrab, seat},
-    select::{ARROW, FLATTEST, Gizmo, Grip, Wheel, dot, height_at, length, minus, plus},
+    select::{ARROW, FLATTEST, Gizmo, Grip, dot, height_at, length, minus, plus, pull_around},
     solid_gizmo::SolidGrab,
 };
 use crate::{Dial, OrbitCamera, Tool};
@@ -77,7 +77,7 @@ pub(super) enum LimbWork {
     /// It turns around itself. The angle is on the image, and the axis in the pose.
     Roll {
         root: LimbRoot,
-        wheel: Wheel,
+        pull: [f32; 2],
         sign: f32,
     },
     /// It swings to where the pointer is.
@@ -260,13 +260,13 @@ impl Studio {
         grip.or(is_middle.then_some(Grip::Middle))
     }
 
-    /// Takes hold of a limb by its gizmo. Returns false if it is not here.
     /// Takes hold of a whole limb by its flesh, to slide it over the body.
     pub fn limb_flesh_press(&mut self, first: JointId, camera: &OrbitCamera, at: [f32; 2]) -> bool {
         self.limb_grip = Some(Grip::Middle);
         self.limb_press_at(first, camera, at)
     }
 
+    /// Takes hold of a limb by its gizmo. Returns false if it is not here.
     pub fn limb_grip_press(
         &mut self,
         first: JointId,
@@ -323,7 +323,7 @@ impl Studio {
             },
             Grip::Out => LimbWork::Out { pull },
             Grip::Turn => LimbWork::Roll {
-                wheel: Wheel::new(middle, at),
+                pull: pull_around(middle, at),
                 // It turns the way that the pointer goes around.
                 sign: if root.aim.dot(forward) < 0.0 {
                     1.0
@@ -446,8 +446,8 @@ impl Studio {
                     None => lay(1.0),
                 }
             }
-            LimbWork::Roll { root, wheel, sign } => {
-                let by = wheel.follow(at);
+            LimbWork::Roll { root, pull, sign } => {
+                let by = dot(minus(at, grab.from), *pull);
                 turned(root, Quat::from_axis_angle(root.aim, *sign * by))
             }
             LimbWork::Aim {
