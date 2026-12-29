@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Expression, Eye, Field, Floor,
-    Form, Grain, Head, HeadMap, Hide, Joint, Mask, Miter, Mouth, Part, Pelt, Plate, Pose, Press,
-    Quat, Root, Rooting, Scar, ScarRelief, Shaped, Skin, Stiff, Strap, TaperedCapsule, Tug,
-    Turning, Vec2, Vec3, Web,
+    Armature, Bone, Brush, Clay, Contour, CrossSection, Detail, Expression, Eye, FatKind, Field,
+    Floor, Form, Grain, Head, HeadMap, Hide, Joint, Mask, Miter, Mouth, Pad, Part, Pelt, Plate,
+    Pose, Press, Quat, Root, Rooting, Scar, ScarRelief, Shaped, Skin, Smear, Stiff, Strap,
+    TaperedCapsule, Tug, Turning, Vec2, Vec3, Web,
 };
 use flesh_viewport::{
     Change, ClayBuffer, FIELD_SHADER, Gpu, MovedSkin, PlateBuffers, ScarBuffers, Segment, SpaceMap,
@@ -756,6 +756,66 @@ fn the_shader_finds_the_same_paint() {
         }
         assert!(painted.iter().all(|n| *n > 10), "{painted:?}");
     }
+}
+
+/// The skin is then so far out that the mask knows nothing about that place itself.
+#[test]
+fn paint_has_no_holes_over_thick_fat() {
+    let instance = wgpu::Instance::default();
+    let Ok(gpu) = Gpu::open(&instance, None) else {
+        eprintln!("no graphics, so nothing to compare");
+        return;
+    };
+    let joint = |y: f32| Joint::new(Vec3::Y * y, 0.12, 0.02);
+    let mut body = Armature::new("pelvis", joint(0.0));
+    body.grow(Armature::ROOT, "chest", joint(0.5), Bone::default());
+    let rest = body.compile().unwrap();
+    let mut dabs = Scar::painting("fat".into(), 0.1, 1.0);
+    let bare = Clay::new(rest.clone());
+    for i in 0..=10 {
+        let from = Vec3::new(0.0, 0.17 + 0.016 * i as f32, 1.0);
+        dabs.extend(bare.bind(rest.raycast(from, -Vec3::Z).unwrap()));
+    }
+    let mut mask = Mask::new("fat".into(), &rest);
+    mask.follow(&rest, &[vec![dabs]]);
+    let smear = Arc::new(Smear::new(&mask, &rest).expect("there is paint"));
+    let kind = FatKind {
+        thick: 1.0,
+        loose: 0.0,
+        hang: 0.0,
+        lumps: 0.0,
+    };
+    body.set_pads(vec![Pad { smear, kind }]);
+    let mut fat = body.compile().unwrap();
+    let mut clay = Clay::new(fat.clone());
+    clay.follow(&fat, &[]);
+    fat.set_clay(Some(Arc::new(clay)));
+
+    let posed = mask.on(&fat);
+    let mut points = Vec::new();
+    for i in 0..100 * 100 {
+        let at = Vec3::new((i % 100) as f32, (i / 100) as f32, 0.0) / 100.0;
+        let from = Vec3::new(0.4 * (at.x - 0.5), 0.6 * at.y - 0.05, 1.0);
+        points.extend(
+            fat.raycast(from, -Vec3::Z)
+                .map(|p| p.extend(-1.0).to_array()),
+        );
+    }
+    let scars = ScarRelief::default();
+    let shown = run(&gpu, &fat, &scars, Some(&mask), &points, true, PAINT_SHADER);
+    let mut painted = 0;
+    let mut off: Vec<(f32, Vec3)> = Vec::new();
+    for ([x, y, z, _], shown) in points.iter().zip(&shown) {
+        let p = Vec3::new(*x, *y, *z);
+        let paint = posed.at(p, None);
+        painted += usize::from(paint > 0.5);
+        if (paint - shown).abs() >= 0.05 {
+            off.push((paint - shown, p));
+        }
+    }
+    assert!(painted > 1000, "{painted}");
+    let worst = off.iter().max_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+    assert!(off.is_empty(), "{} of {painted}, {worst:?}", off.len());
 }
 
 /// Strokes over the bare plates, each of which has clay of its own.

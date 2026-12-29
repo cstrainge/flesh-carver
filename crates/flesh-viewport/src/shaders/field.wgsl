@@ -1355,9 +1355,18 @@ fn painted(p: vec3f, plate: u32) -> f32 {
     if clay_at == 0u {
         return 0.0;
     }
+    let paint_at = clay_at;
+    let is_skin = plate == NO_PLATE && (sizes.clay & 3u) != 0u;
     for (var step = 0; step < 4; step++) {
-        let at = clay_bricks(q);
-        let cell = clay_cell(at);
+        clay_at = paint_at;
+        var at = clay_bricks(q);
+        var cell = clay_cell(at);
+        if cell == 0u && is_skin {
+            // Thick fat holds the skin out further than the mask reaches, but not the clay.
+            clay_at = 0u;
+            at = clay_bricks(q);
+            cell = clay_cell(at);
+        }
         if cell == 0u {
             break;
         }
@@ -1365,6 +1374,7 @@ fn painted(p: vec3f, plate: u32) -> f32 {
         let slope = base.yzw / clay_number(clay_at + CLAY_VOXEL);
         q -= slope * (base.x / max(dot(slope, slope), 0.25));
     }
+    clay_at = paint_at;
     let paint = clamp(clay_coarse(q) + clay_fine(q), 0.0, 1.0);
     clay_at = 0u;
     return paint;
