@@ -54,13 +54,13 @@ const SHARPEST: f32 = 0.35;
 const EAGER: f32 = 1.7;
 const ROUNDS: usize = 400;
 /// How often what the skin goes by is evened out before.
-const RAGGED: usize = 12;
+const RAGGED: usize = 24;
 /// How often the skin is evened out at the end.
 const EVENED: usize = 3;
 /// How often painted fat is evened out before.
-const BRUSHED: usize = 14;
+const BRUSHED: usize = 28;
 /// How often how broad the shoulders of fat are is handed on to those around.
-const SPREAD: usize = 16;
+const SPREAD: usize = 32;
 /// How often the ways that it faces are evened out.
 const FACED: usize = 3;
 /// How steeply fat rises at most.
