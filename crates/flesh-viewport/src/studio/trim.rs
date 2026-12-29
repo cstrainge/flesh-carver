@@ -176,16 +176,27 @@ mod tests {
         let count = studio.strokes().len();
         let bones = ["thumb", "middle", "ring"].map(|name| format!("{name}.3"));
         let others = bones.map(|name| studio.flesh().part(&name).unwrap().posed.start());
+        let plates = |studio: &Studio| {
+            let plates = studio.flesh().plates().iter();
+            plates.map(|plate| plate.name.clone()).collect::<Vec<_>>()
+        };
+        let all = plates(&studio);
         let [gone, kept] = cut(&mut studio, false);
+        // Its claw had nothing left to sit on.
+        assert_eq!(plates(&studio).len(), all.len() - 1);
         assert!(!is_flesh(&studio, gone) && is_flesh(&studio, kept));
         assert!(others.iter().all(|p| is_flesh(&studio, *p)));
         assert_eq!(studio.strokes().len(), count + 1);
         studio.undo();
         studio.finish_clay();
         assert!(is_flesh(&studio, gone));
+        assert_eq!(plates(&studio), all);
         // Off with everything but the tip, and it hangs together up to the shoulder.
         let [kept, gone] = cut(&mut studio, true);
         assert!(!is_flesh(&studio, gone) && is_flesh(&studio, kept));
-        assert!(!others.iter().any(|p| is_flesh(&studio, *p)));
+        // Tips of longer fingers are on this side of the cut, and keep their claws.
+        assert!(!is_flesh(&studio, others[0]));
+        assert!(!plates(&studio).iter().any(|name| name.contains("thumb")));
+        assert!(plates(&studio).iter().any(|name| name.contains("index")));
     }
 }

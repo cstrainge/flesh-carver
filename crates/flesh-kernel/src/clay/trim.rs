@@ -3,9 +3,13 @@
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     ops::Range,
+    sync::Arc,
 };
 
-use super::{Clay, EMPTY, LEAST, NODES, Outcome, PAGE, Page, SIDE, Vec3, spread};
+use super::{
+    Brush, Clay, Deed, EMPTY, LEAST, NODES, Outcome, PAGE, Page, PosedPlate, SIDE, Scar, Vec3,
+    axis, radius, spread,
+};
 
 /// How far off flesh is at most said to be right where the skin was, in coarse voxels. That
 /// ends a third of it around that.
@@ -25,7 +29,7 @@ type Spots = [f32; SIDE * SIDE * SIDE];
 
 /// Where to cut.
 #[derive(Clone, Copy, Debug)]
-struct Cut {
+pub(super) struct Cut {
     from: Vec3,
     /// Along the line and into the flesh, both as far as the cut has to meet flesh.
     sides: [Vec3; 2],
@@ -114,6 +118,47 @@ fn node_of(brick: [i32; 3], i: usize) -> [i32; 3] {
 }
 
 impl Clay {
+    fn cut_places(&self, scar: &Scar) -> Option<[Vec3; 4]> {
+        let places = scar.points().iter().map(|point| self.mold.place(point));
+        let places: Option<Vec<_>> = places.collect();
+        places?.try_into().ok()
+    }
+
+    /// All cuts through this clay.
+    pub(super) fn cuts(&self) -> Vec<Cut> {
+        let scars = self.strokes.iter().flat_map(|(deed, _)| match deed {
+            Deed::Stroke(scars) => &scars[..],
+            _ => &[],
+        });
+        let trims = scars.filter(|scar| matches!(scar.brush(), Some((Brush::Trim, _))));
+        let cuts = trims.filter_map(|scar| Cut::new(self.cut_places(scar)?));
+        cuts.chain(self.cuts.iter().copied()).collect()
+    }
+
+    /// The plates and solid limbs that have nothing left to sit on, because the flesh under
+    /// them was sliced off.
+    pub(crate) fn severed(&self) -> Vec<Arc<str>> {
+        let cuts = self.cuts();
+        let Some(body) = self.body().filter(|_| !cuts.is_empty()) else {
+            return Vec::new();
+        };
+        let is_gone = |plate: &&PosedPlate| {
+            // The middle of the limb that it is on. Skin near a cut can be anywhere.
+            let bones = self.bones.iter().map(|bone| {
+                let (t, away) = axis(&bone.rest, plate.origin);
+                let middle = bone.rest.start().lerp(bone.rest.end(), t);
+                (away - radius(&bone.rest, t), middle)
+            });
+            let Some((_, root)) = bones.min_by(|a, b| a.0.total_cmp(&b.0)) else {
+                return false;
+            };
+            cuts.iter().any(|cut| cut.past(root) > 0.0)
+                && self.mold.distance(root) > self.lookup(root, false)
+        };
+        let plates = body.plates().iter().filter(is_gone);
+        plates.map(|plate| plate.name.clone()).collect()
+    }
+
     /// Slices off all flesh that hangs together past a cut: the first two places are the ends
     /// of a line over the skin, the third is how deep it goes, and the last is on the side that
     /// comes off. What is past the cut but does not hang on it stays.

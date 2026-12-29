@@ -59,6 +59,7 @@ impl Stack {
     pub fn new(plain: &Clay) -> Self {
         let mut mix = plain.clone();
         // Nothing is sculpted on it.
+        mix.cuts = plain.cuts();
         mix.strokes.clear();
         mix.patch = Patch::default();
         mix.others.clear();

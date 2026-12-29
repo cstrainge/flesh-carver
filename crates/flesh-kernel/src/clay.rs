@@ -33,6 +33,7 @@ use crate::{
 };
 
 use shift::Shift;
+use trim::Cut;
 
 mod between;
 mod pack;
@@ -350,6 +351,8 @@ pub struct Clay {
     slope: f32,
     /// The strokes that are in it, each with what it replaced, if that is still known.
     strokes: Vec<Done>,
+    /// Cuts of strokes that it no longer knows, see [`Stack`].
+    cuts: Vec<Cut>,
     patch: Patch,
     /// The marks of others that go along with the stroke in hand and are to be strokes of their
     /// own, see [`along`](Self::along).
@@ -688,6 +691,7 @@ impl Clay {
             deepest: 0.0,
             slope: 0.0,
             strokes: Vec::new(),
+            cuts: Vec::new(),
             patch: Patch::default(),
             others: Vec::new(),
             spared: Vec::new(),
