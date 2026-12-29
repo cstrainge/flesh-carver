@@ -27,7 +27,7 @@ pub(super) struct LimbGrab {
     pub(super) skin: Field,
     /// Where the limb comes out of the resting skin, and how it lies now.
     pub(super) start: Vec3,
-    lay: Lay,
+    pub(super) lay: Lay,
     /// Where it sits in the flesh, if all of it is solid.
     pub(super) seat: Option<Seat>,
     /// What a drag does to it.
@@ -389,7 +389,69 @@ impl Studio {
     }
 
     /// Puts the limb somewhere. It stays where it was put last if it cannot be there.
-    pub(super) fn lay_limb(&mut self, grab: &mut LimbGrab, mut lay: Lay) {
+    pub(super) fn lay_limb(&mut self, grab: &mut LimbGrab, lay: Lay) {
+        let lay = self.fitted(grab, lay);
+        if !self.lay_in_file(grab, lay, false) {
+            return;
+        }
+        let before = &grab.before.armature;
+        let Some(document) = &mut self.document else {
+            return;
+        };
+        let built = document.build();
+        let points = own_points(&built);
+        let Some(armature) = built.armature else {
+            return;
+        };
+        let turn = (&*grab.limb, grab.lay.turn);
+        self.pose = self.turned_pose(before, &grab.pose, &armature, &[turn]);
+        if grab.pieces.iter().flatten().any(Piece::moves)
+            && let Ok(flesh) = armature.compile()
+        {
+            let root = |name: &str| Some(before.joint_at_rest(before.find(name)?).position);
+            let root = root(&grab.limb).unwrap_or(grab.start);
+            let lay = |piece: &Piece| piece.lay(&flesh, grab, root);
+            let strokes = grab.pieces.iter();
+            self.strokes = strokes
+                .map(|stroke| stroke.iter().map(lay).collect())
+                .collect();
+        }
+        self.set_body(Body { armature, points });
+        self.repose();
+    }
+
+    /// The pose from before, with the bends of each of these limbs turned along with it.
+    pub(super) fn turned_pose(
+        &self,
+        before: &Armature,
+        pose: &Pose,
+        after: &Armature,
+        limbs: &[(&str, Quat)],
+    ) -> Pose {
+        let mut pose = pose.carried(before, after);
+        for (limb, turn) in limbs {
+            let twin = self.other(limb);
+            for (joint, _) in after.joints(&Pose::default()) {
+                let name = after.name(joint);
+                let turn = if hangs_from(after, name, limb) {
+                    *turn
+                } else if twin
+                    .as_deref()
+                    .is_some_and(|twin| hangs_from(after, name, twin))
+                {
+                    mirrored_turn(*turn)
+                } else {
+                    continue;
+                };
+                let bend = pose.rotation(joint);
+                pose.bend(joint, (turn * bend * turn.inverse()).normalize());
+            }
+        }
+        pose
+    }
+
+    /// The closest to a lay that the limb has room for.
+    pub(super) fn fitted(&self, grab: &LimbGrab, mut lay: Lay) -> Lay {
         let before = &grab.before.armature;
         let skin = &grab.skin;
         let limb = before.find(&grab.limb);
@@ -417,6 +479,15 @@ impl Studio {
                 lay = grab.lay;
             }
         }
+        lay
+    }
+
+    /// Lays a limb and its twin in the file, or leaves them the way they lay last if they
+    /// can't go there. Returns false if there is no place for that either. `too` is for one
+    /// more limb of the same drag.
+    pub(super) fn lay_in_file(&mut self, grab: &mut LimbGrab, lay: Lay, too: bool) -> bool {
+        let before = &grab.before.armature;
+        let skin = &grab.skin;
         let twin = self.other(&grab.limb);
         // What only turns or grows stays on the bone that it is on.
         let seat_at = |at: Vec3| match at == grab.start {
@@ -424,10 +495,10 @@ impl Studio {
             false => seat_of_limb(before, skin, &grab.limb, at),
         };
         let Some(document) = &mut self.document else {
-            return;
+            return false;
         };
         let Some((mut home, mut along)) = seat_at(lay.at) else {
-            return;
+            return false;
         };
         let slide = |lay: Lay, home: Option<&str>, along: f32| {
             let slide = Slide {
@@ -440,14 +511,17 @@ impl Studio {
                 size: lay.size,
                 length: lay.length,
             };
-            document.slide(&slide)
+            match too {
+                true => document.also(|document| document.slide(&slide)),
+                false => document.slide(&slide),
+            }
         };
         let mut slide = slide;
         if slide(lay, home.as_deref(), along) {
             grab.lay = lay;
         } else {
             let Some(last) = seat_at(grab.lay.at) else {
-                return;
+                return false;
             };
             (home, along) = last;
             slide(grab.lay, home.as_deref(), along);
@@ -467,25 +541,7 @@ impl Studio {
             };
             document.also(|document| document.slide(&slide));
         }
-        let built = document.build();
-        let points = own_points(&built);
-        let Some(armature) = built.armature else {
-            return;
-        };
-        self.pose = turned_pose(grab, &armature, twin.as_deref());
-        if grab.pieces.iter().flatten().any(Piece::moves)
-            && let Ok(flesh) = armature.compile()
-        {
-            let root = |name: &str| Some(before.joint_at_rest(before.find(name)?).position);
-            let root = root(&grab.limb).unwrap_or(grab.start);
-            let lay = |piece: &Piece| piece.lay(&flesh, grab, root);
-            let strokes = grab.pieces.iter();
-            self.strokes = strokes
-                .map(|stroke| stroke.iter().map(lay).collect())
-                .collect();
-        }
-        self.set_body(Body { armature, points });
-        self.repose();
+        true
     }
 
     /// Lets go. Returns false if no limb was in hand.
@@ -550,31 +606,12 @@ fn laid(flesh: &Field, width: f32, points: impl IntoIterator<Item = Vec3>) -> Sc
 }
 
 /// Whether a joint is a limb's first, or hangs from it.
-fn hangs_from(body: &Armature, joint: &str, limb: &str) -> bool {
+pub(super) fn hangs_from(body: &Armature, joint: &str, limb: &str) -> bool {
     let Some(limb) = body.find(limb) else {
         return false;
     };
     std::iter::successors(body.find(joint), |joint| body.parent_of(*joint))
         .any(|joint| joint == limb)
-}
-
-/// The pose from before, with the bends of the limb turned along with it.
-fn turned_pose(grab: &LimbGrab, armature: &Armature, twin: Option<&str>) -> Pose {
-    let before = &grab.before.armature;
-    let mut pose = grab.pose.carried(before, armature);
-    for (joint, _) in armature.joints(&Pose::default()) {
-        let name = armature.name(joint);
-        let turn = if hangs_from(armature, name, &grab.limb) {
-            grab.lay.turn
-        } else if twin.is_some_and(|twin| hangs_from(armature, name, twin)) {
-            mirrored_turn(grab.lay.turn)
-        } else {
-            continue;
-        };
-        let bend = pose.rotation(joint);
-        pose.bend(joint, (turn * bend * turn.inverse()).normalize());
-    }
-    pose
 }
 
 /// The bone that a place on the skin belongs to, and how far along it is.

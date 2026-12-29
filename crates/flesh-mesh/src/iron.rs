@@ -101,6 +101,13 @@ impl Iron<'_> {
         self.worst(mesh, point, out) <= 0.0
     }
 
+    /// Whether an edge goes from here through the air to another limb.
+    fn is_in_air(&self, mesh: &Mesh, point: usize) -> bool {
+        let p = mesh.points[point];
+        let mut near = self.near[point].iter();
+        near.any(|n| self.surface.air_between(p, mesh.points[*n as usize]) > 0.0)
+    }
+
     /// How long the edges around a point are, across the limb and not along it, where they
     /// can be longer than it is thick.
     fn edge(mesh: &Mesh, near: &[Vec<u32>], point: usize) -> f32 {
@@ -153,7 +160,7 @@ impl Iron<'_> {
         let bad = |mesh: &Mesh| {
             let is_bad = |(i, edge): &(&usize, &f32)| {
                 let away = self.surface.distance(mesh.points[**i]).abs();
-                away > AWAY * **edge || self.is_folded(mesh, **i)
+                away > AWAY * **edge || self.is_folded(mesh, **i) || self.is_in_air(mesh, **i)
             };
             patch.iter().zip(&edges).filter(is_bad).count()
         };

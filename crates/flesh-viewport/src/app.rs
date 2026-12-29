@@ -1061,7 +1061,11 @@ impl App {
             .then(|| {
                 let joint = || Some(self.studio.joint_gizmo(self.selected()?, &self.camera));
                 let limb = || self.studio.limb_gizmo(self.limb_in_hand()?, &self.camera);
-                self.studio.gizmo(&self.camera).or_else(limb).or_else(joint)
+                let group = self.studio.group_gizmo(&self.camera);
+                group
+                    .or_else(|| self.studio.gizmo(&self.camera))
+                    .or_else(limb)
+                    .or_else(joint)
             })
             .flatten()
             .or_else(|| {
@@ -2598,6 +2602,7 @@ impl App {
         };
         self.studio.finish_clay();
         let flesh = self.studio.resting_flesh();
+        let moves = self.studio.moves().to_vec();
         let scars = self.studio.strokes().to_vec();
         let masks = self.studio.masks().to_vec();
         self.errands.push(Errand::Work(Box::new(move || {
@@ -2612,6 +2617,7 @@ impl App {
                 &armature,
                 original.as_ref(),
                 &flesh,
+                &moves,
                 &scars,
                 &masks,
                 &path,
@@ -3296,6 +3302,9 @@ impl App {
         }
         if let Some((at, reach)) = self.touch() {
             self.grip = match self.tool {
+                Tool::Select if !self.studio.group().is_empty() => {
+                    self.studio.group_grip_near(&self.camera, at, reach)
+                }
                 Tool::Select => self.gizmo_under(at, reach).map(|(_, grip)| grip),
                 Tool::Plate => self.studio.corner_near(&self.camera, at, reach),
                 _ => None,
@@ -3506,6 +3515,10 @@ impl App {
                 }
                 if !self.studio.group().is_empty() {
                     let marked = Some(reach);
+                    if self.studio.group_grip_press(&self.camera, at, reach) {
+                        self.grip = self.studio.group_grip_in_hand();
+                        return Some(Drag::Group);
+                    }
                     if self.studio.group_press(&self.camera, at, marked) {
                         return Some(Drag::Group);
                     }

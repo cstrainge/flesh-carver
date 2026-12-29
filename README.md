@@ -51,6 +51,9 @@ and only that. *Hide* folds it away, and *Settings* brings it back.
   makes it thicker.
   `Shift`-click to pick several parts, or drag a box around them with `Cmd` or `Ctrl`
   held. Then drag one and they all go: a row of plates, or two whole fingers.
+  They get one gizmo together: an arrow moves all of them one way, up, sideways or to the
+  front. The ring turns, the dot swings and the square sizes each limb and plate on its own
+  place, so fingers stay on the hand. Picked joints turn around their middle.
   A click on bare flesh with `Shift` picks a whole limb.
   With two plates picked, *Join* makes them one.
   *Row* repeats the plate, rib or small limb that is picked along the next line you drag:
@@ -581,6 +584,10 @@ Those with a name that face capture knows are called just what it calls them, so
 comes out as `noseSneerLeft` and `noseSneerRight`. Names of your own stay as they are, and what
 a creature has no expression for is left out. Use either the shapes or the bones of a jaw or a
 lid, because the two add up. In Unreal, turn on **Import Morph Targets**. Nanite ignores them.
+
+Every move from the timeline is a clip of its own, under its own name, with bones and shapes
+worked out for each of its 30 frames a second. Nothing has to be wired up to play one. Jiggle
+and loose limbs are not in it yet.
 
 All skin is laid out flat for textures, with seams where they show least, and all versions
 share that layout. Next to the `.fbx` you get a folder of textures, and Blender shows the
