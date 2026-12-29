@@ -62,7 +62,7 @@ const DRAG: f32 = 2.5;
 const SLACK: usize = 30;
 
 /// The ways a limb glides: along the bone beneath it, and around that.
-const GLIDES: [(&str, Vec2); 4] = [
+pub(crate) const GLIDES: [(&str, Vec2); 4] = [
     ("glide_on", Vec2::X),
     ("glide_back", Vec2::NEG_X),
     ("glide_around", Vec2::Y),

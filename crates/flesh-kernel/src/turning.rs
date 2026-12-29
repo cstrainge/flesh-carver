@@ -27,10 +27,11 @@ pub enum Turning {
         /// How far it opens and closes from rest. The first is never above 0, and the
         /// second never below.
         range: [f32; 2],
-        /// How far it gives to either side, like a knee.
-        give: f32,
-        /// How far the limb turns about itself, either way.
-        twist: f32,
+        /// How far it gives to the sides, like a knee. The first is never above 0 and the
+        /// second never below. A wrist goes further away from the thumb than toward it.
+        give: [f32; 2],
+        /// How far the limb turns about itself, one way and the other, just like that.
+        twist: [f32; 2],
         /// Whether the bend turns along with the twist, like a wrist: a hand that is turned
         /// over still bends toward its palm. Otherwise the limb only turns about itself
         /// and bends the same way as before, like an elbow.
@@ -44,9 +45,9 @@ pub enum Turning {
         /// that rest is not in it.
         way: f32,
         lean: f32,
-        /// How far the limb turns about itself, either way. A forearm is a cone with hardly
-        /// any width and a lot of this.
-        twist: f32,
+        /// How far the limb turns about itself, one way and the other. A forearm is a cone
+        /// with hardly any width and a lot of this.
+        twist: [f32; 2],
     },
 }
 
@@ -59,9 +60,17 @@ impl Turning {
     /// The most that a hinge gives. Further to the side it would be another way to bend.
     pub const MOST_GIVE: f32 = 80.0 / 180.0 * PI;
 
+    /// As far one way as the other.
+    pub const fn even(angle: f32) -> [f32; 2] {
+        [-angle, angle]
+    }
+
     /// The same with numbers that make sense.
     pub fn tidy(self) -> Self {
         let sane = |x: f32| if x.is_finite() { x } else { 0.0 };
+        let ends = |[least, most]: [f32; 2], far: f32| {
+            [sane(least).clamp(-far, 0.0), sane(most).clamp(0.0, far)]
+        };
         let around = |way: f32| {
             let way = sane(way);
             // Straight back is the same either way, and would go back and forth.
@@ -81,13 +90,10 @@ impl Turning {
                 follows,
             } => Self::Hinge {
                 follows,
-                give: sane(give).clamp(0.0, Self::MOST_GIVE),
-                twist: sane(twist).clamp(0.0, Self::FARTHEST),
+                give: ends(give, Self::MOST_GIVE),
+                twist: ends(twist, Self::FARTHEST),
                 way: around(way),
-                range: [
-                    sane(range[0]).clamp(-Self::FARTHEST, 0.0),
-                    sane(range[1]).clamp(0.0, Self::FARTHEST),
-                ],
+                range: ends(range, Self::FARTHEST),
             },
             Self::Cone {
                 width,
@@ -100,7 +106,7 @@ impl Turning {
                     width,
                     way: around(way),
                     lean: sane(lean).clamp(0.0, width),
-                    twist: sane(twist).clamp(0.0, Self::FARTHEST),
+                    twist: ends(twist, Self::FARTHEST),
                 }
             }
         }
@@ -108,8 +114,14 @@ impl Turning {
 
     /// The same for the joint on the other side of the body.
     pub fn mirrored(mut self) -> Self {
-        if let Self::Hinge { way, .. } | Self::Cone { way, .. } = &mut self {
+        // What was one side is the other one there.
+        let swap = |[least, most]: [f32; 2]| [-most, -least];
+        if let Self::Hinge { give, .. } = &mut self {
+            *give = swap(*give);
+        }
+        if let Self::Hinge { way, twist, .. } | Self::Cone { way, twist, .. } = &mut self {
             *way = -*way;
+            *twist = swap(*twist);
         }
         self.tidy()
     }
@@ -207,14 +219,14 @@ fn within_hinge(
     rotation: Quat,
     plane: [Vec3; 2],
     range: [f32; 2],
-    [give, twist]: [f32; 2],
+    [give, twist]: [[f32; 2]; 2],
     follows: bool,
 ) -> Quat {
     let [bent, aside, turned] = hinge_parts(rotation, plane, follows);
     let parts = [
         stop(range, bent),
-        aside.clamp(-give, give),
-        turned.clamp(-twist, twist),
+        aside.clamp(give[0], give[1]),
+        stop(twist, turned),
     ];
     let held = hinge_turn(parts, plane, follows);
     if held.angle_between(rotation) < SLACK {
@@ -225,13 +237,14 @@ fn within_hinge(
 }
 
 /// The nearest rotation that keeps a limb in a cone.
-fn within_cone(rotation: Quat, along: Vec3, middle: Vec3, width: f32, twist: f32) -> Quat {
+fn within_cone(rotation: Quat, along: Vec3, middle: Vec3, width: f32, twist: [f32; 2]) -> Quat {
     let now = rotation * along;
     let swing = Quat::from_rotation_arc(along, now);
     let turned = untwisted(rotation, along, swing);
     let away = middle.angle_between(now);
     let is_in = away <= width + SLACK;
-    if is_in && turned.abs() <= twist + SLACK {
+    let twists = (twist[0] - SLACK..=twist[1] + SLACK).contains(&turned);
+    if is_in && twists {
         return rotation;
     }
     let swing = if is_in {
@@ -241,7 +254,7 @@ fn within_cone(rotation: Quat, along: Vec3, middle: Vec3, width: f32, twist: f32
         let axis = axis.unwrap_or_else(|| middle.any_orthonormal_vector());
         Quat::from_rotation_arc(along, Quat::from_axis_angle(axis, width) * middle)
     };
-    let turned = Quat::from_axis_angle(along, turned.clamp(-twist, twist));
+    let turned = Quat::from_axis_angle(along, stop(twist, turned));
     (swing * turned).normalize()
 }
 
@@ -355,7 +368,7 @@ impl Armature {
     /// The same, if it has no other way to turn at all.
     pub(crate) fn strict_hinge(&self, joint: JointId) -> Option<Hinge> {
         match self.turning(joint) {
-            Turning::Hinge { give, twist, .. } if give.max(twist) > 0.0 => None,
+            Turning::Hinge { give, twist, .. } if give != [0.0; 2] || twist != [0.0; 2] => None,
             _ => self.hinge(joint),
         }
     }
@@ -384,7 +397,7 @@ impl Armature {
                 ..
             } => {
                 let plane = [along, self.toward(joint, way)];
-                hinge_parts(bend, plane, follows && twist > 0.0)
+                hinge_parts(bend, plane, follows && twist != [0.0; 2])
             }
             Turning::Cone { way, lean, .. } => {
                 let middle = along * lean.cos() + self.toward(joint, way) * lean.sin();
@@ -407,7 +420,10 @@ impl Armature {
             return None;
         };
         let [along, _] = self.limb_beyond(joint);
-        Some(([along, self.toward(joint, way)], follows && twist > 0.0))
+        Some((
+            [along, self.toward(joint, way)],
+            follows && twist != [0.0; 2],
+        ))
     }
 
     /// How a joint's twist turns the way that it bends.
@@ -452,7 +468,13 @@ impl Armature {
             } => {
                 let [along, _] = self.limb_beyond(joint);
                 let plane = [along, self.toward(joint, way)];
-                within_hinge(bend, plane, range, [give, twist], follows && twist > 0.0)
+                within_hinge(
+                    bend,
+                    plane,
+                    range,
+                    [give, twist],
+                    follows && twist != [0.0; 2],
+                )
             }
             Turning::Cone {
                 width,

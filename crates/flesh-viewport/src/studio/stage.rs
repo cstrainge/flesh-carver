@@ -60,14 +60,38 @@ impl Studio {
         self.repose();
     }
 
-    /// Makes a key of how it stands now, as one step to undo. Returns false if it is not on
-    /// stage.
+    /// Makes a key of all of how it stands now, as one step to undo. Returns false if it is not
+    /// on stage.
     pub fn set_key(&mut self) -> bool {
         let pose = self.pose.clone();
         self.key_pose(&pose)
     }
 
-    /// The same, when it stood in the pose `before` until the hand changed that.
+    /// Has all eyes shut at this frame and open again right after, as one step to undo.
+    /// Returns false if there is nothing to shut.
+    pub fn blink(&mut self) -> bool {
+        let Some(Stage { name, frame, .. }) = &self.stage else {
+            return false;
+        };
+        let (name, frame) = (name.clone(), *frame);
+        let mut moves = self.moves.to_vec();
+        let known = moves.iter().position(|it| it.name == name);
+        let i = known.unwrap_or_else(|| {
+            moves.push(Move::new(&name, FRAMES, true));
+            moves.len() - 1
+        });
+        if moves[i].keys().is_empty() {
+            moves[i].set_key(0, Stance::of(&self.armature, &self.pose));
+        }
+        let blinks = moves[i].blink(&self.armature, frame);
+        if blinks {
+            self.note_moves(moves);
+            self.stand(&name, frame);
+        }
+        blinks
+    }
+
+    /// Makes a key of what is not as in the pose `before`, which the hand has changed.
     pub(super) fn key_pose(&mut self, before: &Pose) -> bool {
         let Some(Stage { name, frame, .. }) = &self.stage else {
             return false;
@@ -82,7 +106,9 @@ impl Studio {
             // It has to come from somewhere, or nothing would move.
             moves[i].set_key(0, Stance::of(&self.armature, before));
         }
-        moves[i].set_key(*frame, Stance::of(&self.armature, &self.pose));
+        let [before, now] = [before, &self.pose].map(|pose| Stance::of(&self.armature, pose));
+        let only = now.changes(&before);
+        moves[i].hold(*frame, now, only);
         self.note_moves(moves);
         true
     }
@@ -143,7 +169,7 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use flesh_creature::Document;
-    use flesh_kernel::Quat;
+    use flesh_kernel::{Quat, Vec3};
 
     use super::*;
 
@@ -163,10 +189,14 @@ mod tests {
 ";
 
     fn arm(name: &str) -> Studio {
+        open(name, ARM)
+    }
+
+    fn open(name: &str, creature: &str) -> Studio {
         let folder = std::env::temp_dir().join(format!("stage-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("arm.flesh");
-        std::fs::write(&path, ARM).unwrap();
+        std::fs::write(&path, creature).unwrap();
         Studio::open(Document::open(&path).unwrap()).unwrap()
     }
 
@@ -243,5 +273,101 @@ mod tests {
         studio.redo();
         studio.stand("wave", 10);
         assert!((angle(&studio, "arm.2") - 0.8).abs() < 1e-3);
+    }
+
+    const LOOKER: &str = "creature looker {
+  anatomy {
+    bone neck {
+      points = [(0, 0, 0), (0, 0.2, 0), (0, 0.4, 0)]
+      radius = 0.08
+    }
+    eye eye1_left {
+      parent = neck.points[1.8]
+      toward = (0.4, 0, 1)
+      size = 0.02
+    }
+    eye eye1_right {
+      parent = neck.points[1.8]
+      toward = (-0.4, 0, 1)
+      size = 0.02
+    }
+  }
+}
+";
+
+    #[test]
+    fn it_looks_at_you_cocks_its_head_and_blinks_once() {
+        let mut studio = open("look", LOOKER);
+        let path = studio.document.as_ref().unwrap().path().to_owned();
+        let lids = |studio: &Studio| {
+            let rest = studio.armature.eyes()[0].open;
+            ["eye1_left", "eye1_right"].map(|name| studio.pose.opening(name).unwrap_or(rest))
+        };
+        studio.stand("look", 40);
+        bend(&mut studio, "neck.1", 0.6);
+        let turns = |studio: &mut Studio| {
+            let frames = (0..=40).map(|frame| {
+                studio.stand("look", frame);
+                angle(studio, "neck.1")
+            });
+            frames.collect::<Vec<_>>()
+        };
+        let before = turns(&mut studio);
+
+        // The eyes turn to you while the head is still on its way.
+        studio.stand("look", 10);
+        let you = Vec3::new(0.1, 0.5, 3.0);
+        studio.look_at(you);
+        for eye in studio.flesh().eyes() {
+            let sight = eye.gaze * Vec3::Z;
+            assert!(sight.distance((you - eye.center).normalize()) < 1e-3);
+        }
+        let gaze = studio.pose.opening("eye1_left.look_front");
+        assert!(gaze.is_some_and(|to| to.abs() > 0.1));
+        studio.stand("look", 20);
+        assert!(studio.blink());
+        assert!(lids(&studio).iter().all(|open| *open < 0.01));
+        let keys: Vec<_> = studio.moves()[0].keys().iter().map(|k| k.frame).collect();
+        assert_eq!(keys, [0, 10, 17, 20, 25, 40]);
+
+        // Neither of these stops the head.
+        for (was, now) in before.iter().zip(turns(&mut studio)) {
+            assert!((was - now).abs() < 1e-3, "{was} {now}");
+        }
+        let shut = |studio: &mut Studio| {
+            let shut = (0..=400).map(|tenth| {
+                studio.perform("look", tenth as f32 / 10.0, 0.0);
+                lids(studio)[0] < 0.1
+            });
+            shut.collect::<Vec<_>>()
+        };
+        let all = shut(&mut studio);
+        let blinks = all.windows(2).filter(|two| !two[0] && two[1]).count();
+        assert_eq!(blinks, 1);
+        studio.stand("look", 10);
+        assert_eq!(studio.pose.opening("eye1_left.look_front"), gaze);
+
+        // All of it is in the file.
+        let moves = studio.moves().to_vec();
+        studio.save().unwrap();
+        let mut again = Studio::open(Document::open(&path).unwrap()).unwrap();
+        assert!(!again.is_unsaved());
+        for (one, other) in moves[0].keys().iter().zip(again.moves()[0].keys()) {
+            assert_eq!(one.stance.only, other.stance.only);
+        }
+        assert_eq!(shut(&mut again), all);
+
+        // A key of the eyes that is moved onto one of the body goes along with it.
+        studio.change_move("look", |it| {
+            let blink = it.take_key(20).unwrap();
+            it.lay_key(40, blink);
+        });
+        studio.stand("look", 40);
+        assert!((angle(&studio, "neck.1") - 0.6).abs() < 1e-3);
+        assert!(lids(&studio)[0] < 0.01);
+        studio.undo();
+        studio.undo();
+        studio.stand("look", 20);
+        assert!(lids(&studio)[0] > 0.3);
     }
 }
