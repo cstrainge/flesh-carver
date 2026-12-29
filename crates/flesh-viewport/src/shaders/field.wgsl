@@ -3190,7 +3190,8 @@ fn skin_near(posed: vec3f, p: vec3f, page: u32) -> vec4f {
             rooms.y += other.room * weight;
             total.y += weight;
         }
-        if away > most {
+        // A corner without any room was lost, and where it ended up is no other side of a fold.
+        if away > most && other.room > 0.0 {
             most = away;
             holds[1] = other.hold;
             let own = head_four(hold_at(other.hold) + 16u);

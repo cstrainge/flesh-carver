@@ -375,7 +375,9 @@ fn soft_shadow(origin: vec3f, ray: vec3f) -> f32 {
             continue;
         }
         let away = solid_distance(p, cell);
-        light = min(light, 0.5 + 6.0 * away / t);
+        // Where nobody measured it, that only says how far it is at least, and dims nothing.
+        let is_known = cell.at == 0u || map_number(cell.at + CELL_DISTANCE) != CELL_FAR;
+        light = min(light, select(1.0, 0.5 + 6.0 * away / t, is_known));
         if light <= 0.0 {
             return 0.0;
         }
