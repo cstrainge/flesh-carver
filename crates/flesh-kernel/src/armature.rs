@@ -20,7 +20,7 @@ use crate::{
     side::twin_name,
     snug::Skeleton,
     solid::{Run, Stop as Joined},
-    strap::{Bend, RootSeat, StrapBed, bow, bunching},
+    strap::{JointBend, RootSeat, StrapBed, bow, bunching},
     tie::Place,
     tug::{Footing, shared},
     web::Stop,
@@ -3043,7 +3043,7 @@ impl Armature {
                 };
                 (at(end) - at(joint)).normalize_or_zero()
             };
-            Bend {
+            JointBend {
                 joint: [0, 1].map(|pose| frames[pose][joint].0),
                 radius: self.joint(joint).1.radius,
                 ways: [way(before), way(after)],

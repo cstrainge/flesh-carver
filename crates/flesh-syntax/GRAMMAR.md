@@ -399,8 +399,10 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 2. `thickness` is the radius of its ends, in meters.
 3. `shape` is a list of how thick it is in between: `[(0.3, 0.05), (0.7, 0.02)]` is a
    bulge of 5 cm three tenths of the way along, and 2 cm at seven tenths. It is the
-   radius on the resting body. A third number, as in `(0.3, 0.05, 0.2)`, takes the muscle
-   aside there, by a fifth of the way between its ends. That steers it around things.
+   radius on the resting body.
+   `bends = [(0.3, 0.2)]` takes the muscle aside three tenths of the way along, by a fifth
+   of the way between its ends. That steers it around things. Older files say that with a
+   third number in `shape`, as in `(0.3, 0.05, 0.2)`.
 4. `flat` goes from 0, a round cord, to 1, a broad band.
 5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
 6. `wide = [3, 0.8]` makes the two ends three times as wide and four fifths as wide as
@@ -878,8 +880,10 @@ is strung. It bunches up when its ends come closer, and thins when they part.
 2. `thickness` is the radius of its ends, in meters.
 3. `shape` is a list of how thick it is in between: `[(0.3, 0.05), (0.7, 0.02)]` is a
    bulge of 5 cm three tenths of the way along, and 2 cm at seven tenths. It is the
-   radius on the resting body. A third number, as in `(0.3, 0.05, 0.2)`, takes the muscle
-   aside there, by a fifth of the way between its ends. That steers it around things.
+   radius on the resting body.
+   `bends = [(0.3, 0.2)]` takes the muscle aside three tenths of the way along, by a fifth
+   of the way between its ends. That steers it around things. Older files say that with a
+   third number in `shape`, as in `(0.3, 0.05, 0.2)`.
 4. `flat` goes from 0, a round cord, to 1, a broad band.
 5. `tone` is how hard it bunches up, from 0 to 1. Without it that is 0.5.
 6. `wide = [3, 0.8]` makes the two ends three times as wide and four fifths as wide as

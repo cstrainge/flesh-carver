@@ -24,7 +24,7 @@ use flesh_viewport::{
 use crate::{
     about, ball,
     paint::{self, paint},
-    palette, side,
+    palette, side, timeline,
 };
 
 pub const PANEL: Color32 = paint::solid(colors::PANEL);
@@ -97,7 +97,7 @@ pub fn show(ui: &mut Ui, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     let ball_at = vec2(-GAP - side::room(&context), UNDER_FILE_BAR);
     ball::show(&context, desk, ball_at, actions);
     tool_bar(&context, desk, actions);
-    tray(&context, desk);
+    tray(&context, desk, actions);
     side::show(&context, desk, actions);
     if let Some(choices) = desk.choices {
         chooser(&context, desk, choices, actions);
@@ -382,7 +382,7 @@ fn tool_button(ui: &mut Ui, label: &str, icon: &Icon, is_picked: bool) -> egui::
 }
 
 /// What the tool in hand does, at the bottom between the tools and the settings.
-fn tray(context: &Context, desk: &Desk<'_>) {
+fn tray(context: &Context, desk: &Desk<'_>, actions: &mut Vec<Action>) {
     let id = Id::unique("tray");
     let size = || context.memory(|memory| memory.area_rect(id).map(|rect| rect.size()));
     let last_size = size();
@@ -395,7 +395,12 @@ fn tray(context: &Context, desk: &Desk<'_>) {
         .anchor(Align2::CENTER_BOTTOM, vec2(0.5 * (left - right), -GAP))
         .show(context, |ui| {
             // What the frames take.
-            ui.set_max_width((room - 30.0).min(620.0));
+            let most = if desk.timeline.is_some() {
+                1100.0
+            } else {
+                620.0
+            };
+            ui.set_max_width((room - 30.0).min(most));
             if let Some(message) = desk.message {
                 ui.vertical_centered(|ui| {
                     panel().show(ui, |ui| ui.label(RichText::new(message).color(ALARM)));
@@ -405,6 +410,20 @@ fn tray(context: &Context, desk: &Desk<'_>) {
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 4.0;
+                if let Some(it) = &desk.timeline {
+                    timeline::show(ui, desk, it, actions);
+                    let hint = match it.keys.is_empty() {
+                        true => {
+                            "Click a frame on the line, then pose the creature. That makes a key."
+                        }
+                        false => {
+                            "Posing makes a key at this frame. Drag a key to move it, with Alt to \
+                             copy it."
+                        }
+                    };
+                    ui.label(RichText::new(hint).color(DIM).size(12.0));
+                    return;
+                }
                 ui.label(plain::hint(desk));
                 let hint = "Drag beside the creature to turn it, or right-drag to turn around a \
                             spot. Scroll: zoom. Shift-drag: slide.";
