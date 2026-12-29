@@ -29,6 +29,7 @@ pub fn drift_texture(
         );
         ([nx, ny, nz + 1], texels)
     });
+    crate::renderer::send(16 * texels.len());
     let texture = device.create_texture_with_data(
         queue,
         &descriptor(size),

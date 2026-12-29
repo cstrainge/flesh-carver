@@ -31,6 +31,8 @@ pub struct Scar {
     brush: Option<(Brush, f32)>,
     /// The [`Mask`](crate::Mask) that it is painted on, instead of changing the shape.
     mask: Option<Arc<str>>,
+    /// Whether it is on the bones inside of the flesh, and not on the skin.
+    in_bone: bool,
     /// How thick the limb was where it was made, if it grows and shrinks with that.
     girth: Option<f32>,
     /// How a lock of hair runs: how far each place along it is from its root, in the frame of
@@ -198,7 +200,26 @@ impl Scar {
     /// Whether it changes the shape of the skin or of a plate, as a brush does. Scars, paint and
     /// hair do not.
     pub fn is_clay(&self) -> bool {
+        !self.in_bone && self.is_shaping()
+    }
+
+    /// Whether it changes a shape, wherever that is.
+    pub fn is_shaping(&self) -> bool {
         self.mask.is_none() && self.brush.is_some_and(|(brush, _)| brush != Brush::Hair)
+    }
+
+    /// Whether it is on the bones [inside](crate::Armature::compile_bones) of the flesh. The
+    /// skin knows nothing of it then.
+    pub fn is_in_bone(&self) -> bool {
+        self.in_bone
+    }
+
+    /// The same stroke on the bones, or on the skin.
+    pub fn put_in_bone(&self, in_bone: bool) -> Self {
+        Self {
+            in_bone,
+            ..self.clone()
+        }
     }
 
     /// The mask that it is painted on, or `None` if it changes the shape.
@@ -251,6 +272,7 @@ impl Scar {
             && self.brush == other.brush
             && self.dose() == other.dose()
             && self.mask == other.mask
+            && self.in_bone == other.in_bone
             && self.hair == other.hair
             && self.look == other.look
             && self.points == other.points
@@ -377,6 +399,7 @@ impl Scar {
             width: self.width,
             brush: self.brush,
             mask: self.mask.clone(),
+            in_bone: self.in_bone,
             girth: self.girth,
             hair: self.hair.clone(),
             look: self.look,
@@ -431,6 +454,7 @@ impl Scar {
             width,
             brush: None,
             mask: None,
+            in_bone: false,
             girth: None,
             hair: None,
             look: HairLook::default(),

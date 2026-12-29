@@ -181,7 +181,7 @@ impl Studio {
         self.drop_joint();
         let before = self.whole();
         let steps = self.changes.len();
-        let refill = self.document.as_mut()?.open_layer(name, aside)?;
+        let refill = self.document.as_mut()?.open_layer(name, aside, |_| true)?;
         let undone = std::mem::take(&mut self.undone);
         // Their places stay, because undo goes by the number of strokes.
         for stroke in &mut self.strokes {
@@ -430,6 +430,12 @@ mod tests {
         );
         let shipped = studio.resting_flesh();
         assert!(shipped.part(&tip).is_none());
+        // Its bone is hidden too, and the skin has all of its clay while the bones show.
+        studio.set_depth(crate::Anatomy::Bones);
+        assert!(studio.flesh().is_bones() && studio.flesh().part(&tip).is_none());
+        assert!(studio.resting_flesh().part(&tip).is_none());
+        studio.set_depth(crate::Anatomy::Clothes);
+        assert!(gap(&look(&studio), &plain) < 0.02);
 
         // Work on the rest and a trip to the disk take nothing off it.
         pull(&mut studio, &camera, "arm.2");
