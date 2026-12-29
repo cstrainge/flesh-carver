@@ -29,6 +29,7 @@ fn meaning(kind: &str, property: &str) -> Meaning {
         ("eye", "size") | ("muscle", "shape") => Meaning::Length,
         // These are in the directions of the bone that they are on.
         (_, "outline" | "from_offset" | "to_offset" | "slide") => Meaning::Length,
+        (_, "from_offsets" | "to_offsets" | "edge") => Meaning::Length,
         (_, "radius" | "softness" | "thickness" | "glide") => Meaning::Length,
         _ => Meaning::Same,
     }
