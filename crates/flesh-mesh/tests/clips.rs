@@ -1,0 +1,172 @@
+//! Moves of a creature as animation clips in an exported file.
+
+use std::{io::Cursor, sync::Arc};
+
+use flesh_kernel::{
+    Armature, Bone, Expression, Eye, Head, HeadMap, Joint, Mouth, Move, Pose, Quat, Stance, Vec3,
+};
+use flesh_mesh::{Clip, Model, Surface, write_fbx};
+
+/// The skin of the deer in `pieces`.
+fn deer_map() -> Arc<HeadMap> {
+    let file = include_str!("../../../pieces/deer.flesh");
+    let list = |name: &str| {
+        let from = file.find(&format!("{name} = [")).unwrap();
+        file[from..].split_once('[').unwrap().1
+    };
+    let numbers = |text: &str| -> Vec<f32> {
+        let numbers = text.split(|c: char| !(c.is_ascii_digit() || c == '.'));
+        numbers.filter_map(|number| number.parse().ok()).collect()
+    };
+    let rows = list("skin").split("ends").next().unwrap();
+    let spokes = numbers(rows.split(']').next().unwrap()).len();
+    let ends = numbers(list("ends").split(']').next().unwrap());
+    HeadMap::new(numbers(rows), spokes, [ends[0], ends[1]]).unwrap()
+}
+
+/// Where the skin of a model is at a frame of a clip, as a game would show it.
+fn played(model: &Model, clip: &Clip, frame: usize) -> Vec<Vec3> {
+    let mut placed: Vec<(Quat, Vec3)> = Vec::new();
+    for (i, joint) in model.joints.iter().enumerate() {
+        let (on, from) = joint
+            .parent
+            .map_or_else(Default::default, |parent| placed[parent]);
+        let (back, start) = joint.parent.map_or_else(Default::default, |parent| {
+            let parent = &model.joints[parent];
+            (parent.turn.inverse(), parent.position)
+        });
+        let track = clip.tracks.iter().find(|track| track.joint == i);
+        let turn = track.map_or(back * joint.turn, |track| track.turns[frame]);
+        let place = track.and_then(|track| track.places.get(frame).copied());
+        let place = place.unwrap_or(back * (joint.position - start));
+        placed.push((on * turn, from + on * place));
+    }
+    let shape = &model.pieces[0].versions[0];
+    let mut points = shape.mesh.points.clone();
+    let mut add = |moves: &flesh_mesh::Moves, share: f32| {
+        for (i, by, _) in moves {
+            points[*i as usize] += *by * share;
+        }
+    };
+    for (bend, strengths) in &clip.bends {
+        if let Some(moves) = model.bends[*bend].moves.first() {
+            add(moves, strengths[frame]);
+        }
+    }
+    for (face, strengths) in &clip.faces {
+        let mut moves = model.faces[*face].moves.iter();
+        if let Some((_, versions)) = moves.find(|(piece, _)| *piece == 0) {
+            add(&versions[0], strengths[frame]);
+        }
+    }
+    let points = points.iter().zip(&shape.weights);
+    let points = points.map(|(p, weights)| {
+        let moved = weights.iter().map(|(j, share)| {
+            let (turn, place) = placed[*j];
+            let joint = &model.joints[*j];
+            (turn * (joint.turn.inverse() * (*p - joint.position)) + place) * *share
+        });
+        moved.sum::<Vec3>()
+    });
+    points.collect()
+}
+
+#[test]
+fn it_looks_cocks_its_head_and_blinks_once_as_a_clip() {
+    let joint = |y, z, radius| Joint::new(Vec3::new(0.0, y, z), radius, 0.03);
+    let mut armature = Armature::new("chest", joint(0.0, 0.0, 0.07));
+    let neck = joint(0.3, 0.1, 0.045);
+    let neck = armature.grow(Armature::ROOT, "neck", neck, Bone::default());
+    armature.grow(neck, "nose", joint(0.28, 0.35, 0.02), Bone::default());
+    armature.add_head(Head {
+        name: "head".into(),
+        home: "nose".into(),
+        map: deer_map(),
+        overhang: Head::OVERHANG,
+        up: Vec3::Y,
+        softness: 0.12,
+        mouth: Some(Mouth::default()),
+    });
+    let bald = armature.compile().unwrap();
+    for (name, x) in [("eye_left", 1.0), ("eye_right", -1.0)] {
+        let seat = Vec3::new(0.06 * x, 0.34, 0.2);
+        armature.add_eye(Eye::on(name, &bald, seat, 0.012).unwrap());
+    }
+    armature.set_expression(Expression {
+        name: "jawOpen".into(),
+        openings: vec![("head".into(), 0.5)],
+        ..Expression::default()
+    });
+    let field = armature.compile().unwrap();
+    let mut model = Model::new("creature", &armature, &field).unwrap();
+
+    let mut scene = Move::new("look", 40, false);
+    let mut pose = Pose::default();
+    let hold = |scene: &mut Move, frame, pose: &Pose| {
+        scene.set_key(frame, Stance::of(&armature, pose));
+    };
+    hold(&mut scene, 0, &pose);
+    pose.open("eye_left.look_front", Some(0.5));
+    pose.bend(neck, Quat::from_rotation_z(0.5));
+    pose.express("jawOpen", 0.6);
+    hold(&mut scene, 20, &pose);
+    scene.blink(&armature, 30);
+    model.add_moves(&armature, None, &field, std::slice::from_ref(&scene));
+    let [clip] = &model.clips[..] else {
+        panic!("there is one move");
+    };
+    let moved = |name: &str| {
+        let mut tracks = clip.tracks.iter();
+        tracks.any(|track| model.joints[track.joint].name == name)
+    };
+    for name in [
+        "neck",
+        "eye_left",
+        "eye_upper_lid_left",
+        "eye_lower_lid_right",
+    ] {
+        assert!(moved(name), "{name} stays");
+    }
+    assert!(!moved("chest") && !moved("eye_right"));
+    // The jaw is in the shape, and would open twice.
+    assert!(!moved("head_jaw") && clip.faces.len() == 1);
+
+    // Shut once, and only then.
+    let upper = |joint: &str| {
+        let mut tracks = clip.tracks.iter();
+        let track = tracks.find(|track| model.joints[track.joint].name == joint);
+        &track.unwrap().turns
+    };
+    let lid = upper("eye_upper_lid_left");
+    let shut = (0..=40).filter(|i| lid[*i].angle_between(lid[0]) > 0.2);
+    let shut: Vec<usize> = shut.collect();
+    assert!(
+        shut.contains(&30) && shut.iter().all(|i| (27..36).contains(i)),
+        "{shut:?}"
+    );
+
+    for frame in [0, 10, 20, 30, 40] {
+        let pose = scene.at(&armature, frame as f32).unwrap();
+        let posed = armature.compile_posed(&pose).unwrap();
+        let posed = Surface::skin(&posed);
+        let skin = played(&model, clip, frame);
+        // Around the bent neck, skin on bones never quite does what flesh does. What sits
+        // on one bone does.
+        let weights = &model.pieces[0].versions[0].weights;
+        let spread = |firm: bool| {
+            let is_firm = |weights: &[(usize, f32)]| weights.iter().any(|(_, w)| *w > 0.99);
+            let points = skin.iter().zip(weights);
+            let points = points.filter(|(_, weights)| !firm || is_firm(weights));
+            let mut away: Vec<f32> = points.map(|(p, _)| posed.distance(*p).abs()).collect();
+            away.sort_by(f32::total_cmp);
+            [0.5, 0.9].map(|part| away[(away.len() as f32 * part) as usize])
+        };
+        let ([half, nearly], [firm, most]) = (spread(false), spread(true));
+        println!("{frame}: {half} {nearly}, {firm} {most}");
+        assert!(half < 0.002 && nearly < 0.01, "{frame}: {half} {nearly}");
+        assert!(firm < 0.0005 && most < 0.005, "{frame}: {firm} {most}");
+    }
+
+    let mut file = Cursor::new(Vec::new());
+    write_fbx(&model.joined(), None, &mut file).unwrap();
+}
