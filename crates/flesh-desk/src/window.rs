@@ -30,7 +30,7 @@ use gpui::{
 
 use gpui_component::{Theme, ThemeMode};
 
-use self::search::Search;
+use self::{note::Note, search::Search};
 #[cfg(target_os = "macos")]
 use crate::live::{self, Live, Place};
 use crate::{
@@ -182,6 +182,7 @@ fn first_bounds(screen: Option<Bounds<Pixels>>, cx: &gpui::App) -> WindowBounds 
     }
 }
 
+mod note;
 #[cfg(all(feature = "check", target_os = "macos"))]
 mod rehearsal;
 mod search;
@@ -224,6 +225,7 @@ pub struct Shell {
     path: Path,
     pen: Option<Pen>,
     search: Option<Search>,
+    note: Option<Note>,
     pub menu: Option<menus::Open>,
     pub shows_about: bool,
     icon: Arc<gpui::Image>,
@@ -265,6 +267,7 @@ impl Shell {
             path: Path::default(),
             pen: None,
             search: None,
+            note: None,
             menu: None,
             shows_about: false,
             icon: Arc::new(gpui::Image::from_bytes(
@@ -378,12 +381,14 @@ impl Shell {
         // Something waits until the typing is over.
         if self.app.leaves_field() {
             self.leave_field(window, cx);
+            self.keep_note(window, cx);
             // Or it would go on waiting.
             self.app.set_panels(false, false);
             let closed = self.search.is_some().then_some(Action::Search(false));
             self.app.answer(closed.into_iter().collect(), None, false);
         }
         self.follow_search(window, cx);
+        self.follow_note(window, cx);
         if self.app.unfolds() {
             self.folds.side = Some(false);
         }
@@ -510,6 +515,9 @@ impl Shell {
                 return cx.on_next_frame(window, |_, _, cx| cx.notify());
             }
         };
+        if let Some(shutter) = self.app.shutter() {
+            view.take(frame, shutter);
+        }
         let whole = self.app.desk().whole;
         let outline = self.rooms.outline().is_some();
         let outline = outline
@@ -579,6 +587,7 @@ impl Shell {
             return;
         };
         self.leave_field(window, cx);
+        self.keep_note(window, cx);
         self.path.start();
         self.feel_pen();
         self.app.set_modifiers(modifiers(event.modifiers));
@@ -654,7 +663,8 @@ impl Shell {
             return;
         }
         self.app.set_modifiers(modifiers(event.modifiers));
-        let is_typing = self.search.is_some() || self.side.is_typing(window, cx);
+        let is_typing =
+            self.search.is_some() || self.note.is_some() || self.side.is_typing(window, cx);
         let is_covered = is_typing || !self.shows_creature_at(event.position);
         self.app.set_panels(is_covered, is_typing);
         self.feel_pen();
@@ -687,14 +697,19 @@ impl Shell {
             return;
         }
         // Letters go into the field and are no keys for tools then.
-        if self.side.is_typing(window, cx) {
+        if self.note.is_some() || self.side.is_typing(window, cx) {
             self.app.set_panels(true, true);
         }
         if let Some(key) = key(&event.keystroke)
             && !(event.is_held && App::ignores_repeats(&key))
         {
+            let had_note = self.note.is_some();
             self.app.key(key);
             self.follow(window, cx);
+            if self.note.is_some() && !had_note {
+                // The letter that opens the field does not go into it.
+                cx.stop_propagation();
+            }
         }
     }
 
@@ -1276,6 +1291,7 @@ impl Render for Shell {
             .children(self.behind_menu(cx))
             .child(self.top(&rooms, cx))
             .children(self.question(cx))
+            .children(self.show_note(cx))
             .children(self.show_search(window, cx))
             .children(self.about(cx))
             .child(landing)
