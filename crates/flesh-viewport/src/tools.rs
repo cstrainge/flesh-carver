@@ -105,11 +105,11 @@ pub enum Markers {
 }
 
 const MUSCLE_HINT: &str = if cfg!(target_os = "macos") {
-    "Hold Cmd and drag to make a muscle. Without it, drag dots to move the ends and the bulge, \
-     or flesh to make it thicker."
+    "Hold Cmd and drag to make a muscle. Without it, drag dots or arrows to move it, and the \
+     square beside its bulge to make it thicker."
 } else {
-    "Hold Ctrl and drag to make a muscle. Without it, drag dots to move the ends and the bulge, \
-     or flesh to make it thicker."
+    "Hold Ctrl and drag to make a muscle. Without it, drag dots or arrows to move it, and the \
+     square beside its bulge to make it thicker."
 };
 
 const WEB_HINT: &str = if cfg!(target_os = "macos") {

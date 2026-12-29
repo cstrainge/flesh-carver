@@ -71,6 +71,8 @@ pub enum Look {
     Point,
     /// A place for one more.
     Between,
+    /// Makes a muscle thicker here.
+    Thick,
     /// Letting go removes it.
     Doomed,
     /// Two limbs touch here.
@@ -102,6 +104,12 @@ pub struct Desk<'a> {
     pub turns: Option<Axis>,
     pub spindle: Option<Spindle>,
     pub can_look_back: bool,
+    /// The view that has all of the creature in it, from the same side.
+    pub whole: OrbitCamera,
+    /// Whether the view is so close that much of the creature is outside of it.
+    pub is_close: bool,
+    /// Whether there is a spot to go back to that the artist stepped back from.
+    pub can_step_in: bool,
     pub shows_ground: bool,
     /// Where the ground is, once it has shown.
     pub floor: Option<Floor>,
@@ -386,6 +394,11 @@ pub enum Action {
     /// Turns the view with the ball in the corner.
     Spin(Spin),
     LookBack,
+    /// Out to the whole creature, or back in to the same spot.
+    Step,
+    /// Goes to what is at this place in an image of [`Desk::whole`], in heights of it right and
+    /// up from its middle.
+    GoTo([f32; 2]),
     ShowGround(bool),
     /// Moves or tilts the ground.
     Floor(Floor),
