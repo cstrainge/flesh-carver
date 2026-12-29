@@ -23,6 +23,9 @@ const REST: Duration = Duration::from_millis(60);
 /// How long to go on with the sharp image before looking whether the hand has moved again.
 const SPELL: Duration = Duration::from_millis(10);
 
+/// An image that is not on the screen, and how to draw on it.
+pub type Canvas = (wgpu::Texture, wgpu::TextureView);
+
 /// What draws the creature.
 pub struct Engine {
     pub gpu: Gpu,
@@ -242,6 +245,32 @@ impl Engine {
         let plate = Arc::new(Plate::default());
         easel.finish(&self.gpu, plate.clone());
         Some(plate)
+    }
+
+    /// Something to draw this frame on out of sight, which can be copied from. That is `old`
+    /// if it fits.
+    pub fn canvas(&self, size: [u32; 2], old: Option<Canvas>) -> Canvas {
+        let [width, height] = size;
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        if let Some(old) = old.filter(|(image, _)| image.size() == size) {
+            return old;
+        }
+        let image = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("canvas"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = image.create_view(&Default::default());
+        (image, view)
     }
 
     fn start_over(&mut self) {

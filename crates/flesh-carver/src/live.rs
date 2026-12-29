@@ -9,7 +9,7 @@ use objc2_app_kit::NSView;
 use objc2_quartz_core::CAMetalLayer;
 use wgpu::{CurrentSurfaceTexture, SurfaceTargetUnsafe};
 
-use crate::view::{Engine, Want};
+use crate::view::{Canvas, Engine, Want};
 
 /// The place for the creature in the window, before there is anything to draw it with.
 pub struct Place {
@@ -21,14 +21,16 @@ pub struct Live {
     /// The element that shows the creature.
     pub element: NativeView,
     layer: Retained<CAMetalLayer>,
-    canvas: Canvas,
+    screen: Screen,
     pub engine: Engine,
-    /// What is on it now.
+    /// Where images are drawn before they go on the screen.
+    canvas: Option<Canvas>,
+    /// What is on the screen now.
     shown: Option<Want>,
 }
 
 /// What the graphics device draws on.
-pub struct Canvas {
+pub struct Screen {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
 }
@@ -58,7 +60,7 @@ impl Place {
 pub fn engine(
     instance: &wgpu::Instance,
     surface: wgpu::Surface<'static>,
-) -> Result<(Engine, Canvas), Box<dyn Error>> {
+) -> Result<(Engine, Screen), Box<dyn Error>> {
     let gpu = Gpu::open(instance, Some(&surface))?;
     let mut config = surface
         .get_default_config(&gpu.adapter, 1, 1)
@@ -70,15 +72,16 @@ pub fn engine(
     config.desired_maximum_frame_latency = 1;
     config.usage |= wgpu::TextureUsages::COPY_DST;
     let engine = Engine::warm_up(gpu, config.format)?;
-    Ok((engine, Canvas { surface, config }))
+    Ok((engine, Screen { surface, config }))
 }
 
 impl Live {
-    pub fn new(place: Place, engine: Engine, canvas: Canvas) -> Self {
+    pub fn new(place: Place, engine: Engine, screen: Screen) -> Self {
         Self {
             element: place.element,
             layer: place.layer,
-            canvas,
+            screen,
+            canvas: None,
             engine,
             shown: None,
         }
@@ -117,22 +120,34 @@ impl Live {
         if width == 0 || height == 0 {
             return Ok(false);
         }
-        // Before anything is asked of the surface, which goes on showing the last image.
-        if matches!(want, Want::Sharp(_)) && self.engine.sharpen(&frame).is_none() {
-            return Ok(true);
-        }
+        // Before anything is asked of the surface, which goes on showing the last image until
+        // all of this one is there.
         let share = match want {
             Want::Soon(_, share) => share,
             Want::Sharp(_) => 1.0,
         };
-        let Canvas { surface, config } = &mut self.canvas;
-        let engine = &mut self.engine;
+        let image = match want {
+            Want::Soon(..) => {
+                let (image, view) = self.engine.canvas(frame.size, self.canvas.take());
+                self.engine.draw(&view, &frame, share);
+                self.canvas.insert((image, view)).0.clone()
+            }
+            Want::Sharp(_) => match self.engine.sharpen(&frame) {
+                Some(image) => image.clone(),
+                None => return Ok(true),
+            },
+        };
+        if self.engine.gpu.is_lost() {
+            return Err(flesh_viewport::LOST.into());
+        }
+        let Screen { surface, config } = &mut self.screen;
+        let engine = &self.engine;
         if [config.width, config.height] != frame.size {
             (config.width, config.height) = (width, height);
             self.layer.setContentsScale((scale * share).into());
             surface.configure(&engine.gpu.device, config);
         }
-        let image = match surface.get_current_texture() {
+        let target = match surface.get_current_texture() {
             CurrentSurfaceTexture::Success(image) | CurrentSurfaceTexture::Suboptimal(image) => {
                 image
             }
@@ -147,25 +162,14 @@ impl Live {
                 return Err("the view's surface was rejected".into());
             }
         };
-        match want {
-            Want::Soon(..) => {
-                let view = image.texture.create_view(&Default::default());
-                engine.draw(&view, &frame, share);
-            }
-            Want::Sharp(_) => {
-                let mut encoder = engine
-                    .gpu
-                    .device
-                    .create_command_encoder(&Default::default());
-                // It is done, so this only hands it over.
-                if let Some(sharp) = engine.sharpen(&frame) {
-                    let [from, to] = [sharp, &image.texture].map(wgpu::Texture::as_image_copy);
-                    encoder.copy_texture_to_texture(from, to, sharp.size());
-                }
-                engine.gpu.queue.submit([encoder.finish()]);
-            }
-        }
-        engine.gpu.queue.present(image);
+        let mut encoder = engine
+            .gpu
+            .device
+            .create_command_encoder(&Default::default());
+        let [from, to] = [&image, &target.texture].map(wgpu::Texture::as_image_copy);
+        encoder.copy_texture_to_texture(from, to, image.size());
+        engine.gpu.queue.submit([encoder.finish()]);
+        engine.gpu.queue.present(target);
         self.shown = Some(want);
         Ok(false)
     }

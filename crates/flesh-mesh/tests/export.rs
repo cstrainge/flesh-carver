@@ -850,6 +850,15 @@ fn textures_show_what_is_in_the_skin() {
     let (before, after) = (steep(&bare), steep(&cut));
     assert!(before < SIDE * SIDE / 50, "{before}");
     assert!(after > before + 20, "{before} to {after}");
+    // Less light gets into it, although it is much smaller than a quad.
+    let (bare, cut) = (find(&bare, "orm"), find(&cut, "orm"));
+    let shaded = bare
+        .iter()
+        .zip(&cut)
+        .step_by(3)
+        .filter(|(a, b)| **a > b.saturating_add(10));
+    let shaded = shaded.count();
+    assert!((10..1000).contains(&shaded), "{shaded}");
 }
 
 /// Bone close under the skin stops light.

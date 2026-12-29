@@ -21,8 +21,10 @@ pub mod export;
 pub mod expressions;
 pub use flesh_kernel::Veins;
 pub use flesh_mesh::{Print, Size};
+pub mod engines;
 mod fat;
 pub mod find;
+pub mod godot;
 mod ground;
 mod hair;
 pub mod hand;
@@ -82,8 +84,9 @@ pub use renderer::{
 pub use small::Small;
 pub use snapshot::{SNAPSHOT, pixels, save_image, snapshot};
 pub use studio::{
-    BoneDial, Brushes, CornerDot, Drawn, Feature, Gizmo, Grip, Growth, HairWay, Handle, HideLook,
-    HideZone, HungBeat, HungString, Kind, Knot, KnotKind, MaskBrush, MuscleHold, MuscleKind,
-    OwnSlider, Part, Pull, Pulled, Room, Stop, Strung, Studio, Tied, TurnDial, TurnGrip,
+    BoneDial, Brushes, CornerDot, Drawn, FaceDial, FacePart, Feature, Gizmo, Grip, Growth, HairWay,
+    Handle, HideLook, HideZone, HungBeat, HungString, Kind, Knot, KnotKind, MaskBrush, MuscleHold,
+    MuscleKind, OwnSlider, Part, Pull, Pulled, Room, Stop, Strung, Studio, Tied, TurnDial,
+    TurnGrip,
 };
 pub use tools::{Card, Dial, Icon, Markers, Tab, Tool};

@@ -53,18 +53,16 @@ symmetrical.
 
 ## Get your hands dirty
 
-You need [Rust](https://rustup.rs). Then:
+You need [Rust](https://rustup.rs). On Linux, first run
+`sudo apt install libfontconfig-dev libxkbcommon-x11-dev`. On a Mac, save your work in other
+programs before you start it. Then:
 
 ```sh
-git clone https://github.com/cstrainge/flesh-carver
-cd flesh-carver
-cargo run --release
+cargo install flesh-carver
+flesh-carver
 ```
 
-On Linux, first run `sudo apt install libfontconfig-dev libxkbcommon-x11-dev`. On a Mac, save
-your work in other programs before the first start.
-
-1. Click **New creature**. You get a torso.
+1. Pick **Bare torso**.
 2. Pick **Grow**, hold `Ctrl` (`Cmd` on a Mac) and drag out of the body. That's a limb. Pull
    out a few more.
 3. Pick **Pose** and drag one of them around.
@@ -74,8 +72,13 @@ your work in other programs before the first start.
   <img src="https://raw.githubusercontent.com/cstrainge/flesh-carver/main/docs/readme/window.png" width="900" alt="The Flesh Carver window: a clawed red hand, the Grow tool, and its help card open beside it">
 </p>
 
-That hand comes with it. Open it with `cargo run --release models/clawed-arm.flesh` and rip it
-apart.
+That hand comes with the source. Grab it and rip it apart:
+
+```sh
+git clone https://github.com/cstrainge/flesh-carver
+cd flesh-carver
+cargo run --release models/clawed-arm.flesh
+```
 
 Now poke at everything. The bottom of the window always says what the tool in your hand does.
 Hold a key and it lights up and tells you what a drag would do now. The **•••** button opens a

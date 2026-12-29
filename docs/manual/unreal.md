@@ -1,7 +1,7 @@
 # Send it to Unreal
 
-Pick **File > Send to Unreal**. The first time it asks for your project's `.uproject` file, and
-after that it's one click. **Send to another Unreal project** changes which one it is. **Send to new Unreal project** asks for
+Pick **File > Send to game engine**. The first time it asks for your project's `.uproject` file, and
+after that it's one click. **Send to another game** changes which one it is. **Send to new Unreal project** asks for
 a name, makes a project with a floor and a sky, and opens it with the creature inside. It uses the
 newest Unreal on your computer, and asks once where that is if it can't find any. Without the window:
 

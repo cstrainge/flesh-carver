@@ -492,6 +492,16 @@ impl App {
             is_playing: self.playing.is_some(),
             is_posed: self.studio.is_posed(),
             has_gaze: self.studio.has_gaze(),
+            face_dials: self.studio.face_dials(),
+            face: self.face.as_ref().map(|part| {
+                let [edge, way] = self.studio.face_lines(part);
+                let line = |line: Vec<Vec3>| line.iter().map(pixels).collect();
+                FaceMark {
+                    part: part.clone(),
+                    edge: line(edge),
+                    way: line(way),
+                }
+            }),
             can_animate: self.animate.has_line,
             timeline: self.timeline(),
             thickness: selected
