@@ -6,13 +6,36 @@ use std::{
     fs::{self, File},
     io::{self, BufWriter},
     path::{Path, PathBuf},
+    sync::{Mutex, mpsc},
+    thread,
 };
 
 use flesh_creature::MaskLabel;
 use flesh_kernel::{Armature, Field, Mask, Scar};
 use flesh_mesh::{Model, Print, Size, Solid, Texture, bake, write_fbx, write_obj};
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+
+/// How many textures are written at the same time.
+const PACKERS: usize = 3;
+
+/// How many pixels most textures have along each side.
+pub const NORMAL: usize = 4096;
+/// The same for a creature that fills the screen.
+pub const HERO: usize = 8192;
+/// Sizes for crowds and small devices.
+pub const SMALLER: [usize; 2] = [2048, 1024];
+
+/// What to say to that.
+pub const TEXTURES: &str = "With its bones, every level of detail and its textures. Larger ones show \
+                            finer sculpting up close, and take longer to make.";
+
+/// What the artist picks before an export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Parcel {
+    pub in_layers: bool,
+    /// How many pixels the textures have along each side.
+    pub side: usize,
+}
 
 /// What to write, and how fine.
 #[derive(Clone, Copy, Debug, Hash)]
@@ -33,7 +56,7 @@ impl Default for Settings {
             in_layers: false,
             version: 0,
             size: Size::default(),
-            side: 2048,
+            side: NORMAL,
         }
     }
 }
@@ -178,12 +201,34 @@ fn write(
         Some("fbx") => {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             let folder = format!("{stem}_textures");
-            let textures = bake(model, scars.iter().flatten(), masks, settings.side);
             let there = path.with_file_name(&folder);
             fs::create_dir_all(&there)?;
-            let saved = textures.par_iter().map(|texture| save(texture, &there));
-            saved.collect::<io::Result<()>>()?;
-            files.extend(textures.iter().map(|texture| there.join(texture.file())));
+            // Large ones take a while to pack. Not many may wait for that at once, because
+            // they take a lot of memory.
+            let (ready, next) = mpsc::sync_channel::<Texture>(0);
+            let next = Mutex::new(next);
+            let pack = || -> io::Result<()> {
+                loop {
+                    let texture = next.lock().expect("nobody panics").recv();
+                    let Ok(texture) = texture else {
+                        return Ok(());
+                    };
+                    save(&texture, &there)?;
+                }
+            };
+            thread::scope(|scope| {
+                let packers = [(); PACKERS].map(|()| scope.spawn(pack));
+                let scars = scars.iter().flatten();
+                let baked = bake(model, scars, masks, settings.side, |texture| {
+                    files.push(there.join(texture.file()));
+                    ready.send(texture)
+                });
+                drop(ready);
+                for packer in packers {
+                    packer.join().expect("packing does not panic")?;
+                }
+                baked.map_err(io::Error::other)
+            })?;
             whole(path, |to| write_fbx(model, Some(&folder), to))?;
             told += &format!(". Its textures are in {folder}.");
         }
