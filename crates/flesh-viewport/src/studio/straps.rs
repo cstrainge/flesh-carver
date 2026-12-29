@@ -52,6 +52,8 @@ pub enum KnotKind {
     SpareBend(usize),
     /// A drag from here makes a bulge thicker or thinner.
     Thick(usize),
+    /// A drag from here makes all of it wider or narrower, and no thicker.
+    Wide,
 }
 
 /// What a press takes hold of on the muscles that are selected.
@@ -88,6 +90,13 @@ enum Work {
         /// The body without it.
         flesh: Field,
         carry: Carry,
+    },
+    /// The bar past the square.
+    Wide {
+        strap: Strap,
+        pointer: [f32; 2],
+        /// Multiplies a drag to get how much wider that is, next to how wide it is.
+        pull: [f32; 2],
     },
     /// The square beside a bulge.
     Thick {
@@ -129,7 +138,7 @@ enum Work {
 }
 
 /// How a hand moves a place along a muscle.
-struct Slide {
+pub(crate) struct Slide {
     /// The muscle on the image as it was at first, from its start to its end.
     line: Vec<(f32, [f32; 2])>,
     /// Which of these places it is at.
@@ -295,6 +304,11 @@ impl Studio {
             at,
             kind: KnotKind::Thick(bulge),
         }));
+        let wide = self.wide_side(camera, reach);
+        knots.extend(wide.map(|(at, ..)| Knot {
+            at,
+            kind: KnotKind::Wide,
+        }));
         if !self.is_drawing_strap() {
             knots.extend(self.bend_knots(camera, reach, false));
         }
@@ -321,6 +335,19 @@ impl Studio {
             Some((i, at + (right * side[0] + up * side[1]) * off, side))
         });
         sides.collect()
+    }
+
+    /// The bar that makes all of it wider, past the square of its thickest bulge: where
+    /// it is, which way is wider on the image, and how wide half of it is.
+    fn wide_side(&self, camera: &OrbitCamera, reach: f32) -> Option<(Vec3, [f32; 2], f32)> {
+        let strap = self.picked_strap()?;
+        let radius = |i: usize| strap.bulges[i].radius;
+        let sides = self.thick_sides(camera, reach).into_iter();
+        let (bulge, there, side) = sides.max_by(|a, b| radius(a.0).total_cmp(&radius(b.0)))?;
+        let [right, up, _] = camera.axes();
+        let off = ROOM * reach * height_at(camera, there);
+        let half = radius(bulge) * (1.0 + 2.0 * strap.flat).sqrt();
+        Some((there + (right * side[0] + up * side[1]) * off, side, half))
     }
 
     /// Takes hold of a dot of the muscle that is selected alone.
@@ -359,6 +386,17 @@ impl Studio {
                     let mut strap = strap;
                     let bulge = strap.bulge_at(*along);
                     self.take_bulge(camera, at, strap, bulge)
+                })
+            }
+            KnotKind::Wide => {
+                let side = self.wide_side(camera, reach);
+                side.map(|(place, way, half)| {
+                    let rate = height_at(camera, place) / half.max(1e-6);
+                    Work::Wide {
+                        strap,
+                        pointer: at,
+                        pull: way.map(|way| way * rate),
+                    }
                 })
             }
             KnotKind::Thick(bulge) => {
@@ -798,6 +836,14 @@ impl Studio {
                     self.show_strap(strap);
                 }
             }
+            Work::Wide {
+                strap,
+                pointer,
+                pull,
+            } => {
+                let wider = 1.0 + dot(minus(to, *pointer), *pull);
+                self.show_strap(&widened(strap, wider));
+            }
             Work::Thick {
                 strap,
                 bulge,
@@ -1170,7 +1216,7 @@ impl Slide {
     /// How many places there are.
     const PLACES: usize = 400;
 
-    fn new(
+    pub(crate) fn new(
         line: &[(f32, Vec3)],
         along: f32,
         camera: &OrbitCamera,
@@ -1192,7 +1238,7 @@ impl Slide {
 
     /// How far along the muscle it is with the pointer at `to`. What the hand does across
     /// the muscle does not count.
-    fn to(&mut self, to: [f32; 2]) -> f32 {
+    pub(crate) fn to(&mut self, to: [f32; 2]) -> f32 {
         let goal = plus(to, self.hold);
         let away = |i: &usize| length(minus(self.line[*i].1, goal));
         loop {
@@ -1305,6 +1351,22 @@ fn side_of(line: &[(f32, Vec3)], along: f32, camera: &OrbitCamera) -> [f32; 2] {
         true => [way[1] / long, -way[0] / long],
         false => [1.0, 0.0],
     }
+}
+
+/// A muscle that is this many times as wide and just as thick, as far as that goes: from a round
+/// cord to the broadest band.
+fn widened(strap: &Strap, by: f32) -> Strap {
+    let aspect = 1.0 + 2.0 * strap.flat;
+    let by = (aspect * by).clamp(1.0, 3.0) / aspect;
+    let mut strap = strap.clone();
+    strap.flat = ((aspect * by - 1.0) / 2.0).clamp(0.0, 1.0);
+    // A flat one is as much flesh as a round one with the same radius.
+    let more = by.sqrt();
+    strap.thickness *= more;
+    for bulge in &mut strap.bulges {
+        bulge.radius *= more;
+    }
+    strap
 }
 
 /// A muscle after a hand at `at` along it moved its flesh.
@@ -1566,6 +1628,27 @@ mod tests {
         for _ in 0..5 {
             studio.undo();
         }
+        assert_eq!(named(&studio), straight);
+
+        // Wider is not thicker, on both sides of the body.
+        let looks = |studio: &Studio, name: &str| {
+            let strap = studio.strap_named(name).unwrap();
+            let aspect = (1.0 + 2.0 * strap.flat).sqrt();
+            let radius = strap.bulges[0].radius;
+            [radius * aspect, radius / aspect]
+        };
+        let [wide, deep] = looks(&studio, &name);
+        let (bar, way, _) = studio.wide_side(&camera, REACH).unwrap();
+        let from = camera.locate(bar);
+        assert!(studio.knot_press(KnotKind::Wide, &camera, from, REACH));
+        let by = 0.4 * wide / height_at(&camera, bar);
+        studio.strap_drag(&camera, [0, 1].map(|k| from[k] + way[k] * by), false);
+        studio.strap_release();
+        for name in [&name, &twin] {
+            let now = looks(&studio, name);
+            assert!((now[0] / wide - 1.4).abs() < 0.02 && (now[1] / deep - 1.0).abs() < 0.02);
+        }
+        studio.undo();
         assert_eq!(named(&studio), straight);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }

@@ -736,8 +736,9 @@ fn thinned(
         |at| at + from as f64,
     )?);
     let lists = PER_POINT.iter().map(|property| (*property, points.len()));
-    // This has one number for each bone.
-    for (property, count) in lists.chain([("muscle", points.len() - 1)]) {
+    // These have one number for each bone.
+    let on_bones = ["muscle", "bulge_at"].map(|property| (property, points.len() - 1));
+    for (property, count) in lists.chain(on_bones) {
         let line = last_line(block, property).filter(|_| !matches!(property, "points" | "radius"));
         let Some(value) = line.and_then(|line| line.value()) else {
             continue;
@@ -746,7 +747,7 @@ fn thinned(
             let items: Vec<_> = items.iter().map(|item| item.text()).collect();
             if property == "turns" && items.len() <= from {
                 edits.push(Edit::replace(value, "[free]")?);
-            } else if items.len() == count || matches!(property, "turns" | "muscle") {
+            } else if items.len() == count || matches!(property, "turns" | "muscle" | "bulge_at") {
                 let own = items.get(from..).unwrap_or_default();
                 edits.push(Edit::replace(value, format!("[{}]", own.join(", ")))?);
             }
