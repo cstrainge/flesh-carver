@@ -44,6 +44,10 @@ const MOST: usize = 120_000;
 pub const MOST_NEAR: usize = 24;
 /// With less paint than this, some of the pieces are gone, each at its own amount.
 const STRAGGLE: f32 = 0.6;
+/// How many pieces deep the edge of a patch is.
+const FRINGE: usize = 3;
+/// How much of the paint counts at least, however close the edge is.
+const NARROW: f32 = 0.55;
 /// How small the pieces get where the paint ends, relative to their usual size.
 const SMALLEST: f32 = 0.55;
 /// How fast the height may change per unit travelled. Steeper edges are drawn less high.
@@ -775,16 +779,32 @@ impl Pelt {
                     .fold(0.0, f32::max)
             };
             match piece.coat.checked_sub(1) {
-                Some(coat) => {
-                    let paint = paint(&self.masks[coat as usize]);
-                    ease((paint - STRAGGLE * piece.look.seed) / (1.0 - STRAGGLE))
-                }
+                Some(coat) => paint(&self.masks[coat as usize]),
                 // What is painted on goes on top.
                 None => {
                     let most = self.masks.iter().map(paint).fold(0.0, f32::max);
                     f32::from(most < 0.5)
                 }
             }
+        });
+        // A brush ends within a scale or two, which looks cut off. So the pieces next to the
+        // edge get thin as well, but a narrow stroke keeps most of its own.
+        let all: Vec<usize> = (0..paint.len()).collect();
+        let mut soft = paint.clone();
+        for _ in 0..FRINGE {
+            soft = spread(&all, |i| {
+                let beside = &self.pieces[*i].beside;
+                let around = beside.iter().map(|beside| soft[beside.index as usize]);
+                (soft[*i] + around.sum::<f32>()) / (1 + beside.len()) as f32
+            });
+        }
+        let paint = spread(&all, |i| {
+            let (piece, paint, soft) = (&self.pieces[*i], paint[*i], soft[*i]);
+            if piece.coat == 0 {
+                return paint;
+            }
+            let paint = paint.min(soft).max(NARROW * paint);
+            ease((paint - STRAGGLE * piece.look.seed) / (1.0 - STRAGGLE))
         });
         let is_left = |paint: f32| paint > 0.1;
         let mut places = vec![None; paint.len()];
