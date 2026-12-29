@@ -31,7 +31,7 @@ pub struct Grafted {
 }
 
 /// What a part is called without its number and its side.
-fn stem(name: &str) -> &str {
+pub(super) fn stem(name: &str) -> &str {
     let side = Side::of(name).map_or("", Side::ending);
     let name = name.strip_suffix(side).unwrap_or(name);
     match name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_') {
@@ -40,7 +40,7 @@ fn stem(name: &str) -> &str {
     }
 }
 
-fn limbs(body: &Armature) -> Vec<String> {
+pub(super) fn limbs(body: &Armature) -> Vec<String> {
     let joints = body.joints(&Pose::default());
     let names = joints.iter().map(|(joint, _)| body.name(*joint));
     let first = names.filter_map(|name| name.strip_suffix(".0"));
@@ -52,7 +52,7 @@ fn has(body: &Armature, limb: &str) -> bool {
 }
 
 /// The limb that a limb grows from.
-fn host_of(body: &Armature, limb: &str) -> Option<String> {
+pub(super) fn host_of(body: &Armature, limb: &str) -> Option<String> {
     let host = body.parent_of(body.find(&format!("{limb}.0"))?)?;
     Some(place(body.name(host))?.0.to_owned())
 }
@@ -78,7 +78,7 @@ pub fn alike(body: &Armature, limb: &str) -> Vec<String> {
 
 /// A place on a limb: where it is at rest, which way the limb goes there, and how thick it
 /// is.
-fn spot(body: &Armature, limb: &str, at: f64) -> Option<(Vec3, Vec3, f32)> {
+pub(super) fn spot(body: &Armature, limb: &str, at: f64) -> Option<(Vec3, Vec3, f32)> {
     let point = |i: f64| Some(body.joint_at_rest(body.find(&format!("{limb}.{i}"))?));
     let (here, t) = (at.floor(), at.fract() as f32);
     let a = point(here)?;
@@ -116,7 +116,7 @@ impl Document {
     fn try_graft(&mut self, piece: &Piece, to: &Graft<'_>) -> Option<Grafted> {
         let (parent, host, seat) = self.socket(to.from, to.toward)?;
         let material = self.material(host);
-        let names = self.graft_names(piece, to.side)?;
+        let names = self.graft_names(piece.blocks.iter().map(|block| &*block.name), to.side)?;
         let mut limbs = Vec::new();
         for block in &piece.blocks {
             let name = &names[&block.name];
@@ -161,17 +161,22 @@ impl Document {
 
     /// Free names for the parts of a piece. In the middle of the body its own two sides
     /// stay two sides. On one side of it they are just two parts.
-    fn graft_names(&self, piece: &Piece, side: Option<Side>) -> Option<Names> {
-        let all: HashSet<&str> = piece.blocks.iter().map(|block| &*block.name).collect();
+    pub(super) fn graft_names<'a>(
+        &self,
+        parts: impl Iterator<Item = &'a str>,
+        side: Option<Side>,
+    ) -> Option<Names> {
+        let parts: Vec<&str> = parts.collect();
+        let all: HashSet<&str> = parts.iter().copied().collect();
         let mut names = Names::new();
         let mut taken = Vec::new();
-        for block in &piece.blocks {
-            if names.contains_key(&block.name) {
+        for part in parts {
+            if names.contains_key(part) {
                 continue;
             }
-            let twin = twin_name(&block.name).filter(|twin| all.contains(&**twin));
-            let own = Side::of(&block.name);
-            let stem = stem(&block.name);
+            let twin = twin_name(part).filter(|twin| all.contains(&**twin));
+            let own = Side::of(part);
+            let stem = stem(part);
             let called = match (side, own, &twin) {
                 (Some(side), ..) => Called::On(side),
                 (None, Some(own), Some(_)) => Called::On(own),
@@ -184,7 +189,7 @@ impl Document {
                 names.insert(twin, other);
             }
             taken.push(name.clone());
-            names.insert(block.name.clone(), name);
+            names.insert(part.to_owned(), name);
         }
         Some(names)
     }
@@ -265,7 +270,7 @@ impl Document {
     }
 
     /// How far along the points of its parent a limb is.
-    fn seat_of(&self, limb: &str) -> Option<f64> {
+    pub(super) fn seat_of(&self, limb: &str) -> Option<f64> {
         let creature = self.creature();
         let part = creature.parts.iter().find(|part| part.name == limb)?;
         let sliders = creature.slider_values(&mut Vec::new());

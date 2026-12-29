@@ -88,7 +88,7 @@ pub use eye::{Eye, Lid, PosedEye, Pupil, SPOKES as EYE_SPOKES};
 pub use field::{Detail, Field, Part};
 pub use floor::Floor;
 pub use fold::Fold;
-pub use glam::{Quat, Vec2, Vec3};
+pub use glam::{Mat3, Quat, Vec2, Vec3};
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
 pub use hide::{Grain, Hide, Look, MOST_NEAR, Pelt, PosedPelt, Tile, Worn};
 pub use mask::{Mask, PosedMask};

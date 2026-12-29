@@ -381,7 +381,7 @@ fn length_of(value: &Value) -> usize {
 }
 
 /// So many numbers, evenly along the limb.
-fn spread(value: &Value, count: usize) -> Option<Value> {
+pub(crate) fn spread(value: &Value, count: usize) -> Option<Value> {
     let numbers = match value {
         Value::Number(n) => vec![*n],
         Value::List(items) => items.iter().map(Value::number).collect::<Option<_>>()?,
