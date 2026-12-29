@@ -1551,7 +1551,7 @@ fn small_pieces_only_list_the_joints_that_move_them() {
 #[test]
 fn tiny_solid_limbs_are_light() {
     let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
-    let claws = [("claw", 0.5, 0.05), ("spine", 0.03, 0.004)];
+    let claws = [("claw", 0.5, 0.03), ("spine", 0.03, 0.004)];
     for (i, (name, long, radius)) in claws.into_iter().enumerate() {
         let root = Vec3::new(0.2 * i as f32, 0.48, 0.0);
         let last = body.sprout(Armature::ROOT, None, name, Joint::new(root, radius, 0.0));
@@ -1672,6 +1672,42 @@ fn thin_wings_keep_their_outline() {
         across > 0.8 * along,
         "{across} of texture across and {along} along"
     );
+    // And its thin ends and edges don't take what its faces need.
+    let [mut faces, mut rest] = [0.0, 0.0];
+    for (quad, [a, b, c, d]) in shape.mesh.quads.iter().zip(&shape.uvs) {
+        let [p, q, r, s] = quad.map(|i| shape.mesh.points[i as usize]);
+        let normal = (r - p).cross(s - q).normalize_or_zero();
+        let taken = 0.5 * (*c - *a).perp_dot(*d - *b).abs();
+        let is_face = normal.x.abs() < 0.5 && normal.y.abs() < 0.9;
+        *(if is_face { &mut faces } else { &mut rest }) += taken;
+    }
+    assert!(
+        rest < 0.2 * faces,
+        "{rest} for the edges, {faces} for the faces"
+    );
+}
+
+#[test]
+fn stout_solid_limbs_are_round() {
+    let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
+    let solid = Bone {
+        solid: 1.0,
+        ..Bone::default()
+    };
+    let root = Joint::new(Vec3::Y * 0.3, 0.12, 0.0);
+    let root = body.sprout(Armature::ROOT, None, "ring", root);
+    body.set_solid(root, 1.0, Form::default());
+    body.grow(root, "end", Joint::new(Vec3::Y * 0.8, 0.12, 0.0), solid);
+    let field = body.compile().unwrap();
+    let model = Model::new("ringed", &body, &field).unwrap();
+    let ring = model.pieces.iter().find(|piece| piece.name == "ring");
+    let mesh = &ring.unwrap().versions[0].mesh;
+    let off = mesh.quads.iter().map(|quad| {
+        let middle: Vec3 = quad.iter().map(|i| mesh.points[*i as usize]).sum();
+        field.plate_distance(0, 0.25 * middle).abs()
+    });
+    let most = off.fold(0.0, f32::max);
+    assert!(most < 1.2e-3, "a flat spot of {most}");
 }
 
 #[test]
