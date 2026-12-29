@@ -1149,6 +1149,21 @@ fn stretching_arm() -> (Armature, Pose) {
     (arm, pose)
 }
 
+/// Thick muscles on the same arm, which has fingers that only touch each other.
+fn muscled_arm() -> Field {
+    let (mut arm, pose) = stretching_arm();
+    let [elbow, wrist] = [1, 2].map(JointId);
+    arm.add_muscle(elbow, wrist, 1.4);
+    for y in [-0.05, 0.05] {
+        let root = Joint::new(Vec3::new(0.45, y, 0.0), 0.02, 0.02);
+        let root = arm.grow(wrist, format!("root{y}"), root, Bone::default());
+        let tip = Joint::new(Vec3::new(0.8, y, 0.0), 0.02, 0.0);
+        arm.grow(root, format!("tip{y}"), tip, Bone::default());
+    }
+    assert!(arm.compile().unwrap().groups().len() > 1);
+    arm.compile_posed(&pose).unwrap()
+}
+
 /// Skin that bends as one piece. The way back to rest is found in small steps, so the two
 /// round a little differently, and where a crease ends they can pick another side of it.
 #[test]
@@ -1186,9 +1201,11 @@ fn stretched_skin_agrees() {
     let drift = skin.drift().unwrap();
     assert!(drift.most() > 0.01, "{}", drift.most());
     swung.set_drift(Some(Arc::new(drift)));
+    let muscled = muscled_arm();
     let (center, radius) = field.bounding_sphere();
     for (name, field) in [
         ("bent", field),
+        ("muscled", muscled),
         ("carved", carved),
         ("swung", swung),
         ("solid", solid),

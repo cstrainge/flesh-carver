@@ -162,6 +162,8 @@ pub(crate) const SQUEEZE: f32 = 1.5;
 /// How far out nobody needs to know exactly how far the skin is, in the thickness of the
 /// thickest bone.
 const FAR: f32 = 0.2;
+/// Muscles melt into flesh that is up to this many times their own softness under them.
+const MELTS: f32 = 1.3;
 /// How thick a head counts as, relative to its bone. The bone itself is hidden inside.
 const HEAD: f32 = 0.7;
 
@@ -203,11 +205,13 @@ impl OneSkin {
             hold.around = around;
             hold.kin = kin;
         }
+        let muscles = parts.iter().filter(|part| part.is_muscle);
+        let softest = muscles.map(|part| part.softness).fold(0.0, f32::max);
         let thickest = holds.iter().map(|hold| hold.thick).fold(0.0, f32::max);
         Some(Self {
             rest,
             holds,
-            far: FAR * thickest,
+            far: (FAR * thickest).max(MELTS * softest),
         })
     }
 

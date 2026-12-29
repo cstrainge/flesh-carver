@@ -119,3 +119,31 @@ fn what_is_left_of_it_still_bends_as_one_piece() {
         assert!((whole - less).abs() < 1e-4, "{whole} is now {less} at {p}");
     }
 }
+
+#[test]
+fn muscles_lie_on_it_as_wholes() {
+    let (mut body, joints) = limb();
+    body.add_muscle(joints[0], joints[1], 1.0);
+    // Fingers that only touch each other are drawn in groups while nothing is bent.
+    for x in [-0.05, 0.05] {
+        let root = Joint::new(Vec3::new(x, 0.1, 0.0), 0.02, 0.02);
+        let root = body.grow(joints[1], format!("root{x}"), root, Bone::default());
+        let tip = Joint::new(Vec3::new(x, 0.4, 0.0), 0.02, 0.0);
+        body.grow(root, format!("tip{x}"), tip, Bone::default());
+    }
+    assert!(body.compile().unwrap().groups().len() > 1);
+    let field = bent(&body, joints, [0.0, 0.6]);
+    let members: Vec<_> = field.groups().iter().flatten().collect();
+    assert_eq!(members.len(), field.parts().len());
+    assert!(members.iter().all(|member| member.span == [0.0, 1.0]));
+    // The skin under a muscle counts as far as the muscle melts into it.
+    for i in 0..60 {
+        let out = Quat::from_rotation_y(i as f32 * 0.4) * Vec3::X;
+        let along = |step: i32| Vec3::Y * 0.004 * i as f32 + out * 0.001 * step as f32;
+        let away = |step| field.distance(along(step)).value;
+        for step in 20..110 {
+            let jump = (away(step + 1) - away(step)).abs();
+            assert!(away(step) > 0.02 || jump < 0.002, "{jump} at {}", along(step));
+        }
+    }
+}

@@ -367,8 +367,7 @@ impl Field {
 
     /// Lets parts that are not connected touch instead of melt.
     pub(crate) fn set_anatomy(&mut self, anatomy: Anatomy) {
-        // Skin that bends as one piece is only squeezed at rest.
-        self.layout = Layout::new(anatomy, &self.parts, self.one_skin.is_none());
+        self.layout = Layout::new(anatomy, &self.parts, self.one_skin.is_some());
         self.measure();
     }
 
@@ -668,7 +667,7 @@ impl Field {
                     fused: anatomy.fused.clone(),
                 },
                 &field.parts,
-                field.one_skin.is_none(),
+                field.one_skin.is_some(),
             );
         }
         let webs = self.webs.iter().filter_map(|web| {
