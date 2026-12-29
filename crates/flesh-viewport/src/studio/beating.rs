@@ -354,6 +354,7 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             studio.drop_joint();
             studio.stand("move1", dice.below(48) as u32);
             studio.blink();
+            studio.tend_take();
             studio.perform("move1", dice.between(0.0, 48.0), 0.3);
             studio.stop_playing();
         }
@@ -811,7 +812,12 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
             brushes.picked = Brushes::ALL[brush];
             studio.set_brushes(brushes);
             let to = [at[0] + 0.2 * by[0], at[1] + 0.2 * by[1]];
-            sculpt(studio, &camera, at, to);
+            if brushes.picked == Brush::Trim {
+                let ends = [at, to].map(|[x, y]| camera.ray(x, y));
+                studio.trim(&camera, ends, dice.below(2) == 0);
+            } else {
+                sculpt(studio, &camera, at, to);
+            }
         }
         Edit::MoveStroke | Edit::TuneStroke | Edit::DeleteStroke => {
             let ray = camera.ray(at[0], at[1]);
@@ -1023,6 +1029,8 @@ fn beat(studio: &mut Studio, dice: &mut Dice, edit: Edit) -> String {
                 9 => {
                     let mut brushes = studio.brushes();
                     brushes.cuts = !brushes.cuts;
+                    brushes.gash.ragged = dice.below(101) as u8;
+                    brushes.gash.burnt = 50 * dice.below(3) as u8;
                     studio.set_brushes(brushes);
                 }
                 7 => match dice.below(4) {

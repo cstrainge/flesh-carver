@@ -80,7 +80,7 @@ pub enum Webbed {
 impl Studio {
     /// Starts a line on the skin. Returns false if there is none under the ray.
     pub fn line_press(&mut self, camera: &OrbitCamera, at: [f32; 2]) -> bool {
-        let bare = self.flesh.without_webs(|_| true);
+        let bare = self.flesh().without_webs(|_| true);
         self.webbing = Webbing {
             line: Vec::new(),
             bare: Some(bare),
@@ -110,7 +110,7 @@ impl Studio {
     /// Where the line is now.
     pub fn web_line(&self) -> Vec<Vec3> {
         let line = self.webbing.line.iter();
-        line.filter_map(|spot| spot.posed(&self.flesh)).collect()
+        line.filter_map(|spot| spot.posed(self.flesh())).collect()
     }
 
     fn line_draw(&mut self, camera: &OrbitCamera, at: [f32; 2]) {
@@ -133,8 +133,8 @@ impl Studio {
     pub fn line_near(&self, camera: &OrbitCamera, at: [f32; 2], reach: f32) -> Option<usize> {
         let [_, _, forward] = camera.axes();
         let away = |p: Vec3| (p - camera.eye()).dot(forward);
-        let skin = self.flesh.raycast(camera.eye(), camera.ray(at[0], at[1]));
-        let slack = 0.05 * self.flesh.bounding_sphere().1;
+        let skin = self.flesh().raycast(camera.eye(), camera.ray(at[0], at[1]));
+        let slack = 0.05 * self.flesh().bounding_sphere().1;
         let skin = skin.map_or(f32::INFINITY, away) + slack;
         let line = self.web_line().into_iter().enumerate();
         let near = line.filter(|(_, p)| away(*p) < skin).map(|(i, p)| {
@@ -150,10 +150,10 @@ impl Studio {
         let Some(index) = self.line_near(camera, at, reach) else {
             return false;
         };
-        let Some(hit) = self.webbing.line[index].posed(&self.flesh) else {
+        let Some(hit) = self.webbing.line[index].posed(self.flesh()) else {
             return false;
         };
-        self.webbing.bare = Some(self.flesh.without_webs(|_| true));
+        self.webbing.bare = Some(self.flesh().without_webs(|_| true));
         self.webbing.pull = Some(LinePull {
             before: self.body(),
             at: index,

@@ -147,7 +147,9 @@ impl Studio {
     /// Takes a slider out, and what it does to the creature with it.
     pub fn delete_slider(&mut self, name: &str) -> bool {
         self.drop_joint();
-        let before = self.is_sculpted_on(name).then(|| self.whole());
+        let document = self.document.as_ref();
+        let has_parts = document.is_some_and(|d| !d.parts_on_layer(name).is_empty());
+        let before = (has_parts || self.is_sculpted_on(name)).then(|| self.whole());
         let is_done = self.edit_sliders(|document| document.delete_slider(name));
         self.drop_joint();
         if let Some(before) = before.filter(|_| is_done) {
@@ -155,6 +157,9 @@ impl Studio {
             // Their places stay, because undo goes by the number of strokes.
             for stroke in &mut self.strokes {
                 stroke.retain(|scar| scar.slider().is_none_or(|slider| **slider != *name));
+                for scar in stroke {
+                    scar.prune(&self.flesh);
+                }
             }
             let change = Change::Slider(Box::new(before));
             self.changes.push((self.strokes.len(), change));
