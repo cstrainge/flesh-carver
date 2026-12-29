@@ -2,6 +2,8 @@
 
 use std::{error::Error, sync::Mutex};
 
+use rayon::prelude::*;
+
 use super::{opening::Source, *};
 use crate::{
     engines::{self, Engine, EngineKind, Project},
@@ -297,7 +299,7 @@ impl App {
             let wanted: Vec<_> = wanted.filter_map(Prefab::sketch).collect();
             self.is_drawing = true;
             self.errands.push(Errand::Work(Box::new(move || {
-                Picked::Drawn(wanted.into_iter().map(prefabs::Sketch::find).collect())
+                Picked::Drawn(wanted.into_par_iter().map(prefabs::Sketch::find).collect())
             })));
         } else if let Some(path) = wanted.find_map(|prefab| prefab.drawn_from.clone()) {
             self.is_drawing = true;
