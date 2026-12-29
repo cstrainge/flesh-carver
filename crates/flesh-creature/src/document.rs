@@ -9,6 +9,7 @@ use flesh_kernel::{
 };
 use flesh_syntax::ast::{AssignOp, Assignment, Expr, Primitive};
 use flesh_syntax::{Edit, Node, Num, Tree, parse};
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -52,6 +53,8 @@ pub struct Document {
     name: String,
     /// What the sliders have put into the numbers of the first file.
     settled: Settled,
+    /// The creature as the kernel sees it, from when someone asks until the file changes.
+    built: OnceCell<Body>,
     shaping: Option<Shaping>,
     /// The sliders that strokes belong to.
     sculpted: BTreeSet<String>,
@@ -249,6 +252,7 @@ impl Document {
             library,
             name,
             settled: Settled::new(),
+            built: OnceCell::new(),
             shaping: None,
             sculpted: BTreeSet::new(),
             path: path.to_owned(),
@@ -425,7 +429,12 @@ impl Document {
 
     /// Works out the creature as it is now, in the middle of a drag or not.
     pub fn build(&self) -> Body {
-        self.creature().build()
+        self.body().clone()
+    }
+
+    /// The same, without a copy.
+    pub fn body(&self) -> &Body {
+        self.built.get_or_init(|| self.creature().build())
     }
 
     fn creature(&self) -> crate::Creature<'_> {
@@ -443,6 +452,7 @@ impl Document {
     }
 
     fn set_tree(&mut self, tree: Tree) -> Tree {
+        self.built.take();
         std::mem::replace(&mut self.library.files[0].1, tree)
     }
 
@@ -473,7 +483,7 @@ impl Document {
                 break;
             };
             self.set_tree(tree);
-            let points = self.build().points;
+            let points = self.body().points.clone();
             let Some(at) = points.iter().find(|h| h.joint == joint) else {
                 break;
             };
@@ -573,7 +583,7 @@ impl Document {
         }
         self.drag.take().unwrap_or_else(|| Drag {
             joint: joint.to_owned(),
-            points: self.build().points,
+            points: self.body().points.clone(),
             before: self.tree().clone(),
             settled: self.settled.clone(),
             file: None,
@@ -646,7 +656,7 @@ impl Document {
         goals: &[(&str, f32)],
     ) -> bool {
         let before = self.tree().clone();
-        let points = self.build().points;
+        let points = self.body().points.clone();
         let find = |points: &[Handle], joint: &str| -> Option<Handle> {
             points.iter().find(|h| h.joint == joint).cloned()
         };
@@ -674,7 +684,7 @@ impl Document {
                 break;
             };
             self.set_tree(tree);
-            let points = self.build().points;
+            let points = self.body().points.clone();
             let mut is_there = true;
             for ((handle, (joint, goal)), by) in old.iter().zip(goals).zip(&mut by) {
                 let Some(now) = find(&points, joint) else {
@@ -702,7 +712,7 @@ impl Document {
     /// How big the muscle on the bone that ends at a point is. `None` if there cannot be
     /// one. See [`Handle::muscle`].
     pub fn muscle(&self, joint: &str) -> Option<f32> {
-        let points = self.build().points;
+        let points = self.body().points.clone();
         points.into_iter().find(|h| h.joint == joint)?.muscle
     }
 
@@ -718,7 +728,7 @@ impl Document {
         let tree = self.with_muscle(&drag, joint, size);
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
-            let points = self.build().points;
+            let points = self.body().points.clone();
             let now = points.iter().find(|h| h.joint == joint);
             now.and_then(|h| h.muscle)
                 .is_some_and(|now| (now - size).abs() < 1e-3)
@@ -753,7 +763,7 @@ impl Document {
         let tree = target.and_then(|target| self.with_line(&drag, target, "loose", number));
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
-            let points = self.build().points;
+            let points = self.body().points.clone();
             let now = points.iter().find(|h| h.joint == joint);
             now.is_some_and(|now| (now.loose - loose).abs() < 6e-3)
         });
@@ -775,7 +785,7 @@ impl Document {
         let tree = target.and_then(|target| self.with_line(&drag, target, "glide", number));
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
-            let points = self.build().points;
+            let points = self.body().points.clone();
             let now = points.iter().find(|h| h.joint == joint);
             now.is_some_and(|now| (now.glide - glide).abs() < 6e-4)
         });
@@ -797,7 +807,7 @@ impl Document {
         let tree = target.and_then(|target| self.with_line(&drag, target, "secondary", text));
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
-            let points = self.build().points;
+            let points = self.body().points.clone();
             let now = points.iter().find(|h| h.joint == joint);
             now.is_some_and(|now| now.is_secondary == is_secondary)
         });
@@ -823,7 +833,7 @@ impl Document {
         });
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
-            let points = self.build().points;
+            let points = self.body().points.clone();
             let now = points.iter().find(|h| h.joint == joint);
             now.is_some_and(|now| turning_text(now.turning) == turning_text(turning))
         });
@@ -852,7 +862,7 @@ impl Document {
         });
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
-            let points = self.build().points;
+            let points = self.body().points.clone();
             let now = points.iter().find(|h| h.joint == joint);
             now.is_some_and(|now| (now.crease - crease).abs() < 1e-3)
         });
@@ -878,7 +888,7 @@ impl Document {
         });
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
-            let points = self.build().points;
+            let points = self.body().points.clone();
             let now = points.iter().find(|h| h.joint == joint);
             now.is_some_and(|now| (now.wring - wring).abs() < 1e-3)
         });
@@ -907,7 +917,7 @@ impl Document {
         });
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
-            let points = self.build().points;
+            let points = self.body().points.clone();
             let now = points.iter().find(|h| h.joint == joint);
             now.is_some_and(|now| (now.tone - tone).abs() < 1e-3)
         });
@@ -988,7 +998,7 @@ impl Document {
             return false;
         }
         // Something later in the file, or a formula, can have the last word.
-        let points = self.build().points;
+        let points = self.body().points.clone();
         let now = points.iter().find(|h| h.joint == joint);
         now.is_some_and(|now| {
             (now.solid - all[target.index]).abs() < 2e-3
@@ -1046,7 +1056,7 @@ impl Document {
         });
         let changed = tree.is_some_and(|tree| {
             self.set_tree(tree);
-            let points = self.build().points;
+            let points = self.body().points.clone();
             let is_there = |(joint, fat): &(String, f32)| {
                 let now = points.iter().find(|h| h.joint == *joint);
                 now.is_some_and(|now| (now.fat - fat).abs() < 1e-3)
@@ -1122,7 +1132,7 @@ impl Document {
     ) -> Option<String> {
         let (tree, joint) = growth?;
         self.set_tree(tree);
-        let points = self.build().points;
+        let points = self.body().points.clone();
         let find = |joint: &str| points.iter().find(|h| h.joint == joint);
         let landed = find(&joint).is_some_and(|tip| {
             tip.position.distance(shoot.tip) < 1e-3 && (tip.radius - shoot.radii[1]).abs() < 1e-3
@@ -1283,7 +1293,7 @@ impl Document {
         if let Some((tree, kept)) = tree {
             self.set_tree(tree);
             self.tidy_strings(before.as_ref());
-            let points = self.build().points;
+            let points = self.body().points.clone();
             deleted = points.len() == kept.len()
                 && kept.iter().zip(&points).all(|(old, new)| {
                     old.joint == new.joint && old.position.distance(new.position) < 1e-4

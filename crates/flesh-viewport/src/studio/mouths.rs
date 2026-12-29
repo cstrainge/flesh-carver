@@ -60,13 +60,13 @@ impl Studio {
 
     /// The head under a ray, and whether it has a mouth.
     pub fn mouth_under(&self, origin: Vec3, ray: Vec3) -> Option<bool> {
-        let hit = self.flesh.raycast(origin, ray)?;
+        let hit = self.seen().raycast(origin, ray)?;
         Some(self.flesh.head_at(hit)?.mouth.is_some_and(is_cut))
     }
 
     /// Selects the mouth of the head under a ray, to tune it. Returns false if there is none.
     pub fn pick_mouth(&mut self, origin: Vec3, ray: Vec3) -> bool {
-        let hit = self.flesh.raycast(origin, ray);
+        let hit = self.seen().raycast(origin, ray);
         let head = hit.and_then(|hit| self.flesh.head_at(hit));
         let Some(head) = head.filter(|head| head.mouth.is_some_and(is_cut)) else {
             return false;
@@ -78,7 +78,7 @@ impl Studio {
     /// Takes hold of the jaw under a ray. A head without a mouth gets one there first.
     /// Returns false if there is no head, or if the creature's file keeps it as it is.
     pub fn jaw_press(&mut self, camera: &OrbitCamera, ray: Vec3) -> bool {
-        let hit = self.flesh.raycast(camera.eye(), ray);
+        let hit = self.seen().raycast(camera.eye(), ray);
         if let Some(hit) = hit.filter(|hit| self.flesh.head_at(*hit).is_none()) {
             let last = self.tuned_mouth().map(|(_, mouth)| mouth);
             let open = 0.0;

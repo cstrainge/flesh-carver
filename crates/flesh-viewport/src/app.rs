@@ -260,6 +260,16 @@ fn first_tool(is_new: bool) -> Tool {
     if is_new { Tool::Grow } else { Tool::default() }
 }
 
+/// What the handles around the selection belong to.
+#[derive(Clone, Copy)]
+enum GizmoOf {
+    Plate,
+    /// With its first joint.
+    Limb(JointId),
+    /// With its handle.
+    Joint(usize),
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
     Joint,
@@ -1083,7 +1093,7 @@ impl App {
             .then(|| {
                 let [x, y] = self.place(self.cursor);
                 let ray = self.camera.ray(x, y);
-                let hit = self.studio.flesh().raycast(self.camera.eye(), ray)?;
+                let hit = self.studio.seen().raycast(self.camera.eye(), ray)?;
                 let [right, _, _] = self.camera.axes();
                 let edge = pixels(&(hit + right * width));
                 let middle = pixels(&hit);
@@ -1188,6 +1198,9 @@ impl App {
             can_share_turning: self
                 .turned()
                 .is_some_and(|joint| self.studio.can_share_turning(joint)),
+            isolated: self.studio.isolated().map(<[_]>::len),
+            can_isolate: self.studio.isolated().is_none()
+                && (self.selected().is_some() || !self.studio.group_starts().is_empty()),
             is_group_locked: match self.tool {
                 Tool::Select => self.studio.is_group_locked(),
                 _ => None,
@@ -1444,6 +1457,23 @@ impl App {
                 {
                     self.say(why);
                 }
+            }
+            Action::Isolate => {
+                let mut starts = self.studio.group_starts();
+                if starts.is_empty() {
+                    let joint = self.selected().map(|i| self.studio.handles()[i].joint);
+                    starts.extend(self.limb_in_hand().or(joint));
+                }
+                if self.studio.isolate(&starts) {
+                    self.reset_view();
+                    self.changed = true;
+                } else {
+                    self.say("Pick limbs or joints with Select first, and then hide the rest.");
+                }
+            }
+            Action::ShowAll => {
+                self.studio.show_all();
+                self.changed = true;
             }
             Action::Join => {
                 if self.studio.join() {
@@ -2574,8 +2604,32 @@ impl App {
         let is_there = self.show_bones || self.finds_hidden_bones();
         let (at, reach) = self.touch().filter(|_| is_there)?;
         let selected = self.selected().filter(|_| self.tool == Tool::Select);
-        self.studio
-            .handle_near_on(selected, &self.camera, at, reach)
+        if self.show_bones {
+            self.studio
+                .handle_near_on(selected, &self.camera, at, reach)
+        } else {
+            self.studio
+                .handle_in_sight_near(selected, &self.camera, at, reach)
+        }
+    }
+
+    /// The handle of what is selected that is here, and whose it is. Both what lights up and
+    /// what a press takes hold of come from this.
+    fn gizmo_under(&self, at: [f32; 2], reach: f32) -> Option<(GizmoOf, Grip)> {
+        let camera = &self.camera;
+        let plate = self.studio.grip_near(camera, at, reach);
+        if let Some(grip) = plate {
+            return Some((GizmoOf::Plate, grip));
+        }
+        if let Some(limb) = self.limb_in_hand() {
+            let grip = self.studio.limb_grip_near(limb, camera, at, reach);
+            grip.map(|grip| (GizmoOf::Limb(limb), grip))
+        } else {
+            self.selected().and_then(|joint| {
+                let grip = self.studio.joint_grip_near(joint, camera, at, reach);
+                grip.map(|grip| (GizmoOf::Joint(joint), grip))
+            })
+        }
     }
 
     /// Whether bones that are hidden still light up under the pointer, and can be grabbed.
@@ -2917,13 +2971,7 @@ impl App {
         }
         if let Some((at, reach)) = self.touch() {
             self.grip = match self.tool {
-                Tool::Select => self.studio.grip_near(&self.camera, at, reach).or_else(|| {
-                    if let Some(limb) = self.limb_in_hand() {
-                        return self.studio.limb_grip_near(limb, &self.camera, at, reach);
-                    }
-                    let joint = self.selected()?;
-                    self.studio.joint_grip_near(joint, &self.camera, at, reach)
-                }),
+                Tool::Select => self.gizmo_under(at, reach).map(|(_, grip)| grip),
                 Tool::Plate => self.studio.corner_near(&self.camera, at, reach),
                 _ => None,
             };
@@ -2957,12 +3005,7 @@ impl App {
             }
             return;
         }
-        let is_on_flesh = || {
-            self.studio
-                .flesh()
-                .raycast(self.camera.eye(), ray)
-                .is_some()
-        };
+        let is_on_flesh = || self.studio.seen().raycast(self.camera.eye(), ray).is_some();
         if self.hovered.is_some() || is_on_flesh() {
             let is_on_muscle = self.tool == Tool::Muscle
                 && (self.studio.has_muscle_under(self.camera.eye(), ray)
@@ -3129,19 +3172,34 @@ impl App {
                     self.studio.part_at(&self.camera, at, marked)?;
                     self.studio.ungroup();
                 }
-                if let Some(limb) = self.limb_in_hand() {
-                    if self.studio.limb_grip_press(limb, &self.camera, at, reach) {
-                        self.grip = self.studio.limb_grip_in_hand();
-                        return Some(Drag::Part);
-                    }
-                } else if let Some(joint) = self.selected()
-                    && self.studio.joint_grip_press(joint, &self.camera, at, reach)
-                {
-                    self.grip = self.studio.joint_grip_in_hand();
-                    return Some(Drag::Part);
+                // What is lit is what gets grabbed, whatever part is behind it. So this goes in
+                // the same order as `hover`.
+                if let Some(hold) = self.muscle_hold(at, reach) {
+                    return self.take_muscle(hold, at, reach);
                 }
-                if self.studio.grip_near(&self.camera, at, reach).is_none()
-                    && self.studio.eye_under(eye, ray).is_some()
+                match self.gizmo_under(at, reach).map(|(of, _)| of) {
+                    Some(GizmoOf::Plate) => {
+                        if self.studio.select_press(&self.camera, at, reach) {
+                            self.grip = self.studio.grip_in_hand();
+                            self.select(None);
+                            return Some(Drag::Part);
+                        }
+                    }
+                    Some(GizmoOf::Limb(limb)) => {
+                        if self.studio.limb_grip_press(limb, &self.camera, at, reach) {
+                            self.grip = self.studio.limb_grip_in_hand();
+                            return Some(Drag::Part);
+                        }
+                    }
+                    Some(GizmoOf::Joint(joint)) => {
+                        if self.studio.joint_grip_press(joint, &self.camera, at, reach) {
+                            self.grip = self.studio.joint_grip_in_hand();
+                            return Some(Drag::Part);
+                        }
+                    }
+                    None => {}
+                }
+                if self.studio.eye_under(eye, ray).is_some()
                     && self.studio.eye_press(&self.camera, ray)
                 {
                     self.studio.deselect();
@@ -3153,9 +3211,6 @@ impl App {
                     self.grip = self.studio.grip_in_hand();
                     self.select(None);
                     return Some(Drag::Part);
-                }
-                if let Some(hold) = self.muscle_hold(at, reach) {
-                    return self.take_muscle(hold, at, reach);
                 }
                 let handle = self.joint_under_cursor();
                 if let Some(handle) = handle {
@@ -3299,7 +3354,7 @@ impl App {
                 self.is_on_skin().then_some(Drag::Bare)
             }
             Tool::Shape => {
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 let chosen = self.selected.as_ref();
                 let chosen = chosen.and_then(|joint| self.studio.handle_named(joint));
                 if self.studio.press_shape(&self.camera, ray, chosen) {
@@ -3312,7 +3367,7 @@ impl App {
             }
             Tool::Fan if self.studio.feature() == Some(Feature::Mouth) => {
                 // Beside the creature it turns the view.
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.grabbed_at = self.cursor;
                 if !self.studio.jaw_press(&self.camera, ray) {
                     self.say("A mouth goes on the end of a limb that is thick enough for one.");
@@ -3331,7 +3386,7 @@ impl App {
                 Some(Drag::Joint)
             }
             Tool::Fan if self.studio.lacks_file() => {
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.say("This arm is only a sample. Start a new creature for that piece.");
                 Some(Drag::Done)
             }
@@ -3358,7 +3413,7 @@ impl App {
                 self.is_on_skin().then_some(Drag::Bare)
             }
             Tool::Skin => {
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.studio.dress_press(eye, ray);
                 self.changed = true;
                 Some(Drag::Done)
@@ -3410,7 +3465,7 @@ impl App {
                     return Some(Drag::Sculpt);
                 }
                 // The flesh is there, so what is in the way is bone.
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.say("Plates are too hard to fold, and eyes and teeth take no clay.");
                 Some(Drag::Done)
             }
@@ -3419,7 +3474,7 @@ impl App {
                 if self.studio.mask_press(&self.camera, ray, wipes) {
                     return Some(Drag::Sculpt);
                 }
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.say("Eyes and teeth take no paint.");
                 Some(Drag::Done)
             }
@@ -3433,7 +3488,7 @@ impl App {
                 if self.studio.lock_near(&self.camera, at, reach).is_some() {
                     return Some(Drag::Lock);
                 }
-                self.studio.flesh().raycast(eye, ray)?;
+                self.studio.seen().raycast(eye, ray)?;
                 self.say("Hair does not grow on eyes and teeth.");
                 Some(Drag::Done)
             }
@@ -3755,6 +3810,10 @@ impl App {
                 self.selected = Some(name.to_string());
                 self.is_whole = false;
             }
+            Some(Part::Limb(name)) => {
+                self.select(self.studio.limb_handle(&name));
+                self.is_whole = true;
+            }
             None => {}
         }
         self.changed = true;
@@ -3783,14 +3842,17 @@ impl App {
             return false;
         };
         let marked = Some(reach);
-        let Some(part) = self.studio.part_at(&self.camera, at, marked) else {
+        let part = self.studio.part_at(&self.camera, at, marked);
+        let Some(part) = part.or_else(|| self.studio.whole_limb_at(&self.camera, at)) else {
             return false;
         };
         self.stop_playing();
-        let last = match (self.studio.picked(), &self.selected) {
-            (Some(plate), _) => Some(Part::Plate(plate.clone())),
-            (None, Some(joint)) => Some(Part::Joint(joint.as_str().into())),
-            (None, None) => None,
+        let whole = self.limb_in_hand().filter(|_| self.is_whole);
+        let last = match (self.studio.picked(), whole, &self.selected) {
+            (Some(plate), ..) => Some(Part::Plate(plate.clone())),
+            (None, Some(limb), _) => Some(Part::Limb(self.studio.armature().name(limb).into())),
+            (None, None, Some(joint)) => Some(Part::Joint(joint.as_str().into())),
+            (None, None, None) => None,
         };
         let alone = self.studio.toggle_part(part, last);
         self.settle_group(alone);
@@ -4227,7 +4289,7 @@ impl App {
 
     fn is_on_skin(&self) -> bool {
         let ray = self.ray(self.cursor);
-        let flesh = self.studio.flesh();
+        let flesh = self.studio.seen();
         flesh.raycast(self.camera.eye(), ray).is_some()
     }
 
@@ -4588,13 +4650,15 @@ impl App {
 
     fn reset_view(&mut self) {
         // The creature may have outgrown its first view.
-        let fit = OrbitCamera::framing(self.studio.flesh().bounding_sphere());
+        let fit = OrbitCamera::framing(self.studio.seen().bounding_sphere());
         let fit = self.framed(OrbitCamera {
             yaw: self.home.yaw,
             pitch: self.home.pitch,
             ..fit
         });
-        let to = if fit.distance > self.home.distance {
+        // What shows alone is worth a closer look.
+        let is_alone = self.studio.isolated().is_some();
+        let to = if is_alone || fit.distance > self.home.distance {
             fit
         } else {
             self.home
@@ -4605,7 +4669,7 @@ impl App {
     /// Gets ready to turn the view with a drag of the pointer.
     fn start_turn(&mut self) {
         let ray = self.ray(self.cursor);
-        let under = self.studio.flesh().raycast(self.camera.eye(), ray);
+        let under = self.studio.seen().raycast(self.camera.eye(), ray);
         let around = under.unwrap_or_else(|| self.pivot());
         let height = f64::from(self.sheet.size[1]) / self.sheet.scale;
         self.turn = Some(Turn::new(self.camera, around, TURN / height as f32, None));
@@ -5410,6 +5474,53 @@ pub mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn select_grabs_what_is_lit() {
+        let mut app = padded_thumb();
+        let muscle = app.studio.muscles()[0].clone();
+        app.act(Action::Pick(Tool::Select));
+        let mut count = 0;
+        // The muscle, a joint, and a whole finger, all with others right behind them.
+        for part in 0..3 {
+            for (yaw, pitch) in [(0.0, 0.0), (0.6, 0.3), (3.1, 0.0)] {
+                look_at_thumb(&mut app, yaw, pitch);
+                let knuckle = app.studio.handle_named("index.1").unwrap();
+                match part {
+                    0 => app.studio.pick_muscles(&muscle),
+                    _ => {
+                        app.studio.deselect();
+                        app.select(Some(knuckle));
+                        app.is_whole = part == 2;
+                    }
+                }
+                let middle = match part {
+                    0 => spot(&app, app.studio.knots()[0].at),
+                    _ => joint(&app, knuckle),
+                };
+                let before = app.studio.contents();
+                for i in 0..23 * 23 {
+                    let [x, y] = [i % 23, i / 23].map(|i| f64::from(i - 11) * 11.0);
+                    app.moved(Point::new(middle.x + x, middle.y + y));
+                    app.go_on_to(Instant::now());
+                    let lit = (app.held_knot, app.grip);
+                    if lit == (None, None) {
+                        continue;
+                    }
+                    app.button(MouseButton::Left, true);
+                    assert_eq!((app.held_knot, app.grip), lit, "{part} {yaw}: {x} {y}");
+                    app.button(MouseButton::Left, false);
+                    count += 1;
+                }
+                // Clicks alone change nothing.
+                assert!(
+                    app.studio.contents().unwrap() == before.unwrap(),
+                    "{part} {yaw}"
+                );
+            }
+        }
+        assert!(count > 200, "{count}");
     }
 
     #[test]

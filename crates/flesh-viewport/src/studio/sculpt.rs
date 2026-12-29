@@ -20,14 +20,15 @@ pub(super) const WOUND: f32 = 5.0;
 pub struct Brushes {
     pub picked: Brush,
     /// Relative to the size of the whole creature.
-    widths: [f32; 9],
-    strengths: [f32; 9],
+    widths: [f32; 10],
+    strengths: [f32; 10],
 }
 
 impl Brushes {
-    pub const ALL: [Brush; 8] = [
+    pub const ALL: [Brush; 9] = [
         Brush::Clay,
         Brush::Inflate,
+        Brush::Flat,
         Brush::Crease,
         Brush::Smooth,
         Brush::Move,
@@ -77,8 +78,8 @@ impl Default for Brushes {
         Self {
             picked: Brush::Clay,
             // Clay has to show at the first stroke.
-            widths: [0.07, 0.03, 0.06, 0.08, 0.07, 0.05, 0.12, 0.08, 0.05],
-            strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 1.0],
+            widths: [0.07, 0.03, 0.06, 0.08, 0.07, 0.05, 0.12, 0.08, 0.05, 0.07],
+            strengths: [0.8, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 1.0, 0.5],
         }
     }
 }
@@ -229,7 +230,7 @@ impl Studio {
     }
 
     pub(super) fn sculpt_with(&mut self, blank: Scar, camera: &OrbitCamera, ray: Vec3) -> bool {
-        let Some(hit) = self.flesh.raycast(camera.eye(), ray) else {
+        let Some(hit) = self.seen().raycast(camera.eye(), ray) else {
             return false;
         };
         let plate = self.sculpted_plate(hit);
@@ -343,13 +344,15 @@ impl Studio {
         // The clay of this stroke would lift the brush, and that would lift the clay.
         let is_clay = sculpting.blank.mask().is_none();
         self.flesh.look_back(is_clay);
-        let hit = self.flesh.raycast(origin, ray);
+        self.seen.take();
+        let hit = self.seen().raycast(origin, ray);
         let is_there = |hit: &Vec3| match &plate {
             None => !self.flesh.is_hard_at(*hit),
             plate => self.sculpted_plate(*hit) == *plate,
         };
         let hit = hit.filter(is_there);
         self.flesh.look_back(false);
+        self.seen.take();
         match (hit, touch) {
             (None, _) => self.sculpt_lift(),
             // A leap means the brush slid past an edge onto something behind it.
@@ -636,6 +639,7 @@ impl Studio {
             self.flesh.set_clay(None);
             work(Arc::make_mut(&mut self.clay), &self.strokes);
             self.flesh.set_clay(Some(self.clay.clone()));
+            self.seen.take();
             return;
         }
         self.flesh.set_shells(&[]);
@@ -645,6 +649,7 @@ impl Studio {
             }
         }
         self.flesh.set_shells(&self.shells);
+        self.seen.take();
     }
 
     /// Puts the clay on flesh that has just been made, after bringing it up to date with
