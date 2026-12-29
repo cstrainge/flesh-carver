@@ -271,20 +271,11 @@ impl Glb {
             let view = &self.told["bufferViews"][of["bufferView"].as_u64().unwrap() as usize];
             let at = |name: &str| view[name].as_u64().unwrap() as usize;
             let bytes = &self.bytes[at("byteOffset")..][..at("byteLength")];
-            let whole = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap()) as f32;
+            let (pairs, fours) = (bytes.as_chunks().0.iter(), bytes.as_chunks().0.iter());
             match of["componentType"].as_u64().unwrap() {
-                5123 => {
-                    let pairs = bytes.chunks_exact(2);
-                    pairs
-                        .map(|b| u16::from_le_bytes([b[0], b[1]]).into())
-                        .collect()
-                }
-                5125 => bytes.chunks_exact(4).map(whole).collect(),
-                _ => {
-                    let all = bytes.chunks_exact(4);
-                    all.map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-                        .collect::<Vec<f32>>()
-                }
+                5123 => pairs.map(|b| u16::from_le_bytes(*b).into()).collect(),
+                5125 => fours.map(|b| u32::from_le_bytes(*b) as f32).collect(),
+                _ => fours.map(|b| f32::from_le_bytes(*b)).collect::<Vec<f32>>(),
             }
         };
         let Some(sparse) = list.get("sparse") else {
