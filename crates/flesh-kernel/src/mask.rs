@@ -27,6 +27,15 @@ pub struct Finish {
     /// How deep it wears the surface off, from 0 for not at all to 100. Then what is inside the
     /// creature shows there and not the look itself.
     pub wears: u8,
+    /// How far it stands out of the surface at 100, or is sunk into it at -100. Only textures
+    /// have that, the shape stays as it is.
+    pub raised: i8,
+    /// From no light getting into the flesh at -100, over as it was, to all of it at 100.
+    pub light: i8,
+    /// Whether it leaves the color there alone.
+    pub keeps_color: bool,
+    /// Whether it leaves the shine, the metal and the pores there alone.
+    pub keeps_shine: bool,
 }
 
 /// How a [`Finish`] spreads over its [`Places`], each from 0 to 100.
@@ -102,6 +111,10 @@ pub struct Places {
     pub muscle: u8,
     /// On what faces up.
     pub top: u8,
+    /// Where the paint layer below it is.
+    pub below: u8,
+    /// Along the edge of that one.
+    pub around: u8,
     /// How much of all that is missing, in blotches.
     pub patchy: u8,
 }
@@ -119,6 +132,8 @@ pub struct Site {
     pub thin: f32,
     pub muscle: f32,
     pub top: f32,
+    pub below: f32,
+    pub around: f32,
     /// Which part of the blotches the point is in.
     pub blotch: f32,
 }
@@ -132,10 +147,12 @@ impl Places {
         thin: 0,
         muscle: 0,
         top: 0,
+        below: 0,
+        around: 0,
         patchy: 0,
     };
 
-    pub const ALL: [PlaceNumber; 8] = [
+    pub const ALL: [PlaceNumber; 10] = [
         ("folds", |places| &mut places.folds),
         ("seams", |places| &mut places.seams),
         ("edges", |places| &mut places.edges),
@@ -143,6 +160,8 @@ impl Places {
         ("thin", |places| &mut places.thin),
         ("muscle", |places| &mut places.muscle),
         ("top", |places| &mut places.top),
+        ("below", |places| &mut places.below),
+        ("around", |places| &mut places.around),
         ("patchy", |places| &mut places.patchy),
     ];
 
@@ -156,8 +175,10 @@ impl Places {
             self.thin,
             self.muscle,
             self.top,
+            self.below,
+            self.around,
         ];
-        all == [0; 7]
+        all == [0; 9]
     }
 
     /// How much there is by itself at a point like this, from 0 to 1.
@@ -170,6 +191,8 @@ impl Places {
             (self.thin, site.thin),
             (self.muscle, site.muscle),
             (self.top, site.top),
+            (self.below, site.below),
+            (self.around, site.around),
         ];
         // Two reasons to be somewhere are better than one, but there is no more than all.
         let missing = all.map(|(much, there)| 1.0 - 0.01 * f32::from(much) * there);
@@ -192,6 +215,10 @@ impl Finish {
         places: Places::NOWHERE,
         spread: Spread::EVEN,
         wears: 0,
+        raised: 0,
+        light: 0,
+        keeps_color: false,
+        keeps_shine: false,
     };
 
     /// The light that its color gives off.
@@ -380,6 +407,15 @@ impl Mask {
         self.plates.iter_mut().find(on_it).map(Arc::make_mut)
     }
 
+    /// Balls that hold all of the paint on a plate or on the skin, around the middle of each, and
+    /// how large they are. For a plate they are in its own frame.
+    pub fn spots(&self, plate: Option<&str>) -> (Vec<Vec3>, f32) {
+        let Some(clay) = self.clay(plate).filter(|clay| !clay.is_bare()) else {
+            return (Vec::new(), 0.0);
+        };
+        (clay.sculpted_bricks(), clay.brick_radius())
+    }
+
     /// Whether there is no paint anywhere.
     pub fn is_blank(&self) -> bool {
         self.skin.is_bare() && self.plates.iter().all(|clay| clay.is_bare())
@@ -444,6 +480,11 @@ pub enum Within {
     Muscles,
 }
 
+/// What masks for cuts are called. None of the artist's can be.
+fn name() -> Arc<str> {
+    "layer cuts".into()
+}
+
 /// Where strokes that [cut](Scar::cuts) went, and how the body would be without them.
 #[derive(Clone, Debug)]
 pub struct Cuts {
@@ -457,13 +498,33 @@ pub struct Cuts {
 }
 
 impl Cuts {
+    /// Where the cuts are and what they did to the skin around them.
+    pub fn masks(&self) -> impl Iterator<Item = &Mask> {
+        [&self.gate].into_iter().chain(self.gash.iter().flatten())
+    }
+
     /// `None` if nothing was cut. `rest` is the body at rest.
     pub fn new(rest: &Field, strokes: &[Vec<Scar>]) -> Option<Self> {
-        // No mask of the artist can be called that.
-        let name: Arc<str> = "layer cuts".into();
+        Self::following(rest, strokes, None, None)
+    }
+
+    /// The same, but quicker if there are cuts from a moment `before` to go on from, or the `clay`
+    /// on the skin with all strokes in it.
+    pub fn following(
+        rest: &Field,
+        strokes: &[Vec<Scar>],
+        before: Option<Self>,
+        clay: Option<&Clay>,
+    ) -> Option<Self> {
+        let (gate_before, whole_before, gash_before) = match before {
+            Some(before) => (Some(before.gate), Some(before.whole), before.gash),
+            None => (None, None, [None, None, None]),
+        };
+        let mut gash_before = gash_before.into_iter();
+        let blank = |before: Option<Mask>| before.unwrap_or_else(|| Mask::new(name(), rest));
         let gate = |scar: &Scar| {
             // How deep it went is for the clay to say.
-            let paint = scar.with_brush(Brush::Paint, 1.0).on_mask(name.clone());
+            let paint = scar.with_brush(Brush::Paint, 1.0).on_mask(name());
             (scar.cuts() && scar.is_clay() && scar.dose() > 0.0).then_some(paint)
         };
         let whole = |scar: &Scar| {
@@ -482,6 +543,7 @@ impl Cuts {
             return None;
         }
         let gash = Gash::ALL.map(|(_, field)| {
+            let before = gash_before.next().flatten();
             let much = |scar: &Scar| 0.01 * f32::from(*field(&mut scar.gash()));
             let cuts = strokes.iter().flatten().filter(|scar| scar.cuts());
             if !cuts.clone().any(|scar| much(scar) > 0.0) {
@@ -503,24 +565,30 @@ impl Cuts {
                 set.extend([again(&|_| -1.0), again(&much)]);
             }
             set.retain(|stroke| !stroke.is_empty());
-            let mut mask = Mask::new(name.clone(), rest);
+            let mut mask = blank(before);
             mask.follow(rest, &set);
             Some(mask)
         });
-        let mut gate = Mask::new(name.clone(), rest);
+        let mut gate = blank(gate_before);
         gate.follow(rest, &gates);
         let others = keep(&whole);
-        let mut skin = Clay::new(rest.clone());
+        let known = whole_before.as_ref().map(|whole| (*whole.skin).clone());
+        let known = known.or_else(|| clay.cloned());
+        let mut skin = known.unwrap_or_else(|| Clay::new(rest.clone()));
         skin.follow(rest, &others);
         let cut = rest.plates().iter();
         let cut = cut.filter(|plate| gate.clay(Some(&plate.name)).is_some());
         let plates = cut.map(|plate| {
-            let mut clay = Clay::on_plate(plate);
+            let known = whole_before
+                .as_ref()
+                .and_then(|whole| whole.clay(Some(&plate.name)));
+            let known = known.map(|clay| Clay::clone(clay));
+            let mut clay = known.unwrap_or_else(|| Clay::on_plate(plate));
             clay.follow(rest, &others);
             Arc::new(clay)
         });
         let whole = Mask {
-            name,
+            name: name(),
             skin: Arc::new(skin),
             plates: plates.collect(),
         };
@@ -528,7 +596,8 @@ impl Cuts {
             gate,
             whole,
             gash,
-            rest: rest.clone(),
+            // Every point in a cut measures it several times.
+            rest: rest.clone().with_shortcuts(),
         })
     }
 

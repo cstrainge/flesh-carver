@@ -14,6 +14,8 @@ use std::{
 
 use flesh_mesh::{plain, unreal_file};
 
+use crate::engines::{READY, hold, install, name};
+
 /// The plugin, with where each file goes.
 const PLUGIN: [(&str, &str); 3] = [
     (
@@ -31,7 +33,6 @@ const PLUGIN: [(&str, &str); 3] = [
 ];
 /// How to tell our plugin from one of the same name.
 const OURS: &str = "\"CreatedBy\": \"Flesh Carver\"";
-const READY: &str = "ready";
 /// Tells the plugin that a project has no level of its own yet.
 const NEW: &str = "Saved/FleshCarver/new";
 /// What Unreal writes into a new project, so that light and shadow look as they do in one that it
@@ -257,12 +258,6 @@ impl Project {
         Err(format!("{} is not an Unreal project", path.display()).into())
     }
 
-    /// What the folder is called, which is what people call the project.
-    pub fn name(&self) -> String {
-        let name = self.folder.file_name().unwrap_or_default();
-        name.to_string_lossy().into_owned()
-    }
-
     pub fn folder(&self) -> &Path {
         &self.folder
     }
@@ -278,11 +273,7 @@ impl Project {
 
     /// Call it before the files are written, or the editor could take them half done.
     pub fn hold(&self, name: &str) -> io::Result<()> {
-        fs::create_dir_all(self.folder_of(name))?;
-        match fs::remove_file(self.folder_of(name).join(READY)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+        hold(&self.folder_of(name))
     }
 
     /// Lets the editor have a creature whose files are all there. It learns what the moves are
@@ -299,39 +290,7 @@ impl Project {
     /// Puts the plugin into the project, or brings it up to date. Returns whether that changed
     /// anything, because an open editor only sees it after a restart.
     pub fn prepare(&self) -> Result<bool, Box<dyn Error>> {
-        let folder = self.folder.join("Plugins/FleshCarver");
-        if folder.exists() {
-            let is_ours = fs::read_to_string(folder.join(PLUGIN[0].0))
-                .is_ok_and(|plugin| plugin.contains(OURS));
-            if !is_ours {
-                let folder = folder.display();
-                return Err(format!("{folder} belongs to something else").into());
-            }
-        }
-        let mut has_changed = false;
-        for (file, text) in PLUGIN {
-            let path = folder.join(file);
-            if fs::read_to_string(&path).is_ok_and(|there| there == text) {
-                continue;
-            }
-            fs::create_dir_all(path.parent().expect("it is in the folder"))?;
-            fs::write(path, text)?;
-            has_changed = true;
-        }
-        Ok(has_changed)
-    }
-}
-
-/// What a creature is called in Unreal, which takes few signs in names.
-pub fn name(called: &str) -> String {
-    let fine = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    let name: String = called
-        .chars()
-        .map(|c| if fine(c) { c } else { '_' })
-        .collect();
-    match name.chars().any(|c| c.is_ascii_alphanumeric()) {
-        true => name,
-        false => "creature".into(),
+        install(&self.folder.join("Plugins/FleshCarver"), &PLUGIN, OURS)
     }
 }
 
@@ -398,7 +357,7 @@ mod tests {
         };
         let picked = folder.join("Monster mash-2.uproject");
         let project = Project::create(&picked, &engine).unwrap();
-        assert_eq!(project.name(), "Monster_mash_2");
+        assert!(project.folder().ends_with("Monster_mash_2"));
         assert_eq!(project, Project::open(project.folder()).unwrap());
         let text = fs::read_to_string(project.file_of_project().unwrap()).unwrap();
         assert!(text.contains(r#""EngineAssociation": "5.9""#), "{text}");
@@ -474,7 +433,5 @@ mod tests {
     #[test]
     fn names_fit_unreal() {
         assert_eq!(project_name("3 worms"), "Game_3_worms");
-        assert_eq!(name("Nasty hound (2).b"), "Nasty_hound__2__b");
-        assert_eq!(name("..."), "creature");
     }
 }

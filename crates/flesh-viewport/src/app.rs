@@ -19,6 +19,7 @@ use crate::{
     Pulled, Room, Strung, Studio, Tied, Tool, Turn, TurnGrip,
     commands::{self, Always, Hold, Keys, Sight},
     desk::{self, Action, Desk, FaceMark, Limits, Look, Saved, Spin, Spindle, Sun},
+    engines,
     export::{self, Parcel, Settings, export},
     expressions,
     hand::{Bend, CursorIcon, Key, Modifiers, MouseButton, Pen, Point, Sheet},
@@ -128,12 +129,12 @@ pub enum Picked {
         path: PathBuf,
         print: Print,
     },
-    /// The Unreal project to send the creature to, from now on.
+    /// The project of a game to send the creature to, from now on.
     Project(PathBuf),
-    /// The folder that Unreal itself is in.
-    Engine(PathBuf),
+    /// Where an engine itself is.
+    Engine(engines::EngineKind, PathBuf),
     /// Where to make a new project for the creature.
-    NewProject(PathBuf),
+    NewProject(engines::EngineKind, PathBuf),
     /// Where a limb is kept as a piece.
     Piece(PathBuf),
     /// Where the creature is kept to start others from.
@@ -203,7 +204,9 @@ pub enum Errand {
 /// shows its [`Desk`], and draws its [`Frame`].
 ///
 /// Without a file for the creature, it first asks which one to work on.
-pub fn start(creature: Creature, camera: OrbitCamera) -> App {
+pub fn start(mut creature: Creature, camera: OrbitCamera) -> App {
+    // There is nothing wrong with the sample itself. It is there in place of another file.
+    let problem = creature.notices.pop_if(|_| creature.is_sample);
     // It shows once it is whole. The window opens without waiting for that.
     let stand_in = Creature {
         studio: opening::stand_in(),
@@ -215,6 +218,10 @@ pub fn start(creature: Creature, camera: OrbitCamera) -> App {
     let mut app = start_in(recovery::folder(), stand_in, camera, false);
     app.is_bare = true;
     app.finish_first(creature);
+    if let Some(problem) = problem {
+        // For as long as it takes to be read. It goes once something is picked.
+        app.message = Some((problem, app.now() + Duration::from_secs(600)));
+    }
     app
 }
 
@@ -749,7 +756,7 @@ pub struct App {
     /// What is being done on the side, and what to show about it.
     works: Vec<Weak<files::Work>>,
     working: Option<String>,
-    /// Something else holds this too while a creature is on its way to Unreal.
+    /// Something else holds this too while a creature is on its way to a game.
     sending: Arc<()>,
     /// The names of the commands that were picked there, the last one first.
     recent: Vec<String>,
@@ -862,6 +869,7 @@ impl App {
         self.swing(now);
         self.changed |= self.studio.change_hide();
         self.changed |= self.studio.tend_clay();
+        self.changed |= self.studio.tend_tint();
         self.check_unsaved();
         self.watch();
         self.reload();
@@ -1000,7 +1008,8 @@ impl App {
             || self.gliding.is_some();
         let message_ends = self.message.as_ref().map(|(_, until)| *until);
         let written = self.writing.is_some().then(|| now + WRITE_CHECK);
-        let clay_comes = self.studio.is_remaking().then(|| now + CLAY_CHECK);
+        let clay_comes =
+            (self.studio.is_remaking() || self.studio.is_tinting()).then(|| now + CLAY_CHECK);
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
         let take_comes = self.studio.take_done().map(|_| now + TAKE_CHECK);
         let laid = self.studio.is_laying().then(|| now + LAYING);
