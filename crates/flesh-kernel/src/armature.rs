@@ -1153,7 +1153,11 @@ impl Armature {
         let mut held = self.limited(joint, bend);
         // Firm flesh pushes straight back, which may not be the way that the joint turns.
         for _ in 0..8 {
-            let next = self.limited(joint, self.firm(index, held));
+            let firm = self.firm(index, held);
+            if firm == held {
+                break;
+            }
+            let next = self.limited(joint, firm);
             if next.angle_between(held) < 1e-5 {
                 break;
             }
@@ -1628,13 +1632,33 @@ impl Armature {
 
     /// Where each joint ends up, and how everything beyond it is turned.
     pub(crate) fn frames(&self, pose: &Pose) -> Vec<(Vec3, Quat)> {
+        self.frames_of(pose, |_| true)
+    }
+
+    /// The same for one joint and all that it hangs from. The others are left at zero, which
+    /// makes this much faster in a creature with many limbs.
+    pub(crate) fn frames_to(&self, pose: &Pose, joint: usize) -> Vec<(Vec3, Quat)> {
+        let mut is_on_way = vec![false; self.joints_count()];
+        let mut at = Some(joint);
+        while let Some(index) = at {
+            is_on_way[index] = true;
+            at = self.parent(index);
+        }
+        self.frames_of(pose, |index| is_on_way[index])
+    }
+
+    fn frames_of(&self, pose: &Pose, is_wanted: impl Fn(usize) -> bool) -> Vec<(Vec3, Quat)> {
         if !pose.expressions.is_empty() {
-            return self.frames(&self.expressed(pose));
+            return self.frames_of(&self.expressed(pose), is_wanted);
         }
         // A parent always comes before the joints grown from it.
         let mut frames = vec![(self.root.position + pose.shift, pose.at(0).0)];
         let wrings = self.wrings_under(pose);
         for (index, limb) in (1..).zip(&self.limbs) {
+            if !is_wanted(index) {
+                frames.push((Vec3::ZERO, Quat::IDENTITY));
+                continue;
+            }
             let bend = pose.at(index).0;
             let stretch = self.stretch_at(index, pose);
             let (_, parent) = self.joint(limb.parent);
@@ -1768,6 +1792,17 @@ impl Armature {
             );
         }
         flexed
+    }
+
+    /// Where a joint is, with its flesh, and the frames of all that it hangs from.
+    pub(crate) fn flexed(&self, pose: &Pose, joint: usize) -> (Vec3, Vec<(Vec3, Quat)>) {
+        // Where a muscle is goes by other joints too.
+        if self.is_belly(JointId(joint)) {
+            let frames = self.frames(pose);
+            return (self.flex(&frames)[joint].0, frames);
+        }
+        let frames = self.frames_to(pose, joint);
+        (frames[joint].0, frames)
     }
 
     /// How fast the flesh of a level bone thickens where it starts and ends, so that it goes

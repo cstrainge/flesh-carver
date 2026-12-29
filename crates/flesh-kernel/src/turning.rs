@@ -457,7 +457,13 @@ impl Armature {
 
     /// The nearest turn that a joint can make.
     pub(crate) fn limited(&self, joint: JointId, bend: Quat) -> Quat {
-        match self.turning(joint) {
+        let turning = self.turning(joint);
+        if matches!(turning, Turning::Free | Turning::Locked) {
+            return bend;
+        }
+        let [along, front] = self.limb_beyond(joint);
+        let toward = |way: f32| front * way.cos() + along.cross(front) * way.sin();
+        match turning {
             Turning::Free | Turning::Locked => bend,
             Turning::Hinge {
                 way,
@@ -466,8 +472,7 @@ impl Armature {
                 twist,
                 follows,
             } => {
-                let [along, _] = self.limb_beyond(joint);
-                let plane = [along, self.toward(joint, way)];
+                let plane = [along, toward(way)];
                 within_hinge(
                     bend,
                     plane,
@@ -482,8 +487,7 @@ impl Armature {
                 lean,
                 twist,
             } => {
-                let [along, _] = self.limb_beyond(joint);
-                let middle = along * lean.cos() + self.toward(joint, way) * lean.sin();
+                let middle = along * lean.cos() + toward(way) * lean.sin();
                 within_cone(bend, along, middle, width, twist)
             }
         }

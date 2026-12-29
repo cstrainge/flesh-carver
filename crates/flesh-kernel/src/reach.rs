@@ -180,8 +180,7 @@ impl Armature {
         const PROBE: f32 = 0.02;
         let mut best = (pose.clone(), f32::INFINITY);
         for _ in 0..=STEPS {
-            let frames = self.frames(&pose);
-            let (at, _) = self.flex(&frames)[joint.0];
+            let (at, frames) = self.flexed(&pose, joint.0);
             let missed = at.distance(to);
             if missed < best.1 {
                 best = (pose.clone(), missed);
@@ -251,16 +250,16 @@ impl Armature {
         for _ in 0..PASSES {
             let before = missed;
             for pivot in pivots.iter().filter(|pivot| pivot.ground.is_none()) {
-                let frames = self.frames(&pose);
+                let (at, frames) = self.flexed(&pose, joint.0);
                 let from = frames[pivot.index].0;
-                let now = (self.flex(&frames)[joint.0].0 - from).try_normalize();
+                let now = (at - from).try_normalize();
                 let Some((now, goal)) = now.zip((to - from).try_normalize()) else {
                     continue;
                 };
                 let mut aimed = pose.clone();
                 let turn = Quat::from_rotation_arc(now, goal).to_scaled_axis();
                 self.nudge(&mut aimed, pivot, turn);
-                let off = self.flex(&self.frames(&aimed))[joint.0].0.distance(to);
+                let off = self.flexed(&aimed, joint.0).0.distance(to);
                 if off < missed {
                     (pose, missed) = (aimed, off);
                 }
@@ -389,7 +388,7 @@ impl Armature {
             pose.glide(joint, self.glide_held(pivot.index, by));
             return;
         }
-        let outer = self.outer_turn(pose, &self.frames(pose), pivot.index);
+        let outer = self.outer_turn(pose, &self.frames_to(pose, pivot.index), pivot.index);
         let turn = outer.inverse() * turn;
         let joint = JointId(pivot.index);
         let now = pose.rotation(joint);
