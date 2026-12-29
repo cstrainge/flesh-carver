@@ -81,12 +81,18 @@ impl Document {
     pub fn set_mouth(&mut self, head: &str, mouth: &Mouth) -> bool {
         let mut lines = mouth_lines(mouth);
         let usual = mouth_lines(&Mouth::default());
-        // What is as usual needs no line, except for one that is there already.
+        let old = self.head(head).and_then(|head| head.mouth);
+        let old = old.map_or(Vec::new(), |old| mouth_lines(&old));
+        // What is as usual needs no line, except for one that is there already. What stays is
+        // not written again, or it would be rounded.
         if let Some(block) = own_block(self.tree(), &self.name, "head", head) {
             lines.retain(|line| {
-                SHORT.contains(&line.0)
-                    || !usual.contains(line)
-                    || last_line(block, line.0).is_some()
+                let is_there = last_line(block, line.0).is_some();
+                let is_usual = usual.contains(line);
+                match old.contains(line) {
+                    true => !is_there && is_usual && SHORT.contains(&line.0),
+                    false => !is_usual || is_there || SHORT.contains(&line.0),
+                }
             });
         }
         let written = self.set_lines("head", head, Some(lines));
@@ -152,7 +158,10 @@ fn skin_lines(map: &HeadMap) -> Vec<(&'static str, String)> {
 fn mouth_lines(mouth: &Mouth) -> Vec<(&'static str, String)> {
     // A list without numbers means nothing, so as many as there are go in.
     let bends = if mouth.bends == 0 { 1 } else { mouth.bends };
-    let teeth = mouth.teeth.max(1);
+    let teeth = match mouth.shaped {
+        0 => mouth.teeth.max(1),
+        shaped => shaped,
+    };
     // Teeth that are all as usual need only one number.
     let longer = |jaw: usize| {
         let teeth = &mouth.longer[jaw][..teeth];
@@ -175,6 +184,7 @@ fn mouth_lines(mouth: &Mouth) -> Vec<(&'static str, String)> {
         ("mouth_color", color(mouth.color)),
         ("teeth_color", color(mouth.ivory)),
         ("teeth_count", mouth.teeth.to_string()),
+        ("teeth_shaped", mouth.shaped.to_string()),
         ("teeth_length", to_nearest(mouth.long, 1e4)),
         ("teeth_thickness", to_nearest(mouth.thick, 1e2)),
         ("teeth_blunt", to_nearest(mouth.blunt, 1e2)),

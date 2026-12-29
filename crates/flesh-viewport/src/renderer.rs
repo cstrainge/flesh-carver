@@ -1297,6 +1297,12 @@ impl Renderer {
         self.bodies.get(&body).is_some_and(Later::is_ready) && self.map.is_ready(body.abilities)
     }
 
+    /// How many versions of its programs the card has got ready so far.
+    pub(crate) fn programs(&self) -> usize {
+        let ready = self.bodies.values().filter(|body| body.is_ready());
+        ready.count()
+    }
+
     /// The best one for what the creature needs that is ready.
     fn best(&self) -> Kind {
         let Kind {

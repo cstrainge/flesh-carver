@@ -1802,6 +1802,32 @@ fn stout_solid_limbs_are_round() {
     assert!(most < 1.2e-3, "a flat spot of {most}");
 }
 
+/// A short way in used to turn a row of the mesh around.
+#[test]
+fn a_short_way_in_does_not_twist_a_solid_limb() {
+    let mut body = Armature::new("body", Joint::new(Vec3::ZERO, 0.5, 0.03));
+    let solid = Bone {
+        solid: 1.0,
+        ..Bone::default()
+    };
+    let start = Joint::new(Vec3::Y * 0.004, 0.08, 0.0);
+    let mut last = body.sprout(Armature::ROOT, None, "plate", start);
+    body.set_solid(last, 1.0, Form::default());
+    for i in 1..4 {
+        let joint = Joint::new(Vec3::Y * 0.3 * i as f32, 0.08, 0.0);
+        last = body.grow(last, format!("p{i}"), joint, solid.clone());
+    }
+    let field = body.compile().unwrap();
+    let model = Model::new("plated", &body, &field).unwrap();
+    let plate = model.pieces.iter().find(|piece| piece.name == "plate");
+    let mesh = &plate.unwrap().versions[0].mesh;
+    for quad in &mesh.quads {
+        let [a, b, c, d] = quad.map(|i| mesh.points[i as usize]);
+        let halves = [(b - a).cross(c - a), (c - a).cross(d - a)].map(Vec3::normalize_or_zero);
+        assert!(halves[0].dot(halves[1]) > 0.5, "twisted at {a}");
+    }
+}
+
 #[test]
 fn joints_move_the_flesh_beyond_them() {
     let model = model();
