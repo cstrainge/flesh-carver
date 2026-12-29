@@ -211,6 +211,9 @@ pub struct Desk<'a> {
     /// How many limbs are like the one that the others are to be made like, without itself.
     /// `None` if none is picked.
     pub to_match: Option<usize>,
+    /// Whether the others lose their own touches when they are made like it again. `None` if
+    /// there are no copies yet.
+    pub starts_over: Option<bool>,
     /// How many whole limbs are selected together, if not all of them are linked yet.
     pub can_link: usize,
     pub like: usize,
@@ -660,6 +663,8 @@ pub enum Action {
     ItsPoints,
     /// Makes all limbs that are like the picked one the same.
     DuplicateToAll,
+    /// Whether limbs lose their own touches when they are made like the picked one again.
+    StartOver(bool),
     /// Links the limb in hand with those that are linked, or also all that are like it. With
     /// several limbs selected, it links those.
     Link {

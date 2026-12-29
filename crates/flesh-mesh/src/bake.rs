@@ -66,8 +66,6 @@ struct Look {
 
 /// The same colors as in the window.
 const FLESH: Vec3 = Vec3::new(0.0685, 0.0075, 0.0110);
-const MEAT: Vec3 = Vec3::new(0.16, 0.013, 0.014);
-const TAUT: Vec3 = Vec3::new(0.21, 0.085, 0.062);
 const WOUND: Vec3 = Vec3::new(0.10, 0.002, 0.004);
 const RAW: Vec3 = Vec3::new(0.27, 0.012, 0.012);
 const PLATE: Vec3 = Vec3::new(0.27, 0.21, 0.135);
@@ -1035,8 +1033,8 @@ impl Ground<'_> {
         let socket = sockets.fold(0.0, f32::max);
 
         let [open, thick, red, green, blue, below] = spot.light;
-        let color = FLESH.lerp(MEAT, 0.8 * muscle).lerp(TAUT, 0.75 * bone);
-        let color = worn.map_or(color, |worn| color.lerp(worn.color, worn.cover));
+        // What lies under it is in masks of its own, and does not show in the window.
+        let color = worn.map_or(FLESH, |worn| FLESH.lerp(worn.color, worn.cover));
         let rough = 0.52 - 0.08 * muscle - 0.1 * bone + 0.14 * (1.0 - open);
         // Taut skin shines, and dry folds do not.
         let rough = rough + 0.36 * (self.patches(p) - 0.5);

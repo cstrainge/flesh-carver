@@ -693,6 +693,16 @@ pub fn tool(desk: &Desk<'_>, tool: Tool) -> Vec<Setting> {
                 };
                 let all = Press::new(label, more, Action::DuplicateToAll);
                 list.push(Setting::Buttons(vec![all]));
+                if let Some(is_on) = desk.starts_over {
+                    let more = "The others lose the sculpting and settings of their own and end up \
+                                like the first one. Otherwise those stay on top of what is copied";
+                    list.push(Setting::Switch {
+                        label: "Start over from the first",
+                        more: more.to_owned(),
+                        is_on,
+                        act: Action::StartOver,
+                    });
+                }
             }
         },
         Tool::Fuse => {

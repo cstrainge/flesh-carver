@@ -1472,6 +1472,7 @@ impl App {
             },
             piece: self.studio.piece().map(str::to_owned),
             linked: self.studio.linked().len(),
+            starts_over: self.studio.starts_over(),
             to_match: self
                 .studio
                 .finished()
@@ -2150,6 +2151,7 @@ impl App {
                 }
             }
             Action::ReleaseLink => self.studio.release_link(),
+            Action::StartOver(starts_over) => self.studio.set_starts_over(starts_over),
             Action::DuplicateToAll => {
                 if let Some(first) = self.studio.finished() {
                     let others = self.studio.others_like(first);

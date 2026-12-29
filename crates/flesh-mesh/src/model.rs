@@ -25,9 +25,10 @@ const CUTS: usize = 2;
 const TINY: f32 = 0.012;
 /// How broadly skin stretches over a joint, relative to how thick the limb is.
 const STRETCH: f32 = 1.5;
-/// Lips that touch would grow together. So a mouth is at least this far open while its skin
-/// is made, in radians, and closes again afterwards.
-const AJAR: f32 = 0.5;
+/// Lips that touch would grow together. So a mouth is open while its skin is made, and closes
+/// again afterwards. How far at least, and how far where the jaw does not run into the chest,
+/// in radians.
+const AJAR: [f32; 2] = [0.1, 0.5];
 /// A limb that wrings when its end twists gets joints for that if it is this many times as
 /// long as it is thick. In shorter ones the skin hardly pinches.
 const LONG: f32 = 3.5;
@@ -276,7 +277,7 @@ impl Model {
             cuts: CUTS,
         };
 
-        let ajar = field.with_mouths_open(AJAR);
+        let ajar = field.with_mouths_ajar(AJAR[0], AJAR[1]);
         let weigh = |mesh: &Mesh| skeleton.weights(&ajar, mesh);
         // Lids are thin, so nothing that looks for their outside may find the hollow behind.
         // How they are made knows that shape, and only the normals need it.
