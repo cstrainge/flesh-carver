@@ -344,7 +344,10 @@ impl App {
                         .then(|| self.studio.handle_to_swing(eye, ray))
                         .flatten();
                     let is_cutting = self.tool == Tool::Cut;
-                    swing.or_else(|| self.studio.handle_under(eye, ray, is_cutting))
+                    swing.or_else(|| match self.tool {
+                        Tool::Pose => self.studio.handle_to_pull(eye, ray),
+                        _ => self.studio.handle_under(eye, ray, is_cutting),
+                    })
                 })
             }
         }

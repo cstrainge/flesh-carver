@@ -623,7 +623,10 @@ impl App {
                 self.pull();
                 // The end of a new limb is what to work on next.
                 // After a pose it is the joint that bent, to set its tone.
-                if let Some(held) = self.studio.most_bent().or(self.studio.held()) {
+                let held = self.studio.held();
+                let solid = held.filter(|_| self.tool == Tool::Pose);
+                let solid = solid.and_then(|held| self.studio.bend_of_solid(held));
+                if let Some(held) = self.studio.most_bent().or(solid).or(held) {
                     self.select(Some(held));
                 } else if !self.is_dragged && self.selected.is_none() {
                     let ray = self.ray(self.cursor);
