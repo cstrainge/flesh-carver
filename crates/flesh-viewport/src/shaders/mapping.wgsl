@@ -20,6 +20,9 @@ struct List {
 // bit for everything that has a mark, and then the spheres. `Change` in change.rs.
 const CHANGE_ALL = 0u;
 const CHANGE_SPHERES = 1u;
+// Which row of the list comes first, and which layer of blocks.
+const CHANGE_ROW = 2u;
+const CHANGE_LAYER = 3u;
 const CHANGE_MARKS = 4u;
 @group(0) @binding(14) var<storage, read> changes: array<u32>;
 
@@ -58,7 +61,7 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     let count = sizes.segments;
     let is_whole = is_one_skin();
     let words = sizes.map;
-    for (var word = 0u; word < words; word++) {
+    for (var word = 0u; word < words && spend(); word++) {
         var marked = 0u;
         for (var bit = 0u; bit < 32u; bit++) {
             let i = word * 32u + bit;
@@ -132,7 +135,7 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
 
     // Webs and heads only bring the skin closer, and are always looked at.
     let web_count = sizes.webs;
-    for (var i = 0u; i < web_count; i++) {
+    for (var i = 0u; i < web_count && spend(); i++) {
         let away = (distance(c, webs[i].center) - webs[i].radius) / webs[i].steep;
         if away < d + webs[i].softness {
             d = min(d, web_distance(i, c));
@@ -144,7 +147,7 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
     let soft_doubt = melted.slope * r;
     let plate_count = sizes.plates;
     let plate_words = map[MAP_CELL_WORDS] - CELL_MASKS - words;
-    for (var word = 0u; word < plate_words; word++) {
+    for (var word = 0u; word < plate_words && spend(); word++) {
         var marked = 0u;
         for (var bit = 0u; bit < 32u; bit++) {
             let i = word * 32u + bit;
@@ -205,7 +208,8 @@ fn has_changed(old: u32, fresh: u32, c: vec3f, r: f32) -> bool {
     if changes[CHANGE_ALL] != 0u {
         return true;
     }
-    for (var i = CELL_MASKS; i < map[MAP_CELL_WORDS]; i++) {
+    let end = map[MAP_CELL_WORDS];
+    for (var i = CELL_MASKS; i < end && spend(); i++) {
         let before = map[old + i];
         let after = map[fresh + i];
         if before != after || (after & changes[CHANGE_MARKS + i - CELL_MASKS]) != 0u {
@@ -215,7 +219,8 @@ fn has_changed(old: u32, fresh: u32, c: vec3f, r: f32) -> bool {
     // Webs, heads, eyes and clay have no marks.
     let d = max(max(map_number(old + CELL_DISTANCE), map_number(fresh + CELL_DISTANCE)), 0.0);
     let first = CHANGE_MARKS + map[MAP_CELL_WORDS] - CELL_MASKS;
-    for (var i = 0u; i < changes[CHANGE_SPHERES]; i++) {
+    let spheres = changes[CHANGE_SPHERES];
+    for (var i = 0u; i < spheres && spend(); i++) {
         let at = first + 4u * i;
         let middle = vec3f(change_number(at), change_number(at + 1u), change_number(at + 2u));
         if distance(middle, c) - change_number(at + 3u) < 2.0 * r + d {
@@ -241,7 +246,8 @@ fn map_blocks(@builtin(global_invocation_id) block: vec3u) {
     map[fresh + CELL_ROOM] = bitcast<u32>(room_of(flesh));
     map[fresh + CELL_DISTANCE] = bitcast<u32>(flesh.distance);
     map[fresh + BLOCK_CHANGED] = u32(has_changed(to, fresh, c, 0.8661 * edge));
-    for (var i = 0u; i < map[MAP_CELL_WORDS]; i++) {
+    let end = map[MAP_CELL_WORDS];
+    for (var i = 0u; i < end && spend(); i++) {
         if i != BLOCK_TOUCHED {
             map[to + i] = map[fresh + i];
         }
@@ -274,8 +280,10 @@ const FAR = CELL_FAR;
 const MAP_CLOSE = 1.5;
 
 @compute @workgroup_size(4, 4, 4)
-fn map_cells(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) block: vec3u) {
+fn map_cells(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) group: vec3u) {
     count_all();
+    let block = group + vec3u(0u, 0u, changes[CHANGE_LAYER]);
+    let cell = id + vec3u(0u, 0u, 4u * changes[CHANGE_LAYER]);
     let parent = block_words(block);
     if map[parent + BLOCK_CHANGED] == 0u {
         return;
@@ -301,7 +309,7 @@ fn map_cells(@builtin(global_invocation_id) cell: vec3u, @builtin(workgroup_id) 
     if is_close {
         mark(to, parent, c, 0.8661 * edge, false);
     } else {
-        for (var i = 0u; i < words; i++) {
+        for (var i = 0u; i < words && spend(); i++) {
             if i != CELL_NEAR {
                 map[to + i] = map[parent + i];
             }
@@ -415,7 +423,7 @@ fn map_warps(
     @builtin(workgroup_id) group: vec3u,
 ) {
     count_all();
-    let listed = group.x + LIST_ROW * group.y;
+    let listed = group.x + LIST_ROW * (group.y + changes[CHANGE_ROW]);
     let is_used = listed < atomicLoad(&list.count);
     let packed = list.cells[select(0u, listed, is_used)];
     let cell = vec3u(packed, packed >> 10u, packed >> 20u) & vec3u(1023u);
@@ -460,7 +468,7 @@ fn map_samples(
     @builtin(workgroup_id) group: vec3u,
 ) {
     count_all();
-    let at = group.x + LIST_ROW * group.y;
+    let at = group.x + LIST_ROW * (group.y + changes[CHANGE_ROW]);
     // The last row may be longer than the list.
     let is_used = at < atomicLoad(&list.count);
     let packed = list.cells[select(0u, at, is_used)];
@@ -491,14 +499,15 @@ fn map_samples(
     samples[sample_index(local)] = d;
     workgroupBarrier();
 
-    var change = vec3f(0.0);
-    for (var i = 0; i < 3; i++) {
-        var next = local;
-        next[i] += 1u;
-        if next[i] < CELL_SAMPLES {
-            change[i] = samples[sample_index(next)] - d;
-        }
-    }
+    // One by one, because writing a component by its number in a loop goes wrong on NVIDIA.
+    let is_last = local + 1u >= vec3u(CELL_SAMPLES);
+    let next = min(local + 1u, vec3u(CELL_SAMPLES - 1u));
+    let there = vec3f(
+        samples[sample_index(vec3u(next.x, local.yz))],
+        samples[sample_index(vec3u(local.x, next.y, local.z))],
+        samples[sample_index(vec3u(local.xy, next.z))],
+    );
+    let change = select(there - d, vec3f(0.0), is_last);
     let steep = length(change) * f32(CELL_SAMPLES) / edge;
     // Positive numbers are in the same order as their bits.
     atomicMax(&steepest_sample, bitcast<u32>(max(steep, around)));
