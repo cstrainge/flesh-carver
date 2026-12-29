@@ -147,7 +147,8 @@ impl App {
             Action::ShowGround(shows) => self.show_ground(shows),
             Action::Floor(floor) => {
                 self.studio.set_floor(floor);
-                self.ground = None;
+                // Its settings are only there while it is.
+                self.ground = Some(Ground::on(self.studio.standing_on(), self.studio.flesh()));
                 self.tuning = Some(Tuning::Floor);
             }
             Action::FloorToFeet => {
