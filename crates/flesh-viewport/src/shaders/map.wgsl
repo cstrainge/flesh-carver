@@ -27,9 +27,9 @@ const MAP_HEAD = 20u;
 // The words of one cell or block: how far from its middle there is nothing, how far from the
 // skin clay can matter, the distance at its middle, and how steep that gets inside of it as far as
 // `solid` shows. Then whether `solid` is filled in here, how steep the flesh is at most around a
-// block, and a bit for each segment, for each plate and for each web. A big creature has far more
-// segments than are ever near one place, so one more word tells which bunches of their words have
-// any bits at all.
+// block, and a bit for each segment, for each plate, for each web and for each bone that
+// may be the nearest one with clay. A big creature has far more segments than are ever near one
+// place, so one more word tells which bunches of their words have any bits at all.
 const CELL_ROOM = 0u;
 const CELL_CLAY = 1u;
 const CELL_DISTANCE = 2u;

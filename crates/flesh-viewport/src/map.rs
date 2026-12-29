@@ -76,8 +76,8 @@ struct Grid {
     low: Vec3,
     edge: f32,
     blocks: [usize; 3],
-    /// Words of marks for segments, for plates and for webs.
-    marks: [usize; 3],
+    /// Words of marks for segments, for plates, for webs, and for bones with clay.
+    marks: [usize; 4],
     /// At least as steep and as high as everything is.
     slope: f32,
     scars: f32,
@@ -293,15 +293,19 @@ impl SpaceMap {
             segments / size_of::<Segment>(),
             field.plates().len(),
             field.webs().len(),
+            field.coat().map_or(0, |coat| coat.bones().len()),
         ];
         // Buffers are never empty, so the shader finds one of each.
         let marks = marks.map(|count| count.max(1).div_ceil(32));
         let held = self.grid.take();
         let kept = held.as_ref().filter(|grid| {
-            grid.marks == marks && grid.holds(field) && grid.is_right_for(field, scar_height)
+            grid.has_marks(marks) && grid.holds(field) && grid.is_right_for(field, scar_height)
         });
         let grid = kept.cloned().unwrap_or_else(|| {
             let most = device.limits().max_texture_dimension_3d as usize / SAMPLES - BLOCK;
+            // Joints that bend add some for the clay on them.
+            let [segments, plates, webs, bones] = marks;
+            let marks = [segments, plates, webs, bones + bones.div_ceil(4)];
             Grid::new(field, scar_height, marks, held.as_ref(), most)
         });
         let mut is_all = change.is_all || held.as_ref() != Some(&grid);
@@ -335,7 +339,7 @@ impl SpaceMap {
         head[..3].copy_from_slice(&low.to_array().map(f32::to_bits));
         head[3] = edge.to_bits();
         head[4..7].copy_from_slice(&cells.map(|n| n as u32));
-        head[7..10].copy_from_slice(&[marks[0], words, first_cell].map(|n| n as u32));
+        head[7..10].copy_from_slice(&[grid.marks[0], words, first_cell].map(|n| n as u32));
         head[10] = grid.slope.to_bits();
         head[11] = grid.scars.to_bits();
         head[12..15].copy_from_slice(&cells.map(|n| (n as f32 * edge).to_bits()));
@@ -354,7 +358,10 @@ impl SpaceMap {
         let mut changes = vec![u32::from(is_all), change.spheres.len() as u32, 0, 0];
         // Webs that changed are among the spheres.
         let webs = Vec::new();
-        for (bits, count) in [&change.segments, &change.plates, &webs].into_iter().zip(marks) {
+        for (bits, count) in [&change.segments, &change.plates, &webs, &change.bones]
+            .into_iter()
+            .zip(grid.marks)
+        {
             changes.extend((0..count).map(|i| bits.get(i).copied().unwrap_or(0)));
         }
         changes.extend(change.spheres.as_flattened().iter().map(|n| n.to_bits()));
@@ -491,7 +498,7 @@ fn in_parts(count: u32, run: impl Fn(u32, u32)) {
 
 impl Grid {
     /// One that fits the creature. Where it grew out of the `last` one, it may go on.
-    fn new(field: &Field, scars: f32, marks: [usize; 3], last: Option<&Self>, most: usize) -> Self {
+    fn new(field: &Field, scars: f32, marks: [usize; 4], last: Option<&Self>, most: usize) -> Self {
         let (low, high) = field.bounding_box();
         let size = (high - low).max(Vec3::splat(1e-3));
         // A limb that is pulled out needs a lot of room on one side. Room all around would make
@@ -524,6 +531,11 @@ impl Grid {
             }
             edge *= 1.1;
         }
+    }
+
+    /// Whether there is room for this many words of marks. Only the last ones may have more.
+    fn has_marks(&self, marks: [usize; 4]) -> bool {
+        self.marks[..3] == marks[..3] && self.marks[3] >= marks[3]
     }
 
     /// The words of a cell.
@@ -610,7 +622,7 @@ mod tests {
             pose.stretch(arm, 1.0 + step as f32 / 60.0);
             let field = body.compile_posed(&pose).unwrap();
             if !last.as_ref().is_some_and(|grid| grid.holds(&field)) {
-                let grid = Grid::new(&field, 0.0, [1; 3], last.as_ref(), 512);
+                let grid = Grid::new(&field, 0.0, [1; 4], last.as_ref(), 512);
                 assert!(
                     grid.holds(&field),
                     "step {step}: it is no good from the start"

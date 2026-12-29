@@ -314,6 +314,45 @@ fn mark(to: u32, parent: u32, here: vec3f, r: f32, is_block: bool) {
         map[to + CELL_MASKS + words + word] = marked;
     }
 
+    // Which bones may be the nearest ones with clay on them.
+    let bones = select(0u, clay_data[CLAY_BONES], (sizes.clay & 3u) != 0u);
+    let clay_words = mark_words(bones);
+    let bone_marks = web_marks + mark_words(sizes.webs);
+    var nearest_bone = 1e6;
+    for (var pass_by = 0u; pass_by < 2u * clay_words && spend(); pass_by++) {
+        let is_first = pass_by < clay_words;
+        let word = pass_by % clay_words;
+        var marked = 0u;
+        var bits = 0xffffffffu;
+        if parent != 0u {
+            bits = map[parent + bone_marks + word];
+        }
+        while bits != 0u && spend() {
+            let bit = countTrailingZeros(bits);
+            bits &= bits - 1u;
+            let i = word * 32u + bit;
+            if i >= bones {
+                break;
+            }
+            let at = CLAY_HEAD + i * BONE_WORDS;
+            if clay_data[at + 15u] == 0u {
+                continue;
+            }
+            let bone = clay_bone(at);
+            let from_axis = clay_away(bone, c);
+            let away = from_axis.y - clay_radius(bone, from_axis.x);
+            let steep = 1.0 + abs(bone.side.w - bone.start.w) / max(bone.axis.w, 1e-9);
+            if is_first {
+                nearest_bone = min(nearest_bone, away + steep * wide);
+            } else if away - steep * wide <= nearest_bone + 1e-4 * wide {
+                marked |= 1u << bit;
+            }
+        }
+        if !is_first {
+            map[to + bone_marks + word] = marked;
+        }
+    }
+
     // Clay cannot be closer than the skin that it can be on.
     let least = min(rise, max(min(most, d + doubt) - clay, 0.0));
     let clay_reach = max(least, clay_number(CLAY_OTHERS)) + clay_number(CLAY_VOXEL);
