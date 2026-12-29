@@ -856,7 +856,9 @@ fn a_file_keeps_how_hard_a_pen_pressed() {
     for (i, anchors) in points.iter().enumerate() {
         pressed.extend_pressed(anchors.clone(), [0.373, 1.0, 0.0][i % 3]);
     }
-    carving.strokes = vec![vec![pressed]];
+    let tapered = pressed.with_taper(true).on_slider(Some("scabs".into()));
+    // In two stretches, of which each says so.
+    carving.strokes = vec![vec![pressed], vec![tapered.clone(), tapered]];
     document.save_carving(&carving).unwrap();
     let text = carve(&path);
     // A full press goes without saying.
@@ -868,7 +870,14 @@ fn a_file_keeps_how_hard_a_pen_pressed() {
 
     let again = Document::open(&path).unwrap();
     assert!(again.carving_notices().is_empty());
-    let read = &again.carving().strokes[0][0];
+    assert_eq!(text.matches(" tapers").count(), 2, "{text}");
+    let [read, tapered] = &again.carving().strokes[..] else {
+        panic!("{text}");
+    };
+    assert!(tapered.len() == 2 && tapered.iter().all(Scar::tapers));
+    assert_eq!(tapered[0].slider().map(|name| &**name), Some("scabs"));
+    let read = &read[0];
+    assert!(!read.tapers());
     assert_eq!(read.points().len(), points.len());
     for i in 0..points.len() {
         assert_eq!(read.press(i), [0.37, 1.0, 0.0][i % 3]);

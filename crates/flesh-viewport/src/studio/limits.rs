@@ -239,13 +239,13 @@ fn pull_from(spot: f32, mark: impl Fn(f32) -> [f32; 2]) -> [f32; 2] {
         let ends = [0.02, -0.02].map(|by| mark(angle + by));
         minus(ends[0], ends[1]).map(|x| x / 0.04)
     };
-    let steps = (0..=36).map(|i| {
+    let mut steps = (0..=36).map(|i| {
         let side = if i % 2 == 0 { -1.0 } else { 1.0 };
         speed(spot + side * ((i + 1) / 2) as f32 * PI / 36.0)
     });
     // Right at its edge it comes toward the camera, so go by how it runs next to that.
     let runs = |way: &[f32; 2]| length(*way) > 0.25 * DIAL * BEND_AT;
-    let way = steps.clone().find(runs).or_else(|| steps.last());
+    let way = steps.clone().find(runs).or_else(|| steps.next_back());
     let way = way.unwrap_or([1.0, 0.0]);
     let long = length(way).max(1e-9);
     way.map(|x| x / long / (DIAL * BEND_AT))
@@ -2124,7 +2124,7 @@ mod tests {
         let views = yaws.flat_map(|yaw| [-1.2, -0.5, 0.05, 0.6, 1.3].map(|pitch| (yaw, pitch)));
         let views = views.flat_map(|view| [0.35, 1.0, 2.0].map(|far| (view, far)));
         let views = views.map(|((yaw, pitch), far)| {
-            let mut camera = whole.clone();
+            let mut camera = whole;
             (camera.yaw, camera.pitch) = (yaw, pitch);
             camera.distance *= far;
             camera

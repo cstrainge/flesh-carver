@@ -106,8 +106,11 @@ fn every_version_is_closed_and_all_quads_face_out() {
     }
 }
 
+/// Its name, its parent and how it is turned.
+type Rigged<'a> = (&'a str, Option<usize>, [i32; 4]);
+
 /// What an animation needs to find again.
-fn rig(model: &Model) -> (Vec<(&str, Option<usize>, [i32; 4])>, Vec<&str>) {
+fn rig(model: &Model) -> (Vec<Rigged<'_>>, Vec<&str>) {
     let joints = model.joints.iter().map(|joint| {
         let turn = joint.turn.to_array().map(|x| (x * 1e4).round() as i32);
         (&*joint.name, joint.parent, turn)

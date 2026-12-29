@@ -1,0 +1,3 @@
+# Undo steps differ a lot in size. There are only as many of them as things done, so boxing the
+# big ones would save next to nothing.
+enum-variant-size-threshold = 1000
