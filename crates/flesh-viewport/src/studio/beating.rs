@@ -66,7 +66,7 @@ enum Edit {
     Dissolve,
     Split,
     CutOff,
-    Swell,
+    Grow,
     Shape,
     Fat,
     Muscle,
