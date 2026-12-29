@@ -44,8 +44,8 @@ const CELL_SAMPLES = 4u;
 // bends as one piece. `CELL_NEAR` of the cell is where it starts then. There are this many
 // places along each side, from one face to the other. Each takes 4 words: the place, and the
 // number of the bone that holds it with how much room the skin has there.
-const CELL_WARPS = 3u;
-const WARP_WORDS = 108u;
+const CELL_WARPS = 2u;
+const WARP_WORDS = 32u;
 const WARP_ROOM = 20000.0;
 // What `CELL_DISTANCE` is far from the skin, where nobody measured it.
 const CELL_FAR = 1e5;
