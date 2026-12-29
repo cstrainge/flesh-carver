@@ -7,6 +7,7 @@ updates it where it is. Nothing outside of Content/FleshCarver is changed but th
 is not saved.
 """
 
+import math
 import os
 import time
 import traceback
@@ -226,7 +227,7 @@ def put_in_level(name, mesh, clip):
             if part.get_skeletal_mesh_asset() == mesh:
                 return
     with unreal.ScopedEditorTransaction("Add %s" % name):
-        actor = actors.spawn_actor_from_object(mesh, in_front())
+        actor = actors.spawn_actor_from_object(mesh, *place_for(mesh))
         if not actor:
             unreal.log_warning("Flesh Carver: %s could not go in this level" % name)
             return
@@ -240,13 +241,52 @@ def put_in_level(name, mesh, clip):
         actors.set_selected_level_actors([actor])
 
 
-def in_front():
+def place_for(mesh):
+    """Where something new goes: on the ground that the camera looks at, facing the camera."""
     editor = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
     eye, turn = editor.get_level_viewport_camera_info() or (unreal.Vector(), unreal.Rotator())
-    ahead = eye + unreal.MathLibrary.get_forward_vector(turn) * 400.0
-    down = ahead - unreal.Vector(0.0, 0.0, 10000.0)
+    ahead = unreal.MathLibrary.get_forward_vector(turn)
+    size = 2.0 * mesh.get_bounds().sphere_radius
+    # Far enough to see all of it.
+    far = max(1.5 * size, 200.0)
+    spot = _ground(eye, ahead, far, size, lambda a, b: _trace(editor.get_editor_world(), a, b))
+    back = eye - spot
+    # Creatures look along y.
+    return spot, unreal.Rotator(roll=0.0, pitch=0.0, yaw=math.degrees(math.atan2(back.y, back.x)) - 90.0)
+
+
+def _ground(eye, ahead, far, size, trace):
+    """`trace` gives the first place on a line that something is at, and which way its surface
+    faces, or None."""
+    down = unreal.Vector(0.0, 0.0, -1.0)
+    level = unreal.Vector(ahead.x, ahead.y, 0.0)
+    long = math.hypot(ahead.x, ahead.y)
+    # Straight down or up, any way will do.
+    level = level * (1.0 / long) if long > 0.01 else unreal.Vector(1.0, 0.0, 0.0)
+    seen = trace(eye, eye + ahead * (20.0 * far))
+    if seen:
+        place, facing = seen
+        if facing.z > 0.7:
+            return place
+        # A wall. It goes on the floor before it.
+        under = trace(place - level * (0.6 * size), place - level * (0.6 * size) + down * 100000.0)
+        if under:
+            return under[0]
+    # The camera looks over the ground. The higher it is, the farther away the ground is in view.
+    under = trace(eye, eye + down * 100000.0)
+    if under:
+        far = max(far, 2.5 * (eye.z - under[0].z))
+        there = trace(eye + level * far, eye + level * far + down * 100000.0)
+        return there[0] if there else eye + level * far + down * (eye.z - under[0].z)
+    # No ground at all. Then it hangs in the middle of the view.
+    return eye + ahead * far + down * (0.25 * size)
+
+
+def _trace(world, start, end):
     hit = unreal.SystemLibrary.line_trace_single(
-        editor.get_editor_world(), ahead, down, unreal.TraceTypeQuery.TRACE_TYPE_QUERY1,
-        False, [], unreal.DrawDebugTrace.NONE, True,
+        world, start, end, unreal.TraceTypeQuery.TRACE_TYPE_QUERY1,
+        True, [], unreal.DrawDebugTrace.NONE, True,
     )
-    return hit.to_tuple()[4] if hit and hit.to_tuple()[0] else ahead
+    values = hit.to_tuple() if hit else None
+    # In the order of the struct: whether it hit is first, the place sixth and the normal eighth.
+    return (values[5], values[7]) if values and values[0] else None
