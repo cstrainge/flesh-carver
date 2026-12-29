@@ -106,6 +106,8 @@ pub fn bench(
     camera: OrbitCamera,
     size: [u32; 2],
 ) -> Result<Report, Box<dyn Error>> {
+    // Or it would time a creature that does not wear its sculpting yet.
+    studio.finish_clay();
     let mut stage = Stage::new(gpu, studio, size)?;
     // As in the window, where nothing slow keeps the hand waiting.
     studio.hurry();

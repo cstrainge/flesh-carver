@@ -501,8 +501,8 @@ mod tests {
 
     /// How far out the skin goes along its two limbs, on this side.
     fn reach(studio: &Studio, name: &str) -> [f32; 2] {
-        let webs = studio.flesh.webs().iter();
-        let last = webs.filter(|web| *web.web == *name).last().unwrap();
+        let mut webs = studio.flesh.webs().iter();
+        let last = webs.rfind(|web| *web.web == *name).unwrap();
         [0.0, 1.0].map(|u| last.panel.point(u, 1.0).x.abs())
     }
 

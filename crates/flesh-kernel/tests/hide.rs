@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use flesh_kernel::{
-    Armature, Bone, Brush, Clay, Eye, Field, Grain, Head, Hide, Joint, JointId, Mouth, Pelt, Pose,
-    Quat, Scar, Vec3,
+    Armature, Bone, Brush, Clay, Eye, Field, Grain, Head, Hide, Joint, JointId, Mask, Mouth, Pelt,
+    Pose, Quat, Scar, Vec2, Vec3,
 };
 
 fn joint(x: f32, y: f32, z: f32, radius: f32) -> Joint {
@@ -291,4 +291,135 @@ fn skin_that_a_limb_hid_wears_it_once_the_limb_swings_away() {
     let bald = points.iter().filter(|p| bald(p)).count();
     assert!(largest < 0.04, "a piece is {largest} long");
     assert!(bald * 25 < points.len(), "{bald} places are bald");
+}
+
+#[test]
+fn painted_pieces_thin_out_where_the_paint_ends() {
+    let (armature, _) = beast();
+    let rest = armature.compile().unwrap();
+    let painted = Hide {
+        painted: vec!["scales".into()],
+        ..hide(0.015)
+    };
+    let pelt = Pelt::lay(&rest, std::slice::from_ref(&painted)).unwrap();
+    let up = |x: f32, z: f32| {
+        rest.raycast(Vec3::new(x, 2.0, z), Vec3::NEG_Y)
+            .expect("the back is there")
+    };
+    let mut mask = Mask::new("scales".into(), &rest);
+    assert_eq!(pelt.painted(&[mask.clone()]).count(), 0);
+
+    let mut stroke = Scar::painting("scales".into(), 0.12, 1.0);
+    for i in 0..=8 {
+        stroke.extend(Clay::new(rest.clone()).bind(up(0.0, -0.04 + 0.01 * i as f32)));
+    }
+    mask.follow(&rest, &[vec![stroke]]);
+    let patch = pelt.painted(&[mask.clone()]);
+    assert!(patch.count() > 20, "{} pieces", patch.count());
+    assert!(4 * patch.count() < pelt.count());
+    let mut dressed = rest.clone();
+    dressed.set_hide(Some(&patch));
+    assert_eq!(dressed.worn(up(0.0, 0.0)).unwrap().cover, 1.0);
+    assert_eq!(dressed.worn(up(0.0, 0.35)).unwrap().cover, 0.0);
+
+    // Out where the paint ends they are smaller and flatter than in the middle.
+    let on = mask.on(&rest);
+    let average = |low: f32, high: f32| {
+        let tiles = dressed.hide().unwrap().tiles().iter();
+        let tiles = tiles.filter(|tile| (low..=high).contains(&on.at(tile.at, None)));
+        let sizes: Vec<_> = tiles
+            .map(|tile| Vec2::new(tile.look.high, tile.look.half[0]))
+            .collect();
+        assert!(sizes.len() > 3, "{} from {low} to {high}", sizes.len());
+        sizes.iter().sum::<Vec2>() / sizes.len() as f32
+    };
+    let [middle, edge] = [average(0.95, 1.0), average(0.1, 0.6)];
+    assert!(edge.x < 0.8 * middle.x, "{edge} and {middle}");
+    assert!(edge.y < 0.95 * middle.y, "{edge} and {middle}");
+
+    // On top of another hide they take its place and leave the rest of it alone.
+    let mut below = hide(0.03);
+    below
+        .zones
+        .iter_mut()
+        .for_each(|grain| grain.color = Vec3::X);
+    let both = Pelt::lay(&rest, &[below, painted]).unwrap();
+    dressed.set_hide(Some(&both.painted(&[mask])));
+    let red = |p: Vec3| dressed.worn(p).unwrap().color.x;
+    assert!(red(up(0.0, 0.0)) < 0.3);
+    assert!(red(up(0.0, 0.35)) > 0.3);
+}
+
+#[test]
+fn missing_pieces_leave_bare_skin() {
+    let (armature, _) = beast();
+    let rest = armature.compile().unwrap();
+    let mut gappy = hide(0.015);
+    let whole = Pelt::lay(&rest, &[gappy.clone()]).unwrap();
+    gappy.zones.iter_mut().for_each(|grain| grain.missing = 0.3);
+    let gappy = Pelt::lay(&rest, &[gappy]).unwrap();
+    let left = gappy.count() as f32 / whole.count() as f32;
+    assert!((0.6..0.8).contains(&left), "{left} are left");
+    let mut dressed = rest.clone();
+    let bare = |body: &Field| {
+        let places = (0..400).map(|i| {
+            let (x, z) = (
+                (i % 10) as f32 * 0.004 - 0.018,
+                (i / 10) as f32 * 0.005 - 0.1,
+            );
+            rest.raycast(Vec3::new(x, 2.0, z), Vec3::NEG_Y).unwrap()
+        });
+        places
+            .filter(|p| body.worn(*p).unwrap().height < 1e-5)
+            .count()
+    };
+    dressed.set_hide(Some(&whole));
+    let grooves = bare(&dressed);
+    dressed.set_hide(Some(&gappy));
+    let gaps = bare(&dressed);
+    assert!(
+        gaps > 2 * grooves && gaps < 300,
+        "{gaps} of 400 places are bare, and {grooves} with all pieces"
+    );
+}
+
+#[test]
+fn where_patches_meet_the_one_with_more_paint_gets_the_place() {
+    let (armature, _) = beast();
+    let rest = armature.compile().unwrap();
+    let names = ["faint", "strong"];
+    let hides = names.map(|name| Hide {
+        painted: vec![name.into()],
+        ..hide(0.015)
+    });
+    // The second one covers the end of the first.
+    let masks = [(names[0], -0.05, 0.6), (names[1], 0.03, 1.0)].map(|(name, from, strength)| {
+        let mut stroke = Scar::painting(name.into(), 0.12, strength);
+        for i in 0..=8 {
+            let above = Vec3::new(0.0, 2.0, from + 0.01 * i as f32);
+            let p = rest.raycast(above, Vec3::NEG_Y).unwrap();
+            stroke.extend(Clay::new(rest.clone()).bind(p));
+        }
+        let mut mask = Mask::new(name.into(), &rest);
+        mask.follow(&rest, &[vec![stroke]]);
+        mask
+    });
+    let count = |hides: &[Hide]| {
+        let pelt = Pelt::lay(&rest, hides).unwrap().painted(&masks);
+        let mut dressed = rest.clone();
+        dressed.set_hide(Some(&pelt));
+        let [faint, strong] = [0, 1].map(|i| masks[i].on(&rest));
+        let tiles = dressed.hide().unwrap().tiles().to_vec();
+        let clearly = |tile: &&flesh_kernel::Tile| {
+            strong.at(tile.at, None) > faint.at(tile.at, None) + 0.1
+                && faint.at(tile.at, None) > 0.3
+        };
+        tiles.iter().filter(clearly).count()
+    };
+    // By itself the faint one is there as well.
+    assert!(count(&hides[..1]) > 5);
+    let mut bare = hides.clone();
+    bare[1].zones.iter_mut().for_each(|grain| grain.size = 0.0);
+    assert_eq!(count(&bare), 0, "it is still there");
+    assert!(count(&hides) > 5);
 }

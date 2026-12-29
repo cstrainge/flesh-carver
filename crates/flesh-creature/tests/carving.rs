@@ -2,7 +2,7 @@
 //! creature's file in the meantime.
 
 use flesh_creature::{Called, Carving, Document, Draft, LoadError, MaskLabel, SaveError, Shoot};
-use flesh_kernel::{Brush, Field, Move, Pose, Quat, Scar, Stance, Vec2, Vec3};
+use flesh_kernel::{Brush, Field, Finish, Move, Places, Pose, Quat, Scar, Stance, Vec2, Vec3};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -277,10 +277,24 @@ fn masks_come_back_with_their_paint() {
     let path = write("masks", &beast("bone", SPINE, ""));
     let mut document = Document::open(&path).unwrap();
     let flesh = posed(&document, &[]);
+    let grimy = Finish {
+        metal: 5,
+        places: Places {
+            folds: 80,
+            patchy: 25,
+            ..Places::default()
+        },
+        ..Finish::SCAR
+    };
     let masks: Vec<_> = [("mist-leak", true), ("Glow_2", false), ("empty", true)]
         .map(|(name, exports)| MaskLabel {
             name: name.into(),
             exports,
+            finish: match name {
+                "empty" => None,
+                "mist-leak" => Some(grimy),
+                _ => Some(Finish::SCAR),
+            },
         })
         .into();
     let mut strokes = Vec::new();
@@ -299,7 +313,12 @@ fn masks_come_back_with_their_paint() {
         })
         .unwrap();
     let text = carve(&path);
-    assert!(text.contains("\nmask Glow_2 kept\n"), "{text}");
+    assert!(
+        text.contains("\nmask Glow_2 kept look #955F57 0.64 0\n"),
+        "{text}"
+    );
+    let line = "\nmask mist-leak look #955F57 0.64 0 metal 0.05 folds 0.8 patchy 0.25\n";
+    assert!(text.contains(line), "{text}");
 
     let mut again = Document::open(&path).unwrap();
     assert_eq!(again.carving().masks, masks);
@@ -400,6 +419,7 @@ fn strokes_stay_with_their_slider() {
     carving.masks.push(MaskLabel {
         name: "slider".into(),
         exports: true,
+        finish: None,
     });
     carving.strokes = strokes;
     document.save_carving(&carving).unwrap();
@@ -824,4 +844,42 @@ fn moves_follow_joints_that_were_renumbered_by_hand() {
     let still = &carving.turns[0].0;
     assert_ne!(still, "spine.2");
     assert_eq!(&carving.moves[0].keys()[0].stance.turns[0].0, still);
+}
+
+#[test]
+fn a_file_keeps_how_hard_a_pen_pressed() {
+    let path = scarred("pressed", "bone");
+    let mut document = Document::open(&path).unwrap();
+    let mut carving = document.carving().clone();
+    let points = carving.strokes[0][0].points().to_vec();
+    let mut pressed = Scar::sculpting(Brush::Clay, 0.02, 0.5);
+    for (i, anchors) in points.iter().enumerate() {
+        pressed.extend_pressed(anchors.clone(), [0.373, 1.0, 0.0][i % 3]);
+    }
+    let tapered = pressed.with_taper(true).on_slider(Some("scabs".into()));
+    // In two stretches, of which each says so.
+    carving.strokes = vec![vec![pressed], vec![tapered.clone(), tapered]];
+    document.save_carving(&carving).unwrap();
+    let text = carve(&path);
+    // A full press goes without saying.
+    let count = |end: &str| text.lines().filter(|line| line.ends_with(end)).count();
+    assert!(
+        count(" press 0.37") > 0 && !text.contains("press 1"),
+        "{text}"
+    );
+
+    let again = Document::open(&path).unwrap();
+    assert!(again.carving_notices().is_empty());
+    assert_eq!(text.matches(" tapers").count(), 2, "{text}");
+    let [read, tapered] = &again.carving().strokes[..] else {
+        panic!("{text}");
+    };
+    assert!(tapered.len() == 2 && tapered.iter().all(Scar::tapers));
+    assert_eq!(tapered[0].slider().map(|name| &**name), Some("scabs"));
+    let read = &read[0];
+    assert!(!read.tapers());
+    assert_eq!(read.points().len(), points.len());
+    for i in 0..points.len() {
+        assert_eq!(read.press(i), [0.37, 1.0, 0.0][i % 3]);
+    }
 }

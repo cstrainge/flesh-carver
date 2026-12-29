@@ -82,7 +82,7 @@ pub use capsule::{Bow, Coords, TaperedCapsule};
 pub use capture::CAPTURED;
 pub use clay::{
     Between, Brush, CHILDREN, Cell, Clay, Coat, CoatBone, FINER, Heap, NODES, PAGE, PULL, Rises,
-    Survey, Surveyed, TRIES, do_same, quantized,
+    Stack, Survey, Surveyed, TRIES, do_same, quantized,
 };
 pub use contact::{Meeting, Member};
 pub use contour::{Contour, Miter, Shaped};
@@ -95,7 +95,7 @@ pub use fold::Fold;
 pub use glam::{Mat3, Quat, Vec2, Vec3};
 pub use head::{Head, HeadMap, HeadPlace, HeadSpot, PosedHead};
 pub use hide::{Grain, Hide, Look, MOST_NEAR, Pelt, PosedPelt, Tile, Worn};
-pub use mask::{Mask, PosedMask};
+pub use mask::{Finish, Mask, PlaceNumber, Places, PosedMask, Site};
 pub use mouth::{Mouth, Tooth};
 pub use moves::{Key, Move, Stance};
 pub use pattern::Pattern;

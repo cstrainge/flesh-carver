@@ -1315,7 +1315,6 @@ fn kneaded(strap: &Strap, at: f32, along: f32, out: f32) -> Strap {
     let to = Bulge {
         at: bulge.at + along,
         radius: (bulge.radius + out).max(PINCH * strap.thickness),
-        ..bulge
     };
     if melts(&strap, index, to.at) {
         strap.bulges.remove(index);

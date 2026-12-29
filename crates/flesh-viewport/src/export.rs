@@ -12,7 +12,7 @@ use std::{
 
 use flesh_creature::MaskLabel;
 use flesh_kernel::{Armature, Field, Mask, Scar};
-use flesh_mesh::{Model, Print, Size, Solid, Texture, bake, write_fbx, write_obj};
+use flesh_mesh::{Coats, Layer, Model, Print, Size, Solid, Texture, bake, write_fbx, write_obj};
 use serde::{Deserialize, Serialize};
 
 /// How many textures are written at the same time.
@@ -108,6 +108,7 @@ impl Skeleton {
 /// Writes a creature for Blender, a game engine or a cloth tool. The ending of the file
 /// picks the format. `original` is what it is a [variant](crate::Studio::original) of. An
 /// `.fbx` gets a folder with textures next to it. A new one in the same place replaces it.
+#[expect(clippy::too_many_arguments)]
 pub fn export(
     name: &str,
     armature: &Armature,
@@ -118,18 +119,30 @@ pub fn export(
     path: &Path,
     settings: &Settings,
 ) -> Result<Exported, Box<dyn Error>> {
+    let painted = |label: &MaskLabel| {
+        let mut mask = Mask::new(label.name.clone(), flesh);
+        mask.follow(flesh, scars);
+        mask
+    };
+    let looks = masks
+        .iter()
+        .filter_map(|label| Some((label, label.finish?)));
+    let coats = Coats {
+        painted: looks
+            .map(|(label, finish)| Layer {
+                paint: painted(label),
+                wiped: Mask::of_wiped(flesh, &label.name, scars),
+                finish,
+            })
+            .collect(),
+        sculpted: Mask::of_scars(flesh, scars),
+    };
     let masks = masks.iter().filter(|mask| mask.exports);
-    let masks: Vec<_> = masks
-        .map(|label| {
-            let mut mask = Mask::new(label.name.clone(), flesh);
-            mask.follow(flesh, scars);
-            mask
-        })
-        .collect();
+    let masks: Vec<_> = masks.map(painted).collect();
     if !settings.in_layers {
         let mut model = Model::variant(name, armature, original, flesh)?;
         model.size = settings.size;
-        return write(&model, scars, &masks, path, settings);
+        return write(&model, scars, &masks, &coats, path, settings);
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ending = path.extension().unwrap_or_default().to_string_lossy();
@@ -144,7 +157,8 @@ pub fn export(
         // A creature may come from someone else, and must not pick the folder.
         let layer = layer.replace(|c: char| !c.is_alphanumeric() && c != '-', "_");
         let file = format!("{stem}_{layer}.{ending}");
-        write(model, scars, &masks, &path.with_file_name(file), settings)
+        let path = path.with_file_name(file);
+        write(model, scars, &masks, &coats, &path, settings)
     });
     let mut all = told.collect::<Result<Vec<_>, _>>()?.into_iter();
     let mut first = all.next().expect("there are at least two");
@@ -179,6 +193,7 @@ fn write(
     model: &Model,
     scars: &[Vec<Scar>],
     masks: &[Mask],
+    coats: &Coats,
     path: &Path,
     settings: &Settings,
 ) -> Result<Exported, Box<dyn Error>> {
@@ -219,7 +234,7 @@ fn write(
             thread::scope(|scope| {
                 let packers = [(); PACKERS].map(|()| scope.spawn(pack));
                 let scars = scars.iter().flatten();
-                let baked = bake(model, scars, masks, settings.side, |texture| {
+                let baked = bake(model, scars, masks, coats, settings.side, |texture| {
                     files.push(there.join(texture.file()));
                     ready.send(texture)
                 });
