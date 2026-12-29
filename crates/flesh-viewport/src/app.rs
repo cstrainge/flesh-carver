@@ -515,6 +515,8 @@ enum Tuning {
 
 /// How often to look whether scales are ready to put on.
 const LAYING: Duration = Duration::from_millis(60);
+/// How often to look whether hair lies on the body again.
+const COMBING: Duration = Duration::from_millis(30);
 
 /// What the dials are for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -821,6 +823,7 @@ impl App {
         self.glide(now);
         self.swing(now);
         self.changed |= self.studio.change_hide();
+        self.changed |= self.studio.tend_hair();
         self.changed |= self.studio.tend_clay();
         self.check_unsaved();
         self.watch();
@@ -963,6 +966,7 @@ impl App {
         let survey_comes = self.studio.tend_surveys().then(|| now + SURVEY_CHECK);
         let take_comes = self.studio.take_done().map(|_| now + TAKE_CHECK);
         let laid = self.studio.is_laying().then(|| now + LAYING);
+        let combed = self.studio.is_hair_behind().then(|| now + COMBING);
         let work_goes_on = (!self.works.is_empty()).then(|| now + WORK_CHECK);
         let moves = is_moving.then_some(now);
         moves
@@ -971,6 +975,7 @@ impl App {
             .chain(clay_comes)
             .chain(survey_comes)
             .chain(laid)
+            .chain(combed)
             .chain(take_comes)
             .chain(self.next_opening(now))
             .chain(work_goes_on)
