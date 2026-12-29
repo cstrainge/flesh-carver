@@ -222,7 +222,10 @@ mod tests {
     use super::*;
     use crate::{
         OrbitCamera,
-        studio::sculpt::tests::{beast, stroke},
+        studio::{
+            group::Part,
+            sculpt::tests::{beast, stroke},
+        },
     };
 
     fn furthest(studio: &Studio, camera: &OrbitCamera, x: f32, y: f32) -> f32 {
@@ -315,6 +318,12 @@ mod tests {
         let at = part.posed.start().midpoint(part.posed.end());
         let [x, y] = camera.locate(at);
         let bone = furthest(&studio, &camera, x, y);
+        let limb = studio.whole_limb_at(&camera, [x, y]);
+        assert_eq!(
+            limb,
+            Some(Part::Limb("limb_left.0".into())),
+            "a click takes the limb"
+        );
         studio.brushes.picked = Brush::Clay;
         stroke(
             &mut studio,
