@@ -80,7 +80,7 @@ impl Screen {
         let is_tight = room[0] < 1280.0 || room[1] < 800.0;
         let size = LogicalSize::new(1280.0_f64.min(room[0]), 800.0_f64.min(room[1]));
         let attributes = WindowAttributes::default()
-            .with_title("FleshCarver")
+            .with_title("Flesh Carver")
             .with_min_inner_size(LogicalSize::new(820, 560))
             .with_inner_size(size)
             .with_maximized(is_tight);
@@ -574,7 +574,7 @@ impl Small {
                 .flat_map(|row| &row[..4 * self.size[0] as usize])
                 .copied()
                 .collect();
-            for pixel in pixels.chunks_exact_mut(4) {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
                 if is_blue_first {
                     pixel.swap(0, 2);
                 }

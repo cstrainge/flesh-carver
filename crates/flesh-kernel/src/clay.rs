@@ -93,6 +93,9 @@ const SOLID: f32 = 0.2;
 const STEADY: usize = 5;
 /// What the dabs of a stroke that reach one point add up to.
 const OVERLAP: f32 = 16.0 / 15.0 / SPACING;
+/// How much a stroke of [`Brush::Pinch`] narrows what is under its middle: by e to the power
+/// of this.
+const PINCH: f32 = 0.9;
 /// How much bones may change before the clay on them is made anew.
 const STRETCH: f32 = 0.2;
 /// The same for how thick they are, if there are details that grow with them.
@@ -126,6 +129,9 @@ pub enum Brush {
     /// Planes off what stands out from a level through the skin under it, so that what is
     /// round gets flat. Below zero it fills up what is lower.
     Flat,
+    /// Draws the skin together from both sides of the line, so that a fold or a rim there gets
+    /// narrower and sharper. Below zero it spreads it.
+    Pinch,
     /// Paints a [`Mask`](crate::Mask) and leaves the shape alone. Below zero it wipes.
     Paint,
     /// Pulls a lock of hair out of the skin and leaves the shape alone. Clay never sees it.
@@ -1122,7 +1128,7 @@ impl Clay {
         let old = old.map(|(page, before)| (*page, Some(before.clone())));
         let pages: Vec<_> = new.chain(old).collect();
         let mixed = pages.into_par_iter().map(|(page, before)| {
-            let mut values = Page::clone(&self.pages[page as usize - 1]);
+            let mut values = *self.pages[page as usize - 1];
             let before = before.as_deref().unwrap_or(&EMPTY);
             for (value, before) in values.iter_mut().zip(before) {
                 *value = before + dose * (*value - before);
@@ -1387,12 +1393,13 @@ impl Clay {
         }
         let near = |i: usize| points.get(i).copied().flatten();
         if brush == Brush::Edge {
-            self.sharpen(&points, which, width, strength, &spared);
+            self.sharpen(&points, which, scar, strength, &spared);
             self.spared.clear();
             return;
         }
         let spots = which.filter_map(|i| {
             let p = near(i)?;
+            let width = scar.width_for(scar.press(i));
             // The surface as it was before the stroke, or the clay would climb up on
             // itself.
             let span = if brush == Brush::Flat { 0.7 } else { 0.4 };
@@ -1409,6 +1416,7 @@ impl Clay {
         let body = self.mold.body().filter(|_| brush == Brush::Bone);
         let bones = body.map(Bones::new);
         for (i, p, spot, gape) in dabs {
+            let width = scar.width_for(scar.press(i));
             // Smoothing evens out with what is around it.
             self.look(p, spot.at, 1.3 * width);
             self.spare(&spared[i].0);
@@ -1431,7 +1439,7 @@ impl Clay {
                 brush,
                 spot,
                 width,
-                strength,
+                strength: strength * scar.press(i),
                 pull: Vec3::ZERO,
                 steps: 1,
                 run,
@@ -1511,7 +1519,7 @@ impl Clay {
         &mut self,
         points: &[Option<Vec3>],
         which: Range<usize>,
-        width: f32,
+        scar: &Scar,
         strength: f32,
         spared: &[(Vec<usize>, bool)],
     ) {
@@ -1519,13 +1527,14 @@ impl Clay {
         let along = |i: usize| {
             let p = near(i)?;
             let before = i.checked_sub(1).and_then(near).unwrap_or(p);
-            Some((p, near(i + 1).unwrap_or(p) - before))
+            let width = scar.width_for(scar.press(i));
+            Some((p, near(i + 1).unwrap_or(p) - before, width))
         };
         // The dabs before this one count too, which keeps a shaky line straight.
         let first = which.start.saturating_sub(STEADY - 1);
         let known: Vec<_> = (first..which.end).filter_map(along).collect();
-        let rims = spread(&known, |(p, along)| self.rim(*p, *along, width));
-        for ((p, _), [top, ..]) in known.iter().zip(&rims) {
+        let rims = spread(&known, |(p, along, width)| self.rim(*p, *along, *width));
+        for ((p, _, width), [top, ..]) in known.iter().zip(&rims) {
             self.look(*p, *top, 2.1 * width);
         }
         let mut rims = rims.into_iter();
@@ -1533,7 +1542,8 @@ impl Clay {
             .map(|i| near(i).and_then(|_| rims.next()))
             .collect();
         for i in which {
-            let (Some([top, ..]), Some((_, along))) = (rims[i - first], along(i)) else {
+            let strength = strength * scar.press(i);
+            let (Some([top, ..]), Some((_, along, width))) = (rims[i - first], along(i)) else {
                 continue;
             };
             let steady = &rims[(i + 1 - first).saturating_sub(STEADY)..=i - first];
@@ -1748,17 +1758,22 @@ impl Clay {
         }
     }
 
+    /// The coarsest grid that shows something this wide, for a brush that takes the coarse one
+    /// from `broad` voxels on.
+    fn grid_for(&self, width: f32, broad: f32) -> usize {
+        let is_full = self.pages.len() - self.free.len() > MOST_FINEST;
+        match width / self.voxel {
+            wide if wide >= broad => 0,
+            wide if wide >= NARROW || is_full => 1,
+            _ => 2,
+        }
+    }
+
     fn dab(&mut self, dab: Dab) {
         self.clock += 1;
         self.make_room(&dab);
         let Dab { brush, width, .. } = dab;
-        let is_full = self.pages.len() - self.free.len() > MOST_FINEST;
-        // The coarsest grid that shows something this wide.
-        let grid = |broad: f32| match width / self.voxel {
-            wide if wide >= broad => 0,
-            wide if wide >= NARROW || is_full => 1,
-            _ => 2,
-        };
+        let grid = |broad: f32| self.grid_for(width, broad);
         match brush {
             Brush::Clay | Brush::Inflate | Brush::Flat => self.work(dab, grid(BROAD)),
             // A line is much narrower than the brush.
@@ -1778,7 +1793,7 @@ impl Clay {
                 }
             }
             Brush::Hair => {}
-            Brush::Move => {
+            Brush::Move | Brush::Pinch => {
                 // All have to see the clay as it was before another one moved.
                 for outcome in [2, 1, 0].map(|grid| self.outcome(dab, grid)) {
                     self.commit(outcome);
@@ -2007,7 +2022,9 @@ impl Clay {
     /// What a dab makes of each page of one grid that it reaches.
     fn outcome(&mut self, dab: Dab, grid: usize) -> Outcome {
         let fine = grid > 0;
-        let brings = matches!(dab.brush, Brush::Smooth | Brush::Move);
+        // Where the skin of the body itself gets pinched.
+        let is_own = dab.brush == Brush::Pinch && grid == self.grid_for(dab.width, 2.0 * BROAD);
+        let brings = matches!(dab.brush, Brush::Smooth | Brush::Move | Brush::Pinch) && !is_own;
         let bricks = match grid {
             2 if brings => self.reached_finest(&dab),
             _ => self.reached(&dab, grid),
@@ -2024,6 +2041,7 @@ impl Clay {
             Brush::Smooth if fine && dab.blur() > brick => Some(0.0),
             Brush::Smooth if fine => Some(dab.blur().max(voxel)),
             Brush::Move if fine => Some(dab.pull.length() * dab.steps as f32),
+            Brush::Pinch if !is_own => Some(PINCH / OVERLAP * dab.width),
             Brush::Paint if fine && self.is_broad(dab.width) => Some(0.0),
             _ => None,
         };
@@ -2342,11 +2360,14 @@ impl Clay {
             let up = from.dot(out);
             let after = match dab.brush {
                 Brush::Clay => {
-                    // Nearly square, so that strips have an edge, but one that fades.
-                    let [side, ahead] = [across, along].map(|way| from.dot(way).powi(4));
-                    let side = (side + ahead).sqrt().sqrt();
+                    // Strips have an edge to either side, but thin out where they start and
+                    // end, so that short ones run into each other.
+                    let [side, ahead] = [across, along].map(|way| from.dot(way).abs());
                     let weight = 0.35
-                        * fade(((side - 0.3) / 0.5).max(0.0))
+                        * fade(((side - 0.2) / 0.65).max(0.0))
+                        * fade(((ahead - 0.3) / 0.6).max(0.0))
+                        // Nothing further out than the width gets worked on.
+                        * fade(((away.sqrt() - 0.7) / 0.3).max(0.0))
                         * fade(((up.abs() - 0.2) / 0.4).max(0.0));
                     if weight <= 0.0 {
                         continue;
@@ -2354,8 +2375,10 @@ impl Clay {
                     let base = base.map_or_else(|| self.mold.distance(q), |base| base[i]);
                     let other = self.others(q, grid);
                     let distance = base - before - other;
-                    let lift = strength.signum() * (0.05 + 0.3 * strength.abs());
-                    let plane = (up - lift) * width;
+                    // Nothing for a pen that hardly touches.
+                    let least = 0.05 * (10.0 * strength.abs()).min(1.0);
+                    let lift = strength.signum() * (least + 0.3 * strength.abs());
+                    let plane = (up - lift * fade(ahead)) * width;
                     let wanted = if strength > 0.0 {
                         distance.min(plane)
                     } else {
@@ -2380,6 +2403,22 @@ impl Clay {
                     let drawn = self.rough_base(q) - self.rough_base(source);
                     // Not based on what was here, or rounding would grow into seams.
                     self.lookup(source, false) - self.others(q, grid) + drawn - cut * weight
+                }
+                Brush::Pinch => {
+                    let side = from.dot(across);
+                    let weight = fade(away.sqrt()) * fade(((up.abs() - 0.2) / 0.4).max(0.0));
+                    if weight <= 0.0 {
+                        continue;
+                    }
+                    let draw = PINCH * width * strength * side * weight / OVERLAP;
+                    let source = q + across * draw;
+                    // Each grid brings what is on it, and one of them the body too.
+                    let brought = self.sample(source, grid, false);
+                    if grid == self.grid_for(width, 2.0 * BROAD) {
+                        brought + self.rough_base(q) - self.rough_base(source)
+                    } else {
+                        brought
+                    }
                 }
                 Brush::Edge => {
                     let [side, ahead] = [across, along].map(|way| from.dot(way));
@@ -3253,7 +3292,7 @@ impl Coat {
             return;
         };
         self.held = spread(stiff.patches(), |patch| {
-            let (mut center, turn) = self.from_mold(patch.center);
+            let (mut center, turn) = self.out_of_mold(patch.center);
             // Up or down onto the skin as it is now.
             let out = turn * patch.out;
             if self.jaws.is_empty() {
@@ -3264,7 +3303,7 @@ impl Coat {
             StiffNow { center, turn }
         });
         let both = || stiff.patches().iter().zip(&self.held);
-        let most = both().map(|(patch, now)| now.stretch(patch, |q| self.from_mold(q).0));
+        let most = both().map(|(patch, now)| now.stretch(patch, |q| self.out_of_mold(q).0));
         self.stretch += most.fold(0.0, f32::max);
         self.stretch = self.stretch.min(MOST_STRETCHED);
         // A bone only has to know those that can reach where it is the nearest.
@@ -3311,7 +3350,7 @@ impl Coat {
     }
 
     /// Where a place on the mold is now, if its clay is soft, and how it is turned.
-    fn from_mold(&self, q: Vec3) -> (Vec3, Quat) {
+    fn out_of_mold(&self, q: Vec3) -> (Vec3, Quat) {
         let near = |bone: &CoatBone| {
             let (t, away) = axis(&bone.mold, q);
             away - radius(&bone.mold, t)
@@ -3333,7 +3372,7 @@ impl Coat {
             } else {
                 weight
             };
-            turn = turn + turned * side;
+            turn += turned * side;
             total += weight;
         }
         (at / total, turn.normalize())
