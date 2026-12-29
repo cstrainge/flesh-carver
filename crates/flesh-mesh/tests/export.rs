@@ -2438,3 +2438,27 @@ fn coated<'a>(
     bake(model, scars, masks, coats, side, done).unwrap();
     all
 }
+
+/// Quads used to bridge the open air between two fingers, far out from where they meet.
+#[test]
+fn nothing_spans_the_air_between_fingers() {
+    let joint = |x, y, z, radius| Joint::new(Vec3::new(x, y, z), radius, 0.004);
+    let mut hand = Armature::new("wrist", joint(0.0, 0.0, 0.0, 0.03));
+    let palm = joint(0.08, 0.0, 0.0, 0.032);
+    let palm = hand.grow(Armature::ROOT, "palm".to_owned(), palm, Bone::default());
+    for (name, y, far) in [("one", 0.019, 0.03), ("two", -0.019, -0.03)] {
+        let root = joint(0.11, y, 0.0, 0.0195);
+        let root = hand.grow(palm, format!("{name}_root"), root, Bone::default());
+        let tip = joint(0.22, far, 0.0, 0.013);
+        hand.grow(root, format!("{name}_tip"), tip, Bone::default());
+    }
+    let field = hand.compile().unwrap();
+    let model = Model::new("hand", &hand, &field).unwrap();
+    let mesh = &model.pieces[0].versions[0].mesh;
+    let mut worst: f32 = 0.0;
+    for quad in &mesh.quads {
+        let center = quad.iter().map(|i| mesh.points[*i as usize]).sum::<Vec3>() / 4.0;
+        worst = worst.max(field.distance(center).value);
+    }
+    assert!(worst < 0.001, "a quad is {worst} away from the skin");
+}
