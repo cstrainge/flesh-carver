@@ -1124,7 +1124,15 @@ impl App {
             limits: self.limits_on(on_window),
             locks: match self.tool {
                 Tool::Select | Tool::Pose | Tool::Stretch if self.show_bones => {
-                    self.studio.locks().iter().map(pixels).collect()
+                    let picked = self.selected.as_ref();
+                    let picked = picked.and_then(|name| self.studio.handle_named(name));
+                    let apart = 3.0 * self.reach();
+                    let wanted = [self.hovered, picked];
+                    let locks = self.studio.locks_to_show(&self.camera, wanted, apart);
+                    locks
+                        .into_iter()
+                        .map(|(at, stands_out)| (on_window(at), stands_out))
+                        .collect()
                 }
                 _ => Vec::new(),
             },
